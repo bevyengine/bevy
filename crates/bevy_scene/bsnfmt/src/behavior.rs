@@ -4,7 +4,7 @@ use super::{
     types::{BsnVisitor, Edit},
     utils::*,
 };
-use crate::_bsn::types::*;
+use crate::{_bsn::types::*, types::Error};
 use syn::{
     spanned::Spanned,
     visit::{visit_macro, Visit},
@@ -20,9 +20,11 @@ impl<'ast, 'a> Visit<'ast> for BsnVisitor<'a> {
         };
 
         let mac_span = mac.span();
+        let (start_line, start_column) = (mac_span.start().line, mac_span.start().column);
+        let (end_line, end_column) = (mac_span.end().line, mac_span.end().column);
+
         let line_indent = {
-            let start_line_number: usize = mac_span.start().line;
-            let line = self.source.lines().nth(start_line_number - 1).unwrap();
+            let line = self.source.lines().nth(start_line - 1).unwrap();
             line.len() - line.trim_start().len()
         };
 
@@ -36,27 +38,24 @@ impl<'ast, 'a> Visit<'ast> for BsnVisitor<'a> {
         let formatted = match formatted_res {
             Ok(res) => res,
             Err(e) => {
-                // TODO: Print the error for more details
-                eprintln!(
-                    "\x1b[1;31mFailed to parse bsn block at line {}: \x1b[0m\n\t- {e}",
-                    mac.span().start().line,
-                );
+                self.errors.push(Error {
+                    line: start_line,
+                    message: e.to_string(),
+                });
                 return visit_macro(self, mac);
             }
         };
 
-        let mac_start_byte =
-            col_to_offset(self.source, mac_span.start().line, mac_span.start().column);
-        let mac_end_byte = col_to_offset(self.source, mac_span.end().line, mac_span.end().column);
+        let mac_start_byte = col_to_offset(self.source, start_line, start_column);
+        let mac_end_byte = col_to_offset(self.source, end_line, end_column);
         let mac_text = &self.source[mac_start_byte..mac_end_byte];
 
         let contains_comments = mac_text.contains("//") || mac_text.contains("/*");
         if contains_comments {
-            eprintln!(
-                "\x1b[1;33m⚠ Skipped bsn! block at line {}:
-                    Formatting blocks with comments is currently unsupported.\x1b[0m",
-                mac_span.start().line
-            );
+            self.errors.push(Error {
+                line: start_line,
+                message: "Formatting blocks with comments is currently unsupported.".to_owned(),
+            });
             return visit_macro(self, mac);
         };
 

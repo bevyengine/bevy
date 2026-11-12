@@ -107,9 +107,19 @@ fn format(input: &str) -> Option<(BsnVisitor<'_>, String)> {
     let mut visitor = BsnVisitor {
         source: input,
         edits: Vec::new(),
+        errors: Vec::new(),
     };
 
     visitor.visit_file(&ast);
+
+    for visit_err in &visitor.errors {
+        eprintln!(
+            "Failed to format BSN at line {}: {}",
+            visit_err.line, visit_err.message
+        );
+        // Not sure if we should abort entirely, or just not format the chunk that has errors - TODO
+        // std::process::exit(1);
+    }
 
     if visitor.edits.is_empty() {
         return None;

@@ -9,7 +9,14 @@ pub struct Edit {
     pub new_text: String,
 }
 
+#[derive(Debug)]
+pub struct Error {
+    pub line: usize,
+    pub message: String,
+}
+
 pub struct BsnVisitor<'a> {
     pub source: &'a str,
     pub edits: Vec<Edit>,
+    pub errors: Vec<Error>,
 }
