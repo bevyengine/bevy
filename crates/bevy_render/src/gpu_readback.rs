@@ -168,6 +168,28 @@ impl ReadbackComplete {
         T::read_from(&mut val, &mut reader);
         val
     }
+
+    /// Copies the raw bytes of the event out as `T` records, the read side of
+    /// [`ShaderBuffer::from_elements`].
+    ///
+    /// Panics if the data isn't a whole number of `T`.
+    pub fn to_elements<T: bytemuck::NoUninit + bytemuck::AnyBitPattern>(&self) -> Vec<T> {
+        bytemuck::pod_collect_to_vec(&self.data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_elements_reads_records() {
+        let event = ReadbackComplete {
+            entity: Entity::PLACEHOLDER,
+            data: bytemuck::cast_slice(&[1u32, 2, 3]).to_vec(),
+        };
+        assert_eq!(event.to_elements::<u32>(), [1, 2, 3]);
+    }
 }
 
 #[derive(Resource)]
