@@ -7,6 +7,8 @@ use concurrent_queue::{ConcurrentQueue, PopError};
 #[cfg(feature = "multi_threaded")]
 use core::mem::replace;
 #[cfg(feature = "multi_threaded")]
+use core::mem::DropGuard;
+#[cfg(feature = "multi_threaded")]
 use core::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(not(feature = "multi_threaded"))]
@@ -146,29 +148,16 @@ impl<'s, 'l, R: TaskRunner> TaskScope<'s, 'l, R> {
 }
 
 #[cfg(feature = "multi_threaded")]
-pub struct InflightTaskGuard<'s, T> {
+fn mark_inflight_task_completed<'s, T>(
     queue: &'s ConcurrentQueue<T>,
     inflight_tasks: &'s AtomicU32,
-}
-#[cfg(feature = "multi_threaded")]
-impl<'s, T> InflightTaskGuard<'s, T> {
-    pub fn new(queue: &'s ConcurrentQueue<T>, inflight_tasks: &'s AtomicU32) -> Self {
-        InflightTaskGuard {
-            queue,
-            inflight_tasks,
-        }
-    }
-}
-#[cfg(feature = "multi_threaded")]
-impl<T> Drop for InflightTaskGuard<'_, T> {
-    fn drop(&mut self) {
-        // We can now mark this inflight task as completed.
-        let prev_inflight_tasks = self.inflight_tasks.fetch_sub(1, Ordering::Relaxed);
+) {
+    // We can now mark this inflight task as completed.
+    let prev_inflight_tasks = inflight_tasks.fetch_sub(1, Ordering::Relaxed);
 
-        // If this was the last task, then close the queue to signal that we're done.
-        if prev_inflight_tasks == 1 {
-            self.queue.close();
-        }
+    // If this was the last task, then close the queue to signal that we're done.
+    if prev_inflight_tasks == 1 {
+        queue.close();
     }
 }
 
@@ -208,7 +197,9 @@ impl<R: TaskRunner> TaskWorker<'_, R> {
                     Err(PopError::Closed) => return,
                 };
 
-                let guard = InflightTaskGuard::new(self.queue, self.inflight_tasks);
+                let guard = DropGuard::new((), |()| {
+                    mark_inflight_task_completed(self.queue, self.inflight_tasks)
+                });
 
                 loop {
                     // Process each task.
@@ -299,10 +290,12 @@ pub fn task_scope<TS, TP, W, R>(
 
         let task_pool = task_pool();
         task_pool.scope(|s| {
-            // Fake an inflight task to prevent the workers from stopping while we send the tasks.
+            // Sending the tasks is considered a task itself and needs to keep the workers running.
             inflight_tasks.fetch_add(1, Ordering::Relaxed);
 
-            let guard = InflightTaskGuard::new(&queue, &inflight_tasks);
+            let guard = DropGuard::new((), |()| {
+                mark_inflight_task_completed(&queue, &inflight_tasks)
+            });
 
             // Spawn all workers but the first one, which is run locally.
             (1..task_pool.thread_num()).for_each(|_| s.spawn(async { run_worker() }));
