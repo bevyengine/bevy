@@ -400,6 +400,7 @@ mod tests {
         assert_eq!(baz.downcast_ref::<Baz<u32>>().unwrap().0, 0);
 
         #[derive(Reflect)]
+        #[reflect(opaque)]
         struct NoDefault;
         assert!(NoDefault::TYPE.default().is_none());
     }

@@ -211,7 +211,7 @@ mod tests {
                 .ok()
         );
         assert!((&(1u8, 1.0f32) as &dyn Reflect).reflect_hash().is_err());
-        assert!(reflect.ty().default().is_none());
+        assert!(reflect.ty().default().is_some());
 
         assert_eq!(format!("{reflect:?}"), format!("{value:?}"));
         assert_eq!(format!("{:?}", &(1u8,) as &dyn Reflect), "(1,)");
