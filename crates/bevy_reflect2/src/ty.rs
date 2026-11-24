@@ -167,14 +167,153 @@ impl Type {
         }
     }
 
+    /// Writes a default instance of this type to `dst`.
+    ///
+    /// After this call, `dst` contains a fully initialized value of this type.
+    ///
+    /// # Safety
+    ///
+    /// 1) `dst` must be valid for writes of this type. Any existing value in `dst` is overwritten
+    ///    **without** being dropped.
+    /// 2) This type's [`Self::layout`] must be [`Some`] (i.e., the type must be sized).
+    /// 3) [`Self::has_default`] must return `true`.
+    pub unsafe fn default_raw(&self, dst: NonNull<u8>) {
+        if let Some(set_default) = self.vtable.set_default {
+            // SAFETY: `dst` is valid for writes of this type.
+            unsafe { (set_default)(dst.as_ptr()) }
+            return;
+        }
+
+        match &self.kind {
+            Kind::Struct(_) => {
+                // SAFETY:
+                // 1) We've checked the kind is for a struct.
+                // 2) By the safety precondition, [`Self::layout`] is some.
+                // 3) By the safety precondition, `dst` is valid for writes of this type.
+                // 4) The function will initialize every pointer to a valid value of the field's
+                //    type, and returns true every time.
+                // 5) By the safety precondition, since `Self::has_default` is true (and set_default
+                //    is `None`), all the ignored fields of this type have a reflected default.
+                // 6) `uncovered_initialized` is false.
+                let initialized = unsafe {
+                    self.initialize_struct_raw(
+                        dst,
+                        /*uncovered_initialized=*/
+                        false,
+                        |field, field_dst| {
+                            // SAFETY:
+                            // 1) `initialize_struct_raw` guarantees `field_dst` is valid for writes
+                            //    of the field's type.
+                            // 2) By the safety precondition, the outer type is sized. Therefore,
+                            //    all the fields of the outer type must also be sized (otherwise
+                            //    that would make the outer type unsized too).
+                            // 3) Since `Self::has_default` is true for the struct type and
+                            //    `set_default` is None, all the fields of this struct must also
+                            //    have `Self::has_default` return true. So this field must have
+                            //    `Self::has_default` return true.
+                            #[expect(unused_unsafe, reason = "separate safety requirements")]
+                            unsafe {
+                                field.ty.get().default_raw(field_dst);
+                            }
+                            true
+                        },
+                    )
+                };
+                // This can never fail, because our function always returns true, so initialization
+                // never fails.
+                assert!(initialized);
+            }
+            Kind::Array(_) => {
+                // SAFETY:
+                // 1) We've checked the kind is for an array.
+                // 2) By the safety precondition, `dst` is valid for writes of this type.
+                // 3) The function will initialize every pointer to a valid value of the element's
+                //    type.
+                let initialized = unsafe {
+                    self.initialize_array_raw(dst, |_, element_ty, element_dst| {
+                        // SAFETY:
+                        // 1) `initialize_array_raw` guarantees `element_dst` is valid for writes of
+                        //    the element's type.
+                        // 2) By the safety precondition, the outer type is sized. Therefore, the
+                        //    element type must also be sized (otherwise that would make the array
+                        //    unsized too).
+                        // 3) Since `Self::has_default` is true for the array type and `set_default`
+                        //    is None, the element type must also have `Self::has_default` return
+                        //    true.
+                        #[expect(unused_unsafe, reason = "separate safety requirements")]
+                        unsafe {
+                            element_ty.default_raw(element_dst);
+                        }
+                        true
+                    })
+                };
+                // This can never fail, because our function always returns true, so initialization
+                // never fails.
+                assert!(initialized);
+            }
+            Kind::Enum(_) | Kind::Primitive(_) | Kind::List(_) | Kind::Map(_) | Kind::Set(_) => {
+                // SAFETY: By the safety precondition, `Self::has_default` returns `true`, but for
+                // these Kinds, we only return `true` if the type vtable has set_default. Therefore,
+                // this case is impossible.
+                unsafe { unreachable_unchecked() }
+            }
+        }
+    }
+
+    /// Returns `true` if this type can be default-initialized.
+    ///
+    /// A type can be default-initialized either if it reflects a default implementation with
+    /// [`TypeVTable::set_default`], or if all its fields have [`Self::has_default`] return `true`.
+    pub fn has_default(&self) -> bool {
+        // PERF: Should we use an atomic to cache this ~once per type?
+        if self.vtable.set_default.is_some() {
+            return true;
+        }
+
+        match &self.kind {
+            Kind::Struct(struct_ty) => {
+                for field in struct_ty.fields() {
+                    if !field.ty.get().has_default() {
+                        return false;
+                    }
+                }
+
+                for field in struct_ty.ignored_fields() {
+                    if field.vtable.default.is_none() {
+                        return false;
+                    }
+                }
+
+                true
+            }
+            Kind::Array(array_ty) => array_ty.item().get().has_default(),
+            // For enum, we don't know which variant to pick as the default, so we don't try to
+            // default init it. For all others, if they don't give us a default, there's no way for
+            // us to default anything.
+            Kind::Enum(_) | Kind::Primitive(_) | Kind::List(_) | Kind::Map(_) | Kind::Set(_) => {
+                false
+            }
+        }
+    }
+
     /// Returns a default instance of this type. This is generally a [`Default`] implementation, provided
     /// via `#[reflect(Default)]`.
     pub fn default(&self) -> Option<Box<dyn Reflect>> {
-        let set_default = self.vtable.set_default?;
+        if !self.has_default() {
+            return None;
+        }
         let ptr = self.alloc()?;
-        // SAFETY: `ptr` is a new allocation using the reflected layout for this type
-        unsafe { (set_default)(ptr.as_ptr()) };
-        // SAFETY: `ptr` is a fully initialized allocation of this type
+
+        // SAFETY:
+        // 1) We just allocated `ptr` with the layout of this type. So it is a valid pointer for the
+        //    type, and won't be read from or written to until after this call.
+        // 2) `Self::alloc` fails if there is no layout, therefore this type has a layout.
+        // 3) We've checked above that `self.has_default()` is true for this type.
+        unsafe {
+            self.default_raw(ptr);
+        };
+        // SAFETY: `default_raw` guarantees `ptr` is a fully initialized value of this type, and we
+        // allocated this pointer through the global allocator.
         Some(unsafe { self.box_from_raw(ptr) })
     }
 
