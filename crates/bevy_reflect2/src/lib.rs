@@ -406,6 +406,102 @@ mod tests {
     }
 
     #[test]
+    fn structural_default() {
+        #[derive(Reflect, PartialEq, Debug)]
+        struct Foo {
+            a: WithDefault<10>,
+            b: Nested,
+        }
+
+        #[derive(Reflect, PartialEq, Debug)]
+        struct Nested {
+            c: WithDefault<20>,
+            d: WithDefault<30>,
+        }
+
+        #[derive(Reflect, PartialEq, Debug)]
+        #[reflect(opaque, Default)]
+        struct WithDefault<const N: u32>(u32);
+
+        impl<const N: u32> Default for WithDefault<N> {
+            fn default() -> Self {
+                Self(N)
+            }
+        }
+
+        // Despite the fact `Foo` does not impl Default, we can still perform a "structural default"
+        // by defaulting all its fields (recursively).
+        assert_eq!(
+            Foo::TYPE.default().unwrap().take::<Foo>().unwrap(),
+            Foo {
+                a: WithDefault(10),
+                b: Nested {
+                    c: WithDefault(20),
+                    d: WithDefault(30),
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn has_default_returns_correct_value() {
+        #[derive(Reflect)]
+        #[reflect(opaque)]
+        struct NoDefault;
+
+        #[derive(Reflect)]
+        #[reflect(Default)]
+        struct ReflectsDefault {
+            a: NoDefault,
+        }
+
+        impl Default for ReflectsDefault {
+            fn default() -> Self {
+                Self { a: NoDefault }
+            }
+        }
+
+        #[derive(Reflect)]
+        struct StructuralDefault {
+            a: ReflectsDefault,
+            b: u32,
+            #[reflect(ignore, default(|| Ignored))]
+            c: Ignored,
+        }
+
+        struct Ignored;
+
+        #[derive(Reflect)]
+        struct NotStructuralDefault {
+            a: ReflectsDefault,
+            b: NoDefault,
+            #[reflect(ignore, default(|| Ignored))]
+            c: Ignored,
+        }
+
+        #[derive(Reflect)]
+        struct NotStructuralIgnored {
+            a: ReflectsDefault,
+            b: u32,
+            #[reflect(ignore)]
+            c: Ignored,
+        }
+
+        // NoDefault has no default because it's opaque and hasn't reflected default.
+        assert!(!NoDefault::TYPE.has_default());
+        // ReflectsDefault has a default because we reflected it even though we can't perform a
+        // structural default.
+        assert!(ReflectsDefault::TYPE.has_default());
+        // StructuralDefault can perform a structural default because all its fields have default.
+        assert!(StructuralDefault::TYPE.has_default());
+        // NotStructuralDefault can't perform a structural default because NoDefault has no default.
+        assert!(!NotStructuralDefault::TYPE.has_default());
+        // NotStructuralDefault can't perform a structural default because an ignored field has no
+        // default.
+        assert!(!NotStructuralIgnored::TYPE.has_default());
+    }
+
+    #[test]
     fn reflect_default_drop_not_called() {
         #[derive(Reflect, Default)]
         #[reflect(Default)]
