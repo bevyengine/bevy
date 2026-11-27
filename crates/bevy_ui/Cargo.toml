@@ -45,6 +45,7 @@ taffy = { version = "0.16", default-features = false, features = [
   "content_size",
   "calc",
 ] }
+indexmap = { version = "2.5.0", default-features = false }
 serde = { version = "1", features = ["derive"], optional = true }
 uuid = { version = "1.21.0", features = ["v4"], optional = true }
 thiserror = { version = "2", default-features = false }

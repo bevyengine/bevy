@@ -1,9 +1,10 @@
 use bevy_math::{MismatchedUnitsError, StableInterpolate as _, TryStableInterpolate, Vec2};
-use bevy_platform::sync::RwLock;
+use bevy_platform::{hash::FixedHasher, sync::RwLock};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_text::{EmSize, FontSize, RemSize, DEFAULT_REM_SIZE_PX};
 use core::cell::Cell;
 use core::ops::{Div, DivAssign, Mul, MulAssign, Neg};
+use indexmap::IndexSet;
 use thiserror::Error;
 
 #[cfg(feature = "serialize")]
@@ -808,7 +809,8 @@ pub fn vmax<T: ValNum>(value: T) -> Val {
     Val::VMax(value.val_num_f32())
 }
 
-static CALC_FUNCTIONS: RwLock<Vec<fn(&CalcContext) -> f32>> = RwLock::new(Vec::new());
+static CALC_FUNCTIONS: RwLock<IndexSet<fn(&CalcContext) -> f32, FixedHasher>> =
+    RwLock::new(IndexSet::with_hasher(FixedHasher));
 
 /// The id of a function that calculates a length, see [`Val::calc`].
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
@@ -824,24 +826,11 @@ impl CalcId {
     ///
     /// Panics if more than 65,536 different functions are registered.
     pub fn new(f: fn(&CalcContext) -> f32) -> Self {
-        let index = CALC_FUNCTIONS
-            .read()
-            .unwrap()
-            .iter()
-            .position(|g| core::ptr::fn_addr_eq(*g, f));
+        let index = CALC_FUNCTIONS.read().unwrap().get_index_of(&f);
         let index = match index {
             Some(index) => index,
-            None => {
-                let mut functions = CALC_FUNCTIONS.write().unwrap();
-                // Another thread may have added `f` since the read lock was released.
-                match functions.iter().position(|g| core::ptr::fn_addr_eq(*g, f)) {
-                    Some(index) => index,
-                    None => {
-                        functions.push(f);
-                        functions.len() - 1
-                    }
-                }
-            }
+            // Returns the existing index if another thread added `f` since the read lock was released.
+            None => CALC_FUNCTIONS.write().unwrap().insert_full(f).0,
         };
         Self(u16::try_from(index).expect("too many calc functions"))
     }
