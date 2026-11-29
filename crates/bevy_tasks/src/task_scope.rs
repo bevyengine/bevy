@@ -198,7 +198,7 @@ impl<R: TaskRunner> TaskWorker<'_, R> {
                 };
 
                 let guard = DropGuard::new((), |()| {
-                    mark_inflight_task_completed(self.queue, self.inflight_tasks)
+                    mark_inflight_task_completed(self.queue, self.inflight_tasks);
                 });
 
                 loop {
@@ -294,7 +294,7 @@ pub fn task_scope<TS, TP, W, R>(
             inflight_tasks.fetch_add(1, Ordering::Relaxed);
 
             let guard = DropGuard::new((), |()| {
-                mark_inflight_task_completed(&queue, &inflight_tasks)
+                mark_inflight_task_completed(&queue, &inflight_tasks);
             });
 
             // Spawn all workers but the first one, which is run locally.
