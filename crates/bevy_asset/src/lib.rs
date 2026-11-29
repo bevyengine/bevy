@@ -2586,6 +2586,318 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dropping_untyped_handle_while_loading_does_not_cancel_typed_load() {
+        let (mut app, dir) = create_app();
+
+        let (in_loader_sender, in_loader_receiver) = async_channel::bounded(1);
+        let (gate_sender, gate_receiver) = async_channel::bounded(1);
+        let (finished_sender, finished_receiver) = crossbeam_channel::bounded(2);
+
+        app.init_asset::<TestAsset>()
+            .register_asset_loader(GatedLoader {
+                in_loader_sender,
+                gate_receiver,
+                finished_sender: Some(finished_sender),
+            });
+
+        let path = Path::new("abc.ron");
+        dir.insert_asset_text(path, "blah");
+
+        let asset_server = app.world().resource::<AssetServer>().clone();
+
+        // Start loading untyped. This load will get blocked by the gate inside the loader.
+        let untyped = asset_server.load_builder().load_untyped(path);
+        assert!(asset_server.get_load_state(&untyped).unwrap().is_loading());
+        app.update();
+
+        // Wait until the loader is actively running (so the typed AssetInfo has been created).
+        in_loader_receiver.recv_blocking().unwrap();
+
+        // Now request a strong typed handle for the same path, then drop the untyped handle.
+        let typed = asset_server.load::<TestAsset>(path);
+        assert!(asset_server.get_load_state(&typed).unwrap().is_loading());
+
+        let untyped_id = untyped.id();
+        drop(untyped);
+        app.update();
+        assert!(asset_server.get_load_state(untyped_id).is_none());
+        assert!(asset_server.get_load_state(&typed).unwrap().is_loading());
+
+        // Unblock the loader and verify the typed asset still finishes loading.
+        gate_sender.send_blocking(()).unwrap();
+        let mut first_code = None;
+        run_app_until(&mut app, |world| {
+            if first_code.is_none()
+                && let Ok(code) = finished_receiver.try_recv()
+            {
+                assert_eq!(code, 1, "expected loader to finish, not be cancelled");
+                first_code = Some(code);
+            }
+            world
+                .resource::<Assets<TestAsset>>()
+                .get(&typed)
+                .map(|_| ())
+        });
+        assert!(asset_server.is_loaded_with_dependencies(&typed));
+    }
+
+    #[test]
+    fn dropping_untyped_handle_while_loading_cancels_load() {
+        let (mut app, dir) = create_app();
+
+        let (in_loader_sender, in_loader_receiver) = async_channel::bounded(1);
+        let (gate_sender, gate_receiver) = async_channel::bounded(1);
+        let (finished_sender, finished_receiver) = crossbeam_channel::bounded(1);
+
+        app.init_asset::<TestAsset>()
+            .register_asset_loader(GatedLoader {
+                in_loader_sender,
+                gate_receiver,
+                finished_sender: Some(finished_sender),
+            });
+
+        let path = Path::new("abc.ron");
+        dir.insert_asset_text(path, "blah");
+
+        let asset_server = app.world().resource::<AssetServer>().clone();
+
+        let untyped = asset_server.load_builder().load_untyped(path);
+        assert!(asset_server.get_load_state(&untyped).unwrap().is_loading());
+        app.update();
+
+        in_loader_receiver.recv_blocking().unwrap();
+
+        let untyped_id = untyped.id();
+        drop(untyped);
+        app.update();
+        assert!(asset_server.get_load_state(untyped_id).is_none());
+
+        gate_sender.send_blocking(()).unwrap();
+        let mut messages = vec![];
+        run_app_until(&mut app, |world| {
+            messages.extend(
+                world
+                    .resource::<Messages<AssetEvent<TestAsset>>>()
+                    .iter_current_update_messages(),
+            );
+            match finished_receiver.try_recv() {
+                Ok(999) => Some(()),
+                Ok(x) => panic!("only expected drop message, but got {x}"),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => panic!("cannot be disconnected"),
+            }
+        });
+        for message in messages {
+            match message {
+                AssetEvent::Unused { .. } => {}
+                message => panic!("No asset events are allowed: {message:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn dropping_untyped_and_typed_handles_while_loading_cancels_load() {
+        let (mut app, dir) = create_app();
+
+        let (in_loader_sender, in_loader_receiver) = async_channel::bounded(1);
+        let (gate_sender, gate_receiver) = async_channel::bounded(1);
+        let (finished_sender, finished_receiver) = crossbeam_channel::bounded(1);
+
+        app.init_asset::<TestAsset>()
+            .register_asset_loader(GatedLoader {
+                in_loader_sender,
+                gate_receiver,
+                finished_sender: Some(finished_sender),
+            });
+
+        let path = Path::new("abc.ron");
+        dir.insert_asset_text(path, "blah");
+
+        let asset_server = app.world().resource::<AssetServer>().clone();
+
+        let untyped = asset_server.load_builder().load_untyped(path);
+        app.update();
+        in_loader_receiver.recv_blocking().unwrap();
+
+        let typed = asset_server.load::<TestAsset>(path);
+        let untyped_id = untyped.id();
+        let typed_id = typed.id();
+
+        drop(untyped);
+        app.update();
+        assert!(asset_server.get_load_state(untyped_id).is_none());
+        assert!(asset_server.get_load_state(typed_id).unwrap().is_loading());
+
+        // Dropping the last remaining typed handle should cancel the load task.
+        drop(typed);
+        app.update();
+        assert!(asset_server.get_load_state(typed_id).is_none());
+
+        gate_sender.send_blocking(()).unwrap();
+        let mut messages = vec![];
+        run_app_until(&mut app, |world| {
+            messages.extend(
+                world
+                    .resource::<Messages<AssetEvent<TestAsset>>>()
+                    .iter_current_update_messages(),
+            );
+            match finished_receiver.try_recv() {
+                Ok(999) => Some(()),
+                Ok(x) => panic!("only expected drop message, but got {x}"),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => panic!("cannot be disconnected"),
+            }
+        });
+        for message in messages {
+            match message {
+                AssetEvent::Unused { .. } => {}
+                message => panic!("No asset events are allowed: {message:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn dropping_typed_handle_while_untyped_handle_alive_completes_load() {
+        let (mut app, dir) = create_app();
+
+        let (in_loader_sender, in_loader_receiver) = async_channel::bounded(1);
+        let (gate_sender, gate_receiver) = async_channel::bounded(1);
+        let (finished_sender, finished_receiver) = crossbeam_channel::bounded(2);
+
+        app.init_asset::<TestAsset>()
+            .register_asset_loader(GatedLoader {
+                in_loader_sender,
+                gate_receiver,
+                finished_sender: Some(finished_sender),
+            });
+
+        let path = Path::new("abc.ron");
+        dir.insert_asset_text(path, "blah");
+
+        let asset_server = app.world().resource::<AssetServer>().clone();
+
+        let untyped = asset_server.load_builder().load_untyped(path);
+        app.update();
+        in_loader_receiver.recv_blocking().unwrap();
+
+        let typed = asset_server.load::<TestAsset>(path);
+        let typed_id = typed.id();
+        drop(typed);
+        app.update();
+
+        // The untyped handle still keeps the load alive.
+        assert!(asset_server.get_load_state(&untyped).unwrap().is_loading());
+
+        gate_sender.send_blocking(()).unwrap();
+        let mut first_code = None;
+        run_app_until(&mut app, |world| {
+            if first_code.is_none()
+                && let Ok(code) = finished_receiver.try_recv()
+            {
+                assert_eq!(code, 1, "expected loader to finish, not be cancelled");
+                first_code = Some(code);
+            }
+            world
+                .resource::<Assets<LoadedUntypedAsset>>()
+                .get(&untyped)
+                .map(|_| ())
+        });
+        assert!(asset_server.is_loaded_with_dependencies(&untyped));
+        assert!(app
+            .world()
+            .resource::<Assets<TestAsset>>()
+            .get(typed_id)
+            .is_some());
+    }
+
+    #[test]
+    fn dropping_untyped_subasset_handle_while_loading_does_not_cancel_base_load() {
+        #[derive(TypePath)]
+        struct GatedLabeledLoader {
+            in_loader_sender: Sender<()>,
+            gate_receiver: Receiver<()>,
+            finished_sender: crossbeam_channel::Sender<u32>,
+        }
+
+        impl AssetLoader for GatedLabeledLoader {
+            type Asset = TestAsset;
+            type Error = std::io::Error;
+            type Settings = ();
+
+            async fn load(
+                &self,
+                _reader: &mut dyn Reader,
+                _settings: &Self::Settings,
+                load_context: &mut LoadContext<'_>,
+            ) -> Result<Self::Asset, Self::Error> {
+                let sender = self.finished_sender.clone();
+                let _on_drop = DropGuard::new((), move |()| {
+                    let _ = sender.send(999);
+                });
+
+                self.in_loader_sender.send_blocking(()).unwrap();
+                let _ = self.gate_receiver.recv().await;
+                yield_now().await;
+
+                load_context.add_labeled_asset("sub".to_string(), TestAsset);
+                self.finished_sender.send(1).unwrap();
+                Ok(TestAsset)
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["ron"]
+            }
+        }
+
+        let (mut app, dir) = create_app();
+
+        let (in_loader_sender, in_loader_receiver) = async_channel::bounded(1);
+        let (gate_sender, gate_receiver) = async_channel::bounded(1);
+        let (finished_sender, finished_receiver) = crossbeam_channel::bounded(2);
+
+        app.init_asset::<TestAsset>()
+            .register_asset_loader(GatedLabeledLoader {
+                in_loader_sender,
+                gate_receiver,
+                finished_sender,
+            });
+
+        let path = Path::new("abc.ron");
+        dir.insert_asset_text(path, "blah");
+
+        let asset_server = app.world().resource::<AssetServer>().clone();
+
+        // Start loading a labeled subasset untyped; this creates the base asset's info as Loading.
+        let untyped_sub = asset_server.load_builder().load_untyped("abc.ron#sub");
+        app.update();
+        in_loader_receiver.recv_blocking().unwrap();
+
+        // Request the base asset with a typed handle, then drop the untyped subasset handle.
+        let base = asset_server.load::<TestAsset>(path);
+        assert!(asset_server.get_load_state(&base).unwrap().is_loading());
+
+        let untyped_id = untyped_sub.id();
+        drop(untyped_sub);
+        app.update();
+        assert!(asset_server.get_load_state(untyped_id).is_none());
+        assert!(asset_server.get_load_state(&base).unwrap().is_loading());
+
+        // Unblock the loader and verify the base asset finishes loading.
+        gate_sender.send_blocking(()).unwrap();
+        let mut first_code = None;
+        run_app_until(&mut app, |world| {
+            if first_code.is_none()
+                && let Ok(code) = finished_receiver.try_recv()
+            {
+                assert_eq!(code, 1, "expected loader to finish, not be cancelled");
+                first_code = Some(code);
+            }
+            world.resource::<Assets<TestAsset>>().get(&base).map(|_| ())
+        });
+        assert!(asset_server.is_loaded_with_dependencies(&base));
+    }
+
     // Creates a basic app with the default asset source engineered to get back the asset event
     // sender.
     fn create_app_with_source_event_sender() -> (App, Dir, Sender<AssetSourceEvent>) {

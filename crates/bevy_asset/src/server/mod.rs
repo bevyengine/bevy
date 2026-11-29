@@ -417,7 +417,7 @@ impl AssetServer {
         let server = self.clone();
         let task = IoTaskPool::get().spawn(async move {
             if let Err(err) = server
-                .load_internal(Some(owned_handle), path, false, None)
+                .load_internal(LoadInput::Handle(owned_handle), path, false, None)
                 .await
             {
                 error!("{}", err);
@@ -435,7 +435,7 @@ impl AssetServer {
         };
         infos
             .pending_tasks
-            .insert((&handle).try_into().unwrap(), task);
+            .insert((&handle).try_into().unwrap(), Arc::new(task));
     }
 
     pub(crate) fn load_unknown_type_with_meta_transform<'a, G: Send + Sync + 'static>(
@@ -485,23 +485,26 @@ impl AssetServer {
         let task = IoTaskPool::get().spawn(async move {
             let path_clone = path.clone();
             match server
-                .load_internal(None, path, false, None)
+                .load_internal(LoadInput::Untyped(index), path, false, None)
                 .await
-                .map(|h| {
-                    h.expect("handle must be returned, since we didn't pass in an input handle")
-                }) {
-                Ok(handle) => server.send_asset_event(InternalAssetEvent::Loaded {
+            {
+                Ok(Some(handle)) => server.send_asset_event(InternalAssetEvent::Loaded {
                     index,
                     loaded_asset: LoadedAsset::new_with_dependencies(LoadedUntypedAsset { handle })
                         .into(),
                 }),
+                // Both the untyped handle and any underlying typed handle were dropped while
+                // loading, so there is nothing left to populate.
+                Ok(None) => {}
                 Err(err) => {
                     error!("{err}");
-                    server.send_asset_event(InternalAssetEvent::Failed {
-                        index,
-                        path: path_clone,
-                        error: err,
-                    });
+                    if server.read_infos().contains_key(index) {
+                        server.send_asset_event(InternalAssetEvent::Failed {
+                            index,
+                            path: path_clone,
+                            error: err,
+                        });
+                    }
                 }
             };
             drop(guard);
@@ -515,6 +518,18 @@ impl AssetServer {
                 self.write_infos()
             }
         };
+        let task = Arc::new(task);
+        // In single-threaded mode, `spawn` drives the task synchronously until it yields, so it
+        // may already have resolved the target asset and populated `kept_alive_handle` before
+        // `index` was inserted into `pending_tasks`. Share the task with the target asset now.
+        if !task.is_finished()
+            && let Some(target_index) = infos
+                .get(index)
+                .and_then(|info| info.kept_alive_handle.as_ref())
+                .and_then(|h| ErasedAssetIndex::try_from(h).ok())
+        {
+            infos.share_pending_task(target_index, task.clone());
+        }
         infos.pending_tasks.insert(index, task);
 
         handle
@@ -522,15 +537,16 @@ impl AssetServer {
 
     /// Performs an async asset load.
     ///
-    /// `input_handle` must only be [`Some`] if `should_load` was true when retrieving
-    /// `input_handle`. This is an optimization to avoid looking up `should_load` twice, but it
-    /// means you _must_ be sure a load is necessary when calling this function with [`Some`].
+    /// [`LoadInput::Handle`] must only be passed if `should_load` was true when retrieving
+    /// the handle. This is an optimization to avoid looking up `should_load` twice, but it
+    /// means you _must_ be sure a load is necessary when calling this function with
+    /// [`LoadInput::Handle`].
     ///
     /// Returns the handle of the asset if one was retrieved by this function. Otherwise, may return
     /// [`None`].
     async fn load_internal<'a>(
         &self,
-        input_handle: Option<UntypedHandle>,
+        input: LoadInput,
         path: AssetPath<'a>,
         force: bool,
         meta_transform: Option<MetaTransform>,
@@ -543,7 +559,7 @@ impl AssetServer {
             .inspect_err(|e| {
                 // if there was an input handle, a "load" operation has already started, so we must produce a "failure" event, if
                 // we cannot find the meta and loader
-                if let Some(handle) = &input_handle {
+                if let LoadInput::Handle(handle) = &input {
                     self.send_asset_event(InternalAssetEvent::Failed {
                         index: handle.try_into().unwrap(),
                         path: path.clone_owned(),
@@ -556,16 +572,16 @@ impl AssetServer {
         // for the meta_transform), or they couldn't create the input_handle and had to pass in the
         // meta_transform directly. Assert that at most one is Some. If this is wrong, we likely
         // need to rethink the logic here.
-        assert!(input_handle.is_none() || meta_transform.is_none());
-        if let Some(input_handle) = input_handle.as_ref() {
+        assert!(!matches!(input, LoadInput::Handle(_)) || meta_transform.is_none());
+        if let LoadInput::Handle(input_handle) = &input {
             let index = match input_handle.id() {
                 UntypedAssetId::Uuid { .. } => unreachable!("we never load a UUID handle"),
                 UntypedAssetId::Index { type_id, index } => ErasedAssetIndex::new(index, type_id),
             };
             // Lookup the meta_transform in the AssetInfos.
             let infos = self.read_infos();
-            // Unwrap is safe because we are holding the `input_handle`, and we only pass Some for
-            // `input_handle` if we just allocated the handle or are reloading an existing asset.
+            // Unwrap is safe because we are holding the `input_handle`, and we only pass Handle for
+            // `input` if we just allocated the handle or are reloading an existing asset.
             let info = infos.get(index).unwrap();
             if let Some(meta_transform) = info.meta_transform.as_ref() {
                 (*meta_transform)(&mut *meta);
@@ -575,104 +591,152 @@ impl AssetServer {
             (*meta_transform)(&mut *meta);
         }
 
-        let asset_id: Option<ErasedAssetIndex>; // The asset ID of the asset we are trying to load.
-        let fetched_handle; // The handle if one was looked up/created.
-        let should_load; // Whether we need to load the asset.
-        if let Some(input_handle) = input_handle {
-            // This must have been created with `get_or_create_path_handle_internal` at some point,
-            // which only produces Strong variant handles, so this is safe.
-            asset_id = Some((&input_handle).try_into().unwrap());
-            // In this case, we intentionally drop the input handle so we can cancel loading the
-            // asset if the handle gets dropped (externally) before it finishes loading.
-            fetched_handle = None;
-            // The handle was passed in, so the "should_load" check was already done.
-            should_load = true;
-        } else {
-            // TODO: multiple asset loads for the same path can happen at the same time (rather than
-            // "early out-ing" in the "normal" case). This would be resolved by a universal asset
-            // id, as we would not need to resolve the asset type to generate the ID. See this
-            // issue: https://github.com/bevyengine/bevy/issues/10549
+        let untyped_index = match &input {
+            LoadInput::Untyped(index) => Some(*index),
+            LoadInput::Handle(_) | LoadInput::None => None,
+        };
 
-            let mut infos = self.write_infos();
-            let result = infos.get_or_create_path_handle_internal(
-                path.clone(),
-                path.label().is_none().then(|| loader.asset_type_id()),
-                HandleLoadingMode::Request,
-                meta_transform,
-            );
-            match unwrap_with_context(
-                result,
-                loader.asset_type_id(),
-                Some(loader.asset_type_name()),
-            ) {
-                // We couldn't figure out the correct handle without its type ID (which can only
-                // happen if we are loading a subasset).
-                None => {
-                    // We don't know the expected type since the subasset may have a different type
-                    // than the "root" asset (which is the type the loader will load).
-                    asset_id = None;
-                    fetched_handle = None;
-                    // If we couldn't find an appropriate handle, then the asset certainly needs to
-                    // be loaded.
-                    should_load = true;
+        // Resolve the target asset handle(s) and, for `load_untyped`, share this pending task with
+        // the underlying target asset so dropping the untyped handle alone does not cancel a load
+        // that a strong typed handle still depends on.
+        let (asset_id, fetched_handle, base_asset_id, _base_handle, base_path) = {
+            let asset_id: Option<ErasedAssetIndex>; // The asset ID of the asset we are trying to load.
+            let mut fetched_handle; // The handle if one was looked up/created.
+            let should_load; // Whether we need to load the asset.
+
+            let mut infos_guard = None;
+            if let LoadInput::Handle(input_handle) = input {
+                // This must have been created with `get_or_create_path_handle_internal` at some point,
+                // which only produces Strong variant handles, so this is safe.
+                asset_id = Some((&input_handle).try_into().unwrap());
+                // In this case, we intentionally drop the input handle so we can cancel loading the
+                // asset if the handle gets dropped (externally) before it finishes loading.
+                fetched_handle = None;
+                // The handle was passed in, so the "should_load" check was already done.
+                should_load = true;
+            } else {
+                // TODO: multiple asset loads for the same path can happen at the same time (rather than
+                // "early out-ing" in the "normal" case). This would be resolved by a universal asset
+                // id, as we would not need to resolve the asset type to generate the ID. See this
+                // issue: https://github.com/bevyengine/bevy/issues/10549
+
+                let mut infos = self.write_infos();
+                if let Some(untyped_index) = untyped_index
+                    && !infos.contains_key(untyped_index)
+                {
+                    // The `Handle<LoadedUntypedAsset>` was already dropped while reading meta/loader.
+                    return Ok(None);
                 }
-                Some((handle, result_should_load)) => {
-                    // `get_or_create_path_handle_internal` always returns Strong variant, so this
-                    // is safe.
-                    asset_id = Some((&handle).try_into().unwrap());
-                    fetched_handle = Some(handle);
-                    should_load = result_should_load;
-                }
-            }
-        }
-        // Verify that the expected type matches the loader's type.
-        if let Some(asset_type_id) = asset_id.map(|id| id.type_id) {
-            // If we are loading a subasset, then the subasset's type almost certainly doesn't match
-            // the loader's type - and that's ok.
-            if path.label().is_none() && asset_type_id != loader.asset_type_id() {
-                error!(
-                    "Expected {:?}, got {:?}",
-                    asset_type_id,
-                    loader.asset_type_id()
+                let result = infos.get_or_create_path_handle_internal(
+                    path.clone(),
+                    path.label().is_none().then(|| loader.asset_type_id()),
+                    HandleLoadingMode::Request,
+                    meta_transform,
                 );
-                return Err(Box::new(RequestedHandleTypeMismatchError {
-                    path: path.into_owned(),
-                    requested: asset_type_id,
-                    actual_asset_name: loader.asset_type_name(),
-                    loader_name: loader.type_path(),
-                })
-                .into());
-            }
-        }
-        // Bail out earlier if we don't need to load the asset.
-        if !should_load && !force {
-            return Ok(fetched_handle);
-        }
-
-        // We don't actually need to use _base_handle, but we do need to keep the handle alive.
-        // Dropping it would cancel the load of the base asset, which would make the load of this
-        // subasset never complete.
-        let (base_asset_id, _base_handle, base_path) = if path.label().is_some() {
-            let mut infos = self.write_infos();
-            let base_path = path.without_label().into_owned();
-            let base_handle = infos
-                .get_or_create_path_handle_erased(
-                    base_path.clone(),
+                match unwrap_with_context(
+                    result,
                     loader.asset_type_id(),
                     Some(loader.asset_type_name()),
-                    HandleLoadingMode::Force,
-                    None,
+                ) {
+                    // We couldn't figure out the correct handle without its type ID (which can only
+                    // happen if we are loading a subasset).
+                    None => {
+                        // We don't know the expected type since the subasset may have a different type
+                        // than the "root" asset (which is the type the loader will load).
+                        asset_id = None;
+                        fetched_handle = None;
+                        // If we couldn't find an appropriate handle, then the asset certainly needs to
+                        // be loaded.
+                        should_load = true;
+                    }
+                    Some((handle, result_should_load)) => {
+                        // `get_or_create_path_handle_internal` always returns Strong variant, so this
+                        // is safe.
+                        asset_id = Some((&handle).try_into().unwrap());
+                        fetched_handle = Some(handle);
+                        should_load = result_should_load;
+                    }
+                }
+                infos_guard = Some(infos);
+            }
+
+            // Verify that the expected type matches the loader's type.
+            if let Some(asset_type_id) = asset_id.map(|id| id.type_id) {
+                // If we are loading a subasset, then the subasset's type almost certainly doesn't match
+                // the loader's type - and that's ok.
+                if path.label().is_none() && asset_type_id != loader.asset_type_id() {
+                    error!(
+                        "Expected {:?}, got {:?}",
+                        asset_type_id,
+                        loader.asset_type_id()
+                    );
+                    return Err(Box::new(RequestedHandleTypeMismatchError {
+                        path: path.into_owned(),
+                        requested: asset_type_id,
+                        actual_asset_name: loader.asset_type_name(),
+                        loader_name: loader.type_path(),
+                    })
+                    .into());
+                }
+            }
+            // Bail out earlier if we don't need to load the asset.
+            if !should_load && !force {
+                return Ok(fetched_handle);
+            }
+
+            // We don't actually need to use _base_handle, but we do need to keep the handle alive.
+            // Dropping it would cancel the load of the base asset, which would make the load of this
+            // subasset never complete.
+            let (base_asset_id, mut base_handle, base_path) = if path.label().is_some() {
+                let infos = infos_guard.get_or_insert_with(|| self.write_infos());
+                let base_path = path.without_label().into_owned();
+                let base_handle = infos
+                    .get_or_create_path_handle_erased(
+                        base_path.clone(),
+                        loader.asset_type_id(),
+                        Some(loader.asset_type_name()),
+                        HandleLoadingMode::Force,
+                        None,
+                    )
+                    .0;
+                (
+                    // `get_or_create_path_handle_erased` always returns Strong variant, so this is
+                    // safe.
+                    (&base_handle).try_into().unwrap(),
+                    Some(base_handle),
+                    base_path,
                 )
-                .0;
+            } else {
+                (asset_id.unwrap(), None, path.clone())
+            };
+
+            if let Some(untyped_index) = untyped_index {
+                let infos = infos_guard.get_or_insert_with(|| self.write_infos());
+                // Move the strong handle out of this task and onto the `LoadedUntypedAsset`'s
+                // `AssetInfo`. Holding it inside the task while sharing the task with
+                // `pending_tasks[target_index]` would create a reference cycle that prevents
+                // cancellation when the untyped handle is dropped.
+                let kept_handle = fetched_handle
+                    .take()
+                    .or_else(|| base_handle.take())
+                    .expect("untyped load always creates either a target handle or a base handle");
+                let target_index = (&kept_handle).try_into().unwrap();
+                infos
+                    .get_mut(untyped_index)
+                    .expect("untyped_index was verified to exist under the same lock")
+                    .kept_alive_handle = Some(kept_handle);
+                if let Some(task) = infos.pending_tasks.get(&untyped_index).cloned() {
+                    infos.share_pending_task(target_index, task);
+                }
+            }
+
             (
-                // `get_or_create_path_handle_erased` always returns Strong variant, so this is
-                // safe.
-                (&base_handle).try_into().unwrap(),
-                Some(base_handle),
+                asset_id,
+                fetched_handle,
+                base_asset_id,
+                base_handle,
                 base_path,
             )
-        } else {
-            (asset_id.unwrap(), None, path.clone())
         };
 
         match self
@@ -738,8 +802,15 @@ impl AssetServer {
                             return Err(error);
                         }
                     }
-                } else {
+                } else if fetched_handle.is_some() {
                     fetched_handle
+                } else if untyped_index.is_some() {
+                    // For `LoadInput::Untyped`, `fetched_handle` was moved into
+                    // `AssetInfo::kept_alive_handle` to avoid a reference cycle. Upgrade the weak
+                    // handle now; `None` means both the untyped and typed handles were dropped.
+                    self.read_infos().get_index_handle(base_asset_id)
+                } else {
+                    None
                 };
 
                 self.send_asset_event(InternalAssetEvent::Loaded {
@@ -778,7 +849,9 @@ impl AssetServer {
                 let requests = server
                     .read_infos()
                     .get_path_handles(&path)
-                    .map(|handle| server.load_internal(Some(handle), path.clone(), true, None))
+                    .map(|handle| {
+                        server.load_internal(LoadInput::Handle(handle), path.clone(), true, None)
+                    })
                     .collect::<Vec<_>>();
 
                 for result in requests {
@@ -800,7 +873,10 @@ impl AssetServer {
                 // map from asset index to loader).
                 if !reloaded && server.read_infos().should_reload(&path) {
                     server.write_infos().stats.started_load_tasks += 1;
-                    match server.load_internal(None, path.clone(), true, None).await {
+                    match server
+                        .load_internal(LoadInput::None, path.clone(), true, None)
+                        .await
+                    {
                         Ok(_) => reloaded = true,
                         Err(err) => error!("{}", err),
                     }
@@ -919,7 +995,7 @@ impl AssetServer {
                 self.write_infos()
             }
         };
-        infos.pending_tasks.insert(index, task);
+        infos.pending_tasks.insert(index, Arc::new(task));
 
         handle.typed_debug_checked()
     }
@@ -1868,7 +1944,7 @@ impl<'a> LoadBuilder<'a> {
         self.asset_server.write_infos().stats.started_load_tasks += 1;
 
         self.asset_server
-            .load_internal(None, path, false, self.meta_transform)
+            .load_internal(LoadInput::None, path, false, self.meta_transform)
             .await
             .map(|h| h.expect("handle must be returned, since we didn't pass in an input handle"))
     }
@@ -2097,6 +2173,17 @@ fn validate_path(
     }
 
     Ok(())
+}
+
+/// Identifies how an [`AssetServer::load_internal`] call was initiated.
+enum LoadInput {
+    /// A typed (or type-erased) load with a pre-allocated handle.
+    Handle(UntypedHandle),
+    /// An untyped load (`load_untyped`) whose pending task is initially tracked under the
+    /// [`LoadedUntypedAsset`]'s index until the target asset's index is resolved.
+    Untyped(ErasedAssetIndex),
+    /// An async or reload call without a pre-allocated handle.
+    None,
 }
 
 /// Internal events for asset load results

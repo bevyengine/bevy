@@ -45,6 +45,10 @@ pub(crate) struct AssetInfo {
     /// The number of handle drops to skip for this asset.
     /// See usage (and comments) in `get_or_create_path_handle` for context.
     handle_drops_to_skip: usize,
+    /// A strong handle kept alive while this asset is loading. Used by `load_untyped` to keep the
+    /// underlying target asset alive without holding a strong handle inside the pending load task
+    /// (which would form a reference cycle once the task is shared with the target asset).
+    pub(crate) kept_alive_handle: Option<UntypedHandle>,
     /// List of tasks waiting for this asset to complete loading
     pub(crate) waiting_tasks: Vec<Waker>,
 }
@@ -80,6 +84,7 @@ impl core::fmt::Debug for AssetInfo {
             )
             .field("loader_dependencies", &self.loader_dependencies)
             .field("handle_drops_to_skip", &self.handle_drops_to_skip)
+            .field("kept_alive_handle", &self.kept_alive_handle)
             .field("waiting_tasks", &self.waiting_tasks)
             .finish()
     }
@@ -106,6 +111,7 @@ impl AssetInfo {
             dependents_waiting_on_load: HashSet::default(),
             dependents_waiting_on_recursive_dep_load: HashSet::default(),
             handle_drops_to_skip: 0,
+            kept_alive_handle: None,
             waiting_tasks: Vec::new(),
         }
     }
@@ -135,7 +141,7 @@ pub(crate) struct AssetInfos {
     pub(crate) dependency_loaded_event_sender: TypeIdHashMap<fn(&mut World, AssetIndex)>,
     pub(crate) dependency_failed_event_sender:
         TypeIdHashMap<fn(&mut World, AssetIndex, AssetPath<'static>, AssetLoadError)>,
-    pub(crate) pending_tasks: HashMap<ErasedAssetIndex, Task<()>>,
+    pub(crate) pending_tasks: HashMap<ErasedAssetIndex, Arc<Task<()>>>,
     /// The stats that have collected during usage of the asset server.
     pub(crate) stats: AssetServerStats,
 }
@@ -428,6 +434,24 @@ impl AssetInfos {
         }
     }
 
+    /// Associates an existing pending task with `target_index` unless `target_index` already has
+    /// an unfinished pending task.
+    pub(crate) fn share_pending_task(
+        &mut self,
+        target_index: ErasedAssetIndex,
+        task: Arc<Task<()>>,
+    ) {
+        match self.pending_tasks.entry(target_index) {
+            Entry::Occupied(mut entry) if entry.get().is_finished() => {
+                entry.insert(task);
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(task);
+            }
+            Entry::Occupied(_) => {}
+        }
+    }
+
     /// Returns `true` if the asset should be removed from the collection.
     pub(crate) fn process_handle_drop(&mut self, index: ErasedAssetIndex) -> bool {
         Self::process_handle_drop_internal(
@@ -568,6 +592,7 @@ impl AssetInfos {
             let info = self
                 .get_mut(loaded_asset_index)
                 .expect("Asset info should always exist at this point");
+            info.kept_alive_handle = None;
             info.loading_dependencies = loading_deps;
             info.failed_dependencies = failed_deps;
             info.loading_rec_dependencies = loading_rec_deps;
@@ -698,6 +723,7 @@ impl AssetInfos {
                 // The asset was already dropped.
                 return;
             };
+            info.kept_alive_handle = None;
             info.load_state = LoadState::Failed(error.clone());
             info.dep_load_state = DependencyLoadState::Failed(error.clone());
             info.rec_dep_load_state = RecursiveDependencyLoadState::Failed(error.clone());
@@ -760,7 +786,7 @@ impl AssetInfos {
         path_to_id: &mut HashMap<AssetPath<'static>, TypeIdHashMap<AssetIndex>>,
         loader_dependents: &mut HashMap<AssetPath<'static>, HashSet<AssetPath<'static>>>,
         living_labeled_assets: &mut HashMap<AssetPath<'static>, HashSet<Box<str>>>,
-        pending_tasks: &mut HashMap<ErasedAssetIndex, Task<()>>,
+        pending_tasks: &mut HashMap<ErasedAssetIndex, Arc<Task<()>>>,
         watching_for_changes: bool,
         index: ErasedAssetIndex,
     ) -> bool {
@@ -779,7 +805,31 @@ impl AssetInfos {
 
         let type_id = entry.key().type_id;
 
-        let info = entry.remove();
+        let mut info = entry.remove();
+        if let Some(kept_alive_handle) = info.kept_alive_handle.take() {
+            let target_index = ErasedAssetIndex::try_from(&kept_alive_handle).ok();
+            // Drop the strong handle first so `weak_handle.strong_count()` reflects whether any
+            // external handle still keeps the target asset alive.
+            drop(kept_alive_handle);
+            if let Some(target_index) = target_index
+                && let Some(target_info) = infos.get_mut(&target_index)
+                && target_info.weak_handle.strong_count() == 0
+                && target_info.load_state.is_loading()
+            {
+                // No external handle keeps the target asset alive, so cancel its pending load task
+                // immediately rather than waiting for the target asset's `track_assets` system
+                // (which may have already run this frame). Reset its load state to `NotLoaded` so
+                // a subsequent load that revives this entry before `track_assets` runs will start
+                // a fresh load task.
+                pending_tasks.remove(&target_index);
+                target_info.load_state = LoadState::NotLoaded;
+                target_info.dep_load_state = DependencyLoadState::NotLoaded;
+                target_info.rec_dep_load_state = RecursiveDependencyLoadState::NotLoaded;
+                for waker in target_info.waiting_tasks.drain(..) {
+                    waker.wake();
+                }
+            }
+        }
         let Some(path) = &info.path else {
             return true;
         };
