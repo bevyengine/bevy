@@ -42,7 +42,7 @@ use derive_more::derive::From;
 #[require(Transform, SyncToRenderWorld)]
 pub struct RaytracingMesh3d(pub Handle<Mesh>);
 
-/// A material component used for raytracing.
+/// A material component used for raytracing, overriding [`MeshMaterial3d`].
 ///
 /// This component has two uses:
 /// 1. If using [`MeshMaterial3d<StandardMaterial>`], this component lets you specify a second material
