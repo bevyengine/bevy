@@ -105,7 +105,6 @@ fn root() -> impl Scene {
                     SearchStatus
                     --
                     @item_list(ITEMS)
-                    SearchResults
                 ]
             ]
         ]
@@ -132,15 +131,23 @@ fn item_list(items: &[&str]) -> impl Scene {
                 @caption("Item List")
             ]
             --
-            @subpane_body() Children [
-                @FeathersListView {
-                    @rows: { Box::new(item_rows(items)) as Box<dyn SceneList> }
-                }
-                Node {
-                    height: px(240),
-                }
+            @subpane_body()
+            SearchResults
+            Children [
+                @item_list_content(items)
             ]
         ]
+    }
+}
+
+fn item_list_content(items: &[&str]) -> impl Scene {
+    bsn! {
+        @FeathersListView {
+            @rows: { Box::new(item_rows(items)) as Box<dyn SceneList> }
+        }
+        Node {
+            height: px(240),
+        }
     }
 }
 
@@ -173,9 +180,10 @@ fn search_inventory(
         format!("{} / {} items", items.len(), ITEMS.len())
     };
 
-    // Keep the input and its focus, but reset the result list and its scroll position.
+    // Keep the input, its focus, and the subpane header,
+    // but reset the result list and its scroll position.
     commands
         .entity(*results)
         .despawn_related::<Children>()
-        .apply_scene(item_list(&items));
+        .apply_scene(item_list_content(&items));
 }
