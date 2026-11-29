@@ -2,10 +2,7 @@ name: Conflict labels
 
 on:
   schedule:
-    - cron: '5 4 * * *'
-  push:
-  pull_request_target:
-    types: [synchronize]
+    - cron: '5 4/12 * * *'
 
 jobs:
   run-script:
