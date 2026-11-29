@@ -13,8 +13,7 @@ use bevy_ecs::{
 use bevy_image::{Image, TextureAtlasLayout};
 use bevy_math::{vec2, FloatOrd};
 use bevy_mesh::{
-    mark_2d_meshes_as_changed_if_their_assets_changed, Mesh, Mesh2d, MeshBuilder,
-    MeshCompressionArgs, Meshable,
+    mark_2d_meshes_as_changed_if_their_assets_changed, Mesh, Mesh2d, MeshBuilder, Meshable,
 };
 use bevy_shape::Rectangle;
 
@@ -66,12 +65,13 @@ fn add_mesh(
 ) {
     let quad = quad.get_or_insert_with(|| {
         meshes.add({
-            let mesh = Rectangle::from_size(vec2(1.0, 1.0))
+            // Not compressed: this single 4-vertex quad is shared by every sprite, so
+            // compression saves almost nothing, and compressed UVs have rendered every
+            // sprite as one texel on Adreno with WebGL2 (ANGLE, OpenGL ES).
+            Rectangle::from_size(vec2(1.0, 1.0))
                 .mesh()
                 .build()
-                .with_removed_attribute(Mesh::ATTRIBUTE_NORMAL);
-            mesh.compressed_mesh(&MeshCompressionArgs::regular())
-                .unwrap()
+                .with_removed_attribute(Mesh::ATTRIBUTE_NORMAL)
         })
     });
     for entity in sprites {
