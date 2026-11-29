@@ -62,6 +62,7 @@ use syn::{parse_macro_input, DeriveInput};
 /// | `Children []`                              | Spawns each entry as a child of this entity, see **Scene Lists** below for details                             |
 /// | `ChildOf(entity)`                          | Makes **this** entity a child of `entity`, accepts an [`Entity`] or a `#Name` reference ([`EntityTemplate`])   |
 /// | `MyRel []`                                 | Like [`Children`], but uses any [`RelationshipTarget`] component                                               |
+/// | `asset_value(val)`                         | Constructs an `Asset` value (e.g. a custom material) via [`HandleTemplate`]                                   |
 ///
 /// ### Scene Lists
 ///
