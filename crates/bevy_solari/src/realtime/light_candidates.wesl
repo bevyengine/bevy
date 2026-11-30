@@ -30,8 +30,7 @@ struct LightCandidate {
     resolved_light_sample: ResolvedLightSample,
 }
 
-/// A directional light candidate, picked uniformly (directional lights come first in light_sources).
-/// Only call this when `split.directional > 0`.
+/// A directional light candidate, picked uniformly. Only call this when `split.directional > 0`.
 fn generate_directional_light_candidate(split: LightCandidateSplit, rng: ptr<function, u32>) -> LightCandidate {
     let light_id = rand_range_u(directional_light_count, rng);
     var sample = generate_directional_light_sample(light_id, rng);
