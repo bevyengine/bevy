@@ -98,6 +98,8 @@ pub struct ExtractedWindow {
     pub size_changed: bool,
     pub present_mode_changed: bool,
     pub alpha_mode: CompositeAlphaMode,
+    /// Whether the window has [`Window::transparent`] set.
+    pub transparent: bool,
     /// The window's requested [`DisplayTarget`].
     pub display_target: DisplayTarget,
     /// Whether [`DisplayTarget::hdr`] or [`DisplayTarget::color_space_override`]
@@ -193,6 +195,7 @@ fn extract_windows(
                     swap_chain_texture_view_format: None,
                     present_mode_changed: false,
                     alpha_mode: window.composite_alpha_mode,
+                    transparent: window.transparent,
                     display_target,
                     color_space_request_changed: false,
                     resolved_color_space: None,
@@ -618,7 +621,7 @@ fn first_format_in(
     let any = caps
         .format_capabilities
         .iter()
-        .filter(|fc| fc.color_spaces.contains(flag) && !fc.format.is_srgb())
+        .filter(|fc| fc.color_spaces.contains(flag) && !fc.format.has_srgb_suffix())
         .map(|fc| fc.format);
     preferred.chain(any).next()
 }
@@ -812,6 +815,14 @@ pub fn create_surfaces(
                     .expect("Failed to create wgpu surface")
             };
             let caps = surface.get_capabilities(&render_adapter);
+            if window.transparent && caps.alpha_modes == [wgpu::CompositeAlphaMode::Opaque] {
+                warn!(
+                    "Window {entity} has `transparent: true`, but its surface only supports \
+                    opaque presentation, so it will not be transparent. With the Vulkan \
+                    backend on Windows, set `WgpuSettings::vulkan_swapchain_kind` to \
+                    `VulkanSwapchainKind::DxgiFromVisual`."
+                );
+            }
             let present_mode = present_mode(&window, &caps);
             let negotiated = negotiate_surface_format(&caps, &window.display_target);
             let supported_color_spaces = supported_color_spaces(&caps);

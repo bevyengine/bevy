@@ -458,6 +458,7 @@ pub fn stbn_placeholder() -> Image {
             sample_count: 1,
             usage: TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         },
         sampler: ImageSampler::Default,
         texture_view_descriptor: None,
@@ -485,6 +486,7 @@ pub fn area_light_luts_placeholder() -> Image {
             sample_count: 1,
             usage: TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         },
         sampler: ImageSampler::Default,
         texture_view_descriptor: Some(TextureViewDescriptor {
