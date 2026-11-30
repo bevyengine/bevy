@@ -4925,6 +4925,18 @@ category = "Dev tools"
 wasm = true
 
 [[example]]
+name = "custom_inspector_panel"
+path = "examples/inspector/custom_inspector_panel.rs"
+doc-scrape-examples = true
+required-features = ["inspector"]
+
+[package.metadata.example.custom_inspector_panel]
+name = "Custom Inspector Panel"
+description = "Adds an app's own panel to the inspector overlay with one call"
+category = "Dev tools"
+wasm = false
+
+[[example]]
 name = "local_inspector"
 path = "examples/inspector/local_inspector.rs"
 doc-scrape-examples = true

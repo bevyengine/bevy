@@ -10,20 +10,27 @@
 //! app, and the pointer reaches the app or picks for the inspector there, depending on the
 //! [`InspectorMode`]. Tabs can be dragged between groups or to the edge of one, and a draggable
 //! toolbar switches the mode.
+//!
+//! The overlay shows the panels in [`InspectorPanels`]. The inspector registers its own panels
+//! there, and an app or another crate adds one with
+//! [`register_inspector_panel`](InspectorPanelAppExt::register_inspector_panel). A panel
+//! registered while the overlay exists is added as the last tab of the group that holds the
+//! panels with the same [`InspectorPanelPlacement`], or in a new group if there is none. A panel
+//! registered again has its open tab rebuilt with the new title and content.
 
 use bevy_app::{App, Plugin, PostUpdate, PreUpdate, Update};
 use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
-    change_detection::DetectChangesMut,
+    change_detection::{DetectChanges, DetectChangesMut, Ref},
     component::Component,
     entity::Entity,
     event::EntityEvent,
     hierarchy::Children,
     name::Name,
     observer::On,
-    query::{Added, Changed, Has, With},
+    query::{Changed, Has, With},
     resource::Resource,
-    schedule::IntoScheduleConfigs,
+    schedule::{common_conditions::resource_changed, IntoScheduleConfigs},
     system::{Commands, Query, Res, ResMut},
     template::template,
 };
@@ -45,8 +52,9 @@ use bevy_ui::{
     FlexDirection, GlobalZIndex, Node, PositionType, UiRect,
 };
 use bevy_ui_widgets::{
-    dock_self_update, Activate, Dialog, DialogDragHandle, DockEdge, DockError, DockNodeBinding,
-    DockPanelContent, DockPanelTitle, DockSystems, DockTree, DragOverlayRoot, SplitPane, TabList,
+    dock_self_update, Activate, Dialog, DialogDragHandle, DockEdge, DockError, DockLeaf, DockNode,
+    DockNodeBinding, DockNodeId, DockPanelContent, DockPanelTitle, DockSystems, DockTree,
+    DragOverlayRoot, SplitPane, TabList,
 };
 use bevy_window::SystemCursorIcon;
 
@@ -87,6 +95,12 @@ impl Plugin for InspectorOverlayPlugin {
             .add_systems(Update, sync_mode_toggles)
             .add_systems(
                 PostUpdate,
+                add_registered_panels
+                    .run_if(resource_changed::<InspectorPanels>)
+                    .before(DockSystems::Structure),
+            )
+            .add_systems(
+                PostUpdate,
                 (build_overlay_panels, see_through_empty_groups).in_set(DockSystems::Panels),
             );
         app.world_mut()
@@ -107,61 +121,174 @@ pub struct InspectorOverlay;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct OverlayDock;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InspectorPanel {
-    Entities,
-    Resources,
-    Details,
+/// The group of the overlay dock a panel joins when the dock is first built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum InspectorPanelPlacement {
+    /// The group left of the app.
+    Left,
+    /// The group right of the app.
+    Right,
+    /// A group below the app, created only when a panel is placed there.
+    Bottom,
+}
+
+impl InspectorPanelPlacement {
+    fn share_of_center(self) -> f32 {
+        match self {
+            InspectorPanelPlacement::Left | InspectorPanelPlacement::Bottom => 1.0 / 3.0,
+            InspectorPanelPlacement::Right => 1.3 / 3.0,
+        }
+    }
+}
+
+/// A panel the inspector overlay shows as a dock tab.
+pub struct InspectorPanel {
+    title: String,
+    placement: InspectorPanelPlacement,
+    scene: Box<dyn Fn() -> Box<dyn Scene> + Send + Sync>,
 }
 
 impl InspectorPanel {
-    pub(crate) const fn key(self) -> &'static str {
-        match self {
-            InspectorPanel::Entities => "inspector.entities",
-            InspectorPanel::Resources => "inspector.resources",
-            InspectorPanel::Details => "inspector.details",
+    /// Creates a panel whose content is built by `scene` each time its tab is built.
+    pub fn new<S: Scene>(
+        title: impl Into<String>,
+        placement: InspectorPanelPlacement,
+        scene: impl Fn() -> S + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            placement,
+            scene: Box::new(move || -> Box<dyn Scene> { Box::new(scene()) }),
         }
     }
 
-    fn from_key(key: &str) -> Option<Self> {
-        [
-            InspectorPanel::Entities,
-            InspectorPanel::Resources,
-            InspectorPanel::Details,
-        ]
-        .into_iter()
-        .find(|panel| panel.key() == key)
+    /// The title shown on the panel's tab.
+    pub fn title(&self) -> &str {
+        &self.title
     }
 
-    const fn title(self) -> &'static str {
-        match self {
-            InspectorPanel::Entities => "Entities",
-            InspectorPanel::Resources => "Resources",
-            InspectorPanel::Details => "Details",
-        }
+    /// The group the panel joins when the overlay dock is built.
+    pub fn placement(&self) -> InspectorPanelPlacement {
+        self.placement
     }
 
-    fn content(self) -> Box<dyn Scene> {
-        match self {
-            InspectorPanel::Entities => Box::new(bsn! {
-                Children [
-                    @entity_tree_body()
-                    Node { flex_grow: 1.0, min_width: px(0) }
-                ]
-            }),
-            InspectorPanel::Resources => Box::new(bsn! {
-                Children [
-                    @resource_list_body()
-                    Node { flex_grow: 1.0, min_width: px(0) }
-                ]
-            }),
-            InspectorPanel::Details => Box::new(bsn! {
-                Children [
-                    @details_body()
-                    Node { flex_grow: 1.0, min_width: px(0) }
-                ]
+    /// Builds the panel's content, which is spawned as the only child of the tab's content.
+    pub fn scene(&self) -> Box<dyn Scene> {
+        (self.scene)()
+    }
+}
+
+struct RegisteredPanel {
+    key: String,
+    panel: InspectorPanel,
+    revision: u64,
+}
+
+/// The panels of the inspector overlay by dock panel key, in registration order.
+///
+/// The inspector's own panels come first, and registration order is the order of tabs in a group.
+#[derive(Resource)]
+pub struct InspectorPanels {
+    panels: Vec<RegisteredPanel>,
+    next_revision: u64,
+}
+
+impl Default for InspectorPanels {
+    fn default() -> Self {
+        let mut panels = Self {
+            panels: Vec::new(),
+            next_revision: 0,
+        };
+        panels
+            .register(
+                Self::ENTITIES,
+                InspectorPanel::new("Entities", InspectorPanelPlacement::Left, entity_tree_body),
+            )
+            .register(
+                Self::RESOURCES,
+                InspectorPanel::new(
+                    "Resources",
+                    InspectorPanelPlacement::Left,
+                    resource_list_body,
+                ),
+            )
+            .register(
+                Self::DETAILS,
+                InspectorPanel::new("Details", InspectorPanelPlacement::Right, details_body),
+            );
+        panels
+    }
+}
+
+impl InspectorPanels {
+    /// The key of the entity tree panel.
+    pub const ENTITIES: &'static str = "inspector.entities";
+    /// The key of the resource list panel.
+    pub const RESOURCES: &'static str = "inspector.resources";
+    /// The key of the details panel.
+    pub const DETAILS: &'static str = "inspector.details";
+
+    /// Registers a panel under `key`. A panel registered again replaces its title and content in
+    /// open tabs, which stay where they are when the placement changes.
+    pub fn register(&mut self, key: impl Into<String>, panel: InspectorPanel) -> &mut Self {
+        let key = key.into();
+        let revision = self.next_revision;
+        self.next_revision += 1;
+        match self
+            .panels
+            .iter_mut()
+            .find(|registered| registered.key == key)
+        {
+            Some(registered) => {
+                registered.panel = panel;
+                registered.revision = revision;
+            }
+            None => self.panels.push(RegisteredPanel {
+                key,
+                panel,
+                revision,
             }),
         }
+        self
+    }
+
+    /// Returns the panel registered under `key`.
+    pub fn get(&self, key: &str) -> Option<&InspectorPanel> {
+        self.registered(key).map(|registered| &registered.panel)
+    }
+
+    /// Every registered panel with its key, in registration order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &InspectorPanel)> {
+        self.panels
+            .iter()
+            .map(|registered| (registered.key.as_str(), &registered.panel))
+    }
+
+    fn registered(&self, key: &str) -> Option<&RegisteredPanel> {
+        self.panels.iter().find(|registered| registered.key == key)
+    }
+}
+
+/// Registers panels for the inspector overlay on an [`App`].
+pub trait InspectorPanelAppExt {
+    /// Registers a panel in [`InspectorPanels`], whether or not [`InspectorPlugin`] has been added.
+    fn register_inspector_panel(
+        &mut self,
+        key: impl Into<String>,
+        panel: InspectorPanel,
+    ) -> &mut Self;
+}
+
+impl InspectorPanelAppExt for App {
+    fn register_inspector_panel(
+        &mut self,
+        key: impl Into<String>,
+        panel: InspectorPanel,
+    ) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<InspectorPanels>()
+            .register(key, panel);
+        self
     }
 }
 
@@ -220,23 +347,61 @@ fn sync_mode_toggles(
     }
 }
 
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+struct BuiltPanel(Option<u64>);
+
 fn build_overlay_panels(
-    contents: Query<(Entity, &DockPanelContent), Added<DockPanelContent>>,
+    contents: Query<(Entity, Ref<DockPanelContent>, Option<&BuiltPanel>)>,
     docks: Query<(), With<OverlayDock>>,
+    panels: Res<InspectorPanels>,
     mut commands: Commands,
 ) {
-    for (content, panel) in &contents {
-        if !docks.contains(panel.dock) {
+    for (content, panel, built) in &contents {
+        if !(panel.is_added() || panels.is_changed()) || !docks.contains(panel.dock) {
             continue;
         }
-        let Some(kind) = InspectorPanel::from_key(panel.panel.as_str()) else {
+        let key = panel.panel.as_str();
+        let registered = panels.registered(key);
+        let revision = BuiltPanel(registered.map(|registered| registered.revision));
+        if built == Some(&revision) {
+            continue;
+        }
+        let mut content = commands.entity(content);
+        if built.is_some() {
+            content.despawn_related::<Children>();
+        }
+        content.insert(revision);
+        let Some(registered) = registered else {
+            content.insert(DockPanelTitle::new(key));
             continue;
         };
-        commands
-            .entity(content)
-            .insert(DockPanelTitle::new(kind.title()))
-            .apply_scene(kind.content());
+        let body = registered.panel.scene();
+        content
+            .insert(DockPanelTitle::new(registered.panel.title()))
+            .apply_scene(bsn! {
+                Children [
+                    @{body}
+                    Node { flex_grow: 1.0, min_width: px(0) }
+                ]
+            });
     }
+}
+
+fn add_registered_panels(
+    panels: Res<InspectorPanels>,
+    mut docks: Query<&mut DockTree, With<OverlayDock>>,
+) -> bevy_ecs::error::Result {
+    for mut tree in &mut docks {
+        let Some((center, _)) = tree.leaves().find(|(_, leaf)| leaf.is_persistent()) else {
+            continue;
+        };
+        for (key, panel) in panels.iter() {
+            if tree.find_panel(key).is_none() {
+                add_panel(&mut tree, &panels, center, key, panel.placement())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn see_through_empty_groups(
@@ -310,16 +475,73 @@ fn pass_pointer(commands: &mut Commands, entity: Entity, pass: bool) {
     }
 }
 
-fn overlay_dock_tree() -> Result<DockTree, DockError> {
+fn overlay_dock_tree(panels: &InspectorPanels) -> Result<DockTree, DockError> {
     let mut tree = DockTree::new();
     let center = tree.root();
     tree.set_persistent(center, true)?;
-    let (left, entities) = tree.split(center, DockEdge::Left, InspectorPanel::Entities.key())?;
-    tree.add_tab(left, InspectorPanel::Resources.key())?;
-    tree.set_active(left, entities)?;
-    tree.split(center, DockEdge::Right, InspectorPanel::Details.key())?;
-    tree.set_sizes(tree.root(), &[1.0, 3.0, 1.3])?;
+    for (key, panel) in panels.iter() {
+        add_panel(&mut tree, panels, center, key, panel.placement())?;
+    }
     Ok(tree)
+}
+
+fn add_panel(
+    tree: &mut DockTree,
+    panels: &InspectorPanels,
+    center: DockNodeId,
+    key: &str,
+    placement: InspectorPanelPlacement,
+) -> Result<(), DockError> {
+    let group = tree
+        .tabs()
+        .find(|(_, tab)| {
+            panels
+                .get(tab.panel.as_str())
+                .is_some_and(|panel| panel.placement() == placement)
+        })
+        .map(|(leaf, _)| leaf);
+    if let Some(group) = group {
+        let active = tree.leaf(group).and_then(DockLeaf::active);
+        tree.add_tab(group, key)?;
+        if let Some(active) = active {
+            tree.set_active(group, active)?;
+        }
+        return Ok(());
+    }
+    let (target, edge) = match placement {
+        InspectorPanelPlacement::Left => (tree.root(), DockEdge::Left),
+        InspectorPanelPlacement::Right => (tree.root(), DockEdge::Right),
+        InspectorPanelPlacement::Bottom => (center, DockEdge::Bottom),
+    };
+    let (group, _) = tree.split(target, edge, key)?;
+    if let Some((split, sizes)) = new_group_sizes(tree, group, center, placement) {
+        tree.set_sizes(split, &sizes).ok();
+    }
+    Ok(())
+}
+
+fn new_group_sizes(
+    tree: &DockTree,
+    group: DockNodeId,
+    center: DockNodeId,
+    placement: InspectorPanelPlacement,
+) -> Option<(DockNodeId, Vec<f32>)> {
+    let split = tree.parent_of(group)?;
+    let children = tree.node(split).and_then(DockNode::as_split)?.children();
+    let holds_center =
+        |node| core::iter::successors(Some(center), |&n| tree.parent_of(n)).any(|n| n == node);
+    let center_size = children.iter().find(|child| holds_center(child.node))?.size;
+    let sizes = children
+        .iter()
+        .map(|child| {
+            if child.node == group {
+                center_size * placement.share_of_center()
+            } else {
+                child.size
+            }
+        })
+        .collect();
+    Some((split, sizes))
 }
 
 fn overlay_scene() -> impl Scene {
@@ -338,7 +560,9 @@ fn overlay_scene() -> impl Scene {
         Children [
             OverlayDock
             FeathersDock
-            template(|_| Ok(overlay_dock_tree()?))
+            template(|context| Ok(overlay_dock_tree(
+                context.entity.world().resource::<InspectorPanels>()
+            )?))
             Node {
                 flex_grow: 1.0,
                 min_width: px(0),
@@ -429,8 +653,17 @@ mod tests {
         DockChange, DockEdit, DockNodeId, DockPlugin, SelectedTreeItem, TabPlugin, ValueChange,
     };
 
+    const ENTITIES: &str = InspectorPanels::ENTITIES;
+    const RESOURCES: &str = InspectorPanels::RESOURCES;
+    const DETAILS: &str = InspectorPanels::DETAILS;
+
     fn test_app() -> App {
+        test_app_with(|_| {})
+    }
+
+    fn test_app_with(before_plugins: impl FnOnce(&mut App)) -> App {
         let mut app = App::new();
+        before_plugins(&mut app);
         app.add_plugins((
             TaskPoolPlugin::default(),
             bevy_time::TimePlugin,
@@ -451,6 +684,12 @@ mod tests {
         app.add_systems(
             Update,
             (toggle_inspector_overlay, sync_mode_toggles).chain(),
+        );
+        app.add_systems(
+            PostUpdate,
+            add_registered_panels
+                .run_if(resource_changed::<InspectorPanels>)
+                .before(DockSystems::Structure),
         );
         app.add_systems(
             PostUpdate,
@@ -487,12 +726,13 @@ mod tests {
             .count()
     }
 
-    fn shows(app: &mut App, panel: InspectorPanel) -> bool {
+    fn shows(app: &mut App, panel: &str) -> bool {
         let world = app.world_mut();
         match panel {
-            InspectorPanel::Entities => world.run_system_once(entity_tree_visible),
-            InspectorPanel::Resources => world.run_system_once(resource_list_visible),
-            InspectorPanel::Details => world.run_system_once(details_panel_visible),
+            ENTITIES => world.run_system_once(entity_tree_visible),
+            RESOURCES => world.run_system_once(resource_list_visible),
+            DETAILS => world.run_system_once(details_panel_visible),
+            _ => unreachable!(),
         }
         .unwrap()
     }
@@ -512,8 +752,8 @@ mod tests {
         app.update();
     }
 
-    fn activate(app: &mut App, panel: InspectorPanel) {
-        let (leaf, tab) = dock_tree(app).find_panel(panel.key()).unwrap();
+    fn activate(app: &mut App, panel: &str) {
+        let (leaf, tab) = dock_tree(app).find_panel(panel).unwrap();
         edit_dock(app, DockEdit::Activate { leaf, tab });
     }
 
@@ -548,7 +788,7 @@ mod tests {
         app.update();
         app.update();
         assert!(overlays(&mut app).is_empty());
-        assert!(!shows(&mut app, InspectorPanel::Entities));
+        assert!(!shows(&mut app, ENTITIES));
         assert!(app
             .world()
             .resource::<UiTheme>()
@@ -568,7 +808,7 @@ mod tests {
             .0
             .token_assignments
             .is_empty());
-        assert!(shows(&mut app, InspectorPanel::Entities));
+        assert!(shows(&mut app, ENTITIES));
 
         press(&mut app);
         assert_eq!(overlays(&mut app), [overlay]);
@@ -576,7 +816,7 @@ mod tests {
             app.world().get::<Visibility>(overlay),
             Some(&Visibility::Hidden)
         );
-        assert!(!shows(&mut app, InspectorPanel::Entities));
+        assert!(!shows(&mut app, ENTITIES));
 
         press(&mut app);
         assert_eq!(overlays(&mut app), [overlay]);
@@ -603,22 +843,21 @@ mod tests {
                 )
             })
             .collect();
-        let entities = InspectorPanel::Entities.key();
-        let details = InspectorPanel::Details.key();
+        let entities = ENTITIES;
+        let details = DETAILS;
         assert_eq!(
             groups,
             [
-                (
-                    vec![entities, InspectorPanel::Resources.key()],
-                    Some(entities)
-                ),
+                (vec![entities, RESOURCES], Some(entities)),
                 (vec![], None),
                 (vec![details], Some(details)),
             ]
         );
         assert!(tree.leaf(root.children()[1].node).unwrap().is_persistent());
+        assert_eq!(tree.leaves().count(), 3);
         let sizes: Vec<f32> = root.children().iter().map(|child| child.size).collect();
-        assert!(sizes[1] > sizes[0] && sizes[1] > sizes[2]);
+        let ratios = [sizes[1] / sizes[0], sizes[2] / sizes[0]];
+        assert!((ratios[0] - 3.0).abs() < 1e-4 && (ratios[1] - 1.3).abs() < 1e-4);
 
         let world = app.world_mut();
         let titles: Vec<(String, String)> = world
@@ -628,11 +867,12 @@ mod tests {
             .collect();
         assert_eq!(titles.len(), 3);
         for (key, title) in titles {
-            assert_eq!(InspectorPanel::from_key(&key).unwrap().title(), title);
+            let panels = app.world().resource::<InspectorPanels>();
+            assert_eq!(panels.get(&key).unwrap().title(), title);
         }
-        assert!(shows(&mut app, InspectorPanel::Entities));
-        assert!(!shows(&mut app, InspectorPanel::Resources));
-        assert!(shows(&mut app, InspectorPanel::Details));
+        assert!(shows(&mut app, ENTITIES));
+        assert!(!shows(&mut app, RESOURCES));
+        assert!(shows(&mut app, DETAILS));
     }
 
     #[test]
@@ -667,12 +907,12 @@ mod tests {
     fn dock_tabs_switch_between_the_entity_tree_and_the_resource_list() {
         let mut app = test_app();
         press(&mut app);
-        assert!(shows(&mut app, InspectorPanel::Entities));
-        assert!(!shows(&mut app, InspectorPanel::Resources));
+        assert!(shows(&mut app, ENTITIES));
+        assert!(!shows(&mut app, RESOURCES));
 
-        activate(&mut app, InspectorPanel::Resources);
-        assert!(!shows(&mut app, InspectorPanel::Entities));
-        assert!(shows(&mut app, InspectorPanel::Resources));
+        activate(&mut app, RESOURCES);
+        assert!(!shows(&mut app, ENTITIES));
+        assert!(shows(&mut app, RESOURCES));
         let world = app.world_mut();
         assert!(world
             .query::<&InspectorResourceRow>()
@@ -680,22 +920,22 @@ mod tests {
             .next()
             .is_some());
 
-        activate(&mut app, InspectorPanel::Entities);
-        assert!(shows(&mut app, InspectorPanel::Entities));
-        assert!(!shows(&mut app, InspectorPanel::Resources));
+        activate(&mut app, ENTITIES);
+        assert!(shows(&mut app, ENTITIES));
+        assert!(!shows(&mut app, RESOURCES));
     }
 
     #[test]
     fn an_inactive_entities_tab_does_not_sync_and_catches_up_when_shown() {
         let mut app = test_app();
         press(&mut app);
-        activate(&mut app, InspectorPanel::Resources);
+        activate(&mut app, RESOURCES);
         let subject = app.world_mut().spawn(Name::new("Late")).id();
         app.world_mut().resource_mut::<EntityTreeSync>().set_dirty();
         app.update();
         assert_eq!(row_count(&mut app, subject), 0);
 
-        activate(&mut app, InspectorPanel::Entities);
+        activate(&mut app, ENTITIES);
         assert_eq!(row_count(&mut app, subject), 1);
     }
 
@@ -705,8 +945,8 @@ mod tests {
         press(&mut app);
         let list = single::<With<InspectorResourceList>>(&mut app);
         let tree = dock_tree(&mut app);
-        let (right, _) = tree.find_panel(InspectorPanel::Details.key()).unwrap();
-        let (_, resources) = tree.find_panel(InspectorPanel::Resources.key()).unwrap();
+        let (right, _) = tree.find_panel(DETAILS).unwrap();
+        let (_, resources) = tree.find_panel(RESOURCES).unwrap();
         edit_dock(
             &mut app,
             DockEdit::MoveTab {
@@ -716,9 +956,9 @@ mod tests {
             },
         );
         assert_eq!(single::<With<InspectorResourceList>>(&mut app), list);
-        assert!(shows(&mut app, InspectorPanel::Entities));
-        assert!(shows(&mut app, InspectorPanel::Resources));
-        assert!(!shows(&mut app, InspectorPanel::Details));
+        assert!(shows(&mut app, ENTITIES));
+        assert!(shows(&mut app, RESOURCES));
+        assert!(!shows(&mut app, DETAILS));
 
         app.insert_resource(Marker);
         sync_resources(&mut app);
@@ -730,8 +970,8 @@ mod tests {
         );
     }
 
-    fn move_tab(app: &mut App, panel: InspectorPanel, to_leaf: DockNodeId) {
-        let (_, tab) = dock_tree(app).find_panel(panel.key()).unwrap();
+    fn move_tab(app: &mut App, panel: &str, to_leaf: DockNodeId) {
+        let (_, tab) = dock_tree(app).find_panel(panel).unwrap();
         edit_dock(
             app,
             DockEdit::MoveTab {
@@ -742,8 +982,8 @@ mod tests {
         );
     }
 
-    fn move_to_edge(app: &mut App, panel: InspectorPanel, to_node: DockNodeId, edge: DockEdge) {
-        let (_, tab) = dock_tree(app).find_panel(panel.key()).unwrap();
+    fn move_to_edge(app: &mut App, panel: &str, to_node: DockNodeId, edge: DockEdge) {
+        let (_, tab) = dock_tree(app).find_panel(panel).unwrap();
         edit_dock(app, DockEdit::MoveToEdge { tab, to_node, edge });
     }
 
@@ -757,7 +997,7 @@ mod tests {
             .find(|(_, leaf)| leaf.tabs().is_empty())
             .unwrap()
             .0;
-        let (left, _) = tree.find_panel(InspectorPanel::Entities.key()).unwrap();
+        let (left, _) = tree.find_panel(ENTITIES).unwrap();
         let center_group = group(&mut app, center);
         let left_group = group(&mut app, left);
         let split = group(&mut app, tree.root());
@@ -771,7 +1011,7 @@ mod tests {
         assert!(see_through(&mut app, center_group));
         assert!(!see_through(&mut app, left_group));
 
-        move_tab(&mut app, InspectorPanel::Details, center);
+        move_tab(&mut app, DETAILS, center);
         assert!(!see_through(&mut app, center_group));
         assert_eq!(
             app.world()
@@ -779,9 +1019,9 @@ mod tests {
                 .map(|background| &background.0),
             Some(&pane_background)
         );
-        assert!(shows(&mut app, InspectorPanel::Details));
+        assert!(shows(&mut app, DETAILS));
 
-        move_to_edge(&mut app, InspectorPanel::Details, center, DockEdge::Bottom);
+        move_to_edge(&mut app, DETAILS, center, DockEdge::Bottom);
         let tree = dock_tree(&mut app);
         assert!(tree.leaf(center).is_some_and(|leaf| leaf.tabs().is_empty()));
         let column = tree.parent_of(center).unwrap();
@@ -790,13 +1030,9 @@ mod tests {
         assert_eq!(app.world().get::<Pickable>(column), Some(&Pickable::IGNORE));
         assert_eq!(group(&mut app, center), center_group);
         assert!(see_through(&mut app, center_group));
-        assert!(shows(&mut app, InspectorPanel::Details));
+        assert!(shows(&mut app, DETAILS));
 
-        for panel in [
-            InspectorPanel::Entities,
-            InspectorPanel::Resources,
-            InspectorPanel::Details,
-        ] {
+        for panel in [ENTITIES, RESOURCES, DETAILS] {
             move_tab(&mut app, panel, center);
         }
         assert_eq!(dock_tree(&mut app).root(), center);
@@ -809,22 +1045,20 @@ mod tests {
             Some(dock)
         );
         assert!(!see_through(&mut app, center_group));
-        assert!(shows(&mut app, InspectorPanel::Details));
+        assert!(shows(&mut app, DETAILS));
 
-        move_to_edge(&mut app, InspectorPanel::Details, center, DockEdge::Right);
-        move_to_edge(&mut app, InspectorPanel::Entities, center, DockEdge::Left);
-        let (left, _) = dock_tree(&mut app)
-            .find_panel(InspectorPanel::Entities.key())
-            .unwrap();
-        move_tab(&mut app, InspectorPanel::Resources, left);
+        move_to_edge(&mut app, DETAILS, center, DockEdge::Right);
+        move_to_edge(&mut app, ENTITIES, center, DockEdge::Left);
+        let (left, _) = dock_tree(&mut app).find_panel(ENTITIES).unwrap();
+        move_tab(&mut app, RESOURCES, left);
         let tree = dock_tree(&mut app);
         assert_ne!(tree.root(), center);
         assert!(tree.leaf(center).is_some_and(|leaf| leaf.tabs().is_empty()));
         assert_eq!(group(&mut app, center), center_group);
         assert!(see_through(&mut app, center_group));
-        assert!(!shows(&mut app, InspectorPanel::Entities));
-        assert!(shows(&mut app, InspectorPanel::Resources));
-        assert!(shows(&mut app, InspectorPanel::Details));
+        assert!(!shows(&mut app, ENTITIES));
+        assert!(shows(&mut app, RESOURCES));
+        assert!(shows(&mut app, DETAILS));
     }
 
     #[test]
@@ -832,7 +1066,7 @@ mod tests {
         let mut app = test_app();
         let mut tree = DockTree::new();
         let root = tree.root();
-        tree.add_tab(root, InspectorPanel::Entities.key()).unwrap();
+        tree.add_tab(root, ENTITIES).unwrap();
         app.world_mut().spawn((tree, Node::default()));
         press(&mut app);
         let world = app.world_mut();
@@ -865,7 +1099,7 @@ mod tests {
             .0
             .is_some());
 
-        activate(&mut app, InspectorPanel::Resources);
+        activate(&mut app, RESOURCES);
         let list = single::<With<InspectorResourceList>>(&mut app);
         let row = resource_row(&mut app).unwrap();
         select_row(&mut app, list, row);
@@ -930,7 +1164,7 @@ mod tests {
             Some(header)
         );
 
-        activate(&mut app, InspectorPanel::Resources);
+        activate(&mut app, RESOURCES);
         let list = single::<With<InspectorResourceList>>(&mut app);
         let row = resource_row(&mut app).unwrap();
         select_row(&mut app, list, row);
@@ -942,7 +1176,7 @@ mod tests {
         let mut app = test_app();
         app.insert_resource(Marker);
         press(&mut app);
-        activate(&mut app, InspectorPanel::Resources);
+        activate(&mut app, RESOURCES);
         let list = single::<With<InspectorResourceList>>(&mut app);
         let row = resource_row(&mut app).unwrap();
         select_row(&mut app, list, row);
@@ -965,13 +1199,13 @@ mod tests {
     fn a_hidden_resource_tab_does_not_sync_and_catches_up_when_shown() {
         let mut app = test_app();
         press(&mut app);
-        activate(&mut app, InspectorPanel::Resources);
-        activate(&mut app, InspectorPanel::Entities);
+        activate(&mut app, RESOURCES);
+        activate(&mut app, ENTITIES);
         app.insert_resource(Marker);
         sync_resources(&mut app);
         assert!(resource_row(&mut app).is_none());
 
-        activate(&mut app, InspectorPanel::Resources);
+        activate(&mut app, RESOURCES);
         assert!(resource_row(&mut app).is_some());
     }
 
@@ -1062,8 +1296,8 @@ mod tests {
 
         let mut app = test_app();
         press(&mut app);
-        activate(&mut app, InspectorPanel::Resources);
-        assert!(!shows(&mut app, InspectorPanel::Entities));
+        activate(&mut app, RESOURCES);
+        assert!(!shows(&mut app, ENTITIES));
         let root = app.world_mut().spawn(Name::new("Root")).id();
         let subject = app
             .world_mut()
@@ -1096,8 +1330,8 @@ mod tests {
             app.world().resource::<InspectorSelection>().0,
             Some(InspectableEntity::new(subject, InspectorSource::Local))
         );
-        assert!(shows(&mut app, InspectorPanel::Entities));
-        assert!(!shows(&mut app, InspectorPanel::Resources));
+        assert!(shows(&mut app, ENTITIES));
+        assert!(!shows(&mut app, RESOURCES));
         app.update();
         let tree = single::<With<InspectorTreeView>>(&mut app);
         let row = app
@@ -1106,5 +1340,231 @@ mod tests {
             .row(subject, InspectorSource::Local);
         assert!(row.is_some());
         assert_eq!(app.world().get::<SelectedTreeItem>(tree).unwrap().0, row);
+    }
+
+    #[derive(Component, Default, Clone)]
+    struct AppPanel;
+
+    fn app_panel() -> impl Scene {
+        bsn! { AppPanel }
+    }
+
+    #[derive(Component, Default, Clone)]
+    struct OtherPanel;
+
+    fn register(app: &mut App, key: &str, title: &str, placement: InspectorPanelPlacement) {
+        app.register_inspector_panel(key, InspectorPanel::new(title, placement, app_panel));
+    }
+
+    fn group_tabs(app: &mut App, panel: &str) -> (Vec<String>, Option<String>) {
+        let tree = dock_tree(app);
+        let (leaf, _) = tree.find_panel(panel).unwrap();
+        let leaf = tree.leaf(leaf).unwrap();
+        (
+            leaf.tabs()
+                .iter()
+                .map(|tab| tab.panel.as_str().into())
+                .collect(),
+            leaf.active_tab().map(|tab| tab.panel.as_str().into()),
+        )
+    }
+
+    fn panel_content(app: &mut App, panel: &str) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &DockPanelContent)>()
+            .iter(world)
+            .find(|(_, content)| content.panel.as_str() == panel)
+            .unwrap()
+            .0
+    }
+
+    fn title(app: &mut App, panel: &str) -> String {
+        let content = panel_content(app, panel);
+        app.world()
+            .get::<DockPanelTitle>(content)
+            .unwrap()
+            .0
+            .clone()
+    }
+
+    fn center(tree: &DockTree) -> DockNodeId {
+        tree.leaves()
+            .find(|(_, leaf)| leaf.is_persistent())
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn a_registered_panel_is_a_tab_in_its_group_with_its_title_and_content() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.stats",
+            "Stats",
+            InspectorPanelPlacement::Right,
+        );
+        press(&mut app);
+        let (tabs, active) = group_tabs(&mut app, DETAILS);
+        assert_eq!(tabs, [DETAILS, "app.stats"]);
+        assert_eq!(active.as_deref(), Some(DETAILS));
+        assert_eq!(title(&mut app, "app.stats"), "Stats");
+
+        let content = panel_content(&mut app, "app.stats");
+        let body = single::<With<AppPanel>>(&mut app);
+        assert_eq!(
+            app.world().get::<ChildOf>(body).map(ChildOf::parent),
+            Some(content)
+        );
+        assert_eq!(app.world().get::<Node>(body).unwrap().flex_grow, 1.0);
+        let overlay = overlays(&mut app)[0];
+        let under_overlay = app
+            .world_mut()
+            .run_system_once(move |parents: Query<&ChildOf>| {
+                parents.iter_ancestors(body).any(|entity| entity == overlay)
+            })
+            .unwrap();
+        assert!(under_overlay);
+    }
+
+    #[test]
+    fn a_bottom_group_is_created_below_the_app_only_when_a_panel_asks_for_it() {
+        let mut app = test_app();
+        for (key, title) in [("app.log", "Log"), ("app.console", "Console")] {
+            register(&mut app, key, title, InspectorPanelPlacement::Bottom);
+        }
+        press(&mut app);
+        let (tabs, active) = group_tabs(&mut app, "app.log");
+        assert_eq!(tabs, ["app.log", "app.console"]);
+        assert_eq!(active.as_deref(), Some("app.log"));
+
+        let tree = dock_tree(&mut app);
+        let center = center(&tree);
+        let (bottom, _) = tree.find_panel("app.log").unwrap();
+        let column = tree.parent_of(center).unwrap();
+        assert_eq!(tree.parent_of(bottom), Some(column));
+        assert_eq!(tree.parent_of(column), Some(tree.root()));
+        let column = tree.node(column).unwrap().as_split().unwrap();
+        assert_eq!(column.orientation(), DockEdge::Bottom.orientation());
+        let nodes: Vec<DockNodeId> = column.children().iter().map(|child| child.node).collect();
+        assert_eq!(nodes, [center, bottom]);
+        assert!(column.children()[0].size > column.children()[1].size);
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        assert_eq!(root.children().len(), 3);
+        assert_eq!(title(&mut app, "app.console"), "Console");
+    }
+
+    #[test]
+    fn a_key_with_no_registration_gets_an_empty_panel_titled_with_the_key() {
+        let mut app = test_app();
+        press(&mut app);
+        let dock = single::<With<OverlayDock>>(&mut app);
+        let mut tree = app.world_mut().get_mut::<DockTree>(dock).unwrap();
+        let center = center(&tree);
+        tree.add_tab(center, "other.build.panel").unwrap();
+        app.update();
+        assert_eq!(title(&mut app, "other.build.panel"), "other.build.panel");
+        let content = panel_content(&mut app, "other.build.panel");
+        assert!(app.world().get::<Children>(content).is_none());
+    }
+
+    #[test]
+    fn panels_registered_before_and_after_the_plugin_follow_the_inspectors_own() {
+        let mut app = test_app_with(|app| {
+            register(app, "app.early", "Early", InspectorPanelPlacement::Left);
+        });
+        register(&mut app, "app.late", "Late", InspectorPanelPlacement::Left);
+        press(&mut app);
+        let (tabs, active) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES, RESOURCES, "app.early", "app.late"]);
+        assert_eq!(active.as_deref(), Some(ENTITIES));
+        assert_eq!(title(&mut app, "app.early"), "Early");
+        assert_eq!(title(&mut app, "app.late"), "Late");
+    }
+
+    #[test]
+    fn a_panel_registered_while_the_overlay_is_open_joins_its_group() {
+        let mut app = test_app();
+        press(&mut app);
+        register(
+            &mut app,
+            "app.stats",
+            "Stats",
+            InspectorPanelPlacement::Right,
+        );
+        register(&mut app, "app.log", "Log", InspectorPanelPlacement::Bottom);
+        app.update();
+        let (tabs, active) = group_tabs(&mut app, DETAILS);
+        assert_eq!(tabs, [DETAILS, "app.stats"]);
+        assert_eq!(active.as_deref(), Some(DETAILS));
+        assert!(shows(&mut app, DETAILS));
+        assert_eq!(title(&mut app, "app.stats"), "Stats");
+
+        let tree = dock_tree(&mut app);
+        let (bottom, _) = tree.find_panel("app.log").unwrap();
+        assert_eq!(tree.parent_of(bottom), tree.parent_of(center(&tree)));
+        assert_eq!(title(&mut app, "app.log"), "Log");
+    }
+
+    #[test]
+    fn a_key_registered_after_its_tab_was_built_gets_its_title_and_content() {
+        let mut app = test_app();
+        press(&mut app);
+        let dock = single::<With<OverlayDock>>(&mut app);
+        let mut tree = app.world_mut().get_mut::<DockTree>(dock).unwrap();
+        let center = center(&tree);
+        tree.add_tab(center, "app.stats").unwrap();
+        app.update();
+        assert_eq!(title(&mut app, "app.stats"), "app.stats");
+
+        register(
+            &mut app,
+            "app.stats",
+            "Stats",
+            InspectorPanelPlacement::Right,
+        );
+        app.update();
+        assert_eq!(title(&mut app, "app.stats"), "Stats");
+        let content = panel_content(&mut app, "app.stats");
+        let body = single::<With<AppPanel>>(&mut app);
+        assert_eq!(
+            app.world().get::<ChildOf>(body).map(ChildOf::parent),
+            Some(content)
+        );
+        let (tabs, _) = group_tabs(&mut app, "app.stats");
+        assert_eq!(tabs, ["app.stats"]);
+    }
+
+    #[test]
+    fn registering_a_key_again_rebuilds_only_its_open_tab() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.stats",
+            "Stats",
+            InspectorPanelPlacement::Right,
+        );
+        press(&mut app);
+        let tree_view = single::<With<InspectorTreeView>>(&mut app);
+        let content = panel_content(&mut app, "app.stats");
+
+        app.register_inspector_panel(
+            "app.stats",
+            InspectorPanel::new("Totals", InspectorPanelPlacement::Left, || {
+                bsn! { OtherPanel }
+            }),
+        );
+        app.update();
+        assert_eq!(title(&mut app, "app.stats"), "Totals");
+        let world = app.world_mut();
+        assert_eq!(world.query::<&AppPanel>().iter(world).count(), 0);
+        let body = single::<With<OtherPanel>>(&mut app);
+        assert_eq!(
+            app.world().get::<ChildOf>(body).map(ChildOf::parent),
+            Some(content)
+        );
+        assert_eq!(single::<With<InspectorTreeView>>(&mut app), tree_view);
+        let (tabs, _) = group_tabs(&mut app, DETAILS);
+        assert_eq!(tabs, [DETAILS, "app.stats"]);
     }
 }

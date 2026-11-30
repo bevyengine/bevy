@@ -318,6 +318,7 @@ Example | Description
 
 Example | Description
 --- | ---
+[Custom Inspector Panel](../examples/inspector/custom_inspector_panel.rs) | Adds an app's own panel to the inspector overlay with one call
 [Diagnostics overlay](../examples/dev_tools/diagnostics_overlay.rs) | Demonstrates diagnostics overlay
 [Extract Schedule Data](../examples/dev_tools/schedule_data.rs) | Extracts the schedule data from a default app and writes it to a file
 [FPS overlay](../examples/dev_tools/fps_overlay.rs) | Demonstrates FPS overlay
