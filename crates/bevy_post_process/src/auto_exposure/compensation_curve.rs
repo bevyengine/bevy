@@ -221,6 +221,7 @@ impl RenderAsset for GpuAutoExposureCompensationCurve {
                 format: TextureFormat::R8Unorm,
                 usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[TextureFormat::R8Unorm],
+                texture_binding_view_dimension: None,
             },
             Default::default(),
             &source.lut,

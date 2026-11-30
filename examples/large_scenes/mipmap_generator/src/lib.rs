@@ -396,7 +396,7 @@ pub fn generate_mips_texture(
                 if let Some(encoder_setting) = settings.compression {
                     compressed_format = bcn_equivalent_format_of_dyn_image(
                         &dyn_image,
-                        image.texture_descriptor.format.is_srgb(),
+                        image.texture_descriptor.format.has_srgb_suffix(),
                         settings.low_quality,
                         has_alpha,
                     )

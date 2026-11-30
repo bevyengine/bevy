@@ -1488,6 +1488,7 @@ pub fn prepare_lights(
             label: Some("point_light_shadow_map_texture"),
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: Some(TextureViewDimension::CubeArray),
         },
     );
 
@@ -1519,6 +1520,7 @@ pub fn prepare_lights(
                 mip_level_count: None,
                 base_array_layer: 0,
                 array_layer_count: None,
+                swizzle: Default::default(),
             });
 
     let directional_and_spot_count =
@@ -1544,6 +1546,7 @@ pub fn prepare_lights(
             label: Some("directional_light_shadow_map_texture"),
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: Some(TextureViewDimension::D2Array),
         },
     );
 
@@ -1567,6 +1570,7 @@ pub fn prepare_lights(
                 mip_level_count: None,
                 base_array_layer: 0,
                 array_layer_count: None,
+                swizzle: Default::default(),
             });
 
     let mut live_views = EntityHashSet::with_capacity(views_count);
@@ -1963,6 +1967,7 @@ pub fn prepare_lights(
                             mip_level_count: None,
                             base_array_layer: directional_depth_texture_array_index,
                             array_layer_count: Some(1u32),
+                            swizzle: Default::default(),
                         });
 
                 // NOTE: For point and spotlights, we reuse the same depth attachment for all views.
@@ -2185,6 +2190,7 @@ fn create_point_shadow_maps(
                             mip_level_count: None,
                             base_array_layer,
                             array_layer_count: Some(1u32),
+                            swizzle: Default::default(),
                         });
 
                 DepthStencilViewAttachment::new(
@@ -2287,6 +2293,7 @@ fn create_spot_shadow_map(
                         mip_level_count: None,
                         base_array_layer,
                         array_layer_count: Some(1u32),
+                        swizzle: Default::default(),
                     });
 
             DepthStencilViewAttachment::new(
