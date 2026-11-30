@@ -1,7 +1,7 @@
 ---
 title: Checkable menu items
 authors: ["@jbuehler23"]
-pull_requests: []
+pull_requests: [26728]
 ---
 
 Menus can now contain items that toggle a setting on and off, such as "Show Grid" in a view menu.
