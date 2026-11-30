@@ -618,7 +618,7 @@ fn first_format_in(
     let any = caps
         .format_capabilities
         .iter()
-        .filter(|fc| fc.color_spaces.contains(flag) && !fc.format.is_srgb())
+        .filter(|fc| fc.color_spaces.contains(flag) && !fc.format.has_srgb_suffix())
         .map(|fc| fc.format);
     preferred.chain(any).next()
 }

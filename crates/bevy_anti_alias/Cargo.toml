@@ -35,7 +35,7 @@ bevy_diagnostic = { path = "../bevy_diagnostic", version = "0.20.0-dev" }
 
 # other
 tracing = { version = "0.1", default-features = false, features = ["std"] }
-dlss_wgpu = { version = "6.0.0", optional = true }
+dlss_wgpu = { version = "7.0.0", git = "https://github.com/bevyengine/dlss_wgpu", rev = "23a49d236017212a7ebdca2df915c61d4518e3e2", optional = true }
 uuid = { version = "1.21.0", optional = true }
 
 [lints]
