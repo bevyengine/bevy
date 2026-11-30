@@ -433,6 +433,7 @@ fn prepare_screenshot_state(
             | TextureUsages::COPY_SRC
             | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let texture_view = texture.create_view(&Default::default());
     let buffer = render_device.create_buffer(&wgpu::BufferDescriptor {

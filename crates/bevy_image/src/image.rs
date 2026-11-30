@@ -1189,6 +1189,7 @@ impl Image {
                     | TextureUsages::COPY_DST
                     | TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             sampler: ImageSampler::Default,
             texture_view_descriptor: None,
@@ -1317,6 +1318,7 @@ impl Image {
                     Some(_) => format.srgb_view_formats(),
                     None => &[],
                 },
+                texture_binding_view_dimension: None,
             },
             sampler: ImageSampler::Default,
             texture_view_descriptor: view_format.map(|f| TextureViewDescriptor {

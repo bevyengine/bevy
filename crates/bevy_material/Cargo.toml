@@ -23,7 +23,7 @@ bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev" }
 encase = "0.13"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 thiserror = { version = "2", default-features = false }
-wgpu-types = { version = "30", default-features = false }
+wgpu-types = { version = "30", git = "https://github.com/gfx-rs/wgpu.git", rev = "bfa9aff16046e7e248e58129369d4bffeeb33d8d", default-features = false }
 variadics_please = "2.0"
 smallvec = { version = "1", default-features = false }
 

@@ -36,6 +36,7 @@ pub fn prepare_pathtracer_accumulation_texture(
             format: TextureFormat::Rgba32Float,
             usage: TextureUsages::STORAGE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
 
         commands

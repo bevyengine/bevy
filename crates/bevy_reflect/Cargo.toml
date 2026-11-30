@@ -133,7 +133,7 @@ uuid = { version = "1.21.0", default-features = false, optional = true, features
   "serde",
 ] }
 variadics_please = "2.0"
-wgpu-types = { version = "30", features = [
+wgpu-types = { version = "30", git = "https://github.com/gfx-rs/wgpu.git", rev = "bfa9aff16046e7e248e58129369d4bffeeb33d8d", features = [
   "serde",
 ], optional = true, default-features = false }
 

@@ -453,6 +453,7 @@ pub fn prepare_core_2d_depth_textures(
                     format: CORE_2D_DEPTH_FORMAT,
                     usage: TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 };
 
                 texture_cache.get(&render_device, descriptor)
