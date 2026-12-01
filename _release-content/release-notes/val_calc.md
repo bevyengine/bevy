@@ -28,3 +28,5 @@ GridTrack::minmax(
     MaxTrackSizingFunction::Calc(Calc::new(|ctx| ctx.percent(50.) - 16.)),
 );
 ```
+
+Internally the `Calc` variant holds a `CalcId` wrapping a `u16` id. This limits the maximum number of distinct `Calc` functions to `65536`. Resubmitting the same function in `calc` will return a `Calc` with the same `CalcId`. `Calc` functions are never evicted, adding over `65536` will cause a panic. Because only non-capturing functions are allowed the number of distinct functions is fixed at compile time, so this shouldn't be an issue. Care needs to be taken with `hotpatching` tough, since each patch can register new functions and eventually exhaust the available IDs.
