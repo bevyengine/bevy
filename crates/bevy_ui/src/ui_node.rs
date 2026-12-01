@@ -1863,7 +1863,7 @@ impl MinTrackSizingFunction {
     ///
     /// ```
     /// # use bevy_ui::MinTrackSizingFunction;
-    /// // Scale the track's minimum size with the font size, but never below 120 pixels.
+    /// // Scale the track's minimum size with the font size, but never below 120px.
     /// let min = MinTrackSizingFunction::calc(|ctx| ctx.em(10.).max(120.));
     /// ```
     pub fn calc(f: fn(&CalcContext) -> f32) -> Self {
@@ -1922,7 +1922,7 @@ impl MaxTrackSizingFunction {
     ///
     /// ```
     /// # use bevy_ui::MaxTrackSizingFunction;
-    /// // Limit the track to half of the grid's size, minus 16 pixels for a gap.
+    /// // Limit the track to half of the grid's size, minus 16px for a gap.
     /// let max = MaxTrackSizingFunction::calc(|ctx| ctx.percent(50.) - 16.);
     /// ```
     pub fn calc(f: fn(&CalcContext) -> f32) -> Self {
