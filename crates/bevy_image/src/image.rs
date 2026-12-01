@@ -1,4 +1,4 @@
-use crate::ImageLoader;
+use crate::{ImageLoader, Svg};
 
 #[cfg(feature = "basis-universal")]
 use super::basis::*;
@@ -223,6 +223,8 @@ impl Plugin for ImagePlugin {
         app.init_asset_loader::<crate::SvgDocumentLoader>();
         #[cfg(feature = "svg")]
         app.init_asset_loader::<crate::SvgImageLoader>();
+        #[cfg(feature = "svg")]
+        app.init_asset::<Svg>();
 
         app.init_asset::<Image>();
         #[cfg(feature = "bevy_reflect")]

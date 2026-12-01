@@ -208,20 +208,36 @@ impl Svg {
 }
 
 /// Options for rasterizing an SVG into an image.
-#[derive(Default)]
+#[derive(Debug, Clone)]
 pub struct SvgImageOptions {
-    size: SvgRasterSize,
-    selector: SvgSelector,
-    generate_mipmap: bool,
+    /// Requested pixel size of the image.
+    pub size: SvgRasterSize,
+    /// Requested selection of the SVG to rasterize.
+    pub selector: SvgSelector,
+    /// Whether to generate a full mip chain from the SVG.
+    pub generate_mipmap: bool,
+    /// The [`ImageSampler`] to use when rendering.
+    pub sampler: ImageSampler,
+    /// Where the asset will be used. See [`RenderAssetUsages`] for details.
+    pub asset_usage: RenderAssetUsages,
+}
+
+impl Default for SvgImageOptions {
+    fn default() -> Self {
+        Self {
+            size: SvgRasterSize::default(),
+            selector: SvgSelector::Document,
+            generate_mipmap: true,
+            sampler: ImageSampler::linear(),
+            asset_usage: RenderAssetUsages::default(),
+        }
+    }
 }
 
 /// The pixel size to rasterize an SVG at.
 ///
-/// Sizes are in pixels of the resulting [`Image`]. Except for [`SvgRasterSize::Intrinsic`], the
-/// SVG's aspect ratio is kept, and fractional sizes are rounded to the nearest pixel.
-///
-/// Sizes wider or taller than 8192 pixels are scaled down to fit, keeping their aspect ratio,
-/// and a warning is logged.
+/// Sizes are in pixels of the resulting [`Image`].
+/// The SVG's aspect ratio is kept, and fractional sizes are rounded to the nearest pixel.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub enum SvgRasterSize {
     /// The size the SVG declares through its `width` and `height` attributes, or its `viewBox`
@@ -385,6 +401,8 @@ impl AssetLoader for SvgImageLoader {
             size: settings.size,
             generate_mipmap: settings.generate_mipmap,
             selector: settings.selector.clone(),
+            sampler: settings.sampler.clone(),
+            asset_usage: settings.asset_usage,
         })
         .map_err(|e| SvgLoaderError::Svg {
             path: load_context.path().path().display().to_string(),
@@ -555,6 +573,8 @@ mod tests {
             size: settings.size,
             generate_mipmap: settings.generate_mipmap,
             selector: settings.selector.clone(),
+            sampler: settings.sampler.clone(),
+            asset_usage: settings.asset_usage,
         })
     }
 
