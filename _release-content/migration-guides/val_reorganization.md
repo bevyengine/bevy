@@ -1,6 +1,6 @@
 ---
-title: "Val reorganization"
-pull_requests: [26415]
+title: "`Val` reorganization"
+pull_requests: [26415, 26487]
 ---
 
 `LayoutContext` has been renamed to `ValContext`.
@@ -17,3 +17,7 @@ let position = ui_position.resolve(&context, node_size);
 ```
 
 `Val`, `ValContext`, `ValParseError`, `ValArithmeticError`, `ValNum` and the `px`, `percent`, etc. constructors now live in a new `val` module, but are still re-exported from `bevy::ui` and the prelude, so imports don't need to change.
+
+`TryStableInterpolate` now returns a `ValArithmeticError` instead of importing and using `MismatchedUnitsError`. Attempting to interpolate between keywords, even the same keywords, returns a `ValArithmeticError::NonEvaluable` error.
+
+`try_add` and `try_sub` now return a `ValArithmeticError::NonEvaluable` error if given a keyword argument, instead of returning `ValArithmeticError::IncompatibleUnits`.
