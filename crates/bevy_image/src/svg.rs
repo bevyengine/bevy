@@ -98,6 +98,12 @@ impl Svg {
         let path = path.into();
         let tree = usvg::Tree::from_data(bytes, &usvg_options(path.path()))
             .map_err(|error| SvgError::Parse(error.to_string()))?;
+        if contains_text_element(bytes) {
+            warn!(
+                "{}: <text> elements in SVGs are not supported",
+                path.path().display()
+            );
+        }
         Ok(Self {
             tree: Arc::new(tree),
         })
@@ -498,6 +504,11 @@ fn usvg_options(path: &Path) -> usvg::Options<'_> {
     options.image_href_resolver.resolve_data =
         Box::new(move |mime, _, _| skip_image(&format!("data:{mime},...")));
     options
+}
+
+/// Checks the SVG source for `<text>` elements, which are dropped without notice by the parser.
+fn contains_text_element(bytes: &[u8]) -> bool {
+    bytes.windows(5).any(|window| window == b"<text")
 }
 
 #[inline]
