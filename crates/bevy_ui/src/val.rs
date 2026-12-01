@@ -351,7 +351,7 @@ impl Val {
     }
 
     /// If the `Val` is a numeric variant, apply the function `f` to its inner value.
-    pub fn map_inner<F>(self, f: F) -> Result<Self, ValArithmeticError>
+    pub fn map_value<F>(self, f: F) -> Result<Self, ValArithmeticError>
     where
         F: FnOnce(f32) -> f32,
     {
@@ -507,18 +507,13 @@ impl Val {
     ///     Err(ValArithmeticError::IncompatibleUnits)
     /// );
     /// ```
-    pub const fn try_add(self, val: Val) -> Result<Val, ValArithmeticError> {
-        if self.is_keyword() || val.is_keyword() {
-            return Err(ValArithmeticError::NonEvaluable);
+    pub fn try_add(self, rhs: Val) -> Result<Val, ValArithmeticError> {
+        let (u, x) = self.unit_value()?;
+        let (v, y) = rhs.unit_value()?;
+        if u as u8 != v as u8 {
+            return Err(ValArithmeticError::IncompatibleUnits);
         }
-        if let Ok((u, x)) = self.unit_value()
-            && let Ok((v, y)) = val.unit_value()
-            && (u as u8) == (v as u8)
-        {
-            Ok(u.with_value(x + y))
-        } else {
-            Err(ValArithmeticError::IncompatibleUnits)
-        }
+        Ok(u.with_value(x + y))
     }
 
     /// Try to subtract one `Val` from another.
@@ -534,18 +529,13 @@ impl Val {
     ///     Err(ValArithmeticError::IncompatibleUnits)
     /// );
     /// ```
-    pub const fn try_sub(self, val: Val) -> Result<Val, ValArithmeticError> {
-        if self.is_keyword() || val.is_keyword() {
-            return Err(ValArithmeticError::NonEvaluable);
+    pub fn try_sub(self, rhs: Val) -> Result<Val, ValArithmeticError> {
+        let (u, x) = self.unit_value()?;
+        let (v, y) = rhs.unit_value()?;
+        if u as u8 != v as u8 {
+            return Err(ValArithmeticError::IncompatibleUnits);
         }
-        if let Ok((u, x)) = self.unit_value()
-            && let Ok((v, y)) = val.unit_value()
-            && (u as u8) == (v as u8)
-        {
-            Ok(u.with_value(x - y))
-        } else {
-            Err(ValArithmeticError::IncompatibleUnits)
-        }
+        Ok(u.with_value(x - y))
     }
 
     /// Try to multiply a `Val` by a scalar.
@@ -557,18 +547,9 @@ impl Val {
     /// assert_eq!(Val::Px(3.).try_mul(2.), Ok(Val::Px(6.)));
     /// assert_eq!(Val::Auto.try_mul(2.), Err(ValArithmeticError::NonEvaluable));
     /// ```
-    pub const fn try_mul(self, scalar: f32) -> Result<Val, ValArithmeticError> {
-        match self {
-            Val::Px(value) => Ok(Val::Px(value * scalar)),
-            Val::Percent(value) => Ok(Val::Percent(value * scalar)),
-            Val::Vw(value) => Ok(Val::Vw(value * scalar)),
-            Val::Vh(value) => Ok(Val::Vh(value * scalar)),
-            Val::VMin(value) => Ok(Val::VMin(value * scalar)),
-            Val::VMax(value) => Ok(Val::VMax(value * scalar)),
-            Val::Em(value) => Ok(Val::Em(value * scalar)),
-            Val::Rem(value) => Ok(Val::Rem(value * scalar)),
-            _ => Err(ValArithmeticError::NonEvaluable),
-        }
+    pub fn try_mul(self, scalar: f32) -> Result<Val, ValArithmeticError> {
+        let (u, v) = self.unit_value()?;
+        Ok(u.with_value(v * scalar))
     }
 
     /// Try to divide a `Val` by a scalar.
@@ -580,18 +561,9 @@ impl Val {
     /// assert_eq!(Val::Px(6.).try_div(2.), Ok(Val::Px(3.)));
     /// assert_eq!(Val::Auto.try_div(2.), Err(ValArithmeticError::NonEvaluable));
     /// ```
-    pub const fn try_div(self, scalar: f32) -> Result<Val, ValArithmeticError> {
-        match self {
-            Val::Px(value) => Ok(Val::Px(value / scalar)),
-            Val::Percent(value) => Ok(Val::Percent(value / scalar)),
-            Val::Vw(value) => Ok(Val::Vw(value / scalar)),
-            Val::Vh(value) => Ok(Val::Vh(value / scalar)),
-            Val::VMin(value) => Ok(Val::VMin(value / scalar)),
-            Val::VMax(value) => Ok(Val::VMax(value / scalar)),
-            Val::Em(value) => Ok(Val::Em(value / scalar)),
-            Val::Rem(value) => Ok(Val::Rem(value / scalar)),
-            _ => Err(ValArithmeticError::NonEvaluable),
-        }
+    pub fn try_div(self, scalar: f32) -> Result<Val, ValArithmeticError> {
+        let (u, v) = self.unit_value()?;
+        Ok(u.with_value(v / scalar))
     }
 }
 
@@ -620,7 +592,7 @@ impl Mul<Val> for f32 {
 
 impl MulAssign<f32> for Val {
     fn mul_assign(&mut self, rhs: f32) {
-        if let Ok(v) = self.map_inner(|v| v * rhs) {
+        if let Ok(v) = self.map_value(|v| v * rhs) {
             *self = v;
         }
     }
@@ -637,7 +609,7 @@ impl Div<f32> for Val {
 
 impl DivAssign<f32> for Val {
     fn div_assign(&mut self, rhs: f32) {
-        if let Ok(v) = self.map_inner(|v| v / rhs) {
+        if let Ok(v) = self.map_value(|v| v / rhs) {
             *self = v;
         }
     }
@@ -647,7 +619,7 @@ impl Neg for Val {
     type Output = Val;
 
     fn neg(self) -> Self::Output {
-        self.map_inner(|v| -v).unwrap_or(self)
+        self.map_value(|v| -v).unwrap_or(self)
     }
 }
 
