@@ -1,4 +1,4 @@
-use crate::{ImageLoader, Svg};
+use crate::ImageLoader;
 
 #[cfg(feature = "basis-universal")]
 use super::basis::*;
@@ -6,6 +6,8 @@ use super::basis::*;
 use super::dds::*;
 #[cfg(feature = "ktx2")]
 use super::ktx2::*;
+#[cfg(feature = "svg")]
+use crate::Svg;
 use bevy_app::{App, Plugin};
 #[cfg(not(feature = "bevy_reflect"))]
 use bevy_reflect::TypePath;
