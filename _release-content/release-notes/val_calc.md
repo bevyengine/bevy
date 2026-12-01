@@ -19,19 +19,19 @@ The function is given a context that converts lengths in each unit to logical pi
 
 ```rust
 // A quarter of the viewport's width, clamped between 200px and 400px.
-GridTrack::calc(|ctx| ctx.vw(25.).clamp(200., 400.));
+let sidebar: GridTrack = GridTrack::calc(|ctx| ctx.vw(25.).clamp(200., 400.));
 
-// Two equal tracks, leaving room for a 16px gap.
-RepeatedGridTrack::calc(2, |ctx| ctx.percent(50.) - 8.);
+// Two equal columns, leaving room for a 16px gap.
+let columns: RepeatedGridTrack = RepeatedGridTrack::calc(2, |ctx| ctx.percent(50.) - 8.);
 
 // Minimum size scales with the font size, but is at least 120px.
-GridTrack::minmax(
+let label_width: GridTrack = GridTrack::minmax(
     MinTrackSizingFunction::calc(|ctx| ctx.em(10.).max(120.)),
     MaxTrackSizingFunction::Fraction(1.),
 );
 
 // Maximum size is half of the grid's size, minus 16px for a gap.
-GridTrack::minmax(
+let panel_width: GridTrack = GridTrack::minmax(
     MinTrackSizingFunction::Px(200.),
     MaxTrackSizingFunction::calc(|ctx| ctx.percent(50.) - 16.),
 );
