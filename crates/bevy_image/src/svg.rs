@@ -1,35 +1,219 @@
 use crate::{Image, ImageSampler};
 use alloc::sync::Arc;
-use bevy_asset::{io::Reader, Asset, AssetLoader, LoadContext, RenderAssetUsages};
-use bevy_math::Vec2;
+use bevy_asset::{io::Reader, Asset, AssetLoader, AssetPath, LoadContext, RenderAssetUsages};
+use bevy_math::{Affine2, Mat2, UVec2, Vec2};
 use bevy_reflect::TypePath;
 use resvg::{tiny_skia, usvg};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::{Path};
 use thiserror::Error;
-use tracing::warn;
+use tracing::{warn};
 use wgpu_types::{Extent3d, TextureDataOrder, TextureDimension, TextureFormat};
-
-/// Loads `.svg` files as [`Image`]s.
-///
-/// Registered by [`ImagePlugin`](crate::ImagePlugin) when the `svg` feature is enabled.
-///
-/// An SVG is rasterized once at the size chosen by
-/// [`SvgLoaderSettings::size`]. The result is an ordinary [`Image`] in
-/// [`TextureFormat::Rgba8UnormSrgb`].
-///
-/// Not supported:
-/// - `<image>` elements, whether they point to a file, another SVG or embedded data. They are
-///   skipped with a warning, and their targets are never read.
-/// - `<text>`, which is skipped with a warning.
-/// - Animation, scripting, and `<foreignObject>`.
-#[derive(Clone, Debug, Default, TypePath)]
-pub struct SvgImageLoader;
 
 /// The largest width or height, in pixels, that an SVG is rasterized at.
 ///
 /// Guards against mistakes such as a huge `viewBox` or scale factor.
 const MAX_DIMENSION: u32 = 8192;
+
+/// A parsed SVG document. Use this if you want to control rasterization yourself.
+///
+/// Load files with `asset_server.load::<Svg>("icons.svg")`.
+#[derive(Asset, TypePath, Clone)]
+pub struct Svg {
+    tree: Arc<usvg::Tree>,
+}
+
+impl Svg {
+    /// Raster an [`Image`] from this svg.
+    /// Uses [`SvgImageOptions`] for settings.
+    pub fn to_image(&self, options: SvgImageOptions) -> Result<Image, SvgError> {
+        if options.generate_mipmap {
+            self.to_mipmapped_image(options)
+        } else {
+            self.to_single_image(options)
+        }
+    }
+
+    fn to_single_image(&self, options: SvgImageOptions) -> Result<Image, SvgError> {
+        let layout = self.raster_layout(&options.selector, options.size)?;
+        let raster = self.rasterize(&layout)?;
+        let mut image = Image::new(
+            Extent3d {
+                width: raster.size.x,
+                height: raster.size.y,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            raster.data,
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        );
+        image.sampler = ImageSampler::linear();
+        Ok(image)
+    }
+
+    fn to_mipmapped_image(&self, options: SvgImageOptions) -> Result<Image, SvgError> {
+        let layout = self.raster_layout(&options.selector, options.size)?;
+        let size = Extent3d {
+            width: layout.width,
+            height: layout.height,
+            depth_or_array_layers: 1,
+        };
+        let max_mips = size.max_mips(TextureDimension::D2);
+        let sizes: Vec<_> = (0..max_mips)
+            .map(|level| size.mip_level_size(level, TextureDimension::D2))
+            .collect();
+
+        let mut data = Vec::with_capacity(
+            sizes
+                .iter()
+                .map(|s| s.width as usize * s.height as usize * 4)
+                .sum(),
+        );
+        let layouts: Vec<SvgRasterLayout> = sizes
+            .iter()
+            .map(|s| layout.resize(s.width, s.height))
+            .collect();
+
+        for layout in layouts {
+            let raster = self.rasterize(&layout)?;
+            data.extend(raster.data);
+        }
+
+        let mut image = Image::new_uninit(
+            size,
+            TextureDimension::D2,
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        );
+        image.data = Some(data);
+        image.data_order = TextureDataOrder::MipMajor;
+        image.texture_descriptor.mip_level_count = max_mips;
+        image.sampler = ImageSampler::linear();
+        Ok(image)
+    }
+
+    /// Parse bytes into a Svg tree representation.
+    pub fn parse(bytes: &[u8], path: impl Into<AssetPath<'static>>) -> Result<Self, SvgError> {
+        let path = path.into();
+        let tree = usvg::Tree::from_data(bytes, &usvg_options(path.path()))
+            .map_err(|error| SvgError::Parse(error.to_string()))?;
+        Ok(Self {
+            tree: Arc::new(tree),
+        })
+    }
+
+    /// Returns the document's intrinsic size in pixels.
+    pub fn size(&self) -> Vec2 {
+        let size = self.tree.size();
+        Vec2::new(size.width(), size.height())
+    }
+
+    /// Check the tree for a node with an id.
+    pub fn contains_element_by_id(&self, id: &str) -> bool {
+        self.tree.node_by_id(id).is_some()
+    }
+
+    /// Calculate a layout to prepare for a rasterization operation.
+    pub fn raster_layout(
+        &self,
+        selector: &SvgSelector,
+        requested: SvgRasterSize,
+    ) -> Result<SvgRasterLayout, SvgError> {
+        if !requested.valid() {
+            return Err(SvgError::InvalidSize(requested));
+        }
+
+        // Resolve the intrinsic size, boundaries, and node transform of the selection.
+        let (intrinsic, bounds_origin, node_transform) = match selector {
+            SvgSelector::Document => {
+                let size = self.tree.size();
+                (
+                    Vec2::new(size.width(), size.height()),
+                    Vec2::ZERO,
+                    Affine2::IDENTITY,
+                )
+            }
+            SvgSelector::ElementById(id) => {
+                let not_found = || SvgError::NotFound(id.clone());
+                let node = self.tree.node_by_id(id).ok_or_else(not_found)?;
+                let bounds = node.abs_layer_bounding_box().ok_or_else(not_found)?;
+                let origin = Vec2::new(bounds.x(), bounds.y());
+                let node_transform = tiny_skia_to_affine2(parent_transform(node))
+                    * Affine2::from_translation(origin);
+                (
+                    Vec2::new(bounds.width(), bounds.height()),
+                    origin,
+                    node_transform,
+                )
+            }
+        };
+
+        let requested_scale = match requested {
+            SvgRasterSize::Intrinsic => 1.0,
+            SvgRasterSize::Scale(scale) => scale,
+            SvgRasterSize::Width(width) => width as f32 / intrinsic.x,
+            SvgRasterSize::Height(height) => height as f32 / intrinsic.y,
+            SvgRasterSize::Fit { width, height } => {
+                let scale = (width as f32 / intrinsic.x).min(height as f32 / intrinsic.y);
+                scale.max(1.0 / MAX_DIMENSION as f32)
+            }
+        };
+
+        let max_scale = MAX_DIMENSION as f32 / intrinsic.max_element();
+        let clamped_scale = requested_scale.min(max_scale);
+        let out = intrinsic * clamped_scale;
+        let width = to_pixels(out.x);
+        let height = to_pixels(out.y);
+
+        let final_scale = (width as f32 / intrinsic.x).min(height as f32 / intrinsic.y);
+        let offset = (Vec2::new(width as f32, height as f32) - intrinsic * final_scale) * 0.5;
+        let fit =
+            Affine2::from_mat2_translation(Mat2::from_diagonal(Vec2::splat(final_scale)), offset)
+                * Affine2::from_translation(-bounds_origin);
+
+        Ok(SvgRasterLayout {
+            width,
+            height,
+            transform: fit * node_transform,
+            selector: selector.clone(),
+        })
+    }
+
+    /// Rasterize this svg into a pixmap using a given layout.
+    pub fn rasterize(&self, layout: &SvgRasterLayout) -> Result<SvgRaster, SvgError> {
+        let (width, height) = (layout.width, layout.height);
+        let transform = affine2_to_tiny_skia(layout.transform);
+        let mut pixmap =
+            tiny_skia::Pixmap::new(width, height).ok_or(SvgError::Allocation { width, height })?;
+
+        match &layout.selector {
+            SvgSelector::Document => {
+                resvg::render(&self.tree, transform, &mut pixmap.as_mut());
+            }
+            SvgSelector::ElementById(id) => {
+                let node = self
+                    .tree
+                    .node_by_id(id)
+                    .ok_or(SvgError::NotFound(id.clone()))?;
+                resvg::render_node(node, transform, &mut pixmap.as_mut());
+            }
+        }
+
+        Ok(SvgRaster {
+            size: (width, height).into(),
+            data: bleed_edges(pixmap.take_demultiplied(), width as usize, height as usize),
+        })
+    }
+}
+
+/// Options for rasterizing an SVG into an image.
+#[derive(Default)]
+pub struct SvgImageOptions {
+    size: SvgRasterSize,
+    selector: SvgSelector,
+    generate_mipmap: bool,
+}
 
 /// The pixel size to rasterize an SVG at.
 ///
@@ -61,31 +245,27 @@ pub enum SvgRasterSize {
     },
 }
 
-/// Settings for loading an SVG with [`SvgImageLoader`].
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct SvgLoaderSettings {
-    /// The pixel size of the resulting [`Image`].
-    pub size: SvgRasterSize,
-    /// Whether to generate a full mip chain from the SVG.
-    /// Defaults to `true`.
-    /// Mipmaps prevent aliasing when textures are minified and improve GPU cache locality,
-    /// so they are almost always wanted for material textures.
-    pub generate_mipmap: bool,
-    /// The [`ImageSampler`] to use when rendering.
-    pub sampler: ImageSampler,
-    /// Where the asset will be used. See [`RenderAssetUsages`] for details.
-    pub asset_usage: RenderAssetUsages,
-}
-
-impl Default for SvgLoaderSettings {
-    fn default() -> Self {
-        Self {
-            size: SvgRasterSize::default(),
-            generate_mipmap: true,
-            sampler: ImageSampler::linear(),
-            asset_usage: RenderAssetUsages::default(),
+impl SvgRasterSize {
+    /// Validate the size request and reject impossible configurations.
+    pub fn valid(self) -> bool {
+        match self {
+            SvgRasterSize::Intrinsic => true,
+            SvgRasterSize::Scale(scale) => scale.is_finite() && scale > 0.0,
+            SvgRasterSize::Width(width) => width > 0,
+            SvgRasterSize::Height(height) => height > 0,
+            SvgRasterSize::Fit { width, height } => width > 0 && height > 0,
         }
     }
+}
+
+/// Represents a selection of part of an SVG document
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SvgSelector {
+    /// The whole document.
+    #[default]
+    Document,
+    /// The element with the given ID.
+    ElementById(String),
 }
 
 /// An error produced while turning SVG data into an [`Image`].
@@ -95,7 +275,7 @@ pub enum SvgError {
     /// The data is not a valid SVG document.
     #[error("failed to parse SVG: {0}")]
     Parse(String),
-    /// [`SvgLoaderSettings::size`] asked for an empty or non-finite size.
+    /// [`SvgImageLoaderSettings::size`] asked for an empty or non-finite size.
     #[error("invalid SVG raster size {0:?}: sizes must be finite and greater than zero")]
     InvalidSize(SvgRasterSize),
     /// The pixel buffer for the requested size could not be created.
@@ -128,23 +308,87 @@ pub enum SvgLoaderError {
     },
 }
 
+/// Layout for rasterizing an SVG.
+/// The width and height define the canvas for the final result, and the affine2
+/// determines how the actual SVG is placed on that canvas.
+#[derive(Clone, Default, PartialEq)]
+pub struct SvgRasterLayout {
+    /// Target width for the raster result.
+    pub width: u32,
+    /// Target height for the raster result.
+    pub height: u32,
+    /// Affine transform to apply to the SVG.
+    pub transform: Affine2,
+    /// Which part of the SVG is positioned in the layout.
+    pub selector: SvgSelector,
+}
+
+impl SvgRasterLayout {
+
+    /// Returns a layout with the given `width` and `height` whose transform maps the
+    /// same image content onto the new bounds (preserving normalized texture coordinates
+    /// for mipmapping).
+    fn resize(&self, width: u32, height: u32) -> Self {
+        debug_assert!(self.width > 0 && self.height > 0);
+        debug_assert!(width > 0 && height > 0);
+        let scale = Vec2::new(
+            width as f32 / self.width as f32,
+            height as f32 / self.height as f32,
+        );
+        SvgRasterLayout {
+            width,
+            height,
+            transform: Affine2::from_scale(scale) * self.transform,
+            selector: self.selector.clone(),
+        }
+    }
+}
+
+/// The straight unpremultiplied data for an SVG.
+pub struct SvgRaster {
+    /// The size of the rasterized image.
+    pub size: UVec2,
+    /// The pixel data in `Rgba8UnormSrgb` format.
+    pub data: Vec<u8>,
+}
+
+/// Loads `.svg` files as [`Image`]s.
+///
+/// Registered by [`ImagePlugin`](crate::ImagePlugin) when the `svg` feature is enabled.
+///
+/// An SVG is rasterized once at the size chosen by
+/// [`SvgImageLoaderSettings::size`]. The result is an ordinary [`Image`] in
+/// [`TextureFormat::Rgba8UnormSrgb`].
+///
+/// Not supported:
+/// - `<image>` elements, whether they point to a file, another SVG or embedded data. They are
+///   skipped with a warning, and their targets are never read.
+/// - `<text>`, which is skipped with a warning.
+/// - Animation, scripting, and `<foreignObject>`.
+#[derive(Clone, Debug, Default, TypePath)]
+pub struct SvgImageLoader;
+
 impl AssetLoader for SvgImageLoader {
     type Asset = Image;
-    type Settings = SvgLoaderSettings;
+    type Settings = SvgImageLoaderSettings;
     type Error = SvgLoaderError;
 
     async fn load(
         &self,
         reader: &mut dyn Reader,
-        settings: &SvgLoaderSettings,
+        settings: &SvgImageLoaderSettings,
         load_context: &mut LoadContext<'_>,
     ) -> Result<Image, Self::Error> {
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).await?;
-        let path = load_context.path().path();
-        rasterize(&bytes, settings, path).map_err(|error| SvgLoaderError::Svg {
-            path: path.display().to_string(),
-            error,
+        let svg = SvgDocumentLoader.load(reader, &(), load_context).await?;
+
+        svg.to_image(SvgImageOptions {
+            size: settings.size,
+            generate_mipmap: settings.generate_mipmap,
+            selector: settings.selector.clone(),
+        })
+        .map_err(|e| SvgLoaderError::Svg {
+            path: load_context.path().path().display().to_string(),
+            error: e,
         })
     }
 
@@ -153,95 +397,33 @@ impl AssetLoader for SvgImageLoader {
     }
 }
 
-/// A parsed SVG document. Use this if you want to control rasterization yourself.
-///
-/// Load files with `asset_server.load::<Svg>("icons.svg")`.
-#[derive(Asset, TypePath, Clone)]
-pub struct Svg {
-    tree: Arc<usvg::Tree>,
-    path: PathBuf,
+/// Settings for loading an SVG with [`SvgImageLoader`].
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SvgImageLoaderSettings {
+    /// The pixel size of the resulting [`Image`].
+    pub size: SvgRasterSize,
+    /// Whether to generate a full mip chain from the SVG.
+    /// Defaults to `true`.
+    /// Mipmaps prevent aliasing when textures are minified and improve GPU cache locality,
+    /// so they are almost always wanted for material textures.
+    pub generate_mipmap: bool,
+    /// The [`ImageSampler`] to use when rendering.
+    pub sampler: ImageSampler,
+    /// Where the asset will be used. See [`RenderAssetUsages`] for details.
+    pub asset_usage: RenderAssetUsages,
+    /// Which part of the SVG is selected to be turned to an image.
+    pub selector: SvgSelector,
 }
 
-impl Svg {
-    fn parse(bytes: &[u8], path: &Path) -> Result<Self, SvgError> {
-        let options = usvg_options(path);
-        let tree = usvg::Tree::from_data(bytes, &options)
-            .map_err(|error| SvgError::Parse(error.to_string()))?;
-        Ok(Self {
-            tree: Arc::new(tree),
-            path: path.to_path_buf(),
-        })
-    }
-
-    /// Returns the document's intrinsic size in pixels.
-    pub fn size(&self) -> Vec2 {
-        let size = self.tree.size();
-        Vec2::new(size.width(), size.height())
-    }
-
-    /// Check the tree for a node with an id.
-    pub fn contains_element_by_id(&self, id: &str) -> bool {
-        self.tree.node_by_id(id).is_some()
-    }
-
-    /// Rasterize the document to a `Image`
-    pub fn rasterize(&self, size: SvgRasterSize) -> Result<Image, SvgError> {
-        let document = self.tree.size();
-        let (width, height) = raster_size(size, document.width(), document.height(), &self.path)?;
-        let transform = tiny_skia::Transform::from_scale(
-            width as f32 / document.width(),
-            height as f32 / document.height(),
-        );
-        let mut pixmap =
-            tiny_skia::Pixmap::new(width, height).ok_or(SvgError::Allocation { width, height })?;
-        resvg::render(&self.tree, transform, &mut pixmap.as_mut());
-
-        let mut image = Image::new(
-            Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            pixmap.take_demultiplied(),
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::default(),
-        );
-        image.sampler = ImageSampler::linear();
-        Ok(image)
-    }
-
-    /// Rasterize a node in the document to an `Image`
-    pub fn rasterize_by_id(&self, id: &str, size: SvgRasterSize) -> Result<Image, SvgError> {
-        let not_found = || SvgError::NotFound(id.into());
-        let node = self.tree.node_by_id(id).ok_or_else(not_found)?;
-        let bounds = node.abs_layer_bounding_box().ok_or_else(not_found)?;
-        let (width, height) = raster_size(size, bounds.width(), bounds.height(), &self.path)?;
-        let (x, y) = (bounds.x(), bounds.y());
-        let parent_transform = parent_transform(node);
-        let transform = tiny_skia::Transform::from_scale(
-            width as f32 / bounds.width(),
-            height as f32 / bounds.height(),
-        )
-        .pre_translate(-x, -y)
-        .pre_concat(parent_transform)
-        .pre_translate(x, y);
-        let mut pixmap = tiny_skia::Pixmap::new(width, height).unwrap();
-        resvg::render_node(node, transform, &mut pixmap.as_mut());
-
-        let mut image = Image::new(
-            Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            pixmap.take_demultiplied(),
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::default(),
-        );
-        image.sampler = ImageSampler::linear();
-        Ok(image)
+impl Default for SvgImageLoaderSettings {
+    fn default() -> Self {
+        Self {
+            size: SvgRasterSize::default(),
+            generate_mipmap: true,
+            sampler: ImageSampler::linear(),
+            asset_usage: RenderAssetUsages::default(),
+            selector: SvgSelector::Document,
+        }
     }
 }
 
@@ -262,9 +444,9 @@ impl AssetLoader for SvgDocumentLoader {
     ) -> Result<Svg, Self::Error> {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
-        let path = load_context.path().path();
+        let path = load_context.path();
         Svg::parse(&bytes, path).map_err(|error| SvgLoaderError::Svg {
-            path: path.display().to_string(),
+            path: path.path().display().to_string(),
             error,
         })
     }
@@ -274,128 +456,13 @@ impl AssetLoader for SvgDocumentLoader {
     }
 }
 
-/// Parses `bytes` as an SVG and renders it into an [`Image`].
-fn rasterize(bytes: &[u8], settings: &SvgLoaderSettings, path: &Path) -> Result<Image, SvgError> {
-    let options = usvg_options(path);
-    let tree = usvg::Tree::from_data(bytes, &options)
-        .map_err(|error| SvgError::Parse(error.to_string()))?;
-
-    if contains_text_element(bytes) {
-        warn!(
-            "{}: <text> elements in SVGs are not supported",
-            path.display()
-        );
-    }
-
-    let intrinsic = tree.size();
-    let (width, height) = raster_size(settings.size, intrinsic.width(), intrinsic.height(), path)?;
-    let size = Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    };
-
-    let max_mips = size.max_mips(TextureDimension::D2);
-
-    let image: Image = if settings.generate_mipmap {
-        // Calculate the size of each mip level
-        let sizes: Vec<_> = (0..max_mips)
-            .map(|level| size.mip_level_size(level, TextureDimension::D2))
-            .collect();
-
-        // Preallocate based on mip levels
-        let mut data = Vec::with_capacity(
-            sizes
-                .iter()
-                .map(|s| s.width as usize * s.height as usize * 4)
-                .sum(),
-        );
-
-        for size in sizes {
-            data.extend(render_level(&tree, size.width, size.height)?);
-        }
-
-        let mut image = Image::new_uninit(
-            size,
-            TextureDimension::D2,
-            TextureFormat::Rgba8UnormSrgb,
-            settings.asset_usage,
-        );
-        image.data = Some(data);
-        image.data_order = TextureDataOrder::MipMajor;
-        image.texture_descriptor.mip_level_count = max_mips;
-        image.sampler = settings.sampler.clone();
-        image
-    } else {
-        Image::new(
-            size,
-            TextureDimension::D2,
-            render_level(&tree, width, height)?,
-            TextureFormat::Rgba8UnormSrgb,
-            settings.asset_usage,
-        )
-    };
-
-    Ok(image)
+fn tiny_skia_to_affine2(t: tiny_skia::Transform) -> Affine2 {
+    Affine2::from_cols_array(&[t.sx, t.ky, t.kx, t.sy, t.tx, t.ty])
 }
 
-/// Renders the SVG to `width` x `height`.
-fn render_level(tree: &usvg::Tree, width: u32, height: u32) -> Result<Vec<u8>, SvgError> {
-    let mut pixmap =
-        tiny_skia::Pixmap::new(width, height).ok_or(SvgError::Allocation { width, height })?;
-    let transform = tiny_skia::Transform::from_scale(
-        width as f32 / tree.size().width(),
-        height as f32 / tree.size().height(),
-    );
-    resvg::render(tree, transform, &mut pixmap.as_mut());
-
-    // The rasterizer produces premultiplied alpha, but images are expected to be straight alpha.
-    let mut data = pixmap.take_demultiplied();
-    bleed_edges(&mut data, width as usize, height as usize);
-    Ok(data)
-}
-
-/// Gives fully transparent pixels the average color of their visible neighbors.
-///
-/// Transparent pixels rasterize with color channels set to zero,
-/// and filters read that as black. Here we use a 3x3 sample to blend
-/// the color channels into transparent pixels to prevent that.
-fn bleed_edges(data: &mut [u8], width: usize, height: usize) {
-    // Works in place: only transparent texels are written, and they carry no weight when read.
-    for y in 0..height {
-        for x in 0..width {
-            let index = (y * width + x) * 4;
-            if data[index + 3] != 0 {
-                // Skip the pixel if it isn't fully transparent.
-                continue;
-            }
-            // Sum of the sample's channels
-            let mut sum = [0u32; 3];
-            // Weight of the sample's alpha
-            let mut weight = 0;
-            let (prev_row, next_row_end) = (y.saturating_sub(1), (y + 2).min(height));
-            for tex_y in prev_row..next_row_end {
-                let (prev_column, next_column_end) = (x.saturating_sub(1), (x + 2).min(width));
-                for tex_x in prev_column..next_column_end {
-                    // Iterate the 3x3 sample
-                    let texel = &data[(tex_y * width + tex_x) * 4..][..4];
-                    let alpha = u32::from(texel[3]);
-                    for (sum, channel) in sum.iter_mut().zip(texel) {
-                        *sum += u32::from(*channel) * alpha;
-                    }
-                    weight += alpha;
-                }
-            }
-            // Skip writing for fully transparent 3x3 samples
-            if weight == 0 {
-                continue;
-            }
-            // Write out channel averages
-            for (channel, sum) in data[index..index + 3].iter_mut().zip(sum) {
-                *channel = (sum / weight) as u8;
-            }
-        }
-    }
+fn affine2_to_tiny_skia(a: Affine2) -> tiny_skia::Transform {
+    let [sx, ky, kx, sy, tx, ty] = a.to_cols_array();
+    tiny_skia::Transform::from_row(sx, ky, kx, sy, tx, ty)
 }
 
 fn usvg_options(path: &Path) -> usvg::Options<'_> {
@@ -415,66 +482,54 @@ fn usvg_options(path: &Path) -> usvg::Options<'_> {
     options
 }
 
-/// Determine final raster size from the requested size
-fn raster_size(
-    requested: SvgRasterSize,
-    intrinsic_width: f32,
-    intrinsic_height: f32,
-    path: &Path,
-) -> Result<(u32, u32), SvgError> {
-    let invalid = || SvgError::InvalidSize(requested);
-    let (width, height) = match requested {
-        SvgRasterSize::Intrinsic => (intrinsic_width, intrinsic_height),
-        SvgRasterSize::Scale(scale) => {
-            if !(scale.is_finite() && scale > 0.0) {
-                return Err(invalid());
-            }
-            (intrinsic_width * scale, intrinsic_height * scale)
-        }
-        SvgRasterSize::Width(width) => {
-            if width == 0 {
-                return Err(invalid());
-            }
-            let width = width as f32;
-            (width, intrinsic_height * width / intrinsic_width)
-        }
-        SvgRasterSize::Height(height) => {
-            if height == 0 {
-                return Err(invalid());
-            }
-            let height = height as f32;
-            (intrinsic_width * height / intrinsic_height, height)
-        }
-        SvgRasterSize::Fit { width, height } => {
-            if width == 0 || height == 0 {
-                return Err(invalid());
-            }
-            let scale = (width as f32 / intrinsic_width).min(height as f32 / intrinsic_height);
-            (intrinsic_width * scale, intrinsic_height * scale)
-        }
-    };
-
-    let max_dimension = MAX_DIMENSION as f32;
-    let largest = width.max(height);
-    let (width, height) = if largest > max_dimension {
-        let scale = max_dimension / largest;
-        warn!(
-            "{}: SVG raster size {width:.0}x{height:.0} exceeds the maximum of {MAX_DIMENSION} \
-            pixels and was scaled down",
-            path.display()
-        );
-        (width * scale, height * scale)
-    } else {
-        (width, height)
-    };
-
-    let to_pixels = |value: f32| (value.round() as u32).clamp(1, MAX_DIMENSION);
-    Ok((to_pixels(width), to_pixels(height)))
+#[inline]
+fn to_pixels(value: f32) -> u32 {
+    (value.round() as u32).clamp(1, MAX_DIMENSION)
 }
 
-/// Check the SVG source for `<text>` elements
-fn contains_text_element(bytes: &[u8]) -> bool {
-    bytes.windows(5).any(|window| window == b"<text")
+/// Gives fully transparent pixels the average color of their visible neighbors.
+///
+/// Transparent pixels rasterize with color channels set to zero,
+/// and filters read that as black. Here we use a 3x3 sample to blend
+/// the color channels into transparent pixels to prevent that.
+fn bleed_edges<T: AsMut<[u8]>>(mut data: T, width: usize, height: usize) -> T {
+    let slice = data.as_mut();
+    // Works in place: only transparent texels are written, and they carry no weight when read.
+    for y in 0..height {
+        for x in 0..width {
+            let index = (y * width + x) * 4;
+            if slice[index + 3] != 0 {
+                // Skip the pixel if it isn't fully transparent.
+                continue;
+            }
+            // Sum of the sample's channels
+            let mut sum = [0u32; 3];
+            // Weight of the sample's alpha
+            let mut weight = 0;
+            let (prev_row, next_row_end) = (y.saturating_sub(1), (y + 2).min(height));
+            for tex_y in prev_row..next_row_end {
+                let (prev_column, next_column_end) = (x.saturating_sub(1), (x + 2).min(width));
+                for tex_x in prev_column..next_column_end {
+                    // Iterate the 3x3 sample
+                    let texel = &slice[(tex_y * width + tex_x) * 4..][..4];
+                    let alpha = u32::from(texel[3]);
+                    for (sum, channel) in sum.iter_mut().zip(texel) {
+                        *sum += u32::from(*channel) * alpha;
+                    }
+                    weight += alpha;
+                }
+            }
+            // Skip writing for fully transparent 3x3 samples
+            if weight == 0 {
+                continue;
+            }
+            // Write out channel averages
+            for (channel, sum) in slice[index..index + 3].iter_mut().zip(sum) {
+                *channel = (sum / weight) as u8;
+            }
+        }
+    }
+    data
 }
 
 fn parent_transform(node: &usvg::Node) -> tiny_skia::Transform {
@@ -493,12 +548,18 @@ mod tests {
     use super::*;
     use bevy_color::{Color, ColorToComponents};
 
-    fn load(svg: &str, settings: &SvgLoaderSettings) -> Result<Image, SvgError> {
-        rasterize(svg.as_bytes(), settings, Path::new("test.svg"))
+    fn load(bytes: &str, settings: &SvgImageLoaderSettings) -> Result<Image, SvgError> {
+        let path: AssetPath = "test.svg".into();
+        let svg = Svg::parse(bytes.as_ref(), &path)?;
+        svg.to_image(SvgImageOptions {
+            size: settings.size,
+            generate_mipmap: settings.generate_mipmap,
+            selector: settings.selector.clone(),
+        })
     }
 
     fn load_default(svg: &str) -> Image {
-        load(svg, &SvgLoaderSettings::default()).unwrap()
+        load(svg, &SvgImageLoaderSettings::default()).unwrap()
     }
 
     fn rgba(image: &Image, x: u32, y: u32) -> [u8; 4] {
@@ -539,7 +600,7 @@ mod tests {
     #[test]
     fn mip_level_count_follows_settings() {
         for (mipmap, expected) in [(false, 1), (true, 5)] {
-            let settings = SvgLoaderSettings {
+            let settings = SvgImageLoaderSettings {
                 generate_mipmap: mipmap,
                 ..Default::default()
             };
@@ -549,7 +610,7 @@ mod tests {
                 "{mipmap:?}"
             );
         }
-        let settings = SvgLoaderSettings {
+        let settings = SvgImageLoaderSettings {
             generate_mipmap: false,
             ..Default::default()
         };
@@ -563,7 +624,7 @@ mod tests {
     fn mip_levels_hold_the_whole_image() {
         // 8x8 image with a red 4x8 rectangle on the left side.
         // Mip level 2 starts after level 0 (offset 64) and level 1 (offset 16)
-        // Its top row should have a opaque red pixel and a transparent pixel with red bled into it.
+        // Its top row should have an opaque red pixel and a transparent pixel with red bled into it.
         let image = load_default(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
                 <rect width="4" height="8" fill="red"/>
@@ -603,7 +664,7 @@ mod tests {
             ),
         ];
         for (size, expected) in cases {
-            let settings = SvgLoaderSettings {
+            let settings = SvgImageLoaderSettings {
                 size,
                 ..Default::default()
             };
@@ -614,7 +675,7 @@ mod tests {
 
     #[test]
     fn scaled_content_fills_the_image() {
-        let settings = SvgLoaderSettings {
+        let settings = SvgImageLoaderSettings {
             size: SvgRasterSize::Scale(3.0),
             ..Default::default()
         };
@@ -637,7 +698,7 @@ mod tests {
                 height: 10,
             },
         ] {
-            let settings = SvgLoaderSettings {
+            let settings = SvgImageLoaderSettings {
                 size,
                 ..Default::default()
             };
@@ -650,16 +711,22 @@ mod tests {
 
     #[test]
     fn oversized_requests_are_clamped() {
-        let path = Path::new("test.svg");
-        let size = raster_size(SvgRasterSize::Height(100_000), 10.0, 20.0, path).unwrap();
-        assert_eq!(size, (4096, 8192));
-        let size = raster_size(SvgRasterSize::Intrinsic, 1_000_000.0, 1.0, path).unwrap();
-        assert_eq!(size, (8192, 1));
+        let layout = svg(HALF_RED)
+            .raster_layout(&SvgSelector::Document, SvgRasterSize::Height(100_000))
+            .unwrap();
+        assert_eq!((layout.width, layout.height), (4096, 8192));
+
+        let wide =
+            svg(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000000" height="1"></svg>"#);
+        let layout = wide
+            .raster_layout(&SvgSelector::Document, SvgRasterSize::Intrinsic)
+            .unwrap();
+        assert_eq!((layout.width, layout.height), (8192, 1));
     }
 
     #[test]
     fn malformed_input_is_an_error() {
-        let settings = SvgLoaderSettings::default();
+        let settings = SvgImageLoaderSettings::default();
         assert!(matches!(
             load("not svg", &settings),
             Err(SvgError::Parse(_))
@@ -752,7 +819,7 @@ mod tests {
         let path = Path::new("test.svg");
         let options = usvg_options(path);
         let resolved = (options.image_href_resolver.resolve_string)(href, &options);
-        let default_resolved = (usvg::ImageHrefResolver::default_string_resolver())(href, &options);
+        let default_resolved = usvg::ImageHrefResolver::default_string_resolver()(href, &options);
         std::fs::remove_file(&png_path).ok();
 
         // The default resolver would have read the file; ours must not.
@@ -779,7 +846,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip_through_serde() {
-        let settings = SvgLoaderSettings {
+        let settings = SvgImageLoaderSettings {
             size: SvgRasterSize::Fit {
                 width: 32,
                 height: 16,
@@ -788,7 +855,7 @@ mod tests {
             ..Default::default()
         };
         let json = serde_json::to_string(&settings).unwrap();
-        let back: SvgLoaderSettings = serde_json::from_str(&json).unwrap();
+        let back: SvgImageLoaderSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.size, settings.size);
         assert_eq!(back.generate_mipmap, settings.generate_mipmap);
     }
@@ -796,7 +863,7 @@ mod tests {
     // SVG document tests
 
     fn svg(source: &str) -> Svg {
-        Svg::parse(source.as_bytes(), Path::new("test.svg")).unwrap()
+        Svg::parse(source.as_bytes(), "test.svg").unwrap()
     }
 
     const RED: [u8; 4] = [255, 0, 0, 255];
@@ -811,26 +878,13 @@ mod tests {
     </svg>"#;
 
     #[test]
-    fn document_matches_the_image_loader() {
-        let bytes = TWO_SQUARES.as_bytes();
-        let path = Path::new("test.svg");
-        let size = SvgRasterSize::Scale(2.0);
-        let from_asset = Svg::parse(bytes, path).unwrap().rasterize(size).unwrap();
-        let settings = SvgLoaderSettings {
-            size,
-            generate_mipmap: false,
-            ..Default::default()
-        };
-        let from_loader = rasterize(bytes, &settings, path).unwrap();
-        assert_eq!(from_asset.size(), from_loader.size());
-        assert_eq!(from_asset.data, from_loader.data);
-    }
-
-    #[test]
     fn element_is_cropped_to_its_bounds() {
         let svg = svg(TWO_SQUARES);
         let image = svg
-            .rasterize_by_id("blue", SvgRasterSize::Intrinsic)
+            .to_image(SvgImageOptions {
+                selector: SvgSelector::ElementById("blue".into()),
+                ..Default::default()
+            })
             .unwrap();
         assert_eq!((image.width(), image.height()), (10, 10));
         assert_eq!(rgba(&image, 0, 0), BLUE);
@@ -841,7 +895,13 @@ mod tests {
     fn ancestor_transforms_apply() {
         let svg = svg(TWO_SQUARES);
         for id in ["red", "moved"] {
-            let image = svg.rasterize_by_id(id, SvgRasterSize::Intrinsic).unwrap();
+            let image = svg
+                .to_image(SvgImageOptions {
+                    selector: SvgSelector::ElementById(id.into()),
+                    size: SvgRasterSize::Intrinsic,
+                    ..Default::default()
+                })
+                .unwrap();
             assert_eq!((image.width(), image.height()), (10, 10), "{id}");
             assert_eq!(rgba(&image, 0, 0), RED, "{id}");
             assert_eq!(rgba(&image, 9, 9), RED, "{id}");
@@ -849,7 +909,11 @@ mod tests {
 
         let scaled = svg_with_scaled_parent();
         let image = scaled
-            .rasterize_by_id("dot", SvgRasterSize::Intrinsic)
+            .to_image(SvgImageOptions {
+                selector: SvgSelector::ElementById("dot".into()),
+                size: SvgRasterSize::Intrinsic,
+                ..Default::default()
+            })
             .unwrap();
         assert_eq!((image.width(), image.height()), (8, 8));
         assert_eq!(rgba(&image, 0, 0), RED);
@@ -869,7 +933,11 @@ mod tests {
     #[test]
     fn element_sizes_follow_the_request() {
         let image = svg(TWO_SQUARES)
-            .rasterize_by_id("red", SvgRasterSize::Height(32))
+            .to_image(SvgImageOptions {
+                selector: SvgSelector::ElementById("red".into()),
+                size: SvgRasterSize::Height(32),
+                ..Default::default()
+            })
             .unwrap();
         assert_eq!((image.width(), image.height()), (32, 32));
         assert_eq!(rgba(&image, 31, 31), RED);
@@ -881,7 +949,10 @@ mod tests {
         assert!(svg.contains_element_by_id("red"));
         assert!(!svg.contains_element_by_id("green"));
         assert!(matches!(
-            svg.rasterize_by_id("green", SvgRasterSize::Intrinsic),
+            svg.to_image(SvgImageOptions {
+                selector: SvgSelector::ElementById("green".into()),
+                ..Default::default()
+            }),
             Err(SvgError::NotFound(id)) if id == "green"
         ));
     }
