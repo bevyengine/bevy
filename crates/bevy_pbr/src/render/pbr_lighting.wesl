@@ -1105,7 +1105,10 @@ fn rect_light(
         vec3<f32>(0.0,   1.0, 0.0),
         vec3<f32>(tc1.z, 0.0, tc1.w),
     );
-    let spec_cc = ltc_integrate_quad(clearcoat_N, V, P, Minv_cc, corners);
+    var spec_cc = 0.0;
+    if clearcoat_strength > 0.0 {
+        spec_cc = ltc_integrate_quad(clearcoat_N, V, P, Minv_cc, corners);
+    }
 
     // Clearcoat has F0=0.04
     let spec_weight_cc = 0.04 * tc2.x + (1.0 - 0.04) * tc2.y;
