@@ -62,6 +62,11 @@ pub const MIN_SPEED: f32 = 0.05;
 /// The highest relative speed the [`TimeControl::Speed`] input sets.
 pub const MAX_SPEED: f32 = 100.0;
 
+/// The highest relative speed the [`TimeControl::Speed`] input can be dragged to.
+///
+/// Higher speeds can still be typed, up to [`MAX_SPEED`].
+const MAX_DRAG_SPEED: f32 = 4.0;
+
 /// A one frame step of paused virtual time.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct FrameStep {
@@ -119,7 +124,7 @@ pub fn time_controls() -> impl Scene {
             }
             TimeControl::Speed
             NumberInputStep(0.25)
-            template(|_| Ok(SoftLimit::f32(MIN_SPEED..=4.0)))
+            template(|_| Ok(SoftLimit::f32(MIN_SPEED..=MAX_DRAG_SPEED)))
             Node { width: px(104) }
             on(speed_changed)
         ]
