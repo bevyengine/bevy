@@ -646,7 +646,7 @@ fn point_light(
     let distance_square = dot(light_to_frag, light_to_frag);
     let inverse_distance = inverseSqrt(distance_square);
     let L = light_to_frag * inverse_distance;
-    // Same as `getDistanceAttenuation`.
+    // `getDistanceAttenuation`, with `1 / max(d², 0.0001)` as `min(1 / d², 10000)` to avoid a division.
     let rangeAttenuation = getRangeFalloff(distance_square, (*light).color_inverse_square_range.w) *
         min(inverse_distance * inverse_distance, 10000.0);
 
@@ -677,8 +677,8 @@ fn point_light(
 
     // Sphere area light visibility (solid-angle attenuation)
     let light_radius = (*light).position_radius.w;
-    let solid_angle = light_radius * light_radius * inverse_distance * inverse_distance;
     if light_radius > 0.0 {
+        let solid_angle = light_radius * light_radius * inverse_distance * inverse_distance;
         specular_light *= saturate(specular_derived_input.NdotL / max(specular_derived_input.NdotL + solid_angle, 1e-4));
     }
 
@@ -738,6 +738,7 @@ fn point_light(
     // Sphere area light visibility (solid-angle attenuation) for clearcoat
     @if(STANDARD_MATERIAL_CLEARCOAT)
     if light_radius > 0.0 {
+        let solid_angle = light_radius * light_radius * inverse_distance * inverse_distance;
         Frc *= saturate(clearcoat_specular_derived_input.NdotL / max(clearcoat_specular_derived_input.NdotL + solid_angle, 1e-4));
     }
 
