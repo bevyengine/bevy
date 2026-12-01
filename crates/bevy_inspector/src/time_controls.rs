@@ -312,14 +312,8 @@ fn sync_time_controls(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_app::{TaskPoolPlugin, Update};
-    use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_app::Update;
     use bevy_ecs::{query::With, world::World};
-    use bevy_feathers::{
-        controls::{Dimensionless, UnitsRegistry},
-        theme::UiTheme,
-    };
-    use bevy_input_focus::InputFocus;
     use bevy_scene::WorldSceneExt;
     use bevy_time::{TimePlugin, TimeUpdateStrategy};
     use core::time::Duration;
@@ -333,12 +327,7 @@ mod tests {
     }
 
     fn app_with(with_time: bool, with_plugin: bool) -> App {
-        let mut app = App::new();
-        app.add_plugins((
-            TaskPoolPlugin::default(),
-            AssetPlugin::default(),
-            bevy_scene::ScenePlugin,
-        ));
+        let mut app = crate::inspector_test_app();
         if with_plugin {
             app.add_plugins(InspectorPlugin);
         }
@@ -346,13 +335,6 @@ mod tests {
             app.add_plugins(TimePlugin)
                 .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         }
-        let mut units = UnitsRegistry::default();
-        units.insert(&Dimensionless);
-        app.insert_resource(units);
-        app.init_resource::<InputFocus>();
-        app.init_resource::<UiTheme>();
-        app.init_asset::<bevy_image::Image>();
-        app.init_asset::<bevy_text::Font>();
         app.world_mut().spawn_scene(time_controls()).unwrap();
         app.update();
         app
