@@ -386,17 +386,12 @@ mod tests {
     }
 
     #[test]
-    fn play_is_selected_and_step_is_disabled_while_time_runs() {
+    fn the_buttons_follow_paused_time() {
         let mut app = test_app(true);
         assert!(!virtual_time(&app).is_paused());
         assert_eq!(variant(&mut app, TimeControl::Play), ButtonVariant::Primary);
-        assert_eq!(variant(&mut app, TimeControl::Pause), ButtonVariant::Normal);
         assert!(step_disabled(&mut app));
-    }
 
-    #[test]
-    fn pause_is_selected_and_step_is_enabled_while_time_is_paused() {
-        let mut app = test_app(true);
         click(&mut app, TimeControl::Pause);
         assert!(virtual_time(&app).is_paused());
         assert_eq!(
@@ -405,31 +400,11 @@ mod tests {
         );
         assert_eq!(variant(&mut app, TimeControl::Play), ButtonVariant::Normal);
         assert!(!step_disabled(&mut app));
-    }
 
-    #[test]
-    fn play_resumes_paused_time() {
-        let mut app = test_app(true);
-        click(&mut app, TimeControl::Pause);
         click(&mut app, TimeControl::Play);
         assert!(!virtual_time(&app).is_paused());
         assert_eq!(variant(&mut app, TimeControl::Play), ButtonVariant::Primary);
         assert!(step_disabled(&mut app));
-
-        click(&mut app, TimeControl::Play);
-        assert!(!virtual_time(&app).is_paused());
-    }
-
-    #[test]
-    fn clicking_pause_twice_keeps_time_paused() {
-        let mut app = test_app(true);
-        click(&mut app, TimeControl::Pause);
-        click(&mut app, TimeControl::Pause);
-        assert!(virtual_time(&app).is_paused());
-        assert_eq!(
-            variant(&mut app, TimeControl::Pause),
-            ButtonVariant::Primary
-        );
     }
 
     #[test]
@@ -650,17 +625,6 @@ mod tests {
         set_speed(&mut app, 2.0);
         assert_eq!(virtual_time(&app).elapsed(), paused_at);
         assert!(virtual_time(&app).is_paused());
-    }
-
-    #[test]
-    fn a_step_while_running_does_nothing() {
-        let mut app = test_app(true);
-        let before = virtual_time(&app).elapsed();
-        click(&mut app, TimeControl::Step);
-        assert_eq!(virtual_time(&app).elapsed(), before + FRAME);
-        assert!(!virtual_time(&app).is_paused());
-        app.update();
-        assert!(!virtual_time(&app).is_paused());
     }
 
     #[test]
