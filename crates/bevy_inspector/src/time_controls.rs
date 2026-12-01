@@ -6,17 +6,17 @@
 
 use bevy_app::{App, First, Last, PostUpdate};
 use bevy_ecs::{
-    change_detection::{DetectChanges, DetectChangesMut, Ref},
+    change_detection::DetectChangesMut,
     component::Component,
     entity::Entity,
     hierarchy::Children,
     message::message_update_system,
     observer::On,
-    query::Has,
+    query::{Has, With},
     reflect::ReflectComponent,
     resource::Resource,
     schedule::IntoScheduleConfigs,
-    system::{Commands, Local, Query, Res, ResMut},
+    system::{Commands, Query, Res, ResMut},
     template::template,
 };
 use bevy_feathers::{
@@ -210,8 +210,7 @@ fn end_frame_step(mut step: ResMut<FrameStep>, time: Option<ResMut<Time<Virtual>
 fn sync_time_controls(
     time: Option<Res<Time<Virtual>>>,
     step: Res<FrameStep>,
-    mut was_available: Local<bool>,
-    roots: Query<(Entity, Ref<TimeControls>)>,
+    mut roots: Query<&mut Node, With<TimeControls>>,
     mut controls: Query<(
         Entity,
         &TimeControl,
@@ -221,20 +220,14 @@ fn sync_time_controls(
     )>,
     mut commands: Commands,
 ) {
-    let available = time.is_some();
-    let availability_changed = available != *was_available;
-    *was_available = available;
-    for (root, marker) in &roots {
-        if availability_changed || marker.is_added() {
-            let display = if available {
-                Display::Flex
-            } else {
-                Display::None
-            };
-            commands
-                .entity(root)
-                .entry::<Node>()
-                .and_modify(move |mut node| node.display = display);
+    let display = if time.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for mut node in &mut roots {
+        if node.display != display {
+            node.display = display;
         }
     }
 
