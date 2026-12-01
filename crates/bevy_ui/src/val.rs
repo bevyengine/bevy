@@ -507,13 +507,18 @@ impl Val {
     ///     Err(ValArithmeticError::IncompatibleUnits)
     /// );
     /// ```
-    pub fn try_add(self, rhs: Val) -> Result<Val, ValArithmeticError> {
-        let (u, x) = self.unit_value()?;
-        let (v, y) = rhs.unit_value()?;
-        if u as u8 != v as u8 {
-            return Err(ValArithmeticError::IncompatibleUnits);
+    pub const fn try_add(self, rhs: Val) -> Result<Val, ValArithmeticError> {
+        if self.is_keyword() || rhs.is_keyword() {
+            return Err(ValArithmeticError::NonEvaluable);
         }
-        Ok(u.with_value(x + y))
+        if let Ok((u, x)) = self.unit_value()
+            && let Ok((v, y)) = rhs.unit_value()
+            && (u as u8) == (v as u8)
+        {
+            Ok(u.with_value(x + y))
+        } else {
+            Err(ValArithmeticError::IncompatibleUnits)
+        }
     }
 
     /// Try to subtract one `Val` from another.
@@ -529,13 +534,18 @@ impl Val {
     ///     Err(ValArithmeticError::IncompatibleUnits)
     /// );
     /// ```
-    pub fn try_sub(self, rhs: Val) -> Result<Val, ValArithmeticError> {
-        let (u, x) = self.unit_value()?;
-        let (v, y) = rhs.unit_value()?;
-        if u as u8 != v as u8 {
-            return Err(ValArithmeticError::IncompatibleUnits);
+    pub const fn try_sub(self, rhs: Val) -> Result<Val, ValArithmeticError> {
+        if self.is_keyword() || rhs.is_keyword() {
+            return Err(ValArithmeticError::NonEvaluable);
         }
-        Ok(u.with_value(x - y))
+        if let Ok((u, x)) = self.unit_value()
+            && let Ok((v, y)) = rhs.unit_value()
+            && (u as u8) == (v as u8)
+        {
+            Ok(u.with_value(x - y))
+        } else {
+            Err(ValArithmeticError::IncompatibleUnits)
+        }
     }
 
     /// Try to multiply a `Val` by a scalar.
