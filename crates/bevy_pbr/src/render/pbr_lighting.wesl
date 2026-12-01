@@ -510,13 +510,21 @@ fn Fd_Burley(
     input: ptr<function, LightingInput>,
     derived_input: ptr<function, DerivedLightingInput>,
 ) -> f32 {
+    let LdotH = (*derived_input).LdotH;
+    return Fd_Burley_LdotH_squared(input, (*derived_input).NdotL, LdotH * LdotH);
+}
+
+/// `Fd_Burley`, given N⋅L and (L⋅H)².
+fn Fd_Burley_LdotH_squared(
+    input: ptr<function, LightingInput>,
+    NdotL: f32,
+    LdotH_squared: f32,
+) -> f32 {
     // Unpack.
     let roughness = (*input).layers[LAYER_BASE].roughness;
     let NdotV = (*input).layers[LAYER_BASE].NdotV;
-    let NdotL = (*derived_input).NdotL;
-    let LdotH = (*derived_input).LdotH;
 
-    let f90 = 0.5 + 2.0 * roughness * LdotH * LdotH;
+    let f90 = 0.5 + 2.0 * roughness * LdotH_squared;
     let lightScatter = F_Schlick(1.0, f90, NdotL);
     let viewScatter = F_Schlick(1.0, f90, NdotV);
     return lightScatter * viewScatter * (1.0 / PI);
@@ -744,10 +752,12 @@ fn point_light(
 
     // Diffuse.
     // Comes after specular since its N⋅L is used in the lighting equation.
-    var derived_input = derive_lighting_input(N, V, L);
+    let NdotL = saturate(dot(N, L));
     var diffuse = vec3(0.0);
     if (enable_diffuse) {
-        diffuse = diffuse_color * Fd_Burley(input, &derived_input);
+        // (L⋅H)² = (1 + L⋅V) / 2 for unit L and V, without computing H.
+        let LdotH_squared = saturate(0.5 + 0.5 * dot(L, V));
+        diffuse = diffuse_color * Fd_Burley_LdotH_squared(input, NdotL, LdotH_squared);
     }
 
     // See https://google.github.io/filament/Filament.md.html#mjx-eqn-pointLightLuminanceEquation
@@ -768,9 +778,9 @@ fn point_light(
     // Account for the Fresnel term from the clearcoat darkening the main layer.
     //
     // <https://google.github.io/filament/Filament.md.html#materialsystem/clearcoatmodel/integrationinthesurfaceresponse>
-    color_times_NdotL = (diffuse * derived_input.NdotL + specular_light * specular_derived_input.NdotL * inv_Fc) * inv_Fc + Frc * clearcoat_specular_derived_input.NdotL;
+    color_times_NdotL = (diffuse * NdotL + specular_light * specular_derived_input.NdotL * inv_Fc) * inv_Fc + Frc * clearcoat_specular_derived_input.NdotL;
 @else   // STANDARD_MATERIAL_CLEARCOAT
-    color_times_NdotL = diffuse * derived_input.NdotL + specular_light * specular_derived_input.NdotL;
+    color_times_NdotL = diffuse * NdotL + specular_light * specular_derived_input.NdotL;
 
     var texture_sample = 1f;
 
