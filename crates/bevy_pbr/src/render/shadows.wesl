@@ -1,8 +1,9 @@
 import package::render::{
     mesh_view_types::POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE,
     mesh_view_bindings as view_bindings,
+    octahedral_shadows::{OCTAHEDRAL_SHADOW_MAX_TEXEL_SCALE, octahedral_shadow_space},
     shadow_sampling::{
-        SPOT_SHADOW_TEXEL_SIZE, sample_shadow_cubemap, sample_shadow_cubemap_pcss,
+        SPOT_SHADOW_TEXEL_SIZE, sample_point_shadow_map, sample_point_shadow_map_pcss,
         sample_shadow_map, sample_shadow_map_pcss,
     }
 };
@@ -12,8 +13,6 @@ import bevy_render::{
     maths::{orthonormalize, PI_2}
 };
 
-const flip_z: vec3<f32> = vec3<f32>(1.0, 1.0, -1.0);
-
 fn fetch_point_shadow(
     light_id: u32,
     frag_position: vec4<f32>,
@@ -22,38 +21,25 @@ fn fetch_point_shadow(
 ) -> f32 {
     let light = &view_bindings::clustered_lights.data[light_id];
 
-    // because the shadow maps align with the axes and the frustum planes are at 45 degrees
-    // we can get the worldspace depth by taking the largest absolute axis
     let surface_to_light = (*light).position_radius.xyz - frag_position.xyz;
     let surface_to_light_abs = abs(surface_to_light);
-    let distance_to_light = max(surface_to_light_abs.x, max(surface_to_light_abs.y, surface_to_light_abs.z));
+    let filter_distance = max(surface_to_light_abs.x, max(surface_to_light_abs.y, surface_to_light_abs.z));
 
-    // The normal bias here is already scaled by the texel size at 1 world unit from the light.
-    // The texel size increases proportionally with distance from the light so multiplying by
-    // distance to light scales the normal bias to the texel size at the fragment distance.
-    let normal_offset = (*light).shadow_normal_bias * distance_to_light * surface_normal.xyz;
+    // The normal bias here is already scaled by the texel size along the axes at 1 world unit
+    // from the light. Scale it to the largest texel size at the fragment's distance.
+    let normal_offset = (*light).shadow_normal_bias * OCTAHEDRAL_SHADOW_MAX_TEXEL_SCALE
+        * length(surface_to_light) * surface_normal.xyz;
     let depth_offset = (*light).shadow_depth_bias * normalize(surface_to_light.xyz);
     let offset_position = frag_position.xyz + normal_offset + depth_offset;
 
-    // similar largest-absolute-axis trick as above, but now with the offset fragment position
-    let frag_ls = offset_position.xyz - (*light).position_radius.xyz ;
-    let abs_position_ls = abs(frag_ls);
-    let major_axis_magnitude = max(abs_position_ls.x, max(abs_position_ls.y, abs_position_ls.z));
+    let light_local = octahedral_shadow_space(offset_position - (*light).position_radius.xyz);
+    let depth = (*light).shadow_map_near_z / dot(abs(light_local), vec3(1.0));
 
-    // NOTE: These simplifications come from multiplying:
-    // projection * vec4(0, 0, -major_axis_magnitude, 1.0)
-    // and keeping only the terms that have any impact on the depth.
-    // Projection-agnostic approach:
-    let zw = -major_axis_magnitude * (*light).light_custom_data.xy + (*light).light_custom_data.zw;
-    let depth = zw.x / zw.y;
-
-    // If soft shadows are enabled, use the PCSS path. Cubemaps assume a
-    // left-handed coordinate space, so we have to flip the z-axis when
-    // sampling.
+    // If soft shadows are enabled, use the PCSS path.
     if ((*light).soft_shadow_size > 0.0) {
-        return sample_shadow_cubemap_pcss(
-            frag_ls * flip_z,
-            distance_to_light,
+        return sample_point_shadow_map_pcss(
+            light_local,
+            filter_distance,
             depth,
             light_id,
             (*light).soft_shadow_size,
@@ -61,9 +47,7 @@ fn fetch_point_shadow(
         );
     }
 
-    // Do the lookup, using HW PCF and comparison. Cubemaps assume a left-handed
-    // coordinate space, so we have to flip the z-axis when sampling.
-    return sample_shadow_cubemap(frag_ls * flip_z, distance_to_light, depth, light_id, frag_coord_xy);
+    return sample_point_shadow_map(light_local, filter_distance, depth, light_id, frag_coord_xy);
 }
 
 fn fetch_spot_shadow(

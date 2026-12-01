@@ -47,7 +47,7 @@ use crate::{
     },
     renderer::{RenderAdapter, RenderAdapterInfo, RenderDevice, RenderQueue},
     sync_world::{MainEntity, MainEntityHashMap},
-    view::{ExtractedView, NoIndirectDrawing, RetainedViewEntity},
+    view::{ExtractedView, NoIndirectDrawing, RetainedViewEntity, ViewInstanceMultiplier},
     GpuResourceAppExt, Render, RenderApp, RenderDebugFlags, RenderSystems,
 };
 
@@ -859,9 +859,11 @@ pub struct IndirectParametersBuildJob {
     /// The index of the last batch that this build operation is to process
     /// (exclusive).
     pub last_batch_index: u32,
+    /// The number of times each instance is drawn. See
+    /// [`ViewInstanceMultiplier`].
+    pub instance_multiplier: u32,
     // Padding to pad out to 256 bytes (the minimum dynamic uniform alignment on
     // Metal).
-    pad_a: u32,
     pad_b: u32,
     pad_c: [UVec4; 15],
 }
@@ -877,7 +879,7 @@ impl IndirectParametersBuildJob {
         Self {
             first_batch_index: batch_range.start,
             last_batch_index: batch_range.end,
-            pad_a: default(),
+            instance_multiplier: 1,
             pad_b: default(),
             pad_c: default(),
         }
@@ -2661,11 +2663,24 @@ pub fn prepare_indirect_parameters_build_jobs(
     mut build_indirect_parameters_metadata: ResMut<BuildIndirectParametersMetadata>,
     mut indirect_parameters_build_jobs: ResMut<IndirectParametersBuildJobs>,
     indirect_parameters_buffers: Res<IndirectParametersBuffers>,
+    instance_multipliers: Query<(&ExtractedView, &ViewInstanceMultiplier)>,
 ) {
     // Make sure to clear out the indirect parameters build jobs in preparation
     // for a new frame.
     indirect_parameters_build_jobs.clear();
     build_indirect_parameters_metadata.clear();
+
+    let instance_multipliers: HashMap<RetainedViewEntity, u32> = instance_multipliers
+        .iter()
+        .map(|(view, multiplier)| (view.retained_view_entity, multiplier.0))
+        .collect();
+    let new_job = |retained_view_entity, range: &Range<u32>| IndirectParametersBuildJob {
+        instance_multiplier: instance_multipliers
+            .get(retained_view_entity)
+            .copied()
+            .unwrap_or(1),
+        ..IndirectParametersBuildJob::new(range.clone())
+    };
 
     // Prepare the build jobs for all views.
     for (phase_type_id, phase_indirect_parameters_buffers) in indirect_parameters_buffers.iter() {
@@ -2676,9 +2691,8 @@ pub fn prepare_indirect_parameters_build_jobs(
             .iter()
         {
             for indirect_parameters_range in indirect_parameters_ranges {
-                let uniform_offset = indirect_parameters_build_jobs.push(
-                    IndirectParametersBuildJob::new(indirect_parameters_range.clone()),
-                );
+                let uniform_offset = indirect_parameters_build_jobs
+                    .push(new_job(retained_view_entity, indirect_parameters_range));
                 build_indirect_parameters_metadata
                     .entry(*retained_view_entity)
                     .or_default()
@@ -2700,9 +2714,8 @@ pub fn prepare_indirect_parameters_build_jobs(
             .iter()
         {
             for indirect_parameters_range in indirect_parameters_ranges {
-                let uniform_offset = indirect_parameters_build_jobs.push(
-                    IndirectParametersBuildJob::new(indirect_parameters_range.clone()),
-                );
+                let uniform_offset = indirect_parameters_build_jobs
+                    .push(new_job(retained_view_entity, indirect_parameters_range));
                 build_indirect_parameters_metadata
                     .entry(*retained_view_entity)
                     .or_default()

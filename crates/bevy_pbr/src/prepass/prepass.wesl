@@ -10,9 +10,13 @@ import package::{
         morph,
         morph::{morph_position, morph_normal, morph_tangent},
         mesh_view_bindings::view,
+        octahedral_shadows,
         view_transformations::position_world_to_clip,
     },
 };
+
+@if(OCTAHEDRAL_SHADOW_MAP_CLIP_EMULATION)
+import package::prepass::io::octahedral_shadow_clip;
 
 @if(DEFERRED_PREPASS)
 import package::render::rgb9e5;
@@ -70,26 +74,50 @@ fn morph_prev_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Unco
 @vertex
 fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var out: VertexOutput;
-    let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
+
+    // Use vertex_no_morph.instance_index instead of vertex.instance_index to work around a wgpu dx12 bug.
+    // See https://github.com/gfx-rs/naga/issues/2416
+@if(OCTAHEDRAL_SHADOW_MAP)
+    let instance_index = vertex_no_morph.instance_index / octahedral_shadows::OCTAHEDRAL_SHADOW_OCTANTS;
+@else
+    let instance_index = vertex_no_morph.instance_index;
+
+    let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, instance_index);
 @if(MORPH_TARGETS)
-    var vertex = morph_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index);
+    var vertex = morph_vertex(uncompressed_vertex_no_morph, instance_index);
 @else
     var vertex = uncompressed_vertex_no_morph;
 
-    let mesh_world_from_local = mesh_functions::get_world_from_local(vertex_no_morph.instance_index);
+    let mesh_world_from_local = mesh_functions::get_world_from_local(instance_index);
 
 @if(SKINNED)
-    // Use vertex_no_morph.instance_index instead of vertex.instance_index to work around a wgpu dx12 bug.
-    // See https://github.com/gfx-rs/naga/issues/2416
     var world_from_local = skinning::skin_model(
         vertex.joint_indices,
         vertex.joint_weights,
-        vertex_no_morph.instance_index
+        instance_index
     );
 @else // SKINNED
     var world_from_local = mesh_world_from_local;
 
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+@if(OCTAHEDRAL_SHADOW_MAP) {
+    let octant_signs = octahedral_shadows::octahedral_shadow_octant_signs(
+        vertex_no_morph.instance_index % octahedral_shadows::OCTAHEDRAL_SHADOW_OCTANTS
+    );
+    let position = octahedral_shadows::octahedral_shadow_space(
+        out.world_position.xyz - view.world_position
+    );
+    // The near plane is stored in the same place as in a perspective projection.
+    out.position = octahedral_shadows::octahedral_shadow_clip_position(
+        position, octant_signs, view.clip_from_view[3][2]
+    );
+    let clip_distances = octahedral_shadows::octahedral_shadow_clip_distances(position, octant_signs);
+@if(OCTAHEDRAL_SHADOW_MAP_CLIP_DISTANCES)
+    out.clip_distances = array(clip_distances.x, clip_distances.y, clip_distances.z);
+@if(OCTAHEDRAL_SHADOW_MAP_CLIP_EMULATION)
+    out.octahedral_shadow_clip_distances = clip_distances;
+}
+@else
     out.position = position_world_to_clip(out.world_position.xyz);
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
     out.unclipped_depth = out.position.z;
@@ -108,18 +136,14 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 @elif(VERTEX_NORMALS)
     out.world_normal = mesh_functions::mesh_normal_local_to_world(
         vertex.normal,
-        // Use vertex_no_morph.instance_index instead of vertex.instance_index to work around a wgpu dx12 bug.
-        // See https://github.com/gfx-rs/naga/issues/2416
-        vertex_no_morph.instance_index
+        instance_index
     );
 
 @if(VERTEX_TANGENTS)
     out.world_tangent = mesh_functions::mesh_tangent_local_to_world(
         world_from_local,
         vertex.tangent,
-        // Use vertex_no_morph.instance_index instead of vertex.instance_index to work around a wgpu dx12 bug.
-        // See https://github.com/gfx-rs/naga/issues/2416
-        vertex_no_morph.instance_index
+        instance_index
     );
 }
 
@@ -132,7 +156,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 
     // Take morph targets into account.
 @if(MORPH_TARGETS && HAS_PREVIOUS_MORPH)
-    let prev_vertex = morph_prev_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index);
+    let prev_vertex = morph_prev_vertex(uncompressed_vertex_no_morph, instance_index);
 @elif(MORPH_TARGETS)
     let prev_vertex = uncompressed_vertex_no_morph;
 @else   // MORPH_TARGETS
@@ -143,16 +167,12 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     let prev_model = skinning::skin_prev_model(
         prev_vertex.joint_indices,
         prev_vertex.joint_weights,
-        vertex_no_morph.instance_index
+        instance_index
     );
 @elif(SKINNED)
-    // Use vertex_no_morph.instance_index instead of prev_vertex.instance_index to work around a wgpu dx12 bug.
-    // See https://github.com/gfx-rs/naga/issues/2416
-    let prev_model = mesh_functions::get_previous_world_from_local(vertex_no_morph.instance_index);
+    let prev_model = mesh_functions::get_previous_world_from_local(instance_index);
 @else   // SKINNED
-    // Use vertex_no_morph.instance_index instead of prev_vertex.instance_index to work around a wgpu dx12 bug.
-    // See https://github.com/gfx-rs/naga/issues/2416
-    let prev_model = mesh_functions::get_previous_world_from_local(vertex_no_morph.instance_index);
+    let prev_model = mesh_functions::get_previous_world_from_local(instance_index);
 
     out.previous_world_position = mesh_functions::mesh_position_local_to_world(
         prev_model,
@@ -161,21 +181,29 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 }
 
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
-    // Use vertex_no_morph.instance_index instead of vertex.instance_index to work around a wgpu dx12 bug.
-    // See https://github.com/gfx-rs/naga/issues/2416
-    out.instance_index = vertex_no_morph.instance_index;
+    out.instance_index = instance_index;
 
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
-        vertex_no_morph.instance_index, mesh_world_from_local[3]);
+        instance_index, mesh_world_from_local[3]);
 
     return out;
 }
 
-@if(PREPASS_FRAGMENT)
+@if(OCTAHEDRAL_SHADOW_MAP_CLIP_EMULATION && !PREPASS_FRAGMENT)
+@fragment
+fn fragment(in: VertexOutput) {
+    octahedral_shadow_clip(in);
+}
+
+// Clip distances only exist in the vertex shader's module.
+@if(PREPASS_FRAGMENT && !OCTAHEDRAL_SHADOW_MAP_CLIP_DISTANCES)
 @fragment
 fn fragment(in: VertexOutput) -> FragmentOutput {
     var out: FragmentOutput;
+
+@if(OCTAHEDRAL_SHADOW_MAP_CLIP_EMULATION)
+    octahedral_shadow_clip(in);
 
 @if(NORMAL_PREPASS)
     out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);

@@ -18,7 +18,7 @@ use bevy_render::{
     render_resource::*,
     renderer::{RenderDevice, RenderQueue},
     texture::{CachedTexture, TextureCache},
-    view::{ExtractedView, ViewUniform, ViewUniforms},
+    view::{ExtractedView, ViewInstanceMultiplier, ViewUniform, ViewUniforms},
 };
 use binding_types::*;
 use core::iter;
@@ -513,6 +513,7 @@ pub fn prepare_meshlet_per_frame_resources(
         &ExtractedView,
         Option<&RenderLayers>,
         AnyOf<(&Camera3d, &ShadowView)>,
+        Option<&ViewInstanceMultiplier>,
     )>,
     mut texture_cache: ResMut<TextureCache>,
     render_queue: Res<RenderQueue>,
@@ -554,7 +555,7 @@ pub fn prepare_meshlet_per_frame_resources(
         }
     };
 
-    for (view_entity, view, render_layers, (_, shadow_view)) in &views {
+    for (view_entity, view, render_layers, (_, shadow_view), instance_multiplier) in &views {
         let not_shadow_view = shadow_view.is_none();
 
         let instance_visibility = instance_manager
@@ -717,7 +718,9 @@ pub fn prepare_meshlet_per_frame_resources(
             .create_buffer_with_data(&BufferInitDescriptor {
                 label: Some("meshlet_visibility_buffer_hardware_raster_indirect_args"),
                 contents: DrawIndirectArgs {
-                    vertex_count: 128 * 3,
+                    vertex_count: 128
+                        * 3
+                        * instance_multiplier.map_or(1, |multiplier| multiplier.0),
                     instance_count: 0,
                     first_vertex: 0,
                     first_instance: 0,

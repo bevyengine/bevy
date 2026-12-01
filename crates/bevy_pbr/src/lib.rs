@@ -191,6 +191,7 @@ impl Plugin for PbrPlugin {
         load_shader_library!(app, "render/clustered_forward.wesl");
         load_shader_library!(app, "render/pbr_lighting.wesl");
         load_shader_library!(app, "render/shadows.wesl");
+        load_shader_library!(app, "render/octahedral_shadows.wesl");
         load_shader_library!(app, "deferred/types.wesl");
         load_shader_library!(app, "deferred/functions.wesl");
         load_shader_library!(app, "render/shadow_sampling.wesl");

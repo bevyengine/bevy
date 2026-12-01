@@ -7,11 +7,11 @@ extern crate alloc;
 use bevy_app::{App, Plugin, PostUpdate, Update};
 use bevy_asset::{AssetApp, AssetEventSystems};
 use bevy_camera::{
-    primitives::{Aabb, CascadesFrusta, CubemapFrusta, Frustum, Sphere},
+    primitives::{Aabb, CascadesFrusta, Frustum, Sphere},
     visibility::{
-        CascadesVisibleEntities, CubemapVisibleEntities, InheritedVisibility, NoCpuCulling,
-        NoFrustumCulling, RenderLayers, ViewVisibility, VisibilityRange, VisibilitySystems,
-        VisibleEntities, VisibleEntityRanges, VisibleMeshEntities,
+        CascadesVisibleEntities, InheritedVisibility, NoCpuCulling, NoFrustumCulling, RenderLayers,
+        ViewVisibility, VisibilityRange, VisibilitySystems, VisibleEntities, VisibleEntityRanges,
+        VisibleMeshEntities,
     },
     Camera, Camera3d, CameraUpdateSystems, RenderTarget, ShadowLodOrigin,
 };
@@ -48,9 +48,7 @@ pub mod cascade;
 use cascade::build_directional_light_cascades;
 pub use cascade::{CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades};
 mod point_light;
-pub use point_light::{
-    update_point_light_frusta, PointLight, PointLightShadowMap, PointLightTexture,
-};
+pub use point_light::{PointLight, PointLightShadowMap, PointLightTexture};
 mod spot_light;
 pub use spot_light::{
     orthonormalize, spot_light_clip_from_view, spot_light_world_from_view,
@@ -199,10 +197,6 @@ impl Plugin for LightPlugin {
                         // so these systems will run independently of one another.
                         // FIXME: Add an archetype invariant for this https://github.com/bevyengine/bevy/issues/1481.
                         .ambiguous_with(update_spot_light_frusta),
-                    update_point_light_frusta
-                        .in_set(SimulationLightSystems::UpdateLightFrusta)
-                        .after(TransformSystems::Propagate)
-                        .after(SimulationLightSystems::AssignLightsToClusters),
                     #[cfg(feature = "bevy_gizmos")]
                     update_spot_light_frusta
                         .in_set(SimulationLightSystems::UpdateLightFrusta)
@@ -516,13 +510,15 @@ pub fn check_dir_light_mesh_visibility(
 /// [`NoCpuCulling`] receive no view-specific processing in the main world.
 pub fn check_point_light_mesh_visibility(
     visible_point_lights: Query<&VisibleEntities>,
-    mut point_lights: Query<(
-        &PointLight,
-        &GlobalTransform,
-        &CubemapFrusta,
-        &mut CubemapVisibleEntities,
-        Option<&RenderLayers>,
-    )>,
+    mut point_lights: Query<
+        (
+            &PointLight,
+            &GlobalTransform,
+            &mut VisibleMeshEntities,
+            Option<&RenderLayers>,
+        ),
+        Without<SpotLight>,
+    >,
     mut spot_lights: Query<(
         &SpotLight,
         &GlobalTransform,
@@ -552,7 +548,7 @@ pub fn check_point_light_mesh_visibility(
     mut shadow_lod_origin_query: Query<Entity, With<ShadowLodOrigin>>,
     mut point_and_spot_light_query: Query<Entity, Or<(With<PointLight>, With<SpotLight>)>>,
     visible_entity_ranges: Option<Res<VisibleEntityRanges>>,
-    mut cubemap_visible_entities_queue: Local<Parallel<[Vec<Entity>; 6]>>,
+    mut point_visible_entities_queue: Local<Parallel<Vec<Entity>>>,
     mut spot_visible_entities_queue: Local<Parallel<Vec<Entity>>>,
     mut checked_lights: Local<EntityHashSet>,
 ) {
@@ -572,13 +568,8 @@ pub fn check_point_light_mesh_visibility(
             }
 
             // Point lights
-            if let Ok((
-                point_light,
-                transform,
-                cubemap_frusta,
-                mut cubemap_visible_entities,
-                maybe_view_mask,
-            )) = point_lights.get_mut(light_entity)
+            if let Ok((point_light, transform, mut visible_entities, maybe_view_mask)) =
+                point_lights.get_mut(light_entity)
             {
                 // NOTE: If shadow mapping is disabled for the light then it must have no visible entities
                 if !point_light.shadow_maps_enabled {
@@ -592,8 +583,8 @@ pub fn check_point_light_mesh_visibility(
                 };
 
                 visible_entity_query.par_iter_mut().for_each_init(
-                    || cubemap_visible_entities_queue.borrow_local_mut(),
-                    |cubemap_visible_entities_local_queue,
+                    || point_visible_entities_queue.borrow_local_mut(),
+                    |point_visible_entities_local_queue,
                      (
                         entity,
                         inherited_visibility,
@@ -622,49 +613,24 @@ pub fn check_point_light_mesh_visibility(
                             return;
                         }
 
-                        // If we have an aabb and transform, do frustum culling
-                        if let (Some(aabb), Some(transform)) = (maybe_aabb, maybe_transform) {
-                            let model_to_world = transform.affine();
-                            // Do a cheap sphere vs obb test to prune out most meshes outside the sphere of the light
-                            if !has_no_frustum_culling
-                                && !light_sphere.intersects_obb(aabb, &model_to_world)
-                            {
-                                return;
-                            }
-
-                            for (frustum, visible_entities) in cubemap_frusta
-                                .iter()
-                                .zip(cubemap_visible_entities_local_queue.iter_mut())
-                            {
-                                if has_no_frustum_culling
-                                    || frustum.intersects_obb(aabb, &model_to_world, true, true)
-                                {
-                                    view_visibility.set_visible();
-                                    visible_entities.push(entity);
-                                }
-                            }
-                        } else {
-                            view_visibility.set_visible();
-                            for visible_entities in cubemap_visible_entities_local_queue.iter_mut()
-                            {
-                                visible_entities.push(entity);
-                            }
+                        if let (Some(aabb), Some(transform)) = (maybe_aabb, maybe_transform)
+                            && !has_no_frustum_culling
+                            && !light_sphere.intersects_obb(aabb, &transform.affine())
+                        {
+                            return;
                         }
+
+                        view_visibility.set_visible();
+                        point_visible_entities_local_queue.push(entity);
                     },
                 );
 
-                // Collect the entities from each parallel queue.
-                for (view_dest_index, view_dest) in cubemap_visible_entities.iter_mut().enumerate()
-                {
-                    view_dest.entities.clear();
-                    for thread_entity_queue in cubemap_visible_entities_queue.iter_mut() {
-                        view_dest
-                            .entities
-                            .append(&mut thread_entity_queue[view_dest_index]);
-                    }
-                    view_dest.shrink();
-                    view_dest.entities.sort_unstable();
+                visible_entities.entities.clear();
+                for thread_entity_queue in point_visible_entities_queue.iter_mut() {
+                    visible_entities.entities.append(thread_entity_queue);
                 }
+                visible_entities.shrink();
+                visible_entities.entities.sort_unstable();
             }
 
             // Spot lights

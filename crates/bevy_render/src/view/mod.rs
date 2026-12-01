@@ -911,6 +911,14 @@ impl From<ColorGrading> for ColorGradingUniform {
 #[derive(Component, Clone, Default)]
 pub struct NoIndirectDrawing;
 
+/// Draws every mesh instance in this view this many times in a row.
+///
+/// Copy `i` of mesh instance `n` gets the instance index `n * count + i`, so the
+/// vertex shader must divide `instance_index` by the count to find the mesh
+/// instance.
+#[derive(Component, Clone, Copy, Debug, Deref)]
+pub struct ViewInstanceMultiplier(pub u32);
+
 impl ViewTarget {
     /// Retrieve this target's main texture's color attachment.
     pub fn get_color_attachment(&self) -> RenderPassColorAttachment<'_> {

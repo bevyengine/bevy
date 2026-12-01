@@ -76,6 +76,10 @@ fn cull_clusters(@builtin(global_invocation_id) global_invocation_id: vec3<u32>)
         let aabb_size = (screen_aabb.max.xy - screen_aabb.min.xy) * view.viewport.zw;
         sw_raster = all(aabb_size <= vec2<f32>(64.0));
     }
+    // Point light shadow maps need clipping to each octant, which only the
+    // hardware rasterizer does.
+    @if(OCTAHEDRAL_SHADOW_MAP)
+    sw_raster = false;
 
     var buffer_slot: u32;
     if sw_raster {
