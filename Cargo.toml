@@ -3705,6 +3705,17 @@ category = "Stress Tests"
 wasm = true
 
 [[example]]
+name = "many_lampposts"
+path = "examples/stress_tests/many_lampposts.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.many_lampposts]
+name = "Many Lampposts"
+description = "Stress test for many overlapping long-range point lights packed into a small area"
+category = "Stress Tests"
+wasm = true
+
+[[example]]
 name = "many_sprites"
 path = "examples/stress_tests/many_sprites.rs"
 doc-scrape-examples = true
