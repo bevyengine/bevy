@@ -5,9 +5,9 @@ use bevy_math::{Affine2, Mat2, UVec2, Vec2};
 use bevy_reflect::TypePath;
 use resvg::{tiny_skia, usvg};
 use serde::{Deserialize, Serialize};
-use std::path::{Path};
+use std::path::Path;
 use thiserror::Error;
-use tracing::{warn};
+use tracing::warn;
 use wgpu_types::{Extent3d, TextureDataOrder, TextureDimension, TextureFormat};
 
 /// The largest width or height, in pixels, that an SVG is rasterized at.
@@ -27,7 +27,7 @@ impl Svg {
     /// Raster an [`Image`] from this svg.
     /// Uses [`SvgImageOptions`] for settings.
     pub fn to_image(&self, options: SvgImageOptions) -> Result<Image, SvgError> {
-        if options.generate_mipmap {
+        if options.generate_mipmaps {
             self.to_mipmapped_image(options)
         } else {
             self.to_single_image(options)
@@ -46,9 +46,9 @@ impl Svg {
             TextureDimension::D2,
             raster.data,
             TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::default(),
+            options.asset_usage,
         );
-        image.sampler = ImageSampler::linear();
+        image.sampler = options.sampler;
         Ok(image)
     }
 
@@ -84,12 +84,12 @@ impl Svg {
             size,
             TextureDimension::D2,
             TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::default(),
+            options.asset_usage,
         );
         image.data = Some(data);
         image.data_order = TextureDataOrder::MipMajor;
         image.texture_descriptor.mip_level_count = max_mips;
-        image.sampler = ImageSampler::linear();
+        image.sampler = options.sampler;
         Ok(image)
     }
 
@@ -120,7 +120,7 @@ impl Svg {
         selector: &SvgSelector,
         requested: SvgRasterSize,
     ) -> Result<SvgRasterLayout, SvgError> {
-        if !requested.valid() {
+        if !requested.is_valid() {
             return Err(SvgError::InvalidSize(requested));
         }
 
@@ -215,7 +215,7 @@ pub struct SvgImageOptions {
     /// Requested selection of the SVG to rasterize.
     pub selector: SvgSelector,
     /// Whether to generate a full mip chain from the SVG.
-    pub generate_mipmap: bool,
+    pub generate_mipmaps: bool,
     /// The [`ImageSampler`] to use when rendering.
     pub sampler: ImageSampler,
     /// Where the asset will be used. See [`RenderAssetUsages`] for details.
@@ -227,7 +227,7 @@ impl Default for SvgImageOptions {
         Self {
             size: SvgRasterSize::default(),
             selector: SvgSelector::Document,
-            generate_mipmap: true,
+            generate_mipmaps: true,
             sampler: ImageSampler::linear(),
             asset_usage: RenderAssetUsages::default(),
         }
@@ -263,7 +263,7 @@ pub enum SvgRasterSize {
 
 impl SvgRasterSize {
     /// Validate the size request and reject impossible configurations.
-    pub fn valid(self) -> bool {
+    pub fn is_valid(self) -> bool {
         match self {
             SvgRasterSize::Intrinsic => true,
             SvgRasterSize::Scale(scale) => scale.is_finite() && scale > 0.0,
@@ -340,7 +340,6 @@ pub struct SvgRasterLayout {
 }
 
 impl SvgRasterLayout {
-
     /// Returns a layout with the given `width` and `height` whose transform maps the
     /// same image content onto the new bounds (preserving normalized texture coordinates
     /// for mipmapping).
@@ -361,6 +360,7 @@ impl SvgRasterLayout {
 }
 
 /// The straight unpremultiplied data for an SVG.
+#[derive(Clone, Debug)]
 pub struct SvgRaster {
     /// The size of the rasterized image.
     pub size: UVec2,
@@ -399,7 +399,7 @@ impl AssetLoader for SvgImageLoader {
 
         svg.to_image(SvgImageOptions {
             size: settings.size,
-            generate_mipmap: settings.generate_mipmap,
+            generate_mipmaps: settings.generate_mipmaps,
             selector: settings.selector.clone(),
             sampler: settings.sampler.clone(),
             asset_usage: settings.asset_usage,
@@ -424,7 +424,7 @@ pub struct SvgImageLoaderSettings {
     /// Defaults to `true`.
     /// Mipmaps prevent aliasing when textures are minified and improve GPU cache locality,
     /// so they are almost always wanted for material textures.
-    pub generate_mipmap: bool,
+    pub generate_mipmaps: bool,
     /// The [`ImageSampler`] to use when rendering.
     pub sampler: ImageSampler,
     /// Where the asset will be used. See [`RenderAssetUsages`] for details.
@@ -437,7 +437,7 @@ impl Default for SvgImageLoaderSettings {
     fn default() -> Self {
         Self {
             size: SvgRasterSize::default(),
-            generate_mipmap: true,
+            generate_mipmaps: true,
             sampler: ImageSampler::linear(),
             asset_usage: RenderAssetUsages::default(),
             selector: SvgSelector::Document,
@@ -571,7 +571,7 @@ mod tests {
         let svg = Svg::parse(bytes.as_ref(), &path)?;
         svg.to_image(SvgImageOptions {
             size: settings.size,
-            generate_mipmap: settings.generate_mipmap,
+            generate_mipmaps: settings.generate_mipmaps,
             selector: settings.selector.clone(),
             sampler: settings.sampler.clone(),
             asset_usage: settings.asset_usage,
@@ -621,7 +621,7 @@ mod tests {
     fn mip_level_count_follows_settings() {
         for (mipmap, expected) in [(false, 1), (true, 5)] {
             let settings = SvgImageLoaderSettings {
-                generate_mipmap: mipmap,
+                generate_mipmaps: mipmap,
                 ..Default::default()
             };
             let image = load(HALF_RED, &settings).unwrap();
@@ -631,7 +631,7 @@ mod tests {
             );
         }
         let settings = SvgImageLoaderSettings {
-            generate_mipmap: false,
+            generate_mipmaps: false,
             ..Default::default()
         };
         assert_eq!(
@@ -825,6 +825,32 @@ mod tests {
     }
 
     #[test]
+    fn settings_apply_sampler_and_asset_usage() {
+        for generate_mipmaps in [false, true] {
+            let settings = SvgImageLoaderSettings {
+                generate_mipmaps,
+                sampler: ImageSampler::nearest(),
+                asset_usage: RenderAssetUsages::RENDER_WORLD,
+                ..Default::default()
+            };
+            let image = load(HALF_RED, &settings).unwrap();
+            assert!(
+                matches!(
+                    &image.sampler,
+                    ImageSampler::Descriptor(descriptor)
+                        if descriptor.mag_filter == crate::ImageFilterMode::Nearest
+                ),
+                "{generate_mipmaps:?}"
+            );
+            assert_eq!(
+                image.asset_usage,
+                RenderAssetUsages::RENDER_WORLD,
+                "{generate_mipmaps:?}"
+            );
+        }
+    }
+
+    #[test]
     fn image_elements_are_not_resolved() {
         // A real, readable PNG on disk, which the default resolver would read.
         let mut red = tiny_skia::Pixmap::new(2, 2).unwrap();
@@ -871,13 +897,13 @@ mod tests {
                 width: 32,
                 height: 16,
             },
-            generate_mipmap: true,
+            generate_mipmaps: true,
             ..Default::default()
         };
         let json = serde_json::to_string(&settings).unwrap();
         let back: SvgImageLoaderSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.size, settings.size);
-        assert_eq!(back.generate_mipmap, settings.generate_mipmap);
+        assert_eq!(back.generate_mipmaps, settings.generate_mipmaps);
     }
 
     // SVG document tests
