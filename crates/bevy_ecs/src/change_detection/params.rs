@@ -1343,6 +1343,46 @@ impl<'w, T> ContiguousMut<'w, T> {
             ticks: self.ticks.slice(range),
         }
     }
+
+    /// Returns a mutable reference to the element at `index`, marking only that row as
+    /// changed, or [`None`] if out of bounds.
+    ///
+    /// Unlike the slice method reached through [`DerefMut`], this does not mark every row.
+    #[inline]
+    #[track_caller]
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        if index >= self.value.len() {
+            return None;
+        }
+        self.ticks.mark_changed(index);
+        self.value.get_mut(index)
+    }
+
+    /// Returns a mutable reference to the first element, marking only that row as changed.
+    #[inline]
+    #[track_caller]
+    pub fn first_mut(&mut self) -> Option<&mut T> {
+        self.get_mut(0)
+    }
+
+    /// Returns a mutable reference to the last element, marking only that row as changed.
+    #[inline]
+    #[track_caller]
+    pub fn last_mut(&mut self) -> Option<&mut T> {
+        self.get_mut(self.value.len().checked_sub(1)?)
+    }
+
+    /// Swaps the elements at `a` and `b`, marking only those two rows as changed.
+    ///
+    /// # Panics
+    /// Panics if `a` or `b` are out of bounds.
+    #[inline]
+    #[track_caller]
+    pub fn swap(&mut self, a: usize, b: usize) {
+        self.value.swap(a, b);
+        self.ticks.mark_changed(a);
+        self.ticks.mark_changed(b);
+    }
 }
 
 impl<T> Index<usize> for ContiguousMut<'_, T> {
@@ -1814,6 +1854,58 @@ mod tests {
         assert_eq!(
             values.changed_ticks_slice(),
             &[Tick::new(0), this_run, this_run]
+        );
+    }
+
+    #[test]
+    fn contiguous_mut_element_methods_mark_only_the_accessed_rows() {
+        let this_run = Tick::new(10);
+        let unchanged = Tick::new(0);
+
+        fn run(f: impl FnOnce(&mut ContiguousMut<u32>), expected: [Tick; 4], values: [u32; 4]) {
+            let mut v = [1u32, 2, 3, 4];
+            let mut added = [Tick::new(0); 4];
+            let mut changed = [Tick::new(0); 4];
+            let mut callers = [Location::caller(); 4];
+            let mut c = ContiguousMut::new(
+                &mut v,
+                &mut added,
+                &mut changed,
+                None,
+                Tick::new(0),
+                Tick::new(10),
+                MaybeLocation::new_with(|| &mut callers[..]),
+            )
+            .unwrap();
+            f(&mut c);
+            assert_eq!(c.changed_ticks_slice(), &expected);
+            assert_eq!(c.deref(), &values);
+        }
+
+        run(
+            |c| *c.get_mut(2).unwrap() = 30,
+            [unchanged, unchanged, this_run, unchanged],
+            [1, 2, 30, 4],
+        );
+        run(
+            |c| assert!(c.get_mut(4).is_none()),
+            [unchanged; 4],
+            [1, 2, 3, 4],
+        );
+        run(
+            |c| *c.first_mut().unwrap() = 10,
+            [this_run, unchanged, unchanged, unchanged],
+            [10, 2, 3, 4],
+        );
+        run(
+            |c| *c.last_mut().unwrap() = 40,
+            [unchanged, unchanged, unchanged, this_run],
+            [1, 2, 3, 40],
+        );
+        run(
+            |c| c.swap(0, 3),
+            [this_run, unchanged, unchanged, this_run],
+            [4, 2, 3, 1],
         );
     }
 
