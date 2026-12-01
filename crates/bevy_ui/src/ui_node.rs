@@ -1856,6 +1856,20 @@ pub enum MinTrackSizingFunction {
     Calc(CalcId),
 }
 
+impl MinTrackSizingFunction {
+    /// Creates a `MinTrackSizingFunction` from a function.
+    ///
+    /// The function cannot capture its environment, and is lost if it is serialized.
+    ///
+    /// ```
+    /// # use bevy_ui::MinTrackSizingFunction;
+    /// let min = MinTrackSizingFunction::calc|ctx| ctx.em(10.).max(120.)));
+    /// ```
+    pub fn calc(f: fn(&CalcContext) -> f32) -> Self {
+        Self::Calc(CalcId::new(f))
+    }
+}
+
 #[derive(Default, Copy, Clone, PartialEq, Debug, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
@@ -1898,6 +1912,20 @@ pub enum MaxTrackSizingFunction {
     Vw(f32),
     /// Track maximum size should be calculated by a function, see [`Val::calc`].
     Calc(CalcId),
+}
+
+impl MaxTrackSizingFunction {
+    /// Creates a `MaxTrackSizingFunction` from a function.
+    ///
+    /// The function cannot capture its environment, and is lost if it is serialized.
+    ///
+    /// ```
+    /// # use bevy_ui::MaxTrackSizingFunction;;
+    /// let max = MaxTrackSizingFunction::Calc(Calc::new(|ctx| ctx.percent(50.) - 16.));    
+    /// ```
+    pub fn calc(f: fn(&CalcContext) -> f32) -> Self {
+        Self::Calc(CalcId::new(f))
+    }
 }
 
 /// A [`GridTrack`] is a Row or Column of a CSS Grid. This struct specifies what size the track should be.
