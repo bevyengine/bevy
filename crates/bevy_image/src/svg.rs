@@ -1,6 +1,6 @@
 use crate::{Image, ImageSampler};
 use alloc::sync::Arc;
-use bevy_asset::{io::Reader, Asset, AssetLoader, AssetPath, LoadContext, RenderAssetUsages};
+use bevy_asset::{io::Reader, Asset, AssetLoader, LoadContext, RenderAssetUsages};
 use bevy_math::{Affine2, Mat2, UVec2, Vec2};
 use bevy_reflect::TypePath;
 use resvg::{tiny_skia, usvg};
@@ -93,15 +93,26 @@ impl Svg {
         Ok(image)
     }
 
-    /// Parse bytes into a Svg tree representation.
-    pub fn parse(bytes: &[u8], path: impl Into<AssetPath<'static>>) -> Result<Self, SvgError> {
-        let path = path.into();
-        let tree = usvg::Tree::from_data(bytes, &usvg_options(path.path()))
+    /// Parses SVG source into an [`Svg`].
+    ///
+    /// `<image>` and `<text>` elements are skipped with a warning.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SvgError::Parse`] if `bytes` is not a valid SVG document.
+    pub fn parse(bytes: &[u8]) -> Result<Self, SvgError> {
+        Self::parse_at(bytes, None)
+    }
+
+    /// Like [`Svg::parse`], but names `path` in warnings when the SVG came from a file.
+    fn parse_at(bytes: &[u8], path: Option<&Path>) -> Result<Self, SvgError> {
+        let tree = usvg::Tree::from_data(bytes, &usvg_options(path))
             .map_err(|error| SvgError::Parse(error.to_string()))?;
         if contains_text_element(bytes) {
             warn!(
-                "{}: <text> elements in SVGs are not supported",
-                path.path().display()
+                "{}<text> elements in SVGs are not supported",
+                path.map(|path| format!("{}: ", path.display()))
+                    .unwrap_or_default()
             );
         }
         Ok(Self {
@@ -480,7 +491,7 @@ impl AssetLoader for SvgDocumentLoader {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
         let path = load_context.path();
-        Svg::parse(&bytes, path).map_err(|error| SvgLoaderError::Svg {
+        Svg::parse_at(&bytes, Some(path.path())).map_err(|error| SvgLoaderError::Svg {
             path: path.path().display().to_string(),
             error,
         })
@@ -500,14 +511,15 @@ fn affine2_to_tiny_skia(a: Affine2) -> tiny_skia::Transform {
     tiny_skia::Transform::from_row(sx, ky, kx, sy, tx, ty)
 }
 
-fn usvg_options(path: &Path) -> usvg::Options<'_> {
+fn usvg_options(path: Option<&Path>) -> usvg::Options<'_> {
     let mut options = usvg::Options::default();
 
     let skip_image = move |href: &str| {
         let href: String = href.chars().take(64).collect();
         warn!(
-            "{}: skipping <image href=\"{href}\">; <image> elements in SVGs are not supported",
-            path.display()
+            "{}skipping <image href=\"{href}\">; <image> elements in SVGs are not supported",
+            path.map(|path| format!("{}: ", path.display()))
+                .unwrap_or_default()
         );
         None
     };
@@ -589,8 +601,7 @@ mod tests {
     use bevy_color::{Color, ColorToComponents};
 
     fn load(bytes: &str, settings: &SvgImageLoaderSettings) -> Result<Image, SvgError> {
-        let path: AssetPath = "test.svg".into();
-        let svg = Svg::parse(bytes.as_ref(), &path)?;
+        let svg = Svg::parse(bytes.as_bytes())?;
         svg.to_image(SvgImageOptions {
             size: settings.size,
             generate_mipmaps: settings.generate_mipmaps,
@@ -884,8 +895,7 @@ mod tests {
         red.save_png(&png_path).unwrap();
 
         let href = png_path.to_str().unwrap();
-        let path = Path::new("test.svg");
-        let options = usvg_options(path);
+        let options = usvg_options(Some(Path::new("test.svg")));
         let resolved = (options.image_href_resolver.resolve_string)(href, &options);
         let default_resolved = usvg::ImageHrefResolver::default_string_resolver()(href, &options);
         std::fs::remove_file(&png_path).ok();
@@ -931,7 +941,7 @@ mod tests {
     // SVG document tests
 
     fn svg(source: &str) -> Svg {
-        Svg::parse(source.as_bytes(), "test.svg").unwrap()
+        Svg::parse(source.as_bytes()).unwrap()
     }
 
     const RED: [u8; 4] = [255, 0, 0, 255];
