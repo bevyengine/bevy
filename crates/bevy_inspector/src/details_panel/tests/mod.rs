@@ -58,6 +58,7 @@ mod edit;
 mod entity_section;
 mod rows;
 mod sync;
+mod tick_log;
 mod ticks;
 mod walk;
 
@@ -263,10 +264,15 @@ mod second {
 struct Marker;
 
 fn test_app() -> App {
+    let mut app = untimed_app();
+    app.add_plugins(bevy_time::TimePlugin);
+    app
+}
+
+fn untimed_app() -> App {
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),
-        bevy_time::TimePlugin,
         AssetPlugin::default(),
         bevy_scene::ScenePlugin,
         InspectorPlugin,

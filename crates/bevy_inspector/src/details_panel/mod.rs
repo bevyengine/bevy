@@ -5,6 +5,7 @@ mod edit;
 mod entity_section;
 mod rows;
 mod sync;
+mod tick_log;
 mod ticks;
 mod walk;
 
@@ -13,6 +14,7 @@ mod tests;
 
 pub use annotations::FieldAnnotations;
 pub use sync::sync_details_panel;
+pub(crate) use tick_log::{record_tick_time, TickLog};
 pub use walk::field_entries;
 
 pub(crate) use edit::apply_field_edit;

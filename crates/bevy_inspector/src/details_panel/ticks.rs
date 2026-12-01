@@ -1,6 +1,10 @@
 //! The change ticks of the components shown in the details panel, and the marks on the
 //! components and fields the app writes between refreshes.
 //!
+//! An expanded card shows how long ago its component was added and changed, as in "added 2m 14s
+//! ago, changed this frame", with the two ticks on a second line. The ages are estimated from the
+//! [`TickLog`](super::TickLog) and follow real time on every refresh.
+//!
 //! A component the app wrote since the previous refresh shows an accent bar on the right edge of
 //! its card header, whether the card is expanded or collapsed. Change ticks are kept per
 //! component, not per field, so within an expanded card the same bar marks each row whose shown
@@ -29,6 +33,7 @@ use bevy_ui::{px, widget::Text, Node, UiRect};
 use super::{
     edit::same_value,
     rows::{descendant_with, set_text, spawn_child_scene},
+    tick_log::tick_age,
     ComponentDetails, ComponentKey, DetailsIndex,
 };
 
@@ -36,14 +41,21 @@ pub(super) const WRITE_BAR_WIDTH: f32 = 2.0;
 pub(super) const UNWRITTEN_BAR: ThemeToken = tokens::TAB_STRIPE;
 const WRITTEN_BAR: ThemeToken = tokens::TAB_STRIPE_SELECTED;
 
-fn ticks_text(ticks: ComponentTicks) -> String {
-    format!(
-        "added {}, changed {}",
+/// The text of the ticks row, with the ages of `ticks` in `world` on one line and the ticks on
+/// the next.
+fn ticks_text(world: &World, ticks: ComponentTicks) -> String {
+    let line = format!(
+        "added tick {}, changed tick {}",
         ticks.added.get(),
         ticks.changed.get()
-    )
+    );
+    match (tick_age(world, ticks.added), tick_age(world, ticks.changed)) {
+        (Some(added), Some(changed)) => format!("added {added}, changed {changed}\n{line}"),
+        _ => line,
+    }
 }
 
+/// Remembers the changed tick of a component the panel just wrote, so the write is not marked.
 pub(super) fn record_inspector_write(
     world: &mut World,
     entity: Entity,
@@ -62,6 +74,8 @@ pub(super) fn record_inspector_write(
     }
 }
 
+/// The components of `entity` the app wrote since the last refresh, leaving out writes made
+/// through the panel.
 pub(super) fn written_by_app(
     world: &mut World,
     entity: Entity,
@@ -90,17 +104,19 @@ pub(super) fn written_by_app(
     written
 }
 
+/// Spawns the ticks row below the header of `group`, returning its text entity.
 pub(super) fn spawn_ticks_row(
     world: &mut World,
     group: Entity,
     component: &ComponentDetails,
 ) -> Option<Entity> {
     let ticks = component.ticks?;
-    let row = spawn_child_scene(world, group, ticks_row(ticks_text(ticks)))?;
+    let row = spawn_child_scene(world, group, ticks_row(ticks_text(world, ticks)))?;
     world.entity_mut(group).insert_child(1, row);
     descendant_with::<Text>(world, row)
 }
 
+/// The paths of the fields of `component` whose value differs from the one last shown.
 pub(super) fn changed_paths(world: &World, component: &ComponentDetails) -> Vec<String> {
     let index = world.resource::<DetailsIndex>();
     component
@@ -116,6 +132,7 @@ pub(super) fn changed_paths(world: &World, component: &ComponentDetails) -> Vec<
         .collect()
 }
 
+/// The rows showing the fields of `component` at `paths`.
 pub(super) fn rows_of(world: &World, component: &ComponentKey, paths: &[String]) -> Vec<Entity> {
     let index = world.resource::<DetailsIndex>();
     paths
@@ -124,6 +141,8 @@ pub(super) fn rows_of(world: &World, component: &ComponentKey, paths: &[String])
         .collect()
 }
 
+/// Refreshes the ticks row of `component` and moves the write marks to its header and the
+/// `changed` rows if `written`.
 pub(super) fn show_ticks(
     world: &mut World,
     component: &ComponentDetails,
@@ -141,7 +160,8 @@ pub(super) fn show_ticks(
     let (header, row) = (group.header, group.ticks);
     let previous = core::mem::replace(&mut group.marked, marked.clone());
     if let Some(ticks) = component.ticks {
-        set_text(world, row, ticks_text(ticks));
+        let text = ticks_text(world, ticks);
+        set_text(world, row, text);
     }
     if let Some(header) = header {
         show_bar(world, header, written);
@@ -154,6 +174,7 @@ pub(super) fn show_ticks(
     }
 }
 
+/// Colors the write bar of `entity` as written or not.
 fn show_bar(world: &mut World, entity: Entity, written: bool) {
     let token = match written {
         true => WRITTEN_BAR,
@@ -168,6 +189,7 @@ fn show_bar(world: &mut World, entity: Entity, written: bool) {
     }
 }
 
+/// Whether the write bar of `entity` is colored as written.
 #[cfg(test)]
 fn bar_shown(world: &World, entity: Option<Entity>) -> bool {
     entity
@@ -175,12 +197,14 @@ fn bar_shown(world: &World, entity: Option<Entity>) -> bool {
         .is_some_and(|color| color.0 == WRITTEN_BAR)
 }
 
+/// Whether the header of `component` is marked as written.
 #[cfg(test)]
 pub(super) fn header_marked(world: &World, component: &str) -> bool {
     let group = world.resource::<DetailsIndex>().groups.get(component);
     bar_shown(world, group.and_then(|group| group.header))
 }
 
+/// The sorted paths of the rows of `component` marked as written.
 #[cfg(test)]
 pub(super) fn marked_paths(world: &World, component: &str) -> Vec<String> {
     let mut paths: Vec<String> = world
@@ -194,6 +218,7 @@ pub(super) fn marked_paths(world: &World, component: &str) -> Vec<String> {
     paths
 }
 
+/// The text color of the name in the header of `component`.
 #[cfg(test)]
 pub(super) fn name_color(world: &World, component: &str) -> Option<ThemeToken> {
     let group = world.resource::<DetailsIndex>().group(component)?;
@@ -201,6 +226,7 @@ pub(super) fn name_color(world: &World, component: &str) -> Option<ThemeToken> {
     Some(world.get::<ThemeTextColor>(name)?.0.clone())
 }
 
+/// The scene of the ticks row, a single line of dim small text.
 fn ticks_row(text: String) -> impl Scene {
     bsn! {
         Node {

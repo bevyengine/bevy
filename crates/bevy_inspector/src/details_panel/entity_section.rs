@@ -2,17 +2,21 @@
 //! spawned.
 
 use alloc::{
+    format,
     string::{String, ToString},
     vec::Vec,
 };
 
 use bevy_ecs::{
+    change_detection::Tick,
     entity::Entity,
     entity_disabling::{DefaultQueryFilters, Disabled},
     world::World,
 };
 
-use super::{ComponentDetails, ComponentKey, FieldAnnotations, FieldEntry, FieldValue};
+use super::{
+    tick_log::tick_age, ComponentDetails, ComponentKey, FieldAnnotations, FieldEntry, FieldValue,
+};
 
 pub(super) const SECTION_KEY: &str = "#entity";
 
@@ -55,7 +59,7 @@ fn entity_section(world: &World, entity: Entity) -> Option<ComponentDetails> {
             "archetype size",
             entity_ref.archetype().component_count().to_string(),
         ),
-        ("spawn tick", entity_ref.spawn_tick().get().to_string()),
+        ("spawn tick", tick_with_age(world, entity_ref.spawn_tick())),
         ("spawned by", spawned_by),
         ("disabled", disabled.to_string()),
     ];
@@ -66,6 +70,13 @@ fn entity_section(world: &World, entity: Entity) -> Option<ComponentDetails> {
         fields: rows.into_iter().map(row).collect(),
         ticks: None,
     })
+}
+
+fn tick_with_age(world: &World, tick: Tick) -> String {
+    match tick_age(world, tick) {
+        Some(age) => format!("{} ({age})", tick.get()),
+        None => tick.get().to_string(),
+    }
 }
 
 fn row((label, value): (&str, String)) -> FieldEntry {

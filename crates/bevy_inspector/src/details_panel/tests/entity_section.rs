@@ -59,7 +59,7 @@ fn selecting_an_entity_shows_its_archetype_and_spawn_tick() {
         section_value(&app, "archetype_size"),
         components.to_string()
     );
-    assert_eq!(section_value(&app, "spawn_tick"), spawn_tick.to_string());
+    assert!(section_value(&app, "spawn_tick").starts_with(&format!("{spawn_tick} (")));
     assert_eq!(section_value(&app, "disabled"), "false");
 }
 
@@ -231,19 +231,37 @@ fn spawned_by_shows_the_spawn_location_when_it_is_tracked() {
 }
 
 #[test]
-fn an_unchanged_entity_keeps_its_row_texts_across_refreshes() {
+fn an_unchanged_entity_keeps_its_row_texts_across_refreshes_except_its_spawn_age() {
     let mut app = test_app();
     expand_section(&mut app);
     inspect(&mut app, Subject::default());
     settle(&mut app);
     let group = section_group(&app).unwrap();
-    let ticks = text_ticks(&mut app, group);
+    let spawn_row = app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(SECTION_KEY, "spawn_tick")
+        .unwrap();
+    let other_rows = |app: &mut App| {
+        let ticks = text_ticks(app, group);
+        ticks
+            .into_iter()
+            .filter(|(entity, _)| {
+                *entity != spawn_row
+                    && !app
+                        .world()
+                        .get::<ChildOf>(*entity)
+                        .is_some_and(|parent| parent.parent() == spawn_row)
+            })
+            .collect::<Vec<_>>()
+    };
+    let ticks = other_rows(&mut app);
     assert!(!ticks.is_empty());
 
     settle(&mut app);
 
     assert_eq!(section_group(&app), Some(group));
-    assert_eq!(text_ticks(&mut app, group), ticks);
+    assert_eq!(other_rows(&mut app), ticks);
 }
 
 fn text_ticks(app: &mut App, root: Entity) -> Vec<(Entity, Tick)> {
