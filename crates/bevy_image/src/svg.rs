@@ -435,7 +435,11 @@ pub struct SvgImageLoaderSettings {
     pub sampler: ImageSampler,
     /// Where the asset will be used. See [`RenderAssetUsages`] for details.
     pub asset_usage: RenderAssetUsages,
-    /// Which part of the SVG is selected to be turned to an image.
+    /// Which part of the SVG to rasterize. Defaults to the whole document.
+    ///
+    /// Loading a path that is already loaded returns the existing handle, even with different settings.
+    /// To get several elements from one file, load it once as an [`Svg`] and call [`Svg::to_image`] for
+    /// each element.
     pub selector: SvgSelector,
 }
 
