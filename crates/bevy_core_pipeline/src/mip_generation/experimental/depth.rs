@@ -505,7 +505,9 @@ pub fn init_depth_pyramid_dummy_texture(mut commands: Commands, render_device: R
 }
 
 /// Creates placeholder textures that can be bound to depth pyramid bindings if
-/// no depth pyramid is needed, one per mip level.
+/// no depth pyramid is needed.
+///
+/// One texture is created per mip level.
 pub fn create_depth_pyramid_dummy_texture(
     render_device: &RenderDevice,
     texture_label: &'static str,
