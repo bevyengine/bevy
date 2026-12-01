@@ -102,6 +102,42 @@ impl Val2 {
         let y = self.y.try_sub(other.y)?;
         Ok(Self { x, y })
     }
+
+    /// Try to multiply a `Val2` by a scalar component-wise.
+    ///
+    /// Returns [`ValArithmeticError::NonEvaluable`] if either component is non-numeric.
+    ///
+    /// ```
+    /// # use bevy_ui::{Val, Val2, ValArithmeticError};
+    /// assert_eq!(Val2::px(3., 4.).try_mul(2.), Ok(Val2::px(6., 8.)));
+    /// assert_eq!(
+    ///     Val2::new(Val::Px(1.), Val::Auto).try_mul(2.),
+    ///     Err(ValArithmeticError::NonEvaluable)
+    /// );
+    /// ```
+    pub fn try_mul(self, scalar: f32) -> Result<Self, ValArithmeticError> {
+        let x = self.x.try_mul(scalar)?;
+        let y = self.y.try_mul(scalar)?;
+        Ok(Self { x, y })
+    }
+
+    /// Try to divide a `Val2` by a scalar component-wise.
+    ///
+    /// Returns [`ValArithmeticError::NonEvaluable`] if either component is non-numeric.
+    ///
+    /// ```
+    /// # use bevy_ui::{Val, Val2, ValArithmeticError};
+    /// assert_eq!(Val2::px(6., 8.).try_div(2.), Ok(Val2::px(3., 4.)));
+    /// assert_eq!(
+    ///     Val2::new(Val::Px(1.), Val::Auto).try_div(2.),
+    ///     Err(ValArithmeticError::NonEvaluable)
+    /// );
+    /// ```
+    pub fn try_div(self, scalar: f32) -> Result<Self, ValArithmeticError> {
+        let x = self.x.try_div(scalar)?;
+        let y = self.y.try_div(scalar)?;
+        Ok(Self { x, y })
+    }
 }
 
 impl Default for Val2 {
