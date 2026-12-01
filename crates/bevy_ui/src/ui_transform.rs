@@ -69,7 +69,9 @@ impl Val2 {
 
     /// Try to add two `Val2`s component-wise.
     ///
-    /// Returns [`ValArithmeticError::IncompatibleUnits`] if either component has mismatched units.
+    /// Returns [`ValArithmeticError::IncompatibleUnits`] if either component has mismatched units,
+    /// and [`ValArithmeticError::NonEvaluable`] if any of the components is a keyword.
+    /// The error from the first failing component is returned, `x` before `y`.
     ///
     /// ```
     /// # use bevy_ui::{Val, Val2, ValArithmeticError};
@@ -87,7 +89,9 @@ impl Val2 {
 
     /// Try to subtract two `Val2`s component-wise.
     ///
-    /// Returns [`ValArithmeticError::IncompatibleUnits`] if either component has mismatched units.
+    /// Returns [`ValArithmeticError::IncompatibleUnits`] if either component has mismatched units,
+    /// and [`ValArithmeticError::NonEvaluable`] if any of the components is a keyword.
+    /// The error from the first failing component is returned, `x` before `y`.
     ///
     /// ```
     /// # use bevy_ui::{Val, Val2, ValArithmeticError};
