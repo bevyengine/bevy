@@ -17,7 +17,6 @@ use bevy_render::{
     sync_world::MainEntity,
     view::*,
 };
-use bevy_ui::ComputedStackIndex;
 use indexmap::IndexMap;
 use tracing::error;
 
@@ -76,12 +75,12 @@ pub fn ui_pass(
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct UiSortKey {
-    pub stack_index: ComputedStackIndex,
+    pub stack_index: u32,
     pub paint_layer: u32,
 }
 
 impl UiSortKey {
-    pub const fn new(stack_index: ComputedStackIndex, paint_layer: u32) -> Self {
+    pub const fn new(stack_index: u32, paint_layer: u32) -> Self {
         Self {
             stack_index,
             paint_layer,

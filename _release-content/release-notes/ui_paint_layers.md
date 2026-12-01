@@ -31,6 +31,6 @@ It defaults to `MATERIAL_PAINT_LAYER`.
 
 UI render items are sorted using `UiSortKey`, first by `ComputedStackIndex` and then by paint-layer index.
 
-Extraction functions should look up their layer index with `PaintOrder::get_layer_index` once at the start of the function. Extracted items store `ComputedStackIndex` directly, and `ExtractedUiNode` also stores the paint-layer index. Queue functions construct the sort key with `UiSortKey::new(stack_index, paint_layer)`. The `PaintOrder` resource is also extracted separately, so some queue functions look up the layer index there instead.
+Extraction functions should look up their layer index with `PaintOrder::get_layer_index` once at the start of the function. Extracted items store the `u32` stack index returned by `ComputedStackIndex::get`, and `ExtractedUiNode` also stores the paint-layer index. Queue functions construct the sort key with `UiSortKey::new(stack_index, paint_layer)`. The `PaintOrder` resource is also extracted separately, so some queue functions look up the layer index there instead.
 
 Changing `PaintOrder` at all is expensive, as it triggers a reextraction of all elements.

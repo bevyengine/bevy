@@ -9,6 +9,7 @@
 
 extern crate self as bevy_ui_render;
 
+mod blur;
 pub mod box_shadow;
 pub mod clipping;
 mod gradient;
@@ -75,9 +76,9 @@ use gradient::GradientPlugin;
 
 use bevy_platform::collections::{hash_map::Entry, HashMap, HashSet};
 use bevy_text::{
-    ComputedTextBlock, EditableText, InlineBox, PositionedGlyph, Strikethrough, StrikethroughColor,
-    TextBackgroundColor, TextColor, TextCursorStyle, TextLayoutInfo, TextSpan, Underline,
-    UnderlineColor,
+    ComputedTextBlock, EditableText, InlineBox, PlaceholderColor, PositionedGlyph, Strikethrough,
+    StrikethroughColor, TextBackgroundColor, TextColor, TextCursorStyle, TextLayoutInfo, TextSpan,
+    Underline, UnderlineColor,
 };
 use bevy_transform::components::GlobalTransform;
 use box_shadow::BoxShadowPlugin;
@@ -85,6 +86,9 @@ use bytemuck::{Pod, Zeroable};
 use core::ops::Range;
 use std::mem;
 
+pub use blur::{
+    BlurRegion, BlurRegionCamera, BlurSetting, BlurShaderPlugin, DEFAULT_MAX_BLUR_REGIONS_COUNT,
+};
 pub use pipeline::*;
 pub use render_pass::*;
 pub use ui_material_pipeline::*;
@@ -96,7 +100,10 @@ use crate::paint_layers::{
     INLINE_IMAGE_PAINT_LAYER, TEXT_PAINT_LAYER, TEXT_STRIKETHROUGH_PAINT_LAYER,
 };
 use crate::shader_flags::INVERT;
-use crate::text::{calculate_text_scroll_clip, extract_preedit_underlines, extract_text_cursor};
+use crate::text::{
+    calculate_text_scroll_clip, extract_preedit_underlines, extract_text_cursor,
+    extract_text_placeholder,
+};
 
 pub mod prelude {
     #[cfg(feature = "bevy_ui_debug")]
@@ -257,6 +264,7 @@ impl Plugin for UiRenderPlugin {
                     extract_text_decorations.in_set(RenderUiSystems::ExtractTextBackgrounds),
                     extract_text_shadows.in_set(RenderUiSystems::ExtractTextShadows),
                     extract_text_sections.in_set(RenderUiSystems::ExtractText),
+                    extract_text_placeholder.in_set(RenderUiSystems::ExtractText),
                     extract_text_cursor.in_set(RenderUiSystems::ExtractCursor),
                     extract_preedit_underlines.in_set(RenderUiSystems::ExtractCursor),
                     extract_inline_images.in_set(RenderUiSystems::ExtractInlineImages),
@@ -288,6 +296,7 @@ impl Plugin for UiRenderPlugin {
         app.add_plugins(UiTextureSlicerPlugin);
         app.add_plugins(GradientPlugin);
         app.add_plugins(BoxShadowPlugin);
+        app.add_plugins(BlurShaderPlugin::<DEFAULT_MAX_BLUR_REGIONS_COUNT>);
     }
 }
 
@@ -339,7 +348,7 @@ impl<'w, 's> UiCameraMapper<'w, 's> {
 }
 
 pub struct ExtractedUiNode {
-    pub stack_index: ComputedStackIndex,
+    pub stack_index: u32,
     pub paint_layer: u32,
     pub image: AssetId<Image>,
     pub clip: Option<CalculatedClip>,
@@ -465,6 +474,7 @@ pub fn extract_uinode_changes(
                         Changed<StrikethroughColor>,
                         Changed<UnderlineColor>,
                         Changed<BorderStyle>,
+                        Changed<PlaceholderColor>,
                     )>,
                 )>,
             ),
@@ -554,11 +564,13 @@ pub fn extract_uinode_changes(
         mut removed_underline_color_query,
         mut removed_inline_image_query,
         mut removed_border_style_query,
+        mut removed_placeholder_color_query,
     ): (
         Extract<RemovedComponents<StrikethroughColor>>,
         Extract<RemovedComponents<UnderlineColor>>,
         Extract<RemovedComponents<InlineImage>>,
         Extract<RemovedComponents<BorderStyle>>,
+        Extract<RemovedComponents<PlaceholderColor>>,
     ),
     #[cfg(feature = "bevy_ui_debug")] mut removed_debug_options_query: Extract<
         RemovedComponents<UiDebugOptions>,
@@ -621,6 +633,7 @@ pub fn extract_uinode_changes(
             .chain(removed_underline_color_query.read())
             .chain(removed_inline_image_query.read())
             .chain(removed_border_style_query.read())
+            .chain(removed_placeholder_color_query.read())
         {
             process_changed_entity(
                 main_entity.into(),
@@ -745,6 +758,9 @@ pub fn extract_uinode_background_colors(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip invisible backgrounds
         if !inherited_visibility.get()
             || (background_color.is_fully_transparent()
@@ -774,7 +790,7 @@ pub fn extract_uinode_background_colors(
             extracted_sub_uinodes.insert(
                 commands.spawn_empty().id(),
                 ExtractedUiNode {
-                    stack_index: *stack_index,
+                    stack_index,
                     paint_layer,
                     clip: clip.cloned(),
                     image: AssetId::default(),
@@ -802,7 +818,7 @@ pub fn extract_uinode_background_colors(
             extracted_sub_uinodes.insert(
                 commands.spawn_empty().id(),
                 ExtractedUiNode {
-                    stack_index: *stack_index,
+                    stack_index,
                     paint_layer,
                     clip: clip.cloned(),
                     image: AssetId::default(),
@@ -857,6 +873,9 @@ pub fn extract_inline_images(
             .iter()
             .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip invisible images and empty nodes
         if !inherited_visibility.get() || uinode.is_empty() {
             continue;
@@ -886,7 +905,7 @@ pub fn extract_inline_images(
                 .insert(
                     commands.spawn_empty().id(),
                     ExtractedUiNode {
-                        stack_index: *stack_index,
+                        stack_index,
                         paint_layer,
                         clip: clip.cloned(),
                         image: image.image.id(),
@@ -953,6 +972,9 @@ pub fn extract_uinode_images(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         let visual_box = match image.visual_box {
             VisualBox::ContentBox => uinode.content_box(),
             VisualBox::PaddingBox => uinode.padding_box(),
@@ -1035,7 +1057,7 @@ pub fn extract_uinode_images(
             .insert(
                 commands.spawn_empty().id(),
                 ExtractedUiNode {
-                    stack_index: *stack_index,
+                    stack_index,
                     paint_layer,
                     clip: clip.cloned(),
                     image: image.image.id(),
@@ -1124,6 +1146,9 @@ pub fn extract_uinode_borders(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip invisible borders and removed nodes
         if !inherited_visibility.get() || node.is_some_and(|node| node.display == Display::None) {
             continue;
@@ -1153,7 +1178,7 @@ pub fn extract_uinode_borders(
             let node_ctx = BorderNodeContext {
                 entity: entity.into(),
                 camera_entity: extracted_camera_entity,
-                stack_index: *stack_index,
+                stack_index,
                 paint_layer,
                 clip: maybe_clip.cloned(),
             };
@@ -1246,7 +1271,7 @@ pub fn extract_uinode_borders(
                 .insert(
                     commands.spawn_empty().id(),
                     ExtractedUiNode {
-                        stack_index: *stack_index,
+                        stack_index,
                         paint_layer,
                         image,
                         clip: maybe_clip.cloned(),
@@ -1291,7 +1316,7 @@ pub fn shrink_border_radius(
 pub struct BorderNodeContext {
     entity: MainEntity,
     camera_entity: Entity,
-    stack_index: ComputedStackIndex,
+    stack_index: u32,
     paint_layer: u32,
     clip: Option<CalculatedClip>,
 }
@@ -1593,6 +1618,9 @@ pub fn extract_viewport_nodes(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip invisible images
         if !inherited_visibility.get() || uinode.is_empty() {
             continue;
@@ -1621,7 +1649,7 @@ pub fn extract_viewport_nodes(
             .insert(
                 commands.spawn_empty().id(),
                 ExtractedUiNode {
-                    stack_index: *stack_index,
+                    stack_index,
                     paint_layer,
                     clip: clip.cloned(),
                     image: image.id(),
@@ -1694,6 +1722,9 @@ pub fn extract_text_sections(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip if not visible or if size is set to zero (e.g. when a parent is set to `Display::None`)
         if !inherited_visibility.get() || uinode.is_empty() {
             continue;
@@ -1778,7 +1809,7 @@ pub fn extract_text_sections(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            stack_index: *stack_index,
+                            stack_index,
                             paint_layer,
                             image: atlas_info.texture,
                             clip: clip.clone(),
@@ -1841,6 +1872,9 @@ pub fn extract_text_shadows(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip if not visible or if size is set to zero (e.g. when a parent is set to `Display::None`)
         if !inherited_visibility.get() || uinode.is_empty() {
             continue;
@@ -1887,7 +1921,7 @@ pub fn extract_text_shadows(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
                             transform: node_transform,
-                            stack_index: *stack_index,
+                            stack_index,
                             paint_layer,
                             image: atlas_info.texture,
                             clip: clip.clone(),
@@ -1921,7 +1955,7 @@ pub fn extract_text_shadows(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            stack_index: *stack_index,
+                            stack_index,
                             paint_layer,
                             clip: clip.clone(),
                             image: AssetId::default(),
@@ -1953,7 +1987,7 @@ pub fn extract_text_shadows(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            stack_index: *stack_index,
+                            stack_index,
                             paint_layer,
                             clip: clip.clone(),
                             image: AssetId::default(),
@@ -2029,6 +2063,9 @@ pub fn extract_text_decorations(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip if not visible or if size is set to zero (e.g. when a parent is set to `Display::None`)
         if !inherited_visibility.get() || uinode.is_empty() {
             continue;
@@ -2075,7 +2112,7 @@ pub fn extract_text_decorations(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            stack_index: *stack_index,
+                            stack_index,
                             paint_layer,
                             clip: clip.clone(),
                             image: AssetId::default(),
@@ -2113,7 +2150,7 @@ pub fn extract_text_decorations(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            stack_index: *stack_index,
+                            stack_index,
                             paint_layer,
                             clip: clip.clone(),
                             image: AssetId::default(),
@@ -2152,7 +2189,7 @@ pub fn extract_text_decorations(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            stack_index: *stack_index,
+                            stack_index,
                             paint_layer,
                             clip: clip.clone(),
                             image: AssetId::default(),
