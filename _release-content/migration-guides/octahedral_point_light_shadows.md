@@ -1,6 +1,6 @@
 ---
 title: Point light shadows use octahedral shadow maps
-pull_requests: [26720]
+pull_requests: [26736]
 ---
 
 Point lights now render their shadows into a single octahedral shadow map, in one render pass, instead of six cubemap faces.
