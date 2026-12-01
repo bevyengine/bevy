@@ -130,27 +130,17 @@ impl Svg {
             return Err(SvgError::InvalidSize(requested));
         }
 
-        // Resolve the intrinsic size, boundaries, and node transform of the selection.
-        let (intrinsic, bounds_origin, node_transform) = match selector {
+        // Resolve the intrinsic size and canvas-space origin of the selection.
+        let (intrinsic, bounds_origin) = match selector {
             SvgSelector::Document => {
                 let size = self.tree.size();
-                (
-                    Vec2::new(size.width(), size.height()),
-                    Vec2::ZERO,
-                    Affine2::IDENTITY,
-                )
+                (Vec2::new(size.width(), size.height()), Vec2::ZERO)
             }
             SvgSelector::ElementById(id) => {
-                let not_found = || SvgError::NotFound(id.clone());
-                let node = self.tree.node_by_id(id).ok_or_else(not_found)?;
-                let bounds = node.abs_layer_bounding_box().ok_or_else(not_found)?;
-                let origin = Vec2::new(bounds.x(), bounds.y());
-                let node_transform = tiny_skia_to_affine2(parent_transform(node))
-                    * Affine2::from_translation(origin);
+                let (_, bounds) = self.element(id)?;
                 (
                     Vec2::new(bounds.width(), bounds.height()),
-                    origin,
-                    node_transform,
+                    Vec2::new(bounds.x(), bounds.y()),
                 )
             }
         };
@@ -181,7 +171,7 @@ impl Svg {
         Ok(SvgRasterLayout {
             width,
             height,
-            transform: fit * node_transform,
+            transform: fit,
             selector: selector.clone(),
         })
     }
@@ -189,20 +179,24 @@ impl Svg {
     /// Rasterize this svg into a pixmap using a given layout.
     pub fn rasterize(&self, layout: &SvgRasterLayout) -> Result<SvgRaster, SvgError> {
         let (width, height) = (layout.width, layout.height);
-        let transform = affine2_to_tiny_skia(layout.transform);
         let mut pixmap =
             tiny_skia::Pixmap::new(width, height).ok_or(SvgError::Allocation { width, height })?;
 
         match &layout.selector {
             SvgSelector::Document => {
+                let transform = affine2_to_tiny_skia(layout.transform);
                 resvg::render(&self.tree, transform, &mut pixmap.as_mut());
             }
             SvgSelector::ElementById(id) => {
-                let node = self
-                    .tree
-                    .node_by_id(id)
-                    .ok_or(SvgError::NotFound(id.clone()))?;
-                resvg::render_node(node, transform, &mut pixmap.as_mut());
+                let (node, bounds) = self.element(id)?;
+                // `render_node` draws the node in its parent's coordinate space, then shifts it by
+                // the negated canvas-space origin of its bounding box. Undo that shift and apply the
+                // parent's transform, so `layout.transform` receives canvas coordinates.
+                let origin = Vec2::new(bounds.x(), bounds.y());
+                let transform = layout.transform
+                    * tiny_skia_to_affine2(parent_transform(node))
+                    * Affine2::from_translation(origin);
+                resvg::render_node(node, affine2_to_tiny_skia(transform), &mut pixmap.as_mut());
             }
         }
 
@@ -210,6 +204,14 @@ impl Svg {
             size: (width, height).into(),
             data: bleed_edges(pixmap.take_demultiplied(), width as usize, height as usize),
         })
+    }
+
+    /// Finds the element with this `id`, and its bounding box in canvas coordinates.
+    fn element(&self, id: &str) -> Result<(&usvg::Node, tiny_skia::NonZeroRect), SvgError> {
+        let not_found = || SvgError::NotFound(id.to_owned());
+        let node = self.tree.node_by_id(id).ok_or_else(not_found)?;
+        let bounds = node.abs_layer_bounding_box().ok_or_else(not_found)?;
+        Ok((node, bounds))
     }
 }
 
@@ -339,7 +341,12 @@ pub struct SvgRasterLayout {
     pub width: u32,
     /// Target height for the raster result.
     pub height: u32,
-    /// Affine transform to apply to the SVG.
+    /// Maps document coordinates, at the document's intrinsic size, to output pixels.
+    /// Both have their origin at the top left, with y pointing down.
+    ///
+    /// This is the same for every [`SvgSelector`]: an element is placed by where it sits in the
+    /// whole document. To move or scale the result, pre-multiply, as in
+    /// `Affine2::from_translation(offset) * transform`.
     pub transform: Affine2,
     /// Which part of the SVG is positioned in the layout.
     pub selector: SvgSelector,
@@ -1002,6 +1009,49 @@ mod tests {
             .unwrap();
         assert_eq!((image.width(), image.height()), (32, 32));
         assert_eq!(rgba(&image, 31, 31), RED);
+    }
+
+    #[test]
+    fn element_layouts_map_document_coordinates() {
+        // `red` covers (10, 0) to (20, 10) in the document, through its parent's translation.
+        let layout = svg(TWO_SQUARES)
+            .raster_layout(
+                &SvgSelector::ElementById("red".into()),
+                SvgRasterSize::Scale(2.0),
+            )
+            .unwrap();
+        assert_eq!((layout.width, layout.height), (20, 20));
+        assert_eq!(
+            layout.transform.transform_point2(Vec2::new(10.0, 0.0)),
+            Vec2::ZERO
+        );
+        assert_eq!(
+            layout.transform.transform_point2(Vec2::new(20.0, 10.0)),
+            Vec2::new(20.0, 20.0)
+        );
+    }
+
+    #[test]
+    fn element_layouts_can_be_moved() {
+        // Pad the 10x10 `red` element by 2 pixels on each side.
+        let svg = svg(TWO_SQUARES);
+        let mut layout = svg
+            .raster_layout(
+                &SvgSelector::ElementById("red".into()),
+                SvgRasterSize::Intrinsic,
+            )
+            .unwrap();
+        layout.width += 4;
+        layout.height += 4;
+        layout.transform = Affine2::from_translation(Vec2::splat(2.0)) * layout.transform;
+
+        let raster = svg.rasterize(&layout).unwrap();
+        let width = raster.size.x as usize;
+        let pixel = |x: usize, y: usize| &raster.data[(y * width + x) * 4..][..4];
+        assert_eq!(pixel(1, 1)[3], 0);
+        assert_eq!(pixel(2, 2), &RED);
+        assert_eq!(pixel(11, 11), &RED);
+        assert_eq!(pixel(12, 12)[3], 0);
     }
 
     #[test]
