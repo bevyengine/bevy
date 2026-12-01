@@ -34,7 +34,7 @@ pub trait TextureSrgbViewFormats {
 }
 
 impl TextureSrgbViewFormats for TextureFormat {
-    /// Returns the srgb view formats if the format has an srgb variant, otherwise returns an empty slice.
+    /// Returns the srgb view formats if the format has a srgb variant, otherwise returns an empty slice.
     ///
     /// The return result covers all the results of [`TextureFormat::add_srgb_suffix`](wgpu_types::TextureFormat::add_srgb_suffix).
     fn srgb_view_formats(&self) -> &'static [TextureFormat] {
