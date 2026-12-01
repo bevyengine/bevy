@@ -513,7 +513,7 @@ impl Val {
         }
         if let Ok((u, x)) = self.unit_value()
             && let Ok((v, y)) = val.unit_value()
-            && u == v
+            && (u as u8) == (v as u8)
         {
             Ok(u.with_value(x + y))
         } else {
@@ -535,7 +535,17 @@ impl Val {
     /// );
     /// ```
     pub const fn try_sub(self, val: Val) -> Result<Val, ValArithmeticError> {
-        self.try_add(-val)
+        if self.is_keyword() || val.is_keyword() {
+            return Err(ValArithmeticError::NonEvaluable);
+        }
+        if let Ok((u, x)) = self.unit_value()
+            && let Ok((v, y)) = val.unit_value()
+            && (u as u8) == (v as u8)
+        {
+            Ok(u.with_value(x - y))
+        } else {
+            Err(ValArithmeticError::IncompatibleUnits)
+        }
     }
 
     /// Try to multiply a `Val` by a scalar.
@@ -637,7 +647,7 @@ impl Neg for Val {
     type Output = Val;
 
     fn neg(self) -> Self::Output {
-        self.map_inner(|v| -v).unwrap_or_else(self)
+        self.map_inner(|v| -v).unwrap_or(self)
     }
 }
 
@@ -716,8 +726,10 @@ impl TryStableInterpolate for Val {
             && u == v
         {
             Ok(u.with_value(x.interpolate_stable(&y, t)))
-        } else {
+        } else if self.is_keyword() || other.is_keyword() {
             Err(ValArithmeticError::NonEvaluable)
+        } else {
+            Err(ValArithmeticError::IncompatibleUnits)
         }
     }
 }
@@ -1075,35 +1087,32 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
-    fn val_mul_keyword_panics() {
-        let _ = Val::Auto * 2.;
+    fn val_mul_keyword_is_unchanged() {
+        assert_eq!(Val::Auto * 2., Val::Auto);
     }
 
     #[test]
-    #[should_panic]
-    fn val_mul_assign_keyword_panics() {
+    fn val_mul_assign_keyword_is_unchanged() {
         let mut val = Val::Auto;
         val *= 2.;
+        assert_eq!(val, Val::Auto);
     }
 
     #[test]
-    #[should_panic]
-    fn val_div_keyword_panics() {
-        let _ = Val::Auto / 2.;
+    fn val_div_keyword_is_unchanged() {
+        assert_eq!(Val::Auto / 2., Val::Auto);
     }
 
     #[test]
-    #[should_panic]
-    fn val_div_assign_keyword_panics() {
+    fn val_div_assign_keyword_is_unchanged() {
         let mut val = Val::Auto;
         val /= 2.;
+        assert_eq!(val, Val::Auto);
     }
 
     #[test]
-    #[should_panic]
-    fn val_neg_keyword_panics() {
-        let _ = -Val::Auto;
+    fn val_neg_keyword_is_unchanged() {
+        assert_eq!(-Val::Auto, Val::Auto);
     }
 
     #[test]
