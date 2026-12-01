@@ -80,9 +80,8 @@ impl Val2 {
     /// );
     /// ```
     pub fn try_add(self, other: Val2) -> Result<Self, ValArithmeticError> {
-        let (Ok(x), Ok(y)) = (self.x.try_add(other.x), self.y.try_add(other.y)) else {
-            return Err(ValArithmeticError::IncompatibleUnits);
-        };
+        let x = self.x.try_add(other.x)?;
+        let y = self.y.try_add(other.y)?;
         Ok(Self { x, y })
     }
 
@@ -99,9 +98,8 @@ impl Val2 {
     /// );
     /// ```
     pub fn try_sub(self, other: Val2) -> Result<Self, ValArithmeticError> {
-        let (Ok(x), Ok(y)) = (self.x.try_sub(other.x), self.y.try_sub(other.y)) else {
-            return Err(ValArithmeticError::IncompatibleUnits);
-        };
+        let x = self.x.try_sub(other.x)?;
+        let y = self.y.try_sub(other.y)?;
         Ok(Self { x, y })
     }
 }
