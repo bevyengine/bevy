@@ -14,6 +14,7 @@ use bevy::{
     },
     picking::hover::Hovered,
     prelude::*,
+    text::FontSourceTemplate,
     time::common_conditions::on_timer,
     ui_widgets::{Activate, Button},
 };
@@ -21,7 +22,7 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
-        .add_systems(Startup, setup)
+        .add_systems(Startup, scene.spawn())
         .add_systems(
             Update,
             update_clipboard.run_if(on_timer(Duration::from_millis(500))),
@@ -30,17 +31,20 @@ fn main() {
         .run();
 }
 
-#[derive(Component)]
+#[derive(Component, Default, Clone)]
 struct TextCopy;
 
-#[derive(Component)]
+#[derive(Component, Default, Clone)]
 struct TextPaste;
 
-#[derive(Component)]
+#[derive(Component, Default, Clone)]
 struct ImagePreview;
 
-#[derive(Component)]
+#[derive(Component, Default, Clone)]
 struct RichPasteBox;
+
+#[derive(Component, Default, Clone)]
+struct ImageCopy;
 
 enum ClipboardContents {
     Empty,
@@ -48,249 +52,188 @@ enum ClipboardContents {
     Image(Image),
 }
 
-fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
-    let font = asset_server.load("fonts/FiraSans-Bold.ttf");
-    let image_handle: Handle<Image> = asset_server.load("branding/icon.png");
+const FONT_PATH: &str = "fonts/FiraSans-Bold.ttf";
 
-    commands.spawn(Camera2d);
-
-    let root = commands
-        .spawn(Node {
+fn scene() -> impl SceneList {
+    bsn_list! {
+        Camera2d
+        --
+        //root
+        Node {
             align_items: AlignItems::Stretch,
             flex_direction: FlexDirection::Row,
             justify_content: JustifyContent::Center,
-            padding: px(20).all(),
+            padding: UiRect::all(px(20)),
             column_gap: px(16),
-            margin: auto().all(),
-            ..default()
-        })
-        .id();
+            margin: UiRect::all(auto())
+        }
+        Children[
+            // Left column: copyable items
+            @panel(350.0)
+            Children[
+                //left title
+                @build_text("Copyable Items:", SLATE_300.into())
+                --
+                //text copy row
+                @copy_row()
+                Children[
+                    //text snippet
+                    @build_text("Hello Clipboard!", Color::WHITE)
+                    TextCopy
+                    --
+                    // copy text button
+                    @build_button("Copy Text")
+                    on(|_trigger: On<Activate>,
+                            mut clipboard: ResMut<Clipboard>,
+                            input: Single<&Text, With<TextCopy>>| {
+                                if let Err(e) = clipboard.set_text(input.as_str()) {
+                                    warn_once!("Failed to set clipboard text: {e}");
+                                }
+                            },)
+                ]
+                --
+                //image copy row
+                @copy_row()
+                Children[
+                    //image snippet
+                    Node {
+                        width: px(64),
+                        height: px(64),
+                    }
+                    ImageCopy
+                    ImageNode { image: "branding/icon.png" }
+                    --
+                    //image copy button
+                    @build_button("Copy Image")
+                    on(move |_trigger: On<Activate>,
+                                mut clipboard: ResMut<Clipboard>,
+                                images: Res<Assets<Image>>,
+                                image_node: Single<&ImageNode, With<ImageCopy>>| {
+                                if let Some(image) = images.get(&image_node.image)
+                                    && let Err(e) = clipboard.set_image(image)
+                                {
+                                    warn_once!("Failed to set clipboard image: {e}");
+                                }
+                            })
+                ]
 
-    // Left column: copyable items
-    let left_column = commands
-        .spawn((
-            Node {
-                flex_direction: FlexDirection::Column,
-                width: px(350),
-                row_gap: px(16),
-                padding: px(16).all(),
-                border: px(2).all(),
-                ..default()
-            },
-            BorderColor::from(SLATE_600),
-            BackgroundColor(ZINC_900.into()),
-        ))
-        .id();
-
-    let left_title = build_text(&mut commands, "Copyable Items:", &font, SLATE_300.into()).id();
-
-    let text_copy_row = commands
-        .spawn(Node {
-            flex_direction: FlexDirection::Row,
-            justify_content: JustifyContent::SpaceBetween,
-            align_items: AlignItems::Center,
-            ..default()
-        })
-        .id();
-
-    let text_snippet = build_text(&mut commands, "Hello Clipboard!", &font, Color::WHITE)
-        .insert(TextCopy)
-        .id();
-
-    let text_copy_button = build_button(&mut commands, "Copy Text")
-        .observe(
-            |_trigger: On<Activate>,
-             mut clipboard: ResMut<Clipboard>,
-             input: Single<&Text, With<TextCopy>>| {
-                if let Err(e) = clipboard.set_text(input.as_str()) {
-                    warn_once!("Failed to set clipboard text: {e}");
-                }
-            },
-        )
-        .id();
-
-    commands
-        .entity(text_copy_row)
-        .add_children(&[text_snippet, text_copy_button]);
-
-    let image_copy_row = commands
-        .spawn(Node {
-            flex_direction: FlexDirection::Row,
-            justify_content: JustifyContent::SpaceBetween,
-            align_items: AlignItems::Center,
-            ..default()
-        })
-        .id();
-
-    let image_snippet = commands
-        .spawn((
-            Node {
-                width: px(64),
-                height: px(64),
-                ..default()
-            },
-            ImageNode::new(image_handle.clone()),
-        ))
-        .id();
-
-    let handle_for_button = image_handle.clone();
-    let image_copy_button = build_button(&mut commands, "Copy Image")
-        .observe(
-            move |_trigger: On<Activate>,
-                  mut clipboard: ResMut<Clipboard>,
-                  images: Res<Assets<Image>>| {
-                if let Some(image) = images.get(&handle_for_button)
-                    && let Err(e) = clipboard.set_image(image)
-                {
-                    warn_once!("Failed to set clipboard image: {e}");
-                }
-            },
-        )
-        .id();
-
-    commands
-        .entity(image_copy_row)
-        .add_children(&[image_snippet, image_copy_button]);
-
-    commands
-        .entity(left_column)
-        .add_children(&[left_title, text_copy_row, image_copy_row]);
-
-    // Right column: clipboard preview and paste box
-    let right_column = commands
-        .spawn((
-            Node {
-                flex_direction: FlexDirection::Column,
-                width: px(420),
-                row_gap: px(16),
-                padding: px(16).all(),
-                border: px(2).all(),
-                ..default()
-            },
-            BorderColor::from(SLATE_600),
-            BackgroundColor(ZINC_900.into()),
-        ))
-        .id();
-
-    let preview_title =
-        build_text(&mut commands, "Clipboard Preview:", &font, SLATE_300.into()).id();
-
-    let inline_image = commands
-        .spawn((
-            InlineImage {
-                color: Color::WHITE,
-                height: Some(80.0),
-                ..default()
-            },
-            ImagePreview,
-        ))
-        .id();
-
-    let text_paste = build_text(&mut commands, "Clipboard is empty!", &font, Color::WHITE)
-        .insert((
-            TextPaste,
-            TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
-        ))
-        .add_child(inline_image)
-        .id();
-
-    let edit_title = build_text(
-        &mut commands,
-        "Type or Ctrl+V (Text & Image):",
-        &font,
-        SLATE_300.into(),
-    )
-    .id();
-
-    // Rich paste box supporting both text spans and inline images
-    let rich_paste_box = commands
-        .spawn((
-            Node {
-                width: px(384),
-                height: px(140),
-                padding: px(10).all(),
-                border: px(2).all(),
-                overflow: Overflow::clip(),
-                ..default()
-            },
-            BorderColor::from(SLATE_300),
-            BackgroundColor(ZINC_950.into()),
-            children![(
-                RichPasteBox,
-                Text::new(""),
-                TextLayout::new(Justify::Left, LineBreak::AnyCharacter),
-                TextFont {
-                    font: FontSource::from(font.clone()),
-                    font_size: FontSize::Px(22.0),
-                    ..default()
-                },
+            ]
+            --
+            //right column
+            @panel(420.0)
+            BorderColor::from(Color::Srgba(SLATE_600))
+            BackgroundColor(Color::Srgba(ZINC_900))
+            Children[
+                //preview title
+                @build_text("Clipboard Preview:", SLATE_300.into())
+                --
+                //text paste
+                @build_text("Clipboard is empty!", Color::WHITE)
+                TextPaste
+                TextLayout::new(Justify::Left, LineBreak::AnyCharacter)
+                Children[
+                    InlineImage {
+                        color: Color::WHITE,
+                        height: { Some(80.0) },
+                    }
+                    ImagePreview
+                ]
+                --
+                //edit title
+                @build_text(
+                    "Type or Ctrl+V (Text & Image):",
+                    SLATE_300.into(),
+                )
+                --
+                //rich paste box
                 Node {
-                    width: Val::Percent(100.0),
-                    ..default()
-                },
-                children![(
-                    TextSpan::new("Type here or paste "),
-                    TextFont {
-                        font: FontSource::from(font.clone()),
-                        font_size: FontSize::Px(22.0),
-                        ..default()
-                    },
-                )],
-            )],
-        ))
-        .id();
-
-    commands.entity(right_column).add_children(&[
-        preview_title,
-        text_paste,
-        edit_title,
-        rich_paste_box,
-    ]);
-
-    commands
-        .entity(root)
-        .add_children(&[left_column, right_column]);
+                    width: px(384),
+                    height: px(140),
+                    padding: UiRect::from(px(10)),
+                    border: UiRect::from(px(2)),
+                    overflow: Overflow::clip(),
+                }
+                BorderColor::from(SLATE_300)
+                BackgroundColor(Color::Srgba(ZINC_950))
+                Children[
+                    RichPasteBox
+                    Text::new("")
+                    TextLayout::new(Justify::Left, LineBreak::AnyCharacter)
+                    @text_font()
+                    Node {
+                        width: Val::Percent(100.0),
+                    }
+                    Children[
+                        TextSpan::new("Type here or paste ")
+                        @text_font()
+                    ]
+                ]
+            ]
+        ]
+    }
 }
 
-fn build_button<'a>(commands: &'a mut Commands, text: &str) -> EntityCommands<'a> {
-    commands.spawn((
+fn build_button(text: &'static str) -> impl Scene {
+    bsn! {
         Node {
             padding: UiRect::axes(px(20), px(10)),
-            border: px(2).all(),
+            border: UiRect::from(px(2)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
-            ..default()
-        },
-        Button,
-        Hovered::default(),
-        BorderColor::from(SLATE_600),
-        BackgroundColor(ZINC_800.into()),
-        children![(
-            Text::new(text),
+        }
+        Button
+        Hovered::default()
+        BorderColor::from(SLATE_600)
+        BackgroundColor(Color::Srgba(ZINC_800))
+        Children[
+            Text::new(text)
             TextFont {
                 font_size: FontSize::Px(22.0),
-                ..default()
-            },
-            TextColor(SLATE_800.lighter(0.75).into()),
-        )],
-    ))
+            }
+            TextColor({Color::Srgba(SLATE_800).lighter(0.75)})
+        ]
+    }
 }
 
-fn build_text<'a>(
-    commands: &'a mut Commands,
-    text: &str,
-    font: &Handle<Font>,
-    color: Color,
-) -> EntityCommands<'a> {
-    commands.spawn((
-        Text::new(text),
+fn build_text(text: &'static str, color: Color) -> impl Scene {
+    bsn! {
+        Text::new(text)
+        @text_font()
+        TextColor(color)
+    }
+}
+
+fn text_font() -> impl Scene {
+    bsn! {
         TextFont {
-            font: FontSource::from(font.clone()),
+            font: FontSourceTemplate::Handle(FONT_PATH),
             font_size: FontSize::Px(22.0),
-            ..default()
-        },
-        TextColor(color),
-    ))
+        }
+    }
+}
+
+fn panel(width: f32) -> impl Scene {
+    bsn! {
+        Node {
+            flex_direction: FlexDirection::Column,
+            width: px(width),
+            row_gap: px(16),
+            padding: UiRect::all(px(16)),
+            border: UiRect::all(px(2)),
+        }
+        BorderColor::all(Color::Srgba(SLATE_600))
+        BackgroundColor(Color::Srgba(ZINC_900))
+    }
+}
+
+fn copy_row() -> impl Scene {
+    bsn! {
+        Node {
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+        }
+    }
 }
 
 fn update_clipboard(
@@ -360,11 +303,11 @@ fn handle_paste_box_input(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut clipboard: ResMut<Clipboard>,
     mut images: ResMut<Assets<Image>>,
-    box_query: Single<(Entity, &Children, &TextFont), With<RichPasteBox>>,
+    box_query: Single<(Entity, &Children), With<RichPasteBox>>,
     mut spans: Query<&mut TextSpan>,
     inline_images: Query<(), With<InlineImage>>,
 ) {
-    let (box_entity, children, box_font) = box_query.into_inner();
+    let (box_entity, children) = box_query.into_inner();
     let alt = keyboard.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     let ctrl = !alt
         && keyboard.any_pressed([
@@ -379,102 +322,73 @@ fn handle_paste_box_input(
             continue;
         }
 
-        if ctrl && event.key_code == KeyCode::KeyV {
-            match read_clipboard(&mut clipboard) {
-                Ok(ClipboardContents::Image(img)) => {
-                    commands.entity(box_entity).with_children(|parent| {
-                        parent.spawn(InlineImage {
-                            image: images.add(img),
-                            height: Some(28.0),
-                            ..default()
-                        });
-                        // Add a trailing span so subsequent typing continues after the image
-                        parent.spawn((TextSpan::new(""), box_font.clone()));
-                    });
-                }
-                Ok(ClipboardContents::Text(pasted)) => {
-                    append_text_to_last_span(
-                        &mut commands,
-                        box_entity,
-                        children,
-                        box_font,
-                        &mut spans,
-                        &pasted,
-                    );
-                }
-                _ => {}
-            }
-            continue;
-        }
+        // Text that should be appended to the box after handling this key.
+        let mut to_add: Option<String> = None;
 
         if ctrl {
-            continue;
-        }
-
-        match &event.logical_key {
-            Key::Backspace => {
-                if let Some(&last_child) = children.last() {
-                    if let Ok(mut last_span) = spans.get_mut(last_child) {
-                        if !last_span.0.is_empty() {
-                            last_span.0.pop();
-                        } else if children.len() > 1 {
-                            commands.entity(last_child).despawn();
-                        }
-                    } else if inline_images.contains(last_child) {
-                        commands.entity(last_child).despawn();
+            // `repeat` avoids pasting over and over while the keys are held down.
+            if event.key_code == KeyCode::KeyV && !event.repeat {
+                match read_clipboard(&mut clipboard) {
+                    Ok(ClipboardContents::Image(img)) => {
+                        let image = images.add(img);
+                        // The trailing span lets typing continue after the image.
+                        commands
+                            .entity(box_entity)
+                            .queue_spawn_related_scenes::<Children>(bsn_list! {
+                                InlineImage {
+                                    image: { image.clone() },
+                                    height: { Some(28.0) },
+                                }
+                                --
+                                TextSpan::new("")
+                                @text_font()
+                            });
                     }
+                    Ok(ClipboardContents::Text(pasted)) => to_add = Some(pasted),
+                    _ => {}
                 }
             }
-            Key::Space => {
-                append_text_to_last_span(
-                    &mut commands,
-                    box_entity,
-                    children,
-                    box_font,
-                    &mut spans,
-                    " ",
-                );
+        } else {
+            match &event.logical_key {
+                Key::Backspace => {
+                    if let Some(&last) = children.last() {
+                        if let Ok(mut span) = spans.get_mut(last) {
+                            // Empty span: remove it (but never the only child).
+                            if span.0.pop().is_none() && children.len() > 1 {
+                                commands.entity(last).despawn();
+                            }
+                        } else if inline_images.contains(last) {
+                            commands.entity(last).despawn();
+                        }
+                    }
+                }
+                Key::Space => to_add = Some(" ".into()),
+                Key::Enter => to_add = Some("\n".into()),
+                Key::Character(ch) => to_add = Some(ch.to_string()),
+                _ => {}
             }
-            Key::Enter => {
-                append_text_to_last_span(
-                    &mut commands,
-                    box_entity,
-                    children,
-                    box_font,
-                    &mut spans,
-                    "\n",
-                );
-            }
-            Key::Character(ch) => {
-                append_text_to_last_span(
-                    &mut commands,
-                    box_entity,
-                    children,
-                    box_font,
-                    &mut spans,
-                    ch.as_str(),
-                );
-            }
-            _ => {}
+        }
+
+        if let Some(text) = to_add
+            && !append_to_last_span(children, &mut spans, &text)
+        {
+            commands
+                .entity(box_entity)
+                .queue_spawn_related_scenes::<Children>(bsn_list! {
+                    TextSpan::new({ text.clone() })
+                    @text_font()
+                });
         }
     }
 }
 
-fn append_text_to_last_span(
-    commands: &mut Commands,
-    box_entity: Entity,
-    children: &Children,
-    box_font: &TextFont,
-    spans: &mut Query<&mut TextSpan>,
-    text_to_add: &str,
-) {
-    if let Some(&last_child) = children.last()
-        && let Ok(mut last_span) = spans.get_mut(last_child)
+/// Returns false if there was no span to append to.
+fn append_to_last_span(children: &Children, spans: &mut Query<&mut TextSpan>, text: &str) -> bool {
+    if let Some(&last) = children.last()
+        && let Ok(mut span) = spans.get_mut(last)
     {
-        last_span.0.push_str(text_to_add);
-        return;
+        span.0.push_str(text);
+        return true;
     }
-    commands
-        .entity(box_entity)
-        .with_child((TextSpan::new(text_to_add), box_font.clone()));
+    false
 }
