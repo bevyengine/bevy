@@ -700,6 +700,9 @@ impl From<Val> for FontSize {
 impl TryStableInterpolate for Val {
     type Error = ValArithmeticError;
 
+    /// Try to interpolate between two `Val` endpoints.
+    /// Fails if the `Val`s are different units or non-numeric.
+    ///
     /// # Example
     ///
     /// ```
@@ -707,16 +710,14 @@ impl TryStableInterpolate for Val {
     /// # use bevy_math::TryStableInterpolate;
     /// assert!(matches!(Val::Px(0.0).try_interpolate_stable(&Val::Px(10.0), 0.5), Ok(Val::Px(5.0))));
     /// ```
-    fn try_interpolate_stable(&self, other: &Self, t: f32) -> Result<Self, Self::Error> {
+    fn try_interpolate_stable(&self, other: &Self, t: f32) -> Result<Self, ValArithmeticError> {
         if let Ok((u, x)) = self.unit_value()
             && let Ok((v, y)) = other.unit_value()
             && u == v
         {
             Ok(u.with_value(x.interpolate_stable(&y, t)))
-        } else if self == other {
-            Ok(*self)
         } else {
-            Err(MismatchedUnitsError)
+            Err(ValArithmeticError::NonEvaluable)
         }
     }
 }
