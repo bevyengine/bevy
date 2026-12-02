@@ -32,7 +32,7 @@ use bevy_ui::{CalculatedClip, ResolvedBorderRadius, UiStack};
 ///
 /// Can be added as a `Component` to individual UI node entities.
 /// This overwrites the default [`UiDebugOverlay`] resource.
-#[derive(Component, Reflect, Clone)]
+#[derive(Component, Reflect, Copy, Clone)]
 #[reflect(Component)]
 pub struct UiDebugOutline {
     /// Set to true to enable the UI debug overlay
@@ -82,14 +82,14 @@ impl Default for UiDebugOutline {
 
 impl From<UiDebugOverlay> for UiDebugOutline {
     fn from(other: UiDebugOverlay) -> Self {
-        other.0.clone()
+        other.0
     }
 }
 
 /// Configuration for the UI debug overlay
 ///
 /// A global `resource` that can be overridden by local component [`UiDebugOutline`] override on individual UI node entities
-#[derive(Default, Resource, Reflect, Clone, Deref, DerefMut)]
+#[derive(Default, Resource, Reflect, Copy, Clone, Deref, DerefMut)]
 #[reflect(Resource)]
 pub struct UiDebugOverlay(pub UiDebugOutline);
 
