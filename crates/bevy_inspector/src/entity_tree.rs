@@ -1595,24 +1595,31 @@ fn is_excluded(world: &World, entity: Entity) -> bool {
     if entity_ref.contains::<IsResource>()
         || entity_ref.contains::<SystemIdMarker>()
         || entity_ref.contains::<Observer>()
-        || entity_ref.contains::<InspectorUi>()
     {
         return true;
     }
+    inspector_ui_root(world, entity).is_none_or(|root| world.get::<InspectorUi>(root).is_some())
+}
 
+/// Whether `entity` is part of the inspector's own UI: it or an ancestor has [`InspectorUi`].
+pub(crate) fn is_inspector_ui(world: &World, entity: Entity) -> bool {
+    inspector_ui_root(world, entity).is_some_and(|root| world.get::<InspectorUi>(root).is_some())
+}
+
+/// The nearest of `entity` and its ancestors with [`InspectorUi`], or else its root. `None` when
+/// one of them is missing.
+fn inspector_ui_root(world: &World, entity: Entity) -> Option<Entity> {
     let mut current = entity;
-    while let Some(child_of) = world.get::<ChildOf>(current) {
-        current = child_of.parent();
-        match world.get_entity(current) {
-            Ok(parent) => {
-                if parent.contains::<InspectorUi>() {
-                    return true;
-                }
-            }
-            Err(_) => return true,
+    loop {
+        let entity_ref = world.get_entity(current).ok()?;
+        if entity_ref.contains::<InspectorUi>() {
+            return Some(current);
+        }
+        match entity_ref.get::<ChildOf>() {
+            Some(child_of) => current = child_of.parent(),
+            None => return Some(current),
         }
     }
-    false
 }
 
 fn visible_children(world: &World, entity: Entity) -> Vec<Entity> {
