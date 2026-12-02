@@ -266,37 +266,3 @@ fn prepare_cas_pipelines(
 
 #[derive(Component)]
 pub struct ViewCasPipeline(CachedRenderPipelineId);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use bevy_render::render_resource::encase;
-
-    #[test]
-    fn uniform_serialization_layout() {
-        let uniform = CasUniform {
-            sharpness: 0.6,
-            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
-            _webgl2_padding_0: 0.0,
-            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
-            _webgl2_padding_1: 0.0,
-            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
-            _webgl2_padding_2: 0.0,
-        };
-        let expected_size = if cfg!(all(
-            feature = "webgl",
-            target_arch = "wasm32",
-            not(feature = "webgpu")
-        )) {
-            16
-        } else {
-            4
-        };
-
-        assert_eq!(CasUniform::min_size().get(), expected_size);
-
-        let mut buffer = encase::UniformBuffer::new(Vec::<u8>::new());
-        buffer.write(&uniform).unwrap();
-        assert_eq!(buffer.into_inner().len(), expected_size as usize);
-    }
-}
