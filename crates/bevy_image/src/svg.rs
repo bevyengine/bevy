@@ -34,7 +34,7 @@ pub struct Svg {
 }
 
 impl Svg {
-    /// Raster an [`Image`] from this svg.
+    /// Rasterize an [`Image`] from this svg.
     /// Uses [`SvgImageOptions`] for settings.
     pub fn to_image(&self, options: SvgImageOptions) -> Result<Image, SvgError> {
         if options.generate_mipmaps {
@@ -139,7 +139,7 @@ impl Svg {
         Vec2::new(size.width(), size.height())
     }
 
-    /// Returns `true` if the document has a visible element with this `id`
+    /// Returns `true` if the document has a visible element with this `id`.
     ///
     /// Non-"visible" elements include:
     /// 1. Elements inside `<defs>` or `<symbol>`.
@@ -151,9 +151,9 @@ impl Svg {
 
     /// Plans the layout for a rasterization.
     /// The selected content is scaled uniformly to the `requested`
-    /// size and center.
+    /// size and centered.
     ///
-    /// #Errors
+    /// # Errors
     /// - [`SvgError::InvalidSize`] if `requested` is not valid (see [`SvgRasterSize::is_valid`]).
     /// - [`SvgError::NotFound`] if `selector` names a missing element, or one with an empty bounding box.
     pub fn raster_layout(
@@ -332,7 +332,7 @@ impl SvgRasterSize {
     }
 }
 
-/// Represents a selection of part of an SVG document
+/// Represents a selection of part of an SVG document.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SvgSelector {
     /// The whole document. This is the default.
@@ -349,7 +349,7 @@ pub enum SvgError {
     /// The data is not a valid SVG document.
     #[error("failed to parse SVG: {0}")]
     Parse(String),
-    /// [`SvgImageLoaderSettings::size`] asked for an empty or non-finite size.
+    /// The [`SvgRasterSize`] used has an empty or non-finite size.
     #[error("invalid SVG raster size {0:?}: sizes must be finite and greater than zero")]
     InvalidSize(SvgRasterSize),
     /// The pixel buffer for the requested size could not be created.
@@ -365,14 +365,14 @@ pub enum SvgError {
     NotFound(String),
 }
 
-/// An error produced by [`SvgImageLoader`] or [`SvgDocumentLoader`]
+/// An error produced by [`SvgImageLoader`] or [`SvgDocumentLoader`].
 #[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum SvgLoaderError {
     /// The file could not be read.
     #[error("failed to read SVG file: {0}")]
     Io(#[from] std::io::Error),
-    /// The file could not be turned into an image.
+    /// The file could not be parsed or turned into an image.
     #[error("failed to load SVG file {path}: {error}")]
     Svg {
         /// The asset path of the file.
