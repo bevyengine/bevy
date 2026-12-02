@@ -31,7 +31,7 @@ use bevy_ui::{CalculatedClip, ResolvedBorderRadius, UiStack};
 /// Configuration for the UI debug overlay
 ///
 /// Can be added as a `Component` to individual UI node entities.
-/// This overwrites the default [`UiDebugOverlay`] resource.
+/// This overrides the default [`GlobalUiDebugOptions`] resource.
 #[derive(Component, Reflect, Copy, Clone)]
 #[reflect(Component)]
 pub struct UiDebugOptions {
@@ -86,9 +86,9 @@ impl From<GlobalUiDebugOptions> for UiDebugOptions {
     }
 }
 
-/// Configuration for the UI debug overlay
+/// The global default debug configuration for all UI nodes.
 ///
-/// A global `resource` that can be overridden by local component [`UiDebugOutline`] override on individual UI node entities
+/// Can be overridden locally by adding the [`UiDebugOptions`] component.
 #[derive(Default, Resource, Reflect, Copy, Clone, Deref, DerefMut)]
 #[reflect(Resource)]
 pub struct GlobalUiDebugOptions(pub UiDebugOptions);
