@@ -186,8 +186,7 @@ impl Svg {
             SvgRasterSize::Width(width) => width as f32 / intrinsic.x,
             SvgRasterSize::Height(height) => height as f32 / intrinsic.y,
             SvgRasterSize::Fit { width, height } => {
-                let scale = (width as f32 / intrinsic.x).min(height as f32 / intrinsic.y);
-                scale.max(1.0 / MAX_DIMENSION as f32)
+                (width as f32 / intrinsic.x).min(height as f32 / intrinsic.y)
             }
         };
 
@@ -813,6 +812,22 @@ mod tests {
             .raster_layout(&SvgSelector::Document, SvgRasterSize::Intrinsic)
             .unwrap();
         assert_eq!((layout.width, layout.height), (8192, 1));
+    }
+
+    #[test]
+    fn fit_stays_within_box_for_huge_svgs() {
+        let huge =
+            svg(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100000" height="100000"></svg>"#);
+        let layout = huge
+            .raster_layout(
+                &SvgSelector::Document,
+                SvgRasterSize::Fit {
+                    width: 10,
+                    height: 10,
+                },
+            )
+            .unwrap();
+        assert_eq!((layout.width, layout.height), (10, 10));
     }
 
     #[test]
