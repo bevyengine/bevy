@@ -117,14 +117,15 @@ pub fn extract_ui_layout(
         extracted_ui_layout.changed.insert(main_entity);
 
         // Find extracted camera entity, otherwise remove both camera and UI node entity.
-        let Some(extracted_camera_entity) = camera_mapper.map(computed_target) else {
-            extracted_ui_layout.layout.remove(&main_entity);
-            extracted_ui_layout.removed.insert(main_entity);
-            continue;
-        };
-
-        let Some(stack_index) = stack_index.get() else {
-            extracted_ui_layout.layout.remove(&main_entity);
+        let (Some(extracted_camera_entity), Some(stack_index)) =
+            (camera_mapper.map(computed_target), stack_index.get())
+        else {
+            if let Some(extracted_geometry) = extracted_ui_layout.layout.remove(&main_entity) {
+                extracted_ui_layout
+                    .extracted_camera_to_main_uinode_map
+                    .get_mut(&extracted_geometry.extracted_camera)
+                    .map(|main_entities| main_entities.remove(&main_entity));
+            }
             extracted_ui_layout.removed.insert(main_entity);
             continue;
         };
