@@ -205,19 +205,50 @@ fn iter_changed(c: &mut Criterion) {
     group.measurement_time(core::time::Duration::from_secs(4));
 
     group.bench_function("simple_unchanged".to_string(), |b| {
-        let mut bench = iter_changed_simple::Benchmark::new(false);
+        let mut bench = iter_changed_simple::Benchmark::new(false, false);
         b.iter(move || bench.run());
     });
 
     group.bench_function("simple_changed".to_string(), |b| {
-        let mut bench = iter_changed_simple::Benchmark::new(true);
+        let mut bench = iter_changed_simple::Benchmark::new(true, false);
         b.iter(move || bench.run());
     });
 
     for f in [10, 100, 1000] {
         group.bench_function(format!("with_{f}_fragment"), |b| {
-            let mut bench = iter_changed_frag::Benchmark::new(f);
+            let mut bench = iter_changed_frag::Benchmark::new(f, false);
             b.iter(move || bench.run());
+        });
+    }
+
+    group.bench_function("simple_unchanged_sparse_set".to_string(), |b| {
+        let mut bench = iter_changed_simple::Benchmark::new(false, true);
+        b.iter(move || bench.run());
+    });
+
+    group.bench_function("foreach_simple_unchanged_sparse_set".to_string(), |b| {
+        let mut bench = iter_changed_simple::Benchmark::new(false, true);
+        b.iter(move || bench.run_foreach());
+    });
+
+    group.bench_function("simple_changed_sparse_set".to_string(), |b| {
+        let mut bench = iter_changed_simple::Benchmark::new(true, true);
+        b.iter(move || bench.run());
+    });
+
+    group.bench_function("foreach_simple_changed_sparse_set".to_string(), |b| {
+        let mut bench = iter_changed_simple::Benchmark::new(true, true);
+        b.iter(move || bench.run_foreach());
+    });
+
+    for f in [10, 100, 1000] {
+        group.bench_function(format!("with_{f}_fragment_sparse_set"), |b| {
+            let mut bench = iter_changed_frag::Benchmark::new(f, true);
+            b.iter(move || bench.run());
+        });
+        group.bench_function(format!("foreach_with_{f}_fragment_sparse_set"), |b| {
+            let mut bench = iter_changed_frag::Benchmark::new(f, true);
+            b.iter(move || bench.run_foreach());
         });
     }
 }
