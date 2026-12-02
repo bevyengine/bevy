@@ -319,6 +319,19 @@ fn demo_column_1() -> impl Scene {
                         on(|_: On<Activate>| {
                             info!("Menu item 3 clicked!");
                         })
+                        --
+                        @FeathersMenuDivider
+                        --
+                        @FeathersMenuItemCheckbox {
+                            @caption: bsn! { @caption("Show Grid") }
+                        }
+                        Checked
+                        on(checkbox_self_update)
+                        --
+                        @FeathersMenuItemCheckbox {
+                            @caption: bsn! { @caption("Snap to Grid") }
+                        }
+                        on(checkbox_self_update)
                     ]
                 ]
                 --
