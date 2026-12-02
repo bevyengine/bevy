@@ -45,12 +45,10 @@ pub struct ObserverRecord {
     /// The first [`MAX_LISTED_TARGETS`] live watched entities, with the labels the entity tree
     /// shows for them.
     pub listed_targets: Vec<(Entity, String)>,
-    /// Whether the observer is the app's, the engine's or the inspector's own.
-    pub origin: ObserverOrigin,
 }
 
 /// Whose an observer is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObserverOrigin {
     /// An observer of the app.
     App,
@@ -81,33 +79,30 @@ fn records(
     let priorities = world.get_resource::<LabelResolutionRegistry>();
     query
         .iter(world)
-        .filter_map(|(entity, observer)| {
-            let origin = origin(world, names, entity, observer);
-            keep(origin).then(|| {
-                let descriptor = observer.descriptor();
-                let live: Vec<Entity> = live_targets(world, observer).collect();
-                ObserverRecord {
-                    entity,
-                    system: names.then(|| system_short_name(&observer.system_name())),
-                    events: descriptor
-                        .event_keys()
-                        .iter()
-                        .map(|key| event_name(world, names, *key))
-                        .collect(),
-                    components: descriptor
-                        .components()
-                        .iter()
-                        .map(|id| component_name(world, names, *id))
-                        .collect(),
-                    live_targets: (!descriptor.entities().is_empty()).then_some(live.len()),
-                    listed_targets: live
-                        .iter()
-                        .take(MAX_LISTED_TARGETS)
-                        .map(|target| (*target, entity_label(world, priorities, *target)))
-                        .collect(),
-                    origin,
-                }
-            })
+        .filter(|(entity, observer)| keep(origin(world, names, *entity, observer)))
+        .map(|(entity, observer)| {
+            let descriptor = observer.descriptor();
+            let live: Vec<Entity> = live_targets(world, observer).collect();
+            ObserverRecord {
+                entity,
+                system: names.then(|| system_short_name(&observer.system_name())),
+                events: descriptor
+                    .event_keys()
+                    .iter()
+                    .map(|key| event_name(world, names, *key))
+                    .collect(),
+                components: descriptor
+                    .components()
+                    .iter()
+                    .map(|id| component_name(world, names, *id))
+                    .collect(),
+                live_targets: (!descriptor.entities().is_empty()).then_some(live.len()),
+                listed_targets: live
+                    .iter()
+                    .take(MAX_LISTED_TARGETS)
+                    .map(|target| (*target, entity_label(world, priorities, *target)))
+                    .collect(),
+            }
         })
         .collect()
 }
@@ -174,14 +169,10 @@ fn is_engine_system(path: &str) -> bool {
     (system_crate == "bevy" || system_crate.starts_with("bevy_")) && !is_dynamic_runner(path)
 }
 
-/// Whether `path` is the closure [`Observer::with_dynamic_runner`] gives every dynamic observer,
-/// whatever code made it.
 fn is_dynamic_runner(path: &str) -> bool {
     crate_of(path) == "bevy_ecs" && path.contains("::Observer::with_dynamic_runner::")
 }
 
-/// The event type inside the name of the component an event key is registered as, or `name`
-/// itself for a key registered some other way.
 fn event_type_path(name: &str) -> &str {
     name.split_once("EventWrapperComponent<")
         .filter(|(prefix, _)| prefix.is_empty() || prefix.ends_with("::"))
@@ -204,7 +195,6 @@ fn system_short_name(path: &str) -> String {
     short
 }
 
-/// The crate of a type or function path: its first path segment, past any leading `<` or `&`.
 fn crate_of(path: &str) -> &str {
     let path = path.trim_start_matches(['<', '&', '*', '(', ' ']);
     let end = path
@@ -244,9 +234,13 @@ pub(crate) mod tests {
 
     fn on_ping(_: On<Ping>) {}
 
-    /// The records of every observer of `world`, read as with or without the `debug` feature.
     pub(crate) fn all_records(world: &World, names: bool) -> Vec<ObserverRecord> {
         records(world, names, |_| true)
+    }
+
+    fn is_kept(world: &World, names: bool, origin: ObserverOrigin, entity: Entity) -> bool {
+        let kept = records(world, names, |kept| kept == origin);
+        kept.iter().any(|record| record.entity == entity)
     }
 
     fn record_of(world: &World, names: bool, entity: Entity) -> ObserverRecord {
@@ -255,8 +249,6 @@ pub(crate) mod tests {
         records.pop().unwrap()
     }
 
-    /// Spawns a global observer of `Explode`, an observer of `Add<Health>` on an entity named
-    /// `Player`, and an observer of `Ping` on three entities named `Bell`, in their sorted order.
     pub(crate) fn spawn_observed(world: &mut World) -> [Entity; 3] {
         let explode = world.add_observer(on_explode).id();
         let player = world.spawn(Name::new("Player")).id();
@@ -301,10 +293,9 @@ pub(crate) mod tests {
         assert_eq!(record.events, [Some("Add".into())]);
         assert_eq!(record.components, [None]);
         assert_eq!(record.listed_targets[0].1, "Player");
-        assert_eq!(record.origin, ObserverOrigin::App);
-        let record = record_of(&world, false, explode);
-        assert_eq!(record.events, [None]);
-        assert_eq!(record.origin, ObserverOrigin::App);
+        assert_eq!(record_of(&world, false, explode).events, [None]);
+        assert!(is_kept(&world, false, ObserverOrigin::App, health));
+        assert!(is_kept(&world, false, ObserverOrigin::App, explode));
     }
 
     #[test]
@@ -342,12 +333,12 @@ pub(crate) mod tests {
         let mixed = spawn_watching(&mut world, &[button, app_entity]);
         let on_panel = world.spawn((Observer::new(on_ping), ChildOf(panel))).id();
         world.flush();
-        let origin = |world: &World, entity| record_of(world, true, entity).origin;
+        let own = |world: &World, entity| is_kept(world, true, ObserverOrigin::Inspector, entity);
 
-        assert_eq!(origin(&world, on_panel), ObserverOrigin::Inspector);
-        assert_ne!(origin(&world, mixed), ObserverOrigin::Inspector);
+        assert!(own(&world, on_panel));
+        assert!(!own(&world, mixed));
         world.despawn(app_entity);
-        assert_eq!(origin(&world, mixed), ObserverOrigin::Inspector);
+        assert!(own(&world, mixed));
     }
 
     #[test]
@@ -362,11 +353,8 @@ pub(crate) mod tests {
         let dynamic = Observer::with_dynamic_runner(|_, _, _, _, _| {});
         let dynamic = world.spawn(dynamic).id();
         world.flush();
-        assert_eq!(
-            record_of(&world, true, engine).origin,
-            ObserverOrigin::Engine
-        );
-        assert_eq!(record_of(&world, true, dynamic).origin, ObserverOrigin::App);
+        assert!(is_kept(&world, true, ObserverOrigin::Engine, engine));
+        assert!(is_kept(&world, true, ObserverOrigin::App, dynamic));
     }
 
     #[test]

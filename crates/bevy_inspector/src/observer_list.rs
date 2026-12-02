@@ -74,11 +74,12 @@ use crate::{
     InspectorSource, InspectorSources, PanelSync,
 };
 
-/// The default number of rows an observer list shows. The count line says how many more match.
+/// The default maximum number of rows an observer list shows. The count line says how many more match.
 pub const MAX_OBSERVER_ROWS: usize = 500;
 
 const LOCAL_ONLY_NOTE: &str = "Observers are listed for the local world only";
-const NAMES_NOTE: &str = "System names and hiding engine observers need the debug cargo feature";
+const NAMES_NOTE: &str =
+    "System, event and component names and hiding engine observers need the debug cargo feature";
 
 /// The tree view that holds the observer list rows.
 #[derive(Component, Debug, Clone, Copy, Reflect)]
@@ -105,8 +106,6 @@ pub struct InspectorObserverRow {
     pub observer: Entity,
 }
 
-/// The fuzzy query of an observer list, matched against the system name, the events, the
-/// components and the labels of the watched entities, and whether it hides engine observers.
 #[derive(Component, Clone)]
 struct ObserverListFilter {
     query: String,
@@ -413,8 +412,6 @@ pub fn sync_observer_list(world: &mut World) {
     show_text::<ObserverListNote>(world, list, note(remote, DebugName::ENABLED));
 }
 
-/// The order of rows: by system name, then by entity index. Without names, global observers of
-/// events other than the lifecycle events, mostly the engine's, come last.
 fn sort_key(record: &ObserverRecord) -> (Option<&str>, bool, u32) {
     let unnamed_global = record.live_targets.is_none() && record.events.contains(&None);
     let index = record.entity.index().index();
@@ -435,7 +432,6 @@ fn count_line(listed: usize, more: usize, filtered: usize, engine: usize) -> Str
     line
 }
 
-/// The note under the count line, telling why rows are missing or unnamed.
 fn note(remote: bool, names: bool) -> Option<&'static str> {
     match (remote, names) {
         (true, _) => Some(LOCAL_ONLY_NOTE),
@@ -444,8 +440,6 @@ fn note(remote: bool, names: bool) -> Option<&'static str> {
     }
 }
 
-/// The events, the component scope in parentheses, and what the observer watches, as in
-/// `Add (Health) -> Player`.
 fn summary(record: &ObserverRecord) -> String {
     let names = |names: &[Option<String>], unnamed: &str| {
         let names: Vec<&str> = names
@@ -467,11 +461,8 @@ fn summary(record: &ObserverRecord) -> String {
     format!("{summary} -> {targets}")
 }
 
-/// An observer entity and the system and summary labels of its row.
 type Row = (Entity, InspectorRowLabel, InspectorRowLabel);
 
-/// The row of `record`, or `None` when it does not match `pattern`, which is matched against the
-/// system name, the summary and the listed target labels.
 fn row_content(record: &ObserverRecord, pattern: &FuzzyPattern) -> Option<Row> {
     let system = record
         .system
@@ -543,12 +534,16 @@ fn write_rows(world: &mut World, list: Entity, planned: &[Row]) {
     for row in existing.into_values() {
         world.despawn(row);
     }
+    if let Some(mut selected) = world.get_mut::<SelectedTreeItem>(list)
+        && selected.0.is_some_and(|row| !order.contains_key(&row))
+    {
+        selected.0 = None;
+    }
     if let Some(mut children) = world.get_mut::<Children>(rows) {
         children.sort_by_key(|row| order.get(row).copied().unwrap_or(usize::MAX));
     }
 }
 
-/// Shows `text` on the entity with `C` in the panel body holding `list`, or hides it for `None`.
 fn show_text<C: Component>(world: &mut World, list: Entity, text: Option<&str>) {
     let Some(body) = world.get::<ChildOf>(list).map(ChildOf::parent) else {
         return;
@@ -574,8 +569,6 @@ fn show_text<C: Component>(world: &mut World, list: Entity, text: Option<&str>) 
     }
 }
 
-/// The first entity with `C` among `root` and its descendants, leaving out `skip` and its
-/// descendants.
 fn find_with<C: Component>(world: &World, root: Entity, skip: Option<Entity>) -> Option<Entity> {
     let mut stack = alloc::vec![root];
     while let Some(entity) = stack.pop() {
@@ -639,8 +632,6 @@ mod tests {
     use bevy_camera::visibility::Visibility;
     use bevy_ecs::world::Mut;
 
-    /// An app with the plugin and a shown list, showing engine observers, whose body also holds a
-    /// count line.
     fn test_app() -> (App, Entity, Entity) {
         let mut app = App::new();
         app.add_plugins((
@@ -681,7 +672,6 @@ mod tests {
         app.update();
     }
 
-    /// The rows of the list and their observers, in order.
     fn rows(app: &App, list: Entity) -> Vec<(Entity, Entity)> {
         let world = app.world();
         let rows = world.get::<Children>(rows_container(world, list));
@@ -692,7 +682,6 @@ mod tests {
             .collect()
     }
 
-    /// The observers of `ours` in the order the list shows them.
     fn listed_of(app: &App, list: Entity, ours: &[Entity]) -> Vec<Entity> {
         let shown = rows(app, list).into_iter().map(|(_, observer)| observer);
         shown.filter(|observer| ours.contains(observer)).collect()
@@ -790,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_a_row_selects_the_observer_entity() {
+    fn clicking_a_row_selects_the_observer_and_its_despawn_clears_the_highlight() {
         let (mut app, list, _) = test_app();
         let [_, _, pings] = spawn_observed(app.world_mut());
         sync(&mut app);
@@ -811,6 +800,10 @@ mod tests {
         );
         let highlighted = app.world().get::<SelectedTreeItem>(list).unwrap().0;
         assert_eq!(highlighted, Some(row));
+
+        app.world_mut().despawn(pings);
+        sync(&mut app);
+        assert_eq!(app.world().get::<SelectedTreeItem>(list).unwrap().0, None);
     }
 
     #[test]
