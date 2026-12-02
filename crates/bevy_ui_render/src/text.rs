@@ -144,7 +144,7 @@ pub fn extract_text(
     >,
     inline_image_query: Extract<Query<&InlineImage, With<InlineBox>>>,
     text_span_parent_query: Extract<Query<&ChildOf, Or<(With<TextSpan>, With<InlineBox>)>>>,
-    text_root_query: Extract<Query<Entity, With<Text>>>,
+    text_root_query: Extract<Query<Entity, Or<(With<Text>, With<EditableText>)>>>,
     (
         mut removed_text_query,
         mut removed_computed_text_block_query,
