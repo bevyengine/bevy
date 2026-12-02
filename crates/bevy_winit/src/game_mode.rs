@@ -2,8 +2,7 @@ use bevy_app::{App, Plugin, Startup};
 use bevy_ecs::resource::Resource;
 use bevy_ecs::system::Commands;
 use tracing::{debug, error, info};
-use zbus::blocking::Connection;
-use zbus::proxy;
+use zbus::{proxy, Connection};
 
 #[proxy(
     interface = "com.feralinteractive.GameMode",
@@ -18,16 +17,19 @@ trait GameMode {
 
 #[derive(Resource)]
 struct GameModeResource {
-    proxy: GameModeProxyBlocking<'static>,
+    proxy: GameModeProxy<'static>,
     pid: i32,
 }
 
 impl Drop for GameModeResource {
     fn drop(&mut self) {
         info!("GameMode: unregistering pid {}", self.pid);
-        if let Err(err) = self.proxy.unregister_game(self.pid) {
-            error!("GameMode unregister failed: {err}");
-        }
+
+        zbus::block_on(async {
+            if let Err(err) = self.proxy.unregister_game(self.pid).await {
+                error!("GameMode unregister failed: {err}");
+            }
+        });
     }
 }
 
@@ -52,27 +54,27 @@ impl Plugin for GameModePlugin {
 // Connects to the GameMode daemon over D-Bus, registers this process, and stores
 // the proxy in a resource so the Drop impl can unregister on exit.
 fn register_gamemode(mut commands: Commands) {
-    let Ok(connection) = Connection::session() else {
-        debug!("GameMode: no session bus, skipping");
-        return;
-    };
+    zbus::block_on(async {
+        let Ok(connection) = Connection::session().await else {
+            debug!("GameMode: no session bus, skipping");
+            return;
+        };
+        let Ok(proxy) = GameModeProxy::new(&connection).await else {
+            debug!("GameMode: proxy init failed, skipping");
+            return;
+        };
+        let pid = std::process::id() as i32;
 
-    let Ok(proxy) = GameModeProxyBlocking::new(&connection) else {
-        debug!("GameMode: proxy init failed, skipping");
-        return;
-    };
-
-    let pid = std::process::id() as i32;
-
-    if proxy.query_status(pid).is_ok() {
-        match proxy.register_game(pid) {
-            Ok(_) => {
-                info!("GameMode registered, pid {pid}");
-                commands.insert_resource(GameModeResource { proxy, pid });
+        if proxy.query_status(pid).await.is_ok() {
+            match proxy.register_game(pid).await {
+                Ok(_) => {
+                    info!("GameMode registered, pid {pid}");
+                    commands.insert_resource(GameModeResource { proxy, pid });
+                }
+                Err(err) => error!("GameMode: register failed: {err}"),
             }
-            Err(err) => error!("GameMode: register failed: {err}"),
+        } else {
+            debug!("GameMode not available, skipping registration");
         }
-    } else {
-        debug!("GameMode not available, skipping registration");
-    }
+    });
 }
