@@ -17,7 +17,17 @@ const MAX_DIMENSION: u32 = 8192;
 
 /// A parsed SVG document. Use this if you want to control rasterization yourself.
 ///
-/// Load files with `asset_server.load::<Svg>("icons.svg")`.
+/// Load it by asking the asset server for an `Svg` instead of an [`Image`]:
+///
+/// ```no_run
+/// # use bevy_asset::{AssetServer, Handle};
+/// # use bevy_image::Svg;
+/// # fn f(asset_server: &AssetServer) {
+/// let icons: Handle<Svg> = asset_server.load("icons.svg");
+/// # }
+/// ```
+///
+/// Rasterize it to an [`Image`] with [`Svg::to_image`].
 #[derive(Asset, TypePath, Clone)]
 pub struct Svg {
     tree: Arc<usvg::Tree>,
@@ -93,7 +103,7 @@ impl Svg {
         Ok(image)
     }
 
-    /// Parses SVG source into an [`Svg`].
+    /// Parses SVG buffer into an [`Svg`].
     ///
     /// `<image>` and `<text>` elements are skipped with a warning.
     ///
@@ -121,17 +131,31 @@ impl Svg {
     }
 
     /// Returns the document's intrinsic size in pixels.
+    ///
+    /// This is the root element's `width` and `height`,
+    /// or its `viewBox` size if they're missing.
     pub fn size(&self) -> Vec2 {
         let size = self.tree.size();
         Vec2::new(size.width(), size.height())
     }
 
-    /// Check the tree for a node with an id.
+    /// Returns `true` if the document has a visible element with this `id`
+    ///
+    /// Non-"visible" elements include:
+    /// 1. Elements inside `<defs>` or `<symbol>`.
+    /// 2. `<text>` and `<image>` elements.
+    /// 3. Elements with `display="none"`.
     pub fn contains_element_by_id(&self, id: &str) -> bool {
         self.tree.node_by_id(id).is_some()
     }
 
-    /// Calculate a layout to prepare for a rasterization operation.
+    /// Plans the layout for a rasterization.
+    /// The selected content is scaled uniformly to the `requested`
+    /// size and center.
+    ///
+    /// #Errors
+    /// - [`SvgError::InvalidSize`] if `requested` is not valid (see [`SvgRasterSize::is_valid`]).
+    /// - [`SvgError::NotFound`] if `selector` names a missing element, or one with an empty bounding box.
     pub fn raster_layout(
         &self,
         selector: &SvgSelector,
@@ -187,7 +211,12 @@ impl Svg {
         })
     }
 
-    /// Rasterize this svg into a pixmap using a given layout.
+    /// Draws this SVG into a new pixel buffer as described by `layout`.
+    ///
+    /// # Errors
+    ///
+    /// - [`SvgError::Allocation`] if a buffer can't be created.
+    /// - [`SvgError::NotFound`] if `layout.selector` names a missing element.
     pub fn rasterize(&self, layout: &SvgRasterLayout) -> Result<SvgRaster, SvgError> {
         let (width, height) = (layout.width, layout.height);
         let mut pixmap =
@@ -226,7 +255,10 @@ impl Svg {
     }
 }
 
-/// Options for rasterizing an SVG into an image.
+/// Options for [`Svg::to_image`].
+///
+/// By default, draws the whole document at its own size,
+/// with mipmaps and linear filtering.
 #[derive(Debug, Clone)]
 pub struct SvgImageOptions {
     /// Requested pixel size of the image.
@@ -256,7 +288,8 @@ impl Default for SvgImageOptions {
 /// The pixel size to rasterize an SVG at.
 ///
 /// Sizes are in pixels of the resulting [`Image`].
-/// The SVG's aspect ratio is kept, and fractional sizes are rounded to the nearest pixel.
+/// The SVG's aspect ratio is kept, and fractional sizes from scaling
+/// are rounded to the nearest pixel.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub enum SvgRasterSize {
     /// The size the SVG declares through its `width` and `height` attributes, or its `viewBox`
@@ -281,7 +314,13 @@ pub enum SvgRasterSize {
 }
 
 impl SvgRasterSize {
-    /// Validate the size request and reject impossible configurations.
+    /// Returns `true` if this size can be rasterized.
+    ///
+    /// Every size must be greater than zero
+    /// and [`SvgRasterSize::Scale`] must also be finite.
+    ///
+    /// When a size is invalid, [`Svg::raster_layout`] and [`Svg::to_image`]
+    /// return [`SvgError::InvalidSize`].
     pub fn is_valid(self) -> bool {
         match self {
             SvgRasterSize::Intrinsic => true,
@@ -296,7 +335,7 @@ impl SvgRasterSize {
 /// Represents a selection of part of an SVG document
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SvgSelector {
-    /// The whole document.
+    /// The whole document. This is the default.
     #[default]
     Document,
     /// The element with the given ID.
@@ -326,7 +365,7 @@ pub enum SvgError {
     NotFound(String),
 }
 
-/// An error produced by [`SvgImageLoader`].
+/// An error produced by [`SvgImageLoader`] or [`SvgDocumentLoader`]
 #[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum SvgLoaderError {
@@ -343,14 +382,16 @@ pub enum SvgLoaderError {
     },
 }
 
-/// Layout for rasterizing an SVG.
+/// The output size and placement used to rasterize an SVG.
 /// The width and height define the canvas for the final result, and the affine2
 /// determines how the actual SVG is placed on that canvas.
-#[derive(Clone, Default, PartialEq)]
+/// Anything placed outside the `width` and `height` box by the affine `transform`
+/// will get clipped.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SvgRasterLayout {
-    /// Target width for the raster result.
+    /// Output width in pixels.
     pub width: u32,
-    /// Target height for the raster result.
+    /// Output height in pixels.
     pub height: u32,
     /// Maps document coordinates, at the document's intrinsic size, to output pixels.
     /// Both have their origin at the top left, with y pointing down.
@@ -359,7 +400,7 @@ pub struct SvgRasterLayout {
     /// whole document. To move or scale the result, pre-multiply, as in
     /// `Affine2::from_translation(offset) * transform`.
     pub transform: Affine2,
-    /// Which part of the SVG is positioned in the layout.
+    /// Which part of the SVG to draw.
     pub selector: SvgSelector,
 }
 
@@ -383,12 +424,13 @@ impl SvgRasterLayout {
     }
 }
 
-/// The straight unpremultiplied data for an SVG.
+/// Pixels produced by [`Svg::rasterize`].
 #[derive(Clone, Debug)]
 pub struct SvgRaster {
-    /// The size of the rasterized image.
+    /// Width and height of the raster in pixels.
     pub size: UVec2,
-    /// The pixel data in `Rgba8UnormSrgb` format.
+    /// RGBA pixels in sRGB with straight alpha.
+    /// Ready for [`TextureFormat::Rgba8UnormSrgb`].
     pub data: Vec<u8>,
 }
 
@@ -439,7 +481,7 @@ impl AssetLoader for SvgImageLoader {
     }
 }
 
-/// Settings for loading an SVG with [`SvgImageLoader`].
+/// Settings for loading an SVG as an image with [`SvgImageLoader`].
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SvgImageLoaderSettings {
     /// The pixel size of the resulting [`Image`].
@@ -473,7 +515,7 @@ impl Default for SvgImageLoaderSettings {
     }
 }
 
-/// Asset loader responsible for SVG documents.
+/// Loads `.svg` files as [`Svg`] documents.
 #[derive(Clone, Debug, Default, TypePath)]
 pub struct SvgDocumentLoader;
 
