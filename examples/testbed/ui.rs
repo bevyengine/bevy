@@ -2572,7 +2572,7 @@ mod debug_outlines {
                     children![(
                         Text::new("border padding content outlines"),
                         TextFont::default(),
-                        UiDebugOutline {
+                        UiDebugOptions {
                             enabled: false,
                             ..default()
                         }
@@ -2609,7 +2609,7 @@ mod debug_outlines {
                             Node::default(),
                             children![(
                                 Text(format!("Item {i}")),
-                                UiDebugOutline {
+                                UiDebugOptions {
                                     enabled: false,
                                     ..default()
                                 }
@@ -2644,7 +2644,7 @@ mod debug_outlines {
                             Node::default(),
                             children![(
                                 Text(format!("Item {i}")),
-                                UiDebugOutline {
+                                UiDebugOptions {
                                     enabled: false,
                                     ..default()
                                 }
