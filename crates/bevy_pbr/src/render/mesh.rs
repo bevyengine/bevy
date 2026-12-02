@@ -4716,11 +4716,12 @@ impl<P: PhaseItem> RenderCommand<P> for DrawMesh {
 
         pass.set_vertex_buffer(0, vertex_buffer_slice.buffer.slice(..));
 
+        let batch_range = item.batch_range();
         let batch_range = match instance_multiplier {
             Some(&ViewInstanceMultiplier(multiplier)) => {
-                item.batch_range().start * multiplier..item.batch_range().end * multiplier
+                batch_range.start * multiplier..batch_range.end * multiplier
             }
-            None => item.batch_range().clone(),
+            None => batch_range.clone(),
         };
 
         // Draw either directly or indirectly, as appropriate. If we're in

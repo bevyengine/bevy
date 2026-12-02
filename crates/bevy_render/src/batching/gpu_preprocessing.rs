@@ -16,7 +16,7 @@ use bevy_ecs::{
     query::{Has, With},
     resource::Resource,
     schedule::IntoScheduleConfigs as _,
-    system::{Query, Res, ResMut, StaticSystemParam},
+    system::{Local, Query, Res, ResMut, StaticSystemParam},
     world::{FromWorld, World},
 };
 use bevy_encase_derive::ShaderType;
@@ -2663,17 +2663,20 @@ pub fn prepare_indirect_parameters_build_jobs(
     mut build_indirect_parameters_metadata: ResMut<BuildIndirectParametersMetadata>,
     mut indirect_parameters_build_jobs: ResMut<IndirectParametersBuildJobs>,
     indirect_parameters_buffers: Res<IndirectParametersBuffers>,
-    instance_multipliers: Query<(&ExtractedView, &ViewInstanceMultiplier)>,
+    views_with_instance_multipliers: Query<(&ExtractedView, &ViewInstanceMultiplier)>,
+    mut instance_multipliers: Local<HashMap<RetainedViewEntity, u32>>,
 ) {
     // Make sure to clear out the indirect parameters build jobs in preparation
     // for a new frame.
     indirect_parameters_build_jobs.clear();
     build_indirect_parameters_metadata.clear();
 
-    let instance_multipliers: HashMap<RetainedViewEntity, u32> = instance_multipliers
-        .iter()
-        .map(|(view, multiplier)| (view.retained_view_entity, multiplier.0))
-        .collect();
+    instance_multipliers.clear();
+    instance_multipliers.extend(
+        views_with_instance_multipliers
+            .iter()
+            .map(|(view, multiplier)| (view.retained_view_entity, multiplier.0)),
+    );
     let new_job = |retained_view_entity, range: &Range<u32>| IndirectParametersBuildJob {
         instance_multiplier: instance_multipliers
             .get(retained_view_entity)

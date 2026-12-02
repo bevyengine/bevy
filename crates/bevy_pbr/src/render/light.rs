@@ -440,7 +440,7 @@ pub fn extract_lights(
 
     // The size of a point light shadow map texel along the light's axes at a distance of 1.0 world
     // unit from the light. The octahedral map covers [-1, 1] with `size` texels in those
-    // directions. The shader scales this up for directions where the texels are larger.
+    // directions. The shader scales this up to the largest texel size, at the octant centers.
     let point_light_texel_size = 2.0 / point_light_shadow_map.size as f32;
 
     all_lights_found.clear();

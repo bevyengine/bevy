@@ -729,11 +729,18 @@ pub fn prepare_meshlet_per_frame_resources(
                 usage: BufferUsages::STORAGE | BufferUsages::INDIRECT,
             });
 
+        // Point light shadow views, the only views that draw each instance more
+        // than once, don't occlusion cull, so their depth pyramid is never used.
+        let depth_pyramid_size = if instance_multiplier.is_some() {
+            UVec2::ONE
+        } else {
+            view.viewport.zw()
+        };
         let depth_pyramid = ViewDepthPyramid::new(
             &render_device,
             &mut texture_cache,
             &resource_manager.depth_pyramid_dummy_texture,
-            view.viewport.zw(),
+            depth_pyramid_size,
             "meshlet_depth_pyramid",
             "meshlet_depth_pyramid_texture_view",
         );

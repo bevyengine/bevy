@@ -205,30 +205,26 @@ pub fn meshlet_visibility_buffer_raster(
         // Point light shadow maps use an octahedral projection, which the
         // depth pyramid used for occlusion culling doesn't support.
         let is_point_light = matches!(light_type, LightEntity::Point { .. });
-        let (
-            first_instance_cull_pipeline,
-            first_bvh_cull_pipeline,
-            first_meshlet_cull_pipeline,
-            shadow_visibility_buffer_hardware_raster_pipeline,
-        ) = match light_type {
-            LightEntity::Point { .. } => (
-                octahedral_pipelines.first_instance_cull,
-                octahedral_pipelines.first_bvh_cull,
-                octahedral_pipelines.first_meshlet_cull,
-                octahedral_pipelines.hardware_raster,
-            ),
-            LightEntity::Directional { .. } => (
-                first_instance_cull_pipeline,
-                first_bvh_cull_pipeline,
-                first_meshlet_cull_pipeline,
-                visibility_buffer_hardware_raster_shadow_view_unclipped_pipeline,
-            ),
-            LightEntity::Spot { .. } => (
-                first_instance_cull_pipeline,
-                first_bvh_cull_pipeline,
-                first_meshlet_cull_pipeline,
-                visibility_buffer_hardware_raster_shadow_view_pipeline,
-            ),
+        let (first_instance_cull_pipeline, first_bvh_cull_pipeline, first_meshlet_cull_pipeline) =
+            if is_point_light {
+                (
+                    octahedral_pipelines.first_instance_cull,
+                    octahedral_pipelines.first_bvh_cull,
+                    octahedral_pipelines.first_meshlet_cull,
+                )
+            } else {
+                (
+                    first_instance_cull_pipeline,
+                    first_bvh_cull_pipeline,
+                    first_meshlet_cull_pipeline,
+                )
+            };
+        let shadow_visibility_buffer_hardware_raster_pipeline = match light_type {
+            LightEntity::Point { .. } => octahedral_pipelines.hardware_raster,
+            LightEntity::Directional { .. } => {
+                visibility_buffer_hardware_raster_shadow_view_unclipped_pipeline
+            }
+            LightEntity::Spot { .. } => visibility_buffer_hardware_raster_shadow_view_pipeline,
         };
 
         ctx.command_encoder().push_debug_group(&format!(
