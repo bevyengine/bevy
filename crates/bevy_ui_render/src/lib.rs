@@ -1303,7 +1303,7 @@ pub fn shrink_border_radius(
     }
 }
 
-/// generates vertices from extracted uinode syle and layout
+/// generates vertices from extracted uinode style and layout
 fn push_uinode_vertices(
     ui_meta: &mut UiMeta,
     layout: &ExtractedUiNodeLayout,
