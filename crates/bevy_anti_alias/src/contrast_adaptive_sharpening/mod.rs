@@ -73,6 +73,13 @@ pub struct DenoiseCas(bool);
 #[derive(Component, ShaderType, Clone)]
 pub struct CasUniform {
     sharpness: f32,
+    // WebGL2 requires uniform buffers to be a multiple of 16 bytes.
+    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    _webgl2_padding_8b: u32,
+    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    _webgl2_padding_12b: u32,
+    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    _webgl2_padding_16b: u32,
 }
 
 impl SyncComponent<RenderApp> for ContrastAdaptiveSharpening {
@@ -93,6 +100,12 @@ impl ExtractComponent<RenderApp> for ContrastAdaptiveSharpening {
             CasUniform {
                 // above 1.0 causes extreme artifacts and fireflies
                 sharpness: item.sharpening_strength.clamp(0.0, 1.0),
+                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                _webgl2_padding_8b: 0,
+                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                _webgl2_padding_12b: 0,
+                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                _webgl2_padding_16b: 0,
             },
         ))
     }

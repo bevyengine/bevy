@@ -21,6 +21,13 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 struct CASUniforms {
     sharpness: f32,
+    // WebGL2 requires uniform buffers to be a multiple of 16 bytes.
+    @if(SIXTEEN_BYTE_ALIGNMENT)
+    _webgl2_padding_8b: u32,
+    @if(SIXTEEN_BYTE_ALIGNMENT)
+    _webgl2_padding_12b: u32,
+    @if(SIXTEEN_BYTE_ALIGNMENT)
+    _webgl2_padding_16b: u32,
 };
 
 @group(0) @binding(0) var screenTexture: texture_2d<f32>;
