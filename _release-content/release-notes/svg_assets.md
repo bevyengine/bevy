@@ -53,8 +53,8 @@ let icon: Handle<Image> = asset_server
     .load("branding/icon.svg");
 ```
 
-`SvgImageLoaderSettings` also sets the image's `sampler` and `asset_usage`,
-and its `selector` can pick a single element to rasterize instead of the whole document.
+`SvgImageLoaderSettings` also sets the image's `sampler` and `asset_usage`.
+The image loader always rasterizes the whole document. To rasterize individual elements, load the file as an `Svg`, not an `Image`.
 
 ## 2. SVGs as documents
 
@@ -75,10 +75,6 @@ let filter_icon: Image = svg.to_image(SvgImageOptions {
 })?;
 let filter_icon: Handle<Image> = images.add(filter_icon);
 ```
-
-Use this when you need several icons from one file.
-Loading a path that is already loaded returns the existing handle, even with different settings,
-so the image loader's `selector` can only take one element from each file.
 
 You can directly parse SVG data with `Svg::parse`.
 For full control over placement, such as packing icons into an atlas,

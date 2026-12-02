@@ -333,7 +333,7 @@ impl SvgRasterSize {
 }
 
 /// Represents a selection of part of an SVG document
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SvgSelector {
     /// The whole document. This is the default.
     #[default]
@@ -442,6 +442,9 @@ pub struct SvgRaster {
 /// [`SvgImageLoaderSettings::size`]. The result is an ordinary [`Image`] in
 /// [`TextureFormat::Rgba8UnormSrgb`].
 ///
+/// The whole document is always rasterized. To rasterize individual elements, load the file as an
+/// [`Svg`] and call [`Svg::to_image`] with an [`SvgSelector::ElementById`].
+///
 /// Not supported:
 /// - `<image>` elements, whether they point to a file, another SVG or embedded data. They are
 ///   skipped with a warning, and their targets are never read.
@@ -466,7 +469,7 @@ impl AssetLoader for SvgImageLoader {
         svg.to_image(SvgImageOptions {
             size: settings.size,
             generate_mipmaps: settings.generate_mipmaps,
-            selector: settings.selector.clone(),
+            selector: SvgSelector::Document,
             sampler: settings.sampler.clone(),
             asset_usage: settings.asset_usage,
         })
@@ -495,12 +498,6 @@ pub struct SvgImageLoaderSettings {
     pub sampler: ImageSampler,
     /// Where the asset will be used. See [`RenderAssetUsages`] for details.
     pub asset_usage: RenderAssetUsages,
-    /// Which part of the SVG to rasterize. Defaults to the whole document.
-    ///
-    /// Loading a path that is already loaded returns the existing handle, even with different settings.
-    /// To get several elements from one file, load it once as an [`Svg`] and call [`Svg::to_image`] for
-    /// each element.
-    pub selector: SvgSelector,
 }
 
 impl Default for SvgImageLoaderSettings {
@@ -510,7 +507,6 @@ impl Default for SvgImageLoaderSettings {
             generate_mipmaps: true,
             sampler: ImageSampler::linear(),
             asset_usage: RenderAssetUsages::default(),
-            selector: SvgSelector::Document,
         }
     }
 }
@@ -647,7 +643,7 @@ mod tests {
         svg.to_image(SvgImageOptions {
             size: settings.size,
             generate_mipmaps: settings.generate_mipmaps,
-            selector: settings.selector.clone(),
+            selector: SvgSelector::Document,
             sampler: settings.sampler.clone(),
             asset_usage: settings.asset_usage,
         })
