@@ -1,5 +1,7 @@
 use crate::{
-    change_detection::{traits::*, AtomicTick, ComponentTickCells, MaybeLocation, Tick},
+    change_detection::{
+        traits::*, AtomicSummaryTick, ComponentTickCells, MaybeLocation, SummaryTick, Tick,
+    },
     component::Mutable,
     ptr::PtrMut,
     resource::Resource,
@@ -59,7 +61,7 @@ pub struct ContiguousComponentTicksRef<'w> {
     pub(crate) changed_by: MaybeLocation<&'w [&'static Location<'static>]>,
     pub(crate) last_run: Tick,
     pub(crate) this_run: Tick,
-    pub(crate) summary_tick: Option<&'w AtomicTick>,
+    pub(crate) summary_tick: Option<&'w AtomicSummaryTick>,
 }
 
 impl<'w> ContiguousComponentTicksRef<'w> {
@@ -71,7 +73,7 @@ impl<'w> ContiguousComponentTicksRef<'w> {
     pub(crate) unsafe fn from_slice_ptrs(
         added: ThinSlicePtr<'w, UnsafeCell<Tick>>,
         changed: ThinSlicePtr<'w, UnsafeCell<Tick>>,
-        summary_tick: Option<&'w AtomicTick>,
+        summary_tick: Option<&'w AtomicSummaryTick>,
         changed_by: MaybeLocation<ThinSlicePtr<'w, UnsafeCell<&'static Location<'static>>>>,
         range: Range<usize>,
         this_run: Tick,
@@ -111,7 +113,7 @@ impl<'w> ContiguousComponentTicksRef<'w> {
     pub fn new(
         added: &'w [Tick],
         changed: &'w [Tick],
-        summary_tick: Option<&'w AtomicTick>,
+        summary_tick: Option<&'w AtomicSummaryTick>,
         last_run: Tick,
         this_run: Tick,
         caller: MaybeLocation<&'w [&'static Location<'static>]>,
@@ -157,8 +159,8 @@ impl<'w> ContiguousComponentTicksRef<'w> {
     }
 
     /// Returns the summary tick, if any.
-    pub fn summary_tick(&self) -> Option<Tick> {
-        self.summary_tick.map(AtomicTick::get)
+    pub fn summary_tick(&self) -> Option<SummaryTick> {
+        self.summary_tick.map(AtomicSummaryTick::get)
     }
 
     /// Returns an iterator where the i-th item corresponds to whether the i-th component was
@@ -231,18 +233,16 @@ impl<'w> ContiguousComponentTicksRef<'w> {
         }
     }
 
-    /// Returns `Some(true)` if this component has a summary tick and any
-    /// component in this column may have been changed since the last time the
-    /// associated query ran.
+    /// Returns whether any component in the table may have changed since the last run.
     ///
-    /// If the component has no summary tick, this method returns `None`. If
-    /// there is a summary tick, but there has been no change since the last
-    /// time the query ran, this method returns `Some(false)`.
-    pub fn summary_tick_is_changed(&self) -> Option<bool> {
+    /// - `None`: summary ticks are disabled for this component.
+    /// - `Some(false)`: no component in the table has changed.
+    /// - `Some(true)`: at least one component in the table may have changed.
+    pub fn summary_tick_may_have_changed(&self) -> Option<bool> {
         self.summary_tick.map(|summary_tick| {
             summary_tick
                 .get()
-                .is_newer_than(self.last_run, self.this_run)
+                .may_have_changed(self.last_run, self.this_run)
         })
     }
 }
@@ -257,7 +257,7 @@ pub(crate) struct ComponentTicksMut<'w> {
     pub(crate) this_run: Tick,
     /// A reference to the summary tick for the component, if the component is
     /// dense and has a summary tick.
-    pub(crate) summary_tick: Option<&'w AtomicTick>,
+    pub(crate) summary_tick: Option<&'w AtomicSummaryTick>,
 }
 
 impl<'w> ComponentTicksMut<'w> {
@@ -309,7 +309,7 @@ pub struct ContiguousComponentTicksMut<'w> {
     pub(crate) changed_by: MaybeLocation<&'w mut [&'static Location<'static>]>,
     pub(crate) last_run: Tick,
     pub(crate) this_run: Tick,
-    pub(crate) summary_tick: Option<&'w AtomicTick>,
+    pub(crate) summary_tick: Option<&'w AtomicSummaryTick>,
 }
 
 impl<'w> ContiguousComponentTicksMut<'w> {
@@ -321,7 +321,7 @@ impl<'w> ContiguousComponentTicksMut<'w> {
     pub(crate) unsafe fn from_slice_ptrs(
         added: ThinSlicePtr<'w, UnsafeCell<Tick>>,
         changed: ThinSlicePtr<'w, UnsafeCell<Tick>>,
-        summary_tick: Option<&'w AtomicTick>,
+        summary_tick: Option<&'w AtomicSummaryTick>,
         changed_by: MaybeLocation<ThinSlicePtr<'w, UnsafeCell<&'static Location<'static>>>>,
         range: Range<usize>,
         this_run: Tick,
@@ -361,7 +361,7 @@ impl<'w> ContiguousComponentTicksMut<'w> {
     pub fn new(
         added: &'w mut [Tick],
         changed: &'w mut [Tick],
-        summary_tick: Option<&'w AtomicTick>,
+        summary_tick: Option<&'w AtomicSummaryTick>,
         last_run: Tick,
         this_run: Tick,
         caller: MaybeLocation<&'w mut [&'static Location<'static>]>,
@@ -491,7 +491,7 @@ impl<'w> ContiguousComponentTicksMut<'w> {
         }
 
         if let Some(summary_tick) = self.summary_tick {
-            summary_tick.set(this_run);
+            summary_tick.update(this_run);
         }
     }
 
@@ -879,7 +879,7 @@ impl<'w, T> ContiguousRef<'w, T> {
 
     /// Returns the summary tick, if any.
     #[inline]
-    pub fn summary_tick(&self) -> Option<Tick> {
+    pub fn summary_tick(&self) -> Option<SummaryTick> {
         self.ticks.summary_tick()
     }
 
@@ -892,9 +892,7 @@ impl<'w, T> ContiguousRef<'w, T> {
     /// - `value` - The values wrapped by `ContiguousRef`.
     /// - `added` - [`Tick`]s that store the tick when the wrapped value was created.
     /// - `changed` - [`Tick`]s that store the last time the wrapped value was changed.
-    /// - `summary_tick` - A [`Tick`] that stores the most recent changed
-    ///   timestamp that was written to any component instance in the column.
-    ///   "Most recent" refers to the wall clock.
+    /// - `summary_tick` - The [`AtomicSummaryTick`] for the component column, if available.
     /// - `last_run` - A [`Tick`], occurring before `this_run`, which is used
     ///   as a reference to determine whether the wrapped value is newly added or changed.
     /// - `this_run` - A [`Tick`] corresponding to the current point in time -- "now".
@@ -903,7 +901,7 @@ impl<'w, T> ContiguousRef<'w, T> {
         value: &'w [T],
         added: &'w [Tick],
         changed: &'w [Tick],
-        summary_tick: Option<&'w AtomicTick>,
+        summary_tick: Option<&'w AtomicSummaryTick>,
         last_run: Tick,
         this_run: Tick,
         caller: MaybeLocation<&'w [&'static Location<'static>]>,
@@ -1048,9 +1046,7 @@ impl<'w, T: ?Sized> Mut<'w, T> {
     /// - `last_changed` - A [`Tick`] that stores the last time the wrapped value was changed.
     ///   This will be updated to the value of `change_tick` if the returned smart pointer
     ///   is modified.
-    /// - `summary_tick` - A [`Tick`] that stores the most recent changed
-    ///   timestamp that was written to any component instance in the column.
-    ///   "Most recent" refers to the wall clock.
+    /// - `summary_tick` - The [`AtomicSummaryTick`] for the component column, if available.
     /// - `last_run` - A [`Tick`], occurring before `this_run`, which is used
     ///   as a reference to determine whether the wrapped value is newly added or changed.
     /// - `this_run` - A [`Tick`] corresponding to the current point in time -- "now".
@@ -1058,7 +1054,7 @@ impl<'w, T: ?Sized> Mut<'w, T> {
         value: &'w mut T,
         added: &'w mut Tick,
         last_changed: &'w mut Tick,
-        summary_tick: Option<&'w AtomicTick>,
+        summary_tick: Option<&'w AtomicSummaryTick>,
         last_run: Tick,
         this_run: Tick,
         caller: MaybeLocation<&'w mut &'static Location<'static>>,
@@ -1176,9 +1172,7 @@ impl<'w, T> ContiguousMut<'w, T> {
     /// - `value` - The values wrapped by `ContiguousMut`.
     /// - `added` - [`Tick`]s that store the tick when the wrapped value was created.
     /// - `changed` - [`Tick`]s that store the last time the wrapped value was changed.
-    /// - `summary_tick` - A [`Tick`] that stores the most recent changed
-    ///   timestamp that was written to any component instance in the column.
-    ///   "Most recent" refers to the wall clock.
+    /// - `summary_tick` - The [`AtomicSummaryTick`] for the component column, if available.
     /// - `last_run` - A [`Tick`], occurring before `this_run`, which is used
     ///   as a reference to determine whether the wrapped value is newly added or changed.
     /// - `this_run` - A [`Tick`] corresponding to the current point in time -- "now".
@@ -1187,7 +1181,7 @@ impl<'w, T> ContiguousMut<'w, T> {
         value: &'w mut [T],
         added: &'w mut [Tick],
         changed: &'w mut [Tick],
-        summary_tick: Option<&'w AtomicTick>,
+        summary_tick: Option<&'w AtomicSummaryTick>,
         last_run: Tick,
         this_run: Tick,
         caller: MaybeLocation<&'w mut [&'static Location<'static>]>,
@@ -1530,7 +1524,7 @@ impl<'w> DetectChangesMut for MutUntyped<'w> {
         *self.ticks.changed = self.ticks.this_run;
         self.ticks.changed_by.assign(MaybeLocation::caller());
         if let Some(summary_tick) = self.ticks.summary_tick {
-            summary_tick.set(self.ticks.this_run);
+            summary_tick.update(self.ticks.this_run);
         }
     }
 
@@ -1541,7 +1535,7 @@ impl<'w> DetectChangesMut for MutUntyped<'w> {
         *self.ticks.added = self.ticks.this_run;
         self.ticks.changed_by.assign(MaybeLocation::caller());
         if let Some(summary_tick) = self.ticks.summary_tick {
-            summary_tick.set(self.ticks.this_run);
+            summary_tick.update(self.ticks.this_run);
         }
     }
 
@@ -1550,10 +1544,8 @@ impl<'w> DetectChangesMut for MutUntyped<'w> {
     fn set_last_changed(&mut self, last_changed: Tick) {
         *self.ticks.changed = last_changed;
         self.ticks.changed_by.assign(MaybeLocation::caller());
-        if let Some(summary_tick) = self.ticks.summary_tick
-            && self.is_changed_after(summary_tick.get())
-        {
-            summary_tick.set(self.ticks.this_run);
+        if let Some(summary_tick) = self.ticks.summary_tick {
+            summary_tick.update(self.ticks.this_run);
         }
     }
 
@@ -1563,10 +1555,8 @@ impl<'w> DetectChangesMut for MutUntyped<'w> {
         *self.ticks.added = last_added;
         *self.ticks.changed = last_added;
         self.ticks.changed_by.assign(MaybeLocation::caller());
-        if let Some(summary_tick) = self.ticks.summary_tick
-            && self.is_changed_after(summary_tick.get())
-        {
-            summary_tick.set(self.ticks.this_run);
+        if let Some(summary_tick) = self.ticks.summary_tick {
+            summary_tick.update(self.ticks.this_run);
         }
     }
 
