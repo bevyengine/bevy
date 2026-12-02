@@ -7,7 +7,6 @@ pull_requests: [25289]
 
 `GlobalUiDebugOptions` implements `Deref` and `DerefMut`, so field access and `toggle()` still work, but struct literals must be updated:
 
-
 ```rust
 // 0.19
 commands.insert_resource(GlobalUiDebugOptions {
