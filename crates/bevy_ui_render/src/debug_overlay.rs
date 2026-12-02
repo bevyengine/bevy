@@ -34,7 +34,7 @@ use bevy_ui::{CalculatedClip, ResolvedBorderRadius, UiStack};
 /// This overwrites the default [`UiDebugOverlay`] resource.
 #[derive(Component, Reflect, Copy, Clone)]
 #[reflect(Component)]
-pub struct UiDebugOutline {
+pub struct UiDebugOptions {
     /// Set to true to enable the UI debug overlay
     pub enabled: bool,
     /// Show outlines for the border boxes of UI nodes
@@ -57,13 +57,13 @@ pub struct UiDebugOutline {
     pub ignore_border_radius: bool,
 }
 
-impl UiDebugOutline {
+impl UiDebugOptions {
     pub fn toggle(&mut self) {
         self.enabled.toggle();
     }
 }
 
-impl Default for UiDebugOutline {
+impl Default for UiDebugOptions {
     fn default() -> Self {
         Self {
             enabled: false,
@@ -80,8 +80,8 @@ impl Default for UiDebugOutline {
     }
 }
 
-impl From<UiDebugOverlay> for UiDebugOutline {
-    fn from(other: UiDebugOverlay) -> Self {
+impl From<GlobalUiDebugOptions> for UiDebugOptions {
+    fn from(other: GlobalUiDebugOptions) -> Self {
         other.0
     }
 }
@@ -91,10 +91,10 @@ impl From<UiDebugOverlay> for UiDebugOutline {
 /// A global `resource` that can be overridden by local component [`UiDebugOutline`] override on individual UI node entities
 #[derive(Default, Resource, Reflect, Copy, Clone, Deref, DerefMut)]
 #[reflect(Resource)]
-pub struct UiDebugOverlay(pub UiDebugOutline);
+pub struct GlobalUiDebugOptions(pub UiDebugOptions);
 
-impl From<UiDebugOutline> for UiDebugOverlay {
-    fn from(other: UiDebugOutline) -> Self {
+impl From<UiDebugOptions> for GlobalUiDebugOptions {
+    fn from(other: UiDebugOptions) -> Self {
         Self(other)
     }
 }
@@ -104,14 +104,14 @@ impl From<UiDebugOutline> for UiDebugOverlay {
 pub struct ExtractedUiDebugOverlay {
     /// z_index of whole visualization.
     pub z_offset: f32,
-    pub default_outline: UiDebugOutline,
+    pub default_outline: UiDebugOptions,
     pub extracted_camera_view_to_ids: EntityHashMap<(Entity, MainEntity)>,
-    pub per_node_outline: MainEntityHashMap<UiDebugOutline>,
+    pub per_node_outline: MainEntityHashMap<UiDebugOptions>,
     pub changed_this_frame: MainEntityHashSet,
 }
 
 impl ExtractedUiDebugOverlay {
-    pub fn get(&self, main_entity: &MainEntity) -> &UiDebugOutline {
+    pub fn get(&self, main_entity: &MainEntity) -> &UiDebugOptions {
         &self
             .per_node_outline
             .get(main_entity)
@@ -121,11 +121,11 @@ impl ExtractedUiDebugOverlay {
 
 pub fn extract_debug_overlay(
     mut commands: Commands,
-    global_debug_options: Extract<Res<UiDebugOverlay>>,
+    global_debug_options: Extract<Res<GlobalUiDebugOptions>>,
     mut extracted_debug_layer: ResMut<ExtractedUiDebugOverlay>,
     camera_query: Extract<Query<(Entity, RenderEntity), Or<(With<Camera2d>, With<Camera3d>)>>>,
-    ui_debug_outlines_query: Extract<Query<(Entity, &UiDebugOutline), Changed<UiDebugOutline>>>,
-    mut removed_debug_options: Extract<RemovedComponents<UiDebugOutline>>,
+    ui_debug_outlines_query: Extract<Query<(Entity, &UiDebugOptions), Changed<UiDebugOptions>>>,
+    mut removed_debug_options: Extract<RemovedComponents<UiDebugOptions>>,
     ui_stack: Extract<Res<UiStack>>,
     mut live_camera_views: Local<EntityHashSet>,
 ) {

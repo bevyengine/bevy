@@ -65,7 +65,7 @@ use bevy_render::{
 };
 use bevy_sprite::BorderRect;
 #[cfg(feature = "bevy_ui_debug")]
-pub use debug_overlay::{UiDebugOutline, UiDebugOverlay};
+pub use debug_overlay::{GlobalUiDebugOptions, UiDebugOptions};
 
 use gradient::GradientPlugin;
 
@@ -91,7 +91,7 @@ use crate::text::{extract_text, push_text_vertices, queue_text, ExtractedGlyphLa
 
 pub mod prelude {
     #[cfg(feature = "bevy_ui_debug")]
-    pub use crate::debug_overlay::{UiDebugOutline, UiDebugOverlay};
+    pub use crate::debug_overlay::{GlobalUiDebugOptions, UiDebugOptions};
 
     pub use crate::{
         ui_material::*, ui_material_pipeline::UiMaterialPlugin, BoxShadowSamples, UiAntiAlias,
@@ -203,7 +203,7 @@ impl Plugin for UiRenderPlugin {
         load_shader_library!(app, "ui.wesl");
 
         #[cfg(feature = "bevy_ui_debug")]
-        app.init_resource::<UiDebugOverlay>();
+        app.init_resource::<GlobalUiDebugOptions>();
 
         app.add_systems(
             PostUpdate,
