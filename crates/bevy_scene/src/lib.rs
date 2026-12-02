@@ -1536,7 +1536,10 @@ mod tests {
             Rect(Size),
         }
 
-        #[derive(Default, Clone, PartialEq, Debug)]
+        #[derive(Component, Default, Clone)]
+        struct OptionalSize(Option<Size>);
+
+        #[derive(Clone, PartialEq, Debug)]
         struct Size {
             width: u32,
             height: u32,
@@ -1555,13 +1558,32 @@ mod tests {
             .spawn_scene(bsn! { Shape::Rect(Size { height: 5, ..wide() }) })
             .unwrap();
 
+        let expected = Size {
+            width: 100,
+            height: 5,
+        };
         assert_eq!(
-            &Shape::Rect(Size {
-                width: 100,
-                height: 5
-            }),
-            entity.get::<Shape>().unwrap()
+            entity.get::<Shape>().unwrap(),
+            &Shape::Rect(expected.clone())
         );
+
+        #[expect(
+            unused_qualifications,
+            reason = "Exercise the qualified BSN constructor."
+        )]
+        let entities = world
+            .spawn_scene_list(bsn_list! {
+                OptionalSize(Option::Some(Size { height: 5, ..wide() }))
+                --
+                OptionalSize(Some(Size { height: 5, ..wide() }))
+            })
+            .unwrap();
+        for entity in entities {
+            assert_eq!(
+                world.get::<OptionalSize>(entity).unwrap().0.as_ref(),
+                Some(&expected)
+            );
+        }
     }
 
     #[test]
@@ -2384,6 +2406,203 @@ mod tests {
 
         let sprite = root.get::<Sprite>().unwrap();
         assert_eq!(sprite.0, handle);
+    }
+
+    #[test]
+    fn optional_nested_template() {
+        use bevy_ecs::template::OptionTemplate;
+
+        #[derive(Asset, TypePath)]
+        struct Image;
+
+        #[derive(FromTemplate)]
+        struct ImageRef {
+            image: Handle<Image>,
+            layer: u8,
+        }
+
+        #[derive(Component, FromTemplate)]
+        struct Sprite {
+            #[template(OptionTemplate<ImageRefTemplate>)]
+            image_ref: Option<ImageRef>,
+        }
+
+        let mut app = test_app();
+        app.init_asset::<Image>();
+        let assets = app.world().resource::<AssetServer>();
+        let image = assets.load("image.png");
+        let other = assets.load("other.png");
+        let world = app.world_mut();
+        let base = || ImageRefTemplate {
+            image: other.clone().into(),
+            layer: 9,
+        };
+        #[expect(
+            unused_qualifications,
+            reason = "Exercise both spellings of the BSN constructor."
+        )]
+        let entities = world
+            .spawn_scene_list(bsn_list! {
+                Sprite { image_ref: Some(ImageRef { image: "image.png", layer: 3 }) }
+                --
+                Sprite { image_ref: Option::Some(ImageRef { image: "image.png" }) }
+                --
+                Sprite { image_ref: Some(ImageRef { image: "image.png", layer: 3 }) }
+                Sprite { image_ref: Some(ImageRef { image: "other.png" }) }
+                --
+                Sprite { image_ref: Some(ImageRef { image: "image.png" }) }
+                Sprite { image_ref: None }
+                --
+                Sprite { image_ref: Some(ImageRef { image: "image.png", ..base() }) }
+                --
+                Sprite { image_ref: Option::Some(ImageRef { image: "image.png", ..base() }) }
+            })
+            .unwrap();
+
+        let images: Vec<_> = entities
+            .iter()
+            .map(|&entity| {
+                world
+                    .get::<Sprite>(entity)
+                    .unwrap()
+                    .image_ref
+                    .as_ref()
+                    .map(|value| (&value.image, value.layer))
+            })
+            .collect();
+        assert_eq!(
+            images,
+            [
+                Some((&image, 3)),
+                Some((&image, 0)),
+                Some((&other, 0)),
+                None,
+                Some((&image, 9)),
+                Some((&image, 9)),
+            ]
+        );
+        #[derive(Component, FromTemplate)]
+        struct NestedSprite {
+            #[template(OptionTemplate<OptionTemplate<ImageRefTemplate>>)]
+            image_ref: Option<Option<ImageRef>>,
+        }
+
+        #[expect(
+            unused_qualifications,
+            reason = "Exercise a qualified constructor around a nested Some template."
+        )]
+        let nested = world
+            .spawn_scene_list(bsn_list! {
+                NestedSprite { image_ref: Option::Some(Some(ImageRef { image: "image.png", layer: 5 })) }
+                --
+                NestedSprite { image_ref: Some(Some(ImageRef { image: "other.png", layer: 2 })) }
+            })
+            .unwrap();
+        let nested_images: Vec<_> = nested
+            .iter()
+            .map(|&entity| {
+                world
+                    .get::<NestedSprite>(entity)
+                    .unwrap()
+                    .image_ref
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(|value| (&value.image, value.layer))
+            })
+            .collect();
+        assert_eq!(nested_images, [Some((&image, 5)), Some((&other, 2))]);
+    }
+
+    #[test]
+    fn optional_field_values_and_non_default_tuple_structs() {
+        use bevy_asset::HandleTemplate;
+        use bevy_ecs::template::{EntityTemplate, OptionTemplate};
+
+        #[derive(Asset, TypePath)]
+        struct Image;
+
+        #[derive(Clone, Debug, PartialEq)]
+        struct PlayerId(u32);
+
+        #[derive(Clone, Debug, PartialEq)]
+        enum Kind {
+            Npc,
+        }
+
+        #[derive(Component, FromTemplate)]
+        struct Holder {
+            count: Option<u32>,
+            #[template(OptionTemplate<HandleTemplate<Image>>)]
+            icon: Option<Handle<Image>>,
+            #[template(OptionTemplate<EntityTemplate>)]
+            target: Option<Entity>,
+            kind: Option<Kind>,
+            player: Option<PlayerId>,
+            qualified_player: Option<PlayerId>,
+        }
+
+        let mut app = test_app();
+        app.init_asset::<Image>();
+        let icon = app.world().resource::<AssetServer>().load("icon.png");
+        let world = app.world_mut();
+        #[expect(
+            unused_qualifications,
+            reason = "Exercise non-Default tuple structs in both Some spellings."
+        )]
+        let entities = world
+            .spawn_scene_list(bsn_list! {
+                #Target
+                --
+                Holder {
+                    count: Some(5),
+                    icon: Some("icon.png"),
+                    target: Some(#Target),
+                    kind: Some(Kind::Npc),
+                    player: Some(PlayerId(3)),
+                    qualified_player: Option::Some(PlayerId(7)),
+                }
+            })
+            .unwrap();
+
+        let holder = world.get::<Holder>(entities[1]).unwrap();
+        assert_eq!(holder.count, Some(5));
+        assert_eq!(holder.icon.as_ref(), Some(&icon));
+        assert_eq!(holder.target, Some(entities[0]));
+        assert_eq!(holder.kind, Some(Kind::Npc));
+        assert_eq!(holder.player, Some(PlayerId(3)));
+        assert_eq!(holder.qualified_player, Some(PlayerId(7)));
+    }
+
+    #[test]
+    fn shadowed_option_enum_constructor() {
+        #[derive(Clone, Default)]
+        struct Number {
+            value: u32,
+        }
+
+        #[derive(Clone, Default)]
+        enum Option {
+            #[default]
+            Empty,
+            Some(Number),
+        }
+
+        #[derive(Component, Clone, Default)]
+        struct Values {
+            qualified: Option,
+        }
+
+        let mut app = test_app();
+        let entity = app
+            .world_mut()
+            .spawn_scene(bsn! {
+                Values { qualified: Option::Some(Number { value: 34 }) }
+            })
+            .unwrap();
+        assert!(matches!(
+            entity.get::<Values>().unwrap().qualified,
+            Option::Some(Number { value: 34 })
+        ));
     }
 
     #[test]

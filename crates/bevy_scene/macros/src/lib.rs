@@ -91,6 +91,7 @@ use syn::{parse_macro_input, DeriveInput};
 /// | `true` or `false`                | Bool          | Boolean, type: [`bool`]                                                                 |
 /// | `"somename"`                     | String        | Text, types: [`String`] or [`&'static str`](str)                                        |
 /// | `"mypicture.png"`                | Asset path    | Asset, when used in a field which expects a [`Handle`] to the matching [`Asset`] type     |
+/// | `Some(val)`                      | Optional      | Sets an [`Option`] (or `OptionTemplate`) field, including nested template values          |
 /// | `some_function(1)`               | Function call | Calls a function with the provided arguments                                            |
 /// | `GREEN`                          | Constant      | Fixed value, must be in scope                                                           |
 /// | `std::f32::consts::PI`           | Constant      | Fixed value, uses full path so doesn't need to be in scope                              |

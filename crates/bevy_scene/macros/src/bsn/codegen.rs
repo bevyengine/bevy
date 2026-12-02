@@ -466,6 +466,12 @@ impl BsnType {
         is_scene_component: bool,
     ) -> syn::Result<Vec<TokenStream>> {
         let mut assignments = Vec::new();
+        if !is_root
+            && !is_props
+            && let Some(patch) = self.some_patch_tokens(ctx, path)?
+        {
+            return Ok(vec![patch]);
+        }
         if self.variant.is_some() {
             if is_props {
                 assignments.extend(self.struct_patch_tokens(
@@ -493,6 +499,115 @@ impl BsnType {
         }
 
         Ok(assignments)
+    }
+
+    fn is_some_constructor(&self) -> bool {
+        let BsnFields::Tuple(fields) = &self.fields else {
+            return false;
+        };
+        if fields.len() != 1 {
+            return false;
+        }
+        match &self.variant {
+            None => self.path.is_ident("Some"),
+            Some(variant) => {
+                variant == "Some"
+                    && self
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.ident == "Option")
+            }
+        }
+    }
+
+    fn some_patch_tokens(
+        &self,
+        ctx: &mut BsnCodegenCtx,
+        path: &[Member],
+    ) -> syn::Result<Option<TokenStream>> {
+        if !self.is_some_constructor() {
+            return Ok(None);
+        }
+        let BsnFields::Tuple(fields) = &self.fields else {
+            unreachable!();
+        };
+        let [field] = fields.as_slice() else {
+            unreachable!();
+        };
+        let constructor = &self.path;
+        let bevy_scene = ctx.bevy_scene;
+        let inner = Member::Named(format_ident!("__inner"));
+        let destination = if let [root] = path {
+            quote! { #root }
+        } else {
+            quote! { &mut #(#path).* }
+        };
+        if let Some(variant) = &self.variant {
+            let BsnValue::Type(ty) = &field.value else {
+                return Ok(None);
+            };
+            let method = match &ty.fields {
+                BsnFields::Named {
+                    struct_update: Some(base),
+                    ..
+                } if ty.variant.is_none() => {
+                    let base = (*base.value).to_tokens(ctx)?;
+                    let patch = ty.struct_field_patch_tokens(ctx, &[inner], false, false, false)?;
+                    quote! { variant_with(#base, #constructor::#variant, |__inner| { #(#patch)* }) }
+                }
+                BsnFields::Named { .. } if ty.variant.is_none() => {
+                    let patch = ty.patch_tokens(ctx, &[inner], false, false, false)?;
+                    quote! { variant(#constructor::#variant, |__inner| { #(#patch)* }) }
+                }
+                _ if ty.is_some_constructor() => {
+                    let patch = ty.patch_tokens(ctx, &[inner], false, false, false)?;
+                    quote! { variant(#constructor::#variant, |__inner| { #(#patch)* }) }
+                }
+                _ => return Ok(None),
+            };
+            return Ok(Some(quote! {{
+                #[allow(unused_imports)]
+                use #bevy_scene::macro_utils::SomeFieldFallback as _;
+                #bevy_scene::macro_utils::SomeField(#destination).#method;
+            }}));
+        }
+
+        let method = match &field.value {
+            BsnValue::Type(ty) if ty.variant.is_none() => match &ty.fields {
+                BsnFields::Named {
+                    struct_update: Some(base),
+                    ..
+                } => {
+                    let base = (*base.value).to_tokens(ctx)?;
+                    let patch = ty.struct_field_patch_tokens(ctx, &[inner], false, false, false)?;
+                    quote! { set_and_patch(#base, |__inner| { #(#patch)* }) }
+                }
+                BsnFields::Named { .. } => {
+                    let patch = ty.patch_tokens(ctx, &[inner], false, false, false)?;
+                    quote! { patch(|__inner| { #(#patch)* }) }
+                }
+                _ if ty.is_some_constructor() => {
+                    let patch = ty.patch_tokens(ctx, &[inner], false, false, false)?;
+                    quote! { patch(|__inner| { #(#patch)* }) }
+                }
+                _ => {
+                    let init = ty.init_tokens(ctx, false)?;
+                    quote! { set((#init).into()) }
+                }
+            },
+            BsnValue::Type(ty) => {
+                let init = ty.init_tokens(ctx, false)?;
+                quote! { set((#init).into()) }
+            }
+            value => {
+                let tokens = value.to_tokens(ctx)?;
+                quote! { set(#tokens) }
+            }
+        };
+        Ok(Some(quote! {
+            #bevy_scene::macro_utils::SomeField(#destination).#method;
+        }))
     }
 
     fn init_tokens(&self, ctx: &mut BsnCodegenCtx, is_root: bool) -> syn::Result<TokenStream> {
@@ -577,24 +692,43 @@ impl BsnType {
         is_scene_component: bool,
     ) -> syn::Result<Vec<TokenStream>> {
         let mut assignments = Vec::new();
+        if let BsnFields::Named {
+            struct_update: Some(base),
+            ..
+        } = &self.fields
+        {
+            let tokens = (*base.value).to_tokens(ctx)?;
+            if path.len() == 1 {
+                assignments.push(quote! { *#(#path)* = #tokens; });
+            } else {
+                assignments.push(quote! { #(#path).* = #tokens; });
+            }
+        }
+        assignments.extend(self.struct_field_patch_tokens(
+            ctx,
+            path,
+            is_root,
+            is_props,
+            is_scene_component,
+        )?);
+        Ok(assignments)
+    }
+
+    fn struct_field_patch_tokens(
+        &self,
+        ctx: &mut BsnCodegenCtx,
+        path: &[Member],
+        is_root: bool,
+        is_props: bool,
+        is_scene_component: bool,
+    ) -> syn::Result<Vec<TokenStream>> {
+        let mut assignments = Vec::new();
         if !is_root {
             let (path, bevy_scene) = (&self.path, ctx.bevy_scene);
             assignments.push(quote! {#bevy_scene::macro_utils::touch_type::<#path>();});
         }
         match &self.fields {
-            BsnFields::Named {
-                fields,
-                struct_update,
-            } => {
-                if let Some(struct_update) = struct_update {
-                    let tokens = (*struct_update.value).to_tokens(ctx)?;
-                    if path.len() == 1 {
-                        assignments.push(quote! { *#(#path)* = #tokens; });
-                    } else {
-                        assignments.push(quote! { #(#path).* = #tokens; });
-                    }
-                }
-
+            BsnFields::Named { fields, .. } => {
                 let mut seen = HashSet::with_capacity(fields.len());
                 for field in fields {
                     let field_name = &field.name;
@@ -706,7 +840,7 @@ impl BsnType {
 
                 quote! {
                     #template_path(
-                      #(#assigns,)*
+                      #(#assigns)*
                     )
                 }
             }
