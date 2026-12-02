@@ -73,6 +73,14 @@ pub struct DenoiseCas(bool);
 #[derive(Component, ShaderType, Clone)]
 pub struct CasUniform {
     sharpness: f32,
+
+    /// WebGL2 structs must be 16 byte aligned.
+    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    _webgl2_padding_0: f32,
+    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    _webgl2_padding_1: f32,
+    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    _webgl2_padding_2: f32,
 }
 
 impl SyncComponent<RenderApp> for ContrastAdaptiveSharpening {
@@ -93,6 +101,12 @@ impl ExtractComponent<RenderApp> for ContrastAdaptiveSharpening {
             CasUniform {
                 // above 1.0 causes extreme artifacts and fireflies
                 sharpness: item.sharpening_strength.clamp(0.0, 1.0),
+                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                _webgl2_padding_0: Default::default(),
+                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                _webgl2_padding_1: Default::default(),
+                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                _webgl2_padding_2: Default::default(),
             },
         ))
     }
@@ -252,3 +266,37 @@ fn prepare_cas_pipelines(
 
 #[derive(Component)]
 pub struct ViewCasPipeline(CachedRenderPipelineId);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_render::render_resource::encase;
+
+    #[test]
+    fn uniform_serialization_layout() {
+        let uniform = CasUniform {
+            sharpness: 0.6,
+            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+            _webgl2_padding_0: 0.0,
+            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+            _webgl2_padding_1: 0.0,
+            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+            _webgl2_padding_2: 0.0,
+        };
+        let expected_size = if cfg!(all(
+            feature = "webgl",
+            target_arch = "wasm32",
+            not(feature = "webgpu")
+        )) {
+            16
+        } else {
+            4
+        };
+
+        assert_eq!(CasUniform::min_size().get(), expected_size);
+
+        let mut buffer = encase::UniformBuffer::new(Vec::<u8>::new());
+        buffer.write(&uniform).unwrap();
+        assert_eq!(buffer.into_inner().len(), expected_size as usize);
+    }
+}
