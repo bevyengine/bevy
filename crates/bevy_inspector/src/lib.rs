@@ -583,3 +583,28 @@ impl Plugin for InspectorPlugin {
             );
     }
 }
+
+#[cfg(test)]
+pub(crate) fn inspector_test_app() -> App {
+    use bevy_app::TaskPoolPlugin;
+    use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_feathers::{
+        controls::{Dimensionless, UnitsRegistry},
+        theme::UiTheme,
+    };
+
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        AssetPlugin::default(),
+        bevy_scene::ScenePlugin,
+    ))
+    .init_asset::<bevy_image::Image>()
+    .init_asset::<bevy_text::Font>()
+    .init_resource::<UiTheme>()
+    .init_resource::<bevy_input_focus::InputFocus>();
+    let mut units = UnitsRegistry::default();
+    units.insert(&Dimensionless);
+    app.insert_resource(units);
+    app
+}

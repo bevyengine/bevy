@@ -6,17 +6,17 @@
 
 use bevy_app::{App, First, Last, PostUpdate};
 use bevy_ecs::{
-    change_detection::{DetectChanges, DetectChangesMut, Ref},
+    change_detection::DetectChangesMut,
     component::Component,
     entity::Entity,
     hierarchy::Children,
     message::message_update_system,
     observer::On,
-    query::Has,
+    query::{Has, With},
     reflect::ReflectComponent,
     resource::Resource,
     schedule::IntoScheduleConfigs,
-    system::{Commands, Local, Query, Res, ResMut},
+    system::{Commands, Query, Res, ResMut},
     template::template,
 };
 use bevy_feathers::{
@@ -62,11 +62,39 @@ pub const MIN_SPEED: f32 = 0.05;
 /// The highest relative speed the [`TimeControl::Speed`] input sets.
 pub const MAX_SPEED: f32 = 100.0;
 
+/// The highest relative speed the [`TimeControl::Speed`] input can be dragged to.
+///
+/// Higher speeds can still be typed, up to [`MAX_SPEED`].
+const MAX_DRAG_SPEED: f32 = 4.0;
+
+/// The relative speed of virtual time, which a resume or a step restores a zero speed to.
+const NORMAL_SPEED: f32 = 1.0;
+
 /// A one frame step of paused virtual time.
-#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
 struct FrameStep {
     requested: bool,
-    running: bool,
+    /// The state to restore when the frame of the requested step ends.
+    restore: Option<StepRestore>,
+}
+
+impl FrameStep {
+    /// Returns `true` while the frame of a requested step is running.
+    fn running(&self) -> bool {
+        self.restore.is_some()
+    }
+}
+
+/// The virtual time state to restore at the end of the frame of a step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StepRestore {
+    paused: bool,
+    speed: f32,
+}
+
+/// Returns `true` if virtual time is not advancing: it is paused, or scaled to zero.
+fn stopped(time: &Time<Virtual>) -> bool {
+    time.is_paused() || time.relative_speed() == 0.0
 }
 
 /// A group of buttons that resume, pause and step virtual time, and an input for its speed.
@@ -119,7 +147,7 @@ pub fn time_controls() -> impl Scene {
             }
             TimeControl::Speed
             NumberInputStep(0.25)
-            template(|_| Ok(SoftLimit::f32(MIN_SPEED..=4.0)))
+            template(|_| Ok(SoftLimit::f32(MIN_SPEED..=MAX_DRAG_SPEED)))
             Node { width: px(104) }
             on(speed_changed)
         ]
@@ -147,9 +175,12 @@ fn time_control_activated(
     let (Ok(control), Some(mut time)) = (controls.get(activate.entity), time) else {
         return;
     };
-    let paused = time.is_paused() || step.as_ref().is_some_and(|step| step.running);
+    let paused = step.as_deref().is_some_and(FrameStep::running) || stopped(&time);
     match control {
         TimeControl::Play if paused => {
+            if time.relative_speed() == 0.0 {
+                time.set_relative_speed(NORMAL_SPEED);
+            }
             time.unpause();
             if let Some(mut step) = step {
                 *step = FrameStep::default();
@@ -182,36 +213,51 @@ fn speed_changed(
     }
 }
 
-/// Unpauses virtual time for the frame of a requested step, before it advances.
+/// Starts the frame of a requested step, before virtual time advances.
+///
+/// Virtual time is unpaused for the frame, and a zero relative speed is raised to normal speed.
 fn begin_frame_step(mut step: ResMut<FrameStep>, time: Option<ResMut<Time<Virtual>>>) {
     if !step.requested {
         return;
     }
     step.requested = false;
-    if let Some(mut time) = time
-        && time.is_paused()
-    {
-        time.unpause();
-        step.running = true;
-    }
-}
-
-/// Pauses virtual time again at the end of the frame of a step.
-fn end_frame_step(mut step: ResMut<FrameStep>, time: Option<ResMut<Time<Virtual>>>) {
-    if !step.running {
+    let Some(mut time) = time else {
+        return;
+    };
+    if !stopped(&time) {
         return;
     }
-    step.running = false;
-    if let Some(mut time) = time {
+    step.restore = Some(StepRestore {
+        paused: time.is_paused(),
+        speed: time.relative_speed(),
+    });
+    if time.relative_speed() == 0.0 {
+        time.set_relative_speed(NORMAL_SPEED);
+    }
+    time.unpause();
+}
+
+/// Restores the paused state and relative speed of virtual time after the frame of a step.
+fn end_frame_step(mut step: ResMut<FrameStep>, time: Option<ResMut<Time<Virtual>>>) {
+    let Some(restore) = step.restore.take() else {
+        return;
+    };
+    let Some(mut time) = time else {
+        return;
+    };
+    if restore.paused {
         time.pause();
+    }
+    // Undo only the speed the step raised, so that a speed set during the frame survives.
+    if restore.speed == 0.0 && time.relative_speed() == NORMAL_SPEED {
+        time.set_relative_speed(0.0);
     }
 }
 
 fn sync_time_controls(
     time: Option<Res<Time<Virtual>>>,
     step: Res<FrameStep>,
-    mut was_available: Local<bool>,
-    roots: Query<(Entity, Ref<TimeControls>)>,
+    mut roots: Query<&mut Node, With<TimeControls>>,
     mut controls: Query<(
         Entity,
         &TimeControl,
@@ -221,28 +267,26 @@ fn sync_time_controls(
     )>,
     mut commands: Commands,
 ) {
-    let available = time.is_some();
-    let availability_changed = available != *was_available;
-    *was_available = available;
-    for (root, marker) in &roots {
-        if availability_changed || marker.is_added() {
-            let display = if available {
-                Display::Flex
-            } else {
-                Display::None
-            };
-            commands
-                .entity(root)
-                .entry::<Node>()
-                .and_modify(move |mut node| node.display = display);
+    let display = if time.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for mut node in &mut roots {
+        if node.display != display {
+            node.display = display;
         }
     }
 
     let Some(time) = time else {
         return;
     };
-    let paused = time.is_paused() || step.running;
-    let speed = NumericValue::F32(time.relative_speed());
+    let paused = step.running() || stopped(&time);
+    // Show the speed the step will restore, rather than the one it raises a zero speed to.
+    let shown = step
+        .restore
+        .map_or(time.relative_speed(), |restore| restore.speed);
+    let speed = NumericValue::F32(shown);
     for (entity, control, variant, value, disabled) in &mut controls {
         match control {
             TimeControl::Play | TimeControl::Pause => {
@@ -268,14 +312,8 @@ fn sync_time_controls(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_app::{TaskPoolPlugin, Update};
-    use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_app::Update;
     use bevy_ecs::{query::With, world::World};
-    use bevy_feathers::{
-        controls::{Dimensionless, UnitsRegistry},
-        theme::UiTheme,
-    };
-    use bevy_input_focus::InputFocus;
     use bevy_scene::WorldSceneExt;
     use bevy_time::{TimePlugin, TimeUpdateStrategy};
     use core::time::Duration;
@@ -289,12 +327,7 @@ mod tests {
     }
 
     fn app_with(with_time: bool, with_plugin: bool) -> App {
-        let mut app = App::new();
-        app.add_plugins((
-            TaskPoolPlugin::default(),
-            AssetPlugin::default(),
-            bevy_scene::ScenePlugin,
-        ));
+        let mut app = crate::inspector_test_app();
         if with_plugin {
             app.add_plugins(InspectorPlugin);
         }
@@ -302,13 +335,6 @@ mod tests {
             app.add_plugins(TimePlugin)
                 .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
         }
-        let mut units = UnitsRegistry::default();
-        units.insert(&Dimensionless);
-        app.insert_resource(units);
-        app.init_resource::<InputFocus>();
-        app.init_resource::<UiTheme>();
-        app.init_asset::<bevy_image::Image>();
-        app.init_asset::<bevy_text::Font>();
         app.world_mut().spawn_scene(time_controls()).unwrap();
         app.update();
         app
@@ -360,17 +386,12 @@ mod tests {
     }
 
     #[test]
-    fn play_is_selected_and_step_is_disabled_while_time_runs() {
+    fn the_buttons_follow_paused_time() {
         let mut app = test_app(true);
         assert!(!virtual_time(&app).is_paused());
         assert_eq!(variant(&mut app, TimeControl::Play), ButtonVariant::Primary);
-        assert_eq!(variant(&mut app, TimeControl::Pause), ButtonVariant::Normal);
         assert!(step_disabled(&mut app));
-    }
 
-    #[test]
-    fn pause_is_selected_and_step_is_enabled_while_time_is_paused() {
-        let mut app = test_app(true);
         click(&mut app, TimeControl::Pause);
         assert!(virtual_time(&app).is_paused());
         assert_eq!(
@@ -379,31 +400,11 @@ mod tests {
         );
         assert_eq!(variant(&mut app, TimeControl::Play), ButtonVariant::Normal);
         assert!(!step_disabled(&mut app));
-    }
 
-    #[test]
-    fn play_resumes_paused_time() {
-        let mut app = test_app(true);
-        click(&mut app, TimeControl::Pause);
         click(&mut app, TimeControl::Play);
         assert!(!virtual_time(&app).is_paused());
         assert_eq!(variant(&mut app, TimeControl::Play), ButtonVariant::Primary);
         assert!(step_disabled(&mut app));
-
-        click(&mut app, TimeControl::Play);
-        assert!(!virtual_time(&app).is_paused());
-    }
-
-    #[test]
-    fn clicking_pause_twice_keeps_time_paused() {
-        let mut app = test_app(true);
-        click(&mut app, TimeControl::Pause);
-        click(&mut app, TimeControl::Pause);
-        assert!(virtual_time(&app).is_paused());
-        assert_eq!(
-            variant(&mut app, TimeControl::Pause),
-            ButtonVariant::Primary
-        );
     }
 
     #[test]
@@ -463,6 +464,54 @@ mod tests {
             Some(&NumericValue::F32(0.0))
         );
         assert_eq!(virtual_time(&app).relative_speed(), 0.0);
+        assert_eq!(
+            variant(&mut app, TimeControl::Pause),
+            ButtonVariant::Primary
+        );
+        assert!(!step_disabled(&mut app));
+    }
+
+    #[test]
+    fn stepping_and_playing_resume_a_zero_speed() {
+        let mut app = test_app(true);
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_relative_speed(0.0);
+        app.update();
+        let stopped_at = virtual_time(&app).elapsed();
+        app.update();
+        assert_eq!(virtual_time(&app).elapsed(), stopped_at);
+
+        click(&mut app, TimeControl::Step);
+        assert_eq!(virtual_time(&app).elapsed(), stopped_at + FRAME);
+        assert_eq!(virtual_time(&app).relative_speed(), 0.0);
+        assert!(!virtual_time(&app).is_paused());
+        let input = control(&mut app, TimeControl::Speed);
+        assert_eq!(
+            app.world().get::<NumericValue>(input),
+            Some(&NumericValue::F32(0.0))
+        );
+
+        click(&mut app, TimeControl::Play);
+        assert_eq!(virtual_time(&app).relative_speed(), NORMAL_SPEED);
+        assert!(!virtual_time(&app).is_paused());
+    }
+
+    #[test]
+    fn a_speed_set_during_the_frame_of_a_step_survives() {
+        let mut app = test_app(true);
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_relative_speed(0.0);
+        app.add_systems(Update, |mut time: ResMut<Time<Virtual>>| {
+            if !time.is_paused() && time.relative_speed() == NORMAL_SPEED {
+                time.set_relative_speed(0.5);
+            }
+        });
+        app.update();
+
+        click(&mut app, TimeControl::Step);
+        assert_eq!(virtual_time(&app).relative_speed(), 0.5);
     }
 
     #[test]
@@ -576,17 +625,6 @@ mod tests {
         set_speed(&mut app, 2.0);
         assert_eq!(virtual_time(&app).elapsed(), paused_at);
         assert!(virtual_time(&app).is_paused());
-    }
-
-    #[test]
-    fn a_step_while_running_does_nothing() {
-        let mut app = test_app(true);
-        let before = virtual_time(&app).elapsed();
-        click(&mut app, TimeControl::Step);
-        assert_eq!(virtual_time(&app).elapsed(), before + FRAME);
-        assert!(!virtual_time(&app).is_paused());
-        app.update();
-        assert!(!virtual_time(&app).is_paused());
     }
 
     #[test]

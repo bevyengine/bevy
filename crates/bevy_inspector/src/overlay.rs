@@ -420,15 +420,11 @@ mod tests {
         resource_list::{InspectorResourceList, InspectorResourceRow, ResourceListSync},
         resource_list_visible, InspectableEntity, InspectorSelection, InspectorSource,
     };
-    use bevy_app::TaskPoolPlugin;
-    use bevy_asset::{AssetApp, AssetPlugin};
     use bevy_ecs::{
         entity::Entity, hierarchy::ChildOf, name::Name, prelude::*, system::RunSystemOnce,
     };
     use bevy_feathers::{
-        controls::{
-            Dimensionless, FeathersDockPlugin, FeathersTabsPlugin, SplitPanePlugin, UnitsRegistry,
-        },
+        controls::{FeathersDockPlugin, FeathersTabsPlugin, SplitPanePlugin},
         theme::UiTheme,
         FeathersSystems,
     };
@@ -438,12 +434,9 @@ mod tests {
     };
 
     fn test_app() -> App {
-        let mut app = App::new();
+        let mut app = crate::inspector_test_app();
         app.add_plugins((
-            TaskPoolPlugin::default(),
             bevy_time::TimePlugin,
-            AssetPlugin::default(),
-            bevy_scene::ScenePlugin,
             TabPlugin,
             DockPlugin,
             FeathersTabsPlugin,
@@ -451,14 +444,7 @@ mod tests {
             FeathersDockPlugin,
             InspectorPlugin,
         ));
-        app.init_asset::<bevy_image::Image>();
-        app.init_asset::<bevy_text::Font>();
-        app.init_resource::<UiTheme>();
         app.init_resource::<ButtonInput<KeyCode>>();
-        let mut units = UnitsRegistry::default();
-        units.insert(&Dimensionless);
-        app.insert_resource(units);
-        app.init_resource::<bevy_input_focus::InputFocus>();
         app.insert_resource(InspectorOverlayKey(KeyCode::F12));
         app.add_systems(
             Update,
