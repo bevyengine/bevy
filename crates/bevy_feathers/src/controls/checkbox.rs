@@ -95,26 +95,33 @@ impl FeathersCheckbox {
                 ThemeBorderColor(tokens::CHECKBOX_BORDER)
                 FocusIndicator
                 Children [
-                    // Cheesy checkmark: rotated node with L-shaped border.
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: px(4),
-                        top: px(0),
-                        width: px(6),
-                        height: px(11),
-                        border: UiRect {
-                            bottom: px(2),
-                            right: px(2),
-                        },
-                    }
-                    UiTransform::from_rotation(Rot2::FRAC_PI_4)
+                    @check_mark()
                     CheckboxMark
-                    ThemeBorderColor(tokens::CHECKBOX_MARK)
                 ]
                 --
                 {props.caption}
             ]
         }
+    }
+}
+
+/// Check mark drawn as a rotated node with an L-shaped border, placed inside an 18px box with
+/// a 2px border.
+pub(crate) fn check_mark() -> impl Scene {
+    bsn! {
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(4),
+            top: px(0),
+            width: px(6),
+            height: px(11),
+            border: UiRect {
+                bottom: px(2),
+                right: px(2),
+            },
+        }
+        UiTransform::from_rotation(Rot2::FRAC_PI_4)
+        ThemeBorderColor(tokens::CHECKBOX_MARK)
     }
 }
 
