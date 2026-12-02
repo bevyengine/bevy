@@ -320,7 +320,8 @@ pub fn extract_ui_material_nodes<M: UiMaterial>(
     mut commands: Commands,
     mut extracted_uinodes: ResMut<ExtractedUiMaterialNodes<M>>,
     materials: Extract<Res<Assets<M>>>,
-    uinode_query: Extract<Query<(Entity, &MaterialNode<M>), Changed<MaterialNode<M>>>>,
+    material_node_query: Extract<Query<(Entity, &MaterialNode<M>), Changed<MaterialNode<M>>>>,
+    unfiltered_material_node_query: Extract<Query<(Entity, &MaterialNode<M>)>>,
     (mut removed_material_node_query,): (Extract<RemovedComponents<MaterialNode<M>>>,),
     mut nodes_to_reextract_next_frame: Local<MainEntityHashSet>,
 ) {
@@ -328,11 +329,15 @@ pub fn extract_ui_material_nodes<M: UiMaterial>(
 
     let nodes_to_reextract = mem::take(&mut *nodes_to_reextract_next_frame);
 
-    for (entity, handle) in uinode_query.iter().chain(
-        nodes_to_reextract
-            .into_iter()
-            .filter_map(|main_entity| uinode_query.get(main_entity.entity()).ok()),
-    ) {
+    for (entity, handle) in
+        material_node_query
+            .iter()
+            .chain(nodes_to_reextract.into_iter().filter_map(|main_entity| {
+                unfiltered_material_node_query
+                    .get(main_entity.entity())
+                    .ok()
+            }))
+    {
         let main_entity = MainEntity::from(entity);
 
         // Make sure we don't process the same node more than once.
