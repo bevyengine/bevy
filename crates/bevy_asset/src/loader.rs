@@ -45,9 +45,7 @@ pub trait AssetLoader: TypePath + Send + Sync + 'static {
 
     /// Returns a list of extensions supported by this [`AssetLoader`], without the preceding dot.
     /// Note that users of this [`AssetLoader`] may choose to load files with a non-matching extension.
-    fn extensions(&self) -> &[&str] {
-        &[]
-    }
+    fn extensions(&self) -> &[&str];
 }
 
 /// Provides type-erased access to an [`AssetLoader`].
