@@ -64,9 +64,9 @@ use bevy_picking::{backend::PointerHits, pointer::PointerInput};
 use bevy_platform::collections::HashSet;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_text::EditableTextSystems;
-use bevy_time::{Time, Timer, TimerMode};
+use bevy_time::{Real, Time, Timer, TimerMode};
 use bevy_ui::{Display as NodeDisplay, Node, UiSystems};
-use bevy_ui_widgets::SelectedTreeItem;
+use bevy_ui_widgets::{DockSystems, SelectedTreeItem};
 
 use crate::column_split::ColumnSplitPlugin;
 use crate::details_panel::{
@@ -286,10 +286,10 @@ impl<M: Component> PanelSync<M> {
         self.timer.almost_finish();
     }
 
-    /// Advances the timer by the frame's [`Time`] delta, returning `true` if a pass is due.
+    /// Advances the timer by the frame's [`Time<Real>`] delta, returning `true` if a pass is due.
     pub(crate) fn tick(world: &mut World) -> bool {
         let delta = world
-            .get_resource::<Time>()
+            .get_resource::<Time<Real>>()
             .map(Time::delta)
             .unwrap_or_default();
         world
@@ -528,6 +528,7 @@ impl Plugin for InspectorPlugin {
                 )
                     .chain()
                     .ambiguous_with_all()
+                    .after(DockSystems::Panels)
                     .before(UiSystems::Prepare)
                     .before(UiSystems::Stack)
                     .before(VisibilitySystems::VisibilityPropagate),
