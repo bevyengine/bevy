@@ -387,7 +387,7 @@ pub enum SvgLoaderError {
 /// determines how the actual SVG is placed on that canvas.
 /// Anything placed outside the `width` and `height` box by the affine `transform`
 /// will get clipped.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SvgRasterLayout {
     /// Output width in pixels.
     pub width: u32,
