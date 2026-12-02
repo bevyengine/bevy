@@ -144,9 +144,9 @@ impl Svg {
     /// Non-"visible" elements include:
     /// 1. Elements inside `<defs>` or `<symbol>`.
     /// 2. `<text>` and `<image>` elements.
-    /// 3. Elements with `display="none"`.
+    /// 3. Elements with `display="none"` or an empty bounding box.
     pub fn contains_element_by_id(&self, id: &str) -> bool {
-        self.tree.node_by_id(id).is_some()
+        self.element(id).is_ok()
     }
 
     /// Plans the layout for a rasterization.
@@ -1143,6 +1143,53 @@ mod tests {
             }),
             Err(SvgError::NotFound(id)) if id == "green"
         ));
+    }
+
+    #[test]
+    fn non_visible_elements_are_not_selectable_but_use_is() {
+        let doc = svg(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+            <defs>
+                <rect id="in_defs" width="4" height="4" fill="red"/>
+                <symbol id="sym" viewBox="0 0 4 4">
+                    <rect width="4" height="4" fill="blue"/>
+                </symbol>
+            </defs>
+            <g id="hidden" display="none">
+                <rect width="4" height="4" fill="red"/>
+            </g>
+            <g id="empty"/>
+            <text id="label">hi</text>
+            <image id="img" href="missing.png" width="4" height="4"/>
+            <use id="used" href="#sym" x="2" y="2" width="4" height="4"/>
+        </svg>"##,
+        );
+
+        for id in ["in_defs", "sym", "hidden", "empty", "label", "img"] {
+            assert!(!doc.contains_element_by_id(id), "{id}");
+            assert!(
+                matches!(
+                    doc.to_image(SvgImageOptions {
+                        selector: SvgSelector::ElementById(id.into()),
+                        ..Default::default()
+                    }),
+                    Err(SvgError::NotFound(missing)) if missing == id
+                ),
+                "{id}"
+            );
+        }
+
+        assert!(doc.contains_element_by_id("used"));
+        let image = doc
+            .to_image(SvgImageOptions {
+                selector: SvgSelector::ElementById("used".into()),
+                size: SvgRasterSize::Intrinsic,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!((image.width(), image.height()), (4, 4));
+        assert_eq!(rgba(&image, 0, 0), BLUE);
+        assert_eq!(rgba(&image, 3, 3), BLUE);
     }
 
     #[test]
