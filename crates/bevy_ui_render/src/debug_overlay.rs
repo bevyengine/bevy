@@ -131,7 +131,7 @@ pub fn extract_debug_overlay(
 ) {
     extracted_debug_layer.changed_this_frame.clear();
     extracted_debug_layer.z_offset = ui_stack.len() as f32;
-    extracted_debug_layer.default_outline = global_debug_options.0.clone();
+    extracted_debug_layer.default_outline = global_debug_options.0;
 
     live_camera_views.clear();
     for (main_entity, extracted_camera_view) in camera_query.iter() {
@@ -160,7 +160,7 @@ pub fn extract_debug_overlay(
 
         extracted_debug_layer
             .per_node_outline
-            .insert(main_entity, debug_outlines.clone());
+            .insert(main_entity, *debug_outlines);
     }
 
     for main_entity in removed_debug_options.read().map(MainEntity::from) {
