@@ -7,7 +7,7 @@ use crate::{
 use bevy_asset::AssetId;
 use bevy_color::{Alpha, ColorToComponents, LinearRgba};
 use bevy_ecs::prelude::*;
-use bevy_image::Image;
+use bevy_image::{Image, TRANSPARENT_IMAGE_HANDLE};
 use bevy_input_focus::InputFocus;
 use bevy_math::{Affine2, FloatOrd, Rect, Vec2};
 use bevy_platform::collections::hash_map::Entry;
@@ -21,12 +21,12 @@ use bevy_render::{
     Extract,
 };
 use bevy_text::{
-    ComputedTextBlock, EditableText, PositionedGlyph, Strikethrough, StrikethroughColor,
-    TextBackgroundColor, TextColor, TextCursorStyle, TextLayoutInfo, TextReadWriteMode, TextSpan,
-    Underline, UnderlineColor,
+    ComputedTextBlock, EditableText, InlineBox, PlaceholderColor, PositionedGlyph, Strikethrough,
+    StrikethroughColor, TextBackgroundColor, TextColor, TextCursorStyle, TextLayoutInfo,
+    TextReadWriteMode, TextSpan, Underline, UnderlineColor,
 };
 use bevy_ui::{
-    widget::{Text, TextShadow},
+    widget::{InlineImage, Text, TextShadow},
     CalculatedClip, ResolvedBorderRadius, UiGlobalTransform,
 };
 use core::ops::Range;
@@ -42,6 +42,14 @@ pub struct Sections {
     pub atlas_texture: AssetId<Image>,
 }
 
+pub struct ExtractedInlineImage {
+    pub rect: Rect,
+    pub image: AssetId<Image>,
+    pub color: LinearRgba,
+    pub flip_x: bool,
+    pub flip_y: bool,
+}
+
 pub struct ExtractedGlyphLayout {
     pub shadow_color: LinearRgba,
     pub shadow_offset: Vec2,
@@ -50,6 +58,8 @@ pub struct ExtractedGlyphLayout {
     pub strike_through: Vec<(Rect, LinearRgba)>,
     pub underline: Vec<(Rect, LinearRgba)>,
     pub sections: Vec<Sections>,
+    pub placeholder_sections: Vec<Sections>,
+    pub inline_images: Vec<ExtractedInlineImage>,
     pub backgrounds: Vec<(Rect, LinearRgba)>,
     pub selections: Vec<(Rect, ResolvedBorderRadius)>,
     pub cursor: Option<Rect>,
@@ -88,6 +98,7 @@ pub fn extract_text(
                         Changed<Underline>,
                         Changed<StrikethroughColor>,
                         Changed<UnderlineColor>,
+                        Changed<PlaceholderColor>,
                     )>,
                 )>,
             ),
@@ -97,8 +108,9 @@ pub fn extract_text(
         Query<
             Entity,
             (
-                With<TextSpan>,
+                Or<(With<TextSpan>, With<InlineImage>)>,
                 Or<(
+                    Changed<InlineImage>,
                     Changed<TextColor>,
                     Changed<TextBackgroundColor>,
                     Changed<Strikethrough>,
@@ -119,6 +131,7 @@ pub fn extract_text(
             Option<&EditableText>,
             Option<&TextCursorStyle>,
             Option<&TextShadow>,
+            Option<&PlaceholderColor>,
         )>,
     >,
     text_styles: Extract<
@@ -129,7 +142,8 @@ pub fn extract_text(
             Option<&UnderlineColor>,
         )>,
     >,
-    text_span_parent_query: Extract<Query<&ChildOf, With<TextSpan>>>,
+    inline_image_query: Extract<Query<&InlineImage, With<InlineBox>>>,
+    text_span_parent_query: Extract<Query<&ChildOf, Or<(With<TextSpan>, With<InlineBox>)>>>,
     text_root_query: Extract<Query<Entity, With<Text>>>,
     (
         mut removed_text_query,
@@ -155,6 +169,8 @@ pub fn extract_text(
         mut removed_strikethrough_color_query,
         mut removed_underline_color_query,
         mut removed_read_write_mode_query,
+        mut removed_placeholder_color_query,
+        mut removed_inline_image_query,
     ): (
         Extract<RemovedComponents<TextBackgroundColor>>,
         Extract<RemovedComponents<Strikethrough>>,
@@ -162,6 +178,8 @@ pub fn extract_text(
         Extract<RemovedComponents<StrikethroughColor>>,
         Extract<RemovedComponents<UnderlineColor>>,
         Extract<RemovedComponents<TextReadWriteMode>>,
+        Extract<RemovedComponents<PlaceholderColor>>,
+        Extract<RemovedComponents<InlineImage>>,
     ),
     input_focus: Extract<Option<Res<InputFocus>>>,
     mut nodes_to_extract: Local<MainEntityHashSet>,
@@ -181,6 +199,7 @@ pub fn extract_text(
             .chain(removed_text_shadow_query.read())
             .chain(removed_editable_text_query.read())
             .chain(removed_read_write_mode_query.read())
+            .chain(removed_placeholder_color_query.read())
             .map(MainEntity::from),
     );
 
@@ -192,6 +211,7 @@ pub fn extract_text(
         .chain(removed_underline_query.read())
         .chain(removed_strikethrough_color_query.read())
         .chain(removed_underline_color_query.read())
+        .chain(removed_inline_image_query.read())
     {
         let mut entity = entity;
         loop {
@@ -218,6 +238,7 @@ pub fn extract_text(
             editable_text,
             cursor_style,
             shadow,
+            placeholder_color,
         )) = text_query.get(main_entity.entity())
         else {
             let Some((render_entity, _)) = extracted_glyph_layouts.uinodes.remove(&main_entity)
@@ -422,6 +443,60 @@ pub fn extract_text(
             }
         }
 
+        let mut placeholder_sections = vec![];
+        if editable_text.is_some() {
+            let placeholder_glyphs = &text_layout_info.placeholder_glyphs;
+            let color = PlaceholderColor::resolve(placeholder_color, text_color.0).to_linear();
+            // color glyphs (emoji) keep their colors but share the hint's alpha
+            let color_glyph = LinearRgba::WHITE.with_alpha(color.alpha);
+
+            for (i, glyph) in placeholder_glyphs.iter().enumerate() {
+                glyphs.push(ExtractedGlyph {
+                    color: if glyph.atlas_info.is_alpha_mask {
+                        color
+                    } else {
+                        color_glyph
+                    },
+                    translation: glyph.position,
+                    rect: glyph.atlas_info.rect,
+                });
+
+                if placeholder_glyphs
+                    .get(i + 1)
+                    .is_none_or(|next| next.atlas_info.texture != glyph.atlas_info.texture)
+                {
+                    let glyph_count = glyphs.len() as u32;
+                    placeholder_sections.push(Sections {
+                        range: section_start..glyph_count,
+                        atlas_texture: glyph.atlas_info.texture,
+                    });
+                    section_start = glyph_count;
+                }
+            }
+        }
+
+        let mut inline_images = vec![];
+        for (inline_entity, _, rect) in text_layout_info.inline_boxes.iter() {
+            let Ok(image) = inline_image_query.get(*inline_entity) else {
+                continue;
+            };
+
+            if rect.is_empty()
+                || image.color.is_fully_transparent()
+                || image.image.id() == TRANSPARENT_IMAGE_HANDLE.id()
+            {
+                continue;
+            }
+
+            inline_images.push(ExtractedInlineImage {
+                rect: *rect,
+                image: image.image.id(),
+                color: image.color.into(),
+                flip_x: image.flip_x,
+                flip_y: image.flip_y,
+            });
+        }
+
         underline.extend(
             text_layout_info
                 .preedit_underline_rects
@@ -446,6 +521,7 @@ pub fn extract_text(
             && backgrounds.is_empty()
             && selections.is_empty()
             && cursor.is_none()
+            && inline_images.is_empty()
         {
             if let Some((render_entity, _)) = extracted_glyph_layouts.uinodes.remove(&main_entity) {
                 commands.entity(render_entity).despawn();
@@ -461,6 +537,8 @@ pub fn extract_text(
             strike_through,
             underline,
             sections,
+            placeholder_sections,
+            inline_images,
             backgrounds,
             selections,
             cursor,
@@ -647,7 +725,11 @@ pub(crate) fn push_text_vertices(
         }
     }
 
-    for section in &glyph_layout.sections {
+    for section in glyph_layout
+        .sections
+        .iter()
+        .chain(glyph_layout.placeholder_sections.iter())
+    {
         let Some(gpu_image) = gpu_images.get(section.atlas_texture) else {
             continue;
         };
@@ -698,6 +780,42 @@ pub(crate) fn push_text_vertices(
             glyph_layout.cursor_style.color.to_linear(),
             ResolvedBorderRadius::ZERO,
         );
+    }
+
+    if !glyph_layout.inline_images.is_empty() {
+        let transform =
+            node_layout.transform * Affine2::from_translation(node_layout.uinode.content_box().min);
+        for inline_image in &glyph_layout.inline_images {
+            if gpu_images.get(inline_image.image).is_none() {
+                continue;
+            }
+            let range_end = ui_meta.indices.len() as u32;
+            if current_texture != inline_image.image {
+                if texture_range_start < range_end {
+                    ui_meta
+                        .texture_changes
+                        .push((texture_range_start..range_end, current_texture));
+                }
+                texture_range_start = range_end;
+                current_texture = inline_image.image;
+            }
+            let mut uv_rect = Rect::new(0., 0., 1., 1.);
+            if inline_image.flip_x {
+                core::mem::swap(&mut uv_rect.min.x, &mut uv_rect.max.x);
+            }
+            if inline_image.flip_y {
+                core::mem::swap(&mut uv_rect.min.y, &mut uv_rect.max.y);
+            }
+            push_glyph_vertices(
+                ui_meta,
+                transform,
+                node_layout.clip.as_ref(),
+                inline_image.rect,
+                inline_image.color,
+                uv_rect,
+                Vec2::ONE,
+            );
+        }
     }
 
     let range_end = ui_meta.indices.len() as u32;

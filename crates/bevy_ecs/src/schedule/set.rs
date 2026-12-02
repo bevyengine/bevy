@@ -13,10 +13,7 @@ pub use bevy_ecs_macros::{ScheduleLabel, SystemSet};
 use crate::{
     define_label,
     intern::Interned,
-    system::{
-        ExclusiveSystemParamFunction, FromInput, IntoResult, IsExclusiveFunctionSystem,
-        IsFunctionSystem, SystemParamFunction,
-    },
+    system::{FromInput, IntoResult, IsFunctionSystem, SystemParamFunction},
 };
 
 define_label!(
@@ -161,6 +158,16 @@ define_label!(
         fn is_anonymous(&self) -> bool {
             false
         }
+
+        /// Returns the [type name](core::any::type_name) of the concrete type of this system set.
+        ///
+        /// This is used to produce readable names for system sets in diagnostics,
+        /// since the derived [`Debug`] output of an enum only contains the variant name.
+        ///
+        /// Like system names, the name is only available when the `debug` feature is enabled.
+        fn set_type_name(&self) -> DebugName {
+            DebugName::type_name::<Self>()
+        }
     },
     extra_methods_impl: {
         fn system_type(&self) -> Option<TypeId> {
@@ -169,6 +176,10 @@ define_label!(
 
         fn is_anonymous(&self) -> bool {
             (**self).is_anonymous()
+        }
+
+        fn set_type_name(&self) -> DebugName {
+            (**self).set_type_name()
         }
     }
 );
@@ -288,21 +299,6 @@ impl<Marker, F> IntoSystemSet<(IsFunctionSystem, Marker)> for F
 where
     Marker: 'static,
     F: SystemParamFunction<Marker, In: FromInput<()>, Out: IntoResult<()>>,
-{
-    type Set = SystemTypeSet<F>;
-
-    #[inline]
-    fn into_system_set(self) -> Self::Set {
-        SystemTypeSet::<F>::new()
-    }
-}
-
-// exclusive systems
-impl<Marker, F> IntoSystemSet<(IsExclusiveFunctionSystem, Marker)> for F
-where
-    Marker: 'static,
-    F::Out: IntoResult<()>,
-    F: ExclusiveSystemParamFunction<Marker>,
 {
     type Set = SystemTypeSet<F>;
 

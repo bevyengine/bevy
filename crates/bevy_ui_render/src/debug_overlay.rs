@@ -59,7 +59,7 @@ pub struct UiDebugOutline {
 
 impl UiDebugOutline {
     pub fn toggle(&mut self) {
-        self.enabled = !self.enabled;
+        self.enabled.toggle();
     }
 }
 
@@ -130,7 +130,7 @@ pub fn extract_debug_overlay(
     mut live_camera_views: Local<EntityHashSet>,
 ) {
     extracted_debug_layer.changed_this_frame.clear();
-    extracted_debug_layer.z_offset = ui_stack.uinodes.len() as f32;
+    extracted_debug_layer.z_offset = ui_stack.len() as f32;
     extracted_debug_layer.default_outline = global_debug_options.0.clone();
 
     live_camera_views.clear();

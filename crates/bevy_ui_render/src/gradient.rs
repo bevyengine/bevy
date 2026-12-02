@@ -31,10 +31,9 @@ use bevy_render::{
 };
 use bevy_render::{GpuResourceAppExt, RenderStartup};
 use bevy_shader::Shader;
-use bevy_text::{EmSize, RemSize};
 use bevy_ui::{
     BackgroundGradient, BorderGradient, ColorStop, ComputedUiRenderTargetInfo, ConicGradient,
-    Gradient, InterpolationColorSpace, LinearGradient, RadialGradient, Val,
+    Gradient, InterpolationColorSpace, LinearGradient, RadialGradient, Val, ValContext,
 };
 use bevy_utils::default;
 use bytemuck::{Pod, Zeroable};
@@ -281,19 +280,16 @@ fn interpolate_color_stops(stops: &mut [(LinearRgba, f32, f32)], min: f32, max: 
 
 fn compute_color_stops(
     stops: &[ColorStop],
-    scale_factor: f32,
+    context: &ValContext,
     length: f32,
-    target_size: Vec2,
     scratch: &mut Vec<(LinearRgba, f32, f32)>,
-    em_size: EmSize,
-    rem_size: RemSize,
 ) -> Vec<(LinearRgba, f32, f32)> {
     let mut extracted_color_stops = vec![];
 
     // resolve the physical distances of explicit stops and sort them
     scratch.extend(stops.iter().filter_map(|stop| {
         stop.point
-            .resolve(scale_factor, length, target_size, em_size, rem_size)
+            .resolve(context, length)
             .ok()
             .map(|physical_point| (stop.color.to_linear(), physical_point, stop.hint))
     }));
@@ -636,8 +632,12 @@ pub fn prepare_gradient(
                         continue;
                     }
 
-                    let target_size = gradient.target.physical_size().as_vec2();
-                    let scale_factor = gradient.target.scale_factor();
+                    let context = ValContext::new(
+                        gradient.target.scale_factor(),
+                        gradient.target.physical_size().as_vec2(),
+                        uinode.em_size,
+                        uinode.rem_size,
+                    );
                     let color_space = gradient.gradient.get_color_space();
                     let (stops, resolved_gradient) = if let Some(color) =
                         gradient.gradient.get_single()
@@ -650,12 +650,9 @@ pub fn prepare_gradient(
                                     ColorStop::new(color, Val::Percent(0.0)),
                                     ColorStop::new(color, Val::Percent(100.0)),
                                 ],
-                                scale_factor,
+                                &context,
                                 length,
-                                target_size,
                                 &mut sorted_stops,
-                                uinode.em_size,
-                                uinode.rem_size,
                             ),
                             ResolvedGradient::Linear { angle: 0.0 },
                         )
@@ -666,12 +663,9 @@ pub fn prepare_gradient(
                                 (
                                     compute_color_stops(
                                         stops,
-                                        scale_factor,
+                                        &context,
                                         length,
-                                        target_size,
                                         &mut sorted_stops,
-                                        uinode.em_size,
-                                        uinode.rem_size,
                                     ),
                                     ResolvedGradient::Linear { angle: *angle },
                                 )
@@ -682,30 +676,14 @@ pub fn prepare_gradient(
                                 stops,
                                 ..
                             }) => {
-                                let center = center.resolve(
-                                    scale_factor,
-                                    uinode.size,
-                                    target_size,
-                                    uinode.em_size,
-                                    uinode.rem_size,
-                                );
-                                let size = shape.resolve(
-                                    center,
-                                    scale_factor,
-                                    uinode.size,
-                                    target_size,
-                                    uinode.em_size,
-                                    uinode.rem_size,
-                                );
+                                let center = center.resolve(&context, uinode.size);
+                                let size = shape.resolve(&context, uinode.size, center);
                                 (
                                     compute_color_stops(
                                         stops,
-                                        scale_factor,
+                                        &context,
                                         size.x,
-                                        target_size,
                                         &mut sorted_stops,
-                                        uinode.em_size,
-                                        uinode.rem_size,
                                     ),
                                     ResolvedGradient::Radial { center, size },
                                 )
@@ -716,13 +694,7 @@ pub fn prepare_gradient(
                                 stops,
                                 ..
                             }) => {
-                                let center = center.resolve(
-                                    scale_factor,
-                                    uinode.size,
-                                    target_size,
-                                    uinode.em_size,
-                                    uinode.rem_size,
-                                );
+                                let center = center.resolve(&context, uinode.size);
 
                                 // sort the explicit stops
                                 sorted_stops.extend(stops.iter().filter_map(|stop| {

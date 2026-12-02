@@ -123,12 +123,18 @@ pub fn extract_ui_layout(
             continue;
         };
 
+        let Some(stack_index) = stack_index.get() else {
+            extracted_ui_layout.layout.remove(&main_entity);
+            extracted_ui_layout.removed.insert(main_entity);
+            continue;
+        };
+
         let uinode_layout = ExtractedUiNodeLayout {
             extracted_camera: extracted_camera_entity,
             uinode: *computed_node,
             transform: transform.into(),
             clip: clip.cloned(),
-            stack_index: stack_index.0,
+            stack_index,
             visible: inherited_visibility.get(),
         };
 

@@ -26,7 +26,9 @@ use bevy_render::{
 };
 use bevy_render::{GpuResourceAppExt, RenderApp, RenderStartup};
 use bevy_shader::{Shader, ShaderDefVal};
-use bevy_ui::{BoxShadow, ComputedUiRenderTargetInfo, ResolvedBorderRadius, ShadowStyle, Val};
+use bevy_ui::{
+    BoxShadow, ComputedUiRenderTargetInfo, ResolvedBorderRadius, ShadowStyle, Val, ValContext,
+};
 use bevy_utils::default;
 use bytemuck::{Pod, Zeroable};
 
@@ -395,16 +397,17 @@ pub fn prepare_shadows(
 
                 let physical_viewport_size = shadow.target.physical_size().as_vec2();
                 let scale_factor = shadow.target.scale_factor();
-                let resolve_val = |val, base, scale_factor| match val {
-                    Val::Auto => 0.,
-                    Val::Px(px) => px * scale_factor,
-                    Val::Percent(percent) => percent / 100. * base,
-                    Val::Vw(percent) => percent / 100. * physical_viewport_size.x,
-                    Val::Vh(percent) => percent / 100. * physical_viewport_size.y,
-                    Val::VMin(percent) => percent / 100. * physical_viewport_size.min_element(),
-                    Val::VMax(percent) => percent / 100. * physical_viewport_size.max_element(),
-                    Val::Em(em) => em * uinode.em_size.0 * scale_factor,
-                    Val::Rem(rem) => rem * uinode.rem_size.0 * scale_factor,
+                let resolve_val = |val: Val, base, scale_factor| {
+                    val.resolve(
+                        &ValContext {
+                            scale_factor,
+                            physical_size: physical_viewport_size,
+                            em_size: uinode.em_size.0,
+                            rem_size: uinode.rem_size.0,
+                        },
+                        base,
+                    )
+                    .unwrap_or(0.)
                 };
                 let spread_x =
                     resolve_val(shadow.style.spread_radius, uinode.size().x, scale_factor);

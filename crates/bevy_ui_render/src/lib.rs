@@ -7,6 +7,7 @@
 
 //! Provides rendering functionality for `bevy_ui`.
 
+mod blur;
 pub mod box_shadow;
 pub mod clipping;
 mod gradient;
@@ -35,13 +36,13 @@ use bevy_shader::load_shader_library;
 use bevy_sprite_render::SpriteAssetEvents;
 use bevy_ui::widget::{ImageNode, ImageNodeSize, NodeImageMode, ViewportNode};
 use bevy_ui::{
-    BackgroundColor, BorderColor, CalculatedClip, ComputedUiTargetCamera, Node, OuterColor,
-    Outline, ResolvedBorderRadius, UiSystems, VisualBox,
+    BackgroundColor, BorderColor, BorderStyle, CalculatedClip, ComputedUiTargetCamera, Node,
+    OuterColor, Outline, ResolvedBorderRadius, UiSystems, VisualBox,
 };
 
 use bevy_app::prelude::*;
 use bevy_asset::{AssetEvent, AssetEventSystems, AssetId, Assets};
-use bevy_color::{Alpha, ColorToComponents, LinearRgba};
+use bevy_color::{Alpha, ColorToComponents, LinearRgba, Luminance};
 use bevy_core_pipeline::schedule::{Core2d, Core2dSystems, Core3d, Core3dSystems};
 use bevy_core_pipeline::upscaling::upscaling;
 use bevy_ecs::prelude::*;
@@ -75,6 +76,9 @@ use bytemuck::{Pod, Zeroable};
 use core::ops::Range;
 use std::mem;
 
+pub use blur::{
+    BlurRegion, BlurRegionCamera, BlurSetting, BlurShaderPlugin, DEFAULT_MAX_BLUR_REGIONS_COUNT,
+};
 pub use pipeline::*;
 pub use render_pass::*;
 pub use ui_material_pipeline::*;
@@ -120,6 +124,7 @@ pub mod stack_z_offsets {
     pub const TEXT: f32 = 0.06;
     pub const TEXT_STRIKETHROUGH: f32 = 0.07;
     pub const TEXT_CURSOR: f32 = 0.08;
+    pub const INLINE_IMAGE: f32 = 0.09;
 }
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone, SystemSet)]
@@ -292,6 +297,7 @@ impl Plugin for UiRenderPlugin {
         app.add_plugins(UiTextureSlicerPlugin);
         app.add_plugins(GradientPlugin);
         app.add_plugins(BoxShadowPlugin);
+        app.add_plugins(BlurShaderPlugin::<DEFAULT_MAX_BLUR_REGIONS_COUNT>);
     }
 }
 
@@ -346,6 +352,7 @@ impl<'w, 's> UiCameraMapper<'w, 's> {
 pub struct ExtractedUiNodeStyle {
     pub background_color: LinearRgba,
     pub border_color: [LinearRgba; 4],
+    pub border_style: BorderStyle,
     pub outer_color: LinearRgba,
     pub image_color: LinearRgba,
     pub outline_color: LinearRgba,
@@ -418,6 +425,7 @@ pub fn extract_uinode_styles(
                 Option<&ImageNode>,
                 Option<&ImageNodeSize>,
                 Option<&BorderColor>,
+                Option<&BorderStyle>,
                 Option<&Outline>,
                 Option<&ViewportNode>,
             ),
@@ -427,6 +435,7 @@ pub fn extract_uinode_styles(
                 Changed<ImageNode>,
                 Changed<ImageNodeSize>,
                 Changed<BorderColor>,
+                Changed<BorderStyle>,
                 Changed<Outline>,
                 Changed<ViewportNode>,
             )>,
@@ -440,6 +449,7 @@ pub fn extract_uinode_styles(
             Option<&ImageNode>,
             Option<&ImageNodeSize>,
             Option<&BorderColor>,
+            Option<&BorderStyle>,
             Option<&Outline>,
             Option<&ViewportNode>,
         )>,
@@ -450,6 +460,7 @@ pub fn extract_uinode_styles(
         mut removed_image_node_query,
         mut removed_image_node_size_query,
         mut removed_border_color_query,
+        mut removed_border_style_query,
         mut removed_outline_query,
         mut removed_viewport_node_query,
     ): (
@@ -458,6 +469,7 @@ pub fn extract_uinode_styles(
         Extract<RemovedComponents<ImageNode>>,
         Extract<RemovedComponents<ImageNodeSize>>,
         Extract<RemovedComponents<BorderColor>>,
+        Extract<RemovedComponents<BorderStyle>>,
         Extract<RemovedComponents<Outline>>,
         Extract<RemovedComponents<ViewportNode>>,
     ),
@@ -472,6 +484,7 @@ pub fn extract_uinode_styles(
             .chain(removed_image_node_query.read())
             .chain(removed_image_node_size_query.read())
             .chain(removed_border_color_query.read())
+            .chain(removed_border_style_query.read())
             .chain(removed_outline_query.read())
             .chain(removed_viewport_node_query.read()),
     );
@@ -483,6 +496,7 @@ pub fn extract_uinode_styles(
         maybe_image,
         maybe_image_size,
         maybe_border_color,
+        maybe_border_style,
         maybe_outline,
         maybe_viewport_node,
     ) in changed_uinode_query
@@ -552,6 +566,7 @@ pub fn extract_uinode_styles(
         style.border_color = maybe_border_color
             .map(|&border_color| border_color.into())
             .unwrap_or([LinearRgba::NONE; 4]);
+        style.border_style = maybe_border_style.copied().unwrap_or_default();
         style.outer_color = maybe_outer_color
             .map(|outer_color| outer_color.0.to_linear())
             .unwrap_or(LinearRgba::NONE);
@@ -1245,6 +1260,49 @@ fn prepare_uinodes(
     ui_meta.indices.write_buffer(&render_device, &render_queue);
 }
 
+/// Specifies the bevel style for a border ring.
+pub enum Bevel {
+    Inset,
+    Outset,
+}
+
+pub const SHADE_AMOUNT: f32 = 0.2;
+
+/// Returns the beveled colors for a border ring.
+pub fn bevel_colors(colors: [LinearRgba; 4], bevel: Bevel) -> [LinearRgba; 4] {
+    match bevel {
+        Bevel::Inset => [
+            colors[0].darker(SHADE_AMOUNT),
+            colors[1].darker(SHADE_AMOUNT),
+            colors[2].lighter(SHADE_AMOUNT),
+            colors[3].lighter(SHADE_AMOUNT),
+        ],
+        Bevel::Outset => [
+            colors[0].lighter(SHADE_AMOUNT),
+            colors[1].lighter(SHADE_AMOUNT),
+            colors[2].darker(SHADE_AMOUNT),
+            colors[3].darker(SHADE_AMOUNT),
+        ],
+    }
+}
+
+/// Shrinks the border radius to fit within the given inset and inner size.
+pub fn shrink_border_radius(
+    radius: ResolvedBorderRadius,
+    inset: BorderRect,
+    inner_size: Vec2,
+) -> ResolvedBorderRadius {
+    let max = 0.5 * inner_size;
+    ResolvedBorderRadius {
+        top_left: (radius.top_left - inset.min_inset).clamp(Vec2::ZERO, max),
+        top_right: (radius.top_right - Vec2::new(inset.max_inset.x, inset.min_inset.y))
+            .clamp(Vec2::ZERO, max),
+        bottom_right: (radius.bottom_right - inset.max_inset).clamp(Vec2::ZERO, max),
+        bottom_left: (radius.bottom_left - Vec2::new(inset.min_inset.x, inset.max_inset.y))
+            .clamp(Vec2::ZERO, max),
+    }
+}
+
 /// generates vertices from extracted uinode syle and layout
 fn push_uinode_vertices(
     ui_meta: &mut UiMeta,
@@ -1338,6 +1396,10 @@ fn push_uinode_vertices(
     };
 
     if !style.background_color.is_fully_transparent() {
+        let background_inset = match style.border_style {
+            BorderStyle::Double => BorderRect::ZERO,
+            _ => uinode.border(),
+        };
         push_quad(
             style.background_color,
             Rect {
@@ -1348,7 +1410,7 @@ fn push_uinode_vertices(
             layout.transform,
             layout.clip.as_ref(),
             uinode.border_radius(),
-            uinode.border(),
+            background_inset,
             NodeType::Rect,
             false,
         );
@@ -1372,40 +1434,114 @@ fn push_uinode_vertices(
 
     if uinode.border() != BorderRect::ZERO {
         const BORDER_FLAGS: [u32; 4] = [
+            shader_flags::BORDER_LEFT,
             shader_flags::BORDER_TOP,
             shader_flags::BORDER_RIGHT,
             shader_flags::BORDER_BOTTOM,
-            shader_flags::BORDER_LEFT,
         ];
-        let mut completed_flags = 0;
 
-        for (i, &color) in style.border_color.iter().enumerate() {
-            if color.is_fully_transparent() || completed_flags & BORDER_FLAGS[i] != 0 {
-                continue;
+        let border_colors = match style.border_style {
+            BorderStyle::Inset => bevel_colors(style.border_color, Bevel::Inset),
+            BorderStyle::Outset => bevel_colors(style.border_color, Bevel::Outset),
+            _ => style.border_color,
+        };
+        let full_size = uinode.size();
+        let full_radius = uinode.border_radius();
+        let full_border = uinode.border();
+
+        let mut push_ring = |transform: Affine2,
+                             size: Vec2,
+                             radius: ResolvedBorderRadius,
+                             thickness: BorderRect,
+                             colors: [LinearRgba; 4]| {
+            let mut completed_flags = 0;
+
+            for (i, &color) in colors.iter().enumerate() {
+                if color.is_fully_transparent() || completed_flags & BORDER_FLAGS[i] != 0 {
+                    continue;
+                }
+
+                let mut border_flags = BORDER_FLAGS[i];
+                for (j, &other_color) in colors.iter().enumerate().skip(i + 1) {
+                    if color == other_color {
+                        border_flags |= BORDER_FLAGS[j];
+                    }
+                }
+                completed_flags |= border_flags;
+
+                push_quad(
+                    color,
+                    Rect {
+                        min: Vec2::ZERO,
+                        max: size,
+                    },
+                    None,
+                    transform,
+                    layout.clip.as_ref(),
+                    radius,
+                    thickness,
+                    NodeType::Border(border_flags),
+                    false,
+                );
             }
+        };
 
-            let mut border_flags = BORDER_FLAGS[i];
-            for (j, &other_color) in style.border_color.iter().enumerate().skip(i + 1) {
-                if color == other_color {
-                    border_flags |= BORDER_FLAGS[j];
+        match style.border_style {
+            border_style @ (BorderStyle::Double | BorderStyle::Groove | BorderStyle::Ridge) => {
+                let (stripe, inner_inset) = match border_style {
+                    BorderStyle::Double => {
+                        let band_thickness = full_border / 3.0;
+                        (band_thickness, band_thickness * 2.0)
+                    }
+                    BorderStyle::Groove | BorderStyle::Ridge => {
+                        let band_thickness = full_border / 2.0;
+                        (band_thickness, band_thickness)
+                    }
+                    _ => unreachable!(),
+                };
+
+                let (outer_colors, inner_colors) = match border_style {
+                    BorderStyle::Double => (border_colors, border_colors),
+                    BorderStyle::Groove => (
+                        bevel_colors(border_colors, Bevel::Inset),
+                        bevel_colors(border_colors, Bevel::Outset),
+                    ),
+                    BorderStyle::Ridge => (
+                        bevel_colors(border_colors, Bevel::Outset),
+                        bevel_colors(border_colors, Bevel::Inset),
+                    ),
+                    _ => unreachable!(),
+                };
+
+                push_ring(
+                    layout.transform,
+                    full_size,
+                    full_radius,
+                    stripe,
+                    outer_colors,
+                );
+
+                let inner_size = full_size - inner_inset.min_inset - inner_inset.max_inset;
+                if inner_size.cmpgt(Vec2::ZERO).all() {
+                    let inner_radius = shrink_border_radius(full_radius, inner_inset, inner_size);
+                    let center_offset = 0.5 * (inner_inset.min_inset - inner_inset.max_inset);
+
+                    push_ring(
+                        layout.transform * Affine2::from_translation(center_offset),
+                        inner_size,
+                        inner_radius,
+                        stripe,
+                        inner_colors,
+                    );
                 }
             }
-            completed_flags |= border_flags;
-
-            push_quad(
-                color,
-                Rect {
-                    min: Vec2::ZERO,
-                    max: uinode.size(),
-                },
-                None,
+            _ => push_ring(
                 layout.transform,
-                layout.clip.as_ref(),
-                uinode.border_radius(),
-                uinode.border(),
-                NodeType::Border(border_flags),
-                false,
-            );
+                full_size,
+                full_radius,
+                full_border,
+                border_colors,
+            ),
         }
     }
 
@@ -1448,14 +1584,7 @@ fn push_uinode_vertices(
             inset.max_inset += image_inset;
 
             let radius = uinode.border_radius();
-            let clamped_radius = ResolvedBorderRadius {
-                top_left: (radius.top_left - inset.min_inset).clamp(Vec2::ZERO, 0.5 * size),
-                top_right: (radius.top_right - Vec2::new(inset.max_inset.x, inset.min_inset.y))
-                    .clamp(Vec2::ZERO, 0.5 * size),
-                bottom_right: (radius.bottom_right - inset.max_inset).clamp(Vec2::ZERO, 0.5 * size),
-                bottom_left: (radius.bottom_left - Vec2::new(inset.min_inset.x, inset.max_inset.y))
-                    .clamp(Vec2::ZERO, 0.5 * size),
-            };
+            let clamped_radius = shrink_border_radius(radius, inset, size);
             let mut rect = style.image_rect.unwrap_or(Rect {
                 min: Vec2::ZERO,
                 max: size,
