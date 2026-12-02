@@ -661,12 +661,7 @@ pub fn prepare_gradient(
                             Gradient::Linear(LinearGradient { angle, stops, .. }) => {
                                 let length = compute_gradient_line_length(*angle, uinode.size);
                                 (
-                                    compute_color_stops(
-                                        stops,
-                                        &context,
-                                        length,
-                                        &mut sorted_stops,
-                                    ),
+                                    compute_color_stops(stops, &context, length, &mut sorted_stops),
                                     ResolvedGradient::Linear { angle: *angle },
                                 )
                             }
@@ -679,12 +674,7 @@ pub fn prepare_gradient(
                                 let center = center.resolve(&context, uinode.size);
                                 let size = shape.resolve(&context, uinode.size, center);
                                 (
-                                    compute_color_stops(
-                                        stops,
-                                        &context,
-                                        size.x,
-                                        &mut sorted_stops,
-                                    ),
+                                    compute_color_stops(stops, &context, size.x, &mut sorted_stops),
                                     ResolvedGradient::Radial { center, size },
                                 )
                             }
