@@ -5496,14 +5496,6 @@ doc-scrape-examples = true
 hidden = true
 
 [[example]]
-name = "testbed_full_ui"
-path = "examples/testbed/full_ui.rs"
-doc-scrape-examples = true
-
-[package.metadata.example.testbed_full_ui]
-hidden = true
-
-[[example]]
 name = "testbed_text"
 path = "examples/testbed/text.rs"
 doc-scrape-examples = true
@@ -5987,3 +5979,15 @@ bevy_pbr = { path = "crates/bevy_pbr" }
 bevy_core_pipeline = { path = "crates/bevy_core_pipeline" }
 bevy_sprite_render = { path = "crates/bevy_sprite_render" }
 bevy_ui_render = { path = "crates/bevy_ui_render" }
+
+[[example]]
+name = "clipboard"
+path = "examples/ui/text/clipboard.rs"
+doc-scrape-examples = true
+required-features = ["system_clipboard", "clipboard_image"]
+
+[package.metadata.example.clipboard]
+name = "Clipboard"
+description = "Demonstrates reading and writing text and images with the system clipboard"
+category = "Usage"
+wasm = true
