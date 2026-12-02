@@ -183,12 +183,21 @@ pub fn extract_text(
     ),
     input_focus: Extract<Option<Res<InputFocus>>>,
     mut nodes_to_extract: Local<MainEntityHashSet>,
+    mut previous_focus: Local<Option<Entity>>,
 ) {
     extracted_glyph_layouts.changed.clear();
     nodes_to_extract.clear();
     nodes_to_extract.extend(changed_text_query.iter().map(MainEntity::from));
-    if input_focus.as_ref().is_some_and(DetectChanges::is_changed) {
-        nodes_to_extract.extend(text_root_query.iter().map(MainEntity::from));
+    let current_focus = input_focus
+        .as_ref()
+        .and_then(|input_focus| input_focus.get());
+    if current_focus != *previous_focus {
+        for entity in [*previous_focus, current_focus].into_iter().flatten() {
+            if text_root_query.contains(entity) {
+                nodes_to_extract.insert(entity.into());
+            }
+        }
+        *previous_focus = current_focus;
     }
     nodes_to_extract.extend(
         removed_text_query
