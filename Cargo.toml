@@ -3999,14 +3999,14 @@ wasm = true
 
 [[example]]
 name = "fuzzy_search"
-path = "examples/ui/fuzzy_search.rs"
+path = "examples/usage/fuzzy_search.rs"
 doc-scrape-examples = true
 required-features = ["bevy_feathers"]
 
 [package.metadata.example.fuzzy_search]
 name = "Fuzzy Search"
 description = "Demonstrates how to use the `bevy_fuzzy` crate to implement a fuzzy search feature."
-category = "UI (User Interface)"
+category = "Usage"
 wasm = true
 
 [[example]]
