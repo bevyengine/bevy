@@ -1047,6 +1047,35 @@ mod tests {
     }
 
     #[test]
+    fn nested_group_transforms_apply() {
+        // Non-zero viewBox origin, scaled/translated outer group, and translated/rotated inner
+        // group. In local coords the inner group is 6x4 (red top, blue bottom); rotating 90 deg
+        // makes it 4x6 (blue left, red right), and the parent scale(2) makes it 8x12.
+        let doc = svg(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="10 20 40 40">
+            <g transform="translate(15 25) scale(2)">
+                <g id="nested" transform="translate(5 3) rotate(90)">
+                    <rect x="0" y="0" width="6" height="2" fill="red"/>
+                    <rect x="0" y="2" width="6" height="2" fill="blue"/>
+                </g>
+            </g>
+        </svg>"#,
+        );
+        let image = doc
+            .to_image(SvgImageOptions {
+                selector: SvgSelector::ElementById("nested".into()),
+                size: SvgRasterSize::Intrinsic,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!((image.width(), image.height()), (8, 12));
+        assert_eq!(rgba(&image, 0, 0), BLUE);
+        assert_eq!(rgba(&image, 3, 11), BLUE);
+        assert_eq!(rgba(&image, 4, 0), RED);
+        assert_eq!(rgba(&image, 7, 11), RED);
+    }
+
+    #[test]
     fn element_sizes_follow_the_request() {
         let image = svg(TWO_SQUARES)
             .to_image(SvgImageOptions {
