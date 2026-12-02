@@ -63,7 +63,7 @@ pub struct ExtractedGlyphLayout {
     pub backgrounds: Vec<(Rect, LinearRgba)>,
     pub selections: Vec<(Rect, ResolvedBorderRadius)>,
     pub cursor: Option<Rect>,
-    pub focused: bool,
+    pub selection_color: LinearRgba,
     pub viewport_offset: Vec2,
     pub clip_to_content_box: bool,
 }
@@ -551,7 +551,7 @@ pub fn extract_text(
             backgrounds,
             selections,
             cursor,
-            focused,
+            selection_color: selection_color.to_linear(),
             viewport_offset,
             clip_to_content_box,
         };
@@ -668,14 +668,15 @@ pub(crate) fn push_text_vertices(
             (ui_meta.indices.len() as u32, initial_texture)
         };
 
-    let selection_color = if glyph_layout.focused {
-        glyph_layout.cursor_style.selection_color
-    } else {
-        glyph_layout.cursor_style.unfocused_selection_color
-    }
-    .to_linear();
     for (rect, radius) in &glyph_layout.selections {
-        push_untextured_vertices(ui_meta, transform, clip, *rect, selection_color, *radius);
+        push_untextured_vertices(
+            ui_meta,
+            transform,
+            clip,
+            *rect,
+            glyph_layout.selection_color,
+            *radius,
+        );
     }
     for (rect, color) in &glyph_layout.backgrounds {
         push_untextured_vertices(
