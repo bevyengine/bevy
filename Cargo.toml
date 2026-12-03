@@ -4932,7 +4932,7 @@ required-features = ["inspector"]
 
 [package.metadata.example.custom_inspector_panel]
 name = "Custom Inspector Panel"
-description = "Adds an app's own panel to the inspector overlay with one call"
+description = "Adds a custom panel to the inspector overlay"
 category = "Dev tools"
 wasm = false
 

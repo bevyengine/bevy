@@ -154,7 +154,7 @@ impl Plugin for InspectorObserversPlugin {
                 InspectorPanels::OBSERVERS,
                 InspectorPanel::new(
                     "Observers",
-                    InspectorPanelPlacement::Left,
+                    InspectorPanelPlacement::within(InspectorPanels::ENTITIES),
                     observer_list_body,
                 ),
             )
