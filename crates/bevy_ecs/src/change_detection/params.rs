@@ -496,9 +496,8 @@ impl<'w> ContiguousComponentTicksMut<'w> {
         }
         self.marked_all = true;
 
-        let len = self.changed.len();
-        if len != 0 {
-            self.mark_range(0..len);
+        if !self.changed.is_empty() {
+            self.mark_range((Bound::Unbounded, Bound::Unbounded));
         }
     }
 
@@ -506,27 +505,24 @@ impl<'w> ContiguousComponentTicksMut<'w> {
     #[inline]
     #[track_caller]
     fn mark_changed(&mut self, index: usize) {
-        self.mark_range_changed(index..index + 1);
+        self.mark_range_changed((Bound::Included(index), Bound::Included(index)));
     }
 
     /// Marks the rows in `range` as changed.
     #[inline]
     #[track_caller]
-    fn mark_range_changed(&mut self, range: Range<usize>) {
-        let len = self.changed.len();
-        if range.is_empty() {
-            if len == 0 {
-                // All zero rows were marked.
-                self.marked_all = true;
-            }
+    fn mark_range_changed(&mut self, range: (Bound<usize>, Bound<usize>)) {
+        let marked = self.changed[range].len();
+        // An empty range must not bump the summary tick.
+        if marked == 0 {
             return;
         }
 
-        self.mark_range(range.clone());
+        self.mark_range(range);
         // Marking every row is equivalent to `mark_all_as_changed`, so future
         // full passes can be skipped. Unlike `mark_all_as_changed`, indexed
         // access must still refresh `changed_by` on later calls.
-        if range.start == 0 && range.end == len {
+        if marked == self.changed.len() {
             self.marked_all = true;
         }
     }
@@ -537,20 +533,22 @@ impl<'w> ContiguousComponentTicksMut<'w> {
     /// `marked_all` bookkeeping.
     #[inline]
     #[track_caller]
-    fn mark_range(&mut self, range: Range<usize>) {
+    fn mark_range(&mut self, range: (Bound<usize>, Bound<usize>)) {
         let this_run = self.this_run;
-        for t in &mut self.changed[range.clone()] {
+        for t in &mut self.changed[range] {
             *t = this_run;
         }
 
-        // Note: this must not be a closure, or the recorded location is the
-        // closure body instead of this function's caller.
-        if let Some(changed_by) = self.changed_by.as_mut().into_option() {
-            let caller = Location::caller();
-            for location in &mut changed_by[range] {
-                *location = caller;
-            }
-        }
+        self.changed_by
+            .as_mut()
+            // Note: this must not be a closure, or the recorded location is the
+            // closure body instead of this function's caller.
+            .zip(MaybeLocation::caller())
+            .map(move |(changed_by, caller)| {
+                for location in &mut changed_by[range] {
+                    *location = caller;
+                }
+            });
 
         if let Some(summary_tick) = self.summary_tick {
             summary_tick.set(this_run);
@@ -1403,31 +1401,6 @@ impl<T> IndexMut<usize> for ContiguousMut<'_, T> {
     }
 }
 
-/// Resolves `index` to the half-open range of rows it covers, panicking with
-/// the same bounds checks as slice indexing.
-#[inline]
-fn index_range(index: impl RangeBounds<usize>, len: usize) -> Range<usize> {
-    let start = match index.start_bound() {
-        Bound::Included(&start) => start,
-        Bound::Excluded(&start) => start
-            .checked_add(1)
-            .expect("attempted to index slice from after maximum usize"),
-        Bound::Unbounded => 0,
-    };
-    let end = match index.end_bound() {
-        Bound::Included(&end) => end
-            .checked_add(1)
-            .expect("attempted to index slice up to maximum usize"),
-        Bound::Excluded(&end) => end,
-        Bound::Unbounded => len,
-    };
-    assert!(
-        start <= end && end <= len,
-        "range start index {start} and end index {end} out of range for slice of length {len}"
-    );
-    start..end
-}
-
 /// Forward range indexing to the underlying slice.
 ///
 /// Implementing [`Index`] for `usize` alone shadows the slice's range indexing
@@ -1456,8 +1429,8 @@ macro_rules! impl_range_index {
                 #[inline]
                 #[track_caller]
                 fn index_mut(&mut self, index: $index) -> &mut Self::Output {
-                    let range = index_range(index, self.value.len());
-                    self.ticks.mark_range_changed(range.clone());
+                    let range = (index.start_bound().cloned(), index.end_bound().cloned());
+                    self.ticks.mark_range_changed(range);
                     &mut self.value[range]
                 }
             }

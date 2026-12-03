@@ -3,6 +3,7 @@
 use bevy_ecs::batching::BatchingStrategy;
 use bevy_ecs::prelude::*;
 use bevy_ecs::query::QueryData;
+use bevy_math::ops;
 use bevy_tasks::{ComputeTaskPool, TaskPool};
 use glam::*;
 
@@ -58,7 +59,7 @@ pub struct Benchmark {
 fn step(position: &mut Vec3, health: &mut f32, enemy: Enemy, seed: f32, pace: f32) {
     let inward = -position.normalize_or_zero();
     let phase = seed + position.x * 0.001;
-    let sway = Vec3::new(-inward.y, inward.x, 0.0) * phase.sin() * enemy.sway;
+    let sway = Vec3::new(-inward.y, inward.x, 0.0) * ops::sin(phase) * enemy.sway;
     *position += (inward + sway) * enemy.speed * pace;
     if *health < enemy.max_health {
         *health = (*health + enemy.mend).min(enemy.max_health);
