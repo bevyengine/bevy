@@ -1474,7 +1474,7 @@ impl<'a> EntityCommands<'a> {
     /// as well as initialize it with a default value.
     #[track_caller]
     pub fn insert_if_new(&mut self, bundle: impl Bundle) -> &mut Self {
-        self.queue(entity_command::insert(bundle, InsertMode::Keep))
+        self.queue_silenced(entity_command::insert(bundle, InsertMode::Keep))
     }
 
     /// Adds a [`Bundle`] of components to the entity without overwriting if the
