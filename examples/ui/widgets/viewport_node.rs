@@ -27,7 +27,7 @@ fn test(
     // Spawn a UI camera
     commands.spawn(Camera3d::default());
 
-    // Set up an texture for the 3D camera to render to.
+    // Set up a texture for the 3D camera to render to.
     // The size of the texture will be based on the viewport's ui size.
     let image = Image::new_target_texture(0, 0, TextureFormat::Bgra8UnormSrgb, None);
     let image_handle = images.add(image);
