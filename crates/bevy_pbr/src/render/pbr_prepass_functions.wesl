@@ -87,17 +87,17 @@ fn prepass_sample_color_and_alpha_discard(in: VertexOutput) {
     }
 }
 
-    // Resolve the dithering pattern, so `prepass_alpha_discard` can use it as a mask.
+    // Use the dithering pattern as a per-fragment alpha cutoff.
+    var cutoff = alpha_cutoff;
     if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) ==
             pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_DITHER {
-        output_color.a = pbr_functions::dither_mask(
-            output_color.a,
+        cutoff = pbr_functions::dither_alpha_cutoff(
             in.position.xy,
             mesh[in.instance_index].instance_seed,
         );
     }
 
-    prepass_alpha_discard(flags, alpha_cutoff, output_color);
+    prepass_alpha_discard(flags, cutoff, output_color);
 }
 }
 
