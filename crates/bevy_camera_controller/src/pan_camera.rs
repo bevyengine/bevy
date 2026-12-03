@@ -13,13 +13,13 @@ use bevy_input::mouse::{AccumulatedMouseScroll, MouseScrollPixelsPerLine};
 use bevy_input::ButtonInput;
 use bevy_math::{Vec2, Vec3};
 use bevy_picking::{
-    events::{Drag, DragEnd, DragStart, Pointer},
+    events::{PointerDrag, PointerDragEnd, PointerDragStart},
     pointer::PointerButton,
 };
 use bevy_time::{Real, Time};
 use bevy_transform::components::GlobalTransform;
 use bevy_transform::prelude::Transform;
-use bevy_window::{PrimaryWindow, WindowRef};
+use bevy_window::{PrimaryWindow, Window, WindowRef};
 use core::{f32::consts::*, fmt};
 
 /// A plugin that enables 2D camera panning and zooming controls.
@@ -32,8 +32,11 @@ impl Plugin for PanCameraPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             RunFixedMainLoop,
-            run_pancamera_controller.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+            (run_pancamera_controller, run_pan_to_cursor_on_zoom)
+                .chain()
+                .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
         )
+        .add_message::<ZoomEvent>()
         .add_observer(add_window_observer)
         .add_observer(remove_window_observer);
     }
@@ -43,7 +46,7 @@ impl Plugin for PanCameraPlugin {
 ///
 /// Add this component to a [`Camera`] entity to enable keyboard and mouse controls
 /// for panning, zooming, and optional rotation. Requires the [`PanCameraPlugin`].
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct PanCamera {
     /// Enables this [`PanCamera`] when `true`.
     pub enabled: bool,
@@ -55,6 +58,8 @@ pub struct PanCamera {
     pub max_zoom: f32,
     /// Translation speed for panning movement.
     pub zoom_speed: f32,
+    /// The focal point for zooming
+    pub zoom_target: ZoomTarget,
     /// [`KeyCode`] to zoom in.
     pub key_zoom_in: Option<KeyCode>,
     /// [`KeyCode`] to zoom out.
@@ -80,12 +85,26 @@ pub struct PanCamera {
 }
 
 /// Settings for mouse panning for the [`PanCamera`] controller.
+#[derive(Clone)]
 pub struct MousePanSettings {
     /// Whether the mouse panning is enabled.
     pub enabled: bool,
     /// The mouse button to use for panning.
     pub button: PointerButton,
 }
+
+#[derive(Clone, Eq, PartialEq)]
+/// Target focal point for zooming using the [`PanCamera`] controller
+pub enum ZoomTarget {
+    /// Zoom to / from the center of the window
+    Center,
+    /// Zoom to / from the position of the cursor if the cursor is over the window
+    Cursor,
+}
+
+/// Message for communicating how much the camera's scale has changed this frame
+#[derive(Message)]
+pub struct ZoomEvent(f32);
 
 /// Provides the default values for the `PanCamera` controller.
 ///
@@ -94,6 +113,7 @@ pub struct MousePanSettings {
 /// - Min zoom: 0.1
 /// - Max zoom: 5.0
 /// - Zoom speed: 0.1
+/// - Zoom target: center
 /// - Zoom in/out key: +/-
 /// - Pan speed: 500.0
 /// - Move up/down: W/S
@@ -112,6 +132,7 @@ impl Default for PanCamera {
             min_zoom: 0.1,
             max_zoom: 5.0,
             zoom_speed: 0.1,
+            zoom_target: ZoomTarget::Center,
             key_zoom_in: Some(KeyCode::Equal),
             key_zoom_out: Some(KeyCode::Minus),
             pan_speed: 500.0,
@@ -161,6 +182,34 @@ PanCamera Controls:
 
 /// This system is typically added via the [`PanCameraPlugin`].
 ///
+/// Reads [`ZoomEvent`] messages from the [`run_pancamera_controller`] system and pans the
+/// camera so that the focus of the zoom is the cursor. Assumes that if a message is
+/// received, then the [`PanCamera`] [`ZoomTarget`] is set to Cursor.
+///
+/// **Note**: Should be scheduled to run after the [`run_pancamera_controller`] system
+fn run_pan_to_cursor_on_zoom(
+    window: Single<&Window>,
+    query: Single<(&Camera, &GlobalTransform, &mut Transform), With<PanCamera>>,
+    mut reader: MessageReader<ZoomEvent>,
+) {
+    let (camera, global, mut transform) = query.into_inner();
+
+    for ZoomEvent(delta_zoom) in reader.read() {
+        // If a ZoomEvent message is received, assume that ZoomTarget is Cursor.
+        // Translate the camera so that the pixel at the world coordinates of the cursor
+        // maintains the same viewport coordinates.
+        if let Some(cursor_pos) = window.cursor_position()
+            && let Ok(world_pos) = camera.viewport_to_world_2d(global, cursor_pos)
+        {
+            let cursor_vec = world_pos - transform.translation.truncate();
+            let delta_cursor_vec = (1. - delta_zoom) * cursor_vec;
+            transform.translation += delta_cursor_vec.extend(0.);
+        }
+    }
+}
+
+/// This system is typically added via the [`PanCameraPlugin`].
+///
 /// Reads inputs and then moves the camera entity according
 /// to the settings given in [`PanCamera`].
 ///
@@ -172,6 +221,7 @@ fn run_pancamera_controller(
     accumulated_mouse_scroll: Res<AccumulatedMouseScroll>,
     mouse_scroll_conversion: Res<MouseScrollPixelsPerLine>,
     mut query: Query<(&mut Transform, &mut PanCamera), With<Camera>>,
+    mut writer: MessageWriter<ZoomEvent>,
 ) {
     let dt = time.delta_secs();
 
@@ -185,25 +235,25 @@ fn run_pancamera_controller(
 
     // === Movement
     let mut movement = Vec2::ZERO;
-    if let Some(key) = controller.key_left {
-        if key_input.pressed(key) {
-            movement.x -= 1.0;
-        }
+    if let Some(key) = controller.key_left
+        && key_input.pressed(key)
+    {
+        movement.x -= 1.0;
     }
-    if let Some(key) = controller.key_right {
-        if key_input.pressed(key) {
-            movement.x += 1.0;
-        }
+    if let Some(key) = controller.key_right
+        && key_input.pressed(key)
+    {
+        movement.x += 1.0;
     }
-    if let Some(key) = controller.key_down {
-        if key_input.pressed(key) {
-            movement.y -= 1.0;
-        }
+    if let Some(key) = controller.key_down
+        && key_input.pressed(key)
+    {
+        movement.y -= 1.0;
     }
-    if let Some(key) = controller.key_up {
-        if key_input.pressed(key) {
-            movement.y += 1.0;
-        }
+    if let Some(key) = controller.key_up
+        && key_input.pressed(key)
+    {
+        movement.y += 1.0;
     }
 
     if movement != Vec2::ZERO {
@@ -217,30 +267,30 @@ fn run_pancamera_controller(
     }
 
     // === Rotation
-    if let Some(key) = controller.key_rotate_ccw {
-        if key_input.pressed(key) {
-            transform.rotate_z(controller.rotation_speed * dt);
-        }
+    if let Some(key) = controller.key_rotate_ccw
+        && key_input.pressed(key)
+    {
+        transform.rotate_z(controller.rotation_speed * dt);
     }
-    if let Some(key) = controller.key_rotate_cw {
-        if key_input.pressed(key) {
-            transform.rotate_z(-controller.rotation_speed * dt);
-        }
+    if let Some(key) = controller.key_rotate_cw
+        && key_input.pressed(key)
+    {
+        transform.rotate_z(-controller.rotation_speed * dt);
     }
 
     // === Zoom
     let mut zoom_amount = 0.0;
 
     // (with keys)
-    if let Some(key) = controller.key_zoom_in {
-        if key_input.pressed(key) {
-            zoom_amount -= controller.zoom_speed;
-        }
+    if let Some(key) = controller.key_zoom_in
+        && key_input.pressed(key)
+    {
+        zoom_amount -= controller.zoom_speed;
     }
-    if let Some(key) = controller.key_zoom_out {
-        if key_input.pressed(key) {
-            zoom_amount += controller.zoom_speed;
-        }
+    if let Some(key) = controller.key_zoom_out
+        && key_input.pressed(key)
+    {
+        zoom_amount += controller.zoom_speed;
     }
 
     // (with mouse wheel)
@@ -250,67 +300,111 @@ fn run_pancamera_controller(
         .y;
     zoom_amount += mouse_scroll * controller.zoom_speed;
 
+    let prev_zoom = controller.zoom_factor;
+
     controller.zoom_factor =
         (controller.zoom_factor - zoom_amount).clamp(controller.min_zoom, controller.max_zoom);
+
+    // If Zoom target is Cursor, send a message with the change in zoom so that the camera
+    // can also be panned.
+    if controller.zoom_target == ZoomTarget::Cursor {
+        writer.write(ZoomEvent(controller.zoom_factor / prev_zoom));
+    }
 
     transform.scale = Vec3::splat(controller.zoom_factor);
 }
 
-/// A component attached to window entities that holds the id of an
-/// active `handle_mouse_pan` observer. It is None if there is no
-/// such observer.
+/// A component attached to window entities that holds the id of an active `handle_mouse_pan`
+/// observer.
 #[derive(Component)]
-struct HandleMousePanObserver(Option<Entity>);
+struct HandleMousePanObserver {
+    /// The observer watching the window entity for drag events.
+    observer: Entity,
+    /// The number of drags that have started for this window entity. This is the number of drags
+    /// that must complete before the observer is removed.
+    drags_started: usize,
+}
 
 fn add_window_observer(
-    drag_start: On<Pointer<DragStart>>,
+    drag_start: On<PointerDragStart>,
     mut commands: Commands,
-    render_targets: Query<&RenderTarget, With<PanCamera>>,
-    primary_window: Single<Entity, With<PrimaryWindow>>,
+    pan_cameras: Query<&RenderTarget, With<PanCamera>>,
+    windows: Query<Has<PrimaryWindow>, With<Window>>,
+    mut handle_mouse_pan_observers: Query<&mut HandleMousePanObserver>,
 ) {
-    for render_target in render_targets.iter() {
-        if let RenderTarget::Window(window) = render_target {
-            let entity = match window {
-                WindowRef::Primary => primary_window.entity(),
-                WindowRef::Entity(entity) => *entity,
+    let Ok(is_primary) = windows.get(drag_start.entity) else {
+        // Bail out immediately if this entity isn't a window.
+        return;
+    };
+    let interested = 'interested: {
+        for render_target in pan_cameras.iter() {
+            let RenderTarget::Window(window) = render_target else {
+                continue;
             };
-            if entity == drag_start.entity {
-                let observer_id = commands
-                    .spawn(Observer::new(handle_mouse_pan).with_entity(entity))
-                    .id();
-                commands
-                    .entity(entity)
-                    .insert(HandleMousePanObserver(Some(observer_id)));
+            match window {
+                WindowRef::Primary => {
+                    if is_primary {
+                        break 'interested true;
+                    }
+                }
+                WindowRef::Entity(entity) => {
+                    if *entity == drag_start.entity {
+                        break 'interested true;
+                    }
+                }
             }
         }
+        false
+    };
+
+    if !interested {
+        // There's no PanCamera looking at this window. Don't add the observer.
+        return;
     }
+
+    if let Ok(mut existing_observer) = handle_mouse_pan_observers.get_mut(drag_start.entity) {
+        // There is already a drag observer for this window. Just track that there's an extra
+        // drag.
+        existing_observer.drags_started += 1;
+        return;
+    }
+    let observer = commands
+        .spawn(Observer::new(handle_mouse_pan).with_entity(drag_start.entity))
+        .id();
+    commands
+        .entity(drag_start.entity)
+        .insert(HandleMousePanObserver {
+            observer,
+            drags_started: 1,
+        });
 }
 
 fn remove_window_observer(
-    drag_end: On<Pointer<DragEnd>>,
+    drag_end: On<PointerDragEnd>,
     mut commands: Commands,
-    render_targets: Query<&RenderTarget, With<PanCamera>>,
     mut handle_mouse_pan_observer: Query<&mut HandleMousePanObserver>,
-    primary_window: Single<Entity, With<PrimaryWindow>>,
 ) {
-    for render_target in render_targets.iter() {
-        if let RenderTarget::Window(window) = render_target {
-            let entity = match window {
-                WindowRef::Primary => primary_window.entity(),
-                WindowRef::Entity(entity) => *entity,
-            };
-            if entity == drag_end.entity
-                && let Ok(mut observer) = handle_mouse_pan_observer.get_mut(entity)
-                && let Some(observer_entity) = observer.0.take()
-            {
-                commands.entity(observer_entity).despawn();
-            }
-        }
+    let Ok(mut handle_mouse_pan_observer) = handle_mouse_pan_observer.get_mut(drag_end.entity)
+    else {
+        // Bail out immediately if this entity doesn't have an observer we need to remove.
+        return;
+    };
+    if handle_mouse_pan_observer.drags_started != 1 {
+        // There's still a drag keeping this observer alive.
+        handle_mouse_pan_observer.drags_started -= 1;
+        return;
     }
+
+    commands
+        .entity(drag_end.entity)
+        .try_remove::<HandleMousePanObserver>();
+    commands
+        .entity(handle_mouse_pan_observer.observer)
+        .try_despawn();
 }
 
 fn handle_mouse_pan(
-    drag: On<Pointer<Drag>>,
+    drag: On<PointerDrag>,
     mut pan_cameras: Query<(&Camera, &GlobalTransform, &mut Transform, &PanCamera)>,
 ) {
     for (camera, global_transform, mut transform, pan_camera_controller) in pan_cameras.iter_mut() {

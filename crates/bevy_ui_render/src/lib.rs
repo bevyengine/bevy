@@ -85,6 +85,9 @@ use bytemuck::{Pod, Zeroable};
 use core::ops::Range;
 use std::mem;
 
+pub use blur::{
+    BlurRegion, BlurRegionCamera, BlurSetting, BlurShaderPlugin, DEFAULT_MAX_BLUR_REGIONS_COUNT,
+};
 pub use pipeline::*;
 pub use render_pass::*;
 pub use ui_material_pipeline::*;
@@ -280,6 +283,7 @@ impl Plugin for UiRenderPlugin {
                     extract_text_decorations.in_set(RenderUiSystems::ExtractTextBackgrounds),
                     extract_text_shadows.in_set(RenderUiSystems::ExtractTextShadows),
                     extract_text_sections.in_set(RenderUiSystems::ExtractText),
+                    extract_text_placeholder.in_set(RenderUiSystems::ExtractText),
                     extract_text_cursor.in_set(RenderUiSystems::ExtractCursor),
                     extract_preedit_underlines.in_set(RenderUiSystems::ExtractCursor),
                     extract_inline_images.in_set(RenderUiSystems::ExtractInlineImages),
@@ -307,6 +311,7 @@ impl Plugin for UiRenderPlugin {
         app.add_plugins(UiTextureSlicerPlugin);
         app.add_plugins(GradientPlugin);
         app.add_plugins(BoxShadowPlugin);
+        app.add_plugins(BlurShaderPlugin::<DEFAULT_MAX_BLUR_REGIONS_COUNT>);
     }
 }
 
@@ -757,6 +762,9 @@ pub fn extract_uinode_background_colors(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip invisible backgrounds
         if !inherited_visibility.get()
             || (background_color.is_fully_transparent()
@@ -952,6 +960,9 @@ pub fn extract_uinode_images(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         let visual_box = match image.visual_box {
             VisualBox::ContentBox => uinode.content_box(),
             VisualBox::PaddingBox => uinode.padding_box(),
@@ -1117,6 +1128,9 @@ pub fn extract_uinode_borders(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip invisible borders and removed nodes
         if !inherited_visibility.get() || node.is_some_and(|node| node.display == Display::None) {
             continue;
@@ -1238,7 +1252,7 @@ pub fn extract_uinode_borders(
                 .insert(
                     commands.spawn_empty().id(),
                     ExtractedUiNode {
-                        z_order: stack_index.0 as f32 + stack_z_offsets::BORDER,
+                        z_order: stack_index as f32 + stack_z_offsets::BORDER,
                         image,
                         clip: maybe_clip.cloned(),
                         transform: transform.into(),
@@ -1577,6 +1591,9 @@ pub fn extract_viewport_nodes(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip invisible images
         if !inherited_visibility.get() || uinode.is_empty() {
             continue;
@@ -1672,6 +1689,9 @@ pub fn extract_text_sections(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip if not visible or if size is set to zero (e.g. when a parent is set to `Display::None`)
         if !inherited_visibility.get() || uinode.is_empty() {
             continue;
@@ -1756,7 +1776,7 @@ pub fn extract_text_sections(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            z_order: stack_index.0 as f32 + stack_z_offsets::TEXT,
+                            z_order: stack_index as f32 + stack_z_offsets::TEXT,
                             image: atlas_info.texture,
                             clip: clip.clone(),
                             item: ExtractedUiItem::Glyphs {
@@ -1813,6 +1833,9 @@ pub fn extract_text_shadows(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip if not visible or if size is set to zero (e.g. when a parent is set to `Display::None`)
         if !inherited_visibility.get() || uinode.is_empty() {
             continue;
@@ -1859,7 +1882,7 @@ pub fn extract_text_shadows(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
                             transform: node_transform,
-                            z_order: stack_index.0 as f32 + stack_z_offsets::TEXT,
+                            z_order: stack_index as f32 + stack_z_offsets::TEXT,
                             image: atlas_info.texture,
                             clip: clip.clone(),
                             item: ExtractedUiItem::Glyphs {
@@ -1994,6 +2017,9 @@ pub fn extract_text_decorations(
         .iter()
         .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip if not visible or if size is set to zero (e.g. when a parent is set to `Display::None`)
         if !inherited_visibility.get() || uinode.is_empty() {
             continue;

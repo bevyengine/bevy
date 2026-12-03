@@ -1,13 +1,16 @@
 use crate::{
-    change_detection::{traits::*, ComponentTickCells, MaybeLocation, Tick},
+    change_detection::{traits::*, AtomicTick, ComponentTickCells, MaybeLocation, Tick},
     component::Mutable,
     ptr::PtrMut,
     resource::Resource,
 };
-use bevy_ptr::{Ptr, ThinSlicePtr, UnsafeCellDeref};
+use bevy_ptr::{Ptr, ThinSlicePtr};
 use core::{
     cell::UnsafeCell,
-    ops::{Deref, DerefMut},
+    ops::{
+        Bound, Deref, DerefMut, Index, IndexMut, Range, RangeBounds, RangeFrom, RangeFull,
+        RangeInclusive, RangeTo, RangeToInclusive,
+    },
     panic::Location,
 };
 
@@ -33,11 +36,13 @@ impl<'w> ComponentTicksRef<'w> {
     ) -> Self {
         Self {
             // SAFETY: Caller ensures there is no mutable access to the cell.
-            added: unsafe { cells.added.deref() },
+            added: unsafe { cells.added.as_ref_unchecked() },
             // SAFETY: Caller ensures there is no mutable access to the cell.
-            changed: unsafe { cells.changed.deref() },
+            changed: unsafe { cells.changed.as_ref_unchecked() },
             // SAFETY: Caller ensures there is no mutable access to the cell.
-            changed_by: unsafe { cells.changed_by.map(|changed_by| changed_by.deref()) },
+            changed_by: cells
+                .changed_by
+                .map(|changed_by| unsafe { changed_by.as_ref_unchecked() }),
             last_run,
             this_run,
         }
@@ -57,17 +62,21 @@ pub struct ContiguousComponentTicksRef<'w> {
     pub(crate) changed_by: MaybeLocation<&'w [&'static Location<'static>]>,
     pub(crate) last_run: Tick,
     pub(crate) this_run: Tick,
+    pub(crate) summary_tick: Option<&'w AtomicTick>,
 }
 
 impl<'w> ContiguousComponentTicksRef<'w> {
     /// # Safety
     /// - The caller must have permission for all given ticks to be read.
     /// - `len` must be the length of `added`, `changed` and `changed_by` (unless none) slices.
+    /// - `range` must specify an in-bounds slice of the table rows.
+    /// - `range.start` must be less than or equal to `range.end`.
     pub(crate) unsafe fn from_slice_ptrs(
         added: ThinSlicePtr<'w, UnsafeCell<Tick>>,
         changed: ThinSlicePtr<'w, UnsafeCell<Tick>>,
+        summary_tick: Option<&'w AtomicTick>,
         changed_by: MaybeLocation<ThinSlicePtr<'w, UnsafeCell<&'static Location<'static>>>>,
-        len: usize,
+        range: Range<usize>,
         this_run: Tick,
         last_run: Tick,
     ) -> Self {
@@ -75,11 +84,16 @@ impl<'w> ContiguousComponentTicksRef<'w> {
             // SAFETY:
             // - The caller ensures that `len` is the length of the slice.
             // - The caller ensures we have permission to read the data.
-            added: unsafe { added.cast().as_slice_unchecked(len) },
+            // - The caller ensures that `range` specifies an in-bounds slice of
+            //   the table rows.
+            // - The caller ensures that `range.start` is less than or equal to
+            //   `range.end`.
+            added: unsafe { added.cast().slice_unchecked(range.clone()) },
             // SAFETY: see above.
-            changed: unsafe { changed.cast().as_slice_unchecked(len) },
+            changed: unsafe { changed.cast().slice_unchecked(range.clone()) },
+            summary_tick,
             // SAFETY: see above.
-            changed_by: changed_by.map(|v| unsafe { v.cast().as_slice_unchecked(len) }),
+            changed_by: changed_by.map(|v| unsafe { v.cast().slice_unchecked(range) }),
             last_run,
             this_run,
         }
@@ -100,6 +114,7 @@ impl<'w> ContiguousComponentTicksRef<'w> {
     pub fn new(
         added: &'w [Tick],
         changed: &'w [Tick],
+        summary_tick: Option<&'w AtomicTick>,
         last_run: Tick,
         this_run: Tick,
         caller: MaybeLocation<&'w [&'static Location<'static>]>,
@@ -112,6 +127,7 @@ impl<'w> ContiguousComponentTicksRef<'w> {
         eq.then_some(Self {
             added,
             changed,
+            summary_tick,
             changed_by: caller,
             last_run,
             this_run,
@@ -141,6 +157,11 @@ impl<'w> ContiguousComponentTicksRef<'w> {
     /// Returns the tick of the current system's run.
     pub fn this_run(&self) -> Tick {
         self.this_run
+    }
+
+    /// Returns the summary tick, if any.
+    pub fn summary_tick(&self) -> Option<Tick> {
+        self.summary_tick.map(AtomicTick::get)
     }
 
     /// Returns an iterator where the i-th item corresponds to whether the i-th component was
@@ -196,6 +217,37 @@ impl<'w> ContiguousComponentTicksRef<'w> {
             .iter()
             .map(|v| v.is_newer_than(self.last_run, self.this_run))
     }
+
+    /// Narrows the range of rows that this set of ticks represents.
+    ///
+    /// If the range is out of range, this method will panic.
+    pub fn slice(self, range: Range<u32>) -> Self {
+        Self {
+            added: &self.added[(range.start as usize)..(range.end as usize)],
+            changed: &self.changed[(range.start as usize)..(range.end as usize)],
+            changed_by: self
+                .changed_by
+                .map(|changed_by| &changed_by[(range.start as usize)..(range.end as usize)]),
+            last_run: self.last_run,
+            this_run: self.this_run,
+            summary_tick: self.summary_tick,
+        }
+    }
+
+    /// Returns `Some(true)` if this component has a summary tick and any
+    /// component in this column may have been changed since the last time the
+    /// associated query ran.
+    ///
+    /// If the component has no summary tick, this method returns `None`. If
+    /// there is a summary tick, but there has been no change since the last
+    /// time the query ran, this method returns `Some(false)`.
+    pub fn summary_tick_is_changed(&self) -> Option<bool> {
+        self.summary_tick.map(|summary_tick| {
+            summary_tick
+                .get()
+                .is_newer_than(self.last_run, self.this_run)
+        })
+    }
 }
 
 /// Used by mutable query parameters (such as [`Mut`] and [`ResMut`])
@@ -206,6 +258,9 @@ pub(crate) struct ComponentTicksMut<'w> {
     pub(crate) changed_by: MaybeLocation<&'w mut &'static Location<'static>>,
     pub(crate) last_run: Tick,
     pub(crate) this_run: Tick,
+    /// A reference to the summary tick for the component, if the component is
+    /// dense and has a summary tick.
+    pub(crate) summary_tick: Option<&'w AtomicTick>,
 }
 
 impl<'w> ComponentTicksMut<'w> {
@@ -219,13 +274,16 @@ impl<'w> ComponentTicksMut<'w> {
     ) -> Self {
         Self {
             // SAFETY: Caller ensures there is no alias to the cell.
-            added: unsafe { cells.added.deref_mut() },
+            added: unsafe { cells.added.as_mut_unchecked() },
             // SAFETY: Caller ensures there is no alias to the cell.
-            changed: unsafe { cells.changed.deref_mut() },
+            changed: unsafe { cells.changed.as_mut_unchecked() },
             // SAFETY: Caller ensures there is no alias to the cell.
-            changed_by: unsafe { cells.changed_by.map(|changed_by| changed_by.deref_mut()) },
+            changed_by: cells
+                .changed_by
+                .map(|changed_by| unsafe { changed_by.as_mut_unchecked() }),
             last_run,
             this_run,
+            summary_tick: cells.summary_tick,
         }
     }
 }
@@ -254,17 +312,24 @@ pub struct ContiguousComponentTicksMut<'w> {
     pub(crate) changed_by: MaybeLocation<&'w mut [&'static Location<'static>]>,
     pub(crate) last_run: Tick,
     pub(crate) this_run: Tick,
+    pub(crate) summary_tick: Option<&'w AtomicTick>,
+    /// Whether every row was already marked as changed during this run, so that
+    /// [`Self::mark_all_as_changed`] can skip repeating its O(n) work.
+    marked_all: bool,
 }
 
 impl<'w> ContiguousComponentTicksMut<'w> {
     /// # Safety
     /// - The caller must have permission to use all given ticks to be mutated.
     /// - `len` must be the length of `added`, `changed` and `changed_by` (unless none) slices.
+    /// - `range` must specify an in-bounds slice of the table rows.
+    /// - `range.start` must be less than or equal to `range.end`.
     pub(crate) unsafe fn from_slice_ptrs(
         added: ThinSlicePtr<'w, UnsafeCell<Tick>>,
         changed: ThinSlicePtr<'w, UnsafeCell<Tick>>,
+        summary_tick: Option<&'w AtomicTick>,
         changed_by: MaybeLocation<ThinSlicePtr<'w, UnsafeCell<&'static Location<'static>>>>,
-        len: usize,
+        range: Range<usize>,
         this_run: Tick,
         last_run: Tick,
     ) -> Self {
@@ -272,13 +337,19 @@ impl<'w> ContiguousComponentTicksMut<'w> {
             // SAFETY:
             // - The caller ensures that `len` is the length of the slice.
             // - The caller ensures we have permission to mutate the data.
-            added: unsafe { added.as_mut_slice_unchecked(len) },
+            // - The caller ensures that `range` specifies an in-bounds slice of
+            //   the table rows.
+            // - The caller ensures that `range.start` is less than or equal to
+            //   `range.end`.
+            added: unsafe { added.slice_mut_unchecked(range.clone()) },
             // SAFETY: see above.
-            changed: unsafe { changed.as_mut_slice_unchecked(len) },
+            changed: unsafe { changed.slice_mut_unchecked(range.clone()) },
+            summary_tick,
             // SAFETY: see above.
-            changed_by: changed_by.map(|v| unsafe { v.as_mut_slice_unchecked(len) }),
+            changed_by: changed_by.map(|v| unsafe { v.slice_mut_unchecked(range) }),
             last_run,
             this_run,
+            marked_all: false,
         }
     }
 
@@ -297,6 +368,7 @@ impl<'w> ContiguousComponentTicksMut<'w> {
     pub fn new(
         added: &'w mut [Tick],
         changed: &'w mut [Tick],
+        summary_tick: Option<&'w AtomicTick>,
         last_run: Tick,
         this_run: Tick,
         caller: MaybeLocation<&'w mut [&'static Location<'static>]>,
@@ -310,9 +382,11 @@ impl<'w> ContiguousComponentTicksMut<'w> {
         eq.then_some(Self {
             added,
             changed,
+            summary_tick,
             changed_by: caller,
             last_run,
             this_run,
+            marked_all: false,
         })
     }
 
@@ -411,17 +485,73 @@ impl<'w> ContiguousComponentTicksMut<'w> {
     }
 
     /// Marks every tick as changed.
+    ///
+    /// Repeated calls during the same run are a no-op, so it is cheap to call
+    /// this on every mutable dereference even after rows were already marked.
+    #[inline]
+    #[track_caller]
     pub fn mark_all_as_changed(&mut self) {
+        if self.marked_all {
+            return;
+        }
+        self.marked_all = true;
+
+        if !self.changed.is_empty() {
+            self.mark_range((Bound::Unbounded, Bound::Unbounded));
+        }
+    }
+
+    /// Marks one row as changed.
+    #[inline]
+    #[track_caller]
+    fn mark_changed(&mut self, index: usize) {
+        self.mark_range_changed((Bound::Included(index), Bound::Included(index)));
+    }
+
+    /// Marks the rows in `range` as changed.
+    #[inline]
+    #[track_caller]
+    fn mark_range_changed(&mut self, range: (Bound<usize>, Bound<usize>)) {
+        let marked = self.changed[range].len();
+        // An empty range must not bump the summary tick.
+        if marked == 0 {
+            return;
+        }
+
+        self.mark_range(range);
+        // Marking every row is equivalent to `mark_all_as_changed`, so future
+        // full passes can be skipped. Unlike `mark_all_as_changed`, indexed
+        // access must still refresh `changed_by` on later calls.
+        if marked == self.changed.len() {
+            self.marked_all = true;
+        }
+    }
+
+    /// Marks `range` as changed, updating `changed_by` and the summary tick.
+    ///
+    /// `range` must be non-empty and in bounds; the caller handles the
+    /// `marked_all` bookkeeping.
+    #[inline]
+    #[track_caller]
+    fn mark_range(&mut self, range: (Bound<usize>, Bound<usize>)) {
         let this_run = self.this_run;
-
-        self.changed_by.as_mut().map(|v| {
-            for v in v.iter_mut() {
-                *v = Location::caller();
-            }
-        });
-
-        for t in self.changed.iter_mut() {
+        for t in &mut self.changed[range] {
             *t = this_run;
+        }
+
+        self.changed_by
+            .as_mut()
+            // Note: this must not be a closure, or the recorded location is the
+            // closure body instead of this function's caller.
+            .zip(MaybeLocation::caller())
+            .map(move |(changed_by, caller)| {
+                for location in &mut changed_by[range] {
+                    *location = caller;
+                }
+            });
+
+        if let Some(summary_tick) = self.summary_tick {
+            summary_tick.set(this_run);
         }
     }
 
@@ -430,9 +560,28 @@ impl<'w> ContiguousComponentTicksMut<'w> {
         ContiguousComponentTicksMut {
             added: self.added,
             changed: self.changed,
+            summary_tick: self.summary_tick,
             changed_by: self.changed_by.as_deref_mut(),
             last_run: self.last_run,
             this_run: self.this_run,
+            marked_all: self.marked_all,
+        }
+    }
+
+    /// Narrows the range of rows that this set of ticks represents.
+    ///
+    /// If the range is out of range, this method will panic.
+    pub fn slice(self, range: Range<u32>) -> Self {
+        ContiguousComponentTicksMut {
+            added: &mut self.added[(range.start as usize)..(range.end as usize)],
+            changed: &mut self.changed[(range.start as usize)..(range.end as usize)],
+            summary_tick: self.summary_tick,
+            changed_by: self
+                .changed_by
+                .map(|changed_by| &mut changed_by[(range.start as usize)..(range.end as usize)]),
+            last_run: self.last_run,
+            this_run: self.this_run,
+            marked_all: self.marked_all,
         }
     }
 }
@@ -442,6 +591,7 @@ impl<'w> From<ContiguousComponentTicksMut<'w>> for ContiguousComponentTicksRef<'
         Self {
             added: value.added,
             changed: value.changed,
+            summary_tick: value.summary_tick,
             changed_by: value.changed_by.map(|v| &*v),
             last_run: value.last_run,
             this_run: value.this_run,
@@ -789,6 +939,12 @@ impl<'w, T> ContiguousRef<'w, T> {
         self.ticks.this_run
     }
 
+    /// Returns the summary tick, if any.
+    #[inline]
+    pub fn summary_tick(&self) -> Option<Tick> {
+        self.ticks.summary_tick()
+    }
+
     /// Creates a new `ContiguousRef` using provided values or returns [`None`] if lengths of
     /// `value`, `added`, `changed` and `changed_by` do not match    
     ///
@@ -798,6 +954,9 @@ impl<'w, T> ContiguousRef<'w, T> {
     /// - `value` - The values wrapped by `ContiguousRef`.
     /// - `added` - [`Tick`]s that store the tick when the wrapped value was created.
     /// - `changed` - [`Tick`]s that store the last time the wrapped value was changed.
+    /// - `summary_tick` - A [`Tick`] that stores the most recent changed
+    ///   timestamp that was written to any component instance in the column.
+    ///   "Most recent" refers to the wall clock.
     /// - `last_run` - A [`Tick`], occurring before `this_run`, which is used
     ///   as a reference to determine whether the wrapped value is newly added or changed.
     /// - `this_run` - A [`Tick`] corresponding to the current point in time -- "now".
@@ -806,12 +965,22 @@ impl<'w, T> ContiguousRef<'w, T> {
         value: &'w [T],
         added: &'w [Tick],
         changed: &'w [Tick],
+        summary_tick: Option<&'w AtomicTick>,
         last_run: Tick,
         this_run: Tick,
         caller: MaybeLocation<&'w [&'static Location<'static>]>,
     ) -> Option<Self> {
         (value.len() == added.len())
-            .then(|| ContiguousComponentTicksRef::new(added, changed, last_run, this_run, caller))
+            .then(|| {
+                ContiguousComponentTicksRef::new(
+                    added,
+                    changed,
+                    summary_tick,
+                    last_run,
+                    this_run,
+                    caller,
+                )
+            })
             .flatten()
             .map(|ticks| Self { value, ticks })
     }
@@ -828,6 +997,16 @@ impl<'w, T> ContiguousRef<'w, T> {
     /// `ticks` and `value` come from the same [`Self::split`] call.
     pub fn from_parts(value: &'w [T], ticks: ContiguousComponentTicksRef<'w>) -> Option<Self> {
         (value.len() == ticks.changed.len()).then_some(Self { value, ticks })
+    }
+
+    /// Narrows the set of rows that this [`ContiguousRef`] represents.
+    ///
+    /// If the given `range` is out of bounds, this method will panic.
+    pub fn slice(self, range: Range<u32>) -> Self {
+        Self {
+            value: &self.value[(range.start as usize)..(range.end as usize)],
+            ticks: self.ticks.slice(range),
+        }
     }
 }
 
@@ -931,6 +1110,9 @@ impl<'w, T: ?Sized> Mut<'w, T> {
     /// - `last_changed` - A [`Tick`] that stores the last time the wrapped value was changed.
     ///   This will be updated to the value of `change_tick` if the returned smart pointer
     ///   is modified.
+    /// - `summary_tick` - A [`Tick`] that stores the most recent changed
+    ///   timestamp that was written to any component instance in the column.
+    ///   "Most recent" refers to the wall clock.
     /// - `last_run` - A [`Tick`], occurring before `this_run`, which is used
     ///   as a reference to determine whether the wrapped value is newly added or changed.
     /// - `this_run` - A [`Tick`] corresponding to the current point in time -- "now".
@@ -938,6 +1120,7 @@ impl<'w, T: ?Sized> Mut<'w, T> {
         value: &'w mut T,
         added: &'w mut Tick,
         last_changed: &'w mut Tick,
+        summary_tick: Option<&'w AtomicTick>,
         last_run: Tick,
         this_run: Tick,
         caller: MaybeLocation<&'w mut &'static Location<'static>>,
@@ -950,6 +1133,7 @@ impl<'w, T: ?Sized> Mut<'w, T> {
                 changed_by: caller,
                 last_run,
                 this_run,
+                summary_tick,
             },
         }
     }
@@ -968,7 +1152,10 @@ impl<'w, T: ?Sized> Mut<'w, T> {
 /// for [`Mut<T>`] and `&mut T`
 ///
 /// # Warning
-/// Implementations of [`DerefMut`], [`AsMut`] and [`IntoIterator`] update change ticks, which may effect performance.
+/// Implementations of [`DerefMut`], [`AsMut`] and [`IntoIterator`] update the
+/// change ticks of every row, which may affect performance. This happens at
+/// most once per system run; later dereferences are no-ops. [`IndexMut`]
+/// updates only the accessed row or range.
 pub struct ContiguousMut<'w, T> {
     pub(crate) value: &'w mut [T],
     pub(crate) ticks: ContiguousComponentTicksMut<'w>,
@@ -1039,8 +1226,10 @@ impl<'w, T> ContiguousMut<'w, T> {
 
     /// Marks all components as changed.
     ///
-    /// **Runs in O(n), where n is the amount of rows**
+    /// **Runs in O(n), where n is the amount of rows**, unless the rows were
+    /// already marked as changed during this run, in which case it is a no-op.
     #[inline]
+    #[track_caller]
     pub fn mark_all_as_changed(&mut self) {
         self.ticks.mark_all_as_changed();
     }
@@ -1054,6 +1243,9 @@ impl<'w, T> ContiguousMut<'w, T> {
     /// - `value` - The values wrapped by `ContiguousMut`.
     /// - `added` - [`Tick`]s that store the tick when the wrapped value was created.
     /// - `changed` - [`Tick`]s that store the last time the wrapped value was changed.
+    /// - `summary_tick` - A [`Tick`] that stores the most recent changed
+    ///   timestamp that was written to any component instance in the column.
+    ///   "Most recent" refers to the wall clock.
     /// - `last_run` - A [`Tick`], occurring before `this_run`, which is used
     ///   as a reference to determine whether the wrapped value is newly added or changed.
     /// - `this_run` - A [`Tick`] corresponding to the current point in time -- "now".
@@ -1062,12 +1254,22 @@ impl<'w, T> ContiguousMut<'w, T> {
         value: &'w mut [T],
         added: &'w mut [Tick],
         changed: &'w mut [Tick],
+        summary_tick: Option<&'w AtomicTick>,
         last_run: Tick,
         this_run: Tick,
         caller: MaybeLocation<&'w mut [&'static Location<'static>]>,
     ) -> Option<Self> {
         (value.len() == added.len())
-            .then(|| ContiguousComponentTicksMut::new(added, changed, last_run, this_run, caller))
+            .then(|| {
+                ContiguousComponentTicksMut::new(
+                    added,
+                    changed,
+                    summary_tick,
+                    last_run,
+                    this_run,
+                    caller,
+                )
+            })
             .flatten()
             .map(|ticks| Self { value, ticks })
     }
@@ -1096,6 +1298,7 @@ impl<'w, T> ContiguousMut<'w, T> {
     // NOTE: `ticks_since_insert` will be 0 (because `this.mark_all_as_changed` makes all changed ticks `this_run`),
     // `ticks_since_system` won't be 0, `tick` is newer if
     // `ticks_since_system` > `ticks_since_insert`, hence it will always be true.
+    #[track_caller]
     pub fn split(mut this: Self) -> (&'w mut [T], ContiguousComponentTicksMut<'w>) {
         this.mark_all_as_changed();
         (this.value, this.ticks)
@@ -1128,7 +1331,122 @@ impl<'w, T> ContiguousMut<'w, T> {
     pub fn from_parts(value: &'w mut [T], ticks: ContiguousComponentTicksMut<'w>) -> Option<Self> {
         (value.len() == ticks.changed.len()).then_some(Self { value, ticks })
     }
+
+    /// Narrows the range of rows that this [`ContiguousMut`] represents.
+    ///
+    /// If the given `range` is out of bounds, this method will panic.
+    pub fn slice(self, range: Range<u32>) -> Self {
+        Self {
+            value: &mut self.value[(range.start as usize)..(range.end as usize)],
+            ticks: self.ticks.slice(range),
+        }
+    }
+
+    /// Returns a mutable reference to the element at `index`, marking only that row as
+    /// changed, or [`None`] if out of bounds.
+    ///
+    /// Unlike the slice method reached through [`DerefMut`], this does not mark every row.
+    #[inline]
+    #[track_caller]
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        if index >= self.value.len() {
+            return None;
+        }
+        self.ticks.mark_changed(index);
+        self.value.get_mut(index)
+    }
+
+    /// Returns a mutable reference to the first element, marking only that row as changed.
+    #[inline]
+    #[track_caller]
+    pub fn first_mut(&mut self) -> Option<&mut T> {
+        self.get_mut(0)
+    }
+
+    /// Returns a mutable reference to the last element, marking only that row as changed.
+    #[inline]
+    #[track_caller]
+    pub fn last_mut(&mut self) -> Option<&mut T> {
+        self.get_mut(self.value.len().checked_sub(1)?)
+    }
+
+    /// Swaps the elements at `a` and `b`, marking only those two rows as changed.
+    ///
+    /// # Panics
+    /// Panics if `a` or `b` are out of bounds.
+    #[inline]
+    #[track_caller]
+    pub fn swap(&mut self, a: usize, b: usize) {
+        self.value.swap(a, b);
+        self.ticks.mark_changed(a);
+        self.ticks.mark_changed(b);
+    }
 }
+
+impl<T> Index<usize> for ContiguousMut<'_, T> {
+    type Output = T;
+
+    #[inline]
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.value[index]
+    }
+}
+
+impl<T> IndexMut<usize> for ContiguousMut<'_, T> {
+    #[inline]
+    #[track_caller]
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        self.ticks.mark_changed(index);
+        &mut self.value[index]
+    }
+}
+
+/// Forward range indexing to the underlying slice.
+///
+/// Implementing [`Index`] for `usize` alone shadows the slice's range indexing
+/// impls (index expressions don't consider the index type when picking the
+/// autoderef step), so every index type the slice supports is implemented here.
+/// Mutable range access marks only the rows covered by the index, like
+/// [`IndexMut`] for `usize`.
+///
+/// This mirrors the index impls that
+/// [`UniqueEntityEquivalentSlice`](crate::entity::UniqueEntityEquivalentSlice)
+/// and `UniqueEntityEquivalentVec`/`UniqueEntityEquivalentArray` provide on top
+/// of their own slice-like `Deref` targets.
+macro_rules! impl_range_index {
+    ($($index:ty),* $(,)?) => {
+        $(
+            impl<T> Index<$index> for ContiguousMut<'_, T> {
+                type Output = [T];
+
+                #[inline]
+                fn index(&self, index: $index) -> &Self::Output {
+                    &self.value[index]
+                }
+            }
+
+            impl<T> IndexMut<$index> for ContiguousMut<'_, T> {
+                #[inline]
+                #[track_caller]
+                fn index_mut(&mut self, index: $index) -> &mut Self::Output {
+                    let range = (index.start_bound().cloned(), index.end_bound().cloned());
+                    self.ticks.mark_range_changed(range);
+                    &mut self.value[range]
+                }
+            }
+        )*
+    };
+}
+
+impl_range_index!(
+    (Bound<usize>, Bound<usize>),
+    RangeFull,
+    Range<usize>,
+    RangeFrom<usize>,
+    RangeTo<usize>,
+    RangeInclusive<usize>,
+    RangeToInclusive<usize>,
+);
 
 impl<'w, T> Deref for ContiguousMut<'w, T> {
     type Target = [T];
@@ -1141,6 +1459,7 @@ impl<'w, T> Deref for ContiguousMut<'w, T> {
 
 impl<'w, T> DerefMut for ContiguousMut<'w, T> {
     #[inline]
+    #[track_caller]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.mark_all_as_changed();
         self.value
@@ -1156,6 +1475,7 @@ impl<'w, T> AsRef<[T]> for ContiguousMut<'w, T> {
 
 impl<'w, T> AsMut<[T]> for ContiguousMut<'w, T> {
     #[inline]
+    #[track_caller]
     fn as_mut(&mut self) -> &mut [T] {
         self.deref_mut()
     }
@@ -1166,6 +1486,7 @@ impl<'w, T> IntoIterator for ContiguousMut<'w, T> {
 
     type IntoIter = core::slice::IterMut<'w, T>;
 
+    #[track_caller]
     fn into_iter(mut self) -> Self::IntoIter {
         self.mark_all_as_changed();
         self.value.iter_mut()
@@ -1261,6 +1582,7 @@ impl<'w> MutUntyped<'w> {
                 changed_by: self.ticks.changed_by.as_deref_mut(),
                 last_run: self.ticks.last_run,
                 this_run: self.ticks.this_run,
+                summary_tick: self.ticks.summary_tick,
             },
         }
     }
@@ -1306,7 +1628,7 @@ impl<'w> MutUntyped<'w> {
     /// # let mut_untyped: MutUntyped = unimplemented!();
     /// # let reflect_from_ptr: bevy_reflect::ReflectFromPtr = unimplemented!();
     /// // SAFETY: from the context it is known that `ReflectFromPtr` was made for the type of the `MutUntyped`
-    /// mut_untyped.map_unchanged(|ptr| unsafe { reflect_from_ptr.as_reflect_mut(ptr) });
+    /// mut_untyped.map_unchanged(|ptr| unsafe { reflect_from_ptr.ptr_as_reflect_mut(ptr) });
     /// ```
     pub fn map_unchanged<T: ?Sized>(self, f: impl FnOnce(PtrMut<'w>) -> &'w mut T) -> Mut<'w, T> {
         Mut {
@@ -1383,6 +1705,9 @@ impl<'w> DetectChangesMut for MutUntyped<'w> {
     fn set_changed(&mut self) {
         *self.ticks.changed = self.ticks.this_run;
         self.ticks.changed_by.assign(MaybeLocation::caller());
+        if let Some(summary_tick) = self.ticks.summary_tick {
+            summary_tick.set(self.ticks.this_run);
+        }
     }
 
     #[inline]
@@ -1391,6 +1716,9 @@ impl<'w> DetectChangesMut for MutUntyped<'w> {
         *self.ticks.changed = self.ticks.this_run;
         *self.ticks.added = self.ticks.this_run;
         self.ticks.changed_by.assign(MaybeLocation::caller());
+        if let Some(summary_tick) = self.ticks.summary_tick {
+            summary_tick.set(self.ticks.this_run);
+        }
     }
 
     #[inline]
@@ -1398,6 +1726,11 @@ impl<'w> DetectChangesMut for MutUntyped<'w> {
     fn set_last_changed(&mut self, last_changed: Tick) {
         *self.ticks.changed = last_changed;
         self.ticks.changed_by.assign(MaybeLocation::caller());
+        if let Some(summary_tick) = self.ticks.summary_tick
+            && self.is_changed_after(summary_tick.get())
+        {
+            summary_tick.set(self.ticks.this_run);
+        }
     }
 
     #[inline]
@@ -1406,6 +1739,11 @@ impl<'w> DetectChangesMut for MutUntyped<'w> {
         *self.ticks.added = last_added;
         *self.ticks.changed = last_added;
         self.ticks.changed_by.assign(MaybeLocation::caller());
+        if let Some(summary_tick) = self.ticks.summary_tick
+            && self.is_changed_after(summary_tick.get())
+        {
+            summary_tick.set(self.ticks.this_run);
+        }
     }
 
     #[inline]
@@ -1429,5 +1767,184 @@ impl<'w, T> From<Mut<'w, T>> for MutUntyped<'w> {
             value: value.value.into(),
             ticks: value.ticks,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contiguous_mut_index_marks_only_the_accessed_row() {
+        let mut values = [1u32, 2, 3];
+        let mut added = [Tick::new(0); 3];
+        let mut changed = [Tick::new(0); 3];
+        let mut callers = [Location::caller(); 3];
+        let this_run = Tick::new(10);
+
+        let mut values = ContiguousMut::new(
+            &mut values,
+            &mut added,
+            &mut changed,
+            None,
+            Tick::new(0),
+            this_run,
+            MaybeLocation::new_with(|| &mut callers[..]),
+        )
+        .unwrap();
+
+        values[1] = 20;
+
+        assert_eq!(values[1], 20);
+        assert_eq!(
+            values.changed_ticks_slice(),
+            &[Tick::new(0), this_run, Tick::new(0)]
+        );
+    }
+
+    #[test]
+    fn contiguous_mut_range_index_marks_only_the_accessed_range() {
+        let mut values = [1u32, 2, 3];
+        let mut added = [Tick::new(0); 3];
+        let mut changed = [Tick::new(0); 3];
+        let mut callers = [Location::caller(); 3];
+        let this_run = Tick::new(10);
+
+        let mut values = ContiguousMut::new(
+            &mut values,
+            &mut added,
+            &mut changed,
+            None,
+            Tick::new(0),
+            this_run,
+            MaybeLocation::new_with(|| &mut callers[..]),
+        )
+        .unwrap();
+
+        values[1..].copy_from_slice(&[20, 30]);
+
+        assert_eq!(values.deref(), &[1, 20, 30]);
+        assert_eq!(
+            values.changed_ticks_slice(),
+            &[Tick::new(0), this_run, this_run]
+        );
+    }
+
+    #[test]
+    fn contiguous_mut_element_methods_mark_only_the_accessed_rows() {
+        let this_run = Tick::new(10);
+        let unchanged = Tick::new(0);
+
+        fn run(f: impl FnOnce(&mut ContiguousMut<u32>), expected: [Tick; 4], values: [u32; 4]) {
+            let mut v = [1u32, 2, 3, 4];
+            let mut added = [Tick::new(0); 4];
+            let mut changed = [Tick::new(0); 4];
+            let mut callers = [Location::caller(); 4];
+            let mut c = ContiguousMut::new(
+                &mut v,
+                &mut added,
+                &mut changed,
+                None,
+                Tick::new(0),
+                Tick::new(10),
+                MaybeLocation::new_with(|| &mut callers[..]),
+            )
+            .unwrap();
+            f(&mut c);
+            assert_eq!(c.changed_ticks_slice(), &expected);
+            assert_eq!(c.deref(), &values);
+        }
+
+        run(
+            |c| *c.get_mut(2).unwrap() = 30,
+            [unchanged, unchanged, this_run, unchanged],
+            [1, 2, 30, 4],
+        );
+        run(
+            |c| assert!(c.get_mut(4).is_none()),
+            [unchanged; 4],
+            [1, 2, 3, 4],
+        );
+        run(
+            |c| *c.first_mut().unwrap() = 10,
+            [this_run, unchanged, unchanged, unchanged],
+            [10, 2, 3, 4],
+        );
+        run(
+            |c| *c.last_mut().unwrap() = 40,
+            [unchanged, unchanged, unchanged, this_run],
+            [1, 2, 3, 40],
+        );
+        run(
+            |c| c.swap(0, 3),
+            [this_run, unchanged, unchanged, this_run],
+            [4, 2, 3, 1],
+        );
+    }
+
+    #[test]
+    fn contiguous_mut_deref_marks_every_row() {
+        let mut values = [1u32, 2, 3];
+        let mut added = [Tick::new(0); 3];
+        let mut changed = [Tick::new(0); 3];
+        let mut callers = [Location::caller(); 3];
+        let this_run = Tick::new(10);
+
+        let mut values = ContiguousMut::new(
+            &mut values,
+            &mut added,
+            &mut changed,
+            None,
+            Tick::new(0),
+            this_run,
+            MaybeLocation::new_with(|| &mut callers[..]),
+        )
+        .unwrap();
+
+        let slice = &mut *values;
+        slice[1] = 20;
+
+        assert_eq!(values.changed_ticks_slice(), &[this_run; 3]);
+    }
+
+    #[cfg(feature = "track_location")]
+    #[test]
+    fn contiguous_mut_records_caller_locations() {
+        let mut values = [1u32, 2, 3];
+        let mut added = [Tick::new(0); 3];
+        let mut changed = [Tick::new(0); 3];
+        let mut callers = [Location::caller(); 3];
+
+        let mut values = ContiguousMut::new(
+            &mut values,
+            &mut added,
+            &mut changed,
+            None,
+            Tick::new(0),
+            Tick::new(10),
+            MaybeLocation::new_with(|| &mut callers[..]),
+        )
+        .unwrap();
+
+        #[track_caller]
+        fn touch_all(values: &mut ContiguousMut<u32>) {
+            let slice = &mut values[..];
+            slice[0] = 2;
+        }
+
+        #[track_caller]
+        fn touch_one(values: &mut ContiguousMut<u32>) {
+            values[1] = 20;
+        }
+
+        let deref_line = line!() + 1;
+        touch_all(&mut values);
+        let index_line = line!() + 1;
+        touch_one(&mut values);
+
+        let callers = values.changed_by_ticks_mut().into_option().unwrap();
+        assert_eq!(callers[0].line(), deref_line);
+        assert_eq!(callers[1].line(), index_line);
+        assert_eq!(callers[2].line(), deref_line);
     }
 }

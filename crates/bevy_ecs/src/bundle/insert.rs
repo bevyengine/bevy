@@ -5,16 +5,15 @@ use core::ptr::NonNull;
 use crate::{
     archetype::{
         Archetype, ArchetypeAfterBundleInsert, ArchetypeCreated, ArchetypeId, Archetypes,
-        ComponentStatus,
+        ComponentStatus, ARCHETYPE_CREATED,
     },
     bundle::{ArchetypeMoveType, Bundle, BundleId, BundleInfo, DynamicBundle, InsertMode},
     change_detection::{MaybeLocation, Tick},
     component::{Components, StorageType},
     entity::{Entities, Entity, EntityLocation},
-    event::EntityComponentsTrigger,
-    lifecycle::{Add, Discard, Insert, ADD, DISCARD, INSERT},
+    event::{EntityComponentsTrigger, GlobalTrigger},
+    lifecycle::{AddEvent, DiscardEvent, InsertEvent, ADD, DISCARD, INSERT},
     observer::Observers,
-    query::DebugCheckedUnwrap as _,
     relationship::RelationshipHookMode,
     storage::{SparseSets, Storages, Table},
     world::{unsafe_world_cell::UnsafeWorldCell, World},
@@ -85,7 +84,7 @@ impl<'w> BundleInserter<'w> {
             archetype
                 .edges()
                 .get_archetype_after_bundle_insert_internal(bundle_id)
-                .debug_checked_unwrap()
+                .unwrap_unchecked()
                 .into()
         };
 
@@ -116,7 +115,16 @@ impl<'w> BundleInserter<'w> {
             // SAFETY:
             // - we have exclusive ownership of the world and hold no references to command queue or component data
             // - as this goes through `DeferredWorld`, our pointers will not be invalidated
-            unsafe { inserter.world.into_deferred() }.trigger(ArchetypeCreated(new_archetype_id));
+            let mut world = unsafe { inserter.world.into_deferred() };
+            // SAFETY: the ARCHETYPE_CREATED event_key corresponds to the ArchetypeCreated event's type
+            unsafe {
+                world.trigger_raw(
+                    ARCHETYPE_CREATED,
+                    &mut ArchetypeCreated(new_archetype_id),
+                    &mut GlobalTrigger,
+                    MaybeLocation::caller(),
+                );
+            }
         }
         inserter
     }
@@ -135,6 +143,7 @@ impl<'w> BundleInserter<'w> {
         archetype_after_insert: &ArchetypeAfterBundleInsert,
         world: &'a UnsafeWorldCell<'w>,
         archetype_move_type: &'a mut ArchetypeMoveType,
+        change_tick: Tick,
     ) -> (
         &'a Archetype,
         EntityLocation,
@@ -160,7 +169,7 @@ impl<'w> BundleInserter<'w> {
                     // SAFETY: the DISCARD event_key corresponds to the Discard event's type
                     deferred_world.trigger_raw(
                         DISCARD,
-                        &mut Discard { entity },
+                        &mut DiscardEvent { entity },
                         &mut EntityComponentsTrigger {
                             components: archetype_after_insert.existing(),
                             old_archetype: Some(archetype),
@@ -215,7 +224,7 @@ impl<'w> BundleInserter<'w> {
                 if let Some(swapped_entity) = result.swapped_entity {
                     let swapped_location =
                         // SAFETY: If the swap was successful, swapped_entity must be valid.
-                        unsafe { entities.get_spawned(swapped_entity).debug_checked_unwrap() };
+                        unsafe { entities.get_spawned(swapped_entity).unwrap_unchecked() };
                     // SAFETY: entity already existed, its archetype_row just changed
                     unsafe {
                         entities.update_existing_location(
@@ -256,7 +265,7 @@ impl<'w> BundleInserter<'w> {
                 if let Some(swapped_entity) = result.swapped_entity {
                     let swapped_location =
                         // SAFETY: If the swap was successful, swapped_entity must be valid.
-                        unsafe { entities.get_spawned(swapped_entity).debug_checked_unwrap() };
+                        unsafe { entities.get_spawned(swapped_entity).unwrap_unchecked() };
                     // SAFETY: Existing entity has changed archetype row
                     unsafe {
                         entities.update_existing_location(
@@ -285,6 +294,7 @@ impl<'w> BundleInserter<'w> {
                         location.table_id,
                         new_archetype.table_id(),
                         result.table_row,
+                        change_tick,
                     )
                 };
 
@@ -297,7 +307,7 @@ impl<'w> BundleInserter<'w> {
                 if let Some(swapped_entity) = move_result.swapped_entity {
                     let swapped_location =
                         // SAFETY: If the swap was successful, swapped_entity must be valid.
-                        unsafe { entities.get_spawned(swapped_entity).debug_checked_unwrap() };
+                        unsafe { entities.get_spawned(swapped_entity).unwrap_unchecked() };
 
                     // SAFETY: Existing entity has changed archetype row
                     unsafe {
@@ -381,6 +391,7 @@ impl<'w> BundleInserter<'w> {
                     archetype_after_insert,
                     &self.world,
                     &mut self.archetype_move_type,
+                    self.change_tick,
                 )
             };
 
@@ -454,7 +465,7 @@ impl<'w> BundleInserter<'w> {
                 // SAFETY: the ADD event_key corresponds to the Add event's type
                 deferred_world.trigger_raw(
                     ADD,
-                    &mut Add { entity },
+                    &mut AddEvent { entity },
                     &mut EntityComponentsTrigger {
                         components: archetype_after_insert.added(),
                         old_archetype: Some(old_archetype),
@@ -477,7 +488,7 @@ impl<'w> BundleInserter<'w> {
                         // SAFETY: the INSERT event_key corresponds to the Insert event's type
                         deferred_world.trigger_raw(
                             INSERT,
-                            &mut Insert { entity },
+                            &mut InsertEvent { entity },
                             &mut EntityComponentsTrigger {
                                 components: archetype_after_insert.inserted(),
                                 old_archetype: Some(old_archetype),
@@ -501,7 +512,7 @@ impl<'w> BundleInserter<'w> {
                         // SAFETY: the INSERT event_key corresponds to the Insert event's type
                         deferred_world.trigger_raw(
                             INSERT,
-                            &mut Insert { entity },
+                            &mut InsertEvent { entity },
                             &mut EntityComponentsTrigger {
                                 components: archetype_after_insert.added(),
                                 old_archetype: Some(old_archetype),

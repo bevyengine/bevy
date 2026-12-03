@@ -403,18 +403,19 @@
 //! and the value is the serialized data.
 //! The `TypedReflectSerializer` will simply output the serialized data.
 //!
-//! The `ReflectDeserializer` can be used to deserialize this map and return a `Box<dyn Reflect>`,
-//! where the underlying type will be a dynamic type representing some concrete type (except for opaque types).
-//!
-//! Again, it's important to remember that dynamic types may need to be converted to their concrete counterparts
-//! in order to be used in certain cases.
-//! This can be achieved using [`FromReflect`].
+//! The `ReflectDeserializer` can be used to deserialize this map and return a `Box<dyn PartialReflect>`.
+//! Unless the type registers its own deserialization (such as [`ReflectDeserialize`]),
+//! the data is first deserialized into a dynamic type representing the concrete type.
+//! If the type registers [`ReflectFromReflect`], the deserializer then tries to convert
+//! this dynamic value into the concrete type.
+//! If it doesn't, or the conversion fails, the dynamic value is returned and may need to be
+//! converted manually (for example, using [`PartialReflect::apply`]).
 //!
 //! ```
 //! # use serde::de::DeserializeSeed;
 //! # use bevy_reflect::{
 //! #     serde::{ReflectSerializer, ReflectDeserializer},
-//! #     Reflect, PartialReflect, FromReflect, TypeRegistry
+//! #     Reflect, PartialReflect, TypeRegistry
 //! # };
 //! #[derive(Reflect, PartialEq, Debug)]
 //! struct MyStruct {
@@ -439,10 +440,7 @@
 //!   &mut ron::Deserializer::from_str(&serialized_value).unwrap()
 //! ).unwrap();
 //!
-//! // Convert
-//! let converted_value = <MyStruct as FromReflect>::from_reflect(&*deserialized_value).unwrap();
-//!
-//! assert_eq!(original_value, converted_value);
+//! assert_eq!(original_value, deserialized_value.try_take::<MyStruct>().unwrap());
 //! ```
 //!
 //! # Limitations
@@ -620,6 +618,8 @@ mod type_registry;
 
 mod impls {
     mod alloc;
+    #[cfg(feature = "annotations")]
+    mod annotations;
     mod bevy_platform;
     mod core;
     mod foldhash;
@@ -645,6 +645,8 @@ mod impls {
     mod wgpu_types;
 }
 
+#[cfg(feature = "annotations")]
+pub use bevy_annotations as annotations;
 pub mod attributes;
 pub mod convert;
 pub mod enums;
@@ -3623,6 +3625,52 @@ bevy_reflect::tests::Test {
         assert_eq!("Hello", data.0.value);
         data.apply(&patch);
         assert_eq!("Goodbye", data.0.value);
+    }
+
+    #[test]
+    fn from_reflect_uses_remote_conversion() {
+        #[derive(Reflect)]
+        struct BadWrapper(u8);
+
+        impl ReflectRemote for BadWrapper {
+            type Remote = bool;
+
+            fn as_remote(&self) -> &Self::Remote {
+                panic!("not used by this test")
+            }
+
+            fn as_remote_mut(&mut self) -> &mut Self::Remote {
+                panic!("not used by this test")
+            }
+
+            fn into_remote(self) -> Self::Remote {
+                false
+            }
+
+            fn as_wrapper(_: &Self::Remote) -> &Self {
+                panic!("not used by this test")
+            }
+
+            fn as_wrapper_mut(_: &mut Self::Remote) -> &mut Self {
+                panic!("not used by this test")
+            }
+
+            fn into_wrapper(_: Self::Remote) -> Self {
+                panic!("not used by this test")
+            }
+        }
+
+        #[derive(Reflect)]
+        struct Container {
+            #[reflect(remote = BadWrapper)]
+            value: bool,
+        }
+
+        let mut reflected = DynamicStruct::default();
+        reflected.insert("value", BadWrapper(2));
+
+        let container = Container::from_reflect(&reflected).unwrap();
+        assert!(!container.value);
     }
 
     #[test]

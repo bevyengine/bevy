@@ -12,8 +12,11 @@ use bevy_ecs::{
 };
 use bevy_input::keyboard::{KeyCode, KeyboardInput};
 use bevy_input::ButtonState;
-use bevy_input_focus::FocusedInput;
-use bevy_picking::events::{Cancel, Click, DragEnd, Pointer, Press, Release};
+use bevy_input_focus::{Focusable, FocusedInput};
+use bevy_picking::{
+    events::{PointerCancel, PointerClick, PointerDragEnd, PointerPress, PointerRelease},
+    pointer::PointerButton,
+};
 use bevy_reflect::Reflect;
 use bevy_ui::{InteractionDisabled, Pressed};
 
@@ -23,7 +26,7 @@ use crate::Activate;
 /// indicate whether the button is currently being pressed by the user. It emits an [`Activate`]
 /// event when the button is un-pressed.
 #[derive(Component, Default, Debug, Clone)]
-#[require(AccessibilityNode(accesskit::Node::new(Role::Button)))]
+#[require(AccessibilityNode(accesskit::Node::new(Role::Button)), Focusable)]
 #[derive(Reflect)]
 #[reflect(Component)]
 pub struct Button;
@@ -45,7 +48,9 @@ fn button_on_key_event(
         let input_event = &event.input;
         if !input_event.repeat
             && input_event.state == ButtonState::Pressed
-            && (input_event.key_code == KeyCode::Enter || input_event.key_code == KeyCode::Space)
+            && (input_event.key_code == KeyCode::Enter
+                || input_event.key_code == KeyCode::NumpadEnter
+                || input_event.key_code == KeyCode::Space)
         {
             event.propagate(false);
             commands.trigger(Activate {
@@ -56,13 +61,16 @@ fn button_on_key_event(
 }
 
 fn button_on_pointer_click(
-    mut click: On<Pointer<Click>>,
+    mut click: On<PointerClick>,
     mut q_state: Query<
         (Has<Pressed>, Has<InteractionDisabled>, Has<ActivateOnPress>),
         With<Button>,
     >,
     mut commands: Commands,
 ) {
+    if click.button != PointerButton::Primary {
+        return;
+    }
     if let Ok((pressed, disabled, activate_on_press)) = q_state.get_mut(click.entity) {
         click.propagate(false);
         if pressed && !disabled && !activate_on_press {
@@ -74,7 +82,7 @@ fn button_on_pointer_click(
 }
 
 fn button_on_pointer_down(
-    mut press: On<Pointer<Press>>,
+    mut press: On<PointerPress>,
     mut q_state: Query<
         (
             Entity,
@@ -86,6 +94,9 @@ fn button_on_pointer_down(
     >,
     mut commands: Commands,
 ) {
+    if press.button != PointerButton::Primary {
+        return;
+    }
     if let Ok((button, disabled, pressed, activate_on_press)) = q_state.get_mut(press.entity) {
         press.propagate(false);
         if !disabled && !pressed {
@@ -98,10 +109,13 @@ fn button_on_pointer_down(
 }
 
 fn button_on_pointer_up(
-    mut release: On<Pointer<Release>>,
+    mut release: On<PointerRelease>,
     mut q_state: Query<(Entity, Has<InteractionDisabled>, Has<Pressed>), With<Button>>,
     mut commands: Commands,
 ) {
+    if release.button != PointerButton::Primary {
+        return;
+    }
     if let Ok((button, disabled, pressed)) = q_state.get_mut(release.entity) {
         release.propagate(false);
         if !disabled && pressed {
@@ -111,7 +125,7 @@ fn button_on_pointer_up(
 }
 
 fn button_on_pointer_drag_end(
-    mut drag_end: On<Pointer<DragEnd>>,
+    mut drag_end: On<PointerDragEnd>,
     mut q_state: Query<(Entity, Has<InteractionDisabled>, Has<Pressed>), With<Button>>,
     mut commands: Commands,
 ) {
@@ -124,7 +138,7 @@ fn button_on_pointer_drag_end(
 }
 
 fn button_on_pointer_cancel(
-    mut cancel: On<Pointer<Cancel>>,
+    mut cancel: On<PointerCancel>,
     mut q_state: Query<(Entity, Has<InteractionDisabled>, Has<Pressed>), With<Button>>,
     mut commands: Commands,
 ) {

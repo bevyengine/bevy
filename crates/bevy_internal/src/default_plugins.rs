@@ -91,10 +91,12 @@ plugin_group! {
         bevy_state::app:::StatesPlugin,
         #[cfg(feature = "bevy_ci_testing")]
         bevy_dev_tools::ci_testing:::CiTestingPlugin,
-        #[custom(cfg(all(feature = "bevy_dev_tools", feature = "bevy_pbr")))]
+        #[custom(cfg(all(feature = "render_dev_tools", feature = "bevy_pbr")))]
         bevy_dev_tools::render_debug:::RenderDebugOverlayPlugin,
         #[cfg(feature = "hotpatching")]
         bevy_app::hotpatch:::HotPatchPlugin,
+        #[cfg(feature = "inspector")]
+        bevy_inspector::overlay:::InspectorOverlayPlugin,
         #[plugin_group]
         #[cfg(feature = "bevy_ui_widgets")]
         bevy_ui_widgets:::UiWidgetsPlugins,
@@ -127,7 +129,7 @@ impl Plugin for IgnoreAmbiguitiesPlugin {
     )]
     fn build(&self, app: &mut bevy_app::App) {
         #[cfg(all(feature = "bevy_ui_widgets", feature = "bevy_sprite"))]
-        if app.is_plugin_added::<bevy_ui_widgets::EditableTextInputPlugin>()
+        if app.is_plugin_added::<bevy_ui_widgets::TextInputPlugin>()
             && app.is_plugin_added::<bevy_sprite::SpritePlugin>()
         {
             // update_ime_position reads Window to reposition the IME cursor, while
@@ -147,12 +149,12 @@ impl Plugin for IgnoreAmbiguitiesPlugin {
             app.ignore_ambiguity(
                 bevy_app::PostUpdate,
                 bevy_animation::advance_animations,
-                bevy_ui::ui_layout_system,
+                bevy_ui::UiSystems::Layout,
             );
             app.ignore_ambiguity(
                 bevy_app::PostUpdate,
                 bevy_animation::animate_targets,
-                bevy_ui::ui_layout_system,
+                bevy_ui::UiSystems::Layout,
             );
         }
     }

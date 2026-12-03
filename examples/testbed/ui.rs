@@ -33,6 +33,10 @@ fn main() {
         }),
         ..Default::default()
     }))
+    .add_plugins((
+        UiMaterialPlugin::<node_material::DefaultUiMaterial>::default(),
+        UiMaterialPlugin::<node_material::CustomUiMaterial>::default(),
+    ))
     .add_systems(OnEnter(Scene::Image), image::setup)
     .add_systems(OnEnter(Scene::ImageMeasure), image_measure::setup)
     .add_systems(OnEnter(Scene::Text), text::setup)
@@ -53,9 +57,39 @@ fn main() {
     .add_systems(OnEnter(Scene::RadialGradient), radial_gradient::setup)
     .add_systems(OnEnter(Scene::Transformations), transformations::setup)
     .add_systems(OnEnter(Scene::ViewportCoords), viewport_coords::setup)
+    .add_systems(OnEnter(Scene::ViewportNode), viewport_node::setup)
     .add_systems(OnEnter(Scene::OuterColor), outer_color::setup)
     .add_systems(OnEnter(Scene::BoxedContent), boxed_content::setup)
     .add_systems(OnEnter(Scene::EditableText), editable_text::setup)
+    .add_systems(OnEnter(Scene::NodeMaterial), node_material::setup)
+    .add_systems(OnEnter(Scene::Block), block::setup)
+    .add_systems(OnEnter(Scene::InlineImage), inline_image::scene.spawn())
+    .add_systems(OnEnter(Scene::Calc), calc::scene.spawn())
+    .add_systems(OnEnter(Scene::ValKeywords), val_keywords::setup)
+    .add_systems(
+        OnEnter(Scene::FontRelativeUnits),
+        font_relative_units::setup,
+    )
+    .add_systems(OnEnter(Scene::ChangeDetection), change_detection::setup)
+    .add_systems(
+        Update,
+        change_detection::update.run_if(in_state(Scene::ChangeDetection)),
+    )
+    .add_systems(
+        OnEnter(Scene::UiScale70),
+        ui_scale::setup(Scene::UiScale70, 0.7),
+    )
+    .add_systems(OnExit(Scene::UiScale70), ui_scale::reset)
+    .add_systems(
+        OnEnter(Scene::UiScale100),
+        ui_scale::setup(Scene::UiScale100, 1.0),
+    )
+    .add_systems(OnExit(Scene::UiScale100), ui_scale::reset)
+    .add_systems(
+        OnEnter(Scene::UiScale125),
+        ui_scale::setup(Scene::UiScale125, 1.25),
+    )
+    .add_systems(OnExit(Scene::UiScale125), ui_scale::reset)
     .add_systems(Update, switch_scene);
 
     match args.scene {
@@ -76,7 +110,6 @@ fn main() {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, States, Default)]
-#[states(scoped_entities)]
 enum Scene {
     #[default]
     Image,
@@ -98,9 +131,20 @@ enum Scene {
     #[cfg(feature = "bevy_ui_debug")]
     DebugOutlines,
     ViewportCoords,
+    ViewportNode,
     OuterColor,
     BoxedContent,
     EditableText,
+    NodeMaterial,
+    FontRelativeUnits,
+    ChangeDetection,
+    Block,
+    InlineImage,
+    Calc,
+    ValKeywords,
+    UiScale70,
+    UiScale100,
+    UiScale125,
 }
 
 impl Scene {
@@ -124,9 +168,20 @@ impl Scene {
         #[cfg(feature = "bevy_ui_debug")]
         Scene::DebugOutlines,
         Scene::ViewportCoords,
+        Scene::ViewportNode,
         Scene::OuterColor,
         Scene::BoxedContent,
         Scene::EditableText,
+        Scene::NodeMaterial,
+        Scene::FontRelativeUnits,
+        Scene::ChangeDetection,
+        Scene::Block,
+        Scene::InlineImage,
+        Scene::Calc,
+        Scene::ValKeywords,
+        Scene::UiScale70,
+        Scene::UiScale100,
+        Scene::UiScale125,
     ];
 }
 
@@ -1283,11 +1338,23 @@ mod elliptical_border_radius {
                         width: px(200),
                         height: px(100),
                         border: UiRect::all(px(8)),
-                        border_radius: BorderRadius::elliptical(
-                            Val2::new(px(90), px(24)),
-                            Val2::new(px(18), px(70)),
-                            Val2::new(px(110), px(32)),
-                            Val2::new(px(28), px(58)),
+                        border_radius: BorderRadius::new(
+                            CornerRadius {
+                                x: px(90),
+                                y: px(24),
+                            },
+                            CornerRadius {
+                                x: px(18),
+                                y: px(70),
+                            },
+                            CornerRadius {
+                                x: px(110),
+                                y: px(32),
+                            },
+                            CornerRadius {
+                                x: px(28),
+                                y: px(58),
+                            },
                         ),
                         ..default()
                     },
@@ -1324,11 +1391,23 @@ mod elliptical_border_radius {
                             top: px(24),
                             bottom: px(8),
                         },
-                        border_radius: BorderRadius::elliptical(
-                            Val2::new(percent(65), percent(20)),
-                            Val2::new(percent(20), percent(65)),
-                            Val2::new(percent(65), percent(20)),
-                            Val2::new(percent(20), percent(65)),
+                        border_radius: BorderRadius::new(
+                            CornerRadius {
+                                x: percent(65),
+                                y: percent(20),
+                            },
+                            CornerRadius {
+                                x: percent(20),
+                                y: percent(65),
+                            },
+                            CornerRadius {
+                                x: percent(65),
+                                y: percent(20),
+                            },
+                            CornerRadius {
+                                x: percent(20),
+                                y: percent(65),
+                            },
                         ),
                         ..default()
                     },
@@ -1350,11 +1429,23 @@ mod elliptical_border_radius {
                         width: px(210),
                         height: px(75),
                         border: UiRect::axes(px(12), px(4)),
-                        border_radius: BorderRadius::elliptical(
-                            Val2::new(px(140), px(18)),
-                            Val2::new(px(140), px(18)),
-                            Val2::new(px(42), px(54)),
-                            Val2::new(px(42), px(54)),
+                        border_radius: BorderRadius::new(
+                            CornerRadius {
+                                x: px(140),
+                                y: px(18),
+                            },
+                            CornerRadius {
+                                x: px(140),
+                                y: px(18),
+                            },
+                            CornerRadius {
+                                x: px(42),
+                                y: px(54),
+                            },
+                            CornerRadius {
+                                x: px(42),
+                                y: px(54),
+                            },
                         ),
                         ..default()
                     },
@@ -1375,11 +1466,23 @@ mod elliptical_border_radius {
                         width: px(160),
                         height: px(120),
                         border: UiRect::axes(px(20), px(20)),
-                        border_radius: BorderRadius::elliptical(
-                            Val2::new(px(50), px(10)),
-                            Val2::new(px(50), px(10)),
-                            Val2::new(px(50), px(10)),
-                            Val2::new(px(50), px(10)),
+                        border_radius: BorderRadius::new(
+                            CornerRadius {
+                                x: px(50),
+                                y: px(10),
+                            },
+                            CornerRadius {
+                                x: px(50),
+                                y: px(10),
+                            },
+                            CornerRadius {
+                                x: px(50),
+                                y: px(10),
+                            },
+                            CornerRadius {
+                                x: px(50),
+                                y: px(10),
+                            },
                         ),
                         ..default()
                     },
@@ -1401,7 +1504,7 @@ mod elliptical_border_radius {
                         width: px(160),
                         height: px(120),
                         border: UiRect::axes(px(20), px(20)),
-                        border_radius: BorderRadius::all(px(30)),
+                        border_radius: BorderRadius::all(px(1000)),
                         ..default()
                     },
                     BackgroundColor(RED.into()),
@@ -1422,11 +1525,55 @@ mod elliptical_border_radius {
                         width: px(160),
                         height: px(120),
                         border: UiRect::axes(px(20), px(20)),
-                        border_radius: BorderRadius::elliptical(
-                            Val2::new(px(25), px(20)),
-                            Val2::new(px(20), px(25)),
-                            Val2::new(px(20), px(25)),
-                            Val2::new(px(20), px(25)),
+                        border_radius: BorderRadius {
+                            top_left: CornerRadius {
+                                x: px(1000),
+                                y: auto(),
+                            },
+                            top_right: CornerRadius {
+                                x: auto(),
+                                y: px(1000),
+                            },
+                            bottom_right: CornerRadius::circular(px(1000)),
+                            bottom_left: CornerRadius::circular(px(1000)),
+                        },
+                        ..default()
+                    },
+                    BackgroundColor(RED.into()),
+                    BorderColor::all(WHITE),
+                    Outline {
+                        width: px(3),
+                        offset: px(5),
+                        color: SKY_BLUE.into(),
+                    },
+                    BoxShadow::from(ShadowStyle {
+                        blur_radius: px(5),
+                        ..default()
+                    }),
+                ));
+
+                builder.spawn((
+                    Node {
+                        width: px(160),
+                        height: px(120),
+                        border: UiRect::axes(px(20), px(20)),
+                        border_radius: BorderRadius::new(
+                            CornerRadius {
+                                x: px(25),
+                                y: px(20),
+                            },
+                            CornerRadius {
+                                x: px(20),
+                                y: px(25),
+                            },
+                            CornerRadius {
+                                x: px(20),
+                                y: px(25),
+                            },
+                            CornerRadius {
+                                x: px(20),
+                                y: px(25),
+                            },
                         ),
                         ..default()
                     },
@@ -1449,11 +1596,23 @@ mod elliptical_border_radius {
                         width: px(160),
                         height: px(120),
                         border: UiRect::axes(px(10), px(10)),
-                        border_radius: BorderRadius::elliptical(
-                            Val2::new(px(40), px(30)),
-                            Val2::new(px(40), px(30)),
-                            Val2::new(px(40), px(30)),
-                            Val2::new(px(40), px(30)),
+                        border_radius: BorderRadius::new(
+                            CornerRadius {
+                                x: px(40),
+                                y: px(30),
+                            },
+                            CornerRadius {
+                                x: px(40),
+                                y: px(30),
+                            },
+                            CornerRadius {
+                                x: px(40),
+                                y: px(30),
+                            },
+                            CornerRadius {
+                                x: px(40),
+                                y: px(30),
+                            },
                         ),
                         ..default()
                     },
@@ -1475,11 +1634,23 @@ mod elliptical_border_radius {
                         width: px(160),
                         height: px(80),
                         border: UiRect::axes(px(10), px(10)),
-                        border_radius: BorderRadius::elliptical(
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
+                        border_radius: BorderRadius::new(
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
                         ),
                         ..default()
                     },
@@ -1502,11 +1673,23 @@ mod elliptical_border_radius {
                         width: px(80),
                         height: px(160),
                         border: UiRect::axes(px(10), px(10)),
-                        border_radius: BorderRadius::elliptical(
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
+                        border_radius: BorderRadius::new(
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
                         ),
                         ..default()
                     },
@@ -1529,11 +1712,23 @@ mod elliptical_border_radius {
                         width: px(160),
                         height: px(80),
                         border: UiRect::axes(px(20), px(10)),
-                        border_radius: BorderRadius::elliptical(
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
+                        border_radius: BorderRadius::new(
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
                         ),
                         ..default()
                     },
@@ -1556,11 +1751,23 @@ mod elliptical_border_radius {
                         width: px(80),
                         height: px(160),
                         border: UiRect::all(px(10)).with_right(px(25)),
-                        border_radius: BorderRadius::elliptical(
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
+                        border_radius: BorderRadius::new(
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
                         ),
                         ..default()
                     },
@@ -1582,11 +1789,23 @@ mod elliptical_border_radius {
                         width: px(160),
                         height: px(80),
                         border: UiRect::all(px(5)),
-                        border_radius: BorderRadius::elliptical(
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(percent(50), percent(50)),
-                            Val2::new(px(20), px(20)),
+                        border_radius: BorderRadius::new(
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: percent(50),
+                                y: percent(50),
+                            },
+                            CornerRadius {
+                                x: px(20),
+                                y: px(20),
+                            },
                         ),
                         ..default()
                     },
@@ -1633,7 +1852,7 @@ mod box_shadow {
                         Vec2::ZERO,
                         10.,
                         0.,
-                        BorderRadius::bottom_right(Val2::all(px(10))),
+                        BorderRadius::bottom_right(px(10)),
                     ),
                     (Vec2::new(200., 50.), Vec2::ZERO, 10., 0., BorderRadius::MAX),
                     (
@@ -1648,7 +1867,7 @@ mod box_shadow {
                         Vec2::splat(20.),
                         10.,
                         10.,
-                        BorderRadius::bottom_right(Val2::all(px(10))),
+                        BorderRadius::bottom_right(px(10)),
                     ),
                     (
                         Vec2::splat(100.),
@@ -2213,7 +2432,7 @@ mod transformations {
                                 Node {
                                     width: px(100),
                                     height: px(100),
-                                    border_radius: BorderRadius::bottom_right(Val2::all(px(25.))),
+                                    border_radius: BorderRadius::bottom_right(px(25.)),
                                     ..default()
                                 },
                                 BackgroundColor(background.into()),
@@ -2224,7 +2443,7 @@ mod transformations {
                                 Node {
                                     width: px(100),
                                     height: px(100),
-                                    border_radius: BorderRadius::bottom_right(Val2::all(px(25.))),
+                                    border_radius: BorderRadius::bottom_right(px(25.)),
                                     ..default()
                                 },
                                 BackgroundColor(background.into()),
@@ -2573,11 +2792,71 @@ mod viewport_coords {
     }
 }
 
+mod viewport_node {
+    use bevy::{
+        camera::RenderTarget, prelude::*, render::render_resource::TextureFormat,
+        ui::widget::ViewportNode,
+    };
+
+    pub fn setup(
+        mut commands: Commands,
+        mut images: ResMut<Assets<Image>>,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut materials: ResMut<Assets<StandardMaterial>>,
+    ) {
+        commands.spawn((
+            Camera3d::default(),
+            DespawnOnExit(super::Scene::ViewportNode),
+        ));
+
+        let image = Image::new_target_texture(0, 0, TextureFormat::Bgra8UnormSrgb, None);
+        let image_handle = images.add(image);
+
+        let camera = commands
+            .spawn((
+                Camera3d::default(),
+                Camera {
+                    order: -1,
+                    ..default()
+                },
+                RenderTarget::Image(image_handle.into()),
+                DespawnOnExit(super::Scene::ViewportNode),
+            ))
+            .id();
+
+        commands.spawn((
+            Mesh3d(meshes.add(Cuboid::new(5.0, 5.0, 5.0))),
+            MeshMaterial3d(materials.add(Color::WHITE)),
+            Transform {
+                translation: Vec3::new(0.0, 0.0, -10.0),
+                rotation: Quat::from_euler(EulerRot::XYZ, 0.4, 0.7, 0.1),
+                ..default()
+            },
+            DespawnOnExit(super::Scene::ViewportNode),
+        ));
+
+        commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(50),
+                left: px(50),
+                width: px(200),
+                height: px(200),
+                border: UiRect::all(px(5)),
+                ..default()
+            },
+            BorderColor::all(Color::WHITE),
+            ViewportNode::new(camera),
+            DespawnOnExit(super::Scene::ViewportNode),
+        ));
+    }
+}
+
 mod outer_color {
     use bevy::prelude::*;
 
     pub fn setup(mut commands: Commands) {
-        let radius = Val2::all(percent(33.));
+        let radius = CornerRadius::from(percent(33.));
         let width = px(10.);
 
         commands.spawn((Camera2d, DespawnOnExit(super::Scene::OuterColor)));
@@ -2813,6 +3092,7 @@ mod editable_text {
     use bevy::text::EditableText;
     use bevy::text::TextCursorStyle;
     use bevy::text::TextEdit;
+    use bevy::ui_widgets::TextInput;
 
     const DUMMY_TEXT: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten";
     const LOREM_TEXT: &str = concat!(
@@ -2821,14 +3101,14 @@ mod editable_text {
         "Cum sociis natoque penatibus et magnis dis parturient montes, nascetur reprehenderit mus. ",
         "Donec quam felis, ultricies nec, pellentesque eu, pretium quis, sem. ",
         "Nulla consequat massa quis enim. Donec pede justo, fringilla vel, aliquet nec, vulputate eget, arcu. ",
-        "In enim justo, rhoncus ut, imperdiet a, venenatis vitae, justo. ", 
-        "Nullam dictum felis eu pede mollis pretium. Integer tincidunt. ", 
+        "In enim justo, rhoncus ut, imperdiet a, venenatis vitae, justo. ",
+        "Nullam dictum felis eu pede mollis pretium. Integer tincidunt. ",
         "Cras dapibus. Vivamus elementum semper nisi. Aenean vulputate eleifend tellus. ",
         "Aenean leo ligula, porttitor eu, consequat vitae, eleifend ac, enim. ",
         "Aliquam lorem ante, dapibus in, viverra quis, feugiat a, tellus. ",
         "Phasellus viverra nulla ut metus officia laoreet. Quisque rutrum. ",
-        "Aenean imperdiet. Etiam ultricies nisi vel augue. Curabitur ullamcorper ultricies nisi.", 
-        " Qui eget dui. Etiam rhoncus. Maecenas tempus, tellus eget condimentum rhoncus, ", 
+        "Aenean imperdiet. Etiam ultricies nisi vel augue. Curabitur ullamcorper ultricies nisi.",
+        " Qui eget dui. Etiam rhoncus. Maecenas tempus, tellus eget condimentum rhoncus, ",
         "sem quam semper libero, sit amet adipiscing sem neque sed ipsum. ",
         "Qui quam nunc, blandit vel, luctus pulvinar, hendrerit id, lorem. ",
         "Maecenas nec odio et ante tincidunt tempus. Donec vitae sapien ut libero venenatis faucibus. ",
@@ -2861,6 +3141,7 @@ mod editable_text {
                     children![
                         Text::new("Single line"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![TextEdit::Insert(
                                     "Single line EditableText".into(),
@@ -2898,6 +3179,7 @@ mod editable_text {
                         ),
                         Text::new("Insert end"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![TextEdit::Insert(LOREM_TEXT.into())],
                                 ..default()
@@ -2917,6 +3199,7 @@ mod editable_text {
                         ),
                         Text::new("Select line start"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![
                                     TextEdit::Insert(LOREM_TEXT.into()),
@@ -2948,6 +3231,7 @@ mod editable_text {
                     children![
                         Text::new("Wrapped start"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![
                                     TextEdit::Insert(LOREM_TEXT.into()),
@@ -2979,6 +3263,7 @@ mod editable_text {
                     children![
                         Text::new("Wrapped selection"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![
                                     TextEdit::Insert(LOREM_TEXT.into()),
@@ -3012,6 +3297,7 @@ mod editable_text {
                     children![
                         Text::new("Clamp top"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![
                                     TextEdit::Insert(DUMMY_TEXT.into()),
@@ -3043,6 +3329,7 @@ mod editable_text {
                     children![
                         Text::new("Home, Scroll 1"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![
                                     TextEdit::Insert(DUMMY_TEXT.into()),
@@ -3075,6 +3362,7 @@ mod editable_text {
                     children![
                         Text::new("Home, Scroll 2"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![
                                     TextEdit::Insert(DUMMY_TEXT.into()),
@@ -3107,6 +3395,7 @@ mod editable_text {
                     children![
                         Text::new("Clamp bottom"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![
                                     TextEdit::Insert(DUMMY_TEXT.into()),
@@ -3139,6 +3428,7 @@ mod editable_text {
                     children![
                         Text::new("Bottom -1"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![
                                     TextEdit::Insert(DUMMY_TEXT.into()),
@@ -3172,6 +3462,7 @@ mod editable_text {
                     children![
                         Text::new("Top +3"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![
                                     TextEdit::Insert(DUMMY_TEXT.into()),
@@ -3204,6 +3495,7 @@ mod editable_text {
                     children![
                         Text::new("Select down 3"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![
                                     TextEdit::Insert(DUMMY_TEXT.into()),
@@ -3239,6 +3531,7 @@ mod editable_text {
                     children![
                         Text::new("End, Scroll 1"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![
                                     TextEdit::Insert(DUMMY_TEXT.into()),
@@ -3270,6 +3563,7 @@ mod editable_text {
                     children![
                         Text::new("End, Scroll -0.5"),
                         (
+                            TextInput,
                             EditableText {
                                 pending_edits: vec![
                                     TextEdit::Insert(DUMMY_TEXT.into()),
@@ -3294,5 +3588,1326 @@ mod editable_text {
                 )
             ],
         ));
+    }
+}
+
+mod node_material {
+    use bevy::{
+        color::palettes::tailwind::{CYAN_100, RED_500, YELLOW_100},
+        prelude::*,
+        render::render_resource::AsBindGroup,
+        shader::ShaderRef,
+    };
+    const SHADER_ASSET_PATH: &str = "shaders/custom_ui_material.wesl";
+
+    #[derive(AsBindGroup, Asset, TypePath, Debug, Clone)]
+    pub(super) struct DefaultUiMaterial {}
+
+    impl UiMaterial for DefaultUiMaterial {}
+
+    #[derive(AsBindGroup, Asset, TypePath, Debug, Clone)]
+    pub(super) struct CustomUiMaterial {
+        /// Color multiplied with the image
+        #[uniform(0)]
+        color: Vec4,
+        /// Represents how much of the image is visible
+        /// Goes from 0 to 1
+        /// A `Vec4` is used here because Bevy with webgl2 requires that uniforms are 16-byte aligned but only the first component is read.
+        #[uniform(1)]
+        slider: Vec4,
+        /// Image used to represent the slider
+        #[texture(2)]
+        #[sampler(3)]
+        color_texture: Handle<Image>,
+        /// Color of the image's border
+        #[uniform(4)]
+        border_color: Vec4,
+    }
+
+    impl UiMaterial for CustomUiMaterial {
+        fn fragment_shader() -> ShaderRef {
+            SHADER_ASSET_PATH.into()
+        }
+    }
+
+    pub fn setup(
+        mut commands: Commands,
+        mut default_ui_materials: ResMut<Assets<DefaultUiMaterial>>,
+        mut ui_materials: ResMut<Assets<CustomUiMaterial>>,
+        asset_server: Res<AssetServer>,
+    ) {
+        let default_material = default_ui_materials.add(DefaultUiMaterial {});
+        let custom_material = |slider| CustomUiMaterial {
+            color: LinearRgba::from(CYAN_100).to_vec4(),
+            slider: Vec4::splat(slider),
+            color_texture: asset_server.load("branding/banner.png"),
+            border_color: LinearRgba::from(YELLOW_100).to_vec4(),
+        };
+        let full_material = ui_materials.add(custom_material(1.));
+        let material_node = Node {
+            width: px(200),
+            height: px(80),
+            border: px(10).all(),
+            border_radius: BorderRadius::all(px(20)),
+            ..default()
+        };
+        let material_label = |text: &str| (Text::new(text), TextFont::from_font_size(px(10.)));
+
+        commands.spawn((Camera2d, DespawnOnExit(super::Scene::NodeMaterial)));
+        commands.spawn((
+            Node {
+                display: Display::Grid,
+                // two column grid, labels then materials, first row is spanned by title.
+                width: percent(100),
+                height: percent(100),
+                grid_template_columns: vec![GridTrack::auto(), GridTrack::px(200.)],
+                align_items: AlignItems::Center,
+                align_content: AlignContent::Center,
+                justify_content: JustifyContent::Center,
+                row_gap: px(10.),
+                column_gap: px(20.),
+                ..default()
+            },
+            DespawnOnExit(super::Scene::NodeMaterial),
+            children![
+                (
+                    Text::new("MaterialNode"),
+                    TextFont::from_font_size(px(30.)),
+                    TextLayout::justify(Justify::Center),
+                    Node {
+                        grid_column: GridPlacement::span(2),
+                        margin: px(10.).bottom(),
+                        ..default()
+                    },
+                ),
+                // Default UI material (just white with the default ui_material.wgsl shader for the bevy_ui crate)
+                material_label("'ui_material.wgsl' default material"),
+                (material_node.clone(), MaterialNode(default_material),),
+                // Custom UI material, 1./3 full.
+                material_label("'custom_ui_material.wgsl' 1/3"),
+                (
+                    material_node.clone(),
+                    MaterialNode(ui_materials.add(custom_material(1. / 3.))),
+                ),
+                // Custom UI material, 2./3 full.
+                material_label("'custom_ui_material.wgsl' 2/3"),
+                (
+                    material_node.clone(),
+                    MaterialNode(ui_materials.add(custom_material(2. / 3.)))
+                ),
+                // Custom UI material, full.
+                material_label("'custom_ui_material.wgsl' Full"),
+                (material_node.clone(), MaterialNode(full_material.clone()),),
+                // Custom UI material, full. Clipped using overflow so bottom 50% missing
+                material_label("'custom_ui_material.wgsl' clipped vertically"),
+                (
+                    Node {
+                        width: material_node.width,
+                        height: material_node.height,
+                        ..default()
+                    },
+                    Outline {
+                        width: px(1),
+                        color: RED_500.into(),
+                        ..default()
+                    },
+                    children![(
+                        Node {
+                            width: percent(100),
+                            height: percent(50),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        children![(material_node.clone(), MaterialNode(full_material.clone()))],
+                    )],
+                ),
+                // Custom UI material clipped on both axis so bottom 25% and right 25% not visible.
+                material_label("'custom_ui_material.wgsl' end clipped on both axis"),
+                (
+                    Node {
+                        width: material_node.width,
+                        height: material_node.height,
+                        ..default()
+                    },
+                    Outline {
+                        width: px(1),
+                        color: RED_500.into(),
+                        ..default()
+                    },
+                    children![(
+                        Node {
+                            width: percent(75),
+                            height: percent(75),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        children![(
+                            Node {
+                                position_type: PositionType::Absolute,
+                                width: px(200),
+                                height: px(80),
+                                border: px(10).all(),
+                                border_radius: BorderRadius::all(px(20)),
+                                ..default()
+                            },
+                            MaterialNode(full_material.clone()),
+                        )],
+                    )],
+                ),
+                // Custom UI material clipped on both axis so top 25% and left 25% not visible.
+                material_label("'custom_ui_material.wgsl' start clipped on both axis"),
+                (
+                    Node {
+                        width: material_node.width,
+                        height: material_node.height,
+                        align_items: AlignItems::End,
+                        justify_content: JustifyContent::End,
+                        ..default()
+                    },
+                    Outline {
+                        width: px(1),
+                        color: RED_500.into(),
+                        ..default()
+                    },
+                    children![(
+                        Node {
+                            width: percent(75),
+                            height: percent(75),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        children![(
+                            Node {
+                                position_type: PositionType::Absolute,
+                                width: px(200),
+                                height: px(80),
+                                right: px(0),
+                                bottom: px(0),
+                                border: px(10).all(),
+                                border_radius: BorderRadius::all(px(20)),
+                                ..default()
+                            },
+                            MaterialNode(full_material),
+                        )],
+                    )],
+                ),
+            ],
+        ));
+    }
+}
+
+mod font_relative_units {
+    use bevy::{color::palettes::css::*, prelude::*};
+
+    pub fn setup(mut commands: Commands) {
+        commands.spawn((Camera2d, DespawnOnExit(super::Scene::FontRelativeUnits)));
+
+        commands.spawn((
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: rem(1),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.12, 0.12, 0.16)),
+            DespawnOnExit(super::Scene::FontRelativeUnits),
+            children![text_font_row(12.), text_font_row(24.), text_font_row(36.),],
+        ));
+    }
+
+    fn text_font_row(font_size: f32) -> impl Bundle {
+        (
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: rem(1),
+                ..default()
+            },
+            children![
+                (
+                    Node {
+                        width: rem(4),
+                        ..default()
+                    },
+                    Text::new(format!("{font_size}px")),
+                    TextFont::from_font_size(font_size),
+                    TextColor(LAVENDER.into()),
+                ),
+                // `em` padding: scales with this node's own font size.
+                (
+                    Node {
+                        width: rem(20),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    children![(
+                        Node {
+                            padding: UiRect::all(em(1)),
+                            flex_basis: Val::Auto,
+                            border_radius: em(1).into(),
+                            border: em(0.5).into(),
+                            ..default()
+                        },
+                        EmSize(font_size),
+                        BackgroundColor(DARK_SLATE_BLUE.into()),
+                        BorderColor::all(LAVENDER),
+                        children![(
+                            Text::new("em sizing"),
+                            TextFont::from_font_size(font_size),
+                            BackgroundColor(PEACHPUFF.into()),
+                            TextColor(DARK_SLATE_GRAY.into())
+                        )],
+                    )],
+                ),
+                // Always 10rem across
+                (
+                    Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    EmSize(font_size),
+                    children![(
+                        Node {
+                            width: rem(10),
+                            ..default()
+                        },
+                        Text::new("< rem >"),
+                        TextLayout {
+                            justify: Justify::Center,
+                            ..default()
+                        },
+                        TextFont::from_font_size(font_size),
+                        BackgroundColor(PALE_TURQUOISE.into()),
+                        TextColor(DARK_SLATE_GRAY.into())
+                    )],
+                ),
+                // Grid tracks: left is 5em sized, right is 10rem, padding is 0.5rem
+                (
+                    Node {
+                        width: rem(24),
+                        justify_content: JustifyContent::End,
+                        ..default()
+                    },
+                    children![(
+                        Node {
+                            display: Display::Grid,
+                            grid_template_columns: vec![GridTrack::em(5.), GridTrack::rem(10.)],
+                            padding: px(10).into(),
+                            border_radius: px(10).into(),
+                            border: px(1).into(),
+                            ..default()
+                        },
+                        EmSize(font_size),
+                        BackgroundColor(DARK_SLATE_BLUE.into()),
+                        BorderColor::all(LAVENDER),
+                        children![
+                            (
+                                Node {
+                                    display: Display::Grid,
+                                    grid_column: GridPlacement::span(2),
+                                    ..default()
+                                },
+                                Text::new("px sizing"),
+                                TextFont::from_font_size(px(16)),
+                                TextColor(LAVENDER.into()),
+                            ),
+                            (
+                                Text::new("< em >"),
+                                TextLayout {
+                                    justify: Justify::Center,
+                                    ..default()
+                                },
+                                TextFont::from_font_size(font_size),
+                                BackgroundColor(PEACHPUFF.into()),
+                                TextColor(DARK_SLATE_GRAY.into())
+                            ),
+                            (
+                                Text::new("< rem >"),
+                                TextLayout {
+                                    justify: Justify::Center,
+                                    ..default()
+                                },
+                                TextFont::from_font_size(font_size),
+                                BackgroundColor(PALE_TURQUOISE.into()),
+                                TextColor(DARK_SLATE_GRAY.into())
+                            ),
+                        ]
+                    )]
+                ),
+            ],
+        )
+    }
+}
+
+mod change_detection {
+    use super::node_material::DefaultUiMaterial;
+    use bevy::prelude::*;
+
+    const DELAY: u32 = 10;
+    const SIZE: f32 = 200.;
+
+    #[derive(Component)]
+    pub struct Counter {
+        material: Handle<DefaultUiMaterial>,
+        frames_remaining: u32,
+    }
+
+    #[derive(Component)]
+    pub struct ClippingNodeMarker;
+
+    #[derive(Component)]
+    pub struct UpdateGradientMarker;
+
+    pub fn setup(mut commands: Commands, materials: Res<Assets<DefaultUiMaterial>>) {
+        commands.spawn((
+            Camera2d,
+            BoxShadowSamples(0),
+            DespawnOnExit(super::Scene::ChangeDetection),
+        ));
+
+        let material = materials.reserve_handle();
+
+        commands.spawn((
+            Node {
+                width: percent(100),
+                height: percent(100),
+                padding: px(0.5 * SIZE).all(),
+                column_gap: px(10),
+                ..default()
+            },
+            DespawnOnExit(super::Scene::ChangeDetection),
+            children![
+                (
+                    Node {
+                        width: px(SIZE),
+                        height: px(SIZE),
+                        ..default()
+                    },
+                    BackgroundGradient::from(RadialGradient {
+                        stops: vec![
+                            ColorStop::auto(Color::WHITE),
+                            ColorStop::auto(Color::WHITE),
+                            ColorStop::auto(Color::WHITE),
+                            ColorStop::auto(Color::BLACK),
+                        ],
+                        ..default()
+                    }),
+                ),
+                (
+                    Node {
+                        width: px(0),
+                        height: px(0),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                    ClippingNodeMarker,
+                    children![(
+                        Node {
+                            position_type: PositionType::Absolute,
+                            ..default()
+                        },
+                        Outline {
+                            color: Color::srgb(0.8, 0.2, 0.2),
+                            width: px(4),
+                            ..default()
+                        },
+                        children![
+                            (
+                                Node {
+                                    width: px(SIZE),
+                                    height: px(SIZE),
+                                    ..default()
+                                },
+                                MaterialNode(material.clone()),
+                                BoxShadow::from(ShadowStyle {
+                                    color: bevy::color::palettes::css::NAVY.into(),
+                                    ..default()
+                                }),
+                            ),
+                            (
+                                Node {
+                                    width: px(SIZE),
+                                    height: px(SIZE),
+                                    ..default()
+                                },
+                                BackgroundGradient::from(RadialGradient {
+                                    stops: vec![
+                                        ColorStop::auto(Color::BLACK),
+                                        ColorStop::new(Color::WHITE, px(20)),
+                                        ColorStop::auto(bevy::color::palettes::css::RED),
+                                    ],
+                                    ..default()
+                                }),
+                            ),
+                            (
+                                Node {
+                                    width: px(SIZE),
+                                    height: px(SIZE),
+                                    ..default()
+                                },
+                                BackgroundGradient::from(RadialGradient {
+                                    stops: vec![
+                                        ColorStop::auto(Color::BLACK),
+                                        ColorStop::new(Color::WHITE, px(20)),
+                                        ColorStop::auto(bevy::color::palettes::css::RED),
+                                    ],
+                                    ..default()
+                                }),
+                                UpdateGradientMarker
+                            ),
+                        ],
+                    ),],
+                ),
+            ],
+        ));
+
+        commands.spawn((
+            Counter {
+                material,
+                frames_remaining: DELAY,
+            },
+            DespawnOnExit(super::Scene::ChangeDetection),
+        ));
+    }
+
+    pub fn update(
+        mut commands: Commands,
+        mut counter: Single<(Entity, &mut Counter)>,
+        mut clipping_node: Single<&mut Node, With<ClippingNodeMarker>>,
+        mut materials: ResMut<Assets<DefaultUiMaterial>>,
+        mut box_shadow_samples: Single<&mut BoxShadowSamples>,
+        mut background_gradient: Single<&mut BackgroundGradient, With<UpdateGradientMarker>>,
+    ) {
+        let (entity, ref mut counter) = *counter;
+        counter.frames_remaining -= 1;
+        if counter.frames_remaining == 0 {
+            **box_shadow_samples = BoxShadowSamples::default();
+            materials
+                .insert(&counter.material, DefaultUiMaterial {})
+                .unwrap();
+            clipping_node.overflow = Overflow::visible();
+            commands.entity(entity).despawn();
+            if let Gradient::Radial(radial_gradient) = &mut background_gradient.0[0] {
+                radial_gradient.color_space = InterpolationColorSpace::OklchaLong;
+            }
+        }
+    }
+}
+
+mod block {
+    use bevy::{color::palettes::css::*, prelude::*};
+
+    pub fn setup(mut commands: Commands) {
+        commands.spawn((Camera2d, DespawnOnExit(super::Scene::Block)));
+        commands.spawn((
+            Node {
+                display: Display::Block,
+                width: percent(100),
+                height: percent(100),
+                padding: px(40).all(),
+                ..default()
+            },
+            BackgroundColor(DARK_GRAY.into()),
+            DespawnOnExit(super::Scene::Block),
+            children![
+                (
+                    Node {
+                        height: px(80),
+                        margin: px(20).bottom(),
+                        ..default()
+                    },
+                    BackgroundColor(RED.into()),
+                ),
+                (
+                    Node {
+                        display: Display::Block,
+                        padding: px(20).all(),
+                        margin: px(20).bottom(),
+                        ..default()
+                    },
+                    BackgroundColor(BLUE.into()),
+                    // The 20px top margin should collapse, leaving a 60px gap.
+                    children![
+                        (
+                            Node {
+                                height: px(80),
+                                margin: px(60).bottom(),
+                                ..default()
+                            },
+                            BackgroundColor(AQUA.into()),
+                        ),
+                        (
+                            Node {
+                                margin: px(20).top(),
+                                height: px(80),
+                                ..default()
+                            },
+                            BackgroundColor(LIME.into()),
+                        ),
+                    ],
+                ),
+                (
+                    Node {
+                        height: px(80),
+                        ..default()
+                    },
+                    BackgroundColor(ORANGE.into()),
+                ),
+                (
+                    Node {
+                        display: Display::Block,
+                        ..default()
+                    },
+                    children![(Node {
+                        display: Display::Block,
+                        // The 40px top and bottom margins should collapse into each other, leaving a 40px gap.
+                        margin: UiRect::vertical(px(40)),
+                        ..default()
+                    },)],
+                ),
+                (
+                    Node {
+                        height: px(80),
+                        ..default()
+                    },
+                    BackgroundColor(YELLOW.into()),
+                ),
+            ],
+        ));
+    }
+}
+
+mod inline_image {
+    use super::Scene;
+    use bevy::prelude::*;
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            Camera2d
+            DespawnOnExit<Scene>(Scene::InlineImage)
+            --
+            Text::new("head ")
+            DespawnOnExit<Scene>(Scene::InlineImage)
+            Children [
+                TextSpan::new("before image ")
+                --
+                InlineImage {
+                    color: Color::WHITE,
+                    image: "branding/bevy_logo_dark.png",
+                    flip_x: true,
+                    height: {Some(20.)},
+                }
+                --
+                TextSpan::new(" after image")
+            ]
+        }
+    }
+}
+
+mod calc {
+    use super::Scene;
+    use bevy::color::palettes::css::BLUE;
+    use bevy::color::palettes::css::DEEP_SKY_BLUE;
+    use bevy::color::palettes::css::GREEN;
+    use bevy::color::palettes::css::HOT_PINK;
+    use bevy::color::palettes::css::ORANGE;
+    use bevy::color::palettes::css::SNOW;
+    use bevy::color::palettes::css::VIOLET;
+    use bevy::color::palettes::css::YELLOW;
+    use bevy::color::palettes::tailwind::RED_500;
+    use bevy::prelude::*;
+
+    // Each case draws a track built from separate plain nodes, with the calc node (red) on the track below.
+    // The two tracks should be the same length.
+    pub fn scene() -> impl SceneList {
+        let px_ = |v: f32| (px(v), YELLOW);
+        let vw_ = |v: f32| (vw(v), GREEN);
+        let vh_ = |v: f32| (vh(v), VIOLET);
+        let vmin_ = |v: f32| (vmin(v), ORANGE);
+        let vmax_ = |v: f32| (vmax(v), BLUE);
+        let percent_ = |v: f32| (percent(v), SNOW);
+        let rem_ = |v: f32| (rem(v), DEEP_SKY_BLUE);
+        let em_ = |v: f32| (em(v), HOT_PINK);
+        let calc = |v: Val| (v, RED_500);
+        let cases = vec![
+            case(
+                "100. + c.vw(5.)",
+                vec![
+                    vec![px_(100.), vw_(5.)],
+                    vec![calc(Val::calc(|c| 100. + c.vw(5.)))],
+                ],
+            ),
+            case(
+                "c.vh(5.) + c.vmin(5.) + c.vmax(5.)",
+                vec![
+                    vec![vh_(5.), vmin_(5.), vmax_(5.)],
+                    vec![calc(Val::calc(|c| c.vh(5.) + c.vmin(5.) + c.vmax(5.)))],
+                ],
+            ),
+            case(
+                "100. + c.vw(5.) + c.vh(5.) + c.vmin(5.) + c.vmax(5.)",
+                vec![
+                    vec![px_(100.), vw_(5.), vh_(5.), vmin_(5.), vmax_(5.)],
+                    vec![calc(Val::calc(|c| {
+                        100. + c.vw(5.) + c.vh(5.) + c.vmin(5.) + c.vmax(5.)
+                    }))],
+                ],
+            ),
+            case(
+                "vw(5) * 2.",
+                vec![vec![vw_(5.), vw_(5.)], vec![calc(vw(5) * 2.)]],
+            ),
+            case(
+                "3. * vmin(5)",
+                vec![
+                    vec![vmin_(5.), vmin_(5.), vmin_(5.)],
+                    vec![calc(3. * vmin(5))],
+                ],
+            ),
+            case(
+                "(100. + c.vw(10.)) / 2.",
+                vec![
+                    vec![px_(50.), vw_(5.)],
+                    vec![calc(Val::calc(|c| (100. + c.vw(10.)) / 2.))],
+                ],
+            ),
+            case(
+                "300. - c.vw(10.)",
+                vec![
+                    vec![px_(300.)],
+                    vec![calc(Val::calc(|c| 300. - c.vw(10.))), vw_(10.)],
+                ],
+            ),
+            case(
+                "c.vmax(20.) - c.vmin(10.) - 20.",
+                vec![
+                    vec![vmax_(20.)],
+                    vec![
+                        calc(Val::calc(|c| c.vmax(20.) - c.vmin(10.) - 20.)),
+                        vmin_(10.),
+                        px_(20.),
+                    ],
+                ],
+            ),
+            case(
+                "c.percent(50.) - 20.",
+                vec![
+                    vec![percent_(50.)],
+                    vec![calc(Val::calc(|c| c.percent(50.) - 20.)), px_(20.)],
+                ],
+            ),
+            case(
+                "c.vw(10.).min(c.vh(10.))",
+                vec![
+                    vec![vw_(10.)],
+                    vec![vh_(10.)],
+                    vec![calc(Val::calc(|c| c.vw(10.).min(c.vh(10.))))],
+                ],
+            ),
+            case(
+                "c.vw(10.).max(c.vh(10.))",
+                vec![
+                    vec![vw_(10.)],
+                    vec![vh_(10.)],
+                    vec![calc(Val::calc(|c| c.vw(10.).max(c.vh(10.))))],
+                ],
+            ),
+            case(
+                "c.percent(25.) + 20.",
+                vec![
+                    vec![percent_(25.), px_(20.)],
+                    vec![calc(Val::calc(|c| c.percent(25.) + 20.))],
+                ],
+            ),
+            case(
+                "c.vw(20.).clamp(100., 200.)",
+                vec![
+                    vec![px_(100.)],
+                    vec![px_(200.)],
+                    vec![vw_(20.)],
+                    vec![calc(Val::calc(|c| c.vw(20.).clamp(100., 200.)))],
+                ],
+            ),
+            case(
+                "c.vw(5.).clamp(100., 200.)",
+                vec![
+                    vec![px_(100.)],
+                    vec![px_(200.)],
+                    vec![vw_(5.)],
+                    vec![calc(Val::calc(|c| c.vw(5.).clamp(100., 200.)))],
+                ],
+            ),
+            case(
+                "c.vw(25.).clamp(100., 200.)",
+                vec![
+                    vec![px_(100.)],
+                    vec![px_(200.)],
+                    vec![vw_(25.)],
+                    vec![calc(Val::calc(|c| c.vw(25.).clamp(100., 200.)))],
+                ],
+            ),
+            case(
+                "c.rem(5.) + 20.",
+                vec![
+                    vec![rem_(5.), px_(20.)],
+                    vec![calc(Val::calc(|c| c.rem(5.) + 20.))],
+                ],
+            ),
+            case(
+                "c.em(3.) + c.vw(2.)",
+                vec![
+                    vec![em_(3.), vw_(2.)],
+                    vec![calc(Val::calc(|c| c.em(3.) + c.vw(2.)))],
+                ],
+            ),
+            case(
+                "c.rem(10.) - c.em(2.)",
+                vec![
+                    vec![rem_(10.)],
+                    vec![calc(Val::calc(|c| c.rem(10.) - c.em(2.))), em_(2.)],
+                ],
+            ),
+        ];
+        bsn_list! {
+            Camera2d
+            DespawnOnExit<Scene>(Scene::Calc)
+            --
+            Node {
+                display: Display::Grid,
+                grid_template_columns: vec![RepeatedGridTrack::auto(3)],
+                column_gap: px(20),
+                row_gap: px(10),
+                margin: auto(),
+                padding: {px(8).all()},
+                border: { Val::calc(|c| 1. + c.vmin(1.)) },
+            }
+            BorderColor::all(SNOW)
+            DespawnOnExit<Scene>(Scene::Calc)
+            Children [
+                {cases}
+                --
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(2),
+                }
+                Children [
+                    Text("padding: Val::calc(|c| 10. + c.vmin(1.)).horizontal()")
+                    TextFont {
+                        font_size: FontSize::Px(12.0),
+                    }
+                    --
+                    @bar(vec![px_(10.), vmin_(1.), px_(100.), px_(10.), vmin_(1.)])
+                    --
+                    Node {
+                        width: px(TRACK_WIDTH),
+                    }
+                    BackgroundColor(TRACK)
+                    Children [
+                        Node {
+                            padding: { Val::calc(|c| 10. + c.vmin(1.)).horizontal() },
+                        }
+                        BackgroundColor(RED_500)
+                        Children [
+                            Node {
+                                width: px(100),
+                                height: px(BAR_HEIGHT),
+                            }
+                            BackgroundColor(YELLOW)
+                        ]
+                    ]
+                ]
+                --
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(2),
+                }
+                Children [
+                    Text("margin: Val::calc(|c| 10. + c.vw(1.)).left()")
+                    TextFont {
+                        font_size: FontSize::Px(12.0),
+                    }
+                    --
+                    @bar(vec![px_(10.), vw_(1.), px_(100.)])
+                    --
+                    Node {
+                        width: px(TRACK_WIDTH),
+                    }
+                    BackgroundColor(TRACK)
+                    Children [
+                        Node {
+                            width: px(100),
+                            height: px(BAR_HEIGHT),
+                            margin: { Val::calc(|c| 10. + c.vw(1.)).left() },
+                        }
+                        BackgroundColor(RED_500)
+                    ]
+                ]
+            ]
+        }
+    }
+
+    const TRACK: Color = Color::srgb(0.15, 0.15, 0.15);
+    const TRACK_WIDTH: f32 = 320.;
+    const BAR_HEIGHT: f32 = 12.;
+
+    fn case(label: &'static str, bars: Vec<Vec<(Val, Srgba)>>) -> impl bevy::prelude::Scene {
+        let bars = bars.into_iter().map(bar).collect::<Vec<_>>();
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(2),
+            }
+            Children [
+                Text(label)
+                TextFont {
+                    font_size: FontSize::Px(12.0),
+                }
+                --
+                {bars}
+            ]
+        }
+    }
+
+    fn bar(segments: Vec<(Val, Srgba)>) -> impl bevy::prelude::Scene {
+        let segments = segments
+            .into_iter()
+            .map(|(width, color)| {
+                bsn! {
+                    Node {
+                        width: {width},
+                        height: px(BAR_HEIGHT),
+                        flex_shrink: 0.,
+                    }
+                    BackgroundColor(color)
+                }
+            })
+            .collect::<Vec<_>>();
+        bsn! {
+            Node {
+                width: px(TRACK_WIDTH),
+            }
+            BackgroundColor(TRACK)
+            Children [
+                {segments}
+            ]
+        }
+    }
+}
+
+mod ui_scale {
+    use super::Scene;
+    use bevy::{
+        color::palettes::css::*, prelude::*, scene::Scene as BsnScene, text::FontSourceTemplate,
+        ui::ColorStop,
+    };
+
+    pub fn reset(mut ui_scale: ResMut<UiScale>) {
+        *ui_scale = UiScale::default();
+    }
+
+    pub fn setup(scene: Scene, scale: f32) -> impl Fn(Commands, ResMut<UiScale>) {
+        move |mut commands, mut ui_scale| {
+            ui_scale.0 = scale;
+            commands.spawn_scene_list(layout(scene, scale));
+        }
+    }
+
+    fn bold(size: f32) -> impl BsnScene {
+        bsn! {
+            TextFont {
+                font: FontSourceTemplate::Handle("fonts/FiraSans-Bold.ttf"),
+                font_size: FontSize::Px(size),
+            }
+        }
+    }
+
+    fn cell() -> impl BsnScene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(px(8)),
+                row_gap: px(8),
+                border_radius: BorderRadius::all(px(8)),
+            }
+            BackgroundColor(DARK_SLATE_GRAY)
+        }
+    }
+
+    fn caption(label: &'static str) -> impl BsnScene {
+        bsn! {
+            Text(label)
+            TextFont { font_size: FontSize::Px(14.) }
+        }
+    }
+
+    fn row() -> impl BsnScene {
+        bsn! {
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: px(16),
+            }
+        }
+    }
+
+    fn label_box(label: &'static str, font_size: FontSize, color: Srgba) -> impl BsnScene {
+        bsn! {
+            Node {
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+            }
+            BackgroundColor(color)
+            Children [
+                Text(label)
+                TextFont { font_size }
+            ]
+        }
+    }
+
+    // The grid is sized so it still fits the 1280x720 window at the largest scale.
+    fn layout(scene: Scene, scale: f32) -> impl SceneList {
+        bsn_list! {
+            Camera2d
+            DespawnOnExit<Scene>(scene)
+            --
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                row_gap: px(12),
+            }
+            DespawnOnExit<Scene>(scene)
+            Children [
+                Text({format!("UiScale({scale})")})
+                @bold(32.)
+                --
+                Node {
+                    display: Display::Grid,
+                    grid_template_columns: vec![RepeatedGridTrack::px(3, 300.)],
+                    grid_template_rows: vec![RepeatedGridTrack::px(2, 210.)],
+                    row_gap: px(16),
+                    column_gap: px(16),
+                    padding: UiRect::all(px(12)),
+                    border: UiRect::all(px(4)),
+                    border_radius: BorderRadius::all(px(16)),
+                }
+                BackgroundColor(MIDNIGHT_BLUE)
+                BorderColor::all(GOLD)
+                Outline::new(px(3), px(4), WHITE.into())
+                BoxShadow::new(Color::BLACK, px(0), px(6), px(2), px(16))
+                Children [
+                    @cell()
+                    Children [
+                        @row()
+                        Children [
+                            Text("12px") @bold(12.)
+                            --
+                            Text("20px") @bold(20.)
+                            --
+                            Text("28px") @bold(28.)
+                        ]
+                        --
+                        Text(
+                            "This paragraph wraps inside a fixed width cell, so its \
+                             line breaks shift if text measurement ignores the scale."
+                        )
+                        TextFont { font_size: FontSize::Px(16.) }
+                        Node { width: percent(100) }
+                        --
+                        @row()
+                        Children [
+                            @label_box("rem", FontSize::Rem(0.875), INDIGO)
+                            Node { width: rem(5), height: rem(2) }
+                            EmSize(14.)
+                            --
+                            @label_box("vw vh", FontSize::Vw(1.1), SADDLE_BROWN)
+                            Node { width: vw(7), height: vh(4) }
+                            EmSize(14.)
+                            --
+                            @label_box("em", FontSize::Px(14.), DARK_GREEN)
+                            Node { width: em(5), height: em(2) }
+                            EmSize(14.)
+                        ]
+                    ]
+                    --
+                    @cell()
+                    Children [
+                        @caption("Borders, radius, outlines")
+                        --
+                        @row()
+                        Children [
+                            Node {
+                                width: px(72),
+                                height: px(72),
+                                border: UiRect::all(px(6)),
+                                border_radius: BorderRadius::all(px(18)),
+                            }
+                            BorderColor::all(RED)
+                            BackgroundColor(NAVY)
+                            --
+                            Node {
+                                width: px(72),
+                                height: px(72),
+                                border: UiRect {
+                                    left: px(12),
+                                    top: px(4),
+                                    right: px(4),
+                                    bottom: px(8),
+                                },
+                                border_radius: BorderRadius::MAX,
+                            }
+                            BorderColor::all(LIME)
+                            BackgroundColor(MAROON)
+                            Outline::new(px(3), px(3), YELLOW.into())
+                            --
+                            Node {
+                                width: px(72),
+                                height: px(48),
+                                border_radius: BorderRadius::top_left(px(24)),
+                            }
+                            BackgroundColor(TEAL)
+                            Outline::new(px(4), px(6), ORANGE.into())
+                        ]
+                    ]
+                    --
+                    @cell()
+                    Children [
+                        @caption("Image, box shadow")
+                        --
+                        @row()
+                        Children [
+                            ImageNode { image: "branding/icon.png" }
+                            Node {
+                                width: px(96),
+                                height: px(96),
+                                border_radius: BorderRadius::all(px(24)),
+                            }
+                            --
+                            ImageNode { image: "branding/icon.png" }
+                            Node { width: percent(20) }
+                            --
+                            Node {
+                                width: px(72),
+                                height: px(72),
+                                border_radius: BorderRadius::all(px(12)),
+                            }
+                            BackgroundColor(CORNFLOWER_BLUE)
+                            BoxShadow::new(
+                                Color::BLACK.with_alpha(0.8),
+                                px(8),
+                                px(8),
+                                px(4),
+                                px(10),
+                            )
+                        ]
+                    ]
+                    --
+                    @cell()
+                    Children [
+                        @caption("Nine-slice")
+                        --
+                        ImageNode {
+                            image: "textures/fantasy_ui_borders/numbered_slices.png",
+                            image_mode: NodeImageMode::Sliced(TextureSlicer {
+                                border: BorderRect::all(16.0),
+                                center_scale_mode: SliceScaleMode::Tile { stretch_value: 1.0 },
+                                sides_scale_mode: SliceScaleMode::Tile { stretch_value: 1.0 },
+                            }),
+                        }
+                        Node { width: percent(100), height: px(70) }
+                        --
+                        ImageNode {
+                            image: "textures/fantasy_ui_borders/panel-border-010.png",
+                            image_mode: NodeImageMode::Sliced(TextureSlicer {
+                                border: BorderRect::all(22.0),
+                                center_scale_mode: SliceScaleMode::Stretch,
+                                sides_scale_mode: SliceScaleMode::Stretch,
+                                max_corner_scale: 1.0,
+                            }),
+                        }
+                        Node { width: px(200), height: px(70) }
+                    ]
+                    --
+                    @cell()
+                    Children [
+                        @caption("Linear and radial gradients")
+                        --
+                        Node {
+                            width: percent(100),
+                            height: px(50),
+                            border_radius: BorderRadius::all(px(10)),
+                        }
+                        BackgroundGradient::from(LinearGradient::new(
+                            LinearGradient::TO_RIGHT,
+                            vec![
+                                ColorStop::auto(RED),
+                                ColorStop::auto(YELLOW),
+                                ColorStop::auto(BLUE),
+                            ],
+                        ))
+                        --
+                        @row()
+                        Children [
+                            Node { width: percent(45), height: px(100) }
+                            BackgroundGradient::from(RadialGradient::new(
+                                UiPosition::CENTER,
+                                RadialGradientShape::FarthestCorner,
+                                vec![
+                                    ColorStop::new(WHITE, px(10)),
+                                    ColorStop::new(ORANGE, px(30)),
+                                    ColorStop::auto(PURPLE),
+                                ],
+                            ))
+                            --
+                            Node {
+                                width: px(100),
+                                height: px(100),
+                                border_radius: BorderRadius::MAX,
+                            }
+                            BackgroundGradient::from(RadialGradient::new(
+                                UiPosition::TOP_LEFT,
+                                RadialGradientShape::Circle(px(80)),
+                                vec![ColorStop::auto(LIME), ColorStop::auto(NAVY)],
+                            ))
+                        ]
+                    ]
+                    --
+                    @cell()
+                    Children [
+                        @caption("Overflow clip, UiTransform")
+                        --
+                        @row()
+                        Children [
+                            Node {
+                                width: px(110),
+                                height: px(110),
+                                padding: UiRect { left: px(20), top: px(20) },
+                                border: UiRect::all(px(4)),
+                                overflow: Overflow::clip(),
+                            }
+                            BorderColor::all(RED)
+                            BackgroundColor(Color::WHITE)
+                            Children [
+                                ImageNode { image: "branding/icon.png" }
+                                Node { min_width: px(160), min_height: px(160) }
+                            ]
+                            --
+                            @label_box("30deg", FontSize::Px(14.), CRIMSON)
+                            Node { width: px(60), height: px(60) }
+                            UiTransform::from_rotation(Rot2::degrees(30.))
+                            --
+                            @label_box("scale", FontSize::Px(14.), DARK_CYAN)
+                            Node { width: px(60), height: px(60) }
+                            UiTransform::from_scale(Vec2::new(1.2, 0.6))
+                        ]
+                    ]
+                ]
+            ]
+        }
+    }
+}
+
+mod val_keywords {
+    use bevy::{color::palettes::css::*, prelude::*};
+
+    pub fn setup(mut commands: Commands) {
+        commands.spawn((Camera2d, DespawnOnExit(super::Scene::ValKeywords)));
+        commands
+            .spawn((
+                Node {
+                    width: percent(100),
+                    height: percent(100),
+                    flex_direction: FlexDirection::Column,
+                    padding: px(20).all(),
+                    row_gap: px(10),
+                    ..default()
+                },
+                BackgroundColor(DARK_GRAY.into()),
+                DespawnOnExit(super::Scene::ValKeywords),
+            ))
+            .with_children(|parent| {
+                for (keyword, description) in [
+                    (percent(100), "overflows margin"),
+                    (Val::Auto, "flex basis uses width"),
+                    (Val::MinContent, "wraps text at every space"),
+                    (Val::MaxContent, "keeps text on one line"),
+                    (Val::FitContent, "clamps to content size"),
+                    (Val::Stretch, "fills space minus margins"),
+                    (Val::Content, "flex basis ignores width"),
+                ] {
+                    parent
+                        .spawn(Node {
+                            height: px(80),
+                            flex_shrink: 0.,
+                            column_gap: px(20),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            row.spawn((
+                                Node {
+                                    flex_direction: FlexDirection::Column,
+                                    width: px(280),
+                                    flex_shrink: 0.,
+                                    ..default()
+                                },
+                                children![
+                                    (
+                                        Text::new(format!("{keyword:?}")),
+                                        TextFont::from_font_size(18.),
+                                    ),
+                                    (
+                                        Text::new(format!(" {description}")),
+                                        TextFont::from_font_size(12.),
+                                    )
+                                ],
+                            ));
+                            for width in [Val::MinContent, px(180), px(300)] {
+                                row.spawn(Node {
+                                    width: px(300),
+                                    flex_shrink: 0.,
+                                    ..default()
+                                })
+                                .with_children(|slot| {
+                                    slot.spawn((
+                                        Node {
+                                            width,
+                                            height: percent(100),
+                                            align_items: AlignItems::Start,
+                                            ..default()
+                                        },
+                                        BackgroundColor(BLACK.into()),
+                                    ))
+                                    .with_children(
+                                        |container| {
+                                            container.spawn((
+                                                Node {
+                                                    display: Display::Block,
+                                                    width: px(50),
+                                                    min_width: px(0),
+                                                    flex_basis: keyword,
+                                                    flex_shrink: 0.,
+                                                    margin: UiRect::horizontal(px(10)),
+                                                    ..default()
+                                                },
+                                                BackgroundColor(SLATE_GREY.into()),
+                                                children![(
+                                                    Text::new("small medium longest"),
+                                                    TextFont::from_font_size(20.),
+                                                    TextLayout::linebreak(LineBreak::WordBoundary),
+                                                    TextColor(YELLOW.into()),
+                                                )],
+                                            ));
+                                        },
+                                    );
+                                });
+                            }
+                        });
+                }
+            });
     }
 }

@@ -5,9 +5,10 @@ use core::{
 };
 
 use super::shader_flags::BORDER_ALL;
+use crate::clipping::clip_polygon;
 use crate::*;
 use bevy_asset::*;
-use bevy_color::{ColorToComponents, Hsla, Hsva, LinearRgba, Oklaba, Oklcha, Srgba};
+use bevy_color::{ColorToComponents, Hsla, Hsva, LinearRgba, Okhsla, Oklaba, Oklcha, Srgba};
 use bevy_ecs::{
     prelude::Component,
     system::{
@@ -34,7 +35,7 @@ use bevy_sprite::BorderRect;
 use bevy_ui::{
     BackgroundGradient, BorderGradient, ColorStop, ComputedStackIndex, ComputedUiRenderTargetInfo,
     ConicGradient, Gradient, InterpolationColorSpace, LinearGradient, RadialGradient,
-    ResolvedBorderRadius, Val,
+    ResolvedBorderRadius, Val, ValContext,
 };
 use bevy_utils::default;
 use bytemuck::{Pod, Zeroable};
@@ -43,7 +44,7 @@ pub struct GradientPlugin;
 
 impl Plugin for GradientPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "gradient.wgsl");
+        embedded_asset!(app, "gradient.wesl");
 
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
@@ -108,7 +109,7 @@ pub fn init_gradient_pipeline(mut commands: Commands, asset_server: Res<AssetSer
 
     commands.insert_resource(GradientPipeline {
         view_layout,
-        shader: load_embedded_asset!(asset_server.as_ref(), "gradient.wgsl"),
+        shader: load_embedded_asset!(asset_server.as_ref(), "gradient.wesl"),
     });
 }
 
@@ -182,6 +183,8 @@ impl SpecializedRenderPipeline for GradientPipeline {
             InterpolationColorSpace::Oklaba => "IN_OKLAB",
             InterpolationColorSpace::Oklcha => "IN_OKLCH",
             InterpolationColorSpace::OklchaLong => "IN_OKLCH_LONG",
+            InterpolationColorSpace::Okhsla => "IN_OKHSL",
+            InterpolationColorSpace::OkhslaLong => "IN_OKHSL_LONG",
             InterpolationColorSpace::Srgba => "IN_SRGB",
             InterpolationColorSpace::LinearRgba => "IN_LINEAR_RGB",
             InterpolationColorSpace::Hsla => "IN_HSL",
@@ -230,8 +233,7 @@ pub struct ExtractedGradient {
     pub stack_index: u32,
     pub transform: Affine2,
     pub rect: Rect,
-    pub clip: Option<Rect>,
-    pub extracted_camera_entity: Entity,
+    pub clip: Option<CalculatedClip>,
     pub stops: Vec<(LinearRgba, f32, f32)>,
     pub node_type: NodeType,
     /// Border radius of the UI node.
@@ -247,11 +249,11 @@ pub struct ExtractedGradient {
 /// A render-world resource that stores all gradients in the scene.
 #[derive(Resource, Default)]
 pub struct ExtractedGradients {
-    /// The list of gradients.
+    /// The list of gradients grouped by their main-world entity, along with each group's target camera entity.
     ///
     /// This is a two-level data structure so that we can quickly remove all
     /// gradients associated with a main-world entity when it changes.
-    pub items: MainEntityHashMap<EntityIndexMap<ExtractedGradient>>,
+    pub items: MainEntityHashMap<(Entity, EntityIndexMap<ExtractedGradient>)>,
 }
 
 // Interpolate implicit stops (where position is `f32::NAN`)
@@ -290,9 +292,8 @@ fn interpolate_color_stops(stops: &mut [(LinearRgba, f32, f32)], min: f32, max: 
 
 fn compute_color_stops(
     stops: &[ColorStop],
-    scale_factor: f32,
+    context: &ValContext,
     length: f32,
-    target_size: Vec2,
     scratch: &mut Vec<(LinearRgba, f32, f32)>,
 ) -> Vec<(LinearRgba, f32, f32)> {
     let mut extracted_color_stops = vec![];
@@ -300,7 +301,7 @@ fn compute_color_stops(
     // resolve the physical distances of explicit stops and sort them
     scratch.extend(stops.iter().filter_map(|stop| {
         stop.point
-            .resolve(scale_factor, length, target_size)
+            .resolve(context, length)
             .ok()
             .map(|physical_point| (stop.color.to_linear(), physical_point, stop.hint))
     }));
@@ -364,6 +365,19 @@ pub fn extract_gradients(
             )>,
         >,
     >,
+    unfilitered_gradients_query: Extract<
+        Query<(
+            Entity,
+            &ComputedNode,
+            &ComputedStackIndex,
+            &ComputedUiTargetCamera,
+            &ComputedUiRenderTargetInfo,
+            &UiGlobalTransform,
+            &InheritedVisibility,
+            Option<&CalculatedClip>,
+            AnyOf<(&BackgroundGradient, &BorderGradient)>,
+        )>,
+    >,
     (
         mut removed_computed_node_query,
         mut removed_computed_stack_index_query,
@@ -402,8 +416,11 @@ pub fn extract_gradients(
         inherited_visibility,
         clip,
         (gradient, gradient_border),
-    ) in &gradients_query
-    {
+    ) in gradients_query.iter().chain(
+        removed_calculated_clip_query
+            .read()
+            .filter_map(|entity| unfilitered_gradients_query.get(entity).ok()),
+    ) {
         let main_entity = MainEntity::from(entity);
 
         // If there were any previous gradients for this entity, despawn them.
@@ -411,10 +428,14 @@ pub fn extract_gradients(
             .items
             .get_mut(&main_entity)
             .iter_mut()
-            .flat_map(|main_entity| main_entity.drain(..))
+            .flat_map(|(_, gradients)| gradients.drain(..))
         {
             commands.entity(render_entity).despawn();
         }
+
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
 
         // Skip invisible images
         if !inherited_visibility.get() {
@@ -424,7 +445,16 @@ pub fn extract_gradients(
         let Some(extracted_camera_entity) = camera_mapper.map(camera) else {
             continue;
         };
+        if let Some((camera_entity, _)) = extracted_gradients.items.get_mut(&main_entity) {
+            *camera_entity = extracted_camera_entity;
+        }
 
+        let context = ValContext::new(
+            target.scale_factor(),
+            target.physical_size().as_vec2(),
+            uinode.em_size,
+            uinode.rem_size,
+        );
         for (gradients, node_type) in [
             (gradient.map(|g| &g.0), NodeType::Rect),
             (gradient_border.map(|g| &g.0), NodeType::Border(BORDER_ALL)),
@@ -447,27 +477,26 @@ pub fn extract_gradients(
                             ColorStop::new(color, Val::Percent(0.0)),
                             ColorStop::new(color, Val::Percent(100.0)),
                         ],
-                        target.scale_factor(),
+                        &context,
                         length,
-                        target.physical_size().as_vec2(),
                         &mut sorted_stops,
                     );
                     extracted_gradients
                         .items
                         .entry(main_entity)
-                        .or_default()
+                        .or_insert_with(|| (extracted_camera_entity, Default::default()))
+                        .1
                         .insert(
                             commands.spawn_empty().id(),
                             ExtractedGradient {
-                                stack_index: stack_index.0,
+                                stack_index,
                                 transform: transform.into(),
                                 stops: extracted_stops,
                                 rect: Rect {
                                     min: Vec2::ZERO,
                                     max: uinode.size,
                                 },
-                                clip: clip.map(|clip| clip.clip),
-                                extracted_camera_entity,
+                                clip: clip.cloned(),
                                 node_type,
                                 border_radius: uinode.border_radius,
                                 border: uinode.border,
@@ -485,30 +514,25 @@ pub fn extract_gradients(
                     }) => {
                         let length = compute_gradient_line_length(*angle, uinode.size);
 
-                        let extracted_stops = compute_color_stops(
-                            stops,
-                            target.scale_factor(),
-                            length,
-                            target.physical_size().as_vec2(),
-                            &mut sorted_stops,
-                        );
+                        let extracted_stops =
+                            compute_color_stops(stops, &context, length, &mut sorted_stops);
 
                         extracted_gradients
                             .items
                             .entry(main_entity)
-                            .or_default()
+                            .or_insert_with(|| (extracted_camera_entity, Default::default()))
+                            .1
                             .insert(
                                 commands.spawn_empty().id(),
                                 ExtractedGradient {
-                                    stack_index: stack_index.0,
+                                    stack_index,
                                     transform: transform.into(),
                                     stops: extracted_stops,
                                     rect: Rect {
                                         min: Vec2::ZERO,
                                         max: uinode.size,
                                     },
-                                    clip: clip.map(|clip| clip.clip),
-                                    extracted_camera_entity,
+                                    clip: clip.cloned(),
                                     node_type,
                                     border_radius: uinode.border_radius,
                                     border: uinode.border,
@@ -523,45 +547,31 @@ pub fn extract_gradients(
                         shape,
                         stops,
                     }) => {
-                        let c = center.resolve(
-                            target.scale_factor(),
-                            uinode.size,
-                            target.physical_size().as_vec2(),
-                        );
+                        let c = center.resolve(&context, uinode.size);
 
-                        let size = shape.resolve(
-                            c,
-                            target.scale_factor(),
-                            uinode.size,
-                            target.physical_size().as_vec2(),
-                        );
+                        let size = shape.resolve(&context, uinode.size, c);
 
                         let length = size.x;
 
-                        let computed_stops = compute_color_stops(
-                            stops,
-                            target.scale_factor(),
-                            length,
-                            target.physical_size().as_vec2(),
-                            &mut sorted_stops,
-                        );
+                        let computed_stops =
+                            compute_color_stops(stops, &context, length, &mut sorted_stops);
 
                         extracted_gradients
                             .items
                             .entry(main_entity)
-                            .or_default()
+                            .or_insert_with(|| (extracted_camera_entity, Default::default()))
+                            .1
                             .insert(
                                 commands.spawn_empty().id(),
                                 ExtractedGradient {
-                                    stack_index: stack_index.0,
+                                    stack_index,
                                     transform: transform.into(),
                                     stops: computed_stops,
                                     rect: Rect {
                                         min: Vec2::ZERO,
                                         max: uinode.size,
                                     },
-                                    clip: clip.map(|clip| clip.clip),
-                                    extracted_camera_entity,
+                                    clip: clip.cloned(),
                                     node_type,
                                     border_radius: uinode.border_radius,
                                     border: uinode.border,
@@ -576,11 +586,7 @@ pub fn extract_gradients(
                         position: center,
                         stops,
                     }) => {
-                        let g_start = center.resolve(
-                            target.scale_factor(),
-                            uinode.size,
-                            target.physical_size().as_vec2(),
-                        );
+                        let g_start = center.resolve(&context, uinode.size);
 
                         // sort the explicit stops
                         sorted_stops.extend(stops.iter().filter_map(|stop| {
@@ -608,19 +614,19 @@ pub fn extract_gradients(
                         extracted_gradients
                             .items
                             .entry(main_entity)
-                            .or_default()
+                            .or_insert_with(|| (extracted_camera_entity, Default::default()))
+                            .1
                             .insert(
                                 commands.spawn_empty().id(),
                                 ExtractedGradient {
-                                    stack_index: stack_index.0,
+                                    stack_index,
                                     transform: transform.into(),
                                     stops: extracted_color_stops,
                                     rect: Rect {
                                         min: Vec2::ZERO,
                                         max: uinode.size,
                                     },
-                                    clip: clip.map(|clip| clip.clip),
-                                    extracted_camera_entity,
+                                    clip: clip.cloned(),
                                     node_type,
                                     border_radius: uinode.border_radius,
                                     border: uinode.border,
@@ -647,7 +653,6 @@ pub fn extract_gradients(
         .chain(removed_computed_ui_render_target_info_query.read())
         .chain(removed_ui_global_transform_query.read())
         .chain(removed_inherited_visibility_query.read())
-        .chain(removed_calculated_clip_query.read())
         .chain(removed_background_gradient_query.read())
         .chain(removed_border_gradient_query.read())
     {
@@ -655,7 +660,7 @@ pub fn extract_gradients(
         if nodes_processed_this_frame.contains(&main_entity) {
             continue;
         }
-        let Some(mut extracted_nodes) = extracted_gradients.items.remove(&main_entity) else {
+        let Some((_, mut extracted_nodes)) = extracted_gradients.items.remove(&main_entity) else {
             continue;
         };
         for (render_entity, _) in extracted_nodes.drain(..) {
@@ -673,37 +678,46 @@ pub fn queue_gradient(
     gradients_pipeline: Res<GradientPipeline>,
     mut pipelines: ResMut<SpecializedRenderPipelines<GradientPipeline>>,
     mut transparent_render_phases: ResMut<ViewSortedRenderPhases<TransparentUi>>,
-    mut render_views: Query<(&UiCameraView, Option<&UiAntiAlias>), With<ExtractedView>>,
+    render_views: Query<(&UiCameraView, Option<&UiAntiAlias>), With<ExtractedView>>,
     camera_views: Query<&ExtractedView>,
     pipeline_cache: Res<PipelineCache>,
     draw_functions: Res<DrawFunctions<TransparentUi>>,
 ) {
     let draw_function = draw_functions.read().id::<DrawGradientFns>();
-    for (main_entity, sub_gradients) in extracted_gradients.items.iter() {
+    let mut current_camera_entity = Entity::PLACEHOLDER;
+    let mut current_phase = None;
+
+    for (main_entity, (extracted_camera_entity, sub_gradients)) in extracted_gradients.items.iter()
+    {
+        if current_camera_entity != *extracted_camera_entity {
+            current_phase = render_views.get(*extracted_camera_entity).ok().and_then(
+                |(default_camera_view, ui_anti_alias)| {
+                    camera_views
+                        .get(default_camera_view.0)
+                        .ok()
+                        .and_then(|view| {
+                            transparent_render_phases
+                                .get_mut(&view.retained_view_entity)
+                                .map(|transparent_phase| {
+                                    (view.target_format, ui_anti_alias, transparent_phase)
+                                })
+                        })
+                },
+            );
+            current_camera_entity = *extracted_camera_entity;
+        }
+
+        let Some((target_format, ui_anti_alias, transparent_phase)) = current_phase.as_mut() else {
+            continue;
+        };
         for (render_entity, gradient) in sub_gradients.iter() {
-            let Ok((default_camera_view, ui_anti_alias)) =
-                render_views.get_mut(gradient.extracted_camera_entity)
-            else {
-                continue;
-            };
-
-            let Ok(view) = camera_views.get(default_camera_view.0) else {
-                continue;
-            };
-
-            let Some(transparent_phase) =
-                transparent_render_phases.get_mut(&view.retained_view_entity)
-            else {
-                continue;
-            };
-
             let pipeline = pipelines.specialize(
                 &pipeline_cache,
                 &gradients_pipeline,
                 UiGradientPipelineKey {
                     anti_alias: matches!(ui_anti_alias, None | Some(UiAntiAlias::On)),
                     color_space: gradient.color_space,
-                    target_format: view.target_format,
+                    target_format: *target_format,
                 },
             );
 
@@ -762,6 +776,15 @@ fn convert_color_to_space(color: LinearRgba, space: InterpolationColorSpace) -> 
                 oklcha.alpha,
             ]
         }
+        InterpolationColorSpace::Okhsla | InterpolationColorSpace::OkhslaLong => {
+            let okhsla: Okhsla = color.into();
+            [
+                okhsla.hue / 360.,
+                okhsla.saturation,
+                okhsla.lightness,
+                okhsla.alpha,
+            ]
+        }
         InterpolationColorSpace::Srgba => {
             let srgba: Srgba = color.into();
             [srgba.red, srgba.green, srgba.blue, srgba.alpha]
@@ -813,7 +836,7 @@ pub fn prepare_gradient(
                 if let Some(gradient) = extracted_gradients
                     .items
                     .get(&item.main_entity())
-                    .and_then(|subgradients| subgradients.get(&item.entity()))
+                    .and_then(|(_, subgradients)| subgradients.get(&item.entity()))
                 {
                     *item.batch_range_mut() = item_index as u32..item_index as u32 + 1;
                     let uinode_rect = gradient.rect;
@@ -821,70 +844,9 @@ pub fn prepare_gradient(
                     let rect_size = uinode_rect.size();
 
                     // Specify the corners of the node
-                    let positions = QUAD_VERTEX_POSITIONS.map(|pos| {
-                        gradient
-                            .transform
-                            .transform_point2(pos * rect_size)
-                            .extend(0.)
-                    });
                     let corner_points = QUAD_VERTEX_POSITIONS.map(|pos| pos * rect_size);
-
-                    // Calculate the effect of clipping
-                    // Note: this won't work with rotation/scaling, but that's much more complex (may need more that 2 quads)
-                    let positions_diff = if let Some(clip) = gradient.clip {
-                        [
-                            Vec2::new(
-                                f32::max(clip.min.x - positions[0].x, 0.),
-                                f32::max(clip.min.y - positions[0].y, 0.),
-                            ),
-                            Vec2::new(
-                                f32::min(clip.max.x - positions[1].x, 0.),
-                                f32::max(clip.min.y - positions[1].y, 0.),
-                            ),
-                            Vec2::new(
-                                f32::min(clip.max.x - positions[2].x, 0.),
-                                f32::min(clip.max.y - positions[2].y, 0.),
-                            ),
-                            Vec2::new(
-                                f32::max(clip.min.x - positions[3].x, 0.),
-                                f32::min(clip.max.y - positions[3].y, 0.),
-                            ),
-                        ]
-                    } else {
-                        [Vec2::ZERO; 4]
-                    };
-
-                    let positions_clipped = [
-                        positions[0] + positions_diff[0].extend(0.),
-                        positions[1] + positions_diff[1].extend(0.),
-                        positions[2] + positions_diff[2].extend(0.),
-                        positions[3] + positions_diff[3].extend(0.),
-                    ];
-
-                    let points = [
-                        corner_points[0] + positions_diff[0],
-                        corner_points[1] + positions_diff[1],
-                        corner_points[2] + positions_diff[2],
-                        corner_points[3] + positions_diff[3],
-                    ];
-
-                    let transformed_rect_size =
-                        gradient.transform.transform_vector2(rect_size).abs();
-
-                    // Don't try to cull nodes that have a rotation
-                    // In a rotation around the Z-axis, this value is 0.0 for an angle of 0.0 or π
-                    // In those two cases, the culling check can proceed normally as corners will be on
-                    // horizontal / vertical lines
-                    // For all other angles, bypass the culling check
-                    // This does not properly handles all rotations on all axis
-                    if gradient.transform.x_axis[1] == 0.0 {
-                        // Cull nodes that are completely clipped
-                        if positions_diff[0].x - positions_diff[1].x >= transformed_rect_size.x
-                            || positions_diff[1].y - positions_diff[2].y >= transformed_rect_size.y
-                        {
-                            continue;
-                        }
-                    }
+                    let positions =
+                        corner_points.map(|pos| gradient.transform.transform_point2(pos));
 
                     let uvs = { [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y] };
 
@@ -916,6 +878,21 @@ pub fn prepare_gradient(
 
                     flags |= g_flags;
 
+                    let vertices = clip_polygon(
+                        gradient.clip.as_ref(),
+                        &[
+                            (positions[0], (uvs[0], corner_points[0])),
+                            (positions[1], (uvs[1], corner_points[1])),
+                            (positions[2], (uvs[2], corner_points[2])),
+                            (positions[3], (uvs[3], corner_points[3])),
+                        ],
+                        |a, b, t| (a.0.lerp(b.0, t), a.1.lerp(b.1, t)),
+                    );
+                    if vertices.is_empty() {
+                        continue;
+                    }
+                    let segment_index_count = 3 * (vertices.len() as u32 - 2);
+
                     let range = 0..gradient.stops.len() - 1;
                     let mut segment_count = 0;
 
@@ -942,11 +919,11 @@ pub fn prepare_gradient(
                             stop_flags |= shader_flags::FILL_END;
                         }
 
-                        for i in 0..4 {
+                        for &(position, (uv, point)) in &vertices {
                             ui_meta.vertices.push(UiGradientVertex {
-                                position: positions_clipped[i].into(),
-                                uv: uvs[i].into(),
-                                flags: stop_flags | shader_flags::CORNERS[i],
+                                position: position.extend(0.).into(),
+                                uv: uv.into(),
+                                flags: stop_flags,
                                 radius: gradient.border_radius.into(),
                                 border: [
                                     gradient.border.min_inset.x,
@@ -957,7 +934,7 @@ pub fn prepare_gradient(
                                 size: rect_size.xy().into(),
                                 g_start,
                                 g_dir,
-                                point: points[i].into(),
+                                point: point.into(),
                                 start_color,
                                 start_len: start_stop.1,
                                 end_len: end_stop.1,
@@ -966,15 +943,17 @@ pub fn prepare_gradient(
                             });
                         }
 
-                        for &i in &QUAD_INDICES {
-                            ui_meta.indices.push(indices_index + i as u32);
+                        for i in 1..vertices.len() as u32 - 1 {
+                            ui_meta.indices.push(indices_index);
+                            ui_meta.indices.push(indices_index + i);
+                            ui_meta.indices.push(indices_index + i + 1);
                         }
-                        indices_index += 4;
+                        indices_index += vertices.len() as u32;
                         segment_count += 1;
                     }
 
                     if 0 < segment_count {
-                        let vertices_count = 6 * segment_count;
+                        let vertices_count = segment_index_count * segment_count;
 
                         batches.push((
                             item.entity(),

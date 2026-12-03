@@ -1,5 +1,10 @@
 use alloc::{boxed::Box, format, string::String, vec::Vec};
-use core::{future::Future, marker::PhantomData, mem, panic::AssertUnwindSafe};
+use core::{
+    future::Future,
+    marker::PhantomData,
+    mem::{self, DropGuard},
+    panic::AssertUnwindSafe,
+};
 use std::{
     thread::{self, JoinHandle},
     thread_local,
@@ -15,16 +20,6 @@ use crate::{
     thread_executor::{ThreadExecutor, ThreadExecutorTicker},
     Task,
 };
-
-struct CallOnDrop(Option<Arc<dyn Fn() + Send + Sync + 'static>>);
-
-impl Drop for CallOnDrop {
-    fn drop(&mut self) {
-        if let Some(call) = self.0.as_ref() {
-            call();
-        }
-    }
-}
 
 /// Used to create a [`TaskPool`]
 #[derive(Default)]
@@ -127,7 +122,7 @@ impl TaskPoolBuilder {
 /// automatically driven by the pool on threads owned by the pool. The [`Task`]
 /// future only needs to be polled in order to receive the result. (For that
 /// purpose, it is often stored in a component or resource, see the
-/// `async_compute` example.)
+/// [`async_compute` example](https://github.com/bevyengine/bevy/blob/latest/examples/async_tasks/async_compute.rs).)
 ///
 /// If the result is not required, one may also use [`Task::detach`] and the pool
 /// will still execute a task, even if it is dropped.
@@ -162,9 +157,16 @@ impl TaskPool {
 
         let executor = Arc::new(crate::executor::Executor::new());
 
-        let num_threads = builder
+        let num_requested_threads = builder
             .num_threads
             .unwrap_or_else(crate::available_parallelism);
+
+        // In tests, we want there to be at least two threads so that we're
+        // actually testing multithreaded behavior.
+        #[cfg(all(test, feature = "multi_threaded"))]
+        let num_threads = num_requested_threads.max(2);
+        #[cfg(not(all(test, feature = "multi_threaded")))]
+        let num_threads = num_requested_threads;
 
         let threads = (0..num_threads)
             .map(|i| {
@@ -192,7 +194,8 @@ impl TaskPool {
                                 on_thread_spawn();
                                 drop(on_thread_spawn);
                             }
-                            let _destructor = CallOnDrop(on_thread_destroy);
+                            let _destructor =
+                                on_thread_destroy.map(|f| DropGuard::new((), move |()| f()));
                             loop {
                                 let res = std::panic::catch_unwind(|| {
                                     let tick_forever = async move {
@@ -719,12 +722,9 @@ mod tests {
             for _ in 0..100 {
                 let count_clone = count.clone();
                 scope.spawn(async move {
-                    if *foo != 42 {
-                        panic!("not 42!?!?")
-                    } else {
-                        count_clone.fetch_add(1, Ordering::Relaxed);
-                        *foo
-                    }
+                    assert_eq!(*foo, 42, "not 42!?!?");
+                    count_clone.fetch_add(1, Ordering::Relaxed);
+                    *foo
                 });
             }
         });
@@ -803,22 +803,16 @@ mod tests {
                 if i % 2 == 0 {
                     let count_clone = non_local_count.clone();
                     scope.spawn(async move {
-                        if *foo != 42 {
-                            panic!("not 42!?!?")
-                        } else {
-                            count_clone.fetch_add(1, Ordering::Relaxed);
-                            *foo
-                        }
+                        assert_eq!(*foo, 42, "not 42!?!?");
+                        count_clone.fetch_add(1, Ordering::Relaxed);
+                        *foo
                     });
                 } else {
                     let count_clone = local_count.clone();
                     scope.spawn_on_scope(async move {
-                        if *foo != 42 {
-                            panic!("not 42!?!?")
-                        } else {
-                            count_clone.fetch_add(1, Ordering::Relaxed);
-                            *foo
-                        }
+                        assert_eq!(*foo, 42, "not 42!?!?");
+                        count_clone.fetch_add(1, Ordering::Relaxed);
+                        *foo
                     });
                 }
             }
@@ -886,12 +880,9 @@ mod tests {
                     for _ in 0..10 {
                         let count_clone_clone = count_clone.clone();
                         scope.spawn(async move {
-                            if *foo != 42 {
-                                panic!("not 42!?!?")
-                            } else {
-                                count_clone_clone.fetch_add(1, Ordering::Relaxed);
-                                *foo
-                            }
+                            assert_eq!(*foo, 42, "not 42!?!?");
+                            count_clone_clone.fetch_add(1, Ordering::Relaxed);
+                            *foo
                         });
                     }
                     *foo
