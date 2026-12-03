@@ -118,7 +118,7 @@ pub struct InspectorOverlay;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct OverlayDock;
 
-/// Where a panel goes in the overlay dock, at an edge of the whole dock or relative to the panel
+/// Where a panel goes in the overlay dock, at an edge of the dock or relative to the panel
 /// registered under another key.
 ///
 /// The reference is looked up when the panel is placed, as the dock is built or after the panel
@@ -129,7 +129,9 @@ pub(crate) struct OverlayDock;
 /// [`Within`](Self::Within), and stays there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorPanelPlacement {
-    /// In a group at this edge of the dock, which the panels placed at the same edge share.
+    /// In a group at this edge of the dock, which the panels placed at the same edge share. Left
+    /// and right groups span the full height of the dock, and top and bottom groups span the
+    /// column between them that holds the app view.
     Edge(DockEdge),
     /// As the last tab of the group that holds the panel with this key.
     Within(String),
@@ -542,14 +544,23 @@ fn pass_pointer(commands: &mut Commands, entity: Entity, pass: bool) {
 struct EdgeGroupPanels(Vec<(String, DockEdge)>);
 
 impl EdgeGroupPanels {
+    fn placed_at(&self, key: &str, edge: DockEdge) -> bool {
+        self.0
+            .iter()
+            .any(|(placed, at)| *at == edge && placed == key)
+    }
+
     fn group(&self, tree: &DockTree, edge: DockEdge) -> Option<DockNodeId> {
         tree.tabs()
-            .find(|(_, tab)| {
-                self.0
-                    .iter()
-                    .any(|(key, at)| *at == edge && key == tab.panel.as_str())
-            })
+            .find(|(_, tab)| self.placed_at(tab.panel.as_str(), edge))
             .map(|(group, _)| group)
+    }
+
+    fn is_side_group(&self, leaf: &DockLeaf) -> bool {
+        leaf.tabs().iter().any(|tab| {
+            self.placed_at(tab.panel.as_str(), DockEdge::Left)
+                || self.placed_at(tab.panel.as_str(), DockEdge::Right)
+        })
     }
 }
 
@@ -611,7 +622,7 @@ fn add_panel(
         (InspectorPanelPlacement::Beside(reference, edge), Some(group)) => {
             let (new_group, _) = tree.split(group, *edge, key)?;
             if reference == InspectorPanels::APP {
-                set_share_of_center(tree, new_group, center, *edge);
+                set_share_of_center(tree, new_group, center, *edge, true);
             }
             Ok(())
         }
@@ -621,8 +632,12 @@ fn add_panel(
             if let Some(group) = edge_panels.group(tree, edge) {
                 return add_inactive_tab(tree, group, key);
             }
-            let (group, _) = tree.split(tree.root(), edge, key)?;
-            set_share_of_center(tree, group, center, edge);
+            let target = match edge {
+                DockEdge::Left | DockEdge::Right => tree.root(),
+                DockEdge::Top | DockEdge::Bottom => middle_column(tree, edge_panels, center),
+            };
+            let (group, _) = tree.split(target, edge, key)?;
+            set_share_of_center(tree, group, center, edge, false);
             Ok(())
         }
     }
@@ -637,8 +652,35 @@ fn add_inactive_tab(tree: &mut DockTree, group: DockNodeId, key: &str) -> Result
     Ok(())
 }
 
-fn set_share_of_center(tree: &mut DockTree, group: DockNodeId, center: DockNodeId, edge: DockEdge) {
-    if let Some((split, sizes)) = new_group_sizes(tree, group, center, edge) {
+fn middle_column(tree: &DockTree, edge_panels: &EdgeGroupPanels, center: DockNodeId) -> DockNodeId {
+    let side_groups: Vec<DockNodeId> = tree
+        .leaves()
+        .filter(|(_, leaf)| edge_panels.is_side_group(leaf))
+        .map(|(group, _)| group)
+        .collect();
+    let holds_side_group = |node: DockNodeId| {
+        side_groups.iter().any(|&group| {
+            core::iter::successors(Some(group), |&n| tree.parent_of(n)).any(|n| n == node)
+        })
+    };
+    let mut column = center;
+    while let Some(parent) = tree.parent_of(column) {
+        if holds_side_group(parent) {
+            break;
+        }
+        column = parent;
+    }
+    column
+}
+
+fn set_share_of_center(
+    tree: &mut DockTree,
+    group: DockNodeId,
+    center: DockNodeId,
+    edge: DockEdge,
+    split_center: bool,
+) {
+    if let Some((split, sizes)) = new_group_sizes(tree, group, center, edge, split_center) {
         tree.set_sizes(split, &sizes).ok();
     }
 }
@@ -648,12 +690,16 @@ fn new_group_sizes(
     group: DockNodeId,
     center: DockNodeId,
     edge: DockEdge,
+    split_center: bool,
 ) -> Option<(DockNodeId, Vec<f32>)> {
     let split = tree.parent_of(group)?;
     let children = tree.node(split).and_then(DockNode::as_split)?.children();
     let holds_center =
         |node| core::iter::successors(Some(center), |&n| tree.parent_of(n)).any(|n| n == node);
-    let center_size = children.iter().find(|child| holds_center(child.node))?.size;
+    let mut center_size = children.iter().find(|child| holds_center(child.node))?.size;
+    if split_center {
+        center_size += children.iter().find(|child| child.node == group)?.size;
+    }
     let share_of_center = match edge {
         DockEdge::Right => 1.3 / 3.0,
         DockEdge::Left | DockEdge::Top | DockEdge::Bottom => 1.0 / 3.0,
@@ -663,6 +709,8 @@ fn new_group_sizes(
         .map(|child| {
             if child.node == group {
                 center_size * share_of_center
+            } else if split_center && child.node == center {
+                center_size
             } else {
                 child.size
             }
@@ -1575,8 +1623,29 @@ mod tests {
         assert!(under_overlay);
     }
 
+    fn assert_sides_and_middle(tree: &DockTree, left: &str, right: &str, middle: &[Option<&str>]) {
+        let center = center(tree);
+        let group = |key: Option<&str>| key.map_or(center, |key| tree.find_panel(key).unwrap().0);
+        let column = tree.parent_of(center).unwrap();
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        assert_eq!(root.orientation(), DockEdge::Left.orientation());
+        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
+        assert_eq!(nodes, [group(Some(left)), column, group(Some(right))]);
+        let column = tree.node(column).unwrap().as_split().unwrap();
+        assert_eq!(column.orientation(), DockEdge::Bottom.orientation());
+        let nodes: Vec<DockNodeId> = column.children().iter().map(|child| child.node).collect();
+        let wanted: Vec<DockNodeId> = middle.iter().map(|key| group(*key)).collect();
+        assert_eq!(nodes, wanted);
+    }
+
+    fn middle_sizes(tree: &DockTree) -> Vec<f32> {
+        let column = tree.node(tree.parent_of(center(tree)).unwrap()).unwrap();
+        let children = column.as_split().unwrap().children();
+        children.iter().map(|child| child.size).collect()
+    }
+
     #[test]
-    fn panels_at_the_bottom_edge_share_one_group_below_the_whole_dock() {
+    fn panels_at_the_bottom_edge_share_one_group_below_the_app_between_the_sides() {
         let mut app = test_app();
         for (key, title) in [("app.log", "Log"), ("app.console", "Console")] {
             register(
@@ -1592,18 +1661,9 @@ mod tests {
         assert_eq!(active.as_deref(), Some("app.log"));
 
         let tree = dock_tree(&mut app);
-        let (bottom, _) = tree.find_panel("app.log").unwrap();
-        let row = tree.parent_of(center(&tree)).unwrap();
-        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
-        assert_eq!(root.orientation(), DockEdge::Bottom.orientation());
-        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
-        assert_eq!(nodes, [row, bottom]);
-        let ratio = root.children()[0].size / root.children()[1].size;
-        assert!((ratio - 3.0).abs() < 1e-4);
-        assert_eq!(
-            tree.node(row).unwrap().as_split().unwrap().children().len(),
-            3
-        );
+        assert_sides_and_middle(&tree, ENTITIES, DETAILS, &[None, Some("app.log")]);
+        let sizes = middle_sizes(&tree);
+        assert!((sizes[0] / sizes[1] - 3.0).abs() < 1e-4);
         assert_eq!(tree.leaves().count(), 4);
         assert_eq!(title(&mut app, "app.console"), "Console");
     }
@@ -1718,16 +1778,17 @@ mod tests {
         assert_eq!(tabs, ["app.log", "app.console"]);
         assert_eq!(active.as_deref(), Some("app.log"));
         let tree = dock_tree(&mut app);
-        let (bottom, _) = tree.find_panel("app.log").unwrap();
-        assert_eq!(tree.parent_of(bottom), Some(tree.root()));
+        assert!(bottom_strip(&tree, "app.log"));
     }
 
     fn bottom_strip(tree: &DockTree, panel: &str) -> bool {
         let (group, _) = tree.find_panel(panel).unwrap();
-        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
-        tree.parent_of(group) == Some(tree.root())
-            && root.orientation() == DockEdge::Bottom.orientation()
-            && root.children().last().map(|child| child.node) == Some(group)
+        let column = tree.parent_of(center(tree)).unwrap();
+        let split = tree.node(column).unwrap().as_split().unwrap();
+        tree.parent_of(group) == Some(column)
+            && split.orientation() == DockEdge::Bottom.orientation()
+            && split.children().last().map(|child| child.node) == Some(group)
+            && tree.parent_of(column) == Some(tree.root())
     }
 
     #[test]
@@ -1760,7 +1821,7 @@ mod tests {
         let (trace, _) = tree.find_panel("app.trace").unwrap();
         let strip = tree.parent_of(log).unwrap();
         assert_eq!(tree.parent_of(trace), Some(strip));
-        assert_eq!(tree.parent_of(strip), Some(tree.root()));
+        assert_eq!(tree.parent_of(strip), tree.parent_of(center(&tree)));
     }
 
     #[test]
@@ -1800,7 +1861,7 @@ mod tests {
     }
 
     #[test]
-    fn a_panel_at_the_top_edge_gets_a_group_above_the_whole_dock() {
+    fn a_panel_at_the_top_edge_gets_a_group_above_the_app_between_the_sides() {
         let mut app = test_app();
         register(
             &mut app,
@@ -1810,14 +1871,9 @@ mod tests {
         );
         press(&mut app);
         let tree = dock_tree(&mut app);
-        let (top, _) = tree.find_panel("app.toolbar").unwrap();
-        let row = tree.parent_of(center(&tree)).unwrap();
-        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
-        assert_eq!(root.orientation(), DockEdge::Top.orientation());
-        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
-        assert_eq!(nodes, [top, row]);
-        let ratio = root.children()[1].size / root.children()[0].size;
-        assert!((ratio - 3.0).abs() < 1e-4);
+        assert_sides_and_middle(&tree, ENTITIES, DETAILS, &[Some("app.toolbar"), None]);
+        let sizes = middle_sizes(&tree);
+        assert!((sizes[1] / sizes[0] - 3.0).abs() < 1e-4);
     }
 
     #[test]
@@ -1900,6 +1956,121 @@ mod tests {
         let root = tree.node(tree.root()).unwrap().as_split().unwrap();
         assert_eq!(root.children().len(), 3);
         assert!(tree.leaf(center).unwrap().tabs().is_empty());
+    }
+
+    #[test]
+    fn a_bottom_panel_registered_before_the_side_panels_stays_between_them() {
+        let mut app = test_app_with(|app| {
+            register(
+                app,
+                "app.log",
+                "Log",
+                InspectorPanelPlacement::edge(DockEdge::Bottom),
+            );
+        });
+        press(&mut app);
+        let tree = dock_tree(&mut app);
+        assert_sides_and_middle(&tree, ENTITIES, DETAILS, &[None, Some("app.log")]);
+        let sizes = middle_sizes(&tree);
+        assert!((sizes[0] / sizes[1] - 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_right_group_added_while_a_bottom_group_exists_spans_the_full_height() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.log",
+            "Log",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+        );
+        press(&mut app);
+        let dock = single::<With<OverlayDock>>(&mut app);
+        let mut tree = app.world_mut().get_mut::<DockTree>(dock).unwrap();
+        let (_, details) = tree.find_panel(DETAILS).unwrap();
+        tree.remove_tab(details).unwrap();
+        register(
+            &mut app,
+            "app.side",
+            "Side",
+            InspectorPanelPlacement::edge(DockEdge::Right),
+        );
+        app.update();
+        assert_eq!(group_tabs(&mut app, DETAILS).0, [DETAILS, "app.side"]);
+        assert_sides_and_middle(
+            &dock_tree(&mut app),
+            ENTITIES,
+            DETAILS,
+            &[None, Some("app.log")],
+        );
+    }
+
+    #[test]
+    fn with_no_side_groups_a_bottom_group_spans_the_dock_until_a_side_group_wraps_it() {
+        let mut panels = InspectorPanels {
+            panels: Vec::new(),
+            next_revision: 0,
+        };
+        panels.register(
+            "app.log",
+            InspectorPanel::new(
+                "Log",
+                InspectorPanelPlacement::edge(DockEdge::Bottom),
+                app_panel,
+            ),
+        );
+        let (mut tree, mut edge_panels) = overlay_dock_tree(&panels).unwrap();
+        let center = center(&tree);
+        let (log, _) = tree.find_panel("app.log").unwrap();
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        assert_eq!(root.orientation(), DockEdge::Bottom.orientation());
+        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
+        assert_eq!(nodes, [center, log]);
+
+        panels.register(
+            "app.side",
+            InspectorPanel::new(
+                "Side",
+                InspectorPanelPlacement::edge(DockEdge::Left),
+                app_panel,
+            ),
+        );
+        add_missing_panels(&mut tree, &mut edge_panels, &panels, center).unwrap();
+        let (side, _) = tree.find_panel("app.side").unwrap();
+        let column = tree.parent_of(center).unwrap();
+        assert_eq!(tree.parent_of(log), Some(column));
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        assert_eq!(root.orientation(), DockEdge::Left.orientation());
+        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
+        assert_eq!(nodes, [side, column]);
+    }
+
+    #[test]
+    fn a_panel_beside_the_app_sits_between_the_app_and_the_bottom_group() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.log",
+            "Log",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+        );
+        register(
+            &mut app,
+            "app.spin",
+            "Spin",
+            InspectorPanelPlacement::beside(InspectorPanels::APP, DockEdge::Bottom),
+        );
+        press(&mut app);
+        let tree = dock_tree(&mut app);
+        assert_sides_and_middle(
+            &tree,
+            ENTITIES,
+            DETAILS,
+            &[None, Some("app.spin"), Some("app.log")],
+        );
+        let sizes = middle_sizes(&tree);
+        assert!((sizes[0] / sizes[1] - 3.0).abs() < 1e-4);
+        assert!((sizes[0] / sizes[2] - 3.0).abs() < 1e-4);
     }
 
     #[test]
@@ -2009,7 +2180,7 @@ mod tests {
         let (trace, _) = tree.find_panel("app.trace").unwrap();
         let strip = tree.parent_of(log).unwrap();
         assert_eq!(tree.parent_of(trace), Some(strip));
-        assert_eq!(tree.parent_of(strip), Some(tree.root()));
+        assert_eq!(tree.parent_of(strip), tree.parent_of(center(&tree)));
         assert_eq!(title(&mut app, "app.trace"), "Trace");
     }
 
