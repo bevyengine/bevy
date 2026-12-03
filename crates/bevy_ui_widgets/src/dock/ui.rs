@@ -447,8 +447,8 @@ impl DockBuilder<'_, '_> {
         ui.tabs.retain(|id, tab| {
             let live = live_tabs.contains(id);
             if !live {
-                self.commands.entity(tab.header).try_despawn();
-                self.commands.entity(tab.content).try_despawn();
+                self.commands.entity(tab.header).despawn();
+                self.commands.entity(tab.content).despawn();
             }
             live
         });
@@ -456,12 +456,12 @@ impl DockBuilder<'_, '_> {
         ui.nodes.retain(|id, node| {
             let live = live_nodes.contains(id);
             if !live {
-                self.commands.entity(node.entity()).try_despawn();
+                self.commands.entity(node.entity()).despawn();
             }
             live
         });
         for entity in stale {
-            self.commands.entity(entity).try_despawn();
+            self.commands.entity(entity).despawn();
         }
     }
 
@@ -574,7 +574,7 @@ impl DockBuilder<'_, '_> {
         let handle_count = children.len().saturating_sub(1);
         while handles.len() > handle_count {
             if let Some(handle) = handles.pop() {
-                self.commands.entity(handle).try_despawn();
+                self.commands.entity(handle).despawn();
             }
         }
         while handles.len() < handle_count {

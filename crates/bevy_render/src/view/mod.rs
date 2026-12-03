@@ -1415,7 +1415,7 @@ pub fn prepare_view_targets(
     for (entity, camera, view, _, msaa, resolved_space) in cameras.iter() {
         let Some(target_size) = camera.physical_target_size else {
             // If we don't have a target size, we can't create the main texture and have to bail
-            commands.entity(entity).try_remove::<ViewTarget>();
+            commands.entity(entity).remove::<ViewTarget>();
             continue;
         };
 
@@ -1427,7 +1427,7 @@ pub fn prepare_view_targets(
         // If we have no output and the camera is set to clear, we can skip rendering
         // entirely.
         if out_attachment.is_none() && !matches!(camera.clear_color, ClearColorConfig::None) {
-            commands.entity(entity).try_remove::<ViewTarget>();
+            commands.entity(entity).remove::<ViewTarget>();
             continue;
         }
 

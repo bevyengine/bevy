@@ -344,7 +344,7 @@ pub fn update_interactions(
         if let Ok(mut interaction) = interact.get_mut(hovered_entity) {
             interaction.set_if_neq(new_interaction);
         } else if let Ok(mut entity_commands) = commands.get_entity(hovered_entity) {
-            entity_commands.try_insert(new_interaction);
+            entity_commands.insert(new_interaction);
         }
     }
 
