@@ -39,7 +39,6 @@ pub fn prepare_pathtracer_accumulation_texture(
         if current.is_some_and(|history| history.0.texture.size() == size) {
             continue;
         }
-        // The accumulated samples belong to this camera across frames.
         let texture = render_device.create_texture(&TextureDescriptor {
             label: Some("pathtracer_accumulation_texture"),
             size,
@@ -51,6 +50,7 @@ pub fn prepare_pathtracer_accumulation_texture(
             view_formats: &[],
         });
         let default_view = texture.create_view(&TextureViewDescriptor::default());
+        
         commands
             .entity(entity)
             .insert(PathtracerAccumulationTexture(CachedTexture {
