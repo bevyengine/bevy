@@ -9,6 +9,8 @@
 
 extern crate alloc;
 
+mod blur;
+
 pub mod box_shadow;
 pub mod clipping;
 mod gradient;
@@ -95,7 +97,10 @@ use ui_texture_slice_pipeline::UiTextureSlicerPlugin;
 
 use crate::clipping::clip_polygon;
 use crate::shader_flags::INVERT;
-use crate::text::{calculate_text_scroll_clip, extract_preedit_underlines, extract_text_cursor};
+use crate::text::{
+    calculate_text_scroll_clip, extract_preedit_underlines, extract_text_cursor,
+    extract_text_placeholder,
+};
 
 pub mod prelude {
     #[cfg(feature = "bevy_ui_debug")]
@@ -794,7 +799,7 @@ pub fn extract_uinode_background_colors(
             extracted_sub_uinodes.insert(
                 commands.spawn_empty().id(),
                 ExtractedUiNode {
-                    z_order: stack_index.0 as f32 + stack_z_offsets::BACKGROUND_COLOR,
+                    z_order: stack_index as f32 + stack_z_offsets::BACKGROUND_COLOR,
                     clip: clip.cloned(),
                     image: AssetId::default(),
                     transform: transform.into(),
@@ -821,7 +826,7 @@ pub fn extract_uinode_background_colors(
             extracted_sub_uinodes.insert(
                 commands.spawn_empty().id(),
                 ExtractedUiNode {
-                    z_order: stack_index.0 as f32 + stack_z_offsets::BACKGROUND_COLOR,
+                    z_order: stack_index as f32 + stack_z_offsets::BACKGROUND_COLOR,
                     clip: clip.cloned(),
                     image: AssetId::default(),
                     transform: transform.into(),
@@ -870,6 +875,9 @@ pub fn extract_inline_images(
             .iter()
             .flat_map(|main_entity| uinode_query.get(main_entity.entity()).ok())
     {
+        let Some(stack_index) = stack_index.get() else {
+            continue;
+        };
         // Skip invisible images and empty nodes
         if !inherited_visibility.get() || uinode.is_empty() {
             continue;
@@ -899,7 +907,7 @@ pub fn extract_inline_images(
                 .insert(
                     commands.spawn_empty().id(),
                     ExtractedUiNode {
-                        z_order: stack_index.0 as f32 + stack_z_offsets::INLINE_IMAGE,
+                        z_order: stack_index as f32 + stack_z_offsets::INLINE_IMAGE,
                         clip: clip.cloned(),
                         image: image.image.id(),
                         transform: Affine2::from(*transform)
@@ -1045,7 +1053,7 @@ pub fn extract_uinode_images(
             .insert(
                 commands.spawn_empty().id(),
                 ExtractedUiNode {
-                    z_order: stack_index.0 as f32 + stack_z_offsets::IMAGE,
+                    z_order: stack_index as f32 + stack_z_offsets::IMAGE,
                     clip: clip.cloned(),
                     image: image.image.id(),
                     transform: Affine2::from(*transform)
@@ -1160,7 +1168,7 @@ pub fn extract_uinode_borders(
             let node_ctx = BorderNodeContext {
                 entity: entity.into(),
                 camera_entity: extracted_camera_entity,
-                z_order: stack_index.0 as f32 + stack_z_offsets::BORDER,
+                z_order: stack_index as f32 + stack_z_offsets::BORDER,
                 clip: maybe_clip.cloned(),
             };
             let base_transform: Affine2 = transform.into();
@@ -1622,7 +1630,7 @@ pub fn extract_viewport_nodes(
             .insert(
                 commands.spawn_empty().id(),
                 ExtractedUiNode {
-                    z_order: stack_index.0 as f32 + stack_z_offsets::IMAGE,
+                    z_order: stack_index as f32 + stack_z_offsets::IMAGE,
                     clip: clip.cloned(),
                     image: image.id(),
                     transform: transform.into(),
@@ -1915,7 +1923,7 @@ pub fn extract_text_shadows(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            z_order: stack_index.0 as f32 + stack_z_offsets::TEXT,
+                            z_order: stack_index as f32 + stack_z_offsets::TEXT,
                             clip: clip.clone(),
                             image: AssetId::default(),
                             transform: node_transform
@@ -1946,7 +1954,7 @@ pub fn extract_text_shadows(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            z_order: stack_index.0 as f32 + stack_z_offsets::TEXT,
+                            z_order: stack_index as f32 + stack_z_offsets::TEXT,
                             clip: clip.clone(),
                             image: AssetId::default(),
                             transform: node_transform
@@ -2064,7 +2072,7 @@ pub fn extract_text_decorations(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            z_order: stack_index.0 as f32 + stack_z_offsets::TEXT,
+                            z_order: stack_index as f32 + stack_z_offsets::TEXT,
                             clip: clip.clone(),
                             image: AssetId::default(),
                             transform: transform * Affine2::from_translation(run.bounds.center()),
@@ -2099,7 +2107,7 @@ pub fn extract_text_decorations(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            z_order: stack_index.0 as f32 + stack_z_offsets::TEXT_STRIKETHROUGH,
+                            z_order: stack_index as f32 + stack_z_offsets::TEXT_STRIKETHROUGH,
                             clip: clip.clone(),
                             image: AssetId::default(),
                             transform: transform
@@ -2135,7 +2143,7 @@ pub fn extract_text_decorations(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            z_order: stack_index.0 as f32 + stack_z_offsets::TEXT_STRIKETHROUGH,
+                            z_order: stack_index as f32 + stack_z_offsets::TEXT_STRIKETHROUGH,
                             clip: clip.clone(),
                             image: AssetId::default(),
                             transform: transform
