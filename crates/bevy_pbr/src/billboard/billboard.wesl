@@ -13,6 +13,38 @@ import package::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
 import package::prepass::bindings::previous_view_uniforms;
 
+@if(BINDLESS)
+import package::render::mesh_bindings::mesh;
+
+/// Must match `BILLBOARD_FLAGS_LOCK_Y_BIT` in `mod.rs`.
+const BILLBOARD_FLAGS_LOCK_Y_BIT: u32 = 1u;
+
+struct BillboardExtension {
+    flags: u32,
+}
+
+@if(BINDLESS) {
+struct BillboardExtensionIndices {
+    material: u32,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> billboard_extension_indices: array<BillboardExtensionIndices>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage> billboard_extension: array<BillboardExtension>;
+}
+@else {
+@group(constants::MATERIAL_BIND_GROUP) @binding(50) var<uniform> billboard_extension: BillboardExtension;
+}
+
+fn billboard_flags(instance_index: u32) -> u32 {
+@if(BINDLESS) {
+    let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    return billboard_extension[billboard_extension_indices[slot].material].flags;
+}
+@else {
+    return billboard_extension.flags;
+}
+}
+
 /// Replaces the rotation of `world_from_local` with the view-facing `basis`,
 /// keeping its translation and per-axis scale.
 fn billboard_transform(world_from_local: mat4x4<f32>, basis: mat3x3<f32>) -> mat4x4<f32> {
@@ -26,8 +58,11 @@ fn billboard_transform(world_from_local: mat4x4<f32>, basis: mat3x3<f32>) -> mat
 
 /// Returns the billboard's rotation for a view with the given `world_from_view` axes,
 /// which may be scaled along with the camera.
-fn view_facing_basis(view_axes: mat3x3<f32>) -> mat3x3<f32> {
-@if(BILLBOARD_LOCK_Y) {
+fn view_facing_basis(view_axes: mat3x3<f32>, flags: u32) -> mat3x3<f32> {
+    if (flags & BILLBOARD_FLAGS_LOCK_Y_BIT) == 0u {
+        return mat3x3<f32>(normalize(view_axes[0]), normalize(view_axes[1]), normalize(view_axes[2]));
+    }
+
     let up = vec3<f32>(0.0, 1.0, 0.0);
     var right = vec3<f32>(view_axes[0].x, 0.0, view_axes[0].z);
     // A camera rolled onto its side has no horizontal right axis.
@@ -43,10 +78,6 @@ fn view_facing_basis(view_axes: mat3x3<f32>) -> mat3x3<f32> {
     }
     return mat3x3<f32>(right, up, back);
 }
-@else {
-    return mat3x3<f32>(normalize(view_axes[0]), normalize(view_axes[1]), normalize(view_axes[2]));
-}
-}
 
 @vertex
 fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
@@ -56,7 +87,8 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 
     let mesh_world_from_local = mesh_functions::get_world_from_local(vertex_no_morph.instance_index);
 
-    let basis = view_facing_basis(mat4x4_to_mat3x3(view.world_from_view));
+    let flags = billboard_flags(vertex_no_morph.instance_index);
+    let basis = view_facing_basis(mat4x4_to_mat3x3(view.world_from_view), flags);
     var world_from_local = billboard_transform(mesh_world_from_local, basis);
 
 @if(VERTEX_POSITIONS)
@@ -96,6 +128,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     // `view_facing_basis` removes.
     let prev_basis = view_facing_basis(
         transpose(mat4x4_to_mat3x3(previous_view_uniforms.view_from_world)),
+        flags,
     );
     // Use vertex_no_morph.instance_index instead of prev_vertex.instance_index to work around a wgpu dx12 bug.
     // See https://github.com/gfx-rs/naga/issues/2416

@@ -8,7 +8,7 @@ Billboards are meshes that always face the camera.
 They're a classic way to bring 2D art into a 3D scene, such as character sprites, trees in the distance, particles, or icons above a character's head.
 
 Bevy now has a built-in `BillboardMaterial`.
-It's an extension over `StandardMaterial` using a `BillboardExtension`, so billboards are lit, shadowed and textured like any other mesh:
+It's an extension over `StandardMaterial` using a `BillboardExtension`, so billboards are lit, textured and receive shadows like any other mesh:
 
 ```rust
 commands.spawn((
@@ -33,13 +33,15 @@ commands.spawn((
 - `lock_y`: keeps the billboard upright, rotating it only around the world Y axis.
 - `depth_test`: can be turned off to draw the billboard over the geometry in front of it.
 
-The rotation happens in the vertex shader, so billboards need no per-frame `Transform` updates, and the ones that share a mesh and settings are drawn together.
+Billboards are rotated in the vertex shader, so they don't need per-frame `Transform` updates.
+In addition, billboards that share a mesh can be batched together.
 
-Frustum culling bounds are automatically calculated using the mesh's `Aabb`, scaled into a cube.
-You can disable this and use your own frustum culling or `Aabb` by using `NoFrustumCulling`/`NoAutoAabb`.
+Culling bounds are automatically calculated from the mesh's `Aabb`, expanded into a cube that encloses the billboard at any rotation.
+These bounds are used for both frustum and occlusion culling.
+You can opt out with `NoFrustumCulling` or provide your own bounds with `NoAutoAabb`.
 
 This is an initial implementation of the feature, and it has a few limitations for the time being:
 
-- Billboards don't cast shadows (but receive shadows fine);
-- Skinned or morphed meshes aren't supported;
-- Picking and raycasts don't work well yet either, because they test against the unrotated mesh.
+- Billboards receive shadows but don't cast them, since in a shadow pass they would face the light instead of the camera
+- Skinned and morphed meshes aren't supported
+- Picking and raycasts don't work well yet, because they test against the unrotated mesh
