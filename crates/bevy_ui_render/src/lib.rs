@@ -2155,11 +2155,15 @@ pub(crate) struct UiVertex {
     pub point: [f32; 2],
 }
 
-impl_atomic_pod!(UiVertex, UiVertexBlob);
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+#[repr(C)]
+struct UiQuad([UiVertex; 4]);
+
+impl_atomic_pod!(UiQuad, UiQuadBlob);
 
 #[derive(Resource)]
 pub struct UiMeta {
-    vertices: AtomicSparseBufferVec<UiVertex>,
+    vertices: AtomicSparseBufferVec<UiQuad>,
     indices: RawBufferVec<u32>,
     view_bind_group: Option<BindGroup>,
     batches: Vec<UiBatch>,
@@ -2289,12 +2293,13 @@ pub struct ImageNodeBindGroups {
 // Produced by `generate_item_vertices`
 #[derive(Clone, Copy)]
 pub(crate) struct ItemVertices {
-    vertex_start: u32,
+    /// First quad of this item in `UiMeta::vertices`.
+    quad_start: u32,
+    /// Number of quads generated. Zero if the item was culled.
     quads: u32,
-    culled: bool,
 }
 
-const UI_ARENA_COMPACT_MIN_VERTICES: u32 = 1 << 14;
+const UI_ARENA_COMPACT_MIN_QUADS: u32 = 1 << 12;
 
 /// A slot allocated by `UiVertexArena`.
 /// Holds `ItemVertices` and the cap for specific quad it can hold.   
@@ -2328,7 +2333,7 @@ impl UiVertexArena {
             }
             None => {
                 let start = self.top;
-                self.top += capacity_quads * 4;
+                self.top += capacity_quads;
                 start
             }
         };
@@ -2342,13 +2347,13 @@ impl UiVertexArena {
             self.free_lists
                 .entry(slot.capacity_quads)
                 .or_default()
-                .push(slot.item.vertex_start);
+                .push(slot.item.quad_start);
             self.dead_quads += slot.capacity_quads;
         }
     }
 
     fn needs_compaction(&self) -> bool {
-        self.top >= UI_ARENA_COMPACT_MIN_VERTICES && self.dead_quads * 8 > self.top
+        self.top >= UI_ARENA_COMPACT_MIN_QUADS && self.dead_quads * 2 > self.top
     }
 
     fn reset(&mut self) {
@@ -2362,35 +2367,34 @@ impl UiVertexArena {
 
 fn place_item(
     arena: &mut UiVertexArena,
-    vertices: &mut AtomicSparseBufferVec<UiVertex>,
+    vert_buffer: &mut AtomicSparseBufferVec<UiQuad>,
     scratch: &mut Vec<UiVertex>,
     render_entity: Entity,
     extracted: &ExtractedUiNode,
     gpu_images: &RenderAssets<GpuImage>,
 ) {
     scratch.clear();
-    let (quads, culled) = generate_item_vertices(extracted, gpu_images, scratch);
+    // `None` (image not ready) is treated as culled for now.
+    let quads = generate_item_vertices(extracted, gpu_images, scratch).unwrap_or(0);
     let slot = if quads == 0 {
         // Culled
         ArenaSlot {
             item: ItemVertices {
-                vertex_start: 0,
+                quad_start: 0,
                 quads: 0,
-                culled,
             },
             capacity_quads: 0,
         }
     } else {
         let (start, capacity_quads) = arena.alloc(quads);
-        vertices.grow(start + capacity_quads * 4);
-        for (offset, vertex) in scratch.iter().enumerate() {
-            vertices.set(start + offset as u32, *vertex);
+        vert_buffer.grow(start + capacity_quads);
+        for (i, quad) in scratch.chunks_exact(4).enumerate() {
+            vert_buffer.set(start + i as u32, UiQuad(quad.try_into().unwrap()));
         }
         ArenaSlot {
             item: ItemVertices {
-                vertex_start: start,
+                quad_start: start,
                 quads,
-                culled: false,
             },
             capacity_quads,
         }
@@ -2436,21 +2440,46 @@ pub(crate) fn prepare_uinodes(
         };
     }
 
-    if let Some(view_binding) = view_uniforms.uniforms.binding() {
-        let mut batches: Vec<UiBatch> = Vec::with_capacity(*previous_len);
+    let Some(view_binding) = view_uniforms.uniforms.binding() else {
+        return;
+    };
+    let mut batches: Vec<UiBatch> = Vec::with_capacity(*previous_len);
 
-        ui_meta.view_bind_group = Some(render_device.create_bind_group(
-            "ui_view_bind_group",
-            &pipeline_cache.get_bind_group_layout(&ui_pipeline.view_layout),
-            &BindGroupEntries::single(view_binding),
-        ));
+    ui_meta.view_bind_group = Some(render_device.create_bind_group(
+        "ui_view_bind_group",
+        &pipeline_cache.get_bind_group_layout(&ui_pipeline.view_layout),
+        &BindGroupEntries::single(view_binding),
+    ));
 
-        // Vertex pass
-        let needs_compact = arena.needs_compaction();
-        if needs_compact {
-            arena.reset();
-            ui_meta.vertices.clear();
-            for (main_entity, (_, sub_uinodes)) in extracted_uinodes.uinodes.iter() {
+    // Vertex pass
+    if arena.needs_compaction() || (arena.top > 0 && ui_meta.vertices.is_empty()) {
+        arena.reset();
+        ui_meta.vertices.clear();
+        for (main_entity, (_, sub_uinodes)) in extracted_uinodes.uinodes.iter() {
+            let mut owned = Vec::new();
+            for (render_entity, extracted) in sub_uinodes.iter() {
+                place_item(
+                    &mut arena,
+                    &mut ui_meta.vertices,
+                    &mut scratch,
+                    *render_entity,
+                    extracted,
+                    &gpu_images,
+                );
+                owned.push(*render_entity);
+            }
+            if !owned.is_empty() {
+                arena.owners.insert(*main_entity, owned);
+            }
+        }
+    } else {
+        for main_entity in extracted_uinodes.changed.iter() {
+            if let Some(old) = arena.owners.remove(main_entity) {
+                for render_entity in old {
+                    arena.free(render_entity);
+                }
+            }
+            if let Some((_, sub_uinodes)) = extracted_uinodes.uinodes.get(main_entity) {
                 let mut owned = Vec::new();
                 for (render_entity, extracted) in sub_uinodes.iter() {
                     place_item(
@@ -2467,165 +2496,139 @@ pub(crate) fn prepare_uinodes(
                     arena.owners.insert(*main_entity, owned);
                 }
             }
-        } else {
-            for main_entity in extracted_uinodes.changed.iter() {
-                if let Some(old) = arena.owners.remove(main_entity) {
-                    for render_entity in old {
-                        arena.free(render_entity);
-                    }
-                }
-                if let Some((_, sub_uinodes)) = extracted_uinodes.uinodes.get(main_entity) {
-                    let mut owned = Vec::new();
-                    for (render_entity, extracted) in sub_uinodes.iter() {
-                        place_item(
-                            &mut arena,
-                            &mut ui_meta.vertices,
-                            &mut scratch,
-                            *render_entity,
-                            extracted,
-                            &gpu_images,
-                        );
-                        owned.push(*render_entity);
-                    }
-                    if !owned.is_empty() {
-                        arena.owners.insert(*main_entity, owned);
-                    }
-                }
-            }
         }
+    }
 
-        // Index pass
-        ui_meta.indices.clear();
+    // Index pass
+    ui_meta.indices.clear();
 
-        for ui_phase in phases.values_mut() {
-            let mut batch_item_index = 0;
-            let mut batch_image_handle = None;
+    for ui_phase in phases.values_mut() {
+        let mut batch_item_index = 0;
+        let mut batch_image_handle = None;
 
-            for item_index in 0..ui_phase.items.len() {
-                let item = &mut ui_phase.items[item_index];
-                let Some(extracted_uinode) = extracted_uinodes
-                    .uinodes
-                    .get(&item.main_entity())
-                    .and_then(|(_, sub_uinodes)| sub_uinodes.get(&item.entity()))
-                else {
-                    batch_image_handle = None;
-                    continue;
-                };
-                let Some(generated) = arena.slots.get(&item.entity()).map(|slot| slot.item) else {
-                    batch_image_handle = None;
-                    continue;
-                };
+        for item_index in 0..ui_phase.items.len() {
+            let item = &mut ui_phase.items[item_index];
+            let Some(extracted_uinode) = extracted_uinodes
+                .uinodes
+                .get(&item.main_entity())
+                .and_then(|(_, sub_uinodes)| sub_uinodes.get(&item.entity()))
+            else {
+                batch_image_handle = None;
+                continue;
+            };
+            let Some(generated) = arena.slots.get(&item.entity()).map(|slot| slot.item) else {
+                batch_image_handle = None;
+                continue;
+            };
 
-                // Initialize the batch range to be zero-length initially.
-                // We'll extend it as we accumulate items into this batch.
-                item.batch_range = (item_index as u32)..(item_index as u32);
+            // Initialize the batch range to be zero-length initially.
+            // We'll extend it as we accumulate items into this batch.
+            item.batch_range = (item_index as u32)..(item_index as u32);
 
-                let mut existing_batch = batches.last_mut();
+            let mut existing_batch = batches.last_mut();
 
-                if batch_image_handle.is_none()
-                    || existing_batch.is_none()
-                    || (batch_image_handle != Some(AssetId::default())
-                        && extracted_uinode.image != AssetId::default()
-                        && batch_image_handle != Some(extracted_uinode.image))
-                {
-                    if let Some(gpu_image) = gpu_images.get(extracted_uinode.image) {
-                        batch_item_index = item_index;
-                        batch_image_handle = Some(extracted_uinode.image);
+            if batch_image_handle.is_none()
+                || existing_batch.is_none()
+                || (batch_image_handle != Some(AssetId::default())
+                    && extracted_uinode.image != AssetId::default()
+                    && batch_image_handle != Some(extracted_uinode.image))
+            {
+                if let Some(gpu_image) = gpu_images.get(extracted_uinode.image) {
+                    batch_item_index = item_index;
+                    batch_image_handle = Some(extracted_uinode.image);
 
-                        item.batch_index = Some(batches.len() as u32);
-                        batches.push(UiBatch {
-                            range: ui_meta.indices.len() as u32..ui_meta.indices.len() as u32,
-                            image: extracted_uinode.image,
+                    item.batch_index = Some(batches.len() as u32);
+                    batches.push(UiBatch {
+                        range: ui_meta.indices.len() as u32..ui_meta.indices.len() as u32,
+                        image: extracted_uinode.image,
+                    });
+
+                    image_bind_groups
+                        .values
+                        .entry(extracted_uinode.image)
+                        .or_insert_with(|| {
+                            render_device.create_bind_group(
+                                "ui_material_bind_group",
+                                &pipeline_cache.get_bind_group_layout(&ui_pipeline.image_layout),
+                                &BindGroupEntries::sequential((
+                                    &gpu_image.texture_view,
+                                    &gpu_image.sampler,
+                                )),
+                            )
                         });
 
-                        image_bind_groups
-                            .values
-                            .entry(extracted_uinode.image)
-                            .or_insert_with(|| {
-                                render_device.create_bind_group(
-                                    "ui_material_bind_group",
-                                    &pipeline_cache
-                                        .get_bind_group_layout(&ui_pipeline.image_layout),
-                                    &BindGroupEntries::sequential((
-                                        &gpu_image.texture_view,
-                                        &gpu_image.sampler,
-                                    )),
-                                )
-                            });
-
-                        existing_batch = batches.last_mut();
-                    } else {
-                        continue;
-                    }
-                } else if batch_image_handle == Some(AssetId::default())
-                    && extracted_uinode.image != AssetId::default()
-                {
-                    if let Some(ref mut existing_batch) = existing_batch
-                        && let Some(gpu_image) = gpu_images.get(extracted_uinode.image)
-                    {
-                        batch_image_handle = Some(extracted_uinode.image);
-                        existing_batch.image = extracted_uinode.image;
-
-                        image_bind_groups
-                            .values
-                            .entry(extracted_uinode.image)
-                            .or_insert_with(|| {
-                                render_device.create_bind_group(
-                                    "ui_material_bind_group",
-                                    &pipeline_cache
-                                        .get_bind_group_layout(&ui_pipeline.image_layout),
-                                    &BindGroupEntries::sequential((
-                                        &gpu_image.texture_view,
-                                        &gpu_image.sampler,
-                                    )),
-                                )
-                            });
-                    } else {
-                        continue;
-                    }
-                }
-
-                if generated.culled {
+                    existing_batch = batches.last_mut();
+                } else {
                     continue;
                 }
+            } else if batch_image_handle == Some(AssetId::default())
+                && extracted_uinode.image != AssetId::default()
+            {
+                if let Some(ref mut existing_batch) = existing_batch
+                    && let Some(gpu_image) = gpu_images.get(extracted_uinode.image)
+                {
+                    batch_image_handle = Some(extracted_uinode.image);
+                    existing_batch.image = extracted_uinode.image;
 
-                for quad in 0..generated.quads {
-                    let vertex_base = generated.vertex_start + quad * 4;
-                    for &i in &QUAD_INDICES {
-                        ui_meta.indices.push(vertex_base + i as u32);
-                    }
+                    image_bind_groups
+                        .values
+                        .entry(extracted_uinode.image)
+                        .or_insert_with(|| {
+                            render_device.create_bind_group(
+                                "ui_material_bind_group",
+                                &pipeline_cache.get_bind_group_layout(&ui_pipeline.image_layout),
+                                &BindGroupEntries::sequential((
+                                    &gpu_image.texture_view,
+                                    &gpu_image.sampler,
+                                )),
+                            )
+                        });
+                } else {
+                    continue;
                 }
-
-                existing_batch.unwrap().range.end = ui_meta.indices.len() as u32;
-                ui_phase.items[batch_item_index].batch_range_mut().end += 1;
             }
+
+            // Culled item
+            if generated.quads == 0 {
+                continue;
+            }
+
+            for quad in 0..generated.quads {
+                let vertex_base = (generated.quad_start + quad) * 4;
+                for &i in &QUAD_INDICES {
+                    ui_meta.indices.push(vertex_base + i as u32);
+                }
+            }
+
+            existing_batch.unwrap().range.end = ui_meta.indices.len() as u32;
+            ui_phase.items[batch_item_index].batch_range_mut().end += 1;
         }
-
-        // Vertex buffer tracks dirty elements, so it checks
-        // whether to scatter the dirty vertices or reupload in bulk.
-        ui_meta.vertices.grow(arena.top);
-        ui_meta
-            .vertices
-            .write_buffers(&render_device, &render_queue);
-        ui_meta.vertices.prepare_to_populate_buffers(
-            &render_device,
-            &pipeline_cache,
-            &mut sparse_buffer_updates.jobs,
-            &mut sparse_buffer_updates.bind_groups,
-            &sparse_buffer_updates.pipelines,
-        );
-
-        ui_meta.indices.write_buffer(&render_device, &render_queue);
-        *previous_len = batches.len();
-        ui_meta.batches = batches;
     }
+
+    // Vertex buffer tracks dirty elements, so it checks
+    // whether to scatter the dirty vertices or reupload in bulk.
+    ui_meta.vertices.grow(arena.top);
+    ui_meta
+        .vertices
+        .write_buffers(&render_device, &render_queue);
+    ui_meta.vertices.prepare_to_populate_buffers(
+        &render_device,
+        &pipeline_cache,
+        &mut sparse_buffer_updates.jobs,
+        &mut sparse_buffer_updates.bind_groups,
+        &sparse_buffer_updates.pipelines,
+    );
+
+    ui_meta.indices.write_buffer(&render_device, &render_queue);
+    *previous_len = batches.len();
+    ui_meta.batches = batches;
 }
 
 fn generate_item_vertices(
     extracted_uinode: &ExtractedUiNode,
     gpu_images: &RenderAssets<GpuImage>,
     scratch: &mut Vec<UiVertex>,
-) -> (u32, bool) {
+) -> Option<u32> {
     match &extracted_uinode.item {
         ExtractedUiItem::Node {
             atlas_scaling,
@@ -2656,7 +2659,7 @@ fn generate_item_vertices(
             } else {
                 let mut uinode_rect = *rect;
                 let Some(image) = gpu_images.get(extracted_uinode.image) else {
-                    return (0, true);
+                    return None;
                 };
                 // Rescale atlases. This is done here because we need texture data that might not be available in Extract.
                 let atlas_extent = atlas_scaling
@@ -2699,7 +2702,7 @@ fn generate_item_vertices(
                 |a, b, t| (a.0.lerp(b.0, t), a.1.lerp(b.1, t)),
             );
             if vertices.is_empty() {
-                return (0, true);
+                return Some(0);
             }
 
             let quads = push_polygon_quads(scratch, &vertices, |position, (uv, point)| UiVertex {
@@ -2717,11 +2720,11 @@ fn generate_item_vertices(
                 size: rect_size.into(),
                 point: point.into(),
             });
-            (quads, false)
+            Some(quads)
         }
         ExtractedUiItem::Glyphs { glyphs } => {
             let Some(image) = gpu_images.get(extracted_uinode.image) else {
-                return (0, true);
+                return None;
             };
 
             let atlas_extent = image.size_2d().as_vec2();
@@ -2776,7 +2779,7 @@ fn generate_item_vertices(
                     point: [0.0; 2],
                 });
             }
-            (quads, false)
+            Some(quads)
         }
     }
 }

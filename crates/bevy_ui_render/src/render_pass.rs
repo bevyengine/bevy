@@ -83,7 +83,7 @@ pub struct TransparentUi {
     pub batch_range: Range<u32>,
     pub extra_index: PhaseItemExtraIndex,
     pub indexed: bool,
-    // Index to UiMeta batch . None if isn't
+    // Index to UiMeta batch . None if isn't a batch item (e.g a node outside a batch).
     pub batch_index: Option<u32>,
 }
 
