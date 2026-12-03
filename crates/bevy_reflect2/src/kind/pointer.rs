@@ -12,6 +12,8 @@ use bevy_ptr::{Ptr, PtrMut};
 /// only be constructed using [`Pointer::new`].
 #[derive(Debug)]
 pub struct Pointer {
+    // We store the TypeRef of a Pointer to itself to allow a single function to work for many pointer types
+    // For example, one function pointer can be used for all Box<T>.
     ty: TypeRef,
     pointee: Option<TypeRef>,
     vtable: PointerVTable,
