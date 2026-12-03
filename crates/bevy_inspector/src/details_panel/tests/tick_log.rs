@@ -208,3 +208,15 @@ fn ages_read_in_short_units() {
         "over 3h 0m ago"
     );
 }
+
+#[test]
+fn samples_recorded_after_now_are_left_out() {
+    let mut log = TickLog::default();
+    let frames = record(&mut log, 0, 40, |_| 10);
+    let read = frames[20];
+    assert_eq!(age(&log, frames[19].tick, read), Some(TickAge::Frames(1)));
+    assert_eq!(
+        age(&log, frames[18].tick + 1, read),
+        Some(TickAge::Frames(2))
+    );
+}

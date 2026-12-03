@@ -171,14 +171,22 @@ impl TickLog {
     }
 
     /// Estimates how long before `elapsed` the given `tick` happened, where `now` is the world's
-    /// current change tick, or returns `None` if nothing was recorded.
+    /// change tick at `elapsed`, or returns `None` if nothing was recorded. Samples recorded after
+    /// `now` are left out.
     ///
     /// A tick older than every sample happened at app start while the first sample recorded is
     /// still held, and reads as at least the oldest age once that sample is gone.
     pub(crate) fn age(&self, tick: Tick, now: Tick, elapsed: Duration) -> Option<TickAge> {
-        let per_frame = self.levels[0].len;
+        let after_now =
+            |sample: &Sample| now.get().wrapping_sub(sample.tick.get()) > MAX_CHANGE_AGE;
+        let skipped = self.levels[0].newest_first().take_while(after_now).count();
+        let per_frame = self.levels[0].len - skipped;
         let mut newer: Option<Sample> = None;
-        for (frames, older) in self.newest_first().enumerate() {
+        for (frames, older) in self
+            .newest_first()
+            .filter(|sample| !after_now(sample))
+            .enumerate()
+        {
             if tick == older.tick || tick.is_newer_than(older.tick, now) {
                 return Some(match (frames, newer) {
                     (0, _) => TickAge::ThisFrame,
