@@ -1,5 +1,5 @@
-//! Adds a panel of the app's own to the inspector overlay with one call. Press F12 to show the
-//! overlay. The "Spin" tab below the app shows the angle of the spinning cube.
+//! Adds a custom panel to the inspector overlay. Press F12 to show the overlay. The "Spin" tab
+//! below the app shows the angle of the spinning cube.
 //!
 //! Run with the `inspector` feature enabled:
 //! ```bash
@@ -8,8 +8,11 @@
 
 use bevy::{
     feathers::display::label,
-    inspector::overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement},
+    inspector::overlay::{
+        InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
+    },
     prelude::*,
+    ui_widgets::DockEdge,
 };
 
 fn main() {
@@ -17,7 +20,11 @@ fn main() {
         .add_plugins(DefaultPlugins)
         .register_inspector_panel(
             "example.spin",
-            InspectorPanel::new("Spin", InspectorPanelPlacement::Bottom, spin_panel),
+            InspectorPanel::new(
+                "Spin",
+                InspectorPanelPlacement::beside(InspectorPanels::APP, DockEdge::Bottom),
+                spin_panel,
+            ),
         )
         .add_systems(Startup, setup)
         .add_systems(Update, (spin, show_angle))

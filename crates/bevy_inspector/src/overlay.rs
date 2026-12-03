@@ -12,11 +12,8 @@
 //! toolbar switches the mode.
 //!
 //! The overlay shows the panels in [`InspectorPanels`]. The inspector registers its own panels
-//! there, and an app or another crate adds one with
-//! [`register_inspector_panel`](InspectorPanelAppExt::register_inspector_panel). A panel
-//! registered while the overlay exists is added as the last tab of the group that holds the
-//! panels with the same [`InspectorPanelPlacement`], or in a new group if there is none. A panel
-//! registered again has its open tab rebuilt with the new title and content.
+//! there, and apps or other crates can add their own with
+//! [`register_inspector_panel`](InspectorPanelAppExt::register_inspector_panel).
 
 use bevy_app::{App, Plugin, PostUpdate, PreUpdate, Update};
 use bevy_camera::visibility::Visibility;
@@ -121,22 +118,52 @@ pub struct InspectorOverlay;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct OverlayDock;
 
-/// The group of the overlay dock a panel joins when the dock is first built.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Where a panel goes in the overlay dock, at an edge of the whole dock or relative to the panel
+/// registered under another key.
+///
+/// The reference is looked up when the panel is placed, as the dock is built or after the panel
+/// is registered while the overlay is open, so panels registered before then can refer to each
+/// other in any order. In a cycle, the first panel registered is placed as if its reference were
+/// missing. A panel whose reference has no tab in the dock at that time, or that is placed within
+/// [`InspectorPanels::APP`], goes to the dock edge on that side instead, or to the bottom edge for
+/// [`Within`](Self::Within), and stays there.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectorPanelPlacement {
-    /// The group left of the app.
-    Left,
-    /// The group right of the app.
-    Right,
-    /// A group below the app, created only when a panel is placed there.
-    Bottom,
+    /// In a group at this edge of the dock, which the panels placed at the same edge share.
+    Edge(DockEdge),
+    /// As the last tab of the group that holds the panel with this key.
+    Within(String),
+    /// In a new group at this edge of the group that holds the panel with this key.
+    Beside(String, DockEdge),
 }
 
 impl InspectorPanelPlacement {
-    fn share_of_center(self) -> f32 {
+    /// Places a panel at an edge of the dock.
+    pub fn edge(edge: DockEdge) -> Self {
+        Self::Edge(edge)
+    }
+
+    /// Places a panel in the group that holds the panel with `key`.
+    pub fn within(key: impl Into<String>) -> Self {
+        Self::Within(key.into())
+    }
+
+    /// Places a panel in a new group at an edge of the group that holds the panel with `key`.
+    pub fn beside(key: impl Into<String>, edge: DockEdge) -> Self {
+        Self::Beside(key.into(), edge)
+    }
+
+    fn reference(&self) -> Option<&str> {
         match self {
-            InspectorPanelPlacement::Left | InspectorPanelPlacement::Bottom => 1.0 / 3.0,
-            InspectorPanelPlacement::Right => 1.3 / 3.0,
+            Self::Edge(_) => None,
+            Self::Within(key) | Self::Beside(key, _) => Some(key),
+        }
+    }
+
+    fn side(&self) -> DockEdge {
+        match self {
+            Self::Edge(edge) | Self::Beside(_, edge) => *edge,
+            Self::Within(_) => DockEdge::Bottom,
         }
     }
 }
@@ -167,9 +194,9 @@ impl InspectorPanel {
         &self.title
     }
 
-    /// The group the panel joins when the overlay dock is built.
-    pub fn placement(&self) -> InspectorPanelPlacement {
-        self.placement
+    /// Where the panel goes in the overlay dock.
+    pub fn placement(&self) -> &InspectorPanelPlacement {
+        &self.placement
     }
 
     /// Builds the panel's content, which is spawned as the only child of the tab's content.
@@ -186,7 +213,9 @@ struct RegisteredPanel {
 
 /// The panels of the inspector overlay by dock panel key, in registration order.
 ///
-/// The inspector's own panels come first, and registration order is the order of tabs in a group.
+/// The order of tabs in the group is controlled by their registration order, with
+/// `bevy_inspector`'s panels typically registered first, and a panel placed within another
+/// follows it.
 #[derive(Resource)]
 pub struct InspectorPanels {
     panels: Vec<RegisteredPanel>,
@@ -202,19 +231,27 @@ impl Default for InspectorPanels {
         panels
             .register(
                 Self::ENTITIES,
-                InspectorPanel::new("Entities", InspectorPanelPlacement::Left, entity_tree_body),
+                InspectorPanel::new(
+                    "Entities",
+                    InspectorPanelPlacement::edge(DockEdge::Left),
+                    entity_tree_body,
+                ),
             )
             .register(
                 Self::RESOURCES,
                 InspectorPanel::new(
                     "Resources",
-                    InspectorPanelPlacement::Left,
+                    InspectorPanelPlacement::within(Self::ENTITIES),
                     resource_list_body,
                 ),
             )
             .register(
                 Self::DETAILS,
-                InspectorPanel::new("Details", InspectorPanelPlacement::Right, details_body),
+                InspectorPanel::new(
+                    "Details",
+                    InspectorPanelPlacement::edge(DockEdge::Right),
+                    details_body,
+                ),
             );
         panels
     }
@@ -227,11 +264,19 @@ impl InspectorPanels {
     pub const RESOURCES: &'static str = "inspector.resources";
     /// The key of the details panel.
     pub const DETAILS: &'static str = "inspector.details";
+    /// The key of the group in the middle that shows the app. It is not a panel, so it cannot be
+    /// registered or closed.
+    pub const APP: &'static str = "inspector.app";
 
     /// Registers a panel under `key`. A panel registered again replaces its title and content in
-    /// open tabs, which stay where they are when the placement changes.
+    /// open tabs, which stay where they are when the placement changes. A panel under
+    /// [`APP`](Self::APP) is not registered.
     pub fn register(&mut self, key: impl Into<String>, panel: InspectorPanel) -> &mut Self {
         let key = key.into();
+        if key == Self::APP {
+            warn!("No inspector panel can be registered under {}.", Self::APP);
+            return self;
+        }
         let revision = self.next_revision;
         self.next_revision += 1;
         match self
@@ -272,6 +317,28 @@ impl InspectorPanels {
 /// Registers panels for the inspector overlay on an [`App`].
 pub trait InspectorPanelAppExt {
     /// Registers a panel in [`InspectorPanels`], whether or not [`InspectorPlugin`] has been added.
+    ///
+    /// A panel registered while the overlay exists is added to its dock at the panel's placement.
+    /// A panel registered again has its open tab rebuilt with the new title and content, and the
+    /// tab stays where it is.
+    ///
+    /// ```
+    /// # use bevy_app::App;
+    /// # use bevy_inspector::overlay::{
+    /// #     InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels,
+    /// # };
+    /// # use bevy_scene::{bsn, Scene};
+    /// # use bevy_ui::Node;
+    /// # fn stats() -> impl Scene { bsn! { Node } }
+    /// App::new().register_inspector_panel(
+    ///     "app.stats",
+    ///     InspectorPanel::new(
+    ///         "Stats",
+    ///         InspectorPanelPlacement::within(InspectorPanels::DETAILS),
+    ///         stats,
+    ///     ),
+    /// );
+    /// ```
     fn register_inspector_panel(
         &mut self,
         key: impl Into<String>,
@@ -389,17 +456,13 @@ fn build_overlay_panels(
 
 fn add_registered_panels(
     panels: Res<InspectorPanels>,
-    mut docks: Query<&mut DockTree, With<OverlayDock>>,
+    mut docks: Query<(&mut DockTree, &mut EdgeGroupPanels), With<OverlayDock>>,
 ) -> bevy_ecs::error::Result {
-    for mut tree in &mut docks {
+    for (mut tree, mut edge_panels) in &mut docks {
         let Some((center, _)) = tree.leaves().find(|(_, leaf)| leaf.is_persistent()) else {
             continue;
         };
-        for (key, panel) in panels.iter() {
-            if tree.find_panel(key).is_none() {
-                add_panel(&mut tree, &panels, center, key, panel.placement())?;
-            }
-        }
+        add_missing_panels(&mut tree, &mut edge_panels, &panels, center)?;
     }
     Ok(())
 }
@@ -475,67 +538,131 @@ fn pass_pointer(commands: &mut Commands, entity: Entity, pass: bool) {
     }
 }
 
-fn overlay_dock_tree(panels: &InspectorPanels) -> Result<DockTree, DockError> {
+#[derive(Component, Default)]
+struct EdgeGroupPanels(Vec<(String, DockEdge)>);
+
+impl EdgeGroupPanels {
+    fn group(&self, tree: &DockTree, edge: DockEdge) -> Option<DockNodeId> {
+        tree.tabs()
+            .find(|(_, tab)| {
+                self.0
+                    .iter()
+                    .any(|(key, at)| *at == edge && key == tab.panel.as_str())
+            })
+            .map(|(group, _)| group)
+    }
+}
+
+fn overlay_dock_tree(panels: &InspectorPanels) -> Result<(DockTree, EdgeGroupPanels), DockError> {
     let mut tree = DockTree::new();
+    let mut edge_panels = EdgeGroupPanels::default();
     let center = tree.root();
     tree.set_persistent(center, true)?;
-    for (key, panel) in panels.iter() {
-        add_panel(&mut tree, panels, center, key, panel.placement())?;
+    add_missing_panels(&mut tree, &mut edge_panels, panels, center)?;
+    Ok((tree, edge_panels))
+}
+
+fn add_missing_panels(
+    tree: &mut DockTree,
+    edge_panels: &mut EdgeGroupPanels,
+    panels: &InspectorPanels,
+    center: DockNodeId,
+) -> Result<(), DockError> {
+    let mut pending: Vec<(&str, &InspectorPanel)> = panels
+        .iter()
+        .filter(|(key, _)| tree.find_panel(key).is_none())
+        .collect();
+    while !pending.is_empty() {
+        let waits = |panel: &InspectorPanel| {
+            panel
+                .placement()
+                .reference()
+                .is_some_and(|reference| pending.iter().any(|(key, _)| *key == reference))
+        };
+        let next = pending
+            .iter()
+            .position(|(_, panel)| !waits(panel))
+            .unwrap_or(0);
+        let (key, panel) = pending.remove(next);
+        add_panel(tree, edge_panels, center, key, panel.placement())?;
     }
-    Ok(tree)
+    Ok(())
 }
 
 fn add_panel(
     tree: &mut DockTree,
-    panels: &InspectorPanels,
+    edge_panels: &mut EdgeGroupPanels,
     center: DockNodeId,
     key: &str,
-    placement: InspectorPanelPlacement,
+    placement: &InspectorPanelPlacement,
 ) -> Result<(), DockError> {
-    let group = tree
-        .tabs()
-        .find(|(_, tab)| {
-            panels
-                .get(tab.panel.as_str())
-                .is_some_and(|panel| panel.placement() == placement)
-        })
-        .map(|(leaf, _)| leaf);
-    if let Some(group) = group {
-        let active = tree.leaf(group).and_then(DockLeaf::active);
-        tree.add_tab(group, key)?;
-        if let Some(active) = active {
-            tree.set_active(group, active)?;
+    let reference = match placement {
+        InspectorPanelPlacement::Beside(reference, _) if reference == InspectorPanels::APP => {
+            Some(center)
         }
-        return Ok(());
-    }
-    let (target, edge) = match placement {
-        InspectorPanelPlacement::Left => (tree.root(), DockEdge::Left),
-        InspectorPanelPlacement::Right => (tree.root(), DockEdge::Right),
-        InspectorPanelPlacement::Bottom => (center, DockEdge::Bottom),
+        InspectorPanelPlacement::Within(reference) if reference == InspectorPanels::APP => None,
+        _ => placement
+            .reference()
+            .and_then(|reference| tree.find_panel(reference))
+            .map(|(group, _)| group),
     };
-    let (group, _) = tree.split(target, edge, key)?;
-    if let Some((split, sizes)) = new_group_sizes(tree, group, center, placement) {
-        tree.set_sizes(split, &sizes).ok();
+    match (placement, reference) {
+        (InspectorPanelPlacement::Within(_), Some(group)) => add_inactive_tab(tree, group, key),
+        (InspectorPanelPlacement::Beside(reference, edge), Some(group)) => {
+            let (new_group, _) = tree.split(group, *edge, key)?;
+            if reference == InspectorPanels::APP {
+                set_share_of_center(tree, new_group, center, *edge);
+            }
+            Ok(())
+        }
+        _ => {
+            let edge = placement.side();
+            edge_panels.0.push((key.into(), edge));
+            if let Some(group) = edge_panels.group(tree, edge) {
+                return add_inactive_tab(tree, group, key);
+            }
+            let (group, _) = tree.split(tree.root(), edge, key)?;
+            set_share_of_center(tree, group, center, edge);
+            Ok(())
+        }
+    }
+}
+
+fn add_inactive_tab(tree: &mut DockTree, group: DockNodeId, key: &str) -> Result<(), DockError> {
+    let active = tree.leaf(group).and_then(DockLeaf::active);
+    tree.add_tab(group, key)?;
+    if let Some(active) = active {
+        tree.set_active(group, active)?;
     }
     Ok(())
+}
+
+fn set_share_of_center(tree: &mut DockTree, group: DockNodeId, center: DockNodeId, edge: DockEdge) {
+    if let Some((split, sizes)) = new_group_sizes(tree, group, center, edge) {
+        tree.set_sizes(split, &sizes).ok();
+    }
 }
 
 fn new_group_sizes(
     tree: &DockTree,
     group: DockNodeId,
     center: DockNodeId,
-    placement: InspectorPanelPlacement,
+    edge: DockEdge,
 ) -> Option<(DockNodeId, Vec<f32>)> {
     let split = tree.parent_of(group)?;
     let children = tree.node(split).and_then(DockNode::as_split)?.children();
     let holds_center =
         |node| core::iter::successors(Some(center), |&n| tree.parent_of(n)).any(|n| n == node);
     let center_size = children.iter().find(|child| holds_center(child.node))?.size;
+    let share_of_center = match edge {
+        DockEdge::Right => 1.3 / 3.0,
+        DockEdge::Left | DockEdge::Top | DockEdge::Bottom => 1.0 / 3.0,
+    };
     let sizes = children
         .iter()
         .map(|child| {
             if child.node == group {
-                center_size * placement.share_of_center()
+                center_size * share_of_center
             } else {
                 child.size
             }
@@ -560,9 +687,12 @@ fn overlay_scene() -> impl Scene {
         Children [
             OverlayDock
             FeathersDock
-            template(|context| Ok(overlay_dock_tree(
-                context.entity.world().resource::<InspectorPanels>()
-            )?))
+            template(|context| {
+                let (tree, edge_panels) =
+                    overlay_dock_tree(context.entity.world().resource::<InspectorPanels>())?;
+                context.entity.insert(edge_panels);
+                Ok(tree)
+            })
             Node {
                 flex_grow: 1.0,
                 min_width: px(0),
@@ -1420,7 +1550,7 @@ mod tests {
             &mut app,
             "app.stats",
             "Stats",
-            InspectorPanelPlacement::Right,
+            InspectorPanelPlacement::edge(DockEdge::Right),
         );
         press(&mut app);
         let (tabs, active) = group_tabs(&mut app, DETAILS);
@@ -1446,10 +1576,15 @@ mod tests {
     }
 
     #[test]
-    fn a_bottom_group_is_created_below_the_app_only_when_a_panel_asks_for_it() {
+    fn panels_at_the_bottom_edge_share_one_group_below_the_whole_dock() {
         let mut app = test_app();
         for (key, title) in [("app.log", "Log"), ("app.console", "Console")] {
-            register(&mut app, key, title, InspectorPanelPlacement::Bottom);
+            register(
+                &mut app,
+                key,
+                title,
+                InspectorPanelPlacement::edge(DockEdge::Bottom),
+            );
         }
         press(&mut app);
         let (tabs, active) = group_tabs(&mut app, "app.log");
@@ -1457,19 +1592,349 @@ mod tests {
         assert_eq!(active.as_deref(), Some("app.log"));
 
         let tree = dock_tree(&mut app);
-        let center = center(&tree);
         let (bottom, _) = tree.find_panel("app.log").unwrap();
-        let column = tree.parent_of(center).unwrap();
-        assert_eq!(tree.parent_of(bottom), Some(column));
+        let row = tree.parent_of(center(&tree)).unwrap();
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        assert_eq!(root.orientation(), DockEdge::Bottom.orientation());
+        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
+        assert_eq!(nodes, [row, bottom]);
+        let ratio = root.children()[0].size / root.children()[1].size;
+        assert!((ratio - 3.0).abs() < 1e-4);
+        assert_eq!(
+            tree.node(row).unwrap().as_split().unwrap().children().len(),
+            3
+        );
+        assert_eq!(tree.leaves().count(), 4);
+        assert_eq!(title(&mut app, "app.console"), "Console");
+    }
+
+    #[test]
+    fn a_panel_within_another_is_the_last_tab_of_its_group_and_not_active() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.stats",
+            "Stats",
+            InspectorPanelPlacement::within(DETAILS),
+        );
+        register(
+            &mut app,
+            "app.systems",
+            "Systems",
+            InspectorPanelPlacement::within(ENTITIES),
+        );
+        press(&mut app);
+        let (tabs, active) = group_tabs(&mut app, DETAILS);
+        assert_eq!(tabs, [DETAILS, "app.stats"]);
+        assert_eq!(active.as_deref(), Some(DETAILS));
+        let (tabs, active) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES, RESOURCES, "app.systems"]);
+        assert_eq!(active.as_deref(), Some(ENTITIES));
+        assert_eq!(dock_tree(&mut app).leaves().count(), 3);
+    }
+
+    fn center_share(tree: &DockTree) -> f32 {
+        let center = center(tree);
+        let split = tree.node(tree.parent_of(center).unwrap()).unwrap();
+        let children = split.as_split().unwrap().children();
+        let total: f32 = children.iter().map(|child| child.size).sum();
+        children
+            .iter()
+            .find(|child| child.node == center)
+            .unwrap()
+            .size
+            / total
+    }
+
+    #[test]
+    fn a_panel_beside_another_splits_its_group_and_leaves_the_app_its_share() {
+        let mut app = test_app();
+        press(&mut app);
+        let default_share = center_share(&dock_tree(&mut app));
+
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.log",
+            "Log",
+            InspectorPanelPlacement::beside(DETAILS, DockEdge::Bottom),
+        );
+        register(
+            &mut app,
+            "app.outline",
+            "Outline",
+            InspectorPanelPlacement::beside(ENTITIES, DockEdge::Left),
+        );
+        press(&mut app);
+        let tree = dock_tree(&mut app);
+        assert!((center_share(&tree) - default_share).abs() < 1e-4);
+
+        let (details, _) = tree.find_panel(DETAILS).unwrap();
+        let (log, _) = tree.find_panel("app.log").unwrap();
+        let column = tree.parent_of(details).unwrap();
+        assert_eq!(tree.parent_of(log), Some(column));
         assert_eq!(tree.parent_of(column), Some(tree.root()));
         let column = tree.node(column).unwrap().as_split().unwrap();
         assert_eq!(column.orientation(), DockEdge::Bottom.orientation());
         let nodes: Vec<DockNodeId> = column.children().iter().map(|child| child.node).collect();
-        assert_eq!(nodes, [center, bottom]);
-        assert!(column.children()[0].size > column.children()[1].size);
+        assert_eq!(nodes, [details, log]);
+
+        let (entities, _) = tree.find_panel(ENTITIES).unwrap();
+        let (outline, _) = tree.find_panel("app.outline").unwrap();
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
+        assert_eq!(nodes[..3], [outline, entities, center(&tree)]);
+        assert_eq!(
+            group_tabs(&mut app, "app.log").1.as_deref(),
+            Some("app.log")
+        );
+    }
+
+    #[test]
+    fn a_panel_placed_relative_to_a_key_not_in_the_dock_goes_to_the_dock_edge() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.stats",
+            "Stats",
+            InspectorPanelPlacement::beside("app.missing", DockEdge::Right),
+        );
+        register(
+            &mut app,
+            "app.log",
+            "Log",
+            InspectorPanelPlacement::within("app.missing"),
+        );
+        register(
+            &mut app,
+            "app.console",
+            "Console",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+        );
+        press(&mut app);
+        let (tabs, _) = group_tabs(&mut app, DETAILS);
+        assert_eq!(tabs, [DETAILS, "app.stats"]);
+        let (tabs, active) = group_tabs(&mut app, "app.log");
+        assert_eq!(tabs, ["app.log", "app.console"]);
+        assert_eq!(active.as_deref(), Some("app.log"));
+        let tree = dock_tree(&mut app);
+        let (bottom, _) = tree.find_panel("app.log").unwrap();
+        assert_eq!(tree.parent_of(bottom), Some(tree.root()));
+    }
+
+    fn bottom_strip(tree: &DockTree, panel: &str) -> bool {
+        let (group, _) = tree.find_panel(panel).unwrap();
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        tree.parent_of(group) == Some(tree.root())
+            && root.orientation() == DockEdge::Bottom.orientation()
+            && root.children().last().map(|child| child.node) == Some(group)
+    }
+
+    #[test]
+    fn panels_registered_before_the_dock_is_built_can_refer_to_later_ones() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.stats",
+            "Stats",
+            InspectorPanelPlacement::within("app.trace"),
+        );
+        register(
+            &mut app,
+            "app.trace",
+            "Trace",
+            InspectorPanelPlacement::beside("app.log", DockEdge::Right),
+        );
+        register(
+            &mut app,
+            "app.log",
+            "Log",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+        );
+        press(&mut app);
+        let (tabs, active) = group_tabs(&mut app, "app.trace");
+        assert_eq!(tabs, ["app.trace", "app.stats"]);
+        assert_eq!(active.as_deref(), Some("app.trace"));
+        let tree = dock_tree(&mut app);
+        let (log, _) = tree.find_panel("app.log").unwrap();
+        let (trace, _) = tree.find_panel("app.trace").unwrap();
+        let strip = tree.parent_of(log).unwrap();
+        assert_eq!(tree.parent_of(trace), Some(strip));
+        assert_eq!(tree.parent_of(strip), Some(tree.root()));
+    }
+
+    #[test]
+    fn a_panel_placed_relative_to_itself_goes_to_the_dock_edge() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.loop",
+            "Loop",
+            InspectorPanelPlacement::within("app.loop"),
+        );
+        press(&mut app);
+        assert_eq!(group_tabs(&mut app, "app.loop").0, ["app.loop"]);
+        assert!(bottom_strip(&dock_tree(&mut app), "app.loop"));
+    }
+
+    #[test]
+    fn in_a_cycle_the_first_panel_registered_falls_back_and_the_others_follow_it() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.a",
+            "A",
+            InspectorPanelPlacement::within("app.b"),
+        );
+        register(
+            &mut app,
+            "app.b",
+            "B",
+            InspectorPanelPlacement::within("app.a"),
+        );
+        press(&mut app);
+        let (tabs, active) = group_tabs(&mut app, "app.a");
+        assert_eq!(tabs, ["app.a", "app.b"]);
+        assert_eq!(active.as_deref(), Some("app.a"));
+        assert!(bottom_strip(&dock_tree(&mut app), "app.a"));
+    }
+
+    #[test]
+    fn a_panel_at_the_top_edge_gets_a_group_above_the_whole_dock() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.toolbar",
+            "Toolbar",
+            InspectorPanelPlacement::edge(DockEdge::Top),
+        );
+        press(&mut app);
+        let tree = dock_tree(&mut app);
+        let (top, _) = tree.find_panel("app.toolbar").unwrap();
+        let row = tree.parent_of(center(&tree)).unwrap();
+        let root = tree.node(tree.root()).unwrap().as_split().unwrap();
+        assert_eq!(root.orientation(), DockEdge::Top.orientation());
+        let nodes: Vec<DockNodeId> = root.children().iter().map(|child| child.node).collect();
+        assert_eq!(nodes, [top, row]);
+        let ratio = root.children()[1].size / root.children()[0].size;
+        assert!((ratio - 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_panel_whose_reference_is_registered_in_a_later_frame_stays_at_the_dock_edge() {
+        let mut app = test_app();
+        press(&mut app);
+        register(
+            &mut app,
+            "app.stats",
+            "Stats",
+            InspectorPanelPlacement::within("app.log"),
+        );
+        app.update();
+        register(
+            &mut app,
+            "app.log",
+            "Log",
+            InspectorPanelPlacement::edge(DockEdge::Left),
+        );
+        app.update();
+        assert_eq!(group_tabs(&mut app, "app.stats").0, ["app.stats"]);
+        assert!(bottom_strip(&dock_tree(&mut app), "app.stats"));
+        let (tabs, _) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES, RESOURCES, "app.log"]);
+    }
+
+    #[test]
+    fn a_panel_that_fell_back_to_an_edge_keeps_that_edge_group_after_its_reference_appears() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.stats",
+            "Stats",
+            InspectorPanelPlacement::within("app.log"),
+        );
+        press(&mut app);
+        register(
+            &mut app,
+            "app.log",
+            "Log",
+            InspectorPanelPlacement::edge(DockEdge::Right),
+        );
+        app.update();
+        register(
+            &mut app,
+            "app.console",
+            "Console",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+        );
+        app.update();
+        assert_eq!(group_tabs(&mut app, DETAILS).0, [DETAILS, "app.log"]);
+        assert_eq!(
+            group_tabs(&mut app, "app.stats").0,
+            ["app.stats", "app.console"]
+        );
+        assert_eq!(dock_tree(&mut app).leaves().count(), 4);
+    }
+
+    #[test]
+    fn a_panel_beside_the_app_splits_the_app_view_with_the_share_of_an_edge_group() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.log",
+            "Log",
+            InspectorPanelPlacement::beside(InspectorPanels::APP, DockEdge::Bottom),
+        );
+        press(&mut app);
+        let tree = dock_tree(&mut app);
+        let center = center(&tree);
+        let (log, _) = tree.find_panel("app.log").unwrap();
+        let column = tree.parent_of(center).unwrap();
+        assert_eq!(tree.parent_of(column), Some(tree.root()));
+        let column = tree.node(column).unwrap().as_split().unwrap();
+        assert_eq!(column.orientation(), DockEdge::Bottom.orientation());
+        let nodes: Vec<DockNodeId> = column.children().iter().map(|child| child.node).collect();
+        assert_eq!(nodes, [center, log]);
+        let ratio = column.children()[0].size / column.children()[1].size;
+        assert!((ratio - 3.0).abs() < 1e-4);
         let root = tree.node(tree.root()).unwrap().as_split().unwrap();
         assert_eq!(root.children().len(), 3);
-        assert_eq!(title(&mut app, "app.console"), "Console");
+        assert!(tree.leaf(center).unwrap().tabs().is_empty());
+    }
+
+    #[test]
+    fn a_panel_within_the_app_goes_to_the_bottom_edge() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            "app.log",
+            "Log",
+            InspectorPanelPlacement::within(InspectorPanels::APP),
+        );
+        press(&mut app);
+        let tree = dock_tree(&mut app);
+        assert!(tree.leaf(center(&tree)).unwrap().tabs().is_empty());
+        assert!(bottom_strip(&tree, "app.log"));
+    }
+
+    #[test]
+    fn the_app_key_cannot_be_registered() {
+        let mut app = test_app();
+        register(
+            &mut app,
+            InspectorPanels::APP,
+            "App",
+            InspectorPanelPlacement::edge(DockEdge::Left),
+        );
+        assert!(app
+            .world()
+            .resource::<InspectorPanels>()
+            .get(InspectorPanels::APP)
+            .is_none());
+        press(&mut app);
+        let tree = dock_tree(&mut app);
+        assert!(tree.find_panel(InspectorPanels::APP).is_none());
+        assert!(tree.leaf(center(&tree)).unwrap().tabs().is_empty());
     }
 
     #[test]
@@ -1489,9 +1954,19 @@ mod tests {
     #[test]
     fn panels_registered_before_and_after_the_plugin_follow_the_inspectors_own() {
         let mut app = test_app_with(|app| {
-            register(app, "app.early", "Early", InspectorPanelPlacement::Left);
+            register(
+                app,
+                "app.early",
+                "Early",
+                InspectorPanelPlacement::edge(DockEdge::Left),
+            );
         });
-        register(&mut app, "app.late", "Late", InspectorPanelPlacement::Left);
+        register(
+            &mut app,
+            "app.late",
+            "Late",
+            InspectorPanelPlacement::edge(DockEdge::Left),
+        );
         press(&mut app);
         let (tabs, active) = group_tabs(&mut app, ENTITIES);
         assert_eq!(tabs, [ENTITIES, RESOURCES, "app.early", "app.late"]);
@@ -1501,16 +1976,27 @@ mod tests {
     }
 
     #[test]
-    fn a_panel_registered_while_the_overlay_is_open_joins_its_group() {
+    fn panels_registered_while_the_overlay_is_open_are_placed_together() {
         let mut app = test_app();
         press(&mut app);
         register(
             &mut app,
             "app.stats",
             "Stats",
-            InspectorPanelPlacement::Right,
+            InspectorPanelPlacement::edge(DockEdge::Right),
         );
-        register(&mut app, "app.log", "Log", InspectorPanelPlacement::Bottom);
+        register(
+            &mut app,
+            "app.trace",
+            "Trace",
+            InspectorPanelPlacement::beside("app.log", DockEdge::Right),
+        );
+        register(
+            &mut app,
+            "app.log",
+            "Log",
+            InspectorPanelPlacement::edge(DockEdge::Bottom),
+        );
         app.update();
         let (tabs, active) = group_tabs(&mut app, DETAILS);
         assert_eq!(tabs, [DETAILS, "app.stats"]);
@@ -1519,9 +2005,12 @@ mod tests {
         assert_eq!(title(&mut app, "app.stats"), "Stats");
 
         let tree = dock_tree(&mut app);
-        let (bottom, _) = tree.find_panel("app.log").unwrap();
-        assert_eq!(tree.parent_of(bottom), tree.parent_of(center(&tree)));
-        assert_eq!(title(&mut app, "app.log"), "Log");
+        let (log, _) = tree.find_panel("app.log").unwrap();
+        let (trace, _) = tree.find_panel("app.trace").unwrap();
+        let strip = tree.parent_of(log).unwrap();
+        assert_eq!(tree.parent_of(trace), Some(strip));
+        assert_eq!(tree.parent_of(strip), Some(tree.root()));
+        assert_eq!(title(&mut app, "app.trace"), "Trace");
     }
 
     #[test]
@@ -1539,7 +2028,7 @@ mod tests {
             &mut app,
             "app.stats",
             "Stats",
-            InspectorPanelPlacement::Right,
+            InspectorPanelPlacement::edge(DockEdge::Right),
         );
         app.update();
         assert_eq!(title(&mut app, "app.stats"), "Stats");
@@ -1560,7 +2049,7 @@ mod tests {
             &mut app,
             "app.stats",
             "Stats",
-            InspectorPanelPlacement::Right,
+            InspectorPanelPlacement::edge(DockEdge::Right),
         );
         press(&mut app);
         let tree_view = single::<With<InspectorTreeView>>(&mut app);
@@ -1568,9 +2057,13 @@ mod tests {
 
         app.register_inspector_panel(
             "app.stats",
-            InspectorPanel::new("Totals", InspectorPanelPlacement::Left, || {
-                bsn! { OtherPanel }
-            }),
+            InspectorPanel::new(
+                "Totals",
+                InspectorPanelPlacement::edge(DockEdge::Left),
+                || {
+                    bsn! { OtherPanel }
+                },
+            ),
         );
         app.update();
         assert_eq!(title(&mut app, "app.stats"), "Totals");
