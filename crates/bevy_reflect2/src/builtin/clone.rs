@@ -217,7 +217,7 @@ impl dyn Reflect {
                 unsafe { pointer_type.wrap_into(pointee, dst.as_ptr().add(offset)) }.map_err(
                     |_| ReflectCloneError::new(field_ty, ReflectCloneErrorReason::WrapFailed),
                 )?;
-                guard.initialized += 1;
+                *guard += 1;
                 continue;
             }
             let clone = field.reflect_clone()?;
