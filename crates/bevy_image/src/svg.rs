@@ -30,6 +30,7 @@ const MAX_DIMENSION: u32 = 8192;
 /// Rasterize it to an [`Image`] with [`Svg::to_image`].
 #[derive(Asset, TypePath, Clone)]
 pub struct Svg {
+    // Keep private: do not expose `usvg` types in the public API.
     tree: Arc<usvg::Tree>,
 }
 
@@ -246,6 +247,7 @@ impl Svg {
     }
 
     /// Finds the element with this `id`, its parent's transform, and its bounding box in canvas coordinates.
+    // Keep private: do not expose `usvg` or `tiny_skia` types in the public API.
     fn element(
         &self,
         id: &str,
@@ -542,15 +544,18 @@ impl AssetLoader for SvgDocumentLoader {
     }
 }
 
+// Keep private: do not expose `tiny_skia` types in the public API.
 fn tiny_skia_to_affine2(t: tiny_skia::Transform) -> Affine2 {
     Affine2::from_cols_array(&[t.sx, t.ky, t.kx, t.sy, t.tx, t.ty])
 }
 
+// Keep private: do not expose `tiny_skia` types in the public API.
 fn affine2_to_tiny_skia(a: Affine2) -> tiny_skia::Transform {
     let [sx, ky, kx, sy, tx, ty] = a.to_cols_array();
     tiny_skia::Transform::from_row(sx, ky, kx, sy, tx, ty)
 }
 
+// Keep private: do not expose `usvg` types in the public API.
 fn usvg_options(path: Option<&Path>) -> usvg::Options<'_> {
     let mut options = usvg::Options::default();
 
@@ -625,6 +630,7 @@ fn bleed_edges<T: AsMut<[u8]>>(mut data: T, width: usize, height: usize) -> T {
 }
 
 /// Walks `group` to find the node with `id` alongside its parent's absolute transform.
+// Keep private: do not expose `usvg` or `tiny_skia` types in the public API.
 fn find_node<'a>(
     group: &'a usvg::Group,
     id: &str,
