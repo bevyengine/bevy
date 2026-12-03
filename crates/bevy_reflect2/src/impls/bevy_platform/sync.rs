@@ -88,11 +88,18 @@ unsafe fn arc_set<T: ?Sized + ReflectPointee>(
     Ok(())
 }
 
-fn arc_wrap<T: ?Sized + ReflectPointee>(
+/// # Safety
+///
+/// `dst` must be valid for writes of an `Arc<T>`.
+unsafe fn arc_wrap<T: ?Sized + ReflectPointee>(
     _pointer: &'static Pointer,
     value: Box<dyn Reflect>,
-) -> Result<Box<dyn Reflect>, Box<dyn Reflect>> {
-    Ok(Box::new(Arc::<T>::from(T::from_reflect_box(value)?)))
+    dst: *mut u8,
+) -> Result<(), Box<dyn Reflect>> {
+    let arc = Arc::<T>::from(T::from_reflect_box(value)?);
+    // SAFETY: the caller guarantees that `dst` is valid for writes of an `Arc<T>`
+    unsafe { dst.cast::<Arc<T>>().write(arc) };
+    Ok(())
 }
 
 impl<T: ?Sized + ReflectPointee> GenericTypePath for Arc<T> {

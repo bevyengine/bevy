@@ -56,12 +56,41 @@ impl Pointer {
     /// Creates a new pointer of this type that owns `value`. Returns `value` in an `Err` if the
     /// pointer can't store it (ex: it has the wrong type, or the pointee is a trait object, which
     /// can't be created from a `Box<dyn Reflect>`).
-    #[inline]
+    ///
+    /// If wrapping panics, the allocation for the pointer is leaked.
     pub fn wrap(
         &'static self,
         value: Box<dyn Reflect>,
     ) -> Result<Box<dyn Reflect>, Box<dyn Reflect>> {
-        (self.vtable.wrap)(self, value)
+        let ty = self.ty.get();
+        let dst = ty.alloc().expect("pointer types are sized");
+        // SAFETY: `dst` is a new allocation of `self.ty`
+        match unsafe { self.wrap_into(value, dst.as_ptr()) } {
+            // SAFETY: `dst` was allocated with `Type::alloc`, and was initialized by `wrap_into`
+            Ok(()) => Ok(unsafe { ty.box_from_raw(dst) }),
+            Err(value) => {
+                // SAFETY: `dst` was allocated with `Type::alloc`, and `wrap_into` didn't write to it
+                unsafe { ty.dealloc(dst) };
+                Err(value)
+            }
+        }
+    }
+
+    /// Like [`Pointer::wrap`], but writes the new pointer to `dst` instead of allocating it. If the
+    /// pointer can't store `value`, it is returned in an `Err`, and `dst` is not written to.
+    ///
+    /// # Safety
+    ///
+    /// `dst` must be valid for writes of a value of [`Pointer::ty`], and aligned for it. Any
+    /// existing value at `dst` is overwritten without being dropped.
+    #[inline]
+    pub unsafe fn wrap_into(
+        &'static self,
+        value: Box<dyn Reflect>,
+        dst: *mut u8,
+    ) -> Result<(), Box<dyn Reflect>> {
+        // SAFETY: the caller guarantees that `dst` is valid for writes of `self.ty`
+        unsafe { (self.vtable.wrap)(self, value, dst) }
     }
 }
 
@@ -89,9 +118,13 @@ pub struct PointerVTable {
     /// point to the new value instead of modifying the shared value.
     pub set:
         unsafe fn(&'static Pointer, PtrMut<'_>, Box<dyn Reflect>) -> Result<(), Box<dyn Reflect>>,
-    /// Returns a new value of [`Pointer::ty`] that owns the given value, or returns the given
-    /// value unchanged in an `Err`.
-    pub wrap: fn(&'static Pointer, Box<dyn Reflect>) -> Result<Box<dyn Reflect>, Box<dyn Reflect>>,
+    /// Writes a new value of [`Pointer::ty`] that owns the given value to the given pointer, or
+    /// returns the given value unchanged in an `Err`, without writing to the pointer.
+    ///
+    /// The pointer must be valid for writes of a value of [`Pointer::ty`], and aligned for it. Any
+    /// existing value at the pointer is overwritten without being dropped.
+    pub wrap:
+        unsafe fn(&'static Pointer, Box<dyn Reflect>, *mut u8) -> Result<(), Box<dyn Reflect>>,
 }
 
 /// A type that can be reflected behind a pointer (ex: the `T` in `Box<T>`).

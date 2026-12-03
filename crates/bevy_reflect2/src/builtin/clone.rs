@@ -1,4 +1,7 @@
-use crate::{kind::IgnoredFieldVTable, kind::KindRef, kind::UncoveredBytes, Reflect, Type};
+use crate::{
+    kind::IgnoredFieldVTable, kind::Kind, kind::KindRef, kind::PointerRef, kind::UncoveredBytes,
+    Reflect, Type,
+};
 use alloc::{alloc::dealloc, boxed::Box, vec::Vec};
 use core::{
     alloc::Layout,
@@ -194,11 +197,30 @@ impl dyn Reflect {
         };
         init_uncovered(dst.as_ptr());
         for (offset, field) in fields {
+            let field_ty = field.ty();
+            // Pointers without a `Clone` impl are cloned by wrapping a clone of their value, which
+            // can be written directly to the field rather than allocated and moved. The kind is
+            // checked on the type, rather than with `kind_ref`, to avoid building an accessor for
+            // fields that aren't pointers.
+            if field_ty.vtable().clone.is_none()
+                && let Kind::Pointer(pointer_type) = field_ty.kind()
+            {
+                // SAFETY: `field` is a value of `field_ty`, which is described by `pointer_type`
+                let pointer = unsafe { PointerRef::new(field.ptr(), pointer_type) };
+                let pointee = pointer.get().reflect_clone()?;
+                // SAFETY: the caller guarantees that `offset` is the offset of `field` in `self`,
+                // which is the same in `dst`, so it is valid for writes of `pointer_type`'s type
+                unsafe { pointer_type.wrap_into(pointee, dst.as_ptr().add(offset)) }.map_err(
+                    |_| ReflectCloneError::new(field_ty, ReflectCloneErrorReason::WrapFailed),
+                )?;
+                guard.initialized += 1;
+                continue;
+            }
             let clone = field.reflect_clone()?;
             // A clone of a different type can't be moved into the field
-            if clone.ty().type_id() != field.ty().type_id() {
+            if clone.ty().type_id() != field_ty.type_id() {
                 return Err(ReflectCloneError::new(
-                    field.ty(),
+                    field_ty,
                     ReflectCloneErrorReason::TypeMismatch { clone: clone.ty() },
                 ));
             }

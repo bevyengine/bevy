@@ -95,23 +95,24 @@ unsafe fn thin_box_set(
     Ok(())
 }
 
-fn thin_box_wrap(
+/// # Safety
+///
+/// See [`THIN_BOX_VTABLE`] and [`PointerVTable`].
+unsafe fn thin_box_wrap(
     pointer: &'static Pointer,
     value: Box<dyn Reflect>,
-) -> Result<Box<dyn Reflect>, Box<dyn Reflect>> {
+    dst: *mut u8,
+) -> Result<(), Box<dyn Reflect>> {
     if value.ty().type_id() != thin_box_pointee(pointer).type_id() {
         return Err(value);
     }
-    let ty = pointer.ty().get();
-    // Allocate before taking ownership of `value`, so it is dropped normally if this panics
-    let dst = ty.alloc().expect("boxes are sized");
     // `value` is a `T`, so its allocation has the layout of `T`, and its data pointer is a valid
     // `Box<T>`
     let data = Box::into_raw(value).cast::<u8>();
-    // SAFETY: `dst` is a new allocation of a `Box<T>`, which is represented as a pointer
-    unsafe { dst.as_ptr().cast::<*mut u8>().write(data) };
-    // SAFETY: `dst` was allocated with `Type::alloc`, and was initialized above
-    Ok(unsafe { ty.box_from_raw(dst) })
+    // SAFETY: the caller guarantees that `dst` is valid for writes of a `Box<T>` of a sized `T`,
+    // which is represented as a single pointer
+    unsafe { dst.cast::<*mut u8>().write(data) };
+    Ok(())
 }
 
 /// Implements [`PointerVTable::cast_pointee_mut`] for every `Box<T>`, using its
@@ -168,11 +169,18 @@ unsafe fn box_set<T: ?Sized + ReflectPointee>(
     Ok(())
 }
 
-fn box_wrap<T: ?Sized + ReflectPointee>(
+/// # Safety
+///
+/// `dst` must be valid for writes of a `Box<T>`.
+unsafe fn box_wrap<T: ?Sized + ReflectPointee>(
     _pointer: &'static Pointer,
     value: Box<dyn Reflect>,
-) -> Result<Box<dyn Reflect>, Box<dyn Reflect>> {
-    Ok(Box::new(T::from_reflect_box(value)?))
+    dst: *mut u8,
+) -> Result<(), Box<dyn Reflect>> {
+    let value = T::from_reflect_box(value)?;
+    // SAFETY: the caller guarantees that `dst` is valid for writes of a `Box<T>`
+    unsafe { dst.cast::<Box<T>>().write(value) };
+    Ok(())
 }
 
 impl<T: ?Sized + ReflectPointee> GenericTypePath for Box<T> {
@@ -322,6 +330,46 @@ mod tests {
         type_registry.register::<Scene>();
         assert!(type_registry.contains(TypeId::of::<Box<dyn Shape>>()));
         assert!(!type_registry.contains(TypeId::of::<Square>()));
+    }
+
+    #[expect(
+        clippy::box_collection,
+        clippy::redundant_allocation,
+        reason = "testing boxes of heap allocated values"
+    )]
+    #[derive(Reflect, Debug, PartialEq)]
+    struct Fields {
+        name: Box<String>,
+        nested: Box<Box<u32>>,
+    }
+
+    #[expect(
+        clippy::box_collection,
+        reason = "testing boxes of heap allocated values"
+    )]
+    #[derive(Reflect)]
+    struct PartialFields {
+        name: Box<String>,
+        shape: Box<dyn Shape>,
+    }
+
+    #[test]
+    fn box_fields_clone() {
+        // Box fields are wrapped directly into the cloned struct
+        let value = Fields {
+            name: Box::new(String::from("a")),
+            nested: Box::new(Box::new(1)),
+        };
+        let clone = (&value as &dyn Reflect).reflect_clone().unwrap();
+        assert_eq!(clone.downcast_ref::<Fields>(), Some(&value));
+
+        // A box field that was already wrapped is dropped when a later field fails to clone
+        let value = PartialFields {
+            name: Box::new(String::from("a")),
+            shape: Box::new(Square(1.0)),
+        };
+        let error = (&value as &dyn Reflect).reflect_clone().unwrap_err();
+        assert_eq!(error.ty.type_id(), TypeId::of::<Box<dyn Shape>>());
     }
 
     #[test]
