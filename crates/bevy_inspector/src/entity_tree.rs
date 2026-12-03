@@ -2968,5 +2968,4 @@ mod tests {
         select(&mut app, parent);
         assert_eq!(guide(&app), tokens::TREE_GUIDE);
     }
-
 }
