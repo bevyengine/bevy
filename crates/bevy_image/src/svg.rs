@@ -172,7 +172,7 @@ impl Svg {
                 (Vec2::new(size.width(), size.height()), Vec2::ZERO)
             }
             SvgSelector::ElementById(id) => {
-                let (_, bounds) = self.element(id)?;
+                let (_, _, bounds) = self.element(id)?;
                 (
                     Vec2::new(bounds.width(), bounds.height()),
                     Vec2::new(bounds.x(), bounds.y()),
@@ -227,13 +227,13 @@ impl Svg {
                 resvg::render(&self.tree, transform, &mut pixmap.as_mut());
             }
             SvgSelector::ElementById(id) => {
-                let (node, bounds) = self.element(id)?;
+                let (node, parent_transform, bounds) = self.element(id)?;
                 // `render_node` draws the node in its parent's coordinate space, then shifts it by
                 // the negated canvas-space origin of its bounding box. Undo that shift and apply the
                 // parent's transform, so `layout.transform` receives canvas coordinates.
                 let origin = Vec2::new(bounds.x(), bounds.y());
                 let transform = layout.transform
-                    * tiny_skia_to_affine2(parent_transform(node))
+                    * tiny_skia_to_affine2(parent_transform)
                     * Affine2::from_translation(origin);
                 resvg::render_node(node, affine2_to_tiny_skia(transform), &mut pixmap.as_mut());
             }
@@ -245,12 +245,15 @@ impl Svg {
         })
     }
 
-    /// Finds the element with this `id`, and its bounding box in canvas coordinates.
-    fn element(&self, id: &str) -> Result<(&usvg::Node, tiny_skia::NonZeroRect), SvgError> {
+    /// Finds the element with this `id`, its parent's transform, and its bounding box in canvas coordinates.
+    fn element(
+        &self,
+        id: &str,
+    ) -> Result<(&usvg::Node, tiny_skia::Transform, tiny_skia::NonZeroRect), SvgError> {
         let not_found = || SvgError::NotFound(id.to_owned());
-        let node = self.tree.node_by_id(id).ok_or_else(not_found)?;
+        let (node, parent_transform) = find_node(self.tree.root(), id).ok_or_else(not_found)?;
         let bounds = node.abs_layer_bounding_box().ok_or_else(not_found)?;
-        Ok((node, bounds))
+        Ok((node, parent_transform, bounds))
     }
 }
 
@@ -621,15 +624,25 @@ fn bleed_edges<T: AsMut<[u8]>>(mut data: T, width: usize, height: usize) -> T {
     data
 }
 
-fn parent_transform(node: &usvg::Node) -> tiny_skia::Transform {
-    match node {
-        usvg::Node::Group(group) => group
-            .transform()
-            .invert()
-            .map(|own| group.abs_transform().pre_concat(own))
-            .unwrap_or_default(),
-        _ => node.abs_transform(),
+/// Walks `group` to find the node with `id` alongside its parent's absolute transform.
+fn find_node<'a>(
+    group: &'a usvg::Group,
+    id: &str,
+) -> Option<(&'a usvg::Node, tiny_skia::Transform)> {
+    if id.is_empty() {
+        return None;
     }
+    for child in group.children() {
+        if child.id() == id {
+            return Some((child, group.abs_transform()));
+        }
+        if let usvg::Node::Group(sub) = child
+            && let Some(found) = find_node(sub, id)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1151,6 +1164,7 @@ mod tests {
         let svg = svg(TWO_SQUARES);
         assert!(svg.contains_element_by_id("red"));
         assert!(!svg.contains_element_by_id("green"));
+        assert!(!svg.contains_element_by_id(""));
         assert!(matches!(
             svg.to_image(SvgImageOptions {
                 selector: SvgSelector::ElementById("green".into()),
