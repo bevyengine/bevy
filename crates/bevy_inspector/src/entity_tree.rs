@@ -48,7 +48,8 @@ use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, WorldSceneExt};
 use bevy_text::{
-    EditableText, FontSource, FontWeight, Placeholder, TextEdit, TextEditChange, TextFont, TextSpan,
+    EditableText, FontSource, FontWeight, LineBreak, Placeholder, TextEdit, TextEditChange,
+    TextFont, TextLayout, TextSpan,
 };
 use bevy_ui::{
     percent, px, widget::Text, BorderRadius, ComputedNode, Display, Expanded, Node, Overflow,
@@ -1407,6 +1408,9 @@ pub(crate) fn row_label(text: String) -> impl Scene {
         Node {
             min_width: px(0),
             overflow: Overflow::clip(),
+        }
+        TextLayout {
+            linebreak: LineBreak::NoWrap,
         }
     }
 }
@@ -2963,5 +2967,20 @@ mod tests {
 
         select(&mut app, parent);
         assert_eq!(guide(&app), tokens::TREE_GUIDE);
+    }
+
+    #[test]
+    fn row_labels_with_spaces_stay_on_one_line() {
+        let mut app = test_app();
+        let (_, tree) = spawn_tree(&mut app);
+        let orbiter = app.world_mut().spawn(Name::new("Orbiter 0")).id();
+        sync(&mut app);
+        assert_eq!(local_rows(&app, tree), [orbiter]);
+        let label = row_label_entity(app.world(), row_of(&app, orbiter)).unwrap();
+        assert_eq!(label_text(&app, orbiter), "Orbiter 0");
+        assert_eq!(
+            app.world().get::<TextLayout>(label).unwrap().linebreak,
+            LineBreak::NoWrap
+        );
     }
 }
