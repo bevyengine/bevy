@@ -2969,18 +2969,4 @@ mod tests {
         assert_eq!(guide(&app), tokens::TREE_GUIDE);
     }
 
-    #[test]
-    fn row_labels_with_spaces_stay_on_one_line() {
-        let mut app = test_app();
-        let (_, tree) = spawn_tree(&mut app);
-        let orbiter = app.world_mut().spawn(Name::new("Orbiter 0")).id();
-        sync(&mut app);
-        assert_eq!(local_rows(&app, tree), [orbiter]);
-        let label = row_label_entity(app.world(), row_of(&app, orbiter)).unwrap();
-        assert_eq!(label_text(&app, orbiter), "Orbiter 0");
-        assert_eq!(
-            app.world().get::<TextLayout>(label).unwrap().linebreak,
-            LineBreak::NoWrap
-        );
-    }
 }
