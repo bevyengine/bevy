@@ -3615,6 +3615,7 @@ mod tests {
     use crate::GridPlacement;
     use crate::Overflow;
     use crate::OverflowClipMargin;
+    use crate::ResolvedBorderRadius;
     use crate::VisualBox;
     use bevy_math::{Rect, Vec2};
     use bevy_sprite::BorderRect;
@@ -3785,6 +3786,34 @@ mod tests {
 
         assert_eq!(content_box.min, Vec2::new(-40.0 + 4.0, -20.0 + 2.0));
         assert_eq!(content_box.max, Vec2::new(40.0 - 6.0, 20.0 - 8.0));
+    }
+
+    #[test]
+    fn inner_radius_subtracts_border_widths() {
+        let node = ComputedNode {
+            size: Vec2::new(200.0, 100.0),
+            border: BorderRect {
+                min_inset: Vec2::new(5.0, 3.0),
+                max_inset: Vec2::new(7.0, 9.0),
+            },
+            border_radius: ResolvedBorderRadius {
+                top_left: Vec2::new(20.0, 20.0),
+                top_right: Vec2::new(21.0, 22.0),
+                bottom_right: Vec2::new(23.0, 24.0),
+                bottom_left: Vec2::new(25.0, 26.0),
+            },
+            ..Default::default()
+        };
+
+        assert_eq!(
+            node.inner_radius(),
+            ResolvedBorderRadius {
+                top_left: Vec2::new(20.0 - 5.0, 20.0 - 3.0),
+                top_right: Vec2::new(21.0 - 7.0, 22.0 - 3.0),
+                bottom_right: Vec2::new(23.0 - 7.0, 24.0 - 9.0),
+                bottom_left: Vec2::new(25.0 - 5.0, 26.0 - 9.0),
+            }
+        );
     }
 
     fn abs_diff_eq_rect(s: Rect, t: Rect) -> bool {
