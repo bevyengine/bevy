@@ -6,7 +6,7 @@ use bevy_asset::{Asset, Assets};
 use bevy_ecs::{prelude::*, system::SystemParam};
 use bevy_math::Vec3;
 use bevy_transform::prelude::GlobalTransform;
-use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source, SpatialPlayer};
+use rodio::{mixer::Mixer, DeviceSinkBuilder, MixerDeviceSink, Player, Source, SpatialPlayer};
 use tracing::warn;
 
 use crate::{AudioSink, AudioSinkPlayback};
@@ -208,10 +208,9 @@ pub(crate) fn play_queued_audio_system<Source: Asset + Decodable>(
                     .insert((sink, PlaybackRemoveMarker)),
             };
         } else {
-            let (sink, queue) = Player::new();
             let decoder = audio_source.decoder();
 
-            match settings.mode {
+            let sink = connect_player(mixer, |sink| match settings.mode {
                 PlaybackMode::Loop => match (settings.start_position, settings.duration) {
                     // custom start position and duration
                     (Some(start_position), Some(duration)) => sink.append(
@@ -251,9 +250,7 @@ pub(crate) fn play_queued_audio_system<Source: Asset + Decodable>(
                         (None, None) => sink.append(decoder),
                     }
                 }
-            }
-
-            mixer.add(queue);
+            });
 
             let mut sink = AudioSink::new(sink);
 
@@ -281,6 +278,16 @@ pub(crate) fn play_queued_audio_system<Source: Asset + Decodable>(
             };
         }
     }
+}
+
+/// Creates a [`Player`], calls `append` to queue its sources, then adds it to `mixer`.
+fn connect_player(mixer: &Mixer, append: impl FnOnce(&Player)) -> Player {
+    let (player, queue) = Player::new();
+    append(&player);
+    // Add the queue after appending: the mixer reads the queue's sample rate and channel
+    // count when it is added, and an empty queue reports 48 kHz mono.
+    mixer.add(queue);
+    player
 }
 
 pub(crate) fn cleanup_finished_audio<T: Decodable + Asset>(
@@ -372,5 +379,31 @@ pub(crate) fn update_listener_positions(
         let scale = settings.spatial_scale.unwrap_or(default_spatial_scale.0).0;
 
         sink.set_ears_position(left_ear * scale, right_ear * scale);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::connect_player;
+    use bevy_math::ops;
+    use rodio::{buffer::SamplesBuffer, mixer::mixer, nz};
+
+    #[test]
+    fn connect_player_uses_source_format_from_first_sample() {
+        let source = || {
+            let samples: Vec<f32> = (0..2000).map(|i| ops::sin(i as f32 * 0.05)).collect();
+            SamplesBuffer::new(nz!(1), nz!(44100), samples)
+        };
+
+        let (mixer_in, expected) = mixer(nz!(2), nz!(48000));
+        mixer_in.add(source());
+
+        let (mixer_in, actual) = mixer(nz!(2), nz!(48000));
+        let _player = connect_player(&mixer_in, |player| player.append(source()));
+
+        // The queue's first span is 512 input samples (~1114 output samples); compare within it.
+        for (i, (a, e)) in actual.zip(expected).take(1000).enumerate() {
+            assert!((a - e).abs() < 1e-5, "sample {i}: {a} != {e}");
+        }
     }
 }
