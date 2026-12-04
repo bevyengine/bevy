@@ -39,6 +39,7 @@ import package::render::shadows::{get_cascade_index, world_to_directional_light_
 import package::render::utils::interleaved_gradient_noise;
 import package::render::view_transformations::{
     direction_view_to_world,
+    direction_world_to_view,
     frag_coord_to_ndc,
     position_ndc_to_view,
     position_view_to_world
@@ -58,7 +59,6 @@ struct VolumetricFog {
     ambient_color: vec3<f32>,
     ambient_intensity: f32,
     step_count: u32,
-    bounding_radius: f32,
     absorption: f32,
     scattering: f32,
     density_factor: f32,
@@ -93,6 +93,22 @@ fn vertex(vertex: Vertex) -> @builtin(position) vec4<f32> {
     return volumetric_fog.clip_from_local * vec4<f32>(vertex.position, 1.0);
 }
 
+/// The distance from `P_view`, a point inside the fog volume, along the direction `d_view`
+/// to where that ray leaves the volume, both in view space. Light reaching `P_view` from
+/// that direction crosses at most this much fog.
+fn distance_to_volume_exit(P_view: vec3<f32>, d_view: vec3<f32>) -> f32 {
+    var t_exit = 3.402823e+38;
+    for (var plane_index = 0; plane_index < 6; plane_index += 1) {
+        let plane = volumetric_fog.far_planes[plane_index];
+        let denom = dot(plane.xyz, d_view);
+        if (denom < 0.0) {
+            let dist = dot(plane.xyz, P_view) + plane.w;
+            t_exit = min(t_exit, max(0.0, -dist / denom));
+        }
+    }
+    return t_exit;
+}
+
 /// The common Henyey-Greenstein asymmetric phase function [1] [2].
 ///
 /// This determines how much light goes toward the viewer as opposed to away from
@@ -116,7 +132,6 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let ambient_color = volumetric_fog.ambient_color;
     let ambient_intensity = volumetric_fog.ambient_intensity;
     let step_count = volumetric_fog.step_count;
-    let bounding_radius = volumetric_fog.bounding_radius;
     let absorption = volumetric_fog.absorption;
     let scattering = volumetric_fog.scattering;
     let density_factor = volumetric_fog.density_factor;
@@ -296,7 +311,10 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
             }
 
             if (local_light_attenuation != 0.0) {
-                let light_attenuation = exp(-density * bounding_radius * (absorption + scattering));
+                // Attenuate by the fog between the sample and where the light enters the
+                // volume. This assumes the density along that path is the sample's.
+                let fog_crossed = distance_to_volume_exit(P_view, direction_world_to_view(L));
+                let light_attenuation = exp(-density * fog_crossed * (absorption + scattering));
                 var light_factors_per_step = fog_color * light_tint * light_attenuation *
                     scattering * density * step_size_world * light_intensity * exposure;
 
@@ -406,7 +424,13 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
                 local_light_attenuation *= spot_attenuation * shadow;
             }
 
-            let light_attenuation = exp(-density * bounding_radius * (absorption + scattering));
+            // Attenuate by the fog between the sample and the light, inside the volume. This
+            // assumes the density along that path is the sample's.
+            let fog_crossed = min(
+                sqrt(distance_square),
+                distance_to_volume_exit(P_view, direction_world_to_view(L)),
+            );
+            let light_attenuation = exp(-density * fog_crossed * (absorption + scattering));
             let light_factors_per_step = fog_color * light_tint * light_attenuation *
                 scattering * density * step_size_world * light_intensity * exposure;
 
