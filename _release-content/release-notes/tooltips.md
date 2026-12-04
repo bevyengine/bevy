@@ -27,3 +27,6 @@ commands.spawn((
     },
 ));
 ```
+
+For the popup itself, `TooltipPopup` places a node next to its `PopoverAnchor` on a preferred side, trying the anchor's start and end when centered does not fit, then the opposite side.
+It is drawn above dialogs and menus and outside clipping containers, content without its own `Pickable` lets the pointer through, and it is listed as the description of the anchor's accessibility node.
