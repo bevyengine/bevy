@@ -1058,6 +1058,9 @@ fn rect_light(
     let distance_square = dot(light_to_frag, light_to_frag);
     let inverse_range_squared = 1.0 / max((*light).range * (*light).range, 0.0001);
     let range_falloff = getRangeFalloff(distance_square, inverse_range_squared);
+    if range_falloff <= 0.0 {
+        return vec3<f32>(0.0);
+    }
 
     let light_normal = cross((*light).up, (*light).right);
     let hw = (*light).right * (*light).width  * 0.5;
@@ -1114,7 +1117,10 @@ fn rect_light(
         vec3<f32>(0.0,   1.0, 0.0),
         vec3<f32>(tc1.z, 0.0, tc1.w),
     );
-    let spec_cc = ltc_integrate_quad(clearcoat_N, V, P, Minv_cc, corners);
+    var spec_cc = 0.0;
+    if clearcoat_strength > 0.0 {
+        spec_cc = ltc_integrate_quad(clearcoat_N, V, P, Minv_cc, corners);
+    }
 
     // Clearcoat has F0=0.04
     let spec_weight_cc = 0.04 * tc2.x + (1.0 - 0.04) * tc2.y;
