@@ -709,14 +709,15 @@ pub(crate) fn assign_objects_to_clusters(
                                             radius: aabb.half_extents.length(),
                                         }
                                     };
-                                    // The last slice depends on the light, so
-                                    // only cache the others.
-                                    let cluster_aabb_sphere = if is_last_slice {
-                                        compute_cluster_aabb_sphere()
-                                    } else {
-                                        *cluster_aabb_spheres[cluster_index]
-                                            .get_or_insert_with(compute_cluster_aabb_sphere)
-                                    };
+                                    // Don't cache the last slice if it was
+                                    // extended for this light.
+                                    let cluster_aabb_sphere =
+                                        if is_last_slice && last_slice_z_far != far_z {
+                                            compute_cluster_aabb_sphere()
+                                        } else {
+                                            *cluster_aabb_spheres[cluster_index]
+                                                .get_or_insert_with(compute_cluster_aabb_sphere)
+                                        };
 
                                     // test -- based on https://bartwronski.com/2017/04/13/cull-that-cone/
                                     let spot_light_offset = Vec3::from(
