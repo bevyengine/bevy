@@ -35,7 +35,7 @@ use bevy_reflect::Reflect;
 /// # See Also
 ///
 /// [`update_viewport_render_target_size`]
-#[derive(Component, Default, Debug, Clone, Copy, Reflect, FromTemplate)]
+#[derive(Component, Debug, Clone, Copy, Reflect, FromTemplate)]
 #[reflect(Component, Debug)]
 #[require(Node)]
 #[cfg_attr(
@@ -63,6 +63,15 @@ impl ViewportNode {
     pub const fn new(camera: Entity) -> Self {
         Self {
             camera: Some(camera),
+            visual_box: VisualBox::BorderBox,
+        }
+    }
+}
+
+impl Default for ViewportNode {
+    fn default() -> Self {
+        Self {
+            camera: Default::default(),
             visual_box: VisualBox::BorderBox,
         }
     }
