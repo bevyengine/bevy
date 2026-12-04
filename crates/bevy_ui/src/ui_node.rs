@@ -7,7 +7,7 @@ use bevy_camera::{visibility::Visibility, Camera, RenderTarget};
 use bevy_color::{Alpha, Color};
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{prelude::*, system::SystemParam};
-use bevy_math::{Affine2, BVec2, Rect, UVec2, Vec2, Vec4, Vec4Swizzles};
+use bevy_math::{Affine2, BVec2, Rect, UVec2, Vec2};
 use bevy_reflect::prelude::*;
 use bevy_sprite::BorderRect;
 use bevy_text::{EmSize, RemSize, DEFAULT_REM_SIZE_PX};
@@ -169,16 +169,16 @@ impl ComputedNode {
 
     /// Returns the inner border radius for each of the node's corners in physical pixels.
     pub fn inner_radius(&self) -> ResolvedBorderRadius {
-        fn clamp_corner(r: Vec2, size: Vec2, offset: Vec2) -> Vec2 {
-            r.min(0.5 * size + offset)
-        }
-        let b = Vec4::from((self.border.min_inset, self.border.max_inset));
-        let s = self.size() - b.xy() - b.zw();
+        let radius = self.border_radius;
+        let inset = self.border;
+        let max = 0.5 * self.padding_box().size();
         ResolvedBorderRadius {
-            top_left: clamp_corner(self.border_radius.top_left, s, b.xy()),
-            top_right: clamp_corner(self.border_radius.top_right, s, b.zy()),
-            bottom_right: clamp_corner(self.border_radius.bottom_right, s, b.xw()),
-            bottom_left: clamp_corner(self.border_radius.bottom_left, s, b.zw()),
+            top_left: (radius.top_left - inset.min_inset).clamp(Vec2::ZERO, max),
+            top_right: (radius.top_right - Vec2::new(inset.max_inset.x, inset.min_inset.y))
+                .clamp(Vec2::ZERO, max),
+            bottom_right: (radius.bottom_right - inset.max_inset).clamp(Vec2::ZERO, max),
+            bottom_left: (radius.bottom_left - Vec2::new(inset.min_inset.x, inset.max_inset.y))
+                .clamp(Vec2::ZERO, max),
         }
     }
 
