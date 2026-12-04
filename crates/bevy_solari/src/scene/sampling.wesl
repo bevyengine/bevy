@@ -1,6 +1,8 @@
+import bevy_pbr::atmosphere::functions::directional_light_transmittance;
 import bevy_pbr::render::pbr_lighting::D_GGX;
 import bevy_pbr::render::utils::{rand_vec2f, rand_u, rand_range_u, sample_uniform_sphere};
 import bevy_render::maths::{PI_2, orthonormalize};
+import package::scene::atmosphere::{atmosphere, atmosphere_transmittance_lut, atmosphere_transmittance_sampler};
 import package::scene::bindings::{trace_ray, trace_ray_previous_frame, RAY_T_MIN, RAY_T_MAX, light_sources, directional_lights, point_lights, rect_lights, environment_map, environment_map_sampler, environment_map_light, LightSource, light_source_kind, emissive_mesh_triangle_count, LIGHT_SOURCE_KIND_EMISSIVE_MESH, LIGHT_SOURCE_KIND_DIRECTIONAL, LIGHT_SOURCE_KIND_POINT, LIGHT_SOURCE_KIND_RECT, resolve_triangle_data_full, ResolvedRayHitFull, MIRROR_ROUGHNESS_THRESHOLD};
 
 enable wgpu_ray_query;
@@ -121,6 +123,8 @@ struct ResolvedLightSample {
     /// Whether rays can hit this light, needed for MIS between NEE and BRDF sampling.
     /// Only emissive meshes can be hit. Analytic lights (directional, point, spot, rect) can only be found via NEE.
     brdf_rays_can_hit: bool,
+    /// Whether this is a sample of a directional light.
+    is_directional_light: bool,
 }
 
 struct LightContribution {
@@ -217,6 +221,7 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
             NO_EMISSION_CONE,
             1.0,
             false,
+            true,
         );
     } else if kind == LIGHT_SOURCE_KIND_POINT {
         let point_light = point_lights[light_source.id];
@@ -232,6 +237,7 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
                 point_light.cos_outer,
                 0.0,
                 false,
+                false,
             );
         }
 
@@ -246,6 +252,7 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
             point_light.cos_inner,
             point_light.cos_outer,
             1.0,
+            false,
             false,
         );
     } else if kind == LIGHT_SOURCE_KIND_RECT {
@@ -265,6 +272,7 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
             NO_EMISSION_CONE,
             1.0,
             false,
+            false,
         );
     } else {
         let triangle_count = emissive_mesh_triangle_count(light_source);
@@ -282,6 +290,7 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
             NO_EMISSION_CONE,
             1.0,
             true,
+            false,
         );
     }
 }
@@ -300,7 +309,16 @@ fn calculate_resolved_light_contribution(resolved_light_sample: ResolvedLightSam
     var emission = select(1.0, cos_theta_light, resolved_light_sample.emission_cosine_exponent == 1.0);
     emission *= emission_cone_attenuation(dot(-wi, resolved_light_sample.emission_axis), resolved_light_sample.cone_cos_inner, resolved_light_sample.cone_cos_outer);
 
-    let radiance = resolved_light_sample.radiance * (emission / light_distance_squared);
+    var radiance = resolved_light_sample.radiance * (emission / light_distance_squared);
+
+    // Attenuate directional lights by the view's atmosphere, if it has one.
+    // Skips lights behind the surface being shaded, where the BRDF is zero.
+    if resolved_light_sample.is_directional_light && atmosphere.outer_radius > 0.0 && dot(wi, origin_world_normal) > 0.0 {
+        // Light samples are already spread across the sun, so they average to how much of it is above the horizon.
+        // We pass the sun's size as 0 here, since passing its real size would count that twice.
+        radiance *= directional_light_transmittance(atmosphere, atmosphere_transmittance_lut, atmosphere_transmittance_sampler, ray_origin, wi, 0.0);
+    }
+
     let inverse_solid_angle_pdf = resolved_light_sample.inverse_pdf * (cos_theta_light / light_distance_squared);
 
     return LightContribution(radiance, resolved_light_sample.inverse_pdf, inverse_solid_angle_pdf, wi, resolved_light_sample.brdf_rays_can_hit);
