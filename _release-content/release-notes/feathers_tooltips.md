@@ -1,7 +1,7 @@
 ---
 title: Feathers tooltips
 authors: ["@jbuehler23"]
-pull_requests: []
+pull_requests: [26790]
 ---
 
 Feathers now draws tooltips. Give a widget a `Tooltip` and `FeathersTooltipPlugin`, which `FeathersPlugins` adds, shows a themed popup with an arrow pointing at the widget while the tooltip is shown.
