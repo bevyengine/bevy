@@ -392,6 +392,11 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
             let light_to_frag = (*light).position_radius.xyz - P_world;
             let V = Rd_world;
             let L = normalize(light_to_frag);
+
+            // Compute phase, which determines the fraction of light that's
+            // scattered toward the camera instead of away from it.
+            let phase = henyey_greenstein(dot(L, V));
+
             let distance_square = dot(light_to_frag, light_to_frag);
             let distance_atten = getDistanceAttenuation(distance_square, (*light).color_inverse_square_range.w);
             var local_light_attenuation = distance_atten;
@@ -436,7 +441,7 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
             // Modulate the factor we calculated above by the phase, fog color,
             // light color, light tint.
-            let light_color_per_step = (*light).color_inverse_square_range.rgb * light_factors_per_step;
+            let light_color_per_step = (*light).color_inverse_square_range.rgb * phase * light_factors_per_step;
 
             // Accumulate the light.
             sample_color += light_color_per_step * local_light_attenuation;
