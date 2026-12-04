@@ -560,6 +560,11 @@ pub(crate) fn assign_objects_to_clusters(
                     .dot(clusterable_object.transform.translation().extend(1.0))
                     + clusterable_object.range * view_from_world_scale.z;
                 farthest_z = farthest_z.max(this_object_far_z);
+                // Fragments past the far plane use the last Z slice, so spot
+                // lights extend that slice to cover the whole light. This uses
+                // the same depth as `farthest_z`, so the farthest light doesn't
+                // extend it by a rounding error.
+                let last_slice_z_far = far_z.max(this_object_far_z);
 
                 let spot_light_dir_sin_cos = match clusterable_object.object_type {
                     ClusterableObjectType::SpotLight { outer_angle, .. } => {
@@ -605,6 +610,10 @@ pub(crate) fn assign_objects_to_clusters(
                     Some(cluster_coordinates.y)
                 };
                 for z in min_cluster.z..=max_cluster.z {
+                    // Don't cache the last slice if it was extended for this
+                    // light.
+                    let cache_cluster_aabb =
+                        z != clusters.dimensions.z - 1 || last_slice_z_far == far_z;
                     let mut z_object = view_clusterable_object_sphere;
                     if z_center.is_none() || z != z_center.unwrap() {
                         // The z plane closer to the clusterable object has the
@@ -682,14 +691,6 @@ pub(crate) fn assign_objects_to_clusters(
                             ClusterableObjectType::SpotLight { .. } => {
                                 let (view_light_direction, angle_sin, angle_cos) =
                                     spot_light_dir_sin_cos.unwrap();
-                                // Fragments past the far plane use the last Z
-                                // slice, so extend that slice to cover the
-                                // whole light.
-                                let is_last_slice = z == clusters.dimensions.z - 1;
-                                let last_slice_z_far = far_z.max(
-                                    view_clusterable_object_sphere.radius
-                                        - view_clusterable_object_sphere.center.z,
-                                );
                                 for x in min_x..=max_x {
                                     // further culling for spot lights
                                     let compute_cluster_aabb_sphere = || {
@@ -709,15 +710,12 @@ pub(crate) fn assign_objects_to_clusters(
                                             radius: aabb.half_extents.length(),
                                         }
                                     };
-                                    // Don't cache the last slice if it was
-                                    // extended for this light.
-                                    let cluster_aabb_sphere =
-                                        if is_last_slice && last_slice_z_far != far_z {
-                                            compute_cluster_aabb_sphere()
-                                        } else {
-                                            *cluster_aabb_spheres[cluster_index]
-                                                .get_or_insert_with(compute_cluster_aabb_sphere)
-                                        };
+                                    let cluster_aabb_sphere = if cache_cluster_aabb {
+                                        *cluster_aabb_spheres[cluster_index]
+                                            .get_or_insert_with(compute_cluster_aabb_sphere)
+                                    } else {
+                                        compute_cluster_aabb_sphere()
+                                    };
 
                                     // test -- based on https://bartwronski.com/2017/04/13/cull-that-cone/
                                     let spot_light_offset = Vec3::from(
