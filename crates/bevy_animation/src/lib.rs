@@ -1361,10 +1361,12 @@ impl<T: AsRef<str>> FromIterator<T> for AnimationTargetId {
         let mut blake3 = blake3::Hasher::new();
         blake3.update(ANIMATION_TARGET_NAMESPACE.as_bytes());
         for str in iter {
-            // Include the string's length in the hash. This avoids ["ab"] and
-            // ["a", "b"] returning the same id.
-            blake3.update(&str.as_ref().len().to_le_bytes());
-            blake3.update(str.as_ref().as_bytes());
+            let str = str.as_ref();
+            // Include the string's length as a fixed-width `u64` in the hash.
+            // This avoids ["ab"] and ["a", "b"] returning the same id while
+            // keeping hashes identical across 32-bit and 64-bit platforms.
+            blake3.update(&(str.len() as u64).to_le_bytes());
+            blake3.update(str.as_bytes());
         }
         let hash = blake3.finalize().as_bytes()[0..16].try_into().unwrap();
         Self(*uuid::Builder::from_sha1_bytes(hash).as_uuid())
@@ -1863,6 +1865,56 @@ mod tests {
                 name_path
             );
         }
+    }
+
+    #[test]
+    fn test_animation_target_id_is_platform_independent() {
+        // Expected UUIDs produced using fixed-width 64-bit little-endian string lengths,
+        // preserving compatibility with existing 64-bit hashes across all architectures
+        // (including 32-bit targets such as wasm32).
+        let cases: &[(&[&str], &str)] = &[
+            (&[], "77da024c-dd93-5d43-8f9a-2af3d4b17c5b"),
+            (&[""], "ea83f7ca-536c-5f62-bb2b-362d5f2cad69"),
+            (&["", ""], "e4babacb-c388-5b98-b406-ddc3d644a17d"),
+            (&["a"], "8c7055a2-6c1a-57cf-8939-10ce21bf2910"),
+            (&["ab"], "d44e73cb-cdc2-5080-a0bc-74a0d628c148"),
+            (&["a", "b"], "1c35e6a3-9b95-5fd2-a9c7-4bf7f2aa401b"),
+            (
+                &["Root", "Spine", "Head"],
+                "143c6eef-2ad4-5db9-8774-287c06cb1459",
+            ),
+            (&["🦴"], "5598dbb7-6903-5b8d-9580-e045ee2b8b31"),
+        ];
+
+        for (path, expected_uuid) in cases {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(ANIMATION_TARGET_NAMESPACE.as_bytes());
+            for segment in *path {
+                hasher.update(&(segment.len() as u64).to_le_bytes());
+                hasher.update(segment.as_bytes());
+            }
+            let hash: [u8; 16] = hasher.finalize().as_bytes()[0..16].try_into().unwrap();
+            let reference = AnimationTargetId(*uuid::Builder::from_sha1_bytes(hash).as_uuid());
+            let expected = AnimationTargetId(Uuid::parse_str(expected_uuid).unwrap());
+            assert_eq!(reference, expected, "reference mismatch for path {path:?}");
+
+            let actual = AnimationTargetId::from_iter(path.iter().copied());
+            assert_eq!(actual, expected, "from_iter mismatch for path {path:?}");
+
+            let names: Vec<Name> = path.iter().map(|&s| Name::from(s)).collect();
+            assert_eq!(
+                AnimationTargetId::from_names(names.iter()),
+                expected,
+                "from_names mismatch for path {path:?}"
+            );
+        }
+
+        // Verify a RON-serialized blend graph authored on 64-bit deserializes with
+        // matching `AnimationTargetId` mask_groups keys on any platform.
+        let serialized_ron = r#"(graph:(nodes:[(node_type:Blend,mask:0,weight:1.0)],node_holes:[],edge_property:directed,edges:[]),root:0,mask_groups:{("143c6eef-2ad4-5db9-8774-287c06cb1459"):4})"#;
+        let deserialized: graph::SerializedBlendGraph = ron::from_str(serialized_ron).unwrap();
+        let target_id = AnimationTargetId::from_iter(["Root", "Spine", "Head"]);
+        assert_eq!(deserialized.mask_groups.get(&target_id), Some(&4));
     }
 
     #[test]

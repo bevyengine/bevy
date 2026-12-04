@@ -4,6 +4,7 @@ use bevy_camera::visibility::Visibility;
 use bevy_color::{Alpha, Srgba};
 use bevy_ecs::{
     change_detection::DetectChanges,
+    component::Component,
     entity::Entity,
     hierarchy::Children,
     lifecycle::RemovedComponents,
@@ -20,17 +21,18 @@ use bevy_reflect::Reflect;
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
-    px, AlignItems, AlignSelf, BoxShadow, Display, FlexDirection, GlobalZIndex,
+    px, AlignItems, AlignSelf, BoxShadow, Checked, Display, FlexDirection, GlobalZIndex,
     InteractionDisabled, JustifyContent, Node, OverrideClip, PositionType, Pressed, UiRect,
 };
 use bevy_ui_widgets::{
     popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
-    ActivateOnPress, MenuAction, MenuButton, MenuEvent, MenuFocusState, MenuItem, MenuPopup,
+    ActivateOnPress, MenuAction, MenuButton, MenuEvent, MenuFocusState, MenuItem, MenuItemCheckbox,
+    MenuPopup,
 };
 
 use crate::{
     constants::{fonts, icons, size},
-    controls::{ButtonVariant, FeathersButton, FeathersToolButton},
+    controls::{check_mark, ButtonVariant, FeathersButton, FeathersToolButton},
     display::icon,
     font_styles::InheritableFont,
     rounded_corners::RoundedCorners,
@@ -442,6 +444,91 @@ impl FeathersMenuItem {
     }
 }
 
+/// A menu item that shows a check mark while it has the [`Checked`] component.
+///
+/// This is spawnable by inheriting it as a "scene component" with optional [`FeathersMenuItemProps`].
+#[derive(SceneComponent, Default, Clone)]
+#[scene(FeathersMenuItemProps)]
+#[derive(Reflect)]
+#[reflect(Component, Default, Clone)]
+pub struct FeathersMenuItemCheckbox;
+
+impl FeathersMenuItemCheckbox {
+    fn scene(props: FeathersMenuItemProps) -> impl Scene {
+        bsn! {
+            @FeathersMenuItem
+            Node { column_gap: px(4) }
+            MenuItemCheckbox
+            FeathersMenuItemCheckbox
+            Children [
+                Node {
+                    width: size::CHECKBOX_SIZE,
+                    height: size::CHECKBOX_SIZE,
+                    border: px(2),
+                    flex_shrink: 0.,
+                }
+                Children [
+                    @check_mark()
+                    MenuItemCheckMark
+                    Visibility::Hidden
+                ]
+                --
+                {props.caption}
+            ]
+        }
+    }
+}
+
+/// Marker for the check mark of a [`FeathersMenuItemCheckbox`]
+#[derive(Component, Default, Clone, Reflect)]
+#[reflect(Component, Clone, Default)]
+struct MenuItemCheckMark;
+
+fn update_menuitem_check_marks(
+    q_items: Query<(Has<Checked>, Has<InteractionDisabled>), With<FeathersMenuItemCheckbox>>,
+    q_changed: Query<
+        Entity,
+        (
+            With<FeathersMenuItemCheckbox>,
+            Or<(Added<Checked>, Added<InteractionDisabled>)>,
+        ),
+    >,
+    mut removed_checked: RemovedComponents<Checked>,
+    mut removed_disabled: RemovedComponents<InteractionDisabled>,
+    q_children: Query<&Children>,
+    q_mark: Query<&ThemeBorderColor, With<MenuItemCheckMark>>,
+    mut commands: Commands,
+) {
+    for item_ent in q_changed
+        .iter()
+        .chain(removed_checked.read())
+        .chain(removed_disabled.read())
+    {
+        let Ok((checked, disabled)) = q_items.get(item_ent) else {
+            continue;
+        };
+        let Some((mark_ent, mark_color)) = q_children
+            .iter_descendants(item_ent)
+            .find_map(|ent| q_mark.get(ent).ok().map(|color| (ent, color)))
+        else {
+            continue;
+        };
+        let mark_token = match disabled {
+            true => tokens::CHECKBOX_MARK_DISABLED,
+            false => tokens::CHECKBOX_MARK,
+        };
+        if mark_color.0 != mark_token {
+            commands
+                .entity(mark_ent)
+                .insert(ThemeBorderColor(mark_token));
+        }
+        commands.entity(mark_ent).insert(match checked {
+            true => Visibility::Inherited,
+            false => Visibility::Hidden,
+        });
+    }
+}
+
 fn update_menuitem_styles(
     q_menuitems: Query<
         (
@@ -613,6 +700,7 @@ impl Plugin for MenuPlugin {
                 update_menuitem_styles,
                 update_menuitem_styles_remove,
                 update_menuitem_styles_focus_changed,
+                update_menuitem_check_marks,
             )
                 .in_set(PickingSystems::Last)
                 // After Dispatch systems so that these systems use the most updated `InputFocus`.
@@ -624,7 +712,10 @@ impl Plugin for MenuPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy_app::{App, TaskPoolPlugin};
+    use bevy_asset::{AssetApp, AssetPlugin};
     use bevy_ecs::{hierarchy::ChildOf, system::RunSystemOnce, world::World};
+    use bevy_scene::{ScenePlugin, WorldSceneExt};
 
     #[test]
     fn close_all_ignores_popup_despawned_during_menu_event() {
@@ -649,5 +740,88 @@ mod tests {
                 });
             })
             .unwrap();
+    }
+
+    fn scene_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+            bevy_ui::UiPlugin,
+            bevy_ui_widgets::MenuPlugin,
+        ));
+        app.init_asset::<bevy_text::Font>();
+        app
+    }
+
+    fn mark_visibility(app: &mut App, item: Entity) -> Visibility {
+        app.world_mut()
+            .run_system_once(update_menuitem_check_marks)
+            .unwrap();
+        let world = app.world_mut();
+        let mark = world
+            .query_filtered::<Entity, With<MenuItemCheckMark>>()
+            .iter(world)
+            .find(|mark| {
+                world
+                    .entity(*mark)
+                    .get::<ChildOf>()
+                    .and_then(|parent| world.entity(parent.parent()).get::<ChildOf>())
+                    .is_some_and(|parent| parent.parent() == item)
+            })
+            .unwrap();
+        *world.entity(mark).get::<Visibility>().unwrap()
+    }
+
+    #[test]
+    fn check_mark_is_visible_only_while_checked() {
+        let mut app = scene_app();
+        let checked = app
+            .world_mut()
+            .spawn_scene(bsn! { @FeathersMenuItemCheckbox Checked })
+            .unwrap()
+            .id();
+        let unchecked = app
+            .world_mut()
+            .spawn_scene(bsn! { @FeathersMenuItemCheckbox })
+            .unwrap()
+            .id();
+
+        assert_eq!(mark_visibility(&mut app, checked), Visibility::Inherited);
+        assert_eq!(mark_visibility(&mut app, unchecked), Visibility::Hidden);
+
+        app.world_mut().entity_mut(checked).remove::<Checked>();
+        app.world_mut().entity_mut(unchecked).insert(Checked);
+        assert_eq!(mark_visibility(&mut app, checked), Visibility::Hidden);
+        assert_eq!(mark_visibility(&mut app, unchecked), Visibility::Inherited);
+    }
+
+    #[test]
+    fn checkbox_item_scene_exposes_role_and_toggled_state() {
+        let mut app = scene_app();
+        let unchecked = app
+            .world_mut()
+            .spawn_scene(bsn! { @FeathersMenuItemCheckbox })
+            .unwrap()
+            .id();
+        let checked = app
+            .world_mut()
+            .spawn_scene(bsn! { @FeathersMenuItemCheckbox Checked })
+            .unwrap()
+            .id();
+
+        for (item, toggled) in [
+            (unchecked, accesskit::Toggled::False),
+            (checked, accesskit::Toggled::True),
+        ] {
+            let node = app
+                .world()
+                .entity(item)
+                .get::<bevy_a11y::AccessibilityNode>()
+                .unwrap();
+            assert_eq!(node.role(), accesskit::Role::MenuItemCheckBox);
+            assert_eq!(node.toggled(), Some(toggled));
+        }
     }
 }

@@ -4009,6 +4009,18 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "fuzzy_search"
+path = "examples/usage/fuzzy_search.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.fuzzy_search]
+name = "Fuzzy Search"
+description = "Demonstrates how to use the `bevy_fuzzy` crate to implement a fuzzy search feature."
+category = "Usage"
+wasm = true
+
+[[example]]
 name = "window_fallthrough"
 path = "examples/ui/window_fallthrough.rs"
 doc-scrape-examples = true
@@ -4936,6 +4948,18 @@ category = "Dev tools"
 wasm = true
 
 [[example]]
+name = "custom_inspector_panel"
+path = "examples/inspector/custom_inspector_panel.rs"
+doc-scrape-examples = true
+required-features = ["inspector"]
+
+[package.metadata.example.custom_inspector_panel]
+name = "Custom Inspector Panel"
+description = "Adds a custom panel to the inspector overlay"
+category = "Dev tools"
+wasm = false
+
+[[example]]
 name = "local_inspector"
 path = "examples/inspector/local_inspector.rs"
 doc-scrape-examples = true
@@ -5507,19 +5531,20 @@ doc-scrape-examples = true
 hidden = true
 
 [[example]]
-name = "testbed_full_ui"
-path = "examples/testbed/full_ui.rs"
-doc-scrape-examples = true
-
-[package.metadata.example.testbed_full_ui]
-hidden = true
-
-[[example]]
 name = "testbed_text"
 path = "examples/testbed/text.rs"
 doc-scrape-examples = true
 
 [package.metadata.example.testbed_text]
+hidden = true
+
+[[example]]
+name = "testbed_feathers"
+path = "examples/testbed/feathers.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.testbed_feathers]
 hidden = true
 
 [[example]]
@@ -5989,3 +6014,15 @@ bevy_pbr = { path = "crates/bevy_pbr" }
 bevy_core_pipeline = { path = "crates/bevy_core_pipeline" }
 bevy_sprite_render = { path = "crates/bevy_sprite_render" }
 bevy_ui_render = { path = "crates/bevy_ui_render" }
+
+[[example]]
+name = "clipboard"
+path = "examples/ui/text/clipboard.rs"
+doc-scrape-examples = true
+required-features = ["system_clipboard", "clipboard_image"]
+
+[package.metadata.example.clipboard]
+name = "Clipboard"
+description = "Demonstrates reading and writing text and images with the system clipboard"
+category = "Usage"
+wasm = true
