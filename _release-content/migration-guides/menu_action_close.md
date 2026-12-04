@@ -1,6 +1,6 @@
 ---
 title: "Menu popups stop pointer events, and `MenuAction` has a `Close` variant"
-pull_requests: []
+pull_requests: [26806]
 ---
 
 A `MenuPopup` now stops pointer button, drag and scroll events (`PointerPress`, `PointerRelease`, `PointerClick`, `PointerCancel`, the drag events and `PointerScroll`) from bubbling past it, and keeps focus where it is when a part of it that cannot take focus is pressed.

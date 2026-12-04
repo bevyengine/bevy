@@ -1,7 +1,7 @@
 ---
 title: Context menus
 authors: ["@jbuehler23"]
-pull_requests: []
+pull_requests: [26807]
 ---
 
 `bevy_ui_widgets` now has context menus.
