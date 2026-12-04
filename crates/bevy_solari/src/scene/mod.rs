@@ -9,7 +9,7 @@ use bevy_asset::embedded_asset;
 use bevy_shader::load_shader_library;
 pub use binder::prepare_raytracing_scene_resources;
 pub use binder::{RaytracingSceneBindings, RaytracingSceneNeedsPreviousFrameData};
-pub use types::RaytracingMesh3d;
+pub use types::{RaytracingMaterial3d, RaytracingMesh3d};
 
 use crate::SolariPlugins;
 use atmosphere::AtmosphereFallbackUniform;
@@ -46,6 +46,7 @@ impl Plugin for RaytracingScenePlugin {
         load_shader_library!(app, "brdf.wesl");
         load_shader_library!(app, "bindings.wesl");
         load_shader_library!(app, "atmosphere.wesl");
+        load_shader_library!(app, "ray_cone.wesl");
         load_shader_library!(app, "sampling.wesl");
         embedded_asset!(app, "binder/setup_tlas_instances.wesl");
     }
