@@ -3,8 +3,12 @@
 //! The controls act on the world the inspector runs in. They are hidden while that world has no
 //! [`Time<Virtual>`]. The inspector's own panels pace themselves by [`Time<Real>`](bevy_time::Real),
 //! so they keep updating while virtual time is paused or slowed down.
+//!
+//! While the inspector overlay is shown, F9 pauses and resumes and F10 steps by default, as set on
+//! [`InspectorOverlayPlugin`](crate::overlay::InspectorOverlayPlugin).
 
 use bevy_app::{App, First, Last, PostUpdate};
+use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     change_detection::DetectChangesMut,
     component::Component,
@@ -24,15 +28,16 @@ use bevy_feathers::{
     display::caption,
     rounded_corners::RoundedCorners,
 };
+use bevy_input::{keyboard::KeyCode, ButtonInput};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, on, Scene};
 use bevy_time::{Time, TimeSystems, Virtual};
 use bevy_ui::{
     px, AlignItems, Display, FlexDirection, FlexWrap, InteractionDisabled, Node, UiSystems,
 };
-use bevy_ui_widgets::{Activate, NumericValue, ValueChange};
+use bevy_ui_widgets::{Activate, DockSystems, NumericValue, ValueChange};
 
-use crate::entity_tree::InspectorUi;
+use crate::{entity_tree::InspectorUi, overlay::InspectorOverlay};
 
 /// Marker for the root of [`time_controls`].
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
@@ -44,9 +49,9 @@ pub struct TimeControls;
 #[reflect(Component, Debug, Default, Clone, PartialEq)]
 pub enum TimeControl {
     /// A button that resumes paused virtual time. It is selected while virtual time runs.
+    #[default]
     Play,
     /// A button that pauses virtual time. It is selected while virtual time is paused.
-    #[default]
     Pause,
     /// A button that runs one frame of paused virtual time, which advances by that frame's real
     /// time scaled by the relative speed.
@@ -72,7 +77,7 @@ const NORMAL_SPEED: f32 = 1.0;
 
 /// A one frame step of paused virtual time.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
-struct FrameStep {
+pub(crate) struct FrameStep {
     requested: bool,
     /// The state to restore when the frame of the requested step ends.
     restore: Option<StepRestore>,
@@ -95,6 +100,16 @@ struct StepRestore {
 /// Returns `true` if virtual time is not advancing: it is paused, or scaled to zero.
 fn stopped(time: &Time<Virtual>) -> bool {
     time.is_paused() || time.relative_speed() == 0.0
+}
+
+fn is_paused(time: &Time<Virtual>, step: Option<&FrameStep>) -> bool {
+    step.is_some_and(FrameStep::running) || stopped(time)
+}
+
+#[derive(Resource, Debug, Clone, Copy)]
+pub(crate) struct TimeControlKeys {
+    pub(crate) pause: Option<KeyCode>,
+    pub(crate) step: Option<KeyCode>,
 }
 
 /// A group of buttons that resume, pause and step virtual time, and an input for its speed.
@@ -163,7 +178,13 @@ pub(crate) fn add_time_controls(app: &mut App) {
                 .ambiguous_with(message_update_system),
         )
         .add_systems(Last, end_frame_step)
-        .add_systems(PostUpdate, sync_time_controls.before(UiSystems::Prepare));
+        .add_systems(
+            PostUpdate,
+            sync_time_controls
+                .ambiguous_with_all()
+                .after(DockSystems::Panels)
+                .before(UiSystems::Prepare),
+        );
 }
 
 fn time_control_activated(
@@ -172,10 +193,48 @@ fn time_control_activated(
     time: Option<ResMut<Time<Virtual>>>,
     step: Option<ResMut<FrameStep>>,
 ) {
-    let (Ok(control), Some(mut time)) = (controls.get(activate.entity), time) else {
+    let (Ok(control), Some(time)) = (controls.get(activate.entity), time) else {
         return;
     };
-    let paused = step.as_deref().is_some_and(FrameStep::running) || stopped(&time);
+    apply_time_control(*control, time, step);
+}
+
+pub(crate) fn time_control_keys(
+    keys: Res<TimeControlKeys>,
+    input: Option<Res<ButtonInput<KeyCode>>>,
+    overlays: Query<&Visibility, With<InspectorOverlay>>,
+    time: Option<ResMut<Time<Virtual>>>,
+    step: Option<ResMut<FrameStep>>,
+) {
+    let (Some(input), Some(time)) = (input, time) else {
+        return;
+    };
+    if !overlays
+        .single()
+        .is_ok_and(|visibility| *visibility != Visibility::Hidden)
+    {
+        return;
+    }
+    let pressed = |key: Option<KeyCode>| key.is_some_and(|key| input.just_pressed(key));
+    let control = if pressed(keys.pause) {
+        match is_paused(&time, step.as_deref()) {
+            true => TimeControl::Play,
+            false => TimeControl::Pause,
+        }
+    } else if pressed(keys.step) {
+        TimeControl::Step
+    } else {
+        return;
+    };
+    apply_time_control(control, time, step);
+}
+
+fn apply_time_control(
+    control: TimeControl,
+    mut time: ResMut<Time<Virtual>>,
+    step: Option<ResMut<FrameStep>>,
+) {
+    let paused = is_paused(&time, step.as_deref());
     match control {
         TimeControl::Play if paused => {
             if time.relative_speed() == 0.0 {
@@ -383,6 +442,25 @@ mod tests {
     fn root_display(world: &mut World) -> Display {
         let mut roots = world.query_filtered::<&Node, With<TimeControls>>();
         roots.single(world).unwrap().display
+    }
+
+    fn keys_app(pause: Option<KeyCode>, step: Option<KeyCode>) -> (App, Entity) {
+        let mut app = test_app(true);
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(TimeControlKeys { pause, step })
+            .add_systems(Update, time_control_keys);
+        let overlay = (InspectorOverlay, Visibility::Inherited);
+        let overlay = app.world_mut().spawn(overlay).id();
+        (app, overlay)
+    }
+
+    fn press(app: &mut App, key: KeyCode) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(key);
+        app.update();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(key);
+        keys.clear();
     }
 
     #[test]
@@ -623,6 +701,74 @@ mod tests {
         let paused_at = virtual_time(&app).elapsed();
         click(&mut app, TimeControl::Step);
         set_speed(&mut app, 2.0);
+        assert_eq!(virtual_time(&app).elapsed(), paused_at);
+        assert!(virtual_time(&app).is_paused());
+    }
+
+    #[test]
+    fn the_pause_key_pauses_and_resumes_and_the_buttons_follow() {
+        let (mut app, _) = keys_app(Some(KeyCode::F9), Some(KeyCode::F10));
+        press(&mut app, KeyCode::F9);
+        assert!(virtual_time(&app).is_paused());
+        assert_eq!(
+            variant(&mut app, TimeControl::Pause),
+            ButtonVariant::Primary
+        );
+        assert_eq!(variant(&mut app, TimeControl::Play), ButtonVariant::Normal);
+        assert!(!step_disabled(&mut app));
+
+        press(&mut app, KeyCode::F9);
+        assert!(!virtual_time(&app).is_paused());
+        assert_eq!(variant(&mut app, TimeControl::Play), ButtonVariant::Primary);
+        assert_eq!(variant(&mut app, TimeControl::Pause), ButtonVariant::Normal);
+        assert!(step_disabled(&mut app));
+    }
+
+    #[test]
+    fn the_step_key_runs_one_frame_only_while_paused() {
+        let (mut app, _) = keys_app(Some(KeyCode::F9), Some(KeyCode::F10));
+        press(&mut app, KeyCode::F10);
+        assert_eq!(*app.world().resource::<FrameStep>(), FrameStep::default());
+        assert!(!virtual_time(&app).is_paused());
+
+        press(&mut app, KeyCode::F9);
+        let paused_at = virtual_time(&app).elapsed();
+        press(&mut app, KeyCode::F10);
+        app.update();
+        assert_eq!(virtual_time(&app).elapsed(), paused_at + FRAME);
+        assert!(virtual_time(&app).is_paused());
+        app.update();
+        assert_eq!(virtual_time(&app).elapsed(), paused_at + FRAME);
+    }
+
+    #[test]
+    fn the_keys_do_nothing_while_the_overlay_is_hidden() {
+        let (mut app, overlay) = keys_app(Some(KeyCode::F9), Some(KeyCode::F10));
+        app.world_mut()
+            .entity_mut(overlay)
+            .insert(Visibility::Hidden);
+        press(&mut app, KeyCode::F9);
+        assert!(!virtual_time(&app).is_paused());
+
+        click(&mut app, TimeControl::Pause);
+        let paused_at = virtual_time(&app).elapsed();
+        press(&mut app, KeyCode::F10);
+        app.update();
+        assert_eq!(virtual_time(&app).elapsed(), paused_at);
+        press(&mut app, KeyCode::F9);
+        assert!(virtual_time(&app).is_paused());
+    }
+
+    #[test]
+    fn a_key_set_to_none_does_nothing() {
+        let (mut app, _) = keys_app(None, None);
+        press(&mut app, KeyCode::F9);
+        assert!(!virtual_time(&app).is_paused());
+
+        click(&mut app, TimeControl::Pause);
+        let paused_at = virtual_time(&app).elapsed();
+        press(&mut app, KeyCode::F10);
+        app.update();
         assert_eq!(virtual_time(&app).elapsed(), paused_at);
         assert!(virtual_time(&app).is_paused());
     }

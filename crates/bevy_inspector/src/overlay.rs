@@ -59,23 +59,32 @@ use crate::{
     details_panel::{details_body, DetailsCollapsed},
     entity_tree::{entity_tree_body, InspectorUi},
     resource_list::resource_list_body,
-    time_controls::time_controls,
+    time_controls::{time_control_keys, time_controls, TimeControlKeys},
     InspectorMode, InspectorPlugin,
 };
 
 /// Adds the inspector to an app as an overlay, hidden until [`toggle_key`](Self::toggle_key) is
 /// pressed.
 ///
-/// The inspector only walks the world while a view of it is showing.
+/// The inspector only walks the world while a view of it is showing. While it is shown, the pause
+/// and step keys act as the Play, Pause and Step buttons of the [`time_controls`].
 pub struct InspectorOverlayPlugin {
     /// The key that shows and hides the overlay.
     pub toggle_key: KeyCode,
+    /// The key that pauses and resumes virtual time while the overlay is shown, or `None` for no
+    /// key.
+    pub pause_key: Option<KeyCode>,
+    /// The key that runs one frame of paused virtual time while the overlay is shown, or `None`
+    /// for no key.
+    pub step_key: Option<KeyCode>,
 }
 
 impl Default for InspectorOverlayPlugin {
     fn default() -> Self {
         Self {
             toggle_key: KeyCode::F12,
+            pause_key: Some(KeyCode::F9),
+            step_key: Some(KeyCode::F10),
         }
     }
 }
@@ -84,9 +93,14 @@ impl Plugin for InspectorOverlayPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((FeathersPlugins, InspectorPlugin))
             .insert_resource(InspectorOverlayKey(self.toggle_key))
+            .insert_resource(TimeControlKeys {
+                pause: self.pause_key,
+                step: self.step_key,
+            })
             .add_systems(
                 PreUpdate,
-                toggle_inspector_overlay
+                (toggle_inspector_overlay, time_control_keys)
+                    .chain()
                     .after(InputSystems)
                     .before(bevy_picking::hover::generate_hovermap),
             )
