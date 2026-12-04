@@ -2,7 +2,7 @@ use bevy_camera::{
     primitives::Frustum, visibility::ViewVisibility, Camera, CameraProjection,
     ComputedCameraValues, PerspectiveProjection, Viewport,
 };
-use bevy_ecs::{system::RunSystemOnce, world::World};
+use bevy_ecs::{entity::Entity, system::RunSystemOnce, world::World};
 use bevy_math::{UVec2, Vec3};
 use bevy_transform::components::GlobalTransform;
 
@@ -133,23 +133,45 @@ fn test_spot_light_past_far_plane_is_clustered() {
             },
         ))
         .id();
-    // Covers depths 20 to 40, pointing away from the camera.
-    world.spawn((
-        SpotLight {
-            range: 10.0,
-            ..Default::default()
-        },
-        GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -30.0)),
-        ViewVisibility::VISIBLE,
-    ));
+    // Inside the far plane, so it caches the unextended last slice. Spawned
+    // first so it's processed before the far light.
+    let near_light = world
+        .spawn((
+            SpotLight {
+                range: 4.0,
+                ..Default::default()
+            },
+            GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -5.0)),
+            ViewVisibility::VISIBLE,
+        ))
+        .id();
+    // Bounding sphere spans depths 20 to 40, but the cone points away from the
+    // camera, so an unextended last slice (ending at 10) back-culls it.
+    let far_light = world
+        .spawn((
+            SpotLight {
+                range: 10.0,
+                ..Default::default()
+            },
+            GlobalTransform::from_translation(Vec3::new(0.0, 0.0, -30.0)),
+            ViewVisibility::VISIBLE,
+        ))
+        .id();
 
     world.run_system_once(assign_objects_to_clusters).unwrap();
 
-    let ClusterableObjects::Cpu(objects) =
-        &world.get::<Clusters>(camera).unwrap().clusterable_objects
-    else {
+    let clusters = world.get::<Clusters>(camera).unwrap();
+    let ClusterableObjects::Cpu(objects) = &clusters.clusterable_objects else {
         panic!("expected CPU clustering");
     };
-    let spot_lights: u32 = objects.iter().map(|o| o.counts.spot_lights).sum();
-    assert!(spot_lights > 0);
+    let z_slices = clusters.dimensions.z as usize;
+    let in_last_slice = |light: Entity| {
+        objects
+            .iter()
+            .skip(z_slices - 1)
+            .step_by(z_slices)
+            .any(|o| o.clusterables.contains(&light))
+    };
+    assert!(in_last_slice(near_light));
+    assert!(in_last_slice(far_light));
 }
