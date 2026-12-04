@@ -79,7 +79,7 @@ use crate::entity_tree::{
     EntityTreeFilter, EntityTreeFilterState, EntityTreeSync, InspectorEntityRow,
     InspectorHeaderRow, InspectorTreeView, TreeReveal, TreeRowIndex,
 };
-use crate::overlay::InspectorOverlay;
+use crate::overlay::{InspectorOverlay, InspectorPanels};
 use crate::picking::pick_for_inspector;
 use crate::resource_list::{
     sync_resource_filter_input, sync_resource_list, InspectorResourceList, InspectorResourceRow,
@@ -477,6 +477,7 @@ impl Plugin for InspectorPlugin {
 
         time_controls::add_time_controls(app);
         app.init_resource::<InspectorSources>()
+            .init_resource::<InspectorPanels>()
             .init_resource::<InspectorSelection>()
             .init_resource::<InspectorMode>()
             .init_resource::<TreeRowIndex>()
@@ -539,14 +540,16 @@ impl Plugin for InspectorPlugin {
                 PostUpdate,
                 (sync_entity_tree_filter_input, sync_resource_filter_input)
                     .chain()
-                    .before(EditableTextSystems),
+                    .before(EditableTextSystems)
+                    .before(UiSystems::Prepare),
             )
             .add_systems(
                 PostUpdate,
                 update_tree_guides
                     .run_if(entity_tree_visible)
                     .in_set(UiSystems::Content)
-                    .after(FeathersSystems),
+                    .after(FeathersSystems)
+                    .after(column_split::update_column_splits),
             );
 
         #[cfg(feature = "remote")]

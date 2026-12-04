@@ -318,6 +318,7 @@ Example | Description
 
 Example | Description
 --- | ---
+[Custom Inspector Panel](../examples/inspector/custom_inspector_panel.rs) | Adds a custom panel to the inspector overlay
 [Diagnostics overlay](../examples/dev_tools/diagnostics_overlay.rs) | Demonstrates diagnostics overlay
 [Extract Schedule Data](../examples/dev_tools/schedule_data.rs) | Extracts the schedule data from a default app and writes it to a file
 [FPS overlay](../examples/dev_tools/fps_overlay.rs) | Demonstrates FPS overlay
@@ -680,6 +681,7 @@ Example | Description
 [Context Menu](../examples/usage/context_menu.rs) | Example of a context menu
 [Cooldown](../examples/usage/cooldown.rs) | Example for cooldown on button clicks
 [Debug Frustum Culling](../examples/usage/debug_frustum_culling.rs) | Example demonstrating how to debug frustum culling
+[Fuzzy Search](../examples/usage/fuzzy_search.rs) | Demonstrates how to use the `bevy_fuzzy` crate to implement a fuzzy search feature.
 
 ### Window
 
