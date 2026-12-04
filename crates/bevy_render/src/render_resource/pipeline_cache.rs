@@ -24,7 +24,7 @@ use bevy_shader::{
 };
 use bevy_tasks::Task;
 use bevy_utils::default;
-use core::{future::Future, mem};
+use core::{future::Future, mem, pin::Pin};
 use std::sync::{Mutex, PoisonError};
 use wgpu::{PipelineCompilationOptions, VertexBufferLayout as RawVertexBufferLayout};
 
@@ -56,7 +56,24 @@ pub enum CachedPipelineState {
     Err(ShaderCacheError),
 }
 
+type CancelingTask = Pin<Box<dyn Future<Output = ()> + Send + Sync>>;
+
+fn cancel_task(task: Task<Result<Pipeline, ShaderCacheError>>) -> Option<CancelingTask> {
+    let mut canceling: CancelingTask = Box::pin(async move {
+        task.cancel().await;
+    });
+    bevy_tasks::futures::check_ready(&mut canceling)
+        .is_none()
+        .then_some(canceling)
+}
+
 impl CachedPipelineState {
+    fn requeue(&mut self, canceling_tasks: &mut Vec<CancelingTask>) {
+        if let Self::Creating(task) = mem::replace(self, Self::Queued) {
+            canceling_tasks.extend(cancel_task(task));
+        }
+    }
+
     /// Convenience method to "unwrap" a pipeline state into its underlying GPU object.
     ///
     /// # Returns
@@ -222,6 +239,7 @@ pub struct PipelineCache {
     shader_cache: Arc<Mutex<ShaderCache<WgpuShaderModule, RenderDevice>>>,
     device: RenderDevice,
     pipelines: Vec<CachedPipeline>,
+    canceling_tasks: Vec<CancelingTask>,
     waiting_pipelines: HashSet<CachedPipelineId>,
     new_pipelines: Mutex<Vec<CachedPipeline>>,
     global_shader_defs: Vec<ShaderDefVal>,
@@ -230,6 +248,17 @@ pub struct PipelineCache {
     pub(crate) synchronous_pipeline_compilation: bool,
     /// If `true`, the shader cache needs to be repopulated from the main world's `Assets<Shader>`.
     needs_shader_reload: bool,
+}
+
+impl Drop for PipelineCache {
+    fn drop(&mut self) {
+        for pipeline in &mut self.pipelines {
+            pipeline.state.requeue(&mut self.canceling_tasks);
+        }
+        for task in self.canceling_tasks.drain(..) {
+            bevy_tasks::block_on(task);
+        }
+    }
 }
 
 impl PipelineCache {
@@ -281,6 +310,7 @@ impl PipelineCache {
             waiting_pipelines: default(),
             new_pipelines: default(),
             pipelines: default(),
+            canceling_tasks: default(),
             global_shader_defs,
             synchronous_pipeline_compilation,
             needs_shader_reload: true,
@@ -518,7 +548,9 @@ impl PipelineCache {
         let mut shader_cache = self.shader_cache.lock().unwrap();
         let pipelines_to_queue = shader_cache.set_shader(id, shader);
         for cached_pipeline in pipelines_to_queue {
-            self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
+            self.pipelines[cached_pipeline]
+                .state
+                .requeue(&mut self.canceling_tasks);
             self.waiting_pipelines.insert(cached_pipeline);
         }
     }
@@ -528,7 +560,9 @@ impl PipelineCache {
         let mut shader_cache = self.shader_cache.lock().unwrap();
         let pipelines_to_queue = shader_cache.remove(shader);
         for cached_pipeline in pipelines_to_queue {
-            self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
+            self.pipelines[cached_pipeline]
+                .state
+                .requeue(&mut self.canceling_tasks);
             self.waiting_pipelines.insert(cached_pipeline);
         }
     }
@@ -861,6 +895,8 @@ impl PipelineCache {
     ///
     /// [`RenderSystems::Render`]: crate::RenderSystems::Render
     pub fn process_queue(&mut self) {
+        self.canceling_tasks
+            .retain_mut(|task| bevy_tasks::futures::check_ready(task).is_none());
         let mut waiting_pipelines = mem::take(&mut self.waiting_pipelines);
         let mut pipelines = mem::take(&mut self.pipelines);
 
