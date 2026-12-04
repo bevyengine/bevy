@@ -35,11 +35,12 @@ use bevy_text::{
 };
 use bevy_ui::{
     prelude::AccessibleLabel, px, AlignItems, AlignSelf, Display, FlexDirection, GridPlacement,
-    GridTrack, JustifySelf, Node, RepeatedGridTrack,
+    GridTrack, JustifySelf, Node, RepeatedGridTrack, UiSystems,
 };
 use bevy_ui_widgets::{
     popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
-    Activate, ActivateOnPress, NumericRange, NumericValue, SliderValue, ValueChange,
+    Activate, ActivateOnPress, MenuFocusSystem, NumericRange, NumericValue, SliderValue,
+    ValueChange,
 };
 
 use crate::{
@@ -144,9 +145,9 @@ pub struct FeathersColorInputProps {
     pub opaque_color_percentage: f32,
 }
 
-/// Component which stores references to the button swatch entity.
-#[derive(Component, Clone, FromTemplate, Debug)]
-struct ButtonEntityRefs(Entity);
+/// Marks the color swatch inside the button (as opposed to the one inside the popup).
+#[derive(Component, Default, Clone)]
+struct ButtonSwatch;
 
 /// Component which stores references to all the various internal widgets so that we don't have
 /// to trawl the hierarchy looking for them.
@@ -324,16 +325,15 @@ impl FeathersColorInput {
         let popup: Arc<dyn Fn() -> Box<dyn Scene> + Sync + Send> = Arc::new(color_input_popup);
         bsn! {
             @FeathersLazyMenu { popup }
-            ButtonEntityRefs(#swatch)
             ColorInputState
             Children [
                 @FeathersMenuToolButton {
                     @caption: bsn! {
-                        #swatch
                         @FeathersColorSwatch {
                             @opaque_color_percentage: {props.opaque_color_percentage},
                             @corners: RoundedCorners::None,
                         }
+                        ButtonSwatch
                         Node {
                             width: px(18),
                             min_width: px(18),
@@ -904,14 +904,11 @@ fn hex_input_value_change(
 
 fn color_input_value_change(
     mut q_input: Query<
-        (
-            &ColorInputValue,
-            &mut ColorInputState,
-            &ButtonEntityRefs,
-            &Children,
-        ),
+        (Entity, &ColorInputValue, &mut ColorInputState, &Children),
         Changed<ColorInputValue>,
     >,
+    q_children: Query<&Children>,
+    q_button_swatch: Query<(), With<ButtonSwatch>>,
     q_popup: Query<&PopupEntityRefs, With<FeathersMenuPopup>>,
     mut q_color_wheel: Query<&mut ColorWheelValue>,
     mut q_color_plane: Query<&mut ColorPlaneValue>,
@@ -920,8 +917,13 @@ fn color_input_value_change(
     settings: Res<ColorInputSettings>,
     mut commands: Commands,
 ) {
-    for (&ColorInputValue(value), mut state, refs, children) in q_input.iter_mut() {
-        commands.entity(refs.0).insert(ColorSwatchValue(value));
+    for (input_id, &ColorInputValue(value), mut state, children) in q_input.iter_mut() {
+        if let Some(swatch_id) = q_children
+            .iter_descendants(input_id)
+            .find(|id| q_button_swatch.contains(*id))
+        {
+            commands.entity(swatch_id).insert(ColorSwatchValue(value));
+        }
 
         // Update either the RGB or HSL value depending on what mode we are in.
         match state.source {
@@ -1360,7 +1362,10 @@ impl Plugin for ColorInputPlugin {
 
         app.add_systems(
             PostUpdate,
-            (update_mode_selector, color_input_value_change).chain(),
+            (update_mode_selector, color_input_value_change)
+                .chain()
+                .in_set(UiSystems::Prepare)
+                .before(MenuFocusSystem),
         );
     }
 }

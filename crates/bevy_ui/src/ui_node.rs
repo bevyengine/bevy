@@ -1,10 +1,7 @@
 use crate::{
-    layout::{
-        layout_tree::{ComputedLayout, TaffyStyle},
-        UiTreeDirty,
-    },
+    layout::{layout_tree::ComputedLayout, TaffyStyle, UiTreeDirty},
     ui_transform::{UiGlobalTransform, UiTransform},
-    ComputedStackIndex, ContentSize, CornerRadius, FocusPolicy, UiRect, Val,
+    CalcContext, CalcId, ComputedStackIndex, ContentSize, CornerRadius, UiRect, Val, ValContext,
 };
 use bevy_camera::{visibility::Visibility, Camera, RenderTarget};
 use bevy_color::{Alpha, Color};
@@ -457,10 +454,6 @@ impl From<BVec2> for IgnoreScroll {
 /// - [MDN: Basic Concepts of Grid Layout](https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_Grid_Layout/Basic_Concepts_of_Grid_Layout)
 /// - [A Complete Guide To CSS Grid](https://css-tricks.com/snippets/css/complete-guide-grid/) by CSS Tricks. This is detailed guide with illustrations and comprehensive written explanation of the different CSS Grid properties and how they work.
 /// - [CSS Grid Garden](https://cssgridgarden.com/). An interactive tutorial/game that teaches the essential parts of CSS Grid in a fun engaging way.
-///
-/// # See also
-///
-/// - [`RelativeCursorPosition`](crate::RelativeCursorPosition) to obtain the cursor position relative to this node
 
 #[derive(Component, Clone, PartialEq, Debug, Reflect)]
 #[require(
@@ -474,10 +467,8 @@ impl From<BVec2> for IgnoreScroll {
     UiTransform,
     BackgroundColor,
     BorderColor,
-    FocusPolicy,
     ScrollPosition,
     Visibility,
-    ZIndex,
     EmSize,
     UiTreeDirty
 )]
@@ -828,12 +819,12 @@ impl Node {
         bottom: Val::Auto,
         flex_direction: FlexDirection::DEFAULT,
         flex_wrap: FlexWrap::DEFAULT,
-        align_items: AlignItems::DEFAULT,
-        justify_items: JustifyItems::DEFAULT,
+        align_items: AlignItems::Normal,
+        justify_items: JustifyItems::Normal,
         align_self: AlignSelf::DEFAULT,
         justify_self: JustifySelf::DEFAULT,
-        align_content: AlignContent::DEFAULT,
-        justify_content: JustifyContent::DEFAULT,
+        align_content: AlignContent::Normal,
+        justify_content: JustifyContent::Normal,
         direction: InlineDirection::Ltr,
         margin: UiRect::DEFAULT,
         padding: UiRect::DEFAULT,
@@ -896,7 +887,7 @@ pub enum InlineDirection {
 /// the start of the content stays visible.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/align-items>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -905,7 +896,8 @@ pub enum InlineDirection {
 )]
 pub enum AlignItems {
     /// The items are packed in their default position as if no alignment was applied.
-    Default,
+    #[default]
+    Normal,
     /// The items are packed towards the start of the axis.
     Start,
     /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
@@ -935,7 +927,8 @@ pub enum AlignItems {
 }
 
 impl AlignItems {
-    pub const DEFAULT: Self = Self::Default;
+    #[deprecated]
+    pub const NORMAL: Self = Self::Normal;
 
     /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
     pub const fn is_safe(&self) -> bool {
@@ -946,7 +939,7 @@ impl AlignItems {
             | AlignItems::FlexStartSafe
             | AlignItems::FlexEndSafe => true,
             // Explicitly enumerate variants so we don't forget to extend this when changing them.
-            AlignItems::Default
+            AlignItems::Normal
             | AlignItems::Start
             | AlignItems::Center
             | AlignItems::End
@@ -966,7 +959,7 @@ impl AlignItems {
             AlignItems::End => AlignItems::EndSafe,
             AlignItems::FlexStart => AlignItems::FlexStartSafe,
             AlignItems::FlexEnd => AlignItems::FlexEndSafe,
-            AlignItems::Default
+            AlignItems::Normal
             | AlignItems::StartSafe
             | AlignItems::EndSafe
             | AlignItems::CenterSafe
@@ -975,12 +968,6 @@ impl AlignItems {
             | AlignItems::Baseline
             | AlignItems::Stretch => self,
         }
-    }
-}
-
-impl Default for AlignItems {
-    fn default() -> Self {
-        Self::DEFAULT
     }
 }
 
@@ -994,7 +981,7 @@ impl Default for AlignItems {
 /// the start of the content stays visible.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/justify-items>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -1003,7 +990,8 @@ impl Default for AlignItems {
 )]
 pub enum JustifyItems {
     /// The items are packed in their default position as if no alignment was applied.
-    Default,
+    #[default]
+    Normal,
     /// The items are packed towards the start of the axis.
     Start,
     /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
@@ -1023,14 +1011,15 @@ pub enum JustifyItems {
 }
 
 impl JustifyItems {
-    pub const DEFAULT: Self = Self::Default;
+    #[deprecated]
+    pub const NORMAL: Self = Self::Normal;
 
     /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
     pub const fn is_safe(&self) -> bool {
         match self {
             JustifyItems::StartSafe | JustifyItems::CenterSafe | JustifyItems::EndSafe => true,
             // Explicitly enumerate variants so we don't forget to extend this when changing them.
-            JustifyItems::Default
+            JustifyItems::Normal
             | JustifyItems::Start
             | JustifyItems::Center
             | JustifyItems::End
@@ -1046,19 +1035,13 @@ impl JustifyItems {
             JustifyItems::Start => JustifyItems::StartSafe,
             JustifyItems::Center => JustifyItems::CenterSafe,
             JustifyItems::End => JustifyItems::EndSafe,
-            JustifyItems::Default
+            JustifyItems::Normal
             | JustifyItems::StartSafe
             | JustifyItems::EndSafe
             | JustifyItems::CenterSafe
             | JustifyItems::Baseline
             | JustifyItems::Stretch => self,
         }
-    }
-}
-
-impl Default for JustifyItems {
-    fn default() -> Self {
-        Self::DEFAULT
     }
 }
 
@@ -1248,7 +1231,7 @@ impl Default for JustifySelf {
 /// the start of the content stays visible.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/align-content>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -1257,7 +1240,8 @@ impl Default for JustifySelf {
 )]
 pub enum AlignContent {
     /// The items are packed in their default position as if no alignment was applied.
-    Default,
+    #[default]
+    Normal,
     /// The items are packed towards the start of the axis.
     Start,
     /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
@@ -1291,7 +1275,8 @@ pub enum AlignContent {
 }
 
 impl AlignContent {
-    pub const DEFAULT: Self = Self::Default;
+    #[deprecated]
+    pub const NORMAL: Self = Self::Normal;
 
     /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
     pub const fn is_safe(&self) -> bool {
@@ -1302,7 +1287,7 @@ impl AlignContent {
             | AlignContent::FlexStartSafe
             | AlignContent::FlexEndSafe => true,
             // Explicitly enumerate variants so we don't forget to extend this when changing them.
-            AlignContent::Default
+            AlignContent::Normal
             | AlignContent::Start
             | AlignContent::Center
             | AlignContent::End
@@ -1324,7 +1309,7 @@ impl AlignContent {
             AlignContent::End => AlignContent::EndSafe,
             AlignContent::FlexStart => AlignContent::FlexStartSafe,
             AlignContent::FlexEnd => AlignContent::FlexEndSafe,
-            AlignContent::Default
+            AlignContent::Normal
             | AlignContent::StartSafe
             | AlignContent::EndSafe
             | AlignContent::CenterSafe
@@ -1338,12 +1323,6 @@ impl AlignContent {
     }
 }
 
-impl Default for AlignContent {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
 /// Used to control how items are distributed.
 /// - For Flexbox containers, controls alignment of items in the main axis.
 /// - For CSS Grid containers, controls alignment of grid columns.
@@ -1354,7 +1333,7 @@ impl Default for AlignContent {
 /// the start of the content stays visible.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/justify-content>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -1363,7 +1342,8 @@ impl Default for AlignContent {
 )]
 pub enum JustifyContent {
     /// The items are packed in their default position as if no alignment was applied.
-    Default,
+    #[default]
+    Normal,
     /// The items are packed towards the start of the axis.
     Start,
     /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
@@ -1397,7 +1377,8 @@ pub enum JustifyContent {
 }
 
 impl JustifyContent {
-    pub const DEFAULT: Self = Self::Default;
+    #[deprecated]
+    pub const NORMAL: Self = Self::Normal;
 
     /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
     pub const fn is_safe(&self) -> bool {
@@ -1408,7 +1389,7 @@ impl JustifyContent {
             | JustifyContent::FlexStartSafe
             | JustifyContent::FlexEndSafe => true,
             // Explicitly enumerate variants so we don't forget to extend this when changing them.
-            JustifyContent::Default
+            JustifyContent::Normal
             | JustifyContent::Start
             | JustifyContent::Center
             | JustifyContent::End
@@ -1430,7 +1411,7 @@ impl JustifyContent {
             JustifyContent::End => JustifyContent::EndSafe,
             JustifyContent::FlexStart => JustifyContent::FlexStartSafe,
             JustifyContent::FlexEnd => JustifyContent::FlexEndSafe,
-            JustifyContent::Default
+            JustifyContent::Normal
             | JustifyContent::StartSafe
             | JustifyContent::EndSafe
             | JustifyContent::CenterSafe
@@ -1441,12 +1422,6 @@ impl JustifyContent {
             | JustifyContent::SpaceEvenly
             | JustifyContent::SpaceAround => self,
         }
-    }
-}
-
-impl Default for JustifyContent {
-    fn default() -> Self {
-        Self::DEFAULT
     }
 }
 
@@ -1877,6 +1852,23 @@ pub enum MinTrackSizingFunction {
     Vh(f32),
     /// Track minimum size should be a percent of the viewport's width dimension.
     Vw(f32),
+    /// Track minimum size should be calculated by a function, see [`Val::calc`].
+    Calc(CalcId),
+}
+
+impl MinTrackSizingFunction {
+    /// Creates a `MinTrackSizingFunction` from a function.
+    ///
+    /// The function cannot capture its environment, and is lost if it is serialized.
+    ///
+    /// ```
+    /// # use bevy_ui::MinTrackSizingFunction;
+    /// // Scale the track's minimum size with the font size, but never below 120px.
+    /// let min = MinTrackSizingFunction::calc(|ctx| ctx.em(10.).max(120.));
+    /// ```
+    pub fn calc(f: fn(&CalcContext) -> f32) -> Self {
+        Self::Calc(CalcId::new(f))
+    }
 }
 
 #[derive(Default, Copy, Clone, PartialEq, Debug, Reflect)]
@@ -1919,6 +1911,23 @@ pub enum MaxTrackSizingFunction {
     Vh(f32),
     /// Track maximum size should be a percent of the viewport's width dimension.
     Vw(f32),
+    /// Track maximum size should be calculated by a function, see [`Val::calc`].
+    Calc(CalcId),
+}
+
+impl MaxTrackSizingFunction {
+    /// Creates a `MaxTrackSizingFunction` from a function.
+    ///
+    /// The function cannot capture its environment, and is lost if it is serialized.
+    ///
+    /// ```
+    /// # use bevy_ui::MaxTrackSizingFunction;
+    /// // Limit the track to half of the grid's size, minus 16px for a gap.
+    /// let max = MaxTrackSizingFunction::calc(|ctx| ctx.percent(50.) - 16.);
+    /// ```
+    pub fn calc(f: fn(&CalcContext) -> f32) -> Self {
+        Self::Calc(CalcId::new(f))
+    }
 }
 
 /// A [`GridTrack`] is a Row or Column of a CSS Grid. This struct specifies what size the track should be.
@@ -2089,6 +2098,16 @@ impl GridTrack {
         Self {
             min_sizing_function: MinTrackSizingFunction::Vw(value),
             max_sizing_function: MaxTrackSizingFunction::Vw(value),
+        }
+        .into()
+    }
+
+    /// Create a grid track with a size calculated by a function, see [`Val::calc`].
+    pub fn calc<T: From<Self>>(f: fn(&CalcContext) -> f32) -> T {
+        let calc = CalcId::new(f);
+        Self {
+            min_sizing_function: MinTrackSizingFunction::Calc(calc),
+            max_sizing_function: MaxTrackSizingFunction::Calc(calc),
         }
         .into()
     }
@@ -2314,6 +2333,18 @@ impl RepeatedGridTrack {
         Self {
             repetition: repetition.into(),
             tracks: SmallVec::from_buf([GridTrack::vw(value)]),
+        }
+        .into()
+    }
+
+    /// Create a repeating set of grid tracks with a size calculated by a function, see [`Val::calc`].
+    pub fn calc<T: From<Self>>(
+        repetition: impl Into<GridTrackRepetition>,
+        f: fn(&CalcContext) -> f32,
+    ) -> T {
+        Self {
+            repetition: repetition.into(),
+            tracks: SmallVec::from_buf([GridTrack::calc(f)]),
         }
         .into()
     }
@@ -2869,6 +2900,13 @@ sure it's recognized as a markdown link."
 ///
 /// Use [`GlobalZIndex`] if you need to order separate UI hierarchies or nodes that are
 /// not siblings in a given UI hierarchy.
+///
+/// Changing or re-inserting the `ZIndex` on a root node also reorders the node's hierarchy against other
+/// hierarchies on the same [`GlobalZIndex`] layer and adding, changing or removing it brings
+/// the hierarchy to the front of the hierarchies that share its `ZIndex`. See [`GlobalZIndex`]
+/// for details.
+///
+/// Children of a [`GhostNode`] with a `ZIndex` are stacked as a group.
 #[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 pub struct ZIndex(pub i32);
@@ -2878,15 +2916,16 @@ pub struct ZIndex(pub i32);
 /// Root UI nodes without a `GlobalZIndex` component receive an implicit global z-index of `0`.
 /// Nodes with a `GlobalZIndex` of greater than 0 will be drawn on top of nodes without a `GlobalZIndex` or nodes with a lower `GlobalZIndex`.
 /// Nodes with a `GlobalZIndex` of less than 0 will be drawn below nodes without a `GlobalZIndex` or nodes with a greater `GlobalZIndex`.
-/// The order of nodes with the same `GlobalZIndex` is stable between frames.
 ///
-/// If two Nodes have the same `GlobalZIndex`, ties are decided in order by:
+/// If two root Nodes have the same `GlobalZIndex`, ties are decided in order by:
 ///
 /// * The node with the higher `ZIndex`.
 /// * The node that was newly added this frame.
 /// * The node with a changed `GlobalZIndex` or `ZIndex`.
 ///
-/// Otherwise the order is preserved from the previous frame.
+/// Otherwise the order is stable between frames.
+///
+/// For a non-root node, ties are decided by its root.
 #[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 pub struct GlobalZIndex(pub i32);
@@ -3214,43 +3253,12 @@ impl BorderRadius {
 
     /// Resolve the border radii for the corners from the given context values.
     /// Returns the radii of the each corner in physical pixels.
-    pub fn resolve(
-        &self,
-        scale_factor: f32,
-        node_size: Vec2,
-        viewport_size: Vec2,
-        em_size: EmSize,
-        rem_size: RemSize,
-    ) -> ResolvedBorderRadius {
+    pub fn resolve(&self, context: &ValContext, node_size: Vec2) -> ResolvedBorderRadius {
         ResolvedBorderRadius {
-            top_left: self.top_left.resolve(
-                scale_factor,
-                node_size,
-                viewport_size,
-                em_size,
-                rem_size,
-            ),
-            top_right: self.top_right.resolve(
-                scale_factor,
-                node_size,
-                viewport_size,
-                em_size,
-                rem_size,
-            ),
-            bottom_left: self.bottom_left.resolve(
-                scale_factor,
-                node_size,
-                viewport_size,
-                em_size,
-                rem_size,
-            ),
-            bottom_right: self.bottom_right.resolve(
-                scale_factor,
-                node_size,
-                viewport_size,
-                em_size,
-                rem_size,
-            ),
+            top_left: self.top_left.resolve(context, node_size),
+            top_right: self.top_right.resolve(context, node_size),
+            bottom_left: self.bottom_left.resolve(context, node_size),
+            bottom_right: self.bottom_right.resolve(context, node_size),
         }
     }
 }
@@ -3588,6 +3596,14 @@ pub struct FixedNode;
 /// - A `GhostNode`'s children's `Val::Percent` coords are resolved based on the the size of their nearest non-ghost ancestor,
 ///   skipping any intermediate ghosts, or the size of the viewport if they have no non-ghost ancestors.
 /// - A root `GhostNode`'s children are UI root nodes each with their own implicit viewport node.
+/// - A `GhostNode` is never added to the [`UiStack`](crate::UiStack) and its `ComputedStackIndex` is
+///   [`ComputedStackIndex::ABSENT`](crate::ComputedStackIndex::ABSENT).
+/// - During z-ordering a `GhostNode` without a `ZIndex` or `GlobalZIndex` is skipped: its children are stacked
+///   as if they were children of the `GhostNode`'s parent.
+/// - A `GhostNode` with a `ZIndex` or `GlobalZIndex` stacks its descendants as a group. The group is ordered among
+///   the `GhostNode`'s siblings by its `ZIndex` and placed on its `GlobalZIndex`'s layer, while the descendants'
+///   own z-indices order them within the group.
+/// - For z-ordering, a root `GhostNode`'s children are treated as root nodes. See [`GlobalZIndex`].
 #[derive(Component, Debug, Copy, Clone, Reflect, Default)]
 #[reflect(Component, Debug, Clone)]
 #[require(Node)]

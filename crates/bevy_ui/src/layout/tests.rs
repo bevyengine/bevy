@@ -1,6 +1,6 @@
+use crate::layout::convert::TaffyStyle;
 use crate::layout::{mark_dirty_ui_trees, update_ui_roots, UiRoots, UiTreeDirty};
 use crate::layout_tree::compute_layout;
-use crate::layout_tree::TaffyStyle;
 use crate::update_computed_nodes;
 use crate::UiSystems;
 use crate::{clear_transient_dirty_flags, update_border_radius};
@@ -89,6 +89,291 @@ fn setup_ui_test_app() -> App {
     ));
 
     app
+}
+
+#[test]
+fn calc_layout_resolves_percentages_and_updates_context() {
+    let mut app = setup_ui_test_app();
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(400.0),
+            height: Val::Px(100.0),
+            ..default()
+        })
+        .id();
+    let width = Val::calc(|ctx| ctx.percent(50.0) - ctx.em(1.) - ctx.rem(1.));
+    let child = app
+        .world_mut()
+        .spawn((
+            Node {
+                width,
+                height: Val::Px(20.0),
+                ..default()
+            },
+            EmSize(10.0),
+        ))
+        .id();
+    app.world_mut().entity_mut(root).add_child(child);
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(child).unwrap().size(),
+        Vec2::new(170.0, 20.0)
+    );
+
+    app.world_mut().get_mut::<Node>(root).unwrap().width = Val::Px(600.0);
+    app.world_mut().get_mut::<EmSize>(child).unwrap().0 = 30.0;
+    app.world_mut().resource_mut::<RemSize>().0 = 40.0;
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(child).unwrap().size(),
+        Vec2::new(230.0, 20.0)
+    );
+
+    let style = app.world().get::<TaffyStyle>(child).unwrap();
+    assert_eq!(
+        resolve_calc(style.calcs.0[0].function, &style.calcs.0[0].context, 600.0).0,
+        230.0
+    );
+    let mut font_system = bevy_text::FontCx::default();
+    let measure_args = crate::MeasureArgs {
+        known_width: None,
+        known_height: None,
+        available_width: crate::AvailableSpace::Definite(600.0),
+        available_height: crate::AvailableSpace::Definite(100.0),
+        font_system: &mut font_system,
+        buffer: None,
+        style: &style.style,
+    };
+    assert_eq!(measure_args.resolve_width().preferred, Some(230.0));
+    app.world_mut().get_mut::<Node>(child).unwrap().width = Val::Px(90.0);
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(child).unwrap().size().x,
+        90.0
+    );
+    app.world_mut().get_mut::<Node>(child).unwrap().width = width;
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(child).unwrap().size().x,
+        230.0
+    );
+}
+
+#[test]
+fn calc_layout_handles_containers_and_parent_width_based_padding() {
+    let mut app = setup_ui_test_app();
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(400.0),
+            height: Val::Px(200.0),
+            ..default()
+        })
+        .id();
+    let child = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::calc(|ctx| ctx.percent(80.0).clamp(100.0, 300.0)),
+            height: Val::calc(|ctx| ctx.percent(50.0) - 10.0),
+            padding: UiRect::all(Val::calc(|ctx| ctx.percent(5.0) + 2.0)),
+            ..default()
+        })
+        .id();
+    let grandchild = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::calc(|ctx| ctx.percent(100.0) - 6.0),
+            height: Val::Px(10.0),
+            ..default()
+        })
+        .id();
+    app.world_mut().entity_mut(root).add_child(child);
+    app.world_mut().entity_mut(child).add_child(grandchild);
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(child).unwrap().size(),
+        Vec2::new(300.0, 90.0)
+    );
+    assert_eq!(
+        app.world()
+            .get::<ComputedNode>(child)
+            .unwrap()
+            .padding()
+            .min_inset
+            .y,
+        22.0
+    );
+    assert_eq!(
+        app.world()
+            .get::<ComputedNode>(grandchild)
+            .unwrap()
+            .size()
+            .x,
+        250.0
+    );
+}
+
+#[test]
+fn calc_without_percent_contributes_to_intrinsic_size() {
+    let mut app = setup_ui_test_app();
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(400.0),
+            height: Val::Px(100.0),
+            ..default()
+        })
+        .id();
+    let parent = app.world_mut().spawn(Node::default()).id();
+    let child = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::calc(|ctx| 10.0 + ctx.rem(1.)),
+            height: Val::Px(10.0),
+            ..default()
+        })
+        .id();
+    app.world_mut().entity_mut(root).add_child(parent);
+    app.world_mut().entity_mut(parent).add_child(child);
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(parent).unwrap().size().x,
+        30.0
+    );
+    assert!(app
+        .world()
+        .get::<TaffyStyle>(child)
+        .unwrap()
+        .calcs
+        .0
+        .is_empty());
+}
+
+#[test]
+fn calc_layout_margin_border_inset_gap_and_size_constraints() {
+    let mut app = setup_ui_test_app();
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(400.0),
+            height: Val::Px(200.0),
+            column_gap: Val::calc(|ctx| ctx.percent(5.0) - 10.0),
+            ..default()
+        })
+        .id();
+    let a = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(100.0),
+            min_width: Val::calc(|ctx| ctx.percent(50.0) - 20.0),
+            height: Val::Px(50.0),
+            max_height: Val::calc(|ctx| ctx.percent(10.0) + 5.0),
+            margin: UiRect::left(Val::calc(|ctx| ctx.percent(10.0) + 5.0)),
+            border: UiRect::all(Val::calc(|ctx| ctx.percent(1.) + 1.0)),
+            ..default()
+        })
+        .id();
+    let b = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(100.0),
+            height: Val::Px(50.0),
+            left: Val::calc(|ctx| ctx.percent(5.0) + 2.0),
+            // Without a percentage this is snapped like a `Val::Px` border.
+            border: UiRect::all(Val::calc(|_| 2.5)),
+            ..default()
+        })
+        .id();
+    app.world_mut().entity_mut(root).add_children(&[a, b]);
+    app.update();
+
+    let node_a = app.world().get::<ComputedNode>(a).unwrap();
+    assert_eq!(node_a.size(), Vec2::new(180.0, 25.0));
+    assert_eq!(node_a.border().min_inset.x, 5.0);
+    assert_eq!(
+        app.world()
+            .get::<UiGlobalTransform>(a)
+            .unwrap()
+            .translation
+            .x,
+        45.0 + 90.0
+    );
+    assert_eq!(
+        app.world()
+            .get::<ComputedNode>(b)
+            .unwrap()
+            .border()
+            .min_inset
+            .x,
+        2.0
+    );
+    assert_eq!(
+        app.world()
+            .get::<UiGlobalTransform>(b)
+            .unwrap()
+            .translation
+            .x,
+        45.0 + 180.0 + 10.0 + 22.0 + 50.0
+    );
+}
+
+#[test]
+fn calc_layout_grid_tracks() {
+    let mut app = setup_ui_test_app();
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            display: Display::Grid,
+            width: Val::Px(400.0),
+            height: Val::Px(100.0),
+            grid_template_columns: vec![
+                GridTrack::calc(|ctx| ctx.percent(50.0) - 20.0),
+                GridTrack::calc(|ctx| 10.0 + ctx.rem(1.)),
+                RepeatedGridTrack::calc(2, |ctx| ctx.percent(10.0) + 5.0),
+            ],
+            ..default()
+        })
+        .id();
+    let children = [(); 4].map(|_| app.world_mut().spawn(Node::default()).id());
+    app.world_mut().entity_mut(root).add_children(&children);
+    app.update();
+
+    let widths = children.map(|child| app.world().get::<ComputedNode>(child).unwrap().size().x);
+    assert_eq!(widths, [180.0, 30.0, 45.0, 45.0]);
+    // Only tracks using a percentage are left for layout to resolve, the min and max of each.
+    assert_eq!(
+        app.world().get::<TaffyStyle>(root).unwrap().calcs.0.len(),
+        4
+    );
+}
+
+#[test]
+fn calc_layout_applies_scale_factor() {
+    let mut app = setup_ui_test_app();
+    app.world_mut().resource_mut::<UiScale>().0 = 2.0;
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(200.0),
+            height: Val::Px(50.0),
+            ..default()
+        })
+        .id();
+    let child = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::calc(|ctx| ctx.percent(50.0) - 10.0),
+            height: Val::calc(|ctx| 10.0 + ctx.vh(10.0)),
+            ..default()
+        })
+        .id();
+    app.world_mut().entity_mut(root).add_child(child);
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(child).unwrap().size(),
+        Vec2::new(180.0, 30.0)
+    );
 }
 
 #[test]
@@ -520,7 +805,7 @@ fn compute_layout_uses_camera_viewport() {
             &mut node_queries.p0(),
             &EntityHashSet::default(),
             &mut buffer_query,
-            &mut font_system,
+            font_system.as_mut(),
             &mut child_stack,
             true,
             &mut ghost_stack,
@@ -3824,4 +4109,104 @@ fn nodes_with_display_none_are_fully_clipped() {
     app.update();
 
     assert!(clips_qstate.iter(app.world()).all(|clip| clip.is_none()));
+}
+
+#[test]
+fn overflowing_root_aligns_right() {
+    let mut app = setup_ui_test_app();
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: px(2. * TARGET_WIDTH as f32),
+            justify_self: JustifySelf::End,
+            ..default()
+        })
+        .id();
+
+    app.update();
+
+    assert_eq!(
+        app.world()
+            .get::<ComputedLayout>(root)
+            .unwrap()
+            .get_layout(true)
+            .unwrap()
+            .0
+            .location
+            .x,
+        -(TARGET_WIDTH as f32),
+    );
+}
+
+fn setup_ui_text_test_app() -> App {
+    let mut app = setup_ui_test_app();
+    app.init_resource::<bevy_asset::Assets<bevy_text::Font>>()
+        .init_resource::<bevy_asset::Assets<bevy_image::Image>>()
+        .init_resource::<bevy_text::FontAtlasSet>()
+        .init_resource::<bevy_text::LayoutCx>()
+        .init_resource::<bevy_text::DefaultFontSource>()
+        .add_systems(
+            PostUpdate,
+            (
+                crate::widget::measure_text_system
+                    .after(PropagateSet::<ComputedUiRenderTargetInfo>::default())
+                    .before(sync_taffy_styles_with_nodes),
+                crate::widget::text_system.after(update_computed_nodes),
+            ),
+        );
+    let font = bevy_text::Font::from_bytes(bevy_text::DEFAULT_FONT_DATA.to_vec());
+    app.world_mut()
+        .resource_mut::<bevy_text::FontCx>()
+        .collection
+        .register_fonts(font.data, None);
+    app
+}
+
+#[test]
+fn text_wraps_at_the_width_it_was_measured_at() {
+    let mut app = setup_ui_text_test_app();
+    let font = TextFont::default()
+        .with_family("Fira Mono")
+        .with_font_size(16.);
+
+    // Lay the text out on one line first. Its width is rounded up to a whole pixel.
+    let text = app
+        .world_mut()
+        .spawn((Text::new("ab abc"), font, Node::default()))
+        .id();
+    app.update();
+    let line = app
+        .world()
+        .get::<bevy_text::TextLayoutInfo>(text)
+        .unwrap()
+        .size;
+    assert!(line.x > 0.);
+
+    // Just under the rounded up width there is still room for the line. Offset by half a pixel,
+    // by a margin or by padding, rounding takes a whole pixel from the content box, leaving it
+    // narrower than the line.
+    let content_width = line.x - 0.01;
+    for node in [
+        Node {
+            width: px(content_width),
+            margin: UiRect::left(px(0.5)),
+            ..default()
+        },
+        Node {
+            width: px(content_width + 0.5),
+            padding: UiRect::left(px(0.5)),
+            ..default()
+        },
+    ] {
+        *app.world_mut().get_mut::<Node>(text).unwrap() = node;
+        app.update();
+
+        let computed = app.world().get::<ComputedNode>(text).unwrap();
+        let info = app.world().get::<bevy_text::TextLayoutInfo>(text).unwrap();
+        assert_eq!(
+            computed.content_box().size(),
+            Vec2::new(line.x - 1., line.y)
+        );
+        assert_eq!(info.size.y, line.y);
+    }
 }
