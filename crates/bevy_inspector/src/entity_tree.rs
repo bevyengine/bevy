@@ -48,7 +48,8 @@ use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, WorldSceneExt};
 use bevy_text::{
-    EditableText, FontSource, FontWeight, Placeholder, TextEdit, TextEditChange, TextFont, TextSpan,
+    EditableText, FontSource, FontWeight, LineBreak, Placeholder, TextEdit, TextEditChange,
+    TextFont, TextLayout, TextSpan,
 };
 use bevy_ui::{
     percent, px, widget::Text, BorderRadius, ComputedNode, Display, Expanded, Node, Overflow,
@@ -1407,6 +1408,9 @@ pub(crate) fn row_label(text: String) -> impl Scene {
         Node {
             min_width: px(0),
             overflow: Overflow::clip(),
+        }
+        TextLayout {
+            linebreak: LineBreak::NoWrap,
         }
     }
 }

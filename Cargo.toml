@@ -3998,6 +3998,18 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "fuzzy_search"
+path = "examples/usage/fuzzy_search.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.fuzzy_search]
+name = "Fuzzy Search"
+description = "Demonstrates how to use the `bevy_fuzzy` crate to implement a fuzzy search feature."
+category = "Usage"
+wasm = true
+
+[[example]]
 name = "window_fallthrough"
 path = "examples/ui/window_fallthrough.rs"
 doc-scrape-examples = true
@@ -5513,6 +5525,15 @@ path = "examples/testbed/text.rs"
 doc-scrape-examples = true
 
 [package.metadata.example.testbed_text]
+hidden = true
+
+[[example]]
+name = "testbed_feathers"
+path = "examples/testbed/feathers.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.testbed_feathers]
 hidden = true
 
 [[example]]

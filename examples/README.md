@@ -681,6 +681,7 @@ Example | Description
 [Context Menu](../examples/usage/context_menu.rs) | Example of a context menu
 [Cooldown](../examples/usage/cooldown.rs) | Example for cooldown on button clicks
 [Debug Frustum Culling](../examples/usage/debug_frustum_culling.rs) | Example demonstrating how to debug frustum culling
+[Fuzzy Search](../examples/usage/fuzzy_search.rs) | Demonstrates how to use the `bevy_fuzzy` crate to implement a fuzzy search feature.
 
 ### Window
 
