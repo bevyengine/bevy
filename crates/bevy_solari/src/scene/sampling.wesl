@@ -312,7 +312,7 @@ fn calculate_resolved_light_contribution(resolved_light_sample: ResolvedLightSam
     var radiance = resolved_light_sample.radiance * (emission / light_distance_squared);
 
     // Attenuate directional lights by the view's atmosphere, if it has one.
-    // Skips lights below the tangent plane, where the BRDF is zero.
+    // Skips lights behind the surface being shaded, where the BRDF is zero.
     if resolved_light_sample.is_directional_light && atmosphere.outer_radius > 0.0 && dot(wi, origin_world_normal) > 0.0 {
         // Light samples are already spread across the sun, so they average to how much of it is above the horizon.
         // We pass the sun's size as 0 here, since passing its real size would count that twice.
