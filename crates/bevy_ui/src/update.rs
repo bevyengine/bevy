@@ -51,7 +51,7 @@ pub fn propagate_ui_target_cameras(
 
         commands
             .entity(root_entity)
-            .try_insert(Propagate(ComputedUiTargetCamera { camera }));
+            .insert(Propagate(ComputedUiTargetCamera { camera }));
 
         let (scale_factor, physical_size) = camera
             .and_then(|camera| camera_query.get(camera).ok())
@@ -65,7 +65,7 @@ pub fn propagate_ui_target_cameras(
 
         commands
             .entity(root_entity)
-            .try_insert(Propagate(ComputedUiRenderTargetInfo {
+            .insert(Propagate(ComputedUiRenderTargetInfo {
                 scale_factor,
                 physical_size,
             }));

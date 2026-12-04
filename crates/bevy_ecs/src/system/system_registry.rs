@@ -110,7 +110,7 @@ pub fn despawn_unused_registered_systems(
 ) {
     for entity in despawner.queue.try_iter() {
         // In case the entity was already despawned manually, we ignore the error here.
-        commands.entity(entity).try_despawn();
+        commands.entity(entity).despawn();
     }
 }
 

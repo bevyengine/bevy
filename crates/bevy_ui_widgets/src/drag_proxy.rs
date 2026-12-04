@@ -131,7 +131,7 @@ fn update_drag_proxies(
                     && pointer_drag.is_some_and(|state| state.dragging.contains_key(&source))
             });
             if !has_live_source {
-                commands.entity(entity).try_despawn();
+                commands.entity(entity).despawn();
                 continue;
             }
         }
@@ -173,7 +173,7 @@ fn despawn_pointer_proxies(
 ) {
     for (entity, proxy) in proxies.iter() {
         if proxy.pointer_id == pointer_id {
-            commands.entity(entity).try_despawn();
+            commands.entity(entity).despawn();
         }
     }
 }
@@ -204,7 +204,7 @@ fn cleanup_drag_proxies_on_escape(
         && event.input.key_code == KeyCode::Escape
     {
         for proxy in proxies.iter() {
-            commands.entity(proxy).try_despawn();
+            commands.entity(proxy).despawn();
         }
     }
 }

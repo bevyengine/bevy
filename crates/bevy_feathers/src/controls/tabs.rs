@@ -743,7 +743,7 @@ fn update_insertion_indicators(
                     .any(|entry| entry.pointer_id == indicator.pointer_id)
             });
         if !active {
-            commands.entity(entity).try_despawn();
+            commands.entity(entity).despawn();
         }
     }
 

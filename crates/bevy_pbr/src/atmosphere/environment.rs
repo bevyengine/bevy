@@ -223,7 +223,7 @@ pub fn on_insert_atmosphere_environment_map_light(
     // Handle case where someone inserts a new AtmosphereEnvironmentMapLight component
     // on an entity that already has an AtmosphereEnvironmentMapLight component
     if already_added_env_map {
-        entity.try_remove::<(
+        entity.remove::<(
             AtmosphereEnvironmentMap,
             GeneratedEnvironmentMapLight,
             EnvironmentMapLight,
@@ -280,7 +280,7 @@ pub fn on_remove_atmosphere_environment_map_light(
     mut commands: Commands,
 ) {
     if let Ok(mut entity) = commands.get_entity(remove.entity) {
-        entity.try_remove::<(
+        entity.remove::<(
             AtmosphereEnvironmentMap,
             GeneratedEnvironmentMapLight,
             EnvironmentMapLight,

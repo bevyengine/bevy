@@ -205,9 +205,7 @@ pub fn update_source<C: Component + Clone + PartialEq, F: QueryFilter, R: Relati
     sources: Query<(), With<Propagate<C>>>,
 ) {
     for (entity, source) in &changed {
-        commands
-            .entity(entity)
-            .try_insert(Inherited(source.0.clone()));
+        commands.entity(entity).insert(Inherited(source.0.clone()));
     }
 
     // set `Inherited::<C>` based on ancestry when `Propagate::<C>` is removed
@@ -222,7 +220,7 @@ pub fn update_source<C: Component + Clone + PartialEq, F: QueryFilter, R: Relati
             {
                 commands.insert(inherited.clone());
             } else {
-                commands.try_remove::<Inherited<C>>();
+                commands.remove::<Inherited<C>>();
             }
         }
     }
@@ -243,9 +241,9 @@ pub fn on_r_inserted<
         return;
     };
     if let Ok(inherited) = relations.get(relation.get()) {
-        commands.entity(event.entity).try_insert(inherited.clone());
+        commands.entity(event.entity).insert(inherited.clone());
     } else if has_inherited {
-        commands.entity(event.entity).try_remove::<Inherited<C>>();
+        commands.entity(event.entity).remove::<Inherited<C>>();
     }
 }
 
@@ -256,7 +254,7 @@ pub fn on_r_removed<C: Component + Clone + PartialEq, F: QueryFilter + 'static, 
     query: Query<(), (With<Inherited<C>>, Without<Propagate<C>>, F)>,
 ) {
     if query.contains(event.entity) {
-        commands.entity(event.entity).try_remove::<Inherited<C>>();
+        commands.entity(event.entity).remove::<Inherited<C>>();
     }
 }
 
@@ -335,9 +333,9 @@ pub fn propagate_inherited<C: Component + Clone + PartialEq, F: QueryFilter, R: 
 
         // update this node's `Inherited<C>`
         if let Some(inherited) = maybe_inherited {
-            commands.entity(entity).try_insert(inherited);
+            commands.entity(entity).insert(inherited);
         } else {
-            commands.entity(entity).try_remove::<Inherited<C>>();
+            commands.entity(entity).remove::<Inherited<C>>();
         }
     }
 }
@@ -357,13 +355,13 @@ pub fn propagate_output<C: Component + Clone + PartialEq, F: QueryFilter>(
             continue;
         }
 
-        commands.entity(entity).try_insert(inherited.0.clone());
+        commands.entity(entity).insert(inherited.0.clone());
     }
 
     for inherited_removed in inherited_removed.read() {
         // Skip removal if propagation components were re-added this update
         if without_propagation_components.contains(inherited_removed) {
-            commands.entity(inherited_removed).try_remove::<C>();
+            commands.entity(inherited_removed).remove::<C>();
         }
     }
 }

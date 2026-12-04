@@ -110,7 +110,7 @@ fn image_changed(
             }
             commands
                 .entity(entity)
-                .try_insert(AccessibilityNode::from(node));
+                .insert(AccessibilityNode::from(node));
         }
     }
 }
@@ -143,7 +143,7 @@ fn label_changed(
             }
             commands
                 .entity(entity)
-                .try_insert(AccessibilityNode::from(node));
+                .insert(AccessibilityNode::from(node));
         }
     }
 }

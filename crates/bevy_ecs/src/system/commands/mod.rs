@@ -1426,7 +1426,7 @@ impl<'a> EntityCommands<'a> {
     /// ```
     #[track_caller]
     pub fn insert(&mut self, bundle: impl Bundle) -> &mut Self {
-        self.queue(entity_command::insert(bundle, InsertMode::Replace))
+        self.queue_silenced(entity_command::insert(bundle, InsertMode::Replace))
     }
 
     /// Adds a [`Bundle`] of components to the entity if the predicate returns true.
@@ -1474,7 +1474,7 @@ impl<'a> EntityCommands<'a> {
     /// as well as initialize it with a default value.
     #[track_caller]
     pub fn insert_if_new(&mut self, bundle: impl Bundle) -> &mut Self {
-        self.queue(entity_command::insert(bundle, InsertMode::Keep))
+        self.queue_silenced(entity_command::insert(bundle, InsertMode::Keep))
     }
 
     /// Adds a [`Bundle`] of components to the entity without overwriting if the
@@ -1532,7 +1532,7 @@ impl<'a> EntityCommands<'a> {
         component_id: ComponentId,
         value: T,
     ) -> &mut Self {
-        self.queue(
+        self.queue_silenced(
             // SAFETY:
             // - `ComponentId` safety is ensured by the caller.
             // - `T` safety is ensured by the caller.
@@ -1556,6 +1556,7 @@ impl<'a> EntityCommands<'a> {
     /// - [`ComponentId`] must be from the same world as `self`.
     /// - `T` must have the same layout as the one passed during `component_id` creation.
     #[track_caller]
+    #[deprecated = "`insert_by_id` no longer warns by default. Use that instead"]
     pub unsafe fn try_insert_by_id<T: Send + 'static>(
         &mut self,
         component_id: ComponentId,
@@ -1616,6 +1617,7 @@ impl<'a> EntityCommands<'a> {
     /// # bevy_ecs::system::assert_is_system(add_combat_stats_system);
     /// ```
     #[track_caller]
+    #[deprecated = "`insert` no longer warns by default. Use that instead"]
     pub fn try_insert(&mut self, bundle: impl Bundle) -> &mut Self {
         self.queue_silenced(entity_command::insert(bundle, InsertMode::Replace))
     }
@@ -1629,12 +1631,13 @@ impl<'a> EntityCommands<'a> {
     /// If the entity does not exist when this command is executed,
     /// the resulting error will be ignored.
     #[track_caller]
+    #[deprecated = "`insert_if` no longer warns by default. Use that instead"]
     pub fn try_insert_if<F>(&mut self, bundle: impl Bundle, condition: F) -> &mut Self
     where
         F: FnOnce() -> bool,
     {
         if condition() {
-            self.try_insert(bundle)
+            self.insert(bundle)
         } else {
             self
         }
@@ -1651,12 +1654,13 @@ impl<'a> EntityCommands<'a> {
     /// If the entity does not exist when this command is executed,
     /// the resulting error will be ignored.
     #[track_caller]
+    #[deprecated = "`insert_if_new_and` no longer warns by default. Use that instead"]
     pub fn try_insert_if_new_and<F>(&mut self, bundle: impl Bundle, condition: F) -> &mut Self
     where
         F: FnOnce() -> bool,
     {
         if condition() {
-            self.try_insert_if_new(bundle)
+            self.insert_if_new(bundle)
         } else {
             self
         }
@@ -1672,8 +1676,164 @@ impl<'a> EntityCommands<'a> {
     /// If the entity does not exist when this command is executed,
     /// the resulting error will be ignored.
     #[track_caller]
+    #[deprecated = "`insert_if_new` no longer warns by default. Use that instead"]
     pub fn try_insert_if_new(&mut self, bundle: impl Bundle) -> &mut Self {
         self.queue_silenced(entity_command::insert(bundle, InsertMode::Keep))
+    }
+
+    /// Adds a [`Bundle`] of components to the entity.
+    ///
+    /// This will overwrite any previous value(s) of the same component type.
+    /// See [`EntityCommands::warn_insert_if_new`] to keep the old value instead.
+    ///
+    /// # Note
+    ///
+    /// If the entity does not exist this will log warning
+    ///
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use bevy_ecs::prelude::*;
+    /// # #[derive(Resource)]
+    /// # struct PlayerEntity { entity: Entity }
+    /// #[derive(Component)]
+    /// struct Health(u32);
+    /// #[derive(Component)]
+    /// struct Strength(u32);
+    /// #[derive(Component)]
+    /// struct Defense(u32);
+    ///
+    /// #[derive(Bundle)]
+    /// struct CombatBundle {
+    ///     health: Health,
+    ///     strength: Strength,
+    /// }
+    ///
+    /// fn add_combat_stats_system(mut commands: Commands, player: Res<PlayerEntity>) {
+    ///     commands
+    ///         .entity(player.entity)
+    ///         // You can insert individual components:
+    ///         .warn_insert(Defense(10))
+    ///         // You can also insert pre-defined bundles of components:
+    ///         .warn_insert(CombatBundle {
+    ///             health: Health(100),
+    ///             strength: Strength(40),
+    ///         })
+    ///         // You can also insert tuples of components and bundles.
+    ///         // This is equivalent to the calls above:
+    ///         .warn_insert((
+    ///             Defense(10),
+    ///             CombatBundle {
+    ///                 health: Health(100),
+    ///                 strength: Strength(40),
+    ///             },
+    ///         ));
+    /// }
+    /// # bevy_ecs::system::assert_is_system(add_combat_stats_system);
+    /// ```
+    pub fn warn_insert(&mut self, bundle: impl Bundle) -> &mut Self {
+        self.queue_handled(entity_command::insert(bundle, InsertMode::Replace), warn)
+    }
+
+    /// Adds a dynamic [`Component`] to the entity.
+    ///
+    /// This will overwrite any previous value(s) of the same component type.
+    ///
+    /// You should prefer to use the typed API [`EntityCommands::warn_insert`] where possible.
+    ///
+    /// # Note
+    ///
+    /// If the entity does not exist this will log warning
+    ///
+    /// # Safety
+    ///
+    /// - [`ComponentId`] must be from the same world as `self`.
+    /// - `T` must have the same layout as the one passed during `component_id` creation.
+    pub unsafe fn warn_insert_by_id<T: Send + 'static>(
+        &mut self,
+        component_id: ComponentId,
+        value: T,
+    ) -> &mut Self {
+        self.queue(
+            // SAFETY:
+            // - `ComponentId` safety is ensured by the caller.
+            // - `T` safety is ensured by the caller.
+            unsafe { entity_command::insert_by_id(component_id, value, InsertMode::Replace) },
+        )
+    }
+
+    /// Adds a [`Bundle`] of components to the entity if the predicate returns true.
+    ///
+    /// This is useful for chaining method calls.
+    ///
+    ///
+    /// # Note
+    ///
+    /// If the entity does not exist this will log warning
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use bevy_ecs::prelude::*;
+    /// # #[derive(Resource)]
+    /// # struct PlayerEntity { entity: Entity }
+    /// # impl PlayerEntity { fn is_spectator(&self) -> bool { true } }
+    /// #[derive(Component)]
+    /// struct StillLoadingStats;
+    /// #[derive(Component)]
+    /// struct Health(u32);
+    ///
+    /// fn add_health_system(mut commands: Commands, player: Res<PlayerEntity>) {
+    ///     commands
+    ///         .entity(player.entity)
+    ///         .warn_insert_if(Health(10), || !player.is_spectator())
+    ///         .warn_remove::<StillLoadingStats>();
+    /// }
+    /// # bevy_ecs::system::assert_is_system(add_health_system);
+    /// ```
+    pub fn warn_insert_if<F>(&mut self, bundle: impl Bundle, condition: F) -> &mut Self
+    where
+        F: FnOnce() -> bool,
+    {
+        if condition() {
+            self.warn_insert(bundle)
+        } else {
+            self
+        }
+    }
+
+    /// Adds a [`Bundle`] of components to the entity without overwriting.
+    ///
+    /// This is the same as [`EntityCommands::warn_insert`], but in case of duplicate
+    /// components will leave the old values instead of replacing them with new ones.
+    ///
+    /// # Note
+    ///
+    /// If the entity does not exist this will log warning
+    /// See also [`entry`](Self::entry), which lets you modify a [`Component`] if it's present,
+    /// as well as initialize it with a default value.
+    pub fn warn_insert_if_new(&mut self, bundle: impl Bundle) -> &mut Self {
+        self.queue(entity_command::insert(bundle, InsertMode::Keep))
+    }
+
+    /// Adds a [`Bundle`] of components to the entity without overwriting if the
+    /// predicate returns true.
+    ///
+    /// # Note
+    ///
+    /// If the entity does not exist this will log warning
+    /// This is the same as [`EntityCommands::warn_insert_if`], but in case of duplicate
+    /// components will leave the old values instead of replacing them with new ones.
+    pub fn warn_insert_if_new_and<F>(&mut self, bundle: impl Bundle, condition: F) -> &mut Self
+    where
+        F: FnOnce() -> bool,
+    {
+        if condition() {
+            self.warn_insert_if_new(bundle)
+        } else {
+            self
+        }
     }
 
     /// Removes a [`Bundle`] of components from the entity.
@@ -1681,7 +1841,6 @@ impl<'a> EntityCommands<'a> {
     /// This will remove all components that intersect with the provided bundle;
     /// the entity does not need to have all the components in the bundle.
     ///
-    /// This will emit a warning if the entity does not exist.
     ///
     /// # Example
     ///
@@ -1717,7 +1876,7 @@ impl<'a> EntityCommands<'a> {
     /// ```
     #[track_caller]
     pub fn remove<B: Bundle>(&mut self) -> &mut Self {
-        self.queue_handled(entity_command::remove::<B>(), warn)
+        self.queue_silenced(entity_command::remove::<B>())
     }
 
     /// Removes a [`Bundle`] of components from the entity if the predicate returns true.
@@ -1769,9 +1928,10 @@ impl<'a> EntityCommands<'a> {
     /// If the entity does not exist when this command is executed,
     /// the resulting error will be ignored.
     #[track_caller]
+    #[deprecated = "`remove_if` no longer warns by default. Use that instead"]
     pub fn try_remove_if<B: Bundle>(&mut self, condition: impl FnOnce() -> bool) -> &mut Self {
         if condition() {
-            self.try_remove::<B>()
+            self.remove::<B>()
         } else {
             self
         }
@@ -1817,8 +1977,93 @@ impl<'a> EntityCommands<'a> {
     /// }
     /// # bevy_ecs::system::assert_is_system(remove_combat_stats_system);
     /// ```
+    #[deprecated = "`remove` no longer warns by default. Use that instead"]
     pub fn try_remove<B: Bundle>(&mut self) -> &mut Self {
         self.queue_silenced(entity_command::remove::<B>())
+    }
+
+    /// Removes a [`Bundle`] of components from the entity.
+    ///
+    /// This will remove all components that intersect with the provided bundle;
+    /// the entity does not need to have all the components in the bundle.
+    ///
+    /// This will emit a warning if the entity does not exist.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use bevy_ecs::prelude::*;
+    /// # #[derive(Resource)]
+    /// # struct PlayerEntity { entity: Entity }
+    /// #[derive(Component)]
+    /// struct Health(u32);
+    /// #[derive(Component)]
+    /// struct Strength(u32);
+    /// #[derive(Component)]
+    /// struct Defense(u32);
+    ///
+    /// #[derive(Bundle)]
+    /// struct CombatBundle {
+    ///     health: Health,
+    ///     strength: Strength,
+    /// }
+    ///
+    /// fn remove_combat_stats_system(mut commands: Commands, player: Res<PlayerEntity>) {
+    ///     commands
+    ///         .entity(player.entity)
+    ///         // You can remove individual components:
+    ///         .warn_remove::<Defense>()
+    ///         // You can also remove pre-defined bundles of components:
+    ///         .warn_remove::<CombatBundle>()
+    ///         // You can also remove tuples of components and bundles.
+    ///         // This is equivalent to the calls above:
+    ///         .warn_remove::<(Defense, CombatBundle)>();
+    /// }
+    /// # bevy_ecs::system::assert_is_system(remove_combat_stats_system);
+    /// ```
+    pub fn warn_remove<B: Bundle>(&mut self) -> &mut Self {
+        self.queue_handled(entity_command::remove::<B>(), warn)
+    }
+
+    /// Removes a [`Bundle`] of components from the entity if the predicate returns true.
+    ///
+    /// This is useful for chaining method calls.
+    ///
+    /// This will emit a warning if the entity does not exist.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use bevy_ecs::prelude::*;
+    /// # #[derive(Resource)]
+    /// # struct PlayerEntity { entity: Entity }
+    /// # impl PlayerEntity { fn is_spectator(&self) -> bool { true } }
+    /// #[derive(Component)]
+    /// struct Health(u32);
+    /// #[derive(Component)]
+    /// struct Strength(u32);
+    /// #[derive(Component)]
+    /// struct Defense(u32);
+    ///
+    /// #[derive(Bundle)]
+    /// struct CombatBundle {
+    ///     health: Health,
+    ///     strength: Strength,
+    /// }
+    ///
+    /// fn remove_combat_stats_system(mut commands: Commands, player: Res<PlayerEntity>) {
+    ///     commands
+    ///         .entity(player.entity)
+    ///         .warn_remove_if::<(Defense, CombatBundle)>(|| !player.is_spectator());
+    /// }
+    /// # bevy_ecs::system::assert_is_system(remove_combat_stats_system);
+    /// ```
+    pub fn warn_remove_if<B: Bundle>(&mut self, condition: impl FnOnce() -> bool) -> &mut Self {
+        if condition() {
+            self.warn_remove::<B>()
+        } else {
+            self
+        }
     }
 
     /// Removes a [`Bundle`] of components from the entity,
@@ -1871,7 +2116,6 @@ impl<'a> EntityCommands<'a> {
 
     /// Despawns the entity.
     ///
-    /// This will emit a warning if the entity does not exist.
     ///
     /// # Note
     ///
@@ -1897,7 +2141,7 @@ impl<'a> EntityCommands<'a> {
     /// ```
     #[track_caller]
     pub fn despawn(&mut self) {
-        self.queue_handled(entity_command::despawn(), warn);
+        self.queue_silenced(entity_command::despawn());
     }
 
     /// Despawns the entity.
@@ -1911,8 +2155,39 @@ impl<'a> EntityCommands<'a> {
     /// that is configured to despawn descendants.
     ///
     /// For example, this will recursively despawn [`Children`](crate::hierarchy::Children).
+    #[deprecated = "`despawn` no longer warns by default. Use that instead"]
     pub fn try_despawn(&mut self) {
         self.queue_silenced(entity_command::despawn());
+    }
+
+    /// Despawns the entity.
+    ///
+    /// This will emit a warning if the entity does not exist.
+    ///
+    /// # Note
+    ///
+    /// This will also despawn the entities in any [`RelationshipTarget`](crate::relationship::RelationshipTarget)
+    /// that is configured to despawn descendants.
+    ///
+    /// For example, this will recursively despawn [`Children`](crate::hierarchy::Children).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use bevy_ecs::prelude::*;
+    /// # #[derive(Resource)]
+    /// # struct CharacterToRemove { entity: Entity }
+    /// #
+    /// fn remove_character_system(
+    ///     mut commands: Commands,
+    ///     character_to_remove: Res<CharacterToRemove>
+    /// ) {
+    ///     commands.entity(character_to_remove.entity).despawn();
+    /// }
+    /// # bevy_ecs::system::assert_is_system(remove_character_system);
+    /// ```
+    pub fn warn_despawn(&mut self) {
+        self.queue_handled(entity_command::despawn(), warn);
     }
 
     /// Pushes an [`EntityCommand`] to the queue,
@@ -2404,8 +2679,9 @@ impl<'a, T: Component> EntityEntryCommands<'a, T> {
     /// If the entity does not exist when this command is executed,
     /// the resulting error will be ignored.
     #[track_caller]
+    #[deprecated = "`or_insert` no longer warns by default. Use that instead"]
     pub fn or_try_insert(&mut self, default: T) -> &mut Self {
-        self.entity_commands.try_insert_if_new(default);
+        self.entity_commands.insert_if_new(default);
         self
     }
 
@@ -2419,7 +2695,7 @@ impl<'a, T: Component> EntityEntryCommands<'a, T> {
         F: FnOnce() -> T + Send + 'static,
     {
         self.entity_commands
-            .queue(entity_command::insert_with(default, InsertMode::Keep));
+            .queue_silenced(entity_command::insert_with(default, InsertMode::Keep));
         self
     }
 
@@ -2433,6 +2709,7 @@ impl<'a, T: Component> EntityEntryCommands<'a, T> {
     /// If the entity does not exist when this command is executed,
     /// the resulting error will be ignored.
     #[track_caller]
+    #[deprecated = "`or_insert_with` no longer warns by default. Use that instead"]
     pub fn or_try_insert_with<F>(&mut self, default: F) -> &mut Self
     where
         F: FnOnce() -> T + Send + 'static,
@@ -2607,7 +2884,6 @@ mod tests {
             .entry::<W<u8>>()
             .or_insert_with(|| W(5))
             .or_insert_with(|| unreachable!())
-            .or_try_insert_with(|| unreachable!())
             .or_default()
             .or_from_world();
         queue.apply(&mut world);
@@ -2694,7 +2970,7 @@ mod tests {
         // in another command queue
         Commands::new(&mut command_queue1, &world)
             .entity(entity)
-            .try_insert_if_new_and(W(1u64), || true);
+            .insert_if_new_and(W(1u64), || true);
 
         let mut command_queue2 = CommandQueue::default();
         Commands::new(&mut command_queue2, &world)

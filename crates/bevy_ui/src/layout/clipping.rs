@@ -120,7 +120,7 @@ fn update_clipping(
         }
     } else if let Some(inherited_clip) = maybe_inherited_clip.as_ref() {
         // No previous calculated clip, add a new CalculatedClip component with the inherited clipping rect
-        commands.entity(entity).try_insert(inherited_clip.clone());
+        commands.entity(entity).insert(inherited_clip.clone());
     }
 
     // Calculate new clip rectangle for children nodes

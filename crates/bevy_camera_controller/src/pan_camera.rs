@@ -397,10 +397,10 @@ fn remove_window_observer(
 
     commands
         .entity(drag_end.entity)
-        .try_remove::<HandleMousePanObserver>();
+        .remove::<HandleMousePanObserver>();
     commands
         .entity(handle_mouse_pan_observer.observer)
-        .try_despawn();
+        .despawn();
 }
 
 fn handle_mouse_pan(

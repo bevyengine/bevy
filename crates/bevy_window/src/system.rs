@@ -187,6 +187,6 @@ pub fn close_when_requested(
         // When spamming the window close button on windows (other platforms too probably)
         // we may receive a `WindowCloseRequested` for a window we've just despawned in the above
         // loop.
-        commands.entity(event.window).try_insert(ClosingWindow);
+        commands.entity(event.window).insert(ClosingWindow);
     }
 }

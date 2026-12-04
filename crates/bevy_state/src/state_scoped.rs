@@ -97,7 +97,7 @@ pub fn despawn_entities_when_state<S: States>(
     }
     for (entity, when) in &query {
         if (when.state_transition_evaluator)(transition) {
-            commands.entity(entity).try_despawn();
+            commands.entity(entity).despawn();
         }
     }
 }

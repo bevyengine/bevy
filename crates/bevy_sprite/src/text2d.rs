@@ -375,7 +375,7 @@ pub fn calculate_bounds_text2d(
         if let Some(mut aabb) = aabb {
             *aabb = new_aabb;
         } else {
-            commands.entity(entity).try_insert(new_aabb);
+            commands.entity(entity).insert(new_aabb);
         }
     }
 }

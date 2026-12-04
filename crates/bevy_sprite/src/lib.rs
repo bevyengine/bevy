@@ -149,7 +149,7 @@ fn calculate_bounds_2d(
         if let Some(mesh) = meshes.get(mesh_handle)
             && let Some(aabb) = mesh.get_aabb()
         {
-            commands.entity(entity).try_insert(aabb);
+            commands.entity(entity).insert(aabb);
         }
     }
 
@@ -186,7 +186,7 @@ fn calculate_bounds_2d(
             center: (-anchor.as_vec() * size).extend(0.0).into(),
             half_extents: (0.5 * size).extend(0.0).into(),
         };
-        commands.entity(entity).try_insert(aabb);
+        commands.entity(entity).insert(aabb);
     }
 
     // Updated sprites can take the fast path with parallel component mutation
