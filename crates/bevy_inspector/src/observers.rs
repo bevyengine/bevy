@@ -8,6 +8,7 @@
 //! `None`, and no observer is told apart as [`ObserverOrigin::Engine`].
 
 use alloc::{
+    format,
     string::{String, ToString},
     vec::Vec,
 };
@@ -24,7 +25,7 @@ use bevy_ecs::{
 };
 use bevy_utils::{prelude::ShortName, DebugName};
 
-use crate::entity_tree::{entity_label, is_inspector_ui};
+use crate::entity_tree::{is_inspector_ui, resolved_entity_label};
 
 /// The most watched entities an [`ObserverRecord`] lists with their labels.
 pub const MAX_LISTED_TARGETS: usize = 10;
@@ -43,7 +44,7 @@ pub struct ObserverRecord {
     /// The number of watched entities that still exist, or `None` for a global observer.
     pub live_targets: Option<usize>,
     /// The first [`MAX_LISTED_TARGETS`] live watched entities, with the labels the entity tree
-    /// shows for them.
+    /// shows for them, or "Entity" and the id for an entity without one.
     pub listed_targets: Vec<(Entity, String)>,
 }
 
@@ -100,11 +101,19 @@ fn records(
                 listed_targets: live
                     .iter()
                     .take(MAX_LISTED_TARGETS)
-                    .map(|target| (*target, entity_label(world, priorities, *target)))
+                    .map(|target| (*target, target_label(world, priorities, *target)))
                     .collect(),
             }
         })
         .collect()
+}
+
+fn target_label(
+    world: &World,
+    priorities: Option<&LabelResolutionRegistry>,
+    target: Entity,
+) -> String {
+    resolved_entity_label(world, priorities, target).unwrap_or_else(|| format!("Entity {target}"))
 }
 
 fn live_targets<'a>(world: &'a World, observer: &'a Observer) -> impl Iterator<Item = Entity> + 'a {

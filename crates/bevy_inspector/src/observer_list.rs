@@ -452,13 +452,18 @@ fn summary(record: &ObserverRecord) -> String {
     if !record.components.is_empty() {
         summary = format!("{summary} ({})", names(&record.components, "Component"));
     }
-    let targets = match (record.live_targets, record.listed_targets.as_slice()) {
-        (None, _) => "global".to_string(),
-        (Some(1), [(_, label)]) => label.clone(),
-        (Some(0), _) => "no live entity".to_string(),
-        (Some(live), _) => format!("{live} entities"),
+    format!("{summary} -> {}", targets_text(record))
+}
+
+fn targets_text(record: &ObserverRecord) -> String {
+    let Some(live) = record.live_targets else {
+        return "global".to_string();
     };
-    format!("{summary} -> {targets}")
+    match record.listed_targets.as_slice() {
+        _ if live == 0 => "no live entity".to_string(),
+        [(_, only)] if live == 1 => only.clone(),
+        _ => format!("{live} entities"),
+    }
 }
 
 type Row = (Entity, InspectorRowLabel, InspectorRowLabel);
@@ -630,7 +635,7 @@ mod tests {
     use bevy_app::TaskPoolPlugin;
     use bevy_asset::{AssetApp, AssetPlugin};
     use bevy_camera::visibility::Visibility;
-    use bevy_ecs::world::Mut;
+    use bevy_ecs::{observer::Observer, world::Mut};
 
     fn test_app() -> (App, Entity, Entity) {
         let mut app = App::new();
@@ -824,5 +829,21 @@ mod tests {
         assert_eq!(note(false, false), Some(NAMES_NOTE));
         assert_eq!(note(true, false), Some(LOCAL_ONLY_NOTE));
         assert_eq!(note(false, true), None);
+    }
+
+    #[test]
+    fn a_single_unnamed_target_reads_as_an_entity_with_its_id() {
+        let mut world = World::new();
+        let target = world.spawn_empty().id();
+        let observer = Observer::new(on_explode).with_entity(target);
+        let observer = world.spawn(observer).id();
+        world.flush();
+        let record = all_records(&world, true)
+            .into_iter()
+            .find(|record| record.entity == observer)
+            .unwrap();
+
+        let (_, _, detail) = row_content(&record, &FuzzyPattern::new("")).unwrap();
+        assert_eq!(detail.text, format!("Explode -> Entity {target}"));
     }
 }

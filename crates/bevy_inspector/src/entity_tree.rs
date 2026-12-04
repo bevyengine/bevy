@@ -1657,9 +1657,15 @@ pub(crate) fn entity_label(
     priorities: Option<&LabelResolutionRegistry>,
     entity: Entity,
 ) -> String {
-    let Some(ids) = shown_components(world, entity) else {
-        return entity.to_string();
-    };
+    resolved_entity_label(world, priorities, entity).unwrap_or_else(|| entity.to_string())
+}
+
+pub(crate) fn resolved_entity_label(
+    world: &World,
+    priorities: Option<&LabelResolutionRegistry>,
+    entity: Entity,
+) -> Option<String> {
+    let ids = shown_components(world, entity)?;
 
     let component_data: Vec<(ComponentId, String, Option<LabelDefinitionPriority>)> = ids
         .into_iter()
@@ -1686,9 +1692,7 @@ pub(crate) fn entity_label(
         })
         .collect();
 
-    resolve_label(world, entity, &label_data)
-        .map(|label| label.label.as_str().to_string())
-        .unwrap_or_else(|| entity.to_string())
+    resolve_label(world, entity, &label_data).map(|label| label.label.as_str().to_string())
 }
 
 fn row_eye(world: &World, row: Entity) -> Option<Entity> {
