@@ -208,7 +208,7 @@ pub(crate) fn play_queued_audio_system<Source: Asset + Decodable>(
                     .insert((sink, PlaybackRemoveMarker)),
             };
         } else {
-            let sink = Player::connect_new(mixer);
+            let (sink, queue) = Player::new();
             let decoder = audio_source.decoder();
 
             match settings.mode {
@@ -252,6 +252,8 @@ pub(crate) fn play_queued_audio_system<Source: Asset + Decodable>(
                     }
                 }
             }
+
+            mixer.add(queue);
 
             let mut sink = AudioSink::new(sink);
 
