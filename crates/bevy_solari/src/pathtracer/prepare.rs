@@ -50,7 +50,7 @@ pub fn prepare_pathtracer_accumulation_texture(
             view_formats: &[],
         });
         let default_view = texture.create_view(&TextureViewDescriptor::default());
-        
+
         commands
             .entity(entity)
             .insert(PathtracerAccumulationTexture(CachedTexture {
