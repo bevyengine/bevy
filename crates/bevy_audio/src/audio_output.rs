@@ -6,7 +6,7 @@ use bevy_asset::{Asset, Assets};
 use bevy_ecs::{prelude::*, system::SystemParam};
 use bevy_math::Vec3;
 use bevy_transform::prelude::GlobalTransform;
-use rodio::{mixer::Mixer, DeviceSinkBuilder, MixerDeviceSink, Player, Source, SpatialPlayer};
+use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source, SpatialPlayer};
 use tracing::warn;
 
 use crate::{AudioSink, AudioSinkPlayback};
@@ -281,7 +281,7 @@ pub(crate) fn play_queued_audio_system<Source: Asset + Decodable>(
 }
 
 /// Creates a [`Player`], calls `append` to queue its sources, then adds it to `mixer`.
-fn connect_player(mixer: &Mixer, append: impl FnOnce(&Player)) -> Player {
+fn connect_player(mixer: &rodio::mixer::Mixer, append: impl FnOnce(&Player)) -> Player {
     let (player, queue) = Player::new();
     append(&player);
     // Add the queue after appending: the mixer reads the queue's sample rate and channel
