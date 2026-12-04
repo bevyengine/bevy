@@ -80,7 +80,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 @if(OCTAHEDRAL_SHADOW_MAP)
     let instance_index = vertex_no_morph.instance_index / octahedral_shadows::OCTAHEDRAL_SHADOW_OCTANTS;
 @else
-    let instance_index = vertex_no_morph.instance_index;
+    var instance_index = vertex_no_morph.instance_index;
 
     let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, instance_index);
 @if(MORPH_TARGETS)
