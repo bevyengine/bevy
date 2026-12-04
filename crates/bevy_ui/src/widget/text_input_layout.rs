@@ -487,24 +487,27 @@ pub fn update_editable_text_layout(
             .then(|| cursor_reveal_rect(&mut driver))
             .flatten();
 
-        if is_focused {
+        let cursor = if is_focused {
             if focus_changed || layout_changed || *cursor_timer >= cursor_blink_period {
                 *cursor_timer = Duration::ZERO;
             }
 
-            info.cursor = driver
+            driver
                 .editor
                 .cursor_geometry(
                     cursor_width * text_font.font_size.eval(target.logical_size(), *rem_size),
                 )
                 .map(bounding_box_to_rect)
-                .map(|rect| (*cursor_timer < cursor_blink_period / 2, rect));
+                .map(|rect| (*cursor_timer < cursor_blink_period / 2, rect))
         } else {
-            info.cursor = driver
+            driver
                 .editor
                 .cursor_geometry(0.)
                 .map(bounding_box_to_rect)
-                .map(|rect| (false, rect));
+                .map(|rect| (false, rect))
+        };
+        if info.cursor != cursor {
+            info.cursor = cursor;
         }
 
         if focus_changed && let Some(cursor) = cursor_reveal {
