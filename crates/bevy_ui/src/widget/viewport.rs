@@ -1,6 +1,6 @@
 #[cfg(feature = "bevy_picking")]
 use crate::UiGlobalTransform;
-use crate::{ComputedNode, Node};
+use crate::{ComputedNode, Node, VisualBox};
 use bevy_asset::Assets;
 #[cfg(feature = "bevy_picking")]
 use bevy_camera::Camera;
@@ -53,6 +53,8 @@ pub struct ViewportNode {
     /// [`update_viewport_render_target_size`] runs next.
     #[template(built_in)]
     pub camera: Option<Entity>,
+    /// Which region of the UI node the viewport should be drawn within.
+    pub visual_box: VisualBox,
 }
 
 impl ViewportNode {
@@ -61,6 +63,7 @@ impl ViewportNode {
     pub const fn new(camera: Entity) -> Self {
         Self {
             camera: Some(camera),
+            visual_box: VisualBox::BorderBox,
         }
     }
 }
