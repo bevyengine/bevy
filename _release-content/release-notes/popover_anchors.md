@@ -1,7 +1,7 @@
 ---
 title: Popover anchors and arrows
 authors: ["@jbuehler23"]
-pull_requests: [26786]
+pull_requests: [26786, 26787]
 ---
 
 A `Popover` no longer has to be a child of the node it is placed against.
