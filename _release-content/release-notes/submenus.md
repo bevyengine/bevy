@@ -1,7 +1,7 @@
 ---
 title: Submenus
 authors: ["@jbuehler23"]
-pull_requests: []
+pull_requests: [26806]
 ---
 
 Menus in `bevy_ui_widgets` can now nest.
