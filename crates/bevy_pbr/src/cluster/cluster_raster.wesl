@@ -257,6 +257,7 @@ fn sphere_intersects_aabb(
 }
 
 /// See `bevy_light::cluster::assign::compute_aabb_for_cluster`.
+/// The last Z slice ends at `last_slice_z_far` instead of `z_far`.
 fn compute_aabb_for_cluster(
     z_near: f32,
     z_far: f32,
@@ -372,6 +373,12 @@ fn compute_z_near_and_z_far(is_orthographic: bool) -> vec2<f32> {
     if (is_orthographic) {
         z_near = -cluster_factors.z;
         z_far = -(cluster_dimensions.z + cluster_factors.w * cluster_factors.z) / cluster_factors.w;
+    } else if (lights.cluster_dimensions.z == 1u) {
+        // With one slice the cluster factors are zero, so near and far can't
+        // be recovered. That slice covers all depths and is extended to each
+        // object, so neither is needed.
+        z_near = 0.0;
+        z_far = 0.0;
     } else {
         z_near = exp(cluster_factors.w / cluster_factors.z);
         z_far = exp((cluster_dimensions.z + cluster_factors.w - 1.0) / cluster_factors.z);

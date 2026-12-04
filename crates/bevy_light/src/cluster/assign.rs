@@ -682,32 +682,41 @@ pub(crate) fn assign_objects_to_clusters(
                             ClusterableObjectType::SpotLight { .. } => {
                                 let (view_light_direction, angle_sin, angle_cos) =
                                     spot_light_dir_sin_cos.unwrap();
+                                // Fragments past the far plane use the last Z
+                                // slice, so extend that slice to cover the
+                                // whole light.
+                                let is_last_slice = z == clusters.dimensions.z - 1;
+                                let last_slice_z_far = far_z.max(
+                                    view_clusterable_object_sphere.radius
+                                        - view_clusterable_object_sphere.center.z,
+                                );
                                 for x in min_x..=max_x {
                                     // further culling for spot lights
-                                    // get or initialize cluster bounding sphere
-                                    let cluster_aabb_sphere =
-                                        &mut cluster_aabb_spheres[cluster_index];
-                                    let cluster_aabb_sphere =
-                                        if let Some(sphere) = cluster_aabb_sphere {
-                                            &*sphere
-                                        } else {
-                                            let aabb = compute_aabb_for_cluster(
-                                                first_slice_depth,
-                                                far_z,
-                                                clusters.tile_size.as_vec2(),
-                                                screen_size.as_vec2(),
-                                                view_from_clip,
-                                                is_orthographic,
-                                                clusters.dimensions,
-                                                UVec3::new(x, y, z),
-                                            );
-                                            let sphere = Sphere {
-                                                center: aabb.center,
-                                                radius: aabb.half_extents.length(),
-                                            };
-                                            *cluster_aabb_sphere = Some(sphere);
-                                            cluster_aabb_sphere.as_ref().unwrap()
-                                        };
+                                    let compute_cluster_aabb_sphere = || {
+                                        let aabb = compute_aabb_for_cluster(
+                                            first_slice_depth,
+                                            far_z,
+                                            last_slice_z_far,
+                                            clusters.tile_size.as_vec2(),
+                                            screen_size.as_vec2(),
+                                            view_from_clip,
+                                            is_orthographic,
+                                            clusters.dimensions,
+                                            UVec3::new(x, y, z),
+                                        );
+                                        Sphere {
+                                            center: aabb.center,
+                                            radius: aabb.half_extents.length(),
+                                        }
+                                    };
+                                    // The last slice depends on the light, so
+                                    // only cache the others.
+                                    let cluster_aabb_sphere = if is_last_slice {
+                                        compute_cluster_aabb_sphere()
+                                    } else {
+                                        *cluster_aabb_spheres[cluster_index]
+                                            .get_or_insert_with(compute_cluster_aabb_sphere)
+                                    };
 
                                     // test -- based on https://bartwronski.com/2017/04/13/cull-that-cone/
                                     let spot_light_offset = Vec3::from(
@@ -856,9 +865,11 @@ pub fn calculate_cluster_factors(
     }
 }
 
+/// The last Z slice ends at `last_slice_z_far` instead of `z_far`.
 fn compute_aabb_for_cluster(
     z_near: f32,
     z_far: f32,
+    last_slice_z_far: f32,
     tile_size: Vec2,
     screen_size: Vec2,
     view_from_clip: Mat4,
@@ -866,6 +877,7 @@ fn compute_aabb_for_cluster(
     cluster_dimensions: UVec3,
     ijk: UVec3,
 ) -> Aabb {
+    let is_last_slice = ijk.z == cluster_dimensions.z - 1;
     let ijk = ijk.as_vec3();
 
     // Calculate the minimum and maximum points in screen space
@@ -882,7 +894,11 @@ fn compute_aabb_for_cluster(
 
         // calculate cluster depth using z_near and z_far
         p_min.z = -z_near + (z_near - z_far) * ijk.z / cluster_dimensions.z as f32;
-        p_max.z = -z_near + (z_near - z_far) * (ijk.z + 1.0) / cluster_dimensions.z as f32;
+        p_max.z = if is_last_slice {
+            -last_slice_z_far
+        } else {
+            -z_near + (z_near - z_far) * (ijk.z + 1.0) / cluster_dimensions.z as f32
+        };
 
         (p_min.min(p_max), p_min.max(p_max))
     } else {
@@ -903,8 +919,8 @@ fn compute_aabb_for_cluster(
         };
         // NOTE: This could be simplified to:
         // cluster_far = cluster_near * z_far_over_z_near;
-        let cluster_far = if cluster_dimensions.z == 1 {
-            -z_far
+        let cluster_far = if is_last_slice {
+            -last_slice_z_far
         } else {
             -z_near * ops::powf(z_far_over_z_near, ijk.z / (cluster_dimensions.z - 1) as f32)
         };
