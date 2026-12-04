@@ -24,8 +24,8 @@ use bevy_shader::{
 };
 use bevy_tasks::Task;
 use bevy_utils::default;
-use core::{future::Future, mem, pin::Pin};
-use std::sync::{Mutex, PoisonError};
+use core::{future::Future, mem};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use wgpu::{PipelineCompilationOptions, VertexBufferLayout as RawVertexBufferLayout};
 
 /// A pipeline defining the data layout and shader logic for a specific GPU task.
@@ -56,24 +56,7 @@ pub enum CachedPipelineState {
     Err(ShaderCacheError),
 }
 
-type CancelingTask = Pin<Box<dyn Future<Output = ()> + Send + Sync>>;
-
-fn cancel_task(task: Task<Result<Pipeline, ShaderCacheError>>) -> Option<CancelingTask> {
-    let mut canceling: CancelingTask = Box::pin(async move {
-        task.cancel().await;
-    });
-    bevy_tasks::futures::check_ready(&mut canceling)
-        .is_none()
-        .then_some(canceling)
-}
-
 impl CachedPipelineState {
-    fn requeue(&mut self, canceling_tasks: &mut Vec<CancelingTask>) {
-        if let Self::Creating(task) = mem::replace(self, Self::Queued) {
-            canceling_tasks.extend(cancel_task(task));
-        }
-    }
-
     /// Convenience method to "unwrap" a pipeline state into its underlying GPU object.
     ///
     /// # Returns
@@ -239,7 +222,7 @@ pub struct PipelineCache {
     shader_cache: Arc<Mutex<ShaderCache<WgpuShaderModule, RenderDevice>>>,
     device: RenderDevice,
     pipelines: Vec<CachedPipeline>,
-    canceling_tasks: Vec<CancelingTask>,
+    compile_gate: Arc<CompileGate>,
     waiting_pipelines: HashSet<CachedPipelineId>,
     new_pipelines: Mutex<Vec<CachedPipeline>>,
     global_shader_defs: Vec<ShaderDefVal>,
@@ -252,11 +235,67 @@ pub struct PipelineCache {
 
 impl Drop for PipelineCache {
     fn drop(&mut self) {
-        for pipeline in &mut self.pipelines {
-            pipeline.state.requeue(&mut self.canceling_tasks);
+        self.compile_gate.close();
+    }
+}
+
+/// Lets a dropped [`PipelineCache`] wait for running pipeline compilations without waiting for
+/// queued ones, which then never start.
+#[derive(Default)]
+struct CompileGate {
+    state: Mutex<CompileGateState>,
+    idle: Condvar,
+}
+
+#[derive(Default)]
+struct CompileGateState {
+    closed: bool,
+    running: usize,
+}
+
+impl CompileGate {
+    fn state(&self) -> MutexGuard<'_, CompileGateState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `task` unless the gate is closed. [`Self::close`] waits for it to finish.
+    async fn run(
+        self: Arc<Self>,
+        task: impl Future<Output = Result<Pipeline, ShaderCacheError>>,
+    ) -> Result<Pipeline, ShaderCacheError> {
+        {
+            let mut state = self.state();
+            if state.closed {
+                // The cache is being dropped, so this is never read.
+                return Err(ShaderCacheError::CreateShaderModule(
+                    "pipeline cache was dropped".into(),
+                ));
+            }
+            state.running += 1;
         }
-        for task in self.canceling_tasks.drain(..) {
-            bevy_tasks::block_on(task);
+        let _running = CompileGuard(&self);
+        task.await
+    }
+
+    /// Stops new compilations from starting and waits for running ones to finish.
+    fn close(&self) {
+        let mut state = self.state();
+        state.closed = true;
+        let _state = self
+            .idle
+            .wait_while(state, |state| state.running > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+struct CompileGuard<'a>(&'a CompileGate);
+
+impl Drop for CompileGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state();
+        state.running -= 1;
+        if state.running == 0 {
+            self.0.idle.notify_all();
         }
     }
 }
@@ -310,7 +349,7 @@ impl PipelineCache {
             waiting_pipelines: default(),
             new_pipelines: default(),
             pipelines: default(),
-            canceling_tasks: default(),
+            compile_gate: default(),
             global_shader_defs,
             synchronous_pipeline_compilation,
             needs_shader_reload: true,
@@ -548,9 +587,7 @@ impl PipelineCache {
         let mut shader_cache = self.shader_cache.lock().unwrap();
         let pipelines_to_queue = shader_cache.set_shader(id, shader);
         for cached_pipeline in pipelines_to_queue {
-            self.pipelines[cached_pipeline]
-                .state
-                .requeue(&mut self.canceling_tasks);
+            self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
             self.waiting_pipelines.insert(cached_pipeline);
         }
     }
@@ -560,9 +597,7 @@ impl PipelineCache {
         let mut shader_cache = self.shader_cache.lock().unwrap();
         let pipelines_to_queue = shader_cache.remove(shader);
         for cached_pipeline in pipelines_to_queue {
-            self.pipelines[cached_pipeline]
-                .state
-                .requeue(&mut self.canceling_tasks);
+            self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
             self.waiting_pipelines.insert(cached_pipeline);
         }
     }
@@ -686,6 +721,7 @@ impl PipelineCache {
                 ))
             },
             self.synchronous_pipeline_compilation,
+            &self.compile_gate,
         )
     }
 
@@ -748,6 +784,7 @@ impl PipelineCache {
                 ))
             },
             self.synchronous_pipeline_compilation,
+            &self.compile_gate,
         )
     }
 
@@ -886,6 +923,7 @@ impl PipelineCache {
                 ))
             },
             self.synchronous_pipeline_compilation,
+            &self.compile_gate,
         )
     }
     /// Process the pipeline queue and create all pending pipelines if possible.
@@ -895,8 +933,6 @@ impl PipelineCache {
     ///
     /// [`RenderSystems::Render`]: crate::RenderSystems::Render
     pub fn process_queue(&mut self) {
-        self.canceling_tasks
-            .retain_mut(|task| bevy_tasks::futures::check_ready(task).is_none());
         let mut waiting_pipelines = mem::take(&mut self.waiting_pipelines);
         let mut pipelines = mem::take(&mut self.pipelines);
 
@@ -1099,7 +1135,9 @@ fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
 fn create_pipeline_task(
     task: impl Future<Output = Result<Pipeline, ShaderCacheError>> + Send + 'static,
     sync: bool,
+    gate: &Arc<CompileGate>,
 ) -> CachedPipelineState {
+    let task = gate.clone().run(task);
     if !sync {
         return CachedPipelineState::Creating(bevy_tasks::AsyncComputeTaskPool::get().spawn(task));
     }
@@ -1118,8 +1156,9 @@ fn create_pipeline_task(
 fn create_pipeline_task(
     task: impl Future<Output = Result<Pipeline, ShaderCacheError>> + Send + 'static,
     _sync: bool,
+    gate: &Arc<CompileGate>,
 ) -> CachedPipelineState {
-    match bevy_tasks::block_on(task) {
+    match bevy_tasks::block_on(gate.clone().run(task)) {
         Ok(pipeline) => CachedPipelineState::Ok(pipeline),
         Err(err) => CachedPipelineState::Err(err),
     }
