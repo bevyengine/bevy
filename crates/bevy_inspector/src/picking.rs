@@ -27,13 +27,13 @@ use bevy_window::{PrimaryWindow, Window};
 
 use crate::{
     entity_tree::{InspectorUi, TreeReveal},
-    overlay::{InspectorPanel, OverlayDock},
+    overlay::{InspectorPanels, OverlayDock},
     world_tabs::{InspectorPage, InspectorPageBody, InspectorPageTab},
     InspectableEntity, InspectorMode, InspectorSelection, InspectorSource, InspectorSources,
 };
 
 #[derive(SystemParam)]
-pub(crate) struct InspectorPanels<'w, 's> {
+pub(crate) struct InspectorUiNodes<'w, 's> {
     inspector_ui: Query<'w, 's, Entity, With<InspectorUi>>,
     pickables: Query<'w, 's, &'static Pickable>,
     children: Query<'w, 's, &'static Children>,
@@ -52,7 +52,7 @@ pub(crate) struct InspectorPanels<'w, 's> {
     primary_window: Query<'w, 's, Entity, With<PrimaryWindow>>,
 }
 
-impl InspectorPanels<'_, '_> {
+impl InspectorUiNodes<'_, '_> {
     fn contains(&self, entity: Entity) -> bool {
         core::iter::once(entity)
             .chain(self.parents.iter_ancestors(entity))
@@ -178,7 +178,7 @@ pub(crate) struct EntitiesPage<'w, 's> {
 impl EntitiesPage<'_, '_> {
     fn show(&mut self) {
         for content in &self.contents {
-            if content.panel.as_str() != InspectorPanel::Entities.key() {
+            if content.panel.as_str() != InspectorPanels::ENTITIES {
                 continue;
             }
             let Ok(tree) = self.docks.get(content.dock) else {
@@ -219,7 +219,7 @@ impl EntitiesPage<'_, '_> {
 
 #[derive(SystemParam)]
 pub(crate) struct PickTargets<'w, 's> {
-    panels: InspectorPanels<'w, 's>,
+    ui_nodes: InspectorUiNodes<'w, 's>,
     windows: Query<'w, 's, (), With<Window>>,
     pickables: Query<'w, 's, &'static Pickable>,
 }
@@ -319,7 +319,7 @@ pub(crate) enum Pick {
 
 impl PickTargets<'_, '_> {
     fn topmost(&self, hits: &[(f32, f32, Entity)], location: &Location) -> Option<Pick> {
-        if self.panels.under(location) {
+        if self.ui_nodes.under(location) {
             return Some(Pick::Blocked);
         }
         for (.., entity) in hits {
@@ -327,7 +327,7 @@ impl PickTargets<'_, '_> {
                 continue;
             }
             let pickable = self.pickables.get(*entity).copied().unwrap_or_default();
-            if self.panels.contains(*entity) {
+            if self.ui_nodes.contains(*entity) {
                 if pickable.is_hoverable || pickable.should_block_lower {
                     return Some(Pick::Blocked);
                 }
@@ -420,7 +420,7 @@ pub(crate) fn pick_for_inspector(
     if let Some(map) = hover_map.as_mut() {
         for hits in map.0.values_mut() {
             hits.retain(|entity, _| {
-                let keep = targets.panels.contains(*entity);
+                let keep = targets.ui_nodes.contains(*entity);
                 if !keep {
                     // `update_interactions` clears interactions from `PreviousHoverMap`, which
                     // this prunes as well, so the app's own hover state is cleared here.
@@ -439,18 +439,18 @@ pub(crate) fn pick_for_inspector(
             }
             primary
                 .pressing
-                .retain(|entity, _| targets.panels.contains(*entity));
+                .retain(|entity, _| targets.ui_nodes.contains(*entity));
             primary
                 .dragging
-                .retain(|entity, _| targets.panels.contains(*entity));
+                .retain(|entity, _| targets.ui_nodes.contains(*entity));
             primary
                 .dragging_over
-                .retain(|entity, _| targets.panels.contains(*entity));
+                .retain(|entity, _| targets.ui_nodes.contains(*entity));
         }
     }
     if let Some(map) = previous_hover_map.as_mut() {
         for hits in map.0.values_mut() {
-            hits.retain(|entity, _| targets.panels.contains(*entity));
+            hits.retain(|entity, _| targets.ui_nodes.contains(*entity));
         }
     }
     for hits in hits.values_mut() {
@@ -1026,7 +1026,9 @@ mod tests {
             };
             app.world_mut()
                 .run_system_once_with(
-                    |In(location): In<Location>, panels: InspectorPanels| panels.under(&location),
+                    |In(location): In<Location>, ui_nodes: InspectorUiNodes| {
+                        ui_nodes.under(&location)
+                    },
                     location,
                 )
                 .unwrap()
