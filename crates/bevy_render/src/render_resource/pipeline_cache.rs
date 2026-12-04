@@ -24,7 +24,7 @@ use bevy_shader::{
 };
 use bevy_tasks::Task;
 use bevy_utils::default;
-use core::{future::Future, mem};
+use core::{future::Future, mem, pin::Pin};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use wgpu::{PipelineCompilationOptions, VertexBufferLayout as RawVertexBufferLayout};
 
@@ -239,8 +239,10 @@ impl Drop for PipelineCache {
     }
 }
 
-/// Lets a dropped [`PipelineCache`] wait for running pipeline compilations without waiting for
-/// queued ones, which then never start.
+type CompileTask = Pin<Box<dyn Future<Output = Result<Pipeline, ShaderCacheError>> + Send>>;
+
+/// Lets a dropped [`PipelineCache`] wait for running pipeline compilations and drop queued ones
+/// itself, so no compilation work, nor the GPU resources it holds, is left to other threads.
 #[derive(Default)]
 struct CompileGate {
     state: Mutex<CompileGateState>,
@@ -249,8 +251,9 @@ struct CompileGate {
 
 #[derive(Default)]
 struct CompileGateState {
-    closed: bool,
     running: usize,
+    next_id: u64,
+    queued: HashMap<u64, CompileTask>,
 }
 
 impl CompileGate {
@@ -258,33 +261,61 @@ impl CompileGate {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Runs `task` unless the gate is closed. [`Self::close`] waits for it to finish.
-    async fn run(
-        self: Arc<Self>,
-        task: impl Future<Output = Result<Pipeline, ShaderCacheError>>,
-    ) -> Result<Pipeline, ShaderCacheError> {
-        {
+    /// Holds `task` until the returned future starts it. [`Self::close`] waits for it to finish
+    /// if it's running, or drops it if it hasn't started.
+    fn queue(
+        self: &Arc<Self>,
+        task: impl Future<Output = Result<Pipeline, ShaderCacheError>> + Send + 'static,
+    ) -> impl Future<Output = Result<Pipeline, ShaderCacheError>> + Send + 'static {
+        let queued = {
             let mut state = self.state();
-            if state.closed {
-                // The cache is being dropped, so this is never read.
-                return Err(ShaderCacheError::CreateShaderModule(
-                    "pipeline cache was dropped".into(),
-                ));
+            let id = state.next_id;
+            state.next_id += 1;
+            state.queued.insert(id, Box::pin(task));
+            QueuedCompile {
+                gate: self.clone(),
+                id,
             }
-            state.running += 1;
+        };
+        async move {
+            let task = {
+                let mut state = queued.gate.state();
+                let Some(task) = state.queued.remove(&queued.id) else {
+                    // The cache is being dropped, so this is never read.
+                    return Err(ShaderCacheError::CreateShaderModule(
+                        "pipeline cache was dropped".into(),
+                    ));
+                };
+                state.running += 1;
+                task
+            };
+            let _running = CompileGuard(&queued.gate);
+            task.await
         }
-        let _running = CompileGuard(&self);
-        task.await
     }
 
-    /// Stops new compilations from starting and waits for running ones to finish.
+    /// Drops queued compilations, which keeps them from starting, and waits for running ones to
+    /// finish.
     fn close(&self) {
-        let mut state = self.state();
-        state.closed = true;
+        let queued = mem::take(&mut self.state().queued);
+        drop(queued);
         let _state = self
             .idle
-            .wait_while(state, |state| state.running > 0)
+            .wait_while(self.state(), |state| state.running > 0)
             .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// Removes a compilation from the gate if it's dropped before starting.
+struct QueuedCompile {
+    gate: Arc<CompileGate>,
+    id: u64,
+}
+
+impl Drop for QueuedCompile {
+    fn drop(&mut self) {
+        let task = self.gate.state().queued.remove(&self.id);
+        drop(task);
     }
 }
 
@@ -1137,7 +1168,7 @@ fn create_pipeline_task(
     sync: bool,
     gate: &Arc<CompileGate>,
 ) -> CachedPipelineState {
-    let task = gate.clone().run(task);
+    let task = gate.queue(task);
     if !sync {
         return CachedPipelineState::Creating(bevy_tasks::AsyncComputeTaskPool::get().spawn(task));
     }
@@ -1158,8 +1189,62 @@ fn create_pipeline_task(
     _sync: bool,
     gate: &Arc<CompileGate>,
 ) -> CachedPipelineState {
-    match bevy_tasks::block_on(gate.clone().run(task)) {
+    match bevy_tasks::block_on(gate.queue(task)) {
         Ok(pipeline) => CachedPipelineState::Ok(pipeline),
         Err(err) => CachedPipelineState::Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
+    use std::{sync::mpsc, thread};
+
+    struct SetOnDrop(Arc<AtomicBool>);
+
+    impl Drop for SetOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn close_waits_for_running_compiles_and_drops_queued_ones() {
+        let gate = Arc::<CompileGate>::default();
+
+        let (started_sender, started) = mpsc::channel();
+        let running_finished = Arc::new(AtomicBool::new(false));
+        let running = gate.queue({
+            let running_finished = running_finished.clone();
+            async move {
+                started_sender.send(()).unwrap();
+                thread::sleep(Duration::from_millis(100));
+                running_finished.store(true, Ordering::SeqCst);
+                Err(ShaderCacheError::ShaderImportNotYetAvailable)
+            }
+        });
+
+        let queued_dropped = Arc::new(AtomicBool::new(false));
+        let queued = gate.queue({
+            let set_on_drop = SetOnDrop(queued_dropped.clone());
+            async move {
+                let _set_on_drop = set_on_drop;
+                Err(ShaderCacheError::ShaderImportNotYetAvailable)
+            }
+        });
+
+        let worker = thread::spawn(move || bevy_tasks::block_on(running));
+        started.recv().unwrap();
+        gate.close();
+
+        assert!(running_finished.load(Ordering::SeqCst));
+        // Dropped by `close`, not left to whichever thread drops `queued`.
+        assert!(queued_dropped.load(Ordering::SeqCst));
+        drop(queued);
+        assert!(worker.join().unwrap().is_err());
     }
 }
