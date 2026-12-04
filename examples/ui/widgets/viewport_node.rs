@@ -71,7 +71,10 @@ fn test(
                 ..default()
             },
             BorderColor::all(Color::WHITE),
-            ViewportNode::new(camera),
+            ViewportNode {
+                camera: Some(camera),
+                visual_box: VisualBox::PaddingBox,
+            },
         ))
         .observe(on_drag_viewport);
 }
