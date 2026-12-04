@@ -351,7 +351,7 @@ impl Type {
     /// Constructs a new value of this enum from the desired variant index and its reflected fields.
     ///
     /// The variant index is in the order of [`Enum::variants`]. `func` is called exactly once for
-    /// each field in the variant, in declaration order.
+    /// each reflected field in the variant, in declaration order.
     /// [Ignored fields](crate::kind::Variant::ignored_fields) are initialized with their default.
     ///
     /// Returns [`None`] if this type is not a [`Kind::Enum`], `func` returns [`None`] or a value
@@ -380,11 +380,12 @@ impl Type {
         });
 
         // SAFETY:
-        // 1) We've checked about that this variant has an `init` implementation.
+        // 1) We've checked that this variant has an `init` implementation.
         // 2) We own `ptr` and it is not currently borrowed. `alloc` allocates the appropriate
         //    layout for this type.
         // 3) The function only returns true in the case where it writes an initialized value into
-        //    `field_ptr`, and we check that the type
+        //    `field_ptr`, and we check that the type of the value matches the field type (so the
+        //    value we write is valid for the field type).
         let initialized = unsafe {
             variant.initialize_variant_raw(ptr, |field_index, field_ptr| {
                 let field = &variant.fields[field_index];

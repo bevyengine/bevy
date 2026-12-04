@@ -405,10 +405,9 @@ pub unsafe fn create_enum_field_value_from_init<T>(
 
 /// Initializes the variant of an enum from its fields.
 ///
-/// We will assume the names of the arguments are `func` and `dst`. `func` is called with the index
-/// of each reflected field of the variant (in [`Variant::fields`]), in declaration order. `func`
-/// must return whether it initialized the passed-in pointer. If `func` returns `false`, the
-/// initialization bails out and won't call `func` again.
+/// `func` is called with the index of each reflected field of the variant (in [`Variant::fields`]),
+/// in declaration order. `func` must return whether it initialized the passed-in pointer. If `func`
+/// returns `false`, the initialization bails out and won't call `func` again.
 ///
 /// The value in `dst` is overwritten and **will not** be dropped. Ignored fields are initialized
 /// with their default.
@@ -422,4 +421,4 @@ pub unsafe fn create_enum_field_value_from_init<T>(
 ///    valid value for the field at the provided index in the variant. `func` may not read/drop the
 ///    previous value (as the pointer may point to an uninitialized or overwritten location).
 pub type InitializeEnumVariantFn =
-    unsafe fn(&mut dyn FnMut(usize, NonNull<u8>) -> bool, NonNull<u8>) -> bool;
+    unsafe fn(func: &mut dyn FnMut(usize, NonNull<u8>) -> bool, dst: NonNull<u8>) -> bool;
