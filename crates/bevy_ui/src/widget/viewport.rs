@@ -135,12 +135,19 @@ pub fn viewport_picking(
             continue;
         };
 
-        // Create a `Rect` in *physical* coordinates centered at the node's GlobalTransform
-        let node_rect =
-            Rect::from_center_size(global_transform.translation.trunc(), computed_node.size());
+        let visual_box = match viewport.visual_box {
+            VisualBox::ContentBox => computed_node.content_box(),
+            VisualBox::PaddingBox => computed_node.padding_box(),
+            VisualBox::BorderBox => computed_node.border_box(),
+        };
+        // Create a `Rect` in *physical* coordinates relative to the node's GlobalTransform
+        let node_rect = Rect {
+            min: global_transform.translation.trunc() + visual_box.min,
+            max: global_transform.translation.trunc() + visual_box.max,
+        };
         // Location::position uses *logical* coordinates
         let top_left = node_rect.min * computed_node.inverse_scale_factor();
-        let logical_size = computed_node.size() * computed_node.inverse_scale_factor();
+        let logical_size = visual_box.size() * computed_node.inverse_scale_factor();
 
         let Some(target) = render_target.as_image() else {
             continue;
@@ -185,7 +192,12 @@ pub fn update_viewport_render_target_size(
             viewport.camera = None;
             continue;
         };
-        let size = computed_node.size();
+        let size = match viewport.visual_box {
+            VisualBox::ContentBox => computed_node.content_box(),
+            VisualBox::PaddingBox => computed_node.padding_box(),
+            VisualBox::BorderBox => computed_node.border_box(),
+        }
+        .size();
 
         let Some(image_handle) = render_target.as_image() else {
             continue;
