@@ -222,6 +222,10 @@ pub async fn initialize_renderer(
                 force_shader_model: ForceShaderModelToken::default(),
                 agility_sdk: None,
             },
+            vulkan: wgpu::VulkanBackendOptions {
+                swapchain_kind: Default::default(),
+                agility_sdk: None,
+            },
             noop: wgpu::NoopBackendOptions {
                 enable: false,
                 ..Default::default()
@@ -353,6 +357,7 @@ pub async fn initialize_renderer(
         label: options.device_label.as_ref().map(AsRef::as_ref),
         required_features: features,
         required_limits: limits,
+        default_queue: wgpu::QueueDescriptor { label: None },
         // SAFETY: TODO, see https://github.com/bevyengine/bevy/issues/22082
         experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
         memory_hints: options.memory_hints.clone(),

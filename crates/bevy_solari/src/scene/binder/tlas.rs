@@ -506,7 +506,7 @@ fn build_tlas_through_wgpu_core(
             let Some(blas) = blas_manager.get(&blas_key) else {
                 continue;
             };
-            tlas[slot as usize] = Some(TlasInstance::new(blas, transform, slot, 0xFF));
+            tlas[slot as usize] = Some(TlasInstance::new(blas, transform, slot, 0xFF, 0));
         }
     }
 

@@ -16,7 +16,7 @@ bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev" }
 bevy_utils = { path = "../bevy_utils", version = "0.20.0-dev" }
 
 # other
-wgpu-types = { version = "30", default-features = false }
+wgpu-types = { version = "30", git = "https://github.com/gfx-rs/wgpu.git", rev = "bfa9aff16046e7e248e58129369d4bffeeb33d8d", default-features = false }
 serde = { version = "1", features = ["derive"] }
 thiserror = { version = "2", default-features = false }
 wesl = { version = "0.6.0", features = ["naga-ext"] }

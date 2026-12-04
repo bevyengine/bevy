@@ -59,7 +59,7 @@ bevy_asset = { path = "../bevy_asset", version = "0.20.0-dev", optional = true }
 ## used by custom_cursor
 bevy_image = { path = "../bevy_image", version = "0.20.0-dev", optional = true }
 ## used by custom_cursor
-wgpu-types = { version = "30", optional = true }
+wgpu-types = { version = "30", git = "https://github.com/gfx-rs/wgpu.git", rev = "bfa9aff16046e7e248e58129369d4bffeeb33d8d", optional = true }
 ## used by custom_cursor
 bytemuck = { version = "1.5", optional = true }
 

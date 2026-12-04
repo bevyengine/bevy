@@ -19,7 +19,7 @@ serde = { version = "1.0", features = [
 ], default-features = false, optional = true }
 thiserror = { version = "2", default-features = false }
 derive_more = { version = "2", default-features = false, features = ["from"] }
-wgpu-types = { version = "30", default-features = false, optional = true }
+wgpu-types = { version = "30", git = "https://github.com/gfx-rs/wgpu.git", rev = "bfa9aff16046e7e248e58129369d4bffeeb33d8d", default-features = false, optional = true }
 encase = { version = "0.13", default-features = false, optional = true }
 
 [features]

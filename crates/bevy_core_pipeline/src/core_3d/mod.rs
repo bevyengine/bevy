@@ -713,6 +713,7 @@ pub fn prepare_core_3d_depth_textures(
                     format: CORE_3D_DEPTH_FORMAT,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 };
 
                 texture_cache.get(&render_device, descriptor)
@@ -843,6 +844,7 @@ pub fn prepare_prepass_textures(
                             | TextureUsages::RENDER_ATTACHMENT
                             | TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     };
                     texture_cache.get(&render_device, descriptor)
                 })
@@ -864,6 +866,7 @@ pub fn prepare_prepass_textures(
                             | TextureUsages::RENDER_ATTACHMENT
                             | TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     };
                     texture_cache.get(&render_device, descriptor)
                 })
@@ -886,6 +889,7 @@ pub fn prepare_prepass_textures(
                             usage: TextureUsages::RENDER_ATTACHMENT
                                 | TextureUsages::TEXTURE_BINDING,
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         },
                     )
                 })
@@ -913,6 +917,7 @@ pub fn prepare_prepass_textures(
                                 TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING
                             },
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         },
                     )
                 })
@@ -935,6 +940,7 @@ pub fn prepare_prepass_textures(
                             usage: TextureUsages::RENDER_ATTACHMENT
                                 | TextureUsages::TEXTURE_BINDING,
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         },
                     )
                 })
@@ -957,6 +963,7 @@ pub fn prepare_prepass_textures(
                             usage: TextureUsages::RENDER_ATTACHMENT
                                 | TextureUsages::TEXTURE_BINDING,
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         },
                     )
                 })
@@ -979,6 +986,7 @@ pub fn prepare_prepass_textures(
                             usage: TextureUsages::RENDER_ATTACHMENT
                                 | TextureUsages::TEXTURE_BINDING,
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         },
                     )
                 })

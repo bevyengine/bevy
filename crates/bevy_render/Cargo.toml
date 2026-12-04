@@ -88,14 +88,14 @@ image = { version = "0.25.2", default-features = false }
 # It is enabled for now to avoid having to do a significant overhaul of the renderer just for wasm.
 # When the 'atomics' feature is enabled `fragile-send-sync-non-atomic` does nothing
 # and Bevy instead wraps `wgpu` types to verify they are not used off their origin thread.
-wgpu = { version = "30", default-features = false, features = [
+wgpu = { version = "30", git = "https://github.com/gfx-rs/wgpu.git", rev = "bfa9aff16046e7e248e58129369d4bffeeb33d8d", default-features = false, features = [
   "wgsl",
   "dx12",
   "metal",
   "vulkan",
   "fragile-send-sync-non-atomic-wasm",
 ] }
-wgpu-types = { version = "30", default-features = false }
+wgpu-types = { version = "30", git = "https://github.com/gfx-rs/wgpu.git", rev = "bfa9aff16046e7e248e58129369d4bffeeb33d8d", default-features = false }
 bytemuck = { version = "1.5", features = ["derive", "must_cast"] }
 thiserror = { version = "2", default-features = false }
 derive_more = { version = "2", default-features = false, features = ["from"] }
@@ -125,7 +125,9 @@ static_assertions = "1"
 proptest = "1"
 proptest-derive = "0.8"
 # noop backend used for tests via test_utils.rs
-wgpu = { version = "30", default-features = false, features = ["noop"] }
+wgpu = { version = "30", git = "https://github.com/gfx-rs/wgpu.git", rev = "bfa9aff16046e7e248e58129369d4bffeeb33d8d", default-features = false, features = [
+  "noop",
+] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 spin_sleep = "1.3"
