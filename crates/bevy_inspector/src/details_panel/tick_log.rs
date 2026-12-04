@@ -96,16 +96,16 @@ impl fmt::Display for TickAge {
             TickAge::ThisFrame => f.write_str("this frame"),
             TickAge::Frames(1) => f.write_str("1 frame ago"),
             TickAge::Frames(frames) => write!(f, "{frames} frames ago"),
-            TickAge::Ago(age) => write!(f, "{} ago", ShortDuration(age)),
-            TickAge::Over(age) => write!(f, "over {} ago", ShortDuration(age)),
+            TickAge::Ago(age) => write!(f, "{} ago", AgeDuration(age)),
+            TickAge::Over(age) => write!(f, "over {} ago", AgeDuration(age)),
         }
     }
 }
 
-/// A duration written as "840ms", "3.4s", "42s", "2m 14s" or "3h 5m".
-struct ShortDuration(Duration);
+/// An age written as "840ms", "3.4s", "42s", "2m 14s" or "3h 5m".
+struct AgeDuration(Duration);
 
-impl fmt::Display for ShortDuration {
+impl fmt::Display for AgeDuration {
     /// Writes the duration in milliseconds below a second, in tenths of a second below ten
     /// seconds, and in its two largest units above that.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -177,19 +177,21 @@ impl TickLog {
     /// A tick older than every sample happened at app start while the first sample recorded is
     /// still held, and reads as at least the oldest age once that sample is gone.
     pub(crate) fn age(&self, tick: Tick, now: Tick, elapsed: Duration) -> Option<TickAge> {
-        let after_now =
+        let out_of_range =
             |sample: &Sample| now.get().wrapping_sub(sample.tick.get()) > MAX_CHANGE_AGE;
-        let skipped = self.levels[0].newest_first().take_while(after_now).count();
-        let per_frame = self.levels[0].len - skipped;
+        let per_frame = self.levels[0]
+            .newest_first()
+            .filter(|sample| !out_of_range(sample))
+            .count();
         let mut newer: Option<Sample> = None;
         for (frames, older) in self
             .newest_first()
-            .filter(|sample| !after_now(sample))
+            .filter(|sample| !out_of_range(sample))
             .enumerate()
         {
             if tick == older.tick || tick.is_newer_than(older.tick, now) {
                 return Some(match (frames, newer) {
-                    (0, _) => TickAge::ThisFrame,
+                    (0, _) if per_frame > 0 => TickAge::ThisFrame,
                     (frames, _) if frames < per_frame => TickAge::Frames(frames),
                     (_, Some(newer)) if tick != older.tick => {
                         TickAge::Ago(elapsed.saturating_sub(interpolate(older, newer, tick)))

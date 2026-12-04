@@ -159,7 +159,7 @@ pub(super) fn show_ticks(
     };
     let (header, row) = (group.header, group.ticks);
     let previous = core::mem::replace(&mut group.marked, marked.clone());
-    if let Some(ticks) = component.ticks {
+    if let (Some(ticks), Some(row)) = (component.ticks, row) {
         let text = ticks_text(world, ticks);
         set_text(world, row, text);
     }

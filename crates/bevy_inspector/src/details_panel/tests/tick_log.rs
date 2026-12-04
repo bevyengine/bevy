@@ -220,3 +220,20 @@ fn samples_recorded_after_now_are_left_out() {
         Some(TickAge::Frames(2))
     );
 }
+
+#[test]
+fn a_coarser_sample_is_not_this_frame_when_every_per_frame_sample_is_after_now() {
+    let mut log = TickLog::default();
+    let frames = record(&mut log, 0, LEVEL_LEN as u32 + 8, |_| 10);
+    let read = frames[7];
+    let newest_coarser = frames[6];
+
+    assert_eq!(
+        age(&log, newest_coarser.tick, read),
+        Some(TickAge::Ago(read.elapsed - newest_coarser.elapsed))
+    );
+    assert!(matches!(
+        age(&log, newest_coarser.tick - 5, read),
+        Some(TickAge::Ago(_))
+    ));
+}

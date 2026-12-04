@@ -726,7 +726,7 @@ pub(super) fn apply_value(world: &mut World, widget: &FieldWidget, value: &Field
                 }
             }
         }
-        FieldValue::Label(text) => set_text(world, Some(widget.entity), text.clone()),
+        FieldValue::Label(text) => set_text(world, widget.entity, text.clone()),
     }
 }
 
@@ -741,8 +741,8 @@ pub(super) fn replace_text(world: &mut World, entity: Option<Entity>, text: &str
 }
 
 /// Replaces the [`Text`] of `entity` with `value`, unless it already shows `value`.
-pub(super) fn set_text(world: &mut World, entity: Option<Entity>, value: String) {
-    let Some(mut text) = entity.and_then(|entity| world.get_mut::<Text>(entity)) else {
+pub(super) fn set_text(world: &mut World, entity: Entity, value: String) {
+    let Some(mut text) = world.get_mut::<Text>(entity) else {
         return;
     };
     if text.0 == value {
