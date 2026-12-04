@@ -45,6 +45,11 @@ fn main() {
         (buttons::setup, buttons::scene.spawn()),
     )
     .add_systems(OnExit(Scene::Buttons), buttons::teardown)
+    .add_systems(
+        OnEnter(Scene::Sliders),
+        (sliders::setup, sliders::scene.spawn()),
+    )
+    .add_systems(OnExit(Scene::Sliders), sliders::teardown)
     // Picking updates `Hovered` in `PickingSystems::Hover`, and feathers restyles widgets in
     // `PickingSystems::Last`, so overriding it in between makes the override visible.
     .add_systems(PreUpdate, force_hovered.in_set(PickingSystems::PostHover))
@@ -65,10 +70,12 @@ fn main() {
 enum Scene {
     #[default]
     Buttons,
+    /// Inputs & Value Entry
+    Sliders,
 }
 
 impl Scene {
-    const ALL_ORDERED: &'static [Scene] = &[Scene::Buttons];
+    const ALL_ORDERED: &'static [Scene] = &[Scene::Buttons, Scene::Sliders];
 }
 
 impl std::str::FromStr for Scene {
@@ -276,6 +283,160 @@ mod buttons {
             }
             Node { width: {BUTTON_WIDTH} }
             AutoFocus
+        }
+    }
+}
+
+/// Regression test for [`FeathersSlider`]
+mod sliders {
+    use bevy::{
+        feathers::{controls::FeathersSlider, display::label, theme::ThemeBackgroundColor, tokens},
+        input_focus::{AutoFocus, InputFocusVisible},
+        prelude::*,
+        ui::{InteractionDisabled, Pressed},
+        ui_widgets::{SliderPrecision, SliderValue},
+    };
+
+    use super::ForceHovered;
+
+    const LABEL_WIDTH: Val = Val::Px(100.0);
+    const SLIDER_WIDTH: Val = Val::Px(220.0);
+
+    pub fn setup(mut focus_visible: ResMut<InputFocusVisible>) {
+        // Needed so that the `AutoFocus` slider displays its focus ring.
+        focus_visible.0 = true;
+    }
+
+    pub fn teardown(mut focus_visible: ResMut<InputFocusVisible>) {
+        focus_visible.0 = false;
+    }
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::Sliders})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::Sliders})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                @interaction_states()
+                --
+                @values_and_precision()
+                --
+                @focus_ring()
+            ]
+        }
+    }
+
+    /// Every interaction state at 50% fill so both bar and track colors are visible.
+    fn interaction_states() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @labeled_row("Default", bsn! {
+                    @FeathersSlider { @max: 100.0 }
+                    Node { width: {SLIDER_WIDTH}, flex_grow: 0.0 }
+                    SliderValue(50.0)
+                })
+                --
+                @labeled_row("Hovered", bsn! {
+                    @FeathersSlider { @max: 100.0 }
+                    Node { width: {SLIDER_WIDTH}, flex_grow: 0.0 }
+                    SliderValue(50.0)
+                    ForceHovered
+                })
+                --
+                @labeled_row("Pressed", bsn! {
+                    @FeathersSlider { @max: 100.0 }
+                    Node { width: {SLIDER_WIDTH}, flex_grow: 0.0 }
+                    SliderValue(50.0)
+                    Pressed
+                })
+                --
+                @labeled_row("Disabled", bsn! {
+                    @FeathersSlider { @max: 100.0 }
+                    Node { width: {SLIDER_WIDTH}, flex_grow: 0.0 }
+                    SliderValue(50.0)
+                    InteractionDisabled
+                })
+            ]
+        }
+    }
+
+    /// Fill extremes, decimal precision, and negative ranges.
+    fn values_and_precision() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @labeled_row("Min", bsn! {
+                    @FeathersSlider { @max: 100.0 }
+                    Node { width: {SLIDER_WIDTH}, flex_grow: 0.0 }
+                    SliderValue(0.0)
+                })
+                --
+                @labeled_row("Precision", bsn! {
+                    @FeathersSlider { @max: 1.0 }
+                    Node { width: {SLIDER_WIDTH}, flex_grow: 0.0 }
+                    SliderValue(0.5)
+                    SliderPrecision(2)
+                })
+                --
+                @labeled_row("Negative", bsn! {
+                    @FeathersSlider { @min: -100.0, @max: 100.0 }
+                    Node { width: {SLIDER_WIDTH}, flex_grow: 0.0 }
+                    SliderValue(-25.0)
+                    SliderPrecision(1)
+                })
+                --
+                @labeled_row("Max", bsn! {
+                    @FeathersSlider { @max: 100.0 }
+                    Node { width: {SLIDER_WIDTH}, flex_grow: 0.0 }
+                    SliderValue(100.0)
+                })
+            ]
+        }
+    }
+
+    /// A slider displaying its focus ring.
+    fn focus_ring() -> impl Scene {
+        bsn! {
+            @labeled_row("Focused", bsn! {
+                @FeathersSlider { @max: 100.0 }
+                Node { width: {SLIDER_WIDTH}, flex_grow: 0.0 }
+                SliderValue(50.0)
+                AutoFocus
+            })
+        }
+    }
+
+    /// A row with a fixed-width label and a slider widget.
+    fn labeled_row(name: &'static str, slider: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {slider}
+            ]
         }
     }
 }
