@@ -1,7 +1,7 @@
 ---
 title: Tooltips
 authors: ["@jbuehler23"]
-pull_requests: []
+pull_requests: [26788]
 ---
 
 `bevy_ui_widgets` now decides when tooltips show and hide.
