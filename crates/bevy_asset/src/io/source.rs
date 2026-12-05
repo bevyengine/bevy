@@ -16,7 +16,7 @@ use tracing::warn;
 
 use super::{ErasedAssetReader, ErasedAssetWriter};
 
-pub const DEFAULT_ASSET_SOURCE_NAME: &'static str = "default";
+pub const DEFAULT_ASSET_SOURCE_NAME: &str = "default";
 
 /// Metadata about an "asset source", such as how to construct the [`AssetReader`](crate::io::AssetReader) and [`AssetWriter`](crate::io::AssetWriter) for the source,
 /// and whether or not the source is processed.
@@ -506,7 +506,7 @@ impl AssetSources {
 
     /// Iterates over the [`AssetSourceId`] of every [`AssetSource`] in the collection (including the default source).
     pub fn ids(&self) -> impl Iterator<Item = CowArc<'static, str>> + '_ {
-        self.0.keys().map(|k| k.clone())
+        self.0.keys().cloned()
     }
 
     /// This will cause processed [`AssetReader`](crate::io::AssetReader) futures (such as [`AssetReader::read`](crate::io::AssetReader::read)) to wait until

@@ -2371,7 +2371,7 @@ impl core::fmt::Debug for AssetServer {
 /// source for a given [`AssetPath`].
 const UNTYPED_SOURCE_SUFFIX: &str = "--untyped";
 /// The concatenation of the default source with the untyped source suffix.
-const DEFAULT_UNTYPED_SOURCE_NAME: &'static str = "default--untyped";
+const DEFAULT_UNTYPED_SOURCE_NAME: &str = "default--untyped";
 
 /// An error when attempting to wait asynchronously for an [`Asset`] to load.
 #[derive(Error, Debug, Clone)]

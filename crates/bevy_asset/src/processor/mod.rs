@@ -197,7 +197,7 @@ impl AssetProcessor {
 
     /// Retrieves the [`AssetSource`] for this processor
     #[inline]
-    pub fn get_source<'a>(&self, name: &str) -> Result<&AssetSource, MissingAssetSourceError> {
+    pub fn get_source(&self, name: &str) -> Result<&AssetSource, MissingAssetSourceError> {
         self.data.sources.get(name)
     }
 
