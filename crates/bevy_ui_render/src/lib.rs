@@ -1603,8 +1603,13 @@ pub fn extract_viewport_nodes(
         let Some(stack_index) = stack_index.get() else {
             continue;
         };
+        let visual_box = match viewport_node.visual_box {
+            VisualBox::ContentBox => uinode.content_box(),
+            VisualBox::PaddingBox => uinode.padding_box(),
+            VisualBox::BorderBox => uinode.border_box(),
+        };
         // Skip invisible images
-        if !inherited_visibility.get() || uinode.is_empty() {
+        if !inherited_visibility.get() || visual_box.is_empty() {
             continue;
         }
 
@@ -1634,18 +1639,27 @@ pub fn extract_viewport_nodes(
                     z_order: stack_index as f32 + stack_z_offsets::IMAGE,
                     clip: clip.cloned(),
                     image: image.id(),
-                    transform: transform.into(),
+                    transform: Affine2::from(*transform)
+                        * Affine2::from_translation(visual_box.center()),
                     item: ExtractedUiItem::Node {
                         color: LinearRgba::WHITE,
                         rect: Rect {
                             min: Vec2::ZERO,
-                            max: uinode.size,
+                            max: visual_box.size(),
                         },
                         atlas_scaling: None,
                         flip_x: false,
                         flip_y: false,
-                        border: uinode.border(),
-                        border_radius: uinode.border_radius(),
+                        border: BorderRect::ZERO,
+                        border_radius: shrink_border_radius(
+                            uinode.border_radius(),
+                            match viewport_node.visual_box {
+                                VisualBox::ContentBox => uinode.content_inset(),
+                                VisualBox::PaddingBox => uinode.border(),
+                                VisualBox::BorderBox => BorderRect::ZERO,
+                            },
+                            visual_box.size(),
+                        ),
                         node_type: NodeType::Rect,
                     },
                 },
