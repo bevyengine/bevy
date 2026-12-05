@@ -145,8 +145,9 @@ impl FontAtlas {
         if let Ok(glyph_index) = self.dynamic_texture_atlas_builder.add_texture(
             &mut self.texture_atlas,
             texture,
-            &mut atlas_texture,
+            atlas_texture.bypass_change_detection(),
         ) {
+            atlas_texture.into_inner();
             self.glyph_to_atlas_index.insert(
                 key,
                 GlyphAtlasLocation {
