@@ -663,10 +663,10 @@ mod tests {
             r#"{
     "bevy_asset::common_loaders::ron::tests::ReflectedAssetWithHandles": (
         data: "hiya",
-        handle: Path("ref1.ron#Typed"),
+        handle: Path("default://ref1.ron#Typed"),
         untyped: (
             asset_type: "bevy_asset::common_loaders::ron::tests::ReflectedAsset",
-            reference: Path("ref2.ron#Typed"),
+            reference: Path("default://ref2.ron#Typed"),
         ),
     ),
 }"#
