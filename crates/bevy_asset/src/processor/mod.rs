@@ -46,8 +46,8 @@ pub use process::*;
 
 use crate::{
     io::{
-        AssetReaderError, AssetSource, AssetSourceBuilders, AssetSourceEvent, AssetSourceId,
-        AssetSources, AssetWriterError, ErasedAssetReader, MissingAssetSourceError,
+        AssetReaderError, AssetSource, AssetSourceBuilders, AssetSourceEvent, AssetSources,
+        AssetWriterError, ErasedAssetReader, MissingAssetSourceError,
     },
     meta::{
         get_asset_hash, get_full_asset_hash, AssetAction, AssetActionMinimal, AssetHash, AssetMeta,
@@ -197,11 +197,8 @@ impl AssetProcessor {
 
     /// Retrieves the [`AssetSource`] for this processor
     #[inline]
-    pub fn get_source<'a>(
-        &self,
-        id: impl Into<AssetSourceId<'a>>,
-    ) -> Result<&AssetSource, MissingAssetSourceError> {
-        self.data.sources.get(id.into())
+    pub fn get_source(&self, name: &str) -> Result<&AssetSource, MissingAssetSourceError> {
+        self.data.sources.get(name)
     }
 
     /// Retrieves all the [`AssetSource`]s for this processor.
@@ -294,7 +291,7 @@ impl AssetProcessor {
     /// Sends start task events for all assets in all processed sources into `sender`.
     async fn queue_initial_processing_tasks(
         &self,
-        sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         for source in self.sources().iter_processed() {
             self.queue_processing_tasks_for_folder(source, PathBuf::from(""), sender)
@@ -307,19 +304,19 @@ impl AssetProcessor {
     /// response.
     fn spawn_source_change_event_listeners(
         &self,
-        sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         for source in self.data.sources.iter_processed() {
             let Some(receiver) = source.event_receiver().cloned() else {
                 continue;
             };
-            let source_id = source.id();
+            let source_id = source.name();
             let processor = self.clone();
             let sender = sender.clone();
             IoTaskPool::get()
                 .spawn(async move {
                     while let Ok(event) = receiver.recv().await {
-                        let Ok(source) = processor.get_source(source_id.clone()) else {
+                        let Ok(source) = processor.get_source(&source_id) else {
                             return;
                         };
                         processor
@@ -339,8 +336,8 @@ impl AssetProcessor {
     /// the initial tasks are processed.
     async fn execute_processing_tasks(
         &self,
-        new_task_sender: async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
-        new_task_receiver: async_channel::Receiver<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
+        new_task_receiver: async_channel::Receiver<(CowArc<'static, str>, PathBuf)>,
     ) {
         // Convert the Sender into a WeakSender so that once all task producers terminate (and drop
         // their sender), this task doesn't keep itself alive. We still however need a way to get
@@ -361,7 +358,7 @@ impl AssetProcessor {
                 .await;
         }
         enum ProcessorTaskEvent {
-            Start(AssetSourceId<'static>, PathBuf),
+            Start(CowArc<'static, str>, PathBuf),
             Finished,
         }
         let (task_finished_sender, task_finished_receiver) = async_channel::unbounded::<()>();
@@ -396,7 +393,7 @@ impl AssetProcessor {
                     pending_tasks += 1;
                     IoTaskPool::get()
                         .spawn(async move {
-                            let Ok(source) = processor.get_source(source_id) else {
+                            let Ok(source) = processor.get_source(&source_id) else {
                                 return;
                             };
                             processor.process_asset(source, path, new_task_sender).await;
@@ -489,7 +486,7 @@ impl AssetProcessor {
         &self,
         source: &AssetSource,
         event: AssetSourceEvent,
-        new_task_sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         trace!("{event:?}");
         match event {
@@ -497,7 +494,7 @@ impl AssetProcessor {
             | AssetSourceEvent::AddedMeta(path)
             | AssetSourceEvent::ModifiedAsset(path)
             | AssetSourceEvent::ModifiedMeta(path) => {
-                let _ = new_task_sender.send((source.id(), path)).await;
+                let _ = new_task_sender.send((source.name(), path)).await;
             }
             AssetSourceEvent::RemovedAsset(path) => {
                 self.handle_removed_asset(source, path).await;
@@ -520,7 +517,7 @@ impl AssetProcessor {
                 // If there was a rename event, but the path hasn't changed, this asset might need reprocessing.
                 // Sometimes this event is returned when an asset is moved "back" into the asset folder
                 if old == new {
-                    let _ = new_task_sender.send((source.id(), new)).await;
+                    let _ = new_task_sender.send((source.name(), new)).await;
                 } else {
                     self.handle_renamed_asset(source, old, new, new_task_sender)
                         .await;
@@ -530,13 +527,13 @@ impl AssetProcessor {
                 // If there was a rename event, but the path hasn't changed, this asset meta might need reprocessing.
                 // Sometimes this event is returned when an asset meta is moved "back" into the asset folder
                 if old == new {
-                    let _ = new_task_sender.send((source.id(), new)).await;
+                    let _ = new_task_sender.send((source.name(), new)).await;
                 } else {
                     debug!("Meta renamed from {old:?} to {new:?}");
                     // Renaming meta should not assume that an asset has also been renamed. Check both old and new assets to see
                     // if they should be re-imported (and/or have new meta generated)
-                    let _ = new_task_sender.send((source.id(), old)).await;
-                    let _ = new_task_sender.send((source.id(), new)).await;
+                    let _ = new_task_sender.send((source.name(), old)).await;
+                    let _ = new_task_sender.send((source.name(), new)).await;
                 }
             }
             AssetSourceEvent::RenamedFolder { old, new } => {
@@ -573,14 +570,14 @@ impl AssetProcessor {
                                 error!(
                                     "Path '{}' was removed, but the destination reader could not determine if it \
                                     was a folder or a file due to the following error: {err}",
-                                    AssetPath::from_path(&path).with_source(source.id())
+                                    AssetPath::from_path(&path).with_source(source.name())
                                 );
                             }
                             AssetReaderError::HttpError(status) => {
                                 error!(
                                     "Path '{}' was removed, but the destination reader could not determine if it \
                                     was a folder or a file due to receiving an unexpected HTTP Status {status}",
-                                    AssetPath::from_path(&path).with_source(source.id())
+                                    AssetPath::from_path(&path).with_source(source.name())
                                 );
                             }
                         }
@@ -594,11 +591,11 @@ impl AssetProcessor {
         &self,
         source: &AssetSource,
         path: PathBuf,
-        new_task_sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         debug!(
             "Folder {} was added. Attempting to re-process",
-            AssetPath::from_path(&path).with_source(source.id())
+            AssetPath::from_path(&path).with_source(source.name())
         );
         self.queue_processing_tasks_for_folder(source, path, new_task_sender)
             .await
@@ -610,7 +607,7 @@ impl AssetProcessor {
         &self,
         source: &AssetSource,
         path: PathBuf,
-        new_task_sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         // If meta was removed, we might need to regenerate it.
         // Likewise, the user might be manually re-adding the asset.
@@ -618,9 +615,9 @@ impl AssetProcessor {
         // user-initiated action.
         debug!(
             "Meta for asset {} was removed. Attempting to re-process",
-            AssetPath::from_path(&path).with_source(source.id())
+            AssetPath::from_path(&path).with_source(source.name())
         );
-        let _ = new_task_sender.send((source.id(), path)).await;
+        let _ = new_task_sender.send((source.name(), path)).await;
     }
 
     /// Removes all processed assets stored at the given path (respecting transactionality), then removes the folder itself.
@@ -663,7 +660,7 @@ impl AssetProcessor {
                     // we can ignore NotFound because if the "final" file in a folder was removed
                     // then we automatically clean up this folder
                     if err.kind() != ErrorKind::NotFound {
-                        let asset_path = AssetPath::from_path(path).with_source(source.id());
+                        let asset_path = AssetPath::from_path(path).with_source(source.name());
                         error!("Failed to remove destination folder that no longer exists in {asset_path}: {err}");
                     }
                 }
@@ -674,7 +671,7 @@ impl AssetProcessor {
     /// Removes the processed version of an asset and associated in-memory metadata. This will block until all existing reads/writes to the
     /// asset have finished, thanks to the `file_transaction_lock`.
     async fn handle_removed_asset(&self, source: &AssetSource, path: PathBuf) {
-        let asset_path = AssetPath::from(path).with_source(source.id());
+        let asset_path = AssetPath::from(path).with_source(source.name());
         debug!("Removing processed {asset_path} because source was removed");
         let lock = {
             // Scope the infos lock so we don't hold up other processing for too long.
@@ -699,10 +696,10 @@ impl AssetProcessor {
         source: &AssetSource,
         old: PathBuf,
         new: PathBuf,
-        new_task_sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
-        let old = AssetPath::from(old).with_source(source.id());
-        let new = AssetPath::from(new).with_source(source.id());
+        let old = AssetPath::from(old).with_source(source.name());
+        let new = AssetPath::from(new).with_source(source.name());
         let processed_writer = source.processed_writer().unwrap();
         let result = {
             // Scope the infos lock so we don't hold up other processing for too long.
@@ -730,7 +727,7 @@ impl AssetProcessor {
         &self,
         source: &AssetSource,
         path: PathBuf,
-        new_task_sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) -> Result<(), AssetReaderError> {
         if source.reader().is_directory(&path).await? {
             let mut path_stream = source.reader().read_directory(&path).await?;
@@ -739,7 +736,7 @@ impl AssetProcessor {
                     .await?;
             }
         } else {
-            let _ = new_task_sender.send((source.id(), path)).await;
+            let _ = new_task_sender.send((source.name(), path)).await;
         }
         Ok(())
     }
@@ -913,11 +910,11 @@ impl AssetProcessor {
             }
 
             for path in unprocessed_paths {
-                asset_infos.get_or_insert(AssetPath::from(path).with_source(source.id()));
+                asset_infos.get_or_insert(AssetPath::from(path).with_source(source.name()));
             }
 
             for path in processed_paths {
-                let asset_path = AssetPath::from(path).with_source(source.id());
+                let asset_path = AssetPath::from(path).with_source(source.name());
                 let Some(info) = asset_infos.get_mut(&asset_path) else {
                     trace!("Removing processed data for non-existent asset {asset_path}");
                     self.remove_processed_asset_and_meta(source, asset_path.path())
@@ -1019,9 +1016,9 @@ impl AssetProcessor {
         &self,
         source: &AssetSource,
         path: PathBuf,
-        processor_task_event: async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        processor_task_event: async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
-        let asset_path = AssetPath::from(path).with_source(source.id());
+        let asset_path = AssetPath::from(path).with_source(source.name());
         let result = self.process_asset_internal(source, &asset_path).await;
         let mut infos = self.data.processing_state.asset_infos.write().await;
         infos
@@ -1625,7 +1622,7 @@ impl ProcessorAssetInfos {
         &mut self,
         asset_path: AssetPath<'static>,
         result: Result<ProcessResult, ProcessError>,
-        reprocess_sender: async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        reprocess_sender: async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         match result {
             Ok(ProcessResult::Processed(processed_info)) => {
@@ -1736,7 +1733,7 @@ impl ProcessorAssetInfos {
         &mut self,
         old: &AssetPath<'static>,
         new: &AssetPath<'static>,
-        new_task_sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) -> Option<(Arc<async_lock::RwLock<()>>, Arc<async_lock::RwLock<()>>)> {
         let mut info = self.infos.remove(old)?;
         if !info.dependents.is_empty() {
