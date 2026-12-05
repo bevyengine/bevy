@@ -174,11 +174,14 @@ fn fragment_main(varyings: Varyings) -> @location(0) vec4<f32> {
     let z_near = z_near_far.x;
     let z_far = z_near_far.y;
 
-    // Determine the AABB of the cluster this fragment represents.
+    // Determine the AABB of the cluster this fragment represents. Fragments
+    // past the far plane use the last Z slice, so extend that slice to cover
+    // the whole object.
     let cluster_position = vec3<u32>(vec2<u32>(floor(varyings.position.xy)), z_slice);
     let cluster_aabb = compute_aabb_for_cluster(
         z_near,
         z_far,
+        max(z_far, varyings.sphere_radius - varyings.sphere_position.z),
         tile_size,
         screen_size,
         view.view_from_clip,
@@ -254,9 +257,11 @@ fn sphere_intersects_aabb(
 }
 
 /// See `bevy_light::cluster::assign::compute_aabb_for_cluster`.
+/// The last Z slice ends at `last_slice_z_far` instead of `z_far`.
 fn compute_aabb_for_cluster(
     z_near: f32,
     z_far: f32,
+    last_slice_z_far: f32,
     tile_size: vec2<f32>,
     screen_size: vec2<f32>,
     view_from_clip: mat4x4<f32>,
@@ -265,6 +270,7 @@ fn compute_aabb_for_cluster(
     ijk_u: vec3<u32>
 ) -> Aabb {
     let ijk = vec3<f32>(ijk_u);
+    let is_last_slice = ijk_u.z == cluster_dimensions.z - 1u;
 
     // Calculate the minimum and maximum points in screen space
     let p_min = ijk.xy * tile_size;
@@ -282,7 +288,11 @@ fn compute_aabb_for_cluster(
 
         // calculate cluster depth using z_near and z_far
         p_min.z = -z_near + (z_near - z_far) * ijk.z / f32(cluster_dimensions.z);
-        p_max.z = -z_near + (z_near - z_far) * (ijk.z + 1.0) / f32(cluster_dimensions.z);
+        p_max.z = select(
+            -z_near + (z_near - z_far) * (ijk.z + 1.0) / f32(cluster_dimensions.z),
+            -last_slice_z_far,
+            is_last_slice
+        );
 
         cluster_min = min(p_min, p_max);
         cluster_max = max(p_min, p_max);
@@ -301,8 +311,8 @@ fn compute_aabb_for_cluster(
         // NOTE: This could be simplified to:
         // cluster_far = cluster_near * z_far_over_z_near;
         var cluster_far: f32;
-        if (cluster_dimensions.z == 1u) {
-            cluster_far = -z_far;
+        if (is_last_slice) {
+            cluster_far = -last_slice_z_far;
         } else {
             cluster_far = -z_near * pow(z_far_over_z_near, ijk.z / f32(cluster_dimensions.z - 1u));
         }
@@ -363,6 +373,12 @@ fn compute_z_near_and_z_far(is_orthographic: bool) -> vec2<f32> {
     if (is_orthographic) {
         z_near = -cluster_factors.z;
         z_far = -(cluster_dimensions.z + cluster_factors.w * cluster_factors.z) / cluster_factors.w;
+    } else if (lights.cluster_dimensions.z == 1u) {
+        // With one slice the cluster factors are zero, so near and far can't
+        // be recovered. That slice covers all depths and is extended to each
+        // object, so neither is needed.
+        z_near = 0.0;
+        z_far = 0.0;
     } else {
         z_near = exp(cluster_factors.w / cluster_factors.z);
         z_far = exp((cluster_dimensions.z + cluster_factors.w - 1.0) / cluster_factors.z);
