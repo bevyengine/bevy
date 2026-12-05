@@ -207,7 +207,6 @@ impl Measure for TextMeasure {
         let MeasureArgs {
             available_width,
             buffer,
-            font_system,
             style,
             ..
         } = measure_args;
@@ -248,7 +247,7 @@ impl Measure for TextMeasure {
                 if width.effective.is_some() || available_width.is_definite() {
                     if let Some(buffer) = buffer {
                         self.info
-                            .compute_size(TextBounds::new_horizontal(x), buffer, font_system)
+                            .compute_size(TextBounds::new_horizontal(x), buffer)
                     } else {
                         error!("text measure failed, buffer is missing");
                         Vec2::default()
