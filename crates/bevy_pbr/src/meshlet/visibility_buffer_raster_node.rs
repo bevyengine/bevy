@@ -71,6 +71,7 @@ pub fn meshlet_visibility_buffer_raster(
         resolve_material_depth_pipeline,
         remap_1d_to_2d_dispatch_pipeline,
         fill_counts_pipeline,
+        octahedral_pipelines,
     )) = MeshletPipelines::get(world)
     else {
         return;
@@ -201,12 +202,30 @@ pub fn meshlet_visibility_buffer_raster(
         meshlet_view_resources,
     ) in view_light_query.iter()
     {
-        let shadow_visibility_buffer_hardware_raster_pipeline =
-            if let LightEntity::Directional { .. } = light_type {
-                visibility_buffer_hardware_raster_shadow_view_unclipped_pipeline
+        // Point light shadow maps use an octahedral projection, which the
+        // depth pyramid used for occlusion culling doesn't support.
+        let is_point_light = matches!(light_type, LightEntity::Point { .. });
+        let (first_instance_cull_pipeline, first_bvh_cull_pipeline, first_meshlet_cull_pipeline) =
+            if is_point_light {
+                (
+                    octahedral_pipelines.first_instance_cull,
+                    octahedral_pipelines.first_bvh_cull,
+                    octahedral_pipelines.first_meshlet_cull,
+                )
             } else {
-                visibility_buffer_hardware_raster_shadow_view_pipeline
+                (
+                    first_instance_cull_pipeline,
+                    first_bvh_cull_pipeline,
+                    first_meshlet_cull_pipeline,
+                )
             };
+        let shadow_visibility_buffer_hardware_raster_pipeline = match light_type {
+            LightEntity::Point { .. } => octahedral_pipelines.hardware_raster,
+            LightEntity::Directional { .. } => {
+                visibility_buffer_hardware_raster_shadow_view_unclipped_pipeline
+            }
+            LightEntity::Spot { .. } => visibility_buffer_hardware_raster_shadow_view_pipeline,
+        };
 
         ctx.command_encoder().push_debug_group(&format!(
             "meshlet_visibility_buffer_raster: {}",
@@ -250,45 +269,47 @@ pub fn meshlet_visibility_buffer_raster(
         );
         ctx.command_encoder().pop_debug_group();
 
-        meshlet_view_resources
-            .depth_pyramid
-            .downsample_depth_with_ctx(
-                "downsample_depth",
-                &mut ctx,
-                meshlet_view_resources.view_size,
-                &meshlet_view_bind_groups.downsample_depth,
-                downsample_depth_first_shadow_view_pipeline,
-                downsample_depth_second_shadow_view_pipeline,
-            );
+        if !is_point_light {
+            meshlet_view_resources
+                .depth_pyramid
+                .downsample_depth_with_ctx(
+                    "downsample_depth",
+                    &mut ctx,
+                    meshlet_view_resources.view_size,
+                    &meshlet_view_bind_groups.downsample_depth,
+                    downsample_depth_first_shadow_view_pipeline,
+                    downsample_depth_second_shadow_view_pipeline,
+                );
 
-        ctx.command_encoder()
-            .push_debug_group("meshlet_second_pass");
-        second_cull(
-            &mut ctx,
-            meshlet_view_bind_groups,
-            meshlet_view_resources,
-            view_offset,
-            previous_view_offset,
-            second_instance_cull_pipeline,
-            second_bvh_cull_pipeline,
-            second_meshlet_cull_pipeline,
-            remap_1d_to_2d_dispatch_pipeline,
-        );
-        raster_pass(
-            false,
-            &mut ctx,
-            &meshlet_view_resources.visibility_buffer_software_raster_indirect_args,
-            &meshlet_view_resources.visibility_buffer_hardware_raster_indirect_args,
-            &meshlet_view_resources.dummy_render_target.default_view,
-            meshlet_view_bind_groups,
-            view_offset,
-            visibility_buffer_software_raster_shadow_view_pipeline,
-            shadow_visibility_buffer_hardware_raster_pipeline,
-            fill_counts_pipeline,
-            None,
-            meshlet_view_resources.rightmost_slot,
-        );
-        ctx.command_encoder().pop_debug_group();
+            ctx.command_encoder()
+                .push_debug_group("meshlet_second_pass");
+            second_cull(
+                &mut ctx,
+                meshlet_view_bind_groups,
+                meshlet_view_resources,
+                view_offset,
+                previous_view_offset,
+                second_instance_cull_pipeline,
+                second_bvh_cull_pipeline,
+                second_meshlet_cull_pipeline,
+                remap_1d_to_2d_dispatch_pipeline,
+            );
+            raster_pass(
+                false,
+                &mut ctx,
+                &meshlet_view_resources.visibility_buffer_software_raster_indirect_args,
+                &meshlet_view_resources.visibility_buffer_hardware_raster_indirect_args,
+                &meshlet_view_resources.dummy_render_target.default_view,
+                meshlet_view_bind_groups,
+                view_offset,
+                visibility_buffer_software_raster_shadow_view_pipeline,
+                shadow_visibility_buffer_hardware_raster_pipeline,
+                fill_counts_pipeline,
+                None,
+                meshlet_view_resources.rightmost_slot,
+            );
+            ctx.command_encoder().pop_debug_group();
+        }
 
         resolve_depth(
             &mut ctx,
@@ -297,16 +318,18 @@ pub fn meshlet_visibility_buffer_raster(
             resolve_depth_shadow_view_pipeline,
             camera,
         );
-        meshlet_view_resources
-            .depth_pyramid
-            .downsample_depth_with_ctx(
-                "downsample_depth",
-                &mut ctx,
-                meshlet_view_resources.view_size,
-                &meshlet_view_bind_groups.downsample_depth,
-                downsample_depth_first_shadow_view_pipeline,
-                downsample_depth_second_shadow_view_pipeline,
-            );
+        if !is_point_light {
+            meshlet_view_resources
+                .depth_pyramid
+                .downsample_depth_with_ctx(
+                    "downsample_depth",
+                    &mut ctx,
+                    meshlet_view_resources.view_size,
+                    &meshlet_view_bind_groups.downsample_depth,
+                    downsample_depth_first_shadow_view_pipeline,
+                    downsample_depth_second_shadow_view_pipeline,
+                );
+        }
         ctx.command_encoder().pop_debug_group();
         time_span_shadow.end(ctx.command_encoder());
     }

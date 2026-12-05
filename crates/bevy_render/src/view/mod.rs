@@ -367,8 +367,7 @@ pub enum DebandDither {
 /// We can't use [`Entity`] for this because render world entities aren't
 /// stable, and we can't use just [`MainEntity`] because some main world views
 /// extract to multiple render world views. For example, a directional light
-/// extracts to one render world view per cascade, and a point light extracts to
-/// one render world view per cubemap face. So we pair the main entity with an
+/// extracts to one render world view per cascade. So we pair the main entity with an
 /// *auxiliary entity* and a *subview index*, which *together* uniquely identify
 /// a view in the render world in a way that's stable from frame to frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -387,9 +386,7 @@ pub struct RetainedViewEntity {
 
     /// The index of the view corresponding to the entity.
     ///
-    /// For example, for point lights that cast shadows, this is the index of
-    /// the cubemap face (0 through 5 inclusive). For directional lights, this
-    /// is the index of the cascade.
+    /// For example, for directional lights, this is the index of the cascade.
     pub subview_index: u32,
 }
 
@@ -416,8 +413,8 @@ impl RetainedViewEntity {
 ///
 /// Each entity in the main world can potentially extract to multiple views,
 /// each of which have a [`RetainedViewEntity::subview_index`].
-/// For instance, point lights with shadows extract to 6 subviews,
-/// one for each side of the shadow cubemap.
+/// For instance, directional lights with shadows extract to one subview per
+/// cascade.
 /// [`Camera3d`](bevy_camera::Camera3d) extracts into a [`ExtractedView`]
 /// and [`ExtractedCamera`] component.
 #[derive(Component)]
@@ -910,6 +907,14 @@ impl From<ColorGrading> for ColorGradingUniform {
 /// or removing after spawn can result in unspecified behavior.
 #[derive(Component, Clone, Default)]
 pub struct NoIndirectDrawing;
+
+/// Draws every mesh instance in this view this many times in a row.
+///
+/// Copy `i` of mesh instance `n` gets the instance index `n * count + i`, so the
+/// vertex shader must divide `instance_index` by the count to find the mesh
+/// instance. Meshlets instead draw each cluster's vertices this many times.
+#[derive(Component, Clone, Copy, Debug, Deref)]
+pub struct ViewInstanceMultiplier(pub u32);
 
 impl ViewTarget {
     /// Retrieve this target's main texture's color attachment.

@@ -61,9 +61,6 @@ use crate::{
     CLUSTERED_FORWARD_STORAGE_BUFFER_COUNT,
 };
 
-#[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
-use bevy_render::render_resource::binding_types::texture_cube;
-
 #[cfg(debug_assertions)]
 use {crate::MESH_PIPELINE_VIEW_LAYOUT_SAFE_MAX_TEXTURES, bevy_utils::once, tracing::warn};
 
@@ -290,23 +287,17 @@ fn layout_entries(
             ),
             // Lights
             (1, uniform_buffer::<GpuLights>(true)),
-            // Point Shadow Texture Cube Array
+            // Point Shadow Texture Array
             (
                 2,
-                #[cfg(all(
-                    not(target_abi = "sim"),
-                    any(
-                        not(feature = "webgl"),
-                        not(target_arch = "wasm32"),
-                        feature = "webgpu"
-                    )
-                ))]
-                texture_cube_array(TextureSampleType::Depth),
                 #[cfg(any(
-                    target_abi = "sim",
-                    all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu"))
+                    not(feature = "webgl"),
+                    not(target_arch = "wasm32"),
+                    feature = "webgpu"
                 ))]
-                texture_cube(TextureSampleType::Depth),
+                texture_2d_array(TextureSampleType::Depth),
+                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                texture_2d(TextureSampleType::Depth),
             ),
             // Point Shadow Texture Array Comparison Sampler
             (3, sampler(SamplerBindingType::Comparison)),
