@@ -247,6 +247,7 @@ impl FeathersNumberInput {
                 on(number_input_on_focus_gained)
                 on(number_input_on_focus_lost)
                 on(number_input_hovered)
+                on(number_input_on_arrow_keys)
                 on(update_chevron_visibility)
                 Children [
                     {
@@ -1685,6 +1686,46 @@ fn update_chevron_visibility(
                 Display::None
             };
         }
+    }
+}
+
+// Increments or decrements the value by the step size when an up or down arrow key is pressed.
+fn number_input_on_arrow_keys(
+    press: On<FocusedInput<KeyboardInput>>,
+    q_parent: Query<&ChildOf>,
+    q_number_input: Query<
+        (
+            &NumericValue,
+            Option<&HardLimit>,
+            Option<&NumberInputStep>,
+            Has<NumberInputSnapToStep>,
+            Option<&NumberInputPrecision>,
+            Option<&NumberInputWrap>,
+            Has<InteractionDisabled>,
+            Option<&NumberInputUnits>,
+        ),
+        With<FeathersNumberInput>,
+    >,
+    units_registry: Res<UnitsRegistry>,
+    mut commands: Commands,
+) {
+    if !matches!(press.input.key_code, KeyCode::ArrowUp | KeyCode::ArrowDown)
+        || !press.input.state.is_pressed()
+    {
+        return;
+    }
+
+    let text_id = press.event_target();
+    let is_increment = press.input.key_code == KeyCode::ArrowUp;
+    if let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
+        && let Ok((&value, hard_limit, step, snap_to_step, precision, wrap, disabled, units)) =
+            q_number_input.get(root_id)
+        && !disabled
+    {
+        let units = units_registry.resolve(units);
+        let value = chevron_value(units, value, step, snap_to_step, precision, is_increment);
+        let value = apply_hard_limit(value, hard_limit, wrap);
+        trigger_value_change(&mut commands, value, root_id, true);
     }
 }
 
