@@ -631,12 +631,7 @@ pub struct TextMeasureInfo {
 
 impl TextMeasureInfo {
     /// Computes the size of the text area within the provided bounds.
-    pub fn compute_size(
-        &self,
-        bounds: TextBounds,
-        computed: &mut ComputedTextBlock,
-        _font_system: &mut FontCx,
-    ) -> Vec2 {
+    pub fn compute_size(&self, bounds: TextBounds, computed: &mut ComputedTextBlock) -> Vec2 {
         // Note that this arbitrarily adjusts the buffer layout. We assume the buffer is always 'refreshed'
         // whenever a canonical state is required.
         let layout = &mut computed.layout;
