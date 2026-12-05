@@ -12,6 +12,7 @@ use bevy::{
     },
     prelude::*,
 };
+use bevy_asset::io::DEFAULT_ASSET_SOURCE_NAME;
 use std::path::Path;
 
 /// A custom asset reader implementation that wraps a given asset reader implementation
@@ -50,7 +51,7 @@ struct CustomAssetReaderPlugin;
 impl Plugin for CustomAssetReaderPlugin {
     fn build(&self, app: &mut App) {
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(|| {
                 Box::new(CustomAssetReader(
                     // This is the default reader for the current platform

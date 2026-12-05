@@ -995,7 +995,7 @@ mod tests {
     use alloc::sync::Arc;
     use bevy_app::{App, TaskPoolPlugin};
     use bevy_asset::io::memory::{Dir, MemoryAssetReader};
-    use bevy_asset::io::{AssetSourceBuilder, AssetSourceId};
+    use bevy_asset::io::{AssetSourceBuilder, DEFAULT_ASSET_SOURCE_NAME};
     use bevy_asset::{Asset, AssetApp, AssetLoader, AssetPlugin, AssetServer, Assets, Handle};
     use bevy_ecs::lifecycle::HookContext;
     use bevy_ecs::name::Name;
@@ -1147,7 +1147,7 @@ mod tests {
         let dir = Dir::default();
         let dir_clone = dir.clone();
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(move || {
                 Box::new(MemoryAssetReader {
                     root: dir_clone.clone(),
@@ -3637,7 +3637,7 @@ mod tests {
         let dir = Dir::default();
         let dir_clone = dir.clone();
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(move || {
                 Box::new(MemoryAssetReader {
                     root: dir_clone.clone(),

@@ -110,7 +110,7 @@ mod tests {
     use bevy_asset::{
         io::{
             memory::{Dir, MemoryAssetReader},
-            AssetSourceBuilder, AssetSourceId,
+            AssetSourceBuilder, AssetSourceId, DEFAULT_ASSET_SOURCE_NAME,
         },
         AssetApp, AssetPlugin, AssetServer, Assets, LoadState,
     };
@@ -171,7 +171,7 @@ mod tests {
         ));
         let mut app = App::new();
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(move || {
                 Box::new(MemoryAssetReader {
                     root: source.clone(),
@@ -301,7 +301,7 @@ mod tests {
         let processed_writer = processed.clone();
         let mut app = App::new();
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(move || {
                 Box::new(MemoryAssetReader {
                     root: source.clone(),

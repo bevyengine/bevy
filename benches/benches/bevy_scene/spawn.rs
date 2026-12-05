@@ -8,7 +8,7 @@ use bevy_asset::{
     asset_value,
     io::{
         memory::{Dir, MemoryAssetReader},
-        AssetSourceBuilder, AssetSourceId,
+        AssetSourceBuilder, AssetSourceId, DEFAULT_ASSET_SOURCE_NAME,
     },
     Asset, AssetApp, AssetLoader, AssetServer, Assets, Handle,
 };
@@ -434,7 +434,7 @@ fn bench_app(before: impl FnOnce(&mut App), after: impl FnOnce(&mut App)) -> App
 
 fn in_memory_asset_source(dir: Dir, app: &mut App) {
     app.register_asset_source(
-        AssetSourceId::Default,
+        DEFAULT_ASSET_SOURCE_NAME,
         AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: dir.clone() })),
     );
 }
