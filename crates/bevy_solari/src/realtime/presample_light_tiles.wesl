@@ -54,6 +54,7 @@ fn unpack_resolved_light_sample(packed: ResolvedLightSamplePacked, exposure: f32
         unpack_cone_cos((cone >> CONE_COS_OUTER_SHIFT) & CONE_COS_MASK),
         f32((cone >> EMISSION_COSINE_EXPONENT_SHIFT) & 1u),
         (cone >> BRDF_RAYS_CAN_HIT_SHIFT) != 0u,
+        false,
     );
 }
 

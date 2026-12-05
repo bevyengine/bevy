@@ -2,8 +2,7 @@ import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::{rand_f, rand_range_u, sample_cosine_hemisphere};
 import bevy_render::maths::PI;
 import package::realtime::light_candidates::{generate_directional_light_candidate, generate_local_light_candidate, light_candidate_split, LightCandidate};
-import package::realtime::atmosphere::calculate_light_contribution;
-import package::scene::sampling::{trace_visibility, sample_environment_map_light};
+import package::scene::sampling::{calculate_resolved_light_contribution, trace_visibility, sample_environment_map_light};
 import package::scene::bindings::{trace_ray, resolve_ray_hit_full, RAY_T_MIN};
 import package::realtime::world_cache_query::query_world_cache;
 import package::realtime::bindings::{
@@ -35,7 +34,7 @@ fn update_world_cache(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(g
     let ray_direction = sample_cosine_hemisphere(geometry_data.world_normal, &rng);
     let ray = trace_ray(geometry_data.world_position + (geometry_data.world_normal * RAY_T_MIN), ray_direction, RAY_T_MIN, constants.world_cache_max_gi_ray_distance, WORLD_CACHE_RAY_FLAG);
     if ray.kind != RAY_QUERY_INTERSECTION_NONE {
-        let ray_hit = resolve_ray_hit_full(ray, -ray_direction);
+        let ray_hit = resolve_ray_hit_full(ray, -ray_direction, 0.0);
         if ray.front_face || ray_hit.double_sided {
             let cell_life = atomicLoad(&world_cache.life[cell_index]);
             let radiance = query_world_cache(ray_hit.world_position, ray_hit.geometric_world_normal, view.world_position, cell_life, &rng);
@@ -109,7 +108,7 @@ struct WorldCacheLightRisState {
 
 fn add_world_cache_light_ris_candidate(ris: ptr<function, WorldCacheLightRisState>, candidate: LightCandidate, world_position: vec3<f32>, world_normal: vec3<f32>, rng: ptr<function, u32>) {
     let resolved_light_sample = candidate.resolved_light_sample;
-    let light_contribution = calculate_light_contribution(resolved_light_sample, world_position, world_normal);
+    let light_contribution = calculate_resolved_light_contribution(resolved_light_sample, world_position, world_normal);
 
     let contribution = light_contribution.radiance * saturate(dot(light_contribution.wi, world_normal));
     let target_function = luminance(contribution);

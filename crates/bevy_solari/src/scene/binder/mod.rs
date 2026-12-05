@@ -21,7 +21,7 @@ use super::{
         ExtractedRaytracingDirectionalLight, ExtractedRaytracingPointLight,
         ExtractedRaytracingRectLight, ExtractedRaytracingSpotLight, StandardMaterialAssets,
     },
-    RaytracingMesh3d,
+    RaytracingMaterial3d, RaytracingMesh3d,
 };
 use bevy_ecs::{
     entity::Entity,
