@@ -331,6 +331,9 @@ pub struct SurfaceData {
     /// The color spaces the surface can provide, refreshed by
     /// [`SurfaceData::renegotiate`] whenever the surface is reconfigured.
     supported_color_spaces: SurfaceColorSpaces,
+    /// Whether SDR sRGB negotiation prefers [`TextureFormat::Bgra8UnormSrgb`].
+    /// Set for Vulkan Wayland surfaces in [`create_surfaces`].
+    prefer_bgra8_srgb: bool,
 }
 
 impl SurfaceData {
@@ -384,7 +387,11 @@ impl SurfaceData {
                 changed. Renegotiating the surface."
             );
         }
-        self.apply_negotiated(negotiate_surface_format(caps, display_target));
+        self.apply_negotiated(negotiate_surface_format(
+            caps,
+            display_target,
+            self.prefer_bgra8_srgb,
+        ));
         true
     }
 }
@@ -623,6 +630,39 @@ fn first_format_in(
     preferred.chain(any).next()
 }
 
+/// Selects the SDR sRGB surface format from `caps`.
+///
+/// Prefers [`TextureFormat::Bgra8UnormSrgb`] when `prefer_bgra8_srgb` is
+/// `true` and the surface lists it. Otherwise takes the first sRGB format in
+/// `caps.formats`, else the first format there. Returns `None` only when
+/// `caps.formats` is empty.
+fn negotiate_srgb_surface(
+    caps: &wgpu::SurfaceCapabilities,
+    prefer_bgra8_srgb: bool,
+) -> Option<NegotiatedSurface> {
+    // Rgba8UnormSrgb and Bgra8UnormSrgb are the only sRGB formats wgpu
+    // exposes that we can use for surfaces.
+    let format = if prefer_bgra8_srgb && caps.formats.contains(&TextureFormat::Bgra8UnormSrgb) {
+        TextureFormat::Bgra8UnormSrgb
+    } else {
+        caps.formats
+            .iter()
+            .copied()
+            .find(|format| {
+                matches!(
+                    format,
+                    TextureFormat::Rgba8UnormSrgb | TextureFormat::Bgra8UnormSrgb
+                )
+            })
+            .or_else(|| caps.formats.first().copied())?
+    };
+    Some(NegotiatedSurface {
+        format,
+        color_space: wgpu::SurfaceColorSpace::Auto,
+        resolved: SurfaceColorSpace::Srgb,
+    })
+}
+
 /// Negotiates a surface in `color_space`, if `caps` supports it.
 ///
 /// [`SurfaceColorSpace::Srgb`] takes the first sRGB format in `caps.formats`,
@@ -639,24 +679,7 @@ fn negotiate_color_space(
     color_space: SurfaceColorSpace,
 ) -> Option<NegotiatedSurface> {
     let Some((wgpu_color_space, flag)) = hdr_color_space(color_space) else {
-        // Rgba8UnormSrgb and Bgra8UnormSrgb are the only sRGB formats wgpu
-        // exposes that we can use for surfaces.
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|format| {
-                matches!(
-                    format,
-                    TextureFormat::Rgba8UnormSrgb | TextureFormat::Bgra8UnormSrgb
-                )
-            })
-            .or_else(|| caps.formats.first().copied())?;
-        return Some(NegotiatedSurface {
-            format,
-            color_space: wgpu::SurfaceColorSpace::Auto,
-            resolved: SurfaceColorSpace::Srgb,
-        });
+        return negotiate_srgb_surface(caps, false);
     };
     let preferred: &[TextureFormat] = match color_space {
         SurfaceColorSpace::Pq => &[TextureFormat::Rgb10a2Unorm, TextureFormat::Rgba16Float],
@@ -734,8 +757,10 @@ fn resolve_color_space(
 /// [`HDR_PREFERENCE`]: PQ, then linear scRGB, then extended sRGB, then
 /// extended Display P3. The surface is renegotiated when the color spaces it
 /// supports change at runtime, so with `hdr` the output moves to the best
-/// supported color space in both directions. [`negotiate_color_space`] picks
-/// the format.
+/// supported color space in both directions. [`negotiate_srgb_surface`] picks
+/// SDR sRGB formats (preferring [`TextureFormat::Bgra8UnormSrgb`] when
+/// `prefer_bgra8_srgb` is `true`) and [`negotiate_color_space`] picks HDR
+/// formats.
 ///
 /// When an HDR request resolves to SDR sRGB but the surface lists no format
 /// for [`wgpu::SurfaceColorSpace::Auto`], which wgpu documents some drivers
@@ -750,9 +775,15 @@ fn resolve_color_space(
 fn negotiate_surface_format(
     caps: &wgpu::SurfaceCapabilities,
     display_target: &DisplayTarget,
+    prefer_bgra8_srgb: bool,
 ) -> NegotiatedSurface {
     let color_space = resolve_color_space(caps, display_target);
-    if let Some(negotiated) = negotiate_color_space(caps, color_space) {
+    let negotiated = if color_space == SurfaceColorSpace::Srgb {
+        negotiate_srgb_surface(caps, prefer_bgra8_srgb)
+    } else {
+        negotiate_color_space(caps, color_space)
+    };
+    if let Some(negotiated) = negotiated {
         return negotiated;
     }
     let requested_hdr = display_target.hdr
@@ -773,6 +804,18 @@ fn negotiate_surface_format(
         negotiated.resolved
     );
     negotiated
+}
+
+/// Returns whether SDR sRGB surface negotiation should prefer
+/// [`TextureFormat::Bgra8UnormSrgb`].
+///
+/// On Wayland, Vulkan drivers commonly list `Rgba8UnormSrgb` ahead of
+/// `Bgra8UnormSrgb`, while some compositors and DRM primary planes only
+/// direct-scan-out `XR24` (`Bgra8`). Preferring `Bgra8UnormSrgb` can improve
+/// direct-scanout compatibility and avoid plane format switches.
+fn prefers_bgra8_srgb(backend: wgpu::Backend, display_handle: wgpu::rwh::RawDisplayHandle) -> bool {
+    backend == wgpu::Backend::Vulkan
+        && matches!(display_handle, wgpu::rwh::RawDisplayHandle::Wayland(_))
 }
 
 // 2 is wgpu's default/what we've been using so far.
@@ -799,8 +842,9 @@ pub fn create_surfaces(
 ) {
     for (entity, mut window, handle, mut maybe_surface_data) in &mut windows {
         let Some(data) = maybe_surface_data.as_mut() else {
+            let display_handle = handle.get_display_handle();
             let surface_target = SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: Some(handle.get_display_handle()),
+                raw_display_handle: Some(display_handle),
                 raw_window_handle: handle.get_window_handle(),
             };
             // SAFETY: The window handles in ExtractedWindows will always be valid objects to create surfaces on
@@ -813,7 +857,10 @@ pub fn create_surfaces(
             };
             let caps = surface.get_capabilities(&render_adapter);
             let present_mode = present_mode(&window, &caps);
-            let negotiated = negotiate_surface_format(&caps, &window.display_target);
+            let prefer_bgra8_srgb =
+                prefers_bgra8_srgb(render_adapter.get_info().backend, display_handle);
+            let negotiated =
+                negotiate_surface_format(&caps, &window.display_target, prefer_bgra8_srgb);
             let supported_color_spaces = supported_color_spaces(&caps);
             let texture_view_format = negotiated.texture_view_format();
             let configuration = SurfaceConfiguration {
@@ -848,6 +895,7 @@ pub fn create_surfaces(
                 texture_view_format,
                 resolved_color_space: negotiated.resolved,
                 supported_color_spaces,
+                prefer_bgra8_srgb,
             });
             continue;
         };
@@ -953,6 +1001,7 @@ mod tests {
                 hdr: true,
                 ..Default::default()
             },
+            false,
         )
     }
 
@@ -967,6 +1016,7 @@ mod tests {
                 color_space_override: Some(color_space),
                 ..Default::default()
             },
+            false,
         )
     }
 
@@ -1117,11 +1167,11 @@ mod tests {
     fn default_selects_an_srgb_format_with_auto() {
         let default = DisplayTarget::default();
         assert_eq!(
-            negotiate_surface_format(&metal_like(), &default),
+            negotiate_surface_format(&metal_like(), &default, false),
             sdr(TextureFormat::Bgra8UnormSrgb)
         );
         assert_eq!(
-            negotiate_surface_format(&sdr_only(), &default),
+            negotiate_surface_format(&sdr_only(), &default, false),
             sdr(TextureFormat::Bgra8UnormSrgb)
         );
         assert_eq!(
@@ -1130,7 +1180,8 @@ mod tests {
                     vec![TextureFormat::Bgra8Unorm, TextureFormat::Rgba16Float],
                     vec![]
                 ),
-                &default
+                &default,
+                false
             ),
             sdr(TextureFormat::Bgra8Unorm)
         );
@@ -1140,10 +1191,95 @@ mod tests {
                     vec![TextureFormat::Rgba8UnormSrgb, TextureFormat::Bgra8UnormSrgb],
                     vec![]
                 ),
-                &default
+                &default,
+                false
             ),
             sdr(TextureFormat::Rgba8UnormSrgb)
         );
+    }
+
+    #[test]
+    fn prefer_bgra8_srgb_selects_bgra8_srgb_when_available() {
+        let default = DisplayTarget::default();
+        let hdr = DisplayTarget {
+            hdr: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            negotiate_surface_format(
+                &caps(
+                    vec![TextureFormat::Rgba8UnormSrgb, TextureFormat::Bgra8UnormSrgb],
+                    vec![]
+                ),
+                &default,
+                true
+            ),
+            sdr(TextureFormat::Bgra8UnormSrgb)
+        );
+        assert_eq!(
+            negotiate_surface_format(
+                &caps(
+                    vec![TextureFormat::Rgba8UnormSrgb, TextureFormat::Bgra8Unorm],
+                    vec![]
+                ),
+                &default,
+                true
+            ),
+            sdr(TextureFormat::Rgba8UnormSrgb)
+        );
+        assert_eq!(
+            negotiate_surface_format(
+                &caps(
+                    vec![TextureFormat::Rgba8Unorm, TextureFormat::Bgra8Unorm],
+                    vec![]
+                ),
+                &default,
+                true
+            ),
+            sdr(TextureFormat::Rgba8Unorm)
+        );
+        assert_eq!(
+            negotiate_surface_format(
+                &caps(
+                    vec![TextureFormat::Bgra8Unorm, TextureFormat::Rgba16Float],
+                    vec![]
+                ),
+                &default,
+                true
+            ),
+            sdr(TextureFormat::Bgra8Unorm)
+        );
+        // HDR negotiation is unaffected by the SDR BGRA preference.
+        assert_eq!(
+            negotiate_surface_format(&vulkan_hdr_like(), &hdr, true),
+            negotiate_surface_format(&vulkan_hdr_like(), &hdr, false)
+        );
+        // An HDR request that falls back to SDR still honors the preference.
+        assert_eq!(
+            negotiate_surface_format(
+                &caps(
+                    vec![TextureFormat::Rgba8UnormSrgb, TextureFormat::Bgra8UnormSrgb],
+                    vec![]
+                ),
+                &hdr,
+                true
+            ),
+            sdr(TextureFormat::Bgra8UnormSrgb)
+        );
+    }
+
+    #[test]
+    fn prefers_bgra8_srgb_only_on_wayland_vulkan() {
+        let wayland = wgpu::rwh::RawDisplayHandle::Wayland(wgpu::rwh::WaylandDisplayHandle::new(
+            core::ptr::NonNull::dangling(),
+        ));
+        let xlib = wgpu::rwh::RawDisplayHandle::Xlib(wgpu::rwh::XlibDisplayHandle::new(None, 0));
+        let windows = wgpu::rwh::RawDisplayHandle::Windows(wgpu::rwh::WindowsDisplayHandle::new());
+
+        assert!(prefers_bgra8_srgb(wgpu::Backend::Vulkan, wayland));
+        assert!(!prefers_bgra8_srgb(wgpu::Backend::Gl, wayland));
+        assert!(!prefers_bgra8_srgb(wgpu::Backend::Vulkan, xlib));
+        assert!(!prefers_bgra8_srgb(wgpu::Backend::Vulkan, windows));
     }
 
     #[test]
