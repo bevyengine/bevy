@@ -27,7 +27,7 @@ use crate::{
     io::{
         memory::{Dir, MemoryAssetReader, MemoryAssetWriter},
         AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceBuilders, AssetSourceEvent,
-        AssetSourceId, AssetWatcher, PathStream, Reader, DEFAULT_ASSET_SOURCE_NAME,
+        AssetWatcher, PathStream, Reader, DEFAULT_ASSET_SOURCE_NAME,
     },
     processor::{
         AssetProcessor, GetProcessorError, LoadTransformAndSave, LogEntry, Process, ProcessContext,
@@ -305,7 +305,7 @@ fn create_app_with_asset_processor(extra_sources: &[String]) -> AppWithProcessor
 
     fn create_source(
         app: &mut App,
-        source_id: AssetSourceId<'static>,
+        source_id: CowArc<'static, str>,
         source_gate: Arc<RwLock<()>>,
     ) -> UnfinishedProcessingDirs {
         let source_dir = Dir::default();

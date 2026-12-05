@@ -4,8 +4,8 @@ mod loaders;
 use crate::{
     folder::LoadedFolder,
     io::{
-        AssetReaderError, AssetSource, AssetSourceEvent, AssetSourceId, AssetSources,
-        AssetWriterError, ErasedAssetReader, MissingAssetSourceError, MissingAssetWriterError,
+        AssetReaderError, AssetSource, AssetSourceEvent, AssetSources, AssetWriterError,
+        ErasedAssetReader, MissingAssetSourceError, MissingAssetWriterError,
         MissingProcessedAssetReaderError, Reader, DEFAULT_ASSET_SOURCE_NAME,
     },
     loader::{AssetLoader, ErasedAssetLoader, LoadContext, LoadedAsset},
@@ -951,7 +951,7 @@ impl AssetServer {
 
     pub(crate) fn load_folder_internal(&self, index: ErasedAssetIndex, path: AssetPath) {
         async fn load_folder<'a>(
-            source: AssetSourceId<'static>,
+            source: CowArc<'static, str>,
             path: &'a Path,
             reader: &'a dyn ErasedAssetReader,
             server: &'a AssetServer,
@@ -1966,7 +1966,7 @@ pub fn handle_internal_asset_events(world: &mut World) {
 
         let mut folders_to_reload = Vec::default();
         let mut reload_parent_folders =
-            |path: &PathBuf, source: &AssetSourceId<'static>, infos: &mut AssetInfos| {
+            |path: &PathBuf, source: &CowArc<'static, str>, infos: &mut AssetInfos| {
                 let mut new_loads = 0;
                 for parent in path.ancestors().skip(1) {
                     let parent_asset_path =
@@ -1983,14 +1983,13 @@ pub fn handle_internal_asset_events(world: &mut World) {
             };
 
         let mut paths_to_reload = <HashSet<_>>::default();
-        let mut reload_path =
-            |path: PathBuf, source: &AssetSourceId<'static>, infos: &AssetInfos| {
-                let path = AssetPath::from(path).with_source(source.clone());
-                queue_ancestors(&path, infos, &mut paths_to_reload);
-                paths_to_reload.insert(path);
-            };
+        let mut reload_path = |path: PathBuf, source: &CowArc<'static, str>, infos: &AssetInfos| {
+            let path = AssetPath::from(path).with_source(source.clone());
+            queue_ancestors(&path, infos, &mut paths_to_reload);
+            paths_to_reload.insert(path);
+        };
 
-        let mut handle_event = |source: AssetSourceId<'static>, event: AssetSourceEvent| {
+        let mut handle_event = |source: CowArc<'static, str>, event: AssetSourceEvent| {
             match event {
                 AssetSourceEvent::AddedAsset(path) => {
                     reload_parent_folders(&path, &source, &mut infos);

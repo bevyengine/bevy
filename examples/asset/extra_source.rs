@@ -2,10 +2,7 @@
 //! This asset source exists in addition to the default asset source.
 
 use bevy::{
-    asset::{
-        io::{AssetSourceBuilder, AssetSourceId},
-        AssetPath,
-    },
+    asset::{io::AssetSourceBuilder, AssetPath},
     prelude::*,
 };
 use std::path::Path;

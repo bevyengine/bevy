@@ -1,4 +1,4 @@
-use crate::io::{AssetSourceId, DEFAULT_ASSET_SOURCE_NAME};
+use crate::io::DEFAULT_ASSET_SOURCE_NAME;
 use alloc::{
     borrow::ToOwned,
     string::{String, ToString},
@@ -61,7 +61,7 @@ pub struct AssetPath<'a> {
     // TODO: Consider replacing the CowArc with Interned<str>. There are likely to be very few
     // sources per binary, and they are **very** likely to be correct. We can avoid allocating these
     // in almost all cases by just looking them up.
-    source: AssetSourceId<'a>,
+    source: CowArc<'a, str>,
     path: CowArc<'a, Path>,
     label: Option<CowArc<'a, str>>,
 }
@@ -249,7 +249,7 @@ impl<'a> AssetPath<'a> {
     /// Gets the "asset source", if one was defined. If none was defined, the default source
     /// will be used.
     #[inline]
-    pub fn source(&self) -> &AssetSourceId<'_> {
+    pub fn source(&self) -> &CowArc<str> {
         &self.source
     }
 
@@ -313,7 +313,7 @@ impl<'a> AssetPath<'a> {
     /// Returns this asset path with the given asset source. This will replace the previous asset
     /// source if it exists.
     #[inline]
-    pub fn with_source(self, source: impl Into<AssetSourceId<'a>>) -> AssetPath<'a> {
+    pub fn with_source(self, source: impl Into<CowArc<'a, str>>) -> AssetPath<'a> {
         AssetPath {
             source: source.into(),
             path: self.path,

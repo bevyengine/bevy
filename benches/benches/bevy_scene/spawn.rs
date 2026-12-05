@@ -8,7 +8,7 @@ use bevy_asset::{
     asset_value,
     io::{
         memory::{Dir, MemoryAssetReader},
-        AssetSourceBuilder, AssetSourceId, DEFAULT_ASSET_SOURCE_NAME,
+        AssetSourceBuilder, DEFAULT_ASSET_SOURCE_NAME,
     },
     Asset, AssetApp, AssetLoader, AssetServer, Assets, Handle,
 };

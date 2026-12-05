@@ -46,8 +46,8 @@ pub use process::*;
 
 use crate::{
     io::{
-        AssetReaderError, AssetSource, AssetSourceBuilders, AssetSourceEvent, AssetSourceId,
-        AssetSources, AssetWriterError, ErasedAssetReader, MissingAssetSourceError,
+        AssetReaderError, AssetSource, AssetSourceBuilders, AssetSourceEvent, AssetSources,
+        AssetWriterError, ErasedAssetReader, MissingAssetSourceError,
     },
     meta::{
         get_asset_hash, get_full_asset_hash, AssetAction, AssetActionMinimal, AssetHash, AssetMeta,
@@ -291,7 +291,7 @@ impl AssetProcessor {
     /// Sends start task events for all assets in all processed sources into `sender`.
     async fn queue_initial_processing_tasks(
         &self,
-        sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         for source in self.sources().iter_processed() {
             self.queue_processing_tasks_for_folder(source, PathBuf::from(""), sender)
@@ -304,7 +304,7 @@ impl AssetProcessor {
     /// response.
     fn spawn_source_change_event_listeners(
         &self,
-        sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         for source in self.data.sources.iter_processed() {
             let Some(receiver) = source.event_receiver().cloned() else {
@@ -336,8 +336,8 @@ impl AssetProcessor {
     /// the initial tasks are processed.
     async fn execute_processing_tasks(
         &self,
-        new_task_sender: async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
-        new_task_receiver: async_channel::Receiver<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
+        new_task_receiver: async_channel::Receiver<(CowArc<'static, str>, PathBuf)>,
     ) {
         // Convert the Sender into a WeakSender so that once all task producers terminate (and drop
         // their sender), this task doesn't keep itself alive. We still however need a way to get
@@ -358,7 +358,7 @@ impl AssetProcessor {
                 .await;
         }
         enum ProcessorTaskEvent {
-            Start(AssetSourceId<'static>, PathBuf),
+            Start(CowArc<'static, str>, PathBuf),
             Finished,
         }
         let (task_finished_sender, task_finished_receiver) = async_channel::unbounded::<()>();
@@ -486,7 +486,7 @@ impl AssetProcessor {
         &self,
         source: &AssetSource,
         event: AssetSourceEvent,
-        new_task_sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         trace!("{event:?}");
         match event {
@@ -591,7 +591,7 @@ impl AssetProcessor {
         &self,
         source: &AssetSource,
         path: PathBuf,
-        new_task_sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         debug!(
             "Folder {} was added. Attempting to re-process",
@@ -607,7 +607,7 @@ impl AssetProcessor {
         &self,
         source: &AssetSource,
         path: PathBuf,
-        new_task_sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         // If meta was removed, we might need to regenerate it.
         // Likewise, the user might be manually re-adding the asset.
@@ -696,7 +696,7 @@ impl AssetProcessor {
         source: &AssetSource,
         old: PathBuf,
         new: PathBuf,
-        new_task_sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         let old = AssetPath::from(old).with_source(source.id());
         let new = AssetPath::from(new).with_source(source.id());
@@ -727,7 +727,7 @@ impl AssetProcessor {
         &self,
         source: &AssetSource,
         path: PathBuf,
-        new_task_sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) -> Result<(), AssetReaderError> {
         if source.reader().is_directory(&path).await? {
             let mut path_stream = source.reader().read_directory(&path).await?;
@@ -1016,7 +1016,7 @@ impl AssetProcessor {
         &self,
         source: &AssetSource,
         path: PathBuf,
-        processor_task_event: async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        processor_task_event: async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         let asset_path = AssetPath::from(path).with_source(source.id());
         let result = self.process_asset_internal(source, &asset_path).await;
@@ -1622,7 +1622,7 @@ impl ProcessorAssetInfos {
         &mut self,
         asset_path: AssetPath<'static>,
         result: Result<ProcessResult, ProcessError>,
-        reprocess_sender: async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        reprocess_sender: async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) {
         match result {
             Ok(ProcessResult::Processed(processed_info)) => {
@@ -1733,7 +1733,7 @@ impl ProcessorAssetInfos {
         &mut self,
         old: &AssetPath<'static>,
         new: &AssetPath<'static>,
-        new_task_sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
+        new_task_sender: &async_channel::Sender<(CowArc<'static, str>, PathBuf)>,
     ) -> Option<(Arc<async_lock::RwLock<()>>, Arc<async_lock::RwLock<()>>)> {
         let mut info = self.infos.remove(old)?;
         if !info.dependents.is_empty() {

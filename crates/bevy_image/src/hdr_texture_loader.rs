@@ -110,7 +110,7 @@ mod tests {
     use bevy_asset::{
         io::{
             memory::{Dir, MemoryAssetReader},
-            AssetSourceBuilder, AssetSourceId, DEFAULT_ASSET_SOURCE_NAME,
+            AssetSourceBuilder, DEFAULT_ASSET_SOURCE_NAME,
         },
         AssetApp, AssetPlugin, AssetServer, Assets, LoadState,
     };

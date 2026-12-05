@@ -5,14 +5,13 @@
 use bevy::{
     asset::{
         io::{
-            AssetReader, AssetReaderError, AssetSource, AssetSourceBuilder, AssetSourceId,
-            ErasedAssetReader, PathStream, Reader,
+            AssetReader, AssetReaderError, AssetSource, AssetSourceBuilder, ErasedAssetReader,
+            PathStream, Reader, DEFAULT_ASSET_SOURCE_NAME,
         },
         CowArc,
     },
     prelude::*,
 };
-use bevy_asset::io::DEFAULT_ASSET_SOURCE_NAME;
 use std::path::Path;
 
 /// A custom asset reader implementation that wraps a given asset reader implementation

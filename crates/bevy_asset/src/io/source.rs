@@ -16,8 +16,6 @@ use tracing::warn;
 
 use super::{ErasedAssetReader, ErasedAssetWriter};
 
-pub type AssetSourceId<'a> = CowArc<'a, str>;
-
 pub const DEFAULT_ASSET_SOURCE_NAME: &'static str = "default";
 
 /// Metadata about an "asset source", such as how to construct the [`AssetReader`](crate::io::AssetReader) and [`AssetWriter`](crate::io::AssetWriter) for the source,
@@ -75,7 +73,7 @@ impl AssetSourceBuilder {
     /// If `watch_processed` is true, the processed source will watch for changes.
     pub fn build(
         &mut self,
-        id: AssetSourceId<'static>,
+        id: CowArc<'static, str>,
         watch: bool,
         watch_processed: bool,
     ) -> AssetSource {
@@ -236,7 +234,7 @@ pub struct AssetSourceBuilders(HashMap<CowArc<'static, str>, AssetSourceBuilder>
 
 impl AssetSourceBuilders {
     /// Inserts a new builder with the given `id`
-    pub fn insert(&mut self, name: impl Into<AssetSourceId<'static>>, source: AssetSourceBuilder) {
+    pub fn insert(&mut self, name: impl Into<CowArc<'static, str>>, source: AssetSourceBuilder) {
         self.0.insert(name.into(), source);
     }
 
@@ -272,7 +270,7 @@ impl AssetSourceBuilders {
 /// A collection of unprocessed and processed [`AssetReader`](crate::io::AssetReader), [`AssetWriter`](crate::io::AssetWriter), and [`AssetWatcher`] instances
 /// for a specific asset source, identified by an [`AssetSourceId`].
 pub struct AssetSource {
-    id: AssetSourceId<'static>,
+    id: CowArc<'static, str>,
     reader: Box<dyn ErasedAssetReader>,
     writer: Option<Box<dyn ErasedAssetWriter>>,
     processed_reader: Option<Arc<dyn ErasedAssetReader>>,
@@ -291,7 +289,7 @@ pub struct AssetSource {
 impl AssetSource {
     /// Returns this source's id.
     #[inline]
-    pub fn id(&self) -> AssetSourceId<'static> {
+    pub fn id(&self) -> CowArc<'static, str> {
         self.id.clone()
     }
 
@@ -507,7 +505,7 @@ impl AssetSources {
     }
 
     /// Iterates over the [`AssetSourceId`] of every [`AssetSource`] in the collection (including the default source).
-    pub fn ids(&self) -> impl Iterator<Item = AssetSourceId<'static>> + '_ {
+    pub fn ids(&self) -> impl Iterator<Item = CowArc<'static, str>> + '_ {
         self.0.keys().map(|k| k.clone())
     }
 
@@ -523,19 +521,19 @@ impl AssetSources {
 /// An error returned when an [`AssetSource`] does not exist for a given id.
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 #[error("Asset Source '{0}' does not exist")]
-pub struct MissingAssetSourceError(AssetSourceId<'static>);
+pub struct MissingAssetSourceError(CowArc<'static, str>);
 
 /// An error returned when an [`AssetWriter`](crate::io::AssetWriter) does not exist for a given id.
 #[derive(Error, Debug, Clone)]
 #[error("Asset Source '{0}' does not have an AssetWriter.")]
-pub struct MissingAssetWriterError(AssetSourceId<'static>);
+pub struct MissingAssetWriterError(CowArc<'static, str>);
 
 /// An error returned when a processed [`AssetReader`](crate::io::AssetReader) does not exist for a given id.
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 #[error("Asset Source '{0}' does not have a processed AssetReader.")]
-pub struct MissingProcessedAssetReaderError(AssetSourceId<'static>);
+pub struct MissingProcessedAssetReaderError(CowArc<'static, str>);
 
 /// An error returned when a processed [`AssetWriter`](crate::io::AssetWriter) does not exist for a given id.
 #[derive(Error, Debug, Clone)]
 #[error("Asset Source '{0}' does not have a processed AssetWriter.")]
-pub struct MissingProcessedAssetWriterError(AssetSourceId<'static>);
+pub struct MissingProcessedAssetWriterError(CowArc<'static, str>);

@@ -205,7 +205,7 @@ pub use uuid;
 pub mod common_loaders;
 
 use crate::{
-    io::{embedded::EmbeddedAssetRegistry, AssetSourceBuilder, AssetSourceBuilders, AssetSourceId},
+    io::{embedded::EmbeddedAssetRegistry, AssetSourceBuilder, AssetSourceBuilders},
     processor::{AssetProcessor, Process},
 };
 use alloc::{
@@ -581,7 +581,7 @@ pub trait AssetApp {
     /// since registered asset sources are built at that point and not after.
     fn register_asset_source(
         &mut self,
-        id: impl Into<AssetSourceId<'static>>,
+        id: impl Into<CowArc<'static, str>>,
         source: AssetSourceBuilder,
     ) -> &mut Self;
     /// Sets the default asset processor for the given `extension`.
@@ -625,7 +625,7 @@ impl AssetApp for App {
 
     fn register_asset_source(
         &mut self,
-        id: impl Into<AssetSourceId<'static>>,
+        id: impl Into<CowArc<'static, str>>,
         source: AssetSourceBuilder,
     ) -> &mut Self {
         let id = id.into();
