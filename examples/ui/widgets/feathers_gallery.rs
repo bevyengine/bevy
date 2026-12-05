@@ -12,7 +12,9 @@ use bevy::{
         font_styles::InheritableFont,
         palette,
         rounded_corners::RoundedCorners,
-        theme::{ThemeBackgroundColor, ThemeBorderColor, ThemeProps, UiTheme},
+        theme::{
+            ThemeBackgroundColor, ThemeBorderColor, ThemeProps, ThemeTextColor, ThemedText, UiTheme,
+        },
         tokens, FeathersPlugins,
     },
     input_focus::{tab_navigation::TabGroup, AutoFocus, InputFocus},
@@ -27,7 +29,7 @@ use bevy::{
         tree_view_expand_self_update, tree_view_self_update, Activate, ActivateOnPress,
         ControlOrientation, DragOverlayRoot, NumericRange, NumericValue, RadioGroup, RequestClose,
         SelectedTab, SliderPrecision, SliderStep, SliderValue, Tab, TabDragMode, TabLocked,
-        TabMoved, TreeItemExpandChange, ValueChange,
+        TabMoved, Tooltip, TreeItemExpandChange, ValueChange,
     },
     window::SystemCursorIcon,
 };
@@ -228,6 +230,14 @@ fn demo_column_1() -> impl Scene {
         })
     });
 
+    let normal_tooltip = Tooltip::new("Runs the normal action");
+    let disabled_tooltip = Tooltip::new("Disabled while the checkbox below is checked");
+    let primary_tooltip = Tooltip::new("Primary action, for the action a dialog expects");
+    let primary_content = FeathersTooltipContent::new(|_, _| demo_rich_tooltip());
+    let left_tooltip = Tooltip::new("Align left");
+    let center_tooltip = Tooltip::new("Align center");
+    let right_tooltip = Tooltip::new("Align right");
+
     bsn! {
         Node {
             display: Display::Flex,
@@ -255,6 +265,7 @@ fn demo_column_1() -> impl Scene {
                     flex_grow: 1.0,
                 }
                 AccessibleLabel("Normal")
+                normal_tooltip
                 on(|_activate: On<Activate>| {
                     info!("Normal button clicked!");
                 })
@@ -267,6 +278,7 @@ fn demo_column_1() -> impl Scene {
                     flex_grow: 1.0,
                 }
                 AccessibleLabel("Disabled")
+                disabled_tooltip
                 InteractionDisabled
                 DemoDisabledButton
                 on(|_activate: On<Activate>| {
@@ -278,6 +290,8 @@ fn demo_column_1() -> impl Scene {
                     @variant: ButtonVariant::Primary,
                 }
                 AccessibleLabel("Primary")
+                primary_tooltip
+                primary_content
                 Node {
                     flex_grow: 1.0,
                 }
@@ -409,6 +423,7 @@ fn demo_column_1() -> impl Scene {
                     flex_grow: 1.0,
                 }
                 AccessibleLabel("Left")
+                left_tooltip
                 on(|_activate: On<Activate>| {
                     info!("Left button clicked!");
                 })
@@ -421,6 +436,7 @@ fn demo_column_1() -> impl Scene {
                     flex_grow: 1.0,
                 }
                 AccessibleLabel("Center")
+                center_tooltip
                 on(|_activate: On<Activate>| {
                     info!("Center button clicked!");
                 })
@@ -434,6 +450,7 @@ fn demo_column_1() -> impl Scene {
                     flex_grow: 1.0,
                 }
                 AccessibleLabel("Right")
+                right_tooltip
                 on(|_activate: On<Activate>| {
                     info!("Right button clicked!");
                 })
@@ -790,6 +807,29 @@ fn demo_column_1() -> impl Scene {
                 color.okhsl_color.lightness = change.value;
             })
         ]
+    }
+}
+
+fn demo_rich_tooltip() -> impl SceneList {
+    bsn_list! {
+        Node
+        InheritableFont {
+            font: FontSourceTemplate::Families(fonts::SANS),
+            font_size: FontSize::Px(13.0),
+            weight: FontWeight::BOLD,
+        }
+        Children [
+            Text("Primary action") ThemedText
+        ]
+        --
+        @caption("Use it for the action a dialog expects, such as Save or OK.")
+        --
+        Text("Shortcut: Enter")
+        TextFont {
+            font: FontSourceTemplate::Families(fonts::SANS),
+            font_size: FontSize::Px(12.0),
+        }
+        ThemeTextColor(tokens::TEXT_DIM)
     }
 }
 
@@ -1279,7 +1319,42 @@ fn demo_column_3() -> impl Scene {
             ImageNode {
                 image: "branding/bevy_logo_dark.svg"
             }
+            --
+            Node {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Row,
+                column_gap: px(4),
+            }
+            Children [
+                @demo_tooltip_side("Above", PopoverSide::Top, "Shown above")
+                --
+                @demo_tooltip_side("Below", PopoverSide::Bottom, "Shown below")
+                --
+                @demo_tooltip_side("Left", PopoverSide::Left, "Shown on the left")
+                --
+                @demo_tooltip_side(
+                    "Right",
+                    PopoverSide::Right,
+                    "A longer tooltip wraps when it reaches its maximum width"
+                )
+            ]
         ]
+    }
+}
+
+fn demo_tooltip_side(label: &'static str, side: PopoverSide, tip: &'static str) -> impl Scene {
+    let tooltip = Tooltip {
+        side,
+        ..Tooltip::new(tip)
+    };
+    bsn! {
+        @FeathersButton {
+            @caption: bsn! { @caption(label) }
+        }
+        Node {
+            flex_grow: 1.0,
+        }
+        tooltip
     }
 }
 
