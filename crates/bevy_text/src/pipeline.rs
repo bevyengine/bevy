@@ -252,10 +252,6 @@ impl TextPipeline {
                         let range = start..end;
                         start = end;
 
-                        if range.is_empty() {
-                            continue;
-                        }
-
                         let resolved_family = text_font
                             .font
                             .resolve_font_family(fonts, default_font_source)?;
