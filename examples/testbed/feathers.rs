@@ -61,7 +61,11 @@ fn main() {
     };
 
     #[cfg(feature = "bevy_ci_testing")]
-    app.add_systems(Update, helpers::switch_scene_in_ci::<Scene>);
+    app.insert_resource(bevy::picking::input::PointerInputSettings {
+        is_mouse_enabled: false,
+        is_touch_enabled: false,
+    })
+    .add_systems(Update, helpers::switch_scene_in_ci::<Scene>);
 
     app.run();
 }
