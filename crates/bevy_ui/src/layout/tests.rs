@@ -135,7 +135,6 @@ fn calc_layout_resolves_percentages_and_updates_context() {
         resolve_calc(style.calcs.0[0].function, &style.calcs.0[0].context, 600.0).0,
         230.0
     );
-    let mut font_system = bevy_text::FontCx::default();
     let measure_args = crate::MeasureArgs {
         known_width: None,
         known_height: None,
