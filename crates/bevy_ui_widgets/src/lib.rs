@@ -51,6 +51,7 @@ extern crate alloc;
 
 mod button;
 mod checkbox;
+mod context_menu;
 mod dialog;
 mod dock;
 mod drag_proxy;
@@ -72,6 +73,7 @@ mod tree;
 use bevy_input_focus::pointer_focus::PointerFocusPlugin;
 pub use button::*;
 pub use checkbox::*;
+pub use context_menu::*;
 pub use dialog::*;
 pub use dock::*;
 pub use drag_proxy::*;
@@ -105,6 +107,7 @@ impl PluginGroup for UiWidgetsPlugins {
         PluginGroupBuilder::start::<Self>()
             .add(ButtonPlugin)
             .add(CheckboxPlugin)
+            .add(ContextMenuPlugin)
             .add(TextInputPlugin)
             .add(ListBoxPlugin)
             .add(MenuPlugin)
