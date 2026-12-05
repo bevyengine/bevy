@@ -380,8 +380,6 @@ impl<'a> AssetPath<'a> {
     /// assert_eq!(AssetPath::parse("a/b.png#c").resolve("#d").unwrap(), AssetPath::parse("a/b.png#d"));
     /// assert_eq!(base.resolve("other_source://this/is/a/path.txt").unwrap(), AssetPath::parse("other_source://this/is/a/path.txt"));
     /// ```
-    ///
-    /// See also [`AssetPath::resolve_str`].
     pub fn resolve(&self, path: &str) -> Result<AssetPath<'static>, ParseAssetPathError> {
         self.resolve_internal(path, false)
     }
@@ -403,8 +401,6 @@ impl<'a> AssetPath<'a> {
     /// assert_eq!(AssetPath::parse("a/b.png").resolve_embed("#c").unwrap(), AssetPath::parse("a/b.png#c"));
     /// assert_eq!(AssetPath::parse("a/b.png#c").resolve_embed("#d").unwrap(), AssetPath::parse("a/b.png#d"));
     /// ```
-    ///
-    /// See also [`AssetPath::resolve_embed_str`].
     pub fn resolve_embed(&self, path: &str) -> Result<AssetPath<'static>, ParseAssetPathError> {
         self.resolve_internal(path, true)
     }
