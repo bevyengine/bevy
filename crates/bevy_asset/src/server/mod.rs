@@ -6,7 +6,7 @@ use crate::{
     io::{
         AssetReaderError, AssetSource, AssetSourceEvent, AssetSourceId, AssetSources,
         AssetWriterError, ErasedAssetReader, MissingAssetSourceError, MissingAssetWriterError,
-        MissingProcessedAssetReaderError, Reader,
+        MissingProcessedAssetReaderError, Reader, DEFAULT_ASSET_SOURCE_NAME,
     },
     loader::{AssetLoader, ErasedAssetLoader, LoadContext, LoadedAsset},
     meta::{
@@ -183,11 +183,8 @@ impl AssetServer {
     }
 
     /// Retrieves the [`AssetSource`] for the given `source`.
-    pub fn get_source<'a>(
-        &self,
-        source: impl Into<AssetSourceId<'a>>,
-    ) -> Result<&AssetSource, MissingAssetSourceError> {
-        self.data.sources.get(source.into())
+    pub fn get_source(&self, source: &str) -> Result<&AssetSource, MissingAssetSourceError> {
+        self.data.sources.get(source)
     }
 
     /// Returns true if the [`AssetServer`] watches for changes.
@@ -453,12 +450,13 @@ impl AssetServer {
             return Handle::default();
         }
 
-        let untyped_source = AssetSourceId::Name(match path.source() {
-            AssetSourceId::Default => CowArc::Static(UNTYPED_SOURCE_SUFFIX),
-            AssetSourceId::Name(source) => {
-                CowArc::Owned(format!("{source}--{UNTYPED_SOURCE_SUFFIX}").into())
-            }
-        });
+        let untyped_source = if path.source().as_ref() == DEFAULT_ASSET_SOURCE_NAME {
+            // Minor optimization. Don't allocate heap memory for untyped loads of the default
+            // source. We'll store a single copy in the binary and reference it instead.
+            CowArc::Static(DEFAULT_UNTYPED_SOURCE_NAME)
+        } else {
+            CowArc::Owned(format!("{}{UNTYPED_SOURCE_SUFFIX}", path.source()).into())
+        };
         let mut infos = self.write_infos();
         let (handle, should_load) = infos.get_or_create_path_handle::<LoadedUntypedAsset>(
             path.clone().with_source(untyped_source),
@@ -1987,7 +1985,7 @@ pub fn handle_internal_asset_events(world: &mut World) {
         let mut paths_to_reload = <HashSet<_>>::default();
         let mut reload_path =
             |path: PathBuf, source: &AssetSourceId<'static>, infos: &AssetInfos| {
-                let path = AssetPath::from(path).with_source(source);
+                let path = AssetPath::from(path).with_source(source.clone());
                 queue_ancestors(&path, infos, &mut paths_to_reload);
                 paths_to_reload.insert(path);
             };
@@ -2373,6 +2371,8 @@ impl core::fmt::Debug for AssetServer {
 /// This is appended to asset sources when loading a [`LoadedUntypedAsset`]. This provides a unique
 /// source for a given [`AssetPath`].
 const UNTYPED_SOURCE_SUFFIX: &str = "--untyped";
+/// The concatenation of the default source with the untyped source suffix.
+const DEFAULT_UNTYPED_SOURCE_NAME: &'static str = "default--untyped";
 
 /// An error when attempting to wait asynchronously for an [`Asset`] to load.
 #[derive(Error, Debug, Clone)]

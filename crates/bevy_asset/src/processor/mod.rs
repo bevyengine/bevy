@@ -197,11 +197,8 @@ impl AssetProcessor {
 
     /// Retrieves the [`AssetSource`] for this processor
     #[inline]
-    pub fn get_source<'a>(
-        &self,
-        id: impl Into<AssetSourceId<'a>>,
-    ) -> Result<&AssetSource, MissingAssetSourceError> {
-        self.data.sources.get(id.into())
+    pub fn get_source<'a>(&self, name: &str) -> Result<&AssetSource, MissingAssetSourceError> {
+        self.data.sources.get(name)
     }
 
     /// Retrieves all the [`AssetSource`]s for this processor.
@@ -319,7 +316,7 @@ impl AssetProcessor {
             IoTaskPool::get()
                 .spawn(async move {
                     while let Ok(event) = receiver.recv().await {
-                        let Ok(source) = processor.get_source(source_id.clone()) else {
+                        let Ok(source) = processor.get_source(&source_id) else {
                             return;
                         };
                         processor
@@ -396,7 +393,7 @@ impl AssetProcessor {
                     pending_tasks += 1;
                     IoTaskPool::get()
                         .spawn(async move {
-                            let Ok(source) = processor.get_source(source_id) else {
+                            let Ok(source) = processor.get_source(&source_id) else {
                                 return;
                             };
                             processor.process_asset(source, path, new_task_sender).await;
