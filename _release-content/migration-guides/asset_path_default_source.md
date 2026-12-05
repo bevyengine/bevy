@@ -24,3 +24,5 @@ This has resulted in several API changes:
 - `AssetPath::resolve` and `AssetPath::resolve_embed` now takes a `&str` instead of an `AssetPath`.
   If you were using these versions that take an `AssetPath`, come chat with us to tell us about your
   use case!
+- `AssetSource::id` has been renamed to `AssetSource::name`.
+- `AssetSources::ids` has been renamed to `AssetSources::names`.

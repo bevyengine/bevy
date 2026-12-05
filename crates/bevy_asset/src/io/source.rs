@@ -81,7 +81,7 @@ impl AssetSourceBuilder {
         let writer = self.writer.as_mut().and_then(|w| w(false));
         let processed_writer = self.processed_writer.as_mut().and_then(|w| w(true));
         let mut source = AssetSource {
-            id: id.clone(),
+            name: id.clone(),
             reader,
             writer,
             processed_reader: self
@@ -268,9 +268,9 @@ impl AssetSourceBuilders {
 }
 
 /// A collection of unprocessed and processed [`AssetReader`](crate::io::AssetReader), [`AssetWriter`](crate::io::AssetWriter), and [`AssetWatcher`] instances
-/// for a specific asset source, identified by an [`AssetSourceId`].
+/// for a specific asset source.
 pub struct AssetSource {
-    id: CowArc<'static, str>,
+    name: CowArc<'static, str>,
     reader: Box<dyn ErasedAssetReader>,
     writer: Option<Box<dyn ErasedAssetWriter>>,
     processed_reader: Option<Arc<dyn ErasedAssetReader>>,
@@ -287,10 +287,10 @@ pub struct AssetSource {
 }
 
 impl AssetSource {
-    /// Returns this source's id.
+    /// Returns this source's name.
     #[inline]
-    pub fn id(&self) -> CowArc<'static, str> {
-        self.id.clone()
+    pub fn name(&self) -> CowArc<'static, str> {
+        self.name.clone()
     }
 
     /// Return's this source's unprocessed [`AssetReader`](crate::io::AssetReader).
@@ -304,7 +304,7 @@ impl AssetSource {
     pub fn writer(&self) -> Result<&dyn ErasedAssetWriter, MissingAssetWriterError> {
         self.writer
             .as_deref()
-            .ok_or_else(|| MissingAssetWriterError(self.id.clone_owned()))
+            .ok_or_else(|| MissingAssetWriterError(self.name.clone_owned()))
     }
 
     /// Return's this source's processed [`AssetReader`](crate::io::AssetReader), if it exists.
@@ -314,7 +314,7 @@ impl AssetSource {
     ) -> Result<&dyn ErasedAssetReader, MissingProcessedAssetReaderError> {
         self.processed_reader
             .as_deref()
-            .ok_or_else(|| MissingProcessedAssetReaderError(self.id.clone_owned()))
+            .ok_or_else(|| MissingProcessedAssetReaderError(self.name.clone_owned()))
     }
 
     /// Return's this source's ungated processed [`AssetReader`](crate::io::AssetReader), if it
@@ -331,7 +331,7 @@ impl AssetSource {
     ) -> Result<&dyn ErasedAssetWriter, MissingProcessedAssetWriterError> {
         self.processed_writer
             .as_deref()
-            .ok_or_else(|| MissingProcessedAssetWriterError(self.id.clone_owned()))
+            .ok_or_else(|| MissingProcessedAssetWriterError(self.name.clone_owned()))
     }
 
     /// Return's this source's unprocessed event receiver, if the source is currently watching for changes.
@@ -463,7 +463,7 @@ impl AssetSource {
         if let Some(reader) = self.processed_reader.take() {
             self.ungated_processed_reader = Some(reader.clone());
             self.processed_reader = Some(Arc::new(ProcessorGatedReader::new(
-                self.id(),
+                self.name(),
                 reader,
                 processing_state,
             )));
@@ -504,8 +504,8 @@ impl AssetSources {
         self.iter_mut().filter(|p| p.should_process())
     }
 
-    /// Iterates over the [`AssetSourceId`] of every [`AssetSource`] in the collection.
-    pub fn ids(&self) -> impl Iterator<Item = CowArc<'static, str>> + '_ {
+    /// Iterates over the names of every [`AssetSource`] in the collection.
+    pub fn names(&self) -> impl Iterator<Item = CowArc<'static, str>> + '_ {
         self.0.keys().cloned()
     }
 

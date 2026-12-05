@@ -1015,7 +1015,7 @@ impl AssetServer {
                 };
 
                 let mut handles = Vec::new();
-                match load_folder(source.id(), path.path(), asset_reader, &server, &mut handles).await {
+                match load_folder(source.name(), path.path(), asset_reader, &server, &mut handles).await {
                     Ok(_) => server.send_asset_event(InternalAssetEvent::Loaded {
                         index,
                         loaded_asset: LoadedAsset::new_with_dependencies(
@@ -2018,14 +2018,14 @@ pub fn handle_internal_asset_events(world: &mut World) {
                 AssetServerMode::Unprocessed => {
                     if let Some(receiver) = source.event_receiver() {
                         while let Ok(event) = receiver.try_recv() {
-                            handle_event(source.id(), event);
+                            handle_event(source.name(), event);
                         }
                     }
                 }
                 AssetServerMode::Processed => {
                     if let Some(receiver) = source.processed_event_receiver() {
                         while let Ok(event) = receiver.try_recv() {
-                            handle_event(source.id(), event);
+                            handle_event(source.name(), event);
                         }
                     }
                 }
