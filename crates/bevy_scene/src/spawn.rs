@@ -3,7 +3,7 @@ use crate::{
     SpawnSceneError,
 };
 use alloc::sync::Arc;
-use bevy_asset::{AssetEvent, AssetServer, Assets, Handle};
+use bevy_asset::{AssetEvent, AssetServer, Assets, Handle, UntypedAssetLoadFailedEvent};
 use bevy_ecs::{
     bundle::BundleScratch, message::MessageCursor, prelude::*, relationship::Relationship,
 };
@@ -673,6 +673,53 @@ pub(crate) struct RelatedSceneListSpawn {
     insert: fn(&mut EntityWorldMut, target: Entity),
 }
 
+impl RelatedSceneListSpawn {
+    fn spawn(&self, list: &SceneListPatch, world: &mut World) -> Result<(), SpawnSceneError> {
+        if world.get_entity(self.entity).is_ok() {
+            list.spawn_with(world, |entity| (self.insert)(entity, self.entity))?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn discard_failed_scene_lists(
+    assets: Res<AssetServer>,
+    mut waiting: ResMut<WaitingScenes>,
+    mut list_events: MessageReader<AssetEvent<SceneListPatch>>,
+    mut failures: MessageReader<UntypedAssetLoadFailedEvent>,
+) {
+    if waiting.scene_list_spawns.is_empty() && waiting.related_list_entities.is_empty() {
+        list_events.clear();
+        failures.clear();
+        return;
+    }
+
+    let failed = |id| assets.recursive_dependency_load_state(id).is_failed();
+    if !failures.is_empty() {
+        // Only the failing dependency sends a failure event, even when several lists depend on it.
+        failures.clear();
+        list_events.clear();
+        waiting
+            .scene_list_spawns
+            .retain(|handle, _| !failed(handle.id()));
+        waiting
+            .related_list_entities
+            .retain(|handle, _| !failed(handle.id()));
+    } else {
+        // A newly added list can inherit an earlier failure without another failure event.
+        for event in list_events.read() {
+            if let AssetEvent::Added { id } = event
+                && (waiting.scene_list_spawns.contains_key(id)
+                    || waiting.related_list_entities.contains_key(id))
+                && failed(*id)
+            {
+                waiting.scene_list_spawns.remove(id);
+                waiting.related_list_entities.remove(id);
+            }
+        }
+    }
+}
+
 /// An [`Observer`] system that queues newly added [`ScenePatchInstance`] entities.
 pub fn on_add_scene_patch_instance(
     add: On<Add<ScenePatchInstance>>,
@@ -728,11 +775,7 @@ pub fn spawn_queued(
                                 waiting.related_list_entities.remove(id)
                             {
                                 for scene_list_spawn in scene_list_spawns {
-                                    let result = list_patch.spawn_with(world, |entity| {
-                                        (scene_list_spawn.insert)(entity, scene_list_spawn.entity);
-                                    });
-
-                                    if let Err(err) = result {
+                                    if let Err(err) = scene_list_spawn.spawn(&list_patch, world) {
                                         error!("Failed to spawn scene list (id: {}): {}", id, err);
                                     }
                                 }
@@ -807,13 +850,17 @@ impl QueuedScenes {
             }
         }
 
-        for (scene_list_spawn, handle) in core::mem::take(&mut self.related_scene_list_spawns) {
-            if let Some(list_patch) = list_patches.get(&handle) {
-                let result = list_patch.spawn_with(world, |entity| {
-                    (scene_list_spawn.insert)(entity, scene_list_spawn.entity);
-                });
+        // Resolution consumes `scene_list` even on error. Keep pending lists in the waiting
+        // queue, and let spawning report an error for lists that already failed to resolve.
+        let get_list_after_resolution = |handle: &Handle<SceneListPatch>| {
+            list_patches
+                .get(handle)
+                .filter(|patch| patch.scene_list.is_none())
+        };
 
-                if let Err(err) = result {
+        for (scene_list_spawn, handle) in core::mem::take(&mut self.related_scene_list_spawns) {
+            if let Some(list_patch) = get_list_after_resolution(&handle) {
+                if let Err(err) = scene_list_spawn.spawn(list_patch, world) {
                     error!(
                         "Failed to spawn scene list (id: {}, path: {:?}): {}",
                         handle.id(),
@@ -831,7 +878,7 @@ impl QueuedScenes {
         }
 
         for handle in core::mem::take(&mut self.scene_list_spawns) {
-            if let Some(list_patch) = list_patches.get(&handle) {
+            if let Some(list_patch) = get_list_after_resolution(&handle) {
                 let result = list_patch.spawn(world);
                 if let Err(err) = result {
                     error!(
@@ -851,10 +898,13 @@ impl QueuedScenes {
 
 #[cfg(test)]
 mod tests {
-    use super::EntityWorldMutSceneExt;
-    use crate::{self as bevy_scene, bsn, ScenePlugin};
+    use super::{EntityWorldMutSceneExt, WorldSceneExt};
+    use crate::{
+        self as bevy_scene, bsn, EntityScene, ResolveContext, ResolveSceneError, ResolvedScene,
+        Scene, SceneListPatch, ScenePlugin,
+    };
     use bevy_app::{App, TaskPoolPlugin};
-    use bevy_asset::AssetPlugin;
+    use bevy_asset::{AssetPlugin, Assets};
     use bevy_ecs::{name::Name, prelude::*, template::FromTemplate};
 
     fn test_app() -> App {
@@ -872,6 +922,34 @@ mod tests {
 
     #[derive(Component)]
     struct PreExistingChild;
+
+    #[test]
+    fn queued_scene_list_is_released_after_resolution_fails() {
+        struct InvalidScene;
+
+        impl Scene for InvalidScene {
+            fn resolve(
+                self,
+                _: &mut ResolveContext,
+                _: &mut ResolvedScene,
+            ) -> Result<(), ResolveSceneError> {
+                Err(ResolveSceneError::MissingScene)
+            }
+        }
+
+        let mut app = test_app();
+        app.world_mut()
+            .queue_spawn_scene_list(EntityScene(InvalidScene));
+        app.update();
+
+        let patches = app.world().resource::<Assets<SceneListPatch>>();
+        let (_, patch) = patches.iter().next().unwrap();
+        assert!(patch.scene_list.is_none() && patch.resolved.is_none());
+
+        // Asset tracking observes the queue dropping its handle on the next update.
+        app.update();
+        assert!(app.world().resource::<Assets<SceneListPatch>>().is_empty());
+    }
 
     /// Tests that documented behavior of [`EntityWorldMutSceneExt::apply_scene`] is correct.
     #[test]

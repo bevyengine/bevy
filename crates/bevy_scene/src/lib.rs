@@ -969,7 +969,11 @@ impl Plugin for ScenePlugin {
             .init_asset::<SceneListPatch>()
             .add_systems(
                 SpawnScene,
-                (resolve_scene_patches, spawn_queued)
+                (
+                    resolve_scene_patches,
+                    spawn_queued,
+                    discard_failed_scene_lists,
+                )
                     .chain()
                     .in_set(SceneSpawnerSystems::SceneSpawn)
                     .after(SceneSpawnerSystems::WorldInstanceSpawn),
@@ -2610,6 +2614,111 @@ mod tests {
         fn clone_template(&self) -> Self {
             todo!()
         }
+    }
+
+    fn app_with_deferred_scene_loader(dir: Dir) -> App {
+        let reader = MemoryAssetReader { root: dir };
+        let mut app = App::new();
+        app.register_asset_source(
+            AssetSourceId::Default,
+            AssetSourceBuilder::new(move || Box::new(reader.clone())),
+        );
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ));
+        app.preregister_asset_loader::<FakeSceneLoader>(&["bsn"]);
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    #[test]
+    fn queued_scene_lists_wait_for_dependencies() {
+        #[derive(Component, Clone, Default)]
+        struct Loaded;
+
+        let dir = Dir::default();
+        dir.insert_asset_text(Path::new("deferred.bsn"), "");
+        let mut app = app_with_deferred_scene_loader(dir);
+        let world = app.world_mut();
+        let parent = world
+            .spawn_empty()
+            .queue_spawn_related_scenes::<Children>(bsn_list! { :"deferred.bsn" })
+            .id();
+        let removed_parent = world
+            .spawn_empty()
+            .queue_spawn_related_scenes::<Children>(bsn_list! { :"deferred.bsn" })
+            .id();
+        world.queue_spawn_scene_list(bsn_list! { :"deferred.bsn" });
+        let mut spawned = world.query_filtered::<Option<&ChildOf>, With<Loaded>>();
+
+        // The list patches exist on this frame, but their shared dependency is still loading.
+        app.update();
+        let lists = app.world().resource::<Assets<crate::SceneListPatch>>();
+        assert_eq!(lists.len(), 3);
+        assert_eq!(spawned.iter(app.world()).count(), 0);
+        app.world_mut().despawn(removed_parent);
+
+        let server = app.world().resource::<AssetServer>().clone();
+        let dependency = server.get_handle::<ScenePatch>("deferred.bsn").unwrap();
+        app.register_asset_loader(FakeSceneLoader::new(|| bsn! { Loaded }));
+        run_app_until(&mut app, || server.is_loaded_with_dependencies(&dependency));
+        // A later frame must not spawn either list again.
+        app.update();
+        app.update();
+
+        let mut parents: Vec<_> = spawned
+            .iter(app.world())
+            .map(|child_of| child_of.map(ChildOf::parent))
+            .collect();
+        parents.sort_unstable();
+        assert_eq!(parents, [None, Some(parent)]);
+    }
+
+    #[test]
+    fn queued_scene_lists_release_failed_dependencies() {
+        use crate::SceneListPatch;
+
+        let mut app = app_with_deferred_scene_loader(Dir::default());
+        let server = app.world().resource::<AssetServer>().clone();
+        let outer = server.add_with_path(
+            "outer.bsn",
+            ScenePatch::load(&server, bsn! { :"missing.bsn" }),
+        );
+        app.update();
+        let world = app.world_mut();
+        world.queue_spawn_scene_list(bsn_list! { :"outer.bsn" });
+        let parent = world
+            .spawn_empty()
+            .queue_spawn_related_scenes::<Children>(bsn_list! { :"outer.bsn" })
+            .id();
+        app.update();
+
+        assert!(server.recursive_dependency_load_state(&outer).is_loading());
+        assert_eq!(app.world().resource::<Assets<SceneListPatch>>().len(), 2);
+
+        // The outer scene loads, but one of its own dependencies does not.
+        app.register_asset_loader(FakeSceneLoader::new(|| bsn! {}));
+        run_app_until(&mut app, || {
+            server.recursive_dependency_load_state(&outer).is_failed()
+        });
+        assert!(server.load_state(&outer).is_loaded());
+        app.update();
+        app.update();
+        assert!(app.world().resource::<Assets<SceneListPatch>>().is_empty());
+        assert!(app.world().get::<Children>(parent).is_none());
+
+        // A newly queued list must also be released if its dependency has already failed.
+        app.world_mut()
+            .queue_spawn_scene_list(bsn_list! { :"outer.bsn" });
+        app.update();
+        let lists = app.world().resource::<Assets<SceneListPatch>>();
+        let id = lists.ids().next().unwrap();
+        assert!(server.recursive_dependency_load_state(id).is_failed());
+        run_app_until(&mut app, || server.get_load_state(id).is_none());
+        assert!(app.world().resource::<Assets<SceneListPatch>>().is_empty());
     }
 
     #[test]
