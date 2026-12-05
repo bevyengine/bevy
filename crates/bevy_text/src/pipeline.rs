@@ -100,14 +100,13 @@ impl TextPipeline {
             .collect();
 
         let result = {
-            // Font, font size, and line height for root entity
-            let mut root_style: Option<(&TextFont, f32, LineHeight)> = None;
+            // Font for root entity
+            let mut root_font: Option<&TextFont> = None;
             for (index, (entity, depth, item)) in text_spans.enumerate() {
                 match item {
                     TextElement::Text {
                         text,
                         font: text_font,
-                        line_height,
                         ..
                     } => {
                         match text_font.font_size {
@@ -134,7 +133,7 @@ impl TextPipeline {
                             .eval(logical_viewport_size, base_rem_size);
 
                         if index == 0 {
-                            root_style = Some((text_font, logical_font_size, line_height));
+                            root_font = Some(text_font);
                         }
 
                         if text.is_empty() {
@@ -228,8 +227,8 @@ impl TextPipeline {
                 }
             }
 
-            if let Ok(root_family) = root_style
-                .map_or(&FontSource::Default, |(f, ..)| &f.font)
+            if let Ok(root_family) = root_font
+                .map_or(&FontSource::Default, |f| &f.font)
                 .resolve_font_family(fonts, default_font_source)
             {
                 builder.push_default(StyleProperty::FontFamily(root_family));
