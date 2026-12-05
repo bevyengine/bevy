@@ -484,27 +484,27 @@ impl AssetSources {
             .ok_or_else(|| MissingAssetSourceError(CowArc::Owned(name.into())))
     }
 
-    /// Iterates all asset sources in the collection (including the default source).
+    /// Iterates all asset sources in the collection.
     pub fn iter(&self) -> impl Iterator<Item = &AssetSource> {
         self.0.values()
     }
 
-    /// Mutably iterates all asset sources in the collection (including the default source).
+    /// Mutably iterates all asset sources in the collection.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut AssetSource> {
         self.0.values_mut()
     }
 
-    /// Iterates all processed asset sources in the collection (including the default source).
+    /// Iterates all processed asset sources in the collection.
     pub fn iter_processed(&self) -> impl Iterator<Item = &AssetSource> {
         self.iter().filter(|p| p.should_process())
     }
 
-    /// Mutably iterates all processed asset sources in the collection (including the default source).
+    /// Mutably iterates all processed asset sources in the collection.
     pub fn iter_processed_mut(&mut self) -> impl Iterator<Item = &mut AssetSource> {
         self.iter_mut().filter(|p| p.should_process())
     }
 
-    /// Iterates over the [`AssetSourceId`] of every [`AssetSource`] in the collection (including the default source).
+    /// Iterates over the [`AssetSourceId`] of every [`AssetSource`] in the collection.
     pub fn ids(&self) -> impl Iterator<Item = CowArc<'static, str>> + '_ {
         self.0.keys().cloned()
     }

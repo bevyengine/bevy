@@ -20,7 +20,7 @@ pub use atomicow::CowArc;
 ///
 /// Asset paths consist of three main parts:
 /// * [`AssetPath::source`]: The name of the [`AssetSource`](crate::io::AssetSource) to load the asset from.
-///   This is optional. If one is not set the default source will be used (which is the `assets` folder by default).
+///   If the asset source is missing, this becomes the `default` source.
 /// * [`AssetPath::path`]: The "virtual filesystem path" pointing to an asset source file.
 /// * [`AssetPath::label`]: An optional "named sub asset". When assets are loaded, they are
 ///   allowed to load "sub assets" of any type, which are identified by a named "label".
@@ -363,7 +363,7 @@ impl<'a> AssetPath<'a> {
     /// corresponds to a fully-qualified path. `path` on the other hand is relative.
     ///
     /// Semantics:
-    /// - If `path` is label-only (default source, empty path, label set), replace `self`'s label.
+    /// - If `path` is label-only (no source, empty path, label set), replace `self`'s label.
     /// - If `path` begins with `/`, treat it as rooted at the asset-source root (not the filesystem).
     /// - If `path` has an explicit source (`name://...`), `path` is returned in its entirety (treated as an "absolute" path).
     /// - Relative segments are concatenated and normalized (`.`/`..` removal), preserving extra `..` if the base underflows.
