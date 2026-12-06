@@ -25,9 +25,9 @@ use bevy::{
         popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
         radio_self_update, slider_self_update, split_pane_self_update, tablist_self_update,
         tree_view_expand_self_update, tree_view_self_update, Activate, ActivateOnPress,
-        ControlOrientation, DragOverlayRoot, NumericRange, NumericValue, RadioGroup, RequestClose,
-        SelectedTab, SliderPrecision, SliderStep, SliderValue, Tab, TabDragMode, TabLocked,
-        TabMoved, TreeItemExpandChange, ValueChange,
+        ContextMenuRequest, ControlOrientation, DragOverlayRoot, HasContextMenu, NumericRange,
+        NumericValue, RadioGroup, RequestClose, SelectedTab, SliderPrecision, SliderStep,
+        SliderValue, Tab, TabDragMode, TabLocked, TabMoved, TreeItemExpandChange, ValueChange,
     },
     window::SystemCursorIcon,
 };
@@ -182,6 +182,48 @@ impl Months {
     }
 }
 
+fn open_demo_context_menu(request: On<ContextMenuRequest>, mut commands: Commands) {
+    commands.spawn_scene(context_menu(
+        request.event(),
+        bsn_list! {
+            @FeathersMenuItem {
+                @caption: bsn! { @caption("Cut") }
+            }
+            on(|_: On<Activate>| {
+                info!("Cut clicked!");
+            })
+            --
+            @FeathersMenuItem {
+                @caption: bsn! { @caption("Copy") }
+            }
+            on(|_: On<Activate>| {
+                info!("Copy clicked!");
+            })
+            --
+            @FeathersMenuDivider
+            --
+            @FeathersSubmenuItem {
+                @caption: bsn! { @caption("Align") },
+                @items: bsn_list! {
+                    @FeathersMenuItem {
+                        @caption: bsn! { @caption("Left") }
+                    }
+                    on(|_: On<Activate>| {
+                        info!("Align left clicked!");
+                    })
+                    --
+                    @FeathersMenuItem {
+                        @caption: bsn! { @caption("Right") }
+                    }
+                    on(|_: On<Activate>| {
+                        info!("Align right clicked!");
+                    })
+                },
+            }
+        },
+    ));
+}
+
 fn demo_column_1() -> impl Scene {
     // Lazily-constructed menu popup
     let popup: Arc<dyn Fn() -> Box<dyn Scene> + Sync + Send> = Arc::new(|| {
@@ -320,6 +362,25 @@ fn demo_column_1() -> impl Scene {
                             info!("Menu item 3 clicked!");
                         })
                         --
+                        @FeathersSubmenuItem {
+                            @caption: bsn! { @caption("More") },
+                            @items: bsn_list! {
+                                @FeathersMenuItem {
+                                    @caption: bsn! { @caption("Nested 1") }
+                                }
+                                on(|_: On<Activate>| {
+                                    info!("Nested item 1 clicked!");
+                                })
+                                --
+                                @FeathersMenuItem {
+                                    @caption: bsn! { @caption("Nested 2") }
+                                }
+                                on(|_: On<Activate>| {
+                                    info!("Nested item 2 clicked!");
+                                })
+                            },
+                        }
+                        --
                         @FeathersMenuDivider
                         --
                         @FeathersMenuItemCheckbox {
@@ -345,6 +406,19 @@ fn demo_column_1() -> impl Scene {
                         flex_grow: 1.0,
                     }
                 ]
+            ]
+            --
+            Node {
+                padding: px(8),
+                border: px(1),
+                border_radius: BorderRadius::all(px(4)),
+                justify_content: JustifyContent::Center,
+            }
+            ThemeBorderColor(tokens::MENU_BORDER)
+            HasContextMenu
+            on(open_demo_context_menu)
+            Children [
+                @label_dim("Right-click here for a context menu")
             ]
             --
             @FeathersSelect {
