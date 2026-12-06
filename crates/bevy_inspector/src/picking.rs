@@ -424,9 +424,7 @@ pub(crate) fn pick_for_inspector(
                 if !keep {
                     // `update_interactions` clears interactions from `PreviousHoverMap`, which
                     // this prunes as well, so the app's own hover state is cleared here.
-                    commands
-                        .entity(*entity)
-                        .try_insert(PickingInteraction::None);
+                    commands.entity(*entity).insert(PickingInteraction::None);
                 }
                 keep
             });

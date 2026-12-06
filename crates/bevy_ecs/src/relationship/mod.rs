@@ -188,7 +188,7 @@ pub trait Relationship: Component + Sized {
             });
 
         if let Some(current_source) = current_source_to_remove {
-            world.commands().entity(current_source).try_remove::<Self>();
+            world.commands().entity(current_source).remove::<Self>();
         }
 
         if let Ok(mut entity_commands) = world.commands().get_entity(target_entity) {
@@ -322,7 +322,7 @@ pub trait RelationshipTarget: Component<Mutability = Mutable> + Sized {
         for source_entity in relationship_target.iter() {
             commands
                 .entity(source_entity)
-                .try_remove::<Self::Relationship>();
+                .remove::<Self::Relationship>();
         }
     }
 
@@ -333,7 +333,7 @@ pub trait RelationshipTarget: Component<Mutability = Mutable> + Sized {
         let (entities, mut commands) = world.entities_and_commands();
         let relationship_target = entities.get(entity).unwrap().get::<Self>().unwrap();
         for source_entity in relationship_target.iter() {
-            commands.entity(source_entity).try_despawn();
+            commands.entity(source_entity).despawn();
         }
     }
 

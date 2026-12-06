@@ -509,6 +509,6 @@ pub fn no_automatic_skin_batching(
     }
 
     for entity in &query {
-        commands.entity(entity).try_insert(NoAutomaticBatching);
+        commands.entity(entity).insert(NoAutomaticBatching);
     }
 }

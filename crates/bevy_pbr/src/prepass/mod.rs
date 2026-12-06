@@ -206,7 +206,7 @@ pub fn update_previous_view_data(
         // Note: this main-world system cannot know the temporal jitter (it's applied in
         // the render world). Jitter is applied in `prepare_previous_view_uniforms`
         // using `PreviousTemporalJitter`.
-        commands.entity(entity).try_insert(PreviousViewData {
+        commands.entity(entity).insert(PreviousViewData {
             view_from_world,
             clip_from_world: camera.clip_from_view() * view_from_world,
             unjittered_clip_from_world: camera.clip_from_view() * view_from_world,
@@ -240,7 +240,7 @@ pub fn update_mesh_previous_global_transforms(
 
     for (entity, transform) in &new_meshes {
         let new_previous_transform = PreviousGlobalTransform(transform.affine());
-        commands.entity(entity).try_insert(new_previous_transform);
+        commands.entity(entity).insert(new_previous_transform);
     }
     meshes.par_iter_mut().for_each(|(transform, mut previous)| {
         if transform.is_changed_after(previous.last_changed()) {

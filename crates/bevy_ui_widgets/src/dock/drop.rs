@@ -199,7 +199,7 @@ fn drop_on_tab_drag(
     }
     for (entity, area) in &areas {
         if area.pointer_id == drag.pointer_id {
-            commands.entity(entity).try_despawn();
+            commands.entity(entity).despawn();
         }
     }
     if drag.phase != (TabDragPhase::Completed { drop: None }) {

@@ -578,7 +578,7 @@ pub fn calculate_bounds(
         if let Some(mesh) = meshes.get(mesh_handle)
             && let Some(aabb) = mesh.get_aabb()
         {
-            commands.entity(entity).try_insert(aabb);
+            commands.entity(entity).insert(aabb);
         }
     }
 
