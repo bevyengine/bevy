@@ -1,5 +1,6 @@
 import package::render::{
     mesh_view_bindings as view_bindings,
+    octahedral_shadows::octahedral_shadow_uv,
     utils::interleaved_gradient_noise,
     utils,
 };
@@ -211,7 +212,7 @@ fn sample_shadow_map_jimenez_fourteen(
 /// the PCSS algorithm requires a search size that varies based on the size of
 /// the light. So we instead use the D3D sample point positions, spaced according
 /// to the search size, to provide a sample pattern in a similar manner to the
-/// cubemap sampling approach we use for PCF.
+/// point light shadow map sampling approach we use for PCF.
 ///
 /// `search_size` is the size of the search region in texels.
 fn search_for_blockers_in_shadow_map(
@@ -315,27 +316,30 @@ fn sample_shadow_map_pcss(
 // behavior due to some of the fragments in a quad (2x2 fragments) being
 // processed not being sampled, and this messing with mip-mapping functionality.
 // The shadow maps have no mipmaps so Level just samples from LOD 0.
-fn sample_shadow_cubemap_hardware(light_local: vec3<f32>, depth: f32, light_id: u32) -> f32 {
-    @if(NO_CUBE_ARRAY_TEXTURES_SUPPORT)
+//
+// `light_local` is the offset from the light, in octahedral shadow space.
+fn sample_point_shadow_map_hardware(light_local: vec3<f32>, depth: f32, light_id: u32) -> f32 {
+    let uv = octahedral_shadow_uv(light_local);
+    @if(NO_ARRAY_TEXTURES_SUPPORT)
     return textureSampleCompare(
         view_bindings::point_shadow_textures,
         view_bindings::shadow_textures_comparison_sampler,
-        light_local,
+        uv,
         depth
     );
     @else
     return textureSampleCompareLevel(
         view_bindings::point_shadow_textures,
         view_bindings::shadow_textures_comparison_sampler,
-        light_local,
+        uv,
         i32(light_id),
         depth
     );
 }
 
 /// Performs one sample of the blocker search. This variation of the blocker
-/// search function is for point and spot lights.
-fn search_for_blockers_in_shadow_cubemap_hardware(
+/// search function is for point lights.
+fn search_for_blockers_in_point_shadow_map_hardware(
     light_local: vec3<f32>,
     depth: f32,
     light_id: u32,
@@ -348,18 +352,21 @@ fn search_for_blockers_in_shadow_cubemap_hardware(
 
     @if(PCSS_SAMPLERS_AVAILABLE) {
 
-    @if(NO_CUBE_ARRAY_TEXTURES_SUPPORT)
-    let sampled_depth = textureSample(
+    let uv = octahedral_shadow_uv(light_local);
+    @if(NO_ARRAY_TEXTURES_SUPPORT)
+    let sampled_depth = textureSampleLevel(
         view_bindings::point_shadow_textures,
         view_bindings::linear_sampler,
-        light_local,
+        uv,
+        0u,
     );
     @else
-    let sampled_depth = textureSample(
+    let sampled_depth = textureSampleLevel(
         view_bindings::point_shadow_textures,
         view_bindings::linear_sampler,
-        light_local,
+        uv,
         i32(light_id),
+        0u,
     );
 
     return select(vec2(0.0), vec2(sampled_depth, 1.0), sampled_depth >= depth);
@@ -371,7 +378,7 @@ fn search_for_blockers_in_shadow_cubemap_hardware(
     }
 }
 
-fn sample_shadow_cubemap_at_offset(
+fn sample_point_shadow_map_at_offset(
     position: vec2<f32>,
     coeff: f32,
     x_basis: vec3<f32>,
@@ -380,7 +387,7 @@ fn sample_shadow_cubemap_at_offset(
     depth: f32,
     light_id: u32,
 ) -> f32 {
-    return sample_shadow_cubemap_hardware(
+    return sample_point_shadow_map_hardware(
         light_local + position.x * x_basis + position.y * y_basis,
         depth,
         light_id
@@ -388,11 +395,11 @@ fn sample_shadow_cubemap_at_offset(
 }
 
 /// Computes the search position and performs one sample of the blocker search.
-/// This variation of the blocker search function is for point and spot lights.
+/// This variation of the blocker search function is for point lights.
 ///
 /// `x_basis`, `y_basis`, and `light_local` form an orthonormal basis over which
 /// the blocker search happens.
-fn search_for_blockers_in_shadow_cubemap_at_offset(
+fn search_for_blockers_in_point_shadow_map_at_offset(
     position: vec2<f32>,
     x_basis: vec3<f32>,
     y_basis: vec3<f32>,
@@ -400,7 +407,7 @@ fn search_for_blockers_in_shadow_cubemap_at_offset(
     depth: f32,
     light_id: u32,
 ) -> vec2<f32> {
-    return search_for_blockers_in_shadow_cubemap_hardware(
+    return search_for_blockers_in_point_shadow_map_hardware(
         light_local + position.x * x_basis + position.y * y_basis,
         depth,
         light_id
@@ -410,42 +417,42 @@ fn search_for_blockers_in_shadow_cubemap_at_offset(
 /// This more or less does what Castano13 does, but in 3D space. Castano13 is
 /// essentially an optimized 2D Gaussian filter that takes advantage of the
 /// bilinear filtering hardware to reduce the number of samples needed. This
-/// trick doesn't apply to cubemaps, so we manually apply a Gaussian filter over
-/// the standard 8xMSAA pattern instead.
-fn sample_shadow_cubemap_gaussian(
+/// trick doesn't apply to point light shadow maps, so we manually apply a
+/// Gaussian filter over the standard 8xMSAA pattern instead.
+fn sample_point_shadow_map_gaussian(
     light_local: vec3<f32>,
     depth: f32,
     scale: f32,
     distance_to_light: f32,
     light_id: u32,
 ) -> f32 {
-    // Create an orthonormal basis so we can apply a 2D sampling pattern to a
-    // cubemap.
+    // Create an orthonormal basis so we can apply a 2D sampling pattern around
+    // the light.
     let basis = orthonormalize(normalize(light_local)) * scale * distance_to_light;
 
     var sum: f32 = 0.0;
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[0], D3D_SAMPLE_POINT_COEFFS[0],
         basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[1], D3D_SAMPLE_POINT_COEFFS[1],
         basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[2], D3D_SAMPLE_POINT_COEFFS[2],
         basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[3], D3D_SAMPLE_POINT_COEFFS[3],
         basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[4], D3D_SAMPLE_POINT_COEFFS[4],
         basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[5], D3D_SAMPLE_POINT_COEFFS[5],
         basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[6], D3D_SAMPLE_POINT_COEFFS[6],
         basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[7], D3D_SAMPLE_POINT_COEFFS[7],
         basis[0], basis[1], light_local, depth, light_id);
     return sum;
@@ -454,7 +461,7 @@ fn sample_shadow_cubemap_gaussian(
 /// This is a port of the Jimenez14 filter above to the 3D space. It jitters the
 /// points in the spiral pattern after first creating a 2D orthonormal basis
 /// along the principal light direction.
-fn sample_shadow_cubemap_jittered(
+fn sample_point_shadow_map_jittered(
     light_local: vec3<f32>,
     depth: f32,
     frag_coord_xy: vec2<f32>,
@@ -482,31 +489,31 @@ fn sample_shadow_cubemap_jittered(
     let sample_offset7 = rotation_matrix * utils::SPIRAL_OFFSET_7_ *
         POINT_SHADOW_TEMPORAL_OFFSET_SCALE;
 
-    // Create an orthonormal basis so we can apply a 2D sampling pattern to a
-    // cubemap.
+    // Create an orthonormal basis so we can apply a 2D sampling pattern around
+    // the light.
     let basis = orthonormalize(normalize(light_local)) * scale * distance_to_light;
 
     var sum: f32 = 0.0;
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         sample_offset0, 0.125, basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         sample_offset1, 0.125, basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         sample_offset2, 0.125, basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         sample_offset3, 0.125, basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         sample_offset4, 0.125, basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         sample_offset5, 0.125, basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         sample_offset6, 0.125, basis[0], basis[1], light_local, depth, light_id);
-    sum += sample_shadow_cubemap_at_offset(
+    sum += sample_point_shadow_map_at_offset(
         sample_offset7, 0.125, basis[0], basis[1], light_local, depth, light_id);
     return sum;
 }
 
-fn sample_shadow_cubemap(
+fn sample_point_shadow_map(
     light_local: vec3<f32>,
     distance_to_light: f32,
     depth: f32,
@@ -514,13 +521,13 @@ fn sample_shadow_cubemap(
     frag_coord_xy: vec2<f32>,
 ) -> f32 {
     @if(SHADOW_FILTER_METHOD_GAUSSIAN)
-    return sample_shadow_cubemap_gaussian(
+    return sample_point_shadow_map_gaussian(
         light_local, depth, POINT_SHADOW_SCALE, distance_to_light, light_id);
     @elif(SHADOW_FILTER_METHOD_TEMPORAL)
-    return sample_shadow_cubemap_jittered(
+    return sample_point_shadow_map_jittered(
         light_local, depth, frag_coord_xy, POINT_SHADOW_SCALE, distance_to_light, light_id, true);
     @elif(SHADOW_FILTER_METHOD_HARDWARE_2X2)
-    return sample_shadow_cubemap_hardware(light_local, depth, light_id);
+    return sample_point_shadow_map_hardware(light_local, depth, light_id);
     @else
     // This needs a default return value to avoid shader compilation errors if it's compiled with no SHADOW_FILTER_METHOD_* defined.
     // (eg. if the normal prepass is enabled it ends up compiling this due to the normal prepass depending on pbr_functions, which depends on shadows)
@@ -529,40 +536,40 @@ fn sample_shadow_cubemap(
     return 0.0;
 }
 
-/// Searches for PCSS blockers in a cubemap. This is the variant of the blocker
-/// search used for point and spot lights.
+/// Searches for PCSS blockers in a point light shadow map. This is the variant of the blocker
+/// search used for point lights.
 ///
-/// This follows the logic in `sample_shadow_cubemap_gaussian`, but uses linear
+/// This follows the logic in `sample_point_shadow_map_gaussian`, but uses linear
 /// sampling instead of percentage-closer filtering.
 ///
 /// The `scale` parameter represents the size of the light.
-fn search_for_blockers_in_shadow_cubemap(
+fn search_for_blockers_in_point_shadow_map(
     light_local: vec3<f32>,
     depth: f32,
     scale: f32,
     distance_to_light: f32,
     light_id: u32,
 ) -> f32 {
-    // Create an orthonormal basis so we can apply a 2D sampling pattern to a
-    // cubemap.
+    // Create an orthonormal basis so we can apply a 2D sampling pattern around
+    // the light.
     let basis = orthonormalize(normalize(light_local)) * scale * distance_to_light;
 
     var sum: vec2<f32> = vec2(0.0);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
+    sum += search_for_blockers_in_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[0], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
+    sum += search_for_blockers_in_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[1], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
+    sum += search_for_blockers_in_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[2], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
+    sum += search_for_blockers_in_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[3], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
+    sum += search_for_blockers_in_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[4], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
+    sum += search_for_blockers_in_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[5], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
+    sum += search_for_blockers_in_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[6], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
+    sum += search_for_blockers_in_point_shadow_map_at_offset(
         D3D_SAMPLE_POINT_POSITIONS[7], basis[0], basis[1], light_local, depth, light_id);
 
     if (sum.y == 0.0) {
@@ -576,7 +583,7 @@ fn search_for_blockers_in_shadow_cubemap(
 ///
 /// A good overview of the technique:
 /// <https://medium.com/@varunm100/soft-shadows-for-mobile-ar-9e8da2e6f4ba>
-fn sample_shadow_cubemap_pcss(
+fn sample_point_shadow_map_pcss(
     light_local: vec3<f32>,
     distance_to_light: f32,
     depth: f32,
@@ -584,16 +591,16 @@ fn sample_shadow_cubemap_pcss(
     light_size: f32,
     frag_coord_xy: vec2<f32>,
 ) -> f32 {
-    let z_blocker = search_for_blockers_in_shadow_cubemap(
+    let z_blocker = search_for_blockers_in_point_shadow_map(
         light_local, depth, light_size, distance_to_light, light_id);
 
     // Don't let the blur size go below 0.5, or shadows will look unacceptably aliased.
     let blur_size = max((z_blocker - depth) * light_size / depth, 0.5);
 
     @if(SHADOW_FILTER_METHOD_TEMPORAL)
-    return sample_shadow_cubemap_jittered(
+    return sample_point_shadow_map_jittered(
         light_local, depth, frag_coord_xy, POINT_SHADOW_SCALE * blur_size, distance_to_light, light_id, true);
     @else
-    return sample_shadow_cubemap_jittered(
+    return sample_point_shadow_map_jittered(
         light_local, depth, frag_coord_xy, POINT_SHADOW_SCALE * blur_size, distance_to_light, light_id, false);
 }

@@ -105,7 +105,7 @@ use bevy_render::prelude::Msaa;
 use bevy_render::sync_world::{MainEntity, MainEntityHashMap};
 use bevy_render::view::{
     texture_format_from_code, texture_format_to_code, ExtractedView,
-    RenderShadowMapVisibleEntities, RenderVisibleEntities,
+    RenderShadowMapVisibleEntities, RenderVisibleEntities, ViewInstanceMultiplier,
 };
 use bevy_render::RenderSystems::PrepareAssets;
 use bevy_tasks::ComputeTaskPool;
@@ -3133,7 +3133,8 @@ bitflags::bitflags! {
         const INVERT_CULLING                    = 1 << 22;
         const PREPASS_READS_MATERIAL            = 1 << 23;
         const CONTACT_SHADOWS                   = 1 << 24;
-        const LAST_FLAG                         = Self::CONTACT_SHADOWS.bits();
+        const OCTAHEDRAL_SHADOW_MAP             = 1 << 25; // Point light shadow views, which draw each mesh once per octant
+        const LAST_FLAG                         = Self::OCTAHEDRAL_SHADOW_MAP.bits();
 
         const ALL_PREPASS_BITS                  = Self::DEPTH_PREPASS.bits()
                                                 | Self::NORMAL_PREPASS.bits()
@@ -4666,12 +4667,15 @@ impl<P: PhaseItem> RenderCommand<P> for DrawMesh {
         Option<SRes<PreprocessPipelines>>,
         SRes<GpuPreprocessingSupport>,
     );
-    type ViewQuery = Has<PreprocessBindGroups>;
+    type ViewQuery = (
+        Has<PreprocessBindGroups>,
+        Option<Read<ViewInstanceMultiplier>>,
+    );
     type ItemQuery = ();
     #[inline]
     fn render<'w>(
         item: &P,
-        has_preprocess_bind_group: ROQueryItem<Self::ViewQuery>,
+        (has_preprocess_bind_group, instance_multiplier): ROQueryItem<Self::ViewQuery>,
         _item_query: Option<()>,
         (
             meshes,
@@ -4713,6 +4717,12 @@ impl<P: PhaseItem> RenderCommand<P> for DrawMesh {
         pass.set_vertex_buffer(0, vertex_buffer_slice.buffer.slice(..));
 
         let batch_range = item.batch_range();
+        let batch_range = match instance_multiplier {
+            Some(&ViewInstanceMultiplier(multiplier)) => {
+                batch_range.start * multiplier..batch_range.end * multiplier
+            }
+            None => batch_range.clone(),
+        };
 
         // Draw either directly or indirectly, as appropriate. If we're in
         // indirect mode, we can additionally multi-draw. (We can't multi-draw
@@ -4735,7 +4745,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawMesh {
                             index_buffer_slice.range.start
                                 ..(index_buffer_slice.range.start + *count),
                             vertex_buffer_slice.range.start as i32,
-                            batch_range.clone(),
+                            batch_range,
                         );
                     }
                     PhaseItemExtraIndex::IndirectParametersIndex {
@@ -4804,7 +4814,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawMesh {
 
             RenderMeshBufferInfo::NonIndexed => match item.extra_index() {
                 PhaseItemExtraIndex::None | PhaseItemExtraIndex::DynamicOffset(_) => {
-                    pass.draw(vertex_buffer_slice.range, batch_range.clone());
+                    pass.draw(vertex_buffer_slice.range, batch_range);
                 }
                 PhaseItemExtraIndex::IndirectParametersIndex {
                     range: indirect_parameters_range,

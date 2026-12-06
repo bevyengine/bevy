@@ -9,8 +9,8 @@ use bevy_ecs::{
     system::{Commands, Res},
     world::World,
 };
-use bevy_render::render_resource::*;
-use bevy_shader::Shader;
+use bevy_render::{render_resource::*, renderer::RenderDevice};
+use bevy_shader::{Shader, ShaderDefVal};
 use bevy_utils::default;
 
 #[derive(Resource)]
@@ -32,6 +32,10 @@ pub struct MeshletPipelines {
     visibility_buffer_hardware_raster: CachedRenderPipelineId,
     visibility_buffer_hardware_raster_shadow_view: CachedRenderPipelineId,
     visibility_buffer_hardware_raster_shadow_view_unclipped: CachedRenderPipelineId,
+    first_instance_cull_octahedral: CachedComputePipelineId,
+    first_bvh_cull_octahedral: CachedComputePipelineId,
+    first_meshlet_cull_octahedral: CachedComputePipelineId,
+    visibility_buffer_hardware_raster_shadow_view_octahedral: CachedRenderPipelineId,
     resolve_depth: CachedRenderPipelineId,
     resolve_depth_shadow_view: CachedRenderPipelineId,
     resolve_material_depth: CachedRenderPipelineId,
@@ -47,6 +51,7 @@ pub fn init_meshlet_pipelines(
     downsample_shaders: Res<DownsampleShaders>,
     pipeline_cache: Res<PipelineCache>,
     asset_server: Res<AssetServer>,
+    render_device: Res<RenderDevice>,
 ) {
     let clear_visibility_buffer_bind_group_layout = resource_manager
         .clear_visibility_buffer_bind_group_layout
@@ -116,6 +121,23 @@ pub fn init_meshlet_pipelines(
     let meshlet_mesh_material =
         load_embedded_asset!(asset_server.as_ref(), "meshlet_mesh_material.wesl");
 
+    // Point light shadow views clip each draw to an octant, which needs either clip distances or
+    // a discard in the fragment shader.
+    let mut octahedral_vertex_shader_defs: Vec<ShaderDefVal> = vec![
+        "MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into(),
+        "OCTAHEDRAL_SHADOW_MAP".into(),
+    ];
+    let mut octahedral_fragment_shader_defs = octahedral_vertex_shader_defs.clone();
+    if render_device
+        .features()
+        .contains(WgpuFeatures::CLIP_DISTANCES)
+    {
+        octahedral_vertex_shader_defs.push("OCTAHEDRAL_SHADOW_MAP_CLIP_DISTANCES".into());
+    } else {
+        octahedral_vertex_shader_defs.push("OCTAHEDRAL_SHADOW_MAP_CLIP_EMULATION".into());
+        octahedral_fragment_shader_defs.push("OCTAHEDRAL_SHADOW_MAP_CLIP_EMULATION".into());
+    }
+
     commands.insert_resource(MeshletPipelines {
         clear_visibility_buffer: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("meshlet_clear_visibility_buffer_pipeline".into()),
@@ -152,7 +174,7 @@ pub fn init_meshlet_pipelines(
             label: Some("meshlet_second_instance_cull_pipeline".into()),
             layout: vec![second_instance_cull_bind_group_layout.clone()],
             immediate_size: 4,
-            shader: cull_instances,
+            shader: cull_instances.clone(),
             shader_defs: vec![
                 "MESHLET_INSTANCE_CULLING_PASS".into(),
                 "MESHLET_SECOND_CULLING_PASS".into(),
@@ -176,7 +198,7 @@ pub fn init_meshlet_pipelines(
             label: Some("meshlet_second_bvh_cull_pipeline".into()),
             layout: vec![second_bvh_cull_bind_group_layout.clone()],
             immediate_size: 8,
-            shader: cull_bvh,
+            shader: cull_bvh.clone(),
             shader_defs: vec![
                 "MESHLET_BVH_CULLING_PASS".into(),
                 "MESHLET_SECOND_CULLING_PASS".into(),
@@ -200,13 +222,58 @@ pub fn init_meshlet_pipelines(
             label: Some("meshlet_second_meshlet_cull_pipeline".into()),
             layout: vec![second_meshlet_cull_bind_group_layout.clone()],
             immediate_size: 4,
-            shader: cull_clusters,
+            shader: cull_clusters.clone(),
             shader_defs: vec![
                 "MESHLET_CLUSTER_CULLING_PASS".into(),
                 "MESHLET_SECOND_CULLING_PASS".into(),
             ],
             ..default()
         }),
+
+        first_instance_cull_octahedral: pipeline_cache.queue_compute_pipeline(
+            ComputePipelineDescriptor {
+                label: Some("meshlet_first_instance_cull_octahedral_pipeline".into()),
+                layout: vec![first_instance_cull_bind_group_layout],
+                immediate_size: 4,
+                shader: cull_instances,
+                shader_defs: vec![
+                    "MESHLET_INSTANCE_CULLING_PASS".into(),
+                    "MESHLET_FIRST_CULLING_PASS".into(),
+                    "OCTAHEDRAL_SHADOW_MAP".into(),
+                ],
+                ..default()
+            },
+        ),
+
+        first_bvh_cull_octahedral: pipeline_cache.queue_compute_pipeline(
+            ComputePipelineDescriptor {
+                label: Some("meshlet_first_bvh_cull_octahedral_pipeline".into()),
+                layout: vec![first_bvh_cull_bind_group_layout],
+                immediate_size: 8,
+                shader: cull_bvh,
+                shader_defs: vec![
+                    "MESHLET_BVH_CULLING_PASS".into(),
+                    "MESHLET_FIRST_CULLING_PASS".into(),
+                    "OCTAHEDRAL_SHADOW_MAP".into(),
+                ],
+                ..default()
+            },
+        ),
+
+        first_meshlet_cull_octahedral: pipeline_cache.queue_compute_pipeline(
+            ComputePipelineDescriptor {
+                label: Some("meshlet_first_meshlet_cull_octahedral_pipeline".into()),
+                layout: vec![first_meshlet_cull_bind_group_layout],
+                immediate_size: 4,
+                shader: cull_clusters,
+                shader_defs: vec![
+                    "MESHLET_CLUSTER_CULLING_PASS".into(),
+                    "MESHLET_FIRST_CULLING_PASS".into(),
+                    "OCTAHEDRAL_SHADOW_MAP".into(),
+                ],
+                ..default()
+            },
+        ),
 
         downsample_depth_first: pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: Some("meshlet_downsample_depth_first_pipeline".into()),
@@ -362,7 +429,7 @@ pub fn init_meshlet_pipelines(
                     "meshlet_visibility_buffer_hardware_raster_shadow_view_unclipped_pipeline"
                         .into(),
                 ),
-                layout: vec![visibility_buffer_raster_shadow_view_layout],
+                layout: vec![visibility_buffer_raster_shadow_view_layout.clone()],
                 immediate_size: 4,
                 vertex: VertexState {
                     shader: visibility_buffer_hardware_raster.clone(),
@@ -370,8 +437,34 @@ pub fn init_meshlet_pipelines(
                     ..default()
                 },
                 fragment: Some(FragmentState {
-                    shader: visibility_buffer_hardware_raster,
+                    shader: visibility_buffer_hardware_raster.clone(),
                     shader_defs: vec!["MESHLET_VISIBILITY_BUFFER_RASTER_PASS".into()],
+                    targets: vec![Some(ColorTargetState {
+                        format: TextureFormat::R8Uint,
+                        blend: None,
+                        write_mask: ColorWrites::empty(),
+                    })],
+                    ..default()
+                }),
+                ..default()
+            }),
+
+        visibility_buffer_hardware_raster_shadow_view_octahedral: pipeline_cache
+            .queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some(
+                    "meshlet_visibility_buffer_hardware_raster_shadow_view_octahedral_pipeline"
+                        .into(),
+                ),
+                layout: vec![visibility_buffer_raster_shadow_view_layout],
+                immediate_size: 4,
+                vertex: VertexState {
+                    shader: visibility_buffer_hardware_raster.clone(),
+                    shader_defs: octahedral_vertex_shader_defs,
+                    ..default()
+                },
+                fragment: Some(FragmentState {
+                    shader: visibility_buffer_hardware_raster,
+                    shader_defs: octahedral_fragment_shader_defs,
                     targets: vec![Some(ColorTargetState {
                         format: TextureFormat::R8Uint,
                         blend: None,
@@ -496,6 +589,7 @@ impl MeshletPipelines {
         &RenderPipeline,
         Option<&ComputePipeline>,
         &ComputePipeline,
+        MeshletOctahedralPipelines<'_>,
     )> {
         let pipeline_cache = world.get_resource::<PipelineCache>()?;
         let pipeline = world.get_resource::<Self>()?;
@@ -529,6 +623,26 @@ impl MeshletPipelines {
                 None => None,
             },
             pipeline_cache.get_compute_pipeline(pipeline.fill_counts)?,
+            MeshletOctahedralPipelines {
+                first_instance_cull: pipeline_cache
+                    .get_compute_pipeline(pipeline.first_instance_cull_octahedral)?,
+                first_bvh_cull: pipeline_cache
+                    .get_compute_pipeline(pipeline.first_bvh_cull_octahedral)?,
+                first_meshlet_cull: pipeline_cache
+                    .get_compute_pipeline(pipeline.first_meshlet_cull_octahedral)?,
+                hardware_raster: pipeline_cache.get_render_pipeline(
+                    pipeline.visibility_buffer_hardware_raster_shadow_view_octahedral,
+                )?,
+            },
         ))
     }
+}
+
+/// The pipelines used to rasterize point light shadow maps, which use an
+/// octahedral projection.
+pub struct MeshletOctahedralPipelines<'a> {
+    pub first_instance_cull: &'a ComputePipeline,
+    pub first_bvh_cull: &'a ComputePipeline,
+    pub first_meshlet_cull: &'a ComputePipeline,
+    pub hardware_raster: &'a RenderPipeline,
 }

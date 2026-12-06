@@ -39,8 +39,29 @@ fn normalize_plane(p: vec4<f32>) -> vec4<f32> {
     return p / length(p.xyz);
 }
 
+/// Point light shadow views have no single projection, so test against the
+/// view's frustum planes, which bound the light's range.
+@if(OCTAHEDRAL_SHADOW_MAP)
+fn aabb_in_frustum(aabb: MeshletAabb, instance_id: u32) -> bool {
+    let world_from_local = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local);
+    let center = (world_from_local * vec4<f32>(aabb.center, 1.0)).xyz;
+    for (var i = 0; i < 6; i++) {
+        let plane = view.frustum[i];
+        let radius = dot(abs(vec3(
+            dot(plane.xyz, world_from_local[0].xyz),
+            dot(plane.xyz, world_from_local[1].xyz),
+            dot(plane.xyz, world_from_local[2].xyz),
+        )), aabb.half_extent);
+        if dot(plane.xyz, center) + plane.w + radius <= 0.0 {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// https://fgiesen.wordpress.com/2012/08/31/frustum-planes-from-the-projection-matrix/
 /// https://fgiesen.wordpress.com/2010/10/17/view-frustum-culling/
+@if(!OCTAHEDRAL_SHADOW_MAP)
 fn aabb_in_frustum(aabb: MeshletAabb, instance_id: u32) -> bool {
     let world_from_local = affine3_to_square(meshlet_instance_uniforms[instance_id].world_from_local);
     let clip_from_local = view.clip_from_world * world_from_local;
@@ -185,6 +206,14 @@ fn occlusion_cull_clip_from_local(instance_id: u32) -> mat4x4<f32> {
     return view.clip_from_world * world_from_local;
 }
 
+// The depth pyramid of an octahedral shadow map can't be sampled with a single
+// projection, so point light shadow views don't occlusion cull.
+@if(OCTAHEDRAL_SHADOW_MAP)
+fn should_occlusion_cull_aabb(aabb: MeshletAabb, instance_id: u32) -> bool {
+    return false;
+}
+
+@if(!OCTAHEDRAL_SHADOW_MAP)
 fn should_occlusion_cull_aabb(aabb: MeshletAabb, instance_id: u32) -> bool {
     let projection = occlusion_cull_projection();
     var near: f32;

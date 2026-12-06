@@ -110,7 +110,6 @@ pub(crate) fn make_global_cluster_settings(world: &World) -> GlobalClusterSettin
 #[derive(Copy, Clone, ShaderType, Default, Pod, Zeroable, Debug)]
 #[repr(C)]
 pub struct GpuClusteredLight {
-    // For point lights: the lower-right 2x2 values of the projection matrix [2][2] [2][3] [3][2] [3][3]
     // For spot lights: 2 components of the direction (x,z), spot_scale and spot_offset
     // For rect lights: rotation quaternion.
     pub(crate) light_custom_data: Vec4,
