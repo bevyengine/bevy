@@ -407,6 +407,8 @@ pub enum VertexAttributeValues {
     Float64x4(Vec<[f64; 4]>),
     /// Three unsigned 10-bit integers and one 2-bit integer, packed into a 32-bit integer (u32). [0, 1023] and [0, 3] converted to float [0, 1] `vec4<f32>` in shaders.
     Unorm10_10_10_2(Vec<u32>),
+    /// Three signed 10-bit integers and one 2-bit integer, packed into a 32-bit integer (i32). [&minus;511, 511] and [-1, 1] converted to float [0, 1] `vec4<f32>` in shaders.
+    Snorm10_10_10_2(Vec<i32>),
     /// Four unsigned 8-bit integers (u8) in BGRA. [0, 255] converted to float [0, 1] `vec4<f32>` RGBA in shaders.
     Unorm8x4Bgra(Vec<[u8; 4]>),
 }
@@ -460,6 +462,7 @@ impl VertexAttributeValues {
             VertexFormat::Float64x4 => VertexAttributeValues::Float64x4(Vec::new()),
             VertexFormat::Unorm8x4Bgra => VertexAttributeValues::Unorm8x4Bgra(Vec::new()),
             VertexFormat::Unorm10_10_10_2 => VertexAttributeValues::Unorm10_10_10_2(Vec::new()),
+            VertexFormat::Snorm10_10_10_2 => todo!("Not implemented yet!"),
         }
     }
 
@@ -515,6 +518,7 @@ impl VertexAttributeValues {
             VertexAttributeValues::Float64x3(values) => values.len(),
             VertexAttributeValues::Float64x4(values) => values.len(),
             VertexAttributeValues::Unorm10_10_10_2(values) => values.len(),
+            VertexAttributeValues::Snorm10_10_10_2(values) => values.len(),
             VertexAttributeValues::Unorm8x4Bgra(values) => values.len(),
         }
     }
@@ -585,6 +589,7 @@ impl VertexAttributeValues {
             VertexAttributeValues::Float64x3(values) => cast_slice(values),
             VertexAttributeValues::Float64x4(values) => cast_slice(values),
             VertexAttributeValues::Unorm10_10_10_2(values) => cast_slice(values),
+            VertexAttributeValues::Snorm10_10_10_2(values) => cast_slice(values),
             VertexAttributeValues::Unorm8x4Bgra(values) => cast_slice(values),
         }
     }
@@ -730,6 +735,7 @@ impl VertexAttributeValues {
             VertexAttributeValues::Float64x3(values) => bytes_of(&values[i]),
             VertexAttributeValues::Float64x4(values) => bytes_of(&values[i]),
             VertexAttributeValues::Unorm10_10_10_2(values) => bytes_of(&values[i]),
+            VertexAttributeValues::Snorm10_10_10_2(values) => bytes_of(&values[i]),
             VertexAttributeValues::Unorm8x4Bgra(values) => bytes_of(&values[i]),
         }
     }
@@ -946,6 +952,15 @@ impl VertexAttributeValues {
                 panic!("Mismatched vertex attribute values")
             }
             (
+                VertexAttributeValues::Snorm10_10_10_2(this),
+                VertexAttributeValues::Snorm10_10_10_2(source),
+            ) => {
+                this.push(source[i]);
+            }
+            (VertexAttributeValues::Snorm10_10_10_2(_), _) => {
+                panic!("Mismatched vertex attribute values")
+            }
+            (
                 VertexAttributeValues::Unorm8x4Bgra(this),
                 VertexAttributeValues::Unorm8x4Bgra(source),
             ) => {
@@ -1007,6 +1022,7 @@ impl VertexAttributeValues {
             VertexAttributeValues::Float64x3(v) => v.shrink_to_fit(),
             VertexAttributeValues::Float64x4(v) => v.shrink_to_fit(),
             VertexAttributeValues::Unorm10_10_10_2(v) => v.shrink_to_fit(),
+            VertexAttributeValues::Snorm10_10_10_2(v) => v.shrink_to_fit(),
             VertexAttributeValues::Unorm8x4Bgra(v) => v.shrink_to_fit(),
         }
     }
@@ -1059,6 +1075,7 @@ impl From<&VertexAttributeValues> for VertexFormat {
             VertexAttributeValues::Float64x3(_) => VertexFormat::Float64x3,
             VertexAttributeValues::Float64x4(_) => VertexFormat::Float64x4,
             VertexAttributeValues::Unorm10_10_10_2(_) => VertexFormat::Unorm10_10_10_2,
+            VertexAttributeValues::Snorm10_10_10_2(_) => VertexFormat::Snorm10_10_10_2,
             VertexAttributeValues::Unorm8x4Bgra(_) => VertexFormat::Unorm8x4Bgra,
         }
     }

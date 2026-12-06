@@ -705,6 +705,7 @@ fn prepare_smaa_textures(
                 format: TextureFormat::Rg8Unorm,
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -720,6 +721,7 @@ fn prepare_smaa_textures(
                 format: TextureFormat::Stencil8,
                 usage: TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -736,6 +738,7 @@ fn prepare_smaa_textures(
                 format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
