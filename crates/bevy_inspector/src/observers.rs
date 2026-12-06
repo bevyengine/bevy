@@ -173,9 +173,80 @@ fn lifecycle_name(key: EventKey) -> Option<&'static str> {
     .find_map(|(lifecycle, name)| (lifecycle == key).then_some(name))
 }
 
+const ENGINE_CRATES: &[&str] = &[
+    "bevy_a11y",
+    "bevy_android",
+    "bevy_animation",
+    "bevy_annotations",
+    "bevy_anti_alias",
+    "bevy_app",
+    "bevy_asset",
+    "bevy_audio",
+    "bevy_bsn",
+    "bevy_camera",
+    "bevy_camera_controller",
+    "bevy_clipboard",
+    "bevy_color",
+    "bevy_core_pipeline",
+    "bevy_curve",
+    "bevy_derive",
+    "bevy_dev_tools",
+    "bevy_diagnostic",
+    "bevy_dylib",
+    "bevy_ecs",
+    "bevy_encase_derive",
+    "bevy_extract",
+    "bevy_feathers",
+    "bevy_fuzzy",
+    "bevy_gilrs",
+    "bevy_gizmos",
+    "bevy_gizmos_render",
+    "bevy_gltf",
+    "bevy_image",
+    "bevy_input",
+    "bevy_input_focus",
+    "bevy_inspector",
+    "bevy_internal",
+    "bevy_light",
+    "bevy_log",
+    "bevy_macro_utils",
+    "bevy_material",
+    "bevy_math",
+    "bevy_mesh",
+    "bevy_pbr",
+    "bevy_picking",
+    "bevy_platform",
+    "bevy_post_process",
+    "bevy_ptr",
+    "bevy_reflect",
+    "bevy_reflect2",
+    "bevy_remote",
+    "bevy_render",
+    "bevy_scene",
+    "bevy_settings",
+    "bevy_shader",
+    "bevy_shape",
+    "bevy_solari",
+    "bevy_sprite",
+    "bevy_sprite_render",
+    "bevy_state",
+    "bevy_tasks",
+    "bevy_text",
+    "bevy_time",
+    "bevy_transform",
+    "bevy_ui",
+    "bevy_ui_render",
+    "bevy_ui_widgets",
+    "bevy_utils",
+    "bevy_window",
+    "bevy_winit",
+    "bevy_world_serialization",
+];
+
 fn is_engine_system(path: &str) -> bool {
     let system_crate = crate_of(path);
-    (system_crate == "bevy" || system_crate.starts_with("bevy_")) && !is_dynamic_runner(path)
+    (system_crate == "bevy" || ENGINE_CRATES.binary_search(&system_crate).is_ok())
+        && !is_dynamic_runner(path)
 }
 
 fn is_dynamic_runner(path: &str) -> bool {
@@ -357,6 +428,7 @@ pub(crate) mod tests {
             "<bevy_app::App as Foo>::build::{{closure}}"
         ));
         assert!(!is_engine_system("bevyish::on_hit"));
+        assert!(!is_engine_system("bevy_gearbox::shift"));
         let mut world = World::new();
         let engine = world.add_observer(on_ping).id();
         let dynamic = Observer::with_dynamic_runner(|_, _, _, _, _| {});
@@ -374,5 +446,21 @@ pub(crate) mod tests {
         assert_eq!(event_type_path(wrapped), "app::Explode");
         let lookalike = "app::MyEventWrapperComponent<Explode>";
         assert_eq!(event_type_path(lookalike), lookalike);
+    }
+
+    #[test]
+    fn the_engine_crate_list_is_sorted_and_matches_the_workspace() {
+        assert!(ENGINE_CRATES.is_sorted());
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let Ok(entries) = std::fs::read_dir(crates) else {
+            return;
+        };
+        let mut found: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.path().join("Cargo.toml").is_file())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        assert_eq!(found, ENGINE_CRATES);
     }
 }
