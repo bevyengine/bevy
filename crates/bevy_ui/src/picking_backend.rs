@@ -121,8 +121,10 @@ pub fn ui_picking(
         for (entity, camera, _, _) in
             camera_query
                 .iter()
-                .filter(|(_, _, render_target, cam_can_pick)| {
-                    (!settings.require_markers || *cam_can_pick)
+                .filter(|(_, camera, render_target, cam_can_pick)| {
+                    // Inactive cameras don't render their UI, so it shouldn't be pickable either
+                    camera.is_active
+                        && (!settings.require_markers || *cam_can_pick)
                         && render_target
                             .normalize(primary_window.single().ok())
                             .is_some_and(|target| target == pointer_location.target)
@@ -289,4 +291,75 @@ fn pick_ui_text_section(
         .entities()
         .get(section_index as usize)
         .map(|e| e.entity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stack::ui_stack_system;
+    use bevy_camera::{ComputedCameraValues, RenderTargetInfo};
+    use bevy_ecs::{message::Messages, system::RunSystemOnce};
+    use bevy_math::UVec2;
+    use bevy_picking::pointer::{Location, PointerMap};
+    use bevy_window::Window;
+
+    /// Spawns a camera rendering to the primary window, with one full-screen node on it,
+    /// and a mouse pointer in the middle of the window. Returns the number of UI hits.
+    fn ui_hits_with_camera_active(is_active: bool) -> usize {
+        let mut world = World::new();
+        world.init_resource::<UiStack>();
+        world.init_resource::<UiPickingSettings>();
+        world.init_resource::<Messages<PointerHits>>();
+        world.init_resource::<PointerMap>();
+
+        let window = world.spawn((Window::default(), PrimaryWindow)).id();
+        let camera = world
+            .spawn(Camera {
+                is_active,
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::splat(100),
+                        scale_factor: 1.,
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .id();
+        world.spawn((
+            Node::default(),
+            ComputedNode {
+                size: Vec2::splat(100.),
+                ..Default::default()
+            },
+            UiGlobalTransform::from_xy(50., 50.),
+            InheritedVisibility::VISIBLE,
+            ComputedUiTargetCamera {
+                camera: Some(camera),
+            },
+        ));
+        let target = RenderTarget::default().normalize(Some(window)).unwrap();
+        world.spawn((
+            PointerId::Mouse,
+            PointerLocation::new(Location {
+                target,
+                position: Vec2::splat(50.),
+            }),
+        ));
+
+        world.run_system_once(ui_stack_system).unwrap();
+        world.run_system_once(ui_picking).unwrap();
+
+        world
+            .resource_mut::<Messages<PointerHits>>()
+            .drain()
+            .map(|hits| hits.picks.len())
+            .sum()
+    }
+
+    #[test]
+    fn ui_picking_ignores_inactive_cameras() {
+        assert_eq!(ui_hits_with_camera_active(true), 1);
+        assert_eq!(ui_hits_with_camera_active(false), 0);
+    }
 }
