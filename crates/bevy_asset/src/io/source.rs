@@ -69,11 +69,11 @@ impl AssetSourceBuilder {
         }
     }
 
-    /// Builds a new [`AssetSource`] with the given `id`. If `watch` is true, the unprocessed source will watch for changes.
+    /// Builds a new [`AssetSource`] with the given `name`. If `watch` is true, the unprocessed source will watch for changes.
     /// If `watch_processed` is true, the processed source will watch for changes.
     pub fn build(
         &mut self,
-        id: CowArc<'static, str>,
+        name: CowArc<'static, str>,
         watch: bool,
         watch_processed: bool,
     ) -> AssetSource {
@@ -81,7 +81,7 @@ impl AssetSourceBuilder {
         let writer = self.writer.as_mut().and_then(|w| w(false));
         let processed_writer = self.processed_writer.as_mut().and_then(|w| w(true));
         let mut source = AssetSource {
-            name: id.clone(),
+            name: name.clone(),
             reader,
             writer,
             processed_reader: self
@@ -106,7 +106,7 @@ impl AssetSourceBuilder {
                 }
                 None => {
                     if let Some(warning) = self.watch_warning {
-                        warn!("{id} does not have an AssetWatcher configured. {warning}");
+                        warn!("{name} does not have an AssetWatcher configured. {warning}");
                     }
                 }
             }
@@ -121,7 +121,9 @@ impl AssetSourceBuilder {
                 }
                 None => {
                     if let Some(warning) = self.processed_watch_warning {
-                        warn!("{id} does not have a processed AssetWatcher configured. {warning}");
+                        warn!(
+                            "{name} does not have a processed AssetWatcher configured. {warning}"
+                        );
                     }
                 }
             }

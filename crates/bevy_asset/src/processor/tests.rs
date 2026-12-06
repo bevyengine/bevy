@@ -305,7 +305,7 @@ fn create_app_with_asset_processor(extra_sources: &[String]) -> AppWithProcessor
 
     fn create_source(
         app: &mut App,
-        source_id: CowArc<'static, str>,
+        source_name: CowArc<'static, str>,
         source_gate: Arc<RwLock<()>>,
     ) -> UnfinishedProcessingDirs {
         let source_dir = Dir::default();
@@ -334,7 +334,7 @@ fn create_app_with_asset_processor(extra_sources: &[String]) -> AppWithProcessor
         impl AssetWatcher for FakeWatcher {}
 
         app.register_asset_source(
-            source_id,
+            source_name,
             AssetSourceBuilder::new(move || Box::new(source_memory_reader.clone()))
                 .with_writer(move |_| Some(Box::new(source_memory_writer.clone())))
                 .with_watcher(move |sender: async_channel::Sender<AssetSourceEvent>| {

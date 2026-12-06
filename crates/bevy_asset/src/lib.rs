@@ -575,13 +575,13 @@ pub trait AssetApp {
     fn register_asset_loader<L: AssetLoader>(&mut self, loader: L) -> &mut Self;
     /// Registers the given `processor` in the [`App`]'s [`AssetProcessor`].
     fn register_asset_processor<P: Process>(&mut self, processor: P) -> &mut Self;
-    /// Registers the given [`AssetSourceBuilder`] with the given `id`.
+    /// Registers the given [`AssetSourceBuilder`] with the given `name`.
     ///
     /// Note that asset sources must be registered before adding [`AssetPlugin`] to your application,
     /// since registered asset sources are built at that point and not after.
     fn register_asset_source(
         &mut self,
-        id: impl Into<CowArc<'static, str>>,
+        name: impl Into<CowArc<'static, str>>,
         source: AssetSourceBuilder,
     ) -> &mut Self;
     /// Sets the default asset processor for the given `extension`.
@@ -625,19 +625,19 @@ impl AssetApp for App {
 
     fn register_asset_source(
         &mut self,
-        id: impl Into<CowArc<'static, str>>,
+        name: impl Into<CowArc<'static, str>>,
         source: AssetSourceBuilder,
     ) -> &mut Self {
-        let id = id.into();
+        let name = name.into();
         if self.world().get_resource::<AssetServer>().is_some() {
-            error!("{} must be registered before `AssetPlugin` (typically added as part of `DefaultPlugins`)", id);
+            error!("{} must be registered before `AssetPlugin` (typically added as part of `DefaultPlugins`)", name);
         }
 
         {
             let mut sources = self
                 .world_mut()
                 .get_resource_or_init::<AssetSourceBuilders>();
-            sources.insert(id, source);
+            sources.insert(name, source);
         }
 
         self

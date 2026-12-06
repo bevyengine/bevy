@@ -310,13 +310,13 @@ impl AssetProcessor {
             let Some(receiver) = source.event_receiver().cloned() else {
                 continue;
             };
-            let source_id = source.name();
+            let source_name = source.name();
             let processor = self.clone();
             let sender = sender.clone();
             IoTaskPool::get()
                 .spawn(async move {
                     while let Ok(event) = receiver.recv().await {
-                        let Ok(source) = processor.get_source(&source_id) else {
+                        let Ok(source) = processor.get_source(&source_name) else {
                             return;
                         };
                         processor
