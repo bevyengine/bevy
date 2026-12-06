@@ -536,12 +536,11 @@ mod tests {
             Ok(color) => color,
             Err(_) => panic!("invalid color"),
         };
+        const BAD_LENGTH: Result<Srgba, HexColorError> = Srgba::from_hex("nope!");
+        const BAD_DIGIT: Result<Srgba, HexColorError> = Srgba::from_hex("#12g456");
         assert_eq!(FUCHSIA, Srgba::rgb_u8(255, 0, 255));
         assert_eq!(TRANSLUCENT, Srgba::rgba_u8(255, 0, 255, 127));
-        assert_eq!(Srgba::from_hex("nope!"), Err(HexColorError::Length));
-        assert!(matches!(
-            Srgba::from_hex("#12g456"),
-            Err(HexColorError::Parse(_))
-        ));
+        assert_eq!(BAD_LENGTH, Err(HexColorError::Length));
+        assert!(matches!(BAD_DIGIT, Err(HexColorError::Parse(_))));
     }
 }
