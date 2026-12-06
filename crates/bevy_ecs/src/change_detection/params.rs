@@ -525,7 +525,7 @@ impl<'w> ContiguousComponentTicksMut<'w> {
         if marked == self.changed.len() {
             self.marked_all = true;
         }
-            }
+    }
 
     /// Marks `range` as changed, updating `changed_by` and the summary tick.
     ///
