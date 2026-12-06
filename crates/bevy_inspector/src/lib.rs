@@ -42,7 +42,7 @@ pub mod world_tabs;
 use alloc::string::{String, ToString};
 use core::{fmt::Display, marker::PhantomData};
 
-use bevy_app::{App, Plugin, PostUpdate, PreUpdate};
+use bevy_app::{App, First, Plugin, PostUpdate, PreUpdate};
 use bevy_asset::embedded_asset;
 use bevy_camera::visibility::{Visibility, VisibilitySystems};
 use bevy_dev_tools::inspection::label_resolution::LabelResolutionPlugin;
@@ -50,6 +50,7 @@ use bevy_ecs::{
     component::{Component, ComponentId, ComponentInfo},
     entity::Entity,
     hierarchy::ChildOf,
+    message::MessageUpdateSystems,
     query::{Added, Has, Or, With},
     reflect::{AppTypeRegistry, ReflectResource},
     resource::Resource,
@@ -65,14 +66,14 @@ use bevy_picking::{backend::PointerHits, pointer::PointerInput};
 use bevy_platform::collections::HashSet;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_text::EditableTextSystems;
-use bevy_time::{Real, Time, Timer, TimerMode};
+use bevy_time::{Real, Time, TimeSystems, Timer, TimerMode};
 use bevy_ui::{Display as NodeDisplay, Node, UiSystems};
 use bevy_ui_widgets::{DockSystems, SelectedTreeItem};
 
 use crate::column_split::ColumnSplitPlugin;
 use crate::details_panel::{
-    apply_field_edit, store_column_splits, sync_details_panel, DetailsCollapsed,
-    DetailsColumnSplits, DetailsIndex, DetailsPanelSync, InspectorDetailsBody,
+    apply_field_edit, record_tick_time, store_column_splits, sync_details_panel, DetailsCollapsed,
+    DetailsColumnSplits, DetailsIndex, DetailsPanelSync, InspectorDetailsBody, TickLog,
 };
 use crate::entity_tree::{
     reveal_in_tree, sync_entity_tree, sync_entity_tree_filter_input, update_tree_guides,
@@ -445,6 +446,8 @@ fn show_selection_in_lists(
 ///
 /// The local tree, resource list and details synchronization systems only run while
 /// [`entity_tree_visible`], [`resource_list_visible`] and [`details_panel_visible`] are `true`.
+/// The world's change tick is recorded against real time every frame, shown or not, so the
+/// details panel can show how long ago a component was added or changed.
 pub struct InspectorPlugin;
 
 impl Plugin for InspectorPlugin {
@@ -491,9 +494,16 @@ impl Plugin for InspectorPlugin {
             .init_resource::<DetailsCollapsed>()
             .init_resource::<DetailsColumnSplits>()
             .init_resource::<DetailsPanelSync>()
+            .init_resource::<TickLog>()
             .add_message::<PointerHits>()
             .add_message::<PointerInput>()
             .add_observer(apply_field_edit)
+            .add_systems(
+                First,
+                record_tick_time
+                    .after(TimeSystems)
+                    .after(MessageUpdateSystems),
+            )
             .add_systems(
                 PreUpdate,
                 inspector_shown
