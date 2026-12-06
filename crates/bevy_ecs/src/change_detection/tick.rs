@@ -113,9 +113,10 @@ impl SummaryTick {
     #[inline]
     pub fn may_have_changed(&self, last_run: Tick, this_run: Tick) -> bool {
         // Check if the summary tick is ahead or within the system's change detection window.
-        self.0.relative_to(this_run).tick.cast_signed() > 0
+        // Use `< 0` instead of `> 0` to allow branching directly on the sign flag.
+        this_run.relative_to(self.0).tick.cast_signed() < 0
             || this_run.relative_to(last_run).tick.min(MAX_CHANGE_AGE)
-                > this_run.relative_to(self.0).tick.min(MAX_CHANGE_AGE)
+                > this_run.relative_to(self.0).tick
     }
 }
 
@@ -175,10 +176,12 @@ impl AtomicSummaryTick {
         );
 
         let new = new_tick.get();
+        // TODO: Replace this with `try_update` once portable_atomic adds support.
+        // https://github.com/taiki-e/portable-atomic/issues/259
         let mut cur = self.tick.load(Ordering::Relaxed);
 
-        // Use an explicit CAS loop because portable_atomic does not support `try_update`.
-        while new.wrapping_sub(cur).cast_signed() > 0 {
+        // Use `< 0` instead of `> 0` to allow branching directly on the sign flag.
+        while cur.wrapping_sub(new).cast_signed() < 0 {
             match self
                 .tick
                 .compare_exchange_weak(cur, new, Ordering::Relaxed, Ordering::Relaxed)
@@ -201,7 +204,8 @@ impl AtomicSummaryTick {
         let new = this_run.relative_to(Tick::new(age)).get();
         let cur = self.tick.get_mut();
 
-        if !self.initialized || new.wrapping_sub(*cur).cast_signed() > 0 {
+        // Use `< 0` instead of `> 0` to allow branching directly on the sign flag.
+        if !self.initialized || cur.wrapping_sub(new).cast_signed() < 0 {
             *cur = new;
             self.initialized = true;
         }
