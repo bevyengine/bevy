@@ -182,14 +182,14 @@ pub fn update_viewport_render_target_size(
             viewport.camera = None;
             continue;
         };
-        let size = computed_node.size();
-
+        let size = computed_node.size().as_uvec2().max(UVec2::ONE);
         let Some(image_handle) = render_target.as_image() else {
             continue;
         };
-        let size = size.as_uvec2().max(UVec2::ONE).to_extents();
         if let Some(mut image) = images.get_mut(image_handle) {
-            image.resize(size);
+            if image.size() != size {
+                image.resize(size.to_extents());
+            }
         } else {
             warn_once!(
                 "Skipping ViewportNode render target resize for camera {camera:?}: image {:?} is missing from Assets<Image>.",
