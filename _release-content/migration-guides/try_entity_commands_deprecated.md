@@ -7,7 +7,7 @@ The `EntityCommands` that start with `try_*` are now being deprecated as that wi
 
 This is done because these errors generally just add noise to the console, and due to the actual execution of these commands being deferred; are not suited to be handled at an individual systems level.
 
-If you wish to retain the previous behavior of the non `try_*` variants, you can use the new `warn_` versions.
+If you wish to log failing cases you can use the new `*_or_error` versions of these commands. 
 
 ```rust
 /// 0.20
@@ -18,5 +18,5 @@ entity_commands.despawn();
 /// 0.21
 entity_commands.insert(SomeComponent);
 entity_commands.despawn();
-entity_commands.warn_despawn();
+entity_commands.despawn_or_error();
 ```
