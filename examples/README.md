@@ -676,6 +676,7 @@ Example | Description
 Example | Description
 --- | ---
 [Character Creation with UI Widgets](../examples/usage/character_creation.rs) | Demonstrates how to use headless widgets to power a Character Creation Menu
+[Clipboard](../examples/ui/text/clipboard.rs) | Demonstrates reading and writing text and images with the system clipboard
 [Context Menu](../examples/usage/context_menu.rs) | Example of a context menu
 [Cooldown](../examples/usage/cooldown.rs) | Example for cooldown on button clicks
 [Debug Frustum Culling](../examples/usage/debug_frustum_culling.rs) | Example demonstrating how to debug frustum culling
@@ -1001,7 +1002,7 @@ wasm-bindgen --out-name wasm_example \
 ```
 
 The first command will build the example for the wasm target, creating a binary. Then,
-[wasm-bindgen-cli](https://rustwasm.github.io/wasm-bindgen/reference/cli.html) is used to create
+[wasm-bindgen-cli](https://wasm-bindgen.github.io/wasm-bindgen/reference/cli.html) is used to create
 javascript bindings to this wasm file in the output file `examples/wasm/target/wasm_example.js`, which can be loaded using this
 [example HTML file](./wasm/index.html).
 
