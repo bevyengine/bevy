@@ -120,6 +120,17 @@ pub enum PopoverAnchor {
     Point(Vec2),
 }
 
+type AnchorQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        Option<&'static ComputedUiTargetCamera>,
+    ),
+    Without<Popover>,
+>;
+
 pub(crate) fn position_popover(
     mut q_popover: Query<(
         Entity,
@@ -133,17 +144,7 @@ pub(crate) fn position_popover(
         Option<&ChildOf>,
         Option<&ComputedUiTargetCamera>,
     )>,
-    mut qs_transform: ParamSet<(
-        Query<
-            (
-                &ComputedNode,
-                &UiGlobalTransform,
-                Option<&ComputedUiTargetCamera>,
-            ),
-            Without<Popover>,
-        >,
-        Query<&mut UiGlobalTransform, Without<Popover>>,
-    )>,
+    mut qs_transform: ParamSet<(AnchorQuery, Query<&mut UiGlobalTransform, Without<Popover>>)>,
     q_children: Query<&Children>,
 ) {
     for (
@@ -169,40 +170,21 @@ pub(crate) fn position_popover(
         // Compute the anchor rectangle.
         let q_anchor = qs_transform.p0();
         let target_camera = target_camera.and_then(ComputedUiTargetCamera::get);
-        let anchor_node = |entity: Entity| {
-            let (anchor_node, anchor_transform, anchor_camera) = q_anchor.get(entity).ok()?;
-            let anchor_camera = anchor_camera.and_then(ComputedUiTargetCamera::get);
-            if anchor_camera.is_some() && target_camera.is_some() && anchor_camera != target_camera
-            {
-                return None;
+        let anchor_rect = match anchor.copied().unwrap_or_default() {
+            PopoverAnchor::Parent => {
+                parent.and_then(|parent| anchor_rect(&q_anchor, parent.parent(), target_camera))
             }
-            // Computed node size includes the border, but since absolute positioning doesn't
-            // include border we need to remove it from the calculations.
-            let anchor_size =
-                anchor_node.size() - anchor_node.border.min_inset - anchor_node.border.max_inset;
-            let anchor_rect = scale_rect(
-                Rect::from_center_size(anchor_transform.translation, anchor_size),
-                anchor_node.inverse_scale_factor,
-            );
-            Some((anchor_rect, anchor_transform.affine().matrix2))
+            PopoverAnchor::Entity(entity) => anchor_rect(&q_anchor, entity, target_camera),
+            PopoverAnchor::Point(point) => Some(Rect::from_center_size(point, Vec2::ZERO)),
+        };
+        let Some(anchor_rect) = anchor_rect else {
+            continue;
         };
         let own_matrix = Mat2::from(transform.rotation) * Mat2::from_diagonal(transform.scale);
         let frame_matrix = if own_matrix.determinant() == 0.0 {
             Mat2::ZERO
         } else {
             ui_global_transform.affine().matrix2 * own_matrix.inverse()
-        };
-        let anchor_and_matrix = match anchor.copied().unwrap_or_default() {
-            PopoverAnchor::Parent => parent.and_then(|parent| anchor_node(parent.parent())),
-            PopoverAnchor::Entity(entity) => {
-                anchor_node(entity).map(|(anchor_rect, _)| (anchor_rect, frame_matrix))
-            }
-            PopoverAnchor::Point(point) => {
-                Some((Rect::from_center_size(point, Vec2::ZERO), frame_matrix))
-            }
-        };
-        let Some((anchor_rect, parent_matrix)) = anchor_and_matrix else {
-            continue;
         };
 
         let mut best_occluded = f32::MAX;
@@ -300,7 +282,7 @@ pub(crate) fn position_popover(
                 ui_global_transform.translation * computed_node.inverse_scale_factor;
             let physical_translation =
                 (best_center - current_center) * computed_target.scale_factor();
-            if parent_matrix.determinant() == 0.0 {
+            if frame_matrix.determinant() == 0.0 {
                 continue;
             }
             let resolved_translation = transform.translation.resolve(
@@ -313,7 +295,7 @@ pub(crate) fn position_popover(
                 computed_node.size(),
             );
             let logical_translation = (resolved_translation
-                + parent_matrix.inverse() * physical_translation)
+                + frame_matrix.inverse() * physical_translation)
                 / computed_target.scale_factor();
             let ui_translation = Val2::px(logical_translation.x, logical_translation.y);
             if transform.translation != ui_translation {
@@ -341,6 +323,25 @@ pub(crate) fn position_popover(
             }
         }
     }
+}
+
+fn anchor_rect(
+    q_anchor: &AnchorQuery,
+    entity: Entity,
+    target_camera: Option<Entity>,
+) -> Option<Rect> {
+    let (anchor_node, anchor_transform, anchor_camera) = q_anchor.get(entity).ok()?;
+    if anchor_camera.and_then(ComputedUiTargetCamera::get) != target_camera {
+        return None;
+    }
+    // Computed node size includes the border, but since absolute positioning doesn't
+    // include border we need to remove it from the calculations.
+    let anchor_size =
+        anchor_node.size() - anchor_node.border.min_inset - anchor_node.border.max_inset;
+    Some(scale_rect(
+        Rect::from_center_size(anchor_transform.translation, anchor_size),
+        anchor_node.inverse_scale_factor,
+    ))
 }
 
 fn translate_ui_children_recursive(
@@ -638,7 +639,42 @@ mod tests {
         );
     }
 
-    fn spawn_parented_popover(app: &mut App, anchor: Entity, frame: Affine2) -> Entity {
+    #[test]
+    fn popover_is_placed_only_when_its_anchor_has_the_same_target_camera() {
+        let mut app = App::new();
+        app.add_systems(Update, position_popover);
+        let camera = app.world_mut().spawn_empty().id();
+        let other_camera = app.world_mut().spawn_empty().id();
+        for (anchor_camera, popover_camera, placed) in [
+            (None, None, true),
+            (Some(camera), Some(camera), true),
+            (Some(camera), None, false),
+            (None, Some(camera), false),
+            (Some(camera), Some(other_camera), false),
+        ] {
+            let anchor = spawn_anchor(&mut app, Vec2::new(300.0, 200.0));
+            if let Some(anchor_camera) = anchor_camera {
+                app.world_mut()
+                    .entity_mut(anchor)
+                    .insert(target_camera(anchor_camera));
+            }
+            let popover =
+                spawn_popover(&mut app, PopoverSide::Right, PopoverAnchor::Entity(anchor));
+            if let Some(popover_camera) = popover_camera {
+                app.world_mut()
+                    .entity_mut(popover)
+                    .insert(target_camera(popover_camera));
+            }
+            app.update();
+            assert_eq!(
+                center(&app, popover) != Vec2::ZERO,
+                placed,
+                "anchor camera {anchor_camera:?}, popover camera {popover_camera:?}"
+            );
+        }
+    }
+
+    fn spawn_parented_popover(app: &mut App, anchor: PopoverAnchor, frame: Affine2) -> Entity {
         let parent = app
             .world_mut()
             .spawn((
@@ -659,7 +695,7 @@ mod tests {
                     positions: vec![placement(PopoverSide::Right, PopoverAlign::Center)],
                     window_margin: 0.0,
                 },
-                PopoverAnchor::Entity(anchor),
+                anchor,
                 Node::default(),
                 ComputedNode {
                     size: POPOVER_SIZE,
@@ -679,6 +715,7 @@ mod tests {
         let anchor_center = Vec2::new(300.0, 200.0);
         let anchor = spawn_anchor(&mut app, anchor_center);
         let start = Vec2::new(120.0, 420.0);
+        let anchor = PopoverAnchor::Entity(anchor);
         let fixed = spawn_parented_popover(&mut app, anchor, Affine2::from_translation(start));
         let inherited = spawn_parented_popover(
             &mut app,
@@ -691,17 +728,55 @@ mod tests {
             anchor_center.x + ANCHOR_SIZE.x * 0.5 + GAP + POPOVER_SIZE.x * 0.5,
             anchor_center.y,
         );
-        let world = app.world();
-        for (popover, frame_scale) in [(fixed, 1.0), (inherited, 2.0)] {
-            assert_eq!(
-                world.get::<UiGlobalTransform>(popover).unwrap().translation,
-                expected
-            );
-            let local = (expected - start) / frame_scale;
-            assert_eq!(
-                world.get::<UiTransform>(popover).unwrap().translation,
-                Val2::px(local.x, local.y)
-            );
-        }
+        assert_placed_in_frame(&app, fixed, expected, start, 1.0);
+        assert_placed_in_frame(&app, inherited, expected, start, 2.0);
+    }
+
+    #[test]
+    fn fixed_popover_under_an_offset_scaled_parent_lands_on_its_point() {
+        let mut app = App::new();
+        app.add_systems(Update, position_popover);
+        let point = Vec2::new(300.0, 200.0);
+        let start = Vec2::new(120.0, 420.0);
+        let popover = spawn_parented_popover(
+            &mut app,
+            PopoverAnchor::Point(point),
+            Affine2::from_translation(start),
+        );
+        app.update();
+
+        let expected = point + Vec2::new(GAP + POPOVER_SIZE.x * 0.5, 0.0);
+        assert_placed_in_frame(&app, popover, expected, start, 1.0);
+    }
+
+    #[test]
+    fn fixed_popover_does_not_inherit_the_scale_of_the_parent_it_is_anchored_to() {
+        let mut app = App::new();
+        app.add_systems(Update, position_popover);
+        let start = Vec2::new(120.0, 420.0);
+        let popover = spawn_parented_popover(
+            &mut app,
+            PopoverAnchor::Parent,
+            Affine2::from_translation(start),
+        );
+        app.update();
+
+        let expected = Vec2::new(100.0 + 25.0 + GAP + POPOVER_SIZE.x * 0.5, 400.0);
+        assert_placed_in_frame(&app, popover, expected, start, 1.0);
+    }
+
+    fn assert_placed_in_frame(
+        app: &App,
+        popover: Entity,
+        expected: Vec2,
+        start: Vec2,
+        frame_scale: f32,
+    ) {
+        assert_eq!(center(app, popover), expected);
+        let local = (expected - start) / frame_scale;
+        assert_eq!(
+            app.world().get::<UiTransform>(popover).unwrap().translation,
+            Val2::px(local.x, local.y)
+        );
     }
 }
