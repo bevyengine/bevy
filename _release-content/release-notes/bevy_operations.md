@@ -33,3 +33,10 @@ app.add_plugins(OperationsPlugin)
 
 commands.run_operation_by_id("view.camera.reset");
 ```
+
+With `bevy_ui_widgets` enabled, a `RunOperation` component binds a button or menu item to an operation.
+Activating the widget runs the operation. While the operation cannot run, the widget gets `InteractionDisabled` and an `OperationUnavailableReason`, for the widget's styling to show.
+
+```rust
+commands.spawn((Button, RunOperation::new::<ResetCamera>()));
+```

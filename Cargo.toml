@@ -4916,6 +4916,18 @@ category = "Dev tools"
 wasm = false
 
 [[example]]
+name = "operations"
+path = "examples/dev_tools/operations.rs"
+doc-scrape-examples = true
+required-features = ["bevy_operations", "bevy_feathers"]
+
+[package.metadata.example.operations]
+name = "Operations"
+description = "Binds buttons and menu items to operations that disable themselves while unavailable"
+category = "Dev tools"
+wasm = true
+
+[[example]]
 name = "infinite_grid"
 path = "examples/dev_tools/infinite_grid.rs"
 doc-scrape-examples = true

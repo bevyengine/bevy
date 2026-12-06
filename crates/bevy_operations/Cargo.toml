@@ -11,6 +11,11 @@ keywords = ["bevy", "operations"]
 [features]
 default = ["std"]
 
+# Functionality
+
+## Runs operations from buttons and menu items and disables them while unavailable.
+ui = ["std", "dep:bevy_ui", "dep:bevy_ui_widgets"]
+
 # Platform Compatibility
 
 ## Allows access to the `std` crate. Enabling this feature will prevent compilation
@@ -25,6 +30,8 @@ bevy_ecs = { path = "../bevy_ecs", version = "0.20.0-dev", default-features = fa
 bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev", default-features = false, features = [
   "alloc",
 ] }
+bevy_ui = { path = "../bevy_ui", version = "0.20.0-dev", optional = true }
+bevy_ui_widgets = { path = "../bevy_ui_widgets", version = "0.20.0-dev", optional = true }
 
 # other
 log = { version = "0.4", default-features = false }

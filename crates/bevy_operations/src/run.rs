@@ -446,6 +446,35 @@ fn checked(world: &World, id: &str, args: &mut OperationArgs) -> Result<Checked,
     })
 }
 
+#[cfg(feature = "ui")]
+pub(crate) fn checked_args(
+    world: &World,
+    id: &str,
+    args: &OperationArgs,
+) -> Result<OperationArgs, OperationError> {
+    let mut args = args.clone();
+    checked(world, id, &mut args)?;
+    Ok(args)
+}
+
+#[cfg(feature = "ui")]
+pub(crate) fn available_with_checked(world: &mut World, id: &str, args: &OperationArgs) -> bool {
+    let Ok(available) = lookup(world, id).map(|entry| entry.available) else {
+        return false;
+    };
+    check_available(world, || Cow::Owned(id.into()), available, args).unwrap_or(false)
+}
+
+#[cfg(feature = "ui")]
+pub(crate) fn reason_with_checked(
+    world: &mut World,
+    id: &str,
+    args: &OperationArgs,
+) -> Option<String> {
+    let reason = lookup(world, id).ok()?.reason?;
+    world.run_system_with(reason, args).ok().flatten()
+}
+
 fn check_available(
     world: &mut World,
     id: impl FnOnce() -> Cow<'static, str>,

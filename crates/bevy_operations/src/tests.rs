@@ -999,3 +999,380 @@ fn required_argument_of_another_kind_panics() {
         .with("count", 3)
         .required::<f64>("count");
 }
+
+#[cfg(feature = "ui")]
+mod ui {
+    use bevy_ui::InteractionDisabled;
+    use bevy_ui_widgets::{Activate, MenuItemCheckbox, ValueChange};
+
+    use super::*;
+    use crate::OperationUnavailableReason;
+
+    fn disabled(app: &App, widget: Entity) -> bool {
+        app.world().entity(widget).contains::<InteractionDisabled>()
+    }
+
+    fn reason_of(app: &App, widget: Entity) -> Option<&OperationUnavailableReason> {
+        app.world().get::<OperationUnavailableReason>(widget)
+    }
+
+    fn given(reason: &str) -> Option<OperationUnavailableReason> {
+        Some(OperationUnavailableReason::Given(reason.into()))
+    }
+
+    fn up_to(limit: i64) -> RunOperation {
+        RunOperation::new::<UpToWithReason>().with_args(OperationArgs::new().with("limit", limit))
+    }
+
+    #[test]
+    fn activating_bound_widget_runs_operation_with_args() {
+        let mut app = test_app();
+        let binding =
+            RunOperation::new::<Greet>().with_args(OperationArgs::new().with("name", "button"));
+        let widget = app.world_mut().spawn(binding).id();
+        let other = app.world_mut().spawn_empty().id();
+
+        app.world_mut().trigger(Activate { entity: widget });
+        app.world_mut().trigger(Activate { entity: other });
+        app.world_mut().flush();
+
+        assert_eq!(log(&app), ["hello button"]);
+    }
+
+    #[test]
+    fn toggling_a_bound_checkbox_menu_item_runs_the_operation_either_way() {
+        let mut app = test_app();
+        let binding =
+            RunOperation::new::<Greet>().with_args(OperationArgs::new().with("name", "item"));
+        let item = app
+            .world_mut()
+            .spawn((MenuItemCheckbox, binding.clone()))
+            .id();
+        let plain = app.world_mut().spawn(binding).id();
+
+        for (source, value) in [(item, true), (item, false), (plain, true)] {
+            app.world_mut().trigger(ValueChange {
+                source,
+                value,
+                is_final: true,
+            });
+        }
+        app.world_mut().flush();
+
+        assert_eq!(log(&app), ["hello item", "hello item"]);
+    }
+
+    #[test]
+    fn activating_widget_with_skipped_run_does_not_reach_error_handler() {
+        let mut app = test_app();
+        let failed = count_failures(&mut app);
+        app.register_operation::<NeedsMarker>();
+        let widget = app
+            .world_mut()
+            .spawn(RunOperation::new::<NeedsMarker>())
+            .id();
+        app.world_mut().trigger(Activate { entity: widget });
+        app.world_mut().flush();
+        assert!(!failed());
+    }
+
+    #[test]
+    fn widget_is_disabled_while_operation_is_unavailable() {
+        let mut app = test_app();
+        let widget = app.world_mut().spawn(RunOperation::by_id(Greet::ID)).id();
+
+        app.update();
+        assert!(!disabled(&app, widget));
+
+        app.insert_resource(Enabled(false));
+        app.update();
+        assert!(disabled(&app, widget));
+
+        app.insert_resource(Enabled(true));
+        app.update();
+        assert!(!disabled(&app, widget));
+    }
+
+    #[test]
+    fn widgets_bound_to_one_operation_with_different_args_get_their_own_disabled_state() {
+        let mut app = test_app();
+        app.insert_resource(Ceiling(5)).register_operation::<UpTo>();
+        let bind = |limit: i64| {
+            RunOperation::new::<UpTo>().with_args(OperationArgs::new().with("limit", limit))
+        };
+        let low = app.world_mut().spawn(bind(2)).id();
+        let high = app.world_mut().spawn(bind(7)).id();
+        let high_again = app.world_mut().spawn(bind(7)).id();
+
+        app.update();
+        assert!(disabled(&app, low));
+        assert!(!disabled(&app, high));
+        assert!(!disabled(&app, high_again));
+
+        app.insert_resource(Ceiling(1));
+        app.update();
+        assert!(!disabled(&app, low));
+        assert!(!disabled(&app, high));
+
+        app.insert_resource(Ceiling(10));
+        app.update();
+        for widget in [low, high, high_again] {
+            assert!(disabled(&app, widget));
+        }
+    }
+
+    #[test]
+    fn widget_with_rejected_args_is_disabled_with_the_problem() {
+        let mut app = test_app();
+        let widget = app
+            .world_mut()
+            .spawn(RunOperation::new::<Greet>().with_args(OperationArgs::new().with("unknown", 1)))
+            .id();
+        app.update();
+        assert!(disabled(&app, widget));
+        assert!(matches!(
+            reason_of(&app, widget),
+            Some(OperationUnavailableReason::InvalidArguments(_))
+        ));
+    }
+
+    #[test]
+    fn widget_bound_to_an_unavailable_operation_is_disabled_before_the_next_update() {
+        let mut app = test_app();
+        let world = app.world_mut();
+        let widget = world.spawn(RunOperation::by_id("test.missing")).id();
+        world.flush();
+        assert!(world.entity(widget).contains::<InteractionDisabled>());
+    }
+
+    #[test]
+    fn widget_bound_to_unknown_id_warns_once_and_recovers_when_registered() {
+        capture_warnings();
+        let mut app = test_app();
+        let first = app
+            .world_mut()
+            .spawn(RunOperation::by_id("test.registered_later"))
+            .id();
+        let second = app
+            .world_mut()
+            .spawn(RunOperation::by_id("test.registered_later"))
+            .id();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(warnings_naming("test.registered_later"), 1);
+        for widget in [first, second] {
+            assert!(disabled(&app, widget));
+            assert_eq!(
+                reason_of(&app, widget),
+                Some(&OperationUnavailableReason::UnknownOperation)
+            );
+        }
+
+        app.register_operation_with(OperationRegistration::new(
+            OperationInfo::new("test.registered_later", "Later"),
+            |_: InRef<OperationArgs>| OperationResult::Finished,
+        ));
+        app.update();
+        for widget in [first, second] {
+            assert!(!disabled(&app, widget));
+            assert_eq!(reason_of(&app, widget), None);
+        }
+    }
+
+    #[test]
+    fn disable_the_app_added_before_binding_stays() {
+        let mut app = test_app();
+        let widget = app
+            .world_mut()
+            .spawn((RunOperation::new::<Greet>(), InteractionDisabled))
+            .id();
+        app.update();
+        assert!(disabled(&app, widget));
+
+        app.insert_resource(Enabled(false));
+        app.update();
+        app.insert_resource(Enabled(true));
+        app.update();
+        assert!(disabled(&app, widget));
+
+        app.world_mut().entity_mut(widget).remove::<RunOperation>();
+        app.world_mut().flush();
+        assert!(disabled(&app, widget));
+    }
+
+    #[test]
+    fn disable_the_app_adds_while_the_binding_disabled_stays_when_available() {
+        let mut app = test_app();
+        app.insert_resource(Enabled(false));
+        let widget = app.world_mut().spawn(RunOperation::new::<Greet>()).id();
+        app.update();
+        assert!(disabled(&app, widget));
+
+        app.world_mut()
+            .entity_mut(widget)
+            .insert(InteractionDisabled);
+        app.update();
+        app.insert_resource(Enabled(true));
+        app.update();
+        assert!(disabled(&app, widget));
+
+        app.world_mut().entity_mut(widget).remove::<RunOperation>();
+        app.world_mut().flush();
+        assert!(disabled(&app, widget));
+    }
+
+    #[test]
+    fn removing_the_apps_disable_while_unavailable_leaves_the_binding_disabling() {
+        let mut app = test_app();
+        app.insert_resource(Enabled(false));
+        let widget = app
+            .world_mut()
+            .spawn((RunOperation::new::<Greet>(), InteractionDisabled))
+            .id();
+        app.update();
+
+        app.world_mut()
+            .entity_mut(widget)
+            .remove::<InteractionDisabled>();
+        app.update();
+        assert!(disabled(&app, widget));
+
+        app.insert_resource(Enabled(true));
+        app.update();
+        assert!(!disabled(&app, widget));
+    }
+
+    #[test]
+    fn unbinding_removes_only_the_disable_the_binding_added() {
+        let mut app = test_app();
+        app.insert_resource(Enabled(false));
+        let widget = app.world_mut().spawn(RunOperation::new::<Greet>()).id();
+        app.update();
+        assert!(disabled(&app, widget));
+
+        app.world_mut().entity_mut(widget).remove::<RunOperation>();
+        app.world_mut().flush();
+        assert!(!disabled(&app, widget));
+    }
+
+    #[test]
+    fn reason_is_on_the_widget_while_unavailable_and_goes_when_available() {
+        let mut app = reason_app();
+        let widget = app.world_mut().spawn(up_to(3)).id();
+        app.update();
+        assert_eq!(reason_of(&app, widget).cloned(), given("2 short"));
+
+        app.insert_resource(Ceiling(4));
+        app.update();
+        assert_eq!(reason_of(&app, widget).cloned(), given("1 short"));
+
+        app.insert_resource(Ceiling(1));
+        app.update();
+        assert_eq!(reason_of(&app, widget), None);
+    }
+
+    #[test]
+    fn reason_is_asked_once_a_frame_for_each_unavailable_pair_and_never_while_available() {
+        let mut app = reason_app();
+        for limit in [3, 3, 9] {
+            app.world_mut().spawn(up_to(limit));
+        }
+        app.update();
+        assert_eq!(reasons_asked(&app), 1);
+        app.update();
+        app.update();
+        assert_eq!(reasons_asked(&app), 3);
+
+        app.insert_resource(Ceiling(1));
+        app.update();
+        app.update();
+        assert_eq!(reasons_asked(&app), 3);
+    }
+
+    #[test]
+    fn widgets_bound_with_different_args_get_their_own_reasons() {
+        let mut app = reason_app();
+        let low = app.world_mut().spawn(up_to(1)).id();
+        let lower = app.world_mut().spawn(up_to(0)).id();
+        let enough = app.world_mut().spawn(up_to(6)).id();
+        app.update();
+        assert_eq!(reason_of(&app, low).cloned(), given("4 short"));
+        assert_eq!(reason_of(&app, lower).cloned(), given("5 short"));
+        assert_eq!(reason_of(&app, enough), None);
+    }
+
+    #[test]
+    fn unchanged_reason_is_not_written_again() {
+        let mut app = reason_app();
+        let widget = app.world_mut().spawn(up_to(3)).id();
+        app.update();
+        let written = |app: &App| {
+            app.world()
+                .entity(widget)
+                .get_ref::<OperationUnavailableReason>()
+                .unwrap()
+                .last_changed()
+        };
+        let first = written(&app);
+        app.update();
+        app.update();
+        assert_eq!(written(&app), first);
+    }
+
+    #[test]
+    fn removing_binding_removes_the_reason() {
+        let mut app = reason_app();
+        let widget = app.world_mut().spawn(up_to(3)).id();
+        app.update();
+        app.world_mut().entity_mut(widget).remove::<RunOperation>();
+        app.world_mut().flush();
+        assert_eq!(reason_of(&app, widget), None);
+        assert!(!disabled(&app, widget));
+    }
+
+    #[test]
+    fn many_bindings_check_each_operation_once_a_frame() {
+        #[derive(Resource, Default)]
+        struct Checks([AtomicUsize; 5]);
+
+        let mut app = test_app();
+        app.init_resource::<Checks>();
+        for index in 0..5 {
+            app.register_operation_with(
+                OperationRegistration::new(
+                    OperationInfo::new(alloc::format!("test.many.{index}"), "Many"),
+                    |_: InRef<OperationArgs>| OperationResult::Finished,
+                )
+                .with_availability(
+                    move |_: InRef<OperationArgs>, checks: Res<Checks>| {
+                        checks.0[index].fetch_add(1, Ordering::Relaxed);
+                        true
+                    },
+                ),
+            );
+        }
+        for binding in 0..500 {
+            app.world_mut().spawn(RunOperation::by_id(alloc::format!(
+                "test.many.{}",
+                binding % 5
+            )));
+        }
+        app.update();
+        let counts = |app: &App| {
+            app.world()
+                .resource::<Checks>()
+                .0
+                .iter()
+                .map(|count| count.load(Ordering::Relaxed))
+                .collect::<Vec<_>>()
+        };
+        let before = counts(&app);
+        app.update();
+        app.update();
+        let after = counts(&app);
+        for (before, after) in before.iter().zip(after) {
+            assert_eq!(after - before, 2);
+        }
+    }
+}

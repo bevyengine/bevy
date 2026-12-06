@@ -15,6 +15,9 @@
 //! resource and run by type or by id from a [`World`](bevy_ecs::world::World) or from
 //! [`Commands`](bevy_ecs::system::Commands). Each run triggers [`OperationRan`].
 //!
+//! With the `ui` feature, a `RunOperation` component binds a button or menu item to an operation:
+//! activating it runs the operation, and it is disabled while the operation is unavailable.
+//!
 //! Operations sit above input and are not an input system. They do not read devices or map them
 //! to intents. Key bindings are out of scope here and are expected to come from Bevy's input
 //! handling, running an operation by its id.
@@ -56,6 +59,10 @@
 //!     .init_resource::<Brush>()
 //!     .register_operation::<GrowBrush>();
 //!
+//! #[cfg(feature = "ui")]
+//! app.world_mut()
+//!     .spawn((bevy_ui_widgets::Button, RunOperation::new::<GrowBrush>()));
+//!
 //! let world = app.world_mut();
 //! assert_eq!(
 //!     world.run_operation_by_id("terrain.brush.grow").unwrap(),
@@ -73,6 +80,8 @@ mod args;
 mod operation;
 mod registry;
 mod run;
+#[cfg(feature = "ui")]
+mod ui;
 
 #[cfg(test)]
 mod tests;
@@ -81,6 +90,10 @@ pub use args::*;
 pub use operation::*;
 pub use registry::{OperationInfo, Operations};
 pub use run::*;
+#[cfg(feature = "ui")]
+pub use ui::{
+    OperationUnavailableReason, RunOperation, RunOperationSystems, SyncOperationBindings,
+};
 
 /// The types and functions needed to declare, register and run operations.
 pub mod prelude {
@@ -90,17 +103,21 @@ pub mod prelude {
         OperationUndo, OperationValueKind, OperationsAppExt, OperationsCommandsExt,
         OperationsPlugin, OperationsWorldExt, ReasonSystem,
     };
+    #[cfg(feature = "ui")]
+    pub use crate::{OperationUnavailableReason, RunOperation};
 }
 
 use bevy_app::{App, Plugin};
 use registry::OperationEntry;
 
-/// Adds the [`Operations`] registry.
+/// Adds the [`Operations`] registry, and with the `ui` feature the `RunOperation` binding.
 #[derive(Default)]
 pub struct OperationsPlugin;
 
 impl Plugin for OperationsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Operations>();
+        #[cfg(feature = "ui")]
+        ui::build(app);
     }
 }
