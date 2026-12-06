@@ -123,11 +123,7 @@ impl TextPipeline {
                             _ => (),
                         }
 
-                        computed.entities.push(TextEntity {
-                            entity,
-                            depth,
-                            font_smoothing: text_font.font_smoothing,
-                        });
+                        computed.entities.push(TextEntity { entity, depth });
 
                         let logical_font_size = text_font
                             .font_size
@@ -176,11 +172,7 @@ impl TextPipeline {
                         });
                     }
                     TextElement::Box(_inline_box) => {
-                        computed.entities.push(TextEntity {
-                            entity,
-                            depth,
-                            font_smoothing: FontSmoothing::default(),
-                        });
+                        computed.entities.push(TextEntity { entity, depth });
 
                         sections.push(TextSectionView {
                             entity,
