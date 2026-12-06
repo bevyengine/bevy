@@ -11,7 +11,7 @@
 //! This module provides realtime filtering via [`bevy_light::GeneratedEnvironmentMapLight`].
 //! For prefiltered environment maps, see [`bevy_light::EnvironmentMapLight`].
 //! These components are intended to be added to a camera.
-use bevy_app::{App, Plugin, Update};
+use bevy_app::{App, Plugin, PostUpdate};
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Assets, RenderAssetUsages};
 use bevy_core_pipeline::mip_generation::{
     self, DownsamplePass, DownsamplePipeline, DownsamplePipelineKey, DownsamplingConstants,
@@ -131,7 +131,10 @@ impl Plugin for EnvironmentMapGenerationPlugin {
         embedded_asset!(app, "copy.wesl");
 
         app.add_plugins(SyncComponentPlugin::<GeneratedEnvironmentMapLight, Self>::default())
-            .add_systems(Update, generate_environment_map_light);
+            // Run in `PostUpdate` so that `GeneratedEnvironmentMapLight` components added
+            // by user systems in `Update` are picked up the same frame, without creating
+            // system order ambiguities with those systems.
+            .add_systems(PostUpdate, generate_environment_map_light);
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

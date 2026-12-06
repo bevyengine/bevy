@@ -29,6 +29,9 @@ fn main() {
     );
     // Make sure that adding a state doesn't add ambiguities.
     app.init_state::<GameState>();
+    // `Update` is where users put their own systems, so Bevy should not add systems there that
+    // conflict with user systems mutating Bevy components.
+    app.add_systems(Update, mutate_generated_environment_map_lights);
 
     let schedule_build_settings = ScheduleBuildSettings {
         // NOTE: you can change this to `LogLevel::Ignore` to easily see the current number of ambiguities.
@@ -101,3 +104,7 @@ fn count_ambiguities(sub_app: &mut SubApp) -> AmbiguitiesCount {
     }
     AmbiguitiesCount(ambiguities)
 }
+
+/// A user system that mutates [`GeneratedEnvironmentMapLight`], as an app updating its
+/// environment map at runtime would.
+fn mutate_generated_environment_map_lights(_lights: Query<&mut GeneratedEnvironmentMapLight>) {}
