@@ -1729,7 +1729,7 @@ fn number_input_on_arrow_keys(
     {
         let units = units_registry.resolve(units);
 
-        // If the number the user already incremented is valid, use that.
+        // If the number the user already entered is valid, use that.
         let text_value = editable_text.value().into_owned();
         let text_value = text_value.trim();
         if text_value.is_empty() {
