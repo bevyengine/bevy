@@ -4,7 +4,7 @@ use crate::{
     storage::{blob_array::BlobArray, thin_array_ptr::ThinArrayPtr, TableRow},
 };
 use bevy_ptr::{OwningPtr, Ptr};
-use core::{cell::UnsafeCell, hint, mem::needs_drop, num::NonZeroUsize, panic::Location};
+use core::{cell::UnsafeCell, mem::needs_drop, num::NonZeroUsize, panic::Location};
 
 /// A type-erased contiguous container for data of a homogeneous type.
 ///
@@ -220,10 +220,14 @@ impl Column {
             });
 
         if let Some(summary_tick) = &mut self.summary_tick {
-            // Use `cold_path()` because most components do not have summary ticks.
-            hint::cold_path();
+            /// Separate method for the sake of using `#[cold]`,
+            /// since most components won't have summary ticks.
+            #[cold]
+            fn update_or_init_summary_tick(summary_tick: &mut AtomicSummaryTick, tick: Tick) {
+                summary_tick.update_or_init(tick, tick);
+            }
 
-            summary_tick.update_or_init(tick, tick);
+            update_or_init_summary_tick(summary_tick, tick);
         }
     }
 
@@ -248,11 +252,15 @@ impl Column {
             .map(|changed_by| changed_by.get_unchecked_mut(row.index()).get_mut())
             .assign(caller);
         if let Some(summary_tick) = &self.summary_tick {
-            // Use `cold_path()` because most components do not have summary ticks.
-            hint::cold_path();
+            /// Separate method for the sake of using `#[cold]`,
+            /// since most components won't have summary ticks.
+            #[cold]
+            fn update_summary_tick(summary_tick: &AtomicSummaryTick, tick: Tick) {
+                summary_tick.update(tick);
+            }
 
             // The row is already initialized, so the summary tick is initialized as well.
-            summary_tick.update(change_tick);
+            update_summary_tick(summary_tick, change_tick);
         }
     }
 
@@ -279,6 +287,26 @@ impl Column {
         this_run: Tick,
     ) {
         debug_assert!(self.data.layout() == src.data.layout());
+
+        // Making this a cold path avoids most of the performance cost.
+        #[cold]
+        fn update_or_init_summary_tick_from_row(
+            changed_ticks: &ThinArrayPtr<UnsafeCell<Tick>>,
+            summary_tick: &mut AtomicSummaryTick,
+            dst_row: TableRow,
+            this_run: Tick,
+        ) {
+            // SAFETY:
+            // - Changed tick just got initialized at dst_row
+            // - There are no mutable references to the changed tick
+            let row_change_tick = unsafe {
+                *changed_ticks
+                    .get_unchecked(dst_row.index())
+                    .as_ref_unchecked()
+            };
+
+            summary_tick.update_or_init(row_change_tick, this_run);
+        }
 
         // SAFETY:
         // In bounds, same layout & correct last element index as per preconditions
@@ -314,22 +342,14 @@ impl Column {
         }
 
         if let Some(summary_tick) = &mut self.summary_tick {
-            // Making this a cold path avoids most of the performance cost.
-            hint::cold_path();
-
-            // SAFETY:
-            // - Changed tick just got initialized at dst_row
-            // - There are no mutable references to the changed tick
-            let row_change_tick = unsafe {
-                *self
-                    .changed_ticks
-                    .get_unchecked(dst_row.index())
-                    .as_ref_unchecked()
-            };
-
             // The destination column may be empty, and the transferred component
             // retains its original change tick.
-            summary_tick.update_or_init(row_change_tick, this_run);
+            update_or_init_summary_tick_from_row(
+                &self.changed_ticks,
+                summary_tick,
+                dst_row,
+                this_run,
+            );
         }
     }
 
