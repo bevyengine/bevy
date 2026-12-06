@@ -1,6 +1,6 @@
 #[cfg(feature = "bevy_picking")]
 use crate::UiGlobalTransform;
-use crate::{ComputedNode, Node};
+use crate::{ComputedNode, Node, VisualBox};
 use bevy_asset::Assets;
 #[cfg(feature = "bevy_picking")]
 use bevy_camera::Camera;
@@ -35,7 +35,7 @@ use bevy_reflect::Reflect;
 /// # See Also
 ///
 /// [`update_viewport_render_target_size`]
-#[derive(Component, Default, Debug, Clone, Copy, Reflect, FromTemplate)]
+#[derive(Component, Debug, Clone, Copy, Reflect, FromTemplate)]
 #[reflect(Component, Debug)]
 #[require(Node)]
 #[cfg_attr(
@@ -53,6 +53,8 @@ pub struct ViewportNode {
     /// [`update_viewport_render_target_size`] runs next.
     #[template(built_in)]
     pub camera: Option<Entity>,
+    /// Which region of the UI node the viewport should be drawn within.
+    pub visual_box: VisualBox,
 }
 
 impl ViewportNode {
@@ -61,6 +63,7 @@ impl ViewportNode {
     pub const fn new(camera: Entity) -> Self {
         Self {
             camera: Some(camera),
+            visual_box: VisualBox::PaddingBox,
         }
     }
 }
@@ -132,12 +135,19 @@ pub fn viewport_picking(
             continue;
         };
 
-        // Create a `Rect` in *physical* coordinates centered at the node's GlobalTransform
-        let node_rect =
-            Rect::from_center_size(global_transform.translation.trunc(), computed_node.size());
+        let visual_box = match viewport.visual_box {
+            VisualBox::ContentBox => computed_node.content_box(),
+            VisualBox::PaddingBox => computed_node.padding_box(),
+            VisualBox::BorderBox => computed_node.border_box(),
+        };
+        // Create a `Rect` in *physical* coordinates relative to the node's GlobalTransform
+        let node_rect = Rect {
+            min: global_transform.translation.trunc() + visual_box.min,
+            max: global_transform.translation.trunc() + visual_box.max,
+        };
         // Location::position uses *logical* coordinates
         let top_left = node_rect.min * computed_node.inverse_scale_factor();
-        let logical_size = computed_node.size() * computed_node.inverse_scale_factor();
+        let logical_size = visual_box.size() * computed_node.inverse_scale_factor();
 
         let Some(target) = render_target.as_image() else {
             continue;
@@ -182,7 +192,12 @@ pub fn update_viewport_render_target_size(
             viewport.camera = None;
             continue;
         };
-        let size = computed_node.size();
+        let size = match viewport.visual_box {
+            VisualBox::ContentBox => computed_node.content_box(),
+            VisualBox::PaddingBox => computed_node.padding_box(),
+            VisualBox::BorderBox => computed_node.border_box(),
+        }
+        .size();
 
         let Some(image_handle) = render_target.as_image() else {
             continue;
