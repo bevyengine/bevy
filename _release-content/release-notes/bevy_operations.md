@@ -1,7 +1,7 @@
 ---
 title: Named operations
 authors: ["@jbuehler23"]
-pull_requests: []
+pull_requests: [26838]
 ---
 
 The new `bevy_operations` crate is a layer tools register their commands with, so buttons, menus and extensions can run them by id.
