@@ -42,6 +42,16 @@ macro_rules! impl_const_color_ops {
             )?
 
             $(
+                /// Return the hue of this color [0.0, 360.0].
+                ///
+                /// This is the `const` counterpart of [`Hue::hue`](crate::Hue::hue).
+                #[inline]
+                pub const fn hue(&self) -> f32 {
+                    self.$hue
+                }
+            )?
+
+            $(
                 /// Return a new version of this color with the hue channel rotated by the given
                 /// degrees.
                 ///
@@ -104,7 +114,7 @@ macro_rules! impl_const_color_ops {
 
                 #[inline]
                 fn hue(&self) -> f32 {
-                    self.$hue
+                    Self::hue(self)
                 }
 
                 #[inline]
@@ -135,7 +145,15 @@ macro_rules! srgba {
         const {
             match $crate::Srgba::from_hex($hex) {
                 Ok(color) => color,
-                Err(_) => panic!("invalid hex color"),
+                Err($crate::HexColorError::Length) => {
+                    panic!("invalid hex color: expected 3, 4, 6 or 8 digits")
+                }
+                Err($crate::HexColorError::Parse(_)) => {
+                    panic!("invalid hex color: not a hexadecimal number")
+                }
+                Err($crate::HexColorError::Char(_)) => {
+                    panic!("invalid hex color: invalid character")
+                }
             }
         }
     };

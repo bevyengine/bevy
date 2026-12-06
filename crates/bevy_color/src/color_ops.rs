@@ -203,8 +203,21 @@ mod tests {
         assert_eq!(Hue::rotate_hue(&hsla, 90.0), Hsla::hsl(270.0, 1.0, 0.5));
         assert_eq!(Hue::rotate_hue(&hsla, -90.0), Hsla::hsl(90.0, 1.0, 0.5));
 
-        const ROTATED: Hsla = Hsla::new(180., 1., 0.5, 1.).rotate_hue(90.0);
+        const BASE: Hsla = Hsla::new(180., 1., 0.5, 1.);
+        const ROTATED: Hsla = BASE.rotate_hue(90.0);
+        const WRAPPED: Hsla = BASE.rotate_hue(-270.0);
+        const HUE: f32 = WRAPPED.hue();
+        const REPLACED: Hsla = BASE.with_hue(45.0);
+        const FADED: Hsla = BASE.with_alpha(0.5);
+        const ALPHA: f32 = FADED.alpha();
+        const MIXED: Hsla = BASE.with_hue(350.0).mix(&BASE.with_hue(10.0), 0.5);
         assert_eq!(ROTATED, Hsla::hsl(270.0, 1.0, 0.5));
+        assert_eq!(WRAPPED, Hsla::hsl(270.0, 1.0, 0.5));
+        assert_eq!(HUE, 270.0);
+        assert_eq!(REPLACED, Hsla::hsl(45.0, 1.0, 0.5));
+        assert_eq!(FADED, Hsla::new(180.0, 1.0, 0.5, 0.5));
+        assert_eq!(ALPHA, 0.5);
+        assert_eq!(MIXED, Hsla::hsl(0.0, 1.0, 0.5));
     }
 
     #[test]
