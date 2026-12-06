@@ -4,7 +4,7 @@
 //!
 //! Requires a NVIDIA RTX GPU, and the Windows/Linux Vulkan rendering backend. Does not work on other platforms.
 //!
-//! See https://github.com/bevyengine/dlss_wgpu for licensing requirements and setup instructions.
+//! See <https://github.com/bevyengine/dlss_wgpu> for licensing requirements and setup instructions.
 //!
 //! # Usage
 //! 1. Enable Bevy's `dlss` feature
@@ -20,6 +20,7 @@ mod prepare;
 
 pub use dlss_wgpu::DlssPerfQualityMode;
 
+use alloc::sync::Arc;
 use bevy_app::{App, Plugin};
 use bevy_camera::Hdr;
 use bevy_core_pipeline::{
@@ -39,6 +40,7 @@ use bevy_render::{
     view::prepare_view_targets,
     ExtractSchedule, Render, RenderApp, RenderSystems,
 };
+use core::{marker::PhantomData, ops::Deref};
 use dlss_wgpu::{
     ray_reconstruction::{
         DlssRayReconstruction, DlssRayReconstructionDepthMode, DlssRayReconstructionRoughnessMode,
@@ -46,11 +48,7 @@ use dlss_wgpu::{
     super_resolution::DlssSuperResolution,
     FeatureSupport,
 };
-use std::{
-    marker::PhantomData,
-    ops::Deref,
-    sync::{Arc, Mutex},
-};
+use std::sync::Mutex;
 use tracing::info;
 use uuid::Uuid;
 
@@ -60,7 +58,10 @@ use uuid::Uuid;
 pub struct DlssInitPlugin;
 
 impl Plugin for DlssInitPlugin {
-    #[allow(unsafe_code)]
+    #[expect(
+        unsafe_code,
+        reason = "Registering raw Vulkan init callbacks is unsafe."
+    )]
     fn build(&self, app: &mut App) {
         let dlss_project_id = app.world().get_resource::<DlssProjectId>()
                         .expect("The `dlss` feature is enabled, but DlssProjectId was not added to the App before DlssInitPlugin.").0;
@@ -71,23 +72,21 @@ impl Plugin for DlssInitPlugin {
         // SAFETY: this does not remove any instance features and only enables features that are supported
         unsafe {
             raw_vulkan_settings.add_create_instance_callback(
-                move |mut args, additional_vulkan_features| {
+                move |args, additional_vulkan_features| {
                     let mut feature_support = FeatureSupport::default();
-                    match dlss_wgpu::register_instance_extensions(
+                    if dlss_wgpu::register_instance_extensions(
                         dlss_project_id,
-                        &mut args,
+                        args,
                         &mut feature_support,
-                    ) {
-                        Ok(_) => {
-                            if feature_support.super_resolution_supported {
-                                additional_vulkan_features.insert::<DlssSuperResolutionSupported>();
-                            }
-                            if feature_support.ray_reconstruction_supported {
-                                additional_vulkan_features
-                                    .insert::<DlssRayReconstructionSupported>();
-                            }
+                    )
+                    .is_ok()
+                    {
+                        if feature_support.super_resolution_supported {
+                            additional_vulkan_features.insert::<DlssSuperResolutionSupported>();
                         }
-                        Err(_) => {}
+                        if feature_support.ray_reconstruction_supported {
+                            additional_vulkan_features.insert::<DlssRayReconstructionSupported>();
+                        }
                     }
                 },
             );
@@ -96,33 +95,28 @@ impl Plugin for DlssInitPlugin {
         // SAFETY: this does not remove any device features and only enables features that are supported
         unsafe {
             raw_vulkan_settings.add_create_device_callback(
-                move |mut args, adapter, additional_vulkan_features| {
+                move |args, adapter, additional_vulkan_features| {
                     let mut feature_support = FeatureSupport::default();
-                    match dlss_wgpu::register_device_extensions(
+                    let registered = dlss_wgpu::register_device_extensions(
                         dlss_project_id,
-                        &mut args,
+                        args,
                         adapter,
                         &mut feature_support,
-                    ) {
-                        Ok(_) => {
-                            if feature_support.super_resolution_supported {
-                                additional_vulkan_features.insert::<DlssSuperResolutionSupported>();
-                            } else {
-                                additional_vulkan_features.remove::<DlssSuperResolutionSupported>();
-                            }
-                            if feature_support.ray_reconstruction_supported {
-                                additional_vulkan_features
-                                    .insert::<DlssRayReconstructionSupported>();
-                            } else {
-                                additional_vulkan_features
-                                    .remove::<DlssRayReconstructionSupported>();
-                            }
-                        }
-                        Err(_) => {}
+                    )
+                    .is_ok();
+
+                    // The instance callback only adds a marker if the feature's instance extensions were
+                    // registered, so only remove markers here. After an error, the device extensions may be
+                    // missing, so remove both.
+                    if !(registered && feature_support.super_resolution_supported) {
+                        additional_vulkan_features.remove::<DlssSuperResolutionSupported>();
+                    }
+                    if !(registered && feature_support.ray_reconstruction_supported) {
+                        additional_vulkan_features.remove::<DlssRayReconstructionSupported>();
                     }
                 },
-            )
-        };
+            );
+        }
     }
 }
 
