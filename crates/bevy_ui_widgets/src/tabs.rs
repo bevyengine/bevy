@@ -630,7 +630,7 @@ fn end_tab_drag(gesture: &TabDragGesture, phase: TabDragPhase, commands: &mut Co
         return;
     }
     if let Ok(mut tab) = commands.get_entity(gesture.tab) {
-        tab.try_remove::<TabDragging>();
+        tab.remove::<TabDragging>();
     }
     if let TabDragPhase::Completed { drop: Some(drop) } = phase {
         commands.trigger(TabMoved {

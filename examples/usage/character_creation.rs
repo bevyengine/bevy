@@ -659,7 +659,7 @@ fn refresh_character(
                     .filter_map(|child| view_type_q.get(child).ok())
                 {
                     if is_name_and_age {
-                        commands.entity(child).try_despawn();
+                        commands.entity(child).despawn();
                     }
                 }
                 let new_child = commands
@@ -675,7 +675,7 @@ fn refresh_character(
                     .filter_map(|child| view_type_q.get(child).ok())
                 {
                     if is_sprite {
-                        commands.entity(child).try_despawn();
+                        commands.entity(child).despawn();
                     }
                 }
                 let new_child = commands.spawn_scene(character_sprite(&character)).id();
@@ -689,7 +689,7 @@ fn refresh_character(
                     .filter_map(|child| view_type_q.get(child).ok())
                 {
                     if is_hat {
-                        commands.entity(child).try_despawn();
+                        commands.entity(child).despawn();
                     }
                 }
                 let new_child = commands.spawn_scene(character_hat(&character)).id();

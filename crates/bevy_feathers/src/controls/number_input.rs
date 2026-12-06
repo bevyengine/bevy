@@ -667,9 +667,7 @@ fn number_input_on_insert_disabled(
             &mut gradient,
             &mut commands,
         );
-        commands
-            .entity(text_id)
-            .try_insert(TextReadWriteMode::ReadOnly);
+        commands.entity(text_id).insert(TextReadWriteMode::ReadOnly);
     }
 }
 
@@ -702,9 +700,7 @@ fn number_input_on_remove_disabled(
             &mut gradient,
             &mut commands,
         );
-        commands
-            .entity(text_id)
-            .try_insert(TextReadWriteMode::Editable);
+        commands.entity(text_id).insert(TextReadWriteMode::Editable);
     }
 }
 
@@ -1348,10 +1344,10 @@ fn set_slidebar_styles(
     // Change cursor shape and text color
     commands
         .entity(slidebar_id)
-        .try_insert(EntityCursor::System(cursor_shape))
-        .try_insert(ThemeTextColor(font_color_token.clone()))
+        .insert(EntityCursor::System(cursor_shape))
+        .insert(ThemeTextColor(font_color_token.clone()))
         // Also pass the color down to the interior label.
-        .try_insert(InheritableThemeTextColor(font_color_token));
+        .insert(InheritableThemeTextColor(font_color_token));
 }
 
 fn emit_drag_value_change(

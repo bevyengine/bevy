@@ -227,7 +227,7 @@ fn on_remove_cursor_icon(remove: On<Remove<CursorIcon>>, mut commands: Commands)
     // Use `try_insert` to avoid panic if the window is being destroyed.
     commands
         .entity(remove.entity)
-        .try_insert(PendingCursor(Some(CursorSource::System(
+        .insert(PendingCursor(Some(CursorSource::System(
             convert_system_cursor_icon(SystemCursorIcon::Default),
         ))));
 }
