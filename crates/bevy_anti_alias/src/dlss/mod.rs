@@ -105,9 +105,7 @@ impl Plugin for DlssInitPlugin {
                     )
                     .is_ok();
 
-                    // The instance callback only adds a marker if the feature's instance extensions were
-                    // registered, so only remove markers here. After an error, the device extensions may be
-                    // missing, so remove both.
+                    // Remove markers for features whose device extensions weren't registered.
                     if !(registered && feature_support.super_resolution_supported) {
                         additional_vulkan_features.remove::<DlssSuperResolutionSupported>();
                     }
