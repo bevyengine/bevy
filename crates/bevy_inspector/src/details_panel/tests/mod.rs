@@ -55,8 +55,11 @@ use crate::{
 
 mod annotations;
 mod edit;
+mod entity_section;
 mod rows;
 mod sync;
+mod tick_log;
+mod ticks;
 mod walk;
 
 #[derive(Reflect, Debug, Default)]
@@ -261,10 +264,15 @@ mod second {
 struct Marker;
 
 fn test_app() -> App {
+    let mut app = untimed_app();
+    app.add_plugins(bevy_time::TimePlugin);
+    app
+}
+
+fn untimed_app() -> App {
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),
-        bevy_time::TimePlugin,
         AssetPlugin::default(),
         bevy_scene::ScenePlugin,
         InspectorPlugin,
@@ -469,8 +477,20 @@ fn body_children(app: &mut App) -> Vec<Entity> {
         .unwrap_or_default()
 }
 
+/// The children of the panel body other than the entity section.
+fn component_groups(app: &mut App) -> Vec<Entity> {
+    let section = app
+        .world()
+        .resource::<DetailsIndex>()
+        .group(crate::details_panel::entity_section::SECTION_KEY);
+    body_children(app)
+        .into_iter()
+        .filter(|child| Some(*child) != section)
+        .collect()
+}
+
 fn body_message(app: &mut App) -> Option<String> {
-    let children = body_children(app);
+    let children = component_groups(app);
     let [caption] = children.as_slice() else {
         return None;
     };
