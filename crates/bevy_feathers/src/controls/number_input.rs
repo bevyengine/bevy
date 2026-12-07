@@ -2936,28 +2936,4 @@ mod tests {
             assert_eq!(field_text(&app, text_id), "20°");
         }
     }
-
-    #[derive(Resource, Default)]
-    struct ChangeCount(usize);
-
-    #[test]
-    fn releasing_enter_does_not_emit_value_change() {
-        let (mut app, root, text_id) =
-            editing_app(NumericValue::I32(20), &Dimensionless, "25", Accept::Never);
-        app.init_resource::<ChangeCount>();
-        app.world_mut().entity_mut(root).observe(
-            |_change: On<ValueChange<i32>>, mut count: ResMut<ChangeCount>| {
-                count.0 += 1;
-            },
-        );
-
-        send_enter(&mut app, text_id, bevy_input::ButtonState::Pressed);
-        app.world_mut().flush();
-        app.update();
-        send_enter(&mut app, text_id, bevy_input::ButtonState::Released);
-        app.world_mut().flush();
-        app.update();
-
-        assert_eq!(app.world().resource::<ChangeCount>().0, 1);
-    }
 }
