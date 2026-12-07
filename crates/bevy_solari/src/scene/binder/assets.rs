@@ -1,6 +1,6 @@
 use super::{
     allocator::{RetainedBindingArray, SlotAllocator},
-    instances::InstanceState,
+    instances::{InstanceState, MAX_MESH_SLAB_COUNT},
     StandardMaterialAssets,
 };
 use bevy_asset::AssetId;
@@ -13,7 +13,9 @@ use bevy_platform::collections::{HashMap, HashSet};
 use bevy_render::{
     impl_atomic_pod,
     render_asset::{ExtractedAssets, RenderAssets},
-    render_resource::{AtomicPod, AtomicSparseBufferVec, BufferUsages, Sampler, TextureView},
+    render_resource::{
+        AtomicPod, AtomicSparseBufferVec, BufferUsages, Sampler, TextureView, WgpuLimits,
+    },
     texture::GpuImage,
 };
 use bevy_utils::once;
@@ -22,6 +24,22 @@ use core::num::NonZeroU32;
 use tracing::{info_span, warn};
 
 pub const MAX_TEXTURE_COUNT: NonZeroU32 = NonZeroU32::new(5_000).unwrap();
+
+/// The number of texture and sampler slots that fit the device's binding array limits, capped at
+/// [`MAX_TEXTURE_COUNT`].
+///
+/// Each texture slot has its own sampler, so the sampler limit caps both arrays. The mesh slab
+/// arrays in the same bind group use part of the non-sampler element limit.
+pub fn texture_capacity(limits: &WgpuLimits) -> NonZeroU32 {
+    let texture_limit = limits
+        .max_binding_array_elements_per_shader_stage
+        .saturating_sub(2 * MAX_MESH_SLAB_COUNT.get());
+    let capacity = MAX_TEXTURE_COUNT
+        .get()
+        .min(limits.max_binding_array_sampler_elements_per_shader_stage)
+        .min(texture_limit);
+    NonZeroU32::new(capacity).unwrap_or(NonZeroU32::MIN)
+}
 const TEXTURE_MAP_NONE: u32 = u32::MAX;
 
 const MATERIAL_FLAG_DOUBLE_SIDED: u32 = 1 << 0;
@@ -64,10 +82,12 @@ pub struct AssetState {
     unresolved_materials: HashSet<AssetId<StandardMaterial>>,
     /// Bound images whose replacement GPU data has not landed yet.
     pending_texture_updates: HashSet<AssetId<Image>>,
+    /// Length of the texture and sampler binding arrays, at most [`MAX_TEXTURE_COUNT`].
+    texture_capacity: NonZeroU32,
 }
 
 impl AssetState {
-    pub fn new() -> Self {
+    pub fn new(texture_capacity: NonZeroU32) -> Self {
         Self {
             textures: RetainedBindingArray::new(),
             materials: AtomicSparseBufferVec::new(BufferUsages::STORAGE, "solari_materials".into()),
@@ -77,6 +97,7 @@ impl AssetState {
             non_opaque_materials: HashSet::default(),
             unresolved_materials: HashSet::default(),
             pending_texture_updates: HashSet::default(),
+            texture_capacity,
         }
     }
 
@@ -163,17 +184,19 @@ impl AssetState {
             *slot = Some(image_id);
         }
 
-        if self.new_texture_count(&textures) > self.textures.vacancies(MAX_TEXTURE_COUNT.get()) {
+        if self.new_texture_count(&textures) > self.textures.vacancies(self.texture_capacity.get())
+        {
             // At the limit, release the old set once so a replacement can reuse those slots
             self.release_material_textures(material_id);
             self.material_textures.remove(&material_id);
 
-            if self.new_texture_count(&textures) > self.textures.vacancies(MAX_TEXTURE_COUNT.get())
+            if self.new_texture_count(&textures)
+                > self.textures.vacancies(self.texture_capacity.get())
             {
                 once!(warn!(
                     "Solari scene needs more than {} textures. Materials past that limit will not \
                      be rendered.",
-                    MAX_TEXTURE_COUNT.get()
+                    self.texture_capacity.get()
                 ));
                 self.defer_material(material_id, instances);
                 return;
@@ -186,7 +209,7 @@ impl AssetState {
             let image = texture_assets.get(image_id).unwrap();
             if let Some(slot) = self
                 .textures
-                .acquire(image_id, MAX_TEXTURE_COUNT.get(), || {
+                .acquire(image_id, self.texture_capacity.get(), || {
                     (image.texture_view.clone(), image.sampler.clone())
                 })
             {
@@ -313,5 +336,29 @@ impl AssetState {
         for image_id in textures.into_iter().flatten() {
             self.textures.release(&image_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texture_capacity_fits_device_limits() {
+        let mut limits = WgpuLimits {
+            max_binding_array_elements_per_shader_stage: 500_000,
+            max_binding_array_sampler_elements_per_shader_stage: 1_024,
+            ..WgpuLimits::default()
+        };
+        assert_eq!(texture_capacity(&limits).get(), 1_024);
+
+        limits.max_binding_array_sampler_elements_per_shader_stage = 1_000_000;
+        assert_eq!(texture_capacity(&limits), MAX_TEXTURE_COUNT);
+
+        limits.max_binding_array_elements_per_shader_stage = 2 * MAX_MESH_SLAB_COUNT.get() + 300;
+        assert_eq!(texture_capacity(&limits).get(), 300);
+
+        limits.max_binding_array_elements_per_shader_stage = 0;
+        assert_eq!(texture_capacity(&limits).get(), 1);
     }
 }
