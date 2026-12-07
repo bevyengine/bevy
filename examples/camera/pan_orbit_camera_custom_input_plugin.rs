@@ -42,7 +42,7 @@ impl From<&MotionInputs> for MotionKind {
     }
 }
 
-/// A plugin that provides a example input mapping.
+/// A plugin that provides an example input mapping.
 ///
 /// The input plugin is responsible for starting motions, sending inputs, and ending motions. See
 /// [`PanOrbitCamera`] for more details on how to implement this yourself.

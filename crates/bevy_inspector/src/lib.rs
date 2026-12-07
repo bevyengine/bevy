@@ -36,12 +36,13 @@ mod picking;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod resource_list;
+pub mod time_controls;
 pub mod world_tabs;
 
 use alloc::string::{String, ToString};
 use core::{fmt::Display, marker::PhantomData};
 
-use bevy_app::{App, Plugin, PostUpdate, PreUpdate};
+use bevy_app::{App, First, Plugin, PostUpdate, PreUpdate};
 use bevy_asset::embedded_asset;
 use bevy_camera::visibility::{Visibility, VisibilitySystems};
 use bevy_dev_tools::inspection::label_resolution::LabelResolutionPlugin;
@@ -49,6 +50,7 @@ use bevy_ecs::{
     component::{Component, ComponentId, ComponentInfo},
     entity::Entity,
     hierarchy::ChildOf,
+    message::MessageUpdateSystems,
     query::{Added, Has, Or, With},
     reflect::{AppTypeRegistry, ReflectResource},
     resource::Resource,
@@ -64,24 +66,25 @@ use bevy_picking::{backend::PointerHits, pointer::PointerInput};
 use bevy_platform::collections::HashSet;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_text::EditableTextSystems;
-use bevy_time::{Time, Timer, TimerMode};
+use bevy_time::{Real, Time, TimeSystems, Timer, TimerMode};
 use bevy_ui::{Display as NodeDisplay, Node, UiSystems};
-use bevy_ui_widgets::SelectedTreeItem;
+use bevy_ui_widgets::{DockSystems, SelectedTreeItem};
 
 use crate::column_split::ColumnSplitPlugin;
 use crate::details_panel::{
-    apply_field_edit, store_column_splits, sync_details_panel, DetailsCollapsed,
-    DetailsColumnSplits, DetailsIndex, DetailsPanelSync, InspectorDetailsBody,
+    apply_field_edit, record_tick_time, store_column_splits, sync_details_panel, DetailsCollapsed,
+    DetailsColumnSplits, DetailsIndex, DetailsPanelSync, InspectorDetailsBody, TickLog,
 };
 use crate::entity_tree::{
     reveal_in_tree, sync_entity_tree, sync_entity_tree_filter_input, update_tree_guides,
     EntityTreeFilter, EntityTreeFilterState, EntityTreeSync, InspectorEntityRow,
     InspectorHeaderRow, InspectorTreeView, TreeReveal, TreeRowIndex,
 };
-use crate::overlay::InspectorOverlay;
+use crate::overlay::{InspectorOverlay, InspectorPanels};
 use crate::picking::pick_for_inspector;
 use crate::resource_list::{
-    sync_resource_list, InspectorResourceList, InspectorResourceRow, ResourceListSync,
+    sync_resource_filter_input, sync_resource_list, InspectorResourceList, InspectorResourceRow,
+    ResourceListFilter, ResourceListSync,
 };
 
 /// Where the inspector reads its data from.
@@ -285,10 +288,10 @@ impl<M: Component> PanelSync<M> {
         self.timer.almost_finish();
     }
 
-    /// Advances the timer by the frame's [`Time`] delta, returning `true` if a pass is due.
+    /// Advances the timer by the frame's [`Time<Real>`] delta, returning `true` if a pass is due.
     pub(crate) fn tick(world: &mut World) -> bool {
         let delta = world
-            .get_resource::<Time>()
+            .get_resource::<Time<Real>>()
             .map(Time::delta)
             .unwrap_or_default();
         world
@@ -443,6 +446,8 @@ fn show_selection_in_lists(
 ///
 /// The local tree, resource list and details synchronization systems only run while
 /// [`entity_tree_visible`], [`resource_list_visible`] and [`details_panel_visible`] are `true`.
+/// The world's change tick is recorded against real time every frame, shown or not, so the
+/// details panel can show how long ago a component was added or changed.
 pub struct InspectorPlugin;
 
 impl Plugin for InspectorPlugin {
@@ -469,9 +474,13 @@ impl Plugin for InspectorPlugin {
             app.add_plugins(ColumnSplitPlugin);
         }
 
+        embedded_asset!(app, "assets/icons/eye.png");
+        embedded_asset!(app, "assets/icons/eye-closed.png");
         embedded_asset!(app, "assets/icons/filter.png");
 
+        time_controls::add_time_controls(app);
         app.init_resource::<InspectorSources>()
+            .init_resource::<InspectorPanels>()
             .init_resource::<InspectorSelection>()
             .init_resource::<InspectorMode>()
             .init_resource::<TreeRowIndex>()
@@ -480,13 +489,21 @@ impl Plugin for InspectorPlugin {
             .init_resource::<EntityTreeFilterState>()
             .init_resource::<TreeReveal>()
             .init_resource::<ResourceListSync>()
+            .init_resource::<ResourceListFilter>()
             .init_resource::<DetailsIndex>()
             .init_resource::<DetailsCollapsed>()
             .init_resource::<DetailsColumnSplits>()
             .init_resource::<DetailsPanelSync>()
+            .init_resource::<TickLog>()
             .add_message::<PointerHits>()
             .add_message::<PointerInput>()
             .add_observer(apply_field_edit)
+            .add_systems(
+                First,
+                record_tick_time
+                    .after(TimeSystems)
+                    .after(MessageUpdateSystems),
+            )
             .add_systems(
                 PreUpdate,
                 inspector_shown
@@ -524,20 +541,25 @@ impl Plugin for InspectorPlugin {
                 )
                     .chain()
                     .ambiguous_with_all()
+                    .after(DockSystems::Panels)
                     .before(UiSystems::Prepare)
                     .before(UiSystems::Stack)
                     .before(VisibilitySystems::VisibilityPropagate),
             )
             .add_systems(
                 PostUpdate,
-                sync_entity_tree_filter_input.before(EditableTextSystems),
+                (sync_entity_tree_filter_input, sync_resource_filter_input)
+                    .chain()
+                    .before(EditableTextSystems)
+                    .before(UiSystems::Prepare),
             )
             .add_systems(
                 PostUpdate,
                 update_tree_guides
                     .run_if(entity_tree_visible)
                     .in_set(UiSystems::Content)
-                    .after(FeathersSystems),
+                    .after(FeathersSystems)
+                    .after(column_split::update_column_splits),
             );
 
         #[cfg(feature = "remote")]
@@ -569,8 +591,33 @@ impl Plugin for InspectorPlugin {
                     .after(remote::poll_remote_connections)
                     // These conflict on `EditableText` and should be disjoint, but squashing
                     // the ambiguity is good.
-                    .after(sync_entity_tree_filter_input)
+                    .after(sync_resource_filter_input)
                     .before(UiSystems::Prepare),
             );
     }
+}
+
+#[cfg(test)]
+pub(crate) fn inspector_test_app() -> App {
+    use bevy_app::TaskPoolPlugin;
+    use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_feathers::{
+        controls::{Dimensionless, UnitsRegistry},
+        theme::UiTheme,
+    };
+
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        AssetPlugin::default(),
+        bevy_scene::ScenePlugin,
+    ))
+    .init_asset::<bevy_image::Image>()
+    .init_asset::<bevy_text::Font>()
+    .init_resource::<UiTheme>()
+    .init_resource::<bevy_input_focus::InputFocus>();
+    let mut units = UnitsRegistry::default();
+    units.insert(&Dimensionless);
+    app.insert_resource(units);
+    app
 }

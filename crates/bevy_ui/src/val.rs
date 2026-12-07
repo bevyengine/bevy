@@ -1,7 +1,10 @@
 use bevy_math::{MismatchedUnitsError, StableInterpolate as _, TryStableInterpolate, Vec2};
+use bevy_platform::{hash::FixedHasher, sync::RwLock};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_text::{EmSize, FontSize, RemSize, DEFAULT_REM_SIZE_PX};
+use core::cell::Cell;
 use core::ops::{Div, DivAssign, Mul, MulAssign, Neg};
+use indexmap::IndexSet;
 use thiserror::Error;
 
 #[cfg(feature = "serialize")]
@@ -20,7 +23,7 @@ pub struct ValContext {
     /// `Val::Em` values are normalized, so `em(1)` is `em_size * scale_factor` in physical pixels.
     pub em_size: f32,
     /// The root font size in logical pixels.
-    /// `Val::Em` values are normalized, so `rem(1)` is `rem_size * scale_factor` in physical pixels.
+    /// `Val::Rem` values are normalized, so `rem(1)` is `rem_size * scale_factor` in physical pixels.
     pub rem_size: f32,
 }
 
@@ -59,6 +62,77 @@ impl ValContext {
 impl Default for ValContext {
     fn default() -> Self {
         Self::DEFAULT
+    }
+}
+
+/// The unit of a numeric [`Val`].
+///
+/// The variants should match the numeric variants of `Val`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
+#[repr(u8)]
+pub enum ValUnit {
+    /// Use `Val::Px` units.
+    Px = 0,
+    /// Use `Val::Percent` units.
+    Percent = 1,
+    /// Use `Val::Vw` units.
+    Vw = 2,
+    /// Use `Val::Vh` units.
+    Vh = 3,
+    /// Use `Val::VMin` units.
+    VMin = 4,
+    /// Use `Val::VMax` units.
+    VMax = 5,
+    /// Use `Val::Em` units.
+    Em = 6,
+    /// Use `Val::Rem` units.
+    Rem = 7,
+}
+
+impl ValUnit {
+    /// List of all the units in discriminant order.
+    pub const ALL: [Self; 8] = [
+        Self::Px,
+        Self::Percent,
+        Self::Vw,
+        Self::Vh,
+        Self::VMin,
+        Self::VMax,
+        Self::Em,
+        Self::Rem,
+    ];
+
+    /// Constructs a numeric [`Val`] using this unit and the given value.
+    pub const fn with_value(self, value: f32) -> Val {
+        match self {
+            ValUnit::Percent => Val::Percent(value),
+            ValUnit::Px => Val::Px(value),
+            ValUnit::Vw => Val::Vw(value),
+            ValUnit::Vh => Val::Vh(value),
+            ValUnit::VMin => Val::VMin(value),
+            ValUnit::VMax => Val::VMax(value),
+            ValUnit::Em => Val::Em(value),
+            ValUnit::Rem => Val::Rem(value),
+        }
+    }
+}
+
+impl core::str::FromStr for ValUnit {
+    type Err = ValParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim() {
+            "%" => Ok(ValUnit::Percent),
+            unit if unit.eq_ignore_ascii_case("px") => Ok(ValUnit::Px),
+            unit if unit.eq_ignore_ascii_case("vw") => Ok(ValUnit::Vw),
+            unit if unit.eq_ignore_ascii_case("vh") => Ok(ValUnit::Vh),
+            unit if unit.eq_ignore_ascii_case("vmin") => Ok(ValUnit::VMin),
+            unit if unit.eq_ignore_ascii_case("vmax") => Ok(ValUnit::VMax),
+            unit if unit.eq_ignore_ascii_case("rem") => Ok(ValUnit::Rem),
+            unit if unit.eq_ignore_ascii_case("em") => Ok(ValUnit::Em),
+            _ => Err(ValParseError::InvalidUnit),
+        }
     }
 }
 
@@ -119,6 +193,13 @@ pub enum Val {
     /// Unlike [`Val::Em`] this ignores the node's own font size, so it means the same
     /// length anywhere in the hierarchy. Resolved from the [`RemSize`] resource.
     Rem(f32),
+    /// A length calculated by a function, see [`Val::calc`].
+    Calc {
+        /// The function used to calculate the length.
+        calc: CalcId,
+        /// Multiplier applied to the function's result.
+        scalar: f32,
+    },
     /// The smallest size that can fit the node's contents, taking all available
     /// soft wrapping opportunities.
     ///
@@ -206,59 +287,24 @@ impl core::str::FromStr for Val {
 
         let value: f32 = value.parse().map_err(|_| ValParseError::InvalidValue)?;
 
-        let unit = unit.trim();
+        let unit = ValUnit::from_str(unit)?;
 
-        if unit.eq_ignore_ascii_case("px") {
-            Ok(Val::Px(value))
-        } else if unit.eq_ignore_ascii_case("%") {
-            Ok(Val::Percent(value))
-        } else if unit.eq_ignore_ascii_case("vw") {
-            Ok(Val::Vw(value))
-        } else if unit.eq_ignore_ascii_case("vh") {
-            Ok(Val::Vh(value))
-        } else if unit.eq_ignore_ascii_case("vmin") {
-            Ok(Val::VMin(value))
-        } else if unit.eq_ignore_ascii_case("vmax") {
-            Ok(Val::VMax(value))
-        } else if unit.eq_ignore_ascii_case("rem") {
-            Ok(Val::Rem(value))
-        } else if unit.eq_ignore_ascii_case("em") {
-            Ok(Val::Em(value))
-        } else {
-            Err(ValParseError::InvalidUnit)
-        }
+        Ok(unit.with_value(value))
     }
 }
 
 impl PartialEq for Val {
     fn eq(&self, other: &Self) -> bool {
-        let same_unit = matches!(
-            (self, other),
-            (Self::Auto, Self::Auto)
-                | (Self::MinContent, Self::MinContent)
-                | (Self::MaxContent, Self::MaxContent)
-                | (Self::FitContent, Self::FitContent)
-                | (Self::Stretch, Self::Stretch)
-                | (Self::Content, Self::Content)
-                | (Self::Px(_), Self::Px(_))
-                | (Self::Percent(_), Self::Percent(_))
-                | (Self::Vw(_), Self::Vw(_))
-                | (Self::Vh(_), Self::Vh(_))
-                | (Self::VMin(_), Self::VMin(_))
-                | (Self::VMax(_), Self::VMax(_))
-                | (Self::Em(_), Self::Em(_))
-                | (Self::Rem(_), Self::Rem(_))
-        );
+        if let Self::Calc { calc: a, scalar: s } = self
+            && let Self::Calc { calc: b, scalar: t } = other
+        {
+            return a == b && s == t;
+        }
 
-        // as long as the units are the same comparing `inner`
-        // is valid.
-        let left = self.inner();
-        let right = other.inner();
-
-        match (same_unit, left, right) {
-            (true, a, b) => a == b,
+        match (self.unit_value(), other.unit_value()) {
             // All zero-value variants are considered equal.
-            (false, Some(a), Some(b)) => a == 0. && b == 0.,
+            (Ok((u, a)), Ok((v, b))) => (u, a) == (v, b) || (a == 0. && b == 0.),
+            (Err(_), Err(_)) => core::mem::discriminant(self) == core::mem::discriminant(other),
             _ => false,
         }
     }
@@ -273,21 +319,37 @@ impl Val {
     /// The largest finite [`Val::Px`] value.
     pub const MAX: Self = Self::Px(f32::MAX);
 
-    /// Returns the number this `Val` wraps, whatever its unit, or `None` for non-numeric variants.
+    /// Returns the unit and value of a numeric `Val`.
+    pub const fn unit_value(self) -> Result<(ValUnit, f32), ValArithmeticError> {
+        match self {
+            Self::Px(v) => Ok((ValUnit::Px, v)),
+            Self::Percent(v) => Ok((ValUnit::Percent, v)),
+            Self::Vw(v) => Ok((ValUnit::Vw, v)),
+            Self::Vh(v) => Ok((ValUnit::Vh, v)),
+            Self::VMin(v) => Ok((ValUnit::VMin, v)),
+            Self::VMax(v) => Ok((ValUnit::VMax, v)),
+            Self::Em(v) => Ok((ValUnit::Em, v)),
+            Self::Rem(v) => Ok((ValUnit::Rem, v)),
+            _ => Err(ValArithmeticError::NonEvaluable),
+        }
+    }
+
+    /// Returns the unit of this `Val` if it is a numeric variant.
+    pub const fn unit(self) -> Result<ValUnit, ValArithmeticError> {
+        match self.unit_value() {
+            Ok((unit, _)) => Ok(unit),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Returns the number this `Val` wraps, whatever its unit, or an error if it's a non-numeric variant.
     ///
     /// The number is meaningless without the variant it came from — `Val::Px(4.0)` and
     /// `Val::Rem(4.0)` both return `4.0`. Use [`Val::resolve`] for a length in pixels.
-    const fn inner(self) -> Option<f32> {
-        match self {
-            Self::Px(v)
-            | Self::Percent(v)
-            | Self::Vw(v)
-            | Self::Vh(v)
-            | Self::VMin(v)
-            | Self::VMax(v)
-            | Self::Em(v)
-            | Self::Rem(v) => Some(v),
-            _ => None,
+    pub const fn value(self) -> Result<f32, ValArithmeticError> {
+        match self.unit_value() {
+            Ok((_, value)) => Ok(value),
+            Err(err) => Err(err),
         }
     }
 
@@ -440,16 +502,13 @@ impl Val {
     /// );
     /// ```
     pub const fn try_add(self, val: Val) -> Result<Val, ValArithmeticError> {
-        match (self, val) {
-            (Val::Px(u), Val::Px(v)) => Ok(Val::Px(u + v)),
-            (Val::Percent(u), Val::Percent(v)) => Ok(Val::Percent(u + v)),
-            (Val::Vw(u), Val::Vw(v)) => Ok(Val::Vw(u + v)),
-            (Val::Vh(u), Val::Vh(v)) => Ok(Val::Vh(u + v)),
-            (Val::VMin(u), Val::VMin(v)) => Ok(Val::VMin(u + v)),
-            (Val::VMax(u), Val::VMax(v)) => Ok(Val::VMax(u + v)),
-            (Val::Em(u), Val::Em(v)) => Ok(Val::Em(u + v)),
-            (Val::Rem(u), Val::Rem(v)) => Ok(Val::Rem(u + v)),
-            _ => Err(ValArithmeticError::IncompatibleUnits),
+        if let Ok((u, x)) = self.unit_value()
+            && let Ok((v, y)) = val.unit_value()
+            && (u as u8) == (v as u8)
+        {
+            Ok(u.with_value(x + y))
+        } else {
+            Err(ValArithmeticError::IncompatibleUnits)
         }
     }
 
@@ -466,16 +525,13 @@ impl Val {
     /// );
     /// ```
     pub const fn try_sub(self, val: Val) -> Result<Val, ValArithmeticError> {
-        match (self, val) {
-            (Val::Px(u), Val::Px(v)) => Ok(Val::Px(u - v)),
-            (Val::Percent(u), Val::Percent(v)) => Ok(Val::Percent(u - v)),
-            (Val::Vw(u), Val::Vw(v)) => Ok(Val::Vw(u - v)),
-            (Val::Vh(u), Val::Vh(v)) => Ok(Val::Vh(u - v)),
-            (Val::VMin(u), Val::VMin(v)) => Ok(Val::VMin(u - v)),
-            (Val::VMax(u), Val::VMax(v)) => Ok(Val::VMax(u - v)),
-            (Val::Em(u), Val::Em(v)) => Ok(Val::Em(u - v)),
-            (Val::Rem(u), Val::Rem(v)) => Ok(Val::Rem(u - v)),
-            _ => Err(ValArithmeticError::IncompatibleUnits),
+        if let Ok((u, x)) = self.unit_value()
+            && let Ok((v, y)) = val.unit_value()
+            && (u as u8) == (v as u8)
+        {
+            Ok(u.with_value(x - y))
+        } else {
+            Err(ValArithmeticError::IncompatibleUnits)
         }
     }
 }
@@ -489,18 +545,9 @@ impl Default for Val {
 impl Mul<f32> for Val {
     type Output = Val;
 
-    fn mul(self, rhs: f32) -> Self::Output {
-        match self {
-            Val::Px(value) => Val::Px(value * rhs),
-            Val::Percent(value) => Val::Percent(value * rhs),
-            Val::Vw(value) => Val::Vw(value * rhs),
-            Val::Vh(value) => Val::Vh(value * rhs),
-            Val::VMin(value) => Val::VMin(value * rhs),
-            Val::VMax(value) => Val::VMax(value * rhs),
-            Val::Em(value) => Val::Em(value * rhs),
-            Val::Rem(value) => Val::Rem(value * rhs),
-            non_numeric => non_numeric,
-        }
+    fn mul(mut self, rhs: f32) -> Self::Output {
+        self *= rhs;
+        self
     }
 }
 
@@ -523,6 +570,7 @@ impl MulAssign<f32> for Val {
             | Val::VMax(value)
             | Val::Em(value)
             | Val::Rem(value) => *value *= rhs,
+            Val::Calc { scalar, .. } => *scalar *= rhs,
             _non_numeric => {}
         }
     }
@@ -531,19 +579,9 @@ impl MulAssign<f32> for Val {
 impl Div<f32> for Val {
     type Output = Val;
 
-    fn div(self, rhs: f32) -> Self::Output {
-        match self {
-            Val::Auto => Val::Auto,
-            Val::Px(value) => Val::Px(value / rhs),
-            Val::Percent(value) => Val::Percent(value / rhs),
-            Val::Vw(value) => Val::Vw(value / rhs),
-            Val::Vh(value) => Val::Vh(value / rhs),
-            Val::VMin(value) => Val::VMin(value / rhs),
-            Val::VMax(value) => Val::VMax(value / rhs),
-            Val::Em(value) => Val::Em(value / rhs),
-            Val::Rem(value) => Val::Rem(value / rhs),
-            non_numeric => non_numeric,
-        }
+    fn div(mut self, rhs: f32) -> Self::Output {
+        self /= rhs;
+        self
     }
 }
 
@@ -558,6 +596,7 @@ impl DivAssign<f32> for Val {
             | Val::VMax(value)
             | Val::Em(value)
             | Val::Rem(value) => *value /= rhs,
+            Val::Calc { scalar, .. } => *scalar /= rhs,
             _non_numeric => {}
         }
     }
@@ -567,16 +606,9 @@ impl Neg for Val {
     type Output = Val;
 
     fn neg(self) -> Self::Output {
-        match self {
-            Val::Px(value) => Val::Px(-value),
-            Val::Percent(value) => Val::Percent(-value),
-            Val::Vw(value) => Val::Vw(-value),
-            Val::Vh(value) => Val::Vh(-value),
-            Val::VMin(value) => Val::VMin(-value),
-            Val::VMax(value) => Val::VMax(-value),
-            Val::Em(value) => Val::Em(-value),
-            Val::Rem(value) => Val::Rem(-value),
-            non_numeric => non_numeric,
+        match self.unit_value() {
+            Ok((unit, value)) => unit.with_value(-value),
+            Err(_) => self * -1.,
         }
     }
 }
@@ -593,7 +625,7 @@ impl Val {
     /// Resolves this [`Val`] to a value in physical pixels from the given context and `physical_base_value`.
     ///
     /// Returns a [`ValArithmeticError::NonEvaluable`] if the [`Val`] is impossible to resolve into a concrete value.
-    pub const fn resolve(
+    pub fn resolve(
         self,
         context: &ValContext,
         physical_base_value: f32,
@@ -611,7 +643,27 @@ impl Val {
             }
             Val::Em(value) => Ok(value * context.em_size * context.scale_factor),
             Val::Rem(value) => Ok(value * context.rem_size * context.scale_factor),
+            Val::Calc { calc, scalar } => Ok(calc.resolve(context, physical_base_value).0 * scalar),
             _ => Err(ValArithmeticError::NonEvaluable),
+        }
+    }
+
+    /// Creates a `Val` from a function
+    ///
+    /// The function cannot capture its environment, and is lost if it is serialized.
+    ///
+    /// ```
+    /// # use bevy_ui::Val;
+    /// // A quarter of the viewport's width, clamped between 200 and 400 logical pixels.
+    /// let sidebar_width = Val::calc(|ctx| ctx.vw(25.).clamp(200., 400.));
+    ///
+    /// // The parent's width minus a 1rem gutter on each side.
+    /// let content_width = Val::calc(|ctx| ctx.percent(100.) - 2. * ctx.rem(1.));
+    /// ```
+    pub fn calc(f: fn(&CalcContext) -> f32) -> Val {
+        Val::Calc {
+            calc: CalcId::new(f),
+            scalar: 1.,
         }
     }
 }
@@ -632,6 +684,20 @@ impl From<Val> for FontSize {
             Val::VMax(vmax) => FontSize::VMax(vmax),
             Val::Rem(rem) => FontSize::Rem(rem),
             Val::Em(em) => FontSize::Rem(em), // see comment above
+            Val::Calc { calc, scalar } => {
+                FontSize::calc(move |ctx| {
+                    calc.resolve(
+                        &ValContext {
+                            scale_factor: 1.,
+                            physical_size: ctx.view,
+                            em_size: ctx.rem,
+                            rem_size: ctx.rem,
+                        },
+                        ctx.rem,
+                    )
+                    .0
+                }) * scalar
+            }
             _ => FontSize::Rem(1.),
         }
     }
@@ -648,17 +714,15 @@ impl TryStableInterpolate for Val {
     /// assert!(matches!(Val::Px(0.0).try_interpolate_stable(&Val::Px(10.0), 0.5), Ok(Val::Px(5.0))));
     /// ```
     fn try_interpolate_stable(&self, other: &Self, t: f32) -> Result<Self, Self::Error> {
-        match (self, other) {
-            (Val::Px(a), Val::Px(b)) => Ok(Val::Px(a.interpolate_stable(b, t))),
-            (Val::Percent(a), Val::Percent(b)) => Ok(Val::Percent(a.interpolate_stable(b, t))),
-            (Val::Vw(a), Val::Vw(b)) => Ok(Val::Vw(a.interpolate_stable(b, t))),
-            (Val::Vh(a), Val::Vh(b)) => Ok(Val::Vh(a.interpolate_stable(b, t))),
-            (Val::VMin(a), Val::VMin(b)) => Ok(Val::VMin(a.interpolate_stable(b, t))),
-            (Val::VMax(a), Val::VMax(b)) => Ok(Val::VMax(a.interpolate_stable(b, t))),
-            (Val::Em(a), Val::Em(b)) => Ok(Val::Em(a.interpolate_stable(b, t))),
-            (Val::Rem(a), Val::Rem(b)) => Ok(Val::Rem(a.interpolate_stable(b, t))),
-            (a, b) if a == b => Ok(*a),
-            _ => Err(MismatchedUnitsError),
+        if let Ok((u, x)) = self.unit_value()
+            && let Ok((v, y)) = other.unit_value()
+            && u == v
+        {
+            Ok(u.with_value(x.interpolate_stable(&y, t)))
+        } else if self == other {
+            Ok(*self)
+        } else {
+            Err(MismatchedUnitsError)
         }
     }
 }
@@ -745,11 +809,167 @@ pub fn vmax<T: ValNum>(value: T) -> Val {
     Val::VMax(value.val_num_f32())
 }
 
+static CALC_FUNCTIONS: RwLock<IndexSet<fn(&CalcContext) -> f32, FixedHasher>> =
+    RwLock::new(IndexSet::with_hasher(FixedHasher));
+
+/// The id of a function that calculates a length, see [`Val::calc`].
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[reflect(opaque, PartialEq, Debug, Clone)]
+#[cfg_attr(feature = "serialize", reflect(Serialize, Deserialize))]
+pub struct CalcId(u16);
+
+impl CalcId {
+    /// Registers a function and returns a 2-byte id that can be used to look it up.
+    /// Storing the id instead of a function pointer keeps [`Val`] at 8 bytes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if more than 65,536 different functions are registered.
+    pub fn new(f: fn(&CalcContext) -> f32) -> Self {
+        let index = CALC_FUNCTIONS.read().unwrap().get_index_of(&f);
+        let index = match index {
+            Some(index) => index,
+            // Returns the existing index if another thread added `f` since the read lock was released.
+            None => CALC_FUNCTIONS.write().unwrap().insert_full(f).0,
+        };
+        Self(u16::try_from(index).expect("too many calc functions"))
+    }
+
+    /// Resolves the `Calc` to a value in physical pixels using the given context and basis.
+    /// A result of `NaN` is replaced by `0.`, and any other result is clamped between -2^24 and 2^24.
+    /// Returns the value, along with true if the associated function used the percentage basis or false otherwise.
+    pub fn resolve(self, context: &ValContext, basis: f32) -> (f32, bool) {
+        resolve_calc(self.get(), context, basis)
+    }
+
+    /// Returns the function corresponding to this id.
+    pub fn get(self) -> fn(&CalcContext) -> f32 {
+        CALC_FUNCTIONS.read().unwrap()[self.0 as usize]
+    }
+}
+
+/// Resolves a calc function to a value in physical pixels using the given context and basis.
+/// A result of `NaN` is replaced by `0.`, and any other result is clamped between -2^24 and 2^24.
+/// Returns the value, along with true if the associated function used the percentage basis or false otherwise.
+pub fn resolve_calc(f: fn(&CalcContext) -> f32, context: &ValContext, basis: f32) -> (f32, bool) {
+    let calc_context = CalcContext {
+        context,
+        basis,
+        used_percent: Cell::new(false),
+    };
+    let value = f(&calc_context) * context.scale_factor;
+    (
+        if value.is_nan() {
+            0.
+        } else {
+            value.clamp(-16_777_216., 16_777_216.)
+        },
+        calc_context.used_percent.get(),
+    )
+}
+
+#[cfg(feature = "serialize")]
+impl serde::Serialize for CalcId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        bevy_log::warn_once!(
+            "A calc function can't be serialized, it will be deserialized as a function returning zero."
+        );
+        serializer.serialize_unit()
+    }
+}
+
+#[cfg(feature = "serialize")]
+impl<'de> serde::Deserialize<'de> for CalcId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        <()>::deserialize(deserializer)?;
+        bevy_log::warn_once!("Deserialized a calc without a function. It will return zero.");
+        Ok(CalcId::new(|_| 0.))
+    }
+}
+
+/// Converts lengths in each [`Val`] unit to logical pixels, passed to the function of a [`Val::calc`].
+pub struct CalcContext<'a> {
+    context: &'a ValContext,
+    basis: f32,
+    used_percent: Cell<bool>,
+}
+
+impl CalcContext<'_> {
+    /// Length in logical pixels as a percentage of the parent node's length, see [`Val::Percent`].
+    pub fn percent(&self, value: f32) -> f32 {
+        self.used_percent.set(true);
+        self.basis * value / 100. / self.context.scale_factor
+    }
+
+    /// Length in logical pixels as a percentage of the viewport width.
+    pub fn vw(&self, value: f32) -> f32 {
+        self.context.physical_size.x * value / 100. / self.context.scale_factor
+    }
+
+    /// Length in logical pixels as a percentage of the viewport height.
+    pub fn vh(&self, value: f32) -> f32 {
+        self.context.physical_size.y * value / 100. / self.context.scale_factor
+    }
+
+    /// Length in logical pixels as a percentage of the viewport's smaller dimension.
+    pub fn vmin(&self, value: f32) -> f32 {
+        self.context.physical_size.min_element() * value / 100. / self.context.scale_factor
+    }
+
+    /// Length in logical pixels as a percentage of the viewport's larger dimension.
+    pub fn vmax(&self, value: f32) -> f32 {
+        self.context.physical_size.max_element() * value / 100. / self.context.scale_factor
+    }
+
+    /// Length in logical pixels as a multiple of the node's own font size.
+    pub fn em(&self, value: f32) -> f32 {
+        self.context.em_size * value
+    }
+
+    /// Length in logical pixels as a multiple of the root font size.
+    pub fn rem(&self, value: f32) -> f32 {
+        self.context.rem_size * value
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use bevy_math::vec2;
 
     use super::*;
+
+    #[test]
+    fn val_numeric_equality() {
+        assert_eq!(Val::Px(1.), Val::Px(1.));
+        assert_ne!(Val::Px(1.), Val::Px(2.));
+        assert_ne!(Val::Px(1.), Val::Percent(1.));
+        assert_ne!(Val::Px(0.), Val::Percent(1.));
+        assert_eq!(Val::Px(0.), Val::Percent(-0.));
+        assert_eq!(Val::Px(f32::INFINITY), Val::Px(f32::INFINITY));
+        assert_ne!(Val::Px(f32::NAN), Val::Px(f32::NAN));
+    }
+
+    #[test]
+    fn val_non_numeric_equality() {
+        let values = [
+            Val::Auto,
+            Val::MinContent,
+            Val::MaxContent,
+            Val::FitContent,
+            Val::Stretch,
+            Val::Content,
+        ];
+
+        for (i, left) in values.iter().enumerate() {
+            for (j, right) in values.iter().enumerate() {
+                assert_eq!(left == right, i == j);
+            }
+            for unit in ValUnit::ALL {
+                assert_ne!(*left, unit.with_value(0.));
+                assert_ne!(unit.with_value(0.), *left);
+            }
+        }
+    }
 
     #[test]
     fn val_evaluate() {
@@ -987,5 +1207,158 @@ mod tests {
     #[test]
     fn default_val_equals_const_default_val() {
         assert_eq!(Val::default(), Val::DEFAULT);
+    }
+
+    #[test]
+    fn calc_resolves_in_logical_pixels() {
+        let context = ValContext::new(2., vec2(1000., 500.), EmSize(10.), RemSize(20.));
+        let calc = Val::calc(|ctx| 10. + ctx.percent(13.) + ctx.vh(20.) + ctx.em(1.) + ctx.rem(1.));
+        assert_eq!(
+            calc.resolve(&context, 200.),
+            Ok(20. + 26. + 100. + 20. + 40.)
+        );
+    }
+
+    #[test]
+    fn calc_viewport_min_and_max() {
+        let context = ValContext::new(2., vec2(1000., 500.), EmSize(10.), RemSize(20.));
+        assert_eq!(Val::calc(|ctx| ctx.vmin(2.)).resolve(&context, 0.), Ok(10.));
+        assert_eq!(Val::calc(|ctx| ctx.vmax(2.)).resolve(&context, 0.), Ok(20.));
+    }
+
+    #[test]
+    fn calc_scales_and_negates() {
+        let context = ValContext::TEST_CONTEXT;
+        let calc = Val::calc(|ctx| 10. + ctx.percent(1.));
+        assert_eq!((calc * 2.).resolve(&context, 200.), Ok(24.));
+        assert_eq!((2. * calc).resolve(&context, 200.), Ok(24.));
+        assert_eq!((calc / 2.).resolve(&context, 200.), Ok(6.));
+        assert_eq!((-calc).resolve(&context, 200.), Ok(-12.));
+        assert_ne!(calc * 2., calc);
+    }
+
+    #[test]
+    fn calc_nan_is_zero_and_infinity_is_clamped() {
+        let context = ValContext::TEST_CONTEXT;
+        assert_eq!(Val::calc(|_| f32::NAN).resolve(&context, 0.), Ok(0.));
+        assert_eq!(
+            Val::calc(|ctx| 100. / ctx.percent(1.)).resolve(&context, 0.),
+            Ok(16_777_216.)
+        );
+    }
+
+    #[test]
+    fn calc_cannot_be_added() {
+        let calc = Val::calc(|_| 10.);
+        assert_eq!(
+            calc.try_add(Val::Px(1.)),
+            Err(ValArithmeticError::IncompatibleUnits)
+        );
+        assert_eq!(
+            calc.try_sub(calc),
+            Err(ValArithmeticError::IncompatibleUnits)
+        );
+    }
+
+    #[test]
+    fn calc_equality_is_by_function() {
+        let f: fn(&CalcContext) -> f32 = |_| 10.;
+        assert_eq!(Val::calc(f), Val::calc(f));
+        assert_ne!(Val::calc(f), Val::calc(|_| 20.));
+        assert_ne!(Val::calc(f), Val::Px(10.));
+        assert_ne!(Val::calc(f), Val::Auto);
+    }
+
+    #[test]
+    fn calc_only_interpolates_with_itself() {
+        let calc = Val::calc(|_| 10.);
+        assert!(matches!(
+            calc.try_interpolate_stable(&calc, 0.5),
+            Ok(val) if val == calc
+        ));
+        assert!(calc.try_interpolate_stable(&Val::Px(10.), 0.5).is_err());
+        assert!(Val::Px(10.).try_interpolate_stable(&calc, 0.5).is_err());
+    }
+
+    #[test]
+    fn reflection_preserves_calc() {
+        use bevy_reflect::{FromReflect, PartialReflect};
+
+        let calc = Val::calc(|_| 10.);
+        let dynamic = calc.to_dynamic().unwrap();
+        assert_eq!(Val::from_reflect(dynamic.as_ref()), Some(calc));
+        let cloned = calc.reflect_clone().unwrap();
+        assert_eq!(cloned.downcast_ref::<Val>(), Some(&calc));
+    }
+
+    #[cfg(feature = "serialize")]
+    #[test]
+    fn calc_serialization_is_lossy() {
+        let ron = ron::to_string(&Val::calc(|_| 10.)).unwrap();
+        let calc = ron::from_str::<Val>(&ron).unwrap();
+        assert!(matches!(calc, Val::Calc { .. }));
+        assert_eq!(calc.resolve(&ValContext::TEST_CONTEXT, 0.), Ok(0.));
+        let ron = ron::to_string(&Val::Percent(50.)).unwrap();
+        assert_eq!(ron::from_str::<Val>(&ron).unwrap(), Val::Percent(50.));
+    }
+
+    #[cfg(feature = "serialize")]
+    #[test]
+    fn calc_reflect_serialization_is_lossy() {
+        use bevy_reflect::serde::{ReflectDeserializer, ReflectSerializer};
+        use bevy_reflect::{FromReflect, TypeRegistry};
+        use serde::de::DeserializeSeed;
+
+        let mut registry = TypeRegistry::default();
+        registry.register::<Val>();
+        let calc = Val::calc(|_| 10.);
+        let ron = ron::to_string(&ReflectSerializer::new(&calc, &registry)).unwrap();
+        let mut deserializer = ron::Deserializer::from_str(&ron).unwrap();
+        let reflected = ReflectDeserializer::new(&registry)
+            .deserialize(&mut deserializer)
+            .unwrap();
+        let calc = Val::from_reflect(reflected.as_ref()).unwrap();
+        assert!(matches!(calc, Val::Calc { .. }));
+        assert_eq!(calc.resolve(&ValContext::TEST_CONTEXT, 0.), Ok(0.));
+    }
+
+    #[test]
+    fn val_is_eight_bytes() {
+        assert_eq!(size_of::<Val>(), 8);
+        assert_eq!(size_of::<crate::GridTrack>(), 16);
+    }
+
+    #[test]
+    fn font_size_from_calc() {
+        let font_size =
+            FontSize::from(Val::calc(|ctx| ctx.percent(50.) + ctx.em(1.) + ctx.vh(10.)) * 2.);
+        assert_eq!(
+            font_size.eval(vec2(1000., 500.), RemSize(20.)),
+            2. * (10. + 20. + 50.)
+        );
+    }
+
+    #[test]
+    fn val_unit_all_matches_discriminants() {
+        for (i, u) in ValUnit::ALL.iter().enumerate() {
+            assert!(*u as usize == i);
+        }
+    }
+
+    #[test]
+    fn val_unit_value_round_trip() {
+        for val in [
+            Val::Px(3.5),
+            Val::Percent(3.5),
+            Val::Vw(3.5),
+            Val::Vh(3.5),
+            Val::VMin(3.5),
+            Val::VMax(3.5),
+            Val::Em(3.5),
+            Val::Rem(3.5),
+        ] {
+            let (unit, value) = val.unit_value().unwrap();
+            assert_eq!(unit.with_value(value), val);
+        }
     }
 }
