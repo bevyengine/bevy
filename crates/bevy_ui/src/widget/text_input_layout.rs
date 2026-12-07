@@ -495,7 +495,9 @@ pub fn update_editable_text_layout(
             info.cursor = driver
                 .editor
                 .cursor_geometry(
-                    cursor_width * text_font.font_size.eval(target.logical_size(), *rem_size),
+                    cursor_width
+                        * text_font.font_size.eval(target.logical_size(), *rem_size)
+                        * target.scale_factor(),
                 )
                 .map(bounding_box_to_rect)
                 .map(|rect| (*cursor_timer < cursor_blink_period / 2, rect));

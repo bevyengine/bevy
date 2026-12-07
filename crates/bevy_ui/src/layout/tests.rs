@@ -135,13 +135,11 @@ fn calc_layout_resolves_percentages_and_updates_context() {
         resolve_calc(style.calcs.0[0].function, &style.calcs.0[0].context, 600.0).0,
         230.0
     );
-    let mut font_system = bevy_text::FontCx::default();
     let measure_args = crate::MeasureArgs {
         known_width: None,
         known_height: None,
         available_width: crate::AvailableSpace::Definite(600.0),
         available_height: crate::AvailableSpace::Definite(100.0),
-        font_system: &mut font_system,
         buffer: None,
         style: &style.style,
     };
@@ -792,7 +790,6 @@ fn compute_layout_uses_camera_viewport() {
         style_query: Query<&'static TaffyStyle>,
         mut node_queries: ParamSet<(Query<&mut ComputedLayout>,)>,
         mut buffer_query: Query<&mut bevy_text::ComputedTextBlock>,
-        mut font_system: ResMut<bevy_text::FontCx>,
         mut child_stack: Local<Vec<taffy::NodeId>>,
         mut ghost_stack: Local<Vec<Entity>>,
     ) {
@@ -805,7 +802,6 @@ fn compute_layout_uses_camera_viewport() {
             &mut node_queries.p0(),
             &EntityHashSet::default(),
             &mut buffer_query,
-            font_system.as_mut(),
             &mut child_stack,
             true,
             &mut ghost_stack,
