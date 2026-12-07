@@ -781,7 +781,7 @@ impl From<GenericFontFamily> for parley::GenericFamily {
 }
 
 /// `TextFont` determines the style of a text span within a [`ComputedTextBlock`], specifically
-/// the font face, the font size, the line height, and the antialiasing method.
+/// the font face, the font size, and the antialiasing method.
 #[derive(Component, Clone, Debug, Reflect, PartialEq, FromTemplate)]
 #[reflect(Component, Default, Debug, Clone)]
 pub struct TextFont {
