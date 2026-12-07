@@ -19,7 +19,7 @@ use thiserror::Error;
 
 use crate::{
     registry::Input, ArgumentProblem, Operation, OperationArgs, OperationEntry, OperationInfo,
-    OperationResult, OperationUndo, Operations,
+    OperationResult, Operations,
 };
 
 /// Triggered after an operation ran and the commands it queued were applied. An operation that
@@ -30,8 +30,6 @@ pub struct OperationRan {
     pub id: Cow<'static, str>,
     /// The arguments it ran with, after they were checked against its parameters.
     pub args: OperationArgs,
-    /// How the run relates to the undo history.
-    pub undo: OperationUndo,
     /// What the run returned.
     pub result: OperationResult,
 }
@@ -285,7 +283,6 @@ impl OperationsWorldExt for World {
     ) -> Result<OperationResult, OperationError> {
         let Checked {
             id,
-            undo,
             run,
             available,
             running,
@@ -312,12 +309,7 @@ impl OperationsWorldExt for World {
             }
             Err(source) => return Err(OperationError::Run { id, source }),
         };
-        self.trigger(OperationRan {
-            id,
-            args,
-            undo,
-            result,
-        });
+        self.trigger(OperationRan { id, args, result });
         Ok(result)
     }
 
@@ -423,7 +415,6 @@ fn lookup<'w>(world: &'w World, id: &str) -> Result<&'w OperationEntry, Operatio
 
 struct Checked {
     id: Cow<'static, str>,
-    undo: OperationUndo,
     run: SystemId<Input, OperationResult>,
     available: Option<SystemId<Input, bool>>,
     reason: Option<SystemId<Input, Option<String>>>,
@@ -438,7 +429,6 @@ fn checked(world: &World, id: &str, args: &mut OperationArgs) -> Result<Checked,
     }
     Ok(Checked {
         id,
-        undo: entry.info.undo(),
         run: entry.run,
         available: entry.available,
         reason: entry.reason,

@@ -10,7 +10,7 @@ use bevy_platform::{
     sync::{atomic::AtomicUsize, Arc},
 };
 
-use crate::{Operation, OperationArgs, OperationParam, OperationResult, OperationUndo};
+use crate::{Operation, OperationArgs, OperationParam, OperationResult};
 
 /// The registered operations, in registration order.
 ///
@@ -29,18 +29,16 @@ pub struct OperationInfo {
     label: Cow<'static, str>,
     description: Cow<'static, str>,
     parameters: Cow<'static, [OperationParam]>,
-    undo: OperationUndo,
 }
 
 impl OperationInfo {
-    /// Creates info with an empty description, no parameters and [`OperationUndo::Recorded`].
+    /// Creates info with an empty description and no parameters.
     pub fn new(id: impl Into<Cow<'static, str>>, label: impl Into<Cow<'static, str>>) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
             description: Cow::Borrowed(""),
             parameters: Cow::Borrowed(&[]),
-            undo: OperationUndo::Recorded,
         }
     }
 
@@ -49,7 +47,6 @@ impl OperationInfo {
         Self::new(A::ID, A::LABEL)
             .with_description(A::DESCRIPTION)
             .with_parameters(A::PARAMETERS)
-            .with_undo(A::UNDO)
     }
 
     /// Sets the description.
@@ -64,12 +61,6 @@ impl OperationInfo {
         parameters: impl Into<Cow<'static, [OperationParam]>>,
     ) -> Self {
         self.parameters = parameters.into();
-        self
-    }
-
-    /// Sets how a run relates to the undo history.
-    pub fn with_undo(mut self, undo: OperationUndo) -> Self {
-        self.undo = undo;
         self
     }
 
@@ -91,11 +82,6 @@ impl OperationInfo {
     /// The arguments the operation accepts.
     pub fn parameters(&self) -> &[OperationParam] {
         &self.parameters
-    }
-
-    /// How a run relates to the undo history.
-    pub fn undo(&self) -> OperationUndo {
-        self.undo
     }
 
     pub(crate) fn id_cow(&self) -> &Cow<'static, str> {

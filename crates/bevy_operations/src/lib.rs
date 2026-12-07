@@ -9,7 +9,7 @@
 //! extensions can run them by id.
 //!
 //! An operation has an id, a label, a description, declared parameters, an availability check
-//! with a reason for when it is unavailable, and an undo declaration, [`OperationUndo`]. It is a
+//! with a reason for when it is unavailable. It is a
 //! type implementing [`Operation`], or an [`OperationRegistration`] built at runtime. Operations
 //! are one-shot systems looked up by id: registered operations live in the [`Operations`]
 //! resource and run by type or by id from a [`World`](bevy_ecs::world::World) or from
@@ -38,7 +38,6 @@
 //!     const ID: &'static str = "terrain.brush.grow";
 //!     const LABEL: &'static str = "Grow Brush";
 //!     const DESCRIPTION: &'static str = "Makes the terrain brush larger";
-//!     const UNDO: OperationUndo = OperationUndo::Skipped;
 //!
 //!     fn run() -> OperationSystem {
 //!         operation_system(|_: InRef<OperationArgs>, mut brush: ResMut<Brush>| {
@@ -100,8 +99,8 @@ pub mod prelude {
     pub use crate::{
         availability_system, operation_system, reason_system, AvailabilitySystem, Operation,
         OperationArgs, OperationParam, OperationRegistration, OperationResult, OperationSystem,
-        OperationUndo, OperationValueKind, OperationsAppExt, OperationsCommandsExt,
-        OperationsPlugin, OperationsWorldExt, ReasonSystem,
+        OperationValueKind, OperationsAppExt, OperationsCommandsExt, OperationsPlugin,
+        OperationsWorldExt, ReasonSystem,
     };
     #[cfg(feature = "ui")]
     pub use crate::{OperationUnavailableReason, RunOperation};
