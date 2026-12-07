@@ -149,7 +149,7 @@ impl AtomicSummaryTick {
         SummaryTick(Tick::new(self.tick.load(Ordering::Relaxed)))
     }
 
-    /// Updates the summary with the given tick.
+    /// Updates the summary with the given tick if it is newer.
     ///
     /// The supplied tick must be within an unambiguous comparison range
     /// of the current summary tick. This is ensured for current system
@@ -158,7 +158,7 @@ impl AtomicSummaryTick {
     /// This method can be called concurrently from multiple threads.
     /// The update uses relaxed atomic ordering and does not synchronize
     /// access to other memory locations.
-    pub(crate) fn update(&self, new_tick: Tick) {
+    pub fn update(&self, new_tick: Tick) {
         let new = new_tick.get();
         // TODO: Replace this with `try_update` once portable_atomic adds support.
         // https://github.com/taiki-e/portable-atomic/issues/259
