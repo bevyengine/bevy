@@ -628,8 +628,6 @@ pbr_input.material.uv_transform = uv_transform;
 
 }
 
-@if(!LOAD_PREPASS_NORMALS) {
-
         // Take anisotropy into account.
         //
         // This code comes from the `KHR_materials_anisotropy` spec:
@@ -680,8 +678,6 @@ pbr_input.material.uv_transform = uv_transform;
         let anisotropy_B = normalize(cross(pbr_input.world_normal, anisotropy_T));
         pbr_input.anisotropy_T = anisotropy_T;
         pbr_input.anisotropy_B = anisotropy_B;
-
-}
 
 }
 
