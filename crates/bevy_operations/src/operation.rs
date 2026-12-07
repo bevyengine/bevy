@@ -106,7 +106,7 @@ pub enum OperationValueKind {
     Int,
     /// An [`f64`]. An [`Int`](OperationValueKind::Int) argument is accepted and converted.
     Float,
-    /// A [`String`](alloc::string::String).
+    /// A [`String`].
     String,
     /// An [`Entity`](bevy_ecs::entity::Entity).
     Entity,
