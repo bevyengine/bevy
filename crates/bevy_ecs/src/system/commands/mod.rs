@@ -1685,7 +1685,7 @@ impl<'a> EntityCommands<'a> {
     /// Adds a [`Bundle`] of components to the entity.
     ///
     /// This will overwrite any previous value(s) of the same component type.
-    /// See [`EntityCommands::warn_insert_if_new`] to keep the old value instead.
+    /// See [`EntityCommands::insert_if_new_or_error`] to keep the old value instead.
     ///
     /// # Note
     ///
@@ -1741,7 +1741,7 @@ impl<'a> EntityCommands<'a> {
     ///
     /// This will overwrite any previous value(s) of the same component type.
     ///
-    /// You should prefer to use the typed API [`EntityCommands::warn_insert`] where possible.
+    /// You should prefer to use the typed API [`EntityCommands::insert_or_error`] where possible.
     ///
     /// # Note
     ///
@@ -1807,7 +1807,7 @@ impl<'a> EntityCommands<'a> {
 
     /// Adds a [`Bundle`] of components to the entity without overwriting.
     ///
-    /// This is the same as [`EntityCommands::warn_insert`], but in case of duplicate
+    /// This is the same as [`EntityCommands::insert_or_error`], but in case of duplicate
     /// components will leave the old values instead of replacing them with new ones.
     ///
     /// # Note
@@ -1825,7 +1825,7 @@ impl<'a> EntityCommands<'a> {
     /// # Note
     ///
     /// If the entity does not exist this will log warning
-    /// This is the same as [`EntityCommands::warn_insert_if`], but in case of duplicate
+    /// This is the same as [`EntityCommands::insert_if_or_error`], but in case of duplicate
     /// components will leave the old values instead of replacing them with new ones.
     pub fn insert_if_new_and_or_error<F>(&mut self, bundle: impl Bundle, condition: F) -> &mut Self
     where
