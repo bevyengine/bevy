@@ -110,7 +110,7 @@ impl Default for TooltipDelays {
 pub struct ShowTooltip {
     /// The entity with the [`Tooltip`].
     pub entity: Entity,
-    /// What to place the tooltip against: the entity itself when it is a UI node, otherwise the
+    /// The anchor for the tooltip: the entity itself when it is a UI node, otherwise the
     /// pointer position in the UI space of [`camera`](Self::camera).
     pub anchor: PopoverAnchor,
     /// The camera whose UI the tooltip belongs to: the entity's target camera when it is a UI
