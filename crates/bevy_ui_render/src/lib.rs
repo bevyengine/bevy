@@ -2422,8 +2422,8 @@ fn place_item(
     } else {
         let (start, capacity_quads) = arena.alloc(quads);
         vert_buffer.grow(start + capacity_quads);
-        for (i, quad) in scratch.chunks_exact(4).enumerate() {
-            vert_buffer.set(start + i as u32, UiQuad(quad.try_into().unwrap()));
+        for (i, quad) in scratch.as_chunks::<4>().0.iter().enumerate() {
+            vert_buffer.set(start + i as u32, UiQuad(*quad));
         }
         ArenaSlot {
             item: ItemVertices {
@@ -2692,9 +2692,7 @@ fn generate_item_vertices(
                 [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y]
             } else {
                 let mut uinode_rect = *rect;
-                let Some(image) = gpu_images.get(extracted_uinode.image) else {
-                    return None;
-                };
+                let image = gpu_images.get(extracted_uinode.image)?;
                 // Rescale atlases. This is done here because we need texture data that might not be available in Extract.
                 let atlas_extent = atlas_scaling
                     .map(|scaling| image.size_2d().as_vec2() * scaling)
@@ -2757,9 +2755,7 @@ fn generate_item_vertices(
             Some(quads)
         }
         ExtractedUiItem::Glyphs { glyphs } => {
-            let Some(image) = gpu_images.get(extracted_uinode.image) else {
-                return None;
-            };
+            let image = gpu_images.get(extracted_uinode.image)?;
 
             let atlas_extent = image.size_2d().as_vec2();
             let mut quads = 0;
