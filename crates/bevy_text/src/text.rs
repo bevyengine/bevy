@@ -26,8 +26,6 @@ pub struct TextEntity {
     pub entity: Entity,
     /// Records the hierarchy depth of the entity within a `TextLayout`.
     pub depth: usize,
-    /// Antialiasing method to use when rendering the text.
-    pub font_smoothing: FontSmoothing,
 }
 
 /// Computed information for a text block.
@@ -968,7 +966,7 @@ impl PartialEq for FontSizeCalc {
 ///
 /// A new font atlas is generated for every combination of font handle and scaled font size
 /// which can have a strong performance impact.
-#[derive(Component, Clone, Debug, Reflect)]
+#[derive(Clone, Debug, Reflect)]
 pub enum FontSize {
     /// Font Size in logical pixels.
     Px(f32),
