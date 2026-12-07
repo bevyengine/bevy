@@ -330,6 +330,7 @@ impl Val {
             Self::VMax(v) => Ok((ValUnit::VMax, v)),
             Self::Em(v) => Ok((ValUnit::Em, v)),
             Self::Rem(v) => Ok((ValUnit::Rem, v)),
+            Self::Calc { .. } => Err(ValArithmeticError::Opaque),
             _ => Err(ValArithmeticError::NonEvaluable),
         }
     }
@@ -512,8 +513,8 @@ impl Val {
 
     /// Try to add two `Val`s.
     ///
-    /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ and [`ValArithmeticError::NonEvaluable`] if
-    /// either `Val` is a keyword  or `Calc`.
+    /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ, [`ValArithmeticError::NonEvaluable`] if
+    /// either `Val` is a keyword and [`ValArithmeticError::Opaque`] if either `Val` is `Calc`.
     ///
     /// ```
     /// # use bevy_ui::{Val, ValArithmeticError};
@@ -527,6 +528,9 @@ impl Val {
         if self.is_keyword() || rhs.is_keyword() {
             return Err(ValArithmeticError::NonEvaluable);
         }
+        if matches!(self, Val::Calc { .. }) || matches!(rhs, Val::Calc { .. }) {
+            return Err(ValArithmeticError::Opaque);
+        }
         if let Ok((u, x)) = self.unit_value()
             && let Ok((v, y)) = rhs.unit_value()
             && (u as u8) == (v as u8)
@@ -539,8 +543,8 @@ impl Val {
 
     /// Try to subtract one `Val` from another.
     ///
-    /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ and [`ValArithmeticError::NonEvaluable`] if
-    /// either `Val` is a keyword or `Calc`.
+    /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ, [`ValArithmeticError::NonEvaluable`] if
+    /// either `Val` is a keyword and [`ValArithmeticError::Opaque`] if either `Val` is `Calc`.
     ///
     /// ```
     /// # use bevy_ui::{Val, ValArithmeticError};
@@ -553,6 +557,9 @@ impl Val {
     pub const fn try_sub(self, rhs: Val) -> Result<Val, ValArithmeticError> {
         if self.is_keyword() || rhs.is_keyword() {
             return Err(ValArithmeticError::NonEvaluable);
+        }
+        if matches!(self, Val::Calc { .. }) || matches!(rhs, Val::Calc { .. }) {
+            return Err(ValArithmeticError::Opaque);
         }
         if let Ok((u, x)) = self.unit_value()
             && let Ok((v, y)) = rhs.unit_value()
@@ -782,7 +789,8 @@ impl TryStableInterpolate for Val {
     ///
     /// Fails with [`ValArithmeticError::NonEvaluable`] if either endpoint is a keyword, and with
     /// [`ValArithmeticError::IncompatibleUnits`] if the endpoints have different units.
-    /// A [`Val::Calc`] can only be interpolated with an identical [`Val::Calc`].
+    /// A [`Val::Calc`] can only be interpolated with an identical [`Val::Calc`], otherwise it fails with
+    /// [`ValArithmeticError::Opaque`].
     ///
     /// # Example
     ///
@@ -801,6 +809,8 @@ impl TryStableInterpolate for Val {
             Err(ValArithmeticError::NonEvaluable)
         } else if matches!(self, Val::Calc { .. }) && self == other {
             Ok(*self)
+        } else if matches!(self, Val::Calc { .. }) || matches!(other, Val::Calc { .. }) {
+            Err(ValArithmeticError::Opaque)
         } else {
             Err(ValArithmeticError::IncompatibleUnits)
         }
@@ -1459,12 +1469,9 @@ mod tests {
         let calc = Val::calc(|_| 10.);
         assert_eq!(
             calc.try_add(Val::Px(1.)),
-            Err(ValArithmeticError::IncompatibleUnits)
+            Err(ValArithmeticError::Opaque)
         );
-        assert_eq!(
-            calc.try_sub(calc),
-            Err(ValArithmeticError::IncompatibleUnits)
-        );
+        assert_eq!(calc.try_sub(calc), Err(ValArithmeticError::Opaque));
     }
 
     #[test]
