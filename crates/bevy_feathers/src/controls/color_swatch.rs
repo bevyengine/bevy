@@ -3,9 +3,9 @@ use bevy_color::{Alpha, Color};
 use bevy_ecs::{
     component::Component,
     hierarchy::Children,
-    query::Changed,
+    query::{Changed, With},
     reflect::ReflectComponent,
-    system::{Commands, Query},
+    system::Query,
 };
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::prelude::*;
@@ -110,19 +110,16 @@ impl FeathersColorSwatch {
 
 fn update_swatch_color(
     q_swatch: Query<(&ColorSwatchValue, &Children), Changed<ColorSwatchValue>>,
-    mut commands: Commands,
+    mut q_fg: Query<&mut BackgroundColor, With<ColorSwatchFg>>,
 ) {
     for (value, children) in q_swatch.iter() {
-        if let Some(first_child) = children.first() {
-            commands
-                .entity(*first_child)
-                .insert(BackgroundColor(value.0));
+        let mut fgs = q_fg.iter_many_mut(children);
+        if let Some(Ok(mut bg)) = fgs.fetch_next() {
+            bg.0 = value.0;
         }
 
-        if let Some(second_child) = children.get(1) {
-            commands
-                .entity(*second_child)
-                .insert(BackgroundColor(value.0.with_alpha(1.0)));
+        if let Some(Ok(mut bg)) = fgs.fetch_next() {
+            bg.0 = value.0.with_alpha(1.0);
         }
     }
 }
