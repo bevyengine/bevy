@@ -1,7 +1,6 @@
 use bevy_ecs::{prelude::Component, reflect::ReflectComponent};
 use bevy_math::Vec2;
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
-use bevy_text::FontCx;
 use core::fmt::Formatter;
 pub use taffy::style::AvailableSpace;
 use taffy::MaybeMath;
@@ -29,8 +28,6 @@ pub struct MeasureArgs<'a> {
     pub available_width: AvailableSpace,
     /// The vertical space available to the measured node.
     pub available_height: AvailableSpace,
-    /// Parley font database, needed for text measurement.
-    pub font_system: &'a mut FontCx,
     /// Text layout buffer used to compute intrinsic text size when required.
     pub buffer: Option<&'a mut bevy_text::ComputedTextBlock>,
     /// The `Taffy` style of the measured node, converted from `Node` with lengths in either
