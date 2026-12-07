@@ -129,6 +129,8 @@ pbr_input.material.uv_transform = uv_transform;
 
 @if(VERTEX_UVS && VERTEX_UVS_A)
     var uv = (uv_transform * vec3(in.uv, 1.0)).xy;
+@elif(VERTEX_UVS)
+    var uv = (uv_transform * vec3(in.uv_b, 1.0)).xy;
 
 // TODO: Transforming UVs mean we need to apply derivative chain rule for meshlet mesh material pass
 @if(VERTEX_UVS && VERTEX_UVS_B)
@@ -188,6 +190,8 @@ pbr_input.material.uv_transform = uv_transform;
 }
 @else
         uv_b = uv;
+@if(!VERTEX_UVS_A)
+        uv = uv_b;
     }
 
 @if(VERTEX_UVS)
