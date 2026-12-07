@@ -550,14 +550,13 @@ pbr_input.material.uv_transform = uv_transform;
         pbr_input.diffuse_occlusion = diffuse_occlusion;
         pbr_input.specular_occlusion = specular_occlusion;
 
+@if(VERTEX_UVS && VERTEX_TANGENTS)
+        let TBN = pbr_functions::calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent);
+
         // N (normal vector)
 @if(!LOAD_PREPASS_NORMALS) {
 
         pbr_input.N = normalize(pbr_input.world_normal);
-        pbr_input.clearcoat_N = pbr_input.N;
-
-@if(VERTEX_UVS && VERTEX_TANGENTS)
-        let TBN = pbr_functions::calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent);
 
 @if(VERTEX_UVS && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
 
@@ -587,6 +586,10 @@ pbr_input.material.uv_transform = uv_transform;
         );
 
 }
+
+}
+
+        pbr_input.clearcoat_N = normalize(pbr_input.world_normal);
 
 @if(VERTEX_UVS && VERTEX_TANGENTS && STANDARD_MATERIAL_CLEARCOAT) {
 
@@ -624,6 +627,8 @@ pbr_input.material.uv_transform = uv_transform;
 }
 
 }
+
+@if(!LOAD_PREPASS_NORMALS) {
 
         // Take anisotropy into account.
         //
