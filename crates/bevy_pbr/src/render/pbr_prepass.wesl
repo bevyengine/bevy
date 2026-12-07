@@ -46,6 +46,9 @@ fn fragment(
 @if(!MESHLET_MESH_MATERIAL_PASS && !BINDLESS)
     let uv_transform = pbr_bindings::material.uv_transform;
 
+@if(OCTAHEDRAL_SHADOW_MAP_CLIP_EMULATION)
+    prepass_io::octahedral_shadow_clip(in);
+
     // If we're in the crossfade section of a visibility range, conditionally
     // discard the fragment according to the visibility pattern.
 @if(!MESHLET_MESH_MATERIAL_PASS && VISIBILITY_RANGE_DITHER)
@@ -152,5 +155,7 @@ fn fragment(
 @else
 @fragment
 fn fragment(in: prepass_io::VertexOutput) {
+@if(OCTAHEDRAL_SHADOW_MAP_CLIP_EMULATION)
+    prepass_io::octahedral_shadow_clip(in);
     pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
 }

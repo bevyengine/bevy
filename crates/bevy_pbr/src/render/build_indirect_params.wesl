@@ -24,6 +24,8 @@ struct IndirectParametersBuildJob {
     /// The last batch index that this shader invocation should process
     /// (exclusive).
     last_batch_index: u32,
+    /// The number of times each instance is drawn.
+    instance_multiplier: u32,
 }
 
 /// The data for each mesh that the CPU supplied to the GPU.
@@ -120,15 +122,18 @@ fn main(@builtin(global_invocation_id) global_invocation_id: vec3<u32>) {
     // Build up the indirect parameters. The structures for indexed and
     // non-indexed meshes are slightly different.
 
-    indirect_parameters[indirect_parameters_index].instance_count = instance_count;
+    let instance_multiplier = indirect_parameters_build_job.instance_multiplier;
+    indirect_parameters[indirect_parameters_index].instance_count =
+        instance_count * instance_multiplier;
 
 @if(LATE_PHASE)
     // The late mesh instances are stored after the early mesh instances, so we
     // offset the output index by the number of early mesh instances.
     indirect_parameters[indirect_parameters_index].first_instance =
-        base_output_index + early_instance_count;
+        (base_output_index + early_instance_count) * instance_multiplier;
 @else   // LATE_PHASE
-    indirect_parameters[indirect_parameters_index].first_instance = base_output_index;
+    indirect_parameters[indirect_parameters_index].first_instance =
+        base_output_index * instance_multiplier;
 
     indirect_parameters[indirect_parameters_index].base_vertex =
         current_input[mesh_index].first_vertex_index;

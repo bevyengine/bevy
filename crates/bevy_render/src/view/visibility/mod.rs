@@ -52,8 +52,8 @@ pub struct RenderVisibleEntities {
 /// Collection of entities visible from a single light.
 ///
 /// This component contains one [`RenderVisibleEntities`] object per subview.
-/// Directional lights have one subview per cascade, point lights have one
-/// subview per cubemap face, and spot lights only have a single subview.
+/// Directional lights have one subview per cascade, and point and spot lights
+/// only have a single subview.
 ///
 /// The `extract_lights` system creates this component, but it doesn't populate
 /// it. Instead, the [`collect_visible_cpu_culled_entities`] and
@@ -64,7 +64,7 @@ pub struct RenderVisibleEntities {
 #[derive(Clone, Component, Default, Debug, Reflect)]
 #[reflect(Component, Default, Debug, Clone)]
 pub struct RenderShadowMapVisibleEntities {
-    /// A mapping from each subview (cascade or cubemap face) to the entities
+    /// A mapping from each subview (such as a cascade) to the entities
     /// visible from it.
     #[reflect(ignore, clone)]
     pub subviews: HashMap<RetainedViewEntity, (Tick, RenderVisibleEntities)>,
@@ -114,7 +114,7 @@ pub struct RenderVisibleEntitiesClass {
 /// This component is only placed directly on camera entities. Lights instead
 /// have a [`RenderExtractedShadowMapVisibleEntities`] component that contains
 /// one or more [`RenderExtractedVisibleEntities`] components, one for each
-/// cascade or cubemap side.
+/// subview.
 ///
 /// Mesh entities with [`NoCpuCulling`] aren't present in this table. Instead,
 /// `collect_gpu_culled_meshes` fetches them directly from the
@@ -133,8 +133,8 @@ pub struct RenderExtractedVisibleEntities {
 /// shadow-casting light.
 ///
 /// This component contains one [`RenderExtractedVisibleEntities`] object per
-/// subview.  Directional lights have one subview per cascade, point lights have
-/// one subview per cubemap face, and spot lights only have a single subview.
+/// subview. Directional lights have one subview per cascade, and point and spot
+/// lights only have a single subview.
 ///
 /// Mesh entities that have [`NoCpuCulling`] components aren't in this list.
 /// Instead, `collect_gpu_culled_meshes` fetches them directly

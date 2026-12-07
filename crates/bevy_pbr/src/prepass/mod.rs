@@ -267,6 +267,10 @@ pub struct PrepassPipeline {
 
     pub depth_clip_control_supported: bool,
 
+    /// Whether the vertex shader can output clip distances. Without them, point
+    /// light shadow maps discard fragments in the fragment shader instead.
+    pub clip_distances_supported: bool,
+
     /// Whether binding arrays (a.k.a. bindless textures) are usable on the
     /// current render device.
     pub binding_arrays_are_usable: bool,
@@ -339,6 +343,9 @@ pub fn init_prepass_pipeline(
     let depth_clip_control_supported = render_device
         .features()
         .contains(WgpuFeatures::DEPTH_CLIP_CONTROL);
+    let clip_distances_supported = render_device
+        .features()
+        .contains(WgpuFeatures::CLIP_DISTANCES);
     commands.insert_resource(PrepassPipeline {
         view_layout_motion_vectors,
         view_layout_no_motion_vectors,
@@ -349,6 +356,7 @@ pub fn init_prepass_pipeline(
             &render_device.limits(),
         ),
         depth_clip_control_supported,
+        clip_distances_supported,
         binding_arrays_are_usable: binding_arrays_are_usable(&render_device, &render_adapter),
         empty_layout: BindGroupLayoutDescriptor::new("prepass_empty_layout", &[]),
         material_pipeline: material_pipeline.clone(),
@@ -433,10 +441,12 @@ impl PrepassPipeline {
         // or emulated by setting depth in the fragment shader for GPUs that don't support it natively.
         let emulate_unclipped_depth = mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
             && !self.depth_clip_control_supported;
-        if is_depth_only_opaque_prepass(mesh_key)
+        let octahedral_shadow_map = mesh_key.contains(MeshPipelineKey::OCTAHEDRAL_SHADOW_MAP);
+        let emulate_octahedral_clip = octahedral_shadow_map && !self.clip_distances_supported;
+        let depth_only = is_depth_only_opaque_prepass(mesh_key)
             && !emulate_unclipped_depth
-            && !material_properties.prepass_reads_material()
-        {
+            && !material_properties.prepass_reads_material();
+        if depth_only {
             // The shaders for depth only opaque prepass don't need the material's bind group.
             // We set an empty layout and batch them by setting `material_bind_group_index` to `None` in batch set key.
             bind_group_layouts.push(self.empty_layout.clone());
@@ -496,6 +506,12 @@ impl PrepassPipeline {
         }
         let unclipped_depth = mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
             && self.depth_clip_control_supported;
+        if octahedral_shadow_map {
+            shader_defs.push("OCTAHEDRAL_SHADOW_MAP".into());
+        }
+        if emulate_octahedral_clip {
+            shader_defs.push("OCTAHEDRAL_SHADOW_MAP_CLIP_EMULATION".into());
+        }
         if layout.0.contains(Mesh::ATTRIBUTE_UV_0) {
             shader_defs.push("VERTEX_UVS".into());
             shader_defs.push("VERTEX_UVS_A".into());
@@ -622,9 +638,11 @@ impl PrepassPipeline {
 
         // The fragment shader is only used when the normal prepass or motion vectors prepass
         // is enabled, the material uses alpha cutoff values and doesn't rely on the standard
-        // prepass shader, or we are emulating unclipped depth in the fragment shader.
+        // prepass shader, or we are emulating unclipped depth or clip distances in the fragment
+        // shader.
         let fragment_required = !targets.is_empty()
             || emulate_unclipped_depth
+            || emulate_octahedral_clip
             || (mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
                 && material_properties
                     .get_shader(PrepassFragmentShader)
@@ -637,6 +655,9 @@ impl PrepassPipeline {
                     Some(frag_shader_handle) => frag_shader_handle,
                     None => self.default_prepass_shader.clone(),
                 }
+            } else if depth_only {
+                // The material's shader may need its bind group, which isn't bound here.
+                self.default_prepass_shader.clone()
             } else {
                 match material_properties.get_shader(PrepassFragmentShader) {
                     Some(frag_shader_handle) => frag_shader_handle,
@@ -651,6 +672,11 @@ impl PrepassPipeline {
                 ..default()
             }
         });
+
+        if octahedral_shadow_map && !emulate_octahedral_clip {
+            // Clip distances are a vertex output only, so only the vertex shader may declare them.
+            shader_defs.push("OCTAHEDRAL_SHADOW_MAP_CLIP_DISTANCES".into());
+        }
 
         // Use the vertex shader from the material if present
         let vert_shader_handle = if mesh_key.contains(MeshPipelineKey::DEFERRED_PREPASS) {

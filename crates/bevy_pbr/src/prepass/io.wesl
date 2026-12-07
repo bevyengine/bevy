@@ -1,3 +1,6 @@
+@if(OCTAHEDRAL_SHADOW_MAP_CLIP_DISTANCES)
+enable clip_distances;
+
 // Most of these attributes are not used in the default prepass fragment shader, but they are still needed so we can
 // pass them to custom prepass shaders like pbr_prepass.wesl.
 struct UncompressedVertex {
@@ -134,6 +137,21 @@ struct VertexOutput {
 
     @if(VISIBILITY_RANGE_DITHER)
     @location(9) @interpolate(flat) visibility_range_dither: i32,
+
+    // Restricts point light shadow map draws to a single octant.
+    @if(OCTAHEDRAL_SHADOW_MAP_CLIP_DISTANCES)
+    @builtin(clip_distances) clip_distances: array<f32, 3>,
+    @if(OCTAHEDRAL_SHADOW_MAP_CLIP_EMULATION)
+    @location(10) octahedral_shadow_clip_distances: vec3<f32>,
+}
+
+@if(OCTAHEDRAL_SHADOW_MAP_CLIP_EMULATION)
+/// Discards fragments outside the octant being drawn into a point light shadow
+/// map, on GPUs that don't support clip distances.
+fn octahedral_shadow_clip(in: VertexOutput) {
+    if (any(in.octahedral_shadow_clip_distances < vec3(0.0))) {
+        discard;
+    }
 }
 
 @if(PREPASS_FRAGMENT)

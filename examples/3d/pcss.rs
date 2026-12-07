@@ -6,10 +6,7 @@ use std::f32::consts::PI;
 use bevy::camera_controller::free_camera::{FreeCamera, FreeCameraPlugin};
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
-    camera::{
-        primitives::{CubemapFrusta, Frustum},
-        visibility::{CubemapVisibleEntities, VisibleMeshEntities},
-    },
+    camera::{primitives::Frustum, visibility::VisibleMeshEntities},
     core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass},
     feathers::{theme::UiTheme, FeathersPlugins},
     light::{ShadowFilteringMethod, Skybox},
@@ -182,11 +179,9 @@ fn spawn_light(commands: &mut Commands, app_status: &AppStatus) {
             ]))
             .with_translation(vec3(57.693, 34.334, -6.422)),
         ))
-        // These two are needed for point lights.
-        .insert(CubemapVisibleEntities::default())
-        .insert(CubemapFrusta::default())
-        // These two are needed for spot lights.
+        // Needed for point and spot lights.
         .insert(VisibleMeshEntities::default())
+        // Needed for spot lights.
         .insert(Frustum::default());
 }
 
