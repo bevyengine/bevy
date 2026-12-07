@@ -103,8 +103,9 @@ impl Clone for Popover {
     }
 }
 
-/// What a [`Popover`] is positioned against. Without this component it is positioned against its
-/// parent. With an entity or a point it may have any parent, as long as that parent is not rotated.
+/// The anchor of a [`Popover`]: its parent, another UI node or a point. Without this component the
+/// anchor is the parent. With an entity or a point the popover may have any parent, as long as that
+/// parent is not rotated.
 ///
 /// A popover is left where it is while its anchor entity is missing or targets another camera.
 /// Clipping and scrolling of the anchor are not taken into account.
