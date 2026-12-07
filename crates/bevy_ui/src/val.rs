@@ -671,10 +671,7 @@ impl Neg for Val {
     type Output = Val;
 
     fn neg(self) -> Self::Output {
-        match self.unit_value() {
-            Ok((unit, value)) => unit.with_value(-value),
-            Err(_) => self * -1.,
-        }
+        self * -1.
     }
 }
 
