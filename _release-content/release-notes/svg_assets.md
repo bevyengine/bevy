@@ -61,7 +61,19 @@ The image loader always rasterizes the whole document. To rasterize individual e
 If you load an `.svg` file as an `Svg` instead of an `Image`, you can keep the parsed document in memory.
 You can then rasterize the whole document, or any element in it, as many times and at as many sizes as you like.
 
-For example, you can rasterize a single icon from a sheet of icons by its `id`:
+To load an `.svg` file as an `Svg` document, add a `.meta` file specifying `SvgDocumentLoader` (for example, `icon_sheet.svg.meta`):
+
+```ron
+(
+    meta_format_version: "1.0",
+    asset: Load(
+        loader: "bevy_image::svg::SvgDocumentLoader",
+        settings: (),
+    ),
+)
+```
+
+Then you can load it as an `Svg` and rasterize a single icon from a sheet of icons by its `id`:
 
 ```rust
 let icon_sheet: Handle<Svg> = asset_server.load("icon_sheet.svg");
