@@ -147,6 +147,7 @@ impl FontAtlas {
             texture,
             atlas_texture.bypass_change_detection(),
         ) {
+            // The glyph was added successfully, mark the texture changed so it's reuploaded to the GPU.
             atlas_texture.into_inner();
             self.glyph_to_atlas_index.insert(
                 key,
