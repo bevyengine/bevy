@@ -13,7 +13,7 @@ use bevy_ecs::{
     world::Ref,
 };
 use bevy_math::{UVec2, Vec2};
-use bevy_text::{ComputedTextBlock, FontCx};
+use bevy_text::ComputedTextBlock;
 use bevy_utils::default;
 use taffy::{
     compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
@@ -252,7 +252,6 @@ pub fn compute_layout<'w, 's>(
     computed_layout_query: &mut Query<'w, 's, &'static mut ComputedLayout>,
     fixed_node_changes: &EntityHashSet,
     buffer_query: &mut Query<&mut ComputedTextBlock>,
-    font_system: &mut FontCx,
     child_stack: &mut Vec<NodeId>,
     needs_full_walk: bool,
     ghost_stack: &mut Vec<Entity>,
@@ -298,7 +297,6 @@ pub fn compute_layout<'w, 's>(
                 known_height: known_dimensions.height,
                 available_width: available_space.width,
                 available_height: available_space.height,
-                font_system,
                 buffer: None,
                 style,
             };
