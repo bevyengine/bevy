@@ -16,9 +16,6 @@ pub trait Operation: 'static {
     const DESCRIPTION: &'static str = "";
     /// The arguments this operation accepts. Arguments are checked against them before each run.
     const PARAMETERS: &'static [OperationParam] = &[];
-    /// How a run relates to the undo history. Defaults to [`OperationUndo::Recorded`], so an
-    /// operation that declares nothing cannot make undo pass over a real change.
-    const UNDO: OperationUndo = OperationUndo::Recorded;
 
     /// The system that runs the operation, built with [`operation_system`].
     fn run() -> OperationSystem;
@@ -34,19 +31,6 @@ pub trait Operation: 'static {
     fn unavailable_reason() -> Option<ReasonSystem> {
         None
     }
-}
-
-/// How a run of an operation relates to the undo history. An undo system reads it to decide
-/// whether a run gets an undo step.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum OperationUndo {
-    /// The run changes what the user is editing, and an undo step should reverse it.
-    #[default]
-    Recorded,
-    /// The run changes nothing the user is editing, such as moving the view camera or opening a
-    /// panel, and undo passes over it.
-    Skipped,
 }
 
 /// A system that runs an operation with its [`OperationArgs`] and returns an [`OperationResult`].

@@ -52,7 +52,6 @@ struct Decline;
 impl Operation for Decline {
     const ID: &'static str = "test.decline";
     const LABEL: &'static str = "Decline";
-    const UNDO: OperationUndo = OperationUndo::Skipped;
 
     fn run() -> OperationSystem {
         operation_system(|_: InRef<OperationArgs>| OperationResult::Canceled)
@@ -226,33 +225,6 @@ fn lists_operations_in_registration_order() {
     assert_eq!(greet.parameters()[0].kind(), OperationValueKind::String);
     assert_eq!(greet.parameters()[0].description(), "Who to greet");
     assert!(!greet.parameters()[0].is_required());
-}
-
-#[test]
-fn the_undo_declaration_is_read_from_the_registry_by_id() {
-    struct Pan;
-
-    impl Operation for Pan {
-        const ID: &'static str = "test.pan";
-        const LABEL: &'static str = "Pan";
-        const UNDO: OperationUndo = OperationUndo::Skipped;
-
-        fn run() -> OperationSystem {
-            operation_system(|_: InRef<OperationArgs>| OperationResult::Finished)
-        }
-    }
-
-    let mut app = test_app();
-    app.register_operation::<Pan>()
-        .register_operation_with(OperationRegistration::new(
-            OperationInfo::new("test.zoom", "Zoom").with_undo(OperationUndo::Skipped),
-            |_: InRef<OperationArgs>| OperationResult::Finished,
-        ));
-    let operations = app.world().resource::<Operations>();
-    let undo = |id| operations.get(id).unwrap().undo();
-    assert_eq!(undo(Greet::ID), OperationUndo::Recorded);
-    assert_eq!(undo(Pan::ID), OperationUndo::Skipped);
-    assert_eq!(undo("test.zoom"), OperationUndo::Skipped);
 }
 
 #[test]
@@ -569,7 +541,7 @@ fn skipped_run_system_is_reported_from_world() {
 }
 
 #[test]
-fn ran_event_reports_id_checked_args_undo_and_result() {
+fn ran_event_reports_id_checked_args_and_result() {
     #[derive(Resource, Default)]
     struct Ran(Vec<OperationRan>);
 
@@ -590,13 +562,11 @@ fn ran_event_reports_id_checked_args_undo_and_result() {
             OperationRan {
                 id: Cow::Borrowed(Greet::ID),
                 args: OperationArgs::new().with("volume", 2.0),
-                undo: OperationUndo::Recorded,
                 result: OperationResult::Finished
             },
             OperationRan {
                 id: Cow::Borrowed(Decline::ID),
                 args: OperationArgs::new(),
-                undo: OperationUndo::Skipped,
                 result: OperationResult::Canceled
             },
         ]
