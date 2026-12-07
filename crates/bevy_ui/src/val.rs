@@ -689,6 +689,8 @@ pub enum ValArithmeticError {
     NonEvaluable,
     #[error("the given variants of Val have incompatible units")]
     IncompatibleUnits,
+    #[error("unable to do arithmetic on an opaque Calc")]
+    Opaque,
 }
 
 impl Val {
