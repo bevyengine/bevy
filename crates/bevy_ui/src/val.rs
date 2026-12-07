@@ -513,7 +513,7 @@ impl Val {
     /// Try to add two `Val`s.
     ///
     /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ and [`ValArithmeticError::NonEvaluable`] if
-    /// either `Val` is a keyword.
+    /// either `Val` is a keyword  or `Calc`.
     ///
     /// ```
     /// # use bevy_ui::{Val, ValArithmeticError};
@@ -540,7 +540,7 @@ impl Val {
     /// Try to subtract one `Val` from another.
     ///
     /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ and [`ValArithmeticError::NonEvaluable`] if
-    /// either `Val` is a keyword.
+    /// either `Val` is a keyword or `Calc`.
     ///
     /// ```
     /// # use bevy_ui::{Val, ValArithmeticError};
@@ -595,9 +595,17 @@ impl Val {
     /// assert_eq!(Val::Px(6.).try_div(2.), Ok(Val::Px(3.)));
     /// assert_eq!(Val::Auto.try_div(2.), Err(ValArithmeticError::NonEvaluable));
     /// ```
-    pub fn try_div(self, scalar: f32) -> Result<Val, ValArithmeticError> {
-        let (u, v) = self.unit_value()?;
-        Ok(u.with_value(v / scalar))
+    pub fn try_div(self, rhs: f32) -> Result<Val, ValArithmeticError> {
+        match self.unit_value() {
+            Ok((unit, value)) => Ok(unit.with_value(value / rhs)),
+            Err(_) => match self {
+                Self::Calc { calc, scalar } => Ok(Self::Calc {
+                    calc,
+                    scalar: scalar / rhs,
+                }),
+                _ => Err(ValArithmeticError::NonEvaluable),
+            },
+        }
     }
 }
 
