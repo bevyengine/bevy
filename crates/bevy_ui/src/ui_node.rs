@@ -1906,7 +1906,7 @@ pub enum MaxTrackSizingFunction {
     Fraction(f32),
     /// Track maximum size should be a percent of the viewport's smaller dimension.
     VMin(f32),
-    /// Track maximum size should be a percent of the viewport's smaller dimension.
+    /// Track maximum size should be a percent of the viewport's larger dimension.
     VMax(f32),
     /// Track maximum size should be a percent of the viewport's height dimension.
     Vh(f32),
