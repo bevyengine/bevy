@@ -125,38 +125,27 @@ impl SummaryTick {
 /// It can summarize ticks for an entire column, a subset of its rows, or any
 /// other group of ticks used to accelerate change detection.
 ///
-/// The owner must initialize the summary before it can be used
-/// for change detection or concurrent updates.
-///
 /// Read-only snapshots are provided through [`SummaryTick`].
 pub struct AtomicSummaryTick {
     tick: AtomicU32,
-    initialized: bool,
 }
 
 impl AtomicSummaryTick {
-    /// Creates an uninitialized summary tick.
+    /// Creates a summary tick for an empty group of ticks.
     ///
-    /// The owner must ensure that [`Self::update_or_init`] is called before
-    /// the summary tick is used for change detection or updated through [`Self::update`].
-    ///
-    /// This avoids requiring an initial tick at construction time and
-    /// eliminates the need to check the initialization state on every concurrent update.
-    pub(crate) fn uninitialized() -> Self {
+    /// The supplied `change_tick` must be the current world change tick.
+    pub(crate) fn new(change_tick: Tick) -> Self {
+        // Start at the oldest valid tick, as if the summary had just been clamped
+        // by `check_tick`. This allows previously stored component ticks to
+        // update the summary without introducing false negatives.
         Self {
-            tick: AtomicU32::default(),
-            initialized: false,
+            tick: AtomicU32::new(change_tick.get().wrapping_sub(MAX_SUMMARY_AGE)),
         }
     }
 
     /// Returns a snapshot of the summary tick using relaxed atomic ordering.
     #[inline]
     pub fn get(&self) -> SummaryTick {
-        debug_assert!(
-            self.initialized,
-            "must be initialized to provide a meaningful value"
-        );
-
         SummaryTick(Tick::new(self.tick.load(Ordering::Relaxed)))
     }
 
@@ -170,11 +159,6 @@ impl AtomicSummaryTick {
     /// The update uses relaxed atomic ordering and does not synchronize
     /// access to other memory locations.
     pub(crate) fn update(&self, new_tick: Tick) {
-        debug_assert!(
-            self.initialized,
-            "must be initialized before it can be updated"
-        );
-
         let new = new_tick.get();
         // TODO: Replace this with `try_update` once portable_atomic adds support.
         // https://github.com/taiki-e/portable-atomic/issues/259
@@ -192,23 +176,31 @@ impl AtomicSummaryTick {
         }
     }
 
-    /// Updates the summary with the given tick, initializing it if necessary.
+    /// Updates the summary with the given tick if it is newer, using exclusive access.
     ///
-    /// The supplied `this_run` is used as the reference point for interpreting
-    /// the age of the given tick.
-    ///
-    /// Use [`Self::update`] for concurrent updates to an already initialized
-    /// summary tick.
-    pub(crate) fn update_or_init(&mut self, tick: Tick, this_run: Tick) {
-        let age = this_run.relative_to(tick).get().min(MAX_SUMMARY_AGE);
-        let new = this_run.relative_to(Tick::new(age)).get();
+    /// Equivalent to [`Self::update_clamped`] with both arguments set to `tick`.
+    /// The supplied tick must be within the unambiguous comparison range
+    /// of the current summary tick.
+    pub(crate) fn update_max(&mut self, tick: Tick) {
         let cur = self.tick.get_mut();
+        let new = tick.get();
 
         // Use `< 0` instead of `> 0` to allow branching directly on the sign flag.
-        if !self.initialized || cur.wrapping_sub(new).cast_signed() < 0 {
+        if cur.wrapping_sub(new).cast_signed() < 0 {
             *cur = new;
-            self.initialized = true;
         }
+    }
+
+    /// Updates the summary with the given `tick` if it is newer, using exclusive access
+    /// and clamping its age.
+    ///
+    /// The supplied `this_run` must be the current world change tick and is used
+    /// as the reference point for interpreting the age of `tick`.
+    pub(crate) fn update_clamped(&mut self, tick: Tick, this_run: Tick) {
+        let age = this_run.relative_to(tick).get().min(MAX_SUMMARY_AGE);
+        let tick = this_run.relative_to(Tick::new(age));
+
+        self.update_max(tick);
     }
 
     /// Clamps the summary tick age to preserve unambiguous tick ordering.
@@ -220,11 +212,6 @@ impl AtomicSummaryTick {
     /// but must never cause actual changes to be missed.
     #[inline]
     pub(crate) fn check_tick(&mut self, check: CheckChangeTicks) {
-        // An uninitialized summary has no meaningful tick to clamp.
-        if !self.initialized {
-            return;
-        }
-
         let present = check.present_tick();
         let tick = self.tick.get_mut();
 
@@ -240,7 +227,6 @@ impl Debug for AtomicSummaryTick {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("AtomicSummaryTick")
             .field("tick", &self.tick.load(Ordering::Relaxed))
-            .field("initialized", &self.initialized)
             .finish()
     }
 }
@@ -356,10 +342,9 @@ mod tests {
         use super::*;
         use crate::change_detection::CHECK_TICK_THRESHOLD;
 
-        fn initialized(tick: u32) -> AtomicSummaryTick {
+        fn summary(tick: u32) -> AtomicSummaryTick {
             AtomicSummaryTick {
                 tick: AtomicU32::new(tick),
-                initialized: true,
             }
         }
 
@@ -472,7 +457,7 @@ mod tests {
 
         #[test]
         fn update_with_newer_tick() {
-            let summary = initialized(0);
+            let summary = summary(0);
 
             summary.update(Tick::new(10));
             summary.update(Tick::new(20));
@@ -483,7 +468,7 @@ mod tests {
 
         #[test]
         fn update_with_older_tick() {
-            let summary = initialized(0);
+            let summary = summary(0);
 
             summary.update(Tick::new(20));
             summary.update(Tick::new(10));
@@ -494,7 +479,7 @@ mod tests {
 
         #[test]
         fn update_with_wraparound() {
-            let summary = initialized(u32::MAX - 1);
+            let summary = summary(u32::MAX - 1);
 
             summary.update(Tick::new(1));
             summary.update(Tick::new(u32::MAX));
@@ -535,7 +520,7 @@ mod tests {
 
         #[test]
         fn update_after_check_tick() {
-            let mut summary = initialized(0);
+            let mut summary = summary(0);
             let present = Tick::new(MAX_SUMMARY_AGE + CHECK_TICK_THRESHOLD);
 
             summary.check_tick(CheckChangeTicks(present));
@@ -550,73 +535,83 @@ mod tests {
         }
 
         #[test]
-        fn update_or_init_with_large_tick() {
-            let mut summary = AtomicSummaryTick::uninitialized();
-            let tick = Tick::new(MAX_CHANGE_AGE);
+        fn new_at_max_age() {
+            let present = Tick::new(MAX_SUMMARY_AGE + 100);
+            let mut summary = AtomicSummaryTick::new(present);
 
-            summary.update_or_init(tick, tick);
+            // A new summary tick starts at the maximum allowed age.
+            assert_eq!(summary.get().0, Tick::new(100));
 
-            // The first update must succeed regardless of the initial tick value.
-            assert!(summary.initialized);
-            assert_eq!(summary.get().0, tick);
+            summary.check_tick(CheckChangeTicks(present));
+
+            assert_eq!(summary.get().0, Tick::new(100));
+
+            summary.check_tick(CheckChangeTicks(Tick::new(present.get() + 1)));
+
+            assert_eq!(summary.get().0, Tick::new(101));
         }
 
         #[test]
-        fn update_or_init_with_older_tick() {
-            let mut summary = AtomicSummaryTick::uninitialized();
+        fn new_with_wraparound() {
+            let present = Tick::new(100);
+            let summary = AtomicSummaryTick::new(present);
+
+            // The initial summary tick must account for tick wraparound.
+            assert_eq!(
+                summary.get().0,
+                Tick::new(100u32.wrapping_sub(MAX_SUMMARY_AGE))
+            );
+            assert!(!summary.get().may_have_changed(Tick::new(0), present));
+        }
+
+        #[test]
+        fn update_max_with_older_tick() {
+            let mut summary = summary(0);
+
+            summary.update_max(Tick::new(20));
+            summary.update_max(Tick::new(10));
+
+            // An older tick must not overwrite a newer summary tick.
+            assert_eq!(summary.get().0, Tick::new(20));
+        }
+
+        #[test]
+        fn update_max_with_wraparound() {
+            let mut summary = summary(u32::MAX - 1);
+
+            summary.update_max(Tick::new(1));
+            summary.update_max(Tick::new(u32::MAX));
+
+            // The newest tick must be retained across wraparound.
+            assert_eq!(summary.get().0, Tick::new(1));
+        }
+
+        #[test]
+        fn update_clamped_with_older_tick() {
             let this_run = Tick::new(100);
+            let mut summary = AtomicSummaryTick::new(this_run);
 
-            summary.update_or_init(this_run, this_run);
-            summary.update_or_init(Tick::new(50), this_run);
+            summary.update_clamped(this_run, this_run);
+            summary.update_clamped(Tick::new(50), this_run);
 
-            // Subsequent updates must retain the newest tick.
+            // An older tick must not overwrite a newer summary tick.
             assert_eq!(summary.get().0, this_run);
         }
 
         #[test]
-        fn update_or_init_with_old_tick() {
-            let mut summary = AtomicSummaryTick::uninitialized();
+        fn update_clamped_with_old_tick() {
             let this_run = Tick::new(MAX_CHANGE_AGE);
+            let mut summary = AtomicSummaryTick::new(this_run);
 
-            summary.update_or_init(Tick::new(0), this_run);
+            summary.update_clamped(Tick::new(0), this_run);
 
-            // An old tick must be clamped even during initialization.
-            assert!(summary.initialized);
+            // Clamp the age before comparing ticks to avoid ambiguous ordering.
             assert_eq!(summary.get().0, Tick::new(MAX_CHANGE_AGE - MAX_SUMMARY_AGE));
         }
 
         #[test]
-        fn update_after_initialization() {
-            let mut summary = AtomicSummaryTick::uninitialized();
-            let tick = Tick::new(MAX_CHANGE_AGE);
-
-            summary.update_or_init(tick, tick);
-            summary.update(Tick::new(MAX_CHANGE_AGE + 1));
-            summary.update(tick);
-
-            // Regular updates must retain the newest tick after initialization.
-            assert_eq!(summary.get().0, Tick::new(MAX_CHANGE_AGE + 1));
-        }
-
-        #[test]
-        fn check_tick_before_initialization() {
-            let mut summary = AtomicSummaryTick::uninitialized();
-            let present = Tick::new(MAX_CHANGE_AGE);
-
-            summary.check_tick(CheckChangeTicks(present));
-
-            // Periodic tick checks must not initialize the summary.
-            assert!(!summary.initialized);
-
-            summary.update_or_init(present, present);
-
-            assert!(summary.initialized);
-            assert_eq!(summary.get().0, present);
-        }
-
-        #[test]
         fn check_tick_recent() {
-            let mut summary = initialized(100);
+            let mut summary = summary(100);
             let present = Tick::new(200);
 
             summary.check_tick(CheckChangeTicks(present));
@@ -627,7 +622,7 @@ mod tests {
 
         #[test]
         fn check_tick_at_max_age() {
-            let mut summary = initialized(100);
+            let mut summary = summary(100);
             let present = Tick::new(MAX_SUMMARY_AGE + 100);
 
             summary.check_tick(CheckChangeTicks(present));
@@ -638,7 +633,7 @@ mod tests {
 
         #[test]
         fn check_tick_beyond_max_age() {
-            let mut summary = initialized(100);
+            let mut summary = summary(100);
             let present = Tick::new(MAX_SUMMARY_AGE + 101);
 
             summary.check_tick(CheckChangeTicks(present));
@@ -649,7 +644,7 @@ mod tests {
 
         #[test]
         fn check_tick_with_wraparound() {
-            let mut summary = initialized(u32::MAX - 100);
+            let mut summary = summary(u32::MAX - 100);
             let present = Tick::new(MAX_SUMMARY_AGE - 50);
 
             summary.check_tick(CheckChangeTicks(present));

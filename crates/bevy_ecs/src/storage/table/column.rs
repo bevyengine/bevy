@@ -34,7 +34,13 @@ pub struct Column {
 
 impl Column {
     /// Create a new [`Column`] with the given `capacity`.
-    pub fn with_capacity(component_info: &ComponentInfo, capacity: usize) -> Self {
+    ///
+    /// `change_tick` must be the current world change tick.
+    pub fn with_capacity(
+        component_info: &ComponentInfo,
+        capacity: usize,
+        change_tick: Tick,
+    ) -> Self {
         Self {
             // SAFETY:
             // * The components stored in this columns will match the information in `component_info`
@@ -46,8 +52,7 @@ impl Column {
             changed_ticks: ThinArrayPtr::with_capacity(capacity),
             changed_by: MaybeLocation::new_with(|| ThinArrayPtr::with_capacity(capacity)),
             summary_tick: if component_info.summary_tick() {
-                // The summary tick is initialized when the first component is inserted into the column.
-                Some(AtomicSummaryTick::uninitialized())
+                Some(AtomicSummaryTick::new(change_tick))
             } else {
                 None
             },
@@ -223,11 +228,11 @@ impl Column {
             /// Separate method for the sake of using `#[cold]`,
             /// since most components won't have summary ticks.
             #[cold]
-            fn update_or_init_summary_tick(summary_tick: &mut AtomicSummaryTick, tick: Tick) {
-                summary_tick.update_or_init(tick, tick);
+            fn update_summary_tick(summary_tick: &mut AtomicSummaryTick, tick: Tick) {
+                summary_tick.update_max(tick);
             }
 
-            update_or_init_summary_tick(summary_tick, tick);
+            update_summary_tick(summary_tick, tick);
         }
     }
 
@@ -259,7 +264,6 @@ impl Column {
                 summary_tick.update(tick);
             }
 
-            // The row is already initialized, so the summary tick is initialized as well.
             update_summary_tick(summary_tick, change_tick);
         }
     }
@@ -290,7 +294,7 @@ impl Column {
 
         // Making this a cold path avoids most of the performance cost.
         #[cold]
-        fn update_or_init_summary_tick_from_row(
+        fn update_summary_tick_from_row(
             changed_ticks: &ThinArrayPtr<UnsafeCell<Tick>>,
             summary_tick: &mut AtomicSummaryTick,
             dst_row: TableRow,
@@ -305,7 +309,7 @@ impl Column {
                     .as_ref_unchecked()
             };
 
-            summary_tick.update_or_init(row_change_tick, this_run);
+            summary_tick.update_clamped(row_change_tick, this_run);
         }
 
         // SAFETY:
@@ -342,14 +346,7 @@ impl Column {
         }
 
         if let Some(summary_tick) = &mut self.summary_tick {
-            // The destination column may be empty, and the transferred component
-            // retains its original change tick.
-            update_or_init_summary_tick_from_row(
-                &self.changed_ticks,
-                summary_tick,
-                dst_row,
-                this_run,
-            );
+            update_summary_tick_from_row(&self.changed_ticks, summary_tick, dst_row, this_run);
         }
     }
 

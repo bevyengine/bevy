@@ -172,7 +172,8 @@ impl ComponentSparseSet {
     pub(crate) fn new(component_info: &ComponentInfo, capacity: usize) -> Self {
         let entities = Vec::with_capacity(capacity);
         Self {
-            dense: Column::with_capacity(component_info, entities.capacity()),
+            // Sparse set components do not have summary ticks, so the change tick is unused.
+            dense: Column::with_capacity(component_info, entities.capacity(), Tick::new(0)),
             entities,
             sparse: Default::default(),
         }

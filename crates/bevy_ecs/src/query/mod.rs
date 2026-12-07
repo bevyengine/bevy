@@ -1021,8 +1021,12 @@ mod tests {
         use super::{Sparse, A, SA, SB};
         use crate::{
             change_detection::{ContiguousRef, Tick, CHECK_TICK_THRESHOLD, MAX_CHANGE_AGE},
+            lifecycle::Add,
+            observer::On,
             prelude::Changed,
             query::{Added, Or},
+            resource::Resource,
+            system::{Query, ResMut},
             world::{Ref, World},
         };
 
@@ -1310,6 +1314,37 @@ mod tests {
             world.get_mut::<SB>(entity).unwrap().0 = 1;
 
             assert_no_hidden_changes(&mut world, 1);
+        }
+
+        /// A row initialized with the batch's change tick must not discard a newer
+        /// summary tick written by an observer that ran earlier in the same batch.
+        #[test]
+        fn observer_during_spawn_batch() {
+            #[derive(Resource, Default)]
+            struct Runs(usize);
+
+            // Each observer run advances the world tick. Only the second run,
+            // which happens before the second row is initialized, changes `SB`
+            // with a tick newer than the batch's change tick.
+            fn observer(_: On<Add<SB>>, mut runs: ResMut<Runs>, mut query: Query<&mut SB>) {
+                runs.0 += 1;
+
+                if runs.0 == 2 {
+                    query.iter_mut().for_each(|mut value| value.0 = 1);
+                }
+            }
+
+            let mut world = World::new();
+
+            world.init_resource::<Runs>();
+            world.spawn((SB(0), Sparse(0)));
+            world.add_observer(observer);
+            world.add_observer(observer);
+            world.last_change_tick = world.change_tick();
+            world.spawn_batch([SB(0), SB(0)]).for_each(drop);
+
+            // The existing row and the first spawned row were changed by the observer.
+            assert_no_hidden_changes(&mut world, 2);
         }
     }
 }

@@ -51,9 +51,9 @@ mod tests {
     use super::{DetectChanges, DetectChangesMut, MutUntyped};
 
     fn atomic_summary_tick(this_run: Tick) -> AtomicSummaryTick {
-        let mut summary_tick = AtomicSummaryTick::uninitialized();
+        let mut summary_tick = AtomicSummaryTick::new(this_run);
 
-        summary_tick.update_or_init(this_run, this_run);
+        summary_tick.update_max(this_run);
         summary_tick
     }
 
