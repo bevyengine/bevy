@@ -464,7 +464,7 @@ mod libm_ops_for_no_std {
         // libm::remainderf has a range of -y/2 to +y/2
         if result < 0. {
             // FIX: Use the absolute value of y so that when y is negative, we correctly add its positive magnitude to wrap into [0, |y|)
-            result + y.abs()
+            result + libm::fabsf(y)
         } else {
             result
         }
