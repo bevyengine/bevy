@@ -3,7 +3,7 @@
 //!
 //! An entity with [`HasContextMenu`] receives a [`ContextMenuRequest`] when the user asks for its
 //! context menu. An observer of that request spawns a [`ContextMenu`], which is a
-//! [`MenuPopup`](crate::MenuPopup), placed with [`ContextMenu::popover`] and
+//! [`MenuPopup`], placed with [`ContextMenu::popover`] and
 //! [`PopoverAnchor::Point`](crate::popover::PopoverAnchor::Point) at the requested position, and
 //! inserted with [`MenuFocusState::Opening`](crate::MenuFocusState::Opening). The menu then
 //! behaves like any other popup menu: it closes when an item is activated, on ESC, or when focus
