@@ -1642,3 +1642,61 @@ pub type DrawDepthOnlyPrepass = (
     SetPrepassEmptyMaterialBindGroup<3>,
     DrawMesh,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_camera::{OrthographicProjection, PerspectiveProjection};
+    use bevy_ecs::{system::RunSystemOnce, world::World};
+    use bevy_math::UVec4;
+    use bevy_render::{render_resource::TextureFormat, view::ColorGrading};
+
+    #[test]
+    fn prepass_view_key_has_projection() {
+        let mut world = World::new();
+        world.init_resource::<ViewKeyPrepassCache>();
+        world.init_resource::<DirtySpecializations>();
+
+        let views = [
+            (
+                Projection::Perspective(PerspectiveProjection::default()),
+                MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE,
+            ),
+            (
+                Projection::Orthographic(OrthographicProjection::default_3d()),
+                MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC,
+            ),
+        ]
+        .map(|(projection, expected)| {
+            let main_entity = MainEntity::from(world.spawn_empty().id());
+            let retained_view_entity = RetainedViewEntity::new(main_entity, None, 0);
+            world.spawn((
+                ExtractedView {
+                    retained_view_entity,
+                    clip_from_view: Mat4::IDENTITY,
+                    world_from_view: GlobalTransform::IDENTITY,
+                    clip_from_world: None,
+                    target_format: TextureFormat::Rgba8UnormSrgb,
+                    viewport: UVec4::ZERO,
+                    color_grading: ColorGrading::default(),
+                    invert_culling: false,
+                },
+                Msaa::Off,
+                projection,
+            ));
+            (retained_view_entity, expected)
+        });
+
+        world
+            .run_system_once(check_prepass_views_need_specialization)
+            .unwrap();
+
+        let cache = world.resource::<ViewKeyPrepassCache>();
+        for (view, expected) in views {
+            assert_eq!(
+                cache[&view].intersection(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS),
+                expected
+            );
+        }
+    }
+}
