@@ -573,9 +573,17 @@ impl Val {
     /// assert_eq!(Val::Px(3.).try_mul(2.), Ok(Val::Px(6.)));
     /// assert_eq!(Val::Auto.try_mul(2.), Err(ValArithmeticError::NonEvaluable));
     /// ```
-    pub fn try_mul(self, scalar: f32) -> Result<Val, ValArithmeticError> {
-        let (u, v) = self.unit_value()?;
-        Ok(u.with_value(v * scalar))
+    pub fn try_mul(self, rhs: f32) -> Result<Val, ValArithmeticError> {
+        match self.unit_value() {
+            Ok((unit, value)) => Ok(unit.with_value(value * rhs)),
+            Err(_) => match self {
+                Self::Calc { calc, scalar } => Ok(Self::Calc {
+                    calc,
+                    scalar: scalar * rhs,
+                }),
+                _ => Err(ValArithmeticError::NonEvaluable),
+            },
+        }
     }
 
     /// Try to divide a `Val` by a scalar.
