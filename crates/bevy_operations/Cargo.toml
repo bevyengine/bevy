@@ -21,21 +21,36 @@ ui = ["std", "dep:bevy_ui", "dep:bevy_ui_widgets"]
 ## Allows access to the `std` crate. Enabling this feature will prevent compilation
 ## on `no_std` targets, but provides access to certain additional features on
 ## supported platforms.
-std = ["bevy_app/std", "bevy_ecs/std", "bevy_platform/std"]
+std = [
+  "bevy_app/std",
+  "bevy_ecs/std",
+  "bevy_platform/std",
+  "bevy_reflect/std",
+  "indexmap/std",
+]
 
 [dependencies]
 # bevy
 bevy_app = { path = "../bevy_app", version = "0.20.0-dev", default-features = false }
-bevy_ecs = { path = "../bevy_ecs", version = "0.20.0-dev", default-features = false }
+bevy_ecs = { path = "../bevy_ecs", version = "0.20.0-dev", default-features = false, features = [
+  "bevy_reflect",
+] }
 bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev", default-features = false, features = [
   "alloc",
 ] }
+bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev", default-features = false }
 bevy_ui = { path = "../bevy_ui", version = "0.20.0-dev", optional = true }
 bevy_ui_widgets = { path = "../bevy_ui_widgets", version = "0.20.0-dev", optional = true }
 
 # other
+indexmap = { version = "2.5.0", default-features = false }
 log = { version = "0.4", default-features = false }
 thiserror = { version = "2", default-features = false }
+
+[dev-dependencies]
+bevy_math = { path = "../bevy_math", version = "0.20.0-dev", features = [
+  "bevy_reflect",
+] }
 
 [lints]
 workspace = true

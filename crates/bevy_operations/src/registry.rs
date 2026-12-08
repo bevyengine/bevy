@@ -1,31 +1,40 @@
-use alloc::{borrow::Cow, string::String, vec::Vec};
-use core::any::TypeId;
+//! The [`Operations`] resource and the [`OperationInfo`] that describes each registered operation.
 
-use bevy_ecs::{
-    resource::Resource,
-    system::{InRef, SystemId},
-};
+use alloc::{borrow::Cow, string::String};
+
+use bevy_ecs::{resource::Resource, system::SystemId};
 use bevy_platform::{
-    collections::HashMap,
-    sync::{atomic::AtomicUsize, Arc},
+    hash::FixedHasher,
+    sync::{atomic::AtomicBool, Arc},
 };
+use indexmap::IndexMap;
 
-use crate::{Operation, OperationArgs, OperationParam, OperationResult};
+use crate::operation::{Operation, OperationInput, OperationOutcome, OperationParam};
 
-/// The registered operations, in registration order.
+/// The registered operations, looked up by id and listed in registration order.
 ///
-/// Add operations with [`register_operation`](crate::OperationsAppExt::register_operation)
-/// or [`register_operation_with`](crate::OperationsAppExt::register_operation_with).
+/// Add operations with [`register_operation`](crate::run::OperationsAppExt::register_operation)
+/// or [`register_operation_with`](crate::run::OperationsAppExt::register_operation_with), and run
+/// them with [`OperationsWorldExt`](crate::run::OperationsWorldExt) or
+/// [`OperationsCommandsExt`](crate::run::OperationsCommandsExt). This resource only describes
+/// them: each entry holds an [`OperationInfo`] and the
+/// [`SystemId`]s of the operation's systems, which live in the
+/// [`World`](bevy_ecs::world::World) as registered systems.
+///
+/// Entries are kept in an [`IndexMap`] so that menus, command lists and other listings built from
+/// [`iter`](Self::iter) show operations in the order they were registered, while lookup by id
+/// stays a hash lookup. It uses [`FixedHasher`], as the other `IndexMap`s in Bevy do.
 #[derive(Resource, Default)]
 pub struct Operations {
-    entries: Vec<OperationEntry>,
-    index: HashMap<Cow<'static, str>, usize>,
+    entries: IndexMap<Cow<'static, str>, OperationEntry, FixedHasher>,
 }
 
-/// The descriptive part of a registered operation, for menus and listings.
+/// The descriptive part of a registered operation, for menus and listings. Built from an
+/// [`Operation`] with [`of`](Self::of), or at runtime for an
+/// [`OperationRegistration`](crate::run::OperationRegistration).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationInfo {
-    id: Cow<'static, str>,
+    pub(crate) id: Cow<'static, str>,
     label: Cow<'static, str>,
     description: Cow<'static, str>,
     parameters: Cow<'static, [OperationParam]>,
@@ -42,11 +51,12 @@ impl OperationInfo {
         }
     }
 
-    /// The info declared by `A`.
-    pub fn of<A: Operation>() -> Self {
-        Self::new(A::ID, A::LABEL)
-            .with_description(A::DESCRIPTION)
-            .with_parameters(A::PARAMETERS)
+    /// The info declared by `O`: its [`ID`](Operation::ID), [`LABEL`](Operation::LABEL),
+    /// [`DESCRIPTION`](Operation::DESCRIPTION) and [`PARAMETERS`](Operation::PARAMETERS).
+    pub fn of<O: Operation>() -> Self {
+        Self::new(O::ID, O::LABEL)
+            .with_description(O::DESCRIPTION)
+            .with_parameters(O::PARAMETERS)
     }
 
     /// Sets the description.
@@ -83,21 +93,32 @@ impl OperationInfo {
     pub fn parameters(&self) -> &[OperationParam] {
         &self.parameters
     }
-
-    pub(crate) fn id_cow(&self) -> &Cow<'static, str> {
-        &self.id
-    }
 }
 
-pub(crate) type Input = InRef<'static, OperationArgs>;
-
+/// A registered operation: its info and the ids of its registered systems.
 pub(crate) struct OperationEntry {
     pub(crate) info: OperationInfo,
-    pub(crate) source: Option<TypeId>,
-    pub(crate) run: SystemId<Input, OperationResult>,
-    pub(crate) available: Option<SystemId<Input, bool>>,
-    pub(crate) reason: Option<SystemId<Input, Option<String>>>,
-    pub(crate) running: Arc<AtomicUsize>,
+    pub(crate) run: SystemId<OperationInput, OperationOutcome>,
+    pub(crate) available: Option<SystemId<OperationInput, bool>>,
+    pub(crate) reason: Option<SystemId<OperationInput, Option<String>>>,
+    /// Whether the run system is running right now.
+    ///
+    /// While a registered system runs, Bevy takes it out of the world, so running the same
+    /// operation again from inside its own run system finds its system missing. A run that
+    /// panicked leaves the system missing too. This flag tells the two apart: it is set for the
+    /// length of a run and cleared by a drop guard, which also clears it when the run unwinds.
+    /// A run that finds the flag already set returns
+    /// [`OperationError::Recursive`](crate::run::OperationError::Recursive) without trying, and a
+    /// run that finds its system missing with the flag clear returns
+    /// [`OperationError::Poisoned`](crate::run::OperationError::Poisoned).
+    ///
+    /// The flag sits behind an [`Arc`] because the run system can unregister or replace its own
+    /// operation, which drops this entry while the run that set the flag is still going. The
+    /// guard holds its own handle, so it can always clear the flag. It is an [`AtomicBool`]
+    /// rather than a `Cell<bool>` only because [`Operations`] is a [`Resource`] and must be
+    /// `Sync`. It is only ever touched by the code that holds `&mut World`, so there is never a
+    /// concurrent access and relaxed ordering is enough.
+    pub(crate) running: Arc<AtomicBool>,
 }
 
 impl Operations {
@@ -108,12 +129,12 @@ impl Operations {
 
     /// Returns true if an operation is registered under `id`.
     pub fn contains(&self, id: &str) -> bool {
-        self.index.contains_key(id)
+        self.entries.contains_key(id)
     }
 
     /// Iterates over the registered operations in registration order.
     pub fn iter(&self) -> impl Iterator<Item = &OperationInfo> {
-        self.entries.iter().map(|entry| &entry.info)
+        self.entries.values().map(|entry| &entry.info)
     }
 
     /// The number of registered operations.
@@ -127,29 +148,16 @@ impl Operations {
     }
 
     pub(crate) fn entry(&self, id: &str) -> Option<&OperationEntry> {
-        self.index.get(id).map(|&index| &self.entries[index])
+        self.entries.get(id)
     }
 
+    /// Adds `entry`, or replaces the entry with the same id in place and returns it.
     pub(crate) fn insert(&mut self, entry: OperationEntry) -> Option<OperationEntry> {
-        match self.index.get(entry.info.id()) {
-            Some(&index) => Some(core::mem::replace(&mut self.entries[index], entry)),
-            None => {
-                self.index
-                    .insert(entry.info.id_cow().clone(), self.entries.len());
-                self.entries.push(entry);
-                None
-            }
-        }
+        self.entries.insert(entry.info.id.clone(), entry)
     }
 
+    /// Removes the entry registered under `id`, keeping the order of the rest.
     pub(crate) fn remove(&mut self, id: &str) -> Option<OperationEntry> {
-        let index = self.index.remove(id)?;
-        let entry = self.entries.remove(index);
-        for (position, moved) in self.entries.iter().enumerate().skip(index) {
-            if let Some(slot) = self.index.get_mut(moved.info.id()) {
-                *slot = position;
-            }
-        }
-        Some(entry)
+        self.entries.shift_remove(id)
     }
 }

@@ -8,28 +8,32 @@
 //! Named operations: the layer tools register their commands with, so buttons, menus and
 //! extensions can run them by id.
 //!
-//! An operation has an id, a label, a description, declared parameters, an availability check
-//! with a reason for when it is unavailable. It is a
-//! type implementing [`Operation`], or an [`OperationRegistration`] built at runtime. Operations
-//! are one-shot systems looked up by id: registered operations live in the [`Operations`]
-//! resource and run by type or by id from a [`World`](bevy_ecs::world::World) or from
-//! [`Commands`](bevy_ecs::system::Commands). Each run triggers [`OperationRan`].
+//! An operation is a type implementing [`Operation`](operation::Operation), or an
+//! [`OperationRegistration`](run::OperationRegistration) built at runtime. It is described by an
+//! [`OperationInfo`](registry::OperationInfo) and made of one-shot systems: an
+//! [`OperationSystem`](operation::OperationSystem) that does the work, and optionally an
+//! [`AvailabilitySystem`](operation::AvailabilitySystem) and a
+//! [`ReasonSystem`](operation::ReasonSystem). Registering an operation adds those systems to the
+//! [`World`](bevy_ecs::world::World) and records them in the
+//! [`Operations`](registry::Operations) resource under the operation's id. Running it by type or
+//! by id, from a [`World`](bevy_ecs::world::World) with
+//! [`OperationsWorldExt`](run::OperationsWorldExt) or from
+//! [`Commands`](bevy_ecs::system::Commands) with
+//! [`OperationsCommandsExt`](run::OperationsCommandsExt), checks its
+//! [`OperationArgs`](args::OperationArgs), checks its availability, runs it and triggers
+//! [`OperationRan`](run::OperationRan).
 //!
 //! With the `ui` feature, a `RunOperation` component binds a button or menu item to an operation:
 //! activating it runs the operation, and it is disabled while the operation is unavailable.
 //!
-//! Operations sit above input and are not an input system. They do not read devices or map them
-//! to intents. Key bindings are out of scope here and are expected to come from Bevy's input
-//! handling, running an operation by its id.
-//!
 //! ```
 //! use bevy_app::App;
 //! use bevy_ecs::prelude::*;
-//! use bevy_operations::{prelude::*, OperationError};
+//! use bevy_operations::{prelude::*, run::OperationError};
 //!
 //! #[derive(Resource, Default)]
 //! struct Brush {
-//!     radius: f64,
+//!     radius: f32,
 //! }
 //!
 //! struct GrowBrush;
@@ -38,18 +42,20 @@
 //!     const ID: &'static str = "terrain.brush.grow";
 //!     const LABEL: &'static str = "Grow Brush";
 //!     const DESCRIPTION: &'static str = "Makes the terrain brush larger";
+//!     const PARAMETERS: &'static [OperationParam] =
+//!         &[OperationParam::new::<f32>("by", "How much to grow the radius by").required()];
 //!
 //!     fn run() -> OperationSystem {
-//!         operation_system(|_: InRef<OperationArgs>, mut brush: ResMut<Brush>| {
-//!             brush.radius += 1.0;
-//!             OperationResult::Finished
+//!         OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut brush: ResMut<Brush>| {
+//!             brush.radius += args.required::<f32>("by");
+//!             OperationOutcome::Finished
 //!         })
 //!     }
 //!
 //!     fn availability() -> Option<AvailabilitySystem> {
-//!         Some(availability_system(|_: InRef<OperationArgs>, brush: Res<Brush>| {
-//!             brush.radius < 1.0
-//!         }))
+//!         Some(AvailabilitySystem::new(
+//!             |_: InRef<OperationArgs>, brush: Res<Brush>| brush.radius < 1.0,
+//!         ))
 //!     }
 //! }
 //!
@@ -63,59 +69,58 @@
 //!     .spawn((bevy_ui_widgets::Button, RunOperation::new::<GrowBrush>()));
 //!
 //! let world = app.world_mut();
+//! let args = OperationArgs::new().with("by", 2.0_f32);
 //! assert_eq!(
-//!     world.run_operation_by_id("terrain.brush.grow").unwrap(),
-//!     OperationResult::Finished
+//!     world.run_operation_by_id_with("terrain.brush.grow", args.clone()).unwrap(),
+//!     OperationOutcome::Finished
 //! );
 //! assert!(matches!(
-//!     world.run_operation::<GrowBrush>(),
+//!     world.run_operation_with::<GrowBrush>(args),
 //!     Err(OperationError::Unavailable(_))
 //! ));
 //! ```
 
 extern crate alloc;
 
-mod args;
-mod operation;
-mod registry;
-mod run;
+pub mod args;
+pub mod operation;
+pub mod registry;
+pub mod run;
 #[cfg(feature = "ui")]
-mod ui;
+pub mod ui;
 
 #[cfg(test)]
 mod tests;
 
-pub use args::*;
-pub use operation::*;
-pub use registry::{OperationInfo, Operations};
-pub use run::*;
-#[cfg(feature = "ui")]
-pub use ui::{
-    OperationUnavailableReason, RunOperation, RunOperationSystems, SyncOperationBindings,
-};
-
-/// The types and functions needed to declare, register and run operations.
+/// The types and traits needed to declare, register and run operations.
 pub mod prelude {
-    pub use crate::{
-        availability_system, operation_system, reason_system, AvailabilitySystem, Operation,
-        OperationArgs, OperationParam, OperationRegistration, OperationResult, OperationSystem,
-        OperationValueKind, OperationsAppExt, OperationsCommandsExt, OperationsPlugin,
-        OperationsWorldExt, ReasonSystem,
-    };
     #[cfg(feature = "ui")]
-    pub use crate::{OperationUnavailableReason, RunOperation};
+    pub use crate::ui::{OperationUnavailableReason, RunOperation};
+    pub use crate::{
+        args::OperationArgs,
+        operation::{
+            AvailabilitySystem, Operation, OperationOutcome, OperationParam, OperationSystem,
+            ReasonSystem,
+        },
+        registry::{OperationInfo, Operations},
+        run::{
+            OperationRan, OperationRegistration, OperationsAppExt, OperationsCommandsExt,
+            OperationsWorldExt,
+        },
+        OperationsPlugin,
+    };
 }
 
 use bevy_app::{App, Plugin};
-use registry::OperationEntry;
 
-/// Adds the [`Operations`] registry, and with the `ui` feature the `RunOperation` binding.
+/// Adds the [`Operations`](registry::Operations) registry, and with the `ui` feature the
+/// `RunOperation` binding.
 #[derive(Default)]
 pub struct OperationsPlugin;
 
 impl Plugin for OperationsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Operations>();
+        app.init_resource::<registry::Operations>();
         #[cfg(feature = "ui")]
         ui::build(app);
     }

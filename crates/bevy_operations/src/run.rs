@@ -1,5 +1,7 @@
-use alloc::{borrow::Cow, boxed::Box, string::String};
-use core::any::TypeId;
+//! Registering operations on an [`App`] or [`World`], and running them from a [`World`] or from
+//! [`Commands`].
+
+use alloc::{borrow::Cow, string::String};
 
 use bevy_app::App;
 use bevy_ecs::{
@@ -11,30 +13,39 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_platform::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
     Arc,
 };
 use log::{debug, warn};
 use thiserror::Error;
 
 use crate::{
-    registry::Input, ArgumentProblem, Operation, OperationArgs, OperationEntry, OperationInfo,
-    OperationResult, Operations,
+    args::{ArgumentProblem, OperationArgs},
+    operation::{
+        AvailabilitySystem, Operation, OperationInput, OperationOutcome, OperationSystem,
+        ReasonSystem,
+    },
+    registry::{OperationEntry, OperationInfo, Operations},
 };
 
 /// Triggered after an operation ran and the commands it queued were applied. An operation that
 /// runs others, directly or through [`Commands`], triggers theirs before its own.
+///
+/// Not triggered when the operation did not run, such as when it was unavailable or its
+/// arguments were rejected. See [`OperationError`].
 #[derive(Event, Clone, Debug, PartialEq)]
 pub struct OperationRan {
     /// The id of the operation that ran.
     pub id: Cow<'static, str>,
-    /// The arguments it ran with, after they were checked against its parameters.
+    /// The arguments it ran with, after they were checked against its
+    /// [`OperationParam`](crate::operation::OperationParam)s.
     pub args: OperationArgs,
-    /// What the run returned.
-    pub result: OperationResult,
+    /// What its [`OperationSystem`] returned.
+    pub outcome: OperationOutcome,
 }
 
-/// Why an operation did not run.
+/// Why an operation could not be found, checked or run, returned by the methods of
+/// [`OperationsWorldExt`].
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum OperationError {
@@ -51,13 +62,16 @@ pub enum OperationError {
         /// What is wrong with it.
         problem: ArgumentProblem,
     },
-    /// The operation's availability system returned false or was skipped.
+    /// The operation's [`AvailabilitySystem`] returned false or was skipped.
     #[error("operation `{0}` is not available")]
     Unavailable(Cow<'static, str>),
-    /// The operation was run directly from its own run system.
+    /// The operation was run directly from its own run system. Bevy cannot run a registered
+    /// system from inside itself, so chain the run through [`OperationsCommandsExt`] instead.
     #[error("operation `{0}` is already running; queue the run through `Commands` to chain it")]
     Recursive(Cow<'static, str>),
-    /// An earlier run of the operation panicked and took its run system with it.
+    /// An earlier run of the operation panicked, and its run system was lost with it, as happens
+    /// to any registered system that panics. Register the operation again with
+    /// [`replace_operation`](OperationsWorldExt::replace_operation) to run it again.
     #[error("operation `{0}` cannot run after an earlier run panicked")]
     Poisoned(Cow<'static, str>),
     /// The availability system failed.
@@ -66,7 +80,7 @@ pub enum OperationError {
         /// The operation id.
         id: Cow<'static, str>,
         /// The underlying error.
-        source: RegisteredSystemError<Input, bool>,
+        source: RegisteredSystemError<OperationInput, bool>,
     },
     /// The unavailable reason system failed.
     #[error("asking why operation `{id}` is unavailable failed: {source}")]
@@ -74,7 +88,7 @@ pub enum OperationError {
         /// The operation id.
         id: Cow<'static, str>,
         /// The underlying error.
-        source: RegisteredSystemError<Input, Option<String>>,
+        source: RegisteredSystemError<OperationInput, Option<String>>,
     },
     /// The run system was skipped because its parameters failed validation.
     #[error("operation `{id}` was skipped: {source}")]
@@ -90,130 +104,191 @@ pub enum OperationError {
         /// The operation id.
         id: Cow<'static, str>,
         /// The underlying error.
-        source: RegisteredSystemError<Input, OperationResult>,
+        source: RegisteredSystemError<OperationInput, OperationOutcome>,
     },
 }
 
+/// Returned when an operation is registered under an id that another operation already has.
+/// Nothing is registered. Use [`replace_operation`](OperationsWorldExt::replace_operation) to
+/// replace the existing operation on purpose.
+#[derive(Error, Clone, Debug, PartialEq, Eq)]
+#[error("an operation is already registered with id `{id}`")]
+pub struct DuplicateOperationError {
+    /// The id that is already taken.
+    pub id: Cow<'static, str>,
+}
+
 /// An operation described at runtime, for
-/// [`register_operation_with`](OperationsAppExt::register_operation_with): its
-/// [`OperationInfo`], its run system and, optionally, its availability and reason systems.
+/// [`register_operation_with`](OperationsWorldExt::register_operation_with): its
+/// [`OperationInfo`], its [`OperationSystem`] and, optionally, its [`AvailabilitySystem`] and
+/// [`ReasonSystem`]. [`of`](Self::of) builds one from an [`Operation`].
 pub struct OperationRegistration {
     info: OperationInfo,
-    source: Option<TypeId>,
-    run: BoxedSystem<Input, OperationResult>,
-    availability: Option<BoxedSystem<Input, bool>>,
-    reason: Option<BoxedSystem<Input, Option<String>>>,
+    run: OperationSystem,
+    availability: Option<AvailabilitySystem>,
+    reason: Option<ReasonSystem>,
 }
 
 impl OperationRegistration {
     /// An operation described by `info` that runs `run` and is always available.
-    pub fn new<M>(info: OperationInfo, run: impl IntoSystem<Input, OperationResult, M>) -> Self {
+    pub fn new<M>(
+        info: OperationInfo,
+        run: impl IntoSystem<OperationInput, OperationOutcome, M>,
+    ) -> Self {
         Self {
             info,
-            source: None,
-            run: Box::new(IntoSystem::into_system(run)),
+            run: OperationSystem::new(run),
             availability: None,
             reason: None,
         }
     }
 
-    /// The operation declared by `A`, with its availability and reason systems.
-    pub fn of<A: Operation>() -> Self {
+    /// The operation declared by `O`, with its availability and reason systems.
+    pub fn of<O: Operation>() -> Self {
         Self {
-            info: OperationInfo::of::<A>(),
-            source: Some(TypeId::of::<A>()),
-            run: A::run(),
-            availability: A::availability().map(|system| system as BoxedSystem<_, _>),
-            reason: A::unavailable_reason().map(|system| system as BoxedSystem<_, _>),
+            info: OperationInfo::of::<O>(),
+            run: O::run(),
+            availability: O::availability(),
+            reason: O::unavailable_reason(),
         }
     }
 
     /// Sets the read-only system that reports whether the operation can run with the arguments it
-    /// receives.
+    /// receives. See [`Operation::availability`].
     pub fn with_availability<M, S>(mut self, availability: S) -> Self
     where
-        S: IntoSystem<Input, bool, M, System: ReadOnlySystem>,
+        S: IntoSystem<OperationInput, bool, M, System: ReadOnlySystem>,
     {
-        self.availability = Some(Box::new(IntoSystem::into_system(availability)));
+        self.availability = Some(AvailabilitySystem::new(availability));
         self
     }
 
-    /// Sets the read-only system that says why the operation cannot run, asked only while it is
-    /// unavailable.
+    /// Sets the read-only system that says why the operation cannot run. See
+    /// [`Operation::unavailable_reason`].
     pub fn with_reason<M, S>(mut self, reason: S) -> Self
     where
-        S: IntoSystem<Input, Option<String>, M, System: ReadOnlySystem>,
+        S: IntoSystem<OperationInput, Option<String>, M, System: ReadOnlySystem>,
     {
-        self.reason = Some(Box::new(IntoSystem::into_system(reason)));
+        self.reason = Some(ReasonSystem::new(reason));
         self
+    }
+
+    /// The info of the operation this registers.
+    pub fn info(&self) -> &OperationInfo {
+        &self.info
     }
 }
 
 /// Registers operations on an [`App`]. Works before or after
 /// [`OperationsPlugin`](crate::OperationsPlugin) is added.
 ///
-/// Registering an id that another operation is registered under replaces it and logs a warning.
-/// To replace one on purpose, register through [`OperationsWorldExt`], which returns the replaced
-/// operation instead.
+/// Registering is a setup step, so like adding a plugin twice, registering an id that another
+/// operation already has is a bug and panics. Use [`replace_operation`](Self::replace_operation)
+/// to replace an operation on purpose, or the methods of [`OperationsWorldExt`] to handle a
+/// taken id as a [`DuplicateOperationError`].
 pub trait OperationsAppExt {
-    /// Registers `A`.
-    fn register_operation<A: Operation>(&mut self) -> &mut Self;
+    /// Registers `O`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an operation is already registered under [`O::ID`](Operation::ID).
+    fn register_operation<O: Operation>(&mut self) -> &mut Self;
 
     /// Registers the operation described by `registration`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an operation is already registered under its id.
     fn register_operation_with(&mut self, registration: OperationRegistration) -> &mut Self;
+
+    /// Registers `O`, replacing the operation registered under its id, if any.
+    fn replace_operation<O: Operation>(&mut self) -> &mut Self;
+
+    /// Registers the operation described by `registration`, replacing the operation registered
+    /// under its id, if any.
+    fn replace_operation_with(&mut self, registration: OperationRegistration) -> &mut Self;
 }
 
 impl OperationsAppExt for App {
-    fn register_operation<A: Operation>(&mut self) -> &mut Self {
-        register_and_warn(self.world_mut(), OperationRegistration::of::<A>());
+    #[track_caller]
+    fn register_operation<O: Operation>(&mut self) -> &mut Self {
+        self.register_operation_with(OperationRegistration::of::<O>())
+    }
+
+    #[track_caller]
+    fn register_operation_with(&mut self, registration: OperationRegistration) -> &mut Self {
+        if let Err(error) = self.world_mut().register_operation_with(registration) {
+            panic!("{error}. Use `replace_operation` to replace it on purpose");
+        }
         self
     }
 
-    fn register_operation_with(&mut self, registration: OperationRegistration) -> &mut Self {
-        register_and_warn(self.world_mut(), registration);
+    fn replace_operation<O: Operation>(&mut self) -> &mut Self {
+        self.world_mut().replace_operation::<O>();
+        self
+    }
+
+    fn replace_operation_with(&mut self, registration: OperationRegistration) -> &mut Self {
+        self.world_mut().replace_operation_with(registration);
         self
     }
 }
 
 /// Registers, checks and runs operations on a [`World`].
 ///
-/// Registering an id that is already registered replaces that operation, unregisters its systems
-/// and returns its [`OperationInfo`]. An operation cannot run itself directly from its own run
-/// system, which returns [`OperationError::Recursive`]; queue the run through [`Commands`].
+/// Registering stores the operation's [`OperationInfo`] in the [`Operations`] resource and its
+/// systems in the world. Unregistering or replacing an operation removes its systems again.
+///
+/// An operation cannot run itself directly from its own run system, which returns
+/// [`OperationError::Recursive`]. Queue the run through [`OperationsCommandsExt`] instead.
 pub trait OperationsWorldExt {
-    /// Registers `A`, returning the operation it replaced.
-    fn register_operation<A: Operation>(&mut self) -> Option<OperationInfo>;
+    /// Registers `O`, or returns an error and registers nothing if its id is taken.
+    fn register_operation<O: Operation>(&mut self) -> Result<(), DuplicateOperationError>;
 
-    /// Registers the operation described by `registration`, returning the operation it replaced.
+    /// Registers the operation described by `registration`, or returns an error and registers
+    /// nothing if its id is taken.
     fn register_operation_with(
+        &mut self,
+        registration: OperationRegistration,
+    ) -> Result<(), DuplicateOperationError>;
+
+    /// Registers `O`, replacing the operation registered under its id. Returns the info of the
+    /// replaced operation, or `None` if the id was free. The replacement keeps its place in
+    /// [`Operations::iter`].
+    fn replace_operation<O: Operation>(&mut self) -> Option<OperationInfo>;
+
+    /// Registers the operation described by `registration`, replacing the operation registered
+    /// under its id. See [`replace_operation`](Self::replace_operation).
+    fn replace_operation_with(
         &mut self,
         registration: OperationRegistration,
     ) -> Option<OperationInfo>;
 
-    /// Removes the operation registered under `id` and unregisters its systems. Returns whether
-    /// it was registered.
-    fn unregister_operation(&mut self, id: &str) -> bool;
+    /// Removes the operation registered under `id`, unregisters its systems and returns its info.
+    /// Returns [`OperationError::Unknown`] if nothing is registered under `id`.
+    fn unregister_operation(&mut self, id: &str) -> Result<OperationInfo, OperationError>;
 
-    /// Runs `A` with no arguments. See [`run_operation_by_id_with`](Self::run_operation_by_id_with).
-    fn run_operation<A: Operation>(&mut self) -> Result<OperationResult, OperationError>;
+    /// Runs `O` with no arguments. See [`run_operation_by_id_with`](Self::run_operation_by_id_with).
+    fn run_operation<O: Operation>(&mut self) -> Result<OperationOutcome, OperationError>;
 
-    /// Runs `A` with `args`. See [`run_operation_by_id_with`](Self::run_operation_by_id_with).
-    fn run_operation_with<A: Operation>(
+    /// Runs `O` with `args`. See [`run_operation_by_id_with`](Self::run_operation_by_id_with).
+    fn run_operation_with<O: Operation>(
         &mut self,
         args: OperationArgs,
-    ) -> Result<OperationResult, OperationError>;
+    ) -> Result<OperationOutcome, OperationError>;
 
     /// Runs the operation registered under `id` with no arguments.
     /// See [`run_operation_by_id_with`](Self::run_operation_by_id_with).
-    fn run_operation_by_id(&mut self, id: &str) -> Result<OperationResult, OperationError>;
+    fn run_operation_by_id(&mut self, id: &str) -> Result<OperationOutcome, OperationError>;
 
-    /// Runs the operation registered under `id` with `args`, then triggers [`OperationRan`]. It
-    /// does not run when `args` do not match its parameters or it is unavailable.
+    /// Runs the operation registered under `id` with `args`, applies the commands it queued, then
+    /// triggers [`OperationRan`]. It does not run when `args` do not match its parameters or it
+    /// is unavailable.
     fn run_operation_by_id_with(
         &mut self,
         id: &str,
         args: OperationArgs,
-    ) -> Result<OperationResult, OperationError>;
+    ) -> Result<OperationOutcome, OperationError>;
 
     /// Returns whether the operation registered under `id` can run right now with no arguments.
     /// See [`is_operation_available_with`](Self::is_operation_available_with).
@@ -228,7 +303,7 @@ pub trait OperationsWorldExt {
     ) -> Result<bool, OperationError>;
 
     /// Returns why the operation registered under `id` cannot run right now with `args`, or `None`
-    /// when it can or gives no reason.
+    /// when it can or gives no reason. Runs its [`ReasonSystem`] only while it is unavailable.
     fn operation_unavailable_reason(
         &mut self,
         id: &str,
@@ -237,42 +312,60 @@ pub trait OperationsWorldExt {
 }
 
 impl OperationsWorldExt for World {
-    fn register_operation<A: Operation>(&mut self) -> Option<OperationInfo> {
-        register(self, OperationRegistration::of::<A>()).map(|(info, _)| info)
+    fn register_operation<O: Operation>(&mut self) -> Result<(), DuplicateOperationError> {
+        self.register_operation_with(OperationRegistration::of::<O>())
     }
 
     fn register_operation_with(
         &mut self,
         registration: OperationRegistration,
-    ) -> Option<OperationInfo> {
-        register(self, registration).map(|(info, _)| info)
+    ) -> Result<(), DuplicateOperationError> {
+        let taken = self
+            .get_resource::<Operations>()
+            .is_some_and(|operations| operations.contains(registration.info.id()));
+        if taken {
+            return Err(DuplicateOperationError {
+                id: registration.info.id,
+            });
+        }
+        let entry = register_systems(self, registration);
+        self.get_resource_or_init::<Operations>().insert(entry);
+        Ok(())
     }
 
-    fn unregister_operation(&mut self, id: &str) -> bool {
+    fn replace_operation<O: Operation>(&mut self) -> Option<OperationInfo> {
+        self.replace_operation_with(OperationRegistration::of::<O>())
+    }
+
+    fn replace_operation_with(
+        &mut self,
+        registration: OperationRegistration,
+    ) -> Option<OperationInfo> {
+        let entry = register_systems(self, registration);
+        let replaced = self.get_resource_or_init::<Operations>().insert(entry)?;
+        Some(unregister_systems(self, replaced))
+    }
+
+    fn unregister_operation(&mut self, id: &str) -> Result<OperationInfo, OperationError> {
         let removed = self
             .get_resource_mut::<Operations>()
-            .and_then(|mut operations| operations.remove(id));
-        match removed {
-            Some(entry) => {
-                free_systems(self, entry);
-                true
-            }
-            None => false,
-        }
+            .and_then(|mut operations| operations.remove(id))
+            .ok_or_else(|| OperationError::Unknown(Cow::Owned(id.into())))?;
+        Ok(unregister_systems(self, removed))
     }
 
-    fn run_operation<A: Operation>(&mut self) -> Result<OperationResult, OperationError> {
-        self.run_operation_by_id_with(A::ID, OperationArgs::new())
+    fn run_operation<O: Operation>(&mut self) -> Result<OperationOutcome, OperationError> {
+        self.run_operation_by_id_with(O::ID, OperationArgs::new())
     }
 
-    fn run_operation_with<A: Operation>(
+    fn run_operation_with<O: Operation>(
         &mut self,
         args: OperationArgs,
-    ) -> Result<OperationResult, OperationError> {
-        self.run_operation_by_id_with(A::ID, args)
+    ) -> Result<OperationOutcome, OperationError> {
+        self.run_operation_by_id_with(O::ID, args)
     }
 
-    fn run_operation_by_id(&mut self, id: &str) -> Result<OperationResult, OperationError> {
+    fn run_operation_by_id(&mut self, id: &str) -> Result<OperationOutcome, OperationError> {
         self.run_operation_by_id_with(id, OperationArgs::new())
     }
 
@@ -280,7 +373,7 @@ impl OperationsWorldExt for World {
         &mut self,
         id: &str,
         mut args: OperationArgs,
-    ) -> Result<OperationResult, OperationError> {
+    ) -> Result<OperationOutcome, OperationError> {
         let Checked {
             id,
             run,
@@ -291,26 +384,23 @@ impl OperationsWorldExt for World {
         if !check_available(self, || id.clone(), available, &args)? {
             return Err(OperationError::Unavailable(id));
         }
-        running.fetch_add(1, Ordering::Relaxed);
-        let guard = Running(running);
-        let result = self.run_system_with(run, &args);
-        let depth = guard.0.load(Ordering::Relaxed);
+        let Some(guard) = RunningGuard::set(running) else {
+            return Err(OperationError::Recursive(id));
+        };
+        let outcome = self.run_system_with(run, &args);
         drop(guard);
-        let result = match result {
-            Ok(result) => result,
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
             Err(RegisteredSystemError::Skipped(source)) => {
                 return Err(OperationError::Skipped { id, source });
-            }
-            Err(RegisteredSystemError::SystemMissing(_)) if depth > 1 => {
-                return Err(OperationError::Recursive(id));
             }
             Err(RegisteredSystemError::SystemMissing(_)) => {
                 return Err(OperationError::Poisoned(id));
             }
             Err(source) => return Err(OperationError::Run { id, source }),
         };
-        self.trigger(OperationRan { id, args, result });
-        Ok(result)
+        self.trigger(OperationRan { id, args, outcome });
+        Ok(outcome)
     }
 
     fn is_operation_available(&mut self, id: &str) -> Result<bool, OperationError> {
@@ -349,54 +439,52 @@ impl OperationsWorldExt for World {
     }
 }
 
-struct Running(Arc<AtomicUsize>);
+/// Marks an operation as running for as long as it lives.
+///
+/// Created right before an operation's run system runs and dropped right after, including when
+/// the run system panics and unwinds. See [`OperationEntry::running`] for what the flag is for.
+struct RunningGuard(Arc<AtomicBool>);
 
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+impl RunningGuard {
+    /// Sets `running` and returns a guard that clears it on drop, or returns `None` if `running`
+    /// was already set, which means the operation is being run from inside its own run system.
+    fn set(running: Arc<AtomicBool>) -> Option<Self> {
+        if running.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        Some(Self(running))
     }
 }
 
-fn register(
-    world: &mut World,
-    registration: OperationRegistration,
-) -> Option<(OperationInfo, bool)> {
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Adds the systems of `registration` to `world` and returns the entry that refers to them.
+fn register_systems(world: &mut World, registration: OperationRegistration) -> OperationEntry {
     let OperationRegistration {
         info,
-        source,
         run,
         availability,
         reason,
     } = registration;
-    let run = world.register_boxed_system(run);
-    let available = availability.map(|system| world.register_boxed_system(system));
-    let reason = reason.map(|system| world.register_boxed_system(system));
-    let replaced = world
-        .get_resource_or_init::<Operations>()
-        .insert(OperationEntry {
-            info,
-            source,
-            run,
-            available,
-            reason,
-            running: Arc::new(AtomicUsize::new(0)),
-        })?;
-    let same = source.is_some() && replaced.source == source;
-    let info = replaced.info.clone();
-    free_systems(world, replaced);
-    Some((info, same))
-}
-
-fn register_and_warn(world: &mut World, registration: OperationRegistration) {
-    if let Some((replaced, false)) = register(world, registration) {
-        warn!(
-            "operation `{}` replaces an operation registered earlier under the same id",
-            replaced.id()
-        );
+    let run = world.register_boxed_system(run.0);
+    let available =
+        availability.map(|system| world.register_boxed_system(system.0 as BoxedSystem<_, _>));
+    let reason = reason.map(|system| world.register_boxed_system(system.0 as BoxedSystem<_, _>));
+    OperationEntry {
+        info,
+        run,
+        available,
+        reason,
+        running: Arc::new(AtomicBool::new(false)),
     }
 }
 
-fn free_systems(world: &mut World, entry: OperationEntry) {
+/// Removes the systems of `entry` from `world` and returns its info.
+fn unregister_systems(world: &mut World, entry: OperationEntry) -> OperationInfo {
     world.unregister_system(entry.run).ok();
     if let Some(available) = entry.available {
         world.unregister_system(available).ok();
@@ -404,6 +492,7 @@ fn free_systems(world: &mut World, entry: OperationEntry) {
     if let Some(reason) = entry.reason {
         world.unregister_system(reason).ok();
     }
+    entry.info
 }
 
 fn lookup<'w>(world: &'w World, id: &str) -> Result<&'w OperationEntry, OperationError> {
@@ -413,17 +502,19 @@ fn lookup<'w>(world: &'w World, id: &str) -> Result<&'w OperationEntry, Operatio
         .ok_or_else(|| OperationError::Unknown(Cow::Owned(id.into())))
 }
 
+/// What a run needs from an [`OperationEntry`], copied out so the world can be borrowed mutably.
 struct Checked {
     id: Cow<'static, str>,
-    run: SystemId<Input, OperationResult>,
-    available: Option<SystemId<Input, bool>>,
-    reason: Option<SystemId<Input, Option<String>>>,
-    running: Arc<AtomicUsize>,
+    run: SystemId<OperationInput, OperationOutcome>,
+    available: Option<SystemId<OperationInput, bool>>,
+    reason: Option<SystemId<OperationInput, Option<String>>>,
+    running: Arc<AtomicBool>,
 }
 
+/// Looks up the operation registered under `id` and checks `args` against its parameters.
 fn checked(world: &World, id: &str, args: &mut OperationArgs) -> Result<Checked, OperationError> {
     let entry = lookup(world, id)?;
-    let id = entry.info.id_cow().clone();
+    let id = entry.info.id.clone();
     if let Err((name, problem)) = args.check(entry.info.parameters()) {
         return Err(OperationError::Argument { id, name, problem });
     }
@@ -436,6 +527,8 @@ fn checked(world: &World, id: &str, args: &mut OperationArgs) -> Result<Checked,
     })
 }
 
+/// Returns a copy of `args` checked against the parameters of the operation registered under
+/// `id`.
 #[cfg(feature = "ui")]
 pub(crate) fn checked_args(
     world: &World,
@@ -447,6 +540,8 @@ pub(crate) fn checked_args(
     Ok(args)
 }
 
+/// Returns whether the operation registered under `id` can run with `args`, which were already
+/// checked. An unknown id or a failing availability system counts as unavailable.
 #[cfg(feature = "ui")]
 pub(crate) fn available_with_checked(world: &mut World, id: &str, args: &OperationArgs) -> bool {
     let Ok(available) = lookup(world, id).map(|entry| entry.available) else {
@@ -455,6 +550,8 @@ pub(crate) fn available_with_checked(world: &mut World, id: &str, args: &Operati
     check_available(world, || Cow::Owned(id.into()), available, args).unwrap_or(false)
 }
 
+/// Returns the reason the operation registered under `id` gives for `args`, which were already
+/// checked, without running its availability system again.
 #[cfg(feature = "ui")]
 pub(crate) fn reason_with_checked(
     world: &mut World,
@@ -465,10 +562,11 @@ pub(crate) fn reason_with_checked(
     world.run_system_with(reason, args).ok().flatten()
 }
 
+/// Runs the availability system, if any. A skipped system counts as unavailable.
 fn check_available(
     world: &mut World,
     id: impl FnOnce() -> Cow<'static, str>,
-    available: Option<SystemId<Input, bool>>,
+    available: Option<SystemId<OperationInput, bool>>,
     args: &OperationArgs,
 ) -> Result<bool, OperationError> {
     let Some(available) = available else {
@@ -483,13 +581,15 @@ fn check_available(
 
 /// Queues operations to run from [`Commands`], which is how a run system chains other operations.
 ///
-/// An operation that cannot run is logged, and only a failing system reaches the error handler.
+/// The queued run goes through [`OperationsWorldExt::run_operation_by_id_with`]. An unavailable
+/// operation is skipped and logged at debug level. An unknown id, rejected arguments or a skipped
+/// run system are logged as warnings. Any other [`OperationError`] goes to the error handler.
 pub trait OperationsCommandsExt {
-    /// Queues `A` to run with no arguments.
-    fn run_operation<A: Operation>(&mut self);
+    /// Queues `O` to run with no arguments.
+    fn run_operation<O: Operation>(&mut self);
 
-    /// Queues `A` to run with `args`.
-    fn run_operation_with<A: Operation>(&mut self, args: OperationArgs);
+    /// Queues `O` to run with `args`.
+    fn run_operation_with<O: Operation>(&mut self, args: OperationArgs);
 
     /// Queues the operation registered under `id` to run with no arguments.
     fn run_operation_by_id(&mut self, id: impl Into<Cow<'static, str>>);
@@ -499,12 +599,12 @@ pub trait OperationsCommandsExt {
 }
 
 impl OperationsCommandsExt for Commands<'_, '_> {
-    fn run_operation<A: Operation>(&mut self) {
-        self.run_operation_by_id_with(A::ID, OperationArgs::new());
+    fn run_operation<O: Operation>(&mut self) {
+        self.run_operation_by_id_with(O::ID, OperationArgs::new());
     }
 
-    fn run_operation_with<A: Operation>(&mut self, args: OperationArgs) {
-        self.run_operation_by_id_with(A::ID, args);
+    fn run_operation_with<O: Operation>(&mut self, args: OperationArgs) {
+        self.run_operation_by_id_with(O::ID, args);
     }
 
     fn run_operation_by_id(&mut self, id: impl Into<Cow<'static, str>>) {

@@ -6,31 +6,39 @@ pull_requests: [26838, 26839]
 
 The new `bevy_operations` crate is a layer tools register their commands with, so buttons, menus and extensions can run them by id.
 Each operation has an id, a label, a description, declared parameters and an availability check with a reason for when it cannot run.
-Operations are one-shot systems looked up by id. They are registered on the `App` and run by type or by id from a `World` or from `Commands`, and each run triggers `OperationRan` with the id and the arguments.
-Operations sit above input. Key bindings are out of scope for this crate and are expected to come from Bevy's input handling, running an operation by its id.
+An operation is a set of one-shot systems. Registering it on the `App` adds them to the `World`, and it runs by type or by id from a `World` or from `Commands`. Each run triggers `OperationRan` with the id, the arguments and the outcome.
+Arguments are reflected values, so any type that implements `Reflect` can be passed, and they are checked against the declared parameter types before the operation runs.
 
 ```rust
-struct ResetCamera;
+struct MoveCamera;
 
-impl Operation for ResetCamera {
-    const ID: &'static str = "view.camera.reset";
-    const LABEL: &'static str = "Reset Camera";
-    const DESCRIPTION: &'static str = "Moves the camera back to its starting view";
+impl Operation for MoveCamera {
+    const ID: &'static str = "view.camera.move";
+    const LABEL: &'static str = "Move Camera";
+    const DESCRIPTION: &'static str = "Moves the camera to look at a point from a position";
+    const PARAMETERS: &'static [OperationParam] = &[
+        OperationParam::new::<Vec3>("position", "Where the camera goes").required(),
+        OperationParam::new::<Vec3>("target", "The point it looks at"),
+    ];
 
     fn run() -> OperationSystem {
-        operation_system(
-            |_: InRef<OperationArgs>, mut camera: Single<&mut Transform, With<Camera>>| {
-                **camera = Transform::from_xyz(0.0, 4.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y);
-                OperationResult::Finished
+        OperationSystem::new(
+            |InRef(args): InRef<OperationArgs>, mut camera: Single<&mut Transform, With<Camera>>| {
+                let target = args.get::<Vec3>("target").copied().unwrap_or(Vec3::ZERO);
+                **camera = Transform::from_translation(*args.required::<Vec3>("position"))
+                    .looking_at(target, Vec3::Y);
+                OperationOutcome::Finished
             },
         )
     }
 }
 
 app.add_plugins(OperationsPlugin)
-    .register_operation::<ResetCamera>();
+    .register_operation::<MoveCamera>();
 
-commands.run_operation_by_id("view.camera.reset");
+commands.run_operation_with::<MoveCamera>(
+    OperationArgs::new().with("position", Vec3::new(0.0, 4.0, 8.0)),
+);
 ```
 
 With `bevy_ui_widgets` enabled, a `RunOperation` component binds a button or menu item to an operation.
