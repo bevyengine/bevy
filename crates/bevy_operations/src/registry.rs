@@ -1,4 +1,4 @@
-use alloc::{borrow::Cow, string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String};
 use core::any::TypeId;
 
 use bevy_ecs::{
@@ -6,26 +6,30 @@ use bevy_ecs::{
     system::{InRef, SystemId},
 };
 use bevy_platform::{
-    collections::HashMap,
+    hash::FixedHasher,
     sync::{atomic::AtomicUsize, Arc},
 };
+use indexmap::IndexMap;
 
 use crate::{Operation, OperationArgs, OperationOutcome, OperationParam};
 
-/// The registered operations, in registration order.
+/// The registered operations, looked up by id and listed in registration order.
 ///
 /// Add operations with [`register_operation`](crate::OperationsAppExt::register_operation)
 /// or [`register_operation_with`](crate::OperationsAppExt::register_operation_with).
+///
+/// Entries are kept in an [`IndexMap`] so that menus, command lists and other listings built from
+/// [`iter`](Self::iter) show operations in the order they were registered, while lookup by id
+/// stays a hash lookup. It uses [`FixedHasher`], as the other `IndexMap`s in Bevy do.
 #[derive(Resource, Default)]
 pub struct Operations {
-    entries: Vec<OperationEntry>,
-    index: HashMap<Cow<'static, str>, usize>,
+    entries: IndexMap<Cow<'static, str>, OperationEntry, FixedHasher>,
 }
 
 /// The descriptive part of a registered operation, for menus and listings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationInfo {
-    id: Cow<'static, str>,
+    pub(crate) id: Cow<'static, str>,
     label: Cow<'static, str>,
     description: Cow<'static, str>,
     parameters: Cow<'static, [OperationParam]>,
@@ -83,10 +87,6 @@ impl OperationInfo {
     pub fn parameters(&self) -> &[OperationParam] {
         &self.parameters
     }
-
-    pub(crate) fn id_cow(&self) -> &Cow<'static, str> {
-        &self.id
-    }
 }
 
 pub(crate) type Input = InRef<'static, OperationArgs>;
@@ -108,12 +108,12 @@ impl Operations {
 
     /// Returns true if an operation is registered under `id`.
     pub fn contains(&self, id: &str) -> bool {
-        self.index.contains_key(id)
+        self.entries.contains_key(id)
     }
 
     /// Iterates over the registered operations in registration order.
     pub fn iter(&self) -> impl Iterator<Item = &OperationInfo> {
-        self.entries.iter().map(|entry| &entry.info)
+        self.entries.values().map(|entry| &entry.info)
     }
 
     /// The number of registered operations.
@@ -127,29 +127,14 @@ impl Operations {
     }
 
     pub(crate) fn entry(&self, id: &str) -> Option<&OperationEntry> {
-        self.index.get(id).map(|&index| &self.entries[index])
+        self.entries.get(id)
     }
 
     pub(crate) fn insert(&mut self, entry: OperationEntry) -> Option<OperationEntry> {
-        match self.index.get(entry.info.id()) {
-            Some(&index) => Some(core::mem::replace(&mut self.entries[index], entry)),
-            None => {
-                self.index
-                    .insert(entry.info.id_cow().clone(), self.entries.len());
-                self.entries.push(entry);
-                None
-            }
-        }
+        self.entries.insert(entry.info.id.clone(), entry)
     }
 
     pub(crate) fn remove(&mut self, id: &str) -> Option<OperationEntry> {
-        let index = self.index.remove(id)?;
-        let entry = self.entries.remove(index);
-        for (position, moved) in self.entries.iter().enumerate().skip(index) {
-            if let Some(slot) = self.index.get_mut(moved.info.id()) {
-                *slot = position;
-            }
-        }
-        Some(entry)
+        self.entries.shift_remove(id)
     }
 }

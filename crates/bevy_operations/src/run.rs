@@ -423,7 +423,7 @@ struct Checked {
 
 fn checked(world: &World, id: &str, args: &mut OperationArgs) -> Result<Checked, OperationError> {
     let entry = lookup(world, id)?;
-    let id = entry.info.id_cow().clone();
+    let id = entry.info.id.clone();
     if let Err((name, problem)) = args.check(entry.info.parameters()) {
         return Err(OperationError::Argument { id, name, problem });
     }
