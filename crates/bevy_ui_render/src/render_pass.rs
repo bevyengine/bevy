@@ -194,6 +194,9 @@ impl<P: PhaseItem> RenderCommand<P> for DrawUiNode {
         let Some(batch) = batch else {
             return RenderCommandResult::Skip;
         };
+        if batch.texture_changes.is_empty() {
+            return RenderCommandResult::Skip;
+        }
         let ui_meta = ui_meta.into_inner();
         let Some(vertices) = ui_meta.vertices.buffer() else {
             return RenderCommandResult::Failure("missing vertices to draw ui");
