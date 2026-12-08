@@ -609,7 +609,7 @@ pub(super) fn prepare_atmosphere_bind_groups(
             &ViewDepthStencilTexture,
             &Msaa,
         ),
-        (With<Camera3d>, With<ExtractedAtmosphere>),
+        (With<Camera3d>, With<ExtractedView>),
     >,
     render_device: Res<RenderDevice>,
     layouts: Res<AtmosphereBindGroupLayouts>,
