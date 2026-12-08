@@ -18,7 +18,7 @@ use bevy_input_focus::{
     FocusCause, FocusedInput, InputFocus, InputFocusVisible,
 };
 use bevy_log::warn;
-use bevy_picking::events::PointerPress;
+use bevy_picking::events::{PointerClick, PointerPress};
 use bevy_reflect::Reflect;
 use bevy_time::DelayedCommandsExt;
 
@@ -46,7 +46,7 @@ fn set_modal_dialog_tab_group_modal(
     }
 }
 
-fn modal_dialog_barrier_on_click(
+fn modal_dialog_barrier_on_pointer_press(
     mut ev: On<PointerPress>,
     q_barrier: Query<(), With<ModalDialogBarrier>>,
     q_dialog: Query<(), With<ModalDialog>>,
@@ -58,6 +58,20 @@ fn modal_dialog_barrier_on_click(
         commands.trigger(RequestClose {
             source: ev.event_target(),
         });
+    } else if q_dialog.contains(ev.event_target()) {
+        // Clicking on the dialog body does NOT close it - stop propagation.
+        ev.propagate(false);
+    }
+}
+
+fn modal_dialog_barrier_on_pointer_click(
+    mut ev: On<PointerClick>,
+    q_barrier: Query<(), With<ModalDialogBarrier>>,
+    q_dialog: Query<(), With<ModalDialog>>,
+) {
+    if q_barrier.contains(ev.event_target()) {
+        // Clicking outside the dialog closes it.
+        ev.propagate(false);
     } else if q_dialog.contains(ev.event_target()) {
         // Clicking on the dialog body does NOT close it - stop propagation.
         ev.propagate(false);
@@ -135,7 +149,8 @@ impl Plugin for ModalDialogPlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(set_modal_dialog_tab_group_modal)
             .add_observer(modal_dialog_barrier_on_spawn)
-            .add_observer(modal_dialog_barrier_on_click)
+            .add_observer(modal_dialog_barrier_on_pointer_press)
+            .add_observer(modal_dialog_barrier_on_pointer_click)
             .add_observer(modal_dialog_barrier_on_keypress);
     }
 }
