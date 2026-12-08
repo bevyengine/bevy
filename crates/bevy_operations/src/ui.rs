@@ -8,7 +8,7 @@ use core::{
 
 use bevy_app::{App, MainScheduleOrder, PostUpdate};
 use bevy_ecs::{
-    change_detection::{DetectChanges, Ref, Tick},
+    change_detection::{DetectChanges, Tick},
     component::Component,
     entity::Entity,
     lifecycle::{Insert, Remove},
@@ -44,7 +44,8 @@ use crate::{
 ///
 /// While the operation cannot run with [`args`](Self::args), the binding adds
 /// [`InteractionDisabled`] and an [`OperationUnavailableReason`]. It removes only an
-/// [`InteractionDisabled`] it added and nobody inserted again since, so the app's own stays.
+/// [`InteractionDisabled`] it added and nobody inserted again since, so the app's own stays,
+/// including one the app inserts in the same command flush as the binding.
 #[derive(Component, Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct RunOperation {
@@ -110,15 +111,10 @@ pub struct SyncOperationBindings;
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RunOperationSystems;
 
+/// Present while the [`InteractionDisabled`] on a bound widget is the one the binding inserted.
+/// Any later insert of [`InteractionDisabled`] removes it, see [`release_disabled_on_insert`].
 #[derive(Component)]
-struct DisabledByOperation(Tick);
-
-fn owns_disabled(
-    marker: Option<&DisabledByOperation>,
-    disabled: Option<&Ref<InteractionDisabled>>,
-) -> bool {
-    matches!((marker, disabled), (Some(marker), Some(disabled)) if disabled.last_changed() == marker.0)
-}
+struct DisabledByOperation;
 
 pub(crate) fn build(app: &mut App) {
     app.init_schedule(SyncOperationBindings);
@@ -128,6 +124,7 @@ pub(crate) fn build(app: &mut App) {
     app.add_observer(run_on_activate)
         .add_observer(run_on_menu_check)
         .add_observer(disable_on_bind)
+        .add_observer(release_disabled_on_insert)
         .add_observer(clear_on_unbind)
         .add_systems(
             SyncOperationBindings,
@@ -153,13 +150,22 @@ fn run_on_menu_check(
     }
 }
 
+/// Inserts [`InteractionDisabled`] and then the marker. The insert applies the removal its own
+/// observer queues before the marker exists, so only a later insert removes the marker.
 fn disable(entity: &mut EntityWorldMut) {
     entity.insert(InteractionDisabled);
-    if let Some(tick) = entity
-        .get_ref::<InteractionDisabled>()
-        .map(|disabled| disabled.last_changed())
-    {
-        entity.insert(DisabledByOperation(tick));
+    entity.insert(DisabledByOperation);
+}
+
+fn release_disabled_on_insert(
+    insert: On<Insert<InteractionDisabled>>,
+    marked: Query<(), With<DisabledByOperation>>,
+    mut commands: Commands,
+) {
+    if marked.contains(insert.entity) {
+        commands
+            .entity(insert.entity)
+            .try_remove::<DisabledByOperation>();
     }
 }
 
@@ -183,23 +189,16 @@ fn disable_on_bind(insert: On<Insert<RunOperation>>, mut commands: Commands) {
 
 fn clear_on_unbind(
     remove: On<Remove<RunOperation>>,
-    bound: Query<(
-        Option<&DisabledByOperation>,
-        Option<Ref<InteractionDisabled>>,
-        Has<OperationUnavailableReason>,
-    )>,
+    bound: Query<(Has<DisabledByOperation>, Has<OperationUnavailableReason>)>,
     mut commands: Commands,
 ) {
     let entity = remove.entity;
-    let Ok((marker, disabled, reason)) = bound.get(entity) else {
+    let Ok((marked, reason)) = bound.get(entity) else {
         return;
     };
     let mut entity = commands.entity(entity);
-    if owns_disabled(marker, disabled.as_ref()) {
-        entity.try_remove::<InteractionDisabled>();
-    }
-    if marker.is_some() {
-        entity.try_remove::<DisabledByOperation>();
+    if marked {
+        entity.try_remove::<(InteractionDisabled, DisabledByOperation)>();
     }
     if reason {
         entity.try_remove::<OperationUnavailableReason>();
@@ -286,7 +285,6 @@ struct Binding {
     hash: u64,
     index: usize,
     disabled: bool,
-    owned: bool,
     marked: bool,
 }
 
@@ -301,8 +299,8 @@ struct SyncState {
 type BindingData = (
     Entity,
     &'static RunOperation,
-    Option<Ref<'static, InteractionDisabled>>,
-    Option<&'static DisabledByOperation>,
+    Has<InteractionDisabled>,
+    Has<DisabledByOperation>,
 );
 
 fn pair_hash(id: &str, args: &OperationArgs) -> u64 {
@@ -339,7 +337,7 @@ fn sync_operation_bindings(
     }
 
     state.bindings.clear();
-    for (entity, binding, disabled, marker) in bindings.iter(world) {
+    for (entity, binding, disabled, marked) in bindings.iter(world) {
         let hash = pair_hash(&binding.id, &binding.args);
         let pairs = state.pairs.entry(hash).or_default();
         let index = match pairs
@@ -366,9 +364,8 @@ fn sync_operation_bindings(
             entity,
             hash,
             index,
-            disabled: disabled.is_some(),
-            owned: owns_disabled(marker, disabled.as_ref()),
-            marked: marker.is_some(),
+            disabled,
+            marked,
         });
     }
 
@@ -384,15 +381,11 @@ fn sync_operation_bindings(
             continue;
         };
         if pair.available {
-            if binding.owned {
+            if binding.marked {
                 entity.remove::<(InteractionDisabled, DisabledByOperation)>();
-            } else if binding.marked {
-                entity.remove::<DisabledByOperation>();
             }
         } else if !binding.disabled {
             disable(&mut entity);
-        } else if binding.marked && !binding.owned {
-            entity.remove::<DisabledByOperation>();
         }
         if entity.get::<OperationUnavailableReason>() != pair.reason.as_ref() {
             match &pair.reason {

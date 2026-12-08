@@ -1499,6 +1499,29 @@ mod ui {
     }
 
     #[test]
+    fn disable_the_app_inserts_in_the_same_flush_as_the_binding_stays() {
+        let mut app = test_app();
+        app.insert_resource(Enabled(false));
+        let world = app.world_mut();
+        let widget = world.spawn_empty().id();
+        world
+            .commands()
+            .entity(widget)
+            .insert(RunOperation::new::<Greet>());
+        world.commands().queue(move |world: &mut World| {
+            world.flush();
+            world.entity_mut(widget).insert(InteractionDisabled);
+        });
+        world.flush();
+        app.update();
+        assert!(disabled(&app, widget));
+
+        app.insert_resource(Enabled(true));
+        app.update();
+        assert!(disabled(&app, widget));
+    }
+
+    #[test]
     fn removing_the_apps_disable_while_unavailable_leaves_the_binding_disabling() {
         let mut app = test_app();
         app.insert_resource(Enabled(false));
