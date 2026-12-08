@@ -136,8 +136,10 @@ pub fn extract_text(
     >,
     text_styles: Extract<
         Query<(
-            AnyOf<(&TextBackgroundColor, &Strikethrough, &Underline)>,
             &TextColor,
+            Option<&TextBackgroundColor>,
+            Option<&Strikethrough>,
+            Option<&Underline>,
             Option<&StrikethroughColor>,
             Option<&UnderlineColor>,
         )>,
@@ -346,8 +348,10 @@ pub fn extract_text(
                 continue;
             };
             let Ok((
-                (text_background_color, maybe_strikethrough, maybe_underline),
                 run_text_color,
+                text_background_color,
+                maybe_strikethrough,
+                maybe_underline,
                 maybe_strikethrough_color,
                 maybe_underline_color,
             )) = text_styles.get(section_entity)
@@ -410,7 +414,7 @@ pub fn extract_text(
             {
                 color = text_styles
                     .get(section_entity)
-                    .map(|(_, text_color, _, _)| LinearRgba::from(text_color.0))
+                    .map(|(text_color, ..)| LinearRgba::from(text_color.0))
                     .unwrap_or_default();
                 current_section_index = *section_index;
             }
