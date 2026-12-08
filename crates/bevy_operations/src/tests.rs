@@ -595,6 +595,65 @@ fn operation_running_itself_directly_gets_an_error() {
     ));
     app.world_mut().run_operation_by_id("test.again").unwrap();
     assert!(app.world().resource::<Nested>().0);
+    app.world_mut().remove_resource::<Nested>();
+    app.world_mut().run_operation_by_id("test.again").unwrap();
+    assert!(app.world().resource::<Nested>().0);
+}
+
+#[test]
+fn operation_queues_itself_through_commands_and_both_runs_happen() {
+    #[derive(Resource, Default)]
+    struct Runs(usize);
+
+    let mut app = test_app();
+    let failed = count_failures(&mut app);
+    app.init_resource::<Runs>()
+        .register_operation_with(OperationRegistration::new(
+            OperationInfo::new("test.twice", "Twice"),
+            |_: InRef<OperationArgs>, mut runs: ResMut<Runs>, mut commands: Commands| {
+                runs.0 += 1;
+                if runs.0 == 1 {
+                    commands.run_operation_by_id("test.twice");
+                }
+                OperationOutcome::Finished
+            },
+        ));
+    app.world_mut().run_operation_by_id("test.twice").unwrap();
+    assert_eq!(app.world().resource::<Runs>().0, 2);
+    assert!(!failed());
+    app.world_mut().run_operation_by_id("test.twice").unwrap();
+    assert_eq!(app.world().resource::<Runs>().0, 3);
+}
+
+#[test]
+fn observer_of_an_operation_command_can_run_the_operation_again() {
+    #[derive(Event)]
+    struct Again;
+
+    #[derive(Resource, Default)]
+    struct Runs(usize);
+
+    let mut app = test_app();
+    let failed = count_failures(&mut app);
+    app.init_resource::<Runs>()
+        .add_observer(|_: On<Again>, mut commands: Commands, runs: Res<Runs>| {
+            if runs.0 == 1 {
+                commands.run_operation_by_id("test.observed");
+            }
+        })
+        .register_operation_with(OperationRegistration::new(
+            OperationInfo::new("test.observed", "Observed"),
+            |_: InRef<OperationArgs>, mut runs: ResMut<Runs>, mut commands: Commands| {
+                runs.0 += 1;
+                commands.trigger(Again);
+                OperationOutcome::Finished
+            },
+        ));
+    app.world_mut()
+        .run_operation_by_id("test.observed")
+        .unwrap();
+    assert_eq!(app.world().resource::<Runs>().0, 2);
+    assert!(!failed());
 }
 
 #[test]
@@ -1012,6 +1071,8 @@ fn operation_that_panicked_reports_it_on_later_runs() {
         world.run_operation_by_id("test.panics"),
         Err(OperationError::Poisoned(id)) if id == "test.panics"
     ));
+    world.run_operation::<Greet>().unwrap();
+    assert_eq!(log(&app), ["hello world"]);
 }
 
 #[test]

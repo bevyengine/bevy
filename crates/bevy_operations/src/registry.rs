@@ -103,18 +103,27 @@ pub(crate) struct OperationEntry {
     pub(crate) reason: Option<SystemId<OperationInput, Option<String>>>,
     /// Whether the run system is running right now.
     ///
-    /// While a registered system runs, Bevy takes it out of the world, so running the same
-    /// operation again from inside its own run system finds its system missing. A run that
-    /// panicked leaves the system missing too. This flag tells the two apart: it is set for the
-    /// length of a run and cleared by a drop guard, which also clears it when the run unwinds.
-    /// A run that finds the flag already set returns
-    /// [`OperationError::Recursive`](crate::run::OperationError::Recursive) without trying, and a
-    /// run that finds its system missing with the flag clear returns
+    /// While a registered system runs, Bevy takes it out of the world and puts it back when the
+    /// system returns. Running the same operation directly from inside its own run system
+    /// therefore finds its system missing. A run that panicked leaves the system missing too,
+    /// for good. Both show up as the same error from Bevy, and this flag tells them apart: a run
+    /// that finds its system missing while the flag is set was started from inside the
+    /// operation's own run and returns
+    /// [`OperationError::Recursive`](crate::run::OperationError::Recursive), and one that finds
+    /// it missing with the flag clear returns
     /// [`OperationError::Poisoned`](crate::run::OperationError::Poisoned).
+    ///
+    /// Every run sets the flag with a drop guard that remembers the previous value and restores
+    /// it, also when the run unwinds from a panic. A run is always attempted, whatever the flag
+    /// says, because Bevy puts the system back before it applies the commands the system queued.
+    /// So a run of the operation queued through [`Commands`](bevy_ecs::system::Commands), or
+    /// started by an observer those commands trigger, happens while the flag is still set but
+    /// finds its system in place and runs. Restoring the previous value rather than clearing it
+    /// keeps the flag set for the outer run once that nested run ends.
     ///
     /// The flag sits behind an [`Arc`] because the run system can unregister or replace its own
     /// operation, which drops this entry while the run that set the flag is still going. The
-    /// guard holds its own handle, so it can always clear the flag. It is an [`AtomicBool`]
+    /// guard holds its own handle, so it can always restore the flag. It is an [`AtomicBool`]
     /// rather than a `Cell<bool>` only because [`Operations`] is a [`Resource`] and must be
     /// `Sync`. It is only ever touched by the code that holds `&mut World`, so there is never a
     /// concurrent access and relaxed ordering is enough.
