@@ -44,12 +44,19 @@ impl MessageRegistry {
     /// Registers a message type to be updated in a given [`World`]
     ///
     /// If no instance of the [`MessageRegistry`] exists in the world, this will add one - otherwise it will use
-    /// the existing instance.
+    /// the existing instance. Registering a type twice has no effect.
     pub fn register_message<T: Message>(world: &mut World) {
         // By initializing the resource here, we can be sure that it is present,
         // and receive the correct, up-to-date `ComponentId` even if it was previously removed.
         let component_id = world.init_resource::<Messages<T>>();
         let mut registry = world.get_resource_or_init::<Self>();
+        if registry
+            .message_updates
+            .iter()
+            .any(|e| e.messages_component == component_id)
+        {
+            return;
+        }
         registry.message_updates.push(RegisteredMessage {
             messages_component: component_id,
             previously_updated: false,
