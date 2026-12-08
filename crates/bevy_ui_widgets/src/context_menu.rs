@@ -224,7 +224,7 @@ fn context_menu_on_menu_event(
     };
     ev.propagate(false);
     match ev.action {
-        MenuAction::CloseAll | MenuAction::Close => {
+        MenuAction::CloseAll | MenuAction::CloseSubmenu => {
             commands.entity(popup).try_despawn();
         }
         MenuAction::FocusRoot => {
