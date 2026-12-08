@@ -90,6 +90,9 @@ impl OperationArgs {
     /// # Panics
     ///
     /// Panics if `name` is not set or is not a `T`. Use [`get`](Self::get) where that can happen.
+    /// A panic inside an operation's system leaves that operation unusable until it is replaced
+    /// with [`replace_operation`](crate::run::OperationsWorldExt::replace_operation), see
+    /// [`OperationError::Poisoned`](crate::run::OperationError::Poisoned).
     pub fn required<T: Reflect>(&self, name: &str) -> &T {
         match self.get(name) {
             Some(value) => value,

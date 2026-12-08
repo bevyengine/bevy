@@ -1131,6 +1131,67 @@ fn operation_that_panicked_reports_it_on_later_runs() {
 }
 
 #[test]
+fn operation_whose_availability_panicked_reports_it_until_replaced() {
+    let mut app = test_app();
+    app.register_operation_with(
+        OperationRegistration::new(
+            OperationInfo::new("test.check_panics", "Check Panics"),
+            |_: InRef<OperationArgs>| OperationOutcome::Finished,
+        )
+        .with_availability(|_: InRef<OperationArgs>| -> bool {
+            panic!("expected panic in a test")
+        }),
+    );
+    let world = app.world_mut();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        world.is_operation_available("test.check_panics").ok();
+    }));
+    assert!(unwound.is_err());
+    assert!(matches!(
+        world.run_operation_by_id("test.check_panics"),
+        Err(OperationError::Poisoned(id)) if id == "test.check_panics"
+    ));
+    assert!(matches!(
+        world.is_operation_available("test.check_panics"),
+        Err(OperationError::Poisoned(_))
+    ));
+    world.replace_operation_with(OperationRegistration::new(
+        OperationInfo::new("test.check_panics", "Check Panics"),
+        |_: InRef<OperationArgs>| OperationOutcome::Finished,
+    ));
+    assert_eq!(
+        world.run_operation_by_id("test.check_panics").unwrap(),
+        OperationOutcome::Finished
+    );
+}
+
+#[test]
+fn operation_whose_reason_panicked_reports_it() {
+    let mut app = test_app();
+    app.register_operation_with(
+        OperationRegistration::new(
+            OperationInfo::new("test.reason_panics", "Reason Panics"),
+            |_: InRef<OperationArgs>| OperationOutcome::Finished,
+        )
+        .with_availability(|_: InRef<OperationArgs>| false)
+        .with_reason(|_: InRef<OperationArgs>| -> Option<String> {
+            panic!("expected panic in a test")
+        }),
+    );
+    let world = app.world_mut();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        world
+            .operation_unavailable_reason("test.reason_panics", OperationArgs::new())
+            .ok();
+    }));
+    assert!(unwound.is_err());
+    assert!(matches!(
+        world.operation_unavailable_reason("test.reason_panics", OperationArgs::new()),
+        Err(OperationError::Poisoned(id)) if id == "test.reason_panics"
+    ));
+}
+
+#[test]
 fn operation_without_availability_or_reason_registers_no_system_for_them() {
     let app = test_app();
     let operations = app.world().resource::<Operations>();

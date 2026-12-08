@@ -70,10 +70,11 @@ pub enum OperationError {
     /// queued run is applied once the run system has returned, and then it runs.
     #[error("operation `{0}` is already running; queue the run through `Commands` to chain it")]
     Recursive(Cow<'static, str>),
-    /// An earlier run of the operation panicked, and its run system was lost with it, as happens
-    /// to any registered system that panics. Register the operation again with
-    /// [`replace_operation`](OperationsWorldExt::replace_operation) to run it again.
-    #[error("operation `{0}` cannot run after an earlier run panicked")]
+    /// One of the operation's systems, its run, availability or reason system, panicked earlier
+    /// and was lost with it, as happens to any registered system that panics. Every later call
+    /// that needs the lost system returns this until the operation is registered again with
+    /// [`replace_operation`](OperationsWorldExt::replace_operation).
+    #[error("operation `{0}` cannot be used after one of its systems panicked")]
     Poisoned(Cow<'static, str>),
     /// The availability system failed.
     #[error("checking availability of operation `{id}` failed: {source}")]
@@ -436,6 +437,9 @@ impl OperationsWorldExt for World {
         match self.run_system_with(reason, &args) {
             Ok(reason) => Ok(reason),
             Err(RegisteredSystemError::Skipped(_)) => Ok(None),
+            Err(RegisteredSystemError::SystemMissing(_)) => {
+                Err(OperationError::Poisoned(checked.id))
+            }
             Err(source) => Err(OperationError::Reason {
                 id: checked.id,
                 source,
@@ -549,6 +553,7 @@ fn check_available(
     match world.run_system_with(available, args) {
         Ok(available) => Ok(available),
         Err(RegisteredSystemError::Skipped(_)) => Ok(false),
+        Err(RegisteredSystemError::SystemMissing(_)) => Err(OperationError::Poisoned(id())),
         Err(source) => Err(OperationError::Availability { id: id(), source }),
     }
 }
