@@ -15,7 +15,7 @@ use bevy::{
         theme::{ThemeBackgroundColor, UiTheme},
         tokens, FeathersPlugins,
     },
-    operations::{prelude::*, Operations},
+    operations::prelude::*,
     prelude::*,
 };
 
@@ -36,9 +36,9 @@ impl Operation for Add {
     const DESCRIPTION: &'static str = "Raises the count by one";
 
     fn run() -> OperationSystem {
-        operation_system(|_: InRef<OperationArgs>, mut count: ResMut<Count>| {
+        OperationSystem::new(|_: InRef<OperationArgs>, mut count: ResMut<Count>| {
             count.0 += 1;
-            OperationResult::Finished
+            OperationOutcome::Finished
         })
     }
 }
@@ -50,27 +50,27 @@ impl Operation for Take {
     const LABEL: &'static str = "Take";
     const DESCRIPTION: &'static str = "Lowers the count";
     const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new("amount", OperationValueKind::Int, "How much to take").required()];
+        &[OperationParam::new::<i64>("amount", "How much to take").required()];
 
     fn run() -> OperationSystem {
-        operation_system(
+        OperationSystem::new(
             |InRef(args): InRef<OperationArgs>, mut count: ResMut<Count>| {
                 count.0 -= args.required::<i64>("amount");
-                OperationResult::Finished
+                OperationOutcome::Finished
             },
         )
     }
 
     fn availability() -> Option<AvailabilitySystem> {
-        Some(availability_system(
+        Some(AvailabilitySystem::new(
             |InRef(args): InRef<OperationArgs>, count: Res<Count>| {
-                count.0 >= args.required::<i64>("amount")
+                count.0 >= *args.required::<i64>("amount")
             },
         ))
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
-        Some(reason_system(|InRef(args): InRef<OperationArgs>| {
+        Some(ReasonSystem::new(|InRef(args): InRef<OperationArgs>| {
             let amount = args.required::<i64>("amount");
             Some(format!("Needs a count of at least {amount}"))
         }))
@@ -85,20 +85,20 @@ impl Operation for Reset {
     const DESCRIPTION: &'static str = "Sets the count back to zero";
 
     fn run() -> OperationSystem {
-        operation_system(|_: InRef<OperationArgs>, mut count: ResMut<Count>| {
+        OperationSystem::new(|_: InRef<OperationArgs>, mut count: ResMut<Count>| {
             count.0 = 0;
-            OperationResult::Finished
+            OperationOutcome::Finished
         })
     }
 
     fn availability() -> Option<AvailabilitySystem> {
-        Some(availability_system(
+        Some(AvailabilitySystem::new(
             |_: InRef<OperationArgs>, count: Res<Count>| count.0 > 0,
         ))
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
-        Some(reason_system(|_: InRef<OperationArgs>| {
+        Some(ReasonSystem::new(|_: InRef<OperationArgs>| {
             Some("The count is already zero".into())
         }))
     }

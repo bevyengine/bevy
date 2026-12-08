@@ -1107,7 +1107,7 @@ mod ui {
     use bevy_ui_widgets::{Activate, MenuItemCheckbox, ValueChange};
 
     use super::*;
-    use crate::OperationUnavailableReason;
+    use crate::ui::OperationUnavailableReason;
 
     fn disabled(app: &App, widget: Entity) -> bool {
         app.world().entity(widget).contains::<InteractionDisabled>()
@@ -1128,8 +1128,7 @@ mod ui {
     #[test]
     fn activating_bound_widget_runs_operation_with_args() {
         let mut app = test_app();
-        let binding =
-            RunOperation::new::<Greet>().with_args(OperationArgs::new().with("name", "button"));
+        let binding = RunOperation::new::<Greet>().with_args(name("button"));
         let widget = app.world_mut().spawn(binding).id();
         let other = app.world_mut().spawn_empty().id();
 
@@ -1143,8 +1142,7 @@ mod ui {
     #[test]
     fn toggling_a_bound_checkbox_menu_item_runs_the_operation_either_way() {
         let mut app = test_app();
-        let binding =
-            RunOperation::new::<Greet>().with_args(OperationArgs::new().with("name", "item"));
+        let binding = RunOperation::new::<Greet>().with_args(name("item"));
         let item = app
             .world_mut()
             .spawn((MenuItemCheckbox, binding.clone()))
@@ -1272,7 +1270,7 @@ mod ui {
 
         app.register_operation_with(OperationRegistration::new(
             OperationInfo::new("test.registered_later", "Later"),
-            |_: InRef<OperationArgs>| OperationResult::Finished,
+            |_: InRef<OperationArgs>| OperationOutcome::Finished,
         ));
         app.update();
         for widget in [first, second] {
@@ -1443,7 +1441,7 @@ mod ui {
             app.register_operation_with(
                 OperationRegistration::new(
                     OperationInfo::new(alloc::format!("test.many.{index}"), "Many"),
-                    |_: InRef<OperationArgs>| OperationResult::Finished,
+                    |_: InRef<OperationArgs>| OperationOutcome::Finished,
                 )
                 .with_availability(
                     move |_: InRef<OperationArgs>, checks: Res<Checks>| {

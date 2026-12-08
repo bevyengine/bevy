@@ -1,3 +1,5 @@
+//! Binds buttons and menu items to operations with [`RunOperation`].
+
 use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::{
     fmt,
@@ -27,9 +29,13 @@ use bevy_ui_widgets::{Activate, MenuItemCheckbox, ValueChange};
 use log::warn;
 
 use crate::{
-    run::{available_with_checked, checked_args, reason_with_checked},
-    Operation, OperationArgs, OperationError, OperationValue, Operations, OperationsCommandsExt,
-    OperationsWorldExt,
+    args::OperationArgs,
+    operation::Operation,
+    registry::Operations,
+    run::{
+        available_with_checked, checked_args, reason_with_checked, OperationError,
+        OperationsCommandsExt, OperationsWorldExt,
+    },
 };
 
 /// Runs an operation when the widget it is on emits [`Activate`], as buttons and menu items do,
@@ -49,9 +55,9 @@ pub struct RunOperation {
 }
 
 impl RunOperation {
-    /// Runs `A` with no arguments.
-    pub fn new<A: Operation>() -> Self {
-        Self::by_id(A::ID)
+    /// Runs `O` with no arguments.
+    pub fn new<O: Operation>() -> Self {
+        Self::by_id(O::ID)
     }
 
     /// Runs the operation registered under `id` with no arguments.
@@ -304,13 +310,7 @@ fn pair_hash(id: &str, args: &OperationArgs) -> u64 {
     id.hash(&mut hasher);
     for (name, value) in args.iter() {
         name.hash(&mut hasher);
-        match value {
-            OperationValue::Bool(value) => value.hash(&mut hasher),
-            OperationValue::Int(value) => value.hash(&mut hasher),
-            OperationValue::Float(value) => value.to_bits().hash(&mut hasher),
-            OperationValue::String(value) => value.hash(&mut hasher),
-            OperationValue::Entity(value) => value.hash(&mut hasher),
-        }
+        value.reflect_hash().hash(&mut hasher);
     }
     hasher.finish()
 }
