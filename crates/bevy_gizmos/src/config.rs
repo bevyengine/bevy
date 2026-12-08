@@ -34,7 +34,7 @@ pub enum GizmoLineJoint {
 }
 
 /// An enum used to configure the style of gizmo lines, similar to CSS line-style
-#[derive(Copy, Clone, Debug, Default, PartialEq, Reflect)]
+#[derive(Copy, Clone, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Hash, Clone)]
 #[non_exhaustive]
 pub enum GizmoLineStyle {
@@ -52,6 +52,39 @@ pub enum GizmoLineStyle {
     },
 }
 
+/// Canonical bit pattern for hashing and equality: `-0.0` and `0.0` compare equal for
+/// `f32`, so they must produce the same hash. `NaN` keeps its payload bits, which keeps
+/// equality reflexive (required by `Eq`) while distinguishing different payloads.
+fn canonical_bits(value: f32) -> u32 {
+    if value == 0.0 {
+        0.0f32.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
+impl PartialEq for GizmoLineStyle {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Solid, Self::Solid) | (Self::Dotted, Self::Dotted) => true,
+            (
+                Self::Dashed {
+                    gap_scale: gap_a,
+                    line_scale: line_a,
+                },
+                Self::Dashed {
+                    gap_scale: gap_b,
+                    line_scale: line_b,
+                },
+            ) => {
+                canonical_bits(*gap_a) == canonical_bits(*gap_b)
+                    && canonical_bits(*line_a) == canonical_bits(*line_b)
+            }
+            _ => false,
+        }
+    }
+}
+
 impl Eq for GizmoLineStyle {}
 
 impl Hash for GizmoLineStyle {
@@ -66,8 +99,8 @@ impl Hash for GizmoLineStyle {
                 line_scale,
             } => {
                 2u64.hash(state);
-                gap_scale.to_bits().hash(state);
-                line_scale.to_bits().hash(state);
+                canonical_bits(*gap_scale).hash(state);
+                canonical_bits(*line_scale).hash(state);
             }
         }
     }
@@ -262,6 +295,12 @@ pub struct GizmoLineConfig {
     pub style: GizmoLineStyle,
     /// Describe how lines should join.
     pub joints: GizmoLineJoint,
+    /// This only applies to [`GizmoLineStyle::Dotted`] and [`GizmoLineStyle::Dashed`] and
+    /// determines how far the dots/dashes are offset from their original position. This can be used
+    /// to create animations.
+    ///
+    /// Defaults to `0.0`.
+    pub animation_offset: f32,
 }
 
 impl Default for GizmoLineConfig {
@@ -271,6 +310,7 @@ impl Default for GizmoLineConfig {
             perspective: false,
             style: GizmoLineStyle::Solid,
             joints: GizmoLineJoint::None,
+            animation_offset: 0.0,
         }
     }
 }
@@ -294,4 +334,59 @@ pub struct GizmoMeshConfig {
     pub render_layers: RenderLayers,
     /// Handle of the gizmo asset.
     pub handle: Handle<GizmoAsset>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    fn hash_of(value: GizmoLineStyle) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn signed_zero_compares_equal_and_hashes_equally() {
+        let negative = GizmoLineStyle::Dashed {
+            gap_scale: -0.0,
+            line_scale: 1.0,
+        };
+        let positive = GizmoLineStyle::Dashed {
+            gap_scale: 0.0,
+            line_scale: 1.0,
+        };
+        assert_eq!(negative, positive);
+        assert_eq!(
+            hash_of(negative),
+            hash_of(positive),
+            "equal values must hash equally (Eq/Hash contract)",
+        );
+    }
+
+    #[test]
+    fn nan_style_is_reflexive() {
+        let style = GizmoLineStyle::Dashed {
+            gap_scale: f32::NAN,
+            line_scale: 1.0,
+        };
+        assert_eq!(style, style, "Eq requires reflexivity");
+        assert_eq!(hash_of(style), hash_of(style));
+    }
+
+    #[test]
+    fn distinct_styles_differ() {
+        let a = GizmoLineStyle::Dashed {
+            gap_scale: 1.5,
+            line_scale: 2.0,
+        };
+        let b = GizmoLineStyle::Dashed {
+            gap_scale: 1.5,
+            line_scale: 2.5,
+        };
+        assert_ne!(a, b);
+        assert_ne!(a, GizmoLineStyle::Solid);
+    }
 }

@@ -77,11 +77,11 @@ fn setup(
             MeshletMesh3d(meshlet_mesh_handle.clone()),
             MeshMaterial3d(standard_materials.add(StandardMaterial {
                 base_color: match x {
-                    -2 => Srgba::hex("#dc2626").unwrap().into(),
-                    -1 => Srgba::hex("#ea580c").unwrap().into(),
-                    0 => Srgba::hex("#facc15").unwrap().into(),
-                    1 => Srgba::hex("#16a34a").unwrap().into(),
-                    2 => Srgba::hex("#0284c7").unwrap().into(),
+                    -2 => srgba!("#dc2626").into(),
+                    -1 => srgba!("#ea580c").into(),
+                    0 => srgba!("#facc15").into(),
+                    1 => srgba!("#16a34a").into(),
+                    2 => srgba!("#0284c7").into(),
                     _ => unreachable!(),
                 },
                 perceptual_roughness: (x + 2) as f32 / 4.0,

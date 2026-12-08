@@ -4,7 +4,6 @@ pub(crate) mod command_queue;
 mod deferred_world;
 mod entity_access;
 mod entity_fetch;
-mod filtered_resource;
 mod identifier;
 mod spawn_batch;
 
@@ -25,7 +24,6 @@ pub use entity_access::{
     TryFromFilteredError, UnsafeFilteredEntityMut, VacantComponentEntry,
 };
 pub use entity_fetch::{EntityFetcher, WorldEntityFetch};
-pub use filtered_resource::*;
 pub use identifier::WorldId;
 pub use spawn_batch::*;
 
@@ -52,11 +50,11 @@ use crate::{
     },
     message::{Message, MessageId, Messages, WriteBatchIds},
     observer::Observers,
-    query::{DebugCheckedUnwrap, QueryData, QueryFilter, QueryState},
+    query::{QueryData, QueryFilter, QueryState},
     relationship::RelationshipHookMode,
     resource::{IsResource, Resource, ResourceEntities, IS_RESOURCE},
     schedule::{Schedule, ScheduleLabel, Schedules},
-    storage::{NonSendData, Storages},
+    storage::{NonSendData, Storages, TableId},
     system::Commands,
     world::{
         command_queue::CommandQueueRunner,
@@ -65,14 +63,14 @@ use crate::{
         },
     },
 };
-use alloc::vec::Vec;
+use alloc::{collections::VecDeque, vec::Vec};
 use bevy_platform::{
     cell::SyncUnsafeCell,
     sync::atomic::{AtomicU32, Ordering},
 };
 use bevy_ptr::{move_as_ptr, MovingPtr, OwningPtr, Ptr};
 use bevy_utils::prelude::DebugName;
-use core::{any::TypeId, fmt, mem::ManuallyDrop};
+use core::{any::TypeId, fmt, mem::DropGuard};
 use log::warn;
 use unsafe_world_cell::{UnsafeEntityCell, UnsafeWorldCell};
 
@@ -350,7 +348,7 @@ impl World {
         let index = self.register_component::<T>();
         assert!(!self.archetypes.archetypes.iter().any(|a| a.contains(index)), "Components hooks cannot be modified if the component already exists in an archetype, use register_component if {} may already be in use", core::any::type_name::<T>());
         // SAFETY: We just created this component
-        unsafe { self.components.get_hooks_mut(index).debug_checked_unwrap() }
+        unsafe { self.components.get_hooks_mut(index).unwrap_unchecked() }
     }
 
     /// Returns a mutable reference to the [`ComponentHooks`] for a [`Component`] with the given id if it exists.
@@ -461,7 +459,7 @@ impl World {
     /// ```
     pub fn register_required_components_with<T: Component, R: Component>(
         &mut self,
-        constructor: fn() -> R,
+        constructor: impl Fn() -> R + 'static,
     ) {
         self.try_register_required_components_with::<T, R>(constructor)
             .unwrap();
@@ -572,7 +570,7 @@ impl World {
     /// ```
     pub fn try_register_required_components_with<T: Component, R: Component>(
         &mut self,
-        constructor: fn() -> R,
+        constructor: impl Fn() -> R + 'static,
     ) -> Result<(), RequiredComponentsError> {
         let requiree = self.register_component::<T>();
 
@@ -618,6 +616,33 @@ impl World {
     ) -> ComponentId {
         self.components_registrator()
             .register_component_with_descriptor(descriptor)
+    }
+
+    /// Registers a new [`Resource`] type and returns the [`ComponentId`] created for it.
+    ///
+    /// This enables the dynamic registration of new [`Resource`] definitions at runtime for
+    /// advanced use cases.
+    ///
+    /// # Note
+    ///
+    /// Registering a [`Resource`] does not insert it into [`World`]. For insertion, you could use
+    /// [`World::insert_resource_by_id`].
+    pub fn register_resource_with_descriptor(
+        &mut self,
+        descriptor: ComponentDescriptor,
+    ) -> ComponentId {
+        let requiree = self.register_component_with_descriptor(descriptor);
+        let required = IS_RESOURCE;
+
+        // SAFETY: We just created the `required` and `requiree` components.
+        unsafe {
+            self.components
+                .register_required_components::<IsResource>(requiree, required, move || {
+                    IsResource::new(requiree)
+                })
+                .unwrap();
+        }
+        requiree
     }
 
     /// Returns the [`ComponentId`] of the given [`Component`] type `T`.
@@ -895,7 +920,7 @@ impl World {
     pub fn inspect_entity(
         &self,
         entity: Entity,
-    ) -> Result<impl Iterator<Item = &ComponentInfo>, EntityNotSpawnedError> {
+    ) -> Result<impl Iterator<Item = (ComponentId, &ComponentInfo)>, EntityNotSpawnedError> {
         let entity_location = self.entities().get_spawned(entity)?;
 
         let archetype = self
@@ -905,7 +930,7 @@ impl World {
 
         Ok(archetype
             .iter_components()
-            .filter_map(|id| self.components().get_info(id)))
+            .filter_map(|id| self.components().get_info(id).map(|info| (id, info))))
     }
 
     /// Returns [`EntityRef`]s that expose read-only operations for the given
@@ -1669,6 +1694,89 @@ impl World {
         })?;
         entity.despawn_no_free_with_caller(caller);
         Ok(entity.id())
+    }
+
+    pub(crate) fn despawn_no_free_no_flush_with_caller(
+        &mut self,
+        entity: Entity,
+        caller: MaybeLocation,
+    ) -> Result<Entity, EntityDespawnError> {
+        let mut entity = self.get_entity_mut(entity).map_err(|err| match err {
+            EntityMutableFetchError::NotSpawned(err) => err,
+            // Only one entity.
+            EntityMutableFetchError::AliasedMutability(_) => unreachable!(),
+        })?;
+        entity.despawn_no_free_no_flush_with_caller(caller);
+        Ok(entity.id())
+    }
+
+    /// [`Despawns`](Self::despawn) all entities matching the [`QueryFilter`].
+    #[track_caller]
+    #[inline]
+    pub fn despawn_all<F: QueryFilter>(&mut self) {
+        self.despawn_all_with_caller::<F>(MaybeLocation::caller());
+    }
+
+    /// [`Despawns`](Self::despawn) all entities matching a specific [`QueryFilter`] and condition.
+    #[track_caller]
+    #[inline]
+    pub fn despawn_all_where<D: QueryData, F: QueryFilter>(
+        &mut self,
+        cond: impl FnMut(D::Item<'_, '_>) -> bool,
+    ) {
+        self.despawn_all_where_with_caller::<D, F>(cond, MaybeLocation::caller());
+    }
+
+    /// [`despawn_all`](Self::despawn_all) that takes a caller explicitly.
+    #[inline]
+    pub(crate) fn despawn_all_with_caller<F: QueryFilter>(&mut self, caller: MaybeLocation) {
+        self.despawn_all_where_with_caller::<(), F>(|_| true, caller);
+    }
+
+    /// [`despawn_all_where`](Self::despawn_all_where) that takes a caller explicitly.
+    pub(crate) fn despawn_all_where_with_caller<D: QueryData, F: QueryFilter>(
+        &mut self,
+        mut cond: impl FnMut(D::Item<'_, '_>) -> bool,
+        caller: MaybeLocation,
+    ) {
+        let mut query = self.query_filtered::<(Entity, D), F>();
+        let mut query = query.iter_mut(self);
+
+        let mut entities_to_despawn = VecDeque::new();
+
+        while let Some((entity, data)) = query.fetch_next() {
+            if cond(data) {
+                // We want to despawn the entities backwards since we're
+                // less likely to leave holes.
+                entities_to_despawn.push_front(entity);
+            }
+        }
+        // We have to explicitly drop the query to release the world borrow.
+        drop(query);
+
+        // This part of the closure does not need to be generic.
+        // Compiling it once saves a bit of compile time.
+        fn despawn_entities(
+            world: &mut World,
+            mut entities_to_despawn: VecDeque<Entity>,
+            caller: MaybeLocation,
+        ) {
+            entities_to_despawn.retain(|entity| {
+                let _ = world.despawn_no_free_no_flush_with_caller(*entity, caller);
+
+                // Check if the entity wasn't already freed or reconstructed.
+                matches!(world.entities.get(*entity), Ok(None))
+            });
+
+            let (head, tail) = entities_to_despawn.as_slices();
+
+            world.entity_allocator.free_many(head);
+            world.entity_allocator.free_many(tail);
+
+            world.flush();
+        }
+
+        despawn_entities(self, entities_to_despawn, caller);
     }
 
     /// Clears the internal component tracker state.
@@ -2823,24 +2931,14 @@ impl World {
         let changed_by = entity_mut.get_changed_by::<R>()?;
         let value = entity_mut.take::<R>()?;
 
-        // type used to manage reinserting the resource at the end of the scope. use of a drop impl means that
+        // Guard used to manage reinserting the resource at the end of the scope. use of a drop impl means that
         // the resource is inserted even if the user-provided closure unwinds.
         // this facilitates localized panic recovery and makes app shutdown in response to a panic more graceful
         // by avoiding knock-on errors.
-        struct ReinsertGuard<'a, R: Resource> {
-            world: &'a mut World,
-            entity: Entity,
-            component_id: ComponentId,
-            value: ManuallyDrop<R>,
-            caller: MaybeLocation,
-        }
-        impl<R: Resource> Drop for ReinsertGuard<'_, R> {
-            fn drop(&mut self) {
-                // take ownership of the value first so it'll get dropped if we return early
-                // SAFETY: drop semantics ensure that `self.value` will never be accessed again after this call
-                let value = unsafe { ManuallyDrop::take(&mut self.value) };
-
-                let Ok(mut entity_mut) = self.world.get_entity_mut(self.entity) else {
+        let (world, value, changed_by) = &mut *DropGuard::new(
+            (self, value, changed_by),
+            |(world, value, changed_by)| {
+                let Ok(mut entity_mut) = world.get_entity_mut(entity) else {
                     return;
                 };
 
@@ -2848,7 +2946,7 @@ impl World {
                 // resource insertion usually indicates a logic error in user code, which is useful to catch at dev time,
                 // however it does not inherently lead to corrupted state, so we avoid introducing an unnecessary crash
                 // for production builds.
-                if entity_mut.contains_id(self.component_id) {
+                if entity_mut.contains_id(component_id) {
                     #[cfg(debug_assertions)]
                     {
                         // if we're already panicking, log an error instead of panicking, as double-panics result in an abort
@@ -2904,11 +3002,11 @@ impl World {
                     //   returns.
                     let (bundle, _) = value.partial_move(|bundle| unsafe {
                         bundle_inserter.insert(
-                            self.entity,
+                            entity,
                             location,
                             bundle,
                             InsertMode::Replace,
-                            self.caller,
+                            changed_by,
                             RelationshipHookMode::Run,
                         )
                     });
@@ -2923,30 +3021,22 @@ impl World {
                     // - `bundle` points to the same `B` that `BundleInsert::insert` was called on.
                     unsafe { R::apply_effect(bundle, &mut entity_mut) };
                 }
-            }
-        }
-
-        let mut guard = ReinsertGuard {
-            world: self,
-            entity,
-            component_id,
-            value: ManuallyDrop::new(value),
-            caller: changed_by,
-        };
+            },
+        );
 
         let value_mut = Mut {
-            value: &mut *guard.value,
+            value,
             ticks: ComponentTicksMut {
                 added: &mut ticks.added,
                 changed: &mut ticks.changed,
-                changed_by: guard.caller.as_mut(),
+                changed_by: changed_by.as_mut(),
                 last_run: last_change_tick,
                 this_run: change_tick,
                 summary_tick: None,
             },
         };
 
-        let result = f(guard.world, value_mut);
+        let result = f(world, value_mut);
 
         Some(result)
     }
@@ -2990,6 +3080,10 @@ impl World {
     /// **You should prefer to use the typed API [`World::insert_resource`] where possible and only
     /// use this in cases where the actual types are not known at compile time.**
     ///
+    /// # Panics
+    ///
+    /// In debug builds, panics if the component does not require [`IsResource`].
+    ///
     /// # Safety
     /// The value referenced by `value` must be valid for the given [`ComponentId`] of this world.
     #[inline]
@@ -3000,6 +3094,11 @@ impl World {
         value: OwningPtr<'_>,
         caller: MaybeLocation,
     ) {
+        debug_assert!(
+            self.get_required_components_by_id(component_id)
+                .is_some_and(|required| required.all.contains_key(&IS_RESOURCE)),
+            "Resources must require IsResource. Use World::register_resource_with_descriptor before inserting a dynamically registered resource."
+        );
         // if the resource already exists, we replace it on the same entity
         let mut entity_mut = if let Some(entity) = self.resource_entities.get(component_id) {
             self.get_entity_mut(entity)
@@ -3072,27 +3171,19 @@ impl World {
             return;
         }
 
+        let start = self.command_queue_start;
+        let end = self.command_queue.get_mut().len();
         // Prevent nested calls to `flush_commands()` from accessing the commands being run now.
         // Set `command_queue_start` to the end of the buffer,
         // and use a RAII type to set it back when done.
-        struct Guard<'a> {
-            world: &'a mut World,
-            start: usize,
-        }
-        impl Drop for Guard<'_> {
-            fn drop(&mut self) {
-                // Return `command_queue_start` to its original value.
-                // `CommandQueueRunner` will have set `len()` to `start`,
-                // so this will result in a zero-length queue.
-                debug_assert_eq!(self.world.command_queue.get_mut().len(), self.start);
-                self.world.command_queue_start = self.start;
-            }
-        }
-
-        let start = self.command_queue_start;
-        let end = self.command_queue.get_mut().len();
-        let guard = Guard { world: self, start };
-        guard.world.command_queue_start = end;
+        let mut guard = DropGuard::new(self, |world| {
+            // Return `command_queue_start` to its original value.
+            // `CommandQueueRunner` will have set `len()` to `start`,
+            // so this will result in a zero-length queue.
+            debug_assert_eq!(world.command_queue.get_mut().len(), start);
+            world.command_queue_start = start;
+        });
+        guard.command_queue_start = end;
 
         // SAFETY:
         // * The world's command queue is always returned
@@ -3100,11 +3191,7 @@ impl World {
         //   so any new commands started there
         // * `command_queue_start = end` prevents nested calls from accessing commands between `start` and `command_queue.len`
         let mut runner = unsafe {
-            CommandQueueRunner::new(
-                &mut *guard.world,
-                |world| world.command_queue.get_mut(),
-                start,
-            )
+            CommandQueueRunner::new(&mut **guard, |world| world.command_queue.get_mut(), start)
         };
         runner.run(|world| Some(world));
     }
@@ -3276,27 +3363,12 @@ impl World {
         last_change_tick: Tick,
         f: impl FnOnce(&mut World) -> T,
     ) -> T {
-        struct LastTickGuard<'a> {
-            world: &'a mut World,
-            last_tick: Tick,
-        }
-
+        let last_tick = self.last_change_tick;
         // By setting the change tick in the drop impl, we ensure that
         // the change tick gets reset even if a panic occurs during the scope.
-        impl Drop for LastTickGuard<'_> {
-            fn drop(&mut self) {
-                self.world.last_change_tick = self.last_tick;
-            }
-        }
-
-        let guard = LastTickGuard {
-            last_tick: self.last_change_tick,
-            world: self,
-        };
-
-        guard.world.last_change_tick = last_change_tick;
-
-        f(guard.world)
+        let mut guard = DropGuard::new(self, |world| world.last_change_tick = last_tick);
+        guard.last_change_tick = last_change_tick;
+        f(&mut guard)
     }
 
     /// Iterates all component change ticks and clamps any older than [`MAX_CHANGE_AGE`](crate::change_detection::MAX_CHANGE_AGE).
@@ -3338,6 +3410,32 @@ impl World {
         self.last_check_tick = change_tick;
 
         Some(check)
+    }
+
+    /// Shrinks the archetype's entity list capacity, but not below `min_capacity` or its length.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `archetype_id` is not an archetype of this [`World`].
+    pub fn shrink_archetype_to(&mut self, archetype_id: ArchetypeId, min_capacity: usize) {
+        self.archetypes[archetype_id].shrink_to(min_capacity);
+    }
+
+    /// Shrinks the capacity of a table as much as possible, but not below `min_capacity` or the
+    /// number of entities it holds.
+    ///
+    /// A table keeps the capacity it needed for the most entities it ever held. Once entities
+    /// have moved on, for example after a load passed every entity through an intermediate
+    /// archetype, that capacity is unused memory. Shrinking releases it while keeping every
+    /// entity's components, their change ticks, and the entities' order. An empty table shrunk
+    /// to a capacity of 0 frees its storage entirely, and allocates it again when an entity is
+    /// added.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `table` is not a table of this [`World`].
+    pub fn shrink_table_to(&mut self, table: TableId, min_capacity: usize) {
+        self.storages.tables[table].shrink_to(min_capacity);
     }
 
     /// Clears all entities, resources, and non-send data.
@@ -3393,7 +3491,7 @@ impl World {
         let id = self.register_bundle_info::<B>();
 
         // SAFETY: We just initialized the bundle so its id should definitely be valid.
-        unsafe { self.bundles.get(id).debug_checked_unwrap() }
+        unsafe { self.bundles.get(id).unwrap_unchecked() }
     }
 
     pub(crate) fn register_bundle_info<B: Bundle>(&mut self) -> BundleId {
@@ -3446,7 +3544,7 @@ impl World {
             self.bundles
                 .init_dynamic_info(&mut self.storages, &self.components, component_ids);
         // SAFETY: We just initialized the bundle so its id should definitely be valid.
-        unsafe { self.bundles.get(id).debug_checked_unwrap() }
+        unsafe { self.bundles.get(id).unwrap_unchecked() }
     }
 
     /// Convenience method for accessing the world's fallback error handler,
@@ -3516,7 +3614,7 @@ impl World {
     /// # world.insert_resource(A(1));
     /// # world.insert_resource(B(2));
     /// let mut total = 0;
-    /// for (info, _) in world.iter_resources() {
+    /// for (_, info, _) in world.iter_resources() {
     ///    println!("Resource: {}", info.name());
     ///    println!("Size: {} bytes", info.layout().size());
     ///    total += info.layout().size();
@@ -3565,7 +3663,7 @@ impl World {
     /// }));
     ///
     /// // Iterate all resources, in order to run the closures for each matching resource type
-    /// for (info, ptr) in world.iter_resources() {
+    /// for (_, info, ptr) in world.iter_resources() {
     ///     let Some(type_id) = info.type_id() else {
     ///        // It's possible for resources to not have a `TypeId` (e.g. non-Rust resources
     ///        // dynamically inserted via a scripting language) in which case we can't match them.
@@ -3582,14 +3680,14 @@ impl World {
     /// }
     /// ```
     #[inline]
-    pub fn iter_resources(&self) -> impl Iterator<Item = (&ComponentInfo, Ptr<'_>)> {
+    pub fn iter_resources(&self) -> impl Iterator<Item = (ComponentId, &ComponentInfo, Ptr<'_>)> {
         self.resource_entities
             .iter()
             .filter_map(|(component_id, entity)| {
                 let component_info = self.components().get_info(component_id)?;
                 let entity_cell = self.get_entity(entity).ok()?;
                 let resource = entity_cell.get_by_id(component_id).ok()?;
-                Some((component_info, resource))
+                Some((component_id, component_info, resource))
             })
     }
 
@@ -3640,7 +3738,7 @@ impl World {
     /// }));
     ///
     /// // Iterate all resources, in order to run the mutator closures for each matching resource type
-    /// for (info, mut mut_untyped) in world.iter_resources_mut() {
+    /// for (_, info, mut mut_untyped) in world.iter_resources_mut() {
     ///     let Some(type_id) = info.type_id() else {
     ///        // It's possible for resources to not have a `TypeId` (e.g. non-Rust resources
     ///        // dynamically inserted via a scripting language) in which case we can't match them.
@@ -3658,7 +3756,9 @@ impl World {
     /// # assert_eq!(world.resource::<A>().0, 2);
     /// # assert_eq!(world.resource::<B>().0, 3);
     /// ```
-    pub fn iter_resources_mut(&mut self) -> impl Iterator<Item = (&ComponentInfo, MutUntyped<'_>)> {
+    pub fn iter_resources_mut(
+        &mut self,
+    ) -> impl Iterator<Item = (ComponentId, &ComponentInfo, MutUntyped<'_>)> {
         let unsafe_world = self.as_unsafe_world_cell();
         // SAFETY: exclusive world access to all resources
         let resource_entities = unsafe { unsafe_world.resource_entities() };
@@ -3668,8 +3768,7 @@ impl World {
             .iter()
             .filter_map(move |(component_id, entity)| {
                 // SAFETY: If a resource has been initialized, a corresponding ComponentInfo must exist with its ID.
-                let component_info =
-                    unsafe { components.get_info(component_id).debug_checked_unwrap() };
+                let component_info = unsafe { components.get_info_unchecked(component_id) };
 
                 let entity_cell = unsafe_world.get_entity(entity).ok()?;
 
@@ -3681,7 +3780,7 @@ impl World {
                 // no duplicate references are created
                 let mut_untyped = unsafe { entity_cell.get_mut_by_id(component_id).ok()? };
 
-                Some((component_info, mut_untyped))
+                Some((component_id, component_info, mut_untyped))
             })
     }
 
@@ -4002,15 +4101,17 @@ impl<T: Default> FromWorld for T {
 #[cfg(test)]
 #[expect(clippy::print_stdout, reason = "Allowed in tests.")]
 mod tests {
-    use super::{FromWorld, World};
+    use super::{FromWorld, World, IS_RESOURCE};
     use crate::{
         change_detection::{DetectChangesMut, MaybeLocation},
-        component::{ComponentCloneBehavior, ComponentDescriptor, ComponentInfo, StorageType},
+        component::{
+            ComponentCloneBehavior, ComponentDescriptor, ComponentId, ComponentInfo, StorageType,
+        },
         entity::EntityHashSet,
         entity_disabling::{DefaultQueryFilters, Disabled},
         prelude::{DetectChanges, Event, Mut, On, Res},
         ptr::OwningPtr,
-        resource::Resource,
+        resource::{IsResource, Resource},
         world::{error::EntityMutableFetchError, DeferredWorld},
     };
     use alloc::{
@@ -4170,6 +4271,211 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "Resources must require IsResource")]
+    fn insert_resource_by_id_requires_is_resource() {
+        #[derive(Component)]
+        struct NotAResource;
+
+        let mut world = World::new();
+        let id = world.register_component::<NotAResource>();
+        OwningPtr::make(NotAResource, |ptr| {
+            // SAFETY: id was registered for NotAResource in this world.
+            unsafe { world.insert_resource_by_id(id, ptr, MaybeLocation::caller()) };
+        });
+    }
+
+    #[test]
+    fn dynamic_resource_by_id() {
+        for (storage_type, insert_through_entity) in [
+            (StorageType::Table, false),
+            (StorageType::Table, true),
+            (StorageType::SparseSet, false),
+            (StorageType::SparseSet, true),
+        ] {
+            let mut world = World::new();
+            let initial_entity_count = world.entities().count_spawned();
+            // SAFETY: u64 is Send + Sync and does not require a drop function.
+            let descriptor = unsafe {
+                ComponentDescriptor::new_with_layout(
+                    "DynamicResource",
+                    storage_type,
+                    core::alloc::Layout::new::<u64>(),
+                    None,
+                    true,
+                    false,
+                    ComponentCloneBehavior::Default,
+                    None,
+                )
+            };
+            let component_id = world.register_resource_with_descriptor(descriptor);
+            assert_eq!(world.entities().count_spawned(), initial_entity_count);
+            assert!(world.get_resource_by_id(component_id).is_none());
+            assert!(world
+                .get_required_components_by_id(component_id)
+                .unwrap()
+                .all
+                .contains_key(&IS_RESOURCE));
+
+            // Required components must also work when inserted through the entity API.
+            let resource_entity = OwningPtr::make(41_u64, |ptr| {
+                // SAFETY: the descriptor was registered with the layout of u64.
+                unsafe {
+                    if insert_through_entity {
+                        world.spawn_empty().insert_by_id(component_id, ptr).id()
+                    } else {
+                        world.insert_resource_by_id(component_id, ptr, MaybeLocation::caller());
+                        world.resource_entities().get(component_id).unwrap()
+                    }
+                }
+            });
+            assert_eq!(
+                world.resource_entities().get(component_id),
+                Some(resource_entity)
+            );
+            assert_eq!(
+                world
+                    .get::<IsResource>(resource_entity)
+                    .unwrap()
+                    .resource_component_id(),
+                component_id
+            );
+            let resource = world.get_resource_by_id(component_id).unwrap();
+            // SAFETY: the resource was inserted as a u64.
+            assert_eq!(unsafe { *resource.deref::<u64>() }, 41);
+
+            for value in [42_u64, 43] {
+                OwningPtr::make(value, |ptr| {
+                    // SAFETY: the descriptor was registered with the layout of u64.
+                    unsafe {
+                        world.insert_resource_by_id(component_id, ptr, MaybeLocation::caller());
+                    }
+                });
+
+                let resource = world.get_resource_by_id(component_id).unwrap();
+                // SAFETY: the resource was inserted as a u64.
+                assert_eq!(unsafe { *resource.deref::<u64>() }, value);
+                assert_eq!(world.entities().count_spawned(), initial_entity_count + 1);
+            }
+
+            {
+                let mut resource = world.get_resource_mut_by_id(component_id).unwrap();
+                // SAFETY: the resource was inserted as a u64.
+                unsafe { *resource.as_mut().deref_mut::<u64>() = 44 };
+            }
+            let resource = world.get_resource_by_id(component_id).unwrap();
+            // SAFETY: the resource was inserted as a u64.
+            assert_eq!(unsafe { *resource.deref::<u64>() }, 44);
+
+            assert!(world.remove_resource_by_id(component_id));
+            assert!(world.get_resource_by_id(component_id).is_none());
+            assert_eq!(
+                world.resource_entities().get(component_id),
+                Some(resource_entity)
+            );
+
+            OwningPtr::make(45_u64, |ptr| {
+                // SAFETY: the descriptor was registered with the layout of u64.
+                unsafe {
+                    world.insert_resource_by_id(component_id, ptr, MaybeLocation::caller());
+                }
+            });
+            let resource = world.get_resource_by_id(component_id).unwrap();
+            // SAFETY: the resource was inserted as a u64.
+            assert_eq!(unsafe { *resource.deref::<u64>() }, 45);
+            assert_eq!(
+                world.resource_entities().get(component_id),
+                Some(resource_entity)
+            );
+            assert_eq!(world.entities().count_spawned(), initial_entity_count + 1);
+        }
+    }
+
+    #[test]
+    fn dynamic_resources_with_same_type_and_drop() {
+        #[derive(Resource)]
+        struct Tracked(Arc<AtomicU32>);
+
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        for storage_type in [StorageType::Table, StorageType::SparseSet] {
+            let descriptor = || match storage_type {
+                StorageType::Table => ComponentDescriptor::new::<Tracked>(),
+                StorageType::SparseSet => {
+                    // SAFETY: `Tracked` is Send + Sync and the drop function matches its layout.
+                    unsafe {
+                        ComponentDescriptor::new_with_layout(
+                            "Tracked",
+                            storage_type,
+                            core::alloc::Layout::new::<Tracked>(),
+                            Some(|ptr| {
+                                // SAFETY: `Tracked` is the correct resource type.
+                                ptr.drop_as::<Tracked>();
+                            }),
+                            true,
+                            false,
+                            ComponentCloneBehavior::Default,
+                            None,
+                        )
+                    }
+                }
+            };
+            let drops = Arc::new(AtomicU32::new(0));
+            let mut world = World::new();
+            let first = world.register_resource_with_descriptor(descriptor());
+            let second = world.register_resource_with_descriptor(descriptor());
+            assert_ne!(first, second);
+            assert!(world.component_id::<Tracked>().is_none());
+
+            for id in [first, second] {
+                OwningPtr::make(Tracked(Arc::clone(&drops)), |ptr| {
+                    // SAFETY: `Tracked` is the correct resource type.
+                    unsafe { world.insert_resource_by_id(id, ptr, MaybeLocation::caller()) };
+                });
+                let entity = world.resource_entities().get(id).unwrap();
+                assert_eq!(
+                    world
+                        .get::<IsResource>(entity)
+                        .unwrap()
+                        .resource_component_id(),
+                    id
+                );
+            }
+
+            world.insert_resource(Tracked(Arc::clone(&drops)));
+            let typed = world.component_id::<Tracked>().unwrap();
+            assert_ne!(first, typed);
+            assert_ne!(second, typed);
+            assert!(world.get_resource_by_id(first).is_some());
+            assert!(world.get_resource_by_id(second).is_some());
+            assert!(world.get_resource::<Tracked>().is_some());
+
+            OwningPtr::make(Tracked(Arc::clone(&drops)), |ptr| {
+                // SAFETY: `Tracked` is the correct resource type.
+                unsafe { world.insert_resource_by_id(first, ptr, MaybeLocation::caller()) };
+            });
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+            assert!(world.remove_resource_by_id(first));
+            assert_eq!(drops.load(Ordering::Relaxed), 2);
+
+            OwningPtr::make(Tracked(Arc::clone(&drops)), |ptr| {
+                // SAFETY: `Tracked` is the correct resource type.
+                unsafe { world.insert_resource_by_id(first, ptr, MaybeLocation::caller()) };
+            });
+            assert!(world.remove_resource_by_id(second));
+            assert!(world.get_resource_by_id(second).is_none());
+            assert_eq!(drops.load(Ordering::Relaxed), 3);
+
+            drop(world);
+            assert_eq!(drops.load(Ordering::Relaxed), 5);
+        }
+    }
+
+    #[test]
     fn get_resource_mut_by_id() {
         let mut world = World::new();
         world.insert_resource(TestResource(42));
@@ -4203,14 +4509,19 @@ mod tests {
         world.insert_resource(TestResource3);
         world.remove_resource::<TestResource3>();
 
+        let id1 = world.component_id::<TestResource>().unwrap();
+        let id2 = world.component_id::<TestResource2>().unwrap();
+
         let mut iter = world.iter_resources();
 
-        let (info, ptr) = iter.next().unwrap();
+        let (id, info, ptr) = iter.next().unwrap();
+        assert_eq!(id, id1);
         assert_eq!(info.name(), DebugName::type_name::<TestResource>());
         // SAFETY: We know that the resource is of type `TestResource`
         assert_eq!(unsafe { ptr.deref::<TestResource>().0 }, 42);
 
-        let (info, ptr) = iter.next().unwrap();
+        let (id, info, ptr) = iter.next().unwrap();
+        assert_eq!(id, id2);
         assert_eq!(info.name(), DebugName::type_name::<TestResource2>());
         assert_eq!(
             // SAFETY: We know that the resource is of type `TestResource2`
@@ -4231,16 +4542,21 @@ mod tests {
         world.insert_resource(TestResource3);
         world.remove_resource::<TestResource3>();
 
+        let id1 = world.component_id::<TestResource>().unwrap();
+        let id2 = world.component_id::<TestResource2>().unwrap();
+
         let mut iter = world.iter_resources_mut();
 
-        let (info, mut mut_untyped) = iter.next().unwrap();
+        let (id, info, mut mut_untyped) = iter.next().unwrap();
+        assert_eq!(id, id1);
         assert_eq!(info.name(), DebugName::type_name::<TestResource>());
         // SAFETY: We know that the resource is of type `TestResource`
         unsafe {
             mut_untyped.as_mut().deref_mut::<TestResource>().0 = 43;
         };
 
-        let (info, mut mut_untyped) = iter.next().unwrap();
+        let (id, info, mut mut_untyped) = iter.next().unwrap();
+        assert_eq!(id, id2);
         assert_eq!(info.name(), DebugName::type_name::<TestResource2>());
         // SAFETY: We know that the resource is of type `TestResource2`
         unsafe {
@@ -4360,10 +4676,12 @@ mod tests {
         let ent5 = world.spawn(Bar).id();
         let ent6 = world.spawn(Baz).id();
 
-        fn to_type_ids(component_infos: Vec<&ComponentInfo>) -> HashSet<Option<TypeId>> {
+        fn to_type_ids(
+            component_infos: Vec<(ComponentId, &ComponentInfo)>,
+        ) -> HashSet<Option<TypeId>> {
             component_infos
                 .into_iter()
-                .map(ComponentInfo::type_id)
+                .map(|(_, info)| info.type_id())
                 .collect()
         }
 

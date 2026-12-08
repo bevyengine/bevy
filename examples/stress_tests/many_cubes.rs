@@ -14,17 +14,19 @@ use argh::FromArgs;
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::{NoCpuCulling, NoFrustumCulling},
+    core_pipeline::prepass::DepthPrepass,
     diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin},
     light::NotShadowCaster,
     math::{
         ops::{cbrt, sqrt},
         DVec2, DVec3,
     },
-    mesh::MeshAttributeCompressionFlags,
+    mesh::MeshCompressionArgs,
     post_process::motion_blur::MotionBlur,
     prelude::*,
     render::{
         batching::NoAutomaticBatching,
+        occlusion_culling::OcclusionCulling,
         render_resource::{Extent3d, TextureDimension, TextureFormat},
         view::NoIndirectDrawing,
     },
@@ -37,7 +39,7 @@ use rand::{seq::IndexedRandom, RngExt, SeedableRng};
 #[derive(FromArgs, Resource)]
 /// `many_cubes` stress test
 struct Args {
-    /// how the cube instances should be positioned.
+    /// how the mesh instances should be positioned.
     #[argh(option, default = "Layout::Sphere")]
     layout: Layout,
 
@@ -57,7 +59,11 @@ struct Args {
     #[argh(option, default = "1")]
     mesh_count: usize,
 
-    /// the number of cubes
+    /// replace cubes with UV spheres with 40 sectors and 40 stacks.
+    #[argh(switch)]
+    spheres: bool,
+
+    /// the number of mesh instances.
     #[argh(option, default = "1600000")]
     instance_count: usize,
 
@@ -77,6 +83,14 @@ struct Args {
     #[argh(switch)]
     no_cpu_culling: bool,
 
+    /// enable the depth prepass for the camera.
+    #[argh(switch)]
+    depth_prepass: bool,
+
+    /// enable GPU occlusion culling for the camera, including the depth prepass.
+    #[argh(switch)]
+    occlusion_culling: bool,
+
     /// whether to enable directional light cascaded shadow mapping.
     #[argh(switch)]
     shadows: bool,
@@ -93,9 +107,9 @@ struct Args {
     #[argh(switch)]
     motion_blur: bool,
 
-    /// whether to enable vertex compression.
+    /// whether to enable mesh compression.
     #[argh(switch)]
-    vertex_compression: bool,
+    mesh_compression: bool,
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -129,6 +143,13 @@ fn main() {
     let args = Args::from_args(&[], &[]).unwrap();
 
     let mut app = App::new();
+    if args.depth_prepass || args.occlusion_culling {
+        app.register_required_components::<Camera3d, DepthPrepass>();
+    }
+    if args.occlusion_culling {
+        app.register_required_components::<Camera3d, OcclusionCulling>();
+    }
+
     app.add_plugins((
         DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
@@ -430,12 +451,10 @@ fn init_materials(
 }
 
 fn compress_mesh(args: &Args, mesh: impl Into<Mesh>) -> Mesh {
-    if args.vertex_compression {
-        mesh.into().compressed_mesh(
-            MeshAttributeCompressionFlags::all()
-                .with_color(MeshAttributeCompressionFlags::COMPRESS_COLOR_FLOAT16),
-            true,
-        )
+    if args.mesh_compression {
+        mesh.into()
+            .compressed_mesh(&MeshCompressionArgs::regular())
+            .unwrap()
     } else {
         mesh.into()
     }
@@ -451,15 +470,17 @@ fn init_meshes(args: &Args, assets: &mut Assets<Mesh>) -> Vec<(Handle<Mesh>, Tra
     std::iter::repeat_with(|| {
         let radius = radius_rng.random_range(0.25f32..=0.75f32);
         let (handle, transform) = match variant % 15 {
-            0 => (
-                assets.add(compress_mesh(
-                    args,
+            0 => {
+                let mesh: Mesh = if args.spheres {
+                    Sphere { radius }.mesh().uv(40, 40)
+                } else {
                     Cuboid {
                         half_size: Vec3::splat(radius),
-                    },
-                )),
-                Transform::IDENTITY,
-            ),
+                    }
+                    .into()
+                };
+                (assets.add(compress_mesh(args, mesh)), Transform::IDENTITY)
+            }
             1 => (
                 assets.add(compress_mesh(
                     args,

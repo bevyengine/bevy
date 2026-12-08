@@ -10,7 +10,7 @@ keywords = ["bevy"]
 rust-version = "1.94.0"
 
 [dependencies]
-glam = { version = "0.33.2", default-features = false, features = [
+glam = { version = "0.34.2", default-features = false, features = [
   "f64",
   "i32",
   "u32",
@@ -21,7 +21,6 @@ derive_more = { version = "2", default-features = false, features = [
   "from",
   "into",
 ] }
-itertools = { version = "0.14.0", default-features = false }
 serde = { version = "1", default-features = false, features = [
   "derive",
 ], optional = true }
@@ -39,7 +38,9 @@ approx = "0.5"
 rand = "0.10"
 # Enable the approx feature when testing.
 bevy_math = { path = ".", default-features = false, features = ["approx"] }
-glam = { version = "0.33.2", default-features = false, features = ["approx"] }
+glam = { version = "0.34.2", default-features = false, features = [
+  "approx-05",
+] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 getrandom = { version = "0.4", default-features = false, features = [
@@ -47,24 +48,23 @@ getrandom = { version = "0.4", default-features = false, features = [
 ] }
 
 [features]
-default = ["std", "rand", "curve"]
+default = ["std", "rand"]
 std = [
   "alloc",
   "glam/std",
   "derive_more/std",
-  "itertools/use_std",
   "serde?/std",
   "approx?/std",
   "rand?/std",
   "bevy_reflect?/std",
 ]
-alloc = ["itertools/use_alloc", "serde?/alloc", "rand?/alloc"]
+alloc = ["serde?/alloc", "rand?/alloc"]
 
 serialize = ["dep:serde", "glam/serde"]
 # Enable approx for glam types to approximate floating point equality comparisons and assertions
-approx = ["dep:approx", "glam/approx"]
+approx = ["dep:approx", "glam/approx-05"]
 # Enable interoperation of glam types with mint-compatible libraries
-mint = ["glam/mint"]
+mint = ["glam/mint-05"]
 # Enable libm mathematical functions for glam types to ensure consistent outputs
 # across platforms at the cost of losing hardware-level optimization using intrinsics
 libm = ["dep:libm", "glam/libm"]
@@ -73,9 +73,7 @@ glam_assert = ["glam/glam-assert"]
 # Enable assertions in debug builds to check the validity of parameters passed to glam
 debug_glam_assert = ["glam/debug-glam-assert"]
 # Enable the rand dependency for shape_sampling
-rand = ["dep:rand", "glam/rand"]
-# Include code related to the Curve trait
-curve = []
+rand = ["dep:rand", "glam/rand-010"]
 # Enable bevy_reflect (requires alloc)
 bevy_reflect = ["dep:bevy_reflect", "alloc"]
 # Enable libm mathematical functions as a fallback for no_std environments.

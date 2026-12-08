@@ -130,7 +130,6 @@ pub fn meshlet_visibility_buffer_raster(
         .downsample_depth_with_ctx(
             "downsample_depth",
             &mut ctx,
-            meshlet_view_resources.view_size,
             &meshlet_view_bind_groups.downsample_depth,
             downsample_depth_first_pipeline,
             downsample_depth_second_pipeline,
@@ -184,7 +183,6 @@ pub fn meshlet_visibility_buffer_raster(
         .downsample_depth_with_ctx(
             "downsample_depth",
             &mut ctx,
-            meshlet_view_resources.view_size,
             &meshlet_view_bind_groups.downsample_depth,
             downsample_depth_first_pipeline,
             downsample_depth_second_pipeline,
@@ -255,7 +253,6 @@ pub fn meshlet_visibility_buffer_raster(
             .downsample_depth_with_ctx(
                 "downsample_depth",
                 &mut ctx,
-                meshlet_view_resources.view_size,
                 &meshlet_view_bind_groups.downsample_depth,
                 downsample_depth_first_shadow_view_pipeline,
                 downsample_depth_second_shadow_view_pipeline,
@@ -302,7 +299,6 @@ pub fn meshlet_visibility_buffer_raster(
             .downsample_depth_with_ctx(
                 "downsample_depth",
                 &mut ctx,
-                meshlet_view_resources.view_size,
                 &meshlet_view_bind_groups.downsample_depth,
                 downsample_depth_first_shadow_view_pipeline,
                 downsample_depth_second_shadow_view_pipeline,
@@ -401,7 +397,7 @@ fn first_cull(
             0,
             Some(4),
         );
-        ping = !ping;
+        ping.toggle();
     }
     ctx.command_encoder().pop_debug_group();
 
@@ -469,7 +465,7 @@ fn second_cull(
             },
             0,
         );
-        ping = !ping;
+        ping.toggle();
     }
     ctx.command_encoder().pop_debug_group();
 

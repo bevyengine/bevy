@@ -19,10 +19,10 @@
 //! - [`Lcha`] (lightness, chroma, hue, alpha)
 //! - [`Oklaba`] (lightness, a-axis, b-axis, alpha)
 //! - [`Oklcha`] (lightness, chroma, hue, alpha)
-//! - [`Xyza`] (x-axis, y-axis, z-axis, alpha)
 //! - [`Okhsla`] (hue, saturation, lightness, alpha)
 //! - [`Okhsva`] (hue, saturation, value, alpha)
 //! - [`Okhwba`] (hue, whiteness, blackness, alpha)
+//! - [`Xyza`] (x-axis, y-axis, z-axis, alpha)
 //!
 //! Each of these color spaces is represented as a distinct Rust type.
 //!
@@ -56,6 +56,10 @@
 //! for tasks such as color correction and image analysis, where it is important to be able
 //! to do things like change color saturation without causing hue shifts.
 //!
+//! Okhsl, Okhsv and Okhwb are perceptually near-uniform color spaces that have a gamut matching
+//! that of standard RGB, making them convenient spaces for color picking. They can also be useful
+//! for creating perceptually uniform gradients or color palettes, like LCH but more user-friendly.
+//!
 //! XYZ is a foundational space commonly used in the definition of other more modern color
 //! spaces. The space is more formally known as CIE 1931, where the `x` and `z` axes represent
 //! a form of chromaticity, while `y` defines an illuminance level.
@@ -80,6 +84,21 @@
 //!
 //! Please note that most often adding or subtracting colors is not what you may want.
 //! Please have a look at other operations like blending, lightening or mixing colors using e.g. [`Mix`] or [`Luminance`] instead.
+//!
+//! # Const Colors and Palettes
+//!
+//! Constructors, channel setters and hex parsing are `const`, as are the inherent alpha, hue
+//! and mixing methods ([`Color`] has only the alpha ones).
+//!
+//! ```
+//! use bevy_color::{srgba, Oklcha, Srgba};
+//!
+//! const ACCENT: Oklcha = Oklcha::lch(0.83, 0.12, 225.0);
+//! const HOVER: Oklcha = ACCENT.rotate_hue(15.0).with_alpha(0.6);
+//! const OCEAN: Srgba = srgba!("#2d4a7a");
+//! ```
+//!
+//! Trait methods and color space conversions are not `const`.
 //!
 //! # Example
 //!
@@ -112,6 +131,7 @@ mod interpolate;
 mod laba;
 mod lcha;
 mod linear_rgba;
+mod macros;
 mod okcolor_convert;
 mod okhsla;
 mod okhsva;
@@ -133,7 +153,7 @@ mod xyza;
 pub mod prelude {
     pub use crate::{
         color::*, color_ops::*, hsla::*, hsva::*, hwba::*, laba::*, lcha::*, linear_rgba::*,
-        okhsla::*, okhsva::*, okhwba::*, oklaba::*, oklcha::*, srgba::*, xyza::*,
+        okhsla::*, okhsva::*, okhwba::*, oklaba::*, oklcha::*, srgba, srgba::*, xyza::*,
     };
 }
 
@@ -190,105 +210,4 @@ where
 {
 }
 
-macro_rules! impl_componentwise_vector_space {
-    ($ty: ident, [$($element: ident),+]) => {
-        impl core::ops::Add<Self> for $ty {
-            type Output = Self;
-
-            fn add(self, rhs: Self) -> Self::Output {
-                Self::Output {
-                    $($element: self.$element + rhs.$element,)+
-                }
-            }
-        }
-
-        impl core::ops::AddAssign<Self> for $ty {
-            fn add_assign(&mut self, rhs: Self) {
-                *self = *self + rhs;
-            }
-        }
-
-        impl core::ops::Neg for $ty {
-            type Output = Self;
-
-            fn neg(self) -> Self::Output {
-                Self::Output {
-                    $($element: -self.$element,)+
-                }
-            }
-        }
-
-        impl core::ops::Sub<Self> for $ty {
-            type Output = Self;
-
-            fn sub(self, rhs: Self) -> Self::Output {
-                Self::Output {
-                    $($element: self.$element - rhs.$element,)+
-                }
-            }
-        }
-
-        impl core::ops::SubAssign<Self> for $ty {
-            fn sub_assign(&mut self, rhs: Self) {
-                *self = *self - rhs;
-            }
-        }
-
-        impl core::ops::Mul<f32> for $ty {
-            type Output = Self;
-
-            fn mul(self, rhs: f32) -> Self::Output {
-                Self::Output {
-                    $($element: self.$element * rhs,)+
-                }
-            }
-        }
-
-        impl core::ops::Mul<$ty> for f32 {
-            type Output = $ty;
-
-            fn mul(self, rhs: $ty) -> Self::Output {
-                Self::Output {
-                    $($element: self * rhs.$element,)+
-                }
-            }
-        }
-
-        impl core::ops::MulAssign<f32> for $ty {
-            fn mul_assign(&mut self, rhs: f32) {
-                *self = *self * rhs;
-            }
-        }
-
-        impl core::ops::Div<f32> for $ty {
-            type Output = Self;
-
-            fn div(self, rhs: f32) -> Self::Output {
-                Self::Output {
-                    $($element: self.$element / rhs,)+
-                }
-            }
-        }
-
-        impl core::ops::DivAssign<f32> for $ty {
-            fn div_assign(&mut self, rhs: f32) {
-                *self = *self / rhs;
-            }
-        }
-
-        impl bevy_math::VectorSpace for $ty {
-            type Scalar = f32;
-            const ZERO: Self = Self {
-                $($element: 0.0,)+
-            };
-        }
-
-        impl bevy_math::StableInterpolate for $ty {
-            fn interpolate_stable(&self, other: &Self, t: f32) -> Self {
-                bevy_math::VectorSpace::lerp(*self, *other, t)
-            }
-        }
-    };
-}
-
-pub(crate) use impl_componentwise_vector_space;
+pub(crate) use macros::{impl_componentwise_vector_space, impl_const_color_ops};

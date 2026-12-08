@@ -25,7 +25,6 @@ use crate::{
     entity::{Entity, EntityLocation},
     event::{Event, EventKey},
     observer::Observers,
-    query::DebugCheckedUnwrap,
     storage::{ImmutableSparseSet, SparseArray, SparseSet, TableId, TableRow},
 };
 use alloc::{boxed::Box, vec::Vec};
@@ -43,8 +42,7 @@ use nonmax::NonMaxU32;
 )]
 pub(crate) struct ArchetypeCreated(pub ArchetypeId);
 
-pub(crate) const ARCHETYPE_CREATED: EventKey =
-    EventKey(ComponentId::new(crate::component::ARCHETYPE_CREATED));
+pub(crate) const ARCHETYPE_CREATED: EventKey = EventKey(crate::component::ARCHETYPE_CREATED);
 
 /// An opaque location within a [`Archetype`].
 ///
@@ -155,12 +153,12 @@ impl ArchetypeAfterBundleInsert {
 
     pub(crate) fn added(&self) -> &[ComponentId] {
         // SAFETY: `added_len` is always in range `0..=inserted.len()`
-        unsafe { self.inserted.get(..self.added_len).debug_checked_unwrap() }
+        unsafe { self.inserted.get(..self.added_len).unwrap_unchecked() }
     }
 
     pub(crate) fn existing(&self) -> &[ComponentId] {
         // SAFETY: `added_len` is always in range `0..=inserted.len()`
-        unsafe { self.inserted.get(self.added_len..).debug_checked_unwrap() }
+        unsafe { self.inserted.get(self.added_len..).unwrap_unchecked() }
     }
 }
 
@@ -620,6 +618,12 @@ impl Archetype {
         self.entities.reserve(additional);
     }
 
+    /// Shrinks the capacity of the archetype's entity list with a lower bound.
+    #[inline]
+    pub(crate) fn shrink_to(&mut self, min_capacity: usize) {
+        self.entities.shrink_to(min_capacity);
+    }
+
     /// Removes the entity at `row` by swapping it out. Returns the table row the entity is stored
     /// in.
     ///
@@ -645,6 +649,12 @@ impl Archetype {
         // No entity may have more than one archetype row, so there are no duplicates,
         // and there may only ever be u32::MAX entities, so the length never exceeds u32's capacity.
         self.entities.len() as u32
+    }
+
+    /// Gets the total number of entities the archetype can hold without reallocating.
+    #[inline]
+    pub fn capacity(&self) -> u32 {
+        self.entities.capacity() as u32
     }
 
     /// Checks if the archetype has any entities.

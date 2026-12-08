@@ -1,6 +1,6 @@
 use crate::{
-    color_difference::EuclideanDistance, impl_componentwise_vector_space, Alpha, ColorToComponents,
-    ColorToPacked, Gray, LinearRgba, Luminance, Mix, StandardColor, Xyza,
+    color_difference::EuclideanDistance, impl_componentwise_vector_space, impl_const_color_ops,
+    ColorToComponents, ColorToPacked, Gray, LinearRgba, Luminance, StandardColor, Xyza,
 };
 #[cfg(feature = "alloc")]
 use alloc::{format, string::String};
@@ -41,6 +41,8 @@ pub struct Srgba {
 impl StandardColor for Srgba {}
 
 impl_componentwise_vector_space!(Srgba, [red, green, blue, alpha]);
+
+impl_const_color_ops!(Srgba, [red, green, blue]);
 
 impl Srgba {
     // The standard VGA colors, with alpha set to 1.0.
@@ -91,12 +93,39 @@ impl Srgba {
     /// * `green` - Green channel. [0.0, 1.0]
     /// * `blue` - Blue channel. [0.0, 1.0]
     pub const fn rgb(red: f32, green: f32, blue: f32) -> Self {
-        Self {
-            red,
-            green,
-            blue,
-            alpha: 1.0,
-        }
+        Self::new(red, green, blue, 1.)
+    }
+
+    /// New `Srgba` from sRGB colorspace.
+    ///
+    /// # Arguments
+    ///
+    /// * `red` - Red channel. [0, 255]
+    /// * `green` - Green channel. [0, 255]
+    /// * `blue` - Blue channel. [0, 255]
+    /// * `alpha` - Alpha channel. [0, 255]
+    ///
+    /// See also [`Srgba::new`], [`Srgba::rgb`], [`Srgba::rgb_u8`], [`Srgba::hex`].
+    pub const fn rgba_u8(red: u8, green: u8, blue: u8, alpha: u8) -> Self {
+        Self::new(
+            red as f32 / 255.,
+            green as f32 / 255.,
+            blue as f32 / 255.,
+            alpha as f32 / 255.,
+        )
+    }
+
+    /// New `Srgba` from sRGB colorspace, with the default alpha (255).
+    ///
+    /// # Arguments
+    ///
+    /// * `red` - Red channel. [0, 255]
+    /// * `green` - Green channel. [0, 255]
+    /// * `blue` - Blue channel. [0, 255]
+    ///
+    /// See also [`Srgba::new`],  [`Srgba::rgb`], [`Srgba::rgba_u8`], [`Srgba::hex`].
+    pub const fn rgb_u8(red: u8, green: u8, blue: u8) -> Self {
+        Self::rgba_u8(red, green, blue, 255)
     }
 
     /// Return a copy of this color with the red channel set to the given value.
@@ -114,7 +143,74 @@ impl Srgba {
         Self { blue, ..self }
     }
 
+    /// `const` version of [`Srgba::hex`]. For literals, see [`srgba!`](crate::srgba!).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use bevy_color::Srgba;
+    /// const FUCHSIA: Srgba = match Srgba::from_hex("FF00FF") {
+    ///     Ok(color) => color,
+    ///     Err(_) => panic!("invalid color"),
+    /// };
+    /// assert_eq!(FUCHSIA, Srgba::new(1.0, 0.0, 1.0, 1.0));
+    /// ```
+    pub const fn from_hex(hex: &str) -> Result<Self, HexColorError> {
+        let mut bytes = hex.as_bytes();
+        if let [b'#', rest @ ..] = bytes {
+            bytes = rest;
+        }
+        let Ok(hex) = core::str::from_utf8(bytes) else {
+            unreachable!()
+        };
+
+        match hex.len() {
+            // RGB
+            3 => {
+                let [l, b] = match u16::from_str_radix(hex, 16) {
+                    Ok(value) => value.to_be_bytes(),
+                    Err(error) => return Err(HexColorError::Parse(error)),
+                };
+                let (r, g, b) = (l & 0x0F, (b & 0xF0) >> 4, b & 0x0F);
+                Ok(Self::rgb_u8((r << 4) | r, (g << 4) | g, (b << 4) | b))
+            }
+            // RGBA
+            4 => {
+                let [l, b] = match u16::from_str_radix(hex, 16) {
+                    Ok(value) => value.to_be_bytes(),
+                    Err(error) => return Err(HexColorError::Parse(error)),
+                };
+                let (r, g, b, a) = ((l & 0xF0) >> 4, l & 0xF, (b & 0xF0) >> 4, b & 0x0F);
+                Ok(Self::rgba_u8(
+                    (r << 4) | r,
+                    (g << 4) | g,
+                    (b << 4) | b,
+                    (a << 4) | a,
+                ))
+            }
+            // RRGGBB
+            6 => {
+                let [_, r, g, b] = match u32::from_str_radix(hex, 16) {
+                    Ok(value) => value.to_be_bytes(),
+                    Err(error) => return Err(HexColorError::Parse(error)),
+                };
+                Ok(Self::rgb_u8(r, g, b))
+            }
+            // RRGGBBAA
+            8 => {
+                let [r, g, b, a] = match u32::from_str_radix(hex, 16) {
+                    Ok(value) => value.to_be_bytes(),
+                    Err(error) => return Err(HexColorError::Parse(error)),
+                };
+                Ok(Self::rgba_u8(r, g, b, a))
+            }
+            _ => Err(HexColorError::Length),
+        }
+    }
+
     /// New `Srgba` from a CSS-style hexadecimal string.
+    ///
+    /// See [`Srgba::from_hex`] for the `const` equivalent.
     ///
     /// # Examples
     ///
@@ -127,39 +223,7 @@ impl Srgba {
     /// assert_eq!(Srgba::hex("#FFFFFF").unwrap(), Srgba::new(1.0, 1.0, 1.0, 1.0));
     /// ```
     pub fn hex<T: AsRef<str>>(hex: T) -> Result<Self, HexColorError> {
-        let hex = hex.as_ref();
-        let hex = hex.strip_prefix('#').unwrap_or(hex);
-
-        match hex.len() {
-            // RGB
-            3 => {
-                let [l, b] = u16::from_str_radix(hex, 16)?.to_be_bytes();
-                let (r, g, b) = (l & 0x0F, (b & 0xF0) >> 4, b & 0x0F);
-                Ok(Self::rgb_u8((r << 4) | r, (g << 4) | g, (b << 4) | b))
-            }
-            // RGBA
-            4 => {
-                let [l, b] = u16::from_str_radix(hex, 16)?.to_be_bytes();
-                let (r, g, b, a) = ((l & 0xF0) >> 4, l & 0xF, (b & 0xF0) >> 4, b & 0x0F);
-                Ok(Self::rgba_u8(
-                    (r << 4) | r,
-                    (g << 4) | g,
-                    (b << 4) | b,
-                    (a << 4) | a,
-                ))
-            }
-            // RRGGBB
-            6 => {
-                let [_, r, g, b] = u32::from_str_radix(hex, 16)?.to_be_bytes();
-                Ok(Self::rgb_u8(r, g, b))
-            }
-            // RRGGBBAA
-            8 => {
-                let [r, g, b, a] = u32::from_str_radix(hex, 16)?.to_be_bytes();
-                Ok(Self::rgba_u8(r, g, b, a))
-            }
-            _ => Err(HexColorError::Length),
-        }
+        Self::from_hex(hex.as_ref())
     }
 
     /// Convert this color to CSS-style hexadecimal notation.
@@ -170,35 +234,6 @@ impl Srgba {
             255 => format!("#{r:02X}{g:02X}{b:02X}"),
             _ => format!("#{r:02X}{g:02X}{b:02X}{a:02X}"),
         }
-    }
-
-    /// New `Srgba` from sRGB colorspace.
-    ///
-    /// # Arguments
-    ///
-    /// * `r` - Red channel. [0, 255]
-    /// * `g` - Green channel. [0, 255]
-    /// * `b` - Blue channel. [0, 255]
-    ///
-    /// See also [`Srgba::new`], [`Srgba::rgba_u8`], [`Srgba::hex`].
-    pub fn rgb_u8(r: u8, g: u8, b: u8) -> Self {
-        Self::from_u8_array_no_alpha([r, g, b])
-    }
-
-    // Float operations in const fn are not stable yet
-    // see https://github.com/rust-lang/rust/issues/57241
-    /// New `Srgba` from sRGB colorspace.
-    ///
-    /// # Arguments
-    ///
-    /// * `r` - Red channel. [0, 255]
-    /// * `g` - Green channel. [0, 255]
-    /// * `b` - Blue channel. [0, 255]
-    /// * `a` - Alpha channel. [0, 255]
-    ///
-    /// See also [`Srgba::new`], [`Srgba::rgb_u8`], [`Srgba::hex`].
-    pub fn rgba_u8(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self::from_u8_array([r, g, b, a])
     }
 
     /// Converts a non-linear sRGB value to a linear one via [gamma correction](https://en.wikipedia.org/wiki/Gamma_correction).
@@ -258,36 +293,6 @@ impl Luminance for Srgba {
     fn lighter(&self, amount: f32) -> Self {
         let linear: LinearRgba = (*self).into();
         linear.lighter(amount).into()
-    }
-}
-
-impl Mix for Srgba {
-    #[inline]
-    fn mix(&self, other: &Self, factor: f32) -> Self {
-        let n_factor = 1.0 - factor;
-        Self {
-            red: self.red * n_factor + other.red * factor,
-            green: self.green * n_factor + other.green * factor,
-            blue: self.blue * n_factor + other.blue * factor,
-            alpha: self.alpha * n_factor + other.alpha * factor,
-        }
-    }
-}
-
-impl Alpha for Srgba {
-    #[inline]
-    fn with_alpha(&self, alpha: f32) -> Self {
-        Self { alpha, ..*self }
-    }
-
-    #[inline]
-    fn alpha(&self) -> f32 {
-        self.alpha
-    }
-
-    #[inline]
-    fn set_alpha(&mut self, alpha: f32) {
-        self.alpha = alpha;
     }
 }
 
@@ -519,5 +524,23 @@ mod tests {
 
         assert!(matches!(Srgba::hex("yyy"), Err(HexColorError::Parse(_))));
         assert!(matches!(Srgba::hex("##fff"), Err(HexColorError::Parse(_))));
+    }
+
+    #[test]
+    fn hex_in_const() {
+        const FUCHSIA: Srgba = match Srgba::from_hex("#FF00FF") {
+            Ok(color) => color,
+            Err(_) => panic!("invalid color"),
+        };
+        const TRANSLUCENT: Srgba = match Srgba::from_hex("FF00FF7F") {
+            Ok(color) => color,
+            Err(_) => panic!("invalid color"),
+        };
+        const BAD_LENGTH: Result<Srgba, HexColorError> = Srgba::from_hex("nope!");
+        const BAD_DIGIT: Result<Srgba, HexColorError> = Srgba::from_hex("#12g456");
+        assert_eq!(FUCHSIA, Srgba::rgb_u8(255, 0, 255));
+        assert_eq!(TRANSLUCENT, Srgba::rgba_u8(255, 0, 255, 127));
+        assert_eq!(BAD_LENGTH, Err(HexColorError::Length));
+        assert!(matches!(BAD_DIGIT, Err(HexColorError::Parse(_))));
     }
 }

@@ -40,6 +40,7 @@ bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev", default-fea
 ] }
 
 bitflags = "2.3"
+bytemuck = { version = "1", features = ["derive"] }
 nonmax = "0.5"
 indexmap = "2"
 
@@ -54,3 +55,12 @@ rustdoc-args = [
 ]
 all-features = true
 features = ["bevy_image/zstd_rust"]
+
+[package.metadata.wgsl-analyzer]
+edition = "2026_pre"
+root = "src"
+
+[package.metadata.wgsl-analyzer.dependencies]
+constants = { path = "../../constants" }
+bevy_render = { path = "../bevy_render" }
+bevy_pbr = { path = "../bevy_pbr" }

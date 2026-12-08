@@ -143,7 +143,7 @@ fn spawn_sphere(
     commands.spawn((
         Mesh3d(sphere_mesh.clone()),
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Srgba::hex("#ffffff").unwrap().into(),
+            base_color: srgba!("#ffffff").into(),
             metallic: 1.0,
             perceptual_roughness: app_status.sphere_roughness,
             ..StandardMaterial::default()
@@ -272,7 +272,7 @@ fn change_reflection_type(
 // A system that handles enabling and disabling rotation.
 fn toggle_rotation(keyboard: Res<ButtonInput<KeyCode>>, mut app_status: ResMut<AppStatus>) {
     if keyboard.just_pressed(KeyCode::Enter) {
-        app_status.rotating = !app_status.rotating;
+        app_status.rotating.toggle();
     }
 }
 
