@@ -644,7 +644,6 @@ pub struct CachedUiViewData {
     /// The unique, stable identifier for the view across frames.
     retained_view_entity: RetainedViewEntity,
 }
-pub struct UiExtractedView;
 
 /// Extracts all UI elements associated with a camera into the render world.
 pub fn extract_ui_camera_view(
