@@ -805,7 +805,7 @@ fn on_menu_event(
             Some(popup) => commands.entity(popup).despawn(),
             None => spawn_menu(anchor, assets, commands),
         },
-        MenuAction::CloseAll | MenuAction::Close => {
+        MenuAction::CloseAll | MenuAction::CloseSubmenu => {
             if let Some(popup) = popup {
                 commands.entity(popup).despawn();
             }

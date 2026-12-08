@@ -1,5 +1,5 @@
 ---
-title: "Menu popups stop pointer events, and `MenuAction` has a `Close` variant"
+title: "Menu popups stop pointer events, and `MenuAction` has a `CloseSubmenu` variant"
 pull_requests: [26806]
 ---
 
@@ -8,13 +8,13 @@ An observer on an ancestor of a popup, such as the menu entity or a panel the me
 Observe the popup or its items to react to those events instead.
 Hover and move events still bubble.
 
-`MenuAction` gained a `Close` variant, sent when a nested popup closes while the menus around it stay open.
+`MenuAction` gained a `CloseSubmenu` variant, sent when a nested popup closes while the menus around it stay open.
 A `SubmenuItem` handles it for its own popup, so it reaches a menu's owner only when sent from a popup that is not nested.
 Matches on `MenuAction` need an arm for it, which can usually share the `CloseAll` arm:
 
 ```rust
 match event.action {
-    MenuAction::CloseAll | MenuAction::Close => close_popup(),
+    MenuAction::CloseAll | MenuAction::CloseSubmenu => close_popup(),
     // ...
 }
 ```

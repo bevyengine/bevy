@@ -89,7 +89,7 @@ pub enum MenuAction {
     CloseAll,
     /// Close only the nested popup that sent it, leaving the menus around it open. A
     /// [`SubmenuItem`] handles it for its popup.
-    Close,
+    CloseSubmenu,
     /// Set focus to the menu button or other owner of the popup stack. This happens when
     /// the menu is closed by pressing the escape key.
     FocusRoot,
@@ -263,7 +263,7 @@ fn menu_on_lose_focus(
                 if !contains_focus {
                     *menu_focus = MenuFocusState::Closed;
                     let action = match submenu {
-                        Some(_) => MenuAction::Close,
+                        Some(_) => MenuAction::CloseSubmenu,
                         None => MenuAction::CloseAll,
                     };
                     commands.trigger(MenuEvent {
@@ -326,7 +326,7 @@ fn menu_on_key_event(
                 ev.propagate(false);
                 commands.trigger(MenuEvent {
                     source: popup,
-                    action: MenuAction::Close,
+                    action: MenuAction::CloseSubmenu,
                 });
             }
             return;
@@ -369,7 +369,7 @@ fn menu_on_key_event(
                 }
                 commands.trigger(MenuEvent {
                     source: entity,
-                    action: MenuAction::Close,
+                    action: MenuAction::CloseSubmenu,
                 });
             }
 
@@ -595,7 +595,7 @@ fn submenu_on_menu_event(
                 open_submenu(&mut commands, item, popup, NavAction::First);
             }
         }
-        MenuAction::Close if !from_item => {
+        MenuAction::CloseSubmenu if !from_item => {
             ev.propagate(false);
             close_submenu(&mut commands, item, popup);
         }

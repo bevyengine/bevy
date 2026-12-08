@@ -18,7 +18,7 @@ The item has `Expanded` while its submenu is open, and tells assistive technolog
 
 Pointer button, drag and scroll events on a popup no longer bubble up past it, and pressing a divider or the padding of a popup no longer closes it.
 
-A `MenuEvent` with the new `MenuAction::Close` closes only the nested popup that sent it.
+A `MenuEvent` with the new `MenuAction::CloseSubmenu` closes only the nested popup that sent it.
 
 ```rust
 commands.spawn((
