@@ -190,9 +190,7 @@ impl PopoverArrowPosition {
     fn center(&self, popover: Rect, arrow_height: f32) -> Vec2 {
         let half_height = arrow_height * 0.5;
         match self.edge {
-            PopoverSide::Top => {
-                Vec2::new(popover.min.x + self.offset, popover.min.y - half_height)
-            }
+            PopoverSide::Top => Vec2::new(popover.min.x + self.offset, popover.min.y - half_height),
             PopoverSide::Bottom => {
                 Vec2::new(popover.min.x + self.offset, popover.max.y + half_height)
             }
@@ -1206,10 +1204,7 @@ mod tests {
                 vec![placement(PopoverSide::Right, PopoverAlign::End)],
             );
             assert_eq!(test.popover_rect().max.y, anchor.max.y);
-            assert_eq!(
-                test.position().offset,
-                POPOVER_SIZE.y - MARGIN - half_width
-            );
+            assert_eq!(test.position().offset, POPOVER_SIZE.y - MARGIN - half_width);
             assert!(test.position().points_at_anchor);
             test.assert_arrow_at(
                 Vec2::new(
@@ -1235,7 +1230,10 @@ mod tests {
         assert_eq!(position.edge, PopoverSide::Top);
         let anchor_bottom = anchor_center.y + ANCHOR_SIZE.y * 0.5;
         test.assert_arrow_at(
-            Vec2::new(anchor_center.x, anchor_bottom + GAP - ARROW_SIZES[0].y * 0.5),
+            Vec2::new(
+                anchor_center.x,
+                anchor_bottom + GAP - ARROW_SIZES[0].y * 0.5,
+            ),
             Rot2::IDENTITY,
         );
     }
