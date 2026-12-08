@@ -1467,10 +1467,7 @@ mod tests {
     #[test]
     fn calc_cannot_be_added() {
         let calc = Val::calc(|_| 10.);
-        assert_eq!(
-            calc.try_add(Val::Px(1.)),
-            Err(ValArithmeticError::Opaque)
-        );
+        assert_eq!(calc.try_add(Val::Px(1.)), Err(ValArithmeticError::Opaque));
         assert_eq!(calc.try_sub(calc), Err(ValArithmeticError::Opaque));
     }
 
