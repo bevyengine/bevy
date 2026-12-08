@@ -4,14 +4,13 @@ use core::fmt::Write as _;
 use thiserror::Error;
 
 use crate::{
-    component::Components,
     schedule::{
         graph::{
             DagCrossDependencyError, DagOverlappingGroupError, DagRedundancyError,
             DiGraphToposortError, GraphNodeId,
         },
-        AmbiguousSystemConflictsWarning, ConflictingSystems, NodeId, ScheduleGraph, SystemKey,
-        SystemSetKey, SystemTypeSetAmbiguityError,
+        AmbiguousSystemConflictsWarning, NodeId, ScheduleGraph, SystemKey, SystemSetKey,
+        SystemTypeSetAmbiguityError,
     },
     world::World,
 };
@@ -234,31 +233,6 @@ impl ScheduleBuildError {
         )
     }
 
-    pub(crate) fn ambiguity_to_string(
-        ambiguities: &ConflictingSystems,
-        graph: &ScheduleGraph,
-        components: &Components,
-    ) -> String {
-        let n_ambiguities = ambiguities.len();
-        let mut message = format!(
-            "{n_ambiguities} pairs of systems with conflicting data access have indeterminate execution order. \
-            Consider adding `before`, `after`, or `ambiguous_with` relationships between these:\n",
-        );
-        let ambiguities = ambiguities.to_string(graph, components);
-        for (name_a, name_b, conflicts) in ambiguities {
-            writeln!(message, " -- {name_a} and {name_b}").unwrap();
-
-            if !conflicts.is_empty() {
-                writeln!(message, "    conflict on: {conflicts:?}").unwrap();
-            } else {
-                // one or both systems must be exclusive
-                let world = core::any::type_name::<World>();
-                writeln!(message, "    conflict on: {world}").unwrap();
-            }
-        }
-        message
-    }
-
     fn uninitialized_to_string() -> String {
         String::from("tried to run a schedule before all of its systems have been initialized")
     }
@@ -273,7 +247,7 @@ impl ScheduleBuildWarning {
                 ScheduleBuildError::hierarchy_redundancy_to_string(transitive_edges, graph)
             }
             ScheduleBuildWarning::Ambiguity(AmbiguousSystemConflictsWarning(ambiguities)) => {
-                ScheduleBuildError::ambiguity_to_string(ambiguities, graph, world.components())
+                ambiguities.to_string(graph, world.components())
             }
         }
     }
