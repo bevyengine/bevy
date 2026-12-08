@@ -1,5 +1,4 @@
 import bevy_render::view::View;
-import bevy_pbr::atmosphere::types::Atmosphere;
 import bevy_pbr::prepass::bindings::PreviousViewUniforms;
 import package::scene::sampling::{LightSample, NULL_LIGHT_ID};
 
@@ -18,10 +17,6 @@ enable wgpu_ray_query;
 @group(1) @binding(7) var<uniform> previous_view: PreviousViewUniforms;
 @group(1) @binding(8) var<storage, read_write> world_cache: WorldCache;
 @group(1) @binding(9) var<uniform> constants: SolariLightingSettings;
-// Views without an atmosphere bind fallbacks with a zero `outer_radius`.
-@group(1) @binding(10) var atmosphere_transmittance_lut: texture_2d<f32>;
-@group(1) @binding(11) var atmosphere_transmittance_sampler: sampler;
-@group(1) @binding(12) var<uniform> atmosphere: Atmosphere;
 
 @if(RESTIR) {
 @group(1) @binding(13) var previous_gbuffer: texture_2d<u32>;
@@ -55,7 +50,7 @@ struct SolariLightingSettings {
     world_cache_max_temporal_samples: f32,
     world_cache_direct_light_sample_count: u32,
     world_cache_max_gi_ray_distance: f32,
-    world_cache_cell_updates_soft_target: u32,
+    world_cache_max_cell_updates_per_frame: u32,
     world_cache_position_base_cell_size: f32,
     world_cache_position_lod_scale: f32,
     frame_rng: u32,
@@ -106,9 +101,9 @@ struct WorldCache {
     radiance: array<vec4<f32>, constants::WORLD_CACHE_SIZE>,
     geometry_data: array<WorldCacheGeometryData, constants::WORLD_CACHE_SIZE>,
     luminance_deltas: array<f32, constants::WORLD_CACHE_SIZE>,
-    active_cells_new_radiance: array<vec3<f32>, constants::WORLD_CACHE_SIZE>,
     a: array<u32, constants::WORLD_CACHE_SIZE>,
-    b: array<u32, 1024u>,
+    b: array<u32, constants::WORLD_CACHE_SIZE / 1024u>,
     active_cell_indices: array<u32, constants::WORLD_CACHE_SIZE>,
     active_cells_count: u32,
+    update_window_start: u32,
 }

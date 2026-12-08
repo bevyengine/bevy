@@ -31,6 +31,7 @@ pub fn extract_dlss<F: DlssFeature>(
                 MainPassResolutionOverride,
                 DlssExposure,
             )>();
+            F::remove_view_components(&mut entity_commands);
         }
     }
 }
