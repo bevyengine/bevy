@@ -29,6 +29,7 @@ pub struct ExtractedUiNodeLayout {
 /// Uinode geometries and list of geometries that changed this frame.
 #[derive(Resource, Default)]
 pub struct ExtractedUiLayout {
+    /// Map from extracted camera entity -> main world entities of the UI nodes rendered by that camera
     pub extracted_camera_to_main_uinode_map: EntityHashMap<MainEntityHashSet>,
     /// Map from main world entity -> node geometry
     pub layout: MainEntityHashMap<ExtractedUiNodeLayout>,
@@ -198,4 +199,8 @@ pub fn extract_ui_layout(
             }
         }
     }
+
+    extracted_ui_layout
+        .extracted_camera_to_main_uinode_map
+        .retain(|_, main_entities| !main_entities.is_empty());
 }
