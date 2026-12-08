@@ -48,11 +48,10 @@ use bevy_ecs::{
     hierarchy::{ChildOf, Children},
     lifecycle::Insert,
     observer::On,
-    query::{Has, QueryData, With},
+    query::{Changed, Has, Or, QueryData, With},
     reflect::{ReflectComponent, ReflectEvent},
-    resource::Resource,
     schedule::{IntoScheduleConfigs, SystemSet},
-    system::{Commands, Query, Res, ResMut},
+    system::{Commands, Local, Query, Res, ResMut},
     world::{DeferredWorld, World},
 };
 use bevy_input::{
@@ -68,8 +67,9 @@ use bevy_picking::{
     events::{
         PointerCancel, PointerClick, PointerDrag, PointerDragDrop, PointerDragEnd,
         PointerDragEnter, PointerDragLeave, PointerDragOver, PointerDragStart, PointerEvent,
-        PointerOut, PointerOver, PointerPress, PointerRelease, PointerScroll, PointerTraversal,
+        PointerPress, PointerRelease, PointerScroll, PointerTraversal,
     },
+    hover::Hovered,
     pointer::PointerButton,
 };
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
@@ -149,7 +149,7 @@ pub enum MenuLayout {
     AccessibilityNode(accesskit::Node::new(Role::MenuListPopup)),
     TabGroup::modal()
 )]
-#[require(MenuFocusState::Closed)]
+#[require(MenuFocusState::Closed, Hovered)]
 #[derive(Reflect)]
 #[reflect(Component)]
 pub struct MenuPopup {
@@ -159,7 +159,11 @@ pub struct MenuPopup {
 
 /// Component that defines a menu item.
 #[derive(Component, Debug, Clone, Default)]
-#[require(AccessibilityNode(accesskit::Node::new(Role::MenuItem)), Focusable)]
+#[require(
+    AccessibilityNode(accesskit::Node::new(Role::MenuItem)),
+    Focusable,
+    Hovered
+)]
 #[derive(Reflect)]
 #[reflect(Component)]
 pub struct MenuItem;
@@ -190,10 +194,11 @@ pub struct SubmenuItem;
 /// submenu of another item in the same menu closes.
 pub const SUBMENU_HOVER_DELAY: Duration = Duration::from_millis(250);
 
-#[derive(Resource, Debug, Default)]
+#[derive(Debug, Default)]
 struct SubmenuHover {
     item: Option<Entity>,
     since: Duration,
+    done: bool,
 }
 
 /// Component used to manage focus on the popup. Menu popups remain open only so long as they
@@ -551,16 +556,6 @@ fn crosses_popup(
         .any(|entity| q_popup.contains(entity))
 }
 
-fn nearest_item(
-    entity: Entity,
-    q_parent: &Query<&ChildOf>,
-    q_item: &Query<(), With<MenuItem>>,
-) -> Option<Entity> {
-    core::iter::once(entity)
-        .chain(q_parent.iter_ancestors(entity))
-        .find(|entity| q_item.contains(*entity))
-}
-
 fn submenu_item_on_insert(insert: On<Insert<SubmenuItem>>, mut world: DeferredWorld) {
     if let Some(mut accessibility) = world.get_mut::<AccessibilityNode>(insert.entity) {
         accessibility.set_has_popup(HasPopup::Menu);
@@ -644,37 +639,12 @@ fn update_submenus(
     }
 }
 
-fn menu_item_on_pointer_over(
-    ev: On<PointerOver>,
-    q_item: Query<(), With<MenuItem>>,
-    q_parent: Query<&ChildOf>,
-    time: Option<Res<Time<Real>>>,
-    mut hover: ResMut<SubmenuHover>,
-) {
-    if q_item.contains(ev.entity)
-        && nearest_item(ev.original_event_target(), &q_parent, &q_item) == Some(ev.entity)
-    {
-        hover.item = Some(ev.entity);
-        hover.since = time.map_or(Duration::ZERO, |time| time.elapsed());
-    }
-}
-
-fn menu_item_on_pointer_out(
-    ev: On<PointerOut>,
-    q_item: Query<(), With<MenuItem>>,
-    q_parent: Query<&ChildOf>,
-    mut hover: ResMut<SubmenuHover>,
-) {
-    if hover.item == Some(ev.entity)
-        && nearest_item(ev.original_event_target(), &q_parent, &q_item) == Some(ev.entity)
-    {
-        hover.item = None;
-    }
-}
-
 fn open_submenu_on_hover(
-    mut hover: ResMut<SubmenuHover>,
+    mut hover: Local<SubmenuHover>,
     time: Option<Res<Time<Real>>>,
+    q_hover_changed: Query<(), (Changed<Hovered>, Or<(With<MenuItem>, With<MenuPopup>)>)>,
+    q_hovered: Query<(Entity, &Hovered, Option<&Children>), With<MenuItem>>,
+    q_popup_hovered: Query<&Hovered, With<MenuPopup>>,
     q_children: Query<&Children, With<SubmenuItem>>,
     q_submenus: Query<Entity, With<SubmenuItem>>,
     q_popup_state: Query<&MenuFocusState, With<MenuPopup>>,
@@ -683,13 +653,36 @@ fn open_submenu_on_hover(
     q_parent: Query<&ChildOf>,
     mut commands: Commands,
 ) {
-    let (Some(item), Some(time)) = (hover.item, time) else {
+    let Some(time) = time else {
         return;
     };
-    if time.elapsed().saturating_sub(hover.since) < SUBMENU_HOVER_DELAY {
+    if !q_hover_changed.is_empty() {
+        let item = q_hovered
+            .iter()
+            .find(|(_, hovered, children)| {
+                hovered.get()
+                    && !children.is_some_and(|children| {
+                        children
+                            .iter()
+                            .any(|child| q_popup_hovered.get(*child).is_ok_and(Hovered::get))
+                    })
+            })
+            .map(|(item, ..)| item);
+        if item != hover.item {
+            *hover = SubmenuHover {
+                item,
+                since: time.elapsed(),
+                done: false,
+            };
+        }
+    }
+    let Some(item) = hover.item else {
+        return;
+    };
+    if hover.done || time.elapsed().saturating_sub(hover.since) < SUBMENU_HOVER_DELAY {
         return;
     }
-    hover.item = None;
+    hover.done = true;
     let Ok((disabled, submenu)) = q_item.get(item) else {
         return;
     };
@@ -926,62 +919,56 @@ pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SubmenuHover>()
-            .add_systems(
-                PostUpdate,
-                (
-                    open_submenu_on_hover.run_if(|hover: Res<SubmenuHover>| hover.item.is_some()),
-                    update_submenus,
-                )
-                    .chain()
-                    .before(VisibilitySystems::VisibilityPropagate),
+        app.add_systems(
+            PostUpdate,
+            (open_submenu_on_hover, update_submenus)
+                .chain()
+                .before(VisibilitySystems::VisibilityPropagate),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                menu_acquire_focus.in_set(MenuFocusSystem),
+                menu_on_lose_focus,
+                update_submenus,
             )
-            .add_systems(
-                PostUpdate,
-                (
-                    menu_acquire_focus.in_set(MenuFocusSystem),
-                    menu_on_lose_focus,
-                    update_submenus,
-                )
-                    .chain()
-                    .after(VisibilitySystems::VisibilityPropagate)
-                    .before(InputFocusSystems::FocusChangeEvents)
-                    .before(text_input_autoscroll_system)
-                    .before(UiSystems::PostLayout),
-            )
-            .add_observer(menu_item_checkbox_on_insert)
-            .add_observer(menu_on_key_event)
-            .add_observer(menu_item_on_pointer_down)
-            .add_observer(menu_item_on_pointer_up)
-            .add_observer(menu_item_on_pointer_click)
-            .add_observer(menu_item_on_pointer_drag_end)
-            .add_observer(menu_item_on_pointer_cancel)
-            .add_observer(menubutton_on_key_event)
-            .add_observer(menubutton_on_activate)
-            .add_observer(submenu_on_menu_event)
-            .add_observer(menu_item_on_pointer_over)
-            .add_observer(menu_item_on_pointer_out)
-            .add_observer(submenu_item_on_insert)
-            .add_observer(popup_stops_pointer_event::<PointerPress>)
-            .add_observer(popup_stops_pointer_event::<PointerRelease>)
-            .add_observer(popup_stops_pointer_event::<PointerClick>)
-            .add_observer(popup_stops_pointer_event::<PointerCancel>)
-            .add_observer(popup_stops_pointer_event::<PointerDragStart>)
-            .add_observer(popup_stops_pointer_event::<PointerDrag>)
-            .add_observer(popup_stops_pointer_event::<PointerDragEnd>)
-            .add_observer(popup_stops_pointer_event::<PointerDragEnter>)
-            .add_observer(popup_stops_pointer_event::<PointerDragOver>)
-            .add_observer(popup_stops_pointer_event::<PointerDragLeave>)
-            .add_observer(popup_stops_pointer_event::<PointerDragDrop>)
-            .add_observer(popup_stops_pointer_event::<PointerScroll>)
-            .add_observer(popup_keeps_focus);
+                .chain()
+                .after(VisibilitySystems::VisibilityPropagate)
+                .before(InputFocusSystems::FocusChangeEvents)
+                .before(text_input_autoscroll_system)
+                .before(UiSystems::PostLayout),
+        )
+        .add_observer(menu_item_checkbox_on_insert)
+        .add_observer(menu_on_key_event)
+        .add_observer(menu_item_on_pointer_down)
+        .add_observer(menu_item_on_pointer_up)
+        .add_observer(menu_item_on_pointer_click)
+        .add_observer(menu_item_on_pointer_drag_end)
+        .add_observer(menu_item_on_pointer_cancel)
+        .add_observer(menubutton_on_key_event)
+        .add_observer(menubutton_on_activate)
+        .add_observer(submenu_on_menu_event)
+        .add_observer(submenu_item_on_insert)
+        .add_observer(popup_stops_pointer_event::<PointerPress>)
+        .add_observer(popup_stops_pointer_event::<PointerRelease>)
+        .add_observer(popup_stops_pointer_event::<PointerClick>)
+        .add_observer(popup_stops_pointer_event::<PointerCancel>)
+        .add_observer(popup_stops_pointer_event::<PointerDragStart>)
+        .add_observer(popup_stops_pointer_event::<PointerDrag>)
+        .add_observer(popup_stops_pointer_event::<PointerDragEnd>)
+        .add_observer(popup_stops_pointer_event::<PointerDragEnter>)
+        .add_observer(popup_stops_pointer_event::<PointerDragOver>)
+        .add_observer(popup_stops_pointer_event::<PointerDragLeave>)
+        .add_observer(popup_stops_pointer_event::<PointerDragDrop>)
+        .add_observer(popup_stops_pointer_event::<PointerScroll>)
+        .add_observer(popup_keeps_focus);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_app::TaskPoolPlugin;
+    use bevy_app::{PreUpdate, TaskPoolPlugin};
     use bevy_asset::AssetPlugin;
     use bevy_camera::visibility::VisibilityPlugin;
     use bevy_ecs::{bundle::Bundle, children, resource::Resource};
@@ -1133,7 +1120,9 @@ mod tests {
             MeshPlugin,
             VisibilityPlugin,
             MenuPlugin,
-        ));
+        ))
+        .init_resource::<bevy_picking::hover::HoverMap>()
+        .add_systems(PreUpdate, bevy_picking::hover::update_is_hovered);
         app.init_resource::<CloseAllCount>();
         app.add_observer(count_close_all);
         let mut time = Time::<Real>::default();
@@ -1302,12 +1291,12 @@ mod tests {
     }
 
     fn hover(app: &mut App, target: Entity, window: Entity) {
-        use bevy_picking::backend::HitData;
-        app.world_mut().trigger(PointerOver {
-            entity: target,
-            pointer: pointer(window),
-            hit: HitData::new(window, 0.0, None, None),
-        });
+        use bevy_picking::{backend::HitData, hover::HoverMap, pointer::PointerId};
+        let hit = HitData::new(window, 0.0, None, None);
+        let mut map = app.world_mut().resource_mut::<HoverMap>();
+        map.0.clear();
+        map.0
+            .insert(PointerId::Mouse, [(target, hit)].into_iter().collect());
         app.update();
     }
 
@@ -1383,6 +1372,23 @@ mod tests {
         assert_closed(&app, &sub);
 
         wait(&mut app, SUBMENU_HOVER_DELAY);
+        assert_open(&app, &sub);
+    }
+
+    #[test]
+    fn moving_between_parts_of_a_submenu_item_keeps_its_hover_delay() {
+        let (mut app, window) = submenu_app();
+        let sub = spawn_submenu(&mut app);
+        let world = app.world_mut();
+        let label = world.spawn(ChildOf(sub.item)).id();
+        let icon = world.spawn(ChildOf(sub.item)).id();
+
+        hover(&mut app, label, window);
+        wait(&mut app, SUBMENU_HOVER_DELAY / 2);
+        hover(&mut app, icon, window);
+        assert_closed(&app, &sub);
+
+        wait(&mut app, SUBMENU_HOVER_DELAY / 2);
         assert_open(&app, &sub);
     }
 
