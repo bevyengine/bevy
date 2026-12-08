@@ -124,8 +124,9 @@ pub enum PopoverAnchor {
     Point(Vec2),
 }
 
-/// Marks a direct child of a [`Popover`] as its arrow, which is moved onto the edge facing the
-/// anchor and rotated to point at it. Draw the arrow pointing up, centered on the node's origin.
+/// Marks a direct child of a [`Popover`] as its arrow. The arrow is placed outside the edge facing
+/// the anchor, with the bottom of its node on that edge, and rotated to point at the anchor.
+/// Draw the arrow pointing up, filling its node.
 ///
 /// The arrow is hidden while it cannot point at the anchor without entering the corner margin.
 /// Its node is positioned absolutely and ignores picking.
@@ -133,7 +134,7 @@ pub enum PopoverAnchor {
 #[reflect(Component, Default, Clone, Debug, PartialEq)]
 #[require(PopoverArrowPosition, Pickable = Pickable::IGNORE)]
 pub struct PopoverArrow {
-    /// Smallest allowed distance between the arrow's center and a corner of the popover, in
+    /// Smallest allowed distance between a side of the arrow and a corner of the popover, in
     /// logical pixels. This keeps the arrow clear of rounded corners.
     pub corner_margin: f32,
 }
@@ -153,7 +154,13 @@ pub struct PopoverArrowPosition {
 const ARROW_TOLERANCE: f32 = 0.5;
 
 impl PopoverArrowPosition {
-    fn compute(popover: Rect, anchor: Rect, side: PopoverSide, corner_margin: f32) -> Self {
+    fn compute(
+        popover: Rect,
+        anchor: Rect,
+        side: PopoverSide,
+        corner_margin: f32,
+        arrow_width: f32,
+    ) -> Self {
         let edge = side.mirror();
         let (start, length, anchor_min, anchor_max) = match edge {
             PopoverSide::Top | PopoverSide::Bottom => {
@@ -164,10 +171,11 @@ impl PopoverArrowPosition {
             }
         };
         let target = (anchor_min + anchor_max) * 0.5 - start;
-        let offset = if length <= 2.0 * corner_margin {
+        let min_offset = corner_margin + arrow_width * 0.5;
+        let offset = if length <= 2.0 * min_offset {
             length * 0.5
         } else {
-            target.clamp(corner_margin, length - corner_margin)
+            target.clamp(min_offset, length - min_offset)
         };
         let tip = start + offset;
         let points_at_anchor =
@@ -179,12 +187,21 @@ impl PopoverArrowPosition {
         }
     }
 
-    fn point(&self, popover: Rect) -> Vec2 {
+    fn center(&self, popover: Rect, arrow_height: f32) -> Vec2 {
+        let half_height = arrow_height * 0.5;
         match self.edge {
-            PopoverSide::Top => Vec2::new(popover.min.x + self.offset, popover.min.y),
-            PopoverSide::Bottom => Vec2::new(popover.min.x + self.offset, popover.max.y),
-            PopoverSide::Left => Vec2::new(popover.min.x, popover.min.y + self.offset),
-            PopoverSide::Right => Vec2::new(popover.max.x, popover.min.y + self.offset),
+            PopoverSide::Top => {
+                Vec2::new(popover.min.x + self.offset, popover.min.y - half_height)
+            }
+            PopoverSide::Bottom => {
+                Vec2::new(popover.min.x + self.offset, popover.max.y + half_height)
+            }
+            PopoverSide::Left => {
+                Vec2::new(popover.min.x - half_height, popover.min.y + self.offset)
+            }
+            PopoverSide::Right => {
+                Vec2::new(popover.max.x + half_height, popover.min.y + self.offset)
+            }
         }
     }
 
@@ -483,8 +500,15 @@ fn position_arrow(
         return;
     }
 
-    let position =
-        PopoverArrowPosition::compute(popover_rect, anchor_rect, side, arrow.corner_margin);
+    let arrow_size =
+        computed_node.size() * computed_node.inverse_scale_factor * transform.scale.abs();
+    let position = PopoverArrowPosition::compute(
+        popover_rect,
+        anchor_rect,
+        side,
+        arrow.corner_margin,
+        arrow_size.x,
+    );
     arrow_position.set_if_neq(position);
     if let Some(mut visibility) = visibility {
         visibility.set_if_neq(if position.points_at_anchor {
@@ -498,7 +522,7 @@ fn position_arrow(
     }
 
     let scale_factor = computed_target.scale_factor();
-    let target = position.point(popover_rect) * scale_factor;
+    let target = position.center(popover_rect, arrow_size.y) * scale_factor;
     let rotation = position.rotation();
     let current = ui_global_transform.affine();
     let resolved_translation = transform.translation.resolve(
@@ -973,6 +997,7 @@ mod tests {
     }
 
     const MARGIN: f32 = 10.0;
+    const ARROW_SIZES: [Vec2; 2] = [Vec2::new(12.0, 6.0), Vec2::new(20.0, 9.0)];
 
     struct ArrowTest {
         app: App,
@@ -984,12 +1009,13 @@ mod tests {
 
     impl ArrowTest {
         fn new(anchor_center: Vec2, positions: Vec<PopoverPlacement>) -> Self {
-            Self::build(anchor_center, ANCHOR_SIZE, 1.0, positions)
+            Self::build(anchor_center, ANCHOR_SIZE, ARROW_SIZES[0], 1.0, positions)
         }
 
         fn build(
             anchor_center: Vec2,
             anchor_size: Vec2,
+            arrow_size: Vec2,
             scale: f32,
             positions: Vec<PopoverPlacement>,
         ) -> Self {
@@ -1031,6 +1057,7 @@ mod tests {
                     },
                     Node::default(),
                     ComputedNode {
+                        size: arrow_size * scale,
                         inverse_scale_factor: scale.recip(),
                         ..Default::default()
                     },
@@ -1097,42 +1124,100 @@ mod tests {
     }
 
     #[test]
-    fn arrow_points_at_anchor_on_each_side() {
+    fn arrow_sits_outside_each_edge_with_its_base_on_the_edge() {
         let anchor_center = WINDOW * 0.5;
         let anchor = Rect::from_center_size(anchor_center, ANCHOR_SIZE);
-        let cases = [
-            (
-                PopoverSide::Top,
-                Vec2::new(anchor_center.x, anchor.min.y - GAP),
-                Rot2::PI,
-            ),
-            (
-                PopoverSide::Bottom,
-                Vec2::new(anchor_center.x, anchor.max.y + GAP),
+        for arrow_size in ARROW_SIZES {
+            let half_height = arrow_size.y * 0.5;
+            let cases = [
+                (
+                    PopoverSide::Top,
+                    Vec2::new(anchor_center.x, anchor.min.y - GAP + half_height),
+                    Rot2::PI,
+                ),
+                (
+                    PopoverSide::Bottom,
+                    Vec2::new(anchor_center.x, anchor.max.y + GAP - half_height),
+                    Rot2::IDENTITY,
+                ),
+                (
+                    PopoverSide::Left,
+                    Vec2::new(anchor.min.x - GAP + half_height, anchor_center.y),
+                    Rot2::FRAC_PI_2,
+                ),
+                (
+                    PopoverSide::Right,
+                    Vec2::new(anchor.max.x + GAP - half_height, anchor_center.y),
+                    Rot2::FRAC_PI_2.inverse(),
+                ),
+            ];
+            for (side, expected_center, expected_rotation) in cases {
+                let test = ArrowTest::build(
+                    anchor_center,
+                    ANCHOR_SIZE,
+                    arrow_size,
+                    1.0,
+                    vec![placement(side, PopoverAlign::Center)],
+                );
+                let position = test.position();
+                assert_eq!(position.edge, side.mirror());
+                let length = match side {
+                    PopoverSide::Top | PopoverSide::Bottom => POPOVER_SIZE.x,
+                    PopoverSide::Left | PopoverSide::Right => POPOVER_SIZE.y,
+                };
+                assert_eq!(position.offset, length * 0.5);
+                test.assert_arrow_at(expected_center, expected_rotation);
+            }
+        }
+    }
+
+    #[test]
+    fn arrow_keeps_its_sides_clear_of_the_corners() {
+        let anchor_center = WINDOW * 0.5;
+        let anchor_size = Vec2::new(30.0, 30.0);
+        let anchor = Rect::from_center_size(anchor_center, anchor_size);
+        for arrow_size in ARROW_SIZES {
+            let half_width = arrow_size.x * 0.5;
+            let half_height = arrow_size.y * 0.5;
+
+            let test = ArrowTest::build(
+                anchor_center,
+                anchor_size,
+                arrow_size,
+                1.0,
+                vec![placement(PopoverSide::Bottom, PopoverAlign::Start)],
+            );
+            assert_eq!(test.popover_rect().min.x, anchor.min.x);
+            assert_eq!(test.position().offset, MARGIN + half_width);
+            assert!(test.position().points_at_anchor);
+            test.assert_arrow_at(
+                Vec2::new(
+                    anchor.min.x + MARGIN + half_width,
+                    anchor.max.y + GAP - half_height,
+                ),
                 Rot2::IDENTITY,
-            ),
-            (
-                PopoverSide::Left,
-                Vec2::new(anchor.min.x - GAP, anchor_center.y),
-                Rot2::FRAC_PI_2,
-            ),
-            (
-                PopoverSide::Right,
-                Vec2::new(anchor.max.x + GAP, anchor_center.y),
+            );
+
+            let test = ArrowTest::build(
+                anchor_center,
+                anchor_size,
+                arrow_size,
+                1.0,
+                vec![placement(PopoverSide::Right, PopoverAlign::End)],
+            );
+            assert_eq!(test.popover_rect().max.y, anchor.max.y);
+            assert_eq!(
+                test.position().offset,
+                POPOVER_SIZE.y - MARGIN - half_width
+            );
+            assert!(test.position().points_at_anchor);
+            test.assert_arrow_at(
+                Vec2::new(
+                    anchor.max.x + GAP - half_height,
+                    anchor.max.y - MARGIN - half_width,
+                ),
                 Rot2::FRAC_PI_2.inverse(),
-            ),
-        ];
-        for (side, expected_point, expected_rotation) in cases {
-            let test = ArrowTest::new(anchor_center, vec![placement(side, PopoverAlign::Center)]);
-            let position = test.position();
-            assert_eq!(position.edge, side.mirror());
-            let length = match side {
-                PopoverSide::Top | PopoverSide::Bottom => POPOVER_SIZE.x,
-                PopoverSide::Left | PopoverSide::Right => POPOVER_SIZE.y,
-            };
-            assert_eq!(position.offset, length * 0.5);
-            assert_eq!(position.point(test.popover_rect()), expected_point);
-            test.assert_arrow_at(expected_point, expected_rotation);
+            );
         }
     }
 
@@ -1150,7 +1235,7 @@ mod tests {
         assert_eq!(position.edge, PopoverSide::Top);
         let anchor_bottom = anchor_center.y + ANCHOR_SIZE.y * 0.5;
         test.assert_arrow_at(
-            Vec2::new(anchor_center.x, anchor_bottom + GAP),
+            Vec2::new(anchor_center.x, anchor_bottom + GAP - ARROW_SIZES[0].y * 0.5),
             Rot2::IDENTITY,
         );
     }
@@ -1160,6 +1245,7 @@ mod tests {
         let test = ArrowTest::build(
             Vec2::new(9.0, 300.0),
             Vec2::new(14.0, 8.0),
+            Vec2::ZERO,
             1.0,
             vec![
                 placement(PopoverSide::Bottom, PopoverAlign::Center),
@@ -1179,6 +1265,7 @@ mod tests {
         let test = ArrowTest::build(
             Vec2::new(6.0, 300.0),
             Vec2::new(8.0, 8.0),
+            Vec2::ZERO,
             1.0,
             vec![
                 placement(PopoverSide::Bottom, PopoverAlign::Center),
@@ -1195,6 +1282,7 @@ mod tests {
         let test = ArrowTest::build(
             Vec2::new(WINDOW.x - 6.0, 6.0),
             Vec2::new(8.0, 8.0),
+            Vec2::ZERO,
             1.0,
             vec![
                 placement(PopoverSide::Top, PopoverAlign::Center),
@@ -1213,6 +1301,7 @@ mod tests {
         let mut test = ArrowTest::build(
             Vec2::new(6.0, 300.0),
             Vec2::new(8.0, 8.0),
+            Vec2::ZERO,
             1.0,
             vec![placement(PopoverSide::Bottom, PopoverAlign::Start)],
         );
@@ -1230,22 +1319,22 @@ mod tests {
     #[test]
     fn arrow_is_placed_in_physical_pixels_at_a_scale_factor_of_two() {
         let anchor_center = WINDOW * 0.5;
+        let arrow_size = ARROW_SIZES[1];
         let test = ArrowTest::build(
             anchor_center,
             ANCHOR_SIZE,
+            arrow_size,
             2.0,
             vec![placement(PopoverSide::Left, PopoverAlign::Center)],
         );
         let anchor_left = anchor_center.x - ANCHOR_SIZE.x * 0.5;
+        let arrow_center = Vec2::new(anchor_left - GAP + arrow_size.y * 0.5, anchor_center.y);
         assert_eq!(test.position().edge, PopoverSide::Right);
         assert_eq!(test.position().offset, POPOVER_SIZE.y * 0.5);
-        test.assert_arrow_at(
-            Vec2::new(anchor_left - GAP, anchor_center.y),
-            Rot2::FRAC_PI_2,
-        );
+        test.assert_arrow_at(arrow_center, Rot2::FRAC_PI_2);
         let arrow_transform = test.app.world().get::<UiTransform>(test.arrow).unwrap();
         let arrow_start = test.global(test.popover).translation;
-        let expected = (Vec2::new(anchor_left - GAP, anchor_center.y) * 2.0 - arrow_start) / 2.0;
+        let expected = (arrow_center * 2.0 - arrow_start) / 2.0;
         assert_eq!(
             arrow_transform.translation,
             Val2::px(expected.x, expected.y)
@@ -1270,7 +1359,16 @@ mod tests {
     fn arrow_centers_on_a_popover_too_small_for_its_margins() {
         let anchor = Rect::from_center_size(Vec2::ZERO, Vec2::new(4.0, 4.0));
         let popover = Rect::from_corners(Vec2::new(100.0, 10.0), Vec2::new(116.0, 30.0));
-        let position = PopoverArrowPosition::compute(popover, anchor, PopoverSide::Bottom, MARGIN);
+        let position =
+            PopoverArrowPosition::compute(popover, anchor, PopoverSide::Bottom, MARGIN, 0.0);
         assert_eq!(position.offset, 8.0);
+
+        let popover = Rect::from_corners(Vec2::new(100.0, 10.0), Vec2::new(140.0, 30.0));
+        let position =
+            PopoverArrowPosition::compute(popover, anchor, PopoverSide::Bottom, MARGIN, 0.0);
+        assert_eq!(position.offset, MARGIN);
+        let position =
+            PopoverArrowPosition::compute(popover, anchor, PopoverSide::Bottom, MARGIN, 24.0);
+        assert_eq!(position.offset, 20.0);
     }
 }
