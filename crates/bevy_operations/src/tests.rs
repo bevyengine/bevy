@@ -1522,6 +1522,38 @@ mod ui {
     }
 
     #[test]
+    fn widget_whose_reason_system_panicked_warns_once_and_stays_disabled() {
+        capture_warnings();
+        let mut app = test_app();
+        app.register_operation_with(
+            OperationRegistration::new(
+                OperationInfo::new("test.widget_reason_panics", "Reason Panics"),
+                |_: InRef<OperationArgs>| OperationOutcome::Finished,
+            )
+            .with_availability(|_: InRef<OperationArgs>| false)
+            .with_reason(|_: InRef<OperationArgs>| -> Option<String> {
+                panic!("expected panic in a test")
+            }),
+        );
+        let world = app.world_mut();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            world
+                .operation_unavailable_reason("test.widget_reason_panics", OperationArgs::new())
+                .ok();
+        }));
+        assert!(unwound.is_err());
+        let widget = world
+            .spawn(RunOperation::by_id("test.widget_reason_panics"))
+            .id();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(warnings_naming("test.widget_reason_panics"), 1);
+        assert!(disabled(&app, widget));
+        assert_eq!(reason_of(&app, widget), None);
+    }
+
+    #[test]
     fn removing_the_apps_disable_while_unavailable_leaves_the_binding_disabling() {
         let mut app = test_app();
         app.insert_resource(Enabled(false));

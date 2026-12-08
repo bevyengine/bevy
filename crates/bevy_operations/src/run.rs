@@ -431,20 +431,7 @@ impl OperationsWorldExt for World {
         if check_available(self, || checked.id.clone(), checked.available, &args)? {
             return Ok(None);
         }
-        let Some(reason) = checked.reason else {
-            return Ok(None);
-        };
-        match self.run_system_with(reason, &args) {
-            Ok(reason) => Ok(reason),
-            Err(RegisteredSystemError::Skipped(_)) => Ok(None),
-            Err(RegisteredSystemError::SystemMissing(_)) => {
-                Err(OperationError::Poisoned(checked.id))
-            }
-            Err(source) => Err(OperationError::Reason {
-                id: checked.id,
-                source,
-            }),
-        }
+        ask_reason(self, || checked.id.clone(), checked.reason, &args)
     }
 }
 
@@ -554,13 +541,15 @@ pub(crate) fn checked_args(
 }
 
 /// Returns whether the operation registered under `id` can run with `args`, which were already
-/// checked. An unknown id or a failing availability system counts as unavailable.
+/// checked.
 #[cfg(feature = "ui")]
-pub(crate) fn available_with_checked(world: &mut World, id: &str, args: &OperationArgs) -> bool {
-    let Ok(available) = lookup(world, id).map(|entry| entry.available) else {
-        return false;
-    };
-    check_available(world, || Cow::Owned(id.into()), available, args).unwrap_or(false)
+pub(crate) fn available_with_checked(
+    world: &mut World,
+    id: &str,
+    args: &OperationArgs,
+) -> Result<bool, OperationError> {
+    let available = lookup(world, id)?.available;
+    check_available(world, || Cow::Owned(id.into()), available, args)
 }
 
 /// Returns the reason the operation registered under `id` gives for `args`, which were already
@@ -570,9 +559,9 @@ pub(crate) fn reason_with_checked(
     world: &mut World,
     id: &str,
     args: &OperationArgs,
-) -> Option<String> {
-    let reason = lookup(world, id).ok()?.reason?;
-    world.run_system_with(reason, args).ok().flatten()
+) -> Result<Option<String>, OperationError> {
+    let reason = lookup(world, id)?.reason;
+    ask_reason(world, || Cow::Owned(id.into()), reason, args)
 }
 
 /// Runs the availability system, if any. A skipped system counts as unavailable.
@@ -590,6 +579,24 @@ fn check_available(
         Err(RegisteredSystemError::Skipped(_)) => Ok(false),
         Err(RegisteredSystemError::SystemMissing(_)) => Err(OperationError::Poisoned(id())),
         Err(source) => Err(OperationError::Availability { id: id(), source }),
+    }
+}
+
+/// Runs the reason system, if any. A skipped system gives no reason.
+fn ask_reason(
+    world: &mut World,
+    id: impl FnOnce() -> Cow<'static, str>,
+    reason: Option<SystemId<OperationInput, Option<String>>>,
+    args: &OperationArgs,
+) -> Result<Option<String>, OperationError> {
+    let Some(reason) = reason else {
+        return Ok(None);
+    };
+    match world.run_system_with(reason, args) {
+        Ok(reason) => Ok(reason),
+        Err(RegisteredSystemError::Skipped(_)) => Ok(None),
+        Err(RegisteredSystemError::SystemMissing(_)) => Err(OperationError::Poisoned(id())),
+        Err(source) => Err(OperationError::Reason { id: id(), source }),
     }
 }
 

@@ -218,6 +218,7 @@ struct Pair {
     used: bool,
     available: bool,
     reason: Option<OperationUnavailableReason>,
+    failed: bool,
 }
 
 impl Pair {
@@ -248,13 +249,29 @@ impl Pair {
     fn update(&mut self, world: &mut World) {
         match &self.checked {
             Checked::Args(args) => {
-                self.available = available_with_checked(world, &self.id, args);
-                let reason = if self.available {
-                    None
-                } else {
-                    reason_with_checked(world, &self.id, args)
-                        .map(OperationUnavailableReason::Given)
+                let checked = available_with_checked(world, &self.id, args).and_then(|available| {
+                    if available {
+                        return Ok((true, None));
+                    }
+                    reason_with_checked(world, &self.id, args).map(|reason| (false, reason))
+                });
+                let (available, reason) = match checked {
+                    Ok(checked) => {
+                        self.failed = false;
+                        checked
+                    }
+                    Err(error) => {
+                        if !self.failed {
+                            warn!(
+                                "a widget is bound to an operation that cannot be checked: {error}"
+                            );
+                            self.failed = true;
+                        }
+                        (false, None)
+                    }
                 };
+                self.available = available;
+                let reason = reason.map(OperationUnavailableReason::Given);
                 if self.reason != reason {
                     self.reason = reason;
                 }
@@ -353,6 +370,7 @@ fn sync_operation_bindings(
                     used: false,
                     available: false,
                     reason: None,
+                    failed: false,
                 };
                 pair.check(world, &mut state.warned);
                 pairs.push(pair);
