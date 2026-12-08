@@ -974,7 +974,6 @@ pub fn clear_batches(mut commands: Commands, batches_query: Query<Entity, With<U
     }
 }
 
-// new prepare function design
 // draws ui nodes, text layouts and debug outlines
 fn prepare_uinodes(
     mut commands: Commands,
