@@ -551,7 +551,7 @@ pbr_input.material.uv_transform = uv_transform;
         pbr_input.specular_occlusion = specular_occlusion;
 
 @if(VERTEX_UVS && VERTEX_TANGENTS)
-        let TBN = pbr_functions::calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent);
+        let TBN = pbr_functions::calculate_tbn_mikktspace(in.world_normal, in.world_tangent);
 
         // N (normal vector)
 @if(!LOAD_PREPASS_NORMALS) {
