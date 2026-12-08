@@ -1772,7 +1772,7 @@ impl FontHinting {
     }
 }
 
-/// System that detects changes to text blocks and sets `ComputedTextBlock::should_rerender`.
+/// System that detects changes to text blocks and sets `ComputedTextBlock::needs_rerender`.
 ///
 /// Does not check root text components (e.g. `Text`/`Text2d`) for changes. Their systems must handle change detection.
 pub fn detect_text_needs_rerender(
