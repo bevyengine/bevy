@@ -117,14 +117,14 @@ impl OperationRegistration {
         }
     }
 
-    /// The operation declared by `A`, with its availability and reason systems.
-    pub fn of<A: Operation>() -> Self {
+    /// The operation declared by `O`, with its availability and reason systems.
+    pub fn of<O: Operation>() -> Self {
         Self {
-            info: OperationInfo::of::<A>(),
-            source: Some(TypeId::of::<A>()),
-            run: A::run(),
-            availability: A::availability().map(|system| system as BoxedSystem<_, _>),
-            reason: A::unavailable_reason().map(|system| system as BoxedSystem<_, _>),
+            info: OperationInfo::of::<O>(),
+            source: Some(TypeId::of::<O>()),
+            run: O::run(),
+            availability: O::availability().map(|system| system as BoxedSystem<_, _>),
+            reason: O::unavailable_reason().map(|system| system as BoxedSystem<_, _>),
         }
     }
 
@@ -156,16 +156,16 @@ impl OperationRegistration {
 /// To replace one on purpose, register through [`OperationsWorldExt`], which returns the replaced
 /// operation instead.
 pub trait OperationsAppExt {
-    /// Registers `A`.
-    fn register_operation<A: Operation>(&mut self) -> &mut Self;
+    /// Registers `O`.
+    fn register_operation<O: Operation>(&mut self) -> &mut Self;
 
     /// Registers the operation described by `registration`.
     fn register_operation_with(&mut self, registration: OperationRegistration) -> &mut Self;
 }
 
 impl OperationsAppExt for App {
-    fn register_operation<A: Operation>(&mut self) -> &mut Self {
-        register_and_warn(self.world_mut(), OperationRegistration::of::<A>());
+    fn register_operation<O: Operation>(&mut self) -> &mut Self {
+        register_and_warn(self.world_mut(), OperationRegistration::of::<O>());
         self
     }
 
@@ -181,8 +181,8 @@ impl OperationsAppExt for App {
 /// and returns its [`OperationInfo`]. An operation cannot run itself directly from its own run
 /// system, which returns [`OperationError::Recursive`]; queue the run through [`Commands`].
 pub trait OperationsWorldExt {
-    /// Registers `A`, returning the operation it replaced.
-    fn register_operation<A: Operation>(&mut self) -> Option<OperationInfo>;
+    /// Registers `O`, returning the operation it replaced.
+    fn register_operation<O: Operation>(&mut self) -> Option<OperationInfo>;
 
     /// Registers the operation described by `registration`, returning the operation it replaced.
     fn register_operation_with(
@@ -194,11 +194,11 @@ pub trait OperationsWorldExt {
     /// it was registered.
     fn unregister_operation(&mut self, id: &str) -> bool;
 
-    /// Runs `A` with no arguments. See [`run_operation_by_id_with`](Self::run_operation_by_id_with).
-    fn run_operation<A: Operation>(&mut self) -> Result<OperationOutcome, OperationError>;
+    /// Runs `O` with no arguments. See [`run_operation_by_id_with`](Self::run_operation_by_id_with).
+    fn run_operation<O: Operation>(&mut self) -> Result<OperationOutcome, OperationError>;
 
-    /// Runs `A` with `args`. See [`run_operation_by_id_with`](Self::run_operation_by_id_with).
-    fn run_operation_with<A: Operation>(
+    /// Runs `O` with `args`. See [`run_operation_by_id_with`](Self::run_operation_by_id_with).
+    fn run_operation_with<O: Operation>(
         &mut self,
         args: OperationArgs,
     ) -> Result<OperationOutcome, OperationError>;
@@ -237,8 +237,8 @@ pub trait OperationsWorldExt {
 }
 
 impl OperationsWorldExt for World {
-    fn register_operation<A: Operation>(&mut self) -> Option<OperationInfo> {
-        register(self, OperationRegistration::of::<A>()).map(|(info, _)| info)
+    fn register_operation<O: Operation>(&mut self) -> Option<OperationInfo> {
+        register(self, OperationRegistration::of::<O>()).map(|(info, _)| info)
     }
 
     fn register_operation_with(
@@ -261,15 +261,15 @@ impl OperationsWorldExt for World {
         }
     }
 
-    fn run_operation<A: Operation>(&mut self) -> Result<OperationOutcome, OperationError> {
-        self.run_operation_by_id_with(A::ID, OperationArgs::new())
+    fn run_operation<O: Operation>(&mut self) -> Result<OperationOutcome, OperationError> {
+        self.run_operation_by_id_with(O::ID, OperationArgs::new())
     }
 
-    fn run_operation_with<A: Operation>(
+    fn run_operation_with<O: Operation>(
         &mut self,
         args: OperationArgs,
     ) -> Result<OperationOutcome, OperationError> {
-        self.run_operation_by_id_with(A::ID, args)
+        self.run_operation_by_id_with(O::ID, args)
     }
 
     fn run_operation_by_id(&mut self, id: &str) -> Result<OperationOutcome, OperationError> {
@@ -456,11 +456,11 @@ fn check_available(
 ///
 /// An operation that cannot run is logged, and only a failing system reaches the error handler.
 pub trait OperationsCommandsExt {
-    /// Queues `A` to run with no arguments.
-    fn run_operation<A: Operation>(&mut self);
+    /// Queues `O` to run with no arguments.
+    fn run_operation<O: Operation>(&mut self);
 
-    /// Queues `A` to run with `args`.
-    fn run_operation_with<A: Operation>(&mut self, args: OperationArgs);
+    /// Queues `O` to run with `args`.
+    fn run_operation_with<O: Operation>(&mut self, args: OperationArgs);
 
     /// Queues the operation registered under `id` to run with no arguments.
     fn run_operation_by_id(&mut self, id: impl Into<Cow<'static, str>>);
@@ -470,12 +470,12 @@ pub trait OperationsCommandsExt {
 }
 
 impl OperationsCommandsExt for Commands<'_, '_> {
-    fn run_operation<A: Operation>(&mut self) {
-        self.run_operation_by_id_with(A::ID, OperationArgs::new());
+    fn run_operation<O: Operation>(&mut self) {
+        self.run_operation_by_id_with(O::ID, OperationArgs::new());
     }
 
-    fn run_operation_with<A: Operation>(&mut self, args: OperationArgs) {
-        self.run_operation_by_id_with(A::ID, args);
+    fn run_operation_with<O: Operation>(&mut self, args: OperationArgs) {
+        self.run_operation_by_id_with(O::ID, args);
     }
 
     fn run_operation_by_id(&mut self, id: impl Into<Cow<'static, str>>) {

@@ -42,11 +42,11 @@ impl OperationInfo {
         }
     }
 
-    /// The info declared by `A`.
-    pub fn of<A: Operation>() -> Self {
-        Self::new(A::ID, A::LABEL)
-            .with_description(A::DESCRIPTION)
-            .with_parameters(A::PARAMETERS)
+    /// The info declared by `O`.
+    pub fn of<O: Operation>() -> Self {
+        Self::new(O::ID, O::LABEL)
+            .with_description(O::DESCRIPTION)
+            .with_parameters(O::PARAMETERS)
     }
 
     /// Sets the description.
