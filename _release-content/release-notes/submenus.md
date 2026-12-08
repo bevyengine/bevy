@@ -5,7 +5,8 @@ pull_requests: [26806]
 ---
 
 Menus in `bevy_ui_widgets` can now nest.
-A `SubmenuItem` is a menu item whose first `MenuPopup` child is a nested menu, which starts hidden.
+A `SubmenuItem` is a menu item whose first `MenuPopup` child is a nested menu.
+The popup's `MenuFocusState` says whether it is open, and its `Visibility` and the item's `Expanded` follow it.
 Give that popup a `Popover` to place it beside the item.
 The nested menu opens when the pointer rests on the item for `SUBMENU_HOVER_DELAY`, on a click, on Enter or Space, or on the arrow key across the menu that holds the item, which is Right in a column and Down in a row such as a menu bar.
 Focus moves to its first item.
@@ -18,7 +19,8 @@ The item has `Expanded` while its submenu is open, and tells assistive technolog
 
 Pointer button, drag and scroll events on a popup no longer bubble up past it, and pressing a divider or the padding of a popup no longer closes it.
 
-A `MenuEvent` with the new `MenuAction::Close` closes only the nested popup that sent it.
+A `MenuEvent` with the new `MenuAction::CloseSubmenu` closes only the nested popup that sent it.
+An observer on the item can also spawn the popup with `MenuFocusState::Opening` when the item sends `MenuAction::Open`, and despawn it on `CloseSubmenu` or `CloseAll`.
 
 ```rust
 commands.spawn((
@@ -27,7 +29,6 @@ commands.spawn((
         Text::new("More"),
         (
             MenuPopup::default(),
-            Visibility::Hidden,
             children![(MenuItem, Text::new("Nested"))],
         ),
     ],
