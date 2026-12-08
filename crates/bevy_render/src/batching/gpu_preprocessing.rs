@@ -29,7 +29,7 @@ use bytemuck::{Pod, Zeroable};
 use encase::{internal::WriteInto, ShaderSize};
 use nonmax::NonMaxU32;
 use static_assertions::assert_eq_size;
-use wgpu::{BindingResource, BufferUsages, DownlevelFlags, Features};
+use wgpu::{BindingResource, BufferSize, BufferUsages, DownlevelFlags, Features, WriteOnly};
 
 use crate::{
     occlusion_culling::OcclusionCulling,
@@ -37,8 +37,8 @@ use crate::{
         BinnedPhaseItem, BinnedRenderPhaseBatch, BinnedRenderPhaseBatchSet,
         BinnedRenderPhaseBatchSets, CachedRenderPipelinePhaseItem, GpuRenderBinnedMeshInstance,
         PhaseItem, PhaseItemBatchSetKey as _, PhaseItemExtraIndex, RenderMultidrawableBatchSet,
-        SortedPhaseItem, SortedRenderPhase, UnbatchableBinnedEntityIndices, ViewBinnedRenderPhases,
-        ViewSortedRenderPhases,
+        RenderMultidrawableBatchSetGpuBuffers, SortedPhaseItem, SortedRenderPhase,
+        UnbatchableBinnedEntityIndices, ViewBinnedRenderPhases, ViewSortedRenderPhases,
     },
     render_resource::{
         AtomicPod, AtomicRawBufferVec, AtomicSparseBufferVec, Buffer, GpuArrayBufferable,
@@ -1397,23 +1397,38 @@ impl Default for ViewPhaseSceneUnpackingBuffers {
     }
 }
 
-/// Appends a batch set's data and returns its storage-aligned byte range.
+/// Advances the byte offset and writes the batch set when staging is available.
 fn append_scene_unpacking_data<T: Pod>(
-    buffer: &mut RawBufferVec<T>,
+    offset: &mut usize,
     values: &[T],
     alignment: usize,
+    staging: Option<WriteOnly<'_, [u8]>>,
 ) -> Range<u64> {
     let item_size = size_of::<T>();
     // Storage binding alignment is a power of two. Account for strides that
     // aren't powers of two, such as the 12-byte GpuBinMetadata, when padding.
     let item_alignment = 1usize << item_size.trailing_zeros();
-    let aligned_start = buffer
-        .len()
-        .next_multiple_of(alignment.div_ceil(item_alignment));
-    let buffer_values = buffer.values_mut();
-    buffer_values.resize(aligned_start, T::zeroed());
-    buffer_values.extend_from_slice(values);
-    (aligned_start * item_size) as u64..(buffer_values.len() * item_size) as u64
+    let aligned_start = (*offset / item_size).next_multiple_of(alignment.div_ceil(item_alignment));
+    let start = aligned_start * item_size;
+    let end = start + size_of_val(values);
+    if let Some(mut staging) = staging {
+        staging.slice(*offset..start).fill(0);
+        staging
+            .slice(start..end)
+            .copy_from_slice(bytemuck::cast_slice(values));
+    }
+    *offset = end;
+    start as u64..end as u64
+}
+
+fn scene_unpacking_inputs(
+    buffers: &RenderMultidrawableBatchSetGpuBuffers,
+) -> (&[GpuRenderBinnedMeshInstance], &[GpuBinMetadata], &[u32]) {
+    (
+        buffers.render_binned_mesh_instance_buffer.values(),
+        buffers.bin_metadata_buffer.values(),
+        buffers.bin_index_to_bin_metadata_index_buffer.values(),
+    )
 }
 
 /// A key used to look up the bin unpacking buffers for a specific phase of a
@@ -2974,49 +2989,91 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
             }
         }
 
+        let metadata_for = |batch_set: &RenderMultidrawableBatchSet<BPI>| {
+            representative_entity_to_batch_set_scene_unpacking_metadata
+                .get(&batch_set.representative_entity()?)
+        };
+
+        // Size each upload before writing any data into staging.
+        let mut sizes = [0; 3];
+        for batch_set in view_binned_render_phase.multidrawable_meshes.values() {
+            let (instances, bin_metadata, bin_indices) =
+                scene_unpacking_inputs(&batch_set.gpu_buffers);
+            if metadata_for(batch_set).is_none()
+                || instances.is_empty()
+                || bin_metadata.is_empty()
+                || bin_indices.is_empty()
+            {
+                continue;
+            }
+            append_scene_unpacking_data(&mut sizes[0], instances, alignment, None);
+            append_scene_unpacking_data(&mut sizes[1], bin_metadata, alignment, None);
+            append_scene_unpacking_data(&mut sizes[2], bin_indices, alignment, None);
+        }
+        if sizes[0] == 0 {
+            continue;
+        }
+        let ViewPhaseSceneUnpackingBuffers {
+            instances,
+            bin_metadata,
+            bin_indices,
+            ..
+        } = view_phase_bin_unpacking_buffers;
+        instances.reserve(
+            sizes[0] / size_of::<GpuRenderBinnedMeshInstance>(),
+            &render_device,
+        );
+        bin_metadata.reserve(sizes[1] / size_of::<GpuBinMetadata>(), &render_device);
+        bin_indices.reserve(sizes[2] / size_of::<u32>(), &render_device);
+        let buffers = [
+            instances.buffer().unwrap(),
+            bin_metadata.buffer().unwrap(),
+            bin_indices.buffer().unwrap(),
+        ];
+        let mut staging: [_; 3] = core::array::from_fn(|index| {
+            render_queue
+                .write_buffer_with(
+                    buffers[index],
+                    0,
+                    BufferSize::new(sizes[index] as u64).unwrap(),
+                )
+                .expect("failed to allocate scene unpacking staging buffer")
+        });
+        let mut offsets = [0; 3];
+
         // Now loop over all the batch sets in the phase. Look up the
         // corresponding `BatchSetSceneUnpackingMetadata`, and use it to prepare
         // the `GpuBinUnpackingMetadata` and the `SceneUnpackingJob`s, packing
         // each batch set's input data into shared buffers.
         for (batch_set_key, batch_set) in view_binned_render_phase.multidrawable_meshes.iter_mut() {
-            let Some(representative_entity) = batch_set.representative_entity() else {
-                continue;
-            };
-            let Some(scene_unpacking_metadata) =
-                representative_entity_to_batch_set_scene_unpacking_metadata
-                    .get(&representative_entity)
-            else {
+            let Some(scene_unpacking_metadata) = metadata_for(batch_set) else {
                 continue;
             };
 
-            let instances = batch_set
-                .gpu_buffers
-                .render_binned_mesh_instance_buffer
-                .values();
-            let bin_metadata = batch_set.gpu_buffers.bin_metadata_buffer.values();
-            let bin_indices = batch_set
-                .gpu_buffers
-                .bin_index_to_bin_metadata_index_buffer
-                .values();
+            let (instances, bin_metadata, bin_indices) =
+                scene_unpacking_inputs(&batch_set.gpu_buffers);
             if instances.is_empty() || bin_metadata.is_empty() || bin_indices.is_empty() {
                 continue;
             }
 
             let binned_mesh_instance_count = instances.len() as u32;
             let instances_range = append_scene_unpacking_data(
-                &mut view_phase_bin_unpacking_buffers.instances,
+                &mut offsets[0],
                 instances,
                 alignment,
+                Some(staging[0].slice(..)),
             );
             let bin_metadata_range = append_scene_unpacking_data(
-                &mut view_phase_bin_unpacking_buffers.bin_metadata,
+                &mut offsets[1],
                 bin_metadata,
                 alignment,
+                Some(staging[1].slice(..)),
             );
             let bin_indices_range = append_scene_unpacking_data(
-                &mut view_phase_bin_unpacking_buffers.bin_indices,
+                &mut offsets[2],
                 bin_indices,
                 alignment,
+                Some(staging[2].slice(..)),
             );
 
             // This scratch buffer is written by the GPU and needs no upload.
@@ -3093,17 +3150,7 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
             }
         }
 
-        // Upload each shared input buffer once. Bind groups are prepared after
-        // any reallocation so all jobs reference the final buffers.
-        view_phase_bin_unpacking_buffers
-            .instances
-            .write_buffer(&render_device, &render_queue);
-        view_phase_bin_unpacking_buffers
-            .bin_metadata
-            .write_buffer(&render_device, &render_queue);
-        view_phase_bin_unpacking_buffers
-            .bin_indices
-            .write_buffer(&render_device, &render_queue);
+        debug_assert_eq!(offsets, sizes);
     }
 
     // Delete buffers corresponding to dead views.
@@ -3236,9 +3283,27 @@ mod tests {
 
     impl_atomic_pod!(TestData, TestDataBlob);
 
+    fn append_test_data<T: Pod>(
+        buffer: &mut RawBufferVec<T>,
+        values: &[T],
+        alignment: usize,
+    ) -> Range<u64> {
+        let item_size = size_of::<T>();
+        let mut offset = buffer.len() * item_size;
+        let mut size = offset;
+        let range = append_scene_unpacking_data(&mut size, values, alignment, None);
+        buffer.values_mut().resize(size / item_size, T::zeroed());
+        let staging = WriteOnly::from_mut(bytemuck::cast_slice_mut(buffer.values_mut()));
+        assert_eq!(
+            append_scene_unpacking_data(&mut offset, values, alignment, Some(staging)),
+            range
+        );
+        range
+    }
+
     #[test]
     fn bin_unpacking_ranges_preserve_batch_local_indices() {
-        for alignment in [4, 16, 256] {
+        for (alignment, second_metadata_start) in [(4, 24), (16, 48), (256, 768)] {
             let mut buffers = ViewPhaseSceneUnpackingBuffers::default();
             // Keep holes in the bin index table. Metadata indices must stay
             // local to each batch set, including after its inputs are packed.
@@ -3262,16 +3327,17 @@ mod tests {
                     .map(|&(input, bin)| bytemuck::cast([input, bin]))
                     .collect();
                 ranges.push((
-                    append_scene_unpacking_data(&mut buffers.instances, &instances, alignment),
-                    append_scene_unpacking_data(
+                    append_test_data(&mut buffers.instances, &instances, alignment),
+                    append_test_data(
                         &mut buffers.bin_metadata,
                         bytemuck::cast_slice(metadata),
                         alignment,
                     ),
-                    append_scene_unpacking_data(&mut buffers.bin_indices, indices, alignment),
+                    append_test_data(&mut buffers.bin_indices, indices, alignment),
                 ));
             }
 
+            assert_eq!(ranges[1].1.start, second_metadata_start);
             let instance_bytes = bytemuck::cast_slice::<_, u8>(buffers.instances.values());
             let metadata_bytes = bytemuck::cast_slice::<_, u8>(buffers.bin_metadata.values());
             let index_bytes = bytemuck::cast_slice::<_, u8>(buffers.bin_indices.values());
@@ -3322,7 +3388,7 @@ mod tests {
         let mut buffer = RawBufferVec::new(BufferUsages::STORAGE);
         for values in [vec![1u32; 65], vec![8], vec![], vec![42; 200]] {
             buffer.clear();
-            let range = append_scene_unpacking_data(&mut buffer, &values, 256);
+            let range = append_test_data(&mut buffer, &values, 256);
             assert_eq!(range, 0..(values.len() * size_of::<u32>()) as u64);
             assert_eq!(buffer.values(), &values);
         }
