@@ -1,6 +1,7 @@
 //! The [`Operation`] trait, the systems an operation is made of and its declared parameters.
 
 use alloc::{borrow::Cow, boxed::Box, string::String};
+use core::fmt;
 
 use bevy_ecs::system::{BoxedReadOnlySystem, BoxedSystem, InRef, IntoSystem, ReadOnlySystem};
 use bevy_platform::sync::Arc;
@@ -163,7 +164,7 @@ pub enum OperationOutcome {
 /// ];
 /// assert_eq!(PARAMETERS[0].type_path(), "f32");
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct OperationParam {
     name: Cow<'static, str>,
     description: Cow<'static, str>,
@@ -242,6 +243,17 @@ impl OperationParam {
     /// Turns `value` into the declared type with [`FromReflect`], or returns `None`.
     pub(crate) fn convert(&self, value: &dyn PartialReflect) -> Option<Arc<dyn PartialReflect>> {
         (self.from_reflect)(value)
+    }
+}
+
+impl fmt::Debug for OperationParam {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OperationParam")
+            .field("name", &self.name)
+            .field("type_path", &self.type_path())
+            .field("required", &self.required)
+            .field("description", &self.description)
+            .finish()
     }
 }
 
