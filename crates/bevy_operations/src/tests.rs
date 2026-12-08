@@ -2,6 +2,7 @@ extern crate std;
 
 use alloc::{borrow::Cow, string::String, vec, vec::Vec};
 use core::{
+    any::TypeId,
     cell::Cell,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -9,8 +10,14 @@ use std::sync::{Mutex, Once};
 
 use bevy_app::App;
 use bevy_ecs::{error::FallbackErrorHandler, prelude::*, system::RegisteredSystemError};
+use bevy_math::Vec3;
+use bevy_reflect::PartialReflect;
 
-use crate::{prelude::*, ArgumentProblem, OperationError, OperationInfo, OperationRan, Operations};
+use crate::{
+    args::ArgumentProblem,
+    prelude::*,
+    run::{DuplicateOperationError, OperationError},
+};
 
 #[derive(Resource, Default)]
 struct Log(Vec<String>);
@@ -28,20 +35,20 @@ impl Operation for Greet {
     const LABEL: &'static str = "Greet";
     const DESCRIPTION: &'static str = "Adds a greeting to the log";
     const PARAMETERS: &'static [OperationParam] = &[
-        OperationParam::new("name", OperationValueKind::String, "Who to greet"),
-        OperationParam::new("volume", OperationValueKind::Float, ""),
+        OperationParam::new::<String>("name", "Who to greet"),
+        OperationParam::new::<f32>("volume", ""),
     ];
 
     fn run() -> OperationSystem {
-        operation_system(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
-            let name = args.get_str("name").unwrap_or("world");
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
+            let name = args.get::<String>("name").map_or("world", String::as_str);
             log.0.push(alloc::format!("hello {name}"));
             OperationOutcome::Finished
         })
     }
 
     fn availability() -> Option<AvailabilitySystem> {
-        Some(availability_system(
+        Some(AvailabilitySystem::new(
             |_: InRef<OperationArgs>, enabled: Res<Enabled>| enabled.0,
         ))
     }
@@ -54,7 +61,7 @@ impl Operation for Decline {
     const LABEL: &'static str = "Decline";
 
     fn run() -> OperationSystem {
-        operation_system(|_: InRef<OperationArgs>| OperationOutcome::Canceled)
+        OperationSystem::new(|_: InRef<OperationArgs>| OperationOutcome::Canceled)
     }
 }
 
@@ -65,7 +72,7 @@ impl Operation for GreetLoudly {
     const LABEL: &'static str = "Greet Loudly";
 
     fn run() -> OperationSystem {
-        operation_system(|_: InRef<OperationArgs>, mut log: ResMut<Log>| {
+        OperationSystem::new(|_: InRef<OperationArgs>, mut log: ResMut<Log>| {
             log.0.push("HELLO".into());
             OperationOutcome::Finished
         })
@@ -78,11 +85,12 @@ impl Operation for Scale {
     const ID: &'static str = "test.scale";
     const LABEL: &'static str = "Scale";
     const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new("factor", OperationValueKind::Float, "").required()];
+        &[OperationParam::new::<f32>("factor", "").required()];
 
     fn run() -> OperationSystem {
-        operation_system(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
-            log.0.push(alloc::format!("{:?}", args.get_f64("factor")));
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
+            log.0
+                .push(alloc::format!("{:?}", args.get::<f32>("factor")));
             OperationOutcome::Finished
         })
     }
@@ -97,21 +105,21 @@ impl Operation for UpTo {
     const ID: &'static str = "test.up_to";
     const LABEL: &'static str = "Up To";
     const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new("limit", OperationValueKind::Int, "").required()];
+        &[OperationParam::new::<i64>("limit", "").required()];
 
     fn run() -> OperationSystem {
-        operation_system(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
             log.0
-                .push(alloc::format!("up to {:?}", args.get_i64("limit")));
+                .push(alloc::format!("up to {:?}", args.get::<i64>("limit")));
             OperationOutcome::Finished
         })
     }
 
     fn availability() -> Option<AvailabilitySystem> {
-        Some(availability_system(
+        Some(AvailabilitySystem::new(
             |InRef(args): InRef<OperationArgs>, ceiling: Res<Ceiling>| {
-                args.get_i64("limit")
-                    .is_some_and(|limit| limit >= ceiling.0)
+                args.get::<i64>("limit")
+                    .is_some_and(|&limit| limit >= ceiling.0)
             },
         ))
     }
@@ -124,9 +132,50 @@ impl Operation for NeedsMarker {
     const LABEL: &'static str = "Needs Marker";
 
     fn run() -> OperationSystem {
-        operation_system(|_: InRef<OperationArgs>, _marker: Single<&Marker>| {
+        OperationSystem::new(|_: InRef<OperationArgs>, _marker: Single<&Marker>| {
             OperationOutcome::Finished
         })
+    }
+}
+
+struct DespawnTarget;
+
+impl Operation for DespawnTarget {
+    const ID: &'static str = "test.despawn_target";
+    const LABEL: &'static str = "Despawn Target";
+    const PARAMETERS: &'static [OperationParam] =
+        &[OperationParam::new::<Entity>("target", "The entity to despawn").required()];
+
+    fn run() -> OperationSystem {
+        OperationSystem::new(
+            |InRef(args): InRef<OperationArgs>, mut commands: Commands| {
+                commands
+                    .entity(*args.required::<Entity>("target"))
+                    .despawn();
+                OperationOutcome::Finished
+            },
+        )
+    }
+}
+
+#[derive(Resource, Default)]
+struct Position(Vec3);
+
+struct Nudge;
+
+impl Operation for Nudge {
+    const ID: &'static str = "test.nudge";
+    const LABEL: &'static str = "Nudge";
+    const PARAMETERS: &'static [OperationParam] =
+        &[OperationParam::new::<Vec3>("offset", "How far to move").required()];
+
+    fn run() -> OperationSystem {
+        OperationSystem::new(
+            |InRef(args): InRef<OperationArgs>, mut position: ResMut<Position>| {
+                position.0 += *args.required::<Vec3>("offset");
+                OperationOutcome::Finished
+            },
+        )
     }
 }
 
@@ -142,6 +191,10 @@ fn test_app() -> App {
 
 fn log(app: &App) -> &[String] {
     &app.world().resource::<Log>().0
+}
+
+fn name(name: &str) -> OperationArgs {
+    OperationArgs::new().with("name", String::from(name))
 }
 
 std::thread_local! {
@@ -222,7 +275,10 @@ fn lists_operations_in_registration_order() {
     assert_eq!(greet.label(), "Greet");
     assert_eq!(greet.description(), "Adds a greeting to the log");
     assert_eq!(greet.parameters()[0].name(), "name");
-    assert_eq!(greet.parameters()[0].kind(), OperationValueKind::String);
+    assert_eq!(
+        greet.parameters()[0].type_info().type_id(),
+        TypeId::of::<String>()
+    );
     assert_eq!(greet.parameters()[0].description(), "Who to greet");
     assert!(!greet.parameters()[0].is_required());
 }
@@ -238,7 +294,7 @@ fn runs_by_type_and_by_id() {
 #[test]
 fn passes_args_to_run_system() {
     let mut app = test_app();
-    let args = OperationArgs::new().with("name", "bevy");
+    let args = name("bevy");
     app.world_mut()
         .run_operation_with::<Greet>(args.clone())
         .unwrap();
@@ -330,18 +386,30 @@ fn undeclared_argument_is_rejected() {
 }
 
 #[test]
-fn argument_of_wrong_kind_is_rejected() {
+fn argument_of_another_type_is_rejected() {
     let mut app = test_app();
     let result = app
         .world_mut()
-        .run_operation_with::<Greet>(OperationArgs::new().with("name", 3));
+        .run_operation_with::<Greet>(OperationArgs::new().with("name", 3_i64));
     assert!(matches!(
         result,
         Err(OperationError::Argument {
-            problem: ArgumentProblem::WrongKind {
-                expected: OperationValueKind::String,
-                found: OperationValueKind::Int
-            },
+            problem: ArgumentProblem::WrongType { expected: "alloc::string::String", found },
+            ..
+        }) if found == "i64"
+    ));
+    assert!(log(&app).is_empty());
+}
+
+#[test]
+fn integer_argument_is_not_accepted_as_float() {
+    let mut app = test_app();
+    app.register_operation::<Scale>();
+    assert!(matches!(
+        app.world_mut()
+            .run_operation_with::<Scale>(OperationArgs::new().with("factor", 2_i64)),
+        Err(OperationError::Argument {
+            problem: ArgumentProblem::WrongType { .. },
             ..
         })
     ));
@@ -349,13 +417,52 @@ fn argument_of_wrong_kind_is_rejected() {
 }
 
 #[test]
-fn int_argument_is_accepted_as_float() {
+fn entity_argument_reaches_the_run_system() {
     let mut app = test_app();
-    app.register_operation::<Scale>();
-    app.world_mut()
-        .run_operation_with::<Scale>(OperationArgs::new().with("factor", 2))
+    app.register_operation::<DespawnTarget>();
+    let world = app.world_mut();
+    let target = world.spawn(Marker).id();
+    world
+        .run_operation_with::<DespawnTarget>(OperationArgs::new().with("target", target))
         .unwrap();
-    assert_eq!(log(&app), ["Some(2.0)"]);
+    assert!(world.get_entity(target).is_err());
+}
+
+#[test]
+fn vec3_argument_reaches_the_run_system() {
+    let mut app = test_app();
+    app.init_resource::<Position>()
+        .register_operation::<Nudge>();
+    app.world_mut()
+        .run_operation_with::<Nudge>(OperationArgs::new().with("offset", Vec3::new(1.0, 2.0, 3.0)))
+        .unwrap();
+    assert_eq!(
+        app.world().resource::<Position>().0,
+        Vec3::new(1.0, 2.0, 3.0)
+    );
+}
+
+#[test]
+fn dynamic_argument_is_turned_into_the_declared_type() {
+    let mut app = test_app();
+    app.init_resource::<Position>()
+        .register_operation::<Nudge>();
+    let offset = Vec3::X.to_dynamic().unwrap();
+    assert!(offset.is_dynamic());
+
+    #[derive(Resource, Default)]
+    struct Seen(bool);
+    app.init_resource::<Seen>()
+        .add_observer(|ran: On<OperationRan>, mut seen: ResMut<Seen>| {
+            seen.0 = ran.args.get::<Vec3>("offset") == Some(&Vec3::X);
+        });
+    let mut args = OperationArgs::new();
+    args.set_reflect("offset", offset);
+    app.world_mut()
+        .run_operation_by_id_with(Nudge::ID, args)
+        .unwrap();
+    assert_eq!(app.world().resource::<Position>().0, Vec3::X);
+    assert!(app.world().resource::<Seen>().0);
 }
 
 #[test]
@@ -376,7 +483,7 @@ fn reregistering_replaces_entry_and_unregisters_old_systems() {
     let old = operations.entry(Greet::ID).unwrap();
     let (old_run, old_available) = (old.run, old.available.unwrap());
 
-    app.register_operation::<GreetLoudly>();
+    app.replace_operation::<GreetLoudly>();
 
     let operations = app.world().resource::<Operations>();
     assert_eq!(operations.len(), 2);
@@ -402,16 +509,15 @@ fn runtime_operation_with_owned_id_runs_and_unregisters() {
     let id = String::from("runtime.add");
     let info = OperationInfo::new(id.clone(), String::from("Add"))
         .with_description(String::from("Adds to the log"))
-        .with_parameters(vec![OperationParam::owned(
+        .with_parameters(vec![OperationParam::owned::<String>(
             String::from("text"),
-            OperationValueKind::String,
             "",
         )
         .required()]);
     app.register_operation_with(OperationRegistration::new(
         info,
         |InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
-            log.0.push(args.get_str("text").unwrap().into());
+            log.0.push(args.required::<String>("text").clone());
             OperationOutcome::Finished
         },
     ));
@@ -423,11 +529,17 @@ fn runtime_operation_with_owned_id_runs_and_unregisters() {
         .map(|entry| entry.run)
         .unwrap();
     world
-        .run_operation_by_id_with(&id, OperationArgs::new().with("text", "runtime"))
+        .run_operation_by_id_with(
+            &id,
+            OperationArgs::new().with("text", String::from("runtime")),
+        )
         .unwrap();
 
-    assert!(world.unregister_operation(&id));
-    assert!(!world.unregister_operation(&id));
+    assert_eq!(world.unregister_operation(&id).unwrap().label(), "Add");
+    assert!(matches!(
+        world.unregister_operation(&id),
+        Err(OperationError::Unknown(_))
+    ));
     assert!(!world.resource::<Operations>().contains(&id));
     assert!(matches!(
         world.run_system_with(run, &OperationArgs::new()),
@@ -444,7 +556,7 @@ fn runtime_operation_with_owned_id_runs_and_unregisters() {
 fn unregistering_keeps_order_of_the_rest() {
     let mut app = test_app();
     app.register_operation::<Scale>();
-    assert!(app.world_mut().unregister_operation(Greet::ID));
+    assert!(app.world_mut().unregister_operation(Greet::ID).is_ok());
     let operations = app.world().resource::<Operations>();
     let ids: Vec<_> = operations.iter().map(OperationInfo::id).collect();
     assert_eq!(ids, [Decline::ID, Scale::ID]);
@@ -458,9 +570,7 @@ fn operation_runs_other_operations_directly_and_through_commands() {
         OperationInfo::new("test.both", "Both"),
         |_: InRef<OperationArgs>, world: &mut World| {
             world.run_operation::<Greet>().unwrap();
-            world
-                .commands()
-                .run_operation_with::<Greet>(OperationArgs::new().with("name", "later"));
+            world.commands().run_operation_with::<Greet>(name("later"));
             world.resource_mut::<Log>().0.push("both".into());
             OperationOutcome::Finished
         },
@@ -493,7 +603,7 @@ fn operation_can_unregister_itself_while_running() {
     app.register_operation_with(OperationRegistration::new(
         OperationInfo::new("test.once", "Once"),
         |_: InRef<OperationArgs>, world: &mut World| {
-            assert!(world.unregister_operation("test.once"));
+            assert!(world.unregister_operation("test.once").is_ok());
             OperationOutcome::Finished
         },
     ));
@@ -517,10 +627,10 @@ fn operation_can_unregister_itself_while_running() {
 #[test]
 fn operation_can_replace_itself_while_running() {
     let mut app = test_app();
-    app.register_operation_with(OperationRegistration::new(
+    app.replace_operation_with(OperationRegistration::new(
         OperationInfo::new(Greet::ID, "Replace"),
         |_: InRef<OperationArgs>, world: &mut World| {
-            world.register_operation::<GreetLoudly>();
+            world.replace_operation::<GreetLoudly>();
             OperationOutcome::Finished
         },
     ));
@@ -550,7 +660,7 @@ fn ran_event_reports_id_checked_args_and_outcome() {
         .add_observer(|ran: On<OperationRan>, mut seen: ResMut<Ran>| seen.0.push(ran.clone()));
 
     app.world_mut()
-        .run_operation_with::<Greet>(OperationArgs::new().with("volume", 2))
+        .run_operation_with::<Greet>(OperationArgs::new().with("volume", 2.0_f32))
         .unwrap();
     app.world_mut().run_operation::<Decline>().unwrap();
     app.insert_resource(Enabled(false));
@@ -561,7 +671,7 @@ fn ran_event_reports_id_checked_args_and_outcome() {
         vec![
             OperationRan {
                 id: Cow::Borrowed(Greet::ID),
-                args: OperationArgs::new().with("volume", 2.0),
+                args: OperationArgs::new().with("volume", 2.0_f32),
                 outcome: OperationOutcome::Finished
             },
             OperationRan {
@@ -602,9 +712,9 @@ fn commands_run_operations_by_type_and_by_id() {
     let world = app.world_mut();
     let mut commands = world.commands();
     commands.run_operation::<Greet>();
-    commands.run_operation_with::<Greet>(OperationArgs::new().with("name", "a"));
+    commands.run_operation_with::<Greet>(name("a"));
     commands.run_operation_by_id(Greet::ID);
-    commands.run_operation_by_id_with(Greet::ID, OperationArgs::new().with("name", "b"));
+    commands.run_operation_by_id_with(Greet::ID, name("b"));
     world.flush();
     assert_eq!(
         log(&app),
@@ -658,22 +768,22 @@ fn commands_warn_on_unknown_id_without_error() {
 
 #[test]
 fn args_keep_order_and_replace_in_place() {
-    let mut args = OperationArgs::new().with("a", 1).with("b", true);
-    args.set("a", 2.5);
-    let entries: Vec<_> = args
-        .iter()
-        .map(|(name, value)| (name, value.clone()))
-        .collect();
-    assert_eq!(
-        entries,
-        [
-            ("a", crate::OperationValue::Float(2.5)),
-            ("b", crate::OperationValue::Bool(true))
-        ]
-    );
-    assert_eq!(args.get_i64("a"), None);
-    assert_eq!(args.get_f64("a"), Some(2.5));
-    assert_eq!(args.get("missing"), None);
+    let mut args = OperationArgs::new().with("a", 1_i64).with("b", true);
+    args.set("a", 2.5_f64);
+    let names: Vec<_> = args.iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(args.get::<i64>("a"), None);
+    assert_eq!(args.get::<f64>("a"), Some(&2.5));
+    assert!(args.get_reflect("missing").is_none());
+}
+
+#[test]
+fn args_compare_by_reflected_value() {
+    let args = OperationArgs::new().with("a", 1_i64);
+    assert_eq!(args, args.clone());
+    assert_eq!(args, OperationArgs::new().with("a", 1_i64));
+    assert_ne!(args, OperationArgs::new().with("a", 2_i64));
+    assert_ne!(args, OperationArgs::new().with("a", 1_i32));
 }
 
 #[test]
@@ -683,17 +793,17 @@ fn availability_receives_the_arguments_of_the_run() {
     let world = app.world_mut();
 
     assert!(world
-        .is_operation_available_with(UpTo::ID, OperationArgs::new().with("limit", 7))
+        .is_operation_available_with(UpTo::ID, OperationArgs::new().with("limit", 7_i64))
         .unwrap());
     assert!(!world
-        .is_operation_available_with(UpTo::ID, OperationArgs::new().with("limit", 2))
+        .is_operation_available_with(UpTo::ID, OperationArgs::new().with("limit", 2_i64))
         .unwrap());
     assert!(matches!(
-        world.run_operation_with::<UpTo>(OperationArgs::new().with("limit", 2)),
+        world.run_operation_with::<UpTo>(OperationArgs::new().with("limit", 2_i64)),
         Err(OperationError::Unavailable(_))
     ));
     world
-        .run_operation_with::<UpTo>(OperationArgs::new().with("limit", 7))
+        .run_operation_with::<UpTo>(OperationArgs::new().with("limit", 7_i64))
         .unwrap();
     assert_eq!(log(&app), ["up to Some(7)"]);
 }
@@ -719,7 +829,7 @@ impl Operation for UpToWithReason {
     const LABEL: &'static str = "Up To";
     const DESCRIPTION: &'static str = "Runs up to a limit";
     const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new("limit", OperationValueKind::Int, "").required()];
+        &[OperationParam::new::<i64>("limit", "").required()];
 
     fn run() -> OperationSystem {
         UpTo::run()
@@ -730,10 +840,10 @@ impl Operation for UpToWithReason {
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
-        Some(reason_system(
+        Some(ReasonSystem::new(
             |InRef(args): InRef<OperationArgs>, ceiling: Res<Ceiling>, asked: Res<ReasonsAsked>| {
                 asked.0.fetch_add(1, Ordering::Relaxed);
-                let limit = args.get_i64("limit")?;
+                let limit = args.get::<i64>("limit")?;
                 Some(alloc::format!("{} short", ceiling.0 - limit))
             },
         ))
@@ -812,7 +922,7 @@ fn reason_system_is_freed_on_replace_and_unregister() {
             .unwrap()
     };
     let first = reason_of(&app);
-    app.register_operation::<UpToWithReason>();
+    app.replace_operation::<UpToWithReason>();
     let second = reason_of(&app);
     assert_ne!(first, second);
     assert!(matches!(
@@ -821,7 +931,10 @@ fn reason_system_is_freed_on_replace_and_unregister() {
         Err(RegisteredSystemError::SystemIdNotRegistered(_))
     ));
 
-    assert!(app.world_mut().unregister_operation(UpToWithReason::ID));
+    assert!(app
+        .world_mut()
+        .unregister_operation(UpToWithReason::ID)
+        .is_ok());
     assert!(matches!(
         app.world_mut()
             .run_system_with(second, &OperationArgs::new()),
@@ -855,7 +968,7 @@ fn runtime_operation_with_a_reason_gives_it_while_unavailable() {
             .as_deref(),
         Some("Switched off")
     );
-    assert!(world.unregister_operation("runtime.gated"));
+    assert!(world.unregister_operation("runtime.gated").is_ok());
 }
 
 #[test]
@@ -914,58 +1027,76 @@ fn operation_without_availability_or_reason_registers_no_system_for_them() {
 }
 
 #[test]
-fn registering_over_another_operation_from_app_warns() {
-    capture_warnings();
-    let mut app = test_app();
-    app.register_operation_with(OperationRegistration::new(
-        OperationInfo::new("test.warned", "First"),
-        |_: InRef<OperationArgs>| OperationOutcome::Finished,
-    ))
-    .register_operation_with(OperationRegistration::new(
-        OperationInfo::new("test.warned", "Second"),
-        |_: InRef<OperationArgs>| OperationOutcome::Finished,
-    ));
-    assert_eq!(warnings_naming("test.warned"), 1);
+#[should_panic(expected = "an operation is already registered with id `test.greet`")]
+fn registering_a_taken_id_from_app_panics() {
+    test_app().register_operation::<GreetLoudly>();
 }
 
 #[test]
-fn registering_the_same_operation_again_does_not_warn() {
-    capture_warnings();
-    let mut app = test_app();
-    app.register_operation::<Scale>()
-        .register_operation::<Scale>();
-    assert_eq!(warnings_naming(Scale::ID), 0);
+#[should_panic(expected = "an operation is already registered with id `test.decline`")]
+fn registering_the_same_operation_twice_from_app_panics() {
+    test_app().register_operation::<Decline>();
 }
 
 #[test]
-fn registering_from_world_returns_the_replaced_operation() {
+fn registering_a_taken_id_from_world_is_an_error_and_keeps_the_first() {
     let mut app = test_app();
     let world = app.world_mut();
-    assert_eq!(world.register_operation::<Scale>(), None);
-    let replaced = world.register_operation::<GreetLoudly>().unwrap();
-    assert_eq!(replaced.label(), "Greet");
+    assert_eq!(
+        world.register_operation::<GreetLoudly>(),
+        Err(DuplicateOperationError {
+            id: Cow::Borrowed(Greet::ID)
+        })
+    );
+    assert_eq!(
+        world
+            .resource::<Operations>()
+            .get(Greet::ID)
+            .unwrap()
+            .label(),
+        "Greet"
+    );
+    world.run_operation::<Greet>().unwrap();
+    assert_eq!(log(&app), ["hello world"]);
 }
 
 #[test]
-fn required_argument_is_read_by_kind() {
+fn replacing_from_world_returns_the_replaced_operation() {
+    let mut app = test_app();
+    let world = app.world_mut();
+    assert_eq!(world.replace_operation::<Scale>(), None);
+    let replaced = world.replace_operation::<GreetLoudly>().unwrap();
+    assert_eq!(replaced.label(), "Greet");
+    let ids: Vec<_> = world
+        .resource::<Operations>()
+        .iter()
+        .map(OperationInfo::id)
+        .collect();
+    assert_eq!(ids, [Greet::ID, Decline::ID, Scale::ID]);
+}
+
+#[test]
+fn required_argument_is_read_by_type() {
     let entity = Entity::from_raw_u32(7).unwrap();
     let args = OperationArgs::new()
         .with("on", true)
-        .with("count", 3)
-        .with("scale", 0.5)
-        .with("name", "a")
-        .with("target", entity);
-    assert!(args.required::<bool>("on"));
-    assert_eq!(args.required::<i64>("count"), 3);
-    assert_eq!(args.required::<f64>("scale"), 0.5);
-    assert_eq!(args.required::<&str>("name"), "a");
-    assert_eq!(args.required::<Entity>("target"), entity);
+        .with("count", 3_i64)
+        .with("scale", 0.5_f32)
+        .with("name", String::from("a"))
+        .with("target", entity)
+        .with("offset", Vec3::Y);
+    assert!(*args.required::<bool>("on"));
+    assert_eq!(*args.required::<i64>("count"), 3);
+    assert_eq!(*args.required::<f32>("scale"), 0.5);
+    assert_eq!(args.required::<String>("name"), "a");
+    assert_eq!(*args.required::<Entity>("target"), entity);
+    assert_eq!(*args.required::<Vec3>("offset"), Vec3::Y);
 }
 
 #[test]
-#[should_panic(expected = "argument `count` is missing or holds another kind of value")]
-fn required_argument_of_another_kind_panics() {
+#[should_panic(expected = "argument `count` is missing or is not a `f64`")]
+fn required_argument_of_another_type_panics() {
     OperationArgs::new()
-        .with("count", 3)
+        .with("count", 3_i64)
         .required::<f64>("count");
 }

@@ -1,195 +1,38 @@
-use alloc::{borrow::Cow, string::String, vec::Vec};
+//! Named, reflected arguments for a run of an operation, and how they are checked.
 
-use bevy_ecs::entity::Entity;
+use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
+
+use bevy_platform::sync::Arc;
+use bevy_reflect::{PartialReflect, Reflect};
 use thiserror::Error;
 
-use crate::{OperationParam, OperationValueKind};
+use crate::operation::OperationParam;
 
-/// A single argument value passed to an operation.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub enum OperationValue {
-    /// A boolean.
-    Bool(bool),
-    /// A signed integer.
-    Int(i64),
-    /// A floating point number.
-    Float(f64),
-    /// A string.
-    String(String),
-    /// An entity.
-    Entity(Entity),
-}
-
-impl OperationValue {
-    /// The kind of this value.
-    pub fn kind(&self) -> OperationValueKind {
-        match self {
-            Self::Bool(_) => OperationValueKind::Bool,
-            Self::Int(_) => OperationValueKind::Int,
-            Self::Float(_) => OperationValueKind::Float,
-            Self::String(_) => OperationValueKind::String,
-            Self::Entity(_) => OperationValueKind::Entity,
-        }
-    }
-
-    /// Returns the value if it is a [`OperationValue::Bool`].
-    pub fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    /// Returns the value if it is a [`OperationValue::Int`].
-    pub fn as_i64(&self) -> Option<i64> {
-        match self {
-            Self::Int(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    /// Returns the value if it is a [`OperationValue::Float`].
-    pub fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Float(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    /// Returns the value if it is a [`OperationValue::String`].
-    pub fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(value) => Some(value),
-            _ => None,
-        }
-    }
-
-    /// Returns the value if it is a [`OperationValue::Entity`].
-    pub fn as_entity(&self) -> Option<Entity> {
-        match self {
-            Self::Entity(value) => Some(*value),
-            _ => None,
-        }
-    }
-}
-
-impl From<bool> for OperationValue {
-    fn from(value: bool) -> Self {
-        Self::Bool(value)
-    }
-}
-
-impl From<i64> for OperationValue {
-    fn from(value: i64) -> Self {
-        Self::Int(value)
-    }
-}
-
-impl From<i32> for OperationValue {
-    fn from(value: i32) -> Self {
-        Self::Int(value.into())
-    }
-}
-
-impl From<f64> for OperationValue {
-    fn from(value: f64) -> Self {
-        Self::Float(value)
-    }
-}
-
-impl From<f32> for OperationValue {
-    fn from(value: f32) -> Self {
-        Self::Float(value.into())
-    }
-}
-
-impl From<String> for OperationValue {
-    fn from(value: String) -> Self {
-        Self::String(value)
-    }
-}
-
-impl From<&str> for OperationValue {
-    fn from(value: &str) -> Self {
-        Self::String(value.into())
-    }
-}
-
-impl From<Entity> for OperationValue {
-    fn from(value: Entity) -> Self {
-        Self::Entity(value)
-    }
-}
-
-impl<'a> TryFrom<&'a OperationValue> for bool {
-    type Error = OperationValueKind;
-
-    fn try_from(value: &'a OperationValue) -> Result<Self, Self::Error> {
-        match value {
-            OperationValue::Bool(value) => Ok(*value),
-            other => Err(other.kind()),
-        }
-    }
-}
-
-impl<'a> TryFrom<&'a OperationValue> for i64 {
-    type Error = OperationValueKind;
-
-    fn try_from(value: &'a OperationValue) -> Result<Self, Self::Error> {
-        match value {
-            OperationValue::Int(value) => Ok(*value),
-            other => Err(other.kind()),
-        }
-    }
-}
-
-impl<'a> TryFrom<&'a OperationValue> for f64 {
-    type Error = OperationValueKind;
-
-    fn try_from(value: &'a OperationValue) -> Result<Self, Self::Error> {
-        match value {
-            OperationValue::Float(value) => Ok(*value),
-            other => Err(other.kind()),
-        }
-    }
-}
-
-impl<'a> TryFrom<&'a OperationValue> for &'a str {
-    type Error = OperationValueKind;
-
-    fn try_from(value: &'a OperationValue) -> Result<Self, Self::Error> {
-        match value {
-            OperationValue::String(value) => Ok(value),
-            other => Err(other.kind()),
-        }
-    }
-}
-
-impl<'a> TryFrom<&'a OperationValue> for Entity {
-    type Error = OperationValueKind;
-
-    fn try_from(value: &'a OperationValue) -> Result<Self, Self::Error> {
-        match value {
-            OperationValue::Entity(value) => Ok(*value),
-            other => Err(other.kind()),
-        }
-    }
-}
-
-/// Named arguments for a run of an operation, kept in insertion order.
+/// Named arguments for a run of an [`Operation`](crate::operation::Operation), kept in insertion
+/// order.
+///
+/// Values are stored as reflected values, so any type that implements
+/// [`Reflect`] can be passed. Before a run, the arguments are checked
+/// against the operation's [`OperationParam`]s: every name must be declared, every value must be
+/// of the declared type, and every required parameter must be present. A dynamic value is turned
+/// into the declared type with [`FromReflect`](bevy_reflect::FromReflect) during the check, so
+/// the operation's systems can read every argument with [`get`](Self::get).
+///
+/// Cloning is cheap: values are shared, not copied. Two sets of arguments are equal when they
+/// have the same names in the same order and
+/// [`reflect_partial_eq`](PartialReflect::reflect_partial_eq) says each pair of values is equal.
 ///
 /// ```
-/// # use bevy_operations::OperationArgs;
-/// let args = OperationArgs::new().with("count", 3).with("relative", true);
-/// assert_eq!(args.get_i64("count"), Some(3));
-/// assert_eq!(args.get_bool("relative"), Some(true));
-/// assert_eq!(args.get_f64("count"), None);
-/// assert_eq!(args.required::<i64>("count"), 3);
+/// # use bevy_operations::args::OperationArgs;
+/// let args = OperationArgs::new().with("count", 3_i64).with("relative", true);
+/// assert_eq!(args.get::<i64>("count"), Some(&3));
+/// assert_eq!(args.get::<bool>("relative"), Some(&true));
+/// assert_eq!(args.get::<f64>("count"), None);
+/// assert_eq!(*args.required::<i64>("count"), 3);
 /// ```
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct OperationArgs {
-    values: Vec<(Cow<'static, str>, OperationValue)>,
+    values: Vec<(Cow<'static, str>, Arc<dyn PartialReflect>)>,
 }
 
 impl OperationArgs {
@@ -199,74 +42,65 @@ impl OperationArgs {
     }
 
     /// Returns these arguments with `name` set to `value`.
-    pub fn with(
-        mut self,
-        name: impl Into<Cow<'static, str>>,
-        value: impl Into<OperationValue>,
-    ) -> Self {
+    pub fn with(mut self, name: impl Into<Cow<'static, str>>, value: impl PartialReflect) -> Self {
         self.set(name, value);
         self
     }
 
     /// Sets `name` to `value`, keeping its position if it was already set.
-    pub fn set(&mut self, name: impl Into<Cow<'static, str>>, value: impl Into<OperationValue>) {
+    pub fn set(&mut self, name: impl Into<Cow<'static, str>>, value: impl PartialReflect) {
+        self.set_reflect(name, Box::new(value));
+    }
+
+    /// Sets `name` to a boxed reflected value, such as a dynamic value built from data, keeping
+    /// its position if it was already set.
+    pub fn set_reflect(
+        &mut self,
+        name: impl Into<Cow<'static, str>>,
+        value: Box<dyn PartialReflect>,
+    ) {
         let name = name.into();
-        let value = value.into();
+        let value = Arc::from(value);
         match self.values.iter_mut().find(|(key, _)| *key == name) {
             Some((_, slot)) => *slot = value,
             None => self.values.push((name, value)),
         }
     }
 
-    /// Returns the value of `name`.
-    pub fn get(&self, name: &str) -> Option<&OperationValue> {
+    /// Returns the value of `name` if it is set and is a `T`.
+    pub fn get<T: Reflect>(&self, name: &str) -> Option<&T> {
+        self.get_reflect(name)?.try_downcast_ref::<T>()
+    }
+
+    /// Returns the value of `name` as a reflected value.
+    pub fn get_reflect(&self, name: &str) -> Option<&dyn PartialReflect> {
         self.values
             .iter()
             .find(|(key, _)| key == name)
-            .map(|(_, value)| value)
+            .map(|(_, value)| &**value)
     }
 
-    /// Returns the value of `name` if it is a bool.
-    pub fn get_bool(&self, name: &str) -> Option<bool> {
-        self.get(name).and_then(OperationValue::as_bool)
-    }
-
-    /// Returns the value of `name` if it is an integer.
-    pub fn get_i64(&self, name: &str) -> Option<i64> {
-        self.get(name).and_then(OperationValue::as_i64)
-    }
-
-    /// Returns the value of `name` if it is a float.
-    pub fn get_f64(&self, name: &str) -> Option<f64> {
-        self.get(name).and_then(OperationValue::as_f64)
-    }
-
-    /// Returns the value of `name` if it is a string.
-    pub fn get_str(&self, name: &str) -> Option<&str> {
-        self.get(name).and_then(OperationValue::as_str)
-    }
-
-    /// Returns the value of `name` if it is an entity.
-    pub fn get_entity(&self, name: &str) -> Option<Entity> {
-        self.get(name).and_then(OperationValue::as_entity)
-    }
-
-    /// Returns the value of `name` as `T`, for a required parameter of that kind, which the
+    /// Returns the value of `name` as a `T`, for a required parameter of that type, which the
     /// arguments were checked against before the run.
     ///
     /// # Panics
     ///
-    /// Panics if `name` is missing or holds another kind of value.
-    pub fn required<'a, T: TryFrom<&'a OperationValue>>(&'a self, name: &str) -> T {
-        match self.get(name).map(T::try_from) {
-            Some(Ok(value)) => value,
-            _ => panic!("argument `{name}` is missing or holds another kind of value"),
+    /// Panics if `name` is not set or is not a `T`. Use [`get`](Self::get) where that can happen.
+    pub fn required<T: Reflect>(&self, name: &str) -> &T {
+        match self.get(name) {
+            Some(value) => value,
+            None => panic!(
+                "argument `{name}` is missing or is not a `{}`",
+                core::any::type_name::<T>()
+            ),
         }
     }
 
     /// Iterates over the arguments in insertion order.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &OperationValue)> {
-        self.values.iter().map(|(key, value)| (key.as_ref(), value))
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &dyn PartialReflect)> {
+        self.values
+            .iter()
+            .map(|(key, value)| (key.as_ref(), &**value))
     }
 
     /// The number of arguments.
@@ -278,37 +112,10 @@ impl OperationArgs {
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
-}
 
-/// Why an argument does not match the parameters an operation declares.
-#[derive(Error, Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ArgumentProblem {
-    /// The operation declares no parameter with this name.
-    #[error("the operation declares no parameter with this name")]
-    Undeclared,
-    /// The value has a different kind than the parameter.
-    #[error("expected {expected:?}, found {found:?}")]
-    WrongKind {
-        /// The kind the parameter declares.
-        expected: OperationValueKind,
-        /// The kind of the value passed.
-        found: OperationValueKind,
-    },
-    /// A required argument was not passed.
-    #[error("the argument is required")]
-    Missing,
-}
-
-impl OperationValueKind {
-    /// Whether a parameter of this kind accepts `value`. A [`Float`](Self::Float) parameter also
-    /// accepts an [`OperationValue::Int`].
-    pub fn accepts(self, value: &OperationValue) -> bool {
-        value.kind() == self || (self == Self::Float && value.kind() == Self::Int)
-    }
-}
-
-impl OperationArgs {
+    /// Checks these arguments against `parameters` and turns dynamic values into the declared
+    /// types. Returns the name of the first argument that does not match and what is wrong with
+    /// it.
     pub(crate) fn check(
         &mut self,
         parameters: &[OperationParam],
@@ -317,24 +124,65 @@ impl OperationArgs {
             let Some(parameter) = parameters.iter().find(|p| p.name() == name) else {
                 return Err((name.clone(), ArgumentProblem::Undeclared));
             };
-            let expected = parameter.kind();
-            match *value {
-                OperationValue::Int(int) if expected == OperationValueKind::Float => {
-                    *value = OperationValue::Float(int as f64);
+            let expected = parameter.type_info().type_id();
+            let reflected: &dyn PartialReflect = &**value;
+            let declared = reflected
+                .try_as_reflect()
+                .is_some_and(|value| value.as_any().type_id() == expected);
+            if declared {
+                continue;
+            }
+            match parameter.convert(reflected) {
+                Some(converted) => *value = converted,
+                None => {
+                    let problem = ArgumentProblem::WrongType {
+                        expected: parameter.type_path(),
+                        found: reflected.reflect_type_path().into(),
+                    };
+                    return Err((name.clone(), problem));
                 }
-                _ if value.kind() != expected => {
-                    let found = value.kind();
-                    return Err((name.clone(), ArgumentProblem::WrongKind { expected, found }));
-                }
-                _ => {}
             }
         }
         match parameters
             .iter()
-            .find(|p| p.is_required() && self.get(p.name()).is_none())
+            .find(|p| p.is_required() && self.get_reflect(p.name()).is_none())
         {
-            Some(missing) => Err((missing.name.clone(), ArgumentProblem::Missing)),
+            Some(missing) => Err((
+                String::from(missing.name()).into(),
+                ArgumentProblem::Missing,
+            )),
             None => Ok(()),
         }
     }
+}
+
+impl PartialEq for OperationArgs {
+    fn eq(&self, other: &Self) -> bool {
+        self.values.len() == other.values.len()
+            && self.values.iter().zip(&other.values).all(|(a, b)| {
+                a.0 == b.0
+                    && (Arc::ptr_eq(&a.1, &b.1) || (*a.1).reflect_partial_eq(&*b.1) == Some(true))
+            })
+    }
+}
+
+/// Why an argument in [`OperationArgs`] does not match the [`OperationParam`]s an operation
+/// declares. Reported in [`OperationError::Argument`](crate::run::OperationError::Argument).
+#[derive(Error, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ArgumentProblem {
+    /// The operation declares no parameter with this name.
+    #[error("the operation declares no parameter with this name")]
+    Undeclared,
+    /// The value is not of the declared type and cannot be turned into it.
+    #[error("expected `{expected}`, found `{found}`")]
+    WrongType {
+        /// The type path the parameter declares.
+        expected: &'static str,
+        /// The type path of the value passed.
+        found: String,
+    },
+    /// A required argument was not passed.
+    #[error("the argument is required")]
+    Missing,
 }
