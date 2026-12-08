@@ -35,8 +35,6 @@ pub struct ExtractedUiLayout {
     pub layout: MainEntityHashMap<ExtractedUiNodeLayout>,
     /// Main world entities with UI node geometry that changed this frame.
     pub changed: MainEntityHashSet,
-    /// Main world entities that were removed from rendering
-    pub removed: MainEntityHashSet,
 }
 
 pub fn extract_ui_layout(
@@ -91,12 +89,9 @@ pub fn extract_ui_layout(
         Extract<RemovedComponents<CalculatedClip>>,
     ),
 ) {
-    // Probably need to consolidate changed & removed sets somehow for efficiency
     // Do we also need to track added?
     // Changed list is cleared each frame, then repopulated
     extracted_ui_layout.changed.clear();
-    // Removed list is cleared each frame, then repopulated
-    extracted_ui_layout.removed.clear();
 
     let mut camera_mapper = camera_map.get_mapper();
 
@@ -127,7 +122,6 @@ pub fn extract_ui_layout(
                     .get_mut(&extracted_geometry.extracted_camera)
                     .map(|main_entities| main_entities.remove(&main_entity));
             }
-            extracted_ui_layout.removed.insert(main_entity);
             continue;
         };
 
@@ -191,7 +185,6 @@ pub fn extract_ui_layout(
             // Failed the geometry queries, does not have at least one of the components (if reinserted would be `Changed`).
             // Add to changed list and remove from maps
             if let Some(extracted_geometry) = extracted_ui_layout.layout.remove(&main_entity) {
-                extracted_ui_layout.removed.insert(main_entity);
                 extracted_ui_layout
                     .extracted_camera_to_main_uinode_map
                     .get_mut(&extracted_geometry.extracted_camera)
