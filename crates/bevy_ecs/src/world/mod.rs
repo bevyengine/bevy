@@ -632,7 +632,7 @@ impl World {
         descriptor: ComponentDescriptor,
     ) -> ComponentId {
         let requiree = self.register_component_with_descriptor(descriptor);
-        let required = self.register_component::<IsResource>();
+        let required = IS_RESOURCE;
 
         // SAFETY: We just created the `required` and `requiree` components.
         unsafe {
