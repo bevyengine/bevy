@@ -1080,6 +1080,8 @@ fn prepare_uinodes(
             let entity = ui_phase.items[phase_item_index].entity();
 
             if let Some(style) = extracted_styles.get_style(main_entity, entity) {
+                ui_phase.items[phase_item_index].batch_range =
+                    phase_item_index as u32..phase_item_index as u32;
                 let Some(layout) = extracted_layout.layout.get(&main_entity) else {
                     batch_open = false;
                     continue;
@@ -1092,9 +1094,6 @@ fn prepare_uinodes(
                     batch_open = false;
                     continue;
                 };
-
-                ui_phase.items[phase_item_index].batch_range =
-                    phase_item_index as u32..phase_item_index as u32;
 
                 if !batch_open {
                     batch_start_item_index = phase_item_index;
