@@ -102,7 +102,7 @@ impl From<UiDebugOptions> for GlobalUiDebugOptions {
 /// The debug visualization is just outlines, so it can be extracted as a single phase item for each extracted camera.
 #[derive(Resource, Default)]
 pub struct ExtractedUiDebugOverlay {
-    /// z_index of whole visualization.
+    /// z depth of whole visualization.
     pub z_offset: f32,
     pub default_outline: UiDebugOptions,
     pub extracted_camera_view_to_ids: EntityHashMap<(Entity, MainEntity)>,
@@ -112,8 +112,7 @@ pub struct ExtractedUiDebugOverlay {
 
 impl ExtractedUiDebugOverlay {
     pub fn get(&self, main_entity: &MainEntity) -> &UiDebugOptions {
-        &self
-            .per_node_outline
+        self.per_node_outline
             .get(main_entity)
             .unwrap_or(&self.default_outline)
     }
