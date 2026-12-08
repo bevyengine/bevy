@@ -107,9 +107,19 @@ impl StaticTransformOptimizations {
 /// Propagates a "dirty bit" up the hierarchy towards ancestors. Transform propagation can ignore
 /// entire subtrees of the hierarchy if it encounters an entity without the dirty bit.
 ///
+/// Entities that are neither a parent ([`Children`]) nor a child ([`ChildOf`]) are skipped: they
+/// are not part of any tree, and [`sync_simple_transforms`] updates them directly.
+///
 /// Configure behavior with [`StaticTransformOptimizations`].
 pub fn mark_dirty_trees(
-    changed: Query<Entity, Or<(Changed<Transform>, Changed<ChildOf>, Added<GlobalTransform>)>>,
+    changed: Query<
+        Entity,
+        (
+            Or<(Changed<Transform>, Changed<ChildOf>, Added<GlobalTransform>)>,
+            // Only entities that can matter to a tree: a parent (has `Children`) or a child (has `ChildOf`).
+            Or<(With<Children>, With<ChildOf>)>,
+        ),
+    >,
     mut orphaned: RemovedComponents<ChildOf>,
     mut transforms: Query<&mut TransformTreeChanged>,
     parents: Query<&ChildOf>,
@@ -196,7 +206,7 @@ pub fn mark_dirty_trees(
 
             // Traversal: each task loops until the producer channel is exhausted, walking each
             // entity's ancestor chain and forwarding newly marked entities to the consumer task.
-            for _ in 0..(ComputeTaskPool::get().thread_num() - 1).max(1) {
+            for _ in 0..traversal_task_count(ComputeTaskPool::get().thread_num()) {
                 let traversal_rx = traversal_rx.clone();
                 let mut consumer_tx = consumer_tx.clone();
                 scope.spawn({
@@ -475,6 +485,14 @@ mod serial {
             }
         }
     }
+}
+
+/// The number of traversal tasks [`mark_dirty_trees`] spawns on a pool with `thread_num` worker
+/// threads: one thread is left for the producer and the consumer, and at least one task runs
+/// even when the pool has no worker threads.
+#[cfg(feature = "multi_threaded")]
+fn traversal_task_count(thread_num: usize) -> usize {
+    thread_num.saturating_sub(1).max(1)
 }
 
 // TODO: Relies on `std` until a `no_std` `mpsc` channel is available.
@@ -822,6 +840,18 @@ mod test {
 
     use crate::systems::*;
 
+    #[cfg(feature = "multi_threaded")]
+    #[test]
+    fn traversal_task_count_leaves_one_thread_and_keeps_one_task() {
+        // 8 threads - 1 = 7 traversal tasks.
+        assert_eq!(traversal_task_count(8), 7);
+        // 2 - 1 = 1, and 1 - 1 = 0 rises to 1.
+        assert_eq!(traversal_task_count(2), 1);
+        assert_eq!(traversal_task_count(1), 1);
+        // No worker threads: 0 - 1 must not underflow.
+        assert_eq!(traversal_task_count(0), 1);
+    }
+
     #[test]
     fn correct_parent_removed() {
         ComputeTaskPool::get_or_init(TaskPool::default);
@@ -882,6 +912,61 @@ mod test {
             &offset_global_transform(5.5),
             "The global transform of an orphaned entity wasn't updated properly",
         );
+    }
+
+    #[test]
+    fn filtered_roots_still_propagate_reparented_trees() {
+        ComputeTaskPool::get_or_init(TaskPool::default);
+        let mut world = World::new();
+        world.insert_resource(StaticTransformOptimizations::default());
+        let mut schedule = Schedule::default();
+        schedule.add_systems(
+            (
+                mark_dirty_trees,
+                propagate_parent_transforms,
+                sync_simple_transforms,
+            )
+                .chain(),
+        );
+
+        let a = world.spawn(Transform::from_xyz(10.0, 0.0, 0.0)).id();
+        let b = world.spawn(Transform::from_xyz(100.0, 0.0, 0.0)).id();
+        let c = world.spawn(Transform::from_xyz(1.0, 0.0, 0.0)).id();
+        let g = world.spawn(Transform::from_xyz(2.0, 0.0, 0.0)).id();
+        world.entity_mut(a).add_child(c);
+        world.entity_mut(c).add_child(g);
+        schedule.run(&mut world);
+        let at =
+            |world: &World, entity| world.get::<GlobalTransform>(entity).unwrap().translation();
+        assert_eq!(at(&world, c), Vec3::new(11.0, 0.0, 0.0));
+        assert_eq!(at(&world, g), Vec3::new(13.0, 0.0, 0.0));
+
+        // Reparent the whole subtree from `a` to `b`.
+        world.entity_mut(c).remove::<ChildOf>();
+        world.entity_mut(b).add_child(c);
+        schedule.run(&mut world);
+        assert_eq!(at(&world, c), Vec3::new(101.0, 0.0, 0.0));
+        assert_eq!(at(&world, g), Vec3::new(103.0, 0.0, 0.0));
+
+        // Removing the parent makes `c` a root with a child, not an
+        // isolated root, so it still has to propagate.
+        world.entity_mut(c).remove::<ChildOf>();
+        schedule.run(&mut world);
+        assert_eq!(at(&world, c), Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(at(&world, g), Vec3::new(3.0, 0.0, 0.0));
+
+        // A leaf orphan has no `Children` and no `ChildOf`; sync_simple
+        // updates it instead of the dirty-tree pass.
+        world.entity_mut(g).remove::<ChildOf>();
+        schedule.run(&mut world);
+        assert_eq!(at(&world, g), Vec3::new(2.0, 0.0, 0.0));
+
+        // The first child of an isolated root enters the tree in one frame.
+        let d = world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
+        let h = world.spawn(Transform::from_xyz(0.5, 0.0, 0.0)).id();
+        world.entity_mut(d).add_child(h);
+        schedule.run(&mut world);
+        assert_eq!(at(&world, h), Vec3::new(5.5, 0.0, 0.0));
     }
 
     #[test]

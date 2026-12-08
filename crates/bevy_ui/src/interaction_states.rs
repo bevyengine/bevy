@@ -26,7 +26,7 @@ use bevy_reflect::Reflect;
 ///
 /// In particular, this marker currently has no effect on the "click-to-focus" observer which
 /// lives in [`bevy_input_focus`], as that is a lower-level crate that this one depends on.
-#[derive(Component, Debug, Clone, Copy, Default, Reflect)]
+#[derive(Component, Debug, Clone, Copy, Default, Reflect, PartialEq)]
 #[reflect(Component, Default, Clone)]
 pub struct InteractionDisabled;
 
@@ -98,11 +98,13 @@ pub(crate) fn on_remove_checked(remove: On<Remove<Checked>>, mut world: Deferred
 
 /// Component that indicates that a widget can be selected. Similar to [`Checkable`], but works for
 /// the ARIA "selected" state instead of "checked".
-#[derive(Component, Default, Debug)]
+#[derive(Component, Default, Debug, Clone, Reflect)]
+#[reflect(Component, Default, Clone)]
 pub struct Selectable;
 
 /// Similar to [`Checked`], but works for the ARIA "selected" state instead of "checked".
-#[derive(Component, Default, Debug, Clone)]
+#[derive(Component, Default, Debug, Clone, Reflect)]
+#[reflect(Component, Default, Clone)]
 pub struct Selected;
 
 pub(crate) fn on_add_selectable(add: On<Add<Selectable>>, mut world: DeferredWorld) {

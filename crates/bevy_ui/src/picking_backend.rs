@@ -7,10 +7,9 @@
 //!
 //! ## Important Note
 //!
-//! This backend completely ignores [`FocusPolicy`](crate::FocusPolicy). The design of `bevy_ui`'s
-//! focus systems and the picking plugin are not compatible. Instead, use the optional [`Pickable`] component
-//! to override how an entity responds to picking focus. Nodes without the [`Pickable`] component
-//! will still trigger events and block items below it from being hovered.
+//! Use the optional [`Pickable`] component to override how an entity responds to picking focus.
+//! Nodes without the [`Pickable`] component will still trigger events and block items below it
+//! from being hovered.
 //!
 //! ## Implementation Notes
 //!
@@ -154,12 +153,7 @@ pub fn ui_picking(
     // from the top node to the bottom one. this will also reset the interaction to `None`
     // for all nodes encountered that are no longer hovered.
     // Reverse the iterator to traverse the tree from closest slice to furthest
-    for uinodes in ui_stack
-        .partition
-        .iter()
-        .rev()
-        .map(|range| &ui_stack.uinodes[range.clone()])
-    {
+    for uinodes in ui_stack.partitions().rev() {
         // Retrieve the first node and resolve its camera target.
         // Only need to do this once per slice, as all the nodes in the same slice share the same camera.
         let Ok(uinode) = node_query.get(uinodes[0]) else {
