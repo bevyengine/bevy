@@ -50,9 +50,11 @@ mod tests {
 
     use super::{DetectChanges, DetectChangesMut, MutUntyped};
 
+    /// Creates a summary tick initialized to `this_run`.
     fn atomic_summary_tick(this_run: Tick) -> AtomicSummaryTick {
         let mut summary_tick = AtomicSummaryTick::new(this_run);
 
+        // `AtomicSummaryTick::new` starts at the oldest valid tick, so advance the summary to `this_run`.
         summary_tick.update_max(this_run);
         summary_tick
     }
