@@ -103,7 +103,7 @@ fn pbr_input_from_standard_material(
     let is_logically_front = pbr_functions::winding_corrected_front_facing(pbr_input.flags, is_front);
 
     // Neubelt and Pettineo 2013, "Crafting a Next-gen Material Pipeline for The Order: 1886"
-    let NdotV = max(dot(pbr_input.N, pbr_input.V), 0.0001);
+    let NdotV = clamp(dot(pbr_input.N, pbr_input.V), 0.0001, 1.0);
 
     // Fill in the sample bias so we can sample from textures.
     var bias: SampleBias;
@@ -557,7 +557,7 @@ pbr_input.material.uv_transform = uv_transform;
         pbr_input.clearcoat_N = pbr_input.N;
 
 @if(VERTEX_UVS && VERTEX_TANGENTS)
-        let TBN = pbr_functions::calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent);
+        let TBN = pbr_functions::calculate_tbn_mikktspace(in.world_normal, in.world_tangent);
 
 @if(VERTEX_UVS && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
 
