@@ -133,34 +133,21 @@ pub fn extract_ui_layout(
             visible: inherited_visibility.get(),
         };
 
-        let ExtractedUiLayout {
-            extracted_camera_to_main_uinode_map,
-            layout: uinode_layouts,
-            ..
-        } = &mut *extracted_ui_layout;
-
-        match uinode_layouts.entry(main_entity) {
-            bevy_platform::collections::hash_map::Entry::Occupied(mut entry) => {
-                let old_extracted_camera = entry.get().extracted_camera;
-                if old_extracted_camera != extracted_camera_entity {
-                    extracted_camera_to_main_uinode_map
-                        .get_mut(&old_extracted_camera)
-                        .map(|main_entities| main_entities.remove(&main_entity));
-                    extracted_camera_to_main_uinode_map
-                        .entry(extracted_camera_entity)
-                        .or_default()
-                        .insert(main_entity);
-                }
-                entry.insert(uinode_layout);
-            }
-            bevy_platform::collections::hash_map::Entry::Vacant(entry) => {
-                extracted_camera_to_main_uinode_map
-                    .entry(extracted_camera_entity)
-                    .or_default()
-                    .insert(main_entity);
-                entry.insert(uinode_layout);
-            }
+        if let Some(old_layout) = extracted_ui_layout
+            .layout
+            .insert(main_entity, uinode_layout)
+            && old_layout.extracted_camera != extracted_camera_entity
+        {
+            extracted_ui_layout
+                .extracted_camera_to_main_uinode_map
+                .get_mut(&old_layout.extracted_camera)
+                .map(|main_entities| main_entities.remove(&main_entity));
         }
+        extracted_ui_layout
+            .extracted_camera_to_main_uinode_map
+            .entry(extracted_camera_entity)
+            .or_default()
+            .insert(main_entity);
     }
 
     // If UI Entities are missing any of these components their retained data will be deleted from the render
