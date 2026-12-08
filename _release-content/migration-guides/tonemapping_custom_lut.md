@@ -1,6 +1,6 @@
 ---
 title: "`Tonemapping::CustomLut` and `get_lut_bindings`"
-pull_requests: []
+pull_requests: [26881]
 ---
 
 `Tonemapping` has a new variant, `Tonemapping::CustomLut`, which must be handled during `match` statements.

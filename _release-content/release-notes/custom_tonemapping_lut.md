@@ -1,7 +1,7 @@
 ---
 title: Per-camera tonemapping lookup tables
 authors: ["@jbuehler23"]
-pull_requests: []
+pull_requests: [26881]
 ---
 
 A camera can tonemap through its own 3D lookup table.
