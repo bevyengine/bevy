@@ -420,7 +420,7 @@ mod checkboxes {
     }
 
     /// A row with a fixed-width label and a checkbox widget.
-    fn labeled_row(name: &'static str, widgets: impl SceneList) -> impl Scene {
+    fn labeled_row(name: &'static str, checkboxes: impl SceneList) -> impl Scene {
         bsn! {
             Node {
                 flex_direction: FlexDirection::Row,
@@ -431,7 +431,7 @@ mod checkboxes {
                 Node { width: {LABEL_WIDTH} }
                 Children [ @label(name) ]
                 --
-                {widgets}
+                {checkboxes}
             ]
         }
     }
