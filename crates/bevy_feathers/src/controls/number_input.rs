@@ -449,12 +449,15 @@ impl NumberInputStep {
 
     /// Move a value in display units to the next multiple of the step in the given direction.
     /// Values already on a multiple move by one full step.
-    fn step_snapped_f64(&self, display: f64, is_increment: bool) -> f64 {
+    ///
+    /// `relative_error` is how far, relative to its size, the value may be from the multiple it
+    /// was stored as, and still count as on that multiple.
+    fn step_snapped_f64(&self, display: f64, is_increment: bool, relative_error: f64) -> f64 {
         if !self.is_valid() {
             return display;
         }
         let multiples = display / self.0;
-        let tolerance = 1e-9 * multiples.abs().max(1.0);
+        let tolerance = relative_error * multiples.abs().max(1.0);
         let multiples = if is_increment {
             (multiples + tolerance).floor() + 1.0
         } else {
@@ -1456,7 +1459,13 @@ fn chevron_value(
     let display = units.canonical_to_display(value.as_f64());
     let step_size = step.copied().unwrap_or_default();
     let display = if snap_to_step {
-        let display = step_size.step_snapped_f64(display, is_increment);
+        // An `f32` on a multiple of the step is only within about `f32::EPSILON` of it once
+        // widened to `f64`, so allow for that, or the chevrons can't move past such values.
+        let relative_error = match value.format() {
+            NumericFormat::F32 => f32::EPSILON as f64,
+            _ => 1e-9,
+        };
+        let display = step_size.step_snapped_f64(display, is_increment, relative_error);
         match effective_precision(precision, Some(&step_size), true) {
             Some(precision) => precision.round_f64(display),
             None => display,
@@ -2623,6 +2632,29 @@ mod tests {
         assert_eq!(chevron(-1.3, 0.5, true, false), NumericValue::F64(-1.5));
         assert_eq!(chevron(0.15, 0.05, true, true), NumericValue::F64(0.2));
         assert_eq!(chevron(0.15, 0.05, true, false), NumericValue::F64(0.1));
+    }
+
+    #[test]
+    fn chevron_steps_through_f32_multiples() {
+        // An f32 on a multiple of the step is off by about 1e-7 relative once widened to f64,
+        // which must still count as on the multiple, or the chevron gets stuck.
+        let step = NumberInputStep(0.1);
+        let mut value = NumericValue::F32(0.0);
+        for i in (1..=30).chain((-30..30).rev()) {
+            let is_increment = value.as_f64() < i as f64 / 10.0;
+            value = chevron_value(&Dimensionless, value, Some(&step), true, None, is_increment);
+            assert_eq!(value, NumericValue::F32((i as f64 / 10.0) as f32));
+        }
+
+        let step = NumberInputStep(15.0);
+        let mut value = NumericValue::F32(0.0);
+        for i in 1..=24 {
+            value = chevron_value(&AngleDegrees, value, Some(&step), true, None, true);
+            assert_eq!(
+                format_value(&AngleDegrees, value, false),
+                format!("{}°", i * 15)
+            );
+        }
     }
 
     #[test]
