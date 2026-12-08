@@ -23,8 +23,8 @@ use crate::{
 use bevy_core_pipeline::{
     core_2d::{AlphaMask2d, Opaque2d, Transparent2d, CORE_2D_DEPTH_FORMAT},
     tonemapping::{
-        get_lut_bind_group_layout_entries, get_lut_bindings, DebandDither, Tonemapping,
-        TonemappingLuts,
+        get_lut_bind_group_layout_entries, get_lut_bindings, CustomTonemappingLut, DebandDither,
+        Tonemapping, TonemappingLuts,
     },
 };
 use bevy_derive::{Deref, DerefMut};
@@ -638,6 +638,7 @@ bitflags::bitflags! {
         const TONEMAP_METHOD_TONY_MC_MAPFACE    = 6 << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_BLENDER_FILMIC     = 7 << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_PBR_NEUTRAL        = 8 << Self::TONEMAP_METHOD_SHIFT_BITS;
+        const TONEMAP_METHOD_CUSTOM_LUT         = 9 << Self::TONEMAP_METHOD_SHIFT_BITS;
     }
 }
 
@@ -823,6 +824,9 @@ impl SpecializedMeshPipeline for Mesh2dPipeline {
                 Mesh2dPipelineKey::TONEMAP_METHOD_PBR_NEUTRAL => {
                     shader_defs.push("TONEMAP_METHOD_PBR_NEUTRAL".into());
                 }
+                Mesh2dPipelineKey::TONEMAP_METHOD_CUSTOM_LUT => {
+                    shader_defs.push("TONEMAP_METHOD_CUSTOM_LUT".into());
+                }
                 _ => {}
             }
             // Debanding is tied to tonemapping in the shader, cannot run without it.
@@ -964,7 +968,10 @@ pub fn prepare_mesh2d_view_bind_groups(
     pipeline_cache: Res<PipelineCache>,
     mesh2d_pipeline: Res<Mesh2dPipeline>,
     view_uniforms: Res<ViewUniforms>,
-    views: Query<(Entity, &Tonemapping), (With<ExtractedView>, With<Camera2d>)>,
+    views: Query<
+        (Entity, &Tonemapping, Option<&CustomTonemappingLut>),
+        (With<ExtractedView>, With<Camera2d>),
+    >,
     globals_buffer: Res<GlobalsBuffer>,
     tonemapping_luts: Res<TonemappingLuts>,
     images: Res<RenderAssets<GpuImage>>,
@@ -977,9 +984,15 @@ pub fn prepare_mesh2d_view_bind_groups(
         return;
     };
 
-    for (entity, tonemapping) in &views {
-        let lut_bindings =
-            get_lut_bindings(&images, &tonemapping_luts, tonemapping, &fallback_image);
+    for (entity, tonemapping, custom_lut) in &views {
+        let lut_bindings = get_lut_bindings(
+            &render_device,
+            &images,
+            &tonemapping_luts,
+            tonemapping,
+            custom_lut,
+            &fallback_image,
+        );
         let view_bind_group = render_device.create_bind_group(
             "mesh2d_view_bind_group",
             &pipeline_cache.get_bind_group_layout(&mesh2d_pipeline.view_layout),

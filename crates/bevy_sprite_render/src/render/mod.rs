@@ -6,8 +6,8 @@ use bevy_color::{ColorToComponents, LinearRgba};
 use bevy_core_pipeline::{
     core_2d::{Transparent2d, CORE_2D_DEPTH_FORMAT},
     tonemapping::{
-        get_lut_bind_group_layout_entries, get_lut_bindings, DebandDither, Tonemapping,
-        TonemappingLuts,
+        get_lut_bind_group_layout_entries, get_lut_bindings, CustomTonemappingLut, DebandDither,
+        Tonemapping, TonemappingLuts,
     },
 };
 use bevy_derive::{Deref, DerefMut};
@@ -111,6 +111,7 @@ bitflags::bitflags! {
         const TONEMAP_METHOD_TONY_MC_MAPFACE    = 6 << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_BLENDER_FILMIC     = 7 << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_PBR_NEUTRAL        = 8 << Self::TONEMAP_METHOD_SHIFT_BITS;
+        const TONEMAP_METHOD_CUSTOM_LUT         = 9 << Self::TONEMAP_METHOD_SHIFT_BITS;
 
     }
 }
@@ -179,6 +180,7 @@ impl SpritePipelineKey {
             Tonemapping::TonyMcMapface => Self::TONEMAP_METHOD_TONY_MC_MAPFACE,
             Tonemapping::BlenderFilmic => Self::TONEMAP_METHOD_BLENDER_FILMIC,
             Tonemapping::KhronosPbrNeutral => Self::TONEMAP_METHOD_PBR_NEUTRAL,
+            Tonemapping::CustomLut => Self::TONEMAP_METHOD_CUSTOM_LUT,
         }
     }
 }
@@ -220,6 +222,8 @@ impl SpecializedRenderPipeline for SpritePipeline {
                 shader_defs.push("TONEMAP_METHOD_TONY_MC_MAPFACE".into());
             } else if method == SpritePipelineKey::TONEMAP_METHOD_PBR_NEUTRAL {
                 shader_defs.push("TONEMAP_METHOD_PBR_NEUTRAL".into());
+            } else if method == SpritePipelineKey::TONEMAP_METHOD_CUSTOM_LUT {
+                shader_defs.push("TONEMAP_METHOD_CUSTOM_LUT".into());
             }
 
             // Debanding is tied to tonemapping in the shader, cannot run without it.
@@ -528,7 +532,7 @@ pub fn prepare_sprite_view_bind_groups(
     pipeline_cache: Res<PipelineCache>,
     sprite_pipeline: Res<SpritePipeline>,
     view_uniforms: Res<ViewUniforms>,
-    views: Query<(Entity, &Tonemapping), With<ExtractedView>>,
+    views: Query<(Entity, &Tonemapping, Option<&CustomTonemappingLut>), With<ExtractedView>>,
     tonemapping_luts: Res<TonemappingLuts>,
     images: Res<RenderAssets<GpuImage>>,
     fallback_image: Res<FallbackImage>,
@@ -537,9 +541,15 @@ pub fn prepare_sprite_view_bind_groups(
         return;
     };
 
-    for (entity, tonemapping) in &views {
-        let lut_bindings =
-            get_lut_bindings(&images, &tonemapping_luts, tonemapping, &fallback_image);
+    for (entity, tonemapping, custom_lut) in &views {
+        let lut_bindings = get_lut_bindings(
+            &render_device,
+            &images,
+            &tonemapping_luts,
+            tonemapping,
+            custom_lut,
+            &fallback_image,
+        );
         let view_bind_group = render_device.create_bind_group(
             "mesh2d_view_bind_group",
             &pipeline_cache.get_bind_group_layout(&sprite_pipeline.view_layout),

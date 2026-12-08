@@ -341,6 +341,11 @@ pub enum Tonemapping {
     /// Designed for e-commerce to faithfully reproduce the colors of brand's logos when used with low brightness grayscale lighting.
     /// See [the KhronosGroup spec](https://github.com/KhronosGroup/ToneMapping/tree/main/PBR_Neutral) for more information.
     KhronosPbrNeutral,
+    /// Samples the 3D lookup table in the camera's `CustomTonemappingLut` component.
+    /// Without that component, until its image is loaded, or if the image is not a valid
+    /// table, the view renders white.
+    /// Does not require the `tonemapping_luts` cargo feature.
+    CustomLut,
 }
 
 impl Tonemapping {

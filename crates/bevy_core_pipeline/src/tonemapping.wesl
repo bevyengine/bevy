@@ -27,8 +27,17 @@ fn sample_current_lut(p: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(dt_lut_texture, dt_lut_sampler, p, 0.0).rgb;
 @elif(TONEMAP_METHOD_BLENDER_FILMIC)
     return textureSampleLevel(dt_lut_texture, dt_lut_sampler, p, 0.0).rgb;
+@elif(TONEMAP_METHOD_CUSTOM_LUT)
+    return textureSampleLevel(dt_lut_texture, dt_lut_sampler, p, 0.0).rgb;
 @else
     return vec3(1.0, 0.0, 1.0);
+}
+
+fn current_lut_size() -> vec3<f32> {
+@if(TONEMAP_METHOD_CUSTOM_LUT)
+    return vec3<f32>(textureDimensions(dt_lut_texture));
+@else
+    return vec3(1.0);
 }
 
 // --------------------------------------
@@ -225,6 +234,12 @@ fn sample_blender_filmic_lut(stimulus: vec3<f32>) -> vec3<f32> {
     return applyLUT3D(normalized, block_size);
 }
 
+fn sample_custom_lut(stimulus: vec3<f32>) -> vec3<f32> {
+    let normalized = saturate(convertOpenDomainToNormalizedLog2_(stimulus, -11.0, 12.0));
+    let size = current_lut_size();
+    return sample_current_lut(normalized * ((size - 1.0) / size) + 0.5 / size);
+}
+
 /// from https://64.github.io/tonemapping/
 /// reinhard on RGB oversaturates colors
 fn tonemapping_reinhard(color: vec3<f32>) -> vec3<f32> {
@@ -419,6 +434,8 @@ fn tone_mapping(in: vec4<f32>, in_color_grading: ColorGrading) -> vec4<f32> {
     color = sample_blender_filmic_lut(color.rgb);
 } @elif(TONEMAP_METHOD_PBR_NEUTRAL) {
     color = tonemapping_pbr_neutral(color.rgb);
+} @elif(TONEMAP_METHOD_CUSTOM_LUT) {
+    color = sample_custom_lut(color.rgb);
 }
 
     // Perceptual post tonemapping grading

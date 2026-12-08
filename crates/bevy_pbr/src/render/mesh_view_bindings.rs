@@ -10,7 +10,8 @@ use bevy_core_pipeline::{
     },
     prepass::ViewPrepassTextures,
     tonemapping::{
-        get_lut_bind_group_layout_entries, get_lut_bindings, Tonemapping, TonemappingLuts,
+        get_lut_bind_group_layout_entries, get_lut_bindings, CustomTonemappingLut, Tonemapping,
+        TonemappingLuts,
     },
 };
 use bevy_ecs::{
@@ -671,7 +672,7 @@ pub fn prepare_mesh_view_bind_groups(
         Option<&ViewTransmissionTexture>,
         Option<&AtmosphereTextures>,
         Option<&AtmosphereBuffer>,
-        &Tonemapping,
+        (&Tonemapping, Option<&CustomTonemappingLut>),
         (
             Option<&RenderViewLightProbes<EnvironmentMapLight>>,
             Option<&RenderViewLightProbes<IrradianceVolume>>,
@@ -744,7 +745,7 @@ pub fn prepare_mesh_view_bind_groups(
             transmission_texture,
             atmosphere_textures,
             atmosphere_buffer,
-            tonemapping,
+            (tonemapping, custom_lut),
             (render_view_environment_maps, render_view_irradiance_volumes),
             has_atmosphere,
             (
@@ -862,8 +863,14 @@ pub fn prepare_mesh_view_bind_groups(
 
             if tonemap_in_shader {
                 layout_key |= MeshPipelineViewLayoutKey::TONEMAP_IN_SHADER;
-                let lut_bindings =
-                    get_lut_bindings(&images, &tonemapping_luts, tonemapping, &fallback_image);
+                let lut_bindings = get_lut_bindings(
+                    &render_device,
+                    &images,
+                    &tonemapping_luts,
+                    tonemapping,
+                    custom_lut,
+                    &fallback_image,
+                );
                 entries = entries.extend_with_indices((
                     (TONEMAPPING_LUT_TEXTURE_BINDING_INDEX, lut_bindings.0),
                     (TONEMAPPING_LUT_SAMPLER_BINDING_INDEX, lut_bindings.1),

@@ -1,4 +1,6 @@
-use crate::tonemapping::{TonemappingLuts, TonemappingPipeline, ViewTonemappingPipeline};
+use crate::tonemapping::{
+    CustomTonemappingLut, TonemappingLuts, TonemappingPipeline, ViewTonemappingPipeline,
+};
 
 use bevy_ecs::{entity::EntityHashMap, prelude::*};
 use bevy_render::{
@@ -6,7 +8,8 @@ use bevy_render::{
     render_asset::RenderAssets,
     render_resource::{
         BindGroup, BindGroupEntries, BufferId, LoadOp, Operations, PipelineCache,
-        RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureFormat, TextureViewId,
+        RenderPassColorAttachment, RenderPassDescriptor, SamplerId, StoreOp, TextureFormat,
+        TextureViewId,
     },
     renderer::{RenderContext, ViewQuery},
     texture::{FallbackImage, GpuImage},
@@ -20,6 +23,7 @@ pub struct CachedTonemappingBindGroup {
     view_uniforms: BufferId,
     source: TextureViewId,
     lut: TextureViewId,
+    lut_sampler: SamplerId,
     tonemapping: Tonemapping,
     bind_group: BindGroup,
 }
@@ -30,6 +34,7 @@ pub fn tonemapping(
         &ViewUniformOffset,
         &ViewTarget,
         &ViewTonemappingPipeline,
+        Option<&CustomTonemappingLut>,
     )>,
     pipeline_cache: Res<PipelineCache>,
     tonemapping_pipeline: Res<TonemappingPipeline>,
@@ -41,7 +46,8 @@ pub fn tonemapping(
     mut cache: Local<EntityHashMap<CachedTonemappingBindGroup>>,
     mut ctx: RenderContext,
 ) {
-    let (view_entity, view_uniform_offset, target, view_tonemapping_pipeline) = view.into_inner();
+    let (view_entity, view_uniform_offset, target, view_tonemapping_pipeline, custom_lut) =
+        view.into_inner();
 
     // Views that run this pass always have an `Rgba16Float` main texture.
     debug_assert_eq!(target.main_texture_format(), TextureFormat::Rgba16Float);
@@ -63,20 +69,22 @@ pub fn tonemapping(
     let destination = post_process.destination;
 
     let tonemapping = view_tonemapping_pipeline.method;
+    let lut_bindings = get_lut_bindings(
+        ctx.render_device(),
+        &gpu_images,
+        &tonemapping_luts,
+        &tonemapping,
+        custom_lut,
+        &fallback_image,
+    );
     let valid = cache.get(&view_entity).is_some_and(|cached| {
         view_uniforms_id == cached.view_uniforms
             && source.id() == cached.source
-            && cached.lut != fallback_image.d3.texture_view.id()
+            && cached.lut == lut_bindings.0.id()
+            && cached.lut_sampler == lut_bindings.1.id()
             && cached.tonemapping == tonemapping
     });
     if !valid {
-        let lut_bindings = get_lut_bindings(
-            &gpu_images,
-            &tonemapping_luts,
-            &tonemapping,
-            &fallback_image,
-        );
-
         let bind_group = ctx.render_device().create_bind_group(
             None,
             &pipeline_cache.get_bind_group_layout(&tonemapping_pipeline.texture_bind_group),
@@ -95,6 +103,7 @@ pub fn tonemapping(
                 view_uniforms: view_uniforms_id,
                 source: source.id(),
                 lut: lut_bindings.0.id(),
+                lut_sampler: lut_bindings.1.id(),
                 tonemapping,
                 bind_group,
             },

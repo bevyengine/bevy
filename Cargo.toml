@@ -1511,6 +1511,17 @@ category = "3D Rendering"
 wasm = true
 
 [[example]]
+name = "custom_tonemapping_lut"
+path = "examples/3d/custom_tonemapping_lut.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.custom_tonemapping_lut]
+name = "Custom Tonemapping LUT"
+description = "Tonemaps a camera through a lookup table built in code"
+category = "3D Rendering"
+wasm = true
+
+[[example]]
 name = "orthographic"
 path = "examples/3d/orthographic.rs"
 doc-scrape-examples = true
