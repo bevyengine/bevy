@@ -360,7 +360,6 @@ pub fn extract_gradients(
     mut removed_gradients: Local<MainEntityHashSet>,
 ) {
     extracted_gradients.changed_this_frame.clear();
-    removed_gradients.clear();
     removed_gradients.extend(
         removed_computed_ui_render_target_info_query
             .read()

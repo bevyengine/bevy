@@ -476,7 +476,6 @@ pub fn extract_uinode_styles(
     mut removed_uinodes: Local<EntityHashSet>,
 ) {
     extracted_uinodes.changed_this_frame.clear();
-    removed_uinodes.clear();
     removed_uinodes.extend(
         removed_background_color_query
             .read()
@@ -883,7 +882,6 @@ pub fn queue_uinodes(
 ) {
     let draw_function = draw_functions.read().id::<DrawUi>();
 
-    changed_uinodes.clear();
     changed_uinodes.extend(extracted_uinodes.changed_this_frame.iter().copied());
     changed_uinodes.extend(extracted_layout.changed.iter().copied());
 

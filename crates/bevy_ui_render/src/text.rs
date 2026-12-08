@@ -189,7 +189,6 @@ pub fn extract_text(
     mut previous_focus: Local<Option<Entity>>,
 ) {
     extracted_glyph_layouts.changed.clear();
-    nodes_to_extract.clear();
     nodes_to_extract.extend(changed_text_query.iter().map(MainEntity::from));
     let current_focus = input_focus
         .as_ref()
@@ -586,7 +585,6 @@ pub fn queue_text(
 ) {
     let draw_function = draw_functions.read().id::<DrawUi>();
 
-    changed_text.clear();
     changed_text.extend(extracted_glyph_layouts.changed.iter().copied());
     changed_text.extend(extracted_layout.changed.iter().copied());
 
