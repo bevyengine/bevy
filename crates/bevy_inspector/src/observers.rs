@@ -148,17 +148,13 @@ fn event_name(world: &World, names: bool, key: EventKey) -> Option<String> {
 }
 
 fn component_name(world: &World, names: bool, id: ComponentId) -> Option<String> {
-    let info = world.components().get_info(id)?;
-    let registered = info.type_id().and_then(|type_id| {
-        let registry = world.get_resource::<AppTypeRegistry>()?.read();
-        let short = registry
-            .get(type_id)?
-            .type_info()
-            .type_path_table()
-            .short_path();
-        Some(short.to_string())
+    let type_id = world.components().get_info(id)?.type_id();
+    let registered = type_id.is_some_and(|type_id| {
+        world
+            .get_resource::<AppTypeRegistry>()
+            .is_some_and(|registry| registry.read().contains(type_id))
     });
-    registered.or_else(|| names.then(|| ComponentInfo::name(info).shortname().to_string()))
+    (names || registered).then(|| crate::component_short_name(world, id))
 }
 
 fn lifecycle_name(key: EventKey) -> Option<&'static str> {
