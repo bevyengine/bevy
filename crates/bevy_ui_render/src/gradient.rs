@@ -719,7 +719,6 @@ pub fn prepare_gradient(
                         }
                     };
 
-                    *item.batch_range_mut() = item_index as u32..item_index as u32 + 1;
                     let uinode_rect = Rect {
                         min: Vec2::ZERO,
                         max: uinode.size,
@@ -836,6 +835,7 @@ pub fn prepare_gradient(
                     }
 
                     if 0 < segment_count {
+                        *item.batch_range_mut() = item_index as u32..item_index as u32 + 1;
                         let vertices_count = segment_index_count * segment_count;
 
                         batches.push((
