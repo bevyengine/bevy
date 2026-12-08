@@ -565,7 +565,7 @@ impl Plugin for PopoverPlugin {
                 .ambiguous_with(UiSystems::Stack)
                 .after(UiSystems::Layout)
                 .before(UiSystems::Clipping)
-                .ambiguous_with(VisibilitySystems::VisibilityPropagate)
+                .after(VisibilitySystems::VisibilityPropagate)
                 .before(update_scrollbar_thumb),
         );
     }
