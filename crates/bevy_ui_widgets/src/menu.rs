@@ -24,9 +24,12 @@
 //! button.
 //!
 //! A [`SubmenuItem`] is a menu item whose first [`MenuPopup`] child is a nested menu. The nested
-//! popup opens to the side of the item on hover, on the right arrow key, on Enter or on a click,
-//! and is shown and hidden through its [`Visibility`]. The left arrow or ESC closes only the nested
-//! popup and returns focus to its item, while activating an item inside it closes every menu.
+//! popup opens to the side of the item on hover, on the right (or down) arrow key, on Enter or on a click,
+//! and its [`MenuFocusState`] says whether it is open. The left arrow or ESC closes only the nested
+//! popup and returns focus to its item, while activating an item inside it closes every menu. An
+//! observer on the item can instead spawn the popup with [`MenuFocusState::Opening`] when the item
+//! sends [`MenuAction::Open`], and despawn it on [`MenuAction::CloseSubmenu`] or
+//! [`MenuAction::CloseAll`].
 //!
 //! Finally, there's no rule against the menu entity having additional children besides the button
 //! and the popup; for example, for something like a combo box widget, you might have a text input
@@ -38,13 +41,14 @@ use bevy_a11y::AccessibilityNode;
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_camera::visibility::{Visibility, VisibilitySystems};
 use bevy_ecs::{
+    change_detection::DetectChangesMut,
     component::Component,
     entity::Entity,
     event::{EntityEvent, PropagateEntityTrigger, SetEntityEventTarget},
     hierarchy::{ChildOf, Children},
     lifecycle::Insert,
     observer::On,
-    query::{Has, With},
+    query::{Has, QueryData, With},
     reflect::{ReflectComponent, ReflectEvent},
     resource::Resource,
     schedule::{IntoScheduleConfigs, SystemSet},
@@ -174,8 +178,9 @@ fn menu_item_checkbox_on_insert(insert: On<Insert<MenuItemCheckbox>>, mut world:
     }
 }
 
-/// A menu item that opens a nested menu: its first child with a [`MenuPopup`], which starts hidden.
-/// While the nested menu is open the item has [`Expanded`] and the popup [`Visibility::Inherited`].
+/// A menu item that opens a nested menu: its first child with a [`MenuPopup`]. The popup's
+/// [`MenuFocusState`] decides whether it is open, and its [`Visibility`] and the item's
+/// [`Expanded`] follow that state.
 #[derive(Component, Debug, Clone, Default, Reflect)]
 #[require(MenuItem, Expandable)]
 #[reflect(Component, Default, Clone)]
@@ -311,7 +316,7 @@ fn menu_on_key_event(
         if submenu {
             let layout = holder_layout(entity, &q_parent, &q_popup);
             let popup = submenu_popup(entity, &q_children, &q_popup_state)
-                .filter(|(_, state)| *state != MenuFocusState::Closed);
+                .filter(|_| submenu_is_open(entity, &q_children, &q_popup_state));
             if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
                 || Some(key) == open_key(&layout)
             {
@@ -320,7 +325,7 @@ fn menu_on_key_event(
                     source: entity,
                     action: MenuAction::Open(NavAction::First),
                 });
-            } else if let Some((popup, _)) = popup
+            } else if let Some(popup) = popup
                 && (key == KeyCode::Escape || Some(key) == close_key(&layout))
             {
                 ev.propagate(false);
@@ -501,17 +506,27 @@ fn parent_submenu(
         .filter(|parent| q_submenu.contains(*parent))
 }
 
-fn submenu_popup(
+fn submenu_popup<D: QueryData>(
+    item: Entity,
+    q_children: &Query<&Children, With<SubmenuItem>>,
+    q_popup: &Query<D, With<MenuPopup>>,
+) -> Option<Entity> {
+    q_children
+        .get(item)
+        .ok()?
+        .iter()
+        .copied()
+        .find(|child| q_popup.contains(*child))
+}
+
+fn submenu_is_open(
     item: Entity,
     q_children: &Query<&Children, With<SubmenuItem>>,
     q_popup: &Query<&MenuFocusState, With<MenuPopup>>,
-) -> Option<(Entity, MenuFocusState)> {
-    q_children.get(item).ok()?.iter().find_map(|child| {
-        q_popup
-            .get(*child)
-            .ok()
-            .map(|state| (*child, state.clone()))
-    })
+) -> bool {
+    submenu_popup(item, q_children, q_popup)
+        .and_then(|popup| q_popup.get(popup).ok())
+        .is_some_and(|state| *state != MenuFocusState::Closed)
 }
 
 fn has_items(
@@ -552,57 +567,80 @@ fn submenu_item_on_insert(insert: On<Insert<SubmenuItem>>, mut world: DeferredWo
     }
 }
 
-fn open_submenu(commands: &mut Commands, item: Entity, popup: Entity, nav: NavAction) {
-    commands
-        .entity(popup)
-        .insert((Visibility::Inherited, MenuFocusState::Opening(nav)));
-    commands.entity(item).insert(Expanded);
-}
-
-fn close_submenu(commands: &mut Commands, item: Entity, popup: Entity) {
-    commands
-        .entity(popup)
-        .insert((Visibility::Hidden, MenuFocusState::Closed));
-    commands.entity(item).remove::<Expanded>();
-}
-
 fn submenu_on_menu_event(
     mut ev: On<MenuEvent>,
+    q_submenu: Query<(), With<SubmenuItem>>,
     q_children: Query<&Children, With<SubmenuItem>>,
-    q_popup: Query<&MenuFocusState, With<MenuPopup>>,
+    mut q_popup: Query<&mut MenuFocusState, With<MenuPopup>>,
+) {
+    let item = ev.event_target();
+    if !q_submenu.contains(item) {
+        return;
+    }
+    let from_item = ev.original_event_target() == item;
+    let popup = submenu_popup(item, &q_children, &q_popup);
+    let Some(mut state) = popup.and_then(|popup| q_popup.get_mut(popup).ok()) else {
+        if from_item && matches!(ev.action, MenuAction::Open(_) | MenuAction::Toggle) {
+            ev.propagate(false);
+        }
+        return;
+    };
+    match ev.action {
+        MenuAction::Open(nav) if from_item => {
+            ev.propagate(false);
+            *state = MenuFocusState::Opening(nav);
+        }
+        MenuAction::Toggle if from_item => {
+            ev.propagate(false);
+            *state = match *state {
+                MenuFocusState::Closed => MenuFocusState::Opening(NavAction::First),
+                _ => MenuFocusState::Closed,
+            };
+        }
+        MenuAction::CloseSubmenu if !from_item => {
+            ev.propagate(false);
+            state.set_if_neq(MenuFocusState::Closed);
+        }
+        MenuAction::CloseAll => {
+            state.set_if_neq(MenuFocusState::Closed);
+        }
+        _ => {}
+    }
+}
+
+fn update_submenus(
+    q_submenus: Query<(Entity, Has<Expanded>), With<SubmenuItem>>,
+    q_children: Query<&Children, With<SubmenuItem>>,
+    mut q_popup: Query<(&mut MenuFocusState, Option<&mut Visibility>), With<MenuPopup>>,
     q_descendants: Query<&Children>,
     q_item: Query<(), With<MenuItem>>,
     mut commands: Commands,
 ) {
-    let item = ev.event_target();
-    let Some((popup, state)) = submenu_popup(item, &q_children, &q_popup) else {
-        return;
-    };
-    let from_item = ev.original_event_target() == item;
-    let can_open = has_items(popup, &q_descendants, &q_item);
-    match ev.action {
-        MenuAction::Open(nav) if from_item => {
-            ev.propagate(false);
-            if can_open {
-                open_submenu(&mut commands, item, popup, nav);
+    for (item, expanded) in &q_submenus {
+        let popup = submenu_popup(item, &q_children, &q_popup);
+        let mut open = false;
+        if let Some(popup) = popup
+            && let Ok((mut state, visibility)) = q_popup.get_mut(popup)
+        {
+            if matches!(*state, MenuFocusState::Opening(_))
+                && !has_items(popup, &q_descendants, &q_item)
+            {
+                *state = MenuFocusState::Closed;
+            }
+            open = *state != MenuFocusState::Closed;
+            if let Some(mut visibility) = visibility {
+                visibility.set_if_neq(if open {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
             }
         }
-        MenuAction::Toggle if from_item => {
-            ev.propagate(false);
-            if state != MenuFocusState::Closed {
-                close_submenu(&mut commands, item, popup);
-            } else if can_open {
-                open_submenu(&mut commands, item, popup, NavAction::First);
-            }
+        if open && !expanded {
+            commands.entity(item).insert(Expanded);
+        } else if !open && expanded {
+            commands.entity(item).remove::<Expanded>();
         }
-        MenuAction::CloseSubmenu if !from_item => {
-            ev.propagate(false);
-            close_submenu(&mut commands, item, popup);
-        }
-        MenuAction::CloseAll if state != MenuFocusState::Closed => {
-            close_submenu(&mut commands, item, popup);
-        }
-        _ => {}
     }
 }
 
@@ -641,9 +679,7 @@ fn open_submenu_on_hover(
     q_submenus: Query<Entity, With<SubmenuItem>>,
     q_popup_state: Query<&MenuFocusState, With<MenuPopup>>,
     q_popup: Query<(), With<MenuPopup>>,
-    q_item: Query<Has<InteractionDisabled>, With<MenuItem>>,
-    q_is_item: Query<(), With<MenuItem>>,
-    q_descendants: Query<&Children>,
+    q_item: Query<(Has<InteractionDisabled>, Has<SubmenuItem>), With<MenuItem>>,
     q_parent: Query<&ChildOf>,
     mut commands: Commands,
 ) {
@@ -654,39 +690,32 @@ fn open_submenu_on_hover(
         return;
     }
     hover.item = None;
-    let Ok(disabled) = q_item.get(item) else {
+    let Ok((disabled, submenu)) = q_item.get(item) else {
         return;
     };
-    let own = submenu_popup(item, &q_children, &q_popup_state)
-        .filter(|(popup, _)| !disabled && has_items(*popup, &q_descendants, &q_is_item));
-    if let Some((_, state)) = own {
-        if state == MenuFocusState::Closed {
-            commands.trigger(MenuEvent {
-                source: item,
-                action: MenuAction::Open(NavAction::First),
-            });
-        }
-        return;
-    }
     let nearest_popup = |entity: Entity| {
         q_parent
             .iter_ancestors(entity)
             .find(|e| q_popup.contains(*e))
     };
-    let Some(menu) = nearest_popup(item) else {
-        return;
-    };
-    let sibling_open = q_submenus.iter().any(|sibling| {
-        sibling != item
-            && nearest_popup(sibling) == Some(menu)
-            && submenu_popup(sibling, &q_children, &q_popup_state)
-                .is_some_and(|(_, state)| state != MenuFocusState::Closed)
-    });
+    let menu = nearest_popup(item);
+    let sibling_open = menu.is_some()
+        && q_submenus.iter().any(|sibling| {
+            sibling != item
+                && nearest_popup(sibling) == menu
+                && submenu_is_open(sibling, &q_children, &q_popup_state)
+        });
     if sibling_open {
         commands.queue(move |world: &mut World| {
             if let Some(mut focus) = world.get_resource_mut::<InputFocus>() {
                 focus.set(item, FocusCause::Navigated);
             }
+        });
+    }
+    if submenu && !disabled && !submenu_is_open(item, &q_children, &q_popup_state) {
+        commands.trigger(MenuEvent {
+            source: item,
+            action: MenuAction::Open(NavAction::First),
         });
     }
 }
@@ -733,8 +762,7 @@ fn menu_item_on_pointer_click(
         if !pressed || disabled {
             return;
         }
-        let open = submenu_popup(ev.entity, &q_children, &q_popup_state)
-            .is_some_and(|(_, state)| state != MenuFocusState::Closed);
+        let open = submenu_is_open(ev.entity, &q_children, &q_popup_state);
         if submenu && open {
             if let Some(mut focus) = focus {
                 focus.set(ev.entity, FocusCause::Navigated);
@@ -901,16 +929,19 @@ impl Plugin for MenuPlugin {
         app.init_resource::<SubmenuHover>()
             .add_systems(
                 PostUpdate,
-                open_submenu_on_hover
-                    .run_if(|hover: Res<SubmenuHover>| hover.item.is_some())
-                    .before(VisibilitySystems::VisibilityPropagate)
-                    .before(MenuFocusSystem),
+                (
+                    open_submenu_on_hover.run_if(|hover: Res<SubmenuHover>| hover.item.is_some()),
+                    update_submenus,
+                )
+                    .chain()
+                    .before(VisibilitySystems::VisibilityPropagate),
             )
             .add_systems(
                 PostUpdate,
                 (
                     menu_acquire_focus.in_set(MenuFocusSystem),
                     menu_on_lose_focus,
+                    update_submenus,
                 )
                     .chain()
                     .after(VisibilitySystems::VisibilityPropagate)
@@ -953,7 +984,7 @@ mod tests {
     use bevy_app::TaskPoolPlugin;
     use bevy_asset::AssetPlugin;
     use bevy_camera::visibility::VisibilityPlugin;
-    use bevy_ecs::{bundle::Bundle, resource::Resource};
+    use bevy_ecs::{bundle::Bundle, children, resource::Resource};
     use bevy_input::InputPlugin;
     use bevy_input_focus::{tab_navigation::TabIndex, InputDispatchPlugin, InputFocusPlugin};
     use bevy_mesh::MeshPlugin;
@@ -1723,6 +1754,179 @@ mod tests {
         );
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(item));
         assert_eq!(state(&app, sub.menu), MenuFocusState::Open);
+        assert!(app.world().resource::<OwnerLog>().0.is_empty());
+    }
+
+    fn lazy_item() -> impl Bundle {
+        (MenuItem, TabIndex(0), Visibility::Inherited)
+    }
+
+    fn spawn_popup_on_open(
+        ev: On<MenuEvent>,
+        q_children: Query<&Children>,
+        q_popup: Query<(), With<MenuPopup>>,
+        mut commands: Commands,
+    ) {
+        let item = ev.event_target();
+        let popup = q_children
+            .get(item)
+            .ok()
+            .and_then(|children| children.iter().copied().find(|c| q_popup.contains(*c)));
+        match (ev.action, popup) {
+            (MenuAction::Open(nav), None) if ev.original_event_target() == item => {
+                commands.spawn((
+                    MenuPopup::default(),
+                    MenuFocusState::Opening(nav),
+                    Visibility::Hidden,
+                    ChildOf(item),
+                    children![lazy_item(), lazy_item()],
+                ));
+            }
+            (MenuAction::CloseSubmenu | MenuAction::CloseAll, Some(popup)) => {
+                commands.entity(popup).despawn();
+            }
+            _ => {}
+        }
+    }
+
+    fn spawn_items_on_open(
+        ev: On<MenuEvent>,
+        q_children: Query<&Children>,
+        q_popup: Query<(), With<MenuPopup>>,
+        mut commands: Commands,
+    ) {
+        let item = ev.event_target();
+        let Some(popup) = q_children
+            .get(item)
+            .ok()
+            .and_then(|children| children.iter().copied().find(|c| q_popup.contains(*c)))
+        else {
+            return;
+        };
+        match ev.action {
+            MenuAction::Open(_) if ev.original_event_target() == item => {
+                commands
+                    .entity(popup)
+                    .despawn_related::<Children>()
+                    .with_children(|popup| {
+                        popup.spawn(lazy_item());
+                        popup.spawn(lazy_item());
+                    });
+            }
+            MenuAction::CloseSubmenu | MenuAction::CloseAll => {
+                commands.entity(popup).despawn_related::<Children>();
+            }
+            _ => {}
+        }
+    }
+
+    fn lazy_popup(app: &App, item: Entity) -> Option<Entity> {
+        app.world()
+            .get::<Children>(item)?
+            .iter()
+            .copied()
+            .find(|child| app.world().entity(*child).contains::<MenuPopup>())
+    }
+
+    fn first_lazy_item(app: &App, item: Entity) -> Option<Entity> {
+        let popup = lazy_popup(app, item)?;
+        app.world().get::<Children>(popup)?.first().copied()
+    }
+
+    fn assert_lazy_open(app: &App, item: Entity) {
+        let popup = lazy_popup(app, item).expect("the popup is spawned on open");
+        assert_eq!(state(app, popup), MenuFocusState::Open);
+        assert_eq!(
+            app.world().get::<Visibility>(popup),
+            Some(&Visibility::Inherited)
+        );
+        assert!(app.world().entity(item).contains::<Expanded>());
+        assert_eq!(
+            app.world().resource::<InputFocus>().get(),
+            first_lazy_item(app, item)
+        );
+    }
+
+    #[test]
+    fn submenu_whose_popup_spawns_on_open_opens_takes_focus_and_closes() {
+        let (mut app, window) = submenu_app();
+        let sub = spawn_submenu(&mut app);
+        let item = app
+            .world_mut()
+            .spawn((
+                SubmenuItem,
+                TabIndex(0),
+                Visibility::Inherited,
+                ChildOf(sub.menu),
+            ))
+            .observe(spawn_popup_on_open)
+            .id();
+        focus(&mut app, item);
+
+        press_key(&mut app, KeyCode::ArrowRight, window);
+        assert_lazy_open(&app, item);
+
+        press_key(&mut app, KeyCode::ArrowLeft, window);
+        assert_eq!(lazy_popup(&app, item), None);
+        assert!(!app.world().entity(item).contains::<Expanded>());
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(item));
+
+        hover(&mut app, item, window);
+        wait(&mut app, SUBMENU_HOVER_DELAY);
+        assert_lazy_open(&app, item);
+
+        hover(&mut app, sub.plain, window);
+        wait(&mut app, SUBMENU_HOVER_DELAY);
+        assert_eq!(lazy_popup(&app, item), None);
+        assert!(!app.world().entity(item).contains::<Expanded>());
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(sub.plain));
+
+        click(&mut app, item, window);
+        assert_lazy_open(&app, item);
+        let leaf = first_lazy_item(&app, item).unwrap();
+        click(&mut app, leaf, window);
+        assert_eq!(lazy_popup(&app, item), None);
+        assert!(!app.world().entity(item).contains::<Expanded>());
+        let log = &app.world().resource::<OwnerLog>().0;
+        assert!(log.iter().any(|action| action == "CloseAll"));
+        assert!(!log.iter().any(|action| action.starts_with("Open")));
+    }
+
+    #[test]
+    fn submenu_whose_items_spawn_on_open_opens_takes_focus_and_closes() {
+        let (mut app, window) = submenu_app();
+        let sub = spawn_submenu(&mut app);
+        let world = app.world_mut();
+        let item = world
+            .spawn((
+                SubmenuItem,
+                TabIndex(0),
+                Visibility::Inherited,
+                ChildOf(sub.menu),
+            ))
+            .observe(spawn_items_on_open)
+            .id();
+        let popup = world
+            .spawn((MenuPopup::default(), Visibility::Hidden, ChildOf(item)))
+            .id();
+        focus(&mut app, item);
+
+        press_key(&mut app, KeyCode::ArrowRight, window);
+        assert_lazy_open(&app, item);
+
+        press_key(&mut app, KeyCode::Escape, window);
+        assert_eq!(state(&app, popup), MenuFocusState::Closed);
+        assert_eq!(
+            app.world().get::<Visibility>(popup),
+            Some(&Visibility::Hidden)
+        );
+        assert!(app.world().get::<Children>(popup).is_none());
+        assert!(!app.world().entity(item).contains::<Expanded>());
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(item));
+
+        hover(&mut app, item, window);
+        wait(&mut app, SUBMENU_HOVER_DELAY);
+        assert_lazy_open(&app, item);
         assert!(app.world().resource::<OwnerLog>().0.is_empty());
     }
 
