@@ -247,8 +247,7 @@ impl Plugin for UiRenderPlugin {
                     RenderUiSystems::ExtractGradient,
                     RenderUiSystems::ExtractText,
                     RenderUiSystems::ExtractDebug,
-                )
-                    .chain_weak(),
+                ),
             )
             .add_systems(RenderStartup, init_ui_pipeline)
             .add_systems(
