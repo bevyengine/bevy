@@ -27,7 +27,7 @@ use alloc::{
 };
 use atomicow::CowArc;
 use bevy_diagnostic::{DiagnosticPath, Diagnostics};
-use bevy_ecs::error::ErrorReport;
+use bevy_ecs::error::ErrorChain;
 use bevy_ecs::prelude::*;
 use bevy_platform::{
     collections::HashSet,
@@ -41,6 +41,7 @@ use core::{
     task::Poll,
 };
 use crossbeam_channel::{Receiver, Sender};
+use derive_more::derive::From;
 use futures_lite::{FutureExt, StreamExt};
 use info::*;
 use loaders::*;
@@ -377,7 +378,7 @@ impl AssetServer {
         if let Err(err) = validate_path(&path, override_unapproved, self.data.unapproved_path_mode)
         {
             // Log whatever we get, and then return a default handle.
-            error!("{}", ErrorReport::new(&err));
+            error!("{err}");
             return UntypedHandle::default_for_type(type_id);
         }
 
@@ -421,7 +422,7 @@ impl AssetServer {
                 .load_internal(Some(owned_handle), path, false, None)
                 .await
             {
-                error!("{}", ErrorReport::new(&err));
+                error!("{err}");
             }
             drop(guard);
         });
@@ -450,7 +451,7 @@ impl AssetServer {
         if let Err(err) = validate_path(&path, override_unapproved, self.data.unapproved_path_mode)
         {
             // Log whatever we get, and then return a default handle.
-            error!("{}", ErrorReport::new(&err));
+            error!("{err}");
             return Handle::default();
         }
 
@@ -497,7 +498,7 @@ impl AssetServer {
                         .into(),
                 }),
                 Err(err) => {
-                    error!("{}", ErrorReport::new(&err));
+                    error!("{err}");
                     server.send_asset_event(InternalAssetEvent::Failed {
                         index,
                         path: path_clone,
@@ -787,7 +788,7 @@ impl AssetServer {
                     server.write_infos().stats.started_load_tasks += 1;
                     match result.await {
                         Ok(_) => reloaded = true,
-                        Err(err) => error!("{}", ErrorReport::new(&err)),
+                        Err(err) => error!("{}", err),
                     }
                 }
 
@@ -803,7 +804,7 @@ impl AssetServer {
                     server.write_infos().stats.started_load_tasks += 1;
                     match server.load_internal(None, path.clone(), true, None).await {
                         Ok(_) => reloaded = true,
-                        Err(err) => error!("{}", ErrorReport::new(&err)),
+                        Err(err) => error!("{}", err),
                     }
                 }
 
@@ -900,7 +901,7 @@ impl AssetServer {
                     let error = AddAsyncError {
                         error: Arc::new(error),
                     };
-                    error!("{}", ErrorReport::new(&error));
+                    error!("{error}");
                     event_sender
                         .send(InternalAssetEvent::Failed {
                             index,
@@ -1027,7 +1028,7 @@ impl AssetServer {
                         .into(),
                     }),
                     Err(err) => {
-                        error!("Failed to load folder. {}", ErrorReport::new(&err));
+                        error!("Failed to load folder. {err}");
                         server.send_asset_event(InternalAssetEvent::Failed { index, error: err, path });
                     },
                 }
@@ -2265,10 +2266,9 @@ pub enum AssetLoadError {
     MissingProcessedAssetReaderError(#[from] MissingProcessedAssetReaderError),
     #[error("Encountered an error while reading asset metadata bytes")]
     AssetMetaReadError,
-    #[error("Failed to deserialize meta for asset {path}")]
+    #[error("Failed to deserialize meta for asset {path}: {error}")]
     DeserializeMeta {
         path: AssetPath<'static>,
-        #[source]
         error: Box<DeserializeMetaError>,
     },
     #[error("Asset '{path}' is configured to be processed. It cannot be loaded directly.")]
@@ -2300,7 +2300,7 @@ pub enum AssetLoadError {
 
 /// An error that can occur during asset loading.
 #[derive(Error, Debug, Clone)]
-#[error("Failed to load asset '{path}' with asset loader '{loader_name}': {error}")]
+#[error("Failed to load asset '{path}' with asset loader '{loader_name}': {error:#}")]
 pub struct AssetLoaderError {
     path: AssetPath<'static>,
     loader_name: &'static str,
@@ -2324,9 +2324,8 @@ impl AssetLoaderError {
 
 /// An error that occurs while resolving an asset added by `add_async`.
 #[derive(Error, Debug, Clone)]
-#[error("An error occurred while resolving an asset added by `add_async`")]
+#[error("An error occurred while resolving an asset added by `add_async`: {}", ErrorChain(&**.error))]
 pub struct AddAsyncError {
-    #[source]
     error: Arc<dyn core::error::Error + Send + Sync + 'static>,
 }
 
@@ -2391,7 +2390,7 @@ pub enum WaitForAssetError {
     DependencyFailed(Arc<AssetLoadError>),
 }
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum WriteDefaultMetaError {
     #[error(transparent)]
     MissingAssetLoader(#[from] MissingAssetLoaderForExtensionError),
@@ -2399,12 +2398,13 @@ pub enum WriteDefaultMetaError {
     MissingAssetSource(#[from] MissingAssetSourceError),
     #[error(transparent)]
     MissingAssetWriter(#[from] MissingAssetWriterError),
-    #[error("failed to write default asset meta file")]
-    FailedToWriteMeta(#[from] AssetWriterError),
+    #[error("failed to write default asset meta file: {0}")]
+    #[from(AssetWriterError)]
+    FailedToWriteMeta(AssetWriterError),
     #[error("asset meta file already exists, so avoiding overwrite")]
     MetaAlreadyExists,
-    #[error("encountered an I/O error while reading the existing meta file")]
-    IoErrorFromExistingMetaCheck(#[source] Arc<std::io::Error>),
+    #[error("encountered an I/O error while reading the existing meta file: {}", ErrorChain(.0))]
+    IoErrorFromExistingMetaCheck(Arc<std::io::Error>),
     #[error("encountered HTTP status {0} when reading the existing meta file")]
     HttpErrorFromExistingMetaCheck(u16),
 }

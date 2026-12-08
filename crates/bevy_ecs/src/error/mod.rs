@@ -60,6 +60,16 @@
 //! When working with commands, you can handle the result of each command separately
 //! using the [`Command::handle_error_with`] method.
 //!
+//! # Error messages
+//!
+//! Bevy errors print their cause in their own [`Display`] message, and do not also return it from
+//! [`Error::source`], so printing one with `{err}` shows everything and nothing is printed twice.
+//! [`BevyError`] prints the [`Error::source`] chain of the error it wraps, for third-party errors
+//! that only return their cause from there. Use [`ErrorChain`] to print such an error inside
+//! another error's message.
+//!
+//! [`Display`]: core::fmt::Display
+//! [`Error::source`]: core::error::Error::source
 //! [`Schedule`]: crate::schedule::Schedule
 //! [`panic`]: panic()
 //! [`World`]: crate::world::World
@@ -70,12 +80,12 @@
 
 mod bevy_error;
 mod command_handling;
-mod error_report;
+mod error_chain;
 mod handler;
 
 pub use bevy_error::*;
 pub use command_handling::*;
-pub use error_report::*;
+pub use error_chain::*;
 pub use handler::*;
 
 /// A result type for use in fallible systems, commands and observers.

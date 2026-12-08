@@ -5,8 +5,7 @@ use crate::{
 use alloc::sync::Arc;
 use bevy_asset::{AssetEvent, AssetServer, Assets, Handle};
 use bevy_ecs::{
-    bundle::BundleScratch, error::ErrorReport, message::MessageCursor, prelude::*,
-    relationship::Relationship,
+    bundle::BundleScratch, message::MessageCursor, prelude::*, relationship::Relationship,
 };
 use bevy_platform::collections::HashMap;
 use tracing::error;
@@ -366,7 +365,7 @@ impl<'w, 's> CommandsSceneExt for Commands<'w, 's> {
             if let Ok(mut entity) = world.get_entity_mut(id)
                 && let Err(err) = entity.apply_scene(scene)
             {
-                error!("{}", ErrorReport::new(&err));
+                error!("{err}");
             }
         });
         entity_commands
@@ -386,7 +385,7 @@ impl<'w, 's> CommandsSceneExt for Commands<'w, 's> {
     fn spawn_scene_list<L: SceneList>(&mut self, scenes: L) {
         self.queue(move |world: &mut World| {
             if let Err(err) = world.spawn_scene_list(scenes) {
-                error!("{}", ErrorReport::new(&err));
+                error!("{err}");
             }
         });
     }
@@ -604,7 +603,9 @@ pub fn resolve_scene_patches(
                             let mut patch = patches.get_mut(id).unwrap();
                             patch.resolved = Some(Arc::new(resolved));
                         }
-                        Err(err) => error!("Failed to resolve scene {id}: {err}"),
+                        Err(err) => {
+                            error!("Failed to resolve scene {id}: {err}");
+                        }
                     }
                 }
             }
@@ -712,8 +713,7 @@ pub fn spawn_queued(
                             {
                                 error!(
                                     "Failed to apply scene (id: {}) to entity {entity}: {}",
-                                    id,
-                                    ErrorReport::new(&err)
+                                    id, err
                                 );
                             }
                         }
@@ -735,11 +735,7 @@ pub fn spawn_queued(
                                     });
 
                                     if let Err(err) = result {
-                                        error!(
-                                            "Failed to spawn scene list (id: {}): {}",
-                                            id,
-                                            ErrorReport::new(&err)
-                                        );
+                                        error!("Failed to spawn scene list (id: {id}): {err}");
                                     }
                                 }
                             }
@@ -749,11 +745,7 @@ pub fn spawn_queued(
                                 for _ in 0..waiting_list_spawns {
                                     let result = list_patch.spawn(world);
                                     if let Err(err) = result {
-                                        error!(
-                                            "Failed to spawn scene list (id: {}): {}",
-                                            id,
-                                            ErrorReport::new(&err)
-                                        );
+                                        error!("Failed to spawn scene list (id: {id}): {err}");
                                     }
                                 }
                             }
@@ -805,8 +797,7 @@ impl QueuedScenes {
                     let path = handle.path();
                     error!(
                         "Failed to apply scene (id: {id}, path: {path:?}) to \
-                                    entity {entity}: {}",
-                        ErrorReport::new(&err)
+                                    entity {entity}: {err}",
                     );
                 }
             } else {
@@ -826,10 +817,9 @@ impl QueuedScenes {
 
                 if let Err(err) = result {
                     error!(
-                        "Failed to spawn scene list (id: {}, path: {:?}): {}",
+                        "Failed to spawn scene list (id: {}, path: {:?}): {err}",
                         handle.id(),
-                        handle.path(),
-                        ErrorReport::new(&err)
+                        handle.path()
                     );
                 }
             } else {
@@ -846,10 +836,9 @@ impl QueuedScenes {
                 let result = list_patch.spawn(world);
                 if let Err(err) = result {
                     error!(
-                        "Failed to spawn scene list (id: {}, path: {:?}): {}",
+                        "Failed to spawn scene list (id: {}, path: {:?}): {err}",
                         handle.id(),
-                        handle.path(),
-                        ErrorReport::new(&err)
+                        handle.path()
                     );
                 }
             } else {

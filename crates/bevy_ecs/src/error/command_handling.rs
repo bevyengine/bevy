@@ -149,7 +149,9 @@ mod tests {
             entity,
             |_: EntityWorldMut| -> Result<(), String> { Err("plain".into()) },
         );
-        assert!(error.to_string().starts_with("plain\n"));
+        let rendered = error.to_string();
+        assert!(rendered.starts_with("plain"));
+        assert!(!rendered.ends_with('\n'));
     }
 
     #[test]

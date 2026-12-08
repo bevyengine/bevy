@@ -21,6 +21,7 @@ use bevy_color::{Color, ColorToComponents, Gray, LinearRgba, Srgba, Xyza};
 use bevy_ecs::resource::Resource;
 use bevy_math::{ops, AspectRatio, UVec2, UVec3, Vec2};
 use core::hash::Hash;
+use derive_more::derive::From;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use wgpu_types::{
@@ -2321,7 +2322,7 @@ pub enum TextureAccessError {
 }
 
 /// An error that occurs when loading a texture.
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum TextureError {
     /// Image MIME type is invalid.
     #[error("invalid image mime type: {0}")]
@@ -2330,8 +2331,9 @@ pub enum TextureError {
     #[error("invalid image extension: {0}")]
     InvalidImageExtension(String),
     /// Failed to load an image.
-    #[error("failed to load an image")]
-    ImageError(#[from] image::ImageError),
+    #[error("failed to load an image: {0}")]
+    #[from(image::ImageError)]
+    ImageError(image::ImageError),
     /// Texture format isn't supported.
     #[error("unsupported texture format: {0}")]
     UnsupportedTextureFormat(String),

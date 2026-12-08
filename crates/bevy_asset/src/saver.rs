@@ -584,7 +584,7 @@ pub enum SaveAssetError {
     #[error(transparent)]
     WriterError(#[from] AssetWriterError),
     /// Failed to save the asset due to an error from the saver.
-    #[error("Failed to save asset due to error from saver: {0}")]
+    #[error("Failed to save asset due to error from saver: {0:#}")]
     SaverError(Arc<BevyError>),
 }
 

@@ -9,6 +9,7 @@ use bevy_reflect::TypePath;
 use bevy_render::render_resource::ShaderType;
 use bevy_tasks::block_on;
 use bytemuck::{Pod, Zeroable};
+use derive_more::derive::From;
 use lz4_flex::frame::{FrameDecoder, FrameEncoder};
 use std::io::{Read, Write};
 use thiserror::Error;
@@ -253,14 +254,15 @@ impl AssetLoader for MeshletMeshLoader {
     }
 }
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum MeshletMeshSaveOrLoadError {
     #[error("file was not a MeshletMesh asset")]
     WrongFileType,
     #[error("expected asset version {MESHLET_MESH_ASSET_VERSION} but found version {found}")]
     WrongVersion { found: u64 },
-    #[error("failed to compress or decompress asset data")]
-    CompressionOrDecompression(#[from] lz4_flex::frame::Error),
+    #[error("failed to compress or decompress asset data: {0}")]
+    #[from(lz4_flex::frame::Error)]
+    CompressionOrDecompression(lz4_flex::frame::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

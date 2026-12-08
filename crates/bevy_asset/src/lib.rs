@@ -769,6 +769,7 @@ mod tests {
     use bevy_tasks::{block_on, futures::check_ready, AsyncComputeTaskPool};
     use core::{any::TypeId, assert_matches, mem::DropGuard, time::Duration};
     use crossbeam_channel::TryRecvError;
+    use derive_more::derive::From;
     use futures_lite::{future::yield_now, AsyncReadExt};
     use ron::ser::PrettyConfig;
     use serde::{Deserialize, Serialize};
@@ -837,14 +838,16 @@ mod tests {
     #[derive(Default, TypePath)]
     pub struct CoolTextLoader;
 
-    #[derive(Error, Debug)]
+    #[derive(Error, Debug, From)]
     pub enum CoolTextLoaderError {
         #[error("Could not load dependency: {dependency}")]
         CannotLoadDependency { dependency: AssetPath<'static> },
-        #[error("A RON error occurred during loading")]
-        RonSpannedError(#[from] ron::error::SpannedError),
-        #[error("An IO error occurred during loading")]
-        Io(#[from] std::io::Error),
+        #[error("A RON error occurred during loading: {0}")]
+        #[from(ron::error::SpannedError)]
+        RonSpannedError(ron::error::SpannedError),
+        #[error("An IO error occurred during loading: {0}")]
+        #[from(std::io::Error)]
+        Io(std::io::Error),
     }
 
     impl AssetLoader for CoolTextLoader {
@@ -1937,15 +1940,9 @@ mod tests {
                                 );
                             }
                         }
-                        _ => panic!(
-                            "Unexpected error type {}",
-                            bevy_ecs::error::ErrorReport::new(read_error)
-                        ),
+                        _ => panic!("Unexpected error type {}", read_error),
                     },
-                    _ => panic!(
-                        "Unexpected error type {}",
-                        bevy_ecs::error::ErrorReport::new(&error.error)
-                    ),
+                    _ => panic!("Unexpected error type {}", error.error),
                 }
             }
         }

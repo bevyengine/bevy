@@ -41,7 +41,6 @@ mod log;
 mod process;
 
 use async_lock::RwLockReadGuardArc;
-use bevy_ecs::error::ErrorReport;
 pub use log::*;
 pub use process::*;
 
@@ -65,6 +64,7 @@ use bevy_platform::{
     sync::{PoisonError, RwLock},
 };
 use bevy_tasks::IoTaskPool;
+use derive_more::derive::From;
 use futures_io::ErrorKind;
 use futures_lite::{AsyncWriteExt, StreamExt};
 use futures_util::{select_biased, FutureExt};
@@ -928,10 +928,7 @@ impl AssetProcessor {
                 let meta_bytes = match processed_reader.read_meta_bytes(asset_path.path()).await {
                     Ok(meta_bytes) => meta_bytes,
                     Err(err) => {
-                        trace!(
-                            "Removing processed data for {asset_path} because meta failed to load: {}",
-                            ErrorReport::new(&err)
-                        );
+                        trace!("Removing processed data for {asset_path} because meta failed to load: {err}");
                         self.remove_processed_asset_and_meta(source, asset_path.path())
                             .await;
                         continue;
@@ -977,17 +974,11 @@ impl AssetProcessor {
     /// does it remove existing in-memory metadata.
     async fn remove_processed_asset_and_meta(&self, source: &AssetSource, path: &Path) {
         if let Err(err) = source.processed_writer().unwrap().remove(path).await {
-            warn!(
-                "Failed to remove non-existent asset {path:?}: {}",
-                ErrorReport::new(&err)
-            );
+            warn!("Failed to remove non-existent asset {path:?}: {err}");
         }
 
         if let Err(err) = source.processed_writer().unwrap().remove_meta(path).await {
-            warn!(
-                "Failed to remove non-existent meta {path:?}: {}",
-                ErrorReport::new(&err)
-            );
+            warn!("Failed to remove non-existent meta {path:?}: {err}");
         }
 
         self.clean_empty_processed_ancestor_folders(source, path)
@@ -1344,7 +1335,7 @@ impl AssetProcessor {
                         .remove_assets_in_directory(Path::new(""))
                         .await
                     {
-                        panic!("Processed assets were in a bad state. To correct this, the asset processor attempted to remove all processed assets and start from scratch. This failed. There is no way to continue. Try restarting, or deleting imported asset folder manually. {}", ErrorReport::new(&err));
+                        panic!("Processed assets were in a bad state. To correct this, the asset processor attempted to remove all processed assets and start from scratch. This failed. There is no way to continue. Try restarting, or deleting imported asset folder manually. {err}");
                     }
                 }
             }
@@ -1691,10 +1682,7 @@ impl ProcessorAssetInfos {
                 trace!("No need to process asset {asset_path} because it does not exist");
             }
             Err(err) => {
-                error!(
-                    "Failed to process asset {asset_path}: {}",
-                    ErrorReport::new(&err)
-                );
+                error!("Failed to process asset {asset_path}: {err}");
                 // if this failed because a dependency could not be loaded, make sure it is reprocessed if that dependency is reprocessed
                 if let ProcessError::AssetLoadError(AssetLoadError::AssetLoaderError(dependency)) =
                     err
@@ -1839,14 +1827,15 @@ pub enum ProcessorState {
 }
 
 /// An error that occurs when initializing the [`AssetProcessor`].
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum InitializeError {
     #[error(transparent)]
     FailedToReadSourcePaths(AssetReaderError),
     #[error(transparent)]
     FailedToReadDestinationPaths(AssetReaderError),
-    #[error("Failed to validate asset log")]
-    ValidateLogError(#[from] ValidateLogError),
+    #[error("Failed to validate asset log: {0}")]
+    #[from(ValidateLogError)]
+    ValidateLogError(ValidateLogError),
 }
 
 /// An error when attempting to set the transaction log factory.

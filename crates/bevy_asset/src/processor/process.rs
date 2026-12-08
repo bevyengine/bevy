@@ -17,7 +17,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use bevy_ecs::error::BevyError;
+use bevy_ecs::error::{BevyError, ErrorChain};
 use bevy_reflect::TypePath;
 use bevy_tasks::{BoxedFuture, ConditionalSendFuture};
 use serde::{Deserialize, Serialize};
@@ -150,19 +150,17 @@ pub enum ProcessError {
         ambiguous_processor_names: Vec<&'static str>,
     },
     /// Encountered an [`AssetReaderError`] for this path.
-    #[error("Encountered an AssetReader error for '{path}'")]
+    #[error("Encountered an AssetReader error for '{path}': {err}")]
     #[from(ignore)]
     AssetReaderError {
         path: AssetPath<'static>,
-        #[source]
         err: AssetReaderError,
     },
     /// Encountered an [`AssetWriterError`] for this path.
-    #[error("Encountered an AssetWriter error for '{path}'")]
+    #[error("Encountered an AssetWriter error for '{path}': {err}")]
     #[from(ignore)]
     AssetWriterError {
         path: AssetPath<'static>,
-        #[source]
         err: AssetWriterError,
     },
     #[error(transparent)]
@@ -172,11 +170,10 @@ pub enum ProcessError {
     #[error(transparent)]
     MissingProcessedAssetWriterError(#[from] MissingProcessedAssetWriterError),
     /// Encountered an [`AssetReaderError`] when reading the asset metadata for this path.
-    #[error("Failed to read asset metadata for {path}")]
+    #[error("Failed to read asset metadata for {path}: {err}")]
     #[from(ignore)]
     ReadAssetMetaError {
         path: AssetPath<'static>,
-        #[source]
         err: AssetReaderError,
     },
     #[error(transparent)]
@@ -188,13 +185,13 @@ pub enum ProcessError {
     #[error("The wrong meta type was passed into a processor. This is probably an internal implementation error.")]
     WrongMetaType,
     /// Encountered an error while saving the asset.
-    #[error("Encountered an error while saving the asset: {0}")]
+    #[error("Encountered an error while saving the asset: {0:#}")]
     #[from(ignore)]
     AssetSaveError(BevyError),
     /// Encountered an error while transforming the asset.
-    #[error("Encountered an error while transforming the asset")]
+    #[error("Encountered an error while transforming the asset: {}", ErrorChain(&**.0))]
     #[from(ignore)]
-    AssetTransformError(#[source] Box<dyn core::error::Error + Send + Sync + 'static>),
+    AssetTransformError(Box<dyn core::error::Error + Send + Sync + 'static>),
     /// Assets without extensions are not supported.
     #[error("Assets without extensions are not supported.")]
     ExtensionRequired,

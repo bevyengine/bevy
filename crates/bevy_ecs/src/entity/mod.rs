@@ -122,7 +122,7 @@ use crate::{
 };
 use alloc::vec::Vec;
 use core::{fmt, hash::Hash, mem, num::NonZero, panic::Location};
-use derive_more::derive::Display;
+use derive_more::derive::{Display, From};
 use log::warn;
 use nonmax::NonMaxU32;
 
@@ -1188,8 +1188,8 @@ impl Entities {
 pub enum SpawnError {
     /// The [`Entity`] to spawn was invalid.
     /// It probably had the wrong generation or was created erroneously.
-    #[error("Invalid id")]
-    Invalid(#[source] InvalidEntityError),
+    #[error("Invalid id: {0}")]
+    Invalid(InvalidEntityError),
     /// The [`Entity`] to spawn was already spawned.
     #[error("The entity can not be spawned as it already has a location.")]
     AlreadySpawned,
@@ -1233,14 +1233,16 @@ impl fmt::Display for EntityValidButNotSpawnedError {
 
 /// An error that occurs when a specified [`Entity`] is expected to be valid and spawned but is not.
 /// Represents an error of either [`InvalidEntityError`] (when the entity is invalid) or [`EntityValidButNotSpawnedError`] (when the [`EntityGeneration`] is correct but the [`EntityIndex`] is not spawned).
-#[derive(thiserror::Error, Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(thiserror::Error, Copy, Clone, Debug, Eq, PartialEq, From)]
 pub enum EntityNotSpawnedError {
     /// The entity was invalid.
-    #[error("Entity despawned\nNote that interacting with a despawned entity is the most common cause of this error but there are others")]
-    Invalid(#[from] InvalidEntityError),
+    #[error("Entity despawned: {0}\nNote that interacting with a despawned entity is the most common cause of this error but there are others")]
+    #[from(InvalidEntityError)]
+    Invalid(InvalidEntityError),
     /// The entity was valid but was not spawned.
-    #[error("Entity not yet spawned\nNote that interacting with a not-yet-spawned entity is the most common cause of this error but there are others")]
-    ValidButNotSpawned(#[from] EntityValidButNotSpawnedError),
+    #[error("Entity not yet spawned: {0}\nNote that interacting with a not-yet-spawned entity is the most common cause of this error but there are others")]
+    #[from(EntityValidButNotSpawnedError)]
+    ValidButNotSpawned(EntityValidButNotSpawnedError),
 }
 
 impl EntityNotSpawnedError {

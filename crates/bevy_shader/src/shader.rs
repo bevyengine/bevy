@@ -1,8 +1,10 @@
 use super::ShaderDefVal;
 use alloc::borrow::Cow;
 use bevy_asset::{io::Reader, Asset, AssetLoader, AssetPath, Handle, LoadContext};
+use bevy_ecs::error::ErrorChain;
 use bevy_reflect::TypePath;
 use bevy_utils::define_atomic_id;
+use derive_more::derive::From;
 use thiserror::Error;
 
 fn scan_wesl_imports(
@@ -245,13 +247,15 @@ pub struct ShaderLoader;
 
 /// An error encountered while loading a shader's source.
 #[non_exhaustive]
-#[derive(Debug, Error)]
+#[derive(Debug, Error, From)]
 #[expect(missing_docs, reason = "The variants are self-explanatory.")]
 pub enum ShaderLoaderError {
-    #[error("Could not load shader")]
-    Io(#[from] std::io::Error),
-    #[error("Could not parse shader")]
-    Parse(#[from] alloc::string::FromUtf8Error),
+    #[error("Could not load shader: {}", ErrorChain(.0))]
+    #[from(std::io::Error)]
+    Io(std::io::Error),
+    #[error("Could not parse shader: {0}")]
+    #[from(alloc::string::FromUtf8Error)]
+    Parse(alloc::string::FromUtf8Error),
 }
 
 /// Settings for loading shaders.
