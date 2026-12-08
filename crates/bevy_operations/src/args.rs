@@ -14,9 +14,13 @@ use crate::operation::OperationParam;
 /// Values are stored as reflected values, so any type that implements
 /// [`Reflect`] can be passed. Before a run, the arguments are checked
 /// against the operation's [`OperationParam`]s: every name must be declared, every value must be
-/// of the declared type, and every required parameter must be present. A dynamic value is turned
-/// into the declared type with [`FromReflect`](bevy_reflect::FromReflect) during the check, so
-/// the operation's systems can read every argument with [`get`](Self::get).
+/// of the declared type, and every required parameter must be present. A concrete value of any
+/// other type is rejected. A dynamic value, such as a
+/// [`DynamicStruct`](bevy_reflect::structs::DynamicStruct) built from data, is converted into the
+/// declared type with [`FromReflect`](bevy_reflect::FromReflect) during the check, so the
+/// operation's systems can read every argument with [`get`](Self::get). Fields the dynamic value
+/// leaves out take whatever `FromReflect` gives them, such as the values of the type's
+/// [`Default`] when it reflects `Default`.
 ///
 /// Cloning is cheap: values are shared, not copied. Two sets of arguments are equal when they
 /// have the same names in the same order and
@@ -132,7 +136,12 @@ impl OperationArgs {
             if declared {
                 continue;
             }
-            match parameter.convert(reflected) {
+            let converted = if reflected.is_dynamic() {
+                parameter.convert(reflected)
+            } else {
+                None
+            };
+            match converted {
                 Some(converted) => *value = converted,
                 None => {
                     let problem = ArgumentProblem::WrongType {
@@ -174,7 +183,7 @@ pub enum ArgumentProblem {
     /// The operation declares no parameter with this name.
     #[error("the operation declares no parameter with this name")]
     Undeclared,
-    /// The value is not of the declared type and cannot be turned into it.
+    /// The value is not of the declared type and is not a dynamic value that converts into it.
     #[error("expected `{expected}`, found `{found}`")]
     WrongType {
         /// The type path the parameter declares.

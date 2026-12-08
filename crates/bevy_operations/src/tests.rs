@@ -1,6 +1,6 @@
 extern crate std;
 
-use alloc::{borrow::Cow, string::String, vec, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, string::String, vec, vec::Vec};
 use core::{
     any::TypeId,
     cell::Cell,
@@ -10,8 +10,8 @@ use std::sync::{Mutex, Once};
 
 use bevy_app::App;
 use bevy_ecs::{error::FallbackErrorHandler, prelude::*, system::RegisteredSystemError};
-use bevy_math::Vec3;
-use bevy_reflect::PartialReflect;
+use bevy_math::{Vec2, Vec3};
+use bevy_reflect::{structs::DynamicStruct, PartialReflect, Reflect};
 
 use crate::{
     args::ArgumentProblem,
@@ -463,6 +463,61 @@ fn dynamic_argument_is_turned_into_the_declared_type() {
         .unwrap();
     assert_eq!(app.world().resource::<Position>().0, Vec3::X);
     assert!(app.world().resource::<Seen>().0);
+}
+
+#[test]
+fn concrete_value_of_another_type_is_rejected_even_with_matching_fields() {
+    #[derive(Reflect)]
+    struct Point {
+        x: f32,
+        y: f32,
+        z: f32,
+    }
+
+    let mut app = test_app();
+    app.init_resource::<Position>()
+        .register_operation::<Nudge>();
+    let world = app.world_mut();
+    assert!(matches!(
+        world.run_operation_with::<Nudge>(OperationArgs::new().with("offset", Vec2::ONE)),
+        Err(OperationError::Argument {
+            problem: ArgumentProblem::WrongType { expected: "glam::Vec3", found },
+            ..
+        }) if found == "glam::Vec2"
+    ));
+    let point = Point {
+        x: 1.0,
+        y: 2.0,
+        z: 3.0,
+    };
+    assert!(matches!(
+        world.run_operation_with::<Nudge>(OperationArgs::new().with("offset", point)),
+        Err(OperationError::Argument {
+            problem: ArgumentProblem::WrongType {
+                expected: "glam::Vec3",
+                ..
+            },
+            ..
+        })
+    ));
+    assert_eq!(world.resource::<Position>().0, Vec3::ZERO);
+}
+
+#[test]
+fn dynamic_struct_is_converted_and_missing_fields_take_defaults() {
+    let mut app = test_app();
+    app.init_resource::<Position>()
+        .register_operation::<Nudge>();
+    let mut offset = DynamicStruct::default();
+    offset.insert("x", 1.0_f32);
+    offset.insert("y", 2.0_f32);
+    let mut args = OperationArgs::new();
+    args.set_reflect("offset", Box::new(offset));
+    app.world_mut().run_operation_with::<Nudge>(args).unwrap();
+    assert_eq!(
+        app.world().resource::<Position>().0,
+        Vec3::new(1.0, 2.0, 0.0)
+    );
 }
 
 #[test]

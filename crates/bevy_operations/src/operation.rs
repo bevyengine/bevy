@@ -151,8 +151,9 @@ pub enum OperationOutcome {
 ///
 /// A parameter has a name and a value type. An argument passed under that name must be a value
 /// of that type, or a dynamic value, such as a
-/// [`DynamicStruct`](bevy_reflect::structs::DynamicStruct), that
-/// [`FromReflect`] turns into one.
+/// [`DynamicStruct`](bevy_reflect::structs::DynamicStruct), that [`FromReflect`] converts into
+/// one. A concrete value of another type is rejected, even one with the same fields. Fields a
+/// dynamic value leaves out take whatever `FromReflect` gives them.
 ///
 /// ```
 /// # use bevy_operations::operation::OperationParam;
