@@ -106,10 +106,14 @@ pub struct InspectorObserverRow {
     pub observer: Entity,
 }
 
-#[derive(Component, Clone)]
-struct ObserverListFilter {
-    query: String,
-    hide_engine: bool,
+/// The query and engine setting that filter an observer list.
+#[derive(Component, Debug, Clone, PartialEq, Eq, Reflect)]
+#[reflect(Component, Debug, Default, Clone, PartialEq)]
+pub struct ObserverListFilter {
+    /// The text the observer names must match. Blank shows every observer.
+    pub query: String,
+    /// Whether observers registered by the engine are hidden.
+    pub hide_engine: bool,
 }
 
 impl Default for ObserverListFilter {
