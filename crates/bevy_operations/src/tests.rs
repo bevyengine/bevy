@@ -1,6 +1,6 @@
 extern crate std;
 
-use alloc::{borrow::Cow, string::String, vec, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, string::String, vec, vec::Vec};
 use core::{
     any::TypeId,
     cell::Cell,
@@ -10,8 +10,8 @@ use std::sync::{Mutex, Once};
 
 use bevy_app::App;
 use bevy_ecs::{error::FallbackErrorHandler, prelude::*, system::RegisteredSystemError};
-use bevy_math::Vec3;
-use bevy_reflect::PartialReflect;
+use bevy_math::{Vec2, Vec3};
+use bevy_reflect::{structs::DynamicStruct, PartialReflect, Reflect};
 
 use crate::{
     args::ArgumentProblem,
@@ -466,6 +466,61 @@ fn dynamic_argument_is_turned_into_the_declared_type() {
 }
 
 #[test]
+fn concrete_value_of_another_type_is_rejected_even_with_matching_fields() {
+    #[derive(Reflect)]
+    struct Point {
+        x: f32,
+        y: f32,
+        z: f32,
+    }
+
+    let mut app = test_app();
+    app.init_resource::<Position>()
+        .register_operation::<Nudge>();
+    let world = app.world_mut();
+    assert!(matches!(
+        world.run_operation_with::<Nudge>(OperationArgs::new().with("offset", Vec2::ONE)),
+        Err(OperationError::Argument {
+            problem: ArgumentProblem::WrongType { expected: "glam::Vec3", found },
+            ..
+        }) if found == "glam::Vec2"
+    ));
+    let point = Point {
+        x: 1.0,
+        y: 2.0,
+        z: 3.0,
+    };
+    assert!(matches!(
+        world.run_operation_with::<Nudge>(OperationArgs::new().with("offset", point)),
+        Err(OperationError::Argument {
+            problem: ArgumentProblem::WrongType {
+                expected: "glam::Vec3",
+                ..
+            },
+            ..
+        })
+    ));
+    assert_eq!(world.resource::<Position>().0, Vec3::ZERO);
+}
+
+#[test]
+fn dynamic_struct_is_converted_and_missing_fields_take_defaults() {
+    let mut app = test_app();
+    app.init_resource::<Position>()
+        .register_operation::<Nudge>();
+    let mut offset = DynamicStruct::default();
+    offset.insert("x", 1.0_f32);
+    offset.insert("y", 2.0_f32);
+    let mut args = OperationArgs::new();
+    args.set_reflect("offset", Box::new(offset));
+    app.world_mut().run_operation_with::<Nudge>(args).unwrap();
+    assert_eq!(
+        app.world().resource::<Position>().0,
+        Vec3::new(1.0, 2.0, 0.0)
+    );
+}
+
+#[test]
 fn missing_required_argument_is_rejected() {
     let mut app = test_app();
     app.register_operation::<Scale>();
@@ -595,6 +650,65 @@ fn operation_running_itself_directly_gets_an_error() {
     ));
     app.world_mut().run_operation_by_id("test.again").unwrap();
     assert!(app.world().resource::<Nested>().0);
+    app.world_mut().remove_resource::<Nested>();
+    app.world_mut().run_operation_by_id("test.again").unwrap();
+    assert!(app.world().resource::<Nested>().0);
+}
+
+#[test]
+fn operation_queues_itself_through_commands_and_both_runs_happen() {
+    #[derive(Resource, Default)]
+    struct Runs(usize);
+
+    let mut app = test_app();
+    let failed = count_failures(&mut app);
+    app.init_resource::<Runs>()
+        .register_operation_with(OperationRegistration::new(
+            OperationInfo::new("test.twice", "Twice"),
+            |_: InRef<OperationArgs>, mut runs: ResMut<Runs>, mut commands: Commands| {
+                runs.0 += 1;
+                if runs.0 == 1 {
+                    commands.run_operation_by_id("test.twice");
+                }
+                OperationOutcome::Finished
+            },
+        ));
+    app.world_mut().run_operation_by_id("test.twice").unwrap();
+    assert_eq!(app.world().resource::<Runs>().0, 2);
+    assert!(!failed());
+    app.world_mut().run_operation_by_id("test.twice").unwrap();
+    assert_eq!(app.world().resource::<Runs>().0, 3);
+}
+
+#[test]
+fn observer_of_an_operation_command_can_run_the_operation_again() {
+    #[derive(Event)]
+    struct Again;
+
+    #[derive(Resource, Default)]
+    struct Runs(usize);
+
+    let mut app = test_app();
+    let failed = count_failures(&mut app);
+    app.init_resource::<Runs>()
+        .add_observer(|_: On<Again>, mut commands: Commands, runs: Res<Runs>| {
+            if runs.0 == 1 {
+                commands.run_operation_by_id("test.observed");
+            }
+        })
+        .register_operation_with(OperationRegistration::new(
+            OperationInfo::new("test.observed", "Observed"),
+            |_: InRef<OperationArgs>, mut runs: ResMut<Runs>, mut commands: Commands| {
+                runs.0 += 1;
+                commands.trigger(Again);
+                OperationOutcome::Finished
+            },
+        ));
+    app.world_mut()
+        .run_operation_by_id("test.observed")
+        .unwrap();
+    assert_eq!(app.world().resource::<Runs>().0, 2);
+    assert!(!failed());
 }
 
 #[test]
@@ -1011,6 +1125,69 @@ fn operation_that_panicked_reports_it_on_later_runs() {
     assert!(matches!(
         world.run_operation_by_id("test.panics"),
         Err(OperationError::Poisoned(id)) if id == "test.panics"
+    ));
+    world.run_operation::<Greet>().unwrap();
+    assert_eq!(log(&app), ["hello world"]);
+}
+
+#[test]
+fn operation_whose_availability_panicked_reports_it_until_replaced() {
+    let mut app = test_app();
+    app.register_operation_with(
+        OperationRegistration::new(
+            OperationInfo::new("test.check_panics", "Check Panics"),
+            |_: InRef<OperationArgs>| OperationOutcome::Finished,
+        )
+        .with_availability(|_: InRef<OperationArgs>| -> bool {
+            panic!("expected panic in a test")
+        }),
+    );
+    let world = app.world_mut();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        world.is_operation_available("test.check_panics").ok();
+    }));
+    assert!(unwound.is_err());
+    assert!(matches!(
+        world.run_operation_by_id("test.check_panics"),
+        Err(OperationError::Poisoned(id)) if id == "test.check_panics"
+    ));
+    assert!(matches!(
+        world.is_operation_available("test.check_panics"),
+        Err(OperationError::Poisoned(_))
+    ));
+    world.replace_operation_with(OperationRegistration::new(
+        OperationInfo::new("test.check_panics", "Check Panics"),
+        |_: InRef<OperationArgs>| OperationOutcome::Finished,
+    ));
+    assert_eq!(
+        world.run_operation_by_id("test.check_panics").unwrap(),
+        OperationOutcome::Finished
+    );
+}
+
+#[test]
+fn operation_whose_reason_panicked_reports_it() {
+    let mut app = test_app();
+    app.register_operation_with(
+        OperationRegistration::new(
+            OperationInfo::new("test.reason_panics", "Reason Panics"),
+            |_: InRef<OperationArgs>| OperationOutcome::Finished,
+        )
+        .with_availability(|_: InRef<OperationArgs>| false)
+        .with_reason(|_: InRef<OperationArgs>| -> Option<String> {
+            panic!("expected panic in a test")
+        }),
+    );
+    let world = app.world_mut();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        world
+            .operation_unavailable_reason("test.reason_panics", OperationArgs::new())
+            .ok();
+    }));
+    assert!(unwound.is_err());
+    assert!(matches!(
+        world.operation_unavailable_reason("test.reason_panics", OperationArgs::new()),
+        Err(OperationError::Poisoned(id)) if id == "test.reason_panics"
     ));
 }
 

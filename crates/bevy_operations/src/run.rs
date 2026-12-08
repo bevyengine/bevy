@@ -66,13 +66,15 @@ pub enum OperationError {
     #[error("operation `{0}` is not available")]
     Unavailable(Cow<'static, str>),
     /// The operation was run directly from its own run system. Bevy cannot run a registered
-    /// system from inside itself, so chain the run through [`OperationsCommandsExt`] instead.
+    /// system from inside itself, so chain the run through [`OperationsCommandsExt`] instead: the
+    /// queued run is applied once the run system has returned, and then it runs.
     #[error("operation `{0}` is already running; queue the run through `Commands` to chain it")]
     Recursive(Cow<'static, str>),
-    /// An earlier run of the operation panicked, and its run system was lost with it, as happens
-    /// to any registered system that panics. Register the operation again with
-    /// [`replace_operation`](OperationsWorldExt::replace_operation) to run it again.
-    #[error("operation `{0}` cannot run after an earlier run panicked")]
+    /// One of the operation's systems, its run, availability or reason system, panicked earlier
+    /// and was lost with it, as happens to any registered system that panics. Every later call
+    /// that needs the lost system returns this until the operation is registered again with
+    /// [`replace_operation`](OperationsWorldExt::replace_operation).
+    #[error("operation `{0}` cannot be used after one of its systems panicked")]
     Poisoned(Cow<'static, str>),
     /// The availability system failed.
     #[error("checking availability of operation `{id}` failed: {source}")]
@@ -240,7 +242,9 @@ impl OperationsAppExt for App {
 /// systems in the world. Unregistering or replacing an operation removes its systems again.
 ///
 /// An operation cannot run itself directly from its own run system, which returns
-/// [`OperationError::Recursive`]. Queue the run through [`OperationsCommandsExt`] instead.
+/// [`OperationError::Recursive`]. Queue the run through [`OperationsCommandsExt`] instead. The
+/// queued run is applied after the run system has returned, while the commands it queued are
+/// applied, so it runs like any other.
 pub trait OperationsWorldExt {
     /// Registers `O`, or returns an error and registers nothing if its id is taken.
     fn register_operation<O: Operation>(&mut self) -> Result<(), DuplicateOperationError>;
@@ -384,15 +388,17 @@ impl OperationsWorldExt for World {
         if !check_available(self, || id.clone(), available, &args)? {
             return Err(OperationError::Unavailable(id));
         }
-        let Some(guard) = RunningGuard::set(running) else {
-            return Err(OperationError::Recursive(id));
-        };
+        let guard = RunningGuard::set(running);
         let outcome = self.run_system_with(run, &args);
+        let was_running = guard.was_running;
         drop(guard);
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(RegisteredSystemError::Skipped(source)) => {
                 return Err(OperationError::Skipped { id, source });
+            }
+            Err(RegisteredSystemError::SystemMissing(_)) if was_running => {
+                return Err(OperationError::Recursive(id));
             }
             Err(RegisteredSystemError::SystemMissing(_)) => {
                 return Err(OperationError::Poisoned(id));
@@ -431,6 +437,9 @@ impl OperationsWorldExt for World {
         match self.run_system_with(reason, &args) {
             Ok(reason) => Ok(reason),
             Err(RegisteredSystemError::Skipped(_)) => Ok(None),
+            Err(RegisteredSystemError::SystemMissing(_)) => {
+                Err(OperationError::Poisoned(checked.id))
+            }
             Err(source) => Err(OperationError::Reason {
                 id: checked.id,
                 source,
@@ -443,22 +452,26 @@ impl OperationsWorldExt for World {
 ///
 /// Created right before an operation's run system runs and dropped right after, including when
 /// the run system panics and unwinds. See [`OperationEntry::running`] for what the flag is for.
-struct RunningGuard(Arc<AtomicBool>);
+struct RunningGuard {
+    running: Arc<AtomicBool>,
+    /// The value of the flag before this guard set it, restored on drop.
+    was_running: bool,
+}
 
 impl RunningGuard {
-    /// Sets `running` and returns a guard that clears it on drop, or returns `None` if `running`
-    /// was already set, which means the operation is being run from inside its own run system.
-    fn set(running: Arc<AtomicBool>) -> Option<Self> {
-        if running.swap(true, Ordering::Relaxed) {
-            return None;
+    /// Sets `running` and returns a guard that puts back its previous value on drop.
+    fn set(running: Arc<AtomicBool>) -> Self {
+        let was_running = running.swap(true, Ordering::Relaxed);
+        Self {
+            running,
+            was_running,
         }
-        Some(Self(running))
     }
 }
 
 impl Drop for RunningGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Relaxed);
+        self.running.store(self.was_running, Ordering::Relaxed);
     }
 }
 
@@ -575,6 +588,7 @@ fn check_available(
     match world.run_system_with(available, args) {
         Ok(available) => Ok(available),
         Err(RegisteredSystemError::Skipped(_)) => Ok(false),
+        Err(RegisteredSystemError::SystemMissing(_)) => Err(OperationError::Poisoned(id())),
         Err(source) => Err(OperationError::Availability { id: id(), source }),
     }
 }
