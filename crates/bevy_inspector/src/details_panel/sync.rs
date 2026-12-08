@@ -6,7 +6,7 @@ use alloc::{
 };
 
 use bevy_app::{Propagate, PropagateOver};
-use bevy_color::{Alpha, Srgba};
+use bevy_color::Srgba;
 use bevy_dev_tools::inspection::{
     component_inspection::{ComponentDetailLevel, ComponentInspectionSettings},
     entity_inspection::EntityInspectionSettings,
