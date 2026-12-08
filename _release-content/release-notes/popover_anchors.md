@@ -13,6 +13,7 @@ A popover anchored to an entity is left where it is while that entity is missing
 A direct child of the popover with `PopoverArrow` is moved onto the edge of the popover that faces the anchor and rotated to point at it, and it follows the popover to whichever of its listed placements is chosen.
 The arrow keeps a margin from the popover's corners, and it is hidden when the anchor is too small to reach from outside that margin.
 `PopoverArrowPosition` on the same entity records the edge and offset it was placed at.
+The arrow is positioned absolutely and ignores picking.
 
 ```rust
 commands.spawn((
@@ -26,6 +27,15 @@ commands.spawn((
         window_margin: 4.0,
     },
     PopoverAnchor::Entity(button),
-    children![(Node::default(), PopoverArrow { corner_margin: 10.0 })],
+    children![(
+        Node {
+            position_type: PositionType::Absolute,
+            width: px(12),
+            height: px(6),
+            ..default()
+        },
+        ImageNode::new(arrow_image),
+        PopoverArrow { corner_margin: 10.0 },
+    )],
 ));
 ```

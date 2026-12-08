@@ -14,6 +14,7 @@ use bevy_ecs::{
     template::FromTemplate,
 };
 use bevy_math::{Affine2, Mat2, Rect, Rot2, Vec2};
+use bevy_picking::Pickable;
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_ui::{
     ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, FixedNode, Node,
@@ -127,9 +128,10 @@ pub enum PopoverAnchor {
 /// anchor and rotated to point at it. Draw the arrow pointing up, centered on the node's origin.
 ///
 /// The arrow is hidden while it cannot point at the anchor without entering the corner margin.
+/// Its node is positioned absolutely and ignores picking.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Component, Default, Clone, Debug, PartialEq)]
-#[require(PopoverArrowPosition)]
+#[require(PopoverArrowPosition, Pickable = Pickable::IGNORE)]
 pub struct PopoverArrow {
     /// Smallest allowed distance between the arrow's center and a corner of the popover, in
     /// logical pixels. This keeps the arrow clear of rounded corners.
@@ -215,6 +217,7 @@ type ArrowQuery<'w, 's> = Query<
     (
         &'static PopoverArrow,
         &'static mut PopoverArrowPosition,
+        &'static mut Node,
         &'static mut UiTransform,
         &'static mut UiGlobalTransform,
         &'static ComputedNode,
@@ -467,6 +470,7 @@ fn position_arrow(
     let Ok((
         arrow,
         mut arrow_position,
+        mut node,
         mut transform,
         mut ui_global_transform,
         computed_node,
@@ -488,6 +492,9 @@ fn position_arrow(
         } else {
             Visibility::Hidden
         });
+    }
+    if node.position_type != PositionType::Absolute {
+        node.position_type = PositionType::Absolute;
     }
 
     let scale_factor = computed_target.scale_factor();
@@ -1243,6 +1250,20 @@ mod tests {
             arrow_transform.translation,
             Val2::px(expected.x, expected.y)
         );
+    }
+
+    #[test]
+    fn arrow_is_positioned_absolutely_and_ignores_picking() {
+        let test = ArrowTest::new(
+            WINDOW * 0.5,
+            vec![placement(PopoverSide::Bottom, PopoverAlign::Center)],
+        );
+        let arrow = test.app.world().entity(test.arrow);
+        assert_eq!(
+            arrow.get::<Node>().unwrap().position_type,
+            PositionType::Absolute
+        );
+        assert_eq!(arrow.get::<Pickable>(), Some(&Pickable::IGNORE));
     }
 
     #[test]
