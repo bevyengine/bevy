@@ -15,7 +15,10 @@ use bevy_render::{
 use bevy_shader::Shader;
 use bevy_utils::default;
 
-use super::depth::{ViewDepthPyramid, DEPTH_PYRAMID_MIP_COUNT};
+use super::depth::{
+    downsample_depth_constants_layout, ViewDepthPyramid, ViewDownsampleDepthBindGroup,
+    DEPTH_PYRAMID_MIP_COUNT,
+};
 
 struct Pipeline {
     id: CachedComputePipelineId,
@@ -44,7 +47,7 @@ impl Depth2MipsFallback {
             return None;
         }
 
-        let pipeline = |input, shader_defs| {
+        let pipeline = |input, shader_defs, first_mip| {
             let layout = BindGroupLayoutDescriptor::new(
                 "depth_2mips_fallback",
                 &BindGroupLayoutEntries::sequential(
@@ -58,10 +61,14 @@ impl Depth2MipsFallback {
                     ),
                 ),
             );
+            let mut pipeline_layout = vec![layout.clone()];
+            if first_mip {
+                pipeline_layout.push(downsample_depth_constants_layout());
+            }
             Pipeline {
                 id: cache.queue_compute_pipeline(ComputePipelineDescriptor {
                     label: Some("depth_2mips_fallback".into()),
-                    layout: vec![layout.clone()],
+                    layout: pipeline_layout,
                     shader: shader.clone(),
                     shader_defs,
                     entry_point: Some("main".into()),
@@ -75,14 +82,17 @@ impl Depth2MipsFallback {
             first: pipeline(
                 texture_2d(TextureSampleType::Depth),
                 vec!["FIRST_MIP".into()],
+                true,
             ),
             first_multisampled: pipeline(
                 texture_2d_multisampled(TextureSampleType::Depth),
                 vec!["FIRST_MIP".into(), "MULTISAMPLE".into()],
+                true,
             ),
             reduce: pipeline(
                 texture_2d(TextureSampleType::Float { filterable: false }),
                 Vec::new(),
+                false,
             ),
         })
     }
@@ -140,7 +150,7 @@ impl Depth2MipsFallback {
         ctx: &mut RenderContext,
         cache: &PipelineCache,
         pyramid: &ViewDepthPyramid,
-        bind_groups: (&BindGroup, &[BindGroup]),
+        bind_groups: &ViewDownsampleDepthBindGroup,
         multisampled: bool,
     ) {
         let (Some(first), Some(reduce)) = (
@@ -156,12 +166,22 @@ impl Depth2MipsFallback {
                 label: Some(label),
                 timestamp_writes: None,
             });
-        for (mip, bind_group) in core::iter::once(bind_groups.0)
-            .chain(bind_groups.1)
+        for (mip, bind_group) in core::iter::once(&bind_groups.source)
+            .chain(&bind_groups.mip_chain)
             .enumerate()
         {
             pass.set_pipeline(if mip == 0 { first } else { reduce });
             pass.set_bind_group(0, bind_group, &[]);
+            if mip == 0 {
+                pass.set_bind_group(
+                    1,
+                    bind_groups
+                        .constants
+                        .as_ref()
+                        .expect("missing depth constants"),
+                    &[],
+                );
+            }
             pass.dispatch_workgroups(size.width.div_ceil(8), size.height.div_ceil(8), 1);
             size.width = (size.width / 2).max(1);
             size.height = (size.height / 2).max(1);
