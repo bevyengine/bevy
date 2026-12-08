@@ -89,7 +89,6 @@ pub fn extract_ui_layout(
         Extract<RemovedComponents<CalculatedClip>>,
     ),
 ) {
-    // Do we also need to track added?
     // Changed list is cleared each frame, then repopulated
     extracted_ui_layout.changed.clear();
 
