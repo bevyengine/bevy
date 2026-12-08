@@ -110,7 +110,7 @@ fn prepare_view_upscaling_pipelines(
             blend_state,
             samples: 1,
             source_space: ResolvedCompositingSpace::space(resolved_space),
-            display_color_space: display_target.color_space,
+            display_color_space: Some(display_target.color_space),
         };
 
         let uniform = DisplayTargetUniform {

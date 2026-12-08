@@ -111,8 +111,8 @@ pub struct BlitPipelineKey {
     /// Color space of the source texture. When `Some(Srgb)` or `Some(Oklab)`, the blit converts
     /// to linear RGB before writing to the output target.
     pub source_space: Option<CompositingSpace>,
-    /// The color space to encode for. [`SurfaceColorSpace::Srgb`] writes linear color.
-    pub display_color_space: SurfaceColorSpace,
+    /// The color space to encode for. `None` or an SDR color space writes linear color.
+    pub display_color_space: Option<SurfaceColorSpace>,
 }
 
 impl SpecializedRenderPipeline for BlitPipeline {
@@ -127,9 +127,9 @@ impl SpecializedRenderPipeline for BlitPipeline {
         }
 
         let mut layout = vec![self.layout.clone()];
-        if key.display_color_space.is_hdr() {
+        if let Some(color_space) = key.display_color_space.filter(SurfaceColorSpace::is_hdr) {
             shader_defs.push("DISPLAY_ENCODE".into());
-            match key.display_color_space.transfer_function() {
+            match color_space.transfer_function() {
                 TransferFunction::Pq => shader_defs.push("DISPLAY_TRANSFER_PQ".into()),
                 TransferFunction::ExtendedSrgb => {
                     shader_defs.push("DISPLAY_TRANSFER_EXTENDED_SRGB".into());

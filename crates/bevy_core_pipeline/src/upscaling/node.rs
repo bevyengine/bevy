@@ -99,7 +99,11 @@ pub fn upscaling(
         return;
     };
 
-    let display_target_bind_group = if upscaling_target.1.display_color_space.is_hdr() {
+    let display_target_bind_group = if upscaling_target
+        .1
+        .display_color_space
+        .is_some_and(|color_space| color_space.is_hdr())
+    {
         let (Some(index), Some(buffer), Some(binding)) = (
             display_target_index,
             display_target_uniforms.buffer(),
