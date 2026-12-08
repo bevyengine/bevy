@@ -950,10 +950,13 @@ impl Plugin for MenuPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_camera::visibility::InheritedVisibility;
-    use bevy_ecs::{bundle::Bundle, query::Without, resource::Resource};
+    use bevy_app::TaskPoolPlugin;
+    use bevy_asset::AssetPlugin;
+    use bevy_camera::visibility::VisibilityPlugin;
+    use bevy_ecs::{bundle::Bundle, resource::Resource};
     use bevy_input::InputPlugin;
     use bevy_input_focus::{tab_navigation::TabIndex, InputDispatchPlugin, InputFocusPlugin};
+    use bevy_mesh::MeshPlugin;
     use bevy_window::{PrimaryWindow, Window};
 
     /// Counts `MenuEvent`s with `CloseAll`, so tests can assert the menu asked to close.
@@ -1087,37 +1090,6 @@ mod tests {
         assert_eq!(app.world().resource::<CloseAllCount>().0, 1);
     }
 
-    fn propagate_visibility(
-        q_roots: Query<Entity, (With<Visibility>, Without<ChildOf>)>,
-        q_children: Query<&Children>,
-        mut q_visibility: Query<(&Visibility, &mut InheritedVisibility)>,
-    ) {
-        fn visit(
-            entity: Entity,
-            parent_visible: bool,
-            q_children: &Query<&Children>,
-            q_visibility: &mut Query<(&Visibility, &mut InheritedVisibility)>,
-        ) {
-            let Ok((visibility, mut inherited)) = q_visibility.get_mut(entity) else {
-                return;
-            };
-            let visible = parent_visible && *visibility != Visibility::Hidden;
-            *inherited = if visible {
-                InheritedVisibility::VISIBLE
-            } else {
-                InheritedVisibility::HIDDEN
-            };
-            if let Ok(children) = q_children.get(entity) {
-                for child in children.iter() {
-                    visit(*child, visible, q_children, q_visibility);
-                }
-            }
-        }
-        for root in &q_roots {
-            visit(root, true, &q_children, &mut q_visibility);
-        }
-    }
-
     fn submenu_app() -> (App, Entity) {
         let mut app = App::new();
         app.add_plugins((
@@ -1125,12 +1097,12 @@ mod tests {
             InputFocusPlugin,
             InputDispatchPlugin,
             bevy_input_focus::pointer_focus::PointerFocusPlugin,
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            MeshPlugin,
+            VisibilityPlugin,
             MenuPlugin,
-        ))
-        .add_systems(
-            PostUpdate,
-            propagate_visibility.in_set(VisibilitySystems::VisibilityPropagate),
-        );
+        ));
         app.init_resource::<CloseAllCount>();
         app.add_observer(count_close_all);
         let mut time = Time::<Real>::default();
