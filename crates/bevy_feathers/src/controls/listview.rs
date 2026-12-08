@@ -19,7 +19,7 @@ use bevy_scene::{bsn, bsn_list, Scene, SceneComponent, SceneList};
 use bevy_text::{FontSize, FontSourceTemplate, FontWeight};
 use bevy_ui::{
     px, AlignItems, BorderRadius, Display, FlexDirection, InteractionDisabled, JustifyContent,
-    Node, Overflow, PositionType, Selected, UiRect,
+    Node, Overflow, OverflowAxis, PositionType, Selected, UiRect,
 };
 use bevy_ui_widgets::{
     ActiveDescendant, ControlOrientation, ListBox, ListItem, MenuFocusSystem, ScrollArea,
@@ -81,7 +81,7 @@ impl FeathersListView {
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Stretch,
                     justify_content: JustifyContent::Start,
-                    overflow: Overflow::scroll_y(),
+                    overflow: Overflow{x: OverflowAxis::Clip, y: OverflowAxis::Scroll},
                 }
                 ScrollArea
                 Children [

@@ -689,12 +689,13 @@ pub struct Node {
     pub border: UiRect,
 
     /// Used to add rounded corners to a UI node. You can set a UI node to have uniformly
-    /// rounded corners or specify different radii for each corner. If a given radius exceeds half
-    /// the length of the smallest dimension between the node's height or width, the radius will
-    /// calculated as half the smallest dimension.
+    /// rounded corners, ellptical corners or specify different radii for each corner.
     ///
-    /// Elliptical nodes are not supported yet. Percentage values are based on the node's smallest
-    /// dimension, either width or height.
+    /// For circular corners, percentages are based on the node's smallest dimension and
+    /// the radius is clamped to half the node's smallest dimension.
+    ///
+    /// For elliptical corners, horizontal and vertical percentages are based on the node's
+    /// width or height respectively, and clamped to half the width or height.
     ///
     /// # Example
     /// ```rust
@@ -1905,7 +1906,7 @@ pub enum MaxTrackSizingFunction {
     Fraction(f32),
     /// Track maximum size should be a percent of the viewport's smaller dimension.
     VMin(f32),
-    /// Track maximum size should be a percent of the viewport's smaller dimension.
+    /// Track maximum size should be a percent of the viewport's larger dimension.
     VMax(f32),
     /// Track maximum size should be a percent of the viewport's height dimension.
     Vh(f32),

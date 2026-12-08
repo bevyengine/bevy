@@ -6,6 +6,8 @@ use super::basis::*;
 use super::dds::*;
 #[cfg(feature = "ktx2")]
 use super::ktx2::*;
+#[cfg(feature = "svg")]
+use crate::Svg;
 use bevy_app::{App, Plugin};
 #[cfg(not(feature = "bevy_reflect"))]
 use bevy_reflect::TypePath;
@@ -220,7 +222,11 @@ impl Plugin for ImagePlugin {
         app.init_asset_loader::<crate::HdrTextureLoader>();
 
         #[cfg(feature = "svg")]
-        app.init_asset_loader::<crate::SvgLoader>();
+        app.init_asset_loader::<crate::SvgDocumentLoader>();
+        #[cfg(feature = "svg")]
+        app.init_asset_loader::<crate::SvgImageLoader>();
+        #[cfg(feature = "svg")]
+        app.init_asset::<Svg>();
 
         app.init_asset::<Image>();
         #[cfg(feature = "bevy_reflect")]
