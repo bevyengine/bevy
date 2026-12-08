@@ -129,7 +129,8 @@ pub enum PopoverAnchor {
 /// Draw the arrow pointing up, filling its node.
 ///
 /// The arrow is hidden while it cannot point at the anchor without entering the corner margin.
-/// Its node is positioned absolutely and ignores picking.
+/// Its node is positioned absolutely and ignores picking. On a rotated or scaled popover the arrow
+/// stays on the edge, but it is aimed from the untransformed popover and may miss the anchor.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
 #[reflect(Component, Default, Clone, Debug, PartialEq)]
 #[require(PopoverArrowPosition, Pickable = Pickable::IGNORE)]
@@ -441,7 +442,7 @@ pub(crate) fn position_popover(
                         best_rect,
                         anchor_rect,
                         best_side,
-                        ui_global_transform.affine().matrix2,
+                        ui_global_transform.affine(),
                         computed_target,
                         &q_children,
                         &mut qs_transform,
@@ -476,7 +477,7 @@ fn position_arrow(
     popover_rect: Rect,
     anchor_rect: Rect,
     side: PopoverSide,
-    popover_matrix: Mat2,
+    popover_transform: Affine2,
     computed_target: &ComputedUiRenderTargetInfo,
     q_children: &Query<&Children>,
     qs_transform: &mut ParamSet<(AnchorQuery, ChildTransformQuery, ArrowQuery)>,
@@ -494,6 +495,7 @@ fn position_arrow(
     else {
         return;
     };
+    let popover_matrix = popover_transform.matrix2;
     if popover_matrix.determinant() == 0.0 {
         return;
     }
@@ -520,7 +522,9 @@ fn position_arrow(
     }
 
     let scale_factor = computed_target.scale_factor();
-    let target = position.center(popover_rect, arrow_size.y) * scale_factor;
+    let target = popover_transform.transform_point2(
+        (position.center(popover_rect, arrow_size.y) - popover_rect.center()) * scale_factor,
+    );
     let rotation = position.rotation();
     let current = ui_global_transform.affine();
     let resolved_translation = transform.translation.resolve(
@@ -1337,6 +1341,38 @@ mod tests {
             arrow_transform.translation,
             Val2::px(expected.x, expected.y)
         );
+    }
+
+    #[test]
+    fn arrow_stays_on_the_edge_of_a_rotated_and_scaled_popover() {
+        let arrow_size = ARROW_SIZES[1];
+        let mut test = ArrowTest::build(
+            WINDOW * 0.5,
+            ANCHOR_SIZE,
+            arrow_size,
+            1.0,
+            vec![placement(PopoverSide::Bottom, PopoverAlign::Center)],
+        );
+        let center = test.global(test.popover).translation;
+        let popover_matrix = Mat2::from(Rot2::FRAC_PI_2) * Mat2::from_diagonal(Vec2::splat(0.5));
+        let world = test.app.world_mut();
+        let mut transform = world.get_mut::<UiTransform>(test.popover).unwrap();
+        transform.rotation = Rot2::FRAC_PI_2;
+        transform.scale = Vec2::splat(0.5);
+        world
+            .entity_mut(test.popover)
+            .insert(UiGlobalTransform::from(Affine2::from_mat2_translation(
+                popover_matrix,
+                center,
+            )));
+        test.app.update();
+
+        let center_to_arrow = Vec2::new(0.0, -(POPOVER_SIZE.y + arrow_size.y) * 0.5);
+        let arrow = test.global(test.arrow);
+        assert!(arrow
+            .translation
+            .abs_diff_eq(center + popover_matrix * center_to_arrow, 1e-3));
+        assert!(arrow.matrix2.abs_diff_eq(popover_matrix, 1e-5));
     }
 
     #[test]
