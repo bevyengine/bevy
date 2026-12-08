@@ -1034,8 +1034,8 @@ mod tests {
                 let name = registrator.register_component::<Name>();
                 let marker = registrator.register_component::<Marker>();
                 let table = TableBuilder::with_capacity(0, 2)
-                    .add_column(name, components.get_info(name).unwrap())
-                    .add_column(marker, components.get_info(marker).unwrap())
+                    .add_column(name, components.get_info(name).unwrap(), Tick::new(0))
+                    .add_column(marker, components.get_info(marker).unwrap(), Tick::new(0))
                     .build();
 
                 (table, Self { name, marker })
