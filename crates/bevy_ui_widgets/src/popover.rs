@@ -3,6 +3,7 @@
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_camera::visibility::{Visibility, VisibilitySystems};
 use bevy_ecs::{
+    change_detection::DetectChangesMut,
     component::Component,
     entity::Entity,
     hierarchy::{ChildOf, Children},
@@ -480,18 +481,13 @@ fn position_arrow(
 
     let position =
         PopoverArrowPosition::compute(popover_rect, anchor_rect, side, arrow.corner_margin);
-    if *arrow_position != position {
-        *arrow_position = position;
-    }
+    arrow_position.set_if_neq(position);
     if let Some(mut visibility) = visibility {
-        let wanted = if position.points_at_anchor {
+        visibility.set_if_neq(if position.points_at_anchor {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
-        if *visibility != wanted {
-            *visibility = wanted;
-        }
+        });
     }
 
     let scale_factor = computed_target.scale_factor();
@@ -510,13 +506,11 @@ fn position_arrow(
     let logical_translation = (resolved_translation
         + popover_matrix.inverse() * (target - current.translation))
         / scale_factor;
-    let ui_translation = Val2::px(logical_translation.x, logical_translation.y);
-    if transform.translation != ui_translation {
-        transform.translation = ui_translation;
-    }
-    if transform.rotation != rotation {
-        transform.rotation = rotation;
-    }
+    transform.set_if_neq(UiTransform {
+        translation: Val2::px(logical_translation.x, logical_translation.y),
+        rotation,
+        ..*transform
+    });
 
     let updated = Affine2::from_mat2_translation(
         popover_matrix * Mat2::from(rotation) * Mat2::from_diagonal(transform.scale),
