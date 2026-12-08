@@ -818,12 +818,11 @@ fn number_input_on_enter_key(
     units_registry: Res<UnitsRegistry>,
     mut commands: Commands,
 ) {
-    // Only react to the key press, not to its release.
-    if !key_input.input.state.is_pressed()
-        || !matches!(
+    if !(key_input.input.state.is_pressed()
+        && matches!(
             key_input.input.key_code,
             KeyCode::Enter | KeyCode::NumpadEnter
-        )
+        ))
     {
         return;
     }
@@ -2861,17 +2860,13 @@ mod tests {
     }
 
     fn press_enter(app: &mut App, text_id: Entity) {
-        send_enter(app, text_id, bevy_input::ButtonState::Pressed);
-    }
-
-    fn send_enter(app: &mut App, text_id: Entity, state: bevy_input::ButtonState) {
         let window = app.world_mut().spawn_empty().id();
         app.world_mut().trigger(FocusedInput::new(
             text_id,
             KeyboardInput {
                 key_code: KeyCode::Enter,
                 logical_key: Key::Enter,
-                state,
+                state: bevy_input::ButtonState::Pressed,
                 text: None,
                 repeat: false,
                 window,
