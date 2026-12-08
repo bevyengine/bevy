@@ -29,6 +29,7 @@ bevy_asset_macros = { path = "macros", version = "0.20.0-dev" }
 bevy_diagnostic = { path = "../bevy_diagnostic", version = "0.20.0-dev", default-features = false }
 bevy_ecs = { path = "../bevy_ecs", version = "0.20.0-dev", default-features = false }
 bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev", default-features = false, features = [
+  "annotations",
   "uuid",
 ] }
 bevy_tasks = { path = "../bevy_tasks", version = "0.20.0-dev", default-features = false, features = [
@@ -49,7 +50,6 @@ async-channel = { version = "2", default-features = false }
 crossbeam-channel = { version = "0.5", default-features = false, features = [
   "std",
 ] }
-downcast-rs = { version = "2", default-features = false }
 disqualified = { version = "1.0", default-features = false }
 either = { version = "1.13", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = [
@@ -94,7 +94,7 @@ bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev", default-featu
 ] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-notify-debouncer-full = { version = "0.7.0", default-features = false, optional = true }
+notify-debouncer-full = { version = "0.8.0", default-features = false, optional = true }
 # updating ureq: while ureq is semver stable, it depends on rustls which is not, meaning unlikely but possible breaking changes on minor releases. https://github.com/bevyengine/bevy/pull/16366#issuecomment-2572890794
 ureq = { version = "3", optional = true, default-features = false }
 blocking = { version = "1.6", optional = true }

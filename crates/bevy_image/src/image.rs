@@ -6,6 +6,8 @@ use super::basis::*;
 use super::dds::*;
 #[cfg(feature = "ktx2")]
 use super::ktx2::*;
+#[cfg(feature = "svg")]
+use crate::Svg;
 use bevy_app::{App, Plugin};
 #[cfg(not(feature = "bevy_reflect"))]
 use bevy_reflect::TypePath;
@@ -218,6 +220,13 @@ impl Plugin for ImagePlugin {
 
         #[cfg(feature = "hdr")]
         app.init_asset_loader::<crate::HdrTextureLoader>();
+
+        #[cfg(feature = "svg")]
+        app.init_asset_loader::<crate::SvgDocumentLoader>();
+        #[cfg(feature = "svg")]
+        app.init_asset_loader::<crate::SvgImageLoader>();
+        #[cfg(feature = "svg")]
+        app.init_asset::<Svg>();
 
         app.init_asset::<Image>();
         #[cfg(feature = "bevy_reflect")]
@@ -1274,8 +1283,8 @@ impl Image {
     /// so that it is accessible from the CPU and GPU.
     /// You can customize this by changing the [`asset_usage`](Image::asset_usage) field.
     ///
-    /// [`Camera`]: https://docs.rs/bevy/latest/bevy/render/camera/struct.Camera.html
-    /// [`RenderTarget::Image`]: https://docs.rs/bevy/latest/bevy/render/camera/enum.RenderTarget.html#variant.Image
+    /// [`Camera`]: https://docs.rs/bevy/latest/bevy/camera/struct.Camera.html
+    /// [`RenderTarget::Image`]: https://docs.rs/bevy/latest/bevy/camera/enum.RenderTarget.html#variant.Image
     pub fn new_target_texture(
         width: u32,
         height: u32,

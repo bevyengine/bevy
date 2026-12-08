@@ -922,7 +922,7 @@ impl From<ColorGrading> for ColorGradingUniform {
 ///
 /// Note: This component should only be added when initially spawning a camera. Adding
 /// or removing after spawn can result in unspecified behavior.
-#[derive(Component, Default)]
+#[derive(Component, Clone, Default)]
 pub struct NoIndirectDrawing;
 
 impl ViewTarget {

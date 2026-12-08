@@ -532,6 +532,9 @@ pnm = ["bevy_internal/pnm"]
 # QOI image format support
 qoi = ["bevy_internal/qoi"]
 
+# SVG image support, rasterized to an `Image` when loaded. Enabled by `bevy_feathers`.
+svg = ["bevy_internal/svg"]
+
 # TGA image format support
 tga = ["bevy_internal/tga"]
 
@@ -1686,6 +1689,18 @@ doc-scrape-examples = true
 [package.metadata.example.two_passes]
 name = "Two Passes"
 description = "Renders two 3d passes to the same window from different perspectives"
+category = "3D Rendering"
+wasm = true
+
+[[example]]
+name = "blur"
+path = "examples/3d/blur.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.blur]
+name = "Blur"
+description = "Demonstrates blurring selected UI panels over a live 3D scene"
 category = "3D Rendering"
 wasm = true
 
@@ -3983,6 +3998,18 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "fuzzy_search"
+path = "examples/usage/fuzzy_search.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.fuzzy_search]
+name = "Fuzzy Search"
+description = "Demonstrates how to use the `bevy_fuzzy` crate to implement a fuzzy search feature."
+category = "Usage"
+wasm = true
+
+[[example]]
 name = "window_fallthrough"
 path = "examples/ui/window_fallthrough.rs"
 doc-scrape-examples = true
@@ -4910,6 +4937,18 @@ category = "Dev tools"
 wasm = true
 
 [[example]]
+name = "custom_inspector_panel"
+path = "examples/inspector/custom_inspector_panel.rs"
+doc-scrape-examples = true
+required-features = ["inspector"]
+
+[package.metadata.example.custom_inspector_panel]
+name = "Custom Inspector Panel"
+description = "Adds a custom panel to the inspector overlay"
+category = "Dev tools"
+wasm = false
+
+[[example]]
 name = "local_inspector"
 path = "examples/inspector/local_inspector.rs"
 doc-scrape-examples = true
@@ -5481,11 +5520,20 @@ doc-scrape-examples = true
 hidden = true
 
 [[example]]
-name = "testbed_full_ui"
-path = "examples/testbed/full_ui.rs"
+name = "testbed_text"
+path = "examples/testbed/text.rs"
 doc-scrape-examples = true
 
-[package.metadata.example.testbed_full_ui]
+[package.metadata.example.testbed_text]
+hidden = true
+
+[[example]]
+name = "testbed_feathers"
+path = "examples/testbed/feathers.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.testbed_feathers]
 hidden = true
 
 [[example]]
@@ -5740,6 +5788,18 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "feathers_dock"
+path = "examples/ui/widgets/feathers_dock.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.feathers_dock]
+name = "Feathers Dock"
+description = "A dock layout styled with Feathers"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
 name = "feathers_gallery"
 path = "examples/ui/widgets/feathers_gallery.rs"
 doc-scrape-examples = true
@@ -5943,3 +6003,15 @@ bevy_pbr = { path = "crates/bevy_pbr" }
 bevy_core_pipeline = { path = "crates/bevy_core_pipeline" }
 bevy_sprite_render = { path = "crates/bevy_sprite_render" }
 bevy_ui_render = { path = "crates/bevy_ui_render" }
+
+[[example]]
+name = "clipboard"
+path = "examples/ui/text/clipboard.rs"
+doc-scrape-examples = true
+required-features = ["system_clipboard", "clipboard_image"]
+
+[package.metadata.example.clipboard]
+name = "Clipboard"
+description = "Demonstrates reading and writing text and images with the system clipboard"
+category = "Usage"
+wasm = true
