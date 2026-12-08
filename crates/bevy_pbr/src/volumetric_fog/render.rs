@@ -4,7 +4,8 @@ use core::array;
 
 use bevy_asset::{load_embedded_asset, AssetId, AssetServer, Handle};
 use bevy_camera::{
-    visibility::InheritedVisibility, Camera3d, MainPassResolutionOverride, Viewport,
+    visibility::{InheritedVisibility, RenderLayers},
+    Camera3d, MainPassResolutionOverride, Viewport,
 };
 use bevy_color::ColorToComponents as _;
 use bevy_derive::{Deref, DerefMut};
@@ -32,7 +33,7 @@ use bevy_render::{
         BlendFactor, BlendOperation, BlendState, CachedRenderPipelineId, ColorTargetState,
         ColorWrites, DynamicBindGroupEntries, DynamicUniformBuffer, Face, FragmentState, LoadOp,
         Operations, PipelineCache, PrimitiveState, RenderPassColorAttachment, RenderPassDescriptor,
-        RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType,
+        RenderPipelineDescriptor, SamplerBindingType, ShaderSize, ShaderStages, ShaderType,
         SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureFormat,
         TextureSampleType, TextureUsages, VertexState,
     },
@@ -47,7 +48,10 @@ use bevy_transform::components::GlobalTransform;
 use bevy_utils::prelude::default;
 use bitflags::bitflags;
 
-use crate::{MeshPipelineViewLayoutKey, MeshPipelineViewLayouts, MeshViewBindGroup, ViewKeyCache};
+use crate::{
+    ExtractedPointLight, MeshPipelineViewLayoutKey, MeshPipelineViewLayouts, MeshViewBindGroup,
+    ViewKeyCache,
+};
 
 use super::FogAssets;
 
@@ -125,6 +129,64 @@ pub struct VolumetricFogPipelineKey {
     has_density_texture: bool,
 }
 
+// NOTE: These must match the bit flags in `volumetric_fog.wesl`!
+bitflags! {
+    /// Flags stored in [`VolumetricFogUniform::flags`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(transparent)]
+    struct VolumetricFogFlags: u32 {
+        /// At least one volumetric shadow-casting point light intersects this view's layers.
+        const VOLUMETRIC_POINT_LIGHTS = 1 << 0;
+        /// At least one volumetric shadow-casting spot light intersects this view's layers.
+        const VOLUMETRIC_SPOT_LIGHTS = 1 << 1;
+    }
+}
+
+/// Accumulates the [`RenderLayers`] covered by active volumetric shadow-casting
+/// point and spot lights so each view can cheaply test whether its volumetric
+/// fog pass needs to inspect clustered lights.
+struct VolumetricClusteredLightLayers {
+    point_lights: RenderLayers,
+    spot_lights: RenderLayers,
+}
+
+impl VolumetricClusteredLightLayers {
+    const fn none() -> Self {
+        Self {
+            point_lights: RenderLayers::none(),
+            spot_lights: RenderLayers::none(),
+        }
+    }
+
+    fn from_extracted_lights<'a>(
+        lights: impl IntoIterator<Item = (&'a ExtractedPointLight, Option<&'a RenderLayers>)>,
+    ) -> Self {
+        let mut layers = Self::none();
+        for (light, maybe_layers) in lights {
+            if light.volumetric && light.shadow_maps_enabled {
+                let light_layers = maybe_layers.unwrap_or_default();
+                if light.spot_light_angles.is_some() {
+                    layers.spot_lights = layers.spot_lights.union(light_layers);
+                } else {
+                    layers.point_lights = layers.point_lights.union(light_layers);
+                }
+            }
+        }
+        layers
+    }
+
+    fn flags_for_view(&self, view_layers: &RenderLayers) -> VolumetricFogFlags {
+        let mut flags = VolumetricFogFlags::empty();
+        if self.point_lights.intersects(view_layers) {
+            flags |= VolumetricFogFlags::VOLUMETRIC_POINT_LIGHTS;
+        }
+        if self.spot_lights.intersects(view_layers) {
+            flags |= VolumetricFogFlags::VOLUMETRIC_SPOT_LIGHTS;
+        }
+        flags
+    }
+}
+
 /// The same as [`VolumetricFog`] and [`FogVolume`], but formatted for
 /// the GPU.
 ///
@@ -160,7 +222,11 @@ pub struct VolumetricFogUniform {
     scattering_asymmetry: f32,
     light_intensity: f32,
     jitter_strength: f32,
+    flags: u32,
 }
+
+// Uniform buffers on WebGL 2 require 16-byte alignment.
+const _: () = assert!(VolumetricFogUniform::SHADER_SIZE.get().is_multiple_of(16));
 
 /// Specifies the offset within the [`VolumetricFogUniformBuffer`] of the
 /// [`VolumetricFogUniform`] for a specific view.
@@ -644,8 +710,14 @@ pub fn prepare_volumetric_fog_pipelines(
 pub fn prepare_volumetric_fog_uniforms(
     mut commands: Commands,
     mut volumetric_lighting_uniform_buffer: ResMut<VolumetricFogUniformBuffer>,
-    view_targets: Query<(Entity, &ExtractedView, &VolumetricFog)>,
+    view_targets: Query<(
+        Entity,
+        &ExtractedView,
+        &VolumetricFog,
+        Option<&RenderLayers>,
+    )>,
     fog_volumes: Query<(Entity, &FogVolume, &GlobalTransform)>,
+    point_lights: Query<(&ExtractedPointLight, Option<&RenderLayers>)>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     mut local_from_world_matrices: Local<Vec<Affine3A>>,
@@ -664,8 +736,17 @@ pub fn prepare_volumetric_fog_uniforms(
         return;
     };
 
-    for (view_entity, extracted_view, volumetric_fog) in view_targets.iter() {
+    let volumetric_clustered_light_layers = if uniform_count > 0 {
+        VolumetricClusteredLightLayers::from_extracted_lights(point_lights.iter())
+    } else {
+        VolumetricClusteredLightLayers::none()
+    };
+
+    for (view_entity, extracted_view, volumetric_fog, maybe_view_layers) in view_targets.iter() {
         let world_from_view = extracted_view.world_from_view.affine();
+        let flags = volumetric_clustered_light_layers
+            .flags_for_view(maybe_view_layers.unwrap_or_default())
+            .bits();
 
         let mut view_fog_volumes = vec![];
 
@@ -709,6 +790,7 @@ pub fn prepare_volumetric_fog_uniforms(
                 scattering_asymmetry: fog_volume.scattering_asymmetry,
                 light_intensity: fog_volume.light_intensity,
                 jitter_strength: volumetric_fog.jitter,
+                flags,
             });
 
             view_fog_volumes.push(ViewFogVolume {
@@ -831,6 +913,7 @@ mod tests {
     use std::f32::consts::FRAC_PI_4;
 
     use super::*;
+    use bevy_color::LinearRgba;
     use bevy_ecs::{system::RunSystemOnce, world::World};
     use bevy_math::{proj, Quat};
     use bevy_render::MainWorld;
@@ -883,5 +966,89 @@ mod tests {
             &world_from_local,
             &clip_from_view
         ));
+    }
+
+    fn make_extracted_point_light(
+        volumetric: bool,
+        shadow_maps_enabled: bool,
+        is_spot: bool,
+    ) -> ExtractedPointLight {
+        ExtractedPointLight {
+            color: LinearRgba::WHITE,
+            intensity: 1.0,
+            range: 10.0,
+            radius: 0.1,
+            transform: GlobalTransform::default(),
+            shadow_maps_enabled,
+            contact_shadows_enabled: false,
+            shadow_depth_bias: 0.0,
+            shadow_normal_bias: 0.0,
+            shadow_map_near_z: 0.1,
+            spot_light_angles: is_spot.then_some((0.5, 0.7)),
+            volumetric,
+            soft_shadows_enabled: false,
+            affects_lightmapped_mesh_diffuse: true,
+        }
+    }
+
+    #[test]
+    fn volumetric_clustered_light_layers_ignores_non_volumetric_and_unshadowed_lights() {
+        let non_volumetric_point = make_extracted_point_light(false, true, false);
+        let non_volumetric_spot = make_extracted_point_light(false, true, true);
+        let unshadowed_volumetric_point = make_extracted_point_light(true, false, false);
+        let unshadowed_volumetric_spot = make_extracted_point_light(true, false, true);
+
+        let layers = VolumetricClusteredLightLayers::from_extracted_lights([
+            (&non_volumetric_point, None),
+            (&non_volumetric_spot, None),
+            (&unshadowed_volumetric_point, None),
+            (&unshadowed_volumetric_spot, None),
+        ]);
+
+        assert_eq!(
+            layers.flags_for_view(&RenderLayers::default()),
+            VolumetricFogFlags::empty()
+        );
+    }
+
+    #[test]
+    fn volumetric_clustered_light_layers_tracks_point_spot_and_render_layers() {
+        let point_layer_0 = make_extracted_point_light(true, true, false);
+        let spot_layer_1 = make_extracted_point_light(true, true, true);
+        let spot_layer_70 = make_extracted_point_light(true, true, true);
+        let layer_1 = RenderLayers::layer(1);
+        let layer_70 = RenderLayers::from_layers(&[70]);
+
+        let layers = VolumetricClusteredLightLayers::from_extracted_lights([
+            (&point_layer_0, None),
+            (&spot_layer_1, Some(&layer_1)),
+            (&spot_layer_70, Some(&layer_70)),
+        ]);
+
+        assert_eq!(
+            layers.flags_for_view(&RenderLayers::default()),
+            VolumetricFogFlags::VOLUMETRIC_POINT_LIGHTS
+        );
+        assert_eq!(
+            layers.flags_for_view(&layer_1),
+            VolumetricFogFlags::VOLUMETRIC_SPOT_LIGHTS
+        );
+        assert_eq!(
+            layers.flags_for_view(&layer_70),
+            VolumetricFogFlags::VOLUMETRIC_SPOT_LIGHTS
+        );
+        assert_eq!(
+            layers.flags_for_view(&RenderLayers::from_layers(&[0, 1])),
+            VolumetricFogFlags::VOLUMETRIC_POINT_LIGHTS
+                | VolumetricFogFlags::VOLUMETRIC_SPOT_LIGHTS
+        );
+        assert_eq!(
+            layers.flags_for_view(&RenderLayers::layer(2)),
+            VolumetricFogFlags::empty()
+        );
+        assert_eq!(
+            layers.flags_for_view(&RenderLayers::none()),
+            VolumetricFogFlags::empty()
+        );
     }
 }
