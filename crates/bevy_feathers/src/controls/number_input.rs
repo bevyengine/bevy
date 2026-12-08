@@ -1711,13 +1711,13 @@ fn number_input_on_arrow_keys(
     units_registry: Res<UnitsRegistry>,
     mut commands: Commands,
 ) {
-    press.propagate(false);
     if !matches!(press.input.key_code, KeyCode::ArrowUp | KeyCode::ArrowDown)
         || !press.input.state.is_pressed()
         || keys.any_pressed([Key::Control, Key::Shift, Key::Alt, Key::Super])
     {
         return;
     }
+    press.propagate(false);
 
     let text_id = press.event_target();
     let is_increment = press.input.key_code == KeyCode::ArrowUp;
