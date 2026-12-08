@@ -652,5 +652,20 @@ mod tests {
             // Clamping must account for tick wraparound.
             assert_eq!(summary.get().0, Tick::new(u32::MAX - 49));
         }
+
+        #[test]
+        fn beyond_max_age_between_checks() {
+            let mut summary = summary(0);
+            let last_run = Tick::new(1);
+
+            // The summary is within `MAX_SUMMARY_AGE`, so it is not clamped.
+            summary.check_tick(CheckChangeTicks(Tick::new(MAX_SUMMARY_AGE)));
+
+            // Before the next check, both ticks exceed `MAX_SUMMARY_AGE`,
+            // but the summary tick is still older than `last_run`.
+            let this_run = Tick::new(MAX_SUMMARY_AGE + CHECK_TICK_THRESHOLD - 1);
+
+            assert!(!summary.get().may_have_changed(last_run, this_run));
+        }
     }
 }
