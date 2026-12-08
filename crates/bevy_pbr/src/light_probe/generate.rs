@@ -60,7 +60,7 @@ use bevy_render::{
 // [Lambertian convolution]: https://bruop.github.io/ibl/#:~:text=Lambertian%20Diffuse%20Component
 // [GGX convolution]: https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf
 
-use bevy_light::{EnvironmentMapLight, GeneratedEnvironmentMapLight};
+use bevy_light::{EnvironmentMapLight, GeneratedEnvironmentMapLight, SimulationLightSystems};
 use bevy_shader::ShaderDefVal;
 use core::cmp::min;
 use tracing::info;
@@ -131,10 +131,11 @@ impl Plugin for EnvironmentMapGenerationPlugin {
         embedded_asset!(app, "copy.wesl");
 
         app.add_plugins(SyncComponentPlugin::<GeneratedEnvironmentMapLight, Self>::default())
-            // Run in `PostUpdate` so that `GeneratedEnvironmentMapLight` components added
-            // by user systems in `Update` are picked up the same frame, without creating
-            // system order ambiguities with those systems.
-            .add_systems(PostUpdate, generate_environment_map_light);
+            .add_systems(
+                PostUpdate,
+                generate_environment_map_light
+                    .before(SimulationLightSystems::AssignLightsToClusters),
+            );
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
