@@ -33,8 +33,8 @@ pub trait Operation: 'static {
     }
 }
 
-/// A system that runs an operation with its [`OperationArgs`] and returns an [`OperationResult`].
-pub type OperationSystem = BoxedSystem<InRef<'static, OperationArgs>, OperationResult>;
+/// A system that runs an operation with its [`OperationArgs`] and returns an [`OperationOutcome`].
+pub type OperationSystem = BoxedSystem<InRef<'static, OperationArgs>, OperationOutcome>;
 
 /// A read-only system that returns whether an operation can run with the [`OperationArgs`] it
 /// receives.
@@ -47,7 +47,7 @@ pub type ReasonSystem = BoxedReadOnlySystem<InRef<'static, OperationArgs>, Optio
 /// Turns a function or closure that takes [`InRef<OperationArgs>`](InRef) into an
 /// [`OperationSystem`].
 pub fn operation_system<M>(
-    system: impl IntoSystem<InRef<'static, OperationArgs>, OperationResult, M>,
+    system: impl IntoSystem<InRef<'static, OperationArgs>, OperationOutcome, M>,
 ) -> OperationSystem {
     Box::new(IntoSystem::into_system(system))
 }
@@ -73,7 +73,7 @@ where
 /// What a run of an operation did.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum OperationResult {
+pub enum OperationOutcome {
     /// The operation ran to completion.
     Finished,
     /// The operation decided not to make any change.

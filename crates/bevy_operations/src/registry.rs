@@ -10,7 +10,7 @@ use bevy_platform::{
     sync::{atomic::AtomicUsize, Arc},
 };
 
-use crate::{Operation, OperationArgs, OperationParam, OperationResult};
+use crate::{Operation, OperationArgs, OperationOutcome, OperationParam};
 
 /// The registered operations, in registration order.
 ///
@@ -94,7 +94,7 @@ pub(crate) type Input = InRef<'static, OperationArgs>;
 pub(crate) struct OperationEntry {
     pub(crate) info: OperationInfo,
     pub(crate) source: Option<TypeId>,
-    pub(crate) run: SystemId<Input, OperationResult>,
+    pub(crate) run: SystemId<Input, OperationOutcome>,
     pub(crate) available: Option<SystemId<Input, bool>>,
     pub(crate) reason: Option<SystemId<Input, Option<String>>>,
     pub(crate) running: Arc<AtomicUsize>,

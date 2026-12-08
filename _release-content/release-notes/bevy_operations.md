@@ -21,7 +21,7 @@ impl Operation for ResetCamera {
         operation_system(
             |_: InRef<OperationArgs>, mut camera: Single<&mut Transform, With<Camera>>| {
                 **camera = Transform::from_xyz(0.0, 4.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y);
-                OperationResult::Finished
+                OperationOutcome::Finished
             },
         )
     }

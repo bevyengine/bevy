@@ -36,7 +36,7 @@ impl Operation for Greet {
         operation_system(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
             let name = args.get_str("name").unwrap_or("world");
             log.0.push(alloc::format!("hello {name}"));
-            OperationResult::Finished
+            OperationOutcome::Finished
         })
     }
 
@@ -54,7 +54,7 @@ impl Operation for Decline {
     const LABEL: &'static str = "Decline";
 
     fn run() -> OperationSystem {
-        operation_system(|_: InRef<OperationArgs>| OperationResult::Canceled)
+        operation_system(|_: InRef<OperationArgs>| OperationOutcome::Canceled)
     }
 }
 
@@ -67,7 +67,7 @@ impl Operation for GreetLoudly {
     fn run() -> OperationSystem {
         operation_system(|_: InRef<OperationArgs>, mut log: ResMut<Log>| {
             log.0.push("HELLO".into());
-            OperationResult::Finished
+            OperationOutcome::Finished
         })
     }
 }
@@ -83,7 +83,7 @@ impl Operation for Scale {
     fn run() -> OperationSystem {
         operation_system(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
             log.0.push(alloc::format!("{:?}", args.get_f64("factor")));
-            OperationResult::Finished
+            OperationOutcome::Finished
         })
     }
 }
@@ -103,7 +103,7 @@ impl Operation for UpTo {
         operation_system(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
             log.0
                 .push(alloc::format!("up to {:?}", args.get_i64("limit")));
-            OperationResult::Finished
+            OperationOutcome::Finished
         })
     }
 
@@ -125,7 +125,7 @@ impl Operation for NeedsMarker {
 
     fn run() -> OperationSystem {
         operation_system(|_: InRef<OperationArgs>, _marker: Single<&Marker>| {
-            OperationResult::Finished
+            OperationOutcome::Finished
         })
     }
 }
@@ -200,7 +200,7 @@ fn registers_before_plugin_is_added() {
     assert!(app.world().resource::<Operations>().contains(Decline::ID));
     assert_eq!(
         app.world_mut().run_operation::<Decline>().unwrap(),
-        OperationResult::Canceled
+        OperationOutcome::Canceled
     );
 }
 
@@ -249,16 +249,16 @@ fn passes_args_to_run_system() {
 }
 
 #[test]
-fn returns_run_system_result() {
+fn returns_run_system_outcome() {
     let mut app = test_app();
     let world = app.world_mut();
     assert_eq!(
         world.run_operation::<Greet>().unwrap(),
-        OperationResult::Finished
+        OperationOutcome::Finished
     );
     assert_eq!(
         world.run_operation::<Decline>().unwrap(),
-        OperationResult::Canceled
+        OperationOutcome::Canceled
     );
 }
 
@@ -281,7 +281,7 @@ fn skipped_availability_means_unavailable() {
     app.register_operation_with(
         OperationRegistration::new(
             OperationInfo::new("test.marked", "Marked"),
-            |_: InRef<OperationArgs>| OperationResult::Finished,
+            |_: InRef<OperationArgs>| OperationOutcome::Finished,
         )
         .with_availability(|_: InRef<OperationArgs>, _marker: Single<&Marker>| true),
     );
@@ -412,7 +412,7 @@ fn runtime_operation_with_owned_id_runs_and_unregisters() {
         info,
         |InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
             log.0.push(args.get_str("text").unwrap().into());
-            OperationResult::Finished
+            OperationOutcome::Finished
         },
     ));
 
@@ -462,7 +462,7 @@ fn operation_runs_other_operations_directly_and_through_commands() {
                 .commands()
                 .run_operation_with::<Greet>(OperationArgs::new().with("name", "later"));
             world.resource_mut::<Log>().0.push("both".into());
-            OperationResult::Finished
+            OperationOutcome::Finished
         },
     ));
     app.world_mut().run_operation_by_id("test.both").unwrap();
@@ -480,7 +480,7 @@ fn operation_running_itself_directly_gets_an_error() {
         |_: InRef<OperationArgs>, world: &mut World| {
             let nested = world.run_operation_by_id("test.again");
             world.insert_resource(Nested(matches!(nested, Err(OperationError::Recursive(_)))));
-            OperationResult::Finished
+            OperationOutcome::Finished
         },
     ));
     app.world_mut().run_operation_by_id("test.again").unwrap();
@@ -494,7 +494,7 @@ fn operation_can_unregister_itself_while_running() {
         OperationInfo::new("test.once", "Once"),
         |_: InRef<OperationArgs>, world: &mut World| {
             assert!(world.unregister_operation("test.once"));
-            OperationResult::Finished
+            OperationOutcome::Finished
         },
     ));
     let world = app.world_mut();
@@ -505,7 +505,7 @@ fn operation_can_unregister_itself_while_running() {
         .run;
     assert_eq!(
         world.run_operation_by_id("test.once").unwrap(),
-        OperationResult::Finished
+        OperationOutcome::Finished
     );
     assert!(!world.resource::<Operations>().contains("test.once"));
     assert!(matches!(
@@ -521,7 +521,7 @@ fn operation_can_replace_itself_while_running() {
         OperationInfo::new(Greet::ID, "Replace"),
         |_: InRef<OperationArgs>, world: &mut World| {
             world.register_operation::<GreetLoudly>();
-            OperationResult::Finished
+            OperationOutcome::Finished
         },
     ));
     let world = app.world_mut();
@@ -541,7 +541,7 @@ fn skipped_run_system_is_reported_from_world() {
 }
 
 #[test]
-fn ran_event_reports_id_checked_args_and_result() {
+fn ran_event_reports_id_checked_args_and_outcome() {
     #[derive(Resource, Default)]
     struct Ran(Vec<OperationRan>);
 
@@ -562,12 +562,12 @@ fn ran_event_reports_id_checked_args_and_result() {
             OperationRan {
                 id: Cow::Borrowed(Greet::ID),
                 args: OperationArgs::new().with("volume", 2.0),
-                result: OperationResult::Finished
+                outcome: OperationOutcome::Finished
             },
             OperationRan {
                 id: Cow::Borrowed(Decline::ID),
                 args: OperationArgs::new(),
-                result: OperationResult::Canceled
+                outcome: OperationOutcome::Canceled
             },
         ]
     );
@@ -584,7 +584,7 @@ fn ran_event_sees_commands_of_the_operation() {
             OperationInfo::new("test.spawn", "Spawn"),
             |_: InRef<OperationArgs>, mut commands: Commands| {
                 commands.spawn(Marker);
-                OperationResult::Finished
+                OperationOutcome::Finished
             },
         ))
         .add_observer(
@@ -631,7 +631,7 @@ fn commands_warn_on_skipped_run_without_error() {
     let failed = count_failures(&mut app);
     app.register_operation_with(OperationRegistration::new(
         OperationInfo::new("test.skipped_from_commands", "Skipped"),
-        |_: InRef<OperationArgs>, _marker: Single<&Marker>| OperationResult::Finished,
+        |_: InRef<OperationArgs>, _marker: Single<&Marker>| OperationOutcome::Finished,
     ));
     let world = app.world_mut();
     world
@@ -835,7 +835,7 @@ fn runtime_operation_with_a_reason_gives_it_while_unavailable() {
     app.register_operation_with(
         OperationRegistration::new(
             OperationInfo::new("runtime.gated", "Gated"),
-            |_: InRef<OperationArgs>| OperationResult::Finished,
+            |_: InRef<OperationArgs>| OperationOutcome::Finished,
         )
         .with_availability(|_: InRef<OperationArgs>, enabled: Res<Enabled>| enabled.0)
         .with_reason(|_: InRef<OperationArgs>| Some(String::from("Switched off"))),
@@ -873,7 +873,7 @@ fn ran_event_of_an_operation_fires_after_those_it_runs() {
             |_: InRef<OperationArgs>, world: &mut World| {
                 world.run_operation::<Decline>().unwrap();
                 world.commands().run_operation::<Greet>();
-                OperationResult::Finished
+                OperationOutcome::Finished
             },
         ));
     app.world_mut().run_operation_by_id("test.outer").unwrap();
@@ -888,7 +888,7 @@ fn operation_that_panicked_reports_it_on_later_runs() {
     let mut app = test_app();
     app.register_operation_with(OperationRegistration::new(
         OperationInfo::new("test.panics", "Panics"),
-        |_: InRef<OperationArgs>| -> OperationResult { panic!("expected panic in a test") },
+        |_: InRef<OperationArgs>| -> OperationOutcome { panic!("expected panic in a test") },
     ));
     let world = app.world_mut();
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -919,11 +919,11 @@ fn registering_over_another_operation_from_app_warns() {
     let mut app = test_app();
     app.register_operation_with(OperationRegistration::new(
         OperationInfo::new("test.warned", "First"),
-        |_: InRef<OperationArgs>| OperationResult::Finished,
+        |_: InRef<OperationArgs>| OperationOutcome::Finished,
     ))
     .register_operation_with(OperationRegistration::new(
         OperationInfo::new("test.warned", "Second"),
-        |_: InRef<OperationArgs>| OperationResult::Finished,
+        |_: InRef<OperationArgs>| OperationOutcome::Finished,
     ));
     assert_eq!(warnings_naming("test.warned"), 1);
 }

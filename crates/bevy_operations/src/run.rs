@@ -19,7 +19,7 @@ use thiserror::Error;
 
 use crate::{
     registry::Input, ArgumentProblem, Operation, OperationArgs, OperationEntry, OperationInfo,
-    OperationResult, Operations,
+    OperationOutcome, Operations,
 };
 
 /// Triggered after an operation ran and the commands it queued were applied. An operation that
@@ -31,7 +31,7 @@ pub struct OperationRan {
     /// The arguments it ran with, after they were checked against its parameters.
     pub args: OperationArgs,
     /// What the run returned.
-    pub result: OperationResult,
+    pub outcome: OperationOutcome,
 }
 
 /// Why an operation did not run.
@@ -90,7 +90,7 @@ pub enum OperationError {
         /// The operation id.
         id: Cow<'static, str>,
         /// The underlying error.
-        source: RegisteredSystemError<Input, OperationResult>,
+        source: RegisteredSystemError<Input, OperationOutcome>,
     },
 }
 
@@ -100,14 +100,14 @@ pub enum OperationError {
 pub struct OperationRegistration {
     info: OperationInfo,
     source: Option<TypeId>,
-    run: BoxedSystem<Input, OperationResult>,
+    run: BoxedSystem<Input, OperationOutcome>,
     availability: Option<BoxedSystem<Input, bool>>,
     reason: Option<BoxedSystem<Input, Option<String>>>,
 }
 
 impl OperationRegistration {
     /// An operation described by `info` that runs `run` and is always available.
-    pub fn new<M>(info: OperationInfo, run: impl IntoSystem<Input, OperationResult, M>) -> Self {
+    pub fn new<M>(info: OperationInfo, run: impl IntoSystem<Input, OperationOutcome, M>) -> Self {
         Self {
             info,
             source: None,
@@ -195,17 +195,17 @@ pub trait OperationsWorldExt {
     fn unregister_operation(&mut self, id: &str) -> bool;
 
     /// Runs `A` with no arguments. See [`run_operation_by_id_with`](Self::run_operation_by_id_with).
-    fn run_operation<A: Operation>(&mut self) -> Result<OperationResult, OperationError>;
+    fn run_operation<A: Operation>(&mut self) -> Result<OperationOutcome, OperationError>;
 
     /// Runs `A` with `args`. See [`run_operation_by_id_with`](Self::run_operation_by_id_with).
     fn run_operation_with<A: Operation>(
         &mut self,
         args: OperationArgs,
-    ) -> Result<OperationResult, OperationError>;
+    ) -> Result<OperationOutcome, OperationError>;
 
     /// Runs the operation registered under `id` with no arguments.
     /// See [`run_operation_by_id_with`](Self::run_operation_by_id_with).
-    fn run_operation_by_id(&mut self, id: &str) -> Result<OperationResult, OperationError>;
+    fn run_operation_by_id(&mut self, id: &str) -> Result<OperationOutcome, OperationError>;
 
     /// Runs the operation registered under `id` with `args`, then triggers [`OperationRan`]. It
     /// does not run when `args` do not match its parameters or it is unavailable.
@@ -213,7 +213,7 @@ pub trait OperationsWorldExt {
         &mut self,
         id: &str,
         args: OperationArgs,
-    ) -> Result<OperationResult, OperationError>;
+    ) -> Result<OperationOutcome, OperationError>;
 
     /// Returns whether the operation registered under `id` can run right now with no arguments.
     /// See [`is_operation_available_with`](Self::is_operation_available_with).
@@ -261,18 +261,18 @@ impl OperationsWorldExt for World {
         }
     }
 
-    fn run_operation<A: Operation>(&mut self) -> Result<OperationResult, OperationError> {
+    fn run_operation<A: Operation>(&mut self) -> Result<OperationOutcome, OperationError> {
         self.run_operation_by_id_with(A::ID, OperationArgs::new())
     }
 
     fn run_operation_with<A: Operation>(
         &mut self,
         args: OperationArgs,
-    ) -> Result<OperationResult, OperationError> {
+    ) -> Result<OperationOutcome, OperationError> {
         self.run_operation_by_id_with(A::ID, args)
     }
 
-    fn run_operation_by_id(&mut self, id: &str) -> Result<OperationResult, OperationError> {
+    fn run_operation_by_id(&mut self, id: &str) -> Result<OperationOutcome, OperationError> {
         self.run_operation_by_id_with(id, OperationArgs::new())
     }
 
@@ -280,7 +280,7 @@ impl OperationsWorldExt for World {
         &mut self,
         id: &str,
         mut args: OperationArgs,
-    ) -> Result<OperationResult, OperationError> {
+    ) -> Result<OperationOutcome, OperationError> {
         let Checked {
             id,
             run,
@@ -293,11 +293,11 @@ impl OperationsWorldExt for World {
         }
         running.fetch_add(1, Ordering::Relaxed);
         let guard = Running(running);
-        let result = self.run_system_with(run, &args);
+        let outcome = self.run_system_with(run, &args);
         let depth = guard.0.load(Ordering::Relaxed);
         drop(guard);
-        let result = match result {
-            Ok(result) => result,
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
             Err(RegisteredSystemError::Skipped(source)) => {
                 return Err(OperationError::Skipped { id, source });
             }
@@ -309,8 +309,8 @@ impl OperationsWorldExt for World {
             }
             Err(source) => return Err(OperationError::Run { id, source }),
         };
-        self.trigger(OperationRan { id, args, result });
-        Ok(result)
+        self.trigger(OperationRan { id, args, outcome });
+        Ok(outcome)
     }
 
     fn is_operation_available(&mut self, id: &str) -> Result<bool, OperationError> {
@@ -415,7 +415,7 @@ fn lookup<'w>(world: &'w World, id: &str) -> Result<&'w OperationEntry, Operatio
 
 struct Checked {
     id: Cow<'static, str>,
-    run: SystemId<Input, OperationResult>,
+    run: SystemId<Input, OperationOutcome>,
     available: Option<SystemId<Input, bool>>,
     reason: Option<SystemId<Input, Option<String>>>,
     running: Arc<AtomicUsize>,

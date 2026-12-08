@@ -39,7 +39,7 @@
 //!     fn run() -> OperationSystem {
 //!         operation_system(|_: InRef<OperationArgs>, mut brush: ResMut<Brush>| {
 //!             brush.radius += 1.0;
-//!             OperationResult::Finished
+//!             OperationOutcome::Finished
 //!         })
 //!     }
 //!
@@ -58,7 +58,7 @@
 //! let world = app.world_mut();
 //! assert_eq!(
 //!     world.run_operation_by_id("terrain.brush.grow").unwrap(),
-//!     OperationResult::Finished
+//!     OperationOutcome::Finished
 //! );
 //! assert!(matches!(
 //!     world.run_operation::<GrowBrush>(),
@@ -85,7 +85,7 @@ pub use run::*;
 pub mod prelude {
     pub use crate::{
         availability_system, operation_system, reason_system, AvailabilitySystem, Operation,
-        OperationArgs, OperationParam, OperationRegistration, OperationResult, OperationSystem,
+        OperationArgs, OperationOutcome, OperationParam, OperationRegistration, OperationSystem,
         OperationValueKind, OperationsAppExt, OperationsCommandsExt, OperationsPlugin,
         OperationsWorldExt, ReasonSystem,
     };
