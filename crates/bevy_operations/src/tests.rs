@@ -1830,4 +1830,39 @@ mod ui {
             assert_eq!(after - before, 2);
         }
     }
+
+    #[test]
+    fn bindings_with_the_same_args_in_another_order_share_one_check() {
+        #[derive(Resource, Default)]
+        struct Checks(AtomicUsize);
+
+        let mut app = test_app();
+        app.init_resource::<Checks>().register_operation_with(
+            OperationRegistration::new(
+                OperationInfo::new("test.ordered", "Ordered").with_parameters(vec![
+                    OperationParam::new::<i64>("a", ""),
+                    OperationParam::new::<bool>("b", ""),
+                ]),
+                |_: InRef<OperationArgs>| OperationOutcome::Finished,
+            )
+            .run_if(|_: InRef<OperationArgs>, checks: Res<Checks>| {
+                checks.0.fetch_add(1, Ordering::Relaxed);
+                true
+            }),
+        );
+        let world = app.world_mut();
+        world.spawn(
+            RunOperation::by_id("test.ordered")
+                .with_args(OperationArgs::new().with("a", 1_i64).with("b", true)),
+        );
+        world.spawn(
+            RunOperation::by_id("test.ordered")
+                .with_args(OperationArgs::new().with("b", true).with("a", 1_i64)),
+        );
+        app.update();
+        let checks = |app: &App| app.world().resource::<Checks>().0.load(Ordering::Relaxed);
+        let before = checks(&app);
+        app.update();
+        assert_eq!(checks(&app) - before, 1);
+    }
 }

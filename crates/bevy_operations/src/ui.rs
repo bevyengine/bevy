@@ -1,10 +1,7 @@
 //! Binds buttons and menu items to operations with [`RunOperation`].
 
 use alloc::{borrow::Cow, string::String, vec::Vec};
-use core::{
-    fmt,
-    hash::{BuildHasher, Hash, Hasher},
-};
+use core::{fmt, hash::BuildHasher};
 
 use bevy_app::{App, MainScheduleOrder, PostUpdate};
 use bevy_ecs::{
@@ -320,14 +317,13 @@ type BindingData = (
     Has<DisabledByOperation>,
 );
 
+/// Hashes an operation id and its arguments so that equal arguments in any order hash the same.
 fn pair_hash(id: &str, args: &OperationArgs) -> u64 {
-    let mut hasher = FixedHasher.build_hasher();
-    id.hash(&mut hasher);
-    for (name, value) in args.iter() {
-        name.hash(&mut hasher);
-        value.reflect_hash().hash(&mut hasher);
-    }
-    hasher.finish()
+    let args = args
+        .iter()
+        .map(|(name, value)| FixedHasher.hash_one((name, value.reflect_hash())))
+        .fold(0_u64, u64::wrapping_add);
+    FixedHasher.hash_one((id, args))
 }
 
 fn sync_operation_bindings(
