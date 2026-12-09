@@ -648,9 +648,21 @@ mod tests {
             .unwrap()
             .0;
         let rect = rect_of(app, key);
-        let (x, y) = edge.sides();
-        let from = rect.center() + rect.half_size() * Vec2::new(x.into(), y.into());
+        let from = rect.center() + rect.half_size() * sides(edge);
         drag(app, handle, from, distance);
+    }
+
+    fn sides(edge: DialogEdge) -> Vec2 {
+        match edge {
+            DialogEdge::Top => Vec2::new(0.0, -1.0),
+            DialogEdge::Bottom => Vec2::new(0.0, 1.0),
+            DialogEdge::Left => Vec2::new(-1.0, 0.0),
+            DialogEdge::Right => Vec2::new(1.0, 0.0),
+            DialogEdge::TopLeft => Vec2::new(-1.0, -1.0),
+            DialogEdge::TopRight => Vec2::new(1.0, -1.0),
+            DialogEdge::BottomLeft => Vec2::new(-1.0, 1.0),
+            DialogEdge::BottomRight => Vec2::new(1.0, 1.0),
+        }
     }
 
     fn z_index(app: &mut App, key: &str) -> i32 {
