@@ -2,7 +2,7 @@ import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::{rand_f, rand_range_u};
 import bevy_render::maths::PI;
 import bevy_render::utils::octahedral_encode;
-import package::scene::brdf::{brdf_pdf, evaluate_and_sample_brdf, evaluate_brdf, EvaluateAndSampleBrdfResult, F_AB};
+import package::scene::brdf::{brdf_pdf, evaluate_and_sample_brdf, evaluate_brdf, EvaluateAndSampleBrdfResult, F_AB, total_hemispherical_reflectance};
 import package::realtime::presample_light_tiles::unpack_resolved_light_sample;
 import package::realtime::bindings::{empty_reservoir, light_tile_resolved_samples, light_tile_samples, Reservoir, constants, view};
 import package::scene::sampling::{calculate_resolved_light_contribution, isinf, LightSample, NULL_LIGHT_ID, power_heuristic, trace_visibility, sample_environment_map_light};
@@ -176,7 +176,7 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
         }
 
         // Try terminating into the world cache
-        if terminate_into_cache(&path, ray, ray_hit, p_brdf, bounce, rng) {
+        if terminate_into_cache(&path, ray, ray_hit, -next_bounce.wi, p_brdf, bounce, rng) {
             break;
         }
 
@@ -428,6 +428,7 @@ fn terminate_into_cache(
     path: ptr<function, PathState>,
     ray: RayIntersection,
     ray_hit: ResolvedRayHitFull,
+    wo: vec3<f32>,
     p_brdf: f32,
     bounce: u32,
     rng: ptr<function, u32>,
@@ -449,15 +450,18 @@ fn terminate_into_cache(
     let world_cache_cell_size = get_cell_size(ray_hit.world_position, view.world_position, &rng_copy);
     if ray.t <= sqrt(3.0) * world_cache_cell_size { return false; }
 
-    let cached_radiance = query_world_cache(ray_hit.world_position, ray_hit.geometric_world_normal, view.world_position, WORLD_CACHE_CELL_LIFETIME, rng);
+    let hit_reflectance = total_hemispherical_reflectance(wo, ray_hit.world_normal, ray_hit.material);
+    if any(hit_reflectance > vec3(0.0)) {
+        let cached_radiance = query_world_cache(ray_hit.world_position, ray_hit.geometric_world_normal, view.world_position, WORLD_CACHE_CELL_LIFETIME, rng);
 
-    let cache_outgoing = (ray_hit.material.base_color / PI) * cached_radiance;
-    let cache_L_at_reconnection = (*path).throughput_past_first_hit * cache_outgoing;
+        let cache_outgoing = (hit_reflectance / PI) * cached_radiance;
+        let cache_L_at_reconnection = (*path).throughput_past_first_hit * cache_outgoing;
 
-    @if(RESTIR) {
-        resample_reconnection_candidate(path, cache_L_at_reconnection, rng);
-    } @else {
-        (*path).radiance += cache_L_at_reconnection;
+        @if(RESTIR) {
+            resample_reconnection_candidate(path, cache_L_at_reconnection, rng);
+        } @else {
+            (*path).radiance += cache_L_at_reconnection;
+        }
     }
 
     return true;
