@@ -762,7 +762,7 @@ critical-section = ["bevy_internal/critical-section"]
 # Uses the `libm` maths library instead of the one provided in `std` and `core`.
 libm = ["bevy_internal/libm"]
 
-# Enables use of browser APIs. Note this is currently only applicable on `wasm32` architectures.
+# Enables use of browser APIs when built for Wasm.
 web = ["bevy_internal/web"]
 
 # Mouse support. Automatically enabled by `bevy_window`.
@@ -830,7 +830,7 @@ indexmap = "2"
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 ureq = { version = "3.0.8", features = ["json"] }
 
-[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
 getrandom = { version = "0.4", default-features = false, features = [
   "wasm_js",
 ] }
@@ -5525,6 +5525,15 @@ path = "examples/testbed/text.rs"
 doc-scrape-examples = true
 
 [package.metadata.example.testbed_text]
+hidden = true
+
+[[example]]
+name = "testbed_feathers"
+path = "examples/testbed/feathers.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.testbed_feathers]
 hidden = true
 
 [[example]]

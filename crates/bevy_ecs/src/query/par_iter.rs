@@ -82,7 +82,7 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
             func(&mut init, item);
             init
         };
-        #[cfg(any(target_arch = "wasm32", not(feature = "multi_threaded")))]
+        #[cfg(any(target_family = "wasm", not(feature = "multi_threaded")))]
         {
             let init = init();
             // SAFETY:
@@ -98,7 +98,7 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
                     .fold(init, func);
             }
         }
-        #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
+        #[cfg(all(not(target_family = "wasm"), feature = "multi_threaded"))]
         {
             let thread_count = bevy_tasks::ComputeTaskPool::get().thread_num();
             if thread_count <= 1 {
@@ -128,7 +128,7 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryParIter<'w, 's, D, F> {
         }
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
+    #[cfg(all(not(target_family = "wasm"), feature = "multi_threaded"))]
     fn get_batch_size(&self, thread_count: usize) -> u32 {
         let max_items = || {
             let id_iter = self.state.matched_storage_ids.iter();
@@ -267,7 +267,7 @@ where
             init
         };
 
-        #[cfg(any(target_arch = "wasm32", not(feature = "multi_threaded")))]
+        #[cfg(any(target_family = "wasm", not(feature = "multi_threaded")))]
         unsafe {
             // SAFETY: This method can only be called once per instance of
             // `QueryContiguousParIter`, which ensures that mutable queries
@@ -280,7 +280,7 @@ where
                 .fold(init(), func);
         }
 
-        #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
+        #[cfg(all(not(target_family = "wasm"), feature = "multi_threaded"))]
         {
             let thread_count = bevy_tasks::ComputeTaskPool::get().thread_num();
             // SAFETY: This method can only be called once per instance of
@@ -315,7 +315,7 @@ where
 
     /// Returns the size of each batch in rows, given a thread count and the
     /// current batching strategy.
-    #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
+    #[cfg(all(not(target_family = "wasm"), feature = "multi_threaded"))]
     fn get_batch_size(&self, thread_count: usize) -> u32 {
         // A contiguous batch accumulates row ranges across tables.
         // Size it from the total rows, not the largest table.
@@ -441,7 +441,7 @@ impl<'w, 's, 'e, D: ReadOnlyQueryData, F: QueryFilter, E: EntityEquivalent + Syn
             func(&mut init, item);
             init
         };
-        #[cfg(any(target_arch = "wasm32", not(feature = "multi_threaded")))]
+        #[cfg(any(target_family = "wasm", not(feature = "multi_threaded")))]
         {
             let init = init();
             // SAFETY:
@@ -457,7 +457,7 @@ impl<'w, 's, 'e, D: ReadOnlyQueryData, F: QueryFilter, E: EntityEquivalent + Syn
                     .fold(init, func);
             }
         }
-        #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
+        #[cfg(all(not(target_family = "wasm"), feature = "multi_threaded"))]
         {
             let thread_count = bevy_tasks::ComputeTaskPool::get().thread_num();
             if thread_count <= 1 {
@@ -488,7 +488,7 @@ impl<'w, 's, 'e, D: ReadOnlyQueryData, F: QueryFilter, E: EntityEquivalent + Syn
         }
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
+    #[cfg(all(not(target_family = "wasm"), feature = "multi_threaded"))]
     fn get_batch_size(&self, thread_count: usize) -> u32 {
         self.batching_strategy
             .calc_batch_size(|| self.entity_list.len(), thread_count) as u32
@@ -598,7 +598,7 @@ impl<'w, 's, 'e, D: IterQueryData, F: QueryFilter, E: EntityEquivalent + Sync>
             func(&mut init, item);
             init
         };
-        #[cfg(any(target_arch = "wasm32", not(feature = "multi_threaded")))]
+        #[cfg(any(target_family = "wasm", not(feature = "multi_threaded")))]
         {
             let init = init();
             // SAFETY:
@@ -614,7 +614,7 @@ impl<'w, 's, 'e, D: IterQueryData, F: QueryFilter, E: EntityEquivalent + Sync>
                     .fold(init, func);
             }
         }
-        #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
+        #[cfg(all(not(target_family = "wasm"), feature = "multi_threaded"))]
         {
             let thread_count = bevy_tasks::ComputeTaskPool::get().thread_num();
             if thread_count <= 1 {
@@ -645,7 +645,7 @@ impl<'w, 's, 'e, D: IterQueryData, F: QueryFilter, E: EntityEquivalent + Sync>
         }
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))]
+    #[cfg(all(not(target_family = "wasm"), feature = "multi_threaded"))]
     fn get_batch_size(&self, thread_count: usize) -> u32 {
         self.batching_strategy
             .calc_batch_size(|| self.entity_list.len(), thread_count) as u32
