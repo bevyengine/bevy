@@ -225,7 +225,10 @@ fn clamped_pointer_offset(start: Vec2, distance: Vec2, bounds: Vec2) -> Vec2 {
 }
 
 /// Makes a [`Dialog`] resizable from handles on its edges and corners, down to
-/// [`min_size`](Self::min_size). Left and top handles move it by its `UiTransform` translation.
+/// [`min_size`](Self::min_size).
+///
+/// The dialog is expected to be placed by `left` and `top` with a px `UiTransform` translation,
+/// which the left and top handles shift; they do nothing when the translation is not px.
 #[derive(Component, Debug, Reflect, Clone, Copy, PartialEq)]
 #[reflect(Component)]
 pub struct DialogResize {
@@ -464,17 +467,19 @@ fn dialog_resize(
     let (min_y, max_y) = length_bounds(resize.min_size.y, node.min_height, node.max_height);
     let (width, shift_x) = resized(sx, state.start_size.x, delta.x, min_x, max_x);
     let (height, shift_y) = resized(sy, state.start_size.y, delta.y, min_y, max_y);
+    if sx < 0 || sy < 0 {
+        let Ok(translation) = state.start_translation.try_add(Val2::px(shift_x, shift_y)) else {
+            return;
+        };
+        if transform.translation != translation {
+            transform.translation = translation;
+        }
+    }
     if sx != 0 && node.width != px(width) {
         node.width = px(width);
     }
     if sy != 0 && node.height != px(height) {
         node.height = px(height);
-    }
-    if (sx < 0 || sy < 0)
-        && let Ok(translation) = state.start_translation.try_add(Val2::px(shift_x, shift_y))
-        && transform.translation != translation
-    {
-        transform.translation = translation;
     }
 }
 
@@ -1129,5 +1134,42 @@ mod tests {
             &[Vec2::new(5., 0.), Vec2::new(5., -1.)],
         );
         assert_rect(rect(&f), Vec2::new(START.x + 5., top), DIALOG);
+    }
+
+    #[test]
+    fn left_and_top_handles_do_nothing_when_the_translation_is_not_px() {
+        for edge in [
+            DialogEdge::Left,
+            DialogEdge::Top,
+            DialogEdge::TopLeft,
+            DialogEdge::TopRight,
+        ] {
+            let mut f = fixture();
+            let dialog = f.dialog;
+            f.app
+                .world_mut()
+                .entity_mut(dialog)
+                .insert(UiTransform::from_translation(Val2::new(
+                    Val::Vw(2.),
+                    Val::Vw(2.),
+                )));
+            f.app.update();
+            let before = rect(&f);
+            let after = resize(&mut f, edge, Vec2::new(-20., -20.));
+            assert_rect(after, before.min, before.size());
+        }
+        let mut f = fixture();
+        let dialog = f.dialog;
+        f.app
+            .world_mut()
+            .entity_mut(dialog)
+            .insert(UiTransform::from_translation(Val2::new(
+                Val::Vw(2.),
+                Val::Vw(2.),
+            )));
+        f.app.update();
+        let before = rect(&f);
+        let after = resize(&mut f, DialogEdge::Right, Vec2::new(30., 0.));
+        assert_rect(after, before.min, before.size() + Vec2::new(30., 0.));
     }
 }
