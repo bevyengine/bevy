@@ -210,6 +210,35 @@ fn struct_fields_are_grouped_in_a_collapsible_block() {
 }
 
 #[test]
+fn clicking_a_struct_block_header_or_toggle_collapses_and_expands_it() {
+    let mut app = test_app();
+    inspect(&mut app, Subject::default());
+
+    let block = widget_at(&app, "nested").unwrap();
+    let world = app.world();
+    let body = descendant_with::<InspectorFieldGroupBody>(world, block).unwrap();
+    let label = descendant_with::<Text>(world, block).unwrap();
+
+    click(&mut app, label);
+    assert_eq!(
+        app.world().get::<Node>(body).unwrap().display,
+        Display::None
+    );
+    click(&mut app, label);
+    assert_eq!(
+        app.world().get::<Node>(body).unwrap().display,
+        Display::Flex
+    );
+
+    let toggle = descendant_with::<InspectorFieldGroupToggle>(app.world(), block).unwrap();
+    click(&mut app, toggle);
+    assert_eq!(
+        app.world().get::<Node>(body).unwrap().display,
+        Display::None
+    );
+}
+
+#[test]
 fn clicking_a_segment_of_a_small_unit_enum_writes_the_variant() {
     let (mut app, subject) = widget_app();
     let segments = field_widget(&mut app, "mode");

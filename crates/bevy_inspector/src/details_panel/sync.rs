@@ -33,6 +33,7 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_input_focus::InputFocus;
+use bevy_picking::cursor::EntityCursor;
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::PartialReflect;
 use bevy_scene::{bsn, on, Scene};
@@ -41,13 +42,14 @@ use bevy_ui::{
     px, widget::Text, AlignItems, BoxShadow, Checked, Display, FlexDirection, JustifyContent, Node,
     Overflow, UiRect,
 };
+use bevy_window::SystemCursorIcon;
 
 use super::{
     annotations::FieldAnnotations,
     edit::same_value,
     entity_section::prepend_entity_section,
     inspector_details_toggled,
-    rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields},
+    rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields, toggle_on_header_click},
     ticks::{
         changed_paths, rows_of, show_ticks, spawn_ticks_row, written_by_app, UNWRITTEN_BAR,
         WRITE_BAR_WIDTH,
@@ -526,6 +528,8 @@ fn component_group(name: String, memory: String) -> impl Scene {
             }
             ThemeBackgroundColor(tokens::SUBPANE_HEADER_BG)
             ThemeBorderColor(UNWRITTEN_BAR)
+            EntityCursor::System(SystemCursorIcon::Pointer)
+            on(toggle_on_header_click)
             InheritableThemeTextColor(tokens::LISTROW_TEXT)
             InheritableFont {
                 font: FontSourceTemplate::Families(fonts::SANS),

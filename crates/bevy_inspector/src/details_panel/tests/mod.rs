@@ -651,6 +651,35 @@ enum Level {
 #[reflect(Component)]
 struct Lookup(HashMap<String, f32>);
 
+fn click(app: &mut App, target: Entity) {
+    use bevy_camera::NormalizedRenderTarget;
+    use bevy_picking::{
+        backend::HitData,
+        events::{Pointer, PointerClick},
+        pointer::{Location, PointerButton, PointerId},
+    };
+
+    if !app.is_plugin_added::<bevy_ui_widgets::CheckboxPlugin>() {
+        app.add_plugins(bevy_ui_widgets::CheckboxPlugin);
+    }
+    let location = Location {
+        target: NormalizedRenderTarget::None {
+            width: 1,
+            height: 1,
+        },
+        position: bevy_math::Vec2::ZERO,
+    };
+    app.world_mut().trigger(PointerClick {
+        entity: target,
+        pointer: Pointer::new(PointerId::Mouse, location),
+        button: PointerButton::Primary,
+        hit: HitData::new(target, 0.0, None, None),
+        duration: Duration::from_millis(10),
+        count: 1,
+    });
+    app.update();
+}
+
 fn trigger_change<T: Send + Sync + 'static>(app: &mut App, source: Entity, value: T) {
     app.world_mut().trigger(ValueChange {
         source,

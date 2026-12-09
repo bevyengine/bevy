@@ -13,6 +13,7 @@ use bevy_ecs::{
     event::EntityEvent,
     hierarchy::{ChildOf, Children},
     observer::On,
+    query::With,
     system::{Commands, Query, ResMut},
     world::World,
 };
@@ -32,13 +33,15 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_log::warn;
+use bevy_picking::{cursor::EntityCursor, events::PointerClick, pointer::PointerButton};
 use bevy_scene::{bsn, on, Scene, WorldSceneExt};
 use bevy_text::{EditableText, FontSource, FontWeight, LineBreak, TextEdit, TextLayout};
 use bevy_ui::{
     percent, px, widget::Text, AlignItems, Checked, Display, FlexDirection, Node, Overflow, UiRect,
     Val,
 };
-use bevy_ui_widgets::{Activate, ValueChange};
+use bevy_ui_widgets::{Activate, ToggleChecked, ValueChange};
+use bevy_window::SystemCursorIcon;
 
 use super::{
     edit::{
@@ -244,8 +247,10 @@ fn spawn_field_group(
                 min_width: px(0),
                 ..Default::default()
             },
+            EntityCursor::System(SystemCursorIcon::Pointer),
             ChildOf(block),
         ))
+        .observe(toggle_on_header_click)
         .id();
     let toggle = spawn_child_scene(
         world,
@@ -277,6 +282,27 @@ fn spawn_field_group(
         .entity_mut(toggle)
         .insert(InspectorFieldGroupToggle(body));
     Some((block, body))
+}
+
+/// Observer that flips the disclosure toggle inside a header when the rest of the header is
+/// clicked.
+pub(super) fn toggle_on_header_click(
+    mut click: On<PointerClick>,
+    children: Query<&Children>,
+    toggles: Query<(), With<FeathersDisclosureToggle>>,
+    mut commands: Commands,
+) {
+    if click.button != PointerButton::Primary {
+        return;
+    }
+    let Some(toggle) = children
+        .iter_descendants(click.entity)
+        .find(|entity| toggles.contains(*entity))
+    else {
+        return;
+    };
+    click.propagate(false);
+    commands.trigger(ToggleChecked { entity: toggle });
 }
 
 /// Observer that shows or hides the fields of a struct block when its toggle changes.

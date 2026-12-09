@@ -94,6 +94,47 @@ fn rebuilds_on_selection_and_updates_values_in_place() {
 }
 
 #[test]
+fn clicking_a_component_header_collapses_and_expands_its_group() {
+    let mut app = test_app();
+    inspect(&mut app, Subject::default());
+    let subject = Subject::type_path();
+    let name = |app: &App| {
+        let group = app
+            .world()
+            .resource::<DetailsIndex>()
+            .group(subject)
+            .unwrap();
+        descendant_with::<super::super::sync::InspectorDetailsName>(app.world(), group).unwrap()
+    };
+
+    let label = name(&app);
+    click(&mut app, label);
+    refresh(&mut app);
+    assert!(app
+        .world()
+        .resource::<DetailsCollapsed>()
+        .is_collapsed(&subject.into()));
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(subject, "scale")
+        .is_none());
+
+    let label = name(&app);
+    click(&mut app, label);
+    refresh(&mut app);
+    assert!(!app
+        .world()
+        .resource::<DetailsCollapsed>()
+        .is_collapsed(&subject.into()));
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(subject, "scale")
+        .is_some());
+}
+
+#[test]
 fn groups_start_collapsed_when_configured_and_expand_when_toggled() {
     let mut app = test_app();
     app.world_mut()
