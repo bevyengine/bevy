@@ -2080,7 +2080,7 @@ fn fit_number_text(full: &str, mut fits: impl FnMut(&str) -> bool) -> String {
     let (number, suffix) = split_leading_number(full);
     let mut shortest: Option<String> = None;
     for rounded in rounded_numbers(number) {
-        let text = format!("{rounded}{suffix}");
+        let text = format!("{}{suffix}", trim_fraction_zeros(&rounded));
         if fits(&text) {
             return text;
         }
@@ -2123,6 +2123,18 @@ fn split_leading_number(text: &str) -> (&str, &str) {
         }
     }
     text.split_at(end)
+}
+
+fn trim_fraction_zeros(number: &str) -> String {
+    let (mantissa, exponent) = match number.find(['e', 'E']) {
+        Some(at) => number.split_at(at),
+        None => (number, ""),
+    };
+    if !mantissa.contains('.') {
+        return number.to_string();
+    }
+    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+    format!("{mantissa}{exponent}")
 }
 
 fn rounded_numbers(number: &str) -> Vec<String> {
@@ -3298,7 +3310,7 @@ mod tests {
         assert_eq!(fit_chars("123456.78", 8), "123456.8");
         assert_eq!(fit_chars("123456.78", 6), "123457");
         assert_eq!(fit_chars("123456.78", 5), "1.2e5");
-        assert_eq!(fit_chars("9.9999999", 4), "10.0");
+        assert_eq!(fit_chars("9.9999999", 4), "10");
         assert_eq!(fit_chars("0.000012345678", 7), "1.23e-5");
     }
 
@@ -3308,6 +3320,29 @@ mod tests {
         assert_eq!(fit_chars("123.456789°", 6), "123.5°");
         assert_eq!(fit_chars("-2.6e20m", 6), "-3e20m");
         assert_eq!(fit_chars("12345.678%", 7), "12346%");
+    }
+
+    #[test]
+    fn shortened_fraction_drops_trailing_zeros() {
+        assert_eq!(fit_chars("0.40000001", 8), "0.4");
+        assert_eq!(fit_chars("0.40000001", 4), "0.4");
+        assert_eq!(fit_chars("1.5000001", 6), "1.5");
+        assert_eq!(fit_chars("12.0000001m", 7), "12m");
+    }
+
+    #[test]
+    fn shortened_exponent_drops_trailing_zeros_in_the_mantissa() {
+        assert_eq!(fit_chars("120000000000001", 8), "1.2e14");
+        assert_eq!(fit_chars("100000000000001", 8), "1e14");
+        assert_eq!(fit_chars("1.2000001e20m", 7), "1.2e20m");
+    }
+
+    #[test]
+    fn shortened_integer_keeps_its_zeros() {
+        assert_eq!(fit_chars("1000000", 7), "1000000");
+        assert_eq!(fit_chars("1000007", 7), "1000007");
+        assert_eq!(fit_chars("123456.78", 6), "123457");
+        assert_eq!(fit_chars("100.4", 3), "100");
     }
 
     #[test]
