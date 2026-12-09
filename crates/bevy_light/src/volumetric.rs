@@ -151,6 +151,11 @@ pub struct FogVolume {
     /// `density_factor`, `absorption` and `scattering`. Values in between
     /// attenuate less.
     ///
+    /// The light that crosses `d` meters of this volume's fog is multiplied by
+    /// `exp(-surface_shadows * density_factor * (absorption + scattering) * d)`.
+    /// With the default `density_factor`, `absorption` and `scattering`, a
+    /// `surface_shadows` of 1.0 leaves 55% of the light after 10 meters of fog.
+    ///
     /// Fog volumes with a [`density_texture`](Self::density_texture) are not
     /// taken into account.
     ///
