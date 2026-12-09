@@ -32,7 +32,7 @@ impl Plugin for CiTestingPlugin {
     fn build(&self, app: &mut App) {
         let config = if !app.world().is_resource_added::<CiTestingConfig>() {
             // Load configuration from file if not already setup
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(target_family = "wasm"))]
             let config: CiTestingConfig = {
                 let filename = std::env::var("CI_TESTING_CONFIG")
                     .unwrap_or_else(|_| "ci_testing_config.ron".to_string());
@@ -44,7 +44,7 @@ impl Plugin for CiTestingPlugin {
                     .unwrap_or_default()
             };
 
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(target_family = "wasm")]
             let config: CiTestingConfig = {
                 let config = include_str!("../../../../ci_testing_config.ron");
                 ron::from_str(config).expect("error deserializing CI testing configuration file")
@@ -89,7 +89,7 @@ impl Plugin for CiTestingPlugin {
                     .ambiguous_with_all(),
             );
 
-        // The offending system does not exist in the wasm32 target.
+        // The offending system does not exist in the Wasm target.
         // As a result, we must conditionally order the two systems using a system set.
         #[cfg(any(unix, windows))]
         app.configure_sets(

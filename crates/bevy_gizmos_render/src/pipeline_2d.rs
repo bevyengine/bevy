@@ -109,7 +109,7 @@ impl SpecializedRenderPipeline for LineGizmoPipeline {
         let format = key.mesh_key.target_format();
 
         let shader_defs = vec![
-            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+            #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
             "SIXTEEN_BYTE_ALIGNMENT".into(),
         ];
 
@@ -191,7 +191,7 @@ impl SpecializedRenderPipeline for LineJointGizmoPipeline {
         let format = key.mesh_key.target_format();
 
         let shader_defs = vec![
-            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+            #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
             "SIXTEEN_BYTE_ALIGNMENT".into(),
         ];
 
