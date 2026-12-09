@@ -69,6 +69,7 @@ impl PluginGroup for ControlsPlugin {
             .add(ColorSwatchGridPlugin)
             .add(ColorWheelPlugin)
             .add(DisclosureTogglePlugin)
+            .add(FeathersDialogPlugin)
             .add(FeathersDockPlugin)
             .add(ListViewPlugin)
             .add(MenuPlugin)
