@@ -4,7 +4,7 @@ use crate::{
     CalcContext, CalcId, ComputedStackIndex, ContentSize, CornerRadius, UiRect, Val, ValContext,
 };
 use bevy_camera::{visibility::Visibility, Camera, RenderTarget};
-use bevy_color::{Alpha, Color};
+use bevy_color::{Alpha, Color, LinearRgba};
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{prelude::*, system::SystemParam};
 use bevy_math::{Affine2, BVec2, Rect, UVec2, Vec2};
@@ -2694,6 +2694,17 @@ impl BorderColor {
 impl Default for BorderColor {
     fn default() -> Self {
         Self::DEFAULT
+    }
+}
+
+impl From<BorderColor> for [LinearRgba; 4] {
+    fn from(value: BorderColor) -> Self {
+        [
+            value.left.to_linear(),
+            value.top.to_linear(),
+            value.right.to_linear(),
+            value.bottom.to_linear(),
+        ]
     }
 }
 
