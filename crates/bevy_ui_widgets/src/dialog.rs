@@ -266,8 +266,7 @@ pub enum DialogEdge {
 }
 
 impl DialogEdge {
-    /// Every edge and corner.
-    pub const ALL: [DialogEdge; 8] = [
+    const ALL: [DialogEdge; 8] = [
         DialogEdge::Top,
         DialogEdge::Bottom,
         DialogEdge::Left,
@@ -278,9 +277,7 @@ impl DialogEdge {
         DialogEdge::BottomRight,
     ];
 
-    /// The horizontal and vertical side the edge moves: -1 for left or top, 1 for right or
-    /// bottom, and 0 for none.
-    pub fn sides(self) -> (i8, i8) {
+    fn sides(self) -> (i8, i8) {
         match self {
             DialogEdge::Top => (0, -1),
             DialogEdge::Bottom => (0, 1),
