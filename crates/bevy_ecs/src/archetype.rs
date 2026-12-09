@@ -846,6 +846,11 @@ impl Archetypes {
         self.archetypes.len()
     }
 
+    /// Returns the number of spawned entities, in time linear in the number of [`Archetype`]s.
+    pub fn entity_count(&self) -> u32 {
+        self.iter().map(Archetype::len).sum()
+    }
+
     /// Fetches an immutable reference to the archetype without any components.
     ///
     /// Shorthand for `archetypes.get(ArchetypeId::EMPTY).unwrap()`
