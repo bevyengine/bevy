@@ -29,7 +29,7 @@ use bevy_render::{
     render_resource::{binding_types::*, *},
     renderer::{RenderContext, RenderDevice, ViewQuery},
     texture::{CachedTexture, GpuImage},
-    view::{ViewUniform, ViewUniformOffset, ViewUniforms},
+    view::{ExtractedView, ViewUniform, ViewUniformOffset, ViewUniforms},
     RenderApp,
 };
 use bevy_utils::default;
@@ -143,7 +143,7 @@ pub(super) fn prepare_atmosphere_probe_bind_groups(
 }
 
 pub(super) fn prepare_probe_textures(
-    view_textures: Query<&AtmosphereTextures, With<ExtractedAtmosphere>>,
+    view_textures: Query<&AtmosphereTextures, (With<ExtractedAtmosphere>, With<ExtractedView>)>,
     probes: Query<(Entity, &AtmosphereEnvironmentMap), Without<AtmosphereProbeTextures>>,
     gpu_images: Res<RenderAssets<GpuImage>>,
     mut commands: Commands,
@@ -346,4 +346,90 @@ pub fn atmosphere_environment(
     }
 
     time_span.end(ctx.command_encoder());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resources::prepare_atmosphere_textures;
+    use bevy_asset::AssetId;
+    use bevy_ecs::{system::RunSystemOnce, world::World};
+    use bevy_math::{Mat4, Vec3};
+    use bevy_platform::future::block_on;
+    use bevy_render::texture::TextureCache;
+
+    #[test]
+    fn probe_ignores_inactive_cameras() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions {
+                    enable: true,
+                    ..default()
+                },
+                ..default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = block_on(instance.request_adapter(&default())).unwrap();
+        let (device, _) = block_on(adapter.request_device(&default())).unwrap();
+        let device = RenderDevice::from(device);
+
+        let texture_descriptor = TextureDescriptor {
+            label: None,
+            size: Extent3d {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 6,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        };
+        let texture = device.create_texture(&texture_descriptor);
+        let environment_map = Handle::<Image>::default();
+        let mut gpu_images = RenderAssets::<GpuImage>::default();
+        gpu_images.insert(
+            &environment_map,
+            GpuImage {
+                texture_view: texture.create_view(&default()),
+                texture,
+                sampler: device.create_sampler(&default()),
+                texture_descriptor,
+                texture_view_descriptor: None,
+                had_data: false,
+            },
+        );
+
+        let mut world = World::new();
+        world.insert_resource(device);
+        world.insert_resource(gpu_images);
+        world.init_resource::<TextureCache>();
+
+        // An inactive camera with an atmosphere: no `ExtractedView`, so its LUTs are never rendered.
+        world.spawn((
+            ExtractedAtmosphere {
+                inner_radius: 1.0,
+                outer_radius: 2.0,
+                ground_albedo: Vec3::ZERO,
+                medium: AssetId::default(),
+                world_to_atmosphere: Mat4::IDENTITY,
+            },
+            GpuAtmosphereSettings::default(),
+        ));
+        let probe = world
+            .spawn(AtmosphereEnvironmentMap {
+                environment_map,
+                size: UVec2::splat(8),
+            })
+            .id();
+
+        world.run_system_once(prepare_atmosphere_textures).unwrap();
+        world.run_system_once(prepare_probe_textures).unwrap();
+
+        assert!(world.get::<AtmosphereProbeTextures>(probe).is_none());
+    }
 }
