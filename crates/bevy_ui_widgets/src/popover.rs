@@ -612,6 +612,7 @@ mod tests {
     use bevy_asset::{AssetApp, AssetPlugin};
     use bevy_image::{Image, TextureAtlasLayout};
     use bevy_math::UVec2;
+    use bevy_picking::{InteractionPlugin, PickingPlugin};
     use bevy_reflect::structs::GetField;
     use bevy_text::TextPlugin;
     use bevy_time::{Real, Time};
@@ -1330,6 +1331,8 @@ mod tests {
             TaskPoolPlugin::default(),
             AssetPlugin::default(),
             TextPlugin,
+            PickingPlugin,
+            InteractionPlugin,
             UiPlugin,
             PopoverPlugin,
         ));
