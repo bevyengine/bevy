@@ -419,23 +419,33 @@ impl DetailsIndex {
 }
 
 /// Which components have their field lists collapsed.
-#[derive(Resource, Clone, Debug, Default, Reflect)]
+#[derive(Resource, Clone, Debug, Reflect)]
 #[reflect(Resource, Debug, Default)]
 pub struct DetailsCollapsed {
     /// Whether a component starts collapsed. The entity section always starts collapsed.
     pub by_default: bool,
-    /// The components toggled away from the state they start in.
-    pub toggled: HashSet<ComponentKey>,
+    /// Components with more field rows than this start collapsed.
+    pub row_limit: usize,
+    /// The collapsed state chosen for each component, which takes precedence over the defaults.
+    pub chosen: HashMap<ComponentKey, bool>,
+}
+
+impl Default for DetailsCollapsed {
+    fn default() -> Self {
+        Self {
+            by_default: false,
+            row_limit: 20,
+            chosen: HashMap::default(),
+        }
+    }
 }
 
 impl DetailsCollapsed {
-    /// Returns `true` if the field list of the component is collapsed.
-    pub fn is_collapsed(&self, key: &ComponentKey) -> bool {
-        self.starts_collapsed(key) != self.toggled.contains(key)
-    }
-
-    fn starts_collapsed(&self, key: &ComponentKey) -> bool {
-        self.by_default || entity_section::is_entity_section(key)
+    /// Returns `true` if the field list of the component, which has `rows` field rows, is collapsed.
+    pub fn is_collapsed(&self, key: &ComponentKey, rows: usize) -> bool {
+        self.chosen.get(key).copied().unwrap_or_else(|| {
+            self.by_default || rows > self.row_limit || entity_section::is_entity_section(key)
+        })
     }
 }
 
@@ -528,10 +538,6 @@ pub fn inspector_details_toggled(
     let Ok(component) = toggles.get(change.source) else {
         return;
     };
-    if change.value == collapsed.starts_collapsed(&component.0) {
-        collapsed.toggled.insert(component.0.clone());
-    } else {
-        collapsed.toggled.remove(&component.0);
-    }
+    collapsed.chosen.insert(component.0.clone(), !change.value);
     sync.set_dirty();
 }

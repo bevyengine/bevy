@@ -308,14 +308,17 @@ fn sync_groups(
     written: &HashSet<ComponentKey>,
 ) {
     let collapsed = world.resource::<DetailsCollapsed>().clone();
-    let present: HashSet<&ComponentKey> =
-        components.iter().map(|component| &component.key).collect();
+    let rows: HashMap<&ComponentKey, usize> = components
+        .iter()
+        .map(|component| (&component.key, component.fields.len()))
+        .collect();
     let stale: Vec<ComponentKey> = world
         .resource::<DetailsIndex>()
         .groups
         .iter()
         .filter(|(key, group)| {
-            !present.contains(key) || group.expanded == collapsed.is_collapsed(key)
+            rows.get(key)
+                .is_none_or(|&rows| group.expanded == collapsed.is_collapsed(key, rows))
         })
         .map(|(key, _)| key.clone())
         .collect();
@@ -340,7 +343,7 @@ fn sync_groups(
                     false => Vec::new(),
                 };
                 despawn_group(world, &component.key);
-                let expanded = !collapsed.is_collapsed(&component.key);
+                let expanded = !collapsed.is_collapsed(&component.key, component.fields.len());
                 spawn_group(world, body, component, expanded);
                 reordered = true;
                 rows_of(world, &component.key, &paths)

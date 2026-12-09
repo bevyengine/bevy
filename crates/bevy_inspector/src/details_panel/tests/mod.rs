@@ -204,6 +204,10 @@ fn edit_kinds(app: &mut App, entity: Entity, path: &str, value: FieldValue) {
 fn kinds_app() -> (App, Entity) {
     let mut app = test_app();
     app.register_type::<Kinds>();
+    app.world_mut()
+        .resource_mut::<DetailsCollapsed>()
+        .chosen
+        .insert(Kinds::type_path().into(), false);
     let entity = app.world_mut().spawn(Kinds::default()).id();
     (app, entity)
 }
