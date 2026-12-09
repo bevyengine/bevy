@@ -57,7 +57,7 @@ use bevy_ui_widgets::{
 use bevy_window::SystemCursorIcon;
 
 use crate::{
-    details_panel::{details_body, DetailsCollapsed},
+    details_panel::{details_body, CollapseState, DetailsCollapsed},
     entity_tree::{entity_tree_body, InspectorUi},
     resource_list::resource_list_body,
     time_controls::{time_control_keys, time_controls, TimeControlKeys},
@@ -118,7 +118,7 @@ impl Plugin for InspectorOverlayPlugin {
             );
         app.world_mut()
             .resource_mut::<DetailsCollapsed>()
-            .by_default = true;
+            .by_default = CollapseState::Collapsed;
     }
 }
 

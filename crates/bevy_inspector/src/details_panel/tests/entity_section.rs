@@ -6,7 +6,7 @@ fn expand_section(app: &mut App) {
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
         .chosen
-        .insert(SECTION_KEY.into(), false);
+        .insert(SECTION_KEY.into(), CollapseState::Expanded);
 }
 
 fn section_value(app: &App, path: &str) -> String {

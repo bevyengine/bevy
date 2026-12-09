@@ -55,9 +55,10 @@ use super::{
         WRITE_BAR_WIDTH,
     },
     walk::field_entries,
-    ComponentDetails, ComponentKey, DetailsCollapsed, DetailsColumnSplits, DetailsIndex,
-    DetailsPanelSync, EmptyState, FieldEntry, FieldValue, GroupWidget, InspectorDetailsBody,
-    InspectorDetailsComponent, InspectorDetailsFields, RowLayout, CARD_PADDING, CARD_RADIUS,
+    CollapseState, ComponentDetails, ComponentKey, DetailsCollapsed, DetailsColumnSplits,
+    DetailsIndex, DetailsPanelSync, EmptyState, FieldEntry, FieldValue, GroupWidget,
+    InspectorDetailsBody, InspectorDetailsComponent, InspectorDetailsFields, RowLayout,
+    CARD_PADDING, CARD_RADIUS,
 };
 use crate::{
     column_split::ColumnSplit, entity_tree::InspectorUi, InspectableEntity, InspectorSelection,
@@ -333,7 +334,7 @@ fn sync_groups(
         .iter()
         .filter(|(key, group)| {
             rows.get(key)
-                .is_none_or(|&rows| group.expanded == collapsed.is_collapsed(key, rows))
+                .is_none_or(|&rows| group.state != collapsed.state(key, rows))
         })
         .map(|(key, _)| key.clone())
         .collect();
@@ -359,8 +360,8 @@ fn sync_groups(
                 };
                 despawn_group(world, &component.key);
                 let rows = rows[&component.key];
-                let expanded = !collapsed.is_collapsed(&component.key, rows);
-                spawn_group(world, body, component, expanded, rows);
+                let state = collapsed.state(&component.key, rows);
+                spawn_group(world, body, component, state, rows);
                 reordered = true;
                 rows_of(world, &component.key, &paths)
             }
@@ -383,10 +384,11 @@ fn update_in_place(world: &mut World, component: &ComponentDetails) -> Option<Ve
     {
         let index = world.resource::<DetailsIndex>();
         let group = index.groups.get(&component.key)?;
-        if group.ticks.is_some() != (group.expanded && component.ticks.is_some()) {
+        let expanded = group.state.is_expanded();
+        if group.ticks.is_some() != (expanded && component.ticks.is_some()) {
             return None;
         }
-        if !group.expanded {
+        if !expanded {
             return Some(Vec::new());
         }
         if group.layout.len() != component.fields.len()
@@ -447,15 +449,16 @@ fn order_groups(world: &mut World, body: Entity, components: &[ComponentDetails]
     }
 }
 
-/// Spawns the group of `component` at the end of the panel body, with its field rows if
-/// `expanded` is set. `judged_rows` is the row count the row limit was checked against.
+/// Spawns the group of `component` at the end of the panel body, with its field rows if `state`
+/// is expanded. `judged_rows` is the row count the row limit was checked against.
 fn spawn_group(
     world: &mut World,
     body: Entity,
     component: &ComponentDetails,
-    expanded: bool,
+    state: CollapseState,
     judged_rows: usize,
 ) {
+    let expanded = state.is_expanded();
     let Some(group) = spawn_child_scene(
         world,
         body,
@@ -471,7 +474,7 @@ fn spawn_group(
         component.key.clone(),
         GroupWidget {
             entity: group,
-            expanded,
+            state,
             judged_rows,
             layout: component.fields.iter().map(RowLayout::new).collect(),
             header,

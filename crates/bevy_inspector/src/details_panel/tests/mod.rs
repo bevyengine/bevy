@@ -207,7 +207,7 @@ fn kinds_app() -> (App, Entity) {
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
         .chosen
-        .insert(Kinds::type_path().into(), false);
+        .insert(Kinds::type_path().into(), CollapseState::Expanded);
     let entity = app.world_mut().spawn(Kinds::default()).id();
     (app, entity)
 }

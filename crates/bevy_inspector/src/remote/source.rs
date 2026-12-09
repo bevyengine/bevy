@@ -961,7 +961,7 @@ fn apply_rows(
 pub(crate) mod tests {
     use super::*;
     use crate::{
-        details_panel::{ComponentKey, DetailsCollapsed, DetailsColumnSplits},
+        details_panel::{CollapseState, ComponentKey, DetailsCollapsed, DetailsColumnSplits},
         WorldKind::Main,
     };
     use bevy_dev_tools::inspection::label_resolution::LabelDefinitionPriority;
@@ -1526,7 +1526,7 @@ pub(crate) mod tests {
         world
             .resource_mut::<DetailsCollapsed>()
             .chosen
-            .insert(key.clone(), true);
+            .insert(key.clone(), CollapseState::Collapsed);
         world
             .resource_mut::<DetailsColumnSplits>()
             .0

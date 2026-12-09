@@ -221,7 +221,7 @@ fn a_collapsed_component_is_marked_while_written_and_shows_no_ticks() {
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
         .chosen
-        .insert(Subject::type_path().into(), true);
+        .insert(Subject::type_path().into(), CollapseState::Collapsed);
     let entity = inspect(&mut app, Subject::default());
 
     app.world_mut()
@@ -241,7 +241,7 @@ fn expanding_a_collapsed_component_shows_its_ticks() {
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
         .chosen
-        .insert(Subject::type_path().into(), true);
+        .insert(Subject::type_path().into(), CollapseState::Collapsed);
     let entity = inspect(&mut app, Subject::default());
     assert_eq!(ticks_shown(&app, Subject::type_path()), None);
 
@@ -496,7 +496,7 @@ fn the_entity_section_shows_how_long_ago_the_entity_was_spawned() {
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
         .chosen
-        .insert(SECTION_KEY.into(), false);
+        .insert(SECTION_KEY.into(), CollapseState::Expanded);
     app.update();
     let entity = inspect(&mut app, Subject::default());
 

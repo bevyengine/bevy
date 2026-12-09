@@ -110,10 +110,12 @@ fn clicking_a_component_header_collapses_and_expands_its_group() {
     let label = name(&app);
     click(&mut app, label);
     refresh(&mut app);
-    assert!(app
-        .world()
-        .resource::<DetailsCollapsed>()
-        .is_collapsed(&subject.into(), 0));
+    assert_eq!(
+        app.world()
+            .resource::<DetailsCollapsed>()
+            .state(&subject.into(), 0),
+        CollapseState::Collapsed
+    );
     assert!(app
         .world()
         .resource::<DetailsIndex>()
@@ -123,10 +125,12 @@ fn clicking_a_component_header_collapses_and_expands_its_group() {
     let label = name(&app);
     click(&mut app, label);
     refresh(&mut app);
-    assert!(!app
-        .world()
-        .resource::<DetailsCollapsed>()
-        .is_collapsed(&subject.into(), 0));
+    assert_eq!(
+        app.world()
+            .resource::<DetailsCollapsed>()
+            .state(&subject.into(), 0),
+        CollapseState::Expanded
+    );
     assert!(app
         .world()
         .resource::<DetailsIndex>()
@@ -139,7 +143,7 @@ fn groups_start_collapsed_when_configured_and_expand_when_toggled() {
     let mut app = test_app();
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
-        .by_default = true;
+        .by_default = CollapseState::Collapsed;
     inspect(&mut app, Subject::default());
     let subject = Subject::type_path();
     let index = app.world().resource::<DetailsIndex>();
@@ -201,7 +205,7 @@ fn keeps_each_group_column_split_across_respawns() {
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
         .chosen
-        .insert(subject.into(), true);
+        .insert(subject.into(), CollapseState::Collapsed);
     refresh(&mut app);
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
@@ -233,7 +237,7 @@ fn keeps_collapsed_and_column_split_state_across_selections() {
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
         .chosen
-        .insert(subject.into(), true);
+        .insert(subject.into(), CollapseState::Collapsed);
     refresh(&mut app);
 
     let other = app
@@ -429,7 +433,7 @@ fn separates_components_sharing_a_short_name() {
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
         .chosen
-        .insert(first.into(), true);
+        .insert(first.into(), CollapseState::Collapsed);
     refresh(&mut app);
 
     let index = app.world().resource::<DetailsIndex>();
@@ -908,7 +912,7 @@ fn select_new<B: bevy_ecs::bundle::Bundle>(app: &mut App, bundle: B) -> Entity {
     entity
 }
 
-fn toggle_group(app: &mut App, component: &str, expanded: bool) {
+fn toggle_group(app: &mut App, component: &str, state: CollapseState) {
     let toggle = app
         .world_mut()
         .spawn(InspectorDetailsComponent(component.into()))
@@ -916,7 +920,7 @@ fn toggle_group(app: &mut App, component: &str, expanded: bool) {
         .id();
     app.world_mut().trigger(ValueChange {
         source: toggle,
-        value: expanded,
+        value: state.is_expanded(),
         is_final: true,
     });
     app.world_mut().flush();
@@ -962,7 +966,7 @@ fn an_expanded_large_component_stays_expanded_across_selections() {
     inspect(&mut app, listing(15));
     let listing_path = Listing::type_path();
 
-    toggle_group(&mut app, listing_path, true);
+    toggle_group(&mut app, listing_path, CollapseState::Expanded);
     assert!(app
         .world()
         .resource::<DetailsIndex>()
@@ -989,7 +993,7 @@ fn a_chosen_collapsed_state_holds_whatever_the_row_count() {
         .widget(listing_path, "first")
         .is_some());
 
-    toggle_group(&mut app, listing_path, false);
+    toggle_group(&mut app, listing_path, CollapseState::Collapsed);
     select_new(&mut app, listing(15));
     assert!(app
         .world()
@@ -997,7 +1001,7 @@ fn a_chosen_collapsed_state_holds_whatever_the_row_count() {
         .widget(listing_path, "first")
         .is_none());
 
-    toggle_group(&mut app, listing_path, true);
+    toggle_group(&mut app, listing_path, CollapseState::Expanded);
     select_new(&mut app, listing(1));
     assert!(app
         .world()

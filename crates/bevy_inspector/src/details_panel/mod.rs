@@ -321,7 +321,7 @@ pub(crate) struct ComponentDetails {
 #[derive(Debug, Clone)]
 struct GroupWidget {
     entity: Entity,
-    expanded: bool,
+    state: CollapseState,
     judged_rows: usize,
     layout: Vec<RowLayout>,
     header: Option<Entity>,
@@ -420,22 +420,40 @@ impl DetailsIndex {
     }
 }
 
+/// Whether the field list of a component in the details panel is hidden or shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Clone, Debug, Default, PartialEq, Hash)]
+pub enum CollapseState {
+    /// Only the header of the component is shown.
+    Collapsed,
+    /// The header and the field rows of the component are shown.
+    #[default]
+    Expanded,
+}
+
+impl CollapseState {
+    /// Returns `true` for [`CollapseState::Expanded`].
+    pub fn is_expanded(self) -> bool {
+        self == CollapseState::Expanded
+    }
+}
+
 /// Which components have their field lists collapsed.
 #[derive(Resource, Clone, Debug, Reflect)]
 #[reflect(Resource, Debug, Default)]
 pub struct DetailsCollapsed {
-    /// Whether a component starts collapsed. The entity section always starts collapsed.
-    pub by_default: bool,
+    /// The state a component starts in. The entity section always starts collapsed.
+    pub by_default: CollapseState,
     /// Components with more field rows than this start collapsed.
     pub row_limit: usize,
-    /// The collapsed state chosen for each component, which takes precedence over the defaults.
-    pub chosen: HashMap<ComponentKey, bool>,
+    /// The state chosen for each component, which takes precedence over the defaults.
+    pub chosen: HashMap<ComponentKey, CollapseState>,
 }
 
 impl Default for DetailsCollapsed {
     fn default() -> Self {
         Self {
-            by_default: false,
+            by_default: CollapseState::Expanded,
             row_limit: 20,
             chosen: HashMap::default(),
         }
@@ -443,10 +461,17 @@ impl Default for DetailsCollapsed {
 }
 
 impl DetailsCollapsed {
-    /// Returns `true` if the field list of the component, which has `rows` field rows, is collapsed.
-    pub fn is_collapsed(&self, key: &ComponentKey, rows: usize) -> bool {
+    /// The state of the field list of the component, which has `rows` field rows.
+    pub fn state(&self, key: &ComponentKey, rows: usize) -> CollapseState {
         self.chosen.get(key).copied().unwrap_or_else(|| {
-            self.by_default || rows > self.row_limit || entity_section::is_entity_section(key)
+            if self.by_default == CollapseState::Collapsed
+                || rows > self.row_limit
+                || entity_section::is_entity_section(key)
+            {
+                CollapseState::Collapsed
+            } else {
+                CollapseState::Expanded
+            }
         })
     }
 }
@@ -540,6 +565,10 @@ pub fn inspector_details_toggled(
     let Ok(component) = toggles.get(change.source) else {
         return;
     };
-    collapsed.chosen.insert(component.0.clone(), !change.value);
+    let state = match change.value {
+        true => CollapseState::Expanded,
+        false => CollapseState::Collapsed,
+    };
+    collapsed.chosen.insert(component.0.clone(), state);
     sync.set_dirty();
 }
