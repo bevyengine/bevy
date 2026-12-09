@@ -60,6 +60,10 @@ use crate::{
     details_panel::{details_body, CollapseState, DetailsCollapsed},
     entity_tree::{entity_tree_body, InspectorUi},
     resource_list::resource_list_body,
+    settings::{
+        activate_panels, record_active_panels, record_settings, record_toolbar_offset,
+        restore_toolbar_offset, InspectorSettings, RecordSettings,
+    },
     time_controls::{time_control_keys, time_controls, TimeControlKeys},
     InspectorMode, InspectorPlugin,
 };
@@ -115,6 +119,16 @@ impl Plugin for InspectorOverlayPlugin {
             .add_systems(
                 PostUpdate,
                 (build_overlay_panels, see_through_empty_groups).in_set(DockSystems::Panels),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    restore_toolbar_offset,
+                    (record_toolbar_offset, record_active_panels),
+                )
+                    .chain()
+                    .in_set(RecordSettings)
+                    .before(record_settings),
             );
         app.world_mut()
             .resource_mut::<DetailsCollapsed>()
@@ -133,6 +147,14 @@ pub struct InspectorOverlay;
 
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct OverlayDock;
+
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(crate) struct OverlayToolbar;
+
+/// Where the overlay toolbar starts, as a percentage of the overlay width from its left edge.
+pub(crate) const TOOLBAR_LEFT_PERCENT: f32 = 20.0;
+/// Where the overlay toolbar starts, in logical pixels from the top of the overlay.
+pub(crate) const TOOLBAR_TOP: f32 = 8.0;
 
 /// Where a panel goes in the overlay dock, at an edge of the dock or relative to the panel
 /// registered under another key.
@@ -756,8 +778,10 @@ fn overlay_scene() -> impl Scene {
             OverlayDock
             FeathersDock
             template(|context| {
-                let (tree, edge_panels) =
-                    overlay_dock_tree(context.entity.world().resource::<InspectorPanels>())?;
+                let world = context.entity.world();
+                let (mut tree, edge_panels) =
+                    overlay_dock_tree(world.resource::<InspectorPanels>())?;
+                activate_panels(&mut tree, &world.resource::<InspectorSettings>().active_panels);
                 context.entity.insert(edge_panels);
                 Ok(tree)
             })
@@ -777,11 +801,12 @@ fn overlay_scene() -> impl Scene {
 
 fn toolbar() -> impl Scene {
     bsn! {
+        OverlayToolbar
         Dialog
         Node {
             position_type: PositionType::Absolute,
-            left: percent(20),
-            top: px(8),
+            left: percent(TOOLBAR_LEFT_PERCENT),
+            top: px(TOOLBAR_TOP),
             max_width: percent(78),
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::Wrap,
@@ -849,10 +874,12 @@ mod tests {
         theme::UiTheme,
         FeathersSystems,
     };
-    use bevy_ui::UiSystems;
+    use bevy_math::Vec2;
+    use bevy_ui::{UiSystems, UiTransform, Val2};
     use bevy_ui_widgets::{
         DockChange, DockEdit, DockNodeId, DockPlugin, SelectedTreeItem, TabPlugin, ValueChange,
     };
+    use bevy_window::{PrimaryWindow, Window};
 
     const ENTITIES: &str = InspectorPanels::ENTITIES;
     const RESOURCES: &str = InspectorPanels::RESOURCES;
@@ -889,6 +916,16 @@ mod tests {
         app.add_systems(
             PostUpdate,
             (build_overlay_panels, see_through_empty_groups).in_set(DockSystems::Panels),
+        );
+        app.add_systems(
+            PostUpdate,
+            (
+                restore_toolbar_offset,
+                (record_toolbar_offset, record_active_panels),
+            )
+                .chain()
+                .in_set(RecordSettings)
+                .before(record_settings),
         );
         app.configure_sets(PostUpdate, (UiSystems::Prepare, UiSystems::Content).chain());
         app.configure_sets(PostUpdate, FeathersSystems.in_set(UiSystems::Content));
@@ -1578,7 +1615,7 @@ mod tests {
                         width: 1,
                         height: 1,
                     },
-                    position: bevy_math::Vec2::ZERO,
+                    position: Vec2::ZERO,
                 },
                 action,
             ));
@@ -2332,5 +2369,65 @@ mod tests {
         let row = single::<With<InspectorObserverRow>>(&mut app);
         let shown = app.world().get::<InspectorObserverRow>(row).unwrap();
         assert_eq!(shown.observer, observer);
+    }
+
+    fn toolbar_offset(app: &mut App) -> Val2 {
+        let toolbar = single::<With<OverlayToolbar>>(app);
+        app.world().get::<UiTransform>(toolbar).unwrap().translation
+    }
+
+    #[test]
+    fn the_toolbar_opens_at_its_saved_offset_and_records_where_it_is_dragged() {
+        let mut app = test_app();
+        app.world_mut()
+            .resource_mut::<InspectorSettings>()
+            .toolbar_offset = Vec2::new(30.0, 40.0);
+        press(&mut app);
+        assert_eq!(toolbar_offset(&mut app), Val2::px(30.0, 40.0));
+
+        let toolbar = single::<With<OverlayToolbar>>(&mut app);
+        app.world_mut()
+            .get_mut::<UiTransform>(toolbar)
+            .unwrap()
+            .translation = Val2::px(-5.0, 6.0);
+        app.update();
+        assert_eq!(
+            app.world().resource::<InspectorSettings>().toolbar_offset,
+            Vec2::new(-5.0, 6.0)
+        );
+    }
+
+    #[test]
+    fn a_saved_toolbar_offset_outside_the_window_is_pulled_back_in() {
+        let mut app = test_app();
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app.world_mut()
+            .resource_mut::<InspectorSettings>()
+            .toolbar_offset = Vec2::new(5000.0, -5000.0);
+        press(&mut app);
+
+        let size = Window::default().size();
+        let left = size.x * TOOLBAR_LEFT_PERCENT / 100.0;
+        assert_eq!(
+            toolbar_offset(&mut app),
+            Val2::px(size.x - left - 24.0, -TOOLBAR_TOP)
+        );
+    }
+
+    #[test]
+    fn the_dock_opens_with_the_saved_active_tabs_and_records_tab_changes() {
+        let mut app = test_app();
+        app.world_mut()
+            .resource_mut::<InspectorSettings>()
+            .active_panels = alloc::vec![RESOURCES.into(), "gone.panel".into()];
+        press(&mut app);
+        assert!(shows(&mut app, RESOURCES));
+        assert!(!shows(&mut app, ENTITIES));
+
+        activate(&mut app, ENTITIES);
+        let active = &app.world().resource::<InspectorSettings>().active_panels;
+        assert!(active.iter().any(|key| key == ENTITIES));
+        assert!(active.iter().any(|key| key == DETAILS));
+        assert!(!active.iter().any(|key| key == RESOURCES));
     }
 }
