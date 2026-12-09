@@ -23,20 +23,16 @@ fn subject() -> Subject {
 }
 
 #[test]
-fn copies_a_component_as_a_ron_map_from_its_type_path() {
+fn the_copy_text_is_the_component_type_path() {
     let mut app = test_app();
     inspect(&mut app, subject());
 
     let text = component_text(app.world(), &Subject::type_path().into()).unwrap();
-    let expected = format!(
-        "{{\n    \"{}\": (\n        enabled: true,\n        scale: 1.5,\n        name: \"hero\",\n        nested: (\n            depth: 2,\n        ),\n        values: [\n            1,\n            2,\n        ],\n        mode: Running,\n    ),\n}}",
-        Subject::type_path()
-    );
-    assert_eq!(text, expected);
+    assert_eq!(text, Subject::type_path());
 }
 
 #[test]
-fn clicking_the_copy_button_puts_the_value_on_the_clipboard() {
+fn clicking_the_copy_button_puts_the_type_path_on_the_clipboard() {
     let mut app = test_app();
     app.init_resource::<Clipboard>();
     inspect(&mut app, subject());
@@ -49,10 +45,7 @@ fn clicking_the_copy_button_puts_the_value_on_the_clipboard() {
     else {
         panic!("the clipboard holds no text");
     };
-    assert_eq!(
-        Some(text),
-        component_text(app.world(), &Subject::type_path().into())
-    );
+    assert_eq!(text, Subject::type_path());
 }
 
 #[test]
@@ -64,6 +57,15 @@ fn a_collapsed_component_has_a_copy_button() {
     inspect(&mut app, subject());
 
     assert!(copy_button(&mut app, Subject::type_path()).is_some());
+}
+
+#[test]
+fn a_component_that_does_not_serialize_has_a_copy_button() {
+    let mut app = test_app();
+    app.register_type::<Holder>();
+    inspect(&mut app, Holder(Arc::new(StrongHandle)));
+
+    assert!(copy_button(&mut app, Holder::type_path()).is_some());
 }
 
 #[test]
