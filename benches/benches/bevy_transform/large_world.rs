@@ -7,10 +7,7 @@ use bevy_ecs::prelude::*;
 use bevy_tasks::{ComputeTaskPool, TaskPool};
 use bevy_transform::{
     components::Transform,
-    systems::{
-        mark_dirty_trees, propagate_parent_transforms, sync_simple_transforms,
-        StaticTransformOptimizations,
-    },
+    systems::{propagate_transforms, sync_simple_transforms, StaticTransformOptimizations},
 };
 use criterion::{criterion_group, BenchmarkId, Criterion};
 
@@ -57,14 +54,7 @@ impl PipelineBench {
         let movers = world.query::<&mut Transform>();
 
         let mut schedule = Schedule::default();
-        schedule.add_systems(
-            (
-                mark_dirty_trees,
-                propagate_parent_transforms,
-                sync_simple_transforms,
-            )
-                .chain(),
-        );
+        schedule.add_systems((propagate_transforms, sync_simple_transforms).chain());
 
         Self {
             world,
