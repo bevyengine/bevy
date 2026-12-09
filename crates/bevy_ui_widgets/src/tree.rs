@@ -93,8 +93,8 @@ pub struct TreeItemChildren;
 #[reflect(Component, Default, Clone)]
 pub struct TreeItemToggle;
 
-/// Notification sent by a [`TreeView`] when the user commits a row by clicking it or by pressing
-/// Enter or Space. Sent even when the row was already selected.
+/// Sent by a [`TreeView`] when the user commits a row with a click, Enter or Space, even if it is
+/// already selected. On an expandable row, the second click of a double click toggles it instead.
 #[derive(Copy, Clone, Debug, PartialEq, EntityEvent, Reflect)]
 #[reflect(Event)]
 pub struct TreeItemActivate {
