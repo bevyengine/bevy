@@ -2721,6 +2721,33 @@ impl<'a, T: Component> EntityEntryCommands<'a, T> {
         self
     }
 
+    /// [Insert](EntityCommands::insert) `default` into this entity,
+    /// if `T` is not already present.
+    ///
+    /// If there is an error it will be logged
+    #[track_caller]
+    pub fn or_insert_or_error(&mut self, default: T) -> &mut Self {
+        self.entity_commands.insert_if_new_or_error(default);
+        self
+    }
+
+    /// [Insert](EntityCommands::insert) the value returned from `default` into this entity,
+    /// if `T` is not already present.
+    ///
+    /// `default` will only be invoked if the component will actually be inserted.
+    /// If there is an error it will be logged
+    #[track_caller]
+    pub fn or_insert_with_or_error<F>(&mut self, default: F) -> &mut Self
+    where
+        F: FnOnce() -> T + Send + 'static,
+    {
+        self.entity_commands.queue_handled(
+            entity_command::insert_with(default, InsertMode::Keep),
+            error,
+        );
+        self
+    }
+
     /// [Insert](EntityCommands::insert) `T::default` into this entity,
     /// if `T` is not already present.
     ///

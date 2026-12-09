@@ -15,6 +15,8 @@ The deprecated commands are
 `try_remove_if`
 `try_remove`
 `try_despawn`
+
+These `EntityEntryCommands` are also deprecated
 `or_try_insert`
 `or_try_insert_with`
 
@@ -23,7 +25,7 @@ This is done because these errors generally just add noise to the console, and d
 
 If you wish to log failing cases you can use the new `*_or_error` versions of these commands. 
 
-These are
+These `EntityCommands` can be used instead for erroring 
 
 `insert_by_id_or_err`
 `insert_or_error`
@@ -32,6 +34,10 @@ These are
 `remove_if_or_error`
 `remove_or_error`
 `despawn_or_error`
+
+These `EntityEntryCommands` can have be used for erroring
+`or_insert_or_error`
+`or_insert_with_or_error`
 
 ```rust
 /// 0.20
