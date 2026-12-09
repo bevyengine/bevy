@@ -6,6 +6,7 @@ use crate::{
 };
 use alloc::vec::Vec;
 use bevy_utils::Parallel;
+use crossbeam_utils::CachePadded;
 
 /// A [`MessageWriter`](super::MessageWriter) for use in parallel contexts.
 ///
@@ -59,7 +60,7 @@ impl<M: Message> ParallelMessageWriter<'_, M> {
         let caller = MaybeLocation::caller();
         self.buffer
             .queues
-            .scope(|queue| queue.0.push((message, caller)));
+            .scope(|queue| queue.push((message, caller)));
     }
 
     /// Buffers a batch of `messages`.
@@ -67,28 +68,17 @@ impl<M: Message> ParallelMessageWriter<'_, M> {
     pub fn write_batch(&self, messages: impl IntoIterator<Item = M>) {
         let caller = MaybeLocation::caller();
         self.buffer.queues.scope(|queue| {
-            queue
-                .0
-                .extend(messages.into_iter().map(|message| (message, caller)));
+            queue.extend(messages.into_iter().map(|message| (message, caller)));
         });
     }
 }
 
 struct ParallelMessageBuffer<M: Message> {
-    queues: Parallel<Queue<M>>,
+    // Padded so that threads pushing to neighboring queues don't share a cache line.
+    queues: Parallel<CachePadded<Vec<(M, MaybeLocation)>>>,
 }
 
-// Derived Default requires M: Default which isn't necessary for both Queue and ParallelMessageBuffer
-
-// Aligned so that threads pushing to neighboring queues don't share a cache line.
-#[repr(align(128))]
-struct Queue<M>(Vec<(M, MaybeLocation)>);
-
-impl<M> Default for Queue<M> {
-    fn default() -> Self {
-        Self(Vec::new())
-    }
-}
+// Derived Default would require M: Default
 
 impl<M: Message> Default for ParallelMessageBuffer<M> {
     fn default() -> Self {
@@ -102,11 +92,11 @@ impl<M: Message> SystemBuffer for ParallelMessageBuffer<M> {
     fn queue(&mut self, _system_meta: &SystemMeta, mut world: DeferredWorld) {
         for queue in self.queues.iter_mut() {
             // Leave `Messages` unchanged when there is nothing to write.
-            if !queue.0.is_empty() {
+            if !queue.is_empty() {
                 world
                     .get_resource_mut::<Messages<M>>()
                     .expect("Message not initialized")
-                    .extend_with_callers(queue.0.drain(..));
+                    .extend_with_callers(queue.drain(..));
             }
         }
     }

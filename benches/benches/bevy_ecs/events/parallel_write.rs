@@ -25,6 +25,13 @@ fn message_writer<const STEPS: u32>(query: Query<&Value>, mut writer: MessageWri
     }
 }
 
+fn commands<const STEPS: u32>(query: Query<&Value>, mut commands: Commands) {
+    for value in &query {
+        busy_work::<STEPS>();
+        commands.write_message(BenchEvent(value.0));
+    }
+}
+
 fn parallel_message_writer<const STEPS: u32>(
     query: Query<&Value>,
     writer: ParallelMessageWriter<BenchEvent>,
@@ -32,6 +39,15 @@ fn parallel_message_writer<const STEPS: u32>(
     query.par_iter().for_each(|value| {
         busy_work::<STEPS>();
         writer.write(BenchEvent(value.0));
+    });
+}
+
+fn parallel_commands<const STEPS: u32>(query: Query<&Value>, commands: ParallelCommands) {
+    query.par_iter().for_each(|value| {
+        busy_work::<STEPS>();
+        commands.command_scope(|mut commands| {
+            commands.write_message(BenchEvent(value.0));
+        });
     });
 }
 
@@ -61,9 +77,13 @@ pub fn parallel_send(c: &mut Criterion) {
     let g = &mut group;
 
     bench(g, "trivial_serial", message_writer::<0>);
+    bench(g, "trivial_serial_commands", commands::<0>);
     bench(g, "trivial_parallel", parallel_message_writer::<0>);
+    bench(g, "trivial_parallel_commands", parallel_commands::<0>);
     bench(g, "heavy_serial", message_writer::<1000>);
+    bench(g, "heavy_serial_commands", commands::<1000>);
     bench(g, "heavy_parallel", parallel_message_writer::<1000>);
+    bench(g, "heavy_parallel_commands", parallel_commands::<1000>);
 
     group.finish();
 }

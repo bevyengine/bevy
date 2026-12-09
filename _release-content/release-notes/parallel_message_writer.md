@@ -1,7 +1,7 @@
 ---
 title: Parallel message writing
 authors: ["@tetrationgames"]
-pull_requests: []
+pull_requests: [26885]
 ---
 
 `ParallelMessageWriter<M>` is now available for cases where multiple systems write messages in parallel, or when heavy work is parallelized and written to via `par_iter` and the like.
