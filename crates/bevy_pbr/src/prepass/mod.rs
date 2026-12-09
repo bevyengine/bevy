@@ -449,7 +449,7 @@ impl PrepassPipeline {
                     .clone(),
             );
         }
-        #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+        #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
         shader_defs.push("WEBGL2".into());
         shader_defs.push("VERTEX_OUTPUT_INSTANCE_INDEX".into());
         let view_projection = mesh_key.intersection(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS);

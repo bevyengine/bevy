@@ -14,7 +14,7 @@ pub const CORE_3D_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 ///
 /// To read depth texture on WebGL 2, we can only use `ViewDepthStencilTexture` with `Msaa::Off` and bind depth texture as unfilterable `texture_2d<f32>`.
 /// Therefore we disable depth of field and screen space reflections entirely on WebGL 2.
-#[cfg(not(any(feature = "webgpu", not(target_arch = "wasm32"))))]
+#[cfg(not(any(feature = "webgpu", not(target_family = "wasm"))))]
 pub const DEPTH_PREPASS_TEXTURE_SUPPORTED: bool = false;
 
 /// True if multisampled depth textures are supported on this platform.
@@ -27,7 +27,7 @@ pub const DEPTH_PREPASS_TEXTURE_SUPPORTED: bool = false;
 ///
 /// To read depth texture on WebGL 2, we can only use `ViewDepthStencilTexture` with `Msaa::Off` and bind depth texture as unfilterable `texture_2d<f32>`.
 /// Therefore we disable depth of field and screen space reflections entirely on WebGL 2.
-#[cfg(any(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(any(feature = "webgpu", not(target_family = "wasm")))]
 pub const DEPTH_PREPASS_TEXTURE_SUPPORTED: bool = true;
 
 use core::ops::Range;

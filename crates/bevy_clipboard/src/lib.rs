@@ -20,11 +20,11 @@
 //! buffer that is invisible to other applications and does not survive process exit.
 //!
 //! On Windows and Unix, clipboard operations are performed synchronously and results are
-//! available immediately. On wasm32, results are accessed via [`ClipboardRead`], which can
+//! available immediately. On Wasm, results are accessed via [`ClipboardRead`], which can
 //! be polled for completion.
 //!
 //! Images are supported on Windows and Unix when the `image` feature is enabled, which depends on `system_clipboard`.
-//! Image support is not available on wasm32, Android, or iOS.
+//! Image support is not available on Wasm, Android, or iOS.
 
 extern crate alloc;
 
@@ -37,7 +37,7 @@ use bevy_image::Image;
 #[cfg(feature = "image")]
 use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 use wasm_bindgen_futures::JsFuture;
 use {alloc::sync::Arc, bevy_platform::sync::Mutex};
 
@@ -191,15 +191,15 @@ fn try_imagedata_from_image(image: &Image) -> Result<arboard::ImageData<'_>, Cli
 pub struct Clipboard {
     #[cfg(all(any(unix, windows), feature = "system_clipboard"))]
     system_clipboard: Option<arboard::Clipboard>,
-    // Unfortunately, this cannot be simplified to `not(any(feature = "system_clipboard", target_arch = "wasm32"))`.
+    // Unfortunately, this cannot be simplified to `not(any(feature = "system_clipboard", target_family = "wasm"))`.
     // `system_clipboard` is a platform-conditional dependency (windows/unix only), so on other platforms
     // (Android, iOS, etc.) `cfg(feature = "system_clipboard")` can be true even though the crate is not
     // present. Removing the platform guard would leave those targets with an empty struct and a
-    // broken fallback. wasm32 is excluded separately because it calls web-sys directly and stores
+    // broken fallback. Wasm is excluded separately because it calls web-sys directly and stores
     // no state in the struct.
     #[cfg(not(any(
         all(any(windows, unix), feature = "system_clipboard"),
-        target_arch = "wasm32"
+        target_family = "wasm"
     )))]
     text: String,
 }
@@ -218,7 +218,7 @@ impl Default for Clipboard {
             system_clipboard: arboard::Clipboard::new().ok(),
             #[cfg(not(any(
                 all(any(windows, unix), feature = "system_clipboard"),
-                target_arch = "wasm32"
+                target_family = "wasm"
             )))]
             text: String::new(),
         }
@@ -228,7 +228,7 @@ impl Default for Clipboard {
 impl Clipboard {
     /// Fetches UTF-8 text from the clipboard and returns it via a `ClipboardRead`.
     ///
-    /// On Windows and Unix `ClipboardRead`s are completed instantly, on wasm32 the result is fetched asynchronously.
+    /// On Windows and Unix `ClipboardRead`s are completed instantly; on Wasm the result is fetched asynchronously.
     pub fn fetch_text(&mut self) -> ClipboardRead {
         #[cfg(all(any(unix, windows), feature = "system_clipboard"))]
         {
@@ -240,7 +240,7 @@ impl Clipboard {
             )
         }
 
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(target_family = "wasm")]
         {
             if let Some(clipboard) = web_sys::window().map(|w| w.navigator().clipboard()) {
                 let shared = Arc::new(Mutex::new(None));
@@ -263,7 +263,7 @@ impl Clipboard {
 
         #[cfg(not(any(
             all(any(windows, unix), feature = "system_clipboard"),
-            target_arch = "wasm32"
+            target_family = "wasm"
         )))]
         {
             #[cfg(any(windows, unix))]
@@ -305,7 +305,7 @@ impl Clipboard {
                 .and_then(|clipboard| clipboard.set_text(text).map_err(ClipboardError::from))
         }
 
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(target_family = "wasm")]
         {
             web_sys::window()
                 .map(|w| w.navigator().clipboard())
@@ -322,7 +322,7 @@ impl Clipboard {
 
         #[cfg(not(any(
             all(any(windows, unix), feature = "system_clipboard"),
-            target_arch = "wasm32"
+            target_family = "wasm"
         )))]
         {
             #[cfg(any(windows, unix))]

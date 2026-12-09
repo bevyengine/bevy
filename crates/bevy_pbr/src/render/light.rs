@@ -226,21 +226,21 @@ pub struct GpuLights {
 
 // NOTE: When running bevy on Adreno GPU chipsets in WebGL, any value above 1 will result in a crash
 // when loading "pbr_functions.wesl" in the function apply_fog.
-#[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+#[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
 pub const MAX_DIRECTIONAL_LIGHTS: usize = 1;
 #[cfg(any(
     not(feature = "webgl"),
-    not(target_arch = "wasm32"),
+    not(target_family = "wasm"),
     feature = "webgpu"
 ))]
 pub const MAX_DIRECTIONAL_LIGHTS: usize = 10;
 #[cfg(any(
     not(feature = "webgl"),
-    not(target_arch = "wasm32"),
+    not(target_family = "wasm"),
     feature = "webgpu"
 ))]
 pub const MAX_CASCADES_PER_LIGHT: usize = 4;
-#[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+#[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
 pub const MAX_CASCADES_PER_LIGHT: usize = 1;
 
 pub const MAX_RECT_LIGHTS: usize = 8;
@@ -1145,19 +1145,19 @@ pub fn prepare_lights(
 
     #[cfg(any(
         not(feature = "webgl"),
-        not(target_arch = "wasm32"),
+        not(target_family = "wasm"),
         feature = "webgpu"
     ))]
     let max_texture_array_layers = render_device.limits().max_texture_array_layers as usize;
     #[cfg(any(
         not(feature = "webgl"),
-        not(target_arch = "wasm32"),
+        not(target_family = "wasm"),
         feature = "webgpu"
     ))]
     let max_texture_cubes = max_texture_array_layers / 6;
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     let max_texture_array_layers = 1;
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     let max_texture_cubes = 1;
 
     // When storage buffers are available, rect lights are clustered.
@@ -1503,14 +1503,14 @@ pub fn prepare_lights(
                     not(target_abi = "sim"),
                     any(
                         not(feature = "webgl"),
-                        not(target_arch = "wasm32"),
+                        not(target_family = "wasm"),
                         feature = "webgpu"
                     )
                 ))]
                 dimension: Some(TextureViewDimension::CubeArray),
                 #[cfg(any(
                     target_abi = "sim",
-                    all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu"))
+                    all(feature = "webgl", target_family = "wasm", not(feature = "webgpu"))
                 ))]
                 dimension: Some(TextureViewDimension::Cube),
                 usage: None,
@@ -1555,11 +1555,11 @@ pub fn prepare_lights(
                 format: None,
                 #[cfg(any(
                     not(feature = "webgl"),
-                    not(target_arch = "wasm32"),
+                    not(target_family = "wasm"),
                     feature = "webgpu"
                 ))]
                 dimension: Some(TextureViewDimension::D2Array),
-                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
                 dimension: Some(TextureViewDimension::D2),
                 usage: None,
                 aspect: TextureAspect::DepthOnly,
