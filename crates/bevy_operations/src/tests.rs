@@ -35,8 +35,8 @@ impl Operation for Greet {
     const LABEL: &'static str = "Greet";
     const DESCRIPTION: &'static str = "Adds a greeting to the log";
     const PARAMETERS: &'static [OperationParam] = &[
-        OperationParam::new::<String>("name", "Who to greet"),
-        OperationParam::new::<f32>("volume", ""),
+        OperationParam::new::<String>("name", "Who to greet").optional(),
+        OperationParam::new::<f32>("volume", "").optional(),
     ];
 
     fn system() -> OperationSystem {
@@ -84,8 +84,7 @@ struct Scale;
 impl Operation for Scale {
     const ID: &'static str = "test.scale";
     const LABEL: &'static str = "Scale";
-    const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new::<f32>("factor", "").required()];
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<f32>("factor", "")];
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
@@ -104,8 +103,7 @@ struct Ceiling(i64);
 impl Operation for UpTo {
     const ID: &'static str = "test.up_to";
     const LABEL: &'static str = "Up To";
-    const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new::<i64>("limit", "").required()];
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<i64>("limit", "")];
 
     fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
@@ -143,8 +141,10 @@ struct DespawnTarget;
 impl Operation for DespawnTarget {
     const ID: &'static str = "test.despawn_target";
     const LABEL: &'static str = "Despawn Target";
-    const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new::<Entity>("target", "The entity to despawn").required()];
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<Entity>(
+        "target",
+        "The entity to despawn",
+    )];
 
     fn system() -> OperationSystem {
         OperationSystem::new(
@@ -167,7 +167,7 @@ impl Operation for Nudge {
     const ID: &'static str = "test.nudge";
     const LABEL: &'static str = "Nudge";
     const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new::<Vec3>("offset", "How far to move").required()];
+        &[OperationParam::new::<Vec3>("offset", "How far to move")];
 
     fn system() -> OperationSystem {
         OperationSystem::new(
@@ -531,6 +531,127 @@ fn missing_required_argument_is_rejected() {
     assert!(log(&app).is_empty());
 }
 
+struct Accelerate;
+
+impl Operation for Accelerate {
+    const ID: &'static str = "test.accelerate";
+    const LABEL: &'static str = "Accelerate";
+    const PARAMETERS: &'static [OperationParam] = &[
+        OperationParam::new::<f32>("by", "How much to speed up"),
+        OperationParam::new::<String>("note", "").optional(),
+        OperationParam::with_default::<f32>("limit", "The highest speed", &|| 10.0),
+    ];
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
+            log.0.push(alloc::format!(
+                "{} up to {} {:?}",
+                args.required::<f32>("by"),
+                args.required::<f32>("limit"),
+                args.get::<String>("note"),
+            ));
+            OperationOutcome::Finished
+        })
+    }
+
+    fn run_if() -> Option<AvailabilitySystem> {
+        Some(AvailabilitySystem::new(
+            |InRef(args): InRef<OperationArgs>| *args.required::<f32>("limit") > 0.0,
+        ))
+    }
+}
+
+fn accelerate_app() -> App {
+    let mut app = test_app();
+    app.register_operation::<Accelerate>();
+    app
+}
+
+#[test]
+fn parameters_are_required_unless_optional_or_defaulted() {
+    let [by, note, limit] = Accelerate::PARAMETERS else {
+        panic!("expected three parameters");
+    };
+    assert!(by.is_required() && !by.is_optional() && !by.has_default());
+    assert!(!note.is_required() && note.is_optional() && !note.has_default());
+    assert!(!limit.is_required() && limit.is_optional() && limit.has_default());
+    assert!(by.default_value().is_none());
+    assert_eq!(
+        limit.default_value().unwrap().downcast_ref::<f32>(),
+        Some(&10.0)
+    );
+}
+
+#[test]
+fn missing_required_argument_with_others_present_is_rejected() {
+    let mut app = accelerate_app();
+    assert!(matches!(
+        app.world_mut().run_operation_with::<Accelerate>(
+            OperationArgs::new().with("note", String::from("n"))
+        ),
+        Err(OperationError::Argument { name, problem: ArgumentProblem::Missing, .. }) if name == "by"
+    ));
+    assert!(log(&app).is_empty());
+}
+
+#[test]
+fn missing_optional_argument_without_default_stays_absent() {
+    let mut app = accelerate_app();
+    app.world_mut()
+        .run_operation_with::<Accelerate>(OperationArgs::new().with("by", 2.0_f32))
+        .unwrap();
+    assert_eq!(log(&app), ["2 up to 10 None"]);
+}
+
+#[test]
+fn missing_argument_with_default_is_filled_in() {
+    let mut app = accelerate_app();
+    app.add_observer(|event: On<OperationRan>, mut log: ResMut<Log>| {
+        log.0.push(alloc::format!(
+            "ran with limit {:?}",
+            event.args.get::<f32>("limit")
+        ));
+    });
+    let world = app.world_mut();
+    assert!(world
+        .is_operation_available_with(Accelerate::ID, OperationArgs::new().with("by", 1.0_f32))
+        .unwrap());
+    world
+        .run_operation_with::<Accelerate>(OperationArgs::new().with("by", 2.0_f32))
+        .unwrap();
+    assert_eq!(log(&app), ["2 up to 10 None", "ran with limit Some(10.0)"]);
+}
+
+#[test]
+fn supplied_argument_wins_over_default() {
+    let mut app = accelerate_app();
+    let world = app.world_mut();
+    let args = OperationArgs::new()
+        .with("limit", 3.0_f32)
+        .with("by", 2.0_f32)
+        .with("note", String::from("slow"));
+    world.run_operation_with::<Accelerate>(args).unwrap();
+    assert!(!world
+        .is_operation_available_with(
+            Accelerate::ID,
+            OperationArgs::new()
+                .with("by", 1.0_f32)
+                .with("limit", 0.0_f32)
+        )
+        .unwrap());
+    assert_eq!(log(&app), ["2 up to 3 Some(\"slow\")"]);
+}
+
+#[test]
+fn parameters_compare_default_values() {
+    const A: OperationParam = OperationParam::with_default::<f32>("limit", "", &|| 1.0);
+    const B: OperationParam = OperationParam::with_default::<f32>("limit", "", &|| 1.0);
+    const C: OperationParam = OperationParam::with_default::<f32>("limit", "", &|| 2.0);
+    assert_eq!(A, B);
+    assert_ne!(A, C);
+    assert_ne!(A, OperationParam::new::<f32>("limit", "").optional());
+}
+
 #[test]
 fn reregistering_replaces_entry_and_unregisters_old_systems() {
     let mut app = test_app();
@@ -567,8 +688,7 @@ fn runtime_operation_with_owned_id_runs_and_unregisters() {
         .with_parameters(vec![OperationParam::owned::<String>(
             String::from("text"),
             "",
-        )
-        .required()]);
+        )]);
     app.register_operation_with(OperationRegistration::new(
         info,
         |InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
@@ -951,8 +1071,7 @@ impl Operation for UpToWithReason {
     const ID: &'static str = "test.up_to_with_reason";
     const LABEL: &'static str = "Up To";
     const DESCRIPTION: &'static str = "Runs up to a limit";
-    const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new::<i64>("limit", "").required()];
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<i64>("limit", "")];
 
     fn system() -> OperationSystem {
         UpTo::system()

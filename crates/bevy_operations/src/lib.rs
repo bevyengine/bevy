@@ -41,7 +41,7 @@
 //!     const LABEL: &'static str = "Grow Brush";
 //!     const DESCRIPTION: &'static str = "Makes the terrain brush larger";
 //!     const PARAMETERS: &'static [OperationParam] =
-//!         &[OperationParam::new::<f32>("by", "How much to grow the radius by").required()];
+//!         &[OperationParam::new::<f32>("by", "How much to grow the radius by")];
 //!
 //!     fn system() -> OperationSystem {
 //!         OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut brush: ResMut<Brush>| {

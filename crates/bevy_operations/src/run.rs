@@ -38,7 +38,7 @@ pub struct OperationRan {
     /// The id of the operation that ran.
     pub id: Cow<'static, str>,
     /// The arguments it ran with, after they were checked against its
-    /// [`OperationParam`](crate::operation::OperationParam)s.
+    /// [`OperationParam`](crate::operation::OperationParam)s and defaults were filled in.
     pub args: OperationArgs,
     /// What its [`OperationSystem`] returned.
     pub outcome: OperationOutcome,
