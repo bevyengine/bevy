@@ -54,6 +54,7 @@ use crate::{
 // use bevy_remote::http::DEFAULT_PORT;
 
 mod annotations;
+mod copy;
 mod edit;
 mod entity_section;
 mod rows;
