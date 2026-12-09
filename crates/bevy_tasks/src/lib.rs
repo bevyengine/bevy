@@ -18,12 +18,12 @@ pub mod cfg {
             async_executor
         }
 
-        #[cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded"))] => {
+        #[cfg(all(not(target_family = "wasm"), feature = "multi_threaded"))] => {
             /// Indicates multithreading support.
             multi_threaded
         }
 
-        #[cfg(target_arch = "wasm32")] => {
+        #[cfg(target_family = "wasm")] => {
             /// Indicates the current target requires additional `Send` bounds.
             conditional_send
         }

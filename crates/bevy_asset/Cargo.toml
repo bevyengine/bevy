@@ -69,13 +69,13 @@ uuid = { version = "1.21.0", default-features = false, features = [
 ] }
 tracing = { version = "0.1", default-features = false }
 
-[target.'cfg(not(any(target_os = "windows", target_arch = "wasm32")))'.dependencies]
+[target.'cfg(not(any(target_os = "windows", target_family = "wasm")))'.dependencies]
 async-io = "2.6"
 
 [target.'cfg(target_os = "android")'.dependencies]
 bevy_android = { path = "../bevy_android", version = "0.20.0-dev", default-features = false }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[target.'cfg(target_family = "wasm")'.dependencies]
 # TODO: Assuming all wasm builds are for the browser. Require `no_std` support to break assumption.
 wasm-bindgen = { version = "0.2" }
 web-sys = { version = "0.3", features = [
@@ -93,7 +93,7 @@ bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev", default-featu
   "web",
 ] }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 notify-debouncer-full = { version = "0.8.0", default-features = false, optional = true }
 # updating ureq: while ureq is semver stable, it depends on rustls which is not, meaning unlikely but possible breaking changes on minor releases. https://github.com/bevyengine/bevy/pull/16366#issuecomment-2572890794
 ureq = { version = "3", optional = true, default-features = false }

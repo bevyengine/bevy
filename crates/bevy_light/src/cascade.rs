@@ -143,7 +143,7 @@ impl Default for CascadeShadowConfigBuilder {
             // Currently only support one cascade in WebGL 2.
             num_cascades: if cfg!(all(
                 feature = "webgl",
-                target_arch = "wasm32",
+                target_family = "wasm",
                 not(feature = "webgpu")
             )) {
                 1

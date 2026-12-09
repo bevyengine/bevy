@@ -1,7 +1,6 @@
 //! Framework for positioning of popups, tooltips, and other popover UI elements.
 
 use bevy_app::{App, Plugin, PostUpdate};
-use bevy_camera::visibility::{Visibility, VisibilitySystems};
 use bevy_ecs::{
     change_detection::DetectChangesMut,
     component::Component,
@@ -128,7 +127,8 @@ pub enum PopoverAnchor {
 /// the anchor, with the bottom of its node on that edge, and rotated to point at the anchor.
 /// Draw the arrow pointing up, filling its node.
 ///
-/// The arrow is hidden while it cannot point at the anchor without entering the corner margin.
+/// While the arrow cannot point at the anchor without entering the corner margin, it and its
+/// descendants are hidden by collapsing their transforms to a point.
 /// Its node is positioned absolutely and ignores picking. On a rotated or scaled popover the arrow
 /// stays on the edge, but it is aimed from the untransformed popover and may miss the anchor.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
@@ -237,7 +237,6 @@ type ArrowQuery<'w, 's> = Query<
         &'static mut UiTransform,
         &'static mut UiGlobalTransform,
         &'static ComputedNode,
-        Option<&'static mut Visibility>,
     ),
     Without<Popover>,
 >;
@@ -490,7 +489,6 @@ fn position_arrow(
         mut transform,
         mut ui_global_transform,
         computed_node,
-        visibility,
     )) = q_arrow.get_mut(entity)
     else {
         return;
@@ -510,13 +508,6 @@ fn position_arrow(
         arrow_size.x,
     );
     arrow_position.set_if_neq(position);
-    if let Some(mut visibility) = visibility {
-        visibility.set_if_neq(if position.points_at_anchor {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
-    }
     if node.position_type != PositionType::Absolute {
         node.position_type = PositionType::Absolute;
     }
@@ -545,16 +536,25 @@ fn position_arrow(
         ..*transform
     });
 
-    let updated = Affine2::from_mat2_translation(
-        popover_matrix * Mat2::from(rotation) * Mat2::from_diagonal(transform.scale),
-        target,
-    );
+    let matrix = if position.points_at_anchor {
+        popover_matrix * Mat2::from(rotation) * Mat2::from_diagonal(transform.scale)
+    } else {
+        Mat2::ZERO
+    };
+    let updated = Affine2::from_mat2_translation(matrix, target);
     if updated == current {
         return;
     }
+    if !position.points_at_anchor {
+        transform.set_changed();
+    }
     *ui_global_transform = updated.into();
 
-    let delta = updated * current.inverse();
+    let delta = if current.matrix2.determinant() == 0.0 {
+        Affine2::from_translation(updated.translation - current.translation)
+    } else {
+        updated * current.inverse()
+    };
     if let Ok(children) = q_children.get(entity) {
         for child in children.iter() {
             transform_ui_children_recursive(*child, delta, q_children, &mut qs_transform.p1());
@@ -592,7 +592,6 @@ impl Plugin for PopoverPlugin {
                 .ambiguous_with(UiSystems::Stack)
                 .after(UiSystems::Layout)
                 .before(UiSystems::Clipping)
-                .after(VisibilitySystems::VisibilityPropagate)
                 .before(update_scrollbar_thumb),
         );
     }
@@ -609,9 +608,14 @@ fn scale_rect(rect: Rect, factor: f32) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_app::Update;
+    use bevy_app::{TaskPoolPlugin, Update};
+    use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_image::{Image, TextureAtlasLayout};
     use bevy_math::UVec2;
     use bevy_reflect::structs::GetField;
+    use bevy_text::TextPlugin;
+    use bevy_time::{Real, Time};
+    use bevy_ui::{px, UiPlugin};
 
     #[test]
     fn moving_popover_translates_scaled_child() {
@@ -1083,8 +1087,9 @@ mod tests {
             }
         }
 
-        fn visibility(&self) -> Visibility {
-            *self.app.world().get::<Visibility>(self.arrow).unwrap()
+        fn is_hidden(&self) -> bool {
+            self.global(self.arrow).matrix2 == Mat2::ZERO
+                && self.global(self.arrow_child).matrix2 == Mat2::ZERO
         }
 
         fn position(&self) -> PopoverArrowPosition {
@@ -1259,7 +1264,7 @@ mod tests {
         assert_eq!(position.offset, MARGIN);
         assert!(position.points_at_anchor);
         test.assert_arrow_at(Vec2::new(2.0 + MARGIN, 304.0 + GAP), Rot2::IDENTITY);
-        assert_eq!(test.visibility(), Visibility::Inherited);
+        assert!(!test.is_hidden());
     }
 
     #[test]
@@ -1276,7 +1281,7 @@ mod tests {
         );
         assert_eq!(test.popover_rect().min.x, 2.0);
         assert!(!test.position().points_at_anchor);
-        assert_eq!(test.visibility(), Visibility::Hidden);
+        assert!(test.is_hidden());
     }
 
     #[test]
@@ -1295,7 +1300,7 @@ mod tests {
         assert_eq!(test.popover_rect().max.x, WINDOW.x - 2.0);
         assert_eq!(test.position().edge, PopoverSide::Top);
         assert!(!test.position().points_at_anchor);
-        assert_eq!(test.visibility(), Visibility::Hidden);
+        assert!(test.is_hidden());
     }
 
     #[test]
@@ -1307,7 +1312,7 @@ mod tests {
             1.0,
             vec![placement(PopoverSide::Bottom, PopoverAlign::Start)],
         );
-        assert_eq!(test.visibility(), Visibility::Hidden);
+        assert!(test.is_hidden());
         test.app
             .world_mut()
             .get_mut::<Popover>(test.popover)
@@ -1315,7 +1320,136 @@ mod tests {
             .positions = vec![placement(PopoverSide::Bottom, PopoverAlign::Center)];
         test.app.update();
         assert!(test.position().points_at_anchor);
-        assert_eq!(test.visibility(), Visibility::Inherited);
+        assert!(!test.is_hidden());
+    }
+
+    #[test]
+    fn arrow_hides_and_shows_in_the_frame_its_anchor_is_resized() {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            TextPlugin,
+            UiPlugin,
+            PopoverPlugin,
+        ));
+        app.init_asset::<Image>()
+            .init_asset::<TextureAtlasLayout>()
+            .init_resource::<Time<Real>>();
+        let world = app.world_mut();
+        let anchor = world
+            .spawn(Node {
+                position_type: PositionType::Absolute,
+                left: px(100),
+                top: px(300),
+                width: px(40),
+                height: px(8),
+                ..Default::default()
+            })
+            .id();
+        let popover = world
+            .spawn((
+                Node {
+                    width: px(120),
+                    height: px(40),
+                    ..Default::default()
+                },
+                Popover {
+                    positions: vec![placement(PopoverSide::Bottom, PopoverAlign::Start)],
+                    window_margin: 0.0,
+                },
+                ChildOf(anchor),
+            ))
+            .id();
+        let arrow = world
+            .spawn((
+                Node {
+                    width: px(12),
+                    height: px(6),
+                    ..Default::default()
+                },
+                PopoverArrow {
+                    corner_margin: MARGIN,
+                },
+                ChildOf(popover),
+            ))
+            .id();
+        let arrow_child = world
+            .spawn((
+                Node {
+                    width: px(4),
+                    height: px(4),
+                    ..Default::default()
+                },
+                ChildOf(arrow),
+            ))
+            .id();
+        let global = |app: &App, entity| {
+            app.world()
+                .get::<UiGlobalTransform>(entity)
+                .unwrap()
+                .affine()
+        };
+        let set_anchor_width = |app: &mut App, width| {
+            app.world_mut().get_mut::<Node>(anchor).unwrap().width = px(width);
+        };
+
+        app.update();
+        let shown_arrow = global(&app, arrow);
+        let shown_child = global(&app, arrow_child);
+        assert_ne!(shown_arrow.matrix2, Mat2::ZERO);
+        assert_ne!(shown_child.matrix2, Mat2::ZERO);
+
+        set_anchor_width(&mut app, 8.0);
+        app.update();
+        assert!(
+            !app.world()
+                .get::<PopoverArrowPosition>(arrow)
+                .unwrap()
+                .points_at_anchor
+        );
+        assert_eq!(global(&app, arrow).matrix2, Mat2::ZERO);
+        assert_eq!(global(&app, arrow_child).matrix2, Mat2::ZERO);
+        app.update();
+        assert_eq!(global(&app, arrow).matrix2, Mat2::ZERO);
+        assert_eq!(global(&app, arrow_child).matrix2, Mat2::ZERO);
+
+        set_anchor_width(&mut app, 40.0);
+        app.update();
+        assert!(
+            app.world()
+                .get::<PopoverArrowPosition>(arrow)
+                .unwrap()
+                .points_at_anchor
+        );
+        assert_eq!(global(&app, arrow), shown_arrow);
+        assert_eq!(global(&app, arrow_child), shown_child);
+    }
+
+    #[test]
+    fn arrow_with_zero_scale_keeps_finite_transforms() {
+        let mut test = ArrowTest::new(
+            WINDOW * 0.5,
+            vec![placement(PopoverSide::Bottom, PopoverAlign::Center)],
+        );
+        let start = test.global(test.arrow).translation;
+        let world = test.app.world_mut();
+        world.get_mut::<UiTransform>(test.arrow).unwrap().scale = Vec2::ZERO;
+        world.entity_mut(test.arrow).insert(UiGlobalTransform::from(
+            Affine2::from_mat2_translation(Mat2::ZERO, start + Vec2::new(30.0, 0.0)),
+        ));
+        world
+            .entity_mut(test.arrow_child)
+            .insert(UiGlobalTransform::from(Affine2::from_mat2_translation(
+                Mat2::ZERO,
+                start + Vec2::new(30.0, 0.0),
+            )));
+        test.app.update();
+
+        let arrow = test.global(test.arrow);
+        assert!(arrow.is_finite());
+        assert_ne!(arrow.translation, start + Vec2::new(30.0, 0.0));
+        assert_eq!(test.global(test.arrow_child), arrow);
     }
 
     #[test]

@@ -137,9 +137,9 @@ impl FromStr for Layout {
 
 fn main() {
     // `from_env` panics on the web
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     let args = Args::from_args(&[], &[]).unwrap();
 
     let mut app = App::new();
@@ -250,7 +250,7 @@ fn setup(
                     // MSAA and MotionBlur are not compatible on WebGL.
                     #[cfg(all(
                         feature = "webgl2",
-                        target_arch = "wasm32",
+                        target_family = "wasm",
                         not(feature = "webgpu")
                     ))]
                     Msaa::Off,
