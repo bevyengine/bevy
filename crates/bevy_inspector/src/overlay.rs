@@ -11,6 +11,11 @@
 //! [`InspectorMode`]. Tabs can be dragged between groups or to the edge of one, and a draggable
 //! toolbar switches the mode and holds the [`time_controls`].
 //!
+//! The toolbar also switches the [`InspectorPresentation`]. In
+//! [`Floating`](InspectorPresentation::Floating), the dock is hidden and each panel is a box of
+//! its own over the app, which is moved by its title bar, resized from its edges and corners, and
+//! kept inside the window when the window shrinks.
+//!
 //! The overlay shows the panels in [`InspectorPanels`]. The inspector registers its own panels
 //! there, and apps or other crates can add their own with
 //! [`register_inspector_panel`](InspectorPanelAppExt::register_inspector_panel).
@@ -61,6 +66,13 @@ use crate::{
     resource_list::resource_list_body,
     time_controls::{time_control_keys, time_controls, TimeControlKeys},
     InspectorMode, InspectorPlugin,
+};
+
+mod floating;
+
+pub use floating::InspectorPresentation;
+use floating::{
+    add_floating_presentation, floating_panels_scene, on_presentation_toggle, PresentationToggle,
 };
 
 /// Adds the inspector to an app as an overlay, hidden until [`toggle_key`](Self::toggle_key) is
@@ -115,6 +127,7 @@ impl Plugin for InspectorOverlayPlugin {
                 PostUpdate,
                 (build_overlay_panels, see_through_empty_groups).in_set(DockSystems::Panels),
             );
+        add_floating_presentation(app);
         app.world_mut()
             .resource_mut::<DetailsCollapsed>()
             .by_default = true;
@@ -768,6 +781,8 @@ fn overlay_scene() -> impl Scene {
             Pickable::IGNORE
             on(dock_self_update)
             --
+            @floating_panels_scene()
+            --
             @toolbar()
         ]
     }
@@ -815,6 +830,27 @@ fn toolbar() -> impl Scene {
                 on(on_mode_toggle)
             ]
             --
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(1),
+            }
+            Children [
+                @FeathersButton {
+                    @caption: bsn! { @caption("Overlay") },
+                    @corners: RoundedCorners::Left,
+                }
+                PresentationToggle(InspectorPresentation::Overlay)
+                on(on_presentation_toggle)
+                --
+                @FeathersButton {
+                    @caption: bsn! { @caption("Floating") },
+                    @corners: RoundedCorners::Right,
+                }
+                PresentationToggle(InspectorPresentation::Floating)
+                on(on_presentation_toggle)
+            ]
+            --
             @time_controls()
             --
             DialogDragHandle
@@ -852,11 +888,11 @@ mod tests {
         DockChange, DockEdit, DockNodeId, DockPlugin, SelectedTreeItem, TabPlugin, ValueChange,
     };
 
-    const ENTITIES: &str = InspectorPanels::ENTITIES;
-    const RESOURCES: &str = InspectorPanels::RESOURCES;
-    const DETAILS: &str = InspectorPanels::DETAILS;
+    pub(super) const ENTITIES: &str = InspectorPanels::ENTITIES;
+    pub(super) const RESOURCES: &str = InspectorPanels::RESOURCES;
+    pub(super) const DETAILS: &str = InspectorPanels::DETAILS;
 
-    fn test_app() -> App {
+    pub(super) fn test_app() -> App {
         test_app_with(|_| {})
     }
 
@@ -888,12 +924,13 @@ mod tests {
             PostUpdate,
             (build_overlay_panels, see_through_empty_groups).in_set(DockSystems::Panels),
         );
+        add_floating_presentation(&mut app);
         app.configure_sets(PostUpdate, (UiSystems::Prepare, UiSystems::Content).chain());
         app.configure_sets(PostUpdate, FeathersSystems.in_set(UiSystems::Content));
         app
     }
 
-    fn press(app: &mut App) {
+    pub(super) fn press(app: &mut App) {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         keys.press(KeyCode::F12);
         app.update();
@@ -919,7 +956,7 @@ mod tests {
             .count()
     }
 
-    fn shows(app: &mut App, panel: &str) -> bool {
+    pub(super) fn shows(app: &mut App, panel: &str) -> bool {
         let world = app.world_mut();
         match panel {
             ENTITIES => world.run_system_once(entity_tree_visible),
@@ -1109,7 +1146,7 @@ mod tests {
         assert_eq!(row_count(&mut app, subject), 1);
     }
 
-    fn click(app: &mut App, button: Entity) {
+    pub(super) fn click(app: &mut App, button: Entity) {
         app.world_mut().trigger(Activate { entity: button });
         app.update();
     }
@@ -1324,7 +1361,7 @@ mod tests {
     #[derive(Resource)]
     struct Marker;
 
-    fn single<F: bevy_ecs::query::QueryFilter>(app: &mut App) -> Entity {
+    pub(super) fn single<F: bevy_ecs::query::QueryFilter>(app: &mut App) -> Entity {
         let world = app.world_mut();
         world.query_filtered::<Entity, F>().single(world).unwrap()
     }
