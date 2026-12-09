@@ -705,6 +705,12 @@ where
         slabs_to_grow: &mut HashMap<SlabId<I>, SlabToReallocate>,
         settings: &SlabAllocatorSettings,
     ) {
+        assert_eq!(
+            layout.slot_size() % wgpu::COPY_BUFFER_ALIGNMENT,
+            0,
+            "`SlabItemLayout::size() * elements_per_slot()` must be a multiple of `COPY_BUFFER_ALIGNMENT`"
+        );
+
         let candidate_slabs = self.slab_layouts.entry(layout.clone()).or_default();
 
         // Loop through the slabs that accept elements of the appropriate type
@@ -1213,6 +1219,42 @@ mod tests {
         fn buffer_usages(&self) -> BufferUsages {
             BufferUsages::VERTEX
         }
+    }
+
+    struct UnalignedItem;
+
+    impl SlabItem for UnalignedItem {
+        type Key = u32;
+        type Layout = UnalignedLayout;
+
+        fn label() -> Cow<'static, str> {
+            "unaligned".into()
+        }
+    }
+
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    struct UnalignedLayout;
+
+    impl SlabItemLayout for UnalignedLayout {
+        fn size(&self) -> u64 {
+            2
+        }
+
+        fn elements_per_slot(&self) -> u32 {
+            1
+        }
+
+        fn buffer_usages(&self) -> BufferUsages {
+            BufferUsages::INDEX
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "elements_per_slot")]
+    fn unaligned_slot_size_panics() {
+        let mut allocator = SlabAllocator::<UnalignedItem>::new();
+        let mut stage = allocator.stage_allocation();
+        stage.allocate(&0, 6, UnalignedLayout, &test_settings());
     }
 
     /// Small slabs, so that a leak shows up as slab growth within a few rounds.
