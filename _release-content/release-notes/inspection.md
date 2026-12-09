@@ -1,7 +1,7 @@
 ---
 title: Entity inspection tools
 authors: ["@jbuehler23", "@alice-i-cecile", "@Nilirad", "@Zeophlite"]
-pull_requests: [25818, 25822, 25823, 25824, 25826, 25837, 25845, 25866, 25883, 25884, 25885, 25923, 26014, 26063, 26172, 26171, 26163, 26201, 26184, 26200, 26327, 26395, 26113, 26452, 26519, 26543, 26559, 26570, 26613, 26655, 26743, 26698, 26679]
+pull_requests: [25818, 25822, 25823, 25824, 25826, 25837, 25845, 25866, 25883, 25884, 25885, 25923, 26014, 26063, 26172, 26171, 26163, 26201, 26184, 26200, 26327, 26395, 26113, 26452, 26519, 26543, 26559, 26570, 26613, 26655, 26743, 26698, 26679, 26744]
 ---
 
 `bevy_dev_tools::inspection` is gaining a backend for inspecting worlds, entities, components, and resources.
@@ -37,3 +37,4 @@ This note will be completed once the rest of the series lands.
 - The `bevy_inspector` Resources tab has a fuzzy filter. It shows the resources whose short type name matches, best match first, and highlights the matched characters. Apps can set it through `ResourceListFilter`
 - The `bevy_inspector` details panel has a collapsed Entity section above the components of a local selection, showing the entity's index and generation, archetype and table location, component count, spawn tick, spawn location (with the `track_location` feature) and whether it is disabled
 - The `bevy_inspector` details panel shows how long ago each expanded local component was added and changed, with its ticks, and marks the components and rows the app wrote with an accent bar, leaving out edits made in the panel
+- Added an Observers tab with a fuzzy filter beside the `bevy_inspector` Resources tab, listing the local world's observers and the events, components and entities they watch. Clicking a row selects the observer. System, event and component names and hiding the engine's observers need the `debug` cargo feature

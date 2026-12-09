@@ -437,7 +437,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                                             popup.0.display = Display::None;
                                         }
                                     }
-                                    MenuAction::CloseAll => {
+                                    MenuAction::CloseAll | MenuAction::CloseSubmenu => {
                                         popup.0.display = Display::None;
                                     }
                                     MenuAction::FocusRoot => {

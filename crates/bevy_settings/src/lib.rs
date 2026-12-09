@@ -38,18 +38,18 @@ use bevy_reflect::{
     TypeRegistration, TypeRegistry,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 mod store_fs;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 mod store_wasm;
 
 use bevy_time::{Real, Time, Timer, TimerMode};
 use serde::de::DeserializeSeed;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 use store_fs::SettingsStore;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 use store_wasm::SettingsStore;
 
 /// Plugin to orchestrate loading and saving settings.
@@ -86,7 +86,7 @@ use store_wasm::SettingsStore;
 /// - macOS: `~/Library/Preferences/com.example.myapp/settings.toml`
 /// - Windows: `%LocalAppData%\com.example.myapp\settings.toml`
 ///
-/// On `wasm32`, settings are stored in browser `localStorage` under the key
+/// On Wasm, settings are stored in browser `localStorage` under the key
 /// `{app_name}-{filename}` as a TOML string.
 ///
 /// A file with one [`SettingsGroup`] named `counter` might look like:

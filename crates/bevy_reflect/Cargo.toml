@@ -89,8 +89,7 @@ auto_register_static = [
   "bevy_reflect_derive/auto_register_static",
 ]
 
-## Enables use of browser APIs.
-## Note this is currently only applicable on `wasm32` architectures.
+## Enables use of browser APIs when built for Wasm.
 web = ["bevy_platform/web", "uuid?/js"]
 
 [dependencies]
