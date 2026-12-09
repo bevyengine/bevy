@@ -63,29 +63,52 @@ fn fog_volume_optical_depth(
     }
     let origin = ((*volume).local_from_world * vec4(P, 1.0)).xyz;
     let direction = ((*volume).local_from_world * vec4(L, 0.0)).xyz;
+    let t = ray_box_interval(origin, direction, vec3(-0.5), vec3(0.5));
+    return max(min(t.y, distance_to_light) - t.x, 0.0) * (*volume).extinction;
+}
 
+// How far along a ray, from its origin on, it enters (`x`) and leaves (`y`) a
+// box; `x >= y` where it misses the box.
+@if(FOG_VOLUME_SHADOWS)
+fn ray_box_interval(
+    origin: vec3<f32>,
+    direction: vec3<f32>,
+    box_min: vec3<f32>,
+    box_max: vec3<f32>,
+) -> vec2<f32> {
     let inverse_direction = 1.0 / select(direction, vec3(1.0e-12), abs(direction) < vec3(1.0e-12));
-    let t0 = (vec3(-0.5) - origin) * inverse_direction;
-    let t1 = (vec3(0.5) - origin) * inverse_direction;
+    let t0 = (box_min - origin) * inverse_direction;
+    let t1 = (box_max - origin) * inverse_direction;
     let t_min = min(t0, t1);
     let t_max = max(t0, t1);
-    let t_enter = max(max(t_min.x, t_min.y), max(t_min.z, 0.0));
-    let t_exit = min(min(t_max.x, t_max.y), min(t_max.z, distance_to_light));
-
-    return max(t_exit - t_enter, 0.0) * (*volume).extinction;
+    return vec2(
+        max(max(t_min.x, t_min.y), max(t_min.z, 0.0)),
+        min(min(t_max.x, t_max.y), t_max.z),
+    );
 }
 
 @if(FOG_VOLUME_SHADOWS)
 fn directional_light_fog_transmittance(light_index: u32, P: vec3<f32>) -> f32 {
     let L = view_bindings::lights.directional_lights[light_index].direction_to_light;
-    let far_point = P + L * 1.0e30;
-    let segment_min = min(P, far_point);
-    let segment_max = max(P, far_point);
+    // The path toward the light, within the bounds of all the volumes.
+    let t = ray_box_interval(
+        P,
+        L,
+        view_bindings::fog_volume_shadows.bounds_min,
+        view_bindings::fog_volume_shadows.bounds_max,
+    );
+    if t.x >= t.y {
+        return 1.0;
+    }
+    let near_point = P + L * t.x;
+    let far_point = P + L * t.y;
+    let segment_min = min(near_point, far_point);
+    let segment_max = max(near_point, far_point);
     let volume_count = view_bindings::fog_volume_shadows.volume_count;
     var optical_depth = 0.0;
     for (var volume_index = 0u; volume_index < volume_count; volume_index += 1u) {
         optical_depth +=
-            fog_volume_optical_depth(volume_index, P, L, 1.0e30, segment_min, segment_max);
+            fog_volume_optical_depth(volume_index, P, L, t.y, segment_min, segment_max);
     }
     return exp(-optical_depth);
 }

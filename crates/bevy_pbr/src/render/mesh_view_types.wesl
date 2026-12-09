@@ -255,7 +255,10 @@ struct FogVolumeShadow {
 }
 
 struct FogVolumeShadows {
+    // The bounds of all the volumes in world space.
+    bounds_min: vec3<f32>,
     volume_count: u32,
+    bounds_max: vec3<f32>,
     volumes: array<FogVolumeShadow, u32(constants::MAX_FOG_VOLUME_SHADOWS)>,
     // For each clustered light, `ceil(volume_count / 32)` words: bit `i` is set
     // when the light can reach volume `i`.

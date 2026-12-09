@@ -49,7 +49,11 @@ pub struct GpuFogVolumeShadow {
 /// storage buffers to spare (8 under WebGPU's default limits).
 #[derive(ShaderType)]
 pub struct GpuFogVolumeShadows {
+    /// The bounds of all the volumes in world space, where a directional
+    /// light's path to a surface is clipped.
+    bounds_min: Vec3,
     volume_count: u32,
+    bounds_max: Vec3,
     volumes: [GpuFogVolumeShadow; MAX_FOG_VOLUME_SHADOWS],
     /// For each clustered light, `volume_count.div_ceil(32)` words: bit `i` is
     /// set when the light can reach volume `i` (see `set_reached_volumes`).
@@ -60,7 +64,9 @@ pub struct GpuFogVolumeShadows {
 impl Default for GpuFogVolumeShadows {
     fn default() -> Self {
         Self {
+            bounds_min: Vec3::ZERO,
             volume_count: 0,
+            bounds_max: Vec3::ZERO,
             volumes: [GpuFogVolumeShadow::default(); MAX_FOG_VOLUME_SHADOWS],
             light_masks: Vec::new(),
         }
@@ -130,7 +136,24 @@ pub fn extract_fog_volume_shadows(
         gpu_volumes.volumes[world_from_local.len()] = volume;
         world_from_local.push(transform);
     }
-    gpu_volumes.volume_count = world_from_local.len() as u32;
+    let volume_count = world_from_local.len();
+    let (bounds_min, bounds_max) = overall_bounds(&gpu_volumes.volumes[..volume_count]);
+    gpu_volumes.bounds_min = bounds_min;
+    gpu_volumes.volume_count = volume_count as u32;
+    gpu_volumes.bounds_max = bounds_max;
+}
+
+/// The bounds in world space of all of `volumes`.
+fn overall_bounds(volumes: &[GpuFogVolumeShadow]) -> (Vec3, Vec3) {
+    volumes.iter().fold(
+        (Vec3::INFINITY, Vec3::NEG_INFINITY),
+        |(bounds_min, bounds_max), volume| {
+            (
+                bounds_min.min(volume.world_min),
+                bounds_max.max(volume.world_max),
+            )
+        },
+    )
 }
 
 fn fog_volume_shadow(
@@ -293,6 +316,17 @@ mod tests {
         let (min, max) = (volume.world_min, volume.world_max);
         assert!(min.abs_diff_eq(Vec3::new(9.0, 0.0, -2.0), 1e-5));
         assert!(max.abs_diff_eq(Vec3::new(11.0, 2.0, 2.0), 1e-5));
+    }
+
+    #[test]
+    fn the_overall_bounds_hold_every_volume() {
+        let volume_at = |x| {
+            let world_from_local = Affine3A::from_translation(Vec3::new(x, 0.0, 0.0));
+            fog_volume_shadow(&smoke(1.0), &world_from_local).unwrap()
+        };
+        let (min, max) = overall_bounds(&[volume_at(-3.0), volume_at(5.0)]);
+        assert_eq!(min, Vec3::new(-3.5, -0.5, -0.5));
+        assert_eq!(max, Vec3::new(5.5, 0.5, 0.5));
     }
 
     #[test]
