@@ -146,6 +146,9 @@ pub struct InspectorOverlay;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct OverlayDock;
 
+#[derive(Component, Clone, Copy, Debug, Default)]
+struct OverlayToolbar;
+
 /// Where a panel goes in the overlay dock, at an edge of the dock or relative to the panel
 /// registered under another key.
 ///
@@ -790,6 +793,7 @@ fn overlay_scene() -> impl Scene {
 
 fn toolbar() -> impl Scene {
     bsn! {
+        OverlayToolbar
         Dialog
         Node {
             position_type: PositionType::Absolute,

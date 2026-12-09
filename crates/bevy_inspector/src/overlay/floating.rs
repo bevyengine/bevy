@@ -30,13 +30,13 @@ use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
     percent, px, widget::Text, AlignItems, BorderRadius, DefaultUiCamera, Display, FlexDirection,
-    Node, Overflow, PositionType, UiRect, UiScale, UiTransform, Val, Val2,
+    GlobalZIndex, Node, Overflow, PositionType, UiRect, UiScale, UiTransform, Val, Val2,
 };
 use bevy_ui_widgets::{
     Activate, Dialog, DialogDragHandle, DialogResize, DockEdge, DockPanelContent, DockSystems,
 };
 
-use super::{build_overlay_panels, InspectorPanels, OverlayDock};
+use super::{build_overlay_panels, InspectorPanels, OverlayDock, OverlayToolbar};
 
 /// How the inspector overlay presents its panels, switched from the overlay's toolbar. Panels
 /// keep their state when it changes.
@@ -59,6 +59,7 @@ pub(super) fn add_floating_presentation(app: &mut App) {
                 show_presentation,
                 spawn_floating_panels,
                 keep_floating_panels_in_view,
+                keep_toolbar_above_floating_panels,
                 sync_floating_titles.run_if(resource_changed::<InspectorPanels>),
                 host_panel_bodies,
             )
@@ -275,6 +276,20 @@ fn keep_floating_panels_in_view(
     }
 }
 
+fn keep_toolbar_above_floating_panels(
+    boxes: Query<&GlobalZIndex, (With<FloatingPanel>, Without<OverlayToolbar>)>,
+    mut toolbars: Query<&mut GlobalZIndex, With<OverlayToolbar>>,
+) {
+    let Some(top) = boxes.iter().map(|z| z.0).max() else {
+        return;
+    };
+    for mut z in &mut toolbars {
+        if z.0 <= top {
+            z.0 = top + 1;
+        }
+    }
+}
+
 fn sync_floating_titles(
     panels: Res<InspectorPanels>,
     mut titles: Query<(&FloatingPanelTitle, &mut Text)>,
@@ -443,7 +458,7 @@ mod tests {
         events::{Pointer, PointerDrag, PointerDragEnd, PointerDragStart, PointerPress},
         pointer::{Location, PointerButton, PointerId},
     };
-    use bevy_ui::{GlobalZIndex, IsDefaultUiCamera};
+    use bevy_ui::IsDefaultUiCamera;
     use bevy_ui_widgets::{DialogEdge, DialogPlugin, DialogResizeHandle};
     use bevy_window::{PrimaryWindow, Window, WindowRef, WindowResolution};
 
@@ -931,5 +946,33 @@ mod tests {
         assert!(app.world().get_entity(old).is_err());
         let title = in_box::<With<FloatingPanelTitle>>(&mut app, STATS);
         assert_eq!(app.world().get::<Text>(title).unwrap().0, "Numbers");
+    }
+
+    fn toolbar_z(app: &mut App) -> i32 {
+        let toolbar = single::<With<OverlayToolbar>>(app);
+        app.world().get::<GlobalZIndex>(toolbar).unwrap().0
+    }
+
+    #[test]
+    fn the_toolbar_stays_above_the_boxes_when_one_is_pressed() {
+        let mut app = floating_app();
+        app.update();
+        for key in [ENTITIES, RESOURCES, DETAILS, STATS] {
+            assert!(toolbar_z(&mut app) > z_index(&mut app, key));
+        }
+        let body = in_box::<With<FloatingPanelBody>>(&mut app, ENTITIES);
+        let position = rect_of(&mut app, ENTITIES).center();
+        let hit = hit(&mut app);
+        app.world_mut().trigger(PointerPress {
+            entity: body,
+            pointer: pointer(position),
+            button: PointerButton::Primary,
+            hit,
+            count: 1,
+        });
+        app.update();
+        for key in [ENTITIES, RESOURCES, DETAILS, STATS] {
+            assert!(toolbar_z(&mut app) > z_index(&mut app, key));
+        }
     }
 }
