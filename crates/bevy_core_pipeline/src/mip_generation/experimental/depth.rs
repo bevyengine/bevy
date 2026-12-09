@@ -38,7 +38,6 @@ use bevy_render::{
         ShaderStages, SpecializedComputePipeline, SpecializedComputePipelines,
         StorageTextureAccess, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
         TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
-        WgpuFeatures,
     },
     renderer::{RenderContext, RenderDevice, ViewQuery},
     texture::TextureCache,
@@ -282,13 +281,12 @@ fn downsample_depth(
     };
 
     // Run the depth downsampling.
-    view_depth_pyramid.downsample_depth_with_constants(
+    view_depth_pyramid.downsample_depth_with_ctx(
         label,
         ctx,
         view_downsample_depth_bind_group,
         first_downsample_depth_pipeline,
         second_downsample_depth_pipeline,
-        view_downsample_depth_bind_group.constants.as_ref(),
     );
 }
 
@@ -301,8 +299,6 @@ pub struct DownsampleDepthPipeline {
     pub pipeline_id: Option<CachedComputePipelineId>,
     /// The shader asset handle.
     shader: Handle<Shader>,
-    /// Whether this device needs the uniform fallback for depth constants.
-    use_uniform_constants: bool,
 }
 
 impl DownsampleDepthPipeline {
@@ -314,13 +310,11 @@ impl DownsampleDepthPipeline {
     fn new(
         bind_group_layout: BindGroupLayoutDescriptor,
         shader: Handle<Shader>,
-        use_uniform_constants: bool,
     ) -> DownsampleDepthPipeline {
         DownsampleDepthPipeline {
             bind_group_layout,
             pipeline_id: None,
             shader,
-            use_uniform_constants,
         }
     }
 }
@@ -381,30 +375,23 @@ pub fn create_downsample_depth_pipelines(
         label: Some("depth pyramid sampler"),
         ..SamplerDescriptor::default()
     });
-    let use_uniform_constants = !render_device.features().contains(WgpuFeatures::IMMEDIATES)
-        || render_device.limits().max_immediate_size < DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE;
-
     // Initialize the pipelines.
     let mut downsample_depth_pipelines = DownsampleDepthPipelines {
         first: DownsampleDepthPipeline::new(
             standard_bind_group_layout.clone(),
             downsample_depth_shader.depth.clone(),
-            use_uniform_constants,
         ),
         second: DownsampleDepthPipeline::new(
             standard_bind_group_layout.clone(),
             downsample_depth_shader.depth.clone(),
-            use_uniform_constants,
         ),
         first_multisample: DownsampleDepthPipeline::new(
             multisampled_bind_group_layout.clone(),
             downsample_depth_shader.depth.clone(),
-            use_uniform_constants,
         ),
         second_multisample: DownsampleDepthPipeline::new(
             multisampled_bind_group_layout.clone(),
             downsample_depth_shader.depth.clone(),
-            use_uniform_constants,
         ),
         sampler,
         fallback: Depth2MipsFallback::new(
@@ -525,19 +512,10 @@ impl SpecializedComputePipeline for DownsampleDepthPipeline {
         )
         .into();
 
-        let mut layout = vec![self.bind_group_layout.clone()];
-        let immediate_size = if self.use_uniform_constants {
-            layout.push(downsample_depth_constants_layout());
-            shader_defs.push("UNIFORM_IMMEDIATES".into());
-            0
-        } else {
-            DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE
-        };
-
         ComputePipelineDescriptor {
             label: Some(label),
-            layout,
-            immediate_size,
+            layout: vec![self.bind_group_layout.clone()],
+            immediate_size: DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE,
             shader: self.shader.clone(),
             shader_defs,
             entry_point: Some(if key.contains(DownsampleDepthPipelineKey::SECOND_PHASE) {
@@ -717,24 +695,6 @@ impl ViewDepthPyramid {
         )
     }
 
-    pub fn downsample_depth_with_ctx(
-        &self,
-        label: &str,
-        ctx: &mut RenderContext,
-        downsample_depth_bind_group: &BindGroup,
-        downsample_depth_first_pipeline: &ComputePipeline,
-        downsample_depth_second_pipeline: &ComputePipeline,
-    ) {
-        self.downsample_depth_with_constants(
-            label,
-            ctx,
-            downsample_depth_bind_group,
-            downsample_depth_first_pipeline,
-            downsample_depth_second_pipeline,
-            None,
-        );
-    }
-
     fn constants(&self) -> DownsampleDepthConstants {
         DownsampleDepthConstants {
             source_origin: self.source_rect.min,
@@ -744,14 +704,13 @@ impl ViewDepthPyramid {
         }
     }
 
-    fn downsample_depth_with_constants(
+    pub fn downsample_depth_with_ctx(
         &self,
         label: &str,
         ctx: &mut RenderContext,
         downsample_depth_bind_group: &BindGroup,
         downsample_depth_first_pipeline: &ComputePipeline,
         downsample_depth_second_pipeline: &ComputePipeline,
-        constants_bind_group: Option<&BindGroup>,
     ) {
         // We need to make sure that every mip level the single-pass
         // downsampling (SPD) shader sees has lengths that are powers of two for
@@ -776,11 +735,7 @@ impl ViewDepthPyramid {
             timestamp_writes: None,
         });
         downsample_pass.set_pipeline(downsample_depth_first_pipeline);
-        if let Some(constants_bind_group) = constants_bind_group {
-            downsample_pass.set_bind_group(1, constants_bind_group, &[]);
-        } else {
-            downsample_pass.set_immediates(0, bytemuck::bytes_of(&self.constants()));
-        }
+        downsample_pass.set_immediates(0, bytemuck::bytes_of(&self.constants()));
         downsample_pass.set_bind_group(0, downsample_depth_bind_group, &[]);
         downsample_pass.dispatch_workgroups(
             virtual_view_size.x.div_ceil(64),
@@ -907,20 +862,18 @@ pub fn prepare_downsample_depth_view_bind_groups(
             )
         };
 
-        let constants = (fallback.is_some()
-            || downsample_depth_pipelines.first.use_uniform_constants)
-            .then(|| {
-                let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
-                    label: Some("downsample depth constants"),
-                    contents: bytemuck::bytes_of(&view_depth_pyramid.constants()),
-                    usage: BufferUsages::UNIFORM,
-                });
-                render_device.create_bind_group(
-                    "downsample depth constants bind group",
-                    &pipeline_cache.get_bind_group_layout(&downsample_depth_constants_layout()),
-                    &BindGroupEntries::single(buffer.as_entire_binding()),
-                )
+        let constants = fallback.map(|_| {
+            let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
+                label: Some("downsample depth constants"),
+                contents: bytemuck::bytes_of(&view_depth_pyramid.constants()),
+                usage: BufferUsages::UNIFORM,
             });
+            render_device.create_bind_group(
+                "downsample depth constants bind group",
+                &pipeline_cache.get_bind_group_layout(&downsample_depth_constants_layout()),
+                &BindGroupEntries::single(buffer.as_entire_binding()),
+            )
+        });
 
         commands
             .entity(view_entity)

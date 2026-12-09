@@ -31,9 +31,6 @@ struct Constants {
     source_size: vec2<u32>,
     max_mip_level: u32,
 }
-@if(UNIFORM_IMMEDIATES)
-@group(1) @binding(0) var<uniform> constants: Constants;
-@else
 var<immediate> constants: Constants;
 
 // TODO:
