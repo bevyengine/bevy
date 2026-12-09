@@ -697,16 +697,33 @@ fn apply_pbr_lighting(
     let rect_light_end = view_bindings::lights.n_rect_lights;
     for (var i: u32 = rect_light_start; i < rect_light_end; i = i + 1u) {
 @if(AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
-        var light = lighting::unpack_clustered_rect_light(clustering::get_clusterable_object_id(i));
+        let light_id = clustering::get_clusterable_object_id(i);
+@if(AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
+        var light = lighting::unpack_clustered_rect_light(light_id);
 @if(!AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
         var light = view_bindings::lights.rect_lights[i];
         let enable_diffuse = true;
-        let light_contrib = lighting::rect_light(&light, &lighting_input, enable_diffuse);
+        var light_contrib = lighting::rect_light(&light, &lighting_input, enable_diffuse);
+        // The fog between the surface and the light, only where the light adds
+        // something: not past its range or behind it. Rect lights that aren't
+        // clustered have no list of the fog volumes they reach.
+        @if(FOG_VOLUME_SHADOWS && AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
+        if any(light_contrib > vec3(0.0)) {
+            light_contrib *= lighting::rect_light_fog_transmittance(light_id, &light, in.world_position.xyz);
+        }
         direct_light += light_contrib;
 
     @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION) {
-        let transmitted_light_contrib =
+        var transmitted_light_contrib =
             lighting::rect_light(&light, &transmissive_lighting_input, enable_diffuse);
+        @if(FOG_VOLUME_SHADOWS && AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
+        if any(transmitted_light_contrib > vec3(0.0)) {
+            transmitted_light_contrib *= lighting::rect_light_fog_transmittance(
+                light_id,
+                &light,
+                diffuse_transmissive_lobe_world_position.xyz,
+            );
+        }
         transmitted_light += transmitted_light_contrib;
     }
     }

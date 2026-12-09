@@ -80,7 +80,32 @@ fn directional_light_fog_transmittance(light_index: u32, P: vec3<f32>) -> f32 {
 
 @if(FOG_VOLUME_SHADOWS)
 fn clustered_light_fog_transmittance(light_id: u32, P: vec3<f32>) -> f32 {
-    let to_light = view_bindings::clustered_lights.data[light_id].position_radius.xyz - P;
+    let light_position = view_bindings::clustered_lights.data[light_id].position_radius.xyz;
+    return fog_transmittance_to(light_id, P, light_position);
+}
+
+// A rect light shines from its whole rectangle: the fog is taken on the segment
+// to the rectangle's point closest to `P`.
+@if(FOG_VOLUME_SHADOWS)
+fn rect_light_fog_transmittance(
+    light_id: u32,
+    light: ptr<function, RectLight>,
+    P: vec3<f32>,
+) -> f32 {
+    let offset = P - (*light).position;
+    let half_width = 0.5 * (*light).width;
+    let half_height = 0.5 * (*light).height;
+    let closest_point = (*light).position
+        + (*light).right * clamp(dot(offset, (*light).right), -half_width, half_width)
+        + (*light).up * clamp(dot(offset, (*light).up), -half_height, half_height);
+    return fog_transmittance_to(light_id, P, closest_point);
+}
+
+// The fog on the segment from `P` to `light_point`, in the fog volumes that
+// clustered light `light_id` can reach.
+@if(FOG_VOLUME_SHADOWS)
+fn fog_transmittance_to(light_id: u32, P: vec3<f32>, light_point: vec3<f32>) -> f32 {
+    let to_light = light_point - P;
     let distance_to_light = length(to_light);
     if distance_to_light <= 0.0 {
         return 1.0;
