@@ -17,14 +17,16 @@ pub struct Args {
 }
 
 fn main() {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     let args: Args = Args::from_args(&[], &[]).unwrap();
 
     let mut app = App::new();
     app.add_plugins(DefaultPlugins)
         .add_systems(OnEnter(Scene::FontSize), font_size::scene.spawn())
+        .add_systems(OnEnter(Scene::FontWeight), font_variations::weight_scene)
+        .add_systems(OnEnter(Scene::FontWidth), font_variations::width_scene)
         .add_systems(Update, switch_scene);
 
     match args.scene {
@@ -39,13 +41,19 @@ fn main() {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, States, Default)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "the scene names match the text features they test"
+)]
 enum Scene {
     #[default]
     FontSize,
+    FontWeight,
+    FontWidth,
 }
 
 impl Scene {
-    const ALL_ORDERED: &'static [Scene] = &[Scene::FontSize];
+    const ALL_ORDERED: &'static [Scene] = &[Scene::FontSize, Scene::FontWeight, Scene::FontWidth];
 }
 
 impl std::str::FromStr for Scene {
@@ -183,5 +191,90 @@ mod font_size {
                 ]
             ]
         }
+    }
+}
+
+mod font_variations {
+
+    use super::Scene;
+    use bevy::prelude::*;
+
+    const FONT_ASSETS: &[&str] = &[
+        "fonts/MonaSans-VariableFont.ttf",
+        "fonts/FiraSans-Bold.ttf",
+        "fonts/FiraMono-Medium.ttf",
+        "fonts/EBGaramond12-Regular.otf",
+    ];
+
+    fn spawn(
+        commands: &mut Commands,
+        asset_server: &AssetServer,
+        scene: Scene,
+        title: &str,
+        values: &[f32],
+        apply: fn(&mut TextFont, f32),
+    ) {
+        commands.spawn((Camera2d, DespawnOnExit(scene)));
+        commands
+            .spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    width: percent(100),
+                    padding: UiRect::all(px(10)),
+                    row_gap: px(8),
+                    ..default()
+                },
+                DespawnOnExit(scene),
+            ))
+            .with_children(|parent| {
+                parent.spawn((
+                    Text::new(title),
+                    TextFont::from_font_size(FontSize::Px(25.)),
+                ));
+
+                for path in FONT_ASSETS {
+                    let font: Handle<Font> = asset_server.load(*path);
+                    parent
+                        .spawn(Node {
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: px(16),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            for &value in values {
+                                let mut text_font = TextFont {
+                                    font: FontSource::Handle(font.clone()),
+                                    font_size: FontSize::Px(16.),
+                                    ..default()
+                                };
+
+                                apply(&mut text_font, value);
+                                row.spawn((Text::new(format!("{value}")), text_font));
+                            }
+                        });
+                }
+            });
+    }
+
+    pub fn weight_scene(mut commands: Commands, asset_server: Res<AssetServer>) {
+        spawn(
+            &mut commands,
+            &asset_server,
+            Scene::FontWeight,
+            "FontWeight",
+            &[100., 200., 300., 400., 500., 600., 700., 800., 900.],
+            |text_font, value| text_font.weight = FontWeight(value as u16),
+        );
+    }
+
+    pub fn width_scene(mut commands: Commands, asset_server: Res<AssetServer>) {
+        spawn(
+            &mut commands,
+            &asset_server,
+            Scene::FontWidth,
+            "FontWidth",
+            &[0.5, 0.625, 0.75, 0.875, 1., 1.125, 1.25, 1.5, 2.],
+            |text_font, value| text_font.width = FontWidth(value),
+        );
     }
 }
