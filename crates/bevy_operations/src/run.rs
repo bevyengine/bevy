@@ -62,7 +62,7 @@ pub enum OperationError {
         /// What is wrong with it.
         problem: ArgumentProblem,
     },
-    /// The operation's [`AvailabilitySystem`] returned false or was skipped.
+    /// The operation's [`run_if`](Operation::run_if) condition returned false or was skipped.
     #[error("operation `{0}` is not available")]
     Unavailable(Cow<'static, str>),
     /// The operation was run directly from its own run system. Bevy cannot run a registered
@@ -70,13 +70,13 @@ pub enum OperationError {
     /// queued run is applied once the run system has returned, and then it runs.
     #[error("operation `{0}` is already running; queue the run through `Commands` to chain it")]
     Recursive(Cow<'static, str>),
-    /// One of the operation's systems, its run, availability or reason system, panicked earlier
-    /// and was lost with it, as happens to any registered system that panics. Every later call
-    /// that needs the lost system returns this until the operation is registered again with
+    /// One of the operation's systems, its run system, condition or reason system, panicked
+    /// earlier and was lost with it, as happens to any registered system that panics. Every later
+    /// call that needs the lost system returns this until the operation is registered again with
     /// [`replace_operation`](OperationsWorldExt::replace_operation).
     #[error("operation `{0}` cannot be used after one of its systems panicked")]
     Poisoned(Cow<'static, str>),
-    /// The availability system failed.
+    /// The [`run_if`](Operation::run_if) condition failed.
     #[error("checking availability of operation `{id}` failed: {source}")]
     Availability {
         /// The operation id.
@@ -126,42 +126,43 @@ pub struct DuplicateOperationError {
 /// [`ReasonSystem`]. [`of`](Self::of) builds one from an [`Operation`].
 pub struct OperationRegistration {
     info: OperationInfo,
-    run: OperationSystem,
-    availability: Option<AvailabilitySystem>,
+    system: OperationSystem,
+    run_if: Option<AvailabilitySystem>,
     reason: Option<ReasonSystem>,
 }
 
 impl OperationRegistration {
-    /// An operation described by `info` that runs `run` and is always available.
+    /// An operation described by `info` that runs `system` and is always available.
     pub fn new<M>(
         info: OperationInfo,
-        run: impl IntoSystem<OperationInput, OperationOutcome, M>,
+        system: impl IntoSystem<OperationInput, OperationOutcome, M>,
     ) -> Self {
         Self {
             info,
-            run: OperationSystem::new(run),
-            availability: None,
+            system: OperationSystem::new(system),
+            run_if: None,
             reason: None,
         }
     }
 
-    /// The operation declared by `O`, with its availability and reason systems.
+    /// The operation declared by `O`, with its [`run_if`](Operation::run_if) condition and reason
+    /// system.
     pub fn of<O: Operation>() -> Self {
         Self {
             info: OperationInfo::of::<O>(),
-            run: O::run(),
-            availability: O::availability(),
+            system: O::system(),
+            run_if: O::run_if(),
             reason: O::unavailable_reason(),
         }
     }
 
-    /// Sets the read-only system that reports whether the operation can run with the arguments it
-    /// receives. See [`Operation::availability`].
-    pub fn with_availability<M, S>(mut self, availability: S) -> Self
+    /// Sets the read-only condition that decides whether the operation can run right now. See
+    /// [`Operation::run_if`].
+    pub fn run_if<M, S>(mut self, condition: S) -> Self
     where
         S: IntoSystem<OperationInput, bool, M, System: ReadOnlySystem>,
     {
-        self.availability = Some(AvailabilitySystem::new(availability));
+        self.run_if = Some(AvailabilitySystem::new(condition));
         self
     }
 
@@ -479,13 +480,12 @@ impl Drop for RunningGuard {
 fn register_systems(world: &mut World, registration: OperationRegistration) -> OperationEntry {
     let OperationRegistration {
         info,
-        run,
-        availability,
+        system,
+        run_if,
         reason,
     } = registration;
-    let run = world.register_boxed_system(run.0);
-    let available =
-        availability.map(|system| world.register_boxed_system(system.0 as BoxedSystem<_, _>));
+    let run = world.register_boxed_system(system.0);
+    let available = run_if.map(|system| world.register_boxed_system(system.0 as BoxedSystem<_, _>));
     let reason = reason.map(|system| world.register_boxed_system(system.0 as BoxedSystem<_, _>));
     OperationEntry {
         info,
@@ -540,7 +540,7 @@ fn checked(world: &World, id: &str, args: &mut OperationArgs) -> Result<Checked,
     })
 }
 
-/// Runs the availability system, if any. A skipped system counts as unavailable.
+/// Runs the `run_if` condition, if any. A skipped condition counts as unavailable.
 fn check_available(
     world: &mut World,
     id: impl FnOnce() -> Cow<'static, str>,

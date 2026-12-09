@@ -12,7 +12,8 @@
 //! [`OperationRegistration`](run::OperationRegistration) built at runtime. It is described by an
 //! [`OperationInfo`](registry::OperationInfo) and made of one-shot systems: an
 //! [`OperationSystem`](operation::OperationSystem) that does the work, and optionally an
-//! [`AvailabilitySystem`](operation::AvailabilitySystem) and a
+//! [`AvailabilitySystem`](operation::AvailabilitySystem) used as its
+//! [`run_if`](operation::Operation::run_if) condition and a
 //! [`ReasonSystem`](operation::ReasonSystem). Registering an operation adds those systems to the
 //! [`World`](bevy_ecs::world::World) and records them in the
 //! [`Operations`](registry::Operations) resource under the operation's id. Running it by type or
@@ -42,14 +43,14 @@
 //!     const PARAMETERS: &'static [OperationParam] =
 //!         &[OperationParam::new::<f32>("by", "How much to grow the radius by").required()];
 //!
-//!     fn run() -> OperationSystem {
+//!     fn system() -> OperationSystem {
 //!         OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut brush: ResMut<Brush>| {
 //!             brush.radius += args.required::<f32>("by");
 //!             OperationOutcome::Finished
 //!         })
 //!     }
 //!
-//!     fn availability() -> Option<AvailabilitySystem> {
+//!     fn run_if() -> Option<AvailabilitySystem> {
 //!         Some(AvailabilitySystem::new(
 //!             |_: InRef<OperationArgs>, brush: Res<Brush>| brush.radius < 1.0,
 //!         ))

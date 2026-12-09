@@ -39,7 +39,7 @@ impl Operation for Greet {
         OperationParam::new::<f32>("volume", ""),
     ];
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
             let name = args.get::<String>("name").map_or("world", String::as_str);
             log.0.push(alloc::format!("hello {name}"));
@@ -47,7 +47,7 @@ impl Operation for Greet {
         })
     }
 
-    fn availability() -> Option<AvailabilitySystem> {
+    fn run_if() -> Option<AvailabilitySystem> {
         Some(AvailabilitySystem::new(
             |_: InRef<OperationArgs>, enabled: Res<Enabled>| enabled.0,
         ))
@@ -60,7 +60,7 @@ impl Operation for Decline {
     const ID: &'static str = "test.decline";
     const LABEL: &'static str = "Decline";
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>| OperationOutcome::Canceled)
     }
 }
@@ -71,7 +71,7 @@ impl Operation for GreetLoudly {
     const ID: &'static str = Greet::ID;
     const LABEL: &'static str = "Greet Loudly";
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, mut log: ResMut<Log>| {
             log.0.push("HELLO".into());
             OperationOutcome::Finished
@@ -87,7 +87,7 @@ impl Operation for Scale {
     const PARAMETERS: &'static [OperationParam] =
         &[OperationParam::new::<f32>("factor", "").required()];
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
             log.0
                 .push(alloc::format!("{:?}", args.get::<f32>("factor")));
@@ -107,7 +107,7 @@ impl Operation for UpTo {
     const PARAMETERS: &'static [OperationParam] =
         &[OperationParam::new::<i64>("limit", "").required()];
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
             log.0
                 .push(alloc::format!("up to {:?}", args.get::<i64>("limit")));
@@ -115,7 +115,7 @@ impl Operation for UpTo {
         })
     }
 
-    fn availability() -> Option<AvailabilitySystem> {
+    fn run_if() -> Option<AvailabilitySystem> {
         Some(AvailabilitySystem::new(
             |InRef(args): InRef<OperationArgs>, ceiling: Res<Ceiling>| {
                 args.get::<i64>("limit")
@@ -131,7 +131,7 @@ impl Operation for NeedsMarker {
     const ID: &'static str = "test.needs_marker";
     const LABEL: &'static str = "Needs Marker";
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, _marker: Single<&Marker>| {
             OperationOutcome::Finished
         })
@@ -146,7 +146,7 @@ impl Operation for DespawnTarget {
     const PARAMETERS: &'static [OperationParam] =
         &[OperationParam::new::<Entity>("target", "The entity to despawn").required()];
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(
             |InRef(args): InRef<OperationArgs>, mut commands: Commands| {
                 commands
@@ -169,7 +169,7 @@ impl Operation for Nudge {
     const PARAMETERS: &'static [OperationParam] =
         &[OperationParam::new::<Vec3>("offset", "How far to move").required()];
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(
             |InRef(args): InRef<OperationArgs>, mut position: ResMut<Position>| {
                 position.0 += *args.required::<Vec3>("offset");
@@ -332,14 +332,14 @@ fn unavailable_operation_does_not_run() {
 }
 
 #[test]
-fn skipped_availability_means_unavailable() {
+fn skipped_run_if_condition_means_unavailable() {
     let mut app = test_app();
     app.register_operation_with(
         OperationRegistration::new(
             OperationInfo::new("test.marked", "Marked"),
             |_: InRef<OperationArgs>| OperationOutcome::Finished,
         )
-        .with_availability(|_: InRef<OperationArgs>, _marker: Single<&Marker>| true),
+        .run_if(|_: InRef<OperationArgs>, _marker: Single<&Marker>| true),
     );
     let world = app.world_mut();
     assert!(!world.is_operation_available("test.marked").unwrap());
@@ -348,7 +348,7 @@ fn skipped_availability_means_unavailable() {
 }
 
 #[test]
-fn failed_availability_reports_an_error() {
+fn failed_run_if_condition_reports_an_error() {
     let mut app = test_app();
     app.world_mut().remove_resource::<Enabled>();
     assert!(matches!(
@@ -901,7 +901,7 @@ fn args_compare_by_reflected_value() {
 }
 
 #[test]
-fn availability_receives_the_arguments_of_the_run() {
+fn run_if_condition_receives_the_arguments_of_the_run() {
     let mut app = test_app();
     app.insert_resource(Ceiling(5)).register_operation::<UpTo>();
     let world = app.world_mut();
@@ -945,12 +945,12 @@ impl Operation for UpToWithReason {
     const PARAMETERS: &'static [OperationParam] =
         &[OperationParam::new::<i64>("limit", "").required()];
 
-    fn run() -> OperationSystem {
-        UpTo::run()
+    fn system() -> OperationSystem {
+        UpTo::system()
     }
 
-    fn availability() -> Option<AvailabilitySystem> {
-        UpTo::availability()
+    fn run_if() -> Option<AvailabilitySystem> {
+        UpTo::run_if()
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
@@ -1064,7 +1064,7 @@ fn runtime_operation_with_a_reason_gives_it_while_unavailable() {
             OperationInfo::new("runtime.gated", "Gated"),
             |_: InRef<OperationArgs>| OperationOutcome::Finished,
         )
-        .with_availability(|_: InRef<OperationArgs>, enabled: Res<Enabled>| enabled.0)
+        .run_if(|_: InRef<OperationArgs>, enabled: Res<Enabled>| enabled.0)
         .with_reason(|_: InRef<OperationArgs>| Some(String::from("Switched off"))),
     );
     let world = app.world_mut();
@@ -1131,16 +1131,14 @@ fn operation_that_panicked_reports_it_on_later_runs() {
 }
 
 #[test]
-fn operation_whose_availability_panicked_reports_it_until_replaced() {
+fn operation_whose_run_if_condition_panicked_reports_it_until_replaced() {
     let mut app = test_app();
     app.register_operation_with(
         OperationRegistration::new(
             OperationInfo::new("test.check_panics", "Check Panics"),
             |_: InRef<OperationArgs>| OperationOutcome::Finished,
         )
-        .with_availability(|_: InRef<OperationArgs>| -> bool {
-            panic!("expected panic in a test")
-        }),
+        .run_if(|_: InRef<OperationArgs>| -> bool { panic!("expected panic in a test") }),
     );
     let world = app.world_mut();
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1173,7 +1171,7 @@ fn operation_whose_reason_panicked_reports_it() {
             OperationInfo::new("test.reason_panics", "Reason Panics"),
             |_: InRef<OperationArgs>| OperationOutcome::Finished,
         )
-        .with_availability(|_: InRef<OperationArgs>| false)
+        .run_if(|_: InRef<OperationArgs>| false)
         .with_reason(|_: InRef<OperationArgs>| -> Option<String> {
             panic!("expected panic in a test")
         }),
@@ -1192,7 +1190,7 @@ fn operation_whose_reason_panicked_reports_it() {
 }
 
 #[test]
-fn operation_without_availability_or_reason_registers_no_system_for_them() {
+fn operation_without_run_if_or_reason_registers_no_system_for_them() {
     let app = test_app();
     let operations = app.world().resource::<Operations>();
     let decline = operations.entry(Decline::ID).unwrap();

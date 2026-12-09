@@ -16,8 +16,8 @@ pub type OperationInput = InRef<'static, OperationArgs>;
 ///
 /// An operation is a small bundle of one-shot systems plus a description. Implementing the trait
 /// does not register anything by itself. When the operation is registered with
-/// [`register_operation`](crate::run::OperationsAppExt::register_operation), the systems returned
-/// by [`run`](Operation::run), [`availability`](Operation::availability) and
+/// [`register_operation`](crate::run::OperationsAppExt::register_operation), the systems built by
+/// [`system`](Operation::system), [`run_if`](Operation::run_if) and
 /// [`unavailable_reason`](Operation::unavailable_reason) are boxed and added to the
 /// [`World`](bevy_ecs::world::World) as registered systems, and an entry holding their
 /// [`SystemId`](bevy_ecs::system::SystemId)s and the operation's
@@ -28,9 +28,11 @@ pub type OperationInput = InRef<'static, OperationArgs>;
 /// [`OperationsWorldExt`](crate::run::OperationsWorldExt) or
 /// [`OperationsCommandsExt`](crate::run::OperationsCommandsExt), looks the entry up and then:
 ///
-/// 1. checks the [`OperationArgs`] against [`PARAMETERS`](Operation::PARAMETERS),
-/// 2. runs the availability system, if there is one, and stops if it returns `false`,
-/// 3. runs the run system and applies the commands it queued,
+/// 1. checks the [`OperationArgs`] against [`PARAMETERS`](Operation::PARAMETERS) and fills in
+///    defaults,
+/// 2. runs the [`run_if`](Operation::run_if) condition, if there is one, and stops if it returns
+///    `false`,
+/// 3. runs the operation's system and applies the commands it queued,
 /// 4. triggers [`OperationRan`](crate::run::OperationRan) with the [`OperationOutcome`].
 ///
 /// The reason system runs only when a caller asks why the operation is unavailable, through
@@ -51,14 +53,14 @@ pub type OperationInput = InRef<'static, OperationArgs>;
 ///     const ID: &'static str = "game.score.reset";
 ///     const LABEL: &'static str = "Reset Score";
 ///
-///     fn run() -> OperationSystem {
+///     fn system() -> OperationSystem {
 ///         OperationSystem::new(|_: InRef<OperationArgs>, mut score: ResMut<Score>| {
 ///             score.0 = 0;
 ///             OperationOutcome::Finished
 ///         })
 ///     }
 ///
-///     fn availability() -> Option<AvailabilitySystem> {
+///     fn run_if() -> Option<AvailabilitySystem> {
 ///         Some(AvailabilitySystem::new(
 ///             |_: InRef<OperationArgs>, score: Res<Score>| score.0 > 0,
 ///         ))
@@ -76,25 +78,32 @@ pub trait Operation: 'static {
     /// against them before any of its systems run.
     const PARAMETERS: &'static [OperationParam] = &[];
 
-    /// The system that runs the operation.
-    fn run() -> OperationSystem;
+    /// Builds the system that does the work of the operation. It is called once, when the
+    /// operation is registered, and does not run anything itself. The system it returns is
+    /// registered in the world and runs each time the operation runs.
+    fn system() -> OperationSystem;
 
-    /// The system that reports whether the operation can run with the checked arguments it is
-    /// given. `None`, the default, means always available.
-    fn availability() -> Option<AvailabilitySystem> {
+    /// Builds the condition that decides whether the operation can run right now. `None`, the
+    /// default, means it can always run.
+    ///
+    /// The condition is an ordinary read-only system, so besides the checked arguments it
+    /// receives it can read anything in the world, such as resources or the results of a query.
+    /// It runs before every run of the operation, which does not run when it returns `false`, and
+    /// whenever a caller asks if the operation is available, such as a UI that disables a button.
+    fn run_if() -> Option<AvailabilitySystem> {
         None
     }
 
-    /// The system that says in a few words why the operation cannot run, such as "Time is not
-    /// paused". Asked only while [`availability`](Operation::availability) returns `false`.
-    /// Defaults to `None`.
+    /// Builds the system that says in a few words why the operation cannot run, such as "Time is
+    /// not paused". It runs only while [`run_if`](Operation::run_if) returns `false`. Defaults to
+    /// `None`.
     fn unavailable_reason() -> Option<ReasonSystem> {
         None
     }
 }
 
 /// The system that runs an operation with its [`OperationArgs`] and returns an
-/// [`OperationOutcome`]. Returned by [`Operation::run`] or passed to
+/// [`OperationOutcome`]. Built by [`Operation::system`] or passed to
 /// [`OperationRegistration::new`](crate::run::OperationRegistration::new).
 pub struct OperationSystem(pub(crate) BoxedSystem<OperationInput, OperationOutcome>);
 
@@ -106,7 +115,8 @@ impl OperationSystem {
 }
 
 /// The read-only system that returns whether an operation can run with the [`OperationArgs`] it
-/// receives. Returned by [`Operation::availability`].
+/// receives and anything else it reads from the world. Built by [`Operation::run_if`] or passed to
+/// [`OperationRegistration::run_if`](crate::run::OperationRegistration::run_if).
 pub struct AvailabilitySystem(pub(crate) BoxedReadOnlySystem<OperationInput, bool>);
 
 impl AvailabilitySystem {
@@ -121,7 +131,7 @@ impl AvailabilitySystem {
 }
 
 /// The read-only system that returns why an operation cannot run with the [`OperationArgs`] it
-/// receives, or `None` when it gives no reason. Returned by [`Operation::unavailable_reason`].
+/// receives, or `None` when it gives no reason. Built by [`Operation::unavailable_reason`].
 pub struct ReasonSystem(pub(crate) BoxedReadOnlySystem<OperationInput, Option<String>>);
 
 impl ReasonSystem {

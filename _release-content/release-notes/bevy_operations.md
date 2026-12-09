@@ -5,7 +5,7 @@ pull_requests: [26838]
 ---
 
 The new `bevy_operations` crate is a layer tools register their commands with, so buttons, menus and extensions can run them by id.
-Each operation has an id, a label, a description, declared parameters and an availability check with a reason for when it cannot run.
+Each operation has an id, a label, a description, declared parameters and a `run_if` condition, with a reason for when it cannot run.
 An operation is a set of one-shot systems. Registering it on the `App` adds them to the `World`, and it runs by type or by id from a `World` or from `Commands`. Each run triggers `OperationRan` with the id, the arguments and the outcome.
 Arguments are reflected values, so any type that implements `Reflect` can be passed, and they are checked against the declared parameter types before the operation runs.
 
@@ -21,7 +21,7 @@ impl Operation for MoveCamera {
         OperationParam::new::<Vec3>("target", "The point it looks at"),
     ];
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(
             |InRef(args): InRef<OperationArgs>, mut camera: Single<&mut Transform, With<Camera>>| {
                 let target = args.get::<Vec3>("target").copied().unwrap_or(Vec3::ZERO);
