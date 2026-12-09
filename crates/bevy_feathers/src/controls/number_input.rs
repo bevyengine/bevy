@@ -1920,10 +1920,14 @@ pub fn format_display_value(display: f64, fmt: NumericFormat) -> String {
 }
 
 /// Formats `value` in its shortest form. Floats whose magnitude is outside `1e-6..1e15` use
-/// exponent notation, such as `3.4028235e38`, so that they stay short enough to read.
+/// exponent notation, such as `3.4028235e38`, so that they stay short enough to read. Negative
+/// zero is shown as `0`.
 pub fn format_number(value: NumericValue) -> String {
     let magnitude = value.as_f64().abs();
-    if magnitude == 0.0 || (1e-6..1e15).contains(&magnitude) {
+    if magnitude == 0.0 {
+        return "0".to_string();
+    }
+    if (1e-6..1e15).contains(&magnitude) {
         return value.to_string();
     }
     match value {
@@ -2835,6 +2839,21 @@ mod tests {
         );
         assert_eq!(Dimensionless.parse("3.4028235e38"), Ok(3.4028235e38));
         assert_eq!(LengthMeters.parse("2e20m"), Ok(2e20));
+    }
+
+    #[test]
+    fn negative_zero_formats_as_zero() {
+        assert_eq!(format_number(NumericValue::F32(-0.0)), "0");
+        assert_eq!(format_number(NumericValue::F64(-0.0)), "0");
+        assert_eq!(format_display_value(-0.0, NumericFormat::F32), "0");
+        assert_eq!(
+            format_value(&LengthMeters, NumericValue::F32(-0.0), false),
+            "0m"
+        );
+        assert_eq!(
+            format_value(&AngleDegrees, NumericValue::F32(-0.0), true),
+            "0d"
+        );
     }
 
     #[test]
