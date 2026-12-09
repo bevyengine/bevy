@@ -37,7 +37,11 @@ const UNIT_CUBE: Aabb = Aabb {
 #[derive(Clone, Copy, Default, ShaderType)]
 pub struct GpuFogVolumeShadow {
     local_from_world: Mat4,
+    /// The volume's bounds in world space, to skip it at little cost where a
+    /// light's path to a surface is far from it.
+    world_min: Vec3,
     extinction: f32,
+    world_max: Vec3,
 }
 
 /// The fog volumes that dim surfaces and the clustered lights that reach them,
@@ -140,9 +144,13 @@ fn fog_volume_shadow(
     if extinction <= 0.0 || is_flat || fog_volume.density_texture.is_some() {
         return None;
     }
+    let axes = &world_from_local.matrix3;
+    let half_size = 0.5 * (axes.x_axis.abs() + axes.y_axis.abs() + axes.z_axis.abs());
     Some(GpuFogVolumeShadow {
         local_from_world: world_from_local.inverse().into(),
+        world_min: (world_from_local.translation - half_size).into(),
         extinction,
+        world_max: (world_from_local.translation + half_size).into(),
     })
 }
 
@@ -271,6 +279,20 @@ mod tests {
         assert_eq!(extinction(0.0), None);
         assert!((extinction(0.5).unwrap() - 0.15).abs() < 1e-6);
         assert!((extinction(1.0).unwrap() - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn volumes_carry_their_bounds_in_world_space() {
+        // 4 x 2 x 2 m, turned a quarter around y, its middle at (10, 1, 0).
+        let world_from_local = Affine3A::from_scale_rotation_translation(
+            Vec3::new(4.0, 2.0, 2.0),
+            Quat::from_rotation_y(core::f32::consts::FRAC_PI_2),
+            Vec3::new(10.0, 1.0, 0.0),
+        );
+        let volume = fog_volume_shadow(&smoke(1.0), &world_from_local).unwrap();
+        let (min, max) = (volume.world_min, volume.world_max);
+        assert!(min.abs_diff_eq(Vec3::new(9.0, 0.0, -2.0), 1e-5));
+        assert!(max.abs_diff_eq(Vec3::new(11.0, 2.0, 2.0), 1e-5));
     }
 
     #[test]

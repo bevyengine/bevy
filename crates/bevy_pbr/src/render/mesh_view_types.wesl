@@ -248,7 +248,10 @@ struct ClusteredDecals {
 
 struct FogVolumeShadow {
     local_from_world: mat4x4<f32>,
+    // The volume's bounds in world space.
+    world_min: vec3<f32>,
     extinction: f32,
+    world_max: vec3<f32>,
 }
 
 struct FogVolumeShadows {

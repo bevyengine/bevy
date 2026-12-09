@@ -44,15 +44,23 @@ const LAYER_CLEARCOAT: u32 = 1;
 
 // Fog volumes with `surface_shadows`: the fog between a surface and a light, as
 // an optical depth (metres of the segment inside each volume times its
-// extinction), dims the light by `exp(-optical_depth)`.
+// extinction), dims the light by `exp(-optical_depth)`. The segment goes from
+// `P` along `L` for `distance_to_light`, within `segment_min` and `segment_max`.
 @if(FOG_VOLUME_SHADOWS)
 fn fog_volume_optical_depth(
     volume_index: u32,
     P: vec3<f32>,
     L: vec3<f32>,
     distance_to_light: f32,
+    segment_min: vec3<f32>,
+    segment_max: vec3<f32>,
 ) -> f32 {
     let volume = &view_bindings::fog_volume_shadows.volumes[volume_index];
+    // Many of the volumes a light reaches are off the segment: their bounds in
+    // world space tell at little cost.
+    if any(segment_max < (*volume).world_min) || any(segment_min > (*volume).world_max) {
+        return 0.0;
+    }
     let origin = ((*volume).local_from_world * vec4(P, 1.0)).xyz;
     let direction = ((*volume).local_from_world * vec4(L, 0.0)).xyz;
 
@@ -70,10 +78,14 @@ fn fog_volume_optical_depth(
 @if(FOG_VOLUME_SHADOWS)
 fn directional_light_fog_transmittance(light_index: u32, P: vec3<f32>) -> f32 {
     let L = view_bindings::lights.directional_lights[light_index].direction_to_light;
+    let far_point = P + L * 1.0e30;
+    let segment_min = min(P, far_point);
+    let segment_max = max(P, far_point);
     let volume_count = view_bindings::fog_volume_shadows.volume_count;
     var optical_depth = 0.0;
     for (var volume_index = 0u; volume_index < volume_count; volume_index += 1u) {
-        optical_depth += fog_volume_optical_depth(volume_index, P, L, 1.0e30);
+        optical_depth +=
+            fog_volume_optical_depth(volume_index, P, L, 1.0e30, segment_min, segment_max);
     }
     return exp(-optical_depth);
 }
@@ -111,6 +123,8 @@ fn fog_transmittance_to(light_id: u32, P: vec3<f32>, light_point: vec3<f32>) -> 
         return 1.0;
     }
     let L = to_light / distance_to_light;
+    let segment_min = min(P, light_point);
+    let segment_max = max(P, light_point);
     let words_per_light = (view_bindings::fog_volume_shadows.volume_count + 31u) / 32u;
     var optical_depth = 0.0;
     for (var word = 0u; word < words_per_light; word += 1u) {
@@ -118,7 +132,14 @@ fn fog_transmittance_to(light_id: u32, P: vec3<f32>, light_point: vec3<f32>) -> 
         while (mask != 0u) {
             let volume_index = word * 32u + countTrailingZeros(mask);
             mask &= mask - 1u;
-            optical_depth += fog_volume_optical_depth(volume_index, P, L, distance_to_light);
+            optical_depth += fog_volume_optical_depth(
+                volume_index,
+                P,
+                L,
+                distance_to_light,
+                segment_min,
+                segment_max,
+            );
         }
     }
     return exp(-optical_depth);
