@@ -300,6 +300,7 @@ impl AnimationClip {
         target_id: AnimationTargetId,
         variable_curve: VariableCurve,
     ) {
+        // Update the duration of the animation by this curve duration if it's longer
         let end = variable_curve.0.domain().end();
         if end.is_finite() {
             self.duration = self.duration.max(end);
