@@ -685,6 +685,54 @@ mod test {
     }
 
     #[test]
+    fn reparented_and_orphaned_trees_still_propagate() {
+        ComputeTaskPool::get_or_init(TaskPool::default);
+        let mut world = World::new();
+        world.insert_resource(StaticTransformOptimizations::default());
+        let mut schedule = Schedule::default();
+        schedule.add_systems((propagate_transforms, sync_simple_transforms).chain());
+
+        let a = world.spawn(Transform::from_xyz(10.0, 0.0, 0.0)).id();
+        let b = world.spawn(Transform::from_xyz(100.0, 0.0, 0.0)).id();
+        let c = world.spawn(Transform::from_xyz(1.0, 0.0, 0.0)).id();
+        let g = world.spawn(Transform::from_xyz(2.0, 0.0, 0.0)).id();
+        world.entity_mut(a).add_child(c);
+        world.entity_mut(c).add_child(g);
+        schedule.run(&mut world);
+        let at =
+            |world: &World, entity| world.get::<GlobalTransform>(entity).unwrap().translation();
+        assert_eq!(at(&world, c), Vec3::new(11.0, 0.0, 0.0));
+        assert_eq!(at(&world, g), Vec3::new(13.0, 0.0, 0.0));
+
+        // Reparent the whole subtree from `a` to `b`.
+        world.entity_mut(c).remove::<ChildOf>();
+        world.entity_mut(b).add_child(c);
+        schedule.run(&mut world);
+        assert_eq!(at(&world, c), Vec3::new(101.0, 0.0, 0.0));
+        assert_eq!(at(&world, g), Vec3::new(103.0, 0.0, 0.0));
+
+        // Removing the parent makes `c` a root with a child, not an
+        // isolated root, so it still has to propagate.
+        world.entity_mut(c).remove::<ChildOf>();
+        schedule.run(&mut world);
+        assert_eq!(at(&world, c), Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(at(&world, g), Vec3::new(3.0, 0.0, 0.0));
+
+        // A leaf orphan has no `Children` and no `ChildOf`; sync_simple
+        // updates it instead of the dirty-tree pass.
+        world.entity_mut(g).remove::<ChildOf>();
+        schedule.run(&mut world);
+        assert_eq!(at(&world, g), Vec3::new(2.0, 0.0, 0.0));
+
+        // The first child of an isolated root enters the tree in one frame.
+        let d = world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
+        let h = world.spawn(Transform::from_xyz(0.5, 0.0, 0.0)).id();
+        world.entity_mut(d).add_child(h);
+        schedule.run(&mut world);
+        assert_eq!(at(&world, h), Vec3::new(5.5, 0.0, 0.0));
+    }
+
+    #[test]
     fn did_propagate() {
         ComputeTaskPool::get_or_init(TaskPool::default);
         let mut world = World::default();
