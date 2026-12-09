@@ -818,10 +818,12 @@ fn number_input_on_enter_key(
     units_registry: Res<UnitsRegistry>,
     mut commands: Commands,
 ) {
-    if !matches!(
-        key_input.input.key_code,
-        KeyCode::Enter | KeyCode::NumpadEnter
-    ) {
+    if !(key_input.input.state.is_pressed()
+        && matches!(
+            key_input.input.key_code,
+            KeyCode::Enter | KeyCode::NumpadEnter
+        ))
+    {
         return;
     }
 
