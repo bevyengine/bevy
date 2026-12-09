@@ -202,11 +202,11 @@ fn dialog_drag(
     };
 
     // `distance` is in logical pixels; a `Val::Px` translation is scaled by
-    // `UiScale`, so divide that out. Then clamp to the screen region using
-    // the start of the pointer pos as an offset from screen bounds.
-    let clamped_offset = (drag.distance / ui_scale.0).clamp(
-        Vec2::splat(SCREEN_EDGE_MARGIN) - state.start_pointer_location,
-        primary_window.size() - Vec2::splat(SCREEN_EDGE_MARGIN) - state.start_pointer_location,
+    // `UiScale`, so divide that out.
+    let clamped_offset = clamped_pointer_offset(
+        state.start_pointer_location,
+        drag.distance / ui_scale.0,
+        primary_window.size() / ui_scale.0,
     );
     if let Ok(mut transform) = q_transform.get_mut(dialog)
         && let Ok(translation) = state
@@ -215,6 +215,13 @@ fn dialog_drag(
     {
         transform.translation = translation;
     }
+}
+
+fn clamped_pointer_offset(start: Vec2, distance: Vec2, bounds: Vec2) -> Vec2 {
+    let margin = Vec2::splat(SCREEN_EDGE_MARGIN);
+    let low = margin.min(start);
+    let high = (bounds - margin).max(start);
+    (start + distance).clamp(low, high) - start
 }
 
 /// Makes a [`Dialog`] resizable from handles on its edges and corners, down to
@@ -447,12 +454,11 @@ fn dialog_resize(
     let Ok((resize, mut node, mut transform)) = q_dialog.get_mut(parent.parent()) else {
         return;
     };
-    let bounds = primary_window.size() / ui_scale.0;
-    let pointer = (state.start_pointer_location + drag.distance / ui_scale.0).clamp(
-        Vec2::splat(SCREEN_EDGE_MARGIN),
-        (bounds - Vec2::splat(SCREEN_EDGE_MARGIN)).max(Vec2::splat(SCREEN_EDGE_MARGIN)),
+    let delta = clamped_pointer_offset(
+        state.start_pointer_location,
+        drag.distance / ui_scale.0,
+        primary_window.size() / ui_scale.0,
     );
-    let delta = pointer - state.start_pointer_location;
     let (sx, sy) = edge.sides();
     let (min_x, max_x) = length_bounds(resize.min_size.x, node.min_width, node.max_width);
     let (min_y, max_y) = length_bounds(resize.min_size.y, node.min_height, node.max_height);
@@ -763,8 +769,15 @@ mod tests {
         );
     }
 
-    fn window_rect() -> Rect {
-        Rect::from_corners(Vec2::ZERO, SIZE.as_vec2())
+    fn window_rect(f: &Fixture) -> Rect {
+        Rect::from_corners(Vec2::ZERO, SIZE.as_vec2() / f.scale)
+    }
+
+    fn place(f: &mut Fixture, left: f32, top: f32) {
+        let mut node = f.app.world_mut().get_mut::<Node>(f.dialog).unwrap();
+        node.left = px(left);
+        node.top = px(top);
+        f.app.update();
     }
 
     #[test]
@@ -1012,10 +1025,11 @@ mod tests {
 
     fn assert_title_reachable(f: &Fixture) {
         let title = rect_of(f, f.title);
-        let visible = title.intersect(window_rect());
+        let window = window_rect(f);
+        let visible = title.intersect(window);
         assert!(
             title.min.y >= 0.
-                && title.min.y <= SIZE.y as f32
+                && title.min.y <= window.max.y
                 && visible.width() >= SCREEN_EDGE_MARGIN
                 && visible.height() >= TITLE_HEIGHT.min(SCREEN_EDGE_MARGIN),
             "title bar {title:?} cannot be reached"
@@ -1048,9 +1062,72 @@ mod tests {
             assert_title_reachable(&f);
             let title = rect_of(&f, f.title);
             assert!(
-                title.intersect(window_rect()) == title,
+                title.intersect(window_rect(&f)) == title,
                 "{edge:?} left the title bar {title:?} partly outside the window"
             );
         }
+    }
+
+    #[test]
+    fn dragging_under_a_ui_scale_keeps_the_title_bar_in_the_window() {
+        let far = 1000.;
+        for distance in [Vec2::new(far, far), Vec2::new(-far, -far)] {
+            let mut f = fixture_with(2., Node::default());
+            let title = f.title;
+            let from = (START + Vec2::new(10., 5.)) * f.scale;
+            drag_steps(&mut f, title, from, &[distance]);
+            assert_title_reachable(&f);
+        }
+    }
+
+    #[test]
+    fn grabbing_a_handle_near_the_window_edge_does_not_move_that_edge() {
+        let window = SIZE.as_vec2();
+        let near = 5.;
+        let cases = [
+            (
+                DialogEdge::Left,
+                Vec2::new(near, START.y),
+                Vec2::new(-1., 0.),
+            ),
+            (
+                DialogEdge::Right,
+                Vec2::new(window.x - near - DIALOG.x, START.y),
+                Vec2::new(1., 0.),
+            ),
+            (
+                DialogEdge::Top,
+                Vec2::new(START.x, near),
+                Vec2::new(0., -1.),
+            ),
+            (
+                DialogEdge::Bottom,
+                Vec2::new(START.x, window.y - near - DIALOG.y),
+                Vec2::new(0., 1.),
+            ),
+        ];
+        for (edge, min, distance) in cases {
+            for distance in [Vec2::ZERO, distance] {
+                let mut f = fixture();
+                place(&mut f, min.x, min.y);
+                assert_rect(rect(&f), min, DIALOG);
+                assert_rect(resize(&mut f, edge, distance), min, DIALOG);
+            }
+        }
+    }
+
+    #[test]
+    fn dragging_a_title_bar_near_the_window_edge_moves_with_the_pointer() {
+        let mut f = fixture();
+        let top = 2.;
+        place(&mut f, START.x, top);
+        let title = f.title;
+        drag_steps(
+            &mut f,
+            title,
+            Vec2::new(START.x + 10., top + 6.),
+            &[Vec2::new(5., 0.), Vec2::new(5., -1.)],
+        );
+        assert_rect(rect(&f), Vec2::new(START.x + 5., top), DIALOG);
     }
 }
