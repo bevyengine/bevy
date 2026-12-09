@@ -24,7 +24,7 @@ serde = "1.0.217"
 thiserror = "2.0.18"
 toml = { version = "1.1.0" }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[target.'cfg(target_family = "wasm")'.dependencies]
 web-sys = { version = "0.3", default-features = false, features = [
   "Window",
   "Storage",

@@ -201,7 +201,7 @@ fn extract_gizmo_data(
                 gap_scale,
                 line_scale,
                 animation_offset: config.line.animation_offset,
-                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
                 _webgl2_padding: Default::default(),
             },
             #[cfg(any(feature = "bevy_pbr", feature = "bevy_sprite_render"))]
@@ -232,7 +232,7 @@ struct LineGizmoUniform {
     line_scale: f32,
     animation_offset: f32,
     /// WebGL2 structs must be 16 byte aligned.
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     _webgl2_padding: bevy_math::Vec2,
 }
 
