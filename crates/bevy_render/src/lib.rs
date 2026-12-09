@@ -66,7 +66,7 @@ pub mod gpu_readback;
 pub mod material_bind_groups;
 pub mod mesh;
 pub mod occlusion_culling;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 pub mod pipelined_rendering;
 pub mod render_asset;
 pub mod render_phase;

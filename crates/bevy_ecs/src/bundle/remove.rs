@@ -80,6 +80,7 @@ impl<'w> BundleRemover<'w> {
                 &world.observers,
                 archetype_id,
                 !require_all,
+                change_tick,
             )
         };
         let new_archetype_id = new_archetype_id?;
@@ -376,6 +377,8 @@ impl BundleInfo {
     /// If `intersection` is true, components in the bundle but not in the current archetype
     /// will be ignored.
     ///
+    /// `change_tick` must be the current world change tick.
+    ///
     /// # Safety
     /// `archetype_id` must exist and components in `bundle_info` must exist
     pub(crate) unsafe fn remove_bundle_from_archetype(
@@ -386,6 +389,7 @@ impl BundleInfo {
         observers: &Observers,
         archetype_id: ArchetypeId,
         intersection: bool,
+        change_tick: Tick,
     ) -> (Option<ArchetypeId>, bool) {
         // Check the archetype graph to see if the bundle has been
         // removed from this archetype in the past.
@@ -445,9 +449,11 @@ impl BundleInfo {
                 } else {
                     // SAFETY: all components in next_table_components exist
                     unsafe {
-                        storages
-                            .tables
-                            .get_id_or_insert(&next_table_components, components)
+                        storages.tables.get_id_or_insert(
+                            &next_table_components,
+                            components,
+                            change_tick,
+                        )
                     }
                 };
             }

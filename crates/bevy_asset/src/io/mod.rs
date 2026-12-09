@@ -3,7 +3,7 @@
 //! These are implemented for a variety of backends.
 //! See the submodules for details on those.
 
-#[cfg(all(feature = "file_watcher", target_arch = "wasm32"))]
+#[cfg(all(feature = "file_watcher", target_family = "wasm"))]
 compile_error!(
     "The \"file_watcher\" feature for hot reloading does not work \
     on Wasm.\nDisable \"file_watcher\" \
@@ -13,11 +13,11 @@ compile_error!(
 #[cfg(target_os = "android")]
 pub mod android;
 pub mod embedded;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 pub mod file;
 pub mod memory;
 pub mod processor_gated;
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 pub mod wasm;
 #[cfg(any(feature = "http", feature = "https"))]
 pub mod web;
@@ -789,11 +789,11 @@ pub(crate) fn get_meta_path(path: &Path) -> PathBuf {
     meta_path
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 /// A [`PathBuf`] [`Stream`] implementation that immediately returns nothing.
 struct EmptyPathStream;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 impl Stream for EmptyPathStream {
     type Item = PathBuf;
 

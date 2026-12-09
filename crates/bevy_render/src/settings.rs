@@ -71,11 +71,11 @@ impl Default for WgpuSettings {
     fn default() -> Self {
         let default_backends = if cfg!(all(
             feature = "webgl",
-            target_arch = "wasm32",
+            target_family = "wasm",
             not(feature = "webgpu")
         )) {
             Backends::GL
-        } else if cfg!(all(feature = "webgpu", target_arch = "wasm32")) {
+        } else if cfg!(all(feature = "webgpu", target_family = "wasm")) {
             Backends::BROWSER_WEBGPU
         } else {
             Backends::all()
@@ -90,7 +90,7 @@ impl Default for WgpuSettings {
 
         let limits = if cfg!(all(
             feature = "webgl",
-            target_arch = "wasm32",
+            target_family = "wasm",
             not(feature = "webgpu")
         )) || matches!(priority, WgpuSettingsPriority::WebGL2)
         {
@@ -288,12 +288,12 @@ impl RenderCreation {
                 };
 
                 // In wasm, spawn a task and detach it for execution
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(target_family = "wasm")]
                 bevy_tasks::IoTaskPool::get()
                     .spawn_local(async_renderer)
                     .detach();
                 // Otherwise, just block for it to complete
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(target_family = "wasm"))]
                 bevy_tasks::block_on(async_renderer);
             }
         }
