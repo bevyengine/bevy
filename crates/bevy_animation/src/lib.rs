@@ -1173,13 +1173,6 @@ pub fn animate_targets(
                 return;
             };
 
-            // Determine which mask groups this animation target belongs to.
-            let target_mask = blend_graph
-                .mask_groups
-                .get(&target_id)
-                .cloned()
-                .unwrap_or_default();
-
             let mut evaluation_state = animation_evaluation_state.get_or_default().borrow_mut();
             let evaluation_state = &mut *evaluation_state;
 
@@ -1243,14 +1236,8 @@ pub fn animate_targets(
                             continue;
                         };
 
-                        // If the weight is zero or the current animation target is
-                        // masked out, stop here.
-                        if active_animation.weight == 0.0
-                            || (target_mask
-                                & threaded_blend_graph.computed_masks
-                                    [blend_graph_node_index.index()])
-                                != 0
-                        {
+                        // If the weight is zero, stop here.
+                        if active_animation.weight == 0.0 {
                             continue;
                         }
 
@@ -1665,8 +1652,12 @@ mod tests {
         self as bevy_animation,
         prelude::{BlendableCurve, BlendableKeyframeCurve},
     };
+    use bevy_app::TaskPoolPlugin;
+    use bevy_asset::AssetPlugin;
+    use bevy_curve::{ConstantCurve, Interval};
     use bevy_math::Vec3;
     use bevy_reflect::map::{DynamicMap, Map};
+    use bevy_time::TimePlugin;
     use bevy_transform::components::Transform;
 
     use super::*;
@@ -2015,5 +2006,82 @@ mod tests {
         assert_eq!(value, None);
         let value = clip.sample_clamped(animated_field!(Transform::translation), target_2, 1.0);
         assert_eq!(value, None);
+    }
+
+    #[test]
+    fn test_shared_clip_mask() {
+        for use_root in [false, true] {
+            let mut app = App::new();
+            app.add_plugins((
+                TaskPoolPlugin::default(),
+                TimePlugin,
+                AssetPlugin::default(),
+                AnimationPlugin,
+            ));
+
+            let masked_id = AnimationTargetId::from_name(&Name::new("masked"));
+            let unmasked_id = AnimationTargetId::from_name(&Name::new("unmasked"));
+            let mut add_clip = |translation: Vec3| {
+                let mut clip = AnimationClip::default();
+                for target_id in [masked_id, unmasked_id] {
+                    clip.add_curve_to_target(
+                        target_id,
+                        BlendableCurve::new(
+                            animated_field!(Transform::translation),
+                            ConstantCurve::new(Interval::EVERYWHERE, translation),
+                        ),
+                    );
+                }
+                app.world_mut()
+                    .resource_mut::<Assets<AnimationClip>>()
+                    .add(clip)
+            };
+            let shared_clip = add_clip(Vec3::new(1.0, 2.0, 3.0));
+            let zero_clip = add_clip(Vec3::ZERO);
+
+            let mut graph = BlendGraph::new();
+            let root = graph.root;
+            graph.add_target_to_mask_group(masked_id, 0);
+            let masked = graph.add_blend_with_mask(1, 2.0, root);
+            let parent = if use_root {
+                root
+            } else {
+                graph.add_blend(1.0, root)
+            };
+            let shared = graph.add_clip(shared_clip, 1.0, masked);
+            graph.add_edge(parent, shared);
+            let zero = graph.add_clip(zero_clip, 1.0, root);
+            let graph = app
+                .world_mut()
+                .resource_mut::<Assets<BlendGraph>>()
+                .add(graph);
+
+            let mut player = AnimationPlayer::default();
+            player.play(shared);
+            player.play(zero);
+            let player = app
+                .world_mut()
+                .spawn((player, BlendGraphHandle(graph)))
+                .id();
+            let [masked_entity, unmasked_entity] = [masked_id, unmasked_id].map(|target_id| {
+                app.world_mut()
+                    .spawn((target_id, AnimatedBy(player), Transform::default()))
+                    .id()
+            });
+
+            app.update();
+            app.update();
+
+            for (entity, expected) in [
+                (masked_entity, Vec3::new(1.0, 2.0, 3.0) / 2.0),
+                (unmasked_entity, Vec3::new(1.0, 2.0, 3.0) * 3.0 / 4.0),
+            ] {
+                let translation = app.world().get::<Transform>(entity).unwrap().translation;
+                assert!(
+                    translation.abs_diff_eq(expected, 1e-6),
+                    "expected {expected}, got {translation}"
+                );
+            }
+        }
     }
 }
