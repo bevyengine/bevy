@@ -1,8 +1,8 @@
 //! Shows fog volumes dimming the light that reaches surfaces through them.
 //!
-//! A spot light shines diagonally through a box of fog onto a floor and two
-//! cubes. The farther its light travels through the fog, the dimmer the floor.
-//! Press space to toggle `FogVolume::surface_shadows`.
+//! A spot light shines diagonally onto a floor and two cubes, through a puff of
+//! fog that casts a soft shadow inside the light's pool on the floor. Press
+//! space to toggle `FogVolume::surface_shadows`.
 
 use bevy::{
     light::{FogVolume, VolumetricFog, VolumetricLight},
@@ -63,9 +63,9 @@ fn setup(
         Transform::from_xyz(-5.0, 4.5, 0.0).looking_at(Vec3::new(2.0, 0.0, 0.0), Vec3::Y),
     ));
 
-    // A fog that absorbs more than it scatters, so its glow doesn't hide the floor.
+    // A fog that absorbs more than it scatters, so its glow doesn't hide its shadow.
     let fog_volume = FogVolume {
-        density_factor: 0.35,
+        density_factor: 1.2,
         absorption: 0.4,
         scattering: 0.05,
         surface_shadows: 1.0,
@@ -82,7 +82,7 @@ fn setup(
     ));
     commands.spawn((
         fog_volume,
-        Transform::from_xyz(0.0, 2.5, 0.0).with_scale(Vec3::new(16.0, 5.0, 4.0)),
+        Transform::from_xyz(-1.5, 2.4, 0.0).with_scale(Vec3::new(2.0, 1.5, 2.0)),
     ));
 }
 
