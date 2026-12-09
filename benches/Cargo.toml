@@ -10,7 +10,9 @@ autobenches = false
 [dependencies]
 # The primary crate that runs and analyzes our benchmarks. This is a regular dependency because the
 # `bench!` macro refers to it in its documentation.
-criterion = { version = "0.8.0", features = ["html_reports"] }
+criterion = { version = "0.8.0", default-features = false, features = [
+  "cargo_bench_support",
+] }
 seq-macro = "0.3.6"
 
 # Bevy crates
@@ -44,10 +46,10 @@ bevy_platform = { path = "../crates/bevy_platform", optional = true, default-fea
 ] }
 
 # Other crates
-glam = { version = "0.33.2", default-features = false, features = [
+glam = { version = "0.34.2", default-features = false, features = [
   "std",
   "all-types",
-  "rand",
+  "rand-010",
   "bytemuck",
 ] }
 rand = "0.10"
@@ -57,6 +59,11 @@ bytemuck = { version = "1", default-features = false, features = [
   "derive",
   "must_cast",
 ] }
+
+# Criterion's default features include rayon, which doesn't build for WASI. Only enabling them on
+# other targets lets the benchmarks run on `wasm32-wasip1`.
+[target.'cfg(not(target_os = "wasi"))'.dependencies]
+criterion = { version = "0.8.0", features = ["html_reports"] }
 
 [features]
 default = [

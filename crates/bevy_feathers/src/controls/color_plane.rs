@@ -25,12 +25,12 @@ use bevy_shader::{ShaderDefVal, ShaderRef};
 use bevy_ui::{
     percent, px, AlignSelf, BorderColor, BorderRadius, ComputedNode, ComputedUiRenderTargetInfo,
     Display, InteractionDisabled, Node, Outline, PositionType, UiGlobalTransform, UiRect, UiScale,
-    UiSystems, UiTransform, Val2,
+    UiTransform, Val2,
 };
 use bevy_ui_render::{prelude::UiMaterial, ui_material::MaterialNode, UiMaterialPlugin};
 use bevy_ui_widgets::ValueChange;
 
-use crate::{palette, theme::ThemeBackgroundColor, tokens};
+use crate::{palette, theme::ThemeBackgroundColor, tokens, FeathersSystems};
 
 const COLOR_PLANE_THUMB_SIZE: f32 = 10.0;
 
@@ -107,7 +107,7 @@ struct ColorPlaneMaterial {
     #[uniform(0)]
     fixed_channel: f32,
 
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     #[uniform(0)]
     _webgl2_padding_12b: Vec3,
 }
@@ -218,7 +218,7 @@ fn update_plane_color(
             let material = r_materials.add(ColorPlaneMaterial {
                 plane: *plane,
                 fixed_channel: plane_value.0.z,
-                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
                 _webgl2_padding_12b: Default::default(),
             });
             commands.entity(*inner_ent).insert(MaterialNode(material));
@@ -448,7 +448,7 @@ impl Plugin for ColorPlanePlugin {
         app.add_plugins(UiMaterialPlugin::<ColorPlaneMaterial>::default());
         app.add_systems(
             PostUpdate,
-            (update_plane_color, update_plane_thumb_position).in_set(UiSystems::Content),
+            (update_plane_color, update_plane_thumb_position).in_set(FeathersSystems),
         );
         app.add_observer(on_pointer_press)
             .add_observer(on_drag_start)

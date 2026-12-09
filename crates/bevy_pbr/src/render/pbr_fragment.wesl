@@ -103,7 +103,7 @@ fn pbr_input_from_standard_material(
     let is_logically_front = pbr_functions::winding_corrected_front_facing(pbr_input.flags, is_front);
 
     // Neubelt and Pettineo 2013, "Crafting a Next-gen Material Pipeline for The Order: 1886"
-    let NdotV = max(dot(pbr_input.N, pbr_input.V), 0.0001);
+    let NdotV = clamp(dot(pbr_input.N, pbr_input.V), 0.0001, 1.0);
 
     // Fill in the sample bias so we can sample from textures.
     var bias: SampleBias;
@@ -550,14 +550,13 @@ pbr_input.material.uv_transform = uv_transform;
         pbr_input.diffuse_occlusion = diffuse_occlusion;
         pbr_input.specular_occlusion = specular_occlusion;
 
+@if(VERTEX_UVS && VERTEX_TANGENTS)
+        let TBN = pbr_functions::calculate_tbn_mikktspace(in.world_normal, in.world_tangent);
+
         // N (normal vector)
 @if(!LOAD_PREPASS_NORMALS) {
 
         pbr_input.N = normalize(pbr_input.world_normal);
-        pbr_input.clearcoat_N = pbr_input.N;
-
-@if(VERTEX_UVS && VERTEX_TANGENTS)
-        let TBN = pbr_functions::calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent);
 
 @if(VERTEX_UVS && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
 
@@ -587,6 +586,10 @@ pbr_input.material.uv_transform = uv_transform;
         );
 
 }
+
+}
+
+        pbr_input.clearcoat_N = normalize(pbr_input.world_normal);
 
 @if(VERTEX_UVS && VERTEX_TANGENTS && STANDARD_MATERIAL_CLEARCOAT) {
 
@@ -675,8 +678,6 @@ pbr_input.material.uv_transform = uv_transform;
         let anisotropy_B = normalize(cross(pbr_input.world_normal, anisotropy_T));
         pbr_input.anisotropy_T = anisotropy_T;
         pbr_input.anisotropy_B = anisotropy_B;
-
-}
 
 }
 

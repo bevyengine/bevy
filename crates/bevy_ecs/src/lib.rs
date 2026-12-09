@@ -41,7 +41,6 @@ pub mod label;
 pub mod lifecycle;
 pub mod message;
 pub mod name;
-pub mod never;
 pub mod observer;
 pub mod query;
 #[cfg(feature = "bevy_reflect")]
@@ -105,7 +104,7 @@ pub mod prelude {
 
     #[doc(hidden)]
     #[cfg(feature = "std")]
-    pub use crate::system::ParallelCommands;
+    pub use crate::{message::ParallelMessageWriter, system::ParallelCommands};
 
     #[doc(hidden)]
     #[cfg(feature = "bevy_reflect")]

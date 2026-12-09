@@ -7,7 +7,7 @@ homepage = "https://bevy.org"
 repository = "https://github.com/bevyengine/bevy"
 license = "MIT OR Apache-2.0"
 keywords = ["bevy"]
-rust-version = "1.95.0"
+rust-version = "1.100.0"
 publish = false
 
 [features]
@@ -33,8 +33,7 @@ std = ["bevy_platform/std"]
 ## on all platforms, including `no_std`.
 critical-section = ["bevy_platform/critical-section"]
 
-## Enables use of browser APIs.
-## Note this is currently only applicable on `wasm32` architectures.
+## Enables use of browser APIs when built for Wasm.
 web = ["bevy_platform/web"]
 
 [dependencies]
