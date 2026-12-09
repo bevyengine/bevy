@@ -41,6 +41,7 @@ use bevy_feathers::{
     tokens, FeathersPlugins,
 };
 use bevy_input::{keyboard::KeyCode, ButtonInput, InputSystems};
+use bevy_input_focus::tab_navigation::TabGroup;
 use bevy_log::warn;
 use bevy_picking::{cursor::EntityCursor, Pickable};
 use bevy_scene::prelude::*;
@@ -742,6 +743,7 @@ fn overlay_scene() -> impl Scene {
         InspectorOverlay
         InspectorUi
         Name::new("Inspector")
+        TabGroup
         GlobalZIndex(OVERLAY_Z)
         Node {
             position_type: PositionType::Absolute,

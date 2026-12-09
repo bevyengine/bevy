@@ -5,6 +5,7 @@ use alloc::{
     vec::Vec,
 };
 
+use bevy_camera::visibility::Visibility;
 use bevy_color::{Color, Srgba};
 use bevy_ecs::{
     change_detection::DetectChangesMut,
@@ -305,11 +306,12 @@ pub(super) fn toggle_on_header_click(
     commands.trigger(ToggleChecked { entity: toggle });
 }
 
-/// Observer that shows or hides the fields of a struct block when its toggle changes.
+/// Observer that shows or hides the fields of a struct block when its toggle changes, leaving
+/// hidden fields out of layout and tab navigation.
 pub(crate) fn inspector_field_group_toggled(
     change: On<ValueChange<bool>>,
     toggles: Query<&InspectorFieldGroupToggle>,
-    mut nodes: Query<&mut Node>,
+    mut nodes: Query<(&mut Node, &mut Visibility)>,
     mut commands: Commands,
 ) {
     let Ok(toggle) = toggles.get(change.source) else {
@@ -320,11 +322,16 @@ pub(crate) fn inspector_field_group_toggled(
     } else {
         commands.entity(change.source).remove::<Checked>();
     }
-    if let Ok(mut node) = nodes.get_mut(toggle.0) {
+    if let Ok((mut node, mut visibility)) = nodes.get_mut(toggle.0) {
         node.display = if change.value {
             Display::Flex
         } else {
             Display::None
+        };
+        *visibility = if change.value {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
         };
     }
 }

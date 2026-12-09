@@ -17,6 +17,7 @@ use bevy::{
         theme::UiTheme,
         FeathersPlugins,
     },
+    input_focus::tab_navigation::TabGroup,
     inspector::{
         details_panel::details_panel, entity_tree::InspectorUi, world_tabs::world_tabs,
         InspectableEntity, InspectorPlugin, InspectorSelection,
@@ -202,6 +203,7 @@ fn inspector_ui() -> impl Scene {
     bsn! {
         InspectorUi
         Name::new("Inspector")
+        TabGroup
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),

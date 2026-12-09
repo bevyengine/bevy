@@ -1,5 +1,6 @@
 use super::*;
 use crate::details_panel::rows::descendant_with;
+use bevy_camera::visibility::Visibility;
 
 #[test]
 fn keeps_opaque_captions_stable() {
@@ -202,10 +203,18 @@ fn struct_fields_are_grouped_in_a_collapsible_block() {
         app.world().get::<Node>(body).unwrap().display,
         Display::None
     );
+    assert_eq!(
+        app.world().get::<Visibility>(body),
+        Some(&Visibility::Hidden)
+    );
     trigger_change(&mut app, toggle, true);
     assert_eq!(
         app.world().get::<Node>(body).unwrap().display,
         Display::Flex
+    );
+    assert_eq!(
+        app.world().get::<Visibility>(body),
+        Some(&Visibility::Inherited)
     );
 }
 
