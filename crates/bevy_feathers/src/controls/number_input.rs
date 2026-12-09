@@ -1,9 +1,9 @@
 use std::{f32::consts::PI, ops::RangeInclusive};
 
-use bevy_app::{Plugin, PreUpdate, PropagateOver};
+use bevy_app::{Plugin, PostUpdate, PreUpdate, PropagateOver};
 use bevy_color::Color;
 use bevy_ecs::{
-    change_detection::DetectChanges,
+    change_detection::{DetectChanges, Ref},
     component::Component,
     entity::Entity,
     event::EntityEvent,
@@ -39,8 +39,8 @@ use bevy_reflect::std_traits::ReflectDefault;
 use bevy_reflect::Reflect;
 use bevy_scene::prelude::*;
 use bevy_text::{
-    EditableText, FontSourceTemplate, Justify, LineHeight, TextEdit, TextFont, TextLayout,
-    TextReadWriteMode,
+    EditableText, EditableTextSystems, FontCx, FontSourceTemplate, Justify, LayoutCx, LineHeight,
+    TextEdit, TextFont, TextLayout, TextReadWriteMode,
 };
 use bevy_ui::{
     percent, px, widget::Text, AlignItems, AlignSelf, BackgroundGradient, ColorStop, ComputedNode,
@@ -198,6 +198,7 @@ impl FeathersNumberInput {
                     @max_characters: 30usize, // 20 digits + units
                 }
                 DragState
+                NumberInputFit
                 Node {
                     flex_grow: 1.0,
                     align_items: AlignItems::Center,
@@ -589,6 +590,20 @@ struct DragState {
     base_value: NumericValue,
 }
 
+#[derive(Component, Default, Clone, Reflect)]
+#[reflect(Component)]
+struct NumberInputFit {
+    full: String,
+    width: f32,
+    shown: String,
+}
+
+impl NumberInputFit {
+    fn is_shortened(&self, text: &str) -> bool {
+        self.shown != self.full && text == self.shown
+    }
+}
+
 /// Observer which sets the text content of the field when the number value component changes.
 fn number_input_on_insert_value(
     update: On<Insert<NumericValue>>,
@@ -602,7 +617,12 @@ fn number_input_on_insert_value(
         ),
         With<FeathersNumberInput>,
     >,
-    mut q_text_input: Query<(&mut EditableText, &mut BackgroundGradient, &DragState)>,
+    mut q_text_input: Query<(
+        &mut EditableText,
+        &mut BackgroundGradient,
+        &DragState,
+        Option<&NumberInputFit>,
+    )>,
     units_registry: Res<UnitsRegistry>,
 ) {
     let text_input_id = q_children
@@ -617,9 +637,16 @@ fn number_input_on_insert_value(
             Some(limit) => limit.0.clamp(input_value),
             None => input_value,
         };
-        let (mut editable_text, mut gradient, drag_state) = q_text_input.get_mut(text_id).unwrap();
+        let (mut editable_text, mut gradient, drag_state, fit) =
+            q_text_input.get_mut(text_id).unwrap();
         let editing = drag_state.mode == EditMode::Editing;
         let new_digits = format_value(units_registry.resolve(units), clamped_value, editing);
+        let already_shown = {
+            let shown = editable_text.value();
+            shown == new_digits
+                || (!editing
+                    && fit.is_some_and(|fit| fit.full == new_digits && fit.is_shortened(&shown)))
+        };
         // Skip the rewrite if the field already shows the new value. But `value()`
         // doesn't include queued edits, which are applied later in the frame.
         // When leaving edit mode, the handler queues a rewrite back to the old value.
@@ -628,9 +655,7 @@ fn number_input_on_insert_value(
         // from landing, we force a rewrite to the new value outside of edit mode if
         // there are any pending edits. While editing, the pending edits are the user's
         // keystrokes and must not be overwritten.
-        if editable_text.value() != new_digits
-            || (!editing && !editable_text.pending_edits.is_empty())
-        {
+        if !already_shown || (!editing && !editable_text.pending_edits.is_empty()) {
             editable_text.queue_edit(TextEdit::SelectAll);
             editable_text.queue_edit(TextEdit::Insert(new_digits.into()));
             if !editing {
@@ -816,7 +841,7 @@ fn number_input_on_enter_key(
         ),
         With<FeathersNumberInput>,
     >,
-    mut q_text_input: Query<(&mut EditableText, &mut DragState)>,
+    mut q_text_input: Query<(&mut EditableText, &mut DragState, Option<&NumberInputFit>)>,
     q_children: Query<&Children>,
     mut q_label: Query<&mut Node, With<NumberInputInteriorLabel>>,
     units_registry: Res<UnitsRegistry>,
@@ -834,9 +859,10 @@ fn number_input_on_enter_key(
     let text_id = key_input.event_target();
     if let Ok(&ChildOf(root)) = q_parent.get(text_id)
         && let Ok((input_value, hard_limit, wrap, units)) = q_number_input.get(root)
-        && let Ok((mut editable_text, mut drag_state)) = q_text_input.get_mut(text_id)
+        && let Ok((mut editable_text, mut drag_state, fit)) = q_text_input.get_mut(text_id)
     {
         let text_value = editable_text.value().into_owned();
+        let shortened = is_shortened_display(&text_value, &drag_state, fit);
         drag_state.mode = EditMode::Idle; // Boot us out of editing mode
         show_interior_label(text_id, true, &q_children, &mut q_label);
         commands
@@ -846,16 +872,18 @@ fn number_input_on_enter_key(
                 bevy_window::SystemCursorIcon::ColResize,
             ));
         let units = units_registry.resolve(units);
-        emit_value_change(
-            text_value,
-            input_value.format(),
-            units,
-            root,
-            hard_limit,
-            wrap,
-            &mut commands,
-            true,
-        );
+        if !shortened {
+            emit_value_change(
+                text_value,
+                input_value.format(),
+                units,
+                root,
+                hard_limit,
+                wrap,
+                &mut commands,
+                true,
+            );
+        }
         // The value observer only rewrites the field when NumericValue changes.
         // Leaving edit mode without a change must still restore the display form.
         write_display_text(&mut editable_text, units, *input_value);
@@ -901,7 +929,7 @@ fn number_input_on_focus_lost(
         ),
         With<FeathersNumberInput>,
     >,
-    mut q_text_input: Query<(&mut EditableText, &mut DragState)>,
+    mut q_text_input: Query<(&mut EditableText, &mut DragState, Option<&NumberInputFit>)>,
     q_children: Query<&Children>,
     mut q_label: Query<&mut Node, With<NumberInputInteriorLabel>>,
     units_registry: Res<UnitsRegistry>,
@@ -911,20 +939,22 @@ fn number_input_on_focus_lost(
 
     if let Ok(&ChildOf(root)) = q_parent.get(editable_text_id)
         && let Ok((input_value, disabled, hard_limit, wrap, units)) = q_number_input.get(root)
-        && let Ok((mut editable_text, mut drag_state)) = q_text_input.get_mut(editable_text_id)
+        && let Ok((mut editable_text, mut drag_state, fit)) = q_text_input.get_mut(editable_text_id)
     {
         let text_value = editable_text.value().into_owned();
         let units = units_registry.resolve(units);
-        emit_value_change(
-            text_value,
-            input_value.format(),
-            units,
-            root,
-            hard_limit,
-            wrap,
-            &mut commands,
-            true,
-        );
+        if !is_shortened_display(&text_value, &drag_state, fit) {
+            emit_value_change(
+                text_value,
+                input_value.format(),
+                units,
+                root,
+                hard_limit,
+                wrap,
+                &mut commands,
+                true,
+            );
+        }
 
         drag_state.mode = EditMode::Idle;
         write_display_text(&mut editable_text, units, *input_value);
@@ -1712,7 +1742,7 @@ fn number_input_on_arrow_keys(
         ),
         With<FeathersNumberInput>,
     >,
-    q_text_input: Query<&EditableText>,
+    q_text_input: Query<(&EditableText, &DragState, Option<&NumberInputFit>)>,
     units_registry: Res<UnitsRegistry>,
     mut commands: Commands,
 ) {
@@ -1729,22 +1759,23 @@ fn number_input_on_arrow_keys(
     if let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
         && let Ok((&value, hard_limit, step, snap_to_step, precision, wrap, disabled, units)) =
             q_number_input.get(root_id)
-        && let Ok(editable_text) = q_text_input.get(text_id)
+        && let Ok((editable_text, drag_state, fit)) = q_text_input.get(text_id)
         && !disabled
     {
         let units = units_registry.resolve(units);
 
         // If the number the user already entered is valid, use that.
         let text_value = editable_text.value().into_owned();
+        let shortened = is_shortened_display(&text_value, drag_state, fit);
         let text_value = text_value.trim();
         if text_value.is_empty() {
             return;
         }
 
         let new_value = match parse_value(units, text_value, value.format()) {
-            Ok(new_value) => new_value,
+            Ok(new_value) if !shortened => new_value,
             // Else, use the previous value.
-            Err(_) => value,
+            _ => value,
         };
 
         let new_value = chevron_value(
@@ -1962,6 +1993,168 @@ fn format_value(units: &dyn UnitsFormat, value: NumericValue, editing: bool) -> 
         value.format(),
         editing,
     )
+}
+
+fn is_shortened_display(text: &str, drag_state: &DragState, fit: Option<&NumberInputFit>) -> bool {
+    drag_state.mode != EditMode::Editing && fit.is_some_and(|fit| fit.is_shortened(text))
+}
+
+fn fit_number_input_text(
+    q_number_input: Query<
+        (&NumericValue, Option<&HardLimit>, Option<&NumberInputUnits>),
+        With<FeathersNumberInput>,
+    >,
+    mut q_text_input: Query<
+        (
+            &ChildOf,
+            &mut EditableText,
+            &DragState,
+            &mut NumberInputFit,
+            Ref<TextFont>,
+        ),
+        Or<(Changed<EditableText>, Changed<TextFont>)>,
+    >,
+    units_registry: Res<UnitsRegistry>,
+    mut font_cx: ResMut<FontCx>,
+    mut layout_cx: ResMut<LayoutCx>,
+) {
+    for (&ChildOf(root), mut editable_text, drag_state, mut fit, text_font) in &mut q_text_input {
+        if drag_state.mode == EditMode::Editing {
+            continue;
+        }
+        let Ok((&value, hard_limit, units)) = q_number_input.get(root) else {
+            continue;
+        };
+        let Some(current) = text_after_pending_edits(&editable_text) else {
+            continue;
+        };
+        let units = units_registry.resolve(units);
+        let clamped = hard_limit.map_or(value, |limit| limit.0.clamp(value));
+        let Some(full) = [clamped, value]
+            .into_iter()
+            .map(|value| format_value(units, value, false))
+            .find(|full| current == *full || (fit.full == *full && fit.is_shortened(&current)))
+        else {
+            continue;
+        };
+
+        let width = editable_text.viewport.size.x;
+        if fit.full != full || fit.width != width || text_font.is_changed() {
+            let shown = if width > 0.0 {
+                let mut editor = editable_text.editor.clone();
+                editor.set_width(None);
+                fit_number_text(&full, |text| {
+                    editor.set_text(text);
+                    let mut driver = editor.driver(&mut font_cx, &mut layout_cx);
+                    driver.layout().full_width() <= width
+                })
+            } else {
+                full.clone()
+            };
+            *fit = NumberInputFit { full, width, shown };
+        }
+
+        if current != fit.shown {
+            editable_text.queue_edit(TextEdit::SelectAll);
+            editable_text.queue_edit(TextEdit::Insert(fit.shown.as_str().into()));
+            editable_text.queue_edit(TextEdit::TextStart(false));
+        }
+    }
+}
+
+fn text_after_pending_edits(editable_text: &EditableText) -> Option<String> {
+    match editable_text.pending_edits.as_slice() {
+        [] | [TextEdit::TextStart(_)] => Some(editable_text.value().into_owned()),
+        [.., TextEdit::SelectAll, TextEdit::Insert(text)]
+        | [.., TextEdit::SelectAll, TextEdit::Insert(text), TextEdit::TextStart(_)] => {
+            Some(text.to_string())
+        }
+        _ => None,
+    }
+}
+
+fn fit_number_text(full: &str, mut fits: impl FnMut(&str) -> bool) -> String {
+    if fits(full) {
+        return full.to_string();
+    }
+    let (number, suffix) = split_leading_number(full);
+    let mut shortest: Option<String> = None;
+    for rounded in rounded_numbers(number) {
+        let text = format!("{rounded}{suffix}");
+        if fits(&text) {
+            return text;
+        }
+        if shortest
+            .as_ref()
+            .is_none_or(|shortest| text.chars().count() < shortest.chars().count())
+        {
+            shortest = Some(text);
+        }
+    }
+    shortest.unwrap_or_else(|| full.to_string())
+}
+
+fn split_leading_number(text: &str) -> (&str, &str) {
+    let bytes = text.as_bytes();
+    let digits = |from: usize| {
+        bytes
+            .get(from..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count()
+    };
+    let mut end = usize::from(matches!(bytes.first(), Some(b'-' | b'+')));
+    let mut mantissa_digits = digits(end);
+    end += mantissa_digits;
+    if bytes.get(end) == Some(&b'.') {
+        let fraction_digits = digits(end + 1);
+        mantissa_digits += fraction_digits;
+        end += 1 + fraction_digits;
+    }
+    if mantissa_digits == 0 {
+        return ("", text);
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(bytes.get(end + 1), Some(b'-' | b'+')));
+        let exponent_digits = digits(end + 1 + sign);
+        if exponent_digits > 0 {
+            end += 1 + sign + exponent_digits;
+        }
+    }
+    text.split_at(end)
+}
+
+fn rounded_numbers(number: &str) -> Vec<String> {
+    let mantissa = number.split(['e', 'E']).next().unwrap_or_default();
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let significant = digits.trim_start_matches('0').trim_end_matches('0').len();
+    let has_exponent = mantissa.len() != number.len();
+
+    let mut forms = Vec::new();
+    if !has_exponent
+        && !number.contains('.')
+        && let Ok(integer) = number.parse::<i128>()
+    {
+        for digits in (1..=significant).rev() {
+            forms.push(format!("{:.*e}", digits - 1, integer));
+        }
+    } else if let Ok(value) = number.parse::<f64>() {
+        for digits in (1..=significant.min(17)).rev() {
+            let exponent_form = format!("{:.*e}", digits - 1, value);
+            let exponent = exponent_form
+                .split_once('e')
+                .and_then(|(_, exponent)| exponent.parse::<i32>().ok());
+            if !has_exponent
+                && let Some(exponent) = exponent
+                && let Ok(decimals) = usize::try_from(digits as i32 - 1 - exponent)
+            {
+                forms.push(format!("{:.*}", decimals, value));
+            }
+            forms.push(exponent_form);
+        }
+    }
+    forms
 }
 
 /// Parses text in display units and converts it to a canonical value of the given format.
@@ -2342,6 +2535,12 @@ impl Plugin for NumberInputPlugin {
                 .in_set(PickingSystems::Last)
                 // After Dispatch systems so that these systems use the most updated `InputFocus`.
                 .after(InputFocusSystems::Dispatch),
+        );
+        app.add_systems(
+            PostUpdate,
+            fit_number_input_text
+                .after(bevy_ui::widget::sync_editable_text_viewports)
+                .before(EditableTextSystems),
         );
     }
 }
@@ -2914,6 +3113,24 @@ mod tests {
     #[derive(Resource, Default)]
     struct StoredValue(Option<i32>);
 
+    fn text_app(units: &'static dyn UnitsFormat) -> App {
+        let mut app = App::new();
+        let mut registry = UnitsRegistry::default();
+        registry.insert(units);
+        // `SelectAll` needs a text layout, which needs a font.
+        let mut font_cx = FontCx::default();
+        let font = bevy_text::Font::from_bytes(
+            include_bytes!("../assets/fonts/FiraSans-Regular.ttf").to_vec(),
+        );
+        font_cx.collection.register_fonts(font.data, None);
+        font_cx.set_sans_serif_family("Fira Sans").unwrap();
+        app.insert_resource(registry)
+            .insert_resource(font_cx)
+            .init_resource::<LayoutCx>()
+            .init_resource::<bevy_clipboard::Clipboard>();
+        app
+    }
+
     /// Spawns a number input with its edit-mode observers, and puts the field
     /// in edit mode showing `typed`.
     fn editing_app(
@@ -2922,21 +3139,8 @@ mod tests {
         typed: &str,
         accept: Accept,
     ) -> (App, Entity, Entity) {
-        let mut app = App::new();
-        let mut registry = UnitsRegistry::default();
-        registry.insert(units);
-        // `SelectAll` needs a text layout, which needs a font.
-        let mut font_cx = bevy_text::FontCx::default();
-        let font = bevy_text::Font::from_bytes(
-            include_bytes!("../assets/fonts/FiraSans-Regular.ttf").to_vec(),
-        );
-        font_cx.collection.register_fonts(font.data, None);
-        font_cx.set_sans_serif_family("Fira Sans").unwrap();
-        app.insert_resource(registry)
-            .insert_resource(font_cx)
-            .init_resource::<bevy_text::LayoutCx>()
-            .init_resource::<bevy_clipboard::Clipboard>()
-            .add_systems(bevy_app::Update, bevy_text::apply_text_edits);
+        let mut app = text_app(units);
+        app.add_systems(bevy_app::Update, bevy_text::apply_text_edits);
 
         let text_id = app
             .world_mut()
@@ -3062,6 +3266,192 @@ mod tests {
             app.update();
 
             assert_eq!(field_text(&app, text_id), "20°");
+        }
+    }
+
+    fn fit_chars(full: &str, chars: usize) -> String {
+        fit_number_text(full, |text| text.chars().count() <= chars)
+    }
+
+    #[test]
+    fn number_that_fits_is_unchanged() {
+        assert_eq!(fit_chars("12.5", 4), "12.5");
+        assert_eq!(fit_chars("-123456790000000", 16), "-123456790000000");
+        assert_eq!(fit_chars("0", 0), "0");
+        assert_eq!(fit_chars("inf", 1), "inf");
+    }
+
+    #[test]
+    fn number_too_wide_keeps_the_digits_that_fit() {
+        let full = "-123456790000000";
+        assert_eq!(fit_chars(full, 15), "-1.2345679e14");
+        assert_eq!(fit_chars(full, 12), "-1.234568e14");
+        assert_eq!(fit_chars(full, 10), "-1.2346e14");
+        assert_eq!(fit_chars(full, 8), "-1.23e14");
+        assert_eq!(fit_chars(full, 6), "-1e14");
+        assert_eq!(fit_chars("3.4028235e38", 8), "3.403e38");
+    }
+
+    #[test]
+    fn fractions_too_wide_round_to_fewer_decimals() {
+        assert_eq!(fit_chars("0.123456789", 5), "0.123");
+        assert_eq!(fit_chars("123456.78", 8), "123456.8");
+        assert_eq!(fit_chars("123456.78", 6), "123457");
+        assert_eq!(fit_chars("123456.78", 5), "1.2e5");
+        assert_eq!(fit_chars("9.9999999", 4), "10.0");
+        assert_eq!(fit_chars("0.000012345678", 7), "1.23e-5");
+    }
+
+    #[test]
+    fn shortened_number_keeps_its_units() {
+        assert_eq!(fit_chars("12345678.6m", 9), "12345679m");
+        assert_eq!(fit_chars("123.456789°", 6), "123.5°");
+        assert_eq!(fit_chars("-2.6e20m", 6), "-3e20m");
+        assert_eq!(fit_chars("12345.678%", 7), "12346%");
+    }
+
+    #[test]
+    fn integers_too_wide_use_an_exponent() {
+        assert_eq!(fit_chars("-9223372036854775808", 8), "-9.22e18");
+        assert_eq!(fit_chars("9223372036854775807", 10), "9.22337e18");
+        assert_eq!(fit_chars("99999", 4), "1e5");
+        assert_eq!(fit_chars("2147483647", 7), "2.147e9");
+    }
+
+    #[test]
+    fn shortest_form_is_shown_when_nothing_fits() {
+        assert_eq!(fit_chars("-123456790000000", 2), "-1e14");
+        assert_eq!(fit_chars("123456.78", 1), "1e5");
+        assert_eq!(fit_chars("0.5555555", 1), "0.6");
+        assert_eq!(fit_chars("12345678.6m", 1), "1e7m");
+    }
+
+    #[derive(Resource, Default)]
+    struct ValueChanges(usize);
+
+    /// Spawns a number input showing `value` in a field `width` pixels wide.
+    fn fitting_app(
+        value: NumericValue,
+        units: &'static dyn UnitsFormat,
+        width: f32,
+    ) -> (App, Entity, Entity) {
+        let mut app = text_app(units);
+        app.init_resource::<ValueChanges>().add_systems(
+            bevy_app::Update,
+            (fit_number_input_text, bevy_text::apply_text_edits).chain(),
+        );
+
+        let mut editable_text = EditableText::default();
+        editable_text.viewport.size.x = width;
+        write_display_text(&mut editable_text, units, value);
+        let text_id = app
+            .world_mut()
+            .spawn((
+                editable_text,
+                DragState::default(),
+                NumberInputFit::default(),
+                BackgroundGradient(Vec::new()),
+            ))
+            .observe(number_input_on_enter_key)
+            .observe(number_input_on_focus_lost)
+            .id();
+        let root = app
+            .world_mut()
+            .spawn((FeathersNumberInput, value, NumberInputUnits::new(units)))
+            .add_child(text_id)
+            .observe(number_input_on_insert_value)
+            .observe(|_: On<ValueChange<f64>>, mut changes: ResMut<ValueChanges>| changes.0 += 1)
+            .id();
+        app.update();
+        (app, root, text_id)
+    }
+
+    fn set_width(app: &mut App, text_id: Entity, width: f32) {
+        let mut editable_text = app.world_mut().get_mut::<EditableText>(text_id).unwrap();
+        editable_text.viewport.size.x = width;
+    }
+
+    fn assert_stable(app: &mut App, text_id: Entity, expected: &str) {
+        for _ in 0..4 {
+            assert_eq!(field_text(app, text_id), expected);
+            app.update();
+        }
+        assert_eq!(field_text(app, text_id), expected);
+    }
+
+    #[test]
+    fn narrow_field_shows_short_form_and_wide_field_full_form() {
+        let full = "-123456790000000";
+        let (mut app, _, text_id) =
+            fitting_app(NumericValue::F64(-123456790000000.0), &Dimensionless, 400.0);
+        let short = field_text(&app, text_id);
+        assert_ne!(short, full);
+        assert!(short.starts_with("-1."), "{short}");
+        assert!(short.ends_with("e14"), "{short}");
+        assert_stable(&mut app, text_id, &short);
+
+        set_width(&mut app, text_id, 2000.0);
+        app.update();
+        assert_stable(&mut app, text_id, full);
+
+        set_width(&mut app, text_id, 400.0);
+        app.update();
+        assert_stable(&mut app, text_id, &short);
+    }
+
+    #[test]
+    fn short_form_keeps_units() {
+        let (mut app, _, text_id) =
+            fitting_app(NumericValue::F64(123456780000000.0), &LengthMeters, 400.0);
+        let short = field_text(&app, text_id);
+        assert!(short.ends_with("e14m"), "{short}");
+        assert_stable(&mut app, text_id, &short);
+    }
+
+    #[test]
+    fn short_form_follows_value_changes() {
+        let (mut app, root, text_id) =
+            fitting_app(NumericValue::F64(-123456790000000.0), &Dimensionless, 400.0);
+        let short = field_text(&app, text_id);
+
+        app.world_mut()
+            .entity_mut(root)
+            .insert(NumericValue::F64(-123456790000000.0));
+        let editable_text = app.world().get::<EditableText>(text_id).unwrap();
+        assert!(editable_text.pending_edits.is_empty());
+        assert_stable(&mut app, text_id, &short);
+
+        app.world_mut()
+            .entity_mut(root)
+            .insert(NumericValue::F64(987654321098765.0));
+        app.update();
+        let changed = field_text(&app, text_id);
+        assert!(
+            changed.starts_with("9.8") && changed.ends_with("e14"),
+            "{changed}"
+        );
+        assert_stable(&mut app, text_id, &changed);
+
+        app.world_mut()
+            .entity_mut(root)
+            .insert(NumericValue::F64(1.5));
+        app.update();
+        assert_stable(&mut app, text_id, "1.5");
+    }
+
+    #[test]
+    fn leaving_a_short_form_keeps_the_value() {
+        for leave in [press_enter, lose_focus] {
+            let value = NumericValue::F64(-123456790000000.0);
+            let (mut app, root, text_id) = fitting_app(value, &Dimensionless, 400.0);
+            let short = field_text(&app, text_id);
+            leave(&mut app, text_id);
+            app.world_mut().flush();
+            app.update();
+
+            assert_eq!(app.world().resource::<ValueChanges>().0, 0);
+            assert_eq!(app.world().get::<NumericValue>(root), Some(&value));
+            assert_stable(&mut app, text_id, &short);
         }
     }
 }
