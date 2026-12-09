@@ -250,3 +250,11 @@ struct FogVolumeShadow {
     local_from_world: mat4x4<f32>,
     extinction: f32,
 }
+
+struct FogVolumeShadows {
+    volume_count: u32,
+    volumes: array<FogVolumeShadow, u32(constants::MAX_FOG_VOLUME_SHADOWS)>,
+    // For each clustered light, `ceil(volume_count / 32)` words: bit `i` is set
+    // when the light's range reaches volume `i`.
+    light_masks: array<u32>,
+}

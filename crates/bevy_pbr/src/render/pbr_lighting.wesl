@@ -52,7 +52,7 @@ fn fog_volume_optical_depth(
     L: vec3<f32>,
     distance_to_light: f32,
 ) -> f32 {
-    let volume = &view_bindings::fog_volume_shadows[volume_index];
+    let volume = &view_bindings::fog_volume_shadows.volumes[volume_index];
     let origin = ((*volume).local_from_world * vec4(P, 1.0)).xyz;
     let direction = ((*volume).local_from_world * vec4(L, 0.0)).xyz;
 
@@ -69,7 +69,7 @@ fn fog_volume_optical_depth(
 
 @if(FOG_VOLUME_SHADOWS)
 fn directional_light_fog_transmittance(P: vec3<f32>, L: vec3<f32>) -> f32 {
-    let volume_count = arrayLength(&view_bindings::fog_volume_shadows);
+    let volume_count = view_bindings::fog_volume_shadows.volume_count;
     var optical_depth = 0.0;
     for (var volume_index = 0u; volume_index < volume_count; volume_index += 1u) {
         optical_depth += fog_volume_optical_depth(volume_index, P, L, 1.0e30);
@@ -84,10 +84,10 @@ fn clustered_light_fog_transmittance(
     L: vec3<f32>,
     distance_to_light: f32,
 ) -> f32 {
-    let words_per_light = (arrayLength(&view_bindings::fog_volume_shadows) + 31u) / 32u;
+    let words_per_light = (view_bindings::fog_volume_shadows.volume_count + 31u) / 32u;
     var optical_depth = 0.0;
     for (var word = 0u; word < words_per_light; word += 1u) {
-        var mask = view_bindings::fog_volume_light_masks[light_id * words_per_light + word];
+        var mask = view_bindings::fog_volume_shadows.light_masks[light_id * words_per_light + word];
         while (mask != 0u) {
             let volume_index = word * 32u + countTrailingZeros(mask);
             mask &= mask - 1u;

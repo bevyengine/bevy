@@ -11,6 +11,7 @@ use bevy_ecs::{
     world::{FromWorld, World},
 };
 use bevy_light::FogVolume;
+use bevy_log::warn_once;
 use bevy_math::{Affine3A, Mat4, Vec3A};
 use bevy_render::{
     render_resource::{BindingResource, ShaderType, StorageBuffer},
@@ -21,36 +22,61 @@ use bevy_transform::components::GlobalTransform;
 
 use crate::{ExtractedPointLight, GlobalClusterableObjectMeta};
 
+/// How many fog volumes can dim the light that reaches surfaces at once.
+///
+/// This must be kept in sync with `MAX_FOG_VOLUME_SHADOWS` in
+/// `mesh_view_types.wesl`.
+pub const MAX_FOG_VOLUME_SHADOWS: usize = 64;
+
 const UNIT_CUBE: Aabb = Aabb {
     center: Vec3A::ZERO,
     half_extents: Vec3A::splat(0.5),
 };
 
-#[derive(Clone, Copy, ShaderType)]
+#[derive(Clone, Copy, Default, ShaderType)]
 pub struct GpuFogVolumeShadow {
     local_from_world: Mat4,
     extinction: f32,
 }
 
+/// The fog volumes that dim surfaces and the clustered lights that reach them,
+/// in a single storage buffer: the fragment stage of mesh pipelines has few
+/// storage buffers to spare (8 under WebGPU's default limits).
+#[derive(ShaderType)]
+pub struct GpuFogVolumeShadows {
+    volume_count: u32,
+    volumes: [GpuFogVolumeShadow; MAX_FOG_VOLUME_SHADOWS],
+    /// For each clustered light, `volume_count.div_ceil(32)` words: bit `i` is
+    /// set when the light's range reaches volume `i`.
+    #[shader(size(runtime))]
+    light_masks: Vec<u32>,
+}
+
+impl Default for GpuFogVolumeShadows {
+    fn default() -> Self {
+        Self {
+            volume_count: 0,
+            volumes: [GpuFogVolumeShadow::default(); MAX_FOG_VOLUME_SHADOWS],
+            light_masks: Vec::new(),
+        }
+    }
+}
+
 #[derive(Resource)]
 pub struct FogVolumeShadows {
-    volumes: StorageBuffer<Vec<GpuFogVolumeShadow>>,
+    buffer: StorageBuffer<GpuFogVolumeShadows>,
     world_from_local: Vec<Affine3A>,
-    light_masks: StorageBuffer<Vec<u32>>,
     supported: bool,
 }
 
 impl FromWorld for FogVolumeShadows {
     fn from_world(world: &mut World) -> Self {
         let limits = world.resource::<RenderDevice>().limits();
-        let mut volumes = StorageBuffer::default();
-        volumes.set_label(Some("fog_volume_shadows"));
-        let mut light_masks = StorageBuffer::default();
-        light_masks.set_label(Some("fog_volume_light_masks"));
+        let mut buffer = StorageBuffer::default();
+        buffer.set_label(Some("fog_volume_shadows"));
         Self {
-            volumes,
+            buffer,
             world_from_local: Vec::new(),
-            light_masks,
             supported: limits.max_storage_buffers_per_shader_stage > 0,
         }
     }
@@ -61,11 +87,11 @@ impl FogVolumeShadows {
         self.supported && !self.world_from_local.is_empty()
     }
 
-    pub fn bindings(&self) -> Option<(BindingResource<'_>, BindingResource<'_>)> {
+    pub fn binding(&self) -> Option<BindingResource<'_>> {
         if !self.enabled() {
             return None;
         }
-        Some((self.volumes.binding()?, self.light_masks.binding()?))
+        self.buffer.binding()
     }
 }
 
@@ -74,11 +100,11 @@ pub fn extract_fog_volume_shadows(
     fog_volumes: Extract<Query<(&FogVolume, &GlobalTransform, &InheritedVisibility)>>,
 ) {
     let FogVolumeShadows {
-        volumes,
+        buffer,
         world_from_local,
         ..
     } = &mut *shadows;
-    volumes.get_mut().clear();
+    let gpu_volumes = buffer.get_mut();
     world_from_local.clear();
 
     for (fog_volume, transform, visibility) in &fog_volumes {
@@ -86,11 +112,20 @@ pub fn extract_fog_volume_shadows(
             continue;
         }
         let transform = transform.affine();
-        if let Some(volume) = fog_volume_shadow(fog_volume, &transform) {
-            volumes.get_mut().push(volume);
-            world_from_local.push(transform);
+        let Some(volume) = fog_volume_shadow(fog_volume, &transform) else {
+            continue;
+        };
+        if world_from_local.len() == MAX_FOG_VOLUME_SHADOWS {
+            warn_once!(
+                "More than {MAX_FOG_VOLUME_SHADOWS} fog volumes have `surface_shadows`: \
+                the others don't dim the light that reaches surfaces."
+            );
+            break;
         }
+        gpu_volumes.volumes[world_from_local.len()] = volume;
+        world_from_local.push(transform);
     }
+    gpu_volumes.volume_count = world_from_local.len() as u32;
 }
 
 fn fog_volume_shadow(
@@ -121,15 +156,14 @@ pub fn prepare_fog_volume_shadows(
         return;
     }
     let FogVolumeShadows {
-        volumes,
+        buffer,
         world_from_local,
-        light_masks,
         ..
     } = &mut *shadows;
 
     let words_per_light = world_from_local.len().div_ceil(32);
     let light_count = clusterable_objects.gpu_clustered_lights.len();
-    let masks = light_masks.get_mut();
+    let masks = &mut buffer.get_mut().light_masks;
     masks.clear();
     masks.resize((light_count * words_per_light).max(1), 0);
 
@@ -149,8 +183,7 @@ pub fn prepare_fog_volume_shadows(
         );
     }
 
-    volumes.write_buffer(&render_device, &render_queue);
-    light_masks.write_buffer(&render_device, &render_queue);
+    buffer.write_buffer(&render_device, &render_queue);
 }
 
 fn set_reached_volumes(light_range: &Sphere, world_from_local: &[Affine3A], mask: &mut [u32]) {

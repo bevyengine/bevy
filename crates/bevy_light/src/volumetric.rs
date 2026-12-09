@@ -157,7 +157,12 @@ pub struct FogVolume {
     /// `surface_shadows` of 1.0 leaves 55% of the light after 10 meters of fog.
     ///
     /// Fog volumes with a [`density_texture`](Self::density_texture) are not
-    /// taken into account.
+    /// taken into account, and at most 64 fog volumes dim surfaces at once.
+    /// This takes one storage buffer in the fragment stage of mesh pipelines:
+    /// where none is left within `max_storage_buffers_per_shader_stage` (for
+    /// example under WebGPU's default limits, with both order-independent
+    /// transparency and the atmosphere), it has no effect and a warning is
+    /// logged.
     ///
     /// The default value is 0.0.
     pub surface_shadows: f32,

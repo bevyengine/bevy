@@ -283,6 +283,7 @@ fn layout_entries(
         irradiance_volume_entries,
         clustered_decal_entries,
         is_oit_supported,
+        ..
     }: &MeshPipelineViewLayoutParams,
 ) -> [Vec<BindGroupLayoutEntry>; 2] {
     let mut entries = DynamicBindGroupLayoutEntries::new_with_indices(
@@ -496,10 +497,7 @@ fn layout_entries(
 
     // Fog volume shadows
     if layout_key.contains(MeshPipelineViewLayoutKey::FOG_VOLUME_SHADOWS) {
-        entries = entries.extend_with_indices((
-            (33, storage_buffer_read_only_sized(false, None)),
-            (34, storage_buffer_read_only_sized(false, None)),
-        ));
+        entries = entries.extend_with_indices(((33, storage_buffer_read_only_sized(false, None)),));
     }
 
     // Blue noise
@@ -562,6 +560,7 @@ struct MeshPipelineViewLayoutParams {
     irradiance_volume_entries: [BindGroupLayoutEntryBuilder; 2],
     clustered_decal_entries: Option<[BindGroupLayoutEntryBuilder; 3]>,
     is_oit_supported: bool,
+    max_storage_buffers_per_shader_stage: u32,
 }
 
 /// Stores the view layouts entries for creating bind group layouts of pipeline keys.
@@ -601,6 +600,9 @@ pub fn init_mesh_pipeline_view_layouts(
                 &render_device,
                 false,
             ),
+            max_storage_buffers_per_shader_stage: render_device
+                .limits()
+                .max_storage_buffers_per_shader_stage,
         }),
     };
 
@@ -608,6 +610,31 @@ pub fn init_mesh_pipeline_view_layouts(
 }
 
 impl MeshPipelineViewLayouts {
+    /// Whether the storage buffer of fog volume shadows fits in the fragment
+    /// stage of mesh pipelines with this view layout: next to the layout's other
+    /// storage buffers and the mesh's own `model` buffer, within
+    /// `max_storage_buffers_per_shader_stage` (8 under WebGPU's default limits).
+    pub fn fog_volume_shadows_fit(&self, layout_key: MeshPipelineViewLayoutKey) -> bool {
+        let layout_key = layout_key | MeshPipelineViewLayoutKey::FOG_VOLUME_SHADOWS;
+        let view_storage_buffers = layout_entries(layout_key, &self.params)
+            .iter()
+            .flatten()
+            .filter(|entry| {
+                entry.visibility.contains(ShaderStages::FRAGMENT)
+                    && matches!(
+                        entry.ty,
+                        BindingType::Buffer {
+                            ty: BufferBindingType::Storage { .. },
+                            ..
+                        }
+                    )
+            })
+            .count();
+        let mesh_storage_buffers = 1;
+        view_storage_buffers + mesh_storage_buffers
+            <= self.params.max_storage_buffers_per_shader_stage as usize
+    }
+
     /// Get view bind group layout for the given key.
     pub fn get_view_layout(&self, layout_key: MeshPipelineViewLayoutKey) -> MeshPipelineViewLayout {
         let mut entries = layout_entries(layout_key, &self.params);
@@ -865,15 +892,6 @@ pub fn prepare_mesh_view_bind_groups(
                 ));
             }
 
-            if let Some((volumes_binding, light_masks_binding)) = fog_volume_shadows
-                .as_ref()
-                .and_then(|fog_volume_shadows| fog_volume_shadows.bindings())
-            {
-                layout_key |= MeshPipelineViewLayoutKey::FOG_VOLUME_SHADOWS;
-                entries =
-                    entries.extend_with_indices(((33, volumes_binding), (34, light_masks_binding)));
-            }
-
             if cfg!(feature = "bluenoise_texture") {
                 layout_key |= MeshPipelineViewLayoutKey::STBN;
                 let stbn_view = &images
@@ -1041,6 +1059,19 @@ pub fn prepare_mesh_view_bind_groups(
                     // `clustered_decal_sampler`
                     (7, render_view_decal_bind_group_entries.sampler),
                 ));
+            }
+
+            // Last, once the key holds every other binding: the same check as
+            // in `check_views_need_specialization`, on the same key.
+            if let Some(fog_volume_shadows_binding) = fog_volume_shadows
+                .as_ref()
+                .and_then(|fog_volume_shadows| fog_volume_shadows.binding())
+                && mesh_pipeline
+                    .view_layouts
+                    .fog_volume_shadows_fit(layout_key)
+            {
+                layout_key |= MeshPipelineViewLayoutKey::FOG_VOLUME_SHADOWS;
+                entries = entries.extend_with_indices(((33, fog_volume_shadows_binding),));
             }
 
             let layout = mesh_pipeline.get_view_layout(layout_key);
