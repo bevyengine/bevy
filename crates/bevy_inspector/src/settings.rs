@@ -14,6 +14,7 @@ use bevy_ecs::{
     resource::{IsResource, Resource},
     schedule::SystemSet,
     system::{In, Query, Res, ResMut},
+    world::Ref,
 };
 use bevy_math::Vec2;
 use bevy_platform::collections::HashMap;
@@ -203,7 +204,7 @@ fn resource_entity(
 const TOOLBAR_KEPT_IN_VIEW: f32 = 24.0;
 
 /// Moves a newly spawned overlay toolbar to the offset in the [`InspectorSettings`], kept inside
-/// the primary window.
+/// the primary window. An offset that is not finite is ignored.
 pub(crate) fn restore_toolbar_offset(
     settings: Res<InspectorSettings>,
     mut toolbars: Query<&mut UiTransform, Added<OverlayToolbar>>,
@@ -212,6 +213,9 @@ pub(crate) fn restore_toolbar_offset(
 ) {
     for mut transform in &mut toolbars {
         let mut offset = settings.toolbar_offset;
+        if !offset.is_finite() {
+            offset = Vec2::ZERO;
+        }
         if let Ok(window) = windows.single() {
             let scale = ui_scale.as_ref().map_or(1.0, |scale| scale.0);
             let size = window.size() / scale;
@@ -225,11 +229,16 @@ pub(crate) fn restore_toolbar_offset(
 }
 
 /// Records the offset of the overlay toolbar in the [`InspectorSettings`] when it is dragged.
+///
+/// The offset set by [`restore_toolbar_offset`] when the toolbar spawns is not recorded.
 pub(crate) fn record_toolbar_offset(
-    toolbars: Query<&UiTransform, (With<OverlayToolbar>, Changed<UiTransform>)>,
+    toolbars: Query<(&UiTransform, Ref<OverlayToolbar>), Changed<UiTransform>>,
     mut settings: ResMut<InspectorSettings>,
 ) {
-    for transform in &toolbars {
+    for (transform, toolbar) in &toolbars {
+        if toolbar.is_added() {
+            continue;
+        }
         let (Val::Px(x), Val::Px(y)) = (transform.translation.x, transform.translation.y) else {
             continue;
         };

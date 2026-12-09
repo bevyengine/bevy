@@ -2415,6 +2415,36 @@ mod tests {
     }
 
     #[test]
+    fn pulling_the_toolbar_into_a_smaller_window_keeps_the_saved_offset() {
+        let mut app = test_app();
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app.world_mut()
+            .resource_mut::<InspectorSettings>()
+            .toolbar_offset = Vec2::new(5000.0, -5000.0);
+        press(&mut app);
+        app.update();
+
+        assert_ne!(toolbar_offset(&mut app), Val2::px(5000.0, -5000.0));
+        assert_eq!(
+            app.world().resource::<InspectorSettings>().toolbar_offset,
+            Vec2::new(5000.0, -5000.0)
+        );
+    }
+
+    #[test]
+    fn a_saved_toolbar_offset_that_is_not_finite_is_ignored() {
+        for saved in [Vec2::new(f32::NAN, 10.0), Vec2::new(10.0, f32::INFINITY)] {
+            let mut app = test_app();
+            app.world_mut()
+                .resource_mut::<InspectorSettings>()
+                .toolbar_offset = saved;
+            press(&mut app);
+
+            assert_eq!(toolbar_offset(&mut app), Val2::px(0.0, 0.0));
+        }
+    }
+
+    #[test]
     fn the_dock_opens_with_the_saved_active_tabs_and_records_tab_changes() {
         let mut app = test_app();
         app.world_mut()
