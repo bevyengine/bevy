@@ -194,6 +194,7 @@ This is the complete `bevy` cargo feature list, without "profiles" or "collectio
 |sprite_picking|Provides an implementation for picking sprites|
 |statically-linked-dxc|Statically linked DXC shader compiler for DirectX 12|
 |std|Allows access to the `std` crate.|
+|svg|SVG image support, rasterized to an `Image` when loaded. Enabled by `bevy_feathers`.|
 |symphonia-flac|FLAC audio format support (through `symphonia`)|
 |symphonia-vorbis|OGG/VORBIS audio format support (through `symphonia`)|
 |symphonia-wav|WAV audio format support (through `symphonia`)|
@@ -214,7 +215,7 @@ This is the complete `bevy` cargo feature list, without "profiles" or "collectio
 |vorbis|OGG/VORBIS audio format support (through `lewton`)|
 |wav|WAV audio format support (through `hound`)|
 |wayland|Wayland display server support|
-|web|Enables use of browser APIs. Note this is currently only applicable on `wasm32` architectures.|
+|web|Enables use of browser APIs when built for Wasm.|
 |web_asset_cache|Enable caching downloaded assets on the filesystem. NOTE: this cache currently never invalidates entries!|
 |webgl2|Enable some limitations to be able to use WebGL2. Please refer to the [WebGL2 and WebGPU](https://github.com/bevyengine/bevy/tree/latest/examples#webgl2-and-webgpu) section of the examples README for more information on how to run Wasm builds with WebGPU.|
 |webgpu|Enable support for WebGPU in Wasm. When enabled, this feature will override the `webgl2` feature and you won't be able to run Wasm builds with WebGL2, only with WebGPU.|

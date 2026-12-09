@@ -172,7 +172,8 @@ impl ComponentSparseSet {
     pub(crate) fn new(component_info: &ComponentInfo, capacity: usize) -> Self {
         let entities = Vec::with_capacity(capacity);
         Self {
-            dense: Column::with_capacity(component_info, entities.capacity()),
+            // Sparse set components do not have summary ticks, so the change tick is unused.
+            dense: Column::with_capacity(component_info, entities.capacity(), Tick::new(0)),
             entities,
             sparse: Default::default(),
         }
@@ -368,7 +369,7 @@ impl ComponentSparseSet {
     /// Removes the `entity` from this sparse set and returns a pointer to the associated value (if
     /// it exists).
     #[must_use = "The returned pointer must be used to drop the removed component."]
-    pub(crate) fn remove_and_forget(&mut self, entity: Entity) -> Option<OwningPtr<'_>> {
+    pub(crate) fn take(&mut self, entity: Entity) -> Option<OwningPtr<'_>> {
         self.sparse.remove(entity.index()).map(|dense_index| {
             #[cfg(debug_assertions)]
             assert_eq!(entity, self.entities[dense_index.index()]);
@@ -409,7 +410,7 @@ impl ComponentSparseSet {
                 // overlapping, and thus also within bounds.
                 unsafe {
                     self.dense
-                        .swap_remove_and_forget_unchecked_nonoverlapping(last, dense_index)
+                        .swap_remove_take_unchecked_nonoverlapping(last, dense_index)
                 }
             }
         })
@@ -542,12 +543,12 @@ pub(crate) struct ImmutableSparseSet<I, V: 'static> {
     /// The mapping from dense index to value.
     ///
     /// `dense[sparse[k]]` holds the value for `k`.
-    dense: Box<[V]>,
+    pub(crate) dense: Box<[V]>,
 
     /// The reverse mapping from dense index to key.
     ///
     /// `indices[sparse[k]] == k`
-    indices: Box<[I]>,
+    pub(crate) indices: Box<[I]>,
 
     /// The mapping from keys to dense indexes.
     sparse: ImmutableSparseArray<I, NonMaxUsize>,
@@ -555,6 +556,14 @@ pub(crate) struct ImmutableSparseSet<I, V: 'static> {
 
 macro_rules! impl_sparse_set {
     ($ty:ident) => {
+        #[expect(
+            clippy::allow_attributes,
+            reason = "Some instances are `pub` and can't be considered unused."
+        )]
+        #[allow(
+            unused,
+            reason = "This is an implementation macro that exists to avoid code duplication, and some implementors are private and don't use every method."
+        )]
         impl<I: SparseSetIndex, V> $ty<I, V> {
             /// Returns the number of elements in the sparse set.
             #[inline]

@@ -1,16 +1,13 @@
 use crate::{
-    layout::{
-        layout_tree::{ComputedLayout, TaffyStyle},
-        UiTreeDirty,
-    },
+    layout::{layout_tree::ComputedLayout, TaffyStyle, UiTreeDirty},
     ui_transform::{UiGlobalTransform, UiTransform},
-    ComputedStackIndex, ContentSize, CornerRadius, UiRect, Val, ValContext,
+    CalcContext, CalcId, ComputedStackIndex, ContentSize, CornerRadius, UiRect, Val, ValContext,
 };
 use bevy_camera::{visibility::Visibility, Camera, RenderTarget};
 use bevy_color::{Alpha, Color};
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{prelude::*, system::SystemParam};
-use bevy_math::{Affine2, BVec2, Rect, UVec2, Vec2, Vec4, Vec4Swizzles};
+use bevy_math::{Affine2, BVec2, Rect, UVec2, Vec2};
 use bevy_reflect::prelude::*;
 use bevy_sprite::BorderRect;
 use bevy_text::{EmSize, RemSize, DEFAULT_REM_SIZE_PX};
@@ -172,16 +169,16 @@ impl ComputedNode {
 
     /// Returns the inner border radius for each of the node's corners in physical pixels.
     pub fn inner_radius(&self) -> ResolvedBorderRadius {
-        fn clamp_corner(r: Vec2, size: Vec2, offset: Vec2) -> Vec2 {
-            r.min(0.5 * size + offset)
-        }
-        let b = Vec4::from((self.border.min_inset, self.border.max_inset));
-        let s = self.size() - b.xy() - b.zw();
+        let radius = self.border_radius;
+        let inset = self.border;
+        let max = 0.5 * self.padding_box().size();
         ResolvedBorderRadius {
-            top_left: clamp_corner(self.border_radius.top_left, s, b.xy()),
-            top_right: clamp_corner(self.border_radius.top_right, s, b.zy()),
-            bottom_right: clamp_corner(self.border_radius.bottom_right, s, b.xw()),
-            bottom_left: clamp_corner(self.border_radius.bottom_left, s, b.zw()),
+            top_left: (radius.top_left - inset.min_inset).clamp(Vec2::ZERO, max),
+            top_right: (radius.top_right - Vec2::new(inset.max_inset.x, inset.min_inset.y))
+                .clamp(Vec2::ZERO, max),
+            bottom_right: (radius.bottom_right - inset.max_inset).clamp(Vec2::ZERO, max),
+            bottom_left: (radius.bottom_left - Vec2::new(inset.min_inset.x, inset.max_inset.y))
+                .clamp(Vec2::ZERO, max),
         }
     }
 
@@ -472,7 +469,6 @@ impl From<BVec2> for IgnoreScroll {
     BorderColor,
     ScrollPosition,
     Visibility,
-    ZIndex,
     EmSize,
     UiTreeDirty
 )]
@@ -693,12 +689,13 @@ pub struct Node {
     pub border: UiRect,
 
     /// Used to add rounded corners to a UI node. You can set a UI node to have uniformly
-    /// rounded corners or specify different radii for each corner. If a given radius exceeds half
-    /// the length of the smallest dimension between the node's height or width, the radius will
-    /// calculated as half the smallest dimension.
+    /// rounded corners, ellptical corners or specify different radii for each corner.
     ///
-    /// Elliptical nodes are not supported yet. Percentage values are based on the node's smallest
-    /// dimension, either width or height.
+    /// For circular corners, percentages are based on the node's smallest dimension and
+    /// the radius is clamped to half the node's smallest dimension.
+    ///
+    /// For elliptical corners, horizontal and vertical percentages are based on the node's
+    /// width or height respectively, and clamped to half the width or height.
     ///
     /// # Example
     /// ```rust
@@ -1856,6 +1853,23 @@ pub enum MinTrackSizingFunction {
     Vh(f32),
     /// Track minimum size should be a percent of the viewport's width dimension.
     Vw(f32),
+    /// Track minimum size should be calculated by a function, see [`Val::calc`].
+    Calc(CalcId),
+}
+
+impl MinTrackSizingFunction {
+    /// Creates a `MinTrackSizingFunction` from a function.
+    ///
+    /// The function cannot capture its environment, and is lost if it is serialized.
+    ///
+    /// ```
+    /// # use bevy_ui::MinTrackSizingFunction;
+    /// // Scale the track's minimum size with the font size, but never below 120px.
+    /// let min = MinTrackSizingFunction::calc(|ctx| ctx.em(10.).max(120.));
+    /// ```
+    pub fn calc(f: fn(&CalcContext) -> f32) -> Self {
+        Self::Calc(CalcId::new(f))
+    }
 }
 
 #[derive(Default, Copy, Clone, PartialEq, Debug, Reflect)]
@@ -1892,12 +1906,29 @@ pub enum MaxTrackSizingFunction {
     Fraction(f32),
     /// Track maximum size should be a percent of the viewport's smaller dimension.
     VMin(f32),
-    /// Track maximum size should be a percent of the viewport's smaller dimension.
+    /// Track maximum size should be a percent of the viewport's larger dimension.
     VMax(f32),
     /// Track maximum size should be a percent of the viewport's height dimension.
     Vh(f32),
     /// Track maximum size should be a percent of the viewport's width dimension.
     Vw(f32),
+    /// Track maximum size should be calculated by a function, see [`Val::calc`].
+    Calc(CalcId),
+}
+
+impl MaxTrackSizingFunction {
+    /// Creates a `MaxTrackSizingFunction` from a function.
+    ///
+    /// The function cannot capture its environment, and is lost if it is serialized.
+    ///
+    /// ```
+    /// # use bevy_ui::MaxTrackSizingFunction;
+    /// // Limit the track to half of the grid's size, minus 16px for a gap.
+    /// let max = MaxTrackSizingFunction::calc(|ctx| ctx.percent(50.) - 16.);
+    /// ```
+    pub fn calc(f: fn(&CalcContext) -> f32) -> Self {
+        Self::Calc(CalcId::new(f))
+    }
 }
 
 /// A [`GridTrack`] is a Row or Column of a CSS Grid. This struct specifies what size the track should be.
@@ -2068,6 +2099,16 @@ impl GridTrack {
         Self {
             min_sizing_function: MinTrackSizingFunction::Vw(value),
             max_sizing_function: MaxTrackSizingFunction::Vw(value),
+        }
+        .into()
+    }
+
+    /// Create a grid track with a size calculated by a function, see [`Val::calc`].
+    pub fn calc<T: From<Self>>(f: fn(&CalcContext) -> f32) -> T {
+        let calc = CalcId::new(f);
+        Self {
+            min_sizing_function: MinTrackSizingFunction::Calc(calc),
+            max_sizing_function: MaxTrackSizingFunction::Calc(calc),
         }
         .into()
     }
@@ -2293,6 +2334,18 @@ impl RepeatedGridTrack {
         Self {
             repetition: repetition.into(),
             tracks: SmallVec::from_buf([GridTrack::vw(value)]),
+        }
+        .into()
+    }
+
+    /// Create a repeating set of grid tracks with a size calculated by a function, see [`Val::calc`].
+    pub fn calc<T: From<Self>>(
+        repetition: impl Into<GridTrackRepetition>,
+        f: fn(&CalcContext) -> f32,
+    ) -> T {
+        Self {
+            repetition: repetition.into(),
+            tracks: SmallVec::from_buf([GridTrack::calc(f)]),
         }
         .into()
     }
@@ -2848,6 +2901,13 @@ sure it's recognized as a markdown link."
 ///
 /// Use [`GlobalZIndex`] if you need to order separate UI hierarchies or nodes that are
 /// not siblings in a given UI hierarchy.
+///
+/// Changing or re-inserting the `ZIndex` on a root node also reorders the node's hierarchy against other
+/// hierarchies on the same [`GlobalZIndex`] layer and adding, changing or removing it brings
+/// the hierarchy to the front of the hierarchies that share its `ZIndex`. See [`GlobalZIndex`]
+/// for details.
+///
+/// Children of a [`GhostNode`] with a `ZIndex` are stacked as a group.
 #[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 pub struct ZIndex(pub i32);
@@ -2857,15 +2917,16 @@ pub struct ZIndex(pub i32);
 /// Root UI nodes without a `GlobalZIndex` component receive an implicit global z-index of `0`.
 /// Nodes with a `GlobalZIndex` of greater than 0 will be drawn on top of nodes without a `GlobalZIndex` or nodes with a lower `GlobalZIndex`.
 /// Nodes with a `GlobalZIndex` of less than 0 will be drawn below nodes without a `GlobalZIndex` or nodes with a greater `GlobalZIndex`.
-/// The order of nodes with the same `GlobalZIndex` is stable between frames.
 ///
-/// If two Nodes have the same `GlobalZIndex`, ties are decided in order by:
+/// If two root Nodes have the same `GlobalZIndex`, ties are decided in order by:
 ///
 /// * The node with the higher `ZIndex`.
 /// * The node that was newly added this frame.
 /// * The node with a changed `GlobalZIndex` or `ZIndex`.
 ///
-/// Otherwise the order is preserved from the previous frame.
+/// Otherwise the order is stable between frames.
+///
+/// For a non-root node, ties are decided by its root.
 #[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 pub struct GlobalZIndex(pub i32);
@@ -3536,6 +3597,14 @@ pub struct FixedNode;
 /// - A `GhostNode`'s children's `Val::Percent` coords are resolved based on the the size of their nearest non-ghost ancestor,
 ///   skipping any intermediate ghosts, or the size of the viewport if they have no non-ghost ancestors.
 /// - A root `GhostNode`'s children are UI root nodes each with their own implicit viewport node.
+/// - A `GhostNode` is never added to the [`UiStack`](crate::UiStack) and its `ComputedStackIndex` is
+///   [`ComputedStackIndex::ABSENT`](crate::ComputedStackIndex::ABSENT).
+/// - During z-ordering a `GhostNode` without a `ZIndex` or `GlobalZIndex` is skipped: its children are stacked
+///   as if they were children of the `GhostNode`'s parent.
+/// - A `GhostNode` with a `ZIndex` or `GlobalZIndex` stacks its descendants as a group. The group is ordered among
+///   the `GhostNode`'s siblings by its `ZIndex` and placed on its `GlobalZIndex`'s layer, while the descendants'
+///   own z-indices order them within the group.
+/// - For z-ordering, a root `GhostNode`'s children are treated as root nodes. See [`GlobalZIndex`].
 #[derive(Component, Debug, Copy, Clone, Reflect, Default)]
 #[reflect(Component, Debug, Clone)]
 #[require(Node)]
@@ -3547,6 +3616,7 @@ mod tests {
     use crate::GridPlacement;
     use crate::Overflow;
     use crate::OverflowClipMargin;
+    use crate::ResolvedBorderRadius;
     use crate::VisualBox;
     use bevy_math::{Rect, Vec2};
     use bevy_sprite::BorderRect;
@@ -3717,6 +3787,34 @@ mod tests {
 
         assert_eq!(content_box.min, Vec2::new(-40.0 + 4.0, -20.0 + 2.0));
         assert_eq!(content_box.max, Vec2::new(40.0 - 6.0, 20.0 - 8.0));
+    }
+
+    #[test]
+    fn inner_radius_subtracts_border_widths() {
+        let node = ComputedNode {
+            size: Vec2::new(200.0, 100.0),
+            border: BorderRect {
+                min_inset: Vec2::new(5.0, 3.0),
+                max_inset: Vec2::new(7.0, 9.0),
+            },
+            border_radius: ResolvedBorderRadius {
+                top_left: Vec2::new(20.0, 20.0),
+                top_right: Vec2::new(21.0, 22.0),
+                bottom_right: Vec2::new(23.0, 24.0),
+                bottom_left: Vec2::new(25.0, 26.0),
+            },
+            ..Default::default()
+        };
+
+        assert_eq!(
+            node.inner_radius(),
+            ResolvedBorderRadius {
+                top_left: Vec2::new(20.0 - 5.0, 20.0 - 3.0),
+                top_right: Vec2::new(21.0 - 7.0, 22.0 - 3.0),
+                bottom_right: Vec2::new(23.0 - 7.0, 24.0 - 9.0),
+                bottom_left: Vec2::new(25.0 - 5.0, 26.0 - 9.0),
+            }
+        );
     }
 
     fn abs_diff_eq_rect(s: Rect, t: Rect) -> bool {
