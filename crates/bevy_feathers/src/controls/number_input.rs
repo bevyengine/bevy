@@ -1899,17 +1899,34 @@ pub trait UnitsFormat: Send + Sync {
 /// back to 0.0099999998°; this formats it as 0.01.
 ///
 /// The number is rounded to the significant digits that the stored format can reliably hold
-/// (6 for `f32`, 15 for the others), then printed in the shortest form.
+/// (6 for `f32`, 15 for the others), then printed in the shortest form, with an exponent when
+/// the magnitude is outside `1e-6..1e15`.
 pub fn format_display_value(display: f64, fmt: NumericFormat) -> String {
-    match fmt {
-        NumericFormat::F32 => format!("{:.5e}", display)
-            .parse::<f32>()
-            .unwrap_or(display as f32)
-            .to_string(),
-        _ => format!("{:.14e}", display)
-            .parse::<f64>()
-            .unwrap_or(display)
-            .to_string(),
+    format_number(match fmt {
+        NumericFormat::F32 => NumericValue::F32(
+            format!("{:.5e}", display)
+                .parse::<f32>()
+                .unwrap_or(display as f32),
+        ),
+        _ => NumericValue::F64(
+            format!("{:.14e}", display)
+                .parse::<f64>()
+                .unwrap_or(display),
+        ),
+    })
+}
+
+/// Formats `value` in its shortest form. Floats whose magnitude is outside `1e-6..1e15` use
+/// exponent notation, such as `3.4028235e38`, so that they stay short enough to read.
+fn format_number(value: NumericValue) -> String {
+    let magnitude = value.as_f64().abs();
+    if magnitude == 0.0 || (1e-6..1e15).contains(&magnitude) {
+        return value.to_string();
+    }
+    match value {
+        NumericValue::F32(value) => format!("{value:e}"),
+        NumericValue::F64(value) => format!("{value:e}"),
+        _ => value.to_string(),
     }
 }
 
@@ -1970,7 +1987,7 @@ impl UnitsFormat for Dimensionless {
 
     fn format(&self, display: f64, fmt: NumericFormat, _editing: bool) -> String {
         // No conversion, so the value is exact; format it at its native precision.
-        NumericValue::from_f64(display, fmt).to_string()
+        format_number(NumericValue::from_f64(display, fmt))
     }
 
     fn parse(&self, text: &str) -> Result<f64, String> {
@@ -2065,7 +2082,7 @@ impl<S: StandardUnitKind> UnitsFormat for S {
             && shown_unit.scale == display_unit.scale
         {
             // No conversion, so the value is exact.
-            NumericValue::from_f64(shown, fmt).to_string()
+            format_number(NumericValue::from_f64(shown, fmt))
         } else {
             format_display_value(shown, fmt)
         };
@@ -2791,6 +2808,29 @@ mod tests {
         let value = NumericValue::F32(12.345678);
         assert_eq!(format_value(&Dimensionless, value, false), "12.345678");
         assert_eq!(format_value(&LengthMeters, value, false), "12.345678m");
+    }
+
+    #[test]
+    fn very_large_and_small_floats_format_with_an_exponent() {
+        let cases = [
+            (NumericValue::F32(f32::MAX), "3.4028235e38"),
+            (NumericValue::F32(-1e25), "-1e25"),
+            (NumericValue::F32(1.5e-7), "1.5e-7"),
+            (NumericValue::F64(1e300), "1e300"),
+            (NumericValue::F32(123456.78), "123456.78"),
+            (NumericValue::F32(0.000_25), "0.00025"),
+            (NumericValue::F32(0.0), "0"),
+            (NumericValue::I64(i64::MIN), "-9223372036854775808"),
+        ];
+        for (value, text) in cases {
+            assert_eq!(format_value(&Dimensionless, value, false), text);
+        }
+        assert_eq!(
+            format_value(&LengthMeters, NumericValue::F32(2e20), false),
+            "2e20m"
+        );
+        assert_eq!(Dimensionless.parse("3.4028235e38"), Ok(3.4028235e38));
+        assert_eq!(LengthMeters.parse("2e20m"), Ok(2e20));
     }
 
     #[test]
