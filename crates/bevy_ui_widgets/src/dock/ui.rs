@@ -539,7 +539,6 @@ impl DockBuilder<'_, '_> {
                     .id();
                 // Inactive tabs keep their content here. `Display::None` takes it out of layout,
                 // and moving it to a node of our own means we never touch the content's `Node`.
-                // `Visibility::Hidden` keeps tab navigation out of it.
                 let hidden = self
                     .commands
                     .spawn((
