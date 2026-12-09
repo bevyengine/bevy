@@ -5,8 +5,9 @@ use bevy_ecs::{
     observer::On,
     query::{Or, With, Without},
     reflect::ReflectEvent,
-    system::Query,
+    system::{Commands, Query},
 };
+use bevy_input_focus::{FocusCause, FocusGained};
 use bevy_math::{BVec2, Rect, Vec2};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 
@@ -27,6 +28,9 @@ use crate::{
 ///
 /// Positions are taken from the last layout, so a node spawned this frame is not scrolled into
 /// view. Layout moves the node on the next frame.
+///
+/// A node that gains focus with [`FocusCause::Navigated`], such as by tab navigation, is scrolled
+/// into view.
 ///
 /// [`Element.scrollIntoView()`]: https://drafts.csswg.org/cssom-view/#dom-element-scrollintoview
 #[derive(EntityEvent, Reflect, Clone, Copy, Debug, PartialEq)]
@@ -138,6 +142,13 @@ pub(crate) fn on_scroll_into_view(
     }
 }
 
+/// Scrolls a node into view when it gains focus by navigation.
+pub(crate) fn on_navigated_focus(focus: On<FocusGained>, mut commands: Commands) {
+    if focus.cause == FocusCause::Navigated && focus.entity == focus.original_event_target() {
+        commands.trigger(ScrollIntoView::new(focus.entity));
+    }
+}
+
 /// How far to scroll so that `start..end` is shown in `view_start..view_end`, by the "nearest"
 /// rules of "determine the scroll-into-view position":
 /// <https://drafts.csswg.org/cssom-view/#determine-the-scroll-into-view-position>
@@ -161,9 +172,13 @@ fn nearest_delta(start: f32, end: f32, view_start: f32, view_end: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_ecs::world::World;
+    use bevy_ecs::{resource::Resource, system::ResMut, world::World};
+    use bevy_input_focus::{process_recorded_focus_changes, InputFocus};
 
     use crate::Overflow;
+
+    #[derive(Resource, Default)]
+    struct Scrolls(usize);
 
     /// A node scrolled vertically, 100 px wide, showing `top..top + height` of the window over
     /// `content` px of content.
@@ -352,6 +367,41 @@ mod tests {
             .insert(IgnoreScroll(BVec2::new(false, true)));
 
         scroll(&mut world, ScrollIntoView::new(item));
+
+        assert_eq!(scroll_y(&world, view), 0.0);
+    }
+
+    fn focus(world: &mut World, entity: Entity, cause: FocusCause) {
+        world.add_observer(on_scroll_into_view);
+        world.add_observer(on_navigated_focus);
+        world.insert_resource(InputFocus::default());
+        world.resource_mut::<InputFocus>().set(entity, cause);
+        world
+            .run_system_cached(process_recorded_focus_changes)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_node_focused_by_navigation_is_scrolled_into_view() {
+        let mut world = World::new();
+        let (outer, inner, item) = nested(&mut world);
+        world.init_resource::<Scrolls>();
+        world.add_observer(|_: On<ScrollIntoView>, mut scrolls: ResMut<Scrolls>| scrolls.0 += 1);
+
+        focus(&mut world, item, FocusCause::Navigated);
+
+        assert_eq!(scroll_y(&world, inner), 260.0);
+        assert_eq!(scroll_y(&world, outer), 300.0);
+        assert_eq!(world.resource::<Scrolls>().0, 1);
+    }
+
+    #[test]
+    fn a_node_focused_by_a_press_is_not_scrolled() {
+        let mut world = World::new();
+        let view = view(&mut world, None, 0.0, 100.0, 400.0);
+        let item = item(&mut world, view, 240.0, 260.0);
+
+        focus(&mut world, item, FocusCause::Pressed);
 
         assert_eq!(scroll_y(&world, view), 0.0);
     }
