@@ -315,12 +315,14 @@ pub(crate) struct ComponentDetails {
     pub(crate) ticks: Option<ComponentTicks>,
 }
 
-/// The group spawned for one component, whether its fields were spawned, the rows they were
-/// spawned for, and the rows currently marked as written by the app.
+/// The group spawned for one component, whether its fields were spawned, the row count its
+/// collapsed state was decided on, the rows they were spawned for, and the rows currently marked
+/// as written by the app.
 #[derive(Debug, Clone)]
 struct GroupWidget {
     entity: Entity,
     expanded: bool,
+    judged_rows: usize,
     layout: Vec<RowLayout>,
     header: Option<Entity>,
     ticks: Option<Entity>,

@@ -130,7 +130,7 @@ pub fn sync_details_panel(world: &mut World) {
         .map(|entity| written_by_app(world, entity, &components))
         .unwrap_or_default();
     if !components.is_empty() {
-        sync_groups(world, body, &components, &written);
+        sync_groups(world, body, &components, &written, selection_changed);
     }
 }
 
@@ -301,16 +301,31 @@ fn reset_body(
 ///
 /// Groups of removed components, and groups whose collapsed state or field layout changed, are
 /// respawned or despawned. The remaining groups have their widget values updated in place.
+/// [`DetailsCollapsed::row_limit`] is checked against the row count a group had when it was first
+/// spawned for the current selection.
 fn sync_groups(
     world: &mut World,
     body: Entity,
     components: &[ComponentDetails],
     written: &HashSet<ComponentKey>,
+    selection_changed: bool,
 ) {
     let collapsed = world.resource::<DetailsCollapsed>().clone();
+    let judged: HashMap<ComponentKey, usize> = match selection_changed {
+        true => HashMap::default(),
+        false => world
+            .resource::<DetailsIndex>()
+            .groups
+            .iter()
+            .map(|(key, group)| (key.clone(), group.judged_rows))
+            .collect(),
+    };
     let rows: HashMap<&ComponentKey, usize> = components
         .iter()
-        .map(|component| (&component.key, component.fields.len()))
+        .map(|component| {
+            let rows = judged.get(&component.key).copied();
+            (&component.key, rows.unwrap_or(component.fields.len()))
+        })
         .collect();
     let stale: Vec<ComponentKey> = world
         .resource::<DetailsIndex>()
@@ -343,8 +358,9 @@ fn sync_groups(
                     false => Vec::new(),
                 };
                 despawn_group(world, &component.key);
-                let expanded = !collapsed.is_collapsed(&component.key, component.fields.len());
-                spawn_group(world, body, component, expanded);
+                let rows = rows[&component.key];
+                let expanded = !collapsed.is_collapsed(&component.key, rows);
+                spawn_group(world, body, component, expanded, rows);
                 reordered = true;
                 rows_of(world, &component.key, &paths)
             }
@@ -432,8 +448,14 @@ fn order_groups(world: &mut World, body: Entity, components: &[ComponentDetails]
 }
 
 /// Spawns the group of `component` at the end of the panel body, with its field rows if
-/// `expanded` is set.
-fn spawn_group(world: &mut World, body: Entity, component: &ComponentDetails, expanded: bool) {
+/// `expanded` is set. `judged_rows` is the row count the row limit was checked against.
+fn spawn_group(
+    world: &mut World,
+    body: Entity,
+    component: &ComponentDetails,
+    expanded: bool,
+    judged_rows: usize,
+) {
     let Some(group) = spawn_child_scene(
         world,
         body,
@@ -450,6 +472,7 @@ fn spawn_group(world: &mut World, body: Entity, component: &ComponentDetails, ex
         GroupWidget {
             entity: group,
             expanded,
+            judged_rows,
             layout: component.fields.iter().map(RowLayout::new).collect(),
             header,
             ticks,

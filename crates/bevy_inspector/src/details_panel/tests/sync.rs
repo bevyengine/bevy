@@ -1005,3 +1005,46 @@ fn a_chosen_collapsed_state_holds_whatever_the_row_count() {
         .widget(listing_path, "first")
         .is_some());
 }
+
+#[test]
+fn a_shown_component_stays_expanded_when_its_rows_grow_past_the_limit() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    let entity = inspect(&mut app, listing(5));
+    let listing_path = Listing::type_path();
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_some());
+
+    *app.world_mut().get_mut::<Listing>(entity).unwrap() = listing(15);
+    refresh(&mut app);
+    refresh(&mut app);
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.widget(listing_path, "first").is_some());
+    assert!(index.widget(listing_path, "first[14]").is_some());
+    assert!(!app
+        .world()
+        .resource::<DetailsCollapsed>()
+        .chosen
+        .contains_key(listing_path));
+}
+
+#[test]
+fn a_shown_component_stays_collapsed_when_its_rows_drop_below_the_limit() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    let entity = inspect(&mut app, listing(15));
+    let listing_path = Listing::type_path();
+    let group = app.world().resource::<DetailsIndex>().group(listing_path);
+
+    *app.world_mut().get_mut::<Listing>(entity).unwrap() = listing(1);
+    refresh(&mut app);
+    refresh(&mut app);
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.widget(listing_path, "first").is_none());
+    assert_eq!(index.group(listing_path), group);
+}
