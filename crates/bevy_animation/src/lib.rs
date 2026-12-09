@@ -287,15 +287,7 @@ impl AnimationClip {
         target_id: AnimationTargetId,
         curve: impl AnimationCurve,
     ) {
-        // Update the duration of the animation by this curve duration if it's longer
-        let end = curve.domain().end();
-        if end.is_finite() {
-            self.duration = self.duration.max(end);
-        }
-        self.curves
-            .entry(target_id)
-            .or_default()
-            .push(VariableCurve::new(curve));
+        self.add_variable_curve_to_target(target_id, VariableCurve::new(curve));
     }
 
     /// Like [`add_curve_to_target`], but adding a [`VariableCurve`] directly.
