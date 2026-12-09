@@ -67,6 +67,8 @@ unsafe impl SystemParam for WorldId {
 
     type Item<'world, 'state> = WorldId;
 
+    const IS_EXCLUSIVE: Option<bool> = Some(false);
+
     fn init_state(_: &mut World) -> Self::State {}
 
     fn init_access(

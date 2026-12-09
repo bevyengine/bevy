@@ -500,9 +500,9 @@ where
     current_ptr: subsecond::HotFnPtr,
     state: Option<FunctionSystemState<F::Param>>,
     system_meta: SystemMeta,
-    /// Used to take a different change ticking approach for exclusive systems;
-    /// external users should use [`SystemAccess::is_exclusive`] via
-    /// [`System::initialize`] instead.
+    /// Runtime fallback for taking a different change ticking approach for exclusive systems
+    /// when [`SystemParam::IS_EXCLUSIVE`] is `None`; external users should use
+    /// [`SystemAccess::is_exclusive`] via [`System::initialize`] instead.
     is_exclusive: bool,
     // NOTE: PhantomData<fn()-> T> gives this safe Send/Sync impls
     marker: PhantomData<fn(In) -> (Marker, Out)>,
@@ -603,6 +603,13 @@ fn init_param_or_panic<P: SystemParam>(
         // Don't even bother calling `init_access` again if we can't use the parameter name.
         panic_for_param_conflict_no_debug(err2);
     });
+    debug_assert!(
+        P::IS_EXCLUSIVE.is_none_or(|is_exclusive| is_exclusive == access.is_exclusive()),
+        "`SystemParam::IS_EXCLUSIVE` ({:?}) does not match `SystemAccess::is_exclusive()` ({}) for system `{}`",
+        P::IS_EXCLUSIVE,
+        access.is_exclusive(),
+        system_meta.name(),
+    );
     access
 }
 
@@ -796,8 +803,19 @@ where
         let state = self.state.as_mut().expect(Self::ERROR_UNINITIALIZED);
         assert_eq!(state.world_id, world.id(), "Encountered a mismatched World. A System cannot be used with Worlds other than the one it was initialized with.");
 
-        let (change_tick, _guard) = if self.is_exclusive {
-            // SAFETY: an exclusive system has sole access to the world.
+        // Avoid eagerly loading `self.is_exclusive` when `F::Param::IS_EXCLUSIVE` is known statically.
+        let is_exclusive = match F::Param::IS_EXCLUSIVE {
+            Some(is_exclusive) => is_exclusive,
+            None => self.is_exclusive,
+        };
+
+        let (change_tick, _guard) = if is_exclusive {
+            // SAFETY:
+            // - If `F::Param::IS_EXCLUSIVE` is `Some(true)`, `F::Param`'s safety contract
+            //   guarantees that `init_access` registered `SystemAccess::Exclusive`.
+            // - Otherwise, `self.is_exclusive` was computed from `SystemAccess::is_exclusive`
+            //   in `initialize`.
+            // - Therefore, this exclusive system has sole access to the world.
             let exclusive_world = unsafe { world.world_mut() };
             let change_tick = exclusive_world.change_tick();
             let previous_tick = exclusive_world.last_change_tick();
@@ -845,7 +863,7 @@ where
         #[cfg(not(feature = "hotpatching"))]
         let out = self.func.run(input, params);
 
-        if self.is_exclusive {
+        if is_exclusive {
             // SAFETY: The system has exclusive access to the world.
             let world = unsafe { world.world_mut() };
             world.flush();
@@ -1116,6 +1134,7 @@ all_tuples!(impl_system_function, 0, 16, F);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resource::Resource;
 
     #[test]
     fn into_system_type_id_consistency() {
@@ -1151,5 +1170,683 @@ mod tests {
         fn function_system() {}
 
         test(function_system);
+    }
+
+    #[derive(Resource)]
+    struct Counter(usize);
+
+    #[derive(Resource, PartialEq, Eq, Debug)]
+    struct Flushed(usize);
+
+    #[test]
+    fn regular_system_change_detection_and_ticks() {
+        use crate::{
+            change_detection::DetectChanges,
+            system::{Res, SystemChangeTick},
+        };
+
+        fn regular_sys(counter: Res<Counter>, ticks: SystemChangeTick) -> (usize, bool, Tick) {
+            (counter.0, counter.is_changed(), ticks.this_run())
+        }
+
+        let mut world = World::new();
+        world.insert_resource(Counter(1));
+
+        let mut system = IntoSystem::into_system(regular_sys);
+        let access = system.initialize(&mut world);
+        assert!(!access.is_exclusive());
+
+        world.clear_trackers();
+        let saved_last_tick = world.last_change_tick();
+        // Queue a world command without flushing; a regular system must not call `world.flush()`.
+        world.commands().insert_resource(Flushed(1));
+
+        let (val, changed, this_run) = system
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert_eq!(val, 1);
+        assert!(changed);
+        assert_eq!(system.get_last_run(), this_run);
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+        assert!(world.get_resource::<Flushed>().is_none());
+
+        // Second run without mutating `Counter` should not see a change.
+        let (val, changed, this_run) = system
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert_eq!(val, 1);
+        assert!(!changed);
+        assert_eq!(system.get_last_run(), this_run);
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        // Mutating `Counter` externally should be detected on the next run.
+        world.resource_mut::<Counter>().0 = 2;
+        let (val, changed, this_run) = system
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert_eq!(val, 2);
+        assert!(changed);
+        assert_eq!(system.get_last_run(), this_run);
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+    }
+
+    #[test]
+    fn exclusive_system_change_detection_flush_and_mixed_tuples() {
+        use crate::system::Local;
+
+        fn world_first(world: &mut World, mut runs: Local<usize>) -> (bool, usize) {
+            *runs += 1;
+            let changed = world.is_resource_changed::<Counter>();
+            world.commands().insert_resource(Flushed(*runs));
+            (changed, *runs)
+        }
+
+        fn world_second(mut runs: Local<usize>, world: &mut World) -> (bool, usize) {
+            *runs += 1;
+            let changed = world.is_resource_changed::<Counter>();
+            world.commands().insert_resource(Flushed(*runs + 10));
+            (changed, *runs)
+        }
+
+        let mut world = World::new();
+        world.insert_resource(Counter(1));
+
+        let mut sys_first = IntoSystem::into_system(world_first);
+        let mut sys_second = IntoSystem::into_system(world_second);
+        assert!(sys_first.initialize(&mut world).is_exclusive());
+        assert!(sys_second.initialize(&mut world).is_exclusive());
+
+        world.clear_trackers();
+        let saved_last_tick = world.last_change_tick();
+
+        // First run detects initial resource insertion and flushes commands automatically.
+        let (changed, runs) = sys_first
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert!(changed);
+        assert_eq!(runs, 1);
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(1)));
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        let (changed, runs) = sys_second
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert!(changed);
+        assert_eq!(runs, 1);
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(11)));
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        // Second run without mutation does not detect a change.
+        let (changed, runs) = sys_first
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert!(!changed);
+        assert_eq!(runs, 2);
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(2)));
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        let (changed, runs) = sys_second
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert!(!changed);
+        assert_eq!(runs, 2);
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(12)));
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        // External mutation is detected by both systems on the next run.
+        world.resource_mut::<Counter>().0 += 1;
+
+        let (changed, _) = sys_first
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert!(changed);
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        let (changed, _) = sys_second
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert!(changed);
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn exclusive_system_restores_last_change_tick_on_panic() {
+        use crate::system::{DynParamBuilder, DynSystemParam, ParamBuilder};
+
+        fn panicking_exclusive(_world: &mut World) {
+            panic!("intentional panic inside static exclusive system");
+        }
+
+        fn panicking_dyn_exclusive(mut param: DynSystemParam) {
+            let _world = param.downcast_mut::<&mut World>().unwrap();
+            panic!("intentional panic inside dynamic exclusive system");
+        }
+
+        let mut world = World::new();
+
+        // Static exclusive system (`IS_EXCLUSIVE == Some(true)`)
+        let mut static_sys = IntoSystem::into_system(panicking_exclusive);
+        assert!(static_sys.initialize(&mut world).is_exclusive());
+
+        world.clear_trackers();
+        let saved_last_tick = world.last_change_tick();
+        assert_ne!(saved_last_tick, static_sys.get_last_run());
+
+        let result = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            let _ = static_sys.run_without_applying_deferred((), &mut world);
+        }));
+        assert!(result.is_err());
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        // Dynamic exclusive system (`IS_EXCLUSIVE == None`, runtime `self.is_exclusive == true`)
+        let mut dyn_sys = (DynParamBuilder::new::<&'static mut World>(ParamBuilder),)
+            .build_state(&mut world)
+            .build_system(panicking_dyn_exclusive);
+        assert!(dyn_sys.initialize(&mut world).is_exclusive());
+
+        world.clear_trackers();
+        let saved_last_tick = world.last_change_tick();
+        assert_ne!(saved_last_tick, dyn_sys.get_last_run());
+
+        let result = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            let _ = dyn_sys.run_without_applying_deferred((), &mut world);
+        }));
+        assert!(result.is_err());
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+    }
+
+    #[test]
+    fn dyn_system_param_regular_and_exclusive() {
+        use crate::{
+            change_detection::DetectChanges,
+            system::{DynParamBuilder, DynSystemParam, ParamBuilder, Res},
+        };
+
+        fn dyn_regular(mut param: DynSystemParam) -> (usize, bool) {
+            let counter = param.downcast_mut::<Res<Counter>>().unwrap();
+            (counter.0, counter.is_changed())
+        }
+
+        fn dyn_exclusive(mut param: DynSystemParam) -> bool {
+            let world = param.downcast_mut::<&mut World>().unwrap();
+            let changed = world.is_resource_changed::<Counter>();
+            world.commands().insert_resource(Flushed(42));
+            changed
+        }
+
+        let mut world = World::new();
+        world.insert_resource(Counter(10));
+
+        // Regular DynSystemParam
+        let mut regular_sys = (DynParamBuilder::new::<Res<'static, Counter>>(ParamBuilder),)
+            .build_state(&mut world)
+            .build_system(dyn_regular);
+        assert!(!regular_sys.initialize(&mut world).is_exclusive());
+
+        world.clear_trackers();
+        let saved_last_tick = world.last_change_tick();
+
+        let (val, changed) = regular_sys
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert_eq!(val, 10);
+        assert!(changed);
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        let (val, changed) = regular_sys
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert_eq!(val, 10);
+        assert!(!changed);
+
+        // Exclusive DynSystemParam
+        let mut exclusive_sys = (DynParamBuilder::new::<&'static mut World>(ParamBuilder),)
+            .build_state(&mut world)
+            .build_system(dyn_exclusive);
+        assert!(exclusive_sys.initialize(&mut world).is_exclusive());
+
+        world.clear_trackers();
+        let saved_last_tick = world.last_change_tick();
+
+        let changed = exclusive_sys
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert!(changed);
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(42)));
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        let changed = exclusive_sys
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert!(!changed);
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        world.resource_mut::<Counter>().0 = 20;
+        let changed = exclusive_sys
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert!(changed);
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+    }
+
+    #[test]
+    fn derived_system_param_regular_and_exclusive() {
+        use crate::{
+            change_detection::DetectChanges,
+            system::{Local, Res},
+        };
+
+        #[derive(SystemParam)]
+        struct DerivedRegular<'w, 's> {
+            counter: Res<'w, Counter>,
+            runs: Local<'s, usize>,
+        }
+
+        #[derive(SystemParam)]
+        struct DerivedExclusive<'w, 's> {
+            world: &'w mut World,
+            runs: Local<'s, usize>,
+        }
+
+        fn regular_sys(mut param: DerivedRegular) -> (bool, usize) {
+            *param.runs += 1;
+            (param.counter.is_changed(), *param.runs)
+        }
+
+        fn exclusive_sys(mut param: DerivedExclusive) -> (bool, usize) {
+            *param.runs += 1;
+            let changed = param.world.is_resource_changed::<Counter>();
+            param.world.commands().insert_resource(Flushed(*param.runs));
+            (changed, *param.runs)
+        }
+
+        assert_eq!(
+            DerivedRegular::<'static, 'static>::IS_EXCLUSIVE,
+            Some(false)
+        );
+        assert_eq!(
+            DerivedExclusive::<'static, 'static>::IS_EXCLUSIVE,
+            Some(true)
+        );
+
+        let mut world = World::new();
+        world.insert_resource(Counter(1));
+
+        let mut regular = IntoSystem::into_system(regular_sys);
+        let mut exclusive = IntoSystem::into_system(exclusive_sys);
+        assert!(!regular.initialize(&mut world).is_exclusive());
+        assert!(exclusive.initialize(&mut world).is_exclusive());
+
+        world.clear_trackers();
+        let saved_last_tick = world.last_change_tick();
+
+        assert_eq!(
+            regular
+                .run_without_applying_deferred((), &mut world)
+                .unwrap(),
+            (true, 1)
+        );
+        assert_eq!(
+            regular
+                .run_without_applying_deferred((), &mut world)
+                .unwrap(),
+            (false, 2)
+        );
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        assert_eq!(
+            exclusive
+                .run_without_applying_deferred((), &mut world)
+                .unwrap(),
+            (true, 1)
+        );
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(1)));
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        assert_eq!(
+            exclusive
+                .run_without_applying_deferred((), &mut world)
+                .unwrap(),
+            (false, 2)
+        );
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(2)));
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+    }
+
+    #[test]
+    fn vec_exclusive_param_empty_vs_non_empty() {
+        use crate::{
+            change_detection::DetectChanges,
+            system::{ParamBuilder, Res},
+        };
+
+        fn empty_vec_sys(worlds: Vec<&mut World>, counter: Res<Counter>) -> (usize, bool) {
+            assert!(worlds.is_empty());
+            (counter.0, counter.is_changed())
+        }
+
+        fn non_empty_vec_sys(mut worlds: Vec<&mut World>) -> bool {
+            assert_eq!(worlds.len(), 1);
+            let world = worlds.pop().unwrap();
+            let changed = world.is_resource_changed::<Counter>();
+            world.commands().insert_resource(Flushed(7));
+            changed
+        }
+
+        let mut world = World::new();
+        world.insert_resource(Counter(5));
+
+        // Empty `Vec<&mut World>` does not request exclusive access and can coexist with `Res`.
+        let mut empty_sys = (Vec::<ParamBuilder>::new(), ParamBuilder)
+            .build_state(&mut world)
+            .build_system(empty_vec_sys);
+        assert!(!empty_sys.initialize(&mut world).is_exclusive());
+
+        world.clear_trackers();
+        world.commands().insert_resource(Flushed(1));
+        let (val, changed) = empty_sys
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert_eq!(val, 5);
+        assert!(changed);
+        // Must not flush world commands since the system is non-exclusive.
+        assert!(world.get_resource::<Flushed>().is_none());
+        world.flush();
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(1)));
+
+        // Non-empty `Vec<&mut World>` requests exclusive access and flushes world commands.
+        let mut non_empty_sys = (vec![ParamBuilder],)
+            .build_state(&mut world)
+            .build_system(non_empty_vec_sys);
+        assert!(non_empty_sys.initialize(&mut world).is_exclusive());
+
+        let changed = non_empty_sys
+            .run_without_applying_deferred((), &mut world)
+            .unwrap();
+        assert!(changed);
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(7)));
+    }
+
+    #[test]
+    fn custom_exclusive_param_with_default_is_exclusive() {
+        struct CustomExclusive<'w>(&'w mut World);
+
+        // SAFETY: Registers exclusive access via `try_extend_exclusive` and intentionally leaves
+        // `IS_EXCLUSIVE` at its default `None` to verify runtime fallback for external params.
+        unsafe impl SystemParam for CustomExclusive<'_> {
+            type State = ();
+            type Item<'world, 'state> = CustomExclusive<'world>;
+
+            fn init_state(_world: &mut World) -> Self::State {}
+
+            fn init_access(
+                _state: &Self::State,
+                system_meta: &mut SystemMeta,
+                system_access: &mut SystemAccess,
+            ) -> Result<(), SystemParamAccessConflict> {
+                system_meta.set_non_send();
+                system_access
+                    .try_extend_exclusive()
+                    .map_err(SystemParamAccessConflict::new::<Self>)
+            }
+
+            unsafe fn get_param<'world, 'state>(
+                _state: &'state mut Self::State,
+                _system_meta: &SystemMeta,
+                world: UnsafeWorldCell<'world>,
+                _change_tick: Tick,
+            ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError> {
+                // SAFETY: Exclusive access to the world was registered in `init_access`.
+                Ok(CustomExclusive(unsafe { world.world_mut() }))
+            }
+        }
+
+        fn custom_exclusive_sys(param: CustomExclusive) -> bool {
+            let changed = param.0.is_resource_changed::<Counter>();
+            param.0.commands().insert_resource(Flushed(99));
+            changed
+        }
+
+        assert_eq!(CustomExclusive::<'static>::IS_EXCLUSIVE, None);
+
+        let mut world = World::new();
+        world.insert_resource(Counter(1));
+
+        let mut system = IntoSystem::into_system(custom_exclusive_sys);
+        assert!(system.initialize(&mut world).is_exclusive());
+
+        world.clear_trackers();
+        let saved_last_tick = world.last_change_tick();
+
+        assert!(system
+            .run_without_applying_deferred((), &mut world)
+            .unwrap());
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(99)));
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        assert!(!system
+            .run_without_applying_deferred((), &mut world)
+            .unwrap());
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+    }
+
+    #[test]
+    fn param_set_with_exclusive_world_change_detection_and_flush() {
+        use crate::{
+            change_detection::DetectChanges,
+            system::{ParamSet, Res},
+        };
+
+        fn param_set_exclusive(
+            mut params: ParamSet<(&mut World, Res<Counter>)>,
+        ) -> (usize, bool, bool) {
+            let (counter_val, res_changed) = {
+                let counter = params.p1();
+                (counter.0, counter.is_changed())
+            };
+            let world = params.p0();
+            let world_changed = world.is_resource_changed::<Counter>();
+            world.commands().insert_resource(Flushed(counter_val));
+            (counter_val, res_changed, world_changed)
+        }
+
+        let mut world = World::new();
+        world.insert_resource(Counter(3));
+
+        let mut system = IntoSystem::into_system(param_set_exclusive);
+        assert!(system.initialize(&mut world).is_exclusive());
+
+        world.clear_trackers();
+        let saved_last_tick = world.last_change_tick();
+
+        assert_eq!(
+            system
+                .run_without_applying_deferred((), &mut world)
+                .unwrap(),
+            (3, true, true)
+        );
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(3)));
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        // Second run without mutating `Counter` sees no changes via either `ParamSet` entry.
+        assert_eq!(
+            system
+                .run_without_applying_deferred((), &mut world)
+                .unwrap(),
+            (3, false, false)
+        );
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+
+        // External mutation is detected via both `Res<Counter>` and `&mut World`.
+        world.resource_mut::<Counter>().0 = 4;
+        assert_eq!(
+            system
+                .run_without_applying_deferred((), &mut world)
+                .unwrap(),
+            (4, true, true)
+        );
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(4)));
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+    }
+
+    #[test]
+    fn smallvec_and_param_set_vec_exclusive_empty_vs_non_empty() {
+        use crate::{
+            change_detection::DetectChanges,
+            system::{ParamBuilder, ParamSet, ParamSetBuilder, Res},
+        };
+        use smallvec::SmallVec;
+
+        fn empty_smallvec_sys(
+            worlds: SmallVec<[&mut World; 4]>,
+            counter: Res<Counter>,
+        ) -> (usize, bool) {
+            assert!(worlds.is_empty());
+            (counter.0, counter.is_changed())
+        }
+
+        fn non_empty_smallvec_sys(mut worlds: SmallVec<[&mut World; 4]>) -> bool {
+            assert_eq!(worlds.len(), 1);
+            let world = worlds.pop().unwrap();
+            let changed = world.is_resource_changed::<Counter>();
+            world.commands().insert_resource(Flushed(21));
+            changed
+        }
+
+        fn empty_param_set_vec_sys(
+            mut worlds: ParamSet<Vec<&mut World>>,
+            counter: Res<Counter>,
+        ) -> (usize, bool) {
+            let mut count = 0;
+            worlds.for_each(|_| count += 1);
+            assert_eq!(count, 0);
+            (counter.0, counter.is_changed())
+        }
+
+        fn non_empty_param_set_vec_sys(mut worlds: ParamSet<Vec<&mut World>>) -> bool {
+            let changed = worlds.get_mut(0).is_resource_changed::<Counter>();
+            worlds.get_mut(1).commands().insert_resource(Flushed(22));
+            changed
+        }
+
+        let mut world = World::new();
+        world.insert_resource(Counter(8));
+
+        // Empty `SmallVec<[&mut World; 4]>` is non-exclusive and must not flush world commands.
+        let mut empty_sv = (SmallVec::<[ParamBuilder; 4]>::new(), ParamBuilder)
+            .build_state(&mut world)
+            .build_system(empty_smallvec_sys);
+        assert!(!empty_sv.initialize(&mut world).is_exclusive());
+
+        world.clear_trackers();
+        world.commands().insert_resource(Flushed(1));
+        assert_eq!(
+            empty_sv
+                .run_without_applying_deferred((), &mut world)
+                .unwrap(),
+            (8, true)
+        );
+        assert!(world.get_resource::<Flushed>().is_none());
+        world.flush();
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(1)));
+
+        // Non-empty `SmallVec<[&mut World; 4]>` is exclusive and flushes world commands.
+        let mut builders = SmallVec::<[ParamBuilder; 4]>::new();
+        builders.push(ParamBuilder);
+        let mut non_empty_sv = (builders,)
+            .build_state(&mut world)
+            .build_system(non_empty_smallvec_sys);
+        assert!(non_empty_sv.initialize(&mut world).is_exclusive());
+        assert!(non_empty_sv
+            .run_without_applying_deferred((), &mut world)
+            .unwrap());
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(21)));
+
+        // Empty `ParamSet<Vec<&mut World>>` is non-exclusive and must not flush world commands.
+        let mut empty_ps = (ParamSetBuilder(Vec::<ParamBuilder>::new()), ParamBuilder)
+            .build_state(&mut world)
+            .build_system(empty_param_set_vec_sys);
+        assert!(!empty_ps.initialize(&mut world).is_exclusive());
+
+        world.clear_trackers();
+        world.commands().insert_resource(Flushed(2));
+        assert_eq!(
+            empty_ps
+                .run_without_applying_deferred((), &mut world)
+                .unwrap(),
+            (8, true)
+        );
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(21)));
+        world.flush();
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(2)));
+
+        // Non-empty `ParamSet<Vec<&mut World>>` is exclusive and flushes world commands.
+        let mut non_empty_ps = (ParamSetBuilder(vec![ParamBuilder, ParamBuilder]),)
+            .build_state(&mut world)
+            .build_system(non_empty_param_set_vec_sys);
+        assert!(non_empty_ps.initialize(&mut world).is_exclusive());
+        assert!(non_empty_ps
+            .run_without_applying_deferred((), &mut world)
+            .unwrap());
+        assert_eq!(world.get_resource::<Flushed>(), Some(&Flushed(22)));
+    }
+
+    #[test]
+    fn exclusive_system_param_validation_failure_restores_tick_and_skips_flush() {
+        struct AlwaysSkipped;
+
+        // SAFETY: No world data is accessed.
+        unsafe impl SystemParam for AlwaysSkipped {
+            type State = ();
+            type Item<'world, 'state> = Self;
+            const IS_EXCLUSIVE: Option<bool> = Some(false);
+
+            fn init_state(_world: &mut World) -> Self::State {}
+
+            fn init_access(
+                _state: &Self::State,
+                _system_meta: &mut SystemMeta,
+                _system_access: &mut SystemAccess,
+            ) -> Result<(), SystemParamAccessConflict> {
+                Ok(())
+            }
+
+            unsafe fn get_param<'world, 'state>(
+                _state: &'state mut Self::State,
+                _system_meta: &SystemMeta,
+                _world: UnsafeWorldCell<'world>,
+                _change_tick: Tick,
+            ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError> {
+                Err(SystemParamValidationError::skipped::<Self>(
+                    "intentionally skipped",
+                ))
+            }
+        }
+
+        fn exclusive_with_skipped(_world: &mut World, _skipped: AlwaysSkipped) {
+            unreachable!("system must not run when param validation fails");
+        }
+
+        let mut world = World::new();
+        let mut system = IntoSystem::into_system(exclusive_with_skipped);
+        assert!(system.initialize(&mut world).is_exclusive());
+
+        world.clear_trackers();
+        let saved_last_tick = world.last_change_tick();
+        let saved_system_last_run = system.get_last_run();
+        assert_ne!(saved_last_tick, saved_system_last_run);
+
+        // Queue a world command before running; early `?` return in `get_param`
+        // must restore `world.last_change_tick` and skip `world.flush()`.
+        world.commands().insert_resource(Flushed(99));
+
+        let err = system
+            .run_without_applying_deferred((), &mut world)
+            .unwrap_err();
+        assert!(matches!(err, RunSystemError::Skipped(_)));
+        assert_eq!(world.last_change_tick(), saved_last_tick);
+        assert_eq!(system.get_last_run(), saved_system_last_run);
+        assert!(world.get_resource::<Flushed>().is_none());
     }
 }

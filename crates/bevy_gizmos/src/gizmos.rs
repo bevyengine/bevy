@@ -199,6 +199,7 @@ where
 {
     type State = GizmosFetchState<Config, Clear>;
     type Item<'w, 's> = Gizmos<'w, 's, Config, Clear>;
+    const IS_EXCLUSIVE: Option<bool> = GizmosState::<Config, Clear>::IS_EXCLUSIVE;
 
     fn init_state(world: &mut World) -> Self::State {
         GizmosFetchState {

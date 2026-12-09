@@ -498,6 +498,7 @@ fn derive_system_param_impl(
             {
                 type State = #state_struct_name<#punctuated_generic_idents>;
                 type Item<'w, 's> = #struct_name #ty_generics;
+                const IS_EXCLUSIVE: #FQOption<bool> = <#fields_alias::<'static, 'static, #punctuated_generic_idents> as #path::system::SystemParam>::IS_EXCLUSIVE;
 
                 fn init_state(world: &mut #path::world::World) -> Self::State {
                     #state_struct_name {

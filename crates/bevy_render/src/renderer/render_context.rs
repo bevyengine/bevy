@@ -344,6 +344,7 @@ unsafe impl<'a, D: QueryData + 'static, F: QueryFilter + 'static> SystemParam
 {
     type State = ViewQueryState<D, F>;
     type Item<'w, 's> = ViewQuery<'w, 's, D, F>;
+    const IS_EXCLUSIVE: Option<bool> = Some(false);
 
     fn init_state(world: &mut World) -> Self::State {
         ViewQueryState {
