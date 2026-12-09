@@ -439,12 +439,15 @@ impl CollapseState {
 }
 
 /// Which components have their field lists collapsed.
+///
+/// The components of a selected resource entity start expanded whatever the defaults, except
+/// the entity section, which always starts collapsed.
 #[derive(Resource, Clone, Debug, Reflect)]
 #[reflect(Resource, Debug, Default)]
 pub struct DetailsCollapsed {
-    /// The state a component starts in. The entity section always starts collapsed.
+    /// The state a component of an entity starts in.
     pub by_default: CollapseState,
-    /// Components with more field rows than this start collapsed.
+    /// Components of an entity with more field rows than this start collapsed.
     pub row_limit: usize,
     /// The state chosen for each component, which takes precedence over the defaults.
     pub chosen: HashMap<ComponentKey, CollapseState>,
@@ -468,6 +471,17 @@ impl DetailsCollapsed {
                 || rows > self.row_limit
                 || entity_section::is_entity_section(key)
             {
+                CollapseState::Collapsed
+            } else {
+                CollapseState::Expanded
+            }
+        })
+    }
+
+    /// The state of the field list of a component of a selected resource entity.
+    pub fn resource_state(&self, key: &ComponentKey) -> CollapseState {
+        self.chosen.get(key).copied().unwrap_or_else(|| {
+            if entity_section::is_entity_section(key) {
                 CollapseState::Collapsed
             } else {
                 CollapseState::Expanded
