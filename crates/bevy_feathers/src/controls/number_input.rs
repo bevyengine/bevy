@@ -633,6 +633,9 @@ fn number_input_on_insert_value(
         {
             editable_text.queue_edit(TextEdit::SelectAll);
             editable_text.queue_edit(TextEdit::Insert(new_digits.into()));
+            if !editing {
+                editable_text.queue_edit(TextEdit::TextStart(false));
+            }
         }
 
         update_slider_pos(&clamped_value, soft_limit, &mut gradient);
@@ -741,14 +744,14 @@ fn number_input_init(
         && let Ok((input_value, limit, is_disabled, theme_context, units)) =
             q_number_input.get(root_id)
     {
-        let new_digits = format_value(
-            units_registry.resolve(units),
-            *input_value,
-            drag_state.mode == EditMode::Editing,
-        );
+        let editing = drag_state.mode == EditMode::Editing;
+        let new_digits = format_value(units_registry.resolve(units), *input_value, editing);
         if editable_text.value() != new_digits {
             editable_text.queue_edit(TextEdit::SelectAll);
             editable_text.queue_edit(TextEdit::Insert(new_digits.into()));
+            if !editing {
+                editable_text.queue_edit(TextEdit::TextStart(false));
+            }
         }
 
         update_slider_pos(input_value, limit, &mut gradient);
@@ -1930,7 +1933,7 @@ fn format_number(value: NumericValue) -> String {
     }
 }
 
-/// Replace the field text with the non-editing form of `value`.
+/// Replace the field text with the non-editing form of `value`, scrolled to its start.
 ///
 /// Edit mode shows a typeable stand-in (for example `20d` instead of `20°`).
 /// Exiting edit mode has to put the display form back even when the number
@@ -1945,6 +1948,7 @@ fn write_display_text(
         editable_text.queue_edit(TextEdit::SelectAll);
         editable_text.queue_edit(TextEdit::Insert(display.into()));
     }
+    editable_text.queue_edit(TextEdit::TextStart(false));
 }
 
 /// Converts a value to display units and formats it.
