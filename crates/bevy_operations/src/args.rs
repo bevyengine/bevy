@@ -14,8 +14,9 @@ use crate::operation::OperationParam;
 /// Values are stored as reflected values, so any type that implements
 /// [`Reflect`] can be passed. Before a run, the arguments are checked
 /// against the operation's [`OperationParam`]s: every name must be declared, every value must be
-/// of the declared type, and every required parameter must be present. A concrete value of any
-/// other type is rejected. A dynamic value, such as a
+/// of the declared type, and every required parameter must be present. A missing parameter that
+/// has a default is added with its default value. A concrete value of any other type is
+/// rejected. A dynamic value, such as a
 /// [`DynamicStruct`](bevy_reflect::structs::DynamicStruct) built from data, is converted into the
 /// declared type with [`FromReflect`](bevy_reflect::FromReflect) during the check, so the
 /// operation's systems can read every argument with [`get`](Self::get). Fields the dynamic value
@@ -23,8 +24,9 @@ use crate::operation::OperationParam;
 /// [`Default`] when it reflects `Default`.
 ///
 /// Cloning is cheap: values are shared, not copied. Two sets of arguments are equal when they
-/// have the same names in the same order and
-/// [`reflect_partial_eq`](PartialReflect::reflect_partial_eq) says each pair of values is equal.
+/// have the same names, in any order, and
+/// [`reflect_partial_eq`](PartialReflect::reflect_partial_eq) says the values under each name are
+/// equal.
 ///
 /// ```
 /// # use bevy_operations::args::OperationArgs;
@@ -84,8 +86,8 @@ impl OperationArgs {
             .map(|(_, value)| &**value)
     }
 
-    /// Returns the value of `name` as a `T`, for a required parameter of that type, which the
-    /// arguments were checked against before the run.
+    /// Returns the value of `name` as a `T`, for a required parameter of that type or one with a
+    /// default, which the arguments were checked against before the run.
     ///
     /// # Panics
     ///
@@ -120,9 +122,9 @@ impl OperationArgs {
         self.values.is_empty()
     }
 
-    /// Checks these arguments against `parameters` and turns dynamic values into the declared
-    /// types. Returns the name of the first argument that does not match and what is wrong with
-    /// it.
+    /// Checks these arguments against `parameters`, turns dynamic values into the declared types
+    /// and adds the default value of every missing parameter that has one. Returns the name of the
+    /// first argument that does not match and what is wrong with it.
     pub(crate) fn check(
         &mut self,
         parameters: &[OperationParam],
@@ -155,25 +157,30 @@ impl OperationArgs {
                 }
             }
         }
-        match parameters
-            .iter()
-            .find(|p| p.is_required() && self.get_reflect(p.name()).is_none())
-        {
-            Some(missing) => Err((
-                String::from(missing.name()).into(),
-                ArgumentProblem::Missing,
-            )),
-            None => Ok(()),
+        for parameter in parameters {
+            if self.get_reflect(parameter.name()).is_some() {
+                continue;
+            }
+            if let Some(default) = parameter.default_value() {
+                let value = Arc::from(default.into_partial_reflect());
+                self.values.push((parameter.name.clone(), value));
+            } else if parameter.is_required() {
+                return Err((parameter.name.clone(), ArgumentProblem::Missing));
+            }
         }
+        Ok(())
     }
 }
 
 impl PartialEq for OperationArgs {
     fn eq(&self, other: &Self) -> bool {
         self.values.len() == other.values.len()
-            && self.values.iter().zip(&other.values).all(|(a, b)| {
-                a.0 == b.0
-                    && (Arc::ptr_eq(&a.1, &b.1) || (*a.1).reflect_partial_eq(&*b.1) == Some(true))
+            && self.values.iter().all(|(name, value)| {
+                other.values.iter().any(|(other_name, other_value)| {
+                    name == other_name
+                        && (Arc::ptr_eq(value, other_value)
+                            || (**value).reflect_partial_eq(&**other_value) == Some(true))
+                })
             })
     }
 }

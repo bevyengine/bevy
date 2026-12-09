@@ -35,11 +35,11 @@ impl Operation for Greet {
     const LABEL: &'static str = "Greet";
     const DESCRIPTION: &'static str = "Adds a greeting to the log";
     const PARAMETERS: &'static [OperationParam] = &[
-        OperationParam::new::<String>("name", "Who to greet"),
-        OperationParam::new::<f32>("volume", ""),
+        OperationParam::new::<String>("name", "Who to greet").optional(),
+        OperationParam::new::<f32>("volume", "").optional(),
     ];
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
             let name = args.get::<String>("name").map_or("world", String::as_str);
             log.0.push(alloc::format!("hello {name}"));
@@ -47,7 +47,7 @@ impl Operation for Greet {
         })
     }
 
-    fn availability() -> Option<AvailabilitySystem> {
+    fn run_if() -> Option<AvailabilitySystem> {
         Some(AvailabilitySystem::new(
             |_: InRef<OperationArgs>, enabled: Res<Enabled>| enabled.0,
         ))
@@ -60,7 +60,7 @@ impl Operation for Decline {
     const ID: &'static str = "test.decline";
     const LABEL: &'static str = "Decline";
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>| OperationOutcome::Canceled)
     }
 }
@@ -71,7 +71,7 @@ impl Operation for GreetLoudly {
     const ID: &'static str = Greet::ID;
     const LABEL: &'static str = "Greet Loudly";
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, mut log: ResMut<Log>| {
             log.0.push("HELLO".into());
             OperationOutcome::Finished
@@ -84,10 +84,9 @@ struct Scale;
 impl Operation for Scale {
     const ID: &'static str = "test.scale";
     const LABEL: &'static str = "Scale";
-    const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new::<f32>("factor", "").required()];
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<f32>("factor", "")];
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
             log.0
                 .push(alloc::format!("{:?}", args.get::<f32>("factor")));
@@ -104,10 +103,9 @@ struct Ceiling(i64);
 impl Operation for UpTo {
     const ID: &'static str = "test.up_to";
     const LABEL: &'static str = "Up To";
-    const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new::<i64>("limit", "").required()];
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<i64>("limit", "")];
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
             log.0
                 .push(alloc::format!("up to {:?}", args.get::<i64>("limit")));
@@ -115,7 +113,7 @@ impl Operation for UpTo {
         })
     }
 
-    fn availability() -> Option<AvailabilitySystem> {
+    fn run_if() -> Option<AvailabilitySystem> {
         Some(AvailabilitySystem::new(
             |InRef(args): InRef<OperationArgs>, ceiling: Res<Ceiling>| {
                 args.get::<i64>("limit")
@@ -131,7 +129,7 @@ impl Operation for NeedsMarker {
     const ID: &'static str = "test.needs_marker";
     const LABEL: &'static str = "Needs Marker";
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, _marker: Single<&Marker>| {
             OperationOutcome::Finished
         })
@@ -143,10 +141,12 @@ struct DespawnTarget;
 impl Operation for DespawnTarget {
     const ID: &'static str = "test.despawn_target";
     const LABEL: &'static str = "Despawn Target";
-    const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new::<Entity>("target", "The entity to despawn").required()];
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<Entity>(
+        "target",
+        "The entity to despawn",
+    )];
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(
             |InRef(args): InRef<OperationArgs>, mut commands: Commands| {
                 commands
@@ -167,9 +167,9 @@ impl Operation for Nudge {
     const ID: &'static str = "test.nudge";
     const LABEL: &'static str = "Nudge";
     const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new::<Vec3>("offset", "How far to move").required()];
+        &[OperationParam::new::<Vec3>("offset", "How far to move")];
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(
             |InRef(args): InRef<OperationArgs>, mut position: ResMut<Position>| {
                 position.0 += *args.required::<Vec3>("offset");
@@ -332,14 +332,14 @@ fn unavailable_operation_does_not_run() {
 }
 
 #[test]
-fn skipped_availability_means_unavailable() {
+fn skipped_run_if_condition_means_unavailable() {
     let mut app = test_app();
     app.register_operation_with(
         OperationRegistration::new(
             OperationInfo::new("test.marked", "Marked"),
             |_: InRef<OperationArgs>| OperationOutcome::Finished,
         )
-        .with_availability(|_: InRef<OperationArgs>, _marker: Single<&Marker>| true),
+        .run_if(|_: InRef<OperationArgs>, _marker: Single<&Marker>| true),
     );
     let world = app.world_mut();
     assert!(!world.is_operation_available("test.marked").unwrap());
@@ -348,7 +348,7 @@ fn skipped_availability_means_unavailable() {
 }
 
 #[test]
-fn failed_availability_reports_an_error() {
+fn failed_run_if_condition_reports_an_error() {
     let mut app = test_app();
     app.world_mut().remove_resource::<Enabled>();
     assert!(matches!(
@@ -531,6 +531,127 @@ fn missing_required_argument_is_rejected() {
     assert!(log(&app).is_empty());
 }
 
+struct Accelerate;
+
+impl Operation for Accelerate {
+    const ID: &'static str = "test.accelerate";
+    const LABEL: &'static str = "Accelerate";
+    const PARAMETERS: &'static [OperationParam] = &[
+        OperationParam::new::<f32>("by", "How much to speed up"),
+        OperationParam::new::<String>("note", "").optional(),
+        OperationParam::with_default::<f32>("limit", "The highest speed", &|| 10.0),
+    ];
+
+    fn system() -> OperationSystem {
+        OperationSystem::new(|InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
+            log.0.push(alloc::format!(
+                "{} up to {} {:?}",
+                args.required::<f32>("by"),
+                args.required::<f32>("limit"),
+                args.get::<String>("note"),
+            ));
+            OperationOutcome::Finished
+        })
+    }
+
+    fn run_if() -> Option<AvailabilitySystem> {
+        Some(AvailabilitySystem::new(
+            |InRef(args): InRef<OperationArgs>| *args.required::<f32>("limit") > 0.0,
+        ))
+    }
+}
+
+fn accelerate_app() -> App {
+    let mut app = test_app();
+    app.register_operation::<Accelerate>();
+    app
+}
+
+#[test]
+fn parameters_are_required_unless_optional_or_defaulted() {
+    let [by, note, limit] = Accelerate::PARAMETERS else {
+        panic!("expected three parameters");
+    };
+    assert!(by.is_required() && !by.is_optional() && !by.has_default());
+    assert!(!note.is_required() && note.is_optional() && !note.has_default());
+    assert!(!limit.is_required() && limit.is_optional() && limit.has_default());
+    assert!(by.default_value().is_none());
+    assert_eq!(
+        limit.default_value().unwrap().downcast_ref::<f32>(),
+        Some(&10.0)
+    );
+}
+
+#[test]
+fn missing_required_argument_with_others_present_is_rejected() {
+    let mut app = accelerate_app();
+    assert!(matches!(
+        app.world_mut().run_operation_with::<Accelerate>(
+            OperationArgs::new().with("note", String::from("n"))
+        ),
+        Err(OperationError::Argument { name, problem: ArgumentProblem::Missing, .. }) if name == "by"
+    ));
+    assert!(log(&app).is_empty());
+}
+
+#[test]
+fn missing_optional_argument_without_default_stays_absent() {
+    let mut app = accelerate_app();
+    app.world_mut()
+        .run_operation_with::<Accelerate>(OperationArgs::new().with("by", 2.0_f32))
+        .unwrap();
+    assert_eq!(log(&app), ["2 up to 10 None"]);
+}
+
+#[test]
+fn missing_argument_with_default_is_filled_in() {
+    let mut app = accelerate_app();
+    app.add_observer(|event: On<OperationRan>, mut log: ResMut<Log>| {
+        log.0.push(alloc::format!(
+            "ran with limit {:?}",
+            event.args.get::<f32>("limit")
+        ));
+    });
+    let world = app.world_mut();
+    assert!(world
+        .is_operation_available_with(Accelerate::ID, OperationArgs::new().with("by", 1.0_f32))
+        .unwrap());
+    world
+        .run_operation_with::<Accelerate>(OperationArgs::new().with("by", 2.0_f32))
+        .unwrap();
+    assert_eq!(log(&app), ["2 up to 10 None", "ran with limit Some(10.0)"]);
+}
+
+#[test]
+fn supplied_argument_wins_over_default() {
+    let mut app = accelerate_app();
+    let world = app.world_mut();
+    let args = OperationArgs::new()
+        .with("limit", 3.0_f32)
+        .with("by", 2.0_f32)
+        .with("note", String::from("slow"));
+    world.run_operation_with::<Accelerate>(args).unwrap();
+    assert!(!world
+        .is_operation_available_with(
+            Accelerate::ID,
+            OperationArgs::new()
+                .with("by", 1.0_f32)
+                .with("limit", 0.0_f32)
+        )
+        .unwrap());
+    assert_eq!(log(&app), ["2 up to 3 Some(\"slow\")"]);
+}
+
+#[test]
+fn parameters_compare_default_values() {
+    const A: OperationParam = OperationParam::with_default::<f32>("limit", "", &|| 1.0);
+    const B: OperationParam = OperationParam::with_default::<f32>("limit", "", &|| 1.0);
+    const C: OperationParam = OperationParam::with_default::<f32>("limit", "", &|| 2.0);
+    assert_eq!(A, B);
+    assert_ne!(A, C);
+    assert_ne!(A, OperationParam::new::<f32>("limit", "").optional());
+}
+
 #[test]
 fn reregistering_replaces_entry_and_unregisters_old_systems() {
     let mut app = test_app();
@@ -567,8 +688,7 @@ fn runtime_operation_with_owned_id_runs_and_unregisters() {
         .with_parameters(vec![OperationParam::owned::<String>(
             String::from("text"),
             "",
-        )
-        .required()]);
+        )]);
     app.register_operation_with(OperationRegistration::new(
         info,
         |InRef(args): InRef<OperationArgs>, mut log: ResMut<Log>| {
@@ -901,7 +1021,16 @@ fn args_compare_by_reflected_value() {
 }
 
 #[test]
-fn availability_receives_the_arguments_of_the_run() {
+fn args_with_the_same_values_in_another_order_are_equal() {
+    let args = OperationArgs::new().with("a", 1_i64).with("b", true);
+    assert_eq!(args, OperationArgs::new().with("b", true).with("a", 1_i64));
+    assert_ne!(args, OperationArgs::new().with("b", false).with("a", 1_i64));
+    assert_ne!(args, OperationArgs::new().with("b", true).with("c", 1_i64));
+    assert_ne!(args, OperationArgs::new().with("a", 1_i64));
+}
+
+#[test]
+fn run_if_condition_receives_the_arguments_of_the_run() {
     let mut app = test_app();
     app.insert_resource(Ceiling(5)).register_operation::<UpTo>();
     let world = app.world_mut();
@@ -942,15 +1071,14 @@ impl Operation for UpToWithReason {
     const ID: &'static str = "test.up_to_with_reason";
     const LABEL: &'static str = "Up To";
     const DESCRIPTION: &'static str = "Runs up to a limit";
-    const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new::<i64>("limit", "").required()];
+    const PARAMETERS: &'static [OperationParam] = &[OperationParam::new::<i64>("limit", "")];
 
-    fn run() -> OperationSystem {
-        UpTo::run()
+    fn system() -> OperationSystem {
+        UpTo::system()
     }
 
-    fn availability() -> Option<AvailabilitySystem> {
-        UpTo::availability()
+    fn run_if() -> Option<AvailabilitySystem> {
+        UpTo::run_if()
     }
 
     fn unavailable_reason() -> Option<ReasonSystem> {
@@ -1064,7 +1192,7 @@ fn runtime_operation_with_a_reason_gives_it_while_unavailable() {
             OperationInfo::new("runtime.gated", "Gated"),
             |_: InRef<OperationArgs>| OperationOutcome::Finished,
         )
-        .with_availability(|_: InRef<OperationArgs>, enabled: Res<Enabled>| enabled.0)
+        .run_if(|_: InRef<OperationArgs>, enabled: Res<Enabled>| enabled.0)
         .with_reason(|_: InRef<OperationArgs>| Some(String::from("Switched off"))),
     );
     let world = app.world_mut();
@@ -1131,16 +1259,14 @@ fn operation_that_panicked_reports_it_on_later_runs() {
 }
 
 #[test]
-fn operation_whose_availability_panicked_reports_it_until_replaced() {
+fn operation_whose_run_if_condition_panicked_reports_it_until_replaced() {
     let mut app = test_app();
     app.register_operation_with(
         OperationRegistration::new(
             OperationInfo::new("test.check_panics", "Check Panics"),
             |_: InRef<OperationArgs>| OperationOutcome::Finished,
         )
-        .with_availability(|_: InRef<OperationArgs>| -> bool {
-            panic!("expected panic in a test")
-        }),
+        .run_if(|_: InRef<OperationArgs>| -> bool { panic!("expected panic in a test") }),
     );
     let world = app.world_mut();
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1173,7 +1299,7 @@ fn operation_whose_reason_panicked_reports_it() {
             OperationInfo::new("test.reason_panics", "Reason Panics"),
             |_: InRef<OperationArgs>| OperationOutcome::Finished,
         )
-        .with_availability(|_: InRef<OperationArgs>| false)
+        .run_if(|_: InRef<OperationArgs>| false)
         .with_reason(|_: InRef<OperationArgs>| -> Option<String> {
             panic!("expected panic in a test")
         }),
@@ -1192,7 +1318,7 @@ fn operation_whose_reason_panicked_reports_it() {
 }
 
 #[test]
-fn operation_without_availability_or_reason_registers_no_system_for_them() {
+fn operation_without_run_if_or_reason_registers_no_system_for_them() {
     let app = test_app();
     let operations = app.world().resource::<Operations>();
     let decline = operations.entry(Decline::ID).unwrap();

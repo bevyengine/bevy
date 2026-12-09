@@ -32,7 +32,7 @@ pub struct Operations {
 /// The descriptive part of a registered operation, for menus and listings. Built from an
 /// [`Operation`] with [`of`](Self::of), or at runtime for an
 /// [`OperationRegistration`](crate::run::OperationRegistration).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OperationInfo {
     pub(crate) id: Cow<'static, str>,
     label: Cow<'static, str>,

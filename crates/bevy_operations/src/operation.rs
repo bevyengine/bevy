@@ -16,8 +16,8 @@ pub type OperationInput = InRef<'static, OperationArgs>;
 ///
 /// An operation is a small bundle of one-shot systems plus a description. Implementing the trait
 /// does not register anything by itself. When the operation is registered with
-/// [`register_operation`](crate::run::OperationsAppExt::register_operation), the systems returned
-/// by [`run`](Operation::run), [`availability`](Operation::availability) and
+/// [`register_operation`](crate::run::OperationsAppExt::register_operation), the systems built by
+/// [`system`](Operation::system), [`run_if`](Operation::run_if) and
 /// [`unavailable_reason`](Operation::unavailable_reason) are boxed and added to the
 /// [`World`](bevy_ecs::world::World) as registered systems, and an entry holding their
 /// [`SystemId`](bevy_ecs::system::SystemId)s and the operation's
@@ -28,9 +28,11 @@ pub type OperationInput = InRef<'static, OperationArgs>;
 /// [`OperationsWorldExt`](crate::run::OperationsWorldExt) or
 /// [`OperationsCommandsExt`](crate::run::OperationsCommandsExt), looks the entry up and then:
 ///
-/// 1. checks the [`OperationArgs`] against [`PARAMETERS`](Operation::PARAMETERS),
-/// 2. runs the availability system, if there is one, and stops if it returns `false`,
-/// 3. runs the run system and applies the commands it queued,
+/// 1. checks the [`OperationArgs`] against [`PARAMETERS`](Operation::PARAMETERS) and fills in
+///    defaults,
+/// 2. runs the [`run_if`](Operation::run_if) condition, if there is one, and stops if it returns
+///    `false`,
+/// 3. runs the operation's system and applies the commands it queued,
 /// 4. triggers [`OperationRan`](crate::run::OperationRan) with the [`OperationOutcome`].
 ///
 /// The reason system runs only when a caller asks why the operation is unavailable, through
@@ -51,14 +53,14 @@ pub type OperationInput = InRef<'static, OperationArgs>;
 ///     const ID: &'static str = "game.score.reset";
 ///     const LABEL: &'static str = "Reset Score";
 ///
-///     fn run() -> OperationSystem {
+///     fn system() -> OperationSystem {
 ///         OperationSystem::new(|_: InRef<OperationArgs>, mut score: ResMut<Score>| {
 ///             score.0 = 0;
 ///             OperationOutcome::Finished
 ///         })
 ///     }
 ///
-///     fn availability() -> Option<AvailabilitySystem> {
+///     fn run_if() -> Option<AvailabilitySystem> {
 ///         Some(AvailabilitySystem::new(
 ///             |_: InRef<OperationArgs>, score: Res<Score>| score.0 > 0,
 ///         ))
@@ -76,25 +78,32 @@ pub trait Operation: 'static {
     /// against them before any of its systems run.
     const PARAMETERS: &'static [OperationParam] = &[];
 
-    /// The system that runs the operation.
-    fn run() -> OperationSystem;
+    /// Builds the system that does the work of the operation. It is called once, when the
+    /// operation is registered, and does not run anything itself. The system it returns is
+    /// registered in the world and runs each time the operation runs.
+    fn system() -> OperationSystem;
 
-    /// The system that reports whether the operation can run with the checked arguments it is
-    /// given. `None`, the default, means always available.
-    fn availability() -> Option<AvailabilitySystem> {
+    /// Builds the condition that decides whether the operation can run right now. `None`, the
+    /// default, means it can always run.
+    ///
+    /// The condition is an ordinary read-only system, so besides the checked arguments it
+    /// receives it can read anything in the world, such as resources or the results of a query.
+    /// It runs before every run of the operation, which does not run when it returns `false`, and
+    /// whenever a caller asks if the operation is available, such as a UI that disables a button.
+    fn run_if() -> Option<AvailabilitySystem> {
         None
     }
 
-    /// The system that says in a few words why the operation cannot run, such as "Time is not
-    /// paused". Asked only while [`availability`](Operation::availability) returns `false`.
-    /// Defaults to `None`.
+    /// Builds the system that says in a few words why the operation cannot run, such as "Time is
+    /// not paused". It runs only while [`run_if`](Operation::run_if) returns `false`. Defaults to
+    /// `None`.
     fn unavailable_reason() -> Option<ReasonSystem> {
         None
     }
 }
 
 /// The system that runs an operation with its [`OperationArgs`] and returns an
-/// [`OperationOutcome`]. Returned by [`Operation::run`] or passed to
+/// [`OperationOutcome`]. Built by [`Operation::system`] or passed to
 /// [`OperationRegistration::new`](crate::run::OperationRegistration::new).
 pub struct OperationSystem(pub(crate) BoxedSystem<OperationInput, OperationOutcome>);
 
@@ -106,7 +115,8 @@ impl OperationSystem {
 }
 
 /// The read-only system that returns whether an operation can run with the [`OperationArgs`] it
-/// receives. Returned by [`Operation::availability`].
+/// receives and anything else it reads from the world. Built by [`Operation::run_if`] or passed to
+/// [`OperationRegistration::run_if`](crate::run::OperationRegistration::run_if).
 pub struct AvailabilitySystem(pub(crate) BoxedReadOnlySystem<OperationInput, bool>);
 
 impl AvailabilitySystem {
@@ -121,7 +131,7 @@ impl AvailabilitySystem {
 }
 
 /// The read-only system that returns why an operation cannot run with the [`OperationArgs`] it
-/// receives, or `None` when it gives no reason. Returned by [`Operation::unavailable_reason`].
+/// receives, or `None` when it gives no reason. Built by [`Operation::unavailable_reason`].
 pub struct ReasonSystem(pub(crate) BoxedReadOnlySystem<OperationInput, Option<String>>);
 
 impl ReasonSystem {
@@ -156,19 +166,31 @@ pub enum OperationOutcome {
 /// one. A concrete value of another type is rejected, even one with the same fields. Fields a
 /// dynamic value leaves out take whatever `FromReflect` gives them.
 ///
+/// A parameter is required unless it is marked [`optional`](Self::optional) or built
+/// [`with_default`](Self::with_default). A run that leaves out a required argument is rejected
+/// with [`ArgumentProblem::Missing`](crate::args::ArgumentProblem::Missing). A missing optional
+/// argument stays absent, and a missing argument that has a default is filled in before any of
+/// the operation's systems run, so they can read it with
+/// [`OperationArgs::required`](crate::args::OperationArgs::required).
+///
 /// ```
 /// # use bevy_operations::operation::OperationParam;
 /// const PARAMETERS: &[OperationParam] = &[
-///     OperationParam::new::<f32>("factor", "How much to scale by").required(),
-///     OperationParam::new::<bool>("relative", ""),
+///     OperationParam::new::<f32>("factor", "How much to scale by"),
+///     OperationParam::new::<bool>("relative", "").optional(),
+///     OperationParam::with_default::<f32>("speed", "How fast to scale", &|| 1.0),
 /// ];
 /// assert_eq!(PARAMETERS[0].type_path(), "f32");
+/// assert!(PARAMETERS[0].is_required());
+/// assert!(PARAMETERS[1].is_optional());
+/// assert!(PARAMETERS[2].has_default());
 /// ```
 #[derive(Clone)]
 pub struct OperationParam {
-    name: Cow<'static, str>,
+    pub(crate) name: Cow<'static, str>,
     description: Cow<'static, str>,
-    required: bool,
+    optional: bool,
+    default: Option<&'static dyn DefaultValue>,
     type_info: fn() -> &'static TypeInfo,
     from_reflect: fn(&dyn PartialReflect) -> Option<Arc<dyn PartialReflect>>,
 }
@@ -180,8 +202,23 @@ fn from_reflect<T: FromReflect + Reflect>(
     Some(Arc::from(value))
 }
 
+/// A function or closure that builds the default value of a parameter.
+trait DefaultValue: Sync {
+    fn value(&self) -> Box<dyn Reflect>;
+}
+
+impl<F, T> DefaultValue for F
+where
+    F: Fn() -> T + Sync,
+    T: Reflect,
+{
+    fn value(&self) -> Box<dyn Reflect> {
+        Box::new(self())
+    }
+}
+
 impl OperationParam {
-    /// Creates an optional parameter that takes a `T`. Pass `""` for no description.
+    /// Creates a required parameter that takes a `T`. Pass `""` for no description.
     pub const fn new<T: FromReflect + Reflect + Typed>(
         name: &'static str,
         description: &'static str,
@@ -189,13 +226,35 @@ impl OperationParam {
         Self {
             name: Cow::Borrowed(name),
             description: Cow::Borrowed(description),
-            required: false,
+            optional: false,
+            default: None,
             type_info: T::type_info,
             from_reflect: from_reflect::<T>,
         }
     }
 
-    /// Creates an optional parameter that takes a `T`, from text built at runtime.
+    /// Creates an optional parameter that takes a `T` and defaults to the value `default`
+    /// returns. When a run leaves the argument out, it is set to a new default value before any
+    /// of the operation's systems run.
+    ///
+    /// `default` is a reference to a function, or to a closure that captures nothing, such as
+    /// `&|| 1.0`.
+    pub const fn with_default<T: FromReflect + Reflect + Typed>(
+        name: &'static str,
+        description: &'static str,
+        default: &'static (impl Fn() -> T + Sync),
+    ) -> Self {
+        Self {
+            name: Cow::Borrowed(name),
+            description: Cow::Borrowed(description),
+            optional: true,
+            default: Some(default),
+            type_info: T::type_info,
+            from_reflect: from_reflect::<T>,
+        }
+    }
+
+    /// Creates a required parameter that takes a `T`, from text built at runtime.
     pub fn owned<T: FromReflect + Reflect + Typed>(
         name: impl Into<Cow<'static, str>>,
         description: impl Into<Cow<'static, str>>,
@@ -203,15 +262,16 @@ impl OperationParam {
         Self {
             name: name.into(),
             description: description.into(),
-            required: false,
+            optional: false,
+            default: None,
             type_info: T::type_info,
             from_reflect: from_reflect::<T>,
         }
     }
 
-    /// Marks the parameter as required.
-    pub const fn required(mut self) -> Self {
-        self.required = true;
+    /// Marks the parameter as optional, so a run may leave the argument out.
+    pub const fn optional(mut self) -> Self {
+        self.optional = true;
         self
     }
 
@@ -227,7 +287,23 @@ impl OperationParam {
 
     /// Whether a run without this argument is rejected.
     pub const fn is_required(&self) -> bool {
-        self.required
+        !self.optional
+    }
+
+    /// Whether a run may leave this argument out, because the parameter is optional or has a
+    /// default.
+    pub const fn is_optional(&self) -> bool {
+        self.optional
+    }
+
+    /// Whether a missing argument is filled in with a default value.
+    pub const fn has_default(&self) -> bool {
+        self.default.is_some()
+    }
+
+    /// Builds a new default value, or returns `None` if the parameter has no default.
+    pub fn default_value(&self) -> Option<Box<dyn Reflect>> {
+        self.default.map(DefaultValue::value)
     }
 
     /// The reflected type information of the value type.
@@ -251,19 +327,26 @@ impl fmt::Debug for OperationParam {
         f.debug_struct("OperationParam")
             .field("name", &self.name)
             .field("type_path", &self.type_path())
-            .field("required", &self.required)
+            .field("optional", &self.optional)
+            .field("default", &self.default_value())
             .field("description", &self.description)
             .finish()
     }
 }
 
+/// Two parameters are equal when their names, descriptions, value types and whether they are
+/// optional match, and both have no default or
+/// [`reflect_partial_eq`](PartialReflect::reflect_partial_eq) says their default values are equal.
 impl PartialEq for OperationParam {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name
             && self.description == other.description
-            && self.required == other.required
+            && self.optional == other.optional
             && self.type_info().type_id() == other.type_info().type_id()
+            && match (self.default_value(), other.default_value()) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.reflect_partial_eq(b.as_partial_reflect()) == Some(true),
+                _ => false,
+            }
     }
 }
-
-impl Eq for OperationParam {}
