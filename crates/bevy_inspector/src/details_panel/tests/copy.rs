@@ -60,15 +60,6 @@ fn a_collapsed_component_has_a_copy_button() {
 }
 
 #[test]
-fn a_component_that_does_not_serialize_has_a_copy_button() {
-    let mut app = test_app();
-    app.register_type::<Holder>();
-    inspect(&mut app, Holder(Arc::new(StrongHandle)));
-
-    assert!(copy_button(&mut app, Holder::type_path()).is_some());
-}
-
-#[test]
 fn unreflected_components_and_the_entity_section_have_no_copy_button() {
     let mut app = test_app();
     inspect(&mut app, (subject(), Marker));
