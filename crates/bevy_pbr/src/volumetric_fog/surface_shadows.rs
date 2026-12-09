@@ -12,12 +12,13 @@ use bevy_ecs::{
 };
 use bevy_light::FogVolume;
 use bevy_log::warn_once;
-use bevy_math::{Affine3A, Mat4, Vec3A};
+use bevy_math::{ops, Affine3A, Mat4, Vec3, Vec3A};
 use bevy_render::{
     render_resource::{BindingResource, ShaderType, StorageBuffer},
     renderer::{RenderDevice, RenderQueue},
     Extract,
 };
+use bevy_shape::HalfSpace;
 use bevy_transform::components::GlobalTransform;
 
 use crate::{ExtractedPointLight, GlobalClusterableObjectMeta};
@@ -47,7 +48,7 @@ pub struct GpuFogVolumeShadows {
     volume_count: u32,
     volumes: [GpuFogVolumeShadow; MAX_FOG_VOLUME_SHADOWS],
     /// For each clustered light, `volume_count.div_ceil(32)` words: bit `i` is
-    /// set when the light's range reaches volume `i`.
+    /// set when the light can reach volume `i` (see `set_reached_volumes`).
     #[shader(size(runtime))]
     light_masks: Vec<u32>,
 }
@@ -168,36 +169,75 @@ pub fn prepare_fog_volume_shadows(
     masks.resize((light_count * words_per_light).max(1), 0);
 
     for (&entity, &light_index) in &clusterable_objects.entity_to_index {
-        let Ok(light) = point_lights.get(entity) else {
-            continue;
-        };
-        let light_range = Sphere {
-            center: light.transform.translation_vec3a(),
-            radius: light.range,
-        };
         let first_word = light_index * words_per_light;
-        set_reached_volumes(
-            &light_range,
-            world_from_local,
-            &mut masks[first_word..first_word + words_per_light],
-        );
+        let mask = &mut masks[first_word..first_word + words_per_light];
+        if let Ok(light) = point_lights.get(entity) {
+            let range = Sphere {
+                center: light.transform.translation_vec3a(),
+                radius: light.range,
+            };
+            match light.spot_light_angles {
+                Some((_, outer_angle)) => {
+                    let cone = spot_light_cone(&light.transform, outer_angle);
+                    set_reached_volumes(&range, &cone, world_from_local, mask);
+                }
+                None => set_reached_volumes(&range, &[], world_from_local, mask),
+            }
+        }
     }
 
     buffer.write_buffer(&render_device, &render_queue);
 }
 
-fn set_reached_volumes(light_range: &Sphere, world_from_local: &[Affine3A], mask: &mut [u32]) {
+/// Sets the bit of each fog volume that a light can reach: within its range
+/// and inside each of `bounds`, the half-spaces that hold where it shines.
+fn set_reached_volumes(
+    range: &Sphere,
+    bounds: &[HalfSpace],
+    world_from_local: &[Affine3A],
+    mask: &mut [u32],
+) {
     for (volume_index, world_from_local) in world_from_local.iter().enumerate() {
-        if light_range.intersects_obb(&UNIT_CUBE, world_from_local) {
+        let center = world_from_local.translation.extend(1.0);
+        let is_reached = range.intersects_obb(&UNIT_CUBE, world_from_local)
+            && bounds.iter().all(|half_space| {
+                let extent =
+                    UNIT_CUBE.relative_radius(&half_space.normal(), &world_from_local.matrix3);
+                half_space.normal_d().dot(center) + extent > 0.0
+            });
+        if is_reached {
             mask[volume_index / 32] |= 1 << (volume_index % 32);
         }
     }
 }
 
+/// The half-spaces that hold a spot light's cone: in front of the light, and
+/// inside four planes that touch the cone along its sides.
+fn spot_light_cone(transform: &GlobalTransform, outer_angle: f32) -> [HalfSpace; 5] {
+    let apex = transform.translation();
+    let forward = Vec3::from(transform.forward());
+    let (sin, cos) = ops::sin_cos(outer_angle);
+    let (side, other_side) = forward.any_orthonormal_pair();
+    [
+        forward,
+        forward * sin - side * cos,
+        forward * sin + side * cos,
+        forward * sin - other_side * cos,
+        forward * sin + other_side * cos,
+    ]
+    .map(|normal| half_space_through(apex, normal))
+}
+
+/// The half-space on the side of `normal` of the plane through `point`.
+fn half_space_through(point: Vec3, normal: Vec3) -> HalfSpace {
+    HalfSpace::new(normal.extend(-normal.dot(point)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_math::{Quat, Vec3};
+    use bevy_math::Quat;
+    use bevy_transform::components::Transform;
 
     fn smoke(surface_shadows: f32) -> FogVolume {
         FogVolume {
@@ -244,7 +284,39 @@ mod tests {
             radius: 5.0,
         };
         let mut mask = [0; 2];
-        set_reached_volumes(&lamp, &rooms, &mut mask);
+        set_reached_volumes(&lamp, &[], &rooms, &mut mask);
         assert_eq!(mask, [1, 1 << 1]);
+    }
+
+    fn box_at(x: f32, y: f32) -> Affine3A {
+        Affine3A::from_scale_rotation_translation(
+            Vec3::splat(2.0),
+            Quat::IDENTITY,
+            Vec3::new(x, y, 0.0),
+        )
+    }
+
+    #[test]
+    fn spot_lights_only_reach_volumes_in_their_cone() {
+        // 6 m up, shining down, 30° from its axis to its edge: it lights the
+        // ground within 3.46 m of the point below it.
+        let transform = GlobalTransform::from(
+            Transform::from_xyz(0.0, 6.0, 0.0).looking_at(Vec3::ZERO, Vec3::Z),
+        );
+        let range = Sphere {
+            center: Vec3A::new(0.0, 6.0, 0.0),
+            radius: 15.0,
+        };
+        let cone = spot_light_cone(&transform, 30f32.to_radians());
+        let volumes = [
+            box_at(0.0, 1.0), // below the light
+            box_at(4.0, 1.0), // from 3 m off its axis, on the ground
+            box_at(8.0, 1.0), // in range, out of the cone
+            box_at(0.0, 6.0), // around the light
+            box_at(0.0, 9.0), // above the light
+        ];
+        let mut mask = [0];
+        set_reached_volumes(&range, &cone, &volumes, &mut mask);
+        assert_eq!(mask, [0b01011]);
     }
 }
