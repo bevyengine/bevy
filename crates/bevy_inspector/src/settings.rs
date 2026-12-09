@@ -59,7 +59,7 @@ pub struct InspectorSettings {
     pub active_panels: Vec<String>,
     /// The type path of the selected resource, or empty if no resource is selected.
     pub selected_resource: String,
-    /// The [`DetailsCollapsed::chosen`] states, by component type path.
+    /// The states chosen in [`DetailsCollapsed::chosen`], by component type path.
     pub collapsed: HashMap<String, CollapseState>,
 }
 
@@ -99,12 +99,12 @@ pub(crate) fn restore_settings(
 
 /// Records the filters and the collapse choices in the [`InspectorSettings`].
 ///
-/// Only collapse choices for registered types are kept.
+/// Collapse choices are added to the saved ones, which stay saved when the inspector forgets
+/// them. Choices for components that are not named by a type path are not saved.
 pub(crate) fn record_settings(
     entity_filter: Res<EntityTreeFilter>,
     resource_filter: Res<ResourceListFilter>,
     collapsed: Res<DetailsCollapsed>,
-    registry: Res<AppTypeRegistry>,
     mut settings: ResMut<InspectorSettings>,
 ) {
     if entity_filter.is_changed() && settings.entity_filter != entity_filter.0 {
@@ -114,15 +114,16 @@ pub(crate) fn record_settings(
         settings.resource_filter = resource_filter.0.clone();
     }
     if collapsed.is_changed() {
-        let registry = registry.read();
-        let chosen: HashMap<String, CollapseState> = collapsed
+        let changed: Vec<(&str, CollapseState)> = collapsed
             .chosen
             .iter()
-            .filter(|(key, _)| registry.get_with_type_path(&key.0).is_some())
-            .map(|(key, state)| (key.0.to_string(), *state))
+            .map(|(key, state)| (&*key.0, *state))
+            .filter(|(path, state)| {
+                path.contains("::") && settings.collapsed.get(*path) != Some(state)
+            })
             .collect();
-        if settings.collapsed != chosen {
-            settings.collapsed = chosen;
+        for (path, state) in changed {
+            settings.collapsed.insert(path.to_string(), state);
         }
     }
 }
@@ -498,5 +499,47 @@ mod tests {
             .unwrap();
         assert_eq!(group.settings_group_name(), "inspector");
         assert_eq!(group.settings_source(), Some("inspector"));
+    }
+
+    #[test]
+    fn collapse_choices_stay_saved_when_the_inspector_forgets_them() {
+        let mut app = test_app(InspectorSettings::default());
+        app.update();
+
+        app.world_mut()
+            .resource_mut::<DetailsCollapsed>()
+            .chosen
+            .insert(Tuning::type_path().into(), CollapseState::Collapsed);
+        app.update();
+        app.world_mut()
+            .resource_mut::<DetailsCollapsed>()
+            .chosen
+            .clear();
+        app.update();
+
+        assert_eq!(
+            settings(&app).collapsed,
+            [(Tuning::type_path().into(), CollapseState::Collapsed)].into()
+        );
+    }
+
+    #[test]
+    fn collapse_choices_for_types_this_app_does_not_register_are_saved() {
+        let mut app = test_app(InspectorSettings::default());
+        app.update();
+
+        let mut collapsed = app.world_mut().resource_mut::<DetailsCollapsed>();
+        collapsed
+            .chosen
+            .insert("remote_app::Thing".into(), CollapseState::Collapsed);
+        collapsed
+            .chosen
+            .insert("#entity".into(), CollapseState::Collapsed);
+        app.update();
+
+        assert_eq!(
+            settings(&app).collapsed,
+            [("remote_app::Thing".into(), CollapseState::Collapsed)].into()
+        );
     }
 }
