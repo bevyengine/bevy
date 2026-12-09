@@ -1,12 +1,12 @@
 //! Tooltips shown when the mouse pointer rests on an entity or keyboard focus reaches it.
 
-use core::time::Duration;
+use core::{cmp::Reverse, time::Duration};
 
 use bevy_app::{App, Plugin, PreUpdate};
 use bevy_camera::{Camera, NormalizedRenderTarget, RenderTarget};
 use bevy_ecs::{
     component::Component,
-    entity::{ContainsEntity, Entity},
+    entity::{ContainsEntity, Entity, EntityHashMap},
     event::EntityEvent,
     hierarchy::ChildOf,
     message::MessageReader,
@@ -14,15 +14,16 @@ use bevy_ecs::{
     reflect::{ReflectComponent, ReflectEvent, ReflectResource},
     resource::Resource,
     schedule::{common_conditions::any_with_component, IntoScheduleConfigs, SystemCondition},
-    system::{Commands, Query, Res, ResMut, SystemParam},
+    system::{Commands, Local, Query, Res, ResMut, SystemParam},
 };
 use bevy_input::{
     keyboard::{KeyCode, KeyboardInput},
     ButtonState,
 };
 use bevy_input_focus::{InputFocus, InputFocusSystems, InputFocusVisible};
-use bevy_math::Vec2;
+use bevy_math::{FloatOrd, Vec2};
 use bevy_picking::{
+    backend::{HitData, PointerHits},
     hover::HoverMap,
     pointer::{
         Location, PointerAction, PointerId, PointerInput, PointerLocation, PointerPressState,
@@ -166,6 +167,7 @@ impl TooltipState {
 struct TooltipInputs<'w, 's> {
     pointer: Option<MessageReader<'w, 's, PointerInput>>,
     keys: Option<MessageReader<'w, 's, KeyboardInput>>,
+    hits: Option<MessageReader<'w, 's, PointerHits>>,
 }
 
 #[derive(SystemParam)]
@@ -232,6 +234,9 @@ impl PointerSpace<'_, '_> {
                 target.normalize(primary_window).as_ref() == Some(&location.target)
             })
             .filter_map(|(entity, camera, _)| {
+                if !camera.is_active {
+                    return None;
+                }
                 let viewport = camera.logical_viewport_rect()?;
                 viewport
                     .contains(location.position)
@@ -254,6 +259,25 @@ fn nearest_tooltip_owner(
         .find(|ancestor| q_tooltip.contains(*ancestor))
 }
 
+fn hovered_tooltip_owner(
+    hits: &EntityHashMap<HitData>,
+    layers: &EntityHashMap<f32>,
+    q_parent: &Query<&ChildOf>,
+    q_tooltip: &Query<(&Tooltip, Has<InteractionDisabled>)>,
+) -> Option<Entity> {
+    hits.iter()
+        .filter_map(|(entity, hit)| {
+            let owner = nearest_tooltip_owner(*entity, q_parent, q_tooltip)?;
+            let layer = layers.get(entity).copied().unwrap_or(f32::NEG_INFINITY);
+            Some((
+                (Reverse(FloatOrd(layer)), FloatOrd(hit.depth), *entity),
+                owner,
+            ))
+        })
+        .min_by_key(|(key, _)| *key)
+        .map(|(_, owner)| owner)
+}
+
 fn update_tooltips(
     time: Option<Res<Time<Real>>>,
     delays: Res<TooltipDelays>,
@@ -267,6 +291,7 @@ fn update_tooltips(
     q_parent: Query<&ChildOf>,
     q_ui_node: Query<Option<&ComputedUiTargetCamera>, With<ComputedNode>>,
     mut commands: Commands,
+    mut hit_layers: Local<EntityHashMap<f32>>,
 ) {
     let Some(time) = time else {
         return;
@@ -287,6 +312,14 @@ fn update_tooltips(
             }
         }
     }
+    hit_layers.clear();
+    if let Some(hits) = inputs.hits.as_mut() {
+        for hits in hits.read().filter(|hits| hits.pointer == PointerId::Mouse) {
+            for (entity, _) in &hits.picks {
+                hit_layers.insert(*entity, hits.order);
+            }
+        }
+    }
     if let Some(keys) = inputs.keys.as_mut() {
         for key in keys.read() {
             if key.key_code == KeyCode::Escape && key.state == ButtonState::Pressed {
@@ -302,12 +335,7 @@ fn update_tooltips(
         .as_ref()
         .filter(|_| pointer_in_window)
         .and_then(|hover_map| hover_map.get(&PointerId::Mouse))
-        .and_then(|hits| {
-            hits.iter()
-                .min_by(|a, b| a.1.depth.total_cmp(&b.1.depth))
-                .map(|(entity, _)| *entity)
-        })
-        .and_then(|entity| nearest_tooltip_owner(entity, &q_parent, &q_tooltip));
+        .and_then(|hits| hovered_tooltip_owner(hits, &hit_layers, &q_parent, &q_tooltip));
     let focus_owner = focus
         .as_ref()
         .and_then(|focus| focus.get())
@@ -451,6 +479,7 @@ mod tests {
             .init_resource::<PointerMap>()
             .init_resource::<Log>()
             .add_message::<PointerInput>()
+            .add_message::<PointerHits>()
             .add_message::<KeyboardInput>()
             .add_observer(|show: On<ShowTooltip>, mut log: ResMut<Log>| {
                 log.0.push(("show", show.entity, show.anchor, show.camera));
@@ -478,6 +507,73 @@ mod tests {
         app.world_mut()
             .resource_mut::<HoverMap>()
             .insert(PointerId::Mouse, hits);
+    }
+
+    fn hover_hits(app: &mut App, hits: &[(Entity, f32, f32)]) {
+        let mut hover = EntityHashMap::default();
+        for &(entity, layer, depth) in hits {
+            let hit = HitData::new(Entity::PLACEHOLDER, depth, None, None);
+            hover.insert(entity, hit.clone());
+            app.world_mut().write_message(PointerHits::new(
+                PointerId::Mouse,
+                vec![(entity, hit)],
+                layer,
+            ));
+        }
+        app.world_mut()
+            .resource_mut::<HoverMap>()
+            .insert(PointerId::Mouse, hover);
+    }
+
+    fn shown_while_hovering(app: &mut App, hits: &[(Entity, f32, f32)]) -> Option<Entity> {
+        for _ in 0..10 {
+            hover_hits(app, hits);
+            app.update();
+        }
+        shown(app)
+    }
+
+    #[test]
+    fn hovering_an_owner_through_a_non_blocking_overlay_shows_its_tooltip() {
+        let mut app = app();
+        let owner = spawn_owner(&mut app, "Save");
+        let overlay = app.world_mut().spawn(ComputedNode::default()).id();
+        let shown = shown_while_hovering(&mut app, &[(overlay, 0.5, 0.0), (owner, 0.5, 0.00001)]);
+        assert_eq!(shown, Some(owner));
+    }
+
+    #[test]
+    fn the_frontmost_of_two_hovered_owners_wins() {
+        let mut app = app();
+        let back = spawn_owner(&mut app, "Panel");
+        let front = spawn_owner(&mut app, "Button");
+        let shown = shown_while_hovering(&mut app, &[(back, 0.5, 0.00001), (front, 0.5, 0.0)]);
+        assert_eq!(shown, Some(front));
+    }
+
+    #[test]
+    fn an_owner_in_a_higher_pick_layer_wins_over_a_nearer_one_below() {
+        let mut app = app();
+        let lower = spawn_owner(&mut app, "Scene");
+        let upper = spawn_owner(&mut app, "Overlay");
+        let shown = shown_while_hovering(&mut app, &[(lower, 0.5, 0.0), (upper, 1.0, 4.0)]);
+        assert_eq!(shown, Some(upper));
+    }
+
+    #[test]
+    fn owners_at_equal_depths_resolve_to_the_same_owner_in_any_order() {
+        let shown = [false, true].map(|reversed| {
+            let mut app = app();
+            let first = spawn_owner(&mut app, "First");
+            let second = spawn_owner(&mut app, "Second");
+            let mut hits = [(first, 0.5, 0.0), (second, 0.5, 0.0)];
+            if reversed {
+                hits.reverse();
+            }
+            shown_while_hovering(&mut app, &hits)
+        });
+        assert!(shown[0].is_some());
+        assert_eq!(shown[0], shown[1]);
     }
 
     fn location(target: NormalizedRenderTarget, position: Vec2) -> Location {
@@ -1100,6 +1196,30 @@ mod tests {
     fn pointer_anchor_accounts_for_ui_scale() {
         let (anchor, _, _) = point_anchor(1.0, 2.0);
         assert_eq!(anchor, PopoverAnchor::Point(Vec2::new(20.0, 15.0)));
+    }
+
+    #[test]
+    fn pointer_anchor_skips_inactive_cameras() {
+        let mut app = app();
+        let inactive = spawn_camera(&mut app, no_render_target(), 1.0, None);
+        app.world_mut()
+            .entity_mut(inactive)
+            .insert(IsDefaultUiCamera)
+            .get_mut::<Camera>()
+            .unwrap()
+            .is_active = false;
+        spawn_mouse(&mut app, location(no_target(), Vec2::new(40.0, 30.0)));
+        let owner = app.world_mut().spawn(Tooltip::new("Mesh")).id();
+        hover(&mut app, Some(owner));
+        update(&mut app, 20);
+        assert_eq!(shown(&app), None);
+
+        let active = spawn_camera(&mut app, no_render_target(), 1.0, None);
+        frames_until_shown(&mut app);
+        assert_eq!(
+            last_show(&app),
+            (PopoverAnchor::Point(Vec2::new(40.0, 30.0)), Some(active))
+        );
     }
 
     #[test]

@@ -33,7 +33,7 @@ bevy_image = { path = "../bevy_image", version = "0.20.0-dev", default-features 
 wgpu-types = { version = "30", default-features = false, optional = true }
 arboard = { version = "3.6.1", default-features = false, optional = true }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = { version = "0.2" }
 web-sys = { version = "0.3", features = ["Window", "Navigator", "Clipboard"] }
 wasm-bindgen-futures = "0.4"

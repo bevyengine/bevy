@@ -281,6 +281,9 @@ impl InspectorPanels {
     pub const RESOURCES: &'static str = "inspector.resources";
     /// The key of the details panel.
     pub const DETAILS: &'static str = "inspector.details";
+    /// The key of the observer list panel, which
+    /// [`InspectorObserversPlugin`](crate::observer_list::InspectorObserversPlugin) registers.
+    pub const OBSERVERS: &'static str = "inspector.observers";
     /// The key of the group in the middle that shows the app. It is not a panel, so it cannot be
     /// registered or closed.
     pub const APP: &'static str = "inspector.app";
@@ -2305,5 +2308,27 @@ mod tests {
         assert_eq!(single::<With<InspectorTreeView>>(&mut app), tree_view);
         let (tabs, _) = group_tabs(&mut app, DETAILS);
         assert_eq!(tabs, [DETAILS, "app.stats"]);
+    }
+
+    #[test]
+    fn the_observers_tab_follows_the_resources_and_lists_when_activated() {
+        use crate::observer_list::{InspectorObserverRow, InspectorObserversPlugin};
+        use bevy_ecs::observer::Observer;
+
+        let mut app = test_app();
+        app.add_plugins(InspectorObserversPlugin);
+        let observer = Observer::with_dynamic_runner(|_, _, _, _, _| {});
+        let observer = app.world_mut().spawn(observer).id();
+        press(&mut app);
+        let (tabs, active) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES, RESOURCES, InspectorPanels::OBSERVERS]);
+        assert_eq!(active.as_deref(), Some(ENTITIES));
+        assert_eq!(title(&mut app, InspectorPanels::OBSERVERS), "Observers");
+
+        activate(&mut app, InspectorPanels::OBSERVERS);
+        assert!(!shows(&mut app, ENTITIES));
+        let row = single::<With<InspectorObserverRow>>(&mut app);
+        let shown = app.world().get::<InspectorObserverRow>(row).unwrap();
+        assert_eq!(shown.observer, observer);
     }
 }
