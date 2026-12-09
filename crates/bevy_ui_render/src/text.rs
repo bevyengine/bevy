@@ -123,17 +123,20 @@ pub fn extract_text(
         >,
     >,
     text_query: Extract<
-        Query<(
-            Entity,
-            &ComputedTextBlock,
-            &TextColor,
-            &TextLayoutInfo,
-            Option<&TextReadWriteMode>,
-            Option<&EditableText>,
-            Option<&TextCursorStyle>,
-            Option<&TextShadow>,
-            Option<&PlaceholderColor>,
-        )>,
+        Query<
+            (
+                Entity,
+                &ComputedTextBlock,
+                &TextColor,
+                &TextLayoutInfo,
+                Option<&TextReadWriteMode>,
+                Option<&EditableText>,
+                Option<&TextCursorStyle>,
+                Option<&TextShadow>,
+                Option<&PlaceholderColor>,
+            ),
+            Or<(With<Text>, With<EditableText>)>,
+        >,
     >,
     text_styles: Extract<
         Query<(
