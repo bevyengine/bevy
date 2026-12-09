@@ -15,7 +15,7 @@
 
 use std::f32::consts::PI;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 use bevy::pbr::wireframe::{WireframeConfig, WireframePlugin};
 use bevy::{
     asset::RenderAssetUsages,
@@ -29,7 +29,7 @@ fn main() {
     App::new()
         .add_plugins((
             DefaultPlugins.set(ImagePlugin::default_nearest()),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(target_family = "wasm"))]
             WireframePlugin::default(),
         ))
         .add_systems(Startup, setup)
@@ -38,7 +38,7 @@ fn main() {
             (
                 rotate.run_if(input_toggle_active(true, KeyCode::KeyR)),
                 advance_rows.run_if(input_just_pressed(KeyCode::Tab)),
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(target_family = "wasm"))]
                 toggle_wireframe,
             ),
         )
@@ -208,7 +208,7 @@ fn setup(
         Press 'R' to pause/resume rotation\n\
         Press 'Tab' to cycle through rows"
         .to_string();
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     text.push_str("\nPress 'Space' to toggle wireframes");
 
     commands.spawn((
@@ -257,7 +257,7 @@ fn uv_debug_texture() -> Image {
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 fn toggle_wireframe(
     mut wireframe_config: ResMut<WireframeConfig>,
     keyboard: Res<ButtonInput<KeyCode>>,
