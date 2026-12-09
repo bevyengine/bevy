@@ -46,6 +46,7 @@ use bevy_window::SystemCursorIcon;
 
 use super::{
     annotations::FieldAnnotations,
+    copy::{component_text, copy_button, InspectorDetailsCopy},
     edit::same_value,
     entity_section::prepend_entity_section,
     inspector_details_toggled,
@@ -500,6 +501,12 @@ fn spawn_group(
         },
     );
 
+    if let Some(slot) = descendant_with::<InspectorDetailsHeaderSlot>(world, group)
+        && component_text(world, &component.key).is_some()
+    {
+        spawn_copy_button(world, slot, &component.key);
+    }
+
     if let Some(toggle) = descendant_with::<FeathersDisclosureToggle>(world, group) {
         let mut toggle = world.entity_mut(toggle);
         toggle.insert(InspectorDetailsComponent(component.key.clone()));
@@ -535,8 +542,32 @@ fn spawn_group(
     spawn_fields(world, container, component, &component.fields, 0);
 }
 
+/// Puts a copy button for `key` in place of the header `slot`.
+fn spawn_copy_button(world: &mut World, slot: Entity, key: &ComponentKey) {
+    let Some(&ChildOf(parent)) = world.get::<ChildOf>(slot) else {
+        return;
+    };
+    let Some(index) = world
+        .get::<Children>(parent)
+        .and_then(|children| children.iter().position(|&child| child == slot))
+    else {
+        return;
+    };
+    let Some(button) = spawn_child_scene(world, parent, copy_button()) else {
+        return;
+    };
+    world
+        .entity_mut(button)
+        .insert(InspectorDetailsCopy(key.clone()));
+    world.entity_mut(parent).insert_child(index, button);
+    world.entity_mut(slot).despawn();
+}
+
 #[derive(Component, Debug, Default, Clone, Copy)]
 pub(super) struct InspectorDetailsName;
+
+#[derive(Component, Debug, Default, Clone, Copy)]
+struct InspectorDetailsHeaderSlot;
 
 #[derive(Component, Debug, Default, Clone, Copy)]
 struct InspectorDetailsHeader;
@@ -629,6 +660,7 @@ fn component_group(name: String, memory: String) -> impl Scene {
                     }
                     ThemeTextColor(tokens::TEXT_DIM)
                     --
+                    InspectorDetailsHeaderSlot
                     Node {
                         width: px(15),
                         height: px(15),

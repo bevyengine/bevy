@@ -1,6 +1,7 @@
 //! A panel showing the components of the selected entity, and the systems that keep it in sync.
 
 mod annotations;
+mod copy;
 mod edit;
 mod entity_section;
 mod rows;
@@ -13,6 +14,7 @@ mod walk;
 mod tests;
 
 pub use annotations::FieldAnnotations;
+pub use copy::InspectorDetailsCopy;
 pub use sync::sync_details_panel;
 pub(crate) use tick_log::{record_tick_time, TickLog};
 pub use walk::field_entries;
