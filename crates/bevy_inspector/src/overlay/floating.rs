@@ -655,6 +655,10 @@ mod tests {
     }
 
     fn drag(app: &mut App, entity: Entity, from: Vec2, distance: Vec2) {
+        drag_steps(app, entity, from, &[distance]);
+    }
+
+    fn drag_steps(app: &mut App, entity: Entity, from: Vec2, steps: &[Vec2]) {
         let hit = hit(app);
         let world = app.world_mut();
         world.trigger(PointerDragStart {
@@ -663,23 +667,31 @@ mod tests {
             button: PointerButton::Primary,
             hit,
         });
-        world.trigger(PointerDrag {
-            entity,
-            pointer: pointer(from + distance),
-            button: PointerButton::Primary,
-            distance,
-            delta: distance,
-        });
+        let mut last = Vec2::ZERO;
+        for &distance in steps {
+            world.trigger(PointerDrag {
+                entity,
+                pointer: pointer(from + distance),
+                button: PointerButton::Primary,
+                distance,
+                delta: distance - last,
+            });
+            last = distance;
+        }
         world.trigger(PointerDragEnd {
             entity,
-            pointer: pointer(from + distance),
+            pointer: pointer(from + last),
             button: PointerButton::Primary,
-            distance,
+            distance: last,
         });
         app.update();
     }
 
     fn resize(app: &mut App, key: &str, edge: DialogEdge, distance: Vec2) {
+        resize_steps(app, key, edge, &[distance]);
+    }
+
+    fn resize_steps(app: &mut App, key: &str, edge: DialogEdge, steps: &[Vec2]) {
         let panel = box_entity(app, key);
         let world = app.world_mut();
         let handle = world
@@ -690,7 +702,7 @@ mod tests {
             .0;
         let rect = rect_of(app, key);
         let from = rect.center() + rect.half_size() * sides(edge);
-        drag(app, handle, from, distance);
+        drag_steps(app, handle, from, steps);
     }
 
     fn sides(edge: DialogEdge) -> Vec2 {
@@ -1018,5 +1030,23 @@ mod tests {
         resize(&mut app, STATS, DialogEdge::Right, Vec2::new(1000.0, 0.0));
         let resized = rect_of(&mut app, STATS);
         assert!(inside(resized, small), "{resized:?} is outside {small}");
+    }
+
+    #[test]
+    fn a_box_at_the_view_margin_can_be_resized_out_to_the_margin_and_back() {
+        let mut app = floating_app();
+        let edge = VIEW.x - MARGIN;
+        assert_eq!(rect_of(&mut app, DETAILS).max.x, edge);
+        resize(&mut app, DETAILS, DialogEdge::Right, Vec2::ZERO);
+        assert_eq!(rect_of(&mut app, DETAILS).max.x, edge);
+        resize(&mut app, DETAILS, DialogEdge::Right, Vec2::new(2.0, 0.0));
+        assert_eq!(rect_of(&mut app, DETAILS).max.x, edge);
+        resize_steps(
+            &mut app,
+            DETAILS,
+            DialogEdge::Right,
+            &[Vec2::new(-40.0, 0.0), Vec2::ZERO],
+        );
+        assert_eq!(rect_of(&mut app, DETAILS).max.x, edge);
     }
 }
