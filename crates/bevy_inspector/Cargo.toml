@@ -47,7 +47,6 @@ bevy_remote = { path = "../bevy_remote", version = "0.20.0-dev", default-feature
 bevy_tasks = { path = "../bevy_tasks", version = "0.20.0-dev", optional = true }
 
 # other
-ron = { version = "0.12", default-features = false }
 serde = { version = "1", optional = true }
 serde_json = { version = "1.0.140", optional = true }
 
