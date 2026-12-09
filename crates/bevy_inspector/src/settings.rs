@@ -38,9 +38,10 @@ use crate::{
 /// The inspector restores this state when the app starts and records changes to it as they
 /// happen. Names saved in an earlier run that no longer match a type or a panel are ignored.
 ///
-/// To save it between runs, enable the `bevy_settings` feature and add `SettingsPlugin` after the
-/// inspector's plugins. The inspector then saves it to `inspector.toml` in the app's settings
-/// directory a moment after each change.
+/// To save it between runs, enable the `bevy_settings` feature and add `SettingsPlugin`. Without
+/// the `reflect_auto_register` feature, add it after the inspector's plugins, which register this
+/// type. The inspector then saves it to `inspector.toml` in the app's settings directory a moment
+/// after each change.
 #[derive(Resource, Reflect, Default, Clone, Debug, PartialEq)]
 #[reflect(Resource, Default, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "bevy_settings", derive(SettingsGroup))]
