@@ -242,6 +242,14 @@ impl<A: RenderAsset> RenderAssets<A> {
         self.0.remove(&id.into())
     }
 
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (AssetId<A::SourceAsset>, &A)> {
         self.0.iter().map(|(k, v)| (*k, v))
     }
