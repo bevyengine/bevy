@@ -45,7 +45,7 @@ use bevy_ecs::{
 };
 use bevy_feathers::{
     containers::{subpane, subpane_body, subpane_header},
-    controls::{FeathersScrollbar, ScrollbarGutter},
+    controls::{format_number, FeathersScrollbar, ScrollbarGutter},
     display::caption,
     theme::ThemedText,
 };
@@ -272,7 +272,7 @@ impl FieldEntry {
     fn into_read_only(self) -> Self {
         let value = match (self.value, self.annotations.unit) {
             (FieldValue::Number(number), Some(unit)) => {
-                FieldValue::Label(format!("{number} {unit}"))
+                FieldValue::Label(format!("{} {unit}", format_number(number)))
             }
             (FieldValue::Variant { variants, selected }, _) => FieldValue::Label(
                 variants

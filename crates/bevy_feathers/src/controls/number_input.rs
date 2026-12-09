@@ -1921,7 +1921,7 @@ pub fn format_display_value(display: f64, fmt: NumericFormat) -> String {
 
 /// Formats `value` in its shortest form. Floats whose magnitude is outside `1e-6..1e15` use
 /// exponent notation, such as `3.4028235e38`, so that they stay short enough to read.
-fn format_number(value: NumericValue) -> String {
+pub fn format_number(value: NumericValue) -> String {
     let magnitude = value.as_f64().abs();
     if magnitude == 0.0 || (1e-6..1e15).contains(&magnitude) {
         return value.to_string();
