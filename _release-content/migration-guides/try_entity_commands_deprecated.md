@@ -20,8 +20,12 @@ These `EntityEntryCommands` are also deprecated
 `or_try_insert`
 `or_try_insert_with`
 
+These changes are being made for a few reasons
 
-This is done because these errors generally just add noise to the console, and due to the actual execution of these commands being deferred; are not suited to be handled at an individual systems level.
+1. Systems cannot actually handle these errors as by the time they are encountered they in a different system.
+2. There are many valid cases where an item can be despawned and it doesn't really matter which e.g. you don't care which bullet killed the enemy.
+3. Crashes are really bad and these failed commands often occur due to library code that you can't just fix.
+
 
 If you wish to log failing cases you can use the new `*_or_error` versions of these commands. 
 
