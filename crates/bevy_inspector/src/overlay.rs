@@ -14,7 +14,7 @@
 //! The toolbar also switches the [`InspectorPresentation`]. In
 //! [`Floating`](InspectorPresentation::Floating), the dock is hidden and each panel is a box of
 //! its own over the app, which is moved by its title bar, resized from its edges and corners, and
-//! kept inside the window when the window shrinks.
+//! kept inside the visible area when the view shrinks or a box is let go outside it.
 //!
 //! The overlay shows the panels in [`InspectorPanels`]. The inspector registers its own panels
 //! there, and apps or other crates can add their own with

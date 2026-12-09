@@ -24,7 +24,7 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_math::{Rect, Vec2};
-use bevy_picking::Pickable;
+use bevy_picking::{events::PointerDragEnd, Pickable};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
@@ -66,7 +66,8 @@ pub(super) fn add_floating_presentation(app: &mut App) {
                 .chain()
                 .after(build_overlay_panels)
                 .in_set(DockSystems::Panels),
-        );
+        )
+        .add_observer(keep_released_panel_in_view);
 }
 
 const FLOATING_MIN_SIZE: Vec2 = Vec2::new(160.0, 96.0);
@@ -273,6 +274,31 @@ fn keep_floating_panels_in_view(
         if fitted != rect {
             set_box_rect(&mut node, &mut transform, fitted);
         }
+    }
+}
+
+fn keep_released_panel_in_view(
+    drag_end: On<PointerDragEnd>,
+    view: OverlayView,
+    parents: Query<&ChildOf>,
+    mut boxes: Query<(&mut Node, &mut UiTransform), With<FloatingPanel>>,
+) {
+    let target = drag_end.event_target();
+    let Some(panel) = core::iter::once(target)
+        .chain(parents.iter_ancestors(target))
+        .find(|&entity| boxes.contains(entity))
+    else {
+        return;
+    };
+    let (Some(view), Ok((mut node, mut transform))) = (view.size(), boxes.get_mut(panel)) else {
+        return;
+    };
+    let Some(rect) = box_rect(&node, &transform) else {
+        return;
+    };
+    let fitted = keep_in_view(rect, view);
+    if fitted != rect {
+        set_box_rect(&mut node, &mut transform, fitted);
     }
 }
 
@@ -819,16 +845,16 @@ mod tests {
     #[test]
     fn dragging_the_title_bar_moves_a_box() {
         let mut app = floating_app();
-        let before = rect_of(&mut app, DETAILS);
-        let title = in_box::<With<DialogDragHandle>>(&mut app, DETAILS);
+        let before = rect_of(&mut app, STATS);
+        let title = in_box::<With<DialogDragHandle>>(&mut app, STATS);
         drag(
             &mut app,
             title,
             before.min + Vec2::new(40.0, 10.0),
-            Vec2::new(-300.0, 50.0),
+            Vec2::new(-200.0, -50.0),
         );
-        let after = rect_of(&mut app, DETAILS);
-        assert_eq!(after.min, before.min + Vec2::new(-300.0, 50.0));
+        let after = rect_of(&mut app, STATS);
+        assert_eq!(after.min, before.min + Vec2::new(-200.0, -50.0));
         assert_eq!(after.size(), before.size());
     }
 
@@ -974,5 +1000,23 @@ mod tests {
         for key in [ENTITIES, RESOURCES, DETAILS, STATS] {
             assert!(toolbar_z(&mut app) > z_index(&mut app, key));
         }
+    }
+
+    #[test]
+    fn a_box_let_go_outside_the_visible_area_is_pulled_back_into_view() {
+        let mut app = floating_app();
+        let small = Vec2::new(800.0, 400.0);
+        let ui_camera = single::<With<IsDefaultUiCamera>>(&mut app);
+        app.world_mut().entity_mut(ui_camera).insert(camera(small));
+        app.update();
+        let title = in_box::<With<DialogDragHandle>>(&mut app, DETAILS);
+        let from = rect_of(&mut app, DETAILS).min + Vec2::new(40.0, 10.0);
+        drag(&mut app, title, from, Vec2::new(400.0, 280.0));
+        let moved = rect_of(&mut app, DETAILS);
+        assert!(inside(moved, small), "{moved:?} is outside {small}");
+
+        resize(&mut app, STATS, DialogEdge::Right, Vec2::new(1000.0, 0.0));
+        let resized = rect_of(&mut app, STATS);
+        assert!(inside(resized, small), "{resized:?} is outside {small}");
     }
 }
