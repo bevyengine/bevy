@@ -35,7 +35,7 @@ impl Operation for Add {
     const LABEL: &'static str = "Add 1";
     const DESCRIPTION: &'static str = "Raises the count by one";
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, mut count: ResMut<Count>| {
             count.0 += 1;
             OperationOutcome::Finished
@@ -50,9 +50,9 @@ impl Operation for Take {
     const LABEL: &'static str = "Take";
     const DESCRIPTION: &'static str = "Lowers the count";
     const PARAMETERS: &'static [OperationParam] =
-        &[OperationParam::new::<i64>("amount", "How much to take").required()];
+        &[OperationParam::new::<i64>("amount", "How much to take")];
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(
             |InRef(args): InRef<OperationArgs>, mut count: ResMut<Count>| {
                 count.0 -= args.required::<i64>("amount");
@@ -61,7 +61,7 @@ impl Operation for Take {
         )
     }
 
-    fn availability() -> Option<AvailabilitySystem> {
+    fn run_if() -> Option<AvailabilitySystem> {
         Some(AvailabilitySystem::new(
             |InRef(args): InRef<OperationArgs>, count: Res<Count>| {
                 count.0 >= *args.required::<i64>("amount")
@@ -84,14 +84,14 @@ impl Operation for Reset {
     const LABEL: &'static str = "Reset";
     const DESCRIPTION: &'static str = "Sets the count back to zero";
 
-    fn run() -> OperationSystem {
+    fn system() -> OperationSystem {
         OperationSystem::new(|_: InRef<OperationArgs>, mut count: ResMut<Count>| {
             count.0 = 0;
             OperationOutcome::Finished
         })
     }
 
-    fn availability() -> Option<AvailabilitySystem> {
+    fn run_if() -> Option<AvailabilitySystem> {
         Some(AvailabilitySystem::new(
             |_: InRef<OperationArgs>, count: Res<Count>| count.0 > 0,
         ))

@@ -1656,7 +1656,7 @@ mod ui {
                 OperationInfo::new("test.widget_reason_panics", "Reason Panics"),
                 |_: InRef<OperationArgs>| OperationOutcome::Finished,
             )
-            .with_availability(|_: InRef<OperationArgs>| false)
+            .run_if(|_: InRef<OperationArgs>| false)
             .with_reason(|_: InRef<OperationArgs>| -> Option<String> {
                 panic!("expected panic in a test")
             }),
@@ -1801,12 +1801,10 @@ mod ui {
                     OperationInfo::new(alloc::format!("test.many.{index}"), "Many"),
                     |_: InRef<OperationArgs>| OperationOutcome::Finished,
                 )
-                .with_availability(
-                    move |_: InRef<OperationArgs>, checks: Res<Checks>| {
-                        checks.0[index].fetch_add(1, Ordering::Relaxed);
-                        true
-                    },
-                ),
+                .run_if(move |_: InRef<OperationArgs>, checks: Res<Checks>| {
+                    checks.0[index].fetch_add(1, Ordering::Relaxed);
+                    true
+                }),
             );
         }
         for binding in 0..500 {
