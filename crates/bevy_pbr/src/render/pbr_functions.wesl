@@ -489,8 +489,14 @@ fn apply_pbr_lighting(
             shadow *= calculate_contact_shadow(in.world_position.xyz, in.frag_coord.xy, L, contact_shadow_steps);
         }
 
-        let light_contrib = lighting::point_light(light_id, &lighting_input, enable_diffuse, true);
-        direct_light += light_contrib * shadow;
+        var light_contrib = lighting::point_light(light_id, &lighting_input, enable_diffuse, true) * shadow;
+        // The fog between the surface and the light, only where the light adds
+        // something: not in its shadow, past its range or behind the surface.
+        @if(FOG_VOLUME_SHADOWS)
+        if any(light_contrib > vec3(0.0)) {
+            light_contrib *= lighting::clustered_light_fog_transmittance(light_id, in.world_position.xyz);
+        }
+        direct_light += light_contrib;
 
 @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION) {
         // NOTE: We use the diffuse transmissive color, the second Lambertian lobe's calculated
@@ -508,9 +514,16 @@ fn apply_pbr_lighting(
             transmitted_shadow = shadows::fetch_point_shadow(light_id, diffuse_transmissive_lobe_world_position, -in.world_normal, in.frag_coord.xy);
         }
 
-        let transmitted_light_contrib =
-            lighting::point_light(light_id, &transmissive_lighting_input, enable_diffuse, true);
-        transmitted_light += transmitted_light_contrib * transmitted_shadow;
+        var transmitted_light_contrib =
+            lighting::point_light(light_id, &transmissive_lighting_input, enable_diffuse, true) * transmitted_shadow;
+        @if(FOG_VOLUME_SHADOWS)
+        if any(transmitted_light_contrib > vec3(0.0)) {
+            transmitted_light_contrib *= lighting::clustered_light_fog_transmittance(
+                light_id,
+                diffuse_transmissive_lobe_world_position.xyz,
+            );
+        }
+        transmitted_light += transmitted_light_contrib;
 }
     }
 
@@ -550,8 +563,15 @@ fn apply_pbr_lighting(
             shadow *= calculate_contact_shadow(in.world_position.xyz, in.frag_coord.xy, L, contact_shadow_steps);
         }
 
-        let light_contrib = lighting::spot_light(light_id, &lighting_input, enable_diffuse);
-        direct_light += light_contrib * shadow;
+        var light_contrib = lighting::spot_light(light_id, &lighting_input, enable_diffuse) * shadow;
+        // The fog between the surface and the light, only where the light adds
+        // something: not in its shadow, outside its cone, past its range or
+        // behind the surface.
+        @if(FOG_VOLUME_SHADOWS)
+        if any(light_contrib > vec3(0.0)) {
+            light_contrib *= lighting::clustered_light_fog_transmittance(light_id, in.world_position.xyz);
+        }
+        direct_light += light_contrib;
 
 @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION) {
         // NOTE: We use the diffuse transmissive color, the second Lambertian lobe's calculated
@@ -575,9 +595,16 @@ fn apply_pbr_lighting(
             );
         }
 
-        let transmitted_light_contrib =
-            lighting::spot_light(light_id, &transmissive_lighting_input, enable_diffuse);
-        transmitted_light += transmitted_light_contrib * transmitted_shadow;
+        var transmitted_light_contrib =
+            lighting::spot_light(light_id, &transmissive_lighting_input, enable_diffuse) * transmitted_shadow;
+        @if(FOG_VOLUME_SHADOWS)
+        if any(transmitted_light_contrib > vec3(0.0)) {
+            transmitted_light_contrib *= lighting::clustered_light_fog_transmittance(
+                light_id,
+                diffuse_transmissive_lobe_world_position.xyz,
+            );
+        }
+        transmitted_light += transmitted_light_contrib;
 }
     }
 
@@ -618,7 +645,14 @@ fn apply_pbr_lighting(
 
         @if(DIRECTIONAL_LIGHT_SHADOW_MAP_DEBUG_CASCADES)
         light_contrib = shadows::cascade_debug_visualization(light_contrib, i, view_z);
-        direct_light += light_contrib * shadow;
+        light_contrib *= shadow;
+        // The fog between the surface and the light, only where the light adds
+        // something: not in its shadow or behind the surface.
+        @if(FOG_VOLUME_SHADOWS)
+        if any(light_contrib > vec3(0.0)) {
+            light_contrib *= lighting::directional_light_fog_transmittance(i, in.world_position.xyz);
+        }
+        direct_light += light_contrib;
 
 @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION) {
         // NOTE: We use the diffuse transmissive color, the second Lambertian lobe's calculated
@@ -636,9 +670,16 @@ fn apply_pbr_lighting(
             transmitted_shadow = shadows::fetch_directional_shadow(i, diffuse_transmissive_lobe_world_position, -in.world_normal, view_z, in.frag_coord.xy);
         }
 
-        let transmitted_light_contrib =
-            lighting::directional_light(i, &transmissive_lighting_input, enable_diffuse);
-        transmitted_light += transmitted_light_contrib * transmitted_shadow;
+        var transmitted_light_contrib =
+            lighting::directional_light(i, &transmissive_lighting_input, enable_diffuse) * transmitted_shadow;
+        @if(FOG_VOLUME_SHADOWS)
+        if any(transmitted_light_contrib > vec3(0.0)) {
+            transmitted_light_contrib *= lighting::directional_light_fog_transmittance(
+                i,
+                diffuse_transmissive_lobe_world_position.xyz,
+            );
+        }
+        transmitted_light += transmitted_light_contrib;
 }
     }
 

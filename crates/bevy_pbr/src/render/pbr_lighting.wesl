@@ -68,7 +68,8 @@ fn fog_volume_optical_depth(
 }
 
 @if(FOG_VOLUME_SHADOWS)
-fn directional_light_fog_transmittance(P: vec3<f32>, L: vec3<f32>) -> f32 {
+fn directional_light_fog_transmittance(light_index: u32, P: vec3<f32>) -> f32 {
+    let L = view_bindings::lights.directional_lights[light_index].direction_to_light;
     let volume_count = view_bindings::fog_volume_shadows.volume_count;
     var optical_depth = 0.0;
     for (var volume_index = 0u; volume_index < volume_count; volume_index += 1u) {
@@ -78,12 +79,13 @@ fn directional_light_fog_transmittance(P: vec3<f32>, L: vec3<f32>) -> f32 {
 }
 
 @if(FOG_VOLUME_SHADOWS)
-fn clustered_light_fog_transmittance(
-    light_id: u32,
-    P: vec3<f32>,
-    L: vec3<f32>,
-    distance_to_light: f32,
-) -> f32 {
+fn clustered_light_fog_transmittance(light_id: u32, P: vec3<f32>) -> f32 {
+    let to_light = view_bindings::clustered_lights.data[light_id].position_radius.xyz - P;
+    let distance_to_light = length(to_light);
+    if distance_to_light <= 0.0 {
+        return 1.0;
+    }
+    let L = to_light / distance_to_light;
     let words_per_light = (view_bindings::fog_volume_shadows.volume_count + 31u) / 32u;
     var optical_depth = 0.0;
     for (var word = 0u; word < words_per_light; word += 1u) {
@@ -842,13 +844,8 @@ fn point_light(
         ).r;
     }
 
-    var contribution = color_times_NdotL * (*light).color_inverse_square_range.rgb *
+    return color_times_NdotL * (*light).color_inverse_square_range.rgb *
         rangeAttenuation * texture_sample;
-
-@if(FOG_VOLUME_SHADOWS)
-    contribution *= clustered_light_fog_transmittance(light_id, P, L, distance);
-
-    return contribution;
 }
 
 fn spot_light(
@@ -992,9 +989,6 @@ color *= (*light).color.rgb * texture_sample;
         L,
         (*light).sun_disk_angular_size,
     );
-
-@if(FOG_VOLUME_SHADOWS)
-    color *= directional_light_fog_transmittance((*input).P, L);
 
     return color;
 }
