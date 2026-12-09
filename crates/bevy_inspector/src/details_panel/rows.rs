@@ -518,10 +518,17 @@ fn spawn_segmented(
                 InspectorUi
                 @FeathersButton {
                     @caption: bsn! {
-                        @caption(label)
-                        TextLayout {
-                            linebreak: LineBreak::NoWrap,
+                        Node {
+                            min_width: px(0),
+                            overflow: Overflow::clip_x(),
                         }
+                        ThemedText
+                        Children [
+                            @caption(label)
+                            TextLayout {
+                                linebreak: LineBreak::NoWrap,
+                            }
+                        ]
                     },
                     @variant: {variant},
                     @corners: {corners},
@@ -532,7 +539,6 @@ fn spawn_segmented(
                     flex_basis: px(0),
                     min_width: px(0),
                     padding: UiRect::horizontal(px(4)),
-                    overflow: Overflow::clip_x(),
                 }
                 on(inspector_field_segment_activated)
             },
