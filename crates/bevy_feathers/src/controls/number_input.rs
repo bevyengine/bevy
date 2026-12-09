@@ -908,12 +908,58 @@ fn show_interior_label(
     }
 }
 
-fn number_input_on_focus_gained(focus_gained: On<FocusGained>, mut commands: Commands) {
-    // Change cursor to I-Beam.
-    let editable_text_id = focus_gained.event_target();
+fn number_input_on_focus_gained(
+    focus_gained: On<FocusGained>,
+    q_parent: Query<&ChildOf>,
+    q_number_input: Query<
+        (
+            &NumericValue,
+            Has<InteractionDisabled>,
+            Option<&NumberInputUnits>,
+        ),
+        With<FeathersNumberInput>,
+    >,
+    mut q_text_input: Query<(&mut EditableText, &mut DragState)>,
+    q_children: Query<&Children>,
+    mut q_label: Query<&mut Node, With<NumberInputInteriorLabel>>,
+    units_registry: Res<UnitsRegistry>,
+    mut commands: Commands,
+) {
+    let text_id = focus_gained.event_target();
     commands
-        .entity(editable_text_id)
+        .entity(text_id)
         .insert(EntityCursor::System(bevy_window::SystemCursorIcon::Text));
+
+    if focus_gained.original_event_target() != text_id {
+        return;
+    }
+    let Ok(&ChildOf(root)) = q_parent.get(text_id) else {
+        return;
+    };
+    let Ok((&value, disabled, units)) = q_number_input.get(root) else {
+        return;
+    };
+    let Ok((mut editable_text, mut drag_state)) = q_text_input.get_mut(text_id) else {
+        return;
+    };
+    if drag_state.mode != EditMode::Idle {
+        return;
+    }
+    let units = units_registry.resolve(units);
+    if disabled {
+        write_display_text(&mut editable_text, units, value);
+        return;
+    }
+
+    drag_state.mode = EditMode::Editing;
+    show_interior_label(text_id, false, &q_children, &mut q_label);
+    commands.entity(text_id).insert(TextReadWriteMode::Editable);
+    let editable_digits = format_value(units, value, true);
+    if editable_text.value() != editable_digits {
+        editable_text.queue_edit(TextEdit::SelectAll);
+        editable_text.queue_edit(TextEdit::Insert(editable_digits.into()));
+    }
+    editable_text.queue_edit(TextEdit::SelectAll);
 }
 
 fn number_input_on_focus_lost(
@@ -2006,20 +2052,28 @@ fn fit_number_input_text(
     >,
     mut q_text_input: Query<
         (
+            Entity,
             &ChildOf,
             &mut EditableText,
             &DragState,
             &mut NumberInputFit,
             Ref<TextFont>,
+            Option<&TextReadWriteMode>,
         ),
         Or<(Changed<EditableText>, Changed<TextFont>)>,
     >,
+    input_focus: Res<InputFocus>,
     units_registry: Res<UnitsRegistry>,
     mut font_cx: ResMut<FontCx>,
     mut layout_cx: ResMut<LayoutCx>,
 ) {
-    for (&ChildOf(root), mut editable_text, drag_state, mut fit, text_font) in &mut q_text_input {
-        if drag_state.mode == EditMode::Editing {
+    for (text_id, &ChildOf(root), mut editable_text, drag_state, mut fit, text_font, rw_mode) in
+        &mut q_text_input
+    {
+        let static_text = rw_mode == Some(&TextReadWriteMode::Static);
+        if drag_state.mode == EditMode::Editing
+            || (input_focus.get() == Some(text_id) && !static_text)
+        {
             continue;
         }
         let Ok((&value, hard_limit, units)) = q_number_input.get(root) else {
@@ -2562,6 +2616,7 @@ mod tests {
     use super::*;
     use bevy_app::App;
     use bevy_ecs::world::World;
+    use bevy_input_focus::FocusCause;
 
     #[test]
     fn test_length_meters_format() {
@@ -3362,7 +3417,7 @@ mod tests {
     }
 
     #[derive(Resource, Default)]
-    struct ValueChanges(usize);
+    struct ValueChanges(Vec<f64>);
 
     /// Spawns a number input showing `value` in a field `width` pixels wide.
     fn fitting_app(
@@ -3371,10 +3426,12 @@ mod tests {
         width: f32,
     ) -> (App, Entity, Entity) {
         let mut app = text_app(units);
-        app.init_resource::<ValueChanges>().add_systems(
-            bevy_app::Update,
-            (fit_number_input_text, bevy_text::apply_text_edits).chain(),
-        );
+        app.init_resource::<ValueChanges>()
+            .init_resource::<InputFocus>()
+            .add_systems(
+                bevy_app::Update,
+                (fit_number_input_text, bevy_text::apply_text_edits).chain(),
+            );
 
         let mut editable_text = EditableText::default();
         editable_text.viewport.size.x = width;
@@ -3388,6 +3445,7 @@ mod tests {
                 BackgroundGradient(Vec::new()),
             ))
             .observe(number_input_on_enter_key)
+            .observe(number_input_on_focus_gained)
             .observe(number_input_on_focus_lost)
             .id();
         let root = app
@@ -3395,7 +3453,11 @@ mod tests {
             .spawn((FeathersNumberInput, value, NumberInputUnits::new(units)))
             .add_child(text_id)
             .observe(number_input_on_insert_value)
-            .observe(|_: On<ValueChange<f64>>, mut changes: ResMut<ValueChanges>| changes.0 += 1)
+            .observe(
+                |change: On<ValueChange<f64>>, mut changes: ResMut<ValueChanges>| {
+                    changes.0.push(change.value);
+                },
+            )
             .id();
         app.update();
         (app, root, text_id)
@@ -3484,9 +3546,118 @@ mod tests {
             app.world_mut().flush();
             app.update();
 
-            assert_eq!(app.world().resource::<ValueChanges>().0, 0);
+            assert!(app.world().resource::<ValueChanges>().0.is_empty());
             assert_eq!(app.world().get::<NumericValue>(root), Some(&value));
             assert_stable(&mut app, text_id, &short);
         }
+    }
+
+    fn tab_focus(app: &mut App, text_id: Entity) {
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(text_id, FocusCause::Navigated);
+        app.world_mut().trigger(FocusGained {
+            entity: text_id,
+            cause: FocusCause::Navigated,
+        });
+    }
+
+    fn type_text(app: &mut App, text_id: Entity, text: &str) {
+        let mut editable_text = app.world_mut().get_mut::<EditableText>(text_id).unwrap();
+        editable_text.queue_edit(TextEdit::Insert(text.into()));
+    }
+
+    const WIDE_VALUE: f64 = -123456790000000.0;
+    const WIDE_TEXT: &str = "-123456790000000";
+
+    #[test]
+    fn tab_focus_on_a_short_form_edits_the_full_value() {
+        let (mut app, _, text_id) =
+            fitting_app(NumericValue::F64(WIDE_VALUE), &Dimensionless, 400.0);
+        assert_ne!(field_text(&app, text_id), WIDE_TEXT);
+
+        tab_focus(&mut app, text_id);
+        app.update();
+
+        let drag_state = app.world().get::<DragState>(text_id).unwrap();
+        assert_eq!(drag_state.mode, EditMode::Editing);
+        assert_stable(&mut app, text_id, WIDE_TEXT);
+    }
+
+    #[test]
+    fn typing_the_full_value_after_tab_focus_commits_the_typed_value() {
+        let (mut app, _, text_id) =
+            fitting_app(NumericValue::F64(WIDE_VALUE), &Dimensionless, 400.0);
+        tab_focus(&mut app, text_id);
+        app.update();
+
+        let mut editable_text = app.world_mut().get_mut::<EditableText>(text_id).unwrap();
+        editable_text.queue_edit(TextEdit::SelectAll);
+        type_text(&mut app, text_id, WIDE_TEXT);
+        app.update();
+        assert_stable(&mut app, text_id, WIDE_TEXT);
+
+        type_text(&mut app, text_id, "9");
+        app.update();
+        assert_eq!(field_text(&app, text_id), "-1234567900000009");
+
+        press_enter(&mut app, text_id);
+        app.world_mut().flush();
+        app.update();
+        assert_eq!(
+            app.world().resource::<ValueChanges>().0,
+            [-1234567900000009.0]
+        );
+    }
+
+    #[test]
+    fn focused_field_is_not_rewritten() {
+        let (mut app, _, text_id) =
+            fitting_app(NumericValue::F64(WIDE_VALUE), &Dimensionless, 400.0);
+        app.world_mut()
+            .insert_resource(InputFocus::from_entity(text_id));
+
+        let mut editable_text = app.world_mut().get_mut::<EditableText>(text_id).unwrap();
+        editable_text.queue_edit(TextEdit::SelectAll);
+        type_text(&mut app, text_id, WIDE_TEXT);
+        app.update();
+        assert_stable(&mut app, text_id, WIDE_TEXT);
+    }
+
+    #[test]
+    fn enter_restores_the_short_form_while_focus_stays() {
+        let (mut app, _, text_id) =
+            fitting_app(NumericValue::F64(WIDE_VALUE), &Dimensionless, 400.0);
+        let short = field_text(&app, text_id);
+        tab_focus(&mut app, text_id);
+        app.update();
+
+        press_enter(&mut app, text_id);
+        app.world_mut().flush();
+        app.update();
+        assert_stable(&mut app, text_id, &short);
+    }
+
+    #[test]
+    fn focused_disabled_field_shows_the_full_value() {
+        let (mut app, root, text_id) =
+            fitting_app(NumericValue::F64(WIDE_VALUE), &Dimensionless, 400.0);
+        let short = field_text(&app, text_id);
+        app.world_mut().entity_mut(root).insert(InteractionDisabled);
+        app.world_mut()
+            .entity_mut(text_id)
+            .insert(TextReadWriteMode::ReadOnly);
+
+        tab_focus(&mut app, text_id);
+        app.update();
+        let drag_state = app.world().get::<DragState>(text_id).unwrap();
+        assert_eq!(drag_state.mode, EditMode::Idle);
+        assert_stable(&mut app, text_id, WIDE_TEXT);
+
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        lose_focus(&mut app, text_id);
+        app.world_mut().flush();
+        app.update();
+        assert_stable(&mut app, text_id, &short);
     }
 }
