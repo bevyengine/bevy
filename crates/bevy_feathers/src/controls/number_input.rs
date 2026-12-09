@@ -450,8 +450,10 @@ impl NumberInputStep {
     /// Move a value in display units to the next multiple of the step in the given direction.
     /// Values already on a multiple move by one full step.
     ///
-    /// `relative_error` is how far, relative to its size, the value may be from the multiple it
-    /// was stored as, and still count as on that multiple.
+    /// `relative_error` is the tolerance, relative to the value's magnitude (with a floor of
+    /// one step near zero), within which a value counts as already on a multiple of the step.
+    /// This ensures values that only drift off a multiple due to rounding error still advance
+    /// by a full step instead of snapping back to it.
     fn step_snapped_f64(&self, display: f64, is_increment: bool, relative_error: f64) -> f64 {
         if !self.is_valid() {
             return display;
@@ -1459,8 +1461,8 @@ fn chevron_value(
     let display = units.canonical_to_display(value.as_f64());
     let step_size = step.copied().unwrap_or_default();
     let display = if snap_to_step {
-        // An `f32` on a multiple of the step is only within about `f32::EPSILON` of it once
-        // widened to `f64`, so allow for that, or the chevrons can't move past such values.
+        // Rounding to `f32` introduces up to `f32::EPSILON / 2` relative error, so a value on a
+        // multiple is only within about `f32::EPSILON` times its magnitude once widened to `f64`.
         let relative_error = match value.format() {
             NumericFormat::F32 => f32::EPSILON as f64,
             _ => 1e-9,
@@ -2634,10 +2636,11 @@ mod tests {
         assert_eq!(chevron(0.15, 0.05, true, false), NumericValue::F64(0.1));
     }
 
+    /// Regression test ensuring chevron stepping does not get stuck when an `f32` value
+    /// on a step multiple drifts slightly due to rounding after being widened to `f64`.
     #[test]
     fn chevron_steps_through_f32_multiples() {
-        // An f32 on a multiple of the step is off by about 1e-7 relative once widened to f64,
-        // which must still count as on the multiple, or the chevron gets stuck.
+        // Dimensionless 0.1 steps: 0.0 -> 3.0 -> -3.0.
         let step = NumberInputStep(0.1);
         let mut value = NumericValue::F32(0.0);
         for i in (1..=30).chain((-30..30).rev()) {
@@ -2646,6 +2649,7 @@ mod tests {
             assert_eq!(value, NumericValue::F32((i as f64 / 10.0) as f32));
         }
 
+        // 15° steps stored as `f32` radians and displayed in degrees: 0° -> 360°.
         let step = NumberInputStep(15.0);
         let mut value = NumericValue::F32(0.0);
         for i in 1..=24 {
