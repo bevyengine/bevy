@@ -14,10 +14,10 @@ mod converter;
 mod gilrs_system;
 mod rumble;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 use bevy_platform::cell::SyncCell;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 use core::cell::RefCell;
 
 use bevy_app::{App, Plugin, PostUpdate, PreStartup, PreUpdate};
@@ -30,12 +30,12 @@ use gilrs_system::{gilrs_event_startup_system, gilrs_event_system};
 use rumble::{play_gilrs_rumble, RunningRumbleEffects};
 use tracing::error;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 thread_local! {
     /// Temporary storage of gilrs data to replace usage of `!Send` resources. This will be replaced with proper
     /// storage of `!Send` data after issue #17667 is complete.
     ///
-    /// Using a `thread_local!` here relies on the fact that wasm32 can only be single threaded. Previously, we used a
+    /// Using a `thread_local!` here relies on the fact that wasm can only be single threaded. Previously, we used a
     /// `NonSendMut` parameter, which told Bevy that the system was `!Send`, but now with the removal of `!Send`
     /// resource/system parameter usage, there is no internal guarantee that the system will run in only one thread, so
     /// we need to rely on the platform to make such a guarantee.
@@ -44,16 +44,16 @@ thread_local! {
 
 #[derive(Resource)]
 pub(crate) struct Gilrs {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     cell: SyncCell<gilrs::Gilrs>,
 }
 
 impl Gilrs {
     #[inline]
     pub fn with(&mut self, f: impl FnOnce(&mut gilrs::Gilrs)) {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(target_family = "wasm")]
         GILRS.with(|g| f(g.borrow_mut().as_mut().expect("GILRS was not initialized")));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_family = "wasm"))]
         f(self.cell.get());
     }
 }
@@ -96,10 +96,10 @@ impl Plugin for GilrsPlugin {
         {
             Ok(gilrs) => {
                 let g = Gilrs {
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(target_family = "wasm"))]
                     cell: SyncCell::new(gilrs),
                 };
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(target_family = "wasm")]
                 GILRS.with(|g| {
                     g.replace(Some(gilrs));
                 });

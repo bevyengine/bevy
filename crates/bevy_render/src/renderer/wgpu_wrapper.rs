@@ -3,7 +3,7 @@
 /// On web with `atomics` enabled the inner value can only be accessed
 /// or dropped on the `wgpu` thread or else a panic will occur.
 /// On other platforms the wrapper simply contains the wrapped value.
-#[cfg(not(all(target_arch = "wasm32", target_feature = "atomics")))]
+#[cfg(not(all(target_family = "wasm", target_feature = "atomics")))]
 macro_rules! wgpu_wrapper {
     ($( $(#[$($attrs:tt)*])* $vis:vis struct $name:ident ($wgputy:ty) );+ $(;)?) => {
         $(
@@ -55,7 +55,7 @@ macro_rules! wgpu_wrapper {
     };
 }
 
-#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+#[cfg(all(target_family = "wasm", target_feature = "atomics"))]
 macro_rules! wgpu_wrapper {
     ($( $(#[$($attrs:tt)*])* $vis:vis struct $name:ident ($wgputy:ty) );+ $(;)?) => {
         $(
