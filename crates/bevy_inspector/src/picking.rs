@@ -22,7 +22,9 @@ use bevy_picking::{
 };
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_ui::{ComputedNode, ComputedUiTargetCamera, Display, Node, UiGlobalTransform};
-use bevy_ui_widgets::{DockChange, DockEdit, DockLeaf, DockPanelContent, DockTree, ValueChange};
+use bevy_ui_widgets::{
+    DialogResizeHandle, DockChange, DockEdit, DockLeaf, DockPanelContent, DockTree, ValueChange,
+};
 use bevy_window::{PrimaryWindow, Window};
 
 use crate::{
@@ -38,6 +40,7 @@ pub(crate) struct InspectorUiNodes<'w, 's> {
     pickables: Query<'w, 's, &'static Pickable>,
     children: Query<'w, 's, &'static Children>,
     parents: Query<'w, 's, &'static ChildOf>,
+    resize_handles: Query<'w, 's, (), With<DialogResizeHandle>>,
     nodes: Query<
         'w,
         's,
@@ -67,13 +70,21 @@ impl InspectorUiNodes<'_, '_> {
 
     fn blocks(&self, entity: Entity, location: &Location) -> bool {
         if self.pickables.get(entity) != Ok(&Pickable::IGNORE) {
-            return self.panel_under(entity, location);
+            return self.panel_under(entity, location) || self.handle_under(entity, location);
         }
         self.children.get(entity).is_ok_and(|children| {
             children
                 .iter()
                 .copied()
                 .any(|child| self.blocks(child, location))
+        })
+    }
+
+    fn handle_under(&self, panel: Entity, location: &Location) -> bool {
+        self.children.get(panel).is_ok_and(|children| {
+            children.iter().copied().any(|child| {
+                self.resize_handles.contains(child) && self.panel_under(child, location)
+            })
         })
     }
 
@@ -1038,6 +1049,92 @@ mod tests {
         assert!(under(102.0, 100.0));
         assert!(under(350.0, 100.0));
         assert!(under(160.0, 15.0));
+    }
+
+    #[test]
+    fn the_resize_handles_outside_a_floating_panel_block_the_app() {
+        use bevy_camera::CameraPlugin;
+        use bevy_math::UVec2;
+        use bevy_ui::{px, PositionType, UiPlugin, UiTargetCamera};
+        use bevy_ui_widgets::{Dialog, DialogPlugin, DialogResize};
+
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            bevy_time::TimePlugin,
+            AssetPlugin::default(),
+            bevy_transform::TransformPlugin,
+            CameraPlugin,
+            bevy_text::TextPlugin,
+            UiPlugin,
+            DialogPlugin,
+        ));
+        app.init_asset::<bevy_image::Image>()
+            .init_asset::<bevy_image::TextureAtlasLayout>()
+            .init_asset::<Mesh>()
+            .init_asset::<bevy_mesh::skinning::SkinnedMeshInverseBindposes>()
+            .init_resource::<HoverMap>()
+            .init_resource::<PointerState>()
+            .init_resource::<bevy_input_focus::InputFocus>()
+            .add_message::<PointerInput>()
+            .add_message::<PointerHits>();
+        let size = UVec2::new(400, 200);
+        let camera = app
+            .world_mut()
+            .spawn((Camera::default(), RenderTarget::None { size }))
+            .id();
+        let world = app.world_mut();
+        let root = world
+            .spawn((
+                InspectorUi,
+                Pickable::IGNORE,
+                UiTargetCamera(camera),
+                Node {
+                    width: px(size.x),
+                    height: px(size.y),
+                    ..Default::default()
+                },
+            ))
+            .id();
+        world.spawn((
+            Dialog,
+            DialogResize::default(),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(100),
+                top: px(50),
+                width: px(150),
+                height: px(100),
+                ..Default::default()
+            },
+            ChildOf(root),
+        ));
+        app.update();
+        app.update();
+
+        let mut under = |x: f32, y: f32| {
+            let location = Location {
+                target: NormalizedRenderTarget::None {
+                    width: size.x,
+                    height: size.y,
+                },
+                position: Vec2::new(x, y),
+            };
+            app.world_mut()
+                .run_system_once_with(
+                    |In(location): In<Location>, ui_nodes: InspectorUiNodes| {
+                        ui_nodes.under(&location)
+                    },
+                    location,
+                )
+                .unwrap()
+        };
+        assert!(under(200.0, 100.0));
+        assert!(under(252.0, 100.0));
+        assert!(under(97.0, 48.0));
+        assert!(under(200.0, 153.0));
+        assert!(!under(260.0, 100.0));
+        assert!(!under(200.0, 160.0));
     }
 
     #[test]
