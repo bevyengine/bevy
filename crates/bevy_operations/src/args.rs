@@ -23,8 +23,9 @@ use crate::operation::OperationParam;
 /// [`Default`] when it reflects `Default`.
 ///
 /// Cloning is cheap: values are shared, not copied. Two sets of arguments are equal when they
-/// have the same names in the same order and
-/// [`reflect_partial_eq`](PartialReflect::reflect_partial_eq) says each pair of values is equal.
+/// have the same names, in any order, and
+/// [`reflect_partial_eq`](PartialReflect::reflect_partial_eq) says the values under each name are
+/// equal.
 ///
 /// ```
 /// # use bevy_operations::args::OperationArgs;
@@ -171,9 +172,12 @@ impl OperationArgs {
 impl PartialEq for OperationArgs {
     fn eq(&self, other: &Self) -> bool {
         self.values.len() == other.values.len()
-            && self.values.iter().zip(&other.values).all(|(a, b)| {
-                a.0 == b.0
-                    && (Arc::ptr_eq(&a.1, &b.1) || (*a.1).reflect_partial_eq(&*b.1) == Some(true))
+            && self.values.iter().all(|(name, value)| {
+                other.values.iter().any(|(other_name, other_value)| {
+                    name == other_name
+                        && (Arc::ptr_eq(value, other_value)
+                            || (**value).reflect_partial_eq(&**other_value) == Some(true))
+                })
             })
     }
 }

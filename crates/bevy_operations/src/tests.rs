@@ -901,6 +901,15 @@ fn args_compare_by_reflected_value() {
 }
 
 #[test]
+fn args_with_the_same_values_in_another_order_are_equal() {
+    let args = OperationArgs::new().with("a", 1_i64).with("b", true);
+    assert_eq!(args, OperationArgs::new().with("b", true).with("a", 1_i64));
+    assert_ne!(args, OperationArgs::new().with("b", false).with("a", 1_i64));
+    assert_ne!(args, OperationArgs::new().with("b", true).with("c", 1_i64));
+    assert_ne!(args, OperationArgs::new().with("a", 1_i64));
+}
+
+#[test]
 fn run_if_condition_receives_the_arguments_of_the_run() {
     let mut app = test_app();
     app.insert_resource(Ceiling(5)).register_operation::<UpTo>();
