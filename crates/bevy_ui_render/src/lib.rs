@@ -1405,8 +1405,10 @@ const UI_CAMERA_SUBVIEW: u32 = 1;
 /// For example, if UI is being rendered to a 3D camera, this component lives on
 /// the 3D camera and contains the entity corresponding to the UI view.
 #[derive(Component)]
-/// Entity id of the temporary render entity with the corresponding extracted UI view.
-pub struct UiCameraView(pub Entity);
+pub struct UiCameraView(
+    /// Entity id of the temporary render entity with the corresponding extracted UI view.
+    pub Entity,
+);
 
 /// A render-world component that lives on the UI view and specifies the
 /// corresponding main render target view.

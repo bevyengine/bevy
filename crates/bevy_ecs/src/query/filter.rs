@@ -1,6 +1,6 @@
 use crate::{
     archetype::{Archetype, ArchetypeId},
-    change_detection::Tick,
+    change_detection::{SummaryTick, Tick},
     component::{Component, ComponentId, Components, StorageType},
     entity::{Entities, Entity},
     query::{FilteredAccess, FilteredAccessSet, StorageSwitch, WorldQuery},
@@ -91,13 +91,14 @@ pub unsafe trait QueryFilter: WorldQuery {
     /// If this is `true`, then [`QueryFilter::filter_fetch`] must always return true.
     const IS_ARCHETYPAL: bool;
 
-    /// Returns true if _any_ entity of the current table should be included in the query results.
-    /// If false, the table and all its entities will be skipped.
+    /// Returns true if _any_ entity of the current table or archetype may be included in the query results.
+    /// If false, the table or archetype and all its entities will be skipped.
     ///
-    /// The table is provided through an earlier call to either [`WorldQuery::set_table`].
+    /// The table or archetype is provided through an earlier call to either
+    /// [`WorldQuery::set_table`] or [`WorldQuery::set_archetype`].
     ///
-    /// Note that this is called after already restricting the matched [`Table`]s to the
-    /// ones that are compatible with the Filter's access.
+    /// Note that this is called after already restricting the matched tables or archetypes to the
+    /// ones that are compatible with the filter's access.
     ///
     /// Implementors of this method will generally either have a trivial `true` body or access the summary tick
     /// to short circuit checking the ticks on every entity.
@@ -839,7 +840,7 @@ pub struct AddedFetch<'w, T: Component> {
         // Can be `None` when the component has never been inserted
         Option<&'w ComponentSparseSet>,
     >,
-    summary_tick: Tick,
+    summary_tick: SummaryTick,
     last_run: Tick,
     this_run: Tick,
 }
@@ -886,9 +887,9 @@ unsafe impl<T: Component> WorldQuery for Added<T> {
                     unsafe { world.storages().sparse_sets.get(id) }
                 },
             ),
-            // This is a dummy valid chosen for safe behavior.
+            // This is a dummy value chosen for safe behavior.
             // In case this is never modified it will cause `filter_table` to return `true`, which is always correct.
-            summary_tick: last_run,
+            summary_tick: SummaryTick::conservative(this_run),
             last_run,
             this_run,
         }
@@ -984,7 +985,7 @@ unsafe impl<T: Component> QueryFilter for Added<T> {
         !T::HAS_SUMMARY_TICK
             || fetch
                 .summary_tick
-                .is_newer_than(fetch.last_run, fetch.this_run)
+                .may_have_changed(fetch.last_run, fetch.this_run)
     }
 
     #[inline(always)]
@@ -1101,7 +1102,7 @@ pub struct ChangedFetch<'w, T: Component> {
         // Can be `None` when the component has never been inserted
         Option<&'w ComponentSparseSet>,
     >,
-    summary_tick: Tick,
+    summary_tick: SummaryTick,
     last_run: Tick,
     this_run: Tick,
 }
@@ -1150,7 +1151,7 @@ unsafe impl<T: Component> WorldQuery for Changed<T> {
             ),
             // This is a dummy valid chosen for safe behavior.
             // In case this is never modified it will cause `filter_table` to return `true`, which is always correct.
-            summary_tick: last_run,
+            summary_tick: SummaryTick::conservative(this_run),
             last_run,
             this_run,
         }
@@ -1246,7 +1247,7 @@ unsafe impl<T: Component> QueryFilter for Changed<T> {
         !T::HAS_SUMMARY_TICK
             || fetch
                 .summary_tick
-                .is_newer_than(fetch.last_run, fetch.this_run)
+                .may_have_changed(fetch.last_run, fetch.this_run)
     }
 
     #[inline(always)]

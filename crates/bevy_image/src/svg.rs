@@ -17,7 +17,21 @@ const MAX_DIMENSION: u32 = 8192;
 
 /// A parsed SVG document. Use this if you want to control rasterization yourself.
 ///
-/// Load it by asking the asset server for an `Svg` instead of an [`Image`]:
+/// To load an `.svg` file as an `Svg` document instead of an `Image`,
+/// specify [`SvgDocumentLoader`] in a `.meta` file alongside
+/// the asset (for example, `icons.svg.meta`):
+///
+/// ```ron
+/// (
+///     meta_format_version: "1.0",
+///     asset: Load(
+///         loader: "bevy_image::svg::SvgDocumentLoader",
+///         settings: (),
+///     ),
+/// )
+/// ```
+///
+/// Then load it as an `Svg` from the asset server:
 ///
 /// ```no_run
 /// # use bevy_asset::{AssetServer, Handle};
@@ -26,8 +40,6 @@ const MAX_DIMENSION: u32 = 8192;
 /// let icons: Handle<Svg> = asset_server.load("icons.svg");
 /// # }
 /// ```
-///
-/// Rasterize it to an [`Image`] with [`Svg::to_image`].
 #[derive(Asset, TypePath, Clone)]
 pub struct Svg {
     // Keep private: do not expose `usvg` types in the public API.
@@ -516,6 +528,19 @@ impl Default for SvgImageLoaderSettings {
 }
 
 /// Loads `.svg` files as [`Svg`] documents.
+///
+/// To load an `.svg` file as an [`Svg`] document, specify this loader
+/// in a `.meta` file alongside the asset:
+///
+/// ```ron
+/// (
+///     meta_format_version: "1.0",
+///     asset: Load(
+///         loader: "bevy_image::svg::SvgDocumentLoader",
+///         settings: (),
+///     ),
+/// )
+/// ```
 #[derive(Clone, Debug, Default, TypePath)]
 pub struct SvgDocumentLoader;
 
@@ -540,7 +565,7 @@ impl AssetLoader for SvgDocumentLoader {
     }
 
     fn extensions(&self) -> &[&str] {
-        &["svg"]
+        &[]
     }
 }
 
