@@ -246,7 +246,7 @@ impl PipelineCache {
     /// Create a new pipeline cache associated with the given render device.
     pub fn new(device: RenderDevice, synchronous_pipeline_compilation: bool) -> Self {
         let mut global_shader_defs = Vec::new();
-        #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+        #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
         {
             global_shader_defs.push("NO_ARRAY_TEXTURES_SUPPORT".into());
             global_shader_defs.push("NO_CUBE_ARRAY_TEXTURES_SUPPORT".into());
@@ -1056,7 +1056,7 @@ fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
 }
 
 #[cfg(all(
-    not(target_arch = "wasm32"),
+    not(target_family = "wasm"),
     not(target_os = "macos"),
     feature = "multi_threaded"
 ))]
@@ -1075,7 +1075,7 @@ fn create_pipeline_task(
 }
 
 #[cfg(any(
-    target_arch = "wasm32",
+    target_family = "wasm",
     target_os = "macos",
     not(feature = "multi_threaded")
 ))]

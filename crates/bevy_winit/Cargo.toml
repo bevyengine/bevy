@@ -80,7 +80,7 @@ zbus = { version = "6.2", default-features = false, features = [
 [target.'cfg(target_os = "android")'.dependencies]
 bevy_android = { path = "../bevy_android", version = "0.20.0-dev", default-features = false }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = { version = "0.2" }
 web-sys = "0.3"
 js-sys = "0.3"
