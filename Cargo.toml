@@ -5224,6 +5224,17 @@ category = "3D Rendering"
 wasm = false
 
 [[example]]
+name = "fog_volume_surface_shadows"
+path = "examples/3d/fog_volume_surface_shadows.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.fog_volume_surface_shadows]
+name = "Fog volume surface shadows"
+description = "Demonstrates fog volumes dimming the light that reaches surfaces"
+category = "3D Rendering"
+wasm = false
+
+[[example]]
 name = "scrolling_fog"
 path = "examples/3d/scrolling_fog.rs"
 doc-scrape-examples = true

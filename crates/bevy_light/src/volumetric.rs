@@ -142,6 +142,20 @@ pub struct FogVolume {
     ///
     /// The default value is 1.0, which results in no adjustment.
     pub light_intensity: f32,
+
+    /// How much this fog volume dims the light that reaches surfaces through it.
+    ///
+    /// At 0.0, surfaces are lit as if there was no fog. At 1.0, the light of
+    /// directional, point and spot lights is attenuated by the fog between the
+    /// surface and the light, following Beer's law with this volume's
+    /// `density_factor`, `absorption` and `scattering`. Values in between
+    /// attenuate less.
+    ///
+    /// Fog volumes with a [`density_texture`](Self::density_texture) are not
+    /// taken into account.
+    ///
+    /// The default value is 0.0.
+    pub surface_shadows: f32,
 }
 
 impl Default for FogVolume {
@@ -156,6 +170,7 @@ impl Default for FogVolume {
             fog_color: Color::WHITE,
             light_tint: Color::WHITE,
             light_intensity: 1.0,
+            surface_shadows: 0.0,
         }
     }
 }

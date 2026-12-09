@@ -245,3 +245,8 @@ struct ClusteredDecal {
 struct ClusteredDecals {
     decals: array<ClusteredDecal>,
 }
+
+struct FogVolumeShadow {
+    local_from_world: mat4x4<f32>,
+    extinction: f32,
+}

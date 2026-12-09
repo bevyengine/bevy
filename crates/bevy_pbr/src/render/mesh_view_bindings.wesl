@@ -103,6 +103,11 @@ const VISIBILITY_RANGE_UNIFORM_BUFFER_SIZE: u32 = 64u;
 @if(DFG_LUT)
 @group(0) @binding(32) var dfg_lut: texture_2d<f32>;
 
+@if(FOG_VOLUME_SHADOWS) {
+@group(0) @binding(33) var<storage> fog_volume_shadows: array<types::FogVolumeShadow>;
+@group(0) @binding(34) var<storage> fog_volume_light_masks: array<u32>;
+}
+
 @if(ENVIRONMENT_MAP && MULTIPLE_LIGHT_PROBES_IN_ARRAY) {
 @group(1) @binding(0) var diffuse_environment_maps: binding_array<texture_cube<f32>, 8u>;
 @group(1) @binding(1) var specular_environment_maps: binding_array<texture_cube<f32>, 8u>;

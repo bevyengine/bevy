@@ -39,6 +39,7 @@ use bevy_render::{
 use core::fmt::Write;
 use core::num::NonZero;
 
+use crate::volumetric_fog::surface_shadows::FogVolumeShadows;
 use crate::{
     contact_shadows::{
         ContactShadowsBuffer, ContactShadowsUniform, ViewContactShadowsUniformOffset,
@@ -117,6 +118,7 @@ bitflags::bitflags! {
         const DISTANCE_FOG                     = 1 << 14;
         const AREA_LIGHT_LUTS                  = 1 << 15;
         const VIEW_TRANSMISSION_TEXTURE        = 1 << 16;
+        const FOG_VOLUME_SHADOWS               = 1 << 17;
     }
 }
 
@@ -199,6 +201,9 @@ impl From<MeshPipelineKey> for MeshPipelineViewLayoutKey {
         }
         if value.contains(MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE) {
             result |= MeshPipelineViewLayoutKey::VIEW_TRANSMISSION_TEXTURE;
+        }
+        if value.contains(MeshPipelineKey::FOG_VOLUME_SHADOWS) {
+            result |= MeshPipelineViewLayoutKey::FOG_VOLUME_SHADOWS;
         }
 
         result
@@ -489,6 +494,14 @@ fn layout_entries(
         ));
     }
 
+    // Fog volume shadows
+    if layout_key.contains(MeshPipelineViewLayoutKey::FOG_VOLUME_SHADOWS) {
+        entries = entries.extend_with_indices((
+            (33, storage_buffer_read_only_sized(false, None)),
+            (34, storage_buffer_read_only_sized(false, None)),
+        ));
+    }
+
     // Blue noise
     if layout_key.contains(MeshPipelineViewLayoutKey::STBN) {
         entries = entries.extend_with_indices(((
@@ -697,10 +710,11 @@ pub fn prepare_mesh_view_bind_groups(
     tonemapping_luts: Res<TonemappingLuts>,
     light_probes_buffer: Res<LightProbesBuffer>,
     visibility_ranges: Res<RenderVisibilityRanges>,
-    (ssr_buffer, contact_shadows_buffer, oit_buffers): (
+    (ssr_buffer, contact_shadows_buffer, oit_buffers, fog_volume_shadows): (
         Res<ScreenSpaceReflectionsBuffer>,
         Res<ContactShadowsBuffer>,
         Res<OitBuffers>,
+        Option<Res<FogVolumeShadows>>,
     ),
     (decals_buffer, render_decals, blue_noise, area_light_luts, dfg_lut): (
         Res<DecalsBuffer>,
@@ -849,6 +863,15 @@ pub fn prepare_mesh_view_bind_groups(
                     (28, &atmosphere_textures.transmittance_lut.default_view),
                     (29, atmosphere_buffer_binding),
                 ));
+            }
+
+            if let Some((volumes_binding, light_masks_binding)) = fog_volume_shadows
+                .as_ref()
+                .and_then(|fog_volume_shadows| fog_volume_shadows.bindings())
+            {
+                layout_key |= MeshPipelineViewLayoutKey::FOG_VOLUME_SHADOWS;
+                entries =
+                    entries.extend_with_indices(((33, volumes_binding), (34, light_masks_binding)));
             }
 
             if cfg!(feature = "bluenoise_texture") {

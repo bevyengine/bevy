@@ -42,6 +42,61 @@ import bevy_render::maths::{PI, orthonormalize, pow5, quat_rotate};
 const LAYER_BASE: u32 = 0;
 const LAYER_CLEARCOAT: u32 = 1;
 
+// Fog volumes with `surface_shadows`: the fog between a surface and a light, as
+// an optical depth (metres of the segment inside each volume times its
+// extinction), dims the light by `exp(-optical_depth)`.
+@if(FOG_VOLUME_SHADOWS)
+fn fog_volume_optical_depth(
+    volume_index: u32,
+    P: vec3<f32>,
+    L: vec3<f32>,
+    distance_to_light: f32,
+) -> f32 {
+    let volume = &view_bindings::fog_volume_shadows[volume_index];
+    let origin = ((*volume).local_from_world * vec4(P, 1.0)).xyz;
+    let direction = ((*volume).local_from_world * vec4(L, 0.0)).xyz;
+
+    let inverse_direction = 1.0 / select(direction, vec3(1.0e-12), abs(direction) < vec3(1.0e-12));
+    let t0 = (vec3(-0.5) - origin) * inverse_direction;
+    let t1 = (vec3(0.5) - origin) * inverse_direction;
+    let t_min = min(t0, t1);
+    let t_max = max(t0, t1);
+    let t_enter = max(max(t_min.x, t_min.y), max(t_min.z, 0.0));
+    let t_exit = min(min(t_max.x, t_max.y), min(t_max.z, distance_to_light));
+
+    return max(t_exit - t_enter, 0.0) * (*volume).extinction;
+}
+
+@if(FOG_VOLUME_SHADOWS)
+fn directional_light_fog_transmittance(P: vec3<f32>, L: vec3<f32>) -> f32 {
+    let volume_count = arrayLength(&view_bindings::fog_volume_shadows);
+    var optical_depth = 0.0;
+    for (var volume_index = 0u; volume_index < volume_count; volume_index += 1u) {
+        optical_depth += fog_volume_optical_depth(volume_index, P, L, 1.0e30);
+    }
+    return exp(-optical_depth);
+}
+
+@if(FOG_VOLUME_SHADOWS)
+fn clustered_light_fog_transmittance(
+    light_id: u32,
+    P: vec3<f32>,
+    L: vec3<f32>,
+    distance_to_light: f32,
+) -> f32 {
+    let words_per_light = (arrayLength(&view_bindings::fog_volume_shadows) + 31u) / 32u;
+    var optical_depth = 0.0;
+    for (var word = 0u; word < words_per_light; word += 1u) {
+        var mask = view_bindings::fog_volume_light_masks[light_id * words_per_light + word];
+        while (mask != 0u) {
+            let volume_index = word * 32u + countTrailingZeros(mask);
+            mask &= mask - 1u;
+            optical_depth += fog_volume_optical_depth(volume_index, P, L, distance_to_light);
+        }
+    }
+    return exp(-optical_depth);
+}
+
 /// Input to a lighting function for a single layer (either the base layer or the
 /// clearcoat layer).
 struct LayerLightingInput {
@@ -787,8 +842,13 @@ fn point_light(
         ).r;
     }
 
-    return color_times_NdotL * (*light).color_inverse_square_range.rgb *
+    var contribution = color_times_NdotL * (*light).color_inverse_square_range.rgb *
         rangeAttenuation * texture_sample;
+
+@if(FOG_VOLUME_SHADOWS)
+    contribution *= clustered_light_fog_transmittance(light_id, P, L, distance);
+
+    return contribution;
 }
 
 fn spot_light(
@@ -932,6 +992,9 @@ color *= (*light).color.rgb * texture_sample;
         L,
         (*light).sun_disk_angular_size,
     );
+
+@if(FOG_VOLUME_SHADOWS)
+    color *= directional_light_fog_transmittance((*input).P, L);
 
     return color;
 }

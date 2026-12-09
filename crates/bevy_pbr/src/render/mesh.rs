@@ -1,4 +1,5 @@
 use crate::contact_shadows::ContactShadows;
+use crate::volumetric_fog::surface_shadows::FogVolumeShadows;
 use crate::{resources::prepare_atmosphere_buffers, skin::skin_uniforms_from_world};
 use alloc::sync::Arc;
 use bevy_asset::uuid::Uuid;
@@ -393,8 +394,10 @@ pub fn check_views_need_specialization(
         ),
     )>,
     mut seen_views: Local<HashSet<RetainedViewEntity>>,
+    fog_volume_shadows: Option<Res<FogVolumeShadows>>,
 ) {
     seen_views.clear();
+    let has_fog_volume_shadows = fog_volume_shadows.is_some_and(|shadows| shadows.enabled());
 
     for (
         view,
@@ -459,6 +462,10 @@ pub fn check_views_need_specialization(
 
         if has_contact_shadows {
             view_key |= MeshPipelineKey::CONTACT_SHADOWS;
+        }
+
+        if has_fog_volume_shadows {
+            view_key |= MeshPipelineKey::FOG_VOLUME_SHADOWS;
         }
 
         if view.invert_culling {
@@ -3133,7 +3140,8 @@ bitflags::bitflags! {
         const INVERT_CULLING                    = 1 << 22;
         const PREPASS_READS_MATERIAL            = 1 << 23;
         const CONTACT_SHADOWS                   = 1 << 24;
-        const LAST_FLAG                         = Self::CONTACT_SHADOWS.bits();
+        const FOG_VOLUME_SHADOWS                = 1 << 25;
+        const LAST_FLAG                         = Self::FOG_VOLUME_SHADOWS.bits();
 
         const ALL_PREPASS_BITS                  = Self::DEPTH_PREPASS.bits()
                                                 | Self::NORMAL_PREPASS.bits()
@@ -3733,6 +3741,10 @@ impl SpecializedMeshPipeline for MeshPipeline {
 
         if key.contains(MeshPipelineKey::ATMOSPHERE) {
             shader_defs.push("ATMOSPHERE".into());
+        }
+
+        if key.contains(MeshPipelineKey::FOG_VOLUME_SHADOWS) {
+            shader_defs.push("FOG_VOLUME_SHADOWS".into());
         }
 
         if self.binding_arrays_are_usable {
