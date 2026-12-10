@@ -649,7 +649,7 @@ mod tests {
     }
 
     fn shown_while_hovering(app: &mut App, hits: &[(Entity, f32, f32)]) -> Option<Entity> {
-        for _ in 0..10 {
+        for _ in 0..past_the_warmup() {
             hover_hits(app, hits);
             app.update();
         }
@@ -801,6 +801,27 @@ mod tests {
         panic!("tooltip never shown");
     }
 
+    fn frames_covering(duration: Duration) -> usize {
+        duration.as_nanos().div_ceil(FRAME.as_nanos()) as usize
+    }
+
+    /// Frames from the first one with the entity hovered or focused until its tooltip shows.
+    fn frames_to_show(warmup: Duration) -> usize {
+        frames_covering(warmup) + 1
+    }
+
+    fn hover_frames() -> usize {
+        frames_to_show(TooltipDelays::default().hover_warmup)
+    }
+
+    fn focus_frames() -> usize {
+        frames_to_show(TooltipDelays::default().focus_warmup)
+    }
+
+    fn past_the_warmup() -> usize {
+        2 * hover_frames().max(focus_frames())
+    }
+
     #[test]
     fn runs_without_input_or_picking_plugins() {
         let mut app = App::new();
@@ -815,11 +836,11 @@ mod tests {
         let plain = app.world_mut().spawn(ComputedNode::default()).id();
         hover(&mut app, Some(plain));
         press(&mut app);
-        update(&mut app, 10);
+        update(&mut app, past_the_warmup());
         app.world_mut()
             .entity_mut(plain)
             .insert(Tooltip::new("Save"));
-        assert_eq!(frames_until_shown(&mut app), 6);
+        assert_eq!(frames_until_shown(&mut app), hover_frames());
     }
 
     #[test]
@@ -827,7 +848,7 @@ mod tests {
         let mut app = app();
         let owner = spawn_owner(&mut app, "Save");
         hover(&mut app, Some(owner));
-        update(&mut app, 5);
+        update(&mut app, hover_frames() - 1);
         assert_eq!(shown(&app), None);
         update(&mut app, 1);
         assert_eq!(shown(&app), Some(owner));
@@ -839,31 +860,32 @@ mod tests {
         let mut app = app();
         let owner = spawn_owner(&mut app, "Save");
         hover(&mut app, Some(owner));
-        update(&mut app, 4);
+        update(&mut app, hover_frames() - 2);
         pointer(
             &mut app,
             PointerAction::Move {
                 delta: Vec2::new(1.0, 0.0),
             },
         );
-        assert_eq!(frames_until_shown(&mut app), 6);
+        assert_eq!(frames_until_shown(&mut app), hover_frames());
     }
 
     #[test]
     fn per_tooltip_warmup_overrides_the_default() {
         let mut app = app();
+        let warmup = TooltipDelays::default().hover_warmup / 2;
         let owner = app
             .world_mut()
             .spawn((
                 Tooltip {
-                    warmup: Some(Duration::from_millis(200)),
+                    warmup: Some(warmup),
                     ..Tooltip::new("Save")
                 },
                 ComputedNode::default(),
             ))
             .id();
         hover(&mut app, Some(owner));
-        assert_eq!(frames_until_shown(&mut app), 3);
+        assert_eq!(frames_until_shown(&mut app), frames_to_show(warmup));
     }
 
     fn uneven_delays() -> TooltipDelays {
@@ -880,7 +902,10 @@ mod tests {
         app.insert_resource(uneven_delays());
         let owner = spawn_owner(&mut app, "Save");
         hover(&mut app, Some(owner));
-        assert_eq!(frames_until_shown(&mut app), 3);
+        assert_eq!(
+            frames_until_shown(&mut app),
+            frames_to_show(uneven_delays().hover_warmup)
+        );
     }
 
     #[test]
@@ -889,7 +914,10 @@ mod tests {
         app.insert_resource(uneven_delays());
         let owner = spawn_owner(&mut app, "Save");
         focus(&mut app, Some(owner));
-        assert_eq!(frames_until_shown(&mut app), 9);
+        assert_eq!(
+            frames_until_shown(&mut app),
+            frames_to_show(uneven_delays().focus_warmup)
+        );
     }
 
     #[test]
@@ -925,23 +953,24 @@ mod tests {
     #[test]
     fn cooldown_skips_the_warmup_only_shortly_after_a_hide() {
         let mut app = app();
+        let cooldown = TooltipDelays::default().cooldown;
         let first = spawn_owner(&mut app, "Cut");
         let second = spawn_owner(&mut app, "Copy");
         hover(&mut app, Some(first));
         frames_until_shown(&mut app);
 
         hover(&mut app, None);
-        update(&mut app, 3);
+        update(&mut app, frames_covering(cooldown));
         hover(&mut app, Some(second));
         update(&mut app, 1);
         assert_eq!(shown(&app), Some(second));
 
         hover(&mut app, None);
-        update(&mut app, 5);
+        update(&mut app, frames_covering(cooldown) + 1);
         hover(&mut app, Some(first));
         update(&mut app, 1);
         assert_eq!(shown(&app), None);
-        assert_eq!(frames_until_shown(&mut app), 5);
+        assert_eq!(frames_until_shown(&mut app), hover_frames() - 1);
     }
 
     #[test]
@@ -951,7 +980,7 @@ mod tests {
         let focused = spawn_owner(&mut app, "Copy");
         hover(&mut app, Some(hovered));
         focus(&mut app, Some(focused));
-        update(&mut app, 10);
+        update(&mut app, past_the_warmup());
         assert_eq!(log(&app), vec![("show", hovered)]);
     }
 
@@ -995,9 +1024,9 @@ mod tests {
     #[test]
     fn pointer_leaving_the_window_cancels_the_warmup_and_hides() {
         let (mut app, window, owner) = window_app();
-        update(&mut app, 3);
+        update(&mut app, hover_frames() / 2);
         window_mut(&mut app, window).set_cursor_position(None);
-        update(&mut app, 10);
+        update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
 
         window_mut(&mut app, window).set_cursor_position(Some(Vec2::new(40.0, 30.0)));
@@ -1011,9 +1040,9 @@ mod tests {
     #[test]
     fn window_losing_focus_cancels_the_warmup_and_hides() {
         let (mut app, window, owner) = window_app();
-        update(&mut app, 3);
+        update(&mut app, hover_frames() / 2);
         window_mut(&mut app, window).focused = false;
-        update(&mut app, 10);
+        update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
 
         window_mut(&mut app, window).focused = true;
@@ -1045,7 +1074,7 @@ mod tests {
         focus(&mut app, Some(owner));
         frames_until_shown(&mut app);
         app.world_mut().entity_mut(focused).despawn();
-        update(&mut app, 10);
+        update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
     }
 
@@ -1059,7 +1088,7 @@ mod tests {
             dismiss(&mut app);
             update(&mut app, 1);
             assert_eq!(shown(&app), None);
-            update(&mut app, 10);
+            update(&mut app, past_the_warmup());
             assert_eq!(shown(&app), None);
 
             hover(&mut app, None);
@@ -1075,15 +1104,15 @@ mod tests {
             let mut app = app();
             let owner = spawn_owner(&mut app, "Save");
             hover(&mut app, Some(owner));
-            update(&mut app, 3);
+            update(&mut app, hover_frames() / 2);
             dismiss(&mut app);
-            update(&mut app, 20);
+            update(&mut app, past_the_warmup());
             assert_eq!(shown(&app), None);
 
             hover(&mut app, None);
             update(&mut app, 1);
             hover(&mut app, Some(owner));
-            assert_eq!(frames_until_shown(&mut app), 6);
+            assert_eq!(frames_until_shown(&mut app), hover_frames());
             assert_eq!(log(&app), vec![("show", owner)]);
         }
     }
@@ -1104,7 +1133,7 @@ mod tests {
         hold_button(&mut app, mouse, true);
         update(&mut app, 1);
         hold_button(&mut app, mouse, false);
-        update(&mut app, 20);
+        update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
     }
 
@@ -1123,16 +1152,16 @@ mod tests {
         update(&mut app, 1);
         assert_eq!(shown(&app), None);
         hover(&mut app, Some(second));
-        update(&mut app, 10);
+        update(&mut app, past_the_warmup());
         hover(&mut app, Some(third));
-        update(&mut app, 10);
+        update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
         assert_eq!(log(&app), vec![("show", first), ("hide", first)]);
 
         hold_button(&mut app, mouse, false);
         update(&mut app, 1);
         assert_eq!(shown(&app), None);
-        assert_eq!(frames_until_shown(&mut app), 5);
+        assert_eq!(frames_until_shown(&mut app), hover_frames() - 1);
         assert_eq!(shown(&app), Some(third));
     }
 
@@ -1143,10 +1172,10 @@ mod tests {
         hold_button(&mut app, mouse, true);
         let owner = spawn_owner(&mut app, "Save");
         focus(&mut app, Some(owner));
-        update(&mut app, 20);
+        update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
         hold_button(&mut app, mouse, false);
-        assert_eq!(frames_until_shown(&mut app), 6);
+        assert_eq!(frames_until_shown(&mut app), focus_frames());
     }
 
     #[test]
@@ -1184,7 +1213,7 @@ mod tests {
             .insert(InteractionDisabled);
         update(&mut app, 1);
         assert_eq!(shown(&app), None);
-        update(&mut app, 10);
+        update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
     }
 
@@ -1196,7 +1225,7 @@ mod tests {
             .spawn((owner("Needs a selection"), InteractionDisabled))
             .id();
         hover(&mut app, Some(owner));
-        assert_eq!(frames_until_shown(&mut app), 6);
+        assert_eq!(frames_until_shown(&mut app), hover_frames());
         assert_eq!(shown(&app), Some(owner));
     }
 
@@ -1226,7 +1255,7 @@ mod tests {
             ))
             .id();
         focus(&mut app, Some(owner));
-        update(&mut app, 10);
+        update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
 
         hover(&mut app, Some(owner));
@@ -1241,11 +1270,11 @@ mod tests {
         app.world_mut()
             .resource_mut::<InputFocus>()
             .set(owner, FocusCause::Navigated);
-        update(&mut app, 10);
+        update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
 
         focus(&mut app, Some(owner));
-        assert_eq!(frames_until_shown(&mut app), 6);
+        assert_eq!(frames_until_shown(&mut app), focus_frames());
 
         focus(&mut app, None);
         update(&mut app, 1);
@@ -1263,7 +1292,7 @@ mod tests {
         let mut app = app();
         let owner = app.world_mut().spawn(Tooltip::new("Mesh")).id();
         focus(&mut app, Some(owner));
-        update(&mut app, 20);
+        update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
     }
 
@@ -1318,7 +1347,7 @@ mod tests {
         spawn_mouse(&mut app, location(no_target(), Vec2::new(40.0, 30.0)));
         let owner = app.world_mut().spawn(Tooltip::new("Mesh")).id();
         hover(&mut app, Some(owner));
-        update(&mut app, 20);
+        update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
     }
 
@@ -1372,7 +1401,7 @@ mod tests {
         spawn_mouse(&mut app, location(no_target(), Vec2::new(40.0, 30.0)));
         let owner = app.world_mut().spawn(Tooltip::new("Mesh")).id();
         hover(&mut app, Some(owner));
-        update(&mut app, 20);
+        update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
 
         let active = spawn_camera(&mut app, no_render_target(), 1.0, None);
