@@ -132,20 +132,36 @@ pub struct HideTooltip {
     pub entity: Entity,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Clone, Debug, PartialEq)]
 struct ShownTooltip {
     owner: Entity,
+    /// Whether the owner was [`InteractionDisabled`] when its tooltip showed.
     disabled: bool,
 }
 
 /// Tracks which tooltip is shown and which one is waiting for its warmup.
-#[derive(Resource, Default, Debug)]
+///
+/// [`TooltipPlugin`] adds this resource and updates it every frame in [`PreUpdate`], after
+/// picking and input focus. Read [`TooltipState::shown`] to find the shown tooltip. To react when
+/// one shows or hides, observe [`ShowTooltip`] and [`HideTooltip`] instead.
+#[derive(Resource, Default, Debug, Reflect)]
+#[reflect(Resource, Default, Debug)]
 pub struct TooltipState {
+    /// The tooltip that is shown, if any.
     shown: Option<ShownTooltip>,
+    /// The entity whose tooltip would show next: the hovered tooltip owner, or the focused one
+    /// when nothing is hovered.
     candidate: Option<Entity>,
+    /// When `candidate` was last set or its warmup last restarted, in [`Real`] time.
     candidate_since: Duration,
+    /// Set by a press, scroll or Escape. Keeps the candidate's tooltip hidden until the candidate
+    /// changes.
     dismissed: bool,
+    /// When a tooltip last hid because the pointer or focus moved away or its entity was
+    /// despawned, in [`Real`] time. The cooldown in [`TooltipDelays`] counts from here.
     last_hidden: Option<Duration>,
+    /// Whether a mouse button was held during the last update.
     pressed: bool,
 }
 
