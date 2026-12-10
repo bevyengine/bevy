@@ -1,4 +1,4 @@
-//! Tooltips shown when the mouse pointer rests on an entity or keyboard focus reaches it.
+//! Tooltips that show when the mouse pointer rests on an entity or input focus moves to it.
 
 use core::{cmp::Reverse, time::Duration};
 
@@ -42,16 +42,37 @@ use crate::{
     ImeSystems,
 };
 
-/// Gives an entity a tooltip, which shows once the mouse pointer or visible keyboard focus stays on
-/// the entity for the warmup in [`TooltipDelays`]. The styling layer follows [`ShowTooltip`] and
-/// [`HideTooltip`].
+/// Adds a tooltip to an entity. The tooltip shows when the player rests the mouse pointer on the
+/// entity, or moves input focus to it with a keyboard or gamepad.
 ///
-/// The nearest ancestor with a tooltip wins and one shows at a time. Nothing shows while a pointer
-/// button is held, and keyboard focus only shows tooltips of UI nodes. A tooltip hides when the
-/// pointer or focus leaves, the window loses the pointer or focus, and when the entity is
-/// despawned. A press, scroll or Escape hides it until the pointer or focus moves to another
-/// entity. Disabled entities show tooltips, but a shown one hides when its entity becomes
-/// [`InteractionDisabled`].
+/// This component decides when the tooltip shows and hides, but does not draw anything.
+/// [`TooltipPlugin`] triggers [`ShowTooltip`] on the entity when the tooltip should appear and
+/// [`HideTooltip`] when it should go away. A widget library, or your own observers of those
+/// events, spawn and despawn the popup. [`TooltipDelays`] sets how long the player waits before a
+/// tooltip shows.
+///
+/// ```
+/// use bevy_ecs::system::Commands;
+/// use bevy_ui_widgets::{Button, Tooltip};
+///
+/// fn spawn_save_button(mut commands: Commands) {
+///     commands.spawn((Button, Tooltip::new("Save the scene")));
+/// }
+/// ```
+///
+/// Hovering a child of the entity shows the entity's tooltip, unless the child has a tooltip of
+/// its own. Only one tooltip shows at a time, and the mouse pointer wins over input focus.
+/// Holding a mouse button keeps tooltips hidden, so dragging a slider across other controls shows
+/// nothing. A click, a scroll or Escape hides the tooltip until the pointer or focus moves to
+/// another entity. The tooltip also hides when the pointer or focus moves away, when the window
+/// loses the pointer or focus, and when the entity is despawned.
+///
+/// Entities with [`InteractionDisabled`] still show their tooltips, which is a good place to say
+/// why they are disabled. A tooltip that is already shown hides when its entity becomes disabled.
+///
+/// Input focus only shows tooltips of UI nodes, and only while [`InputFocusVisible`] is `true`.
+/// Many games keep tooltips hidden in gamepad menus until the player presses a button to show
+/// them. [`ShowTooltip`] explains how to build that.
 #[derive(Component, Clone, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Clone, Debug, PartialEq)]
 pub struct Tooltip {
@@ -63,7 +84,13 @@ pub struct Tooltip {
     /// Overrides both [`TooltipDelays::hover_warmup`] and [`TooltipDelays::focus_warmup`] for
     /// this tooltip.
     pub warmup: Option<Duration>,
-    /// Whether visible keyboard focus shows the tooltip, as well as the mouse pointer.
+    /// Whether the tooltip also shows when the entity has input focus, which is how keyboard and
+    /// gamepad players reach it. The mouse pointer shows the tooltip either way.
+    ///
+    /// This is `true` by default, so menus navigated with a gamepad show tooltips without extra
+    /// setup. With a mouse and keyboard, tooltips that pop up while the player tabs through a form
+    /// tend to get in the way, so you will likely want this `false` while the player uses a mouse
+    /// and keyboard, and `true` while they use a gamepad.
     pub show_on_focus: bool,
 }
 
@@ -74,7 +101,8 @@ impl Default for Tooltip {
 }
 
 impl Tooltip {
-    /// A tooltip showing `text` above the entity.
+    /// A tooltip showing `text` above the entity. It shows on hover and on input focus, after
+    /// the warmups in [`TooltipDelays`].
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -85,7 +113,10 @@ impl Tooltip {
     }
 }
 
-/// Delays that control when tooltips show.
+/// How long tooltips wait before they show.
+///
+/// [`TooltipPlugin`] adds this resource with the default delays. Change it to tune every tooltip
+/// in the app, or set [`Tooltip::warmup`] to change one tooltip.
 #[derive(Resource, Clone, Debug, PartialEq, Reflect)]
 #[reflect(Resource, Default, Clone, Debug, PartialEq)]
 pub struct TooltipDelays {
@@ -108,23 +139,67 @@ impl Default for TooltipDelays {
     }
 }
 
-/// Sent to an entity with a [`Tooltip`] when its tooltip should be shown. Changes to the
-/// [`Tooltip`] while it is shown are left to the styling layer to follow.
+/// Triggered on an entity with a [`Tooltip`] when its tooltip should show. Observe it to spawn the
+/// popup, and observe [`HideTooltip`] to despawn it. Changing the [`Tooltip`] while it is shown
+/// does not trigger this again, so the popup has to follow those changes itself.
+///
+/// You can also trigger this event yourself. Many games keep tooltips hidden in gamepad menus
+/// until the player presses a button to show the tooltip of the focused control. To do that, set
+/// [`Tooltip::show_on_focus`] to `false`, trigger [`ShowTooltip`] on the focused entity when the
+/// button is pressed, and trigger [`HideTooltip`] when it is pressed again or focus moves on.
+/// [`TooltipPlugin`] does not keep track of tooltips shown this way, so it will not hide them for
+/// you.
+///
+/// ```
+/// use bevy_ecs::prelude::*;
+/// use bevy_input::gamepad::{Gamepad, GamepadButton};
+/// use bevy_input_focus::InputFocus;
+/// use bevy_ui::ComputedUiTargetCamera;
+/// use bevy_ui_widgets::{popover::PopoverAnchor, HideTooltip, ShowTooltip};
+///
+/// fn toggle_focused_tooltip(
+///     gamepads: Query<&Gamepad>,
+///     focus: Res<InputFocus>,
+///     target_cameras: Query<&ComputedUiTargetCamera>,
+///     mut shown: Local<Option<Entity>>,
+///     mut commands: Commands,
+/// ) {
+///     if !gamepads
+///         .iter()
+///         .any(|gamepad| gamepad.just_pressed(GamepadButton::North))
+///     {
+///         return;
+///     }
+///     if let Some(entity) = shown.take() {
+///         commands.trigger(HideTooltip { entity });
+///     } else if let Some(entity) = focus.get() {
+///         commands.trigger(ShowTooltip {
+///             entity,
+///             anchor: PopoverAnchor::Entity(entity),
+///             camera: target_cameras
+///                 .get(entity)
+///                 .ok()
+///                 .and_then(ComputedUiTargetCamera::get),
+///         });
+///         *shown = Some(entity);
+///     }
+/// }
+/// ```
 #[derive(EntityEvent, Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Event)]
 pub struct ShowTooltip {
     /// The entity with the [`Tooltip`].
     pub entity: Entity,
-    /// The anchor for the tooltip: the entity itself when it is a UI node, otherwise the
-    /// pointer position in the UI space of [`camera`](Self::camera).
+    /// Where to place the tooltip. This is the entity itself when it is a UI node, and otherwise
+    /// the pointer position in the UI space of [`camera`](Self::camera).
     pub anchor: PopoverAnchor,
-    /// The camera whose UI the tooltip belongs to: the entity's target camera when it is a UI
-    /// node, otherwise the camera under the pointer.
+    /// The camera whose UI the tooltip belongs to. This is the entity's target camera when it is
+    /// a UI node, and otherwise the camera under the pointer.
     pub camera: Option<Entity>,
 }
 
-/// Sent to an entity with a [`Tooltip`] when its tooltip should be hidden. The entity may have
-/// been despawned.
+/// Triggered on an entity with a [`Tooltip`] when its tooltip should hide. Observe it to despawn
+/// the popup. The entity may already have been despawned.
 #[derive(EntityEvent, Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Event)]
 pub struct HideTooltip {
@@ -475,7 +550,7 @@ fn tooltip_shown(state: Res<TooltipState>) -> bool {
     state.shown.is_some()
 }
 
-/// Plugin that shows and hides [`Tooltip`]s. Its system only runs while a [`Tooltip`] exists.
+/// Plugin that shows and hides [`Tooltip`]s.
 pub struct TooltipPlugin;
 
 impl Plugin for TooltipPlugin {
