@@ -17,7 +17,7 @@ It focuses its first item when it opens.
 From there it behaves like any other popup menu, including submenus.
 It closes when an item is activated, on Escape, when focus leaves it, when its owner is despawned or when its window loses focus, and the popup is despawned.
 Unless focus has already moved elsewhere, closing gives focus back to the entity that had it once the menu was requested, which is the right-clicked entity when it can take focus.
-Only one context menu is open at a time.
+Only one context menu is open at a time, and its owner holds it in `OpenContextMenu`.
 
 ```rust
 commands.spawn((Node::default(), HasContextMenu)).observe(

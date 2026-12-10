@@ -89,26 +89,38 @@ pub struct ContextMenuRequest {
     pub hit: Option<HitData>,
 }
 
-/// The [`MenuPopup`] of an open context menu.
+/// The [`MenuPopup`] of an open context menu, related to its owner, which holds it in
+/// [`OpenContextMenu`].
 ///
 /// Spawning one despawns any other context menu, and the menu closing despawns it. It starts in
 /// [`MenuFocusState::Opening`] with [`NavAction::First`] unless another state is given.
 #[derive(Component, Debug, Clone, Reflect)]
-#[require(MenuPopup, MenuFocusState::Opening(NavAction::First))]
+#[require(MenuPopup, MenuFocusState::Opening(NavAction::First), FocusToRestore)]
+#[relationship(relationship_target = OpenContextMenu)]
 #[reflect(Component, Clone)]
 pub struct ContextMenu {
     /// The entity whose menu this is.
+    #[entities]
     pub owner: Entity,
-    previous_focus: Option<Entity>,
+}
+
+/// The open [`ContextMenu`] of an entity. Despawning the entity despawns its menu.
+#[derive(Component, Debug, Reflect)]
+#[relationship_target(relationship = ContextMenu, linked_spawn)]
+#[reflect(Component)]
+pub struct OpenContextMenu(Entity);
+
+impl OpenContextMenu {
+    /// The [`ContextMenu`] popup.
+    pub fn menu(&self) -> Entity {
+        self.0
+    }
 }
 
 impl ContextMenu {
     /// A context menu for `owner`.
     pub fn new(owner: Entity) -> Self {
-        Self {
-            owner,
-            previous_focus: None,
-        }
+        Self { owner }
     }
 
     /// Placements that open the popup below and to the right of its anchor point, flipping to the
@@ -130,6 +142,9 @@ impl ContextMenu {
         }
     }
 }
+
+#[derive(Component, Debug, Default)]
+struct FocusToRestore(Option<Entity>);
 
 #[derive(Resource, Debug, Default)]
 struct FocusBeforePress(Option<Entity>);
@@ -160,7 +175,7 @@ fn inside(entity: Entity, ancestor: Entity, q_parent: &Query<&ChildOf>) -> bool 
 
 fn context_menu_on_add(
     add: On<Add<ContextMenu>>,
-    mut q_menus: Query<(Entity, &mut ContextMenu)>,
+    mut q_menus: Query<(Entity, &mut FocusToRestore), With<ContextMenu>>,
     q_parent: Query<&ChildOf>,
     focus: Option<Res<InputFocus>>,
     mut before_press: ResMut<FocusBeforePress>,
@@ -170,14 +185,14 @@ fn context_menu_on_add(
         .as_ref()
         .and_then(|focus| focus.get())
         .or(before_press.0.take());
-    for (menu, context_menu) in &q_menus {
+    for (menu, restore) in &q_menus {
         if menu != add.entity && previous.is_some_and(|entity| inside(entity, menu, &q_parent)) {
-            previous = context_menu.previous_focus;
+            previous = restore.0;
         }
     }
-    for (menu, mut context_menu) in &mut q_menus {
+    for (menu, mut restore) in &mut q_menus {
         if menu == add.entity {
-            context_menu.previous_focus = previous;
+            restore.0 = previous;
         } else {
             commands.entity(menu).try_despawn();
         }
@@ -186,7 +201,7 @@ fn context_menu_on_add(
 
 fn context_menu_on_remove(
     remove: On<Remove<ContextMenu>>,
-    q_menus: Query<&ContextMenu>,
+    q_menus: Query<&FocusToRestore, With<ContextMenu>>,
     q_parent: Query<&ChildOf>,
     q_entities: Query<()>,
     focus: Option<ResMut<InputFocus>>,
@@ -202,11 +217,8 @@ fn context_menu_on_remove(
     }
 }
 
-fn restore_focus(menu: &ContextMenu, q_entities: &Query<()>, focus: &mut InputFocus) {
-    match menu
-        .previous_focus
-        .filter(|entity| q_entities.contains(*entity))
-    {
+fn restore_focus(restore: &FocusToRestore, q_entities: &Query<()>, focus: &mut InputFocus) {
+    match restore.0.filter(|entity| q_entities.contains(*entity)) {
         Some(entity) => focus.set(entity, FocusCause::Navigated),
         None => focus.clear(),
     }
@@ -214,7 +226,7 @@ fn restore_focus(menu: &ContextMenu, q_entities: &Query<()>, focus: &mut InputFo
 
 fn context_menu_on_menu_event(
     mut ev: On<MenuEvent>,
-    q_menus: Query<&ContextMenu>,
+    q_menus: Query<&FocusToRestore, With<ContextMenu>>,
     q_entities: Query<()>,
     focus: Option<ResMut<InputFocus>>,
     mut commands: Commands,
@@ -273,10 +285,9 @@ fn context_menu_on_secondary_click(
 }
 
 fn close_context_menus(
-    q_menus: Query<(Entity, &ContextMenu, Option<&ComputedUiTargetCamera>)>,
+    q_menus: Query<(Entity, Option<&ComputedUiTargetCamera>), With<ContextMenu>>,
     q_targets: Query<&RenderTarget>,
     primary_window: Query<Entity, With<PrimaryWindow>>,
-    q_entities: Query<()>,
     mut focused: MessageReader<WindowFocused>,
     mut commands: Commands,
 ) {
@@ -285,8 +296,11 @@ fn close_context_menus(
         .filter(|focused| !focused.focused)
         .map(|focused| focused.window)
         .collect();
+    if lost_focus.is_empty() {
+        return;
+    }
     let primary_window = primary_window.single().ok();
-    for (menu, context_menu, camera) in &q_menus {
+    for (menu, camera) in &q_menus {
         let window =
             camera
                 .and_then(ComputedUiTargetCamera::get)
@@ -294,9 +308,7 @@ fn close_context_menus(
                     Ok(RenderTarget::Window(window)) => window.normalize(primary_window),
                     _ => None,
                 });
-        if window.is_some_and(|window| lost_focus.contains(&window.entity()))
-            || !q_entities.contains(context_menu.owner)
-        {
+        if window.is_some_and(|window| lost_focus.contains(&window.entity())) {
             commands.entity(menu).try_despawn();
         }
     }
@@ -1008,6 +1020,26 @@ mod tests {
             Some(second)
         );
         assert_eq!(popup_rect(&f).min, Vec2::new(40.0, 30.0));
+    }
+
+    #[test]
+    fn owner_holds_its_open_menu_until_the_menu_closes() {
+        let mut f = fixture();
+        let other = f.other;
+        right_click(&mut f, other, Vec2::new(240.0, 30.0));
+        let (popup, _) = spawned(&f);
+
+        assert_eq!(
+            f.app
+                .world()
+                .get::<OpenContextMenu>(other)
+                .map(OpenContextMenu::menu),
+            Some(popup)
+        );
+
+        press_key(&mut f, KeyCode::Escape, Key::Escape);
+
+        assert!(f.app.world().get::<OpenContextMenu>(other).is_none());
     }
 
     #[test]
