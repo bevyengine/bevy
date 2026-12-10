@@ -47,13 +47,12 @@ fn caption_of(world: &World, owner: Entity) -> Option<Box<dyn SceneList>> {
     if let Some(content) = world.get::<FeathersTooltipContent>(owner) {
         return Some((content.0)(owner, world));
     }
-    let text = if tooltip.text.is_empty() {
-        world
+    let text = match &tooltip.text {
+        Some(text) => text.clone(),
+        None => world
             .get::<AccessibleLabel>(owner)
             .map(|label| label.0.clone())
-            .unwrap_or_default()
-    } else {
-        tooltip.text.clone()
+            .unwrap_or_default(),
     };
     Some(Box::new(bsn_list! { @caption(text) }))
 }
@@ -309,7 +308,7 @@ mod tests {
         let owner = app.world_mut().spawn(Tooltip::new("Save")).id();
         show(&mut app, owner);
         let first = popup(&mut app);
-        app.world_mut().get_mut::<Tooltip>(owner).unwrap().text = "Saved".into();
+        app.world_mut().get_mut::<Tooltip>(owner).unwrap().text = Some("Saved".into());
         app.update();
         assert_eq!(popup(&mut app), first);
         assert_eq!(shown_texts(&mut app), vec!["Saved".to_string()]);
@@ -361,7 +360,7 @@ mod tests {
         let first = popup(&mut app);
         assert_eq!(builds.load(Ordering::Relaxed), 1);
 
-        app.world_mut().get_mut::<Tooltip>(owner).unwrap().text = "Two".into();
+        app.world_mut().get_mut::<Tooltip>(owner).unwrap().text = Some("Two".into());
         app.world_mut()
             .entity_mut(owner)
             .insert(content(&builds, "Two"));
@@ -416,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_text_falls_back_to_the_accessible_label() {
+    fn a_tooltip_without_text_shows_the_accessible_label() {
         let mut app = app();
         let owner = app
             .world_mut()

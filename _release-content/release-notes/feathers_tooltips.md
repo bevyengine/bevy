@@ -5,7 +5,7 @@ pull_requests: [26790]
 ---
 
 Feathers now draws tooltips. Give a widget a `Tooltip` and `FeathersTooltipPlugin`, which `FeathersPlugins` adds, shows a themed popup with an arrow pointing at the widget while the tooltip is shown.
-A tooltip with empty text shows the widget's `AccessibleLabel`.
+`Tooltip::default()`, which has no text, shows the widget's `AccessibleLabel`.
 
 ```rust
 let tooltip = Tooltip::new("Save the scene");
