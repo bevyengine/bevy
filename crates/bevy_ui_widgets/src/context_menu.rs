@@ -4,16 +4,15 @@
 //! An entity with [`HasContextMenu`] receives a [`ContextMenuRequest`] when the user asks for its
 //! context menu. An observer of that request spawns a [`ContextMenu`], which is a
 //! [`MenuPopup`], placed with [`ContextMenu::popover`] and
-//! [`PopoverAnchor::Point`](crate::popover::PopoverAnchor::Point) at the requested position, and
-//! inserted with [`MenuFocusState::Opening`](crate::MenuFocusState::Opening). The menu then
+//! [`PopoverAnchor::Point`](crate::popover::PopoverAnchor::Point) at the requested position. It
+//! starts in [`MenuFocusState::Opening`], which focuses its first item. The menu then
 //! behaves like any other popup menu: it closes when an item is activated, on ESC, or when focus
 //! leaves it, and the popup is despawned. Only one context menu is open at a time, and it also
-//! closes when its owner is despawned or a window loses focus. Unless focus has already moved
+//! closes when its owner is despawned or its window loses focus. Unless focus has already moved
 //! elsewhere, closing gives focus back to the entity that held it once the menu was requested.
 //!
 //! ```
 //! # use bevy_ecs::prelude::*;
-//! # use bevy_input_focus::tab_navigation::NavAction;
 //! # use bevy_ui::{widget::Text, UiTargetCamera};
 //! # use bevy_ui_widgets::{popover::PopoverAnchor, *};
 //! fn open_context_menu(request: On<ContextMenuRequest>, mut commands: Commands) {
@@ -21,11 +20,10 @@
 //!         ContextMenu::new(request.entity),
 //!         ContextMenu::popover(),
 //!         PopoverAnchor::Point(request.position),
-//!         MenuFocusState::Opening(NavAction::First),
 //!         children![(MenuItem, Text::new("Copy"))],
 //!     ));
-//!     if let Some(camera) = request.camera {
-//!         popup.insert(UiTargetCamera(camera));
+//!     if let Some(hit) = &request.hit {
+//!         popup.insert(UiTargetCamera(hit.camera));
 //!     }
 //! }
 //! ```
@@ -34,13 +32,13 @@ use bevy_app::{App, Plugin, PreUpdate};
 use bevy_camera::{Camera, RenderTarget};
 use bevy_ecs::{
     component::Component,
-    entity::Entity,
+    entity::{ContainsEntity, Entity},
     event::EntityEvent,
     hierarchy::ChildOf,
     lifecycle::{Add, Remove},
     message::MessageReader,
     observer::On,
-    query::{Has, With},
+    query::With,
     reflect::{ReflectComponent, ReflectEvent},
     resource::Resource,
     schedule::{common_conditions::any_with_component, IntoScheduleConfigs},
@@ -50,19 +48,20 @@ use bevy_input::{
     keyboard::{KeyCode, KeyboardInput},
     ButtonInput, ButtonState,
 };
-use bevy_input_focus::{FocusCause, FocusedInput, InputFocus};
+use bevy_input_focus::{tab_navigation::NavAction, FocusCause, FocusedInput, InputFocus};
 use bevy_math::Vec2;
 use bevy_picking::{
-    events::{Pointer, PointerClick, PointerPress},
+    backend::HitData,
+    events::{PointerClick, PointerPress},
     pointer::PointerButton,
 };
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
-use bevy_ui::{ComputedNode, ComputedUiTargetCamera, DefaultUiCamera, UiGlobalTransform, UiScale};
+use bevy_ui::{ComputedNode, ComputedUiTargetCamera, UiGlobalTransform, UiScale};
 use bevy_window::{PrimaryWindow, WindowFocused};
 
 use crate::{
     popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
-    MenuAction, MenuEvent, MenuPopup,
+    MenuAction, MenuEvent, MenuFocusState, MenuPopup,
 };
 
 /// Marks an entity that has a context menu.
@@ -82,32 +81,46 @@ pub struct ContextMenuRequest {
     pub entity: Entity,
     /// The clicked or focused entity, which is the owner or one of its descendants.
     pub target: Entity,
-    /// Where the menu opens, in the UI space of [`camera`](Self::camera). A keyboard request on an
-    /// entity that is not a UI node opens at the origin.
+    /// Where the menu opens, in the UI space of the camera in [`hit`](Self::hit). A keyboard
+    /// request on an entity that is not a UI node opens at the origin.
     pub position: Vec2,
-    /// The camera whose UI the menu belongs to.
-    pub camera: Option<Entity>,
+    /// For a click, the pointer hit on the target. For a key, a hit on the owner by the camera
+    /// whose UI holds it, with no position or normal, or `None` when the owner is not a UI node.
+    pub hit: Option<HitData>,
 }
 
-/// The [`MenuPopup`] of an open context menu.
+/// The [`MenuPopup`] of an open context menu, related to its owner, which holds it in
+/// [`OpenContextMenu`].
 ///
-/// Spawning one despawns any other context menu, and the menu closing despawns it.
+/// Spawning one despawns any other context menu, and the menu closing despawns it. It starts in
+/// [`MenuFocusState::Opening`] with [`NavAction::First`] unless another state is given.
 #[derive(Component, Debug, Clone, Reflect)]
-#[require(MenuPopup)]
+#[require(MenuPopup, MenuFocusState::Opening(NavAction::First), FocusToRestore)]
+#[relationship(relationship_target = OpenContextMenu)]
 #[reflect(Component, Clone)]
 pub struct ContextMenu {
     /// The entity whose menu this is.
+    #[entities]
     pub owner: Entity,
-    previous_focus: Option<Entity>,
+}
+
+/// The open [`ContextMenu`] of an entity. Despawning the entity despawns its menu.
+#[derive(Component, Debug, Reflect)]
+#[relationship_target(relationship = ContextMenu, linked_spawn)]
+#[reflect(Component)]
+pub struct OpenContextMenu(Entity);
+
+impl OpenContextMenu {
+    /// The [`ContextMenu`] popup.
+    pub fn menu(&self) -> Entity {
+        self.0
+    }
 }
 
 impl ContextMenu {
     /// A context menu for `owner`.
     pub fn new(owner: Entity) -> Self {
-        Self {
-            owner,
-            previous_focus: None,
-        }
+        Self { owner }
     }
 
     /// Placements that open the popup below and to the right of its anchor point, flipping to the
@@ -130,6 +143,11 @@ impl ContextMenu {
     }
 }
 
+#[derive(Component, Debug, Default)]
+struct FocusToRestore(Option<Entity>);
+
+/// The entity that had focus when the last secondary button press started, before the press could
+/// move focus.
 #[derive(Resource, Debug, Default)]
 struct FocusBeforePress(Option<Entity>);
 
@@ -159,7 +177,7 @@ fn inside(entity: Entity, ancestor: Entity, q_parent: &Query<&ChildOf>) -> bool 
 
 fn context_menu_on_add(
     add: On<Add<ContextMenu>>,
-    mut q_menus: Query<(Entity, &mut ContextMenu)>,
+    mut q_menus: Query<(Entity, &mut FocusToRestore), With<ContextMenu>>,
     q_parent: Query<&ChildOf>,
     focus: Option<Res<InputFocus>>,
     mut before_press: ResMut<FocusBeforePress>,
@@ -169,14 +187,14 @@ fn context_menu_on_add(
         .as_ref()
         .and_then(|focus| focus.get())
         .or(before_press.0.take());
-    for (menu, context_menu) in &q_menus {
+    for (menu, restore) in &q_menus {
         if menu != add.entity && previous.is_some_and(|entity| inside(entity, menu, &q_parent)) {
-            previous = context_menu.previous_focus;
+            previous = restore.0;
         }
     }
-    for (menu, mut context_menu) in &mut q_menus {
+    for (menu, mut restore) in &mut q_menus {
         if menu == add.entity {
-            context_menu.previous_focus = previous;
+            restore.0 = previous;
         } else {
             commands.entity(menu).try_despawn();
         }
@@ -185,7 +203,7 @@ fn context_menu_on_add(
 
 fn context_menu_on_remove(
     remove: On<Remove<ContextMenu>>,
-    q_menus: Query<&ContextMenu>,
+    q_menus: Query<&FocusToRestore, With<ContextMenu>>,
     q_parent: Query<&ChildOf>,
     q_entities: Query<()>,
     focus: Option<ResMut<InputFocus>>,
@@ -201,11 +219,8 @@ fn context_menu_on_remove(
     }
 }
 
-fn restore_focus(menu: &ContextMenu, q_entities: &Query<()>, focus: &mut InputFocus) {
-    match menu
-        .previous_focus
-        .filter(|entity| q_entities.contains(*entity))
-    {
+fn restore_focus(restore: &FocusToRestore, q_entities: &Query<()>, focus: &mut InputFocus) {
+    match restore.0.filter(|entity| q_entities.contains(*entity)) {
         Some(entity) => focus.set(entity, FocusCause::Navigated),
         None => focus.clear(),
     }
@@ -213,7 +228,7 @@ fn restore_focus(menu: &ContextMenu, q_entities: &Query<()>, focus: &mut InputFo
 
 fn context_menu_on_menu_event(
     mut ev: On<MenuEvent>,
-    q_menus: Query<&ContextMenu>,
+    q_menus: Query<&FocusToRestore, With<ContextMenu>>,
     q_entities: Query<()>,
     focus: Option<ResMut<InputFocus>>,
     mut commands: Commands,
@@ -248,71 +263,54 @@ fn context_menu_on_secondary_press(
 
 fn context_menu_on_secondary_click(
     mut click: On<PointerClick>,
-    q_target: Query<(Has<ComputedNode>, Option<&ComputedUiTargetCamera>), With<HasContextMenu>>,
-    q_cameras: Query<(Entity, &Camera, &RenderTarget)>,
-    primary_window: Query<Entity, With<PrimaryWindow>>,
-    default_camera: DefaultUiCamera,
+    q_target: Query<(), With<HasContextMenu>>,
+    q_cameras: Query<&Camera>,
     ui_scale: Option<Res<UiScale>>,
     mut commands: Commands,
 ) {
-    if click.button != PointerButton::Secondary {
+    if click.button != PointerButton::Secondary || !q_target.contains(click.entity) {
         return;
     }
-    let Ok((is_node, camera)) = q_target.get(click.entity) else {
-        return;
-    };
     click.propagate(false);
-    let pointer = &click.pointer;
-    let camera = if is_node {
-        camera.and_then(ComputedUiTargetCamera::get)
-    } else {
-        camera_under(
-            pointer,
-            &q_cameras,
-            primary_window.single().ok(),
-            default_camera.get(),
-        )
-    };
-    let viewport_min = camera
-        .and_then(|camera| q_cameras.get(camera).ok())
-        .and_then(|(_, camera, _)| camera.logical_viewport_rect())
+    let viewport_min = q_cameras
+        .get(click.hit.camera)
+        .ok()
+        .and_then(Camera::logical_viewport_rect)
         .map_or(Vec2::ZERO, |viewport| viewport.min);
     let ui_scale = ui_scale.map_or(1.0, |scale| scale.0);
     commands.trigger(ContextMenuRequest {
         entity: click.entity,
         target: click.original_event_target(),
-        position: (pointer.position - viewport_min) / ui_scale,
-        camera,
+        position: (click.pointer.position - viewport_min) / ui_scale,
+        hit: Some(click.hit.clone()),
     });
 }
 
-fn camera_under(
-    pointer: &Pointer,
-    q_cameras: &Query<(Entity, &Camera, &RenderTarget)>,
-    primary_window: Option<Entity>,
-    default_camera: Option<Entity>,
-) -> Option<Entity> {
-    q_cameras
-        .iter()
-        .filter(|(_, camera, target)| {
-            target.normalize(primary_window).as_ref() == Some(&pointer.target)
-                && camera
-                    .logical_viewport_rect()
-                    .is_some_and(|viewport| viewport.contains(pointer.position))
-        })
-        .max_by_key(|(entity, camera, _)| (Some(*entity) == default_camera, camera.order, *entity))
-        .map(|(entity, _, _)| entity)
-}
-
 fn close_context_menus(
-    q_menus: Query<(Entity, &ContextMenu)>,
-    q_entities: Query<()>,
+    q_menus: Query<(Entity, Option<&ComputedUiTargetCamera>), With<ContextMenu>>,
+    q_targets: Query<&RenderTarget>,
+    primary_window: Query<Entity, With<PrimaryWindow>>,
     mut focused: MessageReader<WindowFocused>,
     mut commands: Commands,
 ) {
-    let window_lost_focus = focused.read().any(|focused| !focused.focused);
-    for (menu, context_menu) in &q_menus {
-        if window_lost_focus || !q_entities.contains(context_menu.owner) {
+    let lost_focus: Vec<Entity> = focused
+        .read()
+        .filter(|focused| !focused.focused)
+        .map(|focused| focused.window)
+        .collect();
+    if lost_focus.is_empty() {
+        return;
+    }
+    let primary_window = primary_window.single().ok();
+    for (menu, camera) in &q_menus {
+        let window =
+            camera
+                .and_then(ComputedUiTargetCamera::get)
+                .and_then(|camera| match q_targets.get(camera) {
+                    Ok(RenderTarget::Window(window)) => window.normalize(primary_window),
+                    _ => None,
+                });
+        if window.is_some_and(|window| lost_focus.contains(&window.entity())) {
             commands.entity(menu).try_despawn();
         }
     }
@@ -352,7 +350,9 @@ fn context_menu_on_key(
         entity,
         target,
         position,
-        camera: camera.and_then(ComputedUiTargetCamera::get),
+        hit: camera
+            .and_then(ComputedUiTargetCamera::get)
+            .map(|camera| HitData::new(camera, 0.0, None, None)),
     });
 }
 
@@ -361,24 +361,25 @@ mod tests {
     use super::*;
     use crate::{
         popover::{PopoverAnchor, PopoverPlugin},
-        Activate, MenuFocusState, MenuItem, MenuPlugin,
+        Activate, MenuItem, MenuPlugin,
     };
     use bevy_app::TaskPoolPlugin;
     use bevy_asset::{AssetApp, AssetPlugin};
-    use bevy_camera::{ComputedCameraValues, NormalizedRenderTarget, RenderTargetInfo, Viewport};
+    use bevy_camera::{
+        ComputedCameraValues, NormalizedRenderTarget, RenderTarget, RenderTargetInfo, Viewport,
+    };
     use bevy_input::{keyboard::Key, InputPlugin};
     use bevy_input_focus::{
         pointer_focus::PointerFocusPlugin, tab_navigation::TabIndex, InputDispatchPlugin,
         InputFocusPlugin,
     };
-    use bevy_math::{Rect, UVec2};
+    use bevy_math::{Rect, UVec2, Vec3};
     use bevy_picking::{
-        backend::HitData,
-        events::{PointerPress, PointerRelease},
+        events::{Pointer, PointerPress, PointerRelease},
         pointer::{Location, PointerId},
     };
     use bevy_ui::{px, Node, UiPlugin, UiTargetCamera};
-    use bevy_window::Window;
+    use bevy_window::{Window, WindowRef};
     use core::time::Duration;
 
     const SIZE: UVec2 = UVec2::new(400, 300);
@@ -399,15 +400,14 @@ mod tests {
             ContextMenu::new(request.entity),
             ContextMenu::popover(),
             PopoverAnchor::Point(request.position),
-            MenuFocusState::Opening(bevy_input_focus::tab_navigation::NavAction::First),
             Node {
                 width: px(POPUP.x),
                 height: px(POPUP.y),
                 ..Default::default()
             },
         ));
-        if let Some(camera) = request.camera {
-            popup.insert(UiTargetCamera(camera));
+        if let Some(hit) = &request.hit {
+            popup.insert(UiTargetCamera(hit.camera));
         }
         let popup = popup.id();
         let item = commands.spawn((MenuItem, TabIndex(0), ChildOf(popup))).id();
@@ -430,7 +430,7 @@ mod tests {
         fixture_with(1.0, None)
     }
 
-    fn camera(viewport: Option<Viewport>) -> (Camera, RenderTarget) {
+    fn camera(viewport: Option<Viewport>, window: WindowRef) -> (Camera, RenderTarget) {
         (
             Camera {
                 computed: ComputedCameraValues {
@@ -443,7 +443,7 @@ mod tests {
                 viewport,
                 ..Default::default()
             },
-            RenderTarget::None { size: SIZE },
+            RenderTarget::Window(window),
         )
     }
 
@@ -479,7 +479,7 @@ mod tests {
         app.insert_resource(UiScale(ui_scale));
         let world = app.world_mut();
         let window = world.spawn((Window::default(), PrimaryWindow)).id();
-        let camera = world.spawn(camera(viewport)).id();
+        let camera = world.spawn(camera(viewport, WindowRef::Primary)).id();
         let root = world
             .spawn((
                 UiTargetCamera(camera),
@@ -569,7 +569,23 @@ mod tests {
     }
 
     fn click(f: &mut Fixture, target: Entity, button: PointerButton, position: Vec2) {
-        let hit = HitData::new(f.window, 0.0, None, None);
+        let camera = f
+            .app
+            .world()
+            .get::<ComputedUiTargetCamera>(target)
+            .and_then(ComputedUiTargetCamera::get)
+            .unwrap_or(f.camera);
+        let hit = HitData::new(camera, 0.0, None, None);
+        click_with_hit(f, target, button, position, hit);
+    }
+
+    fn click_with_hit(
+        f: &mut Fixture,
+        target: Entity,
+        button: PointerButton,
+        position: Vec2,
+        hit: HitData,
+    ) {
         let world = f.app.world_mut();
         world.trigger(PointerPress {
             entity: target,
@@ -707,6 +723,25 @@ mod tests {
             };
             assert_eq!(Vec2::new(x, y), corner, "corner {corner}");
         }
+    }
+
+    #[test]
+    fn a_focus_state_given_at_spawn_overrides_focusing_the_first_item() {
+        let mut f = fixture();
+        let target = f.target;
+        let world = f.app.world_mut();
+        let popup = world
+            .spawn((
+                ContextMenu::new(target),
+                MenuFocusState::Opening(NavAction::Last),
+            ))
+            .id();
+        world.spawn((MenuItem, TabIndex(0), ChildOf(popup)));
+        let last = world.spawn((MenuItem, TabIndex(0), ChildOf(popup))).id();
+
+        f.app.update();
+
+        assert_eq!(focused(&f), Some(last));
     }
 
     #[test]
@@ -903,23 +938,65 @@ mod tests {
     }
 
     #[test]
-    fn owner_that_is_not_a_ui_node_opens_in_the_ui_of_the_camera_under_the_pointer() {
+    fn owner_that_is_not_a_ui_node_opens_in_the_ui_of_the_camera_that_picked_it() {
         let mut f = fixture_with(2.0, None);
         let (owner, camera) = (f.scene_owner, f.camera);
 
         right_click(&mut f, owner, Vec2::new(40.0, 30.0));
 
         let request = request(&f);
-        assert_eq!(request.camera, Some(camera));
+        assert_eq!(request.hit.map(|hit| hit.camera), Some(camera));
         assert_eq!(request.position, Vec2::new(20.0, 15.0));
         assert_eq!(popup_rect(&f).min, Vec2::new(40.0, 30.0));
+    }
+
+    #[test]
+    fn secondary_click_passes_the_pointer_hit_on() {
+        let mut f = fixture();
+        let (owner, camera) = (f.scene_owner, f.camera);
+        let hit = HitData::new(camera, 3.0, Some(Vec3::new(1.0, 2.0, 3.0)), Some(Vec3::Y));
+
+        click_with_hit(
+            &mut f,
+            owner,
+            PointerButton::Secondary,
+            Vec2::new(40.0, 30.0),
+            hit.clone(),
+        );
+
+        assert_eq!(request(&f).hit, Some(hit));
+    }
+
+    #[test]
+    fn menu_key_request_has_a_hit_from_the_camera_of_the_owner() {
+        let mut f = fixture();
+        let (other, camera) = (f.other, f.camera);
+        focus(&mut f, other);
+
+        press_key(&mut f, KeyCode::ContextMenu, Key::ContextMenu);
+
+        assert_eq!(request(&f).hit, Some(HitData::new(camera, 0.0, None, None)));
+    }
+
+    #[test]
+    fn menu_key_on_an_owner_outside_the_ui_has_no_hit() {
+        let mut f = fixture();
+        let owner = f.scene_owner;
+        focus(&mut f, owner);
+
+        press_key(&mut f, KeyCode::ContextMenu, Key::ContextMenu);
+
+        let request = request(&f);
+        assert_eq!(request.entity, owner);
+        assert_eq!(request.hit, None);
+        assert_eq!(request.position, Vec2::ZERO);
     }
 
     #[test]
     fn menu_opens_in_the_ui_of_a_second_camera() {
         let mut f = fixture();
         let world = f.app.world_mut();
-        let second = world.spawn(camera(None)).id();
+        let second = world.spawn(camera(None, WindowRef::Primary)).id();
         let owner = world
             .spawn((
                 HasContextMenu,
@@ -936,7 +1013,7 @@ mod tests {
         right_click(&mut f, owner, Vec2::new(40.0, 30.0));
 
         let (popup, _) = spawned(&f);
-        assert_eq!(request(&f).camera, Some(second));
+        assert_eq!(request(&f).hit.map(|hit| hit.camera), Some(second));
         assert_eq!(
             f.app
                 .world()
@@ -945,6 +1022,26 @@ mod tests {
             Some(second)
         );
         assert_eq!(popup_rect(&f).min, Vec2::new(40.0, 30.0));
+    }
+
+    #[test]
+    fn owner_holds_its_open_menu_until_the_menu_closes() {
+        let mut f = fixture();
+        let other = f.other;
+        right_click(&mut f, other, Vec2::new(240.0, 30.0));
+        let (popup, _) = spawned(&f);
+
+        assert_eq!(
+            f.app
+                .world()
+                .get::<OpenContextMenu>(other)
+                .map(OpenContextMenu::menu),
+            Some(popup)
+        );
+
+        press_key(&mut f, KeyCode::Escape, Key::Escape);
+
+        assert!(f.app.world().get::<OpenContextMenu>(other).is_none());
     }
 
     #[test]
@@ -976,6 +1073,43 @@ mod tests {
 
         assert!(!is_open(&f, popup));
         assert_eq!(focused(&f), Some(other));
+    }
+
+    #[test]
+    fn another_window_losing_focus_leaves_the_menu_open() {
+        let mut f = fixture();
+        let first = f.window;
+        let world = f.app.world_mut();
+        let second = world.spawn(Window::default()).id();
+        let camera = world.spawn(camera(None, WindowRef::Entity(second))).id();
+        let owner = world
+            .spawn((
+                HasContextMenu,
+                UiTargetCamera(camera),
+                Node {
+                    width: px(SIZE.x),
+                    height: px(SIZE.y),
+                    ..Default::default()
+                },
+            ))
+            .id();
+        f.app.update();
+        right_click(&mut f, owner, Vec2::new(40.0, 30.0));
+        let (popup, _) = spawned(&f);
+
+        f.app.world_mut().write_message(WindowFocused {
+            window: first,
+            focused: false,
+        });
+        f.app.update();
+        assert!(is_open(&f, popup));
+
+        f.app.world_mut().write_message(WindowFocused {
+            window: second,
+            focused: false,
+        });
+        f.app.update();
+        assert!(!is_open(&f, popup));
     }
 
     #[test]
