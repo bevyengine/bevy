@@ -4,29 +4,17 @@ authors: ["@jbuehler23"]
 pull_requests: [26788, 26789]
 ---
 
-`bevy_ui_widgets` now decides when tooltips show and hide.
-Add a `Tooltip` to an entity, and once the mouse pointer rests on it or a descendant, or visible keyboard focus stays on it, for the warmup in the `TooltipDelays` resource, a `ShowTooltip` event is sent to it.
-`HideTooltip` follows when the pointer or focus moves away, when the window loses the pointer or focus, and when the entity is despawned.
-A click, scroll or Escape hides the tooltip until the pointer moves to another entity, and no tooltip shows while a mouse button is held, so dragging a slider across other controls shows nothing.
-Moving from one tooltip to the next within the cooldown shows the next one at once.
-
-The events carry no styling: the app or a widget library spawns and despawns the popup.
-`ShowTooltip::anchor` is the entity itself when it is a UI node, or the pointer position when it is something else, such as a mesh picked in the 3D scene.
-`ShowTooltip::camera` names the camera whose UI the popup belongs to, so tooltips work in every window.
-
-Each tooltip has a preferred side and can override the warmup, and `show_on_focus: false` limits it to the pointer.
-Disabled entities still show their tooltips, which is a good place to say why they are disabled.
+Bevy now has tooltips!
+Add a `Tooltip` to a button or any other entity, and it shows when the player rests the mouse pointer on the entity or moves focus to it with a keyboard or gamepad.
 
 ```rust
-commands.spawn((
-    Button,
-    Tooltip {
-        side: PopoverSide::Bottom,
-        warmup: Some(Duration::from_millis(300)),
-        ..Tooltip::new("Save the scene")
-    },
-));
+commands.spawn((Button, Tooltip::new("Save the scene")));
 ```
 
-For the popup itself, `TooltipPopup` places a node next to its `PopoverAnchor` on a preferred side, trying the anchor's start and end when centered does not fit, then the opposite side.
-It is drawn above dialogs and menus and outside clipping containers, content without its own `Pickable` lets the pointer through, and it is listed as the description of the anchor's accessibility node.
+Tooltips wait a moment before the first one shows, then show right away as the player moves along a row of controls.
+A click, a scroll or Escape hides them, and nothing shows while a mouse button is held.
+Widgets that are `InteractionDisabled` still show their tooltips, which is a good place to say why they are disabled.
+
+The widget is headless. It triggers `ShowTooltip` and `HideTooltip` on the entity, and your app or a widget library draws the popup.
+`TooltipPopup` places that popup next to the entity, moves it to another side when it does not fit, and draws it above dialogs and menus.
+Screen readers announce the tooltip as the description of the entity.
