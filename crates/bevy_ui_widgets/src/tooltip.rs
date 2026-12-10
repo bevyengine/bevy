@@ -60,7 +60,8 @@ pub struct Tooltip {
     pub text: String,
     /// The side of the entity where the tooltip is shown when there is room for it.
     pub side: PopoverSide,
-    /// Overrides [`TooltipDelays::warmup`] for this tooltip.
+    /// Overrides both [`TooltipDelays::hover_warmup`] and [`TooltipDelays::focus_warmup`] for
+    /// this tooltip.
     pub warmup: Option<Duration>,
     /// Whether visible keyboard focus shows the tooltip, as well as the mouse pointer.
     pub show_on_focus: bool,
@@ -88,17 +89,20 @@ impl Tooltip {
 #[derive(Resource, Clone, Debug, PartialEq, Reflect)]
 #[reflect(Resource, Default, Clone, Debug, PartialEq)]
 pub struct TooltipDelays {
-    /// How long the pointer rests on an entity, or keyboard focus stays on it, before its tooltip
-    /// shows.
-    pub warmup: Duration,
-    /// How long after a tooltip hides the next one shows without waiting for the warmup.
+    /// How long the mouse pointer has to rest on an entity before its tooltip shows.
+    pub hover_warmup: Duration,
+    /// How long an entity has to keep input focus before its tooltip shows.
+    pub focus_warmup: Duration,
+    /// For this long after a tooltip hides, the next one shows right away instead of waiting for
+    /// its warmup, so the player can sweep across a row of buttons and read each tooltip.
     pub cooldown: Duration,
 }
 
 impl Default for TooltipDelays {
     fn default() -> Self {
         Self {
-            warmup: Duration::from_millis(500),
+            hover_warmup: Duration::from_millis(500),
+            focus_warmup: Duration::from_millis(500),
             cooldown: Duration::from_millis(300),
         }
     }
@@ -418,7 +422,12 @@ fn update_tooltips(
     let Ok((tooltip, disabled)) = owners.tooltips.get(owner) else {
         return;
     };
-    let warmup = tooltip.warmup.unwrap_or(delays.warmup);
+    let default_warmup = if from_hover {
+        delays.hover_warmup
+    } else {
+        delays.focus_warmup
+    };
+    let warmup = tooltip.warmup.unwrap_or(default_warmup);
     let warm = state
         .last_hidden
         .is_some_and(|hidden| now.saturating_sub(hidden) <= delays.cooldown);
@@ -764,6 +773,32 @@ mod tests {
             .id();
         hover(&mut app, Some(owner));
         assert_eq!(frames_until_shown(&mut app), 3);
+    }
+
+    fn uneven_delays() -> TooltipDelays {
+        TooltipDelays {
+            hover_warmup: FRAME * 2,
+            focus_warmup: FRAME * 8,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn hover_waits_for_the_hover_warmup() {
+        let mut app = app();
+        app.insert_resource(uneven_delays());
+        let owner = spawn_owner(&mut app, "Save");
+        hover(&mut app, Some(owner));
+        assert_eq!(frames_until_shown(&mut app), 3);
+    }
+
+    #[test]
+    fn focus_waits_for_the_focus_warmup() {
+        let mut app = app();
+        app.insert_resource(uneven_delays());
+        let owner = spawn_owner(&mut app, "Save");
+        focus(&mut app, Some(owner));
+        assert_eq!(frames_until_shown(&mut app), 9);
     }
 
     #[test]
