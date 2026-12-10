@@ -12,6 +12,7 @@ A click opens the menu at the pointer, and a key opens it at the bottom left cor
 Owners that are not UI nodes, such as a sprite or a mesh picked in the 3D scene, open the menu in the UI of the camera that picked them.
 
 An observer of the request spawns the popup: a `ContextMenu`, which is a `MenuPopup`, placed with `ContextMenu::popover()` and a `PopoverAnchor::Point` at the requested position.
+It focuses its first item when it opens.
 From there it behaves like any other popup menu, including submenus.
 It closes when an item is activated, on Escape, when focus leaves it, when its owner is despawned or when a window loses focus, and the popup is despawned.
 Unless focus has already moved elsewhere, closing gives focus back to the entity that had it once the menu was requested, which is the right-clicked entity when it can take focus.
@@ -24,7 +25,6 @@ commands.spawn((Node::default(), HasContextMenu)).observe(
             ContextMenu::new(request.entity),
             ContextMenu::popover(),
             PopoverAnchor::Point(request.position),
-            MenuFocusState::Opening(NavAction::First),
             children![(MenuItem, Text::new("Copy"))],
         ));
         if let Some(camera) = request.camera {

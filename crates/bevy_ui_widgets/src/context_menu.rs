@@ -4,8 +4,8 @@
 //! An entity with [`HasContextMenu`] receives a [`ContextMenuRequest`] when the user asks for its
 //! context menu. An observer of that request spawns a [`ContextMenu`], which is a
 //! [`MenuPopup`], placed with [`ContextMenu::popover`] and
-//! [`PopoverAnchor::Point`](crate::popover::PopoverAnchor::Point) at the requested position, and
-//! inserted with [`MenuFocusState::Opening`](crate::MenuFocusState::Opening). The menu then
+//! [`PopoverAnchor::Point`](crate::popover::PopoverAnchor::Point) at the requested position. It
+//! starts in [`MenuFocusState::Opening`], which focuses its first item. The menu then
 //! behaves like any other popup menu: it closes when an item is activated, on ESC, or when focus
 //! leaves it, and the popup is despawned. Only one context menu is open at a time, and it also
 //! closes when its owner is despawned or a window loses focus. Unless focus has already moved
@@ -13,7 +13,6 @@
 //!
 //! ```
 //! # use bevy_ecs::prelude::*;
-//! # use bevy_input_focus::tab_navigation::NavAction;
 //! # use bevy_ui::{widget::Text, UiTargetCamera};
 //! # use bevy_ui_widgets::{popover::PopoverAnchor, *};
 //! fn open_context_menu(request: On<ContextMenuRequest>, mut commands: Commands) {
@@ -21,7 +20,6 @@
 //!         ContextMenu::new(request.entity),
 //!         ContextMenu::popover(),
 //!         PopoverAnchor::Point(request.position),
-//!         MenuFocusState::Opening(NavAction::First),
 //!         children![(MenuItem, Text::new("Copy"))],
 //!     ));
 //!     if let Some(camera) = request.camera {
@@ -50,7 +48,7 @@ use bevy_input::{
     keyboard::{KeyCode, KeyboardInput},
     ButtonInput, ButtonState,
 };
-use bevy_input_focus::{FocusCause, FocusedInput, InputFocus};
+use bevy_input_focus::{tab_navigation::NavAction, FocusCause, FocusedInput, InputFocus};
 use bevy_math::Vec2;
 use bevy_picking::{
     events::{PointerClick, PointerPress},
@@ -62,7 +60,7 @@ use bevy_window::WindowFocused;
 
 use crate::{
     popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
-    MenuAction, MenuEvent, MenuPopup,
+    MenuAction, MenuEvent, MenuFocusState, MenuPopup,
 };
 
 /// Marks an entity that has a context menu.
@@ -91,9 +89,10 @@ pub struct ContextMenuRequest {
 
 /// The [`MenuPopup`] of an open context menu.
 ///
-/// Spawning one despawns any other context menu, and the menu closing despawns it.
+/// Spawning one despawns any other context menu, and the menu closing despawns it. It starts in
+/// [`MenuFocusState::Opening`] with [`NavAction::First`] unless another state is given.
 #[derive(Component, Debug, Clone, Reflect)]
-#[require(MenuPopup)]
+#[require(MenuPopup, MenuFocusState::Opening(NavAction::First))]
 #[reflect(Component, Clone)]
 pub struct ContextMenu {
     /// The entity whose menu this is.
@@ -329,7 +328,7 @@ mod tests {
     use super::*;
     use crate::{
         popover::{PopoverAnchor, PopoverPlugin},
-        Activate, MenuFocusState, MenuItem, MenuPlugin,
+        Activate, MenuItem, MenuPlugin,
     };
     use bevy_app::TaskPoolPlugin;
     use bevy_asset::{AssetApp, AssetPlugin};
@@ -369,7 +368,6 @@ mod tests {
             ContextMenu::new(request.entity),
             ContextMenu::popover(),
             PopoverAnchor::Point(request.position),
-            MenuFocusState::Opening(bevy_input_focus::tab_navigation::NavAction::First),
             Node {
                 width: px(POPUP.x),
                 height: px(POPUP.y),
@@ -681,6 +679,25 @@ mod tests {
             };
             assert_eq!(Vec2::new(x, y), corner, "corner {corner}");
         }
+    }
+
+    #[test]
+    fn a_focus_state_given_at_spawn_overrides_focusing_the_first_item() {
+        let mut f = fixture();
+        let target = f.target;
+        let world = f.app.world_mut();
+        let popup = world
+            .spawn((
+                ContextMenu::new(target),
+                MenuFocusState::Opening(NavAction::Last),
+            ))
+            .id();
+        world.spawn((MenuItem, TabIndex(0), ChildOf(popup)));
+        let last = world.spawn((MenuItem, TabIndex(0), ChildOf(popup))).id();
+
+        f.app.update();
+
+        assert_eq!(focused(&f), Some(last));
     }
 
     #[test]
