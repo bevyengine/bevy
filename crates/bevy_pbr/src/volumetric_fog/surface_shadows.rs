@@ -21,7 +21,7 @@ use bevy_render::{
 use bevy_shape::HalfSpace;
 use bevy_transform::components::GlobalTransform;
 
-use crate::{ExtractedPointLight, ExtractedRectLight, GlobalClusterableObjectMeta};
+use crate::{ExtractedPointLight, GlobalClusterableObjectMeta};
 
 /// How many fog volumes can dim the light that reaches surfaces at once.
 ///
@@ -181,7 +181,6 @@ pub fn prepare_fog_volume_shadows(
     mut shadows: ResMut<FogVolumeShadows>,
     clusterable_objects: Res<GlobalClusterableObjectMeta>,
     point_lights: Query<&ExtractedPointLight>,
-    rect_lights: Query<&ExtractedRectLight>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
 ) {
@@ -215,18 +214,6 @@ pub fn prepare_fog_volume_shadows(
                 }
                 None => set_reached_volumes(&range, &[], world_from_local, mask),
             }
-        } else if let Ok(light) = rect_lights.get(entity) {
-            // Lit surfaces are within its range of its middle, and the segment
-            // from one to the light ends on the rectangle.
-            let range = Sphere {
-                center: light.transform.translation_vec3a(),
-                radius: light.range.max(0.5 * ops::hypot(light.width, light.height)),
-            };
-            let front = half_space_through(
-                light.transform.translation(),
-                light.transform.forward().into(),
-            );
-            set_reached_volumes(&range, &[front], world_from_local, mask);
         }
     }
 
@@ -387,24 +374,5 @@ mod tests {
         let mut mask = [0];
         set_reached_volumes(&range, &cone, &volumes, &mut mask);
         assert_eq!(mask, [0b01011]);
-    }
-
-    #[test]
-    fn rect_lights_only_reach_volumes_in_front_of_them() {
-        // On a ceiling 3 m up, facing down.
-        let panel = Vec3::new(0.0, 3.0, 0.0);
-        let range = Sphere {
-            center: panel.into(),
-            radius: 10.0,
-        };
-        let front = half_space_through(panel, Vec3::NEG_Y);
-        let volumes = [
-            box_at(0.0, 1.0), // below the panel
-            box_at(0.0, 3.5), // through the ceiling
-            box_at(0.0, 5.0), // above the ceiling
-        ];
-        let mut mask = [0];
-        set_reached_volumes(&range, &[front], &volumes, &mut mask);
-        assert_eq!(mask, [0b011]);
     }
 }
