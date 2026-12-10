@@ -430,9 +430,8 @@ impl NumberInputPrecision {
         let largest_exact_integer = 2f64.powi(53);
         if scaled.abs() > largest_exact_integer {
             return value;
-        } else {
-            return scaled.round() / factor;
         }
+        scaled.round() / factor
     }
 }
 
