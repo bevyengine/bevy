@@ -5,7 +5,7 @@ pull_requests: [26807]
 ---
 
 `bevy_ui_widgets` now has context menus.
-Add `HasContextMenu` to an entity, and a secondary click on it or a descendant, or the menu key or Shift+F10 while it or a descendant has focus, sends it a `ContextMenuRequest`.
+Add `HasContextMenu` to an entity, and a secondary click on it or a descendant, or the menu key or Shift+F10 (the standard shortcut where there is no menu key) while it or a descendant has focus, sends it a `ContextMenuRequest`.
 The request names the clicked or focused descendant in `target`, so a list can tell which row was asked about.
 It also carries the position the menu opens from and a `HitData` in `hit`, whose camera is the one whose UI the menu belongs to.
 For a click it is the pointer hit, so an owner in the 3D scene can tell where it was clicked.
