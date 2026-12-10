@@ -3,13 +3,13 @@ use alloc::{string::String, vec::Vec};
 use bevy_app::{App, PostUpdate, Update};
 use bevy_camera::Camera;
 use bevy_ecs::{
-    change_detection::DetectChangesMut,
+    change_detection::{DetectChanges, DetectChangesMut},
     component::Component,
     entity::Entity,
     event::EntityEvent,
     hierarchy::{ChildOf, Children},
     observer::On,
-    query::{With, Without},
+    query::{Added, Has, With, Without},
     reflect::ReflectResource,
     resource::Resource,
     schedule::{common_conditions::resource_changed, IntoScheduleConfigs},
@@ -17,7 +17,7 @@ use bevy_ecs::{
 };
 use bevy_feathers::{
     constants::{fonts, size},
-    controls::ButtonVariant,
+    controls::{FeathersMenu, FeathersMenuButton, FeathersMenuItemCheckbox, FeathersMenuPopup},
     display::caption,
     font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
@@ -29,17 +29,18 @@ use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
-    percent, px, widget::Text, AlignItems, BorderRadius, DefaultUiCamera, Display, FlexDirection,
-    GlobalZIndex, Node, Overflow, PositionType, UiRect, UiScale, UiTransform, Val, Val2,
+    percent, px, widget::Text, AlignItems, BorderRadius, Checked, DefaultUiCamera, Display,
+    FlexDirection, GlobalZIndex, Node, Overflow, PositionType, UiRect, UiScale, UiTransform, Val,
+    Val2,
 };
 use bevy_ui_widgets::{
-    Activate, Dialog, DialogDragHandle, DialogResize, DockEdge, DockPanelContent, DockSystems,
+    Dialog, DialogDragHandle, DialogResize, DockEdge, DockPanelContent, DockSystems, ValueChange,
 };
 
 use super::{build_overlay_panels, InspectorPanels, OverlayDock, OverlayToolbar};
 
-/// How the inspector overlay presents its panels, switched from the overlay's toolbar. Panels
-/// keep their state when it changes.
+/// How the inspector overlay presents its panels, switched from the View menu of the overlay's
+/// toolbar. Panels keep their state when it changes.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
 #[reflect(Resource, Debug, Default, Clone, PartialEq)]
 pub enum InspectorPresentation {
@@ -52,7 +53,7 @@ pub enum InspectorPresentation {
 
 pub(super) fn add_floating_presentation(app: &mut App) {
     app.init_resource::<InspectorPresentation>()
-        .add_systems(Update, sync_presentation_toggles)
+        .add_systems(Update, sync_presentation_menu)
         .add_systems(
             PostUpdate,
             (
@@ -91,24 +92,63 @@ struct FloatingPanelBody(String);
 struct FloatingPanelTitle(String);
 
 #[derive(Component, Clone, Copy, Debug, Default)]
-pub(super) struct PresentationToggle(pub(super) InspectorPresentation);
+struct PresentationMenuItem(InspectorPresentation);
 
-pub(super) fn on_presentation_toggle(
-    activate: On<Activate>,
-    toggles: Query<&PresentationToggle>,
-    mut presentation: ResMut<InspectorPresentation>,
-) {
-    if let Ok(toggle) = toggles.get(activate.event_target()) {
-        presentation.set_if_neq(toggle.0);
+pub(super) fn presentation_menu() -> impl Scene {
+    bsn! {
+        @FeathersMenu
+        Children [
+            @FeathersMenuButton {
+                @caption: bsn! { @caption("View") },
+            }
+            --
+            @FeathersMenuPopup
+            Children [
+                @FeathersMenuItemCheckbox {
+                    @caption: bsn! { @caption("Docked") },
+                }
+                PresentationMenuItem(InspectorPresentation::Docked)
+                on(choose_presentation)
+                --
+                @FeathersMenuItemCheckbox {
+                    @caption: bsn! { @caption("Floating") },
+                }
+                PresentationMenuItem(InspectorPresentation::Floating)
+                on(choose_presentation)
+            ]
+        ]
     }
 }
 
-fn sync_presentation_toggles(
-    presentation: Res<InspectorPresentation>,
-    mut toggles: Query<(&PresentationToggle, &mut ButtonVariant)>,
+fn choose_presentation(
+    change: On<ValueChange<bool>>,
+    items: Query<&PresentationMenuItem>,
+    mut presentation: ResMut<InspectorPresentation>,
 ) {
-    for (toggle, mut variant) in &mut toggles {
-        variant.set_if_neq(ButtonVariant::selected(toggle.0 == *presentation));
+    if let Ok(item) = items.get(change.source) {
+        presentation.set_if_neq(item.0);
+    }
+}
+
+fn sync_presentation_menu(
+    presentation: Res<InspectorPresentation>,
+    added: Query<(), Added<PresentationMenuItem>>,
+    items: Query<(Entity, &PresentationMenuItem, Has<Checked>)>,
+    mut commands: Commands,
+) {
+    if !presentation.is_changed() && added.is_empty() {
+        return;
+    }
+    for (item, PresentationMenuItem(shows), checked) in &items {
+        match (*shows == *presentation, checked) {
+            (true, false) => {
+                commands.entity(item).insert(Checked);
+            }
+            (false, true) => {
+                commands.entity(item).remove::<Checked>();
+            }
+            _ => {}
+        }
     }
 }
 
@@ -469,7 +509,7 @@ mod tests {
         details_panel::InspectorDetailsBody,
         entity_tree::InspectorTreeView,
         overlay::{
-            tests::{click, press, shows, single, test_app, DETAILS, ENTITIES, RESOURCES},
+            tests::{press, shows, single, test_app, DETAILS, ENTITIES, RESOURCES},
             InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement,
         },
         resource_list::InspectorResourceList,
@@ -548,15 +588,39 @@ mod tests {
     }
 
     fn set_presentation(app: &mut App, presentation: InspectorPresentation) {
-        let world = app.world_mut();
-        let toggle = world
-            .query::<(Entity, &PresentationToggle)>()
-            .iter(world)
-            .find(|(_, toggle)| toggle.0 == presentation)
-            .unwrap()
-            .0;
-        click(app, toggle);
+        choose(app, presentation);
         app.update();
+    }
+
+    fn menu_item(app: &mut App, presentation: InspectorPresentation) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &PresentationMenuItem)>()
+            .iter(world)
+            .find(|(_, item)| item.0 == presentation)
+            .unwrap()
+            .0
+    }
+
+    fn choose(app: &mut App, presentation: InspectorPresentation) {
+        let item = menu_item(app, presentation);
+        let world = app.world_mut();
+        let checked = world.get::<Checked>(item).is_some();
+        world.trigger(ValueChange {
+            source: item,
+            value: !checked,
+            is_final: true,
+        });
+        app.update();
+    }
+
+    fn checked(app: &mut App) -> Vec<InspectorPresentation> {
+        let world = app.world_mut();
+        world
+            .query_filtered::<&PresentationMenuItem, With<Checked>>()
+            .iter(world)
+            .map(|item| item.0)
+            .collect()
     }
 
     fn box_entity(app: &mut App, key: &str) -> Entity {
@@ -799,22 +863,71 @@ mod tests {
     }
 
     #[test]
-    fn the_toolbar_shows_the_current_presentation() {
+    fn choosing_a_presentation_from_the_view_menu_switches_to_it() {
         let mut app = overlay_app();
-        let selected = |app: &mut App| {
-            let world = app.world_mut();
-            world
-                .query::<(&PresentationToggle, &ButtonVariant)>()
-                .iter(world)
-                .filter(|(_, variant)| **variant == ButtonVariant::Primary)
-                .map(|(toggle, _)| toggle.0)
-                .collect::<Vec<_>>()
-        };
+        choose(&mut app, InspectorPresentation::Floating);
+        assert_eq!(
+            *app.world().resource::<InspectorPresentation>(),
+            InspectorPresentation::Floating
+        );
+        choose(&mut app, InspectorPresentation::Docked);
+        assert_eq!(
+            *app.world().resource::<InspectorPresentation>(),
+            InspectorPresentation::Docked
+        );
+    }
+
+    #[test]
+    fn the_view_menu_checks_the_current_presentation() {
+        let mut app = overlay_app();
         app.update();
-        assert_eq!(selected(&mut app), [InspectorPresentation::Docked]);
-        set_presentation(&mut app, InspectorPresentation::Floating);
+        assert_eq!(checked(&mut app), [InspectorPresentation::Docked]);
+        choose(&mut app, InspectorPresentation::Floating);
+        assert_eq!(checked(&mut app), [InspectorPresentation::Floating]);
+        *app.world_mut().resource_mut::<InspectorPresentation>() = InspectorPresentation::Docked;
         app.update();
-        assert_eq!(selected(&mut app), [InspectorPresentation::Floating]);
+        assert_eq!(checked(&mut app), [InspectorPresentation::Docked]);
+    }
+
+    #[test]
+    fn choosing_the_current_presentation_keeps_it_checked() {
+        let mut app = overlay_app();
+        app.update();
+        choose(&mut app, InspectorPresentation::Docked);
+        app.update();
+        assert_eq!(
+            *app.world().resource::<InspectorPresentation>(),
+            InspectorPresentation::Docked
+        );
+        assert_eq!(checked(&mut app), [InspectorPresentation::Docked]);
+    }
+
+    #[test]
+    fn the_view_menu_opens_above_the_boxes() {
+        let mut app = floating_app();
+        app.update();
+        let popup = single::<With<FeathersMenuPopup>>(&mut app);
+        let toolbar = single::<With<OverlayToolbar>>(&mut app);
+        assert!(is_under(app.world(), popup, toolbar));
+        app.world_mut()
+            .entity_mut(popup)
+            .insert(bevy_camera::visibility::Visibility::Visible);
+        let body = in_box::<With<FloatingPanelBody>>(&mut app, ENTITIES);
+        let position = rect_of(&mut app, ENTITIES).center();
+        let hit = hit(&mut app);
+        app.world_mut().trigger(PointerPress {
+            entity: body,
+            pointer: pointer(position),
+            button: PointerButton::Primary,
+            hit,
+            count: 1,
+        });
+        app.update();
+        let popup_z = app.world().get::<GlobalZIndex>(popup).unwrap().0;
+        assert!(popup_z > toolbar_z(&mut app));
+        for key in [ENTITIES, RESOURCES, DETAILS, STATS] {
+            assert!(popup_z > z_index(&mut app, key));
+        }
     }
 
     #[test]

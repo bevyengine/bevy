@@ -11,7 +11,7 @@
 //! [`InspectorMode`]. Tabs can be dragged between groups or to the edge of one, and a draggable
 //! toolbar switches the mode and holds the [`time_controls`].
 //!
-//! The toolbar also switches the [`InspectorPresentation`]. In
+//! The View menu on the toolbar switches the [`InspectorPresentation`]. In
 //! [`Floating`](InspectorPresentation::Floating), the dock is hidden and each panel is a box of
 //! its own over the app, which is moved by its title bar, resized from its edges and corners, and
 //! kept inside the visible area when the view shrinks or a box is let go outside it.
@@ -71,9 +71,7 @@ use crate::{
 mod floating;
 
 pub use floating::InspectorPresentation;
-use floating::{
-    add_floating_presentation, floating_panels_scene, on_presentation_toggle, PresentationToggle,
-};
+use floating::{add_floating_presentation, floating_panels_scene, presentation_menu};
 
 /// Adds the inspector to an app as an overlay, hidden until [`toggle_key`](Self::toggle_key) is
 /// pressed.
@@ -834,28 +832,9 @@ fn toolbar() -> impl Scene {
                 on(on_mode_toggle)
             ]
             --
-            Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                column_gap: px(1),
-            }
-            Children [
-                @FeathersButton {
-                    @caption: bsn! { @caption("Docked") },
-                    @corners: RoundedCorners::Left,
-                }
-                PresentationToggle(InspectorPresentation::Docked)
-                on(on_presentation_toggle)
-                --
-                @FeathersButton {
-                    @caption: bsn! { @caption("Floating") },
-                    @corners: RoundedCorners::Right,
-                }
-                PresentationToggle(InspectorPresentation::Floating)
-                on(on_presentation_toggle)
-            ]
-            --
             @time_controls()
+            --
+            @presentation_menu()
             --
             DialogDragHandle
             EntityCursor::System(SystemCursorIcon::Grab)
@@ -1150,7 +1129,7 @@ mod tests {
         assert_eq!(row_count(&mut app, subject), 1);
     }
 
-    pub(super) fn click(app: &mut App, button: Entity) {
+    fn click(app: &mut App, button: Entity) {
         app.world_mut().trigger(Activate { entity: button });
         app.update();
     }

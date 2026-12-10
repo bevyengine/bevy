@@ -23,7 +23,8 @@ use bevy_picking::{
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_ui::{ComputedNode, ComputedUiTargetCamera, Display, Node, UiGlobalTransform};
 use bevy_ui_widgets::{
-    DialogResizeHandle, DockChange, DockEdit, DockLeaf, DockPanelContent, DockTree, ValueChange,
+    popover::Popover, DialogResizeHandle, DockChange, DockEdit, DockLeaf, DockPanelContent,
+    DockTree, ValueChange,
 };
 use bevy_window::{PrimaryWindow, Window};
 
@@ -41,6 +42,7 @@ pub(crate) struct InspectorUiNodes<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     parents: Query<'w, 's, &'static ChildOf>,
     resize_handles: Query<'w, 's, (), With<DialogResizeHandle>>,
+    popovers: Query<'w, 's, Entity, With<Popover>>,
     nodes: Query<
         'w,
         's,
@@ -66,6 +68,11 @@ impl InspectorUiNodes<'_, '_> {
         self.inspector_ui
             .iter()
             .any(|root| self.blocks(root, location))
+            || self.popovers.iter().any(|popover| {
+                self.pickables.get(popover) != Ok(&Pickable::IGNORE)
+                    && self.contains(popover)
+                    && self.panel_under(popover, location)
+            })
     }
 
     fn blocks(&self, entity: Entity, location: &Location) -> bool {
@@ -930,11 +937,11 @@ mod tests {
         assert_eq!(selected(&app), None);
     }
 
-    #[test]
-    fn see_through_inspector_ui_is_not_under_the_pointer() {
+    const LAYOUT_SIZE: bevy_math::UVec2 = bevy_math::UVec2::new(400, 200);
+
+    fn layout_app() -> (App, Entity) {
         use bevy_camera::CameraPlugin;
-        use bevy_math::UVec2;
-        use bevy_ui::{px, PositionType, UiPlugin, UiTargetCamera};
+        use bevy_ui::{px, UiPlugin, UiTargetCamera};
 
         let mut app = App::new();
         app.add_plugins((
@@ -955,28 +962,52 @@ mod tests {
             .init_resource::<bevy_input_focus::InputFocus>()
             .add_message::<PointerInput>()
             .add_message::<PointerHits>();
-        let size = UVec2::new(400, 200);
         let camera = app
             .world_mut()
-            .spawn((Camera::default(), RenderTarget::None { size }))
+            .spawn((Camera::default(), RenderTarget::None { size: LAYOUT_SIZE }))
             .id();
-        let side = || Node {
-            width: px(100),
-            ..Default::default()
-        };
-        let world = app.world_mut();
-        let root = world
+        let root = app
+            .world_mut()
             .spawn((
                 InspectorUi,
                 Pickable::IGNORE,
                 UiTargetCamera(camera),
                 Node {
-                    width: px(size.x),
-                    height: px(size.y),
+                    width: px(LAYOUT_SIZE.x),
+                    height: px(LAYOUT_SIZE.y),
                     ..Default::default()
                 },
             ))
             .id();
+        (app, root)
+    }
+
+    fn under(app: &mut App, x: f32, y: f32) -> bool {
+        let location = Location {
+            target: NormalizedRenderTarget::None {
+                width: LAYOUT_SIZE.x,
+                height: LAYOUT_SIZE.y,
+            },
+            position: Vec2::new(x, y),
+        };
+        app.world_mut()
+            .run_system_once_with(
+                |In(location): In<Location>, ui_nodes: InspectorUiNodes| ui_nodes.under(&location),
+                location,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn see_through_inspector_ui_is_not_under_the_pointer() {
+        use bevy_ui::{px, PositionType};
+
+        let (mut app, root) = layout_app();
+        let side = || Node {
+            width: px(100),
+            ..Default::default()
+        };
+        let world = app.world_mut();
         let dock = world
             .spawn((
                 Pickable::IGNORE,
@@ -1027,76 +1058,21 @@ mod tests {
         ));
         app.update();
 
-        let mut under = |x: f32, y: f32| {
-            let location = Location {
-                target: NormalizedRenderTarget::None {
-                    width: size.x,
-                    height: size.y,
-                },
-                position: Vec2::new(x, y),
-            };
-            app.world_mut()
-                .run_system_once_with(
-                    |In(location): In<Location>, ui_nodes: InspectorUiNodes| {
-                        ui_nodes.under(&location)
-                    },
-                    location,
-                )
-                .unwrap()
-        };
-        assert!(!under(250.0, 150.0));
-        assert!(under(50.0, 100.0));
-        assert!(under(102.0, 100.0));
-        assert!(under(350.0, 100.0));
-        assert!(under(160.0, 15.0));
+        assert!(!under(&mut app, 250.0, 150.0));
+        assert!(under(&mut app, 50.0, 100.0));
+        assert!(under(&mut app, 102.0, 100.0));
+        assert!(under(&mut app, 350.0, 100.0));
+        assert!(under(&mut app, 160.0, 15.0));
     }
 
     #[test]
     fn the_resize_handles_outside_a_floating_panel_block_the_app() {
-        use bevy_camera::CameraPlugin;
-        use bevy_math::UVec2;
-        use bevy_ui::{px, PositionType, UiPlugin, UiTargetCamera};
+        use bevy_ui::{px, PositionType};
         use bevy_ui_widgets::{Dialog, DialogPlugin, DialogResize};
 
-        let mut app = App::new();
-        app.add_plugins((
-            TaskPoolPlugin::default(),
-            bevy_time::TimePlugin,
-            AssetPlugin::default(),
-            bevy_transform::TransformPlugin,
-            CameraPlugin,
-            bevy_text::TextPlugin,
-            UiPlugin,
-            DialogPlugin,
-        ));
-        app.init_asset::<bevy_image::Image>()
-            .init_asset::<bevy_image::TextureAtlasLayout>()
-            .init_asset::<Mesh>()
-            .init_asset::<bevy_mesh::skinning::SkinnedMeshInverseBindposes>()
-            .init_resource::<HoverMap>()
-            .init_resource::<PointerState>()
-            .init_resource::<bevy_input_focus::InputFocus>()
-            .add_message::<PointerInput>()
-            .add_message::<PointerHits>();
-        let size = UVec2::new(400, 200);
-        let camera = app
-            .world_mut()
-            .spawn((Camera::default(), RenderTarget::None { size }))
-            .id();
-        let world = app.world_mut();
-        let root = world
-            .spawn((
-                InspectorUi,
-                Pickable::IGNORE,
-                UiTargetCamera(camera),
-                Node {
-                    width: px(size.x),
-                    height: px(size.y),
-                    ..Default::default()
-                },
-            ))
-            .id();
-        world.spawn((
+        let (mut app, root) = layout_app();
+        app.add_plugins(DialogPlugin);
+        app.world_mut().spawn((
             Dialog,
             DialogResize::default(),
             Node {
@@ -1112,29 +1088,60 @@ mod tests {
         app.update();
         app.update();
 
-        let mut under = |x: f32, y: f32| {
-            let location = Location {
-                target: NormalizedRenderTarget::None {
-                    width: size.x,
-                    height: size.y,
+        assert!(under(&mut app, 200.0, 100.0));
+        assert!(under(&mut app, 252.0, 100.0));
+        assert!(under(&mut app, 97.0, 48.0));
+        assert!(under(&mut app, 200.0, 153.0));
+        assert!(!under(&mut app, 260.0, 100.0));
+        assert!(!under(&mut app, 200.0, 160.0));
+    }
+
+    #[test]
+    fn an_open_popover_outside_its_parent_blocks_the_app() {
+        use bevy_ui::{px, PositionType};
+
+        let (mut app, root) = layout_app();
+        let world = app.world_mut();
+        let toolbar = world
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(100),
+                    top: px(20),
+                    width: px(100),
+                    height: px(20),
+                    ..Default::default()
                 },
-                position: Vec2::new(x, y),
-            };
-            app.world_mut()
-                .run_system_once_with(
-                    |In(location): In<Location>, ui_nodes: InspectorUiNodes| {
-                        ui_nodes.under(&location)
-                    },
-                    location,
-                )
-                .unwrap()
-        };
-        assert!(under(200.0, 100.0));
-        assert!(under(252.0, 100.0));
-        assert!(under(97.0, 48.0));
-        assert!(under(200.0, 153.0));
-        assert!(!under(260.0, 100.0));
-        assert!(!under(200.0, 160.0));
+                ChildOf(root),
+            ))
+            .id();
+        let popover = world
+            .spawn((
+                Popover::default(),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(100),
+                    top: px(45),
+                    width: px(80),
+                    height: px(40),
+                    ..Default::default()
+                },
+                Visibility::Visible,
+                ChildOf(toolbar),
+            ))
+            .id();
+        app.update();
+
+        assert!(under(&mut app, 150.0, 30.0));
+        assert!(under(&mut app, 140.0, 65.0));
+        assert!(!under(&mut app, 300.0, 150.0));
+
+        app.world_mut()
+            .entity_mut(popover)
+            .insert(Visibility::Hidden);
+        app.update();
+        assert!(!under(&mut app, 140.0, 65.0));
+        assert!(under(&mut app, 150.0, 30.0));
     }
 
     #[test]
