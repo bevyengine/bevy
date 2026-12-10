@@ -1761,8 +1761,12 @@ impl World {
             mut entities_to_despawn: VecDeque<Entity>,
             caller: MaybeLocation,
         ) {
-            entities_to_despawn.retain(|entity| {
-                let _ = world.despawn_no_free_no_flush_with_caller(*entity, caller);
+            entities_to_despawn.retain_mut(|entity| {
+                let Ok(freed) = world.despawn_no_free_no_flush_with_caller(*entity, caller) else {
+                    return false;
+                };
+
+                *entity = freed;
 
                 // Check if the entity wasn't already freed or reconstructed.
                 matches!(world.entities.get(*entity), Ok(None))
@@ -4960,6 +4964,41 @@ mod tests {
             world.entities.entity_get_spawn_or_despawn_tick(entity),
             None
         );
+    }
+
+    #[test]
+    fn despawn_all_despawns_and_returns_entities_to_allocator() {
+        use crate::{entity::Entity, query::With};
+
+        #[derive(Component)]
+        struct Marker;
+
+        let mut world = World::new();
+        let despawned: Vec<Entity> = (0..10).map(|_| world.spawn(Marker).id()).collect();
+        let kept = world.spawn_empty().id();
+
+        world.despawn_all::<With<Marker>>();
+
+        for entity in &despawned {
+            assert!(world.get_entity(*entity).is_err());
+        }
+
+        // Move locally freed entities into the shared free list so `spawn_empty` can reuse them.
+        world.entity_allocator.inner.flush_freed();
+
+        let reused: Vec<Entity> = (0..despawned.len())
+            .map(|_| world.spawn_empty().id())
+            .collect();
+
+        let despawned_indices: HashSet<_> = despawned.iter().map(|e| e.index()).collect();
+        let reused_indices: HashSet<_> = reused.iter().map(|e| e.index()).collect();
+        assert_eq!(reused_indices, despawned_indices);
+
+        // The reused ids carry a new generation, so stale handles can't alias them.
+        for entity in &reused {
+            assert!(!despawned.contains(entity));
+        }
+        assert!(world.get_entity(kept).is_ok());
     }
 
     #[test]

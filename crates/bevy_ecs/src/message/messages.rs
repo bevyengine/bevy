@@ -146,6 +146,37 @@ impl<M: Message> Messages<M> {
         message_id
     }
 
+    pub(crate) fn extend_with_callers(
+        &mut self,
+        iter: impl IntoIterator<Item = (M, MaybeLocation)>,
+    ) {
+        #[cfg(feature = "detailed_trace")]
+        let start = self.message_count;
+        let messages = iter.into_iter().map(|(message, caller)| {
+            let message_id = MessageId {
+                id: self.message_count,
+                caller,
+                _marker: PhantomData,
+            };
+            self.message_count += 1;
+            MessageInstance {
+                message_id,
+                message,
+            }
+        });
+
+        self.messages_b.extend(messages);
+
+        #[cfg(feature = "detailed_trace")]
+        if start != self.message_count {
+            tracing::trace!(
+                "Messages::extend() -> ids: ({}..{})",
+                start,
+                self.message_count
+            );
+        }
+    }
+
     /// Writes a list of `messages` all at once, which can later be read by [`MessageReader`](super::MessageReader)s.
     /// This is more efficient than writing each message individually.
     /// This method returns the [IDs](`MessageId`) of the written `messages`.
@@ -296,33 +327,8 @@ impl<M: Message> Extend<M> for Messages<M> {
     where
         I: IntoIterator<Item = M>,
     {
-        let old_count = self.message_count;
-        let mut message_count = self.message_count;
-        let messages = iter.into_iter().map(|message| {
-            let message_id = MessageId {
-                id: message_count,
-                caller: MaybeLocation::caller(),
-                _marker: PhantomData,
-            };
-            message_count += 1;
-            MessageInstance {
-                message_id,
-                message,
-            }
-        });
-
-        self.messages_b.extend(messages);
-
-        if old_count != message_count {
-            #[cfg(feature = "detailed_trace")]
-            tracing::trace!(
-                "Messages::extend() -> ids: ({}..{})",
-                self.message_count,
-                message_count
-            );
-        }
-
-        self.message_count = message_count;
+        let caller = MaybeLocation::caller();
+        self.extend_with_callers(iter.into_iter().map(|message| (message, caller)));
     }
 }
 
