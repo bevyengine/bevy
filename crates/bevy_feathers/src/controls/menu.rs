@@ -601,7 +601,9 @@ pub fn context_menu(request: &ContextMenuRequest, items: impl SceneList) -> impl
     let popover = ContextMenu::popover();
     let position = request.position;
     let camera = request
-        .camera
+        .hit
+        .as_ref()
+        .map(|hit| hit.camera)
         .map(|camera| bsn! { UiTargetCamera({camera}) });
     bsn! {
         @FeathersMenuPopup
@@ -1014,7 +1016,7 @@ mod tests {
             entity: owner,
             target: owner,
             position: bevy_math::Vec2::new(40.0, 30.0),
-            camera: None,
+            hit: None,
         };
         let popup = app
             .world_mut()
