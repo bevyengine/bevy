@@ -9,7 +9,7 @@ Add `HasContextMenu` to an entity, and a secondary click on it or a descendant, 
 The request names the clicked or focused descendant in `target`, so a list can tell which row was asked about.
 It also carries the position the menu opens from and the camera whose UI the menu belongs to.
 A click opens the menu at the pointer, and a key opens it at the bottom left corner of the focused entity.
-Owners that are not UI nodes, such as a sprite or a mesh picked in the 3D scene, open the menu in the UI of the camera under the pointer.
+Owners that are not UI nodes, such as a sprite or a mesh picked in the 3D scene, open the menu in the UI of the camera that picked them.
 
 An observer of the request spawns the popup: a `ContextMenu`, which is a `MenuPopup`, placed with `ContextMenu::popover()` and a `PopoverAnchor::Point` at the requested position.
 From there it behaves like any other popup menu, including submenus.

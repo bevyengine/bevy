@@ -31,7 +31,7 @@
 //! ```
 
 use bevy_app::{App, Plugin, PreUpdate};
-use bevy_camera::{Camera, RenderTarget};
+use bevy_camera::Camera;
 use bevy_ecs::{
     component::Component,
     entity::Entity,
@@ -40,7 +40,7 @@ use bevy_ecs::{
     lifecycle::{Add, Remove},
     message::MessageReader,
     observer::On,
-    query::{Has, With},
+    query::With,
     reflect::{ReflectComponent, ReflectEvent},
     resource::Resource,
     schedule::{common_conditions::any_with_component, IntoScheduleConfigs},
@@ -53,12 +53,12 @@ use bevy_input::{
 use bevy_input_focus::{FocusCause, FocusedInput, InputFocus};
 use bevy_math::Vec2;
 use bevy_picking::{
-    events::{Pointer, PointerClick, PointerPress},
+    events::{PointerClick, PointerPress},
     pointer::PointerButton,
 };
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
-use bevy_ui::{ComputedNode, ComputedUiTargetCamera, DefaultUiCamera, UiGlobalTransform, UiScale};
-use bevy_window::{PrimaryWindow, WindowFocused};
+use bevy_ui::{ComputedNode, ComputedUiTargetCamera, UiGlobalTransform, UiScale};
+use bevy_window::WindowFocused;
 
 use crate::{
     popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
@@ -248,60 +248,28 @@ fn context_menu_on_secondary_press(
 
 fn context_menu_on_secondary_click(
     mut click: On<PointerClick>,
-    q_target: Query<(Has<ComputedNode>, Option<&ComputedUiTargetCamera>), With<HasContextMenu>>,
-    q_cameras: Query<(Entity, &Camera, &RenderTarget)>,
-    primary_window: Query<Entity, With<PrimaryWindow>>,
-    default_camera: DefaultUiCamera,
+    q_target: Query<(), With<HasContextMenu>>,
+    q_cameras: Query<&Camera>,
     ui_scale: Option<Res<UiScale>>,
     mut commands: Commands,
 ) {
-    if click.button != PointerButton::Secondary {
+    if click.button != PointerButton::Secondary || !q_target.contains(click.entity) {
         return;
     }
-    let Ok((is_node, camera)) = q_target.get(click.entity) else {
-        return;
-    };
     click.propagate(false);
-    let pointer = &click.pointer;
-    let camera = if is_node {
-        camera.and_then(ComputedUiTargetCamera::get)
-    } else {
-        camera_under(
-            pointer,
-            &q_cameras,
-            primary_window.single().ok(),
-            default_camera.get(),
-        )
-    };
-    let viewport_min = camera
-        .and_then(|camera| q_cameras.get(camera).ok())
-        .and_then(|(_, camera, _)| camera.logical_viewport_rect())
+    let camera = click.hit.camera;
+    let viewport_min = q_cameras
+        .get(camera)
+        .ok()
+        .and_then(Camera::logical_viewport_rect)
         .map_or(Vec2::ZERO, |viewport| viewport.min);
     let ui_scale = ui_scale.map_or(1.0, |scale| scale.0);
     commands.trigger(ContextMenuRequest {
         entity: click.entity,
         target: click.original_event_target(),
-        position: (pointer.position - viewport_min) / ui_scale,
-        camera,
+        position: (click.pointer.position - viewport_min) / ui_scale,
+        camera: Some(camera),
     });
-}
-
-fn camera_under(
-    pointer: &Pointer,
-    q_cameras: &Query<(Entity, &Camera, &RenderTarget)>,
-    primary_window: Option<Entity>,
-    default_camera: Option<Entity>,
-) -> Option<Entity> {
-    q_cameras
-        .iter()
-        .filter(|(_, camera, target)| {
-            target.normalize(primary_window).as_ref() == Some(&pointer.target)
-                && camera
-                    .logical_viewport_rect()
-                    .is_some_and(|viewport| viewport.contains(pointer.position))
-        })
-        .max_by_key(|(entity, camera, _)| (Some(*entity) == default_camera, camera.order, *entity))
-        .map(|(entity, _, _)| entity)
 }
 
 fn close_context_menus(
@@ -365,7 +333,9 @@ mod tests {
     };
     use bevy_app::TaskPoolPlugin;
     use bevy_asset::{AssetApp, AssetPlugin};
-    use bevy_camera::{ComputedCameraValues, NormalizedRenderTarget, RenderTargetInfo, Viewport};
+    use bevy_camera::{
+        ComputedCameraValues, NormalizedRenderTarget, RenderTarget, RenderTargetInfo, Viewport,
+    };
     use bevy_input::{keyboard::Key, InputPlugin};
     use bevy_input_focus::{
         pointer_focus::PointerFocusPlugin, tab_navigation::TabIndex, InputDispatchPlugin,
@@ -374,11 +344,11 @@ mod tests {
     use bevy_math::{Rect, UVec2};
     use bevy_picking::{
         backend::HitData,
-        events::{PointerPress, PointerRelease},
+        events::{Pointer, PointerPress, PointerRelease},
         pointer::{Location, PointerId},
     };
     use bevy_ui::{px, Node, UiPlugin, UiTargetCamera};
-    use bevy_window::Window;
+    use bevy_window::{PrimaryWindow, Window};
     use core::time::Duration;
 
     const SIZE: UVec2 = UVec2::new(400, 300);
@@ -569,8 +539,12 @@ mod tests {
     }
 
     fn click(f: &mut Fixture, target: Entity, button: PointerButton, position: Vec2) {
-        let hit = HitData::new(f.window, 0.0, None, None);
         let world = f.app.world_mut();
+        let camera = world
+            .get::<ComputedUiTargetCamera>(target)
+            .and_then(ComputedUiTargetCamera::get)
+            .unwrap_or(f.camera);
+        let hit = HitData::new(camera, 0.0, None, None);
         world.trigger(PointerPress {
             entity: target,
             pointer: pointer(position),
@@ -903,7 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn owner_that_is_not_a_ui_node_opens_in_the_ui_of_the_camera_under_the_pointer() {
+    fn owner_that_is_not_a_ui_node_opens_in_the_ui_of_the_camera_that_picked_it() {
         let mut f = fixture_with(2.0, None);
         let (owner, camera) = (f.scene_owner, f.camera);
 
