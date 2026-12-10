@@ -63,7 +63,7 @@ use crate::{
     storage::SparseSet,
     system::{
         Local, ReadOnlySystemParam, SystemAccess, SystemMeta, SystemParam,
-        SystemParamAccessConflict, SystemParamValidationError,
+        SystemParamAccessConflict, SystemParamExclusivity, SystemParamValidationError,
     },
     world::{unsafe_world_cell::UnsafeWorldCell, DeferredWorld, World},
 };
@@ -696,7 +696,7 @@ unsafe impl<'a> ReadOnlySystemParam for &'a RemovedComponentMessages {}
 unsafe impl<'a> SystemParam for &'a RemovedComponentMessages {
     type State = ();
     type Item<'w, 's> = &'w RemovedComponentMessages;
-    const IS_EXCLUSIVE: Option<bool> = Some(false);
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 

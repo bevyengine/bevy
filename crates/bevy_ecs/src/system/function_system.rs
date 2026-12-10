@@ -5,7 +5,8 @@ use crate::{
     schedule::{InternedSystemSet, SystemSet},
     system::{
         check_system_change_tick, FromInput, ReadOnlySystemParam, System, SystemAccess, SystemIn,
-        SystemInput, SystemParam, SystemParamAccessConflict, SystemParamItem,
+        SystemInput, SystemParam, SystemParamAccessConflict, SystemParamExclusivity,
+        SystemParamItem,
     },
     world::{unsafe_world_cell::UnsafeWorldCell, DeferredWorld, World, WorldId},
 };
@@ -501,8 +502,8 @@ where
     state: Option<FunctionSystemState<F::Param>>,
     system_meta: SystemMeta,
     /// Runtime fallback for taking a different change ticking approach for exclusive systems
-    /// when [`SystemParam::IS_EXCLUSIVE`] is `None`; external users should use
-    /// [`SystemAccess::is_exclusive`] via [`System::initialize`] instead.
+    /// when [`SystemParam::EXCLUSIVITY`] is [`SystemParamExclusivity::Dynamic`]; external users
+    /// should use [`SystemAccess::is_exclusive`] via [`System::initialize`] instead.
     is_exclusive: bool,
     // NOTE: PhantomData<fn()-> T> gives this safe Send/Sync impls
     marker: PhantomData<fn(In) -> (Marker, Out)>,
@@ -604,9 +605,13 @@ fn init_param_or_panic<P: SystemParam>(
         panic_for_param_conflict_no_debug(err2);
     });
     debug_assert!(
-        P::IS_EXCLUSIVE.is_none_or(|is_exclusive| is_exclusive == access.is_exclusive()),
-        "`SystemParam::IS_EXCLUSIVE` ({:?}) does not match `SystemAccess::is_exclusive()` ({}) for system `{}`",
-        P::IS_EXCLUSIVE,
+        match P::EXCLUSIVITY {
+            SystemParamExclusivity::Always => access.is_exclusive(),
+            SystemParamExclusivity::Never => !access.is_exclusive(),
+            SystemParamExclusivity::Dynamic => true,
+        },
+        "`SystemParam::EXCLUSIVITY` ({:?}) does not match `SystemAccess::is_exclusive()` ({}) for system `{}`",
+        P::EXCLUSIVITY,
         access.is_exclusive(),
         system_meta.name(),
     );
@@ -803,16 +808,17 @@ where
         let state = self.state.as_mut().expect(Self::ERROR_UNINITIALIZED);
         assert_eq!(state.world_id, world.id(), "Encountered a mismatched World. A System cannot be used with Worlds other than the one it was initialized with.");
 
-        // Avoid eagerly loading `self.is_exclusive` when `F::Param::IS_EXCLUSIVE` is known statically.
-        let is_exclusive = match F::Param::IS_EXCLUSIVE {
-            Some(is_exclusive) => is_exclusive,
-            None => self.is_exclusive,
+        // Avoid eagerly loading `self.is_exclusive` when `F::Param::EXCLUSIVITY` is known statically.
+        let is_exclusive = match F::Param::EXCLUSIVITY {
+            SystemParamExclusivity::Always => true,
+            SystemParamExclusivity::Never => false,
+            SystemParamExclusivity::Dynamic => self.is_exclusive,
         };
 
         let (change_tick, _guard) = if is_exclusive {
             // SAFETY:
-            // - If `F::Param::IS_EXCLUSIVE` is `Some(true)`, `F::Param`'s safety contract
-            //   guarantees that `init_access` registered `SystemAccess::Exclusive`.
+            // - If `F::Param::EXCLUSIVITY` is `SystemParamExclusivity::Always`, `F::Param`'s
+            //   safety contract guarantees that `init_access` registered `SystemAccess::Exclusive`.
             // - Otherwise, `self.is_exclusive` was computed from `SystemAccess::is_exclusive`
             //   in `initialize`.
             // - Therefore, this exclusive system has sole access to the world.
@@ -1325,7 +1331,7 @@ mod tests {
 
         let mut world = World::new();
 
-        // Static exclusive system (`IS_EXCLUSIVE == Some(true)`)
+        // Static exclusive system (`EXCLUSIVITY == Always`)
         let mut static_sys = IntoSystem::into_system(panicking_exclusive);
         assert!(static_sys.initialize(&mut world).is_exclusive());
 
@@ -1339,7 +1345,7 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(world.last_change_tick(), saved_last_tick);
 
-        // Dynamic exclusive system (`IS_EXCLUSIVE == None`, runtime `self.is_exclusive == true`)
+        // Dynamic exclusive system (`EXCLUSIVITY == Dynamic`, runtime `self.is_exclusive == true`)
         let mut dyn_sys = (DynParamBuilder::new::<&'static mut World>(ParamBuilder),)
             .build_state(&mut world)
             .build_system(panicking_dyn_exclusive);
@@ -1462,12 +1468,12 @@ mod tests {
         }
 
         assert_eq!(
-            DerivedRegular::<'static, 'static>::IS_EXCLUSIVE,
-            Some(false)
+            DerivedRegular::<'static, 'static>::EXCLUSIVITY,
+            SystemParamExclusivity::Never
         );
         assert_eq!(
-            DerivedExclusive::<'static, 'static>::IS_EXCLUSIVE,
-            Some(true)
+            DerivedExclusive::<'static, 'static>::EXCLUSIVITY,
+            SystemParamExclusivity::Always
         );
 
         let mut world = World::new();
@@ -1569,11 +1575,11 @@ mod tests {
     }
 
     #[test]
-    fn custom_exclusive_param_with_default_is_exclusive() {
+    fn custom_exclusive_param_with_default_exclusivity() {
         struct CustomExclusive<'w>(&'w mut World);
 
         // SAFETY: Registers exclusive access via `try_extend_exclusive` and intentionally leaves
-        // `IS_EXCLUSIVE` at its default `None` to verify runtime fallback for external params.
+        // `EXCLUSIVITY` at its default `Dynamic` to verify runtime fallback for external params.
         unsafe impl SystemParam for CustomExclusive<'_> {
             type State = ();
             type Item<'world, 'state> = CustomExclusive<'world>;
@@ -1608,7 +1614,10 @@ mod tests {
             changed
         }
 
-        assert_eq!(CustomExclusive::<'static>::IS_EXCLUSIVE, None);
+        assert_eq!(
+            CustomExclusive::<'static>::EXCLUSIVITY,
+            SystemParamExclusivity::Dynamic
+        );
 
         let mut world = World::new();
         world.insert_resource(Counter(1));
@@ -1800,7 +1809,7 @@ mod tests {
         unsafe impl SystemParam for AlwaysSkipped {
             type State = ();
             type Item<'world, 'state> = Self;
-            const IS_EXCLUSIVE: Option<bool> = Some(false);
+            const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
             fn init_state(_world: &mut World) -> Self::State {}
 

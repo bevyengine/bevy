@@ -4,7 +4,7 @@ use crate::{
     message::{Message, MessageCursor, MessageIterator, MessageIteratorWithId, Messages},
     system::{
         Local, ReadOnlySystemParam, Res, SystemAccess, SystemParam, SystemParamAccessConflict,
-        SystemParamValidationError,
+        SystemParamExclusivity, SystemParamValidationError,
     },
 };
 
@@ -170,8 +170,8 @@ impl<'w, 's, M: Message> core::ops::DerefMut for PopulatedMessageReader<'w, 's, 
 unsafe impl<'w, 's, M: Message> SystemParam for PopulatedMessageReader<'w, 's, M> {
     type State = <MessageReader<'w, 's, M> as SystemParam>::State;
     type Item<'world, 'state> = PopulatedMessageReader<'world, 'state, M>;
-    const IS_EXCLUSIVE: Option<bool> =
-        <MessageReader<'static, 'static, M> as SystemParam>::IS_EXCLUSIVE;
+    const EXCLUSIVITY: SystemParamExclusivity =
+        <MessageReader<'static, 'static, M> as SystemParam>::EXCLUSIVITY;
 
     fn init_state(world: &mut crate::prelude::World) -> Self::State {
         MessageReader::<M>::init_state(world)

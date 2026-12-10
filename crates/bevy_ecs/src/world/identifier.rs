@@ -2,7 +2,7 @@ use crate::{
     change_detection::Tick,
     storage::SparseSetIndex,
     system::{
-        SystemAccess, SystemMeta, SystemParam, SystemParamAccessConflict,
+        SystemAccess, SystemMeta, SystemParam, SystemParamAccessConflict, SystemParamExclusivity,
         SystemParamValidationError,
     },
     world::{unsafe_world_cell::UnsafeWorldCell, FromWorld, World},
@@ -67,7 +67,7 @@ unsafe impl SystemParam for WorldId {
 
     type Item<'world, 'state> = WorldId;
 
-    const IS_EXCLUSIVE: Option<bool> = Some(false);
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_: &mut World) -> Self::State {}
 
