@@ -2815,7 +2815,7 @@ mod tests {
 
     #[test]
     fn chevron_steps_where_f32_barely_resolves_the_step() {
-        // At these magnitudes, neighbouring `f32` values are between half a step and a full step
+        // At these magnitudes, neighboring `f32` values are between half a step and a full step
         // apart, so most multiples of the step cannot be stored exactly.
         let cases = [
             (0.001, 8_192.001),
@@ -2935,7 +2935,7 @@ mod tests {
             (NumericValue::I32(3), 0.5, false, NumericValue::I32(2)),
             (NumericValue::I32(-3), 0.5, true, NumericValue::I32(-2)),
             (NumericValue::I32(-3), 0.5, false, NumericValue::I32(-4)),
-            // Neighbouring `f32` values are 2 apart above 2^24.
+            // Neighboring `f32` values are 2 apart above 2^24.
             (
                 NumericValue::F32(16_777_216.0),
                 1.0,
