@@ -8,7 +8,7 @@
 //! starts in [`MenuFocusState::Opening`], which focuses its first item. The menu then
 //! behaves like any other popup menu: it closes when an item is activated, on ESC, or when focus
 //! leaves it, and the popup is despawned. Only one context menu is open at a time, and it also
-//! closes when its owner is despawned or a window loses focus. Unless focus has already moved
+//! closes when its owner is despawned or its window loses focus. Unless focus has already moved
 //! elsewhere, closing gives focus back to the entity that held it once the menu was requested.
 //!
 //! ```
@@ -29,10 +29,10 @@
 //! ```
 
 use bevy_app::{App, Plugin, PreUpdate};
-use bevy_camera::Camera;
+use bevy_camera::{Camera, RenderTarget};
 use bevy_ecs::{
     component::Component,
-    entity::Entity,
+    entity::{ContainsEntity, Entity},
     event::EntityEvent,
     hierarchy::ChildOf,
     lifecycle::{Add, Remove},
@@ -57,7 +57,7 @@ use bevy_picking::{
 };
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_ui::{ComputedNode, ComputedUiTargetCamera, UiGlobalTransform, UiScale};
-use bevy_window::WindowFocused;
+use bevy_window::{PrimaryWindow, WindowFocused};
 
 use crate::{
     popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
@@ -273,14 +273,30 @@ fn context_menu_on_secondary_click(
 }
 
 fn close_context_menus(
-    q_menus: Query<(Entity, &ContextMenu)>,
+    q_menus: Query<(Entity, &ContextMenu, Option<&ComputedUiTargetCamera>)>,
+    q_targets: Query<&RenderTarget>,
+    primary_window: Query<Entity, With<PrimaryWindow>>,
     q_entities: Query<()>,
     mut focused: MessageReader<WindowFocused>,
     mut commands: Commands,
 ) {
-    let window_lost_focus = focused.read().any(|focused| !focused.focused);
-    for (menu, context_menu) in &q_menus {
-        if window_lost_focus || !q_entities.contains(context_menu.owner) {
+    let lost_focus: Vec<Entity> = focused
+        .read()
+        .filter(|focused| !focused.focused)
+        .map(|focused| focused.window)
+        .collect();
+    let primary_window = primary_window.single().ok();
+    for (menu, context_menu, camera) in &q_menus {
+        let window =
+            camera
+                .and_then(ComputedUiTargetCamera::get)
+                .and_then(|camera| match q_targets.get(camera) {
+                    Ok(RenderTarget::Window(window)) => window.normalize(primary_window),
+                    _ => None,
+                });
+        if window.is_some_and(|window| lost_focus.contains(&window.entity()))
+            || !q_entities.contains(context_menu.owner)
+        {
             commands.entity(menu).try_despawn();
         }
     }
@@ -349,7 +365,7 @@ mod tests {
         pointer::{Location, PointerId},
     };
     use bevy_ui::{px, Node, UiPlugin, UiTargetCamera};
-    use bevy_window::{PrimaryWindow, Window};
+    use bevy_window::{Window, WindowRef};
     use core::time::Duration;
 
     const SIZE: UVec2 = UVec2::new(400, 300);
@@ -400,7 +416,7 @@ mod tests {
         fixture_with(1.0, None)
     }
 
-    fn camera(viewport: Option<Viewport>) -> (Camera, RenderTarget) {
+    fn camera(viewport: Option<Viewport>, window: WindowRef) -> (Camera, RenderTarget) {
         (
             Camera {
                 computed: ComputedCameraValues {
@@ -413,7 +429,7 @@ mod tests {
                 viewport,
                 ..Default::default()
             },
-            RenderTarget::None { size: SIZE },
+            RenderTarget::Window(window),
         )
     }
 
@@ -449,7 +465,7 @@ mod tests {
         app.insert_resource(UiScale(ui_scale));
         let world = app.world_mut();
         let window = world.spawn((Window::default(), PrimaryWindow)).id();
-        let camera = world.spawn(camera(viewport)).id();
+        let camera = world.spawn(camera(viewport, WindowRef::Primary)).id();
         let root = world
             .spawn((
                 UiTargetCamera(camera),
@@ -966,7 +982,7 @@ mod tests {
     fn menu_opens_in_the_ui_of_a_second_camera() {
         let mut f = fixture();
         let world = f.app.world_mut();
-        let second = world.spawn(camera(None)).id();
+        let second = world.spawn(camera(None, WindowRef::Primary)).id();
         let owner = world
             .spawn((
                 HasContextMenu,
@@ -1023,6 +1039,43 @@ mod tests {
 
         assert!(!is_open(&f, popup));
         assert_eq!(focused(&f), Some(other));
+    }
+
+    #[test]
+    fn another_window_losing_focus_leaves_the_menu_open() {
+        let mut f = fixture();
+        let first = f.window;
+        let world = f.app.world_mut();
+        let second = world.spawn(Window::default()).id();
+        let camera = world.spawn(camera(None, WindowRef::Entity(second))).id();
+        let owner = world
+            .spawn((
+                HasContextMenu,
+                UiTargetCamera(camera),
+                Node {
+                    width: px(SIZE.x),
+                    height: px(SIZE.y),
+                    ..Default::default()
+                },
+            ))
+            .id();
+        f.app.update();
+        right_click(&mut f, owner, Vec2::new(40.0, 30.0));
+        let (popup, _) = spawned(&f);
+
+        f.app.world_mut().write_message(WindowFocused {
+            window: first,
+            focused: false,
+        });
+        f.app.update();
+        assert!(is_open(&f, popup));
+
+        f.app.world_mut().write_message(WindowFocused {
+            window: second,
+            focused: false,
+        });
+        f.app.update();
+        assert!(!is_open(&f, popup));
     }
 
     #[test]
