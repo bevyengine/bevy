@@ -822,6 +822,10 @@ pub fn early_gpu_preprocess(
     let all_views =
         gather_shadow_cascades_for_view(view_entity, shadow_cascade_views, &light_query);
 
+    // Indirect preprocessing reads what `unpack_bins` and `allocate_uniforms`
+    // wrote this frame. While their pipelines are compiling, they write nothing.
+    let scene_unpacking_is_loaded = preprocess_pipelines.scene_unpacking_is_loaded(&pipeline_cache);
+
     // Run the compute passes.
     for view_entity in all_views {
         let Ok((view, bind_groups, view_uniform_offset, no_indirect_drawing, occlusion_culling)) =
@@ -912,6 +916,10 @@ pub fn early_gpu_preprocess(
                     early_non_indexed: ref maybe_non_indexed_bind_group,
                     ..
                 } => {
+                    if !scene_unpacking_is_loaded {
+                        continue;
+                    }
+
                     // Invoke the mesh preprocessing shader to transform and
                     // cull the meshes.
                     let PreprocessWorkItemBuffers::Indirect {
@@ -1019,6 +1027,12 @@ pub fn late_gpu_preprocess(
     mut ctx: RenderContext,
 ) {
     let (view, bind_groups, view_uniform_offset) = current_view.into_inner();
+
+    // As in `early_gpu_preprocess`, there's nothing to read until the scene
+    // unpacking pipelines have run.
+    if !preprocess_pipelines.scene_unpacking_is_loaded(&pipeline_cache) {
+        return;
+    }
 
     // Fetch the pipeline BEFORE starting diagnostic spans to avoid panic on early return
     let maybe_pipeline_id = preprocess_pipelines
@@ -1413,6 +1427,21 @@ impl PreprocessPipelines {
                     && self.uniform_allocation.is_loaded(pipeline_cache)
             }
         }
+    }
+}
+
+impl PreprocessPipelines {
+    /// Returns true if the bin unpacking and uniform allocation pipelines have
+    /// been loaded or false otherwise.
+    ///
+    /// Until they have, `unpack_bins` and `allocate_uniforms` skip their
+    /// dispatches, so the indirect mesh preprocessing passes must skip theirs
+    /// too. Otherwise they read stale work items and `MeshUniform`
+    /// allocations and can write `MeshUniform`s past the end of the output
+    /// buffer.
+    pub(crate) fn scene_unpacking_is_loaded(&self, pipeline_cache: &PipelineCache) -> bool {
+        self.bin_unpacking.is_loaded(pipeline_cache)
+            && self.uniform_allocation.is_loaded(pipeline_cache)
     }
 }
 
@@ -3640,4 +3669,152 @@ pub fn write_mesh_culling_data_buffer(
         &mut sparse_buffer_update_bind_groups,
         &sparse_buffer_update_pipelines,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy_asset::{uuid_handle, Handle};
+    use bevy_render::{
+        render_resource::{
+            BindGroupLayoutDescriptor, CachedComputePipelineId, ComputePipelineDescriptor,
+            PipelineCache,
+        },
+        renderer::RenderDevice,
+    };
+    use bevy_shader::Shader;
+
+    use super::{
+        BinUnpackingPipeline, UniformAllocationFanPipeline, UniformAllocationGlobalScanPipeline,
+        UniformAllocationLocalScanPipeline, UniformAllocationPipelines,
+    };
+
+    /// A shader that the pipeline cache has, so pipelines that use it compile
+    /// immediately.
+    const READY: Handle<Shader> = uuid_handle!("5f0b8d2e-2c47-4a8e-9a56-1d3f0c6b7e21");
+
+    /// A shader that the pipeline cache never receives, so pipelines that use
+    /// it never compile, like one whose shader is still loading.
+    const WAITING: Handle<Shader> = uuid_handle!("a4e1c9b0-7d35-4f62-8b1e-3c2a9f5d6e87");
+
+    /// Returns a render device, or `None` if this machine has no GPU adapter.
+    fn render_device() -> Option<RenderDevice> {
+        let instance = wgpu::Instance::default();
+        let adapter =
+            bevy_tasks::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .ok()?;
+        let (device, _queue) =
+            bevy_tasks::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .ok()?;
+        Some(RenderDevice::from(device))
+    }
+
+    fn queue(
+        pipeline_cache: &mut PipelineCache,
+        shader: &Handle<Shader>,
+    ) -> Option<CachedComputePipelineId> {
+        Some(
+            pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
+                shader: shader.clone(),
+                entry_point: Some("main".into()),
+                zero_initialize_workgroup_memory: true,
+                ..Default::default()
+            }),
+        )
+    }
+
+    fn bin_unpacking(pipeline_id: Option<CachedComputePipelineId>) -> BinUnpackingPipeline {
+        BinUnpackingPipeline {
+            bind_group_layout: BindGroupLayoutDescriptor::new("test", &[]),
+            shader: Handle::default(),
+            pipeline_id,
+        }
+    }
+
+    fn uniform_allocation(
+        [local_scan, global_scan, fan]: [Option<CachedComputePipelineId>; 3],
+    ) -> UniformAllocationPipelines {
+        let bind_group_layout = BindGroupLayoutDescriptor::new("test", &[]);
+        UniformAllocationPipelines {
+            local_scan: UniformAllocationLocalScanPipeline {
+                bind_group_layout: bind_group_layout.clone(),
+                shader: Handle::default(),
+                pipeline_id_local_scan: local_scan,
+            },
+            global_scan: UniformAllocationGlobalScanPipeline {
+                bind_group_layout: bind_group_layout.clone(),
+                shader: Handle::default(),
+                pipeline_id_global_scan: global_scan,
+            },
+            fan: UniformAllocationFanPipeline {
+                bind_group_layout,
+                shader: Handle::default(),
+                pipeline_id_fan: fan,
+            },
+        }
+    }
+
+    /// The two halves of `PreprocessPipelines::scene_unpacking_is_loaded`.
+    fn scene_unpacking_is_loaded(
+        bin_unpacking: &BinUnpackingPipeline,
+        uniform_allocation: &UniformAllocationPipelines,
+        pipeline_cache: &PipelineCache,
+    ) -> bool {
+        bin_unpacking.is_loaded(pipeline_cache) && uniform_allocation.is_loaded(pipeline_cache)
+    }
+
+    #[test]
+    fn scene_unpacking_waits_for_every_pipeline() {
+        // Without a GPU adapter, there's no pipeline cache to test.
+        let Some(render_device) = render_device() else {
+            return;
+        };
+        let mut pipeline_cache = PipelineCache::new(render_device, true);
+        pipeline_cache.set_shader(
+            READY.id(),
+            Shader::from_wgsl("@compute @workgroup_size(1) fn main() {}", "ready.wgsl"),
+        );
+
+        // Before the pipelines are specialized.
+        assert!(!scene_unpacking_is_loaded(
+            &bin_unpacking(None),
+            &uniform_allocation([None; 3]),
+            &pipeline_cache,
+        ));
+
+        let ready = [(); 4].map(|_| queue(&mut pipeline_cache, &READY));
+        let waiting = queue(&mut pipeline_cache, &WAITING);
+        pipeline_cache.process_queue();
+        assert!(ready
+            .iter()
+            .all(|id| pipeline_cache.get_compute_pipeline(id.unwrap()).is_some()));
+        assert!(pipeline_cache
+            .get_compute_pipeline(waiting.unwrap())
+            .is_none());
+
+        // Once all four have compiled.
+        let all_ready = uniform_allocation([ready[1], ready[2], ready[3]]);
+        assert!(scene_unpacking_is_loaded(
+            &bin_unpacking(ready[0]),
+            &all_ready,
+            &pipeline_cache,
+        ));
+
+        // Any one of the four still compiling, or not yet specialized.
+        for missing in [waiting, None] {
+            assert!(!scene_unpacking_is_loaded(
+                &bin_unpacking(missing),
+                &all_ready,
+                &pipeline_cache,
+            ));
+            for i in 0..3 {
+                let mut ids = [ready[1], ready[2], ready[3]];
+                ids[i] = missing;
+                assert!(!scene_unpacking_is_loaded(
+                    &bin_unpacking(ready[0]),
+                    &uniform_allocation(ids),
+                    &pipeline_cache,
+                ));
+            }
+        }
+    }
 }
