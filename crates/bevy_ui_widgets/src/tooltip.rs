@@ -571,6 +571,7 @@ impl Plugin for TooltipPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy_app::{HierarchyPropagatePlugin, PostUpdate, PropagateSet};
     use bevy_camera::{ComputedCameraValues, RenderTargetInfo, Viewport};
     use bevy_ecs::{entity::EntityHashMap, observer::On};
     use bevy_input::keyboard::Key;
@@ -580,9 +581,8 @@ mod tests {
         backend::HitData,
         pointer::{PointerButton, PointerMap},
     };
-    use bevy_reflect::structs::GetField;
     use bevy_time::{TimePlugin, TimeUpdateStrategy};
-    use bevy_ui::IsDefaultUiCamera;
+    use bevy_ui::{update::propagate_ui_target_cameras, IsDefaultUiCamera, Node, UiTargetCamera};
     use bevy_window::WindowRef;
 
     const FRAME: Duration = Duration::from_millis(100);
@@ -604,6 +604,7 @@ mod tests {
             .add_message::<PointerInput>()
             .add_message::<PointerHits>()
             .add_message::<KeyboardInput>()
+            .add_systems(PreUpdate, PointerInput::receive.before(update_tooltips))
             .add_observer(|show: On<ShowTooltip>, mut log: ResMut<Log>| {
                 log.0.push(("show", show.entity, show.anchor, show.camera));
             })
@@ -753,9 +754,8 @@ mod tests {
         });
     }
 
-    fn hold_button(app: &mut App, mouse: Entity, held: bool) {
-        let mut state = app.world_mut().get_mut::<PointerPressState>(mouse).unwrap();
-        *state.get_field_mut::<bool>("primary").unwrap() = held;
+    fn release(app: &mut App) {
+        pointer(app, PointerAction::Release(PointerButton::Primary));
     }
 
     fn focus(app: &mut App, entity: Option<Entity>) {
@@ -1120,7 +1120,7 @@ mod tests {
     #[test]
     fn clicking_an_owner_and_resting_on_it_shows_nothing_even_within_the_cooldown() {
         let mut app = app();
-        let mouse = spawn_mouse(&mut app, location(no_target(), Vec2::new(40.0, 30.0)));
+        spawn_mouse(&mut app, location(no_target(), Vec2::new(40.0, 30.0)));
         let first = spawn_owner(&mut app, "Cut");
         let second = spawn_owner(&mut app, "Copy");
         hover(&mut app, Some(first));
@@ -1130,9 +1130,8 @@ mod tests {
         assert_eq!(shown(&app), Some(second));
 
         press(&mut app);
-        hold_button(&mut app, mouse, true);
         update(&mut app, 1);
-        hold_button(&mut app, mouse, false);
+        release(&mut app);
         update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
     }
@@ -1140,7 +1139,7 @@ mod tests {
     #[test]
     fn dragging_across_owners_with_a_button_held_shows_nothing() {
         let mut app = app();
-        let mouse = spawn_mouse(&mut app, location(no_target(), Vec2::new(40.0, 30.0)));
+        spawn_mouse(&mut app, location(no_target(), Vec2::new(40.0, 30.0)));
         let first = spawn_owner(&mut app, "Cut");
         let second = spawn_owner(&mut app, "Copy");
         let third = spawn_owner(&mut app, "Paste");
@@ -1148,7 +1147,6 @@ mod tests {
         frames_until_shown(&mut app);
 
         press(&mut app);
-        hold_button(&mut app, mouse, true);
         update(&mut app, 1);
         assert_eq!(shown(&app), None);
         hover(&mut app, Some(second));
@@ -1158,7 +1156,7 @@ mod tests {
         assert_eq!(shown(&app), None);
         assert_eq!(log(&app), vec![("show", first), ("hide", first)]);
 
-        hold_button(&mut app, mouse, false);
+        release(&mut app);
         update(&mut app, 1);
         assert_eq!(shown(&app), None);
         assert_eq!(frames_until_shown(&mut app), hover_frames() - 1);
@@ -1168,13 +1166,14 @@ mod tests {
     #[test]
     fn a_held_button_blocks_keyboard_focus_tooltips() {
         let mut app = app();
-        let mouse = spawn_mouse(&mut app, location(no_target(), Vec2::new(40.0, 30.0)));
-        hold_button(&mut app, mouse, true);
+        spawn_mouse(&mut app, location(no_target(), Vec2::new(40.0, 30.0)));
         let owner = spawn_owner(&mut app, "Save");
+        press(&mut app);
+        update(&mut app, 1);
         focus(&mut app, Some(owner));
         update(&mut app, past_the_warmup());
         assert_eq!(shown(&app), None);
-        hold_button(&mut app, mouse, false);
+        release(&mut app);
         assert_eq!(frames_until_shown(&mut app), focus_frames());
     }
 
@@ -1299,10 +1298,24 @@ mod tests {
     #[test]
     fn ui_node_anchors_to_itself_with_its_target_camera() {
         let mut app = app();
-        let camera = app.world_mut().spawn_empty().id();
-        let mut target = ComputedUiTargetCamera::default();
-        *target.get_field_mut::<Option<Entity>>("camera").unwrap() = Some(camera);
-        let owner = app.world_mut().spawn((owner("Node"), target)).id();
+        app.init_resource::<UiScale>()
+            .add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(
+                PostUpdate,
+            ))
+            .add_systems(
+                PostUpdate,
+                propagate_ui_target_cameras
+                    .before(PropagateSet::<ComputedUiTargetCamera>::default()),
+            );
+        let camera = spawn_camera(&mut app, no_render_target(), 1.0, None);
+        let owner = app
+            .world_mut()
+            .spawn((
+                Tooltip::new("Node"),
+                Node::default(),
+                UiTargetCamera(camera),
+            ))
+            .id();
         hover(&mut app, Some(owner));
         frames_until_shown(&mut app);
         assert_eq!(
