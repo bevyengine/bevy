@@ -45,7 +45,7 @@ use super::{build_overlay_panels, InspectorPanels, OverlayDock, OverlayToolbar};
 pub enum InspectorPresentation {
     /// Tabs of a dock that fills the window, with the app showing through the middle group.
     #[default]
-    Overlay,
+    Docked,
     /// A box for each panel over the app, moved by its title bar and resized from its edges.
     Floating,
 }
@@ -207,7 +207,7 @@ fn show_presentation(
     mut layers: Query<&mut Node, (With<FloatingPanels>, Without<OverlayDock>)>,
 ) {
     let (dock, floating) = match *presentation {
-        InspectorPresentation::Overlay => (Display::Flex, Display::None),
+        InspectorPresentation::Docked => (Display::Flex, Display::None),
         InspectorPresentation::Floating => (Display::None, Display::Flex),
     };
     for mut node in &mut docks {
@@ -770,7 +770,7 @@ mod tests {
         assert!(shows(&mut app, RESOURCES));
         assert!(shows(&mut app, DETAILS));
 
-        set_presentation(&mut app, InspectorPresentation::Overlay);
+        set_presentation(&mut app, InspectorPresentation::Docked);
         assert_eq!(display::<With<OverlayDock>>(&mut app), Display::Flex);
         assert_eq!(display::<With<FloatingPanels>>(&mut app), Display::None);
         for before in [tree, resources, details, stats] {
@@ -811,7 +811,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         app.update();
-        assert_eq!(selected(&mut app), [InspectorPresentation::Overlay]);
+        assert_eq!(selected(&mut app), [InspectorPresentation::Docked]);
         set_presentation(&mut app, InspectorPresentation::Floating);
         app.update();
         assert_eq!(selected(&mut app), [InspectorPresentation::Floating]);
@@ -937,7 +937,7 @@ mod tests {
         let mut app = floating_app();
         resize(&mut app, ENTITIES, DialogEdge::Right, Vec2::new(60.0, 0.0));
         let before = rects(&mut app);
-        set_presentation(&mut app, InspectorPresentation::Overlay);
+        set_presentation(&mut app, InspectorPresentation::Docked);
         set_presentation(&mut app, InspectorPresentation::Floating);
         assert_eq!(rects(&mut app), before);
     }

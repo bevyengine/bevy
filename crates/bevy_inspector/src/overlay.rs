@@ -5,9 +5,9 @@
 //! shown, and they render through the app's default UI camera, so a camera with a viewport limits
 //! them to that viewport.
 //!
-//! The panels are tabs of a dock that fills the window, with the entity tree and the resource list
-//! on the left and the details on the right. The group between them has no tabs and shows the
-//! app, and the pointer reaches the app or picks for the inspector there, depending on the
+//! In the default [`Docked`](InspectorPresentation::Docked) presentation, the panels are tabs of
+//! a dock that fills the window, with the entity tree and the resource list on the left and the
+//! details on the right. The group between them has no tabs and shows the app, and the pointer reaches the app or picks for the inspector there, depending on the
 //! [`InspectorMode`]. Tabs can be dragged between groups or to the edge of one, and a draggable
 //! toolbar switches the mode and holds the [`time_controls`].
 //!
@@ -841,10 +841,10 @@ fn toolbar() -> impl Scene {
             }
             Children [
                 @FeathersButton {
-                    @caption: bsn! { @caption("Overlay") },
+                    @caption: bsn! { @caption("Docked") },
                     @corners: RoundedCorners::Left,
                 }
-                PresentationToggle(InspectorPresentation::Overlay)
+                PresentationToggle(InspectorPresentation::Docked)
                 on(on_presentation_toggle)
                 --
                 @FeathersButton {
