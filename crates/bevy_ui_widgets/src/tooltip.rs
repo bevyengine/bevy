@@ -76,9 +76,9 @@ use crate::{
 #[derive(Component, Clone, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Clone, Debug, PartialEq)]
 pub struct Tooltip {
-    /// The text of the tooltip. When it is empty, the styling layer may use the entity's
+    /// The text of the tooltip. When this is `None`, the styling layer shows the entity's
     /// accessible label instead.
-    pub text: String,
+    pub text: Option<String>,
     /// The side of the entity where the tooltip is shown when there is room for it.
     pub side: PopoverSide,
     /// Overrides both [`TooltipDelays::hover_warmup`] and [`TooltipDelays::focus_warmup`] for
@@ -95,8 +95,14 @@ pub struct Tooltip {
 }
 
 impl Default for Tooltip {
+    /// A tooltip showing the entity's accessible label above the entity.
     fn default() -> Self {
-        Self::new("")
+        Self {
+            text: None,
+            side: PopoverSide::Top,
+            warmup: None,
+            show_on_focus: true,
+        }
     }
 }
 
@@ -105,10 +111,8 @@ impl Tooltip {
     /// the warmups in [`TooltipDelays`].
     pub fn new(text: impl Into<String>) -> Self {
         Self {
-            text: text.into(),
-            side: PopoverSide::Top,
-            warmup: None,
-            show_on_focus: true,
+            text: Some(text.into()),
+            ..Self::default()
         }
     }
 }
@@ -1229,12 +1233,23 @@ mod tests {
     }
 
     #[test]
+    fn a_tooltip_without_text_still_shows() {
+        let mut app = app();
+        let owner = app
+            .world_mut()
+            .spawn((Tooltip::default(), ComputedNode::default()))
+            .id();
+        hover(&mut app, Some(owner));
+        assert_eq!(frames_until_shown(&mut app), hover_frames());
+    }
+
+    #[test]
     fn changing_the_tooltip_while_shown_sends_nothing_more() {
         let mut app = app();
         let owner = spawn_owner(&mut app, "Save");
         hover(&mut app, Some(owner));
         frames_until_shown(&mut app);
-        app.world_mut().get_mut::<Tooltip>(owner).unwrap().text = "Saved".into();
+        app.world_mut().get_mut::<Tooltip>(owner).unwrap().text = Some("Saved".into());
         update(&mut app, 3);
         assert_eq!(log(&app), vec![("show", owner)]);
         assert_eq!(shown(&app), Some(owner));
