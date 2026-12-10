@@ -146,6 +146,8 @@ impl ContextMenu {
 #[derive(Component, Debug, Default)]
 struct FocusToRestore(Option<Entity>);
 
+/// The entity that had focus when the last secondary button press started, before the press could
+/// move focus.
 #[derive(Resource, Debug, Default)]
 struct FocusBeforePress(Option<Entity>);
 
