@@ -47,7 +47,8 @@ pub struct GpuMaterial {
     uv_transform: Mat2,
     alpha: f32,
     alpha_cutoff: f32,
-    _padding: Vec2,
+    normal_map_scale: f32,
+    _padding: f32,
 }
 
 impl_atomic_pod!(GpuMaterial, GpuMaterialBlob);
@@ -249,7 +250,8 @@ impl AssetState {
                 uv_transform: material.uv_transform.matrix2,
                 alpha: base_color.alpha,
                 alpha_cutoff,
-                _padding: Vec2::ZERO,
+                normal_map_scale: material.normal_map_scale,
+                _padding: 0.0,
             },
         );
 

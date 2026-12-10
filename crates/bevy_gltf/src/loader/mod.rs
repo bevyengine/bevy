@@ -1389,12 +1389,14 @@ fn load_material(
         .unwrap_or_default();
     let normal_map_texture: Option<Handle<Image>> =
         material.normal_texture().map(|normal_texture| {
-            // TODO: handle normal_texture.scale
             textures
                 .get(normal_texture.texture().index())
                 .cloned()
                 .unwrap_or_default()
         });
+    let normal_map_scale = material
+        .normal_texture()
+        .map_or(1.0, |normal_texture| normal_texture.scale());
 
     let metallic_roughness_channel = pbr
         .metallic_roughness_texture()
@@ -1534,6 +1536,7 @@ fn load_material(
         metallic_roughness_texture,
         normal_map_channel,
         normal_map_texture,
+        normal_map_scale,
         double_sided: material.double_sided(),
         cull_mode: if material.double_sided() {
             None

@@ -241,12 +241,15 @@ pbr_input.material.uv_transform = uv_transform;
                 pbr_bindings::material_array[material_indices[slot].material].attenuation_color;
         pbr_input.material.attenuation_distance =
                 pbr_bindings::material_array[material_indices[slot].material].attenuation_distance;
+        pbr_input.material.normal_map_scale =
+                pbr_bindings::material_array[material_indices[slot].material].normal_map_scale;
 }
 @else {
         pbr_input.material.ior = pbr_bindings::material.ior;
         pbr_input.material.dispersion = pbr_bindings::material.dispersion;
         pbr_input.material.attenuation_color = pbr_bindings::material.attenuation_color;
         pbr_input.material.attenuation_distance = pbr_bindings::material.attenuation_distance;
+        pbr_input.material.normal_map_scale = pbr_bindings::material.normal_map_scale;
 }
 
         // reflectance
@@ -583,6 +586,7 @@ pbr_input.material.uv_transform = uv_transform;
             double_sided,
             is_logically_front,
             Nt,
+            pbr_input.material.normal_map_scale,
         );
 
 }
@@ -622,6 +626,7 @@ pbr_input.material.uv_transform = uv_transform;
             double_sided,
             is_logically_front,
             clearcoat_Nt,
+            1.0,
         );
 
 }
