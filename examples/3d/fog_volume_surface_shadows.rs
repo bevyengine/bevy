@@ -1,9 +1,10 @@
 //! Shows fog volumes dimming the light that reaches surfaces through them.
 //!
 //! Three scenes: fog boxes of different densities over cubes, boxes of the same
-//! fog in different sizes, and the sun shining through a window into a room full
-//! of fog, where the light on the floor fades with the fog it crossed. Press 1,
-//! 2 or 3 to switch scenes, and space to toggle `FogVolume::surface_shadows`.
+//! fog in different sizes, and a room full of fog, where the light on the floor
+//! fades with the fog it crossed. Each is lit by the sun or by a spot light from
+//! above. Press 1, 2 or 3 to switch scenes, L to switch lights, and space to
+//! toggle `FogVolume::surface_shadows`.
 
 use bevy::{
     light::{FogVolume, VolumetricFog, VolumetricLight},
@@ -16,6 +17,13 @@ enum ExampleScene {
     Densities,
     Sizes,
     Window,
+}
+
+/// The light of the scene on screen.
+#[derive(Resource, Clone, Copy, PartialEq)]
+enum SceneLight {
+    Sun,
+    SpotLight,
 }
 
 /// The `surface_shadows` of every fog volume, kept across scenes.
@@ -34,6 +42,7 @@ fn main() {
             ..default()
         })
         .insert_resource(ExampleScene::Densities)
+        .insert_resource(SceneLight::Sun)
         .insert_resource(SurfaceShadows(1.0))
         .add_systems(Startup, setup)
         .add_systems(
@@ -41,7 +50,9 @@ fn main() {
             (
                 switch_scene,
                 toggle_surface_shadows,
-                spawn_scene.run_if(resource_changed::<ExampleScene>),
+                spawn_scene.run_if(|scene: Res<ExampleScene>, light: Res<SceneLight>| {
+                    scene.is_changed() || light.is_changed()
+                }),
                 update_help_text,
             )
                 .chain(),
@@ -81,6 +92,7 @@ fn setup(
 fn spawn_scene(
     mut commands: Commands,
     scene: Res<ExampleScene>,
+    light: Res<SceneLight>,
     surface_shadows: Res<SurfaceShadows>,
     scene_entities: Query<Entity, With<SceneEntity>>,
     mut camera: Single<&mut Transform, With<Camera3d>>,
@@ -91,8 +103,8 @@ fn spawn_scene(
         commands.entity(entity).despawn();
     }
 
-    // A fog that scatters more than it absorbs, so its boxes and the sun's beam
-    // through it show.
+    // A fog that scatters more than it absorbs, so its boxes and the light's
+    // beam through it show.
     let fog = FogVolume {
         absorption: 0.05,
         scattering: 0.4,
@@ -108,6 +120,7 @@ fn spawn_scene(
                 meshes,
                 materials,
                 &fog,
+                *light,
                 [(0.5, size), (1.0, size), (2.0, size)],
             );
         }
@@ -119,10 +132,11 @@ fn spawn_scene(
                 meshes,
                 materials,
                 &fog,
+                *light,
                 [(1.0, size), (1.0, taller), (1.0, wider)],
             );
         }
-        ExampleScene::Window => spawn_window_room(commands, meshes, materials, &fog),
+        ExampleScene::Window => spawn_window_room(commands, meshes, materials, &fog, *light),
     }
 
     **camera = match *scene {
@@ -135,26 +149,52 @@ fn spawn_scene(
     };
 }
 
+/// A spot light at `position`, shining straight down.
+fn spawn_spot_light(commands: &mut Commands, position: Vec3, intensity: f32) {
+    commands.spawn((
+        SpotLight {
+            intensity,
+            range: 20.0,
+            outer_angle: 0.9,
+            inner_angle: 0.7,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        VolumetricLight,
+        Transform::from_translation(position).looking_to(Vec3::NEG_Y, Vec3::Z),
+        SceneEntity,
+    ));
+}
+
 /// Three fog boxes in a row, each 3 m above a cube, with their density and size.
 /// The sun shines straight down, so each box dims the light on the ground right
-/// under it.
+/// under it; the spot light, 9 m above the middle cube, casts each box's fog
+/// shadow outward from the middle.
 fn spawn_boxes(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     fog: &FogVolume,
+    light: SceneLight,
     boxes: [(f32, Vec3); 3],
 ) {
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 4_000.0,
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        VolumetricLight,
-        Transform::default().looking_to(Vec3::NEG_Y, Vec3::Z),
-        SceneEntity,
-    ));
+    match light {
+        SceneLight::Sun => {
+            commands.spawn((
+                DirectionalLight {
+                    illuminance: 4_000.0,
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
+                VolumetricLight,
+                Transform::default().looking_to(Vec3::NEG_Y, Vec3::Z),
+                SceneEntity,
+            ));
+        }
+        SceneLight::SpotLight => {
+            spawn_spot_light(commands, Vec3::new(0.0, 9.0, 0.0), 4_500_000.0);
+        }
+    }
 
     let cube = meshes.add(Cuboid::from_length(0.8));
     let cube_material = materials.add(Color::srgb(0.7, 0.45, 0.25));
@@ -176,26 +216,35 @@ fn spawn_boxes(
     }
 }
 
-/// A room lit by the sun through a window in its wall at x = 0, open toward the
-/// camera, with fog from the wall to 8 m in. The farther a spot on the floor is
-/// from the window, the more fog the sun crosses to reach it.
+/// A room with a window in its wall at x = 0, open toward the camera, with fog
+/// from the wall to 8 m in, lit by the sun through the window or by a spot light
+/// under the ceiling. The more fog the light crosses to reach a spot on the
+/// floor, the darker it is.
 fn spawn_window_room(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     fog: &FogVolume,
+    light: SceneLight,
 ) {
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 15_000.0,
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        VolumetricLight,
-        // The sun, 30° above the horizon, outside the window.
-        Transform::from_xyz(-0.87, 0.5, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
-        SceneEntity,
-    ));
+    match light {
+        SceneLight::Sun => {
+            commands.spawn((
+                DirectionalLight {
+                    illuminance: 15_000.0,
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
+                VolumetricLight,
+                // The sun, 30° above the horizon, outside the window.
+                Transform::from_xyz(-0.87, 0.5, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
+                SceneEntity,
+            ));
+        }
+        SceneLight::SpotLight => {
+            spawn_spot_light(commands, Vec3::new(4.0, 3.3, 0.0), 600_000.0);
+        }
+    }
 
     // The wall around a window 1.6 m wide and 2 m tall, the ceiling and the back
     // wall.
@@ -226,7 +275,11 @@ fn spawn_window_room(
     ));
 }
 
-fn switch_scene(keyboard: Res<ButtonInput<KeyCode>>, mut scene: ResMut<ExampleScene>) {
+fn switch_scene(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mut scene: ResMut<ExampleScene>,
+    mut light: ResMut<SceneLight>,
+) {
     for (key, choice) in [
         (KeyCode::Digit1, ExampleScene::Densities),
         (KeyCode::Digit2, ExampleScene::Sizes),
@@ -235,6 +288,12 @@ fn switch_scene(keyboard: Res<ButtonInput<KeyCode>>, mut scene: ResMut<ExampleSc
         if keyboard.just_pressed(key) {
             scene.set_if_neq(choice);
         }
+    }
+    if keyboard.just_pressed(KeyCode::KeyL) {
+        *light = match *light {
+            SceneLight::Sun => SceneLight::SpotLight,
+            SceneLight::SpotLight => SceneLight::Sun,
+        };
     }
 }
 
@@ -253,19 +312,24 @@ fn toggle_surface_shadows(
 
 fn update_help_text(
     scene: Res<ExampleScene>,
+    light: Res<SceneLight>,
     surface_shadows: Res<SurfaceShadows>,
     mut text: Single<&mut Text>,
 ) {
-    if !scene.is_changed() && !surface_shadows.is_changed() {
+    if !scene.is_changed() && !light.is_changed() && !surface_shadows.is_changed() {
         return;
     }
     let scene_name = match *scene {
         ExampleScene::Densities => "fog densities 0.5, 1 and 2",
         ExampleScene::Sizes => "one fog, as is, twice as tall and twice as wide",
-        ExampleScene::Window => "the sun through a window",
+        ExampleScene::Window => "a room of fog with a window",
+    };
+    let light_name = match *light {
+        SceneLight::Sun => "the sun",
+        SceneLight::SpotLight => "a spot light from above",
     };
     text.0 = format!(
-        "1, 2, 3: scene ({scene_name})\nSpace: surface_shadows ({})",
+        "1, 2, 3: scene ({scene_name})\nL: light ({light_name})\nSpace: surface_shadows ({})",
         surface_shadows.0
     );
 }
