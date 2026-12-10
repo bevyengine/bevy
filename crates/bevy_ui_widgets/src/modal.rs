@@ -87,7 +87,7 @@ fn modal_dialog_on_keypress(
 ) {
     if q_dialog.contains(ev.event_target()) {
         let event = &ev.event().input;
-        if !event.repeat && event.key_code == KeyCode::Escape {
+        if !event.repeat && event.state.is_pressed() && event.key_code == KeyCode::Escape {
             ev.propagate(false);
             commands.trigger(RequestClose {
                 source: ev.event_target(),
@@ -194,11 +194,11 @@ mod tests {
         (app, window)
     }
 
-    fn press_escape(app: &mut App, window: Entity) {
+    fn send_escape(app: &mut App, window: Entity, state: ButtonState) {
         app.world_mut().write_message(KeyboardInput {
             key_code: KeyCode::Escape,
             logical_key: Key::Escape,
-            state: ButtonState::Pressed,
+            state,
             text: None,
             repeat: false,
             window,
@@ -227,7 +227,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<InputFocus>()
             .set(button, FocusCause::Navigated);
-        press_escape(&mut app, window);
+        send_escape(&mut app, window, ButtonState::Pressed);
 
         assert_eq!(
             app.world().resource::<CloseRequests>().0,
@@ -253,12 +253,38 @@ mod tests {
         app.world_mut()
             .resource_mut::<InputFocus>()
             .set(button, FocusCause::Navigated);
-        press_escape(&mut app, window);
+        send_escape(&mut app, window, ButtonState::Pressed);
 
         assert_eq!(
             app.world().resource::<CloseRequests>().0,
             vec![dialog],
             "the barrier should receive exactly one close request from the dialog"
+        );
+    }
+
+    /// Releasing Escape does not send a second close request, e.g. while a dialog is still open
+    /// because its owner asks for confirmation first.
+    #[test]
+    fn escape_release_does_not_request_close() {
+        let (mut app, window) = modal_app();
+        let dialog = app
+            .world_mut()
+            .spawn((ModalDialog, ChildOf(window)))
+            .observe(record_close)
+            .id();
+        let button = app.world_mut().spawn((TabIndex(0), ChildOf(dialog))).id();
+        app.update();
+
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(button, FocusCause::Navigated);
+        send_escape(&mut app, window, ButtonState::Pressed);
+        send_escape(&mut app, window, ButtonState::Released);
+
+        assert_eq!(
+            app.world().resource::<CloseRequests>().0,
+            vec![dialog],
+            "only the key press should request to close the dialog"
         );
     }
 }
