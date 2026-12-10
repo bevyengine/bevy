@@ -7,7 +7,8 @@ pull_requests: [26807]
 `bevy_ui_widgets` now has context menus.
 Add `HasContextMenu` to an entity, and a secondary click on it or a descendant, or the menu key or Shift+F10 while it or a descendant has focus, sends it a `ContextMenuRequest`.
 The request names the clicked or focused descendant in `target`, so a list can tell which row was asked about.
-It also carries the position the menu opens from and the camera whose UI the menu belongs to.
+It also carries the position the menu opens from and a `HitData` in `hit`, whose camera is the one whose UI the menu belongs to.
+For a click it is the pointer hit, so an owner in the 3D scene can tell where it was clicked.
 A click opens the menu at the pointer, and a key opens it at the bottom left corner of the focused entity.
 Owners that are not UI nodes, such as a sprite or a mesh picked in the 3D scene, open the menu in the UI of the camera that picked them.
 
@@ -27,8 +28,8 @@ commands.spawn((Node::default(), HasContextMenu)).observe(
             PopoverAnchor::Point(request.position),
             children![(MenuItem, Text::new("Copy"))],
         ));
-        if let Some(camera) = request.camera {
-            popup.insert(UiTargetCamera(camera));
+        if let Some(hit) = &request.hit {
+            popup.insert(UiTargetCamera(hit.camera));
         }
     },
 );

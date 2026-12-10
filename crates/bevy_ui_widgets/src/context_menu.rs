@@ -22,8 +22,8 @@
 //!         PopoverAnchor::Point(request.position),
 //!         children![(MenuItem, Text::new("Copy"))],
 //!     ));
-//!     if let Some(camera) = request.camera {
-//!         popup.insert(UiTargetCamera(camera));
+//!     if let Some(hit) = &request.hit {
+//!         popup.insert(UiTargetCamera(hit.camera));
 //!     }
 //! }
 //! ```
@@ -51,6 +51,7 @@ use bevy_input::{
 use bevy_input_focus::{tab_navigation::NavAction, FocusCause, FocusedInput, InputFocus};
 use bevy_math::Vec2;
 use bevy_picking::{
+    backend::HitData,
     events::{PointerClick, PointerPress},
     pointer::PointerButton,
 };
@@ -80,11 +81,12 @@ pub struct ContextMenuRequest {
     pub entity: Entity,
     /// The clicked or focused entity, which is the owner or one of its descendants.
     pub target: Entity,
-    /// Where the menu opens, in the UI space of [`camera`](Self::camera). A keyboard request on an
-    /// entity that is not a UI node opens at the origin.
+    /// Where the menu opens, in the UI space of the camera in [`hit`](Self::hit). A keyboard
+    /// request on an entity that is not a UI node opens at the origin.
     pub position: Vec2,
-    /// The camera whose UI the menu belongs to.
-    pub camera: Option<Entity>,
+    /// For a click, the pointer hit on the target. For a key, a hit on the owner by the camera
+    /// whose UI holds it, with no position or normal, or `None` when the owner is not a UI node.
+    pub hit: Option<HitData>,
 }
 
 /// The [`MenuPopup`] of an open context menu.
@@ -256,9 +258,8 @@ fn context_menu_on_secondary_click(
         return;
     }
     click.propagate(false);
-    let camera = click.hit.camera;
     let viewport_min = q_cameras
-        .get(camera)
+        .get(click.hit.camera)
         .ok()
         .and_then(Camera::logical_viewport_rect)
         .map_or(Vec2::ZERO, |viewport| viewport.min);
@@ -267,7 +268,7 @@ fn context_menu_on_secondary_click(
         entity: click.entity,
         target: click.original_event_target(),
         position: (click.pointer.position - viewport_min) / ui_scale,
-        camera: Some(camera),
+        hit: Some(click.hit.clone()),
     });
 }
 
@@ -319,7 +320,9 @@ fn context_menu_on_key(
         entity,
         target,
         position,
-        camera: camera.and_then(ComputedUiTargetCamera::get),
+        hit: camera
+            .and_then(ComputedUiTargetCamera::get)
+            .map(|camera| HitData::new(camera, 0.0, None, None)),
     });
 }
 
@@ -340,9 +343,8 @@ mod tests {
         pointer_focus::PointerFocusPlugin, tab_navigation::TabIndex, InputDispatchPlugin,
         InputFocusPlugin,
     };
-    use bevy_math::{Rect, UVec2};
+    use bevy_math::{Rect, UVec2, Vec3};
     use bevy_picking::{
-        backend::HitData,
         events::{Pointer, PointerPress, PointerRelease},
         pointer::{Location, PointerId},
     };
@@ -374,8 +376,8 @@ mod tests {
                 ..Default::default()
             },
         ));
-        if let Some(camera) = request.camera {
-            popup.insert(UiTargetCamera(camera));
+        if let Some(hit) = &request.hit {
+            popup.insert(UiTargetCamera(hit.camera));
         }
         let popup = popup.id();
         let item = commands.spawn((MenuItem, TabIndex(0), ChildOf(popup))).id();
@@ -537,12 +539,24 @@ mod tests {
     }
 
     fn click(f: &mut Fixture, target: Entity, button: PointerButton, position: Vec2) {
-        let world = f.app.world_mut();
-        let camera = world
+        let camera = f
+            .app
+            .world()
             .get::<ComputedUiTargetCamera>(target)
             .and_then(ComputedUiTargetCamera::get)
             .unwrap_or(f.camera);
         let hit = HitData::new(camera, 0.0, None, None);
+        click_with_hit(f, target, button, position, hit);
+    }
+
+    fn click_with_hit(
+        f: &mut Fixture,
+        target: Entity,
+        button: PointerButton,
+        position: Vec2,
+        hit: HitData,
+    ) {
+        let world = f.app.world_mut();
         world.trigger(PointerPress {
             entity: target,
             pointer: pointer(position),
@@ -901,9 +915,51 @@ mod tests {
         right_click(&mut f, owner, Vec2::new(40.0, 30.0));
 
         let request = request(&f);
-        assert_eq!(request.camera, Some(camera));
+        assert_eq!(request.hit.map(|hit| hit.camera), Some(camera));
         assert_eq!(request.position, Vec2::new(20.0, 15.0));
         assert_eq!(popup_rect(&f).min, Vec2::new(40.0, 30.0));
+    }
+
+    #[test]
+    fn secondary_click_passes_the_pointer_hit_on() {
+        let mut f = fixture();
+        let (owner, camera) = (f.scene_owner, f.camera);
+        let hit = HitData::new(camera, 3.0, Some(Vec3::new(1.0, 2.0, 3.0)), Some(Vec3::Y));
+
+        click_with_hit(
+            &mut f,
+            owner,
+            PointerButton::Secondary,
+            Vec2::new(40.0, 30.0),
+            hit.clone(),
+        );
+
+        assert_eq!(request(&f).hit, Some(hit));
+    }
+
+    #[test]
+    fn menu_key_request_has_a_hit_from_the_camera_of_the_owner() {
+        let mut f = fixture();
+        let (other, camera) = (f.other, f.camera);
+        focus(&mut f, other);
+
+        press_key(&mut f, KeyCode::ContextMenu, Key::ContextMenu);
+
+        assert_eq!(request(&f).hit, Some(HitData::new(camera, 0.0, None, None)));
+    }
+
+    #[test]
+    fn menu_key_on_an_owner_outside_the_ui_has_no_hit() {
+        let mut f = fixture();
+        let owner = f.scene_owner;
+        focus(&mut f, owner);
+
+        press_key(&mut f, KeyCode::ContextMenu, Key::ContextMenu);
+
+        let request = request(&f);
+        assert_eq!(request.entity, owner);
+        assert_eq!(request.hit, None);
+        assert_eq!(request.position, Vec2::ZERO);
     }
 
     #[test]
@@ -927,7 +983,7 @@ mod tests {
         right_click(&mut f, owner, Vec2::new(40.0, 30.0));
 
         let (popup, _) = spawned(&f);
-        assert_eq!(request(&f).camera, Some(second));
+        assert_eq!(request(&f).hit.map(|hit| hit.camera), Some(second));
         assert_eq!(
             f.app
                 .world()
