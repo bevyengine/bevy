@@ -10,8 +10,7 @@ use bevy_core_pipeline::{
     },
     prepass::ViewPrepassTextures,
     tonemapping::{
-        get_lut_bind_group_layout_entries, get_lut_bindings, CustomTonemappingLut, Tonemapping,
-        TonemappingLuts,
+        get_lut_bind_group_layout_entries, get_lut_bindings, Tonemapping, TonemappingLuts,
     },
 };
 use bevy_ecs::{
@@ -672,7 +671,7 @@ pub fn prepare_mesh_view_bind_groups(
         Option<&ViewTransmissionTexture>,
         Option<&AtmosphereTextures>,
         Option<&AtmosphereBuffer>,
-        (&Tonemapping, Option<&CustomTonemappingLut>),
+        &Tonemapping,
         (
             Option<&RenderViewLightProbes<EnvironmentMapLight>>,
             Option<&RenderViewLightProbes<IrradianceVolume>>,
@@ -745,7 +744,7 @@ pub fn prepare_mesh_view_bind_groups(
             transmission_texture,
             atmosphere_textures,
             atmosphere_buffer,
-            (tonemapping, custom_lut),
+            tonemapping,
             (render_view_environment_maps, render_view_irradiance_volumes),
             has_atmosphere,
             (
@@ -868,7 +867,6 @@ pub fn prepare_mesh_view_bind_groups(
                     &images,
                     &tonemapping_luts,
                     tonemapping,
-                    custom_lut,
                     &fallback_image,
                 );
                 entries = entries.extend_with_indices((

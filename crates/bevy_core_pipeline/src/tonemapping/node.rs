@@ -1,6 +1,4 @@
-use crate::tonemapping::{
-    CustomTonemappingLut, TonemappingLuts, TonemappingPipeline, ViewTonemappingPipeline,
-};
+use crate::tonemapping::{TonemappingLuts, TonemappingPipeline, ViewTonemappingPipeline};
 
 use bevy_ecs::{entity::EntityHashMap, prelude::*};
 use bevy_render::{
@@ -16,7 +14,7 @@ use bevy_render::{
     view::{ViewTarget, ViewUniformOffset, ViewUniforms},
 };
 
-use super::{get_lut_bindings, Tonemapping};
+use super::get_lut_bindings;
 
 /// A view's cached tonemapping bind group and the inputs it was created from.
 pub struct CachedTonemappingBindGroup {
@@ -24,7 +22,6 @@ pub struct CachedTonemappingBindGroup {
     source: TextureViewId,
     lut: TextureViewId,
     lut_sampler: SamplerId,
-    tonemapping: Tonemapping,
     bind_group: BindGroup,
 }
 
@@ -34,7 +31,6 @@ pub fn tonemapping(
         &ViewUniformOffset,
         &ViewTarget,
         &ViewTonemappingPipeline,
-        Option<&CustomTonemappingLut>,
     )>,
     pipeline_cache: Res<PipelineCache>,
     tonemapping_pipeline: Res<TonemappingPipeline>,
@@ -46,8 +42,7 @@ pub fn tonemapping(
     mut cache: Local<EntityHashMap<CachedTonemappingBindGroup>>,
     mut ctx: RenderContext,
 ) {
-    let (view_entity, view_uniform_offset, target, view_tonemapping_pipeline, custom_lut) =
-        view.into_inner();
+    let (view_entity, view_uniform_offset, target, view_tonemapping_pipeline) = view.into_inner();
 
     // Views that run this pass always have an `Rgba16Float` main texture.
     debug_assert_eq!(target.main_texture_format(), TextureFormat::Rgba16Float);
@@ -68,13 +63,11 @@ pub fn tonemapping(
     let source = post_process.source;
     let destination = post_process.destination;
 
-    let tonemapping = view_tonemapping_pipeline.method;
     let lut_bindings = get_lut_bindings(
         ctx.render_device(),
         &gpu_images,
         &tonemapping_luts,
-        &tonemapping,
-        custom_lut,
+        &view_tonemapping_pipeline.method,
         &fallback_image,
     );
     let valid = cache.get(&view_entity).is_some_and(|cached| {
@@ -82,7 +75,6 @@ pub fn tonemapping(
             && source.id() == cached.source
             && cached.lut == lut_bindings.0.id()
             && cached.lut_sampler == lut_bindings.1.id()
-            && cached.tonemapping == tonemapping
     });
     if !valid {
         let bind_group = ctx.render_device().create_bind_group(
@@ -104,7 +96,6 @@ pub fn tonemapping(
                 source: source.id(),
                 lut: lut_bindings.0.id(),
                 lut_sampler: lut_bindings.1.id(),
-                tonemapping,
                 bind_group,
             },
         );

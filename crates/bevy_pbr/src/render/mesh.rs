@@ -489,7 +489,7 @@ pub fn check_views_need_specialization(
             && let Some(tonemapping) = tonemapping
         {
             view_key |= MeshPipelineKey::TONEMAP_IN_SHADER;
-            view_key |= tonemapping_pipeline_key(*tonemapping);
+            view_key |= tonemapping_pipeline_key(tonemapping);
             if let Some(DebandDither::Enabled) = dither {
                 view_key |= MeshPipelineKey::DEBAND_DITHER;
             }

@@ -138,7 +138,7 @@ pub fn prepare_material_meshlet_meshes_main_opaque_pass(
             && let Some(tonemapping) = tonemapping
         {
             view_key |= MeshPipelineKey::TONEMAP_IN_SHADER;
-            view_key |= tonemapping_pipeline_key(*tonemapping);
+            view_key |= tonemapping_pipeline_key(tonemapping);
             if let Some(DebandDither::Enabled) = dither {
                 view_key |= MeshPipelineKey::DEBAND_DITHER;
             }

@@ -33,12 +33,13 @@ use crate::{
 };
 use alloc::sync::{Arc, Weak};
 use bevy_app::{App, Plugin};
+use bevy_asset::Handle;
 use bevy_color::{LinearRgba, Oklaba, Srgba};
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::prelude::*;
 use bevy_extract_macros::ExtractComponent;
-use bevy_image::ToExtents;
-use bevy_math::{mat3, vec2, vec3, Mat3, Mat4, UVec4, Vec2, Vec3, Vec4, Vec4Swizzles};
+use bevy_image::{Image, ToExtents};
+use bevy_math::{mat3, ops, vec2, vec3, Mat3, Mat4, UVec4, Vec2, Vec3, Vec4, Vec4Swizzles};
 use bevy_platform::collections::{hash_map::Entry, HashMap};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_transform::components::GlobalTransform;
@@ -282,9 +283,7 @@ impl Msaa {
 ///
 /// The tonemapping pass lives in `bevy_core_pipeline`. The type is defined in
 /// `bevy_render` so render-world code can read it.
-#[derive(
-    Component, Debug, Hash, Clone, Copy, Reflect, Default, ExtractComponent, PartialEq, Eq,
-)]
+#[derive(Component, Debug, Hash, Clone, Reflect, Default, ExtractComponent, PartialEq, Eq)]
 #[extract_component_filter(With<Camera>)]
 #[reflect(Component, Debug, Hash, Default, PartialEq)]
 #[extract_app(RenderApp)]
@@ -341,16 +340,49 @@ pub enum Tonemapping {
     /// Designed for e-commerce to faithfully reproduce the colors of brand's logos when used with low brightness grayscale lighting.
     /// See [the KhronosGroup spec](https://github.com/KhronosGroup/ToneMapping/tree/main/PBR_Neutral) for more information.
     KhronosPbrNeutral,
-    /// Samples the 3D lookup table in the camera's `CustomTonemappingLut` component.
-    /// Without that component, until its image is loaded, or if the image is not a valid
-    /// table, the view renders white.
-    /// Does not require the `tonemapping_luts` cargo feature.
-    CustomLut,
+    /// Tonemaps through your own lookup table (LUT): an image that stores, for a grid of
+    /// scene colors, the display color each one becomes. Use it to give a game its own
+    /// look. Bake a table in code with [`Tonemapping::custom_lut_input`], or load one from
+    /// a KTX2 or DDS volume texture file.
+    ///
+    /// The image is a volume texture ([`TextureDimension::D3`]): it has width, height and
+    /// depth, and a color picks a point inside it, with red along the width, green along
+    /// the height and blue along the depth. Each texel holds the linear display color for
+    /// the scene color at its position, and tonemapping blends the texels around each
+    /// pixel's color. Each axis can have any number of texels, commonly 32 to 64. The
+    /// format must be one the GPU can filter, such as `Rgba16Float` or `Rgba8Unorm`, and
+    /// the image should use a linear sampler that clamps to the edge, such as
+    /// `ImageSampler::linear()`.
+    ///
+    /// Texels are spaced by exposure stops, where one stop is a doubling of light, so every
+    /// stop gets the same number of texels and shadows keep as much detail as highlights.
+    /// Stops are counted from middle gray, a scene-linear value of 0.18, which is the
+    /// brightness of a surface that reflects 18% of the light falling on it and the usual
+    /// reference point for exposure. The first texel on an axis stands for 11 stops below
+    /// middle gray and the last for 12 stops above it. Darker and brighter colors clamp to
+    /// the ends. The bundled [`Tonemapping::BlenderFilmic`] table uses the same layout.
+    ///
+    /// Until the image loads, or if it is not a volume texture with a filterable format,
+    /// the view renders white. Does not require the `tonemapping_luts` cargo feature.
+    CustomLut(Handle<Image>),
 }
 
 impl Tonemapping {
     pub fn is_enabled(&self) -> bool {
-        *self != Tonemapping::None
+        !matches!(self, Tonemapping::None)
+    }
+
+    /// Returns the scene-linear value that texel `index` stands for on an axis of a
+    /// [`Tonemapping::CustomLut`] table with `size` texels.
+    ///
+    /// To bake a table, pass each texel's x, y and z index to get the red, green and blue
+    /// of the scene color it stands for, map that color through your curve and store the
+    /// result in the texel.
+    pub fn custom_lut_input(index: u32, size: u32) -> f32 {
+        const MIN_STOPS: f32 = -11.0;
+        const MAX_STOPS: f32 = 12.0;
+        let t = index as f32 / size.saturating_sub(1).max(1) as f32;
+        0.18 * ops::exp2(MIN_STOPS + (MAX_STOPS - MIN_STOPS) * t)
     }
 }
 

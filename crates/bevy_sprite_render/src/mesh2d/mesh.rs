@@ -23,8 +23,8 @@ use crate::{
 use bevy_core_pipeline::{
     core_2d::{AlphaMask2d, Opaque2d, Transparent2d, CORE_2D_DEPTH_FORMAT},
     tonemapping::{
-        get_lut_bind_group_layout_entries, get_lut_bindings, CustomTonemappingLut, DebandDither,
-        Tonemapping, TonemappingLuts,
+        get_lut_bind_group_layout_entries, get_lut_bindings, DebandDither, Tonemapping,
+        TonemappingLuts,
     },
 };
 use bevy_derive::{Deref, DerefMut};
@@ -159,7 +159,7 @@ pub fn check_views_need_specialization(
             && let Some(tonemapping) = tonemapping
         {
             view_key |= Mesh2dPipelineKey::TONEMAP_IN_SHADER;
-            view_key |= tonemapping_pipeline_key(*tonemapping);
+            view_key |= tonemapping_pipeline_key(tonemapping);
             if let Some(DebandDither::Enabled) = dither {
                 view_key |= Mesh2dPipelineKey::DEBAND_DITHER;
             }
@@ -968,10 +968,7 @@ pub fn prepare_mesh2d_view_bind_groups(
     pipeline_cache: Res<PipelineCache>,
     mesh2d_pipeline: Res<Mesh2dPipeline>,
     view_uniforms: Res<ViewUniforms>,
-    views: Query<
-        (Entity, &Tonemapping, Option<&CustomTonemappingLut>),
-        (With<ExtractedView>, With<Camera2d>),
-    >,
+    views: Query<(Entity, &Tonemapping), (With<ExtractedView>, With<Camera2d>)>,
     globals_buffer: Res<GlobalsBuffer>,
     tonemapping_luts: Res<TonemappingLuts>,
     images: Res<RenderAssets<GpuImage>>,
@@ -984,13 +981,12 @@ pub fn prepare_mesh2d_view_bind_groups(
         return;
     };
 
-    for (entity, tonemapping, custom_lut) in &views {
+    for (entity, tonemapping) in &views {
         let lut_bindings = get_lut_bindings(
             &render_device,
             &images,
             &tonemapping_luts,
             tonemapping,
-            custom_lut,
             &fallback_image,
         );
         let view_bind_group = render_device.create_bind_group(

@@ -6,8 +6,8 @@ use bevy_color::{ColorToComponents, LinearRgba};
 use bevy_core_pipeline::{
     core_2d::{Transparent2d, CORE_2D_DEPTH_FORMAT},
     tonemapping::{
-        get_lut_bind_group_layout_entries, get_lut_bindings, CustomTonemappingLut, DebandDither,
-        Tonemapping, TonemappingLuts,
+        get_lut_bind_group_layout_entries, get_lut_bindings, DebandDither, Tonemapping,
+        TonemappingLuts,
     },
 };
 use bevy_derive::{Deref, DerefMut};
@@ -167,7 +167,7 @@ impl SpritePipelineKey {
     }
 
     /// The `TONEMAP_METHOD_*` bits for a tonemapping method.
-    const fn from_tonemapping(tonemapping: Tonemapping) -> Self {
+    const fn from_tonemapping(tonemapping: &Tonemapping) -> Self {
         match tonemapping {
             Tonemapping::None | Tonemapping::Linear => Self::TONEMAP_METHOD_LINEAR,
             Tonemapping::Reinhard => Self::TONEMAP_METHOD_REINHARD,
@@ -180,7 +180,7 @@ impl SpritePipelineKey {
             Tonemapping::TonyMcMapface => Self::TONEMAP_METHOD_TONY_MC_MAPFACE,
             Tonemapping::BlenderFilmic => Self::TONEMAP_METHOD_BLENDER_FILMIC,
             Tonemapping::KhronosPbrNeutral => Self::TONEMAP_METHOD_PBR_NEUTRAL,
-            Tonemapping::CustomLut => Self::TONEMAP_METHOD_CUSTOM_LUT,
+            Tonemapping::CustomLut(_) => Self::TONEMAP_METHOD_CUSTOM_LUT,
         }
     }
 }
@@ -476,7 +476,7 @@ pub fn queue_sprites(
             && let Some(tonemapping) = tonemapping
         {
             view_key |= SpritePipelineKey::TONEMAP_IN_SHADER;
-            view_key |= SpritePipelineKey::from_tonemapping(*tonemapping);
+            view_key |= SpritePipelineKey::from_tonemapping(tonemapping);
             if let Some(DebandDither::Enabled) = dither {
                 view_key |= SpritePipelineKey::DEBAND_DITHER;
             }
@@ -532,7 +532,7 @@ pub fn prepare_sprite_view_bind_groups(
     pipeline_cache: Res<PipelineCache>,
     sprite_pipeline: Res<SpritePipeline>,
     view_uniforms: Res<ViewUniforms>,
-    views: Query<(Entity, &Tonemapping, Option<&CustomTonemappingLut>), With<ExtractedView>>,
+    views: Query<(Entity, &Tonemapping), With<ExtractedView>>,
     tonemapping_luts: Res<TonemappingLuts>,
     images: Res<RenderAssets<GpuImage>>,
     fallback_image: Res<FallbackImage>,
@@ -541,13 +541,12 @@ pub fn prepare_sprite_view_bind_groups(
         return;
     };
 
-    for (entity, tonemapping, custom_lut) in &views {
+    for (entity, tonemapping) in &views {
         let lut_bindings = get_lut_bindings(
             &render_device,
             &images,
             &tonemapping_luts,
             tonemapping,
-            custom_lut,
             &fallback_image,
         );
         let view_bind_group = render_device.create_bind_group(

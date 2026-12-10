@@ -1,18 +1,16 @@
 use bevy_app::prelude::*;
 use bevy_asset::{
-    embedded_asset, load_embedded_asset, AssetId, AssetServer, Assets, Handle, RenderAssetUsages,
+    embedded_asset, load_embedded_asset, AssetServer, Assets, Handle, RenderAssetUsages,
 };
 use bevy_camera::{Camera, CompositingSpace};
-use bevy_ecs::{entity::EntityHashSet, prelude::*, template::FromTemplate};
+use bevy_ecs::prelude::*;
 use bevy_image::{CompressedImageFormats, Image, ImageSampler, ImageType};
 #[cfg(not(feature = "tonemapping_luts"))]
-use bevy_log::error;
+use bevy_log::error_once;
 use bevy_log::{warn, warn_once};
-use bevy_math::ops;
-use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
     camera::ExtractedCamera,
-    extract_component::{ExtractComponent, ExtractComponentPlugin},
+    extract_component::ExtractComponentPlugin,
     extract_resource::{ExtractResource, ExtractResourcePlugin},
     render_asset::RenderAssets,
     render_resource::{
@@ -42,38 +40,6 @@ pub struct TonemappingLuts {
     pub blender_filmic: Handle<Image>,
     pub agx: Handle<Image>,
     pub tony_mc_mapface: Handle<Image>,
-}
-
-/// A camera's own 3D lookup table, used when its [`Tonemapping`] is [`Tonemapping::CustomLut`].
-///
-/// The x, y and z axes are the red, green and blue inputs. Each axis covers the log2 of a
-/// scene-linear channel divided by 0.18, from [`Self::MIN_STOPS`] to [`Self::MAX_STOPS`],
-/// with the first and last texels at the ends of the range, and inputs outside it clamp.
-/// [`Self::texel_input`] gives the input a texel stands for. Each texel holds the linear
-/// display color for its input.
-///
-/// The image must be a 3D texture of any size with a format the device can filter, such as
-/// `Rgba16Float`, and should use a linear, clamp-to-edge sampler.
-#[derive(Component, Clone, Debug, Default, Reflect, ExtractComponent, FromTemplate)]
-#[extract_component_filter(With<Camera>)]
-#[reflect(Component, Default, Clone, Debug)]
-#[extract_app(RenderApp)]
-pub struct CustomTonemappingLut {
-    /// The 3D lookup table.
-    pub image: Handle<Image>,
-}
-
-impl CustomTonemappingLut {
-    /// The input, in stops relative to 0.18, at the first texel along each axis.
-    pub const MIN_STOPS: f32 = -11.0;
-    /// The input, in stops relative to 0.18, at the last texel along each axis.
-    pub const MAX_STOPS: f32 = 12.0;
-
-    /// The scene-linear value that texel `index` stands for along an axis with `size` texels.
-    pub fn texel_input(index: u32, size: u32) -> f32 {
-        let t = index as f32 / size.saturating_sub(1).max(1) as f32;
-        0.18 * ops::exp2(Self::MIN_STOPS + (Self::MAX_STOPS - Self::MIN_STOPS) * t)
-    }
 }
 
 pub struct TonemappingPlugin;
@@ -123,13 +89,9 @@ impl Plugin for TonemappingPlugin {
         app.add_plugins((
             ExtractComponentPlugin::<Tonemapping>::default(),
             ExtractComponentPlugin::<DebandDither>::default(),
-            ExtractComponentPlugin::<CustomTonemappingLut>::default(),
         ));
 
-        app.add_systems(
-            PostUpdate,
-            (check_tonemapping_none, check_custom_tonemapping_lut),
-        );
+        app.add_systems(PostUpdate, check_tonemapping_none);
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -188,39 +150,6 @@ pub fn check_tonemapping_none(
     }
 }
 
-/// Warns when a camera has [`Tonemapping::CustomLut`] without a [`CustomTonemappingLut`].
-///
-/// A camera is checked one frame after its [`Tonemapping`] changes or it loses its
-/// [`CustomTonemappingLut`], so a table added on the next frame does not warn.
-pub fn check_custom_tonemapping_lut(
-    changed: Query<Entity, (With<Camera>, Changed<Tonemapping>)>,
-    mut removed: RemovedComponents<CustomTonemappingLut>,
-    cameras: Query<(NameOrEntity, &Tonemapping, Has<CustomTonemappingLut>), With<Camera>>,
-    mut pending: Local<EntityHashSet>,
-) {
-    let missing_lut = |entity: Entity| {
-        cameras
-            .get(entity)
-            .ok()
-            .filter(|(_, tonemapping, has_lut)| **tonemapping == Tonemapping::CustomLut && !has_lut)
-            .map(|(camera, ..)| camera)
-    };
-    for entity in pending.drain() {
-        if let Some(camera) = missing_lut(entity) {
-            warn!(
-                "Camera {camera} has `Tonemapping::CustomLut` without a `CustomTonemappingLut`, so it renders white. \
-                Add a `CustomTonemappingLut` or use a different `Tonemapping` method."
-            );
-        }
-    }
-    pending.extend(
-        changed
-            .iter()
-            .chain(removed.read())
-            .filter(|entity| missing_lut(*entity).is_some()),
-    );
-}
-
 #[derive(Resource)]
 pub struct TonemappingPipeline {
     texture_bind_group: BindGroupLayoutDescriptor,
@@ -253,7 +182,7 @@ bitflags! {
 pub struct TonemappingPipelineKey {
     target_format: TextureFormat,
     deband_dither: DebandDither,
-    tonemapping: Tonemapping,
+    method_shader_def: &'static str,
     flags: TonemappingPipelineKeyFlags,
 }
 
@@ -306,48 +235,7 @@ impl SpecializedRenderPipeline for TonemappingPipeline {
             shader_defs.push("COMPOSITING_SPACE_OKLAB".into());
         }
 
-        match key.tonemapping {
-            Tonemapping::None | Tonemapping::Linear => {
-                shader_defs.push("TONEMAP_METHOD_LINEAR".into());
-            }
-            Tonemapping::Reinhard => shader_defs.push("TONEMAP_METHOD_REINHARD".into()),
-            Tonemapping::ReinhardLuminance => {
-                shader_defs.push("TONEMAP_METHOD_REINHARD_LUMINANCE".into());
-            }
-            Tonemapping::AcesFitted => shader_defs.push("TONEMAP_METHOD_ACES_FITTED".into()),
-            Tonemapping::AgX => {
-                #[cfg(not(feature = "tonemapping_luts"))]
-                error!(
-                    "AgX tonemapping requires the `tonemapping_luts` feature.
-                    Either enable the `tonemapping_luts` feature for bevy in `Cargo.toml` (recommended),
-                    or use a different `Tonemapping` method for your `Camera2d`/`Camera3d`."
-                );
-                shader_defs.push("TONEMAP_METHOD_AGX".into());
-            }
-            Tonemapping::SomewhatBoringDisplayTransform => {
-                shader_defs.push("TONEMAP_METHOD_SOMEWHAT_BORING_DISPLAY_TRANSFORM".into());
-            }
-            Tonemapping::TonyMcMapface => {
-                #[cfg(not(feature = "tonemapping_luts"))]
-                error!(
-                    "TonyMcMapFace tonemapping requires the `tonemapping_luts` feature.
-                    Either enable the `tonemapping_luts` feature for bevy in `Cargo.toml` (recommended),
-                    or use a different `Tonemapping` method for your `Camera2d`/`Camera3d`."
-                );
-                shader_defs.push("TONEMAP_METHOD_TONY_MC_MAPFACE".into());
-            }
-            Tonemapping::BlenderFilmic => {
-                #[cfg(not(feature = "tonemapping_luts"))]
-                error!(
-                    "BlenderFilmic tonemapping requires the `tonemapping_luts` feature.
-                    Either enable the `tonemapping_luts` feature for bevy in `Cargo.toml` (recommended),
-                    or use a different `Tonemapping` method for your `Camera2d`/`Camera3d`."
-                );
-                shader_defs.push("TONEMAP_METHOD_BLENDER_FILMIC".into());
-            }
-            Tonemapping::KhronosPbrNeutral => shader_defs.push("TONEMAP_METHOD_PBR_NEUTRAL".into()),
-            Tonemapping::CustomLut => shader_defs.push("TONEMAP_METHOD_CUSTOM_LUT".into()),
-        }
+        shader_defs.push(key.method_shader_def.into());
         RenderPipelineDescriptor {
             label: Some("tonemapping pipeline".into()),
             layout: vec![self.texture_bind_group.clone()],
@@ -398,6 +286,51 @@ pub fn init_tonemapping_pipeline(
         fullscreen_shader: fullscreen_shader.clone(),
         fragment_shader: load_embedded_asset!(asset_server.as_ref(), "tonemapping_frag.wesl"),
     });
+}
+
+/// Returns the shader def that selects a tonemapping method in `tonemapping.wesl`.
+///
+/// The pipeline key holds this in place of the [`Tonemapping`], so cameras that use
+/// different [`Tonemapping::CustomLut`] tables share a pipeline.
+fn method_shader_def(tonemapping: &Tonemapping) -> &'static str {
+    match tonemapping {
+        Tonemapping::None | Tonemapping::Linear => "TONEMAP_METHOD_LINEAR",
+        Tonemapping::Reinhard => "TONEMAP_METHOD_REINHARD",
+        Tonemapping::ReinhardLuminance => "TONEMAP_METHOD_REINHARD_LUMINANCE",
+        Tonemapping::AcesFitted => "TONEMAP_METHOD_ACES_FITTED",
+        Tonemapping::AgX => {
+            #[cfg(not(feature = "tonemapping_luts"))]
+            error_once!(
+                "AgX tonemapping requires the `tonemapping_luts` feature.
+                Either enable the `tonemapping_luts` feature for bevy in `Cargo.toml` (recommended),
+                or use a different `Tonemapping` method for your `Camera2d`/`Camera3d`."
+            );
+            "TONEMAP_METHOD_AGX"
+        }
+        Tonemapping::SomewhatBoringDisplayTransform => {
+            "TONEMAP_METHOD_SOMEWHAT_BORING_DISPLAY_TRANSFORM"
+        }
+        Tonemapping::TonyMcMapface => {
+            #[cfg(not(feature = "tonemapping_luts"))]
+            error_once!(
+                "TonyMcMapFace tonemapping requires the `tonemapping_luts` feature.
+                Either enable the `tonemapping_luts` feature for bevy in `Cargo.toml` (recommended),
+                or use a different `Tonemapping` method for your `Camera2d`/`Camera3d`."
+            );
+            "TONEMAP_METHOD_TONY_MC_MAPFACE"
+        }
+        Tonemapping::BlenderFilmic => {
+            #[cfg(not(feature = "tonemapping_luts"))]
+            error_once!(
+                "BlenderFilmic tonemapping requires the `tonemapping_luts` feature.
+                Either enable the `tonemapping_luts` feature for bevy in `Cargo.toml` (recommended),
+                or use a different `Tonemapping` method for your `Camera2d`/`Camera3d`."
+            );
+            "TONEMAP_METHOD_BLENDER_FILMIC"
+        }
+        Tonemapping::KhronosPbrNeutral => "TONEMAP_METHOD_PBR_NEUTRAL",
+        Tonemapping::CustomLut(_) => "TONEMAP_METHOD_CUSTOM_LUT",
+    }
 }
 
 /// A view's specialized tonemapping pipeline and the method it runs.
@@ -462,7 +395,7 @@ pub fn prepare_view_tonemapping_pipelines(
     for (entity, view, resolved_space, tonemapping, dither, existing_pipeline, camera) in
         view_targets.iter()
     {
-        let method = *tonemapping.unwrap_or(&Tonemapping::None);
+        let method = tonemapping.cloned().unwrap_or(Tonemapping::None);
 
         // `Tonemapping::None` views and views that tonemap in their material shaders
         // don't run the pass. Render world entities persist across frames, so remove a
@@ -482,7 +415,7 @@ pub fn prepare_view_tonemapping_pipelines(
         let key = TonemappingPipelineKey {
             target_format: view.target_format,
             deband_dither: *dither.unwrap_or(&DebandDither::Disabled),
-            tonemapping: method,
+            method_shader_def: method_shader_def(&method),
             flags,
         };
         let pipeline = pipelines.specialize(&pipeline_cache, &upscaling_pipeline, key);
@@ -501,17 +434,18 @@ pub fn prepare_view_tonemapping_pipelines(
 
 /// Returns the lookup table texture and sampler for a view's tonemapping method.
 ///
-/// `custom_lut` is the view's [`CustomTonemappingLut`], used with [`Tonemapping::CustomLut`].
+/// [`Tonemapping::CustomLut`] binds its own image, and the methods that sample a bundled
+/// table bind theirs from [`TonemappingLuts`]. Methods without a table bind the small
+/// [`Tonemapping::AgX`] table as a placeholder. A missing image, or one that is not a
+/// volume texture with a filterable format, binds the fallback image, which renders white.
 pub fn get_lut_bindings<'a>(
     render_device: &RenderDevice,
     images: &'a RenderAssets<GpuImage>,
     tonemapping_luts: &TonemappingLuts,
     tonemapping: &Tonemapping,
-    custom_lut: Option<&CustomTonemappingLut>,
     fallback_image: &'a FallbackImage,
 ) -> (&'a TextureView, &'a Sampler) {
-    let image: Option<AssetId<Image>> = match tonemapping {
-        // AgX lut texture used when tonemapping doesn't need a texture since it's very small (32x32x32)
+    let image = match tonemapping {
         Tonemapping::None
         | Tonemapping::Linear
         | Tonemapping::Reinhard
@@ -519,26 +453,25 @@ pub fn get_lut_bindings<'a>(
         | Tonemapping::AcesFitted
         | Tonemapping::AgX
         | Tonemapping::KhronosPbrNeutral
-        | Tonemapping::SomewhatBoringDisplayTransform => Some(tonemapping_luts.agx.id()),
-        Tonemapping::TonyMcMapface => Some(tonemapping_luts.tony_mc_mapface.id()),
-        Tonemapping::BlenderFilmic => Some(tonemapping_luts.blender_filmic.id()),
-        Tonemapping::CustomLut => custom_lut.map(|lut| lut.image.id()),
+        | Tonemapping::SomewhatBoringDisplayTransform => &tonemapping_luts.agx,
+        Tonemapping::TonyMcMapface => &tonemapping_luts.tony_mc_mapface,
+        Tonemapping::BlenderFilmic => &tonemapping_luts.blender_filmic,
+        Tonemapping::CustomLut(image) => image,
     };
-    let lut_image = image
-        .and_then(|image| images.get(image))
+    let lut_image = images
+        .get(image)
         .filter(|lut_image| {
-            *tonemapping != Tonemapping::CustomLut
-                || is_valid_custom_lut(
-                    lut_image.texture_descriptor.dimension,
-                    lut_image.texture_descriptor.format,
-                    render_device.features(),
-                )
+            is_valid_lut(
+                lut_image.texture_descriptor.dimension,
+                lut_image.texture_descriptor.format,
+                render_device.features(),
+            )
         })
         .unwrap_or(&fallback_image.d3);
     (&lut_image.texture_view, &lut_image.sampler)
 }
 
-fn is_valid_custom_lut(
+fn is_valid_lut(
     dimension: TextureDimension,
     format: TextureFormat,
     features: WgpuFeatures,
@@ -548,7 +481,7 @@ fn is_valid_custom_lut(
             == Some(TextureSampleType::Float { filterable: true });
     if !valid {
         warn_once!(
-            "A `CustomTonemappingLut` image is not a 3D texture with a format the device can filter, so it is not used."
+            "A tonemapping lookup table is not a volume texture with a format the device can filter, so the view renders white."
         );
     }
     valid
@@ -615,46 +548,59 @@ pub fn lut_placeholder() -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy_asset::uuid_handle;
+    use bevy_math::ops;
 
     #[test]
-    fn texel_input_spans_the_stops_range() {
-        let first = CustomTonemappingLut::texel_input(0, 33);
-        let last = CustomTonemappingLut::texel_input(32, 33);
-        assert!((first - 0.18 * ops::exp2(CustomTonemappingLut::MIN_STOPS)).abs() < 1e-9);
-        assert!((last / (0.18 * ops::exp2(CustomTonemappingLut::MAX_STOPS)) - 1.0).abs() < 1e-5);
-        assert!((CustomTonemappingLut::texel_input(11, 24) - 0.18).abs() < 1e-6);
+    fn custom_lut_input_spans_eleven_stops_below_to_twelve_above_middle_gray() {
+        let input = |index| Tonemapping::custom_lut_input(index, 24);
+        assert!((input(0) / (0.18 * ops::exp2(-11.0)) - 1.0).abs() < 1e-5);
+        assert!((input(11) - 0.18).abs() < 1e-6);
+        assert!((input(23) / (0.18 * ops::exp2(12.0)) - 1.0).abs() < 1e-5);
     }
 
     #[test]
-    fn custom_lut_must_be_3d_and_filterable() {
+    fn custom_luts_with_different_images_share_a_pipeline() {
+        let a = Tonemapping::CustomLut(Handle::default());
+        let b = Tonemapping::CustomLut(uuid_handle!("6d1c3a7e-2b4f-4f0a-9c1e-5a8b7d2e4f60"));
+        assert_ne!(a, b);
+        assert_eq!(method_shader_def(&a), method_shader_def(&b));
+        assert_ne!(
+            method_shader_def(&a),
+            method_shader_def(&Tonemapping::BlenderFilmic)
+        );
+    }
+
+    #[test]
+    fn lut_must_be_a_filterable_volume_texture() {
         let none = WgpuFeatures::empty();
         let filterable32 = WgpuFeatures::FLOAT32_FILTERABLE;
-        assert!(is_valid_custom_lut(
+        assert!(is_valid_lut(
             TextureDimension::D3,
             TextureFormat::Rgba16Float,
             none
         ));
-        assert!(is_valid_custom_lut(
+        assert!(is_valid_lut(
             TextureDimension::D3,
             TextureFormat::Rgba8Unorm,
             none
         ));
-        assert!(!is_valid_custom_lut(
+        assert!(!is_valid_lut(
             TextureDimension::D2,
             TextureFormat::Rgba16Float,
             none
         ));
-        assert!(!is_valid_custom_lut(
+        assert!(!is_valid_lut(
             TextureDimension::D3,
             TextureFormat::Rgba32Float,
             none
         ));
-        assert!(is_valid_custom_lut(
+        assert!(is_valid_lut(
             TextureDimension::D3,
             TextureFormat::Rgba32Float,
             filterable32
         ));
-        assert!(!is_valid_custom_lut(
+        assert!(!is_valid_lut(
             TextureDimension::D3,
             TextureFormat::R32Uint,
             filterable32

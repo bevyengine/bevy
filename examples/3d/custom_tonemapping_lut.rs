@@ -4,7 +4,7 @@
 use bevy::{
     asset::RenderAssetUsages,
     camera::Viewport,
-    core_pipeline::tonemapping::{CustomTonemappingLut, Tonemapping},
+    core_pipeline::tonemapping::Tonemapping,
     image::ImageSampler,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -62,27 +62,28 @@ fn setup(
         Transform::from_xyz(2.0, 4.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
-    let lut = images.add(warm_lut());
     let transform =
         Transform::from_xyz(0.0, 2.5, 7.0).looking_at(Vec3::new(0.0, 0.3, 0.0), Vec3::Y);
     for (side, tonemapping, label) in [
         (0, Tonemapping::TonyMcMapface, "Tonemapping::TonyMcMapface"),
-        (1, Tonemapping::CustomLut, "Tonemapping::CustomLut"),
+        (
+            1,
+            Tonemapping::CustomLut(images.add(warm_lut())),
+            "Tonemapping::CustomLut",
+        ),
     ] {
-        let mut camera = commands.spawn((
-            Camera3d::default(),
-            Camera {
-                order: side as isize,
-                ..default()
-            },
-            tonemapping,
-            transform,
-            Side(side),
-        ));
-        if tonemapping == Tonemapping::CustomLut {
-            camera.insert(CustomTonemappingLut { image: lut.clone() });
-        }
-        let camera = camera.id();
+        let camera = commands
+            .spawn((
+                Camera3d::default(),
+                Camera {
+                    order: side as isize,
+                    ..default()
+                },
+                tonemapping,
+                transform,
+                Side(side),
+            ))
+            .id();
 
         commands.spawn((
             UiTargetCamera(camera),
@@ -111,7 +112,7 @@ fn warm_lut() -> Image {
     );
     image.sampler = ImageSampler::linear();
 
-    let input = |texel| CustomTonemappingLut::texel_input(texel, LUT_SIZE);
+    let input = |texel| Tonemapping::custom_lut_input(texel, LUT_SIZE);
     let tint = Vec3::new(1.0, 0.85, 0.65);
     for z in 0..LUT_SIZE {
         for y in 0..LUT_SIZE {
