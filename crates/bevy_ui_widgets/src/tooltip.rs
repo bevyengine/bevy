@@ -170,6 +170,50 @@ struct TooltipInputs<'w, 's> {
     hits: Option<MessageReader<'w, 's, PointerHits>>,
 }
 
+#[derive(Default)]
+struct FrameInput {
+    /// The mouse moved.
+    moved: bool,
+    /// A mouse press, a scroll or Escape asked to hide the tooltip.
+    dismiss: bool,
+}
+
+impl TooltipInputs<'_, '_> {
+    /// Reads this frame's input, and fills `hit_layers` with the pick layer of each entity under
+    /// the mouse.
+    fn read(&mut self, hit_layers: &mut EntityHashMap<f32>) -> FrameInput {
+        let mut input = FrameInput::default();
+        if let Some(pointer) = self.pointer.as_mut() {
+            for event in pointer
+                .read()
+                .filter(|event| event.pointer_id == PointerId::Mouse)
+            {
+                match event.action {
+                    PointerAction::Move { .. } => input.moved = true,
+                    PointerAction::Press(_) | PointerAction::Scroll { .. } => input.dismiss = true,
+                    _ => {}
+                }
+            }
+        }
+        if let Some(keys) = self.keys.as_mut() {
+            for key in keys.read() {
+                if key.key_code == KeyCode::Escape && key.state == ButtonState::Pressed {
+                    input.dismiss = true;
+                }
+            }
+        }
+        hit_layers.clear();
+        if let Some(hits) = self.hits.as_mut() {
+            for hits in hits.read().filter(|hits| hits.pointer == PointerId::Mouse) {
+                for (entity, _) in &hits.picks {
+                    hit_layers.insert(*entity, hits.order);
+                }
+            }
+        }
+        input
+    }
+}
+
 #[derive(SystemParam)]
 struct PointerSpace<'w, 's> {
     pointers: Query<
@@ -249,33 +293,49 @@ impl PointerSpace<'_, '_> {
     }
 }
 
-fn nearest_tooltip_owner(
-    entity: Entity,
-    q_parent: &Query<&ChildOf>,
-    q_tooltip: &Query<(&Tooltip, Has<InteractionDisabled>)>,
-) -> Option<Entity> {
-    core::iter::once(entity)
-        .chain(q_parent.iter_ancestors(entity))
-        .find(|ancestor| q_tooltip.contains(*ancestor))
+#[derive(SystemParam)]
+struct TooltipOwners<'w, 's> {
+    tooltips: Query<'w, 's, (&'static Tooltip, Has<InteractionDisabled>)>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    ui_nodes: Query<'w, 's, Option<&'static ComputedUiTargetCamera>, With<ComputedNode>>,
 }
 
-fn hovered_tooltip_owner(
-    hits: &EntityHashMap<HitData>,
-    layers: &EntityHashMap<f32>,
-    q_parent: &Query<&ChildOf>,
-    q_tooltip: &Query<(&Tooltip, Has<InteractionDisabled>)>,
-) -> Option<Entity> {
-    hits.iter()
-        .filter_map(|(entity, hit)| {
-            let owner = nearest_tooltip_owner(*entity, q_parent, q_tooltip)?;
-            let layer = layers.get(entity).copied().unwrap_or(f32::NEG_INFINITY);
-            Some((
-                (Reverse(FloatOrd(layer)), FloatOrd(hit.depth), *entity),
-                owner,
-            ))
-        })
-        .min_by_key(|(key, _)| *key)
-        .map(|(_, owner)| owner)
+impl TooltipOwners<'_, '_> {
+    /// The entity itself if it has a [`Tooltip`], otherwise its nearest ancestor with one.
+    fn nearest(&self, entity: Entity) -> Option<Entity> {
+        core::iter::once(entity)
+            .chain(self.parents.iter_ancestors(entity))
+            .find(|ancestor| self.tooltips.contains(*ancestor))
+    }
+
+    /// The tooltip owner of the frontmost hovered entity that has one. Higher pick layers come
+    /// first, then smaller depths.
+    fn frontmost_hovered(
+        &self,
+        hits: &EntityHashMap<HitData>,
+        layers: &EntityHashMap<f32>,
+    ) -> Option<Entity> {
+        hits.iter()
+            .filter_map(|(entity, hit)| {
+                let owner = self.nearest(*entity)?;
+                let layer = layers.get(entity).copied().unwrap_or(f32::NEG_INFINITY);
+                let front_to_back = (Reverse(FloatOrd(layer)), FloatOrd(hit.depth), *entity);
+                Some((front_to_back, owner))
+            })
+            .min_by_key(|(front_to_back, _)| *front_to_back)
+            .map(|(_, owner)| owner)
+    }
+
+    /// The tooltip owner of the focused entity, when that owner is a UI node and its tooltip
+    /// shows on focus.
+    fn focused(&self, focused: Entity) -> Option<Entity> {
+        let owner = self.nearest(focused)?;
+        let shows_on_focus = self
+            .tooltips
+            .get(owner)
+            .is_ok_and(|(tooltip, _)| tooltip.show_on_focus);
+        (shows_on_focus && self.ui_nodes.contains(owner)).then_some(owner)
+    }
 }
 
 fn update_tooltips(
@@ -287,9 +347,7 @@ fn update_tooltips(
     focus_visible: Option<Res<InputFocusVisible>>,
     mut inputs: TooltipInputs,
     pointer_space: PointerSpace,
-    q_tooltip: Query<(&Tooltip, Has<InteractionDisabled>)>,
-    q_parent: Query<&ChildOf>,
-    q_ui_node: Query<Option<&ComputedUiTargetCamera>, With<ComputedNode>>,
+    owners: TooltipOwners,
     mut commands: Commands,
     mut hit_layers: Local<EntityHashMap<f32>>,
 ) {
@@ -297,61 +355,26 @@ fn update_tooltips(
         return;
     };
     let now = time.elapsed();
+    let FrameInput { moved, dismiss } = inputs.read(&mut hit_layers);
 
-    let mut moved = false;
-    let mut dismiss = false;
-    if let Some(pointer) = inputs.pointer.as_mut() {
-        for input in pointer.read() {
-            if input.pointer_id != PointerId::Mouse {
-                continue;
-            }
-            match input.action {
-                PointerAction::Move { .. } => moved = true,
-                PointerAction::Press(_) | PointerAction::Scroll { .. } => dismiss = true,
-                _ => {}
-            }
-        }
-    }
-    hit_layers.clear();
-    if let Some(hits) = inputs.hits.as_mut() {
-        for hits in hits.read().filter(|hits| hits.pointer == PointerId::Mouse) {
-            for (entity, _) in &hits.picks {
-                hit_layers.insert(*entity, hits.order);
-            }
-        }
-    }
-    if let Some(keys) = inputs.keys.as_mut() {
-        for key in keys.read() {
-            if key.key_code == KeyCode::Escape && key.state == ButtonState::Pressed {
-                dismiss = true;
-            }
-        }
-    }
-
-    let pointer_in_window = pointer_space.pointer_in_window();
-    let app_focused = pointer_space.app_focused();
-
-    let hover_owner = hover_map
+    let hovered = hover_map
         .as_ref()
-        .filter(|_| pointer_in_window)
         .and_then(|hover_map| hover_map.get(&PointerId::Mouse))
-        .and_then(|hits| hovered_tooltip_owner(hits, &hit_layers, &q_parent, &q_tooltip));
-    let focus_owner = focus
-        .as_ref()
+        .filter(|_| pointer_space.pointer_in_window());
+    let hover_owner = hovered.and_then(|hits| owners.frontmost_hovered(hits, &hit_layers));
+
+    let focus_is_visible =
+        focus_visible.is_some_and(|visible| visible.0) && pointer_space.app_focused();
+    let focused = focus
         .and_then(|focus| focus.get())
-        .filter(|_| app_focused && focus_visible.as_ref().is_some_and(|visible| visible.0))
-        .and_then(|entity| nearest_tooltip_owner(entity, &q_parent, &q_tooltip))
-        .filter(|owner| {
-            q_ui_node.contains(*owner)
-                && q_tooltip
-                    .get(*owner)
-                    .is_ok_and(|(tooltip, _)| tooltip.show_on_focus)
-        });
+        .filter(|_| focus_is_visible);
+    let focus_owner = focused.and_then(|entity| owners.focused(entity));
+
     let from_hover = hover_owner.is_some();
     let candidate = hover_owner.or(focus_owner);
 
     if let Some(shown) = state.shown {
-        match q_tooltip.get(shown.owner) {
+        match owners.tooltips.get(shown.owner) {
             Err(_) => state.hide(&mut commands, Some(now)),
             Ok((_, disabled)) if disabled && !shown.disabled => {
                 state.hide(&mut commands, None);
@@ -392,7 +415,7 @@ fn update_tooltips(
     let Some(owner) = candidate else {
         return;
     };
-    let Ok((tooltip, disabled)) = q_tooltip.get(owner) else {
+    let Ok((tooltip, disabled)) = owners.tooltips.get(owner) else {
         return;
     };
     let warmup = tooltip.warmup.unwrap_or(delays.warmup);
@@ -403,7 +426,7 @@ fn update_tooltips(
         return;
     }
 
-    let (anchor, camera) = match q_ui_node.get(owner) {
+    let (anchor, camera) = match owners.ui_nodes.get(owner) {
         Ok(target_camera) => (
             PopoverAnchor::Entity(owner),
             target_camera.and_then(ComputedUiTargetCamera::get),
