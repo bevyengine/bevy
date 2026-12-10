@@ -1087,6 +1087,18 @@ mod tests {
     }
 
     #[test]
+    fn removing_the_last_tooltip_while_it_is_shown_hides_it() {
+        let mut app = app();
+        let owner = spawn_owner(&mut app, "Save");
+        hover(&mut app, Some(owner));
+        frames_until_shown(&mut app);
+        app.world_mut().entity_mut(owner).remove::<Tooltip>();
+        update(&mut app, 1);
+        assert_eq!(shown(&app), None);
+        assert_eq!(log(&app), vec![("show", owner), ("hide", owner)]);
+    }
+
+    #[test]
     fn hides_when_the_owner_becomes_disabled() {
         let mut app = app();
         let owner = spawn_owner(&mut app, "Save");
