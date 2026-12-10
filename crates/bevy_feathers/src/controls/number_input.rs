@@ -402,12 +402,13 @@ impl HardLimit {
 ///
 /// With [`NumberInputSnapToStep`], values snap to the step first and are then rounded to remove
 /// floating point noise, for both dragging and the chevron buttons. Without this component, the
-/// precision is then inferred from the step. Otherwise the chevron buttons are not affected.
+/// precision is inferred from the step size.
 /// Values entered by typing are never rounded.
 ///
 /// The value in this component represents the number of decimal places of desired precision, so a
 /// value of 2 would round to the nearest 1/100th. A value of -3 would round to the nearest
-/// thousand.
+/// thousand. When snapping to the step, a precision too coarse to show the step is raised to fit
+/// it.
 ///
 /// Precision is measured in display units (see [`UnitsFormat`]), so for an angle displayed in
 /// degrees, a precision of 1 rounds to the nearest tenth of a degree.
@@ -417,8 +418,21 @@ pub struct NumberInputPrecision(pub i32);
 
 impl NumberInputPrecision {
     fn round_f64(&self, value: f64) -> f64 {
-        let factor = f64::powf(10.0_f64, self.0 as f64);
-        (value * factor).round() / factor
+        // Powers of ten are exact in `f64` up to 10^22.
+        let places = self.0.clamp(-22, 22);
+        let factor = 10f64.powi(places.abs());
+        if places < 0 {
+            return (value / factor).round() * factor;
+        }
+        let scaled = value * factor;
+        // Past the range where `f64` holds integers exactly, scaling and unscaling the value loses
+        // more precision than the rounding gains.
+        let largest_exact_integer = 2f64.powi(53);
+        if scaled.abs() > largest_exact_integer {
+            return value;
+        } else {
+            return scaled.round() / factor;
+        }
     }
 }
 
@@ -448,34 +462,13 @@ impl NumberInputStep {
         (display / self.0).round() * self.0
     }
 
-    /// Move a value in display units to the next multiple of the step in the given direction.
-    /// Values already on a multiple move by one full step.
-    fn step_snapped_f64(&self, display: f64, is_increment: bool) -> f64 {
-        if !self.is_valid() {
-            return display;
-        }
-        let multiples = display / self.0;
-        let tolerance = 1e-9 * multiples.abs().max(1.0);
-        let multiples = if is_increment {
-            (multiples + tolerance).floor() + 1.0
-        } else {
-            (multiples - tolerance).ceil() - 1.0
-        };
-        multiples * self.0
-    }
-
-    /// The number of decimal places in the step, up to 6, or `None` if the step is invalid.
+    /// The coarsest precision that leaves the step unchanged, or `None` if the step is invalid or
+    /// is not a decimal of at most 15 places.
     fn decimal_places(&self) -> Option<i32> {
         if !self.is_valid() {
             return None;
         }
-        let places = (0..=6)
-            .find(|&places| {
-                let scaled = self.0 * 10f64.powi(places);
-                (scaled - scaled.round()).abs() < 1e-9 * scaled.abs().max(1.0)
-            })
-            .unwrap_or(6);
-        Some(places)
+        (-15..=15).find(|&places| NumberInputPrecision(places).round_f64(self.0) == self.0)
     }
 
     fn is_valid(&self) -> bool {
@@ -1445,9 +1438,11 @@ fn dragged_value(
     value
 }
 
-/// Compute the value after a chevron press, before the hard limit is applied. With
-/// `snap_to_step`, the value moves to the next multiple of the step and is rounded to the
-/// effective precision.
+/// Compute the value after a chevron press, before the hard limit is applied.
+///
+/// With `snap_to_step`, the value moves to the adjacent multiple of the step, rounded to the
+/// effective precision; otherwise it moves by one step. Targets that store as the current value
+/// are skipped, and if none of the next 16 differ, the value is returned unchanged.
 fn chevron_value(
     units: &dyn UnitsFormat,
     value: NumericValue,
@@ -1456,34 +1451,65 @@ fn chevron_value(
     precision: Option<&NumberInputPrecision>,
     is_increment: bool,
 ) -> NumericValue {
+    let step = step.copied().unwrap_or_default();
+    if !step.is_valid() {
+        return value;
+    }
     let display = units.canonical_to_display(value.as_f64());
-    let step_size = step.copied().unwrap_or_default();
-    let display = if snap_to_step {
-        let display = step_size.step_snapped_f64(display, is_increment);
-        match effective_precision(precision, Some(&step_size), true) {
-            Some(precision) => precision.round_f64(display),
-            None => display,
-        }
-    } else if is_increment {
-        display + step_size.0
+    // Targets are `origin + n * step`: multiples of the step when snapping, offsets from the value
+    // otherwise.
+    let (origin, position, precision) = if snap_to_step {
+        let precision = effective_precision(precision, Some(&step), true);
+        (0.0, display / step.0, precision)
     } else {
-        display - step_size.0
+        (display, 0.0, None)
     };
-    NumericValue::from_f64(units.display_to_canonical(display), value.format())
+    // Values converted from canonical units, or computed in `f64`, can land a few ULPs short of a
+    // multiple.
+    let slop = (4.0 * f64::EPSILON * position.abs().max(1.0)).min(0.25);
+    let (sign, mut steps) = if is_increment {
+        (1.0, (position + slop).floor())
+    } else {
+        (-1.0, (position - slop).ceil())
+    };
+    for _ in 0..16 {
+        steps += sign;
+        let target = origin + steps * step.0;
+        let target = precision.map_or(target, |precision| precision.round_f64(target));
+        let next = NumericValue::from_f64(units.display_to_canonical(target), value.format());
+        if next != value {
+            return next;
+        }
+    }
+    value
 }
 
-/// The precision used for rounding: the explicit one if present, otherwise the decimal places of
-/// the step when snapping to it.
+/// The precision used for rounding.
+///
+/// When snapping to the step, this is the explicit precision raised to the decimal places of the
+/// step, so that rounding never moves a value off the step. Steps that are not short decimals, such
+/// as 1/3, are not rounded at all.
 fn effective_precision(
     precision: Option<&NumberInputPrecision>,
     step: Option<&NumberInputStep>,
     snap_to_step: bool,
 ) -> Option<NumberInputPrecision> {
-    precision.copied().or_else(|| {
-        step.filter(|_| snap_to_step)
-            .and_then(NumberInputStep::decimal_places)
-            .map(NumberInputPrecision)
-    })
+    let Some(step) = step.filter(|step| snap_to_step && step.is_valid()) else {
+        return precision.copied();
+    };
+    let step_precision = step.decimal_places().map(NumberInputPrecision);
+    match (precision, step_precision) {
+        (Some(precision), Some(step_precision)) if precision.0 >= step_precision.0 => {
+            Some(*precision)
+        }
+        (Some(_), _) => {
+            warn_once!(
+                "NumberInputPrecision is too coarse to show the NumberInputStep; rounding to the step instead"
+            );
+            step_precision
+        }
+        (None, _) => step_precision,
+    }
 }
 
 /// Clamp or wrap the value to the hard limit, if there is one.
