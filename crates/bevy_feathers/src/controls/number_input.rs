@@ -2451,6 +2451,63 @@ mod tests {
         )
     }
 
+    fn format_name(format: NumericFormat) -> &'static str {
+        match format {
+            NumericFormat::F32 => "f32",
+            NumericFormat::F64 => "f64",
+            NumericFormat::I32 => "i32",
+            NumericFormat::I64 => "i64",
+        }
+    }
+
+    /// Assert that `value` sits on the multiple of `step` at `expected`, in display units.
+    fn assert_on_multiple(
+        units: &dyn UnitsFormat,
+        value: NumericValue,
+        step: f64,
+        expected: f64,
+        context: &str,
+    ) {
+        let multiples = units.canonical_to_display(value.as_f64()) / step;
+        assert!(
+            (multiples - expected).abs() < 0.25,
+            "{context}: {multiples} multiples of {step}",
+        );
+    }
+
+    /// Press a chevron `presses` times up from zero, then down past zero to `-presses`, checking
+    /// that every press lands on the adjacent multiple.
+    fn assert_chevron_walk(
+        units: &dyn UnitsFormat,
+        format: NumericFormat,
+        step: f64,
+        precision: Option<&NumberInputPrecision>,
+        presses: i32,
+    ) {
+        let step_size = NumberInputStep(step);
+        let mut value = NumericValue::from_f64(units.display_to_canonical(0.0), format);
+        for index in 1..=presses {
+            value = chevron_value(units, value, Some(&step_size), true, precision, true);
+            assert_on_multiple(
+                units,
+                value,
+                step,
+                index as f64,
+                &format!("{} incrementing in {}", units.id(), format_name(format)),
+            );
+        }
+        for index in (-presses..presses).rev() {
+            value = chevron_value(units, value, Some(&step_size), true, precision, false);
+            assert_on_multiple(
+                units,
+                value,
+                step,
+                index as f64,
+                &format!("{} decrementing in {}", units.id(), format_name(format)),
+            );
+        }
+    }
+
     #[test]
     fn precision_rounds_in_display_units() {
         // 0.31 rad is about 17.761973°; precision 2 should round to hundredths of a degree.
@@ -2698,6 +2755,262 @@ mod tests {
     }
 
     #[test]
+    fn chevron_moves_to_adjacent_multiple() {
+        // Each of these steps reads slightly off its multiples once stored as `f32`.
+        let float_cases: [(&dyn UnitsFormat, f64); _] = [
+            (&Dimensionless, 0.1),
+            (&AngleDegrees, 1.0),
+            (&AngleDegrees, 0.1),
+            (&RatioPercent, 0.1),
+        ];
+        for (units, step) in float_cases {
+            assert_chevron_walk(units, NumericFormat::F32, step, None, 100);
+        }
+
+        // Integers take the same path through the check for sitting on a multiple.
+        assert_chevron_walk(&Dimensionless, NumericFormat::I32, 15.0, None, 100);
+    }
+
+    #[test]
+    fn chevron_does_not_skip_multiples_at_large_magnitudes() {
+        let step = NumberInputStep(1.0);
+        for start in [1e12, -1e12] {
+            let mut value = NumericValue::F64(start);
+            for press in 1..=3 {
+                value = chevron_value(&Dimensionless, value, Some(&step), true, None, true);
+                assert_eq!(
+                    value,
+                    NumericValue::F64(start + press as f64),
+                    "from {start:e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chevron_steps_where_f32_barely_resolves_the_step() {
+        // At these magnitudes, neighbouring `f32` values are between half a step and a full step
+        // apart, so most multiples of the step cannot be stored exactly.
+        let cases = [
+            (0.001, 8_192.001),
+            (0.01, 65_536.01),
+            (0.05, 262_144.05),
+            (0.1, 524_288.1),
+            (15.0, 67_108_875.0),
+            (45.0, 268_435_485.0),
+        ];
+        for (step, start) in cases {
+            for is_increment in [true, false] {
+                let mut value = NumericValue::F32(start);
+                for press in 1..=8 {
+                    let next = chevron_value(
+                        &Dimensionless,
+                        value,
+                        Some(&NumberInputStep(step)),
+                        true,
+                        None,
+                        is_increment,
+                    );
+                    let moved = next.as_f64() - value.as_f64();
+                    let moved = if is_increment { moved } else { -moved };
+                    assert!(
+                        moved > 0.0 && moved < 2.0 * step,
+                        "step {step} from {start}, press {press} moved {moved}",
+                    );
+                    value = next;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn precision_rounding_moves_values_by_at_most_half_a_unit() {
+        // Scaling these by the precision factor takes them past the range where `f64` holds
+        // integers exactly.
+        let precision = NumberInputPrecision(2);
+        for value in [100_000_000_000_000.03, -100_000_000_000_000.03] {
+            let rounded = precision.round_f64(value);
+            assert!(
+                (rounded - value).abs() <= 0.005,
+                "{value} rounded to {rounded}"
+            );
+        }
+
+        for precision in [NumberInputPrecision(-400), NumberInputPrecision(400)] {
+            assert!(precision.round_f64(5.0).is_finite());
+        }
+    }
+
+    #[test]
+    fn chevron_steps_finer_than_the_precision() {
+        // 1/3 and 1e-7 have more decimal places than can be inferred, and a precision of 0 is too
+        // coarse for 0.001, so rounding to either would undo the step.
+        let cases = [
+            (1.0 / 3.0, None),
+            (1e-7, None),
+            (0.001, Some(NumberInputPrecision(0))),
+        ];
+        for (step, precision) in cases {
+            for format in [NumericFormat::F32, NumericFormat::F64] {
+                assert_chevron_walk(&Dimensionless, format, step, precision.as_ref(), 10);
+            }
+        }
+    }
+
+    #[test]
+    fn chevron_moves_values_off_a_multiple_to_the_adjacent_one() {
+        let cases = [
+            (
+                NumericValue::F32(1_000_000.0 + 0.375),
+                1.0,
+                false,
+                NumericValue::F32(1_000_000.0),
+            ),
+            (
+                NumericValue::F32(100.00001),
+                1.0,
+                false,
+                NumericValue::F32(100.0),
+            ),
+            (
+                NumericValue::F32(10.000005),
+                1.0,
+                false,
+                NumericValue::F32(10.0),
+            ),
+            (
+                NumericValue::F32(59_035.88),
+                0.1,
+                true,
+                NumericValue::F32(59_035.9),
+            ),
+        ];
+        for (value, step, is_increment, expected) in cases {
+            assert_eq!(
+                chevron_value(
+                    &Dimensionless,
+                    value,
+                    Some(&NumberInputStep(step)),
+                    true,
+                    None,
+                    is_increment,
+                ),
+                expected,
+                "{} by {step}",
+                value.as_f64(),
+            );
+        }
+    }
+
+    #[test]
+    fn chevron_skips_targets_the_format_cannot_hold() {
+        let cases = [
+            (NumericValue::I32(3), 0.5, true, NumericValue::I32(4)),
+            (NumericValue::I32(3), 0.5, false, NumericValue::I32(2)),
+            (NumericValue::I32(-3), 0.5, true, NumericValue::I32(-2)),
+            (NumericValue::I32(-3), 0.5, false, NumericValue::I32(-4)),
+            // Neighbouring `f32` values are 2 apart above 2^24.
+            (
+                NumericValue::F32(16_777_216.0),
+                1.0,
+                true,
+                NumericValue::F32(16_777_218.0),
+            ),
+            (
+                NumericValue::F32(16_777_218.0),
+                1.0,
+                false,
+                NumericValue::F32(16_777_216.0),
+            ),
+        ];
+        for (value, step, is_increment, expected) in cases {
+            for snap_to_step in [true, false] {
+                assert_eq!(
+                    chevron_value(
+                        &Dimensionless,
+                        value,
+                        Some(&NumberInputStep(step)),
+                        snap_to_step,
+                        None,
+                        is_increment,
+                    ),
+                    expected,
+                    "{} by {step}, snapping: {snap_to_step}",
+                    value.as_f64(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn precision_is_raised_only_when_too_coarse_for_the_step() {
+        let cases = [
+            (2, 0.05, Some(2)),
+            (10, 1e-7, Some(10)),
+            (-1, 10.0, Some(-1)),
+            (-1, 15.0, Some(0)),
+            (0, 0.001, Some(3)),
+            (2, 1.0 / 3.0, None),
+        ];
+        for (precision, step, expected) in cases {
+            let effective = effective_precision(
+                Some(&NumberInputPrecision(precision)),
+                Some(&NumberInputStep(step)),
+                true,
+            );
+            assert_eq!(
+                effective.map(|precision| precision.0),
+                expected,
+                "precision {precision} with step {step}",
+            );
+        }
+    }
+
+    #[test]
+    fn chevron_with_invalid_step_leaves_value_unchanged() {
+        for step in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            for snap_to_step in [true, false] {
+                for is_increment in [true, false] {
+                    let value = chevron_value(
+                        &Dimensionless,
+                        NumericValue::F64(5.0),
+                        Some(&NumberInputStep(step)),
+                        snap_to_step,
+                        None,
+                        is_increment,
+                    );
+                    assert_eq!(value, NumericValue::F64(5.0), "step {step}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chevron_steps_from_f64_radians_just_short_of_a_multiple() {
+        // π/3 reads as 59.99999999999999°.
+        let step = NumberInputStep(15.0);
+        let value = NumericValue::F64(std::f64::consts::FRAC_PI_3);
+        let up = chevron_value(&AngleDegrees, value, Some(&step), true, None, true);
+        let down = chevron_value(&AngleDegrees, value, Some(&step), true, None, false);
+        assert_eq!(format_value(&AngleDegrees, up, false), "75°");
+        assert_eq!(format_value(&AngleDegrees, down, false), "45°");
+    }
+
+    #[test]
+    fn chevron_steps_through_f32_degrees() {
+        // Radians stored as `f32` convert back to degrees slightly off each multiple of 15°.
+        let step = NumberInputStep(15.0);
+        let mut value = NumericValue::F32(0.0);
+        for degrees in (15..=360).step_by(15) {
+            value = chevron_value(&AngleDegrees, value, Some(&step), true, None, true);
+            assert_eq!(
+                format_value(&AngleDegrees, value, false),
+                format!("{degrees}°"),
+            );
+        }
+    }
+
+    #[test]
     fn chevron_without_snap_marker_adds_step() {
         assert_eq!(chevron(78.3, 0.5, false, true), NumericValue::F64(78.8));
         assert_eq!(chevron(78.3, 0.5, false, false), NumericValue::F64(77.8));
@@ -2730,7 +3043,10 @@ mod tests {
         assert_eq!(NumberInputStep(0.5).decimal_places(), Some(1));
         assert_eq!(NumberInputStep(0.05).decimal_places(), Some(2));
         assert_eq!(NumberInputStep(0.125).decimal_places(), Some(3));
-        assert_eq!(NumberInputStep(1.0 / 3.0).decimal_places(), Some(6));
+        assert_eq!(NumberInputStep(1e-7).decimal_places(), Some(7));
+        assert_eq!(NumberInputStep(100.0).decimal_places(), Some(-2));
+        assert_eq!(NumberInputStep(100_000.0).decimal_places(), Some(-5));
+        assert_eq!(NumberInputStep(1.0 / 3.0).decimal_places(), None);
         assert_eq!(NumberInputStep(0.0).decimal_places(), None);
     }
 
@@ -2757,7 +3073,7 @@ mod tests {
             true,
             Some(&NumberInputPrecision(0)),
         );
-        assert_eq!(value, NumericValue::F64(0.0));
+        assert_eq!(value, NumericValue::F64(0.15));
 
         let value = dragged_value(
             &Dimensionless,
@@ -2772,7 +3088,7 @@ mod tests {
     }
 
     #[test]
-    fn chevron_precision_override() {
+    fn chevron_precision_is_raised_to_fit_step() {
         let step = NumberInputStep(0.05);
         let value = chevron_value(
             &Dimensionless,
@@ -2782,7 +3098,7 @@ mod tests {
             Some(&NumberInputPrecision(1)),
             true,
         );
-        assert_eq!(value, NumericValue::F64(0.2));
+        assert_eq!(value, NumericValue::F64(0.15));
     }
 
     #[test]
