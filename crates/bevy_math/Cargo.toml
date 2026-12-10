@@ -42,7 +42,7 @@ glam = { version = "0.34.2", default-features = false, features = [
   "approx-05",
 ] }
 
-[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
 getrandom = { version = "0.4", default-features = false, features = [
   "wasm_js",
 ] }

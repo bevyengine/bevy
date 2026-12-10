@@ -3,7 +3,7 @@ mod column;
 pub use column::Column;
 
 use crate::{
-    change_detection::{AtomicTick, CheckChangeTicks, ComponentTicks, MaybeLocation, Tick},
+    change_detection::{AtomicSummaryTick, CheckChangeTicks, ComponentTicks, MaybeLocation, Tick},
     component::{ComponentId, ComponentInfo, Components},
     entity::Entity,
     storage::{AbortOnPanic, ImmutableSparseSet, SparseSet},
@@ -156,13 +156,20 @@ impl TableBuilder {
     ///
     /// Specify the component which will be stored in the [`column`](Column) using its [`ComponentId`]
     ///
+    /// `change_tick` must be the current world change tick.
+    ///
     /// Columns must be added in order of increasing [`ComponentId`],
     /// or else [`TableBuilder::build`] will panic.
     #[must_use]
-    pub fn add_column(mut self, id: ComponentId, component_info: &ComponentInfo) -> Self {
+    pub fn add_column(
+        mut self,
+        id: ComponentId,
+        component_info: &ComponentInfo,
+        change_tick: Tick,
+    ) -> Self {
         self.columns.insert(
             id,
-            Column::with_capacity(component_info, self.entities.capacity()),
+            Column::with_capacity(component_info, self.entities.capacity(), change_tick),
         );
         self
     }
@@ -656,7 +663,7 @@ impl Table {
     /// Returns a reference to this table's summary tick for the given
     /// component, if the component is dense and the component tracks summary
     /// ticks.
-    pub fn get_summary_tick(&self, component_id: ComponentId) -> Option<&AtomicTick> {
+    pub fn get_summary_tick(&self, component_id: ComponentId) -> Option<&AtomicSummaryTick> {
         self.get_column(component_id)
             .and_then(Column::get_summary_tick)
     }
@@ -730,6 +737,7 @@ impl Tables {
         &mut self,
         component_ids: &[ComponentId],
         components: &Components,
+        change_tick: Tick,
     ) -> TableId {
         if component_ids.is_empty() {
             return TableId::empty();
@@ -743,8 +751,11 @@ impl Tables {
             .or_insert_with(|| {
                 let mut table = TableBuilder::with_capacity(0, component_ids.len());
                 for component_id in component_ids {
-                    table = table
-                        .add_column(*component_id, components.get_info_unchecked(*component_id));
+                    table = table.add_column(
+                        *component_id,
+                        components.get_info_unchecked(*component_id),
+                        change_tick,
+                    );
                 }
                 tables.push(table.build());
                 (component_ids.into(), TableId::from_usize(tables.len() - 1))
@@ -934,7 +945,7 @@ mod tests {
 
         let component_ids = &[];
         // SAFETY: component_ids is empty, so we know it cannot reference invalid component IDs
-        let table_id = unsafe { tables.get_id_or_insert(component_ids, &components) };
+        let table_id = unsafe { tables.get_id_or_insert(component_ids, &components, Tick::new(0)) };
 
         assert_eq!(table_id, TableId::empty());
     }
@@ -949,7 +960,11 @@ mod tests {
         let component_id = registrator.register_component::<W<TableRow>>();
         let columns = &[component_id];
         let mut table = TableBuilder::with_capacity(0, columns.len())
-            .add_column(component_id, components.get_info(component_id).unwrap())
+            .add_column(
+                component_id,
+                components.get_info(component_id).unwrap(),
+                Tick::new(0),
+            )
             .build();
         let entities = (0..200)
             .map(|index| Entity::from_index(EntityIndex::from_raw_u32(index).unwrap()))
@@ -1019,8 +1034,8 @@ mod tests {
                 let name = registrator.register_component::<Name>();
                 let marker = registrator.register_component::<Marker>();
                 let table = TableBuilder::with_capacity(0, 2)
-                    .add_column(name, components.get_info(name).unwrap())
-                    .add_column(marker, components.get_info(marker).unwrap())
+                    .add_column(name, components.get_info(name).unwrap(), Tick::new(0))
+                    .add_column(marker, components.get_info(marker).unwrap(), Tick::new(0))
                     .build();
 
                 (table, Self { name, marker })

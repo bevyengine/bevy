@@ -23,7 +23,7 @@
 use crate::{prelude::*, ui_transform::UiGlobalTransform, UiStack};
 use bevy_app::prelude::*;
 use bevy_camera::{visibility::InheritedVisibility, Camera, RenderTarget};
-use bevy_ecs::{prelude::*, query::QueryData};
+use bevy_ecs::prelude::*;
 use bevy_math::Vec2;
 use bevy_platform::collections::HashMap;
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
@@ -80,20 +80,6 @@ impl Plugin for UiPickingPlugin {
     }
 }
 
-/// Main query from bevy's `ui_focus_system`
-#[derive(QueryData)]
-#[query_data(mutable)]
-pub struct NodeQuery {
-    entity: Entity,
-    node: &'static ComputedNode,
-    transform: &'static UiGlobalTransform,
-    pickable: Option<&'static Pickable>,
-    inherited_visibility: Option<&'static InheritedVisibility>,
-    target_camera: &'static ComputedUiTargetCamera,
-    text_node: Option<(&'static TextLayoutInfo, &'static ComputedTextBlock)>,
-    calculated_clip: Option<&'static CalculatedClip>,
-}
-
 /// Computes the UI node entities under each pointer.
 ///
 /// Bevy's [`UiStack`] orders all nodes in the order they will be rendered, which is the same order
@@ -104,7 +90,15 @@ pub fn ui_picking(
     primary_window: Query<Entity, With<PrimaryWindow>>,
     settings: Res<UiPickingSettings>,
     ui_stack: Res<UiStack>,
-    node_query: Query<NodeQuery>,
+    node_query: Query<(
+        &ComputedNode,
+        &UiGlobalTransform,
+        Option<&Pickable>,
+        Option<&InheritedVisibility>,
+        &ComputedUiTargetCamera,
+        Option<(&TextLayoutInfo, &ComputedTextBlock)>,
+        Option<&CalculatedClip>,
+    )>,
     mut output: MessageWriter<PointerHits>,
     pickable_query: Query<&Pickable>,
 ) {
@@ -121,8 +115,10 @@ pub fn ui_picking(
         for (entity, camera, _, _) in
             camera_query
                 .iter()
-                .filter(|(_, _, render_target, cam_can_pick)| {
-                    (!settings.require_markers || *cam_can_pick)
+                .filter(|(_, camera, render_target, cam_can_pick)| {
+                    // Inactive cameras don't render their UI, so it shouldn't be pickable either
+                    camera.is_active
+                        && (!settings.require_markers || *cam_can_pick)
                         && render_target
                             .normalize(primary_window.single().ok())
                             .is_some_and(|target| target == pointer_location.target)
@@ -156,11 +152,11 @@ pub fn ui_picking(
     for uinodes in ui_stack.partitions().rev() {
         // Retrieve the first node and resolve its camera target.
         // Only need to do this once per slice, as all the nodes in the same slice share the same camera.
-        let Ok(uinode) = node_query.get(uinodes[0]) else {
+        let Ok((_, _, _, _, target_camera, _, _)) = node_query.get(uinodes[0]) else {
             continue;
         };
 
-        let Some(camera_entity) = uinode.target_camera.get() else {
+        let Some(camera_entity) = target_camera.get() else {
             continue;
         };
 
@@ -170,26 +166,33 @@ pub fn ui_picking(
 
         // Reverse the iterator to traverse the tree from closest nodes to furthest
         for node_entity in uinodes.iter().rev().cloned() {
-            let Ok(node) = node_query.get(node_entity) else {
+            let Ok((
+                node,
+                transform,
+                pickable,
+                inherited_visibility,
+                _,
+                text_node,
+                calculated_clip,
+            )) = node_query.get(node_entity)
+            else {
                 continue;
             };
 
             // Nodes with Display::None have a (0., 0.) logical rect and can be ignored
-            if node.node.size() == Vec2::ZERO {
+            if node.size() == Vec2::ZERO {
                 continue;
             }
 
             // Nodes that are not rendered should not be interactable
-            if node
-                .inherited_visibility
-                .map(|inherited_visibility| inherited_visibility.get())
+            if inherited_visibility.map(|inherited_visibility| inherited_visibility.get())
                 != Some(true)
             {
                 continue;
             }
 
             // If this is a text node, need to do this check per section.
-            if node.text_node.is_none() && settings.require_markers && node.pickable.is_none() {
+            if text_node.is_none() && settings.require_markers && pickable.is_none() {
                 continue;
             }
 
@@ -197,16 +200,13 @@ pub fn ui_picking(
             // (±0., 0.) is the center with the corners at points (±0.5, ±0.5).
             // Coordinates are relative to the entire node, not just the visible region.
             for (pointer_id, cursor_position) in pointers_on_this_cam.iter() {
-                if node.node.contains_point(*node.transform, *cursor_position)
-                    && node
-                        .calculated_clip
-                        .is_none_or(|clip| clip.contains_point(*cursor_position))
-                    && let Some(target) = node
-                        .text_node
+                if node.contains_point(*transform, *cursor_position)
+                    && calculated_clip.is_none_or(|clip| clip.contains_point(*cursor_position))
+                    && let Some(target) = text_node
                         .and_then(|(text_layout_info, text_block)| {
                             pick_ui_text_section(
-                                node.node,
-                                node.transform,
+                                node,
+                                transform,
                                 *cursor_position,
                                 text_layout_info,
                                 text_block,
@@ -216,8 +216,7 @@ pub fn ui_picking(
                             })
                         })
                         .or_else(|| {
-                            (!settings.require_markers || node.pickable.is_some())
-                                .then_some(node_entity)
+                            (!settings.require_markers || pickable.is_some()).then_some(node_entity)
                         })
                 {
                     hit_nodes
@@ -226,9 +225,8 @@ pub fn ui_picking(
                         .push((
                             target,
                             camera_entity,
-                            node.pickable.cloned(),
-                            node.transform.inverse().transform_point2(*cursor_position)
-                                / node.node.size(),
+                            pickable.cloned(),
+                            transform.inverse().transform_point2(*cursor_position) / node.size(),
                         ));
                 }
             }
@@ -289,4 +287,75 @@ fn pick_ui_text_section(
         .entities()
         .get(section_index as usize)
         .map(|e| e.entity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stack::ui_stack_system;
+    use bevy_camera::{ComputedCameraValues, RenderTargetInfo};
+    use bevy_ecs::{message::Messages, system::RunSystemOnce};
+    use bevy_math::UVec2;
+    use bevy_picking::pointer::{Location, PointerMap};
+    use bevy_window::Window;
+
+    /// Spawns a camera rendering to the primary window, with one full-screen node on it,
+    /// and a mouse pointer in the middle of the window. Returns the number of UI hits.
+    fn ui_hits_with_camera_active(is_active: bool) -> usize {
+        let mut world = World::new();
+        world.init_resource::<UiStack>();
+        world.init_resource::<UiPickingSettings>();
+        world.init_resource::<Messages<PointerHits>>();
+        world.init_resource::<PointerMap>();
+
+        let window = world.spawn((Window::default(), PrimaryWindow)).id();
+        let camera = world
+            .spawn(Camera {
+                is_active,
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::splat(100),
+                        scale_factor: 1.,
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .id();
+        world.spawn((
+            Node::default(),
+            ComputedNode {
+                size: Vec2::splat(100.),
+                ..Default::default()
+            },
+            UiGlobalTransform::from_xy(50., 50.),
+            InheritedVisibility::VISIBLE,
+            ComputedUiTargetCamera {
+                camera: Some(camera),
+            },
+        ));
+        let target = RenderTarget::default().normalize(Some(window)).unwrap();
+        world.spawn((
+            PointerId::Mouse,
+            PointerLocation::new(Location {
+                target,
+                position: Vec2::splat(50.),
+            }),
+        ));
+
+        world.run_system_once(ui_stack_system).unwrap();
+        world.run_system_once(ui_picking).unwrap();
+
+        world
+            .resource_mut::<Messages<PointerHits>>()
+            .drain()
+            .map(|hits| hits.picks.len())
+            .sum()
+    }
+
+    #[test]
+    fn ui_picking_ignores_inactive_cameras() {
+        assert_eq!(ui_hits_with_camera_active(true), 1);
+        assert_eq!(ui_hits_with_camera_active(false), 0);
+    }
 }

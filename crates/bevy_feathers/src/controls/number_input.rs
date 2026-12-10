@@ -247,6 +247,7 @@ impl FeathersNumberInput {
                 on(number_input_on_focus_gained)
                 on(number_input_on_focus_lost)
                 on(number_input_hovered)
+                on(number_input_on_arrow_keys)
                 on(update_chevron_visibility)
                 Children [
                     {
@@ -818,10 +819,12 @@ fn number_input_on_enter_key(
     units_registry: Res<UnitsRegistry>,
     mut commands: Commands,
 ) {
-    if !matches!(
-        key_input.input.key_code,
-        KeyCode::Enter | KeyCode::NumpadEnter
-    ) {
+    if !(key_input.input.state.is_pressed()
+        && matches!(
+            key_input.input.key_code,
+            KeyCode::Enter | KeyCode::NumpadEnter
+        ))
+    {
         return;
     }
 
@@ -1685,6 +1688,75 @@ fn update_chevron_visibility(
                 Display::None
             };
         }
+    }
+}
+
+// Increments or decrements the value by the step size when an up or down arrow key is pressed.
+fn number_input_on_arrow_keys(
+    mut press: On<FocusedInput<KeyboardInput>>,
+    keys: Res<ButtonInput<Key>>,
+    q_parent: Query<&ChildOf>,
+    q_number_input: Query<
+        (
+            &NumericValue,
+            Option<&HardLimit>,
+            Option<&NumberInputStep>,
+            Has<NumberInputSnapToStep>,
+            Option<&NumberInputPrecision>,
+            Option<&NumberInputWrap>,
+            Has<InteractionDisabled>,
+            Option<&NumberInputUnits>,
+        ),
+        With<FeathersNumberInput>,
+    >,
+    q_text_input: Query<&EditableText>,
+    units_registry: Res<UnitsRegistry>,
+    mut commands: Commands,
+) {
+    if !matches!(press.input.key_code, KeyCode::ArrowUp | KeyCode::ArrowDown)
+        || !press.input.state.is_pressed()
+        || keys.any_pressed([Key::Control, Key::Shift, Key::Alt, Key::Super])
+    {
+        return;
+    }
+    press.propagate(false);
+
+    let text_id = press.event_target();
+    let is_increment = press.input.key_code == KeyCode::ArrowUp;
+    if let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
+        && let Ok((&value, hard_limit, step, snap_to_step, precision, wrap, disabled, units)) =
+            q_number_input.get(root_id)
+        && let Ok(editable_text) = q_text_input.get(text_id)
+        && !disabled
+    {
+        let units = units_registry.resolve(units);
+
+        // If the number the user already entered is valid, use that.
+        let text_value = editable_text.value().into_owned();
+        let text_value = text_value.trim();
+        if text_value.is_empty() {
+            return;
+        }
+
+        let new_value = match parse_value(units, text_value, value.format()) {
+            Ok(new_value) => new_value,
+            // Else, use the previous value.
+            Err(_) => value,
+        };
+
+        let new_value = chevron_value(
+            units,
+            new_value,
+            step,
+            snap_to_step,
+            precision,
+            is_increment,
+        );
+        let new_value = apply_hard_limit(new_value, hard_limit, wrap);
+        if new_value == value {
+            return;
+        }
+        trigger_value_change(&mut commands, new_value, root_id, true);
     }
 }
 

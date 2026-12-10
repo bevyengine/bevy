@@ -111,7 +111,7 @@ fn on_menu_event(
             }
             warn!("Menu popup not found");
         }
-        MenuAction::CloseAll => {
+        MenuAction::CloseAll | MenuAction::CloseSubmenu => {
             let Ok(children) = q_menu_children.get(ev.source) else {
                 return;
             };
@@ -224,7 +224,7 @@ fn on_lazy_menu_event(
                     });
             }
         }
-        MenuAction::CloseAll => {
+        MenuAction::CloseAll | MenuAction::CloseSubmenu => {
             let Ok(children) = q_menu_children.get(ev.source) else {
                 return;
             };
