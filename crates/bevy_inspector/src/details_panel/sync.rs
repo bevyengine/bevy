@@ -32,7 +32,7 @@ use bevy_feathers::{
     },
     tokens,
 };
-use bevy_input_focus::InputFocus;
+use bevy_input_focus::{FocusCause, InputFocus};
 use bevy_picking::cursor::EntityCursor;
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::PartialReflect;
@@ -302,6 +302,7 @@ fn reset_body(
 ///
 /// Groups of removed components, and groups whose collapsed state or field layout changed, are
 /// respawned or despawned. The remaining groups have their widget values updated in place.
+/// Input focus on a control in a respawned group moves to the same control in the new group.
 /// [`DetailsCollapsed::row_limit`] is checked against the row count a group had when it was first
 /// spawned for the current selection.
 fn sync_groups(
@@ -339,6 +340,7 @@ fn sync_groups(
         .map(|(key, _)| key.clone())
         .collect();
 
+    let focused = focused_control(world);
     let mut reordered = !stale.is_empty();
     for key in stale {
         despawn_group(world, &key);
@@ -372,6 +374,99 @@ fn sync_groups(
     if reordered {
         order_groups(world, body, components);
     }
+    if let Some(control) = focused {
+        refocus(world, &control);
+    }
+}
+
+struct FocusedControl {
+    component: ComponentKey,
+    field: Option<(String, FieldPart)>,
+    route: Vec<usize>,
+}
+
+enum FieldPart {
+    Widget,
+    Text,
+}
+
+fn focused_control(world: &World) -> Option<FocusedControl> {
+    let mut entity = world.get_resource::<InputFocus>()?.get()?;
+    let index = world.resource::<DetailsIndex>();
+    let mut route = Vec::new();
+    loop {
+        let field = index.fields.iter().find_map(|((component, path), widget)| {
+            let part = if entity == widget.entity {
+                FieldPart::Widget
+            } else if Some(entity) == widget.text {
+                FieldPart::Text
+            } else {
+                return None;
+            };
+            Some((component, (path.clone(), part)))
+        });
+        if let Some((component, field)) = field {
+            return Some(FocusedControl {
+                component: component.clone(),
+                field: Some(field),
+                route,
+            });
+        }
+        if let Some((component, _)) = index
+            .groups
+            .iter()
+            .find(|(_, group)| group.entity == entity)
+        {
+            return Some(FocusedControl {
+                component: component.clone(),
+                field: None,
+                route,
+            });
+        }
+        let parent = world.get::<ChildOf>(entity)?.parent();
+        let position = world
+            .get::<Children>(parent)?
+            .iter()
+            .position(|child| *child == entity)?;
+        route.insert(0, position);
+        entity = parent;
+    }
+}
+
+fn refocus(world: &mut World, control: &FocusedControl) {
+    let focus = world.resource::<InputFocus>().get();
+    if focus.is_some_and(|entity| world.get_entity(entity).is_ok()) {
+        return;
+    }
+    let index = world.resource::<DetailsIndex>();
+    let root = match &control.field {
+        None => index
+            .groups
+            .get(&control.component)
+            .map(|group| group.entity),
+        Some((path, part)) => index
+            .fields
+            .get(&(control.component.clone(), path.clone()))
+            .and_then(|widget| match part {
+                FieldPart::Widget => Some(widget.entity),
+                FieldPart::Text => widget.text,
+            }),
+    };
+    let Some(mut target) = root else {
+        return;
+    };
+    for &position in &control.route {
+        let Some(&child) = world
+            .get::<Children>(target)
+            .and_then(|children| children.get(position))
+        else {
+            return;
+        };
+        target = child;
+    }
+    world
+        .resource_mut::<InputFocus>()
+        .set(target, FocusCause::Navigated);
 }
 
 /// Writes the current field values of `component` into its existing widgets, returning the rows
