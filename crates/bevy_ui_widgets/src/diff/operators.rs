@@ -104,7 +104,7 @@ where
     })
 }
 
-//TODO_ROSS: Explain that reject drops items for which predicate returns true (inverse of filter).
+/// The inverse of `filter`, `reject` drops items when the predicate returns true.
 pub fn reject<T>(
     mut predicate: impl FnMut(&T) -> bool + Send + Sync + 'static,
 ) -> impl System<In = In<Vec<T>>, Out = Vec<T>>
@@ -117,7 +117,7 @@ where
     })
 }
 
-//TODO_ROSS: Explain that reject_with_res drops items matching Resource R: DiffFilter<T>.
+/// The inverse of `filter_with_res`, drops items matching Resource R: DiffFilter<T>.
 pub fn reject_with_res<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     R: Resource + DiffFilter<T>,
@@ -129,8 +129,7 @@ where
     })
 }
 
-//TODO_ROSS: Explain that reject_with_component drops items matching the first Component C: DiffFilter<T>
-// (leaves the list unchanged if no entity has C).
+/// The inverse of `filter_with_component`, drops items matching the first Component C: DiffFilter<T>.
 pub fn reject_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffFilter<T>,
@@ -144,14 +143,13 @@ where
     })
 }
 
-//TODO_ROSS: Explain that DiffSort lets a Resource or Component define an ordering for sort_with_res,
-// sort_with_component, and sort_siblings_with_res.
+/// Defines an ordering for sort_with_res, sort_with_component, and sort_siblings_with_res.
 pub trait DiffSort<T> {
-    //TODO_ROSS: Explain that this compares two items to determine their relative order.
+    /// Defines the relative order of two items. Matches std::compare::Ord::cmp.
     fn compare(&self, a: &T, b: &T) -> Ordering;
 }
 
-//TODO_ROSS: Explain that sort stably sorts the list in-place using the given comparator closure.
+/// Stable sort the data list in-place.
 pub fn sort<T>(
     mut cmp: impl FnMut(&T, &T) -> Ordering + Send + Sync + 'static,
 ) -> impl System<In = In<Vec<T>>, Out = Vec<T>>
@@ -164,7 +162,7 @@ where
     })
 }
 
-//TODO_ROSS: Explain that sort_by_key stably sorts the list in-place by an Ord key extracted from each item.
+/// Stable sort the data list in-place by extracting an Ord key from each data item.
 pub fn sort_by_key<T, K>(
     mut key: impl FnMut(&T) -> K + Send + Sync + 'static,
 ) -> impl System<In = In<Vec<T>>, Out = Vec<T>>
@@ -178,7 +176,7 @@ where
     })
 }
 
-//TODO_ROSS: Explain that sort_with_res stably sorts the list using Resource R: DiffSort<T>.
+/// Stable sort the data list in place using a Resource that implements DiffSort<T>.
 pub fn sort_with_res<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     R: Resource + DiffSort<T>,
@@ -190,8 +188,7 @@ where
     })
 }
 
-//TODO_ROSS: Explain that sort_with_component stably sorts the list using the first Component C: DiffSort<T>
-// (leaves order unchanged if no entity has C).
+/// Stable sort the data list in place using the first Component that implements DiffSort<T>.
 pub fn sort_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffSort<T>,
@@ -218,15 +215,13 @@ fn apply_clamped_range<T>(mut list: Vec<T>, range: Range<usize>) -> Vec<T> {
     list
 }
 
-//TODO_ROSS: Explain that DiffRange lets a Resource (slice) or Component (window) specify a visible
-// subrange of a list given its total length; out-of-bounds endpoints are clamped automatically.
+/// DiffRange defines a desired subrange of a list from its total length.
 pub trait DiffRange {
     //TODO_ROSS: Explain that this returns the desired [start..end) index range for a list of length len.
     fn range(&self, len: usize) -> Range<usize>;
 }
 
-//TODO_ROSS: Explain that slice truncates/drains the list to the clamped range provided by Resource R: DiffRange
-// (useful for pagination).
+/// slice truncates the list to the clamped range provided by a DiffRange resource.
 pub fn slice<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     R: Resource + DiffRange,
@@ -238,8 +233,7 @@ where
     })
 }
 
-//TODO_ROSS: Explain that window truncates/drains the list to the clamped range provided by the first
-// Component C: DiffRange (useful for viewport virtualization; returns full list if no entity has C).
+/// window truncates the list to the clamped range provided by the first Component C: DiffRange.
 pub fn window<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffRange,
@@ -256,7 +250,7 @@ where
 
 // --- Transformation ---
 
-//TODO_ROSS: Explain that map transforms each item T into U in order.
+/// Transform each item T into U in order.
 pub fn map<T, U>(
     mut f: impl FnMut(T) -> U + Send + Sync + 'static,
 ) -> impl System<In = In<Vec<T>>, Out = Vec<U>>
@@ -269,7 +263,7 @@ where
     })
 }
 
-//TODO_ROSS: Explain that flat_map maps each item T into an iterator of U and flattens the results.
+/// Transform each item T into an iterator of U and flatten the results.
 pub fn flat_map<T, U, I>(
     mut f: impl FnMut(T) -> I + Send + Sync + 'static,
 ) -> impl System<In = In<Vec<T>>, Out = Vec<U>>
@@ -283,8 +277,7 @@ where
     })
 }
 
-//TODO_ROSS: Explain that Indexed<T> pairs an item with its 0-based position from with_index,
-// Deref-ing to T and including index in DiffItem::content_eq so index shifts trigger Update.
+/// Pairs an item with a 0-based index and derefs to T.
 #[derive(Debug, Clone, PartialEq, Eq, Deref, DerefMut)]
 pub struct Indexed<T> {
     //TODO_ROSS: Explain that this is the item's 0-based position at the point with_index ran.
@@ -306,7 +299,7 @@ impl<T: DiffItem> DiffItem for Indexed<T> {
     }
 }
 
-//TODO_ROSS: Explain that with_index wraps each item in Indexed<T> with its current 0-based position.
+/// Wraps each item in an Indexed<T> to show its position in the list.
 pub fn with_index<T>() -> impl System<In = In<Vec<T>>, Out = Vec<Indexed<T>>>
 where
     T: 'static,
@@ -321,8 +314,7 @@ where
 
 // --- Side Channel ---
 
-//TODO_ROSS: Explain that DiffCount lets a Resource or Component receive the item count at any point
-// in a pipeline via count_into_res or count_into_component (only mutating when the count changes).
+/// Lets a resource or component receive item count updates from a diff pipeline.
 pub trait DiffCount {
     //TODO_ROSS: Explain that this returns the currently stored count (used to avoid redundant change detection).
     fn count(&self) -> usize;
@@ -330,8 +322,7 @@ pub trait DiffCount {
     fn set_count(&mut self, count: usize);
 }
 
-//TODO_ROSS: Explain that count_into_res records the current list length into Resource R: DiffCount
-// (only mutating when changed) and passes the list through unchanged.
+/// Records the current list length into a Resource R: DiffCount.
 pub fn count_into_res<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     R: Resource<Mutability = Mutable> + DiffCount,
@@ -346,8 +337,7 @@ where
     })
 }
 
-//TODO_ROSS: Explain that count_into_component records the current list length into all Components C: DiffCount
-// (only mutating when changed) and passes the list through unchanged.
+/// Records the current list length into every Component C: DiffCount.
 pub fn count_into_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component<Mutability = Mutable> + DiffCount,
@@ -364,7 +354,7 @@ where
     })
 }
 
-//TODO_ROSS: Explain that inspect runs a pure closure on &T (e.g. logging/debugging) and passes T through unchanged.
+/// Run a pure closure on the data list, then pass the result through unchanged.
 pub fn inspect<T>(
     mut f: impl FnMut(&T) + Send + Sync + 'static,
 ) -> impl System<In = In<T>, Out = T>
@@ -397,8 +387,7 @@ where
     }
 }
 
-//TODO_ROSS: Explain that tap runs an arbitrary ECS system taking InRef<T> (with any Queries/Resources)
-// as a side-channel observer and passes T through unchanged.
+/// Run an arbitrary ECS system taking InRef<T> as a side-channel observer, then pass T through unchanged.
 pub fn tap<T, M>(
     system: impl IntoSystem<InRef<'static, T>, (), M>,
 ) -> impl System<In = In<T>, Out = T>
@@ -410,20 +399,20 @@ where
 
 // --- Tree Operators ---
 
-//TODO_ROSS: Explain that DiffTreeItem<T> represents a pre-flattened hierarchical node for tree operators
-// (sort_siblings, filter_tree, expand_collapse, flatten_tree).
+/// Hierarchical tree node with optional children.
+/// Used for tree operators
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffTreeItem<T> {
-    //TODO_ROSS: Explain that this is the payload data for this tree node.
+    /// Contains the data for this tree node.
     pub data: T,
-    //TODO_ROSS: Explain that this holds the ordered direct child nodes.
+    /// Hold the ordered child nodes.
     pub children: Vec<DiffTreeItem<T>>,
-    //TODO_ROSS: Explain that when true, flatten_tree descends into children.
+    /// When true, `flatten_tree` expands the children.
     pub expanded: bool,
 }
 
 impl<T> DiffTreeItem<T> {
-    //TODO_ROSS: Explain that this creates an expanded DiffTreeItem with the given data and children.
+    /// Create an expanded DiffTreeItem with the given data and children.
     pub fn new(data: T, children: Vec<DiffTreeItem<T>>) -> Self {
         Self {
             data,
@@ -432,7 +421,7 @@ impl<T> DiffTreeItem<T> {
         }
     }
 
-    //TODO_ROSS: Explain that this creates a leaf DiffTreeItem with no children.
+/// Create a leaf DiffTreeItem with the given data.
     pub fn leaf(data: T) -> Self {
         Self {
             data,
@@ -442,18 +431,18 @@ impl<T> DiffTreeItem<T> {
     }
 }
 
-//TODO_ROSS: Explain that FlatDiffTreeItem<T> is the flattened output of flatten_tree (or direct flat tree builders),
-// carrying depth/has_children/expanded metadata and incorporating them into DiffItem::content_eq.
+/// The flattened output of flatten_tree,
+/// carries depth/has_children/expanded metadata and uses them in `DiffItem::content_eq`.
 #[derive(Debug, Clone, PartialEq, Eq, Deref, DerefMut)]
 pub struct FlatDiffTreeItem<T> {
-    //TODO_ROSS: Explain that this is the underlying item data (target of Deref/DerefMut).
+    /// Underlying data item T.
     #[deref]
     pub data: T,
-    //TODO_ROSS: Explain that this is the 0-based nesting depth in the tree.
+    /// 0-based depth level in the tree.
     pub depth: usize,
-    //TODO_ROSS: Explain that this indicates whether the node has any children (e.g. to show a disclosure chevron).
+    /// True if the node has children.
     pub has_children: bool,
-    //TODO_ROSS: Explain that this indicates whether the node is currently expanded.
+    /// True if the node is currently expanded.
     pub expanded: bool,
 }
 
@@ -482,8 +471,7 @@ fn sort_items_recursive<T>(
     }
 }
 
-//TODO_ROSS: Explain that sort_siblings recursively sorts each sibling group in a DiffTreeItem forest
-// using the given comparator closure.
+/// sort_siblings walks the entire tree and sorts adjacent siblings with the comparator closure.
 pub fn sort_siblings<T>(
     mut cmp: impl FnMut(&T, &T) -> Ordering + Send + Sync + 'static,
 ) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
@@ -496,7 +484,7 @@ where
     })
 }
 
-//TODO_ROSS: Explain that sort_siblings_with_res recursively sorts each sibling group using Resource R: DiffSort<T>.
+/// sort_siblings_with_res walks the entire tree and sorts adjacent siblings with Resource R: DiffSort<T>.
 pub fn sort_siblings_with_res<R, T>(
 ) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
 where
@@ -519,8 +507,8 @@ fn filter_items_recursive<T>(
     });
 }
 
-//TODO_ROSS: Explain that filter_tree prunes a DiffTreeItem forest, keeping any node that matches predicate
-// or has at least one matching descendant (preserving ancestor paths).
+/// filter_tree filters a DiffItemTree recursively, keeping nodes that match or have a matching
+/// descendant. It uses the supplied predicate closure.
 pub fn filter_tree<T>(
     mut predicate: impl FnMut(&T) -> bool + Send + Sync + 'static,
 ) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
@@ -533,7 +521,8 @@ where
     })
 }
 
-//TODO_ROSS: Explain that filter_tree_with_res is like filter_tree using Resource R: DiffFilter<T>.
+/// filter_tree_with_res filters a DiffItemTree recursively, keeping nodes that match or have a matching
+/// descendant. It uses the supplied `Resource: DiffFilter<T>`
 pub fn filter_tree_with_res<R, T>(
 ) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
 where
@@ -556,14 +545,13 @@ fn apply_expanded_recursive<T>(
     }
 }
 
-//TODO_ROSS: Explain that DiffExpanded lets a Resource control which DiffTreeItem nodes are expanded
-// in the expand_collapse operator.
+/// A resource that controls whether a DiffTreeItem is expanded or not.
 pub trait DiffExpanded<T> {
-    //TODO_ROSS: Explain that returning true marks the node expanded so its children are emitted by flatten_tree.
+    /// Returning true marks the node as expanded, so children are emitted by flatten_tree.
     fn is_expanded(&self, item: &T) -> bool;
 }
 
-//TODO_ROSS: Explain that expand_collapse recursively sets each DiffTreeItem's expanded flag from Resource R: DiffExpanded<T>.
+/// Recursively expand or collapse all DiffTreeItem nodes in the tree.
 pub fn expand_collapse<R, T>(
 ) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
 where
@@ -596,8 +584,7 @@ fn flatten_recursive<T>(
     }
 }
 
-//TODO_ROSS: Explain that flatten_tree converts a DiffTreeItem forest into a depth-first Vec<FlatDiffTreeItem<T>>,
-// skipping descendants of collapsed nodes so the result can be windowed and diffed as a flat list.
+/// Convert a DiffItemTree into a flattened list of items, with depth/has_children/expanded metadata.
 pub fn flatten_tree<T>(
 ) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<FlatDiffTreeItem<T>>>
 where
