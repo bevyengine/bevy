@@ -21,7 +21,13 @@ struct ForwardDecalInformation {
 
 fn get_forward_decal_info(in: VertexOutput) -> ForwardDecalInformation {
     let world_from_local = get_world_from_local(in.instance_index);
-    let scale = (world_from_local * vec4(1.0, 1.0, 1.0, 0.0)).xyz;
+    // Use each basis axis' scale (column length), not the sum of the basis
+    // columns, so non-uniformly scaled decals get the correct tangent space.
+    let scale = vec3(
+        length(world_from_local[0].xyz),
+        length(world_from_local[1].xyz),
+        length(world_from_local[2].xyz),
+    );
     let scaled_tangent = vec4(in.world_tangent.xyz / scale, in.world_tangent.w);
 
     let V = normalize(view.world_position - in.world_position.xyz);
@@ -45,7 +51,9 @@ fn get_forward_decal_info(in: VertexOutput) -> ForwardDecalInformation {
     let delta_uv = normal_depth * Vt.xy * vec2(1.0, -1.0) / view_steepness;
     let uv = in.uv + delta_uv;
 
-    let world_position = vec4(in.world_position.xyz + V * diff_depth_abs, in.world_position.w);
+    // Keep the sign of the depth difference: a surface behind the decal plane
+    // must move in the opposite direction from one in front of it.
+    let world_position = vec4(in.world_position.xyz + V * diff_depth, in.world_position.w);
     let alpha = saturate(1.0 - (normal_depth * inv_depth_fade_factor));
 
     return ForwardDecalInformation(world_position, uv, alpha);
