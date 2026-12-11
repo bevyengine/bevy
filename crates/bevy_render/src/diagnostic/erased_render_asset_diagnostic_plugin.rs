@@ -75,7 +75,5 @@ fn measure_erased_render_asset<A: ErasedRenderAsset>(
     measurements: Extract<Res<ErasedRenderAssetMeasurements<A>>>,
     assets: Res<ErasedRenderAssets<A::ErasedAsset>>,
 ) {
-    measurements
-        .assets
-        .store(assets.iter().count(), Ordering::Relaxed);
+    measurements.assets.store(assets.len(), Ordering::Relaxed);
 }

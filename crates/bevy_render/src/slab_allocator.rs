@@ -383,6 +383,16 @@ where
         }
     }
 
+    /// Returns the number of allocations in this slab.
+    pub(crate) fn allocation_count(&self) -> usize {
+        match self {
+            Slab::General(general_slab) => {
+                general_slab.resident_allocations.len() + general_slab.pending_allocations.len()
+            }
+            Slab::LargeObject(_) => 1,
+        }
+    }
+
     /// Returns the [`SlabItemLayout`] associated with this slab.
     pub fn element_layout(&self) -> &I::Layout {
         match self {

@@ -71,7 +71,5 @@ fn measure_render_asset<A: RenderAsset>(
     measurements: Extract<Res<RenderAssetMeasurements<A>>>,
     assets: Res<RenderAssets<A>>,
 ) {
-    measurements
-        .assets
-        .store(assets.iter().count(), Ordering::Relaxed);
+    measurements.assets.store(assets.len(), Ordering::Relaxed);
 }

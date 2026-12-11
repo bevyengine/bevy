@@ -245,7 +245,7 @@ impl World {
     /// This is helpful as a diagnostic, but it can also be used effectively in tests.
     #[inline]
     pub fn entity_count(&self) -> u32 {
-        self.entities.count_spawned()
+        self.archetypes.entity_count()
     }
 
     /// Retrieves this world's [`Archetypes`] collection.
@@ -4041,7 +4041,7 @@ impl fmt::Debug for World {
         // Accessing any data stored in the world would be unsound.
         f.debug_struct("World")
             .field("id", &self.id)
-            .field("entity_count", &self.entities.count_spawned())
+            .field("entity_count", &self.entity_count())
             .field("archetype_count", &self.archetypes.len())
             .field("component_count", &self.components.len())
             .finish()
