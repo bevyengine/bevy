@@ -111,6 +111,9 @@ pub struct GltfMaterial {
     /// Used to fake the lighting of bumps and dents on a material.
     pub normal_map_texture: Option<Handle<Image>>,
 
+    /// Scale of the normal map's x and y (`normalTexture.scale`). Defaults to `1.0`.
+    pub normal_map_scale: f32,
+
     /// The UV channel to use for the [`GltfMaterial::occlusion_texture`].
     pub occlusion_channel: UvChannel,
 
@@ -231,6 +234,7 @@ impl Default for GltfMaterial {
             occlusion_texture: None,
             normal_map_channel: UvChannel::Uv0,
             normal_map_texture: None,
+            normal_map_scale: 1.0,
             #[cfg(feature = "pbr_specular_textures")]
             specular_channel: UvChannel::Uv0,
             #[cfg(feature = "pbr_specular_textures")]
