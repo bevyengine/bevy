@@ -46,6 +46,7 @@ accesskit = "0.25"
 
 [dev-dependencies]
 bevy_clipboard = { path = "../bevy_clipboard", version = "0.20.0-dev", default-features = false }
+bevy_image = { path = "../bevy_image", version = "0.20.0-dev" }
 
 [features]
 default = []
