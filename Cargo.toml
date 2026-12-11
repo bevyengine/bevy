@@ -441,6 +441,9 @@ bevy_settings = ["bevy_internal/bevy_settings"]
 # Feathers widget collection.
 bevy_feathers = ["bevy_internal/bevy_feathers", "bevy_ui_widgets"]
 
+# Named operations that tools register and run from buttons and menus.
+bevy_operations = ["bevy_internal/bevy_operations"]
+
 # Entity inspector built on bevy_ui and bevy_feathers.
 bevy_inspector = ["bevy_internal/bevy_inspector", "bevy_feathers", "debug"]
 
@@ -4911,6 +4914,18 @@ name = "Extract Schedule Data"
 description = "Extracts the schedule data from a default app and writes it to a file"
 category = "Dev tools"
 wasm = false
+
+[[example]]
+name = "operations"
+path = "examples/dev_tools/operations.rs"
+doc-scrape-examples = true
+required-features = ["bevy_operations", "bevy_feathers"]
+
+[package.metadata.example.operations]
+name = "Operations"
+description = "Binds buttons and menu items to operations that disable themselves while unavailable"
+category = "Dev tools"
+wasm = true
 
 [[example]]
 name = "infinite_grid"

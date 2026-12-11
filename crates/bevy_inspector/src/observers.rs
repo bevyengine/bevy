@@ -209,6 +209,7 @@ const ENGINE_CRATES: &[&str] = &[
     "bevy_material",
     "bevy_math",
     "bevy_mesh",
+    "bevy_operations",
     "bevy_pbr",
     "bevy_picking",
     "bevy_platform",
