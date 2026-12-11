@@ -231,6 +231,16 @@ pbr_input.material.uv_transform = uv_transform;
     pbr_input.material.flags = flags;
     pbr_input.material.alpha_cutoff = alpha_cutoff;
 
+@if(MAY_DISCARD) {
+    let alpha_mode = flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+    if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_DITHER {
+        pbr_input.material.alpha_cutoff = pbr_functions::dither_alpha_cutoff(
+            in.position.xy,
+            mesh[in.instance_index].instance_seed,
+        );
+    }
+}
+
     // NOTE: Unlit bit not set means == 0 is true, so the true case is if lit
     if ((flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u) {
 @if(BINDLESS) {
