@@ -37,14 +37,13 @@ use crate::{
     prelude::{BlendableProperty, EvaluatorId},
 };
 
-use bevy_app::{AnimationSystems, App, Plugin, PostUpdate};
-use bevy_asset::{Asset, AssetApp, AssetEventSystems, Assets};
-use bevy_ecs::{prelude::*, resource::IsResource, world::EntityMutExcept};
+use bevy_app::{App, MainScheduleOrder, Plugin, PostUpdate, PreUpdate};
+use bevy_asset::{Asset, AssetApp, Assets};
+use bevy_ecs::{prelude::*, resource::IsResource, schedule::ScheduleLabel, world::EntityMutExcept};
 use bevy_math::FloatOrd;
 use bevy_platform::{collections::HashMap, hash::NoOpHash};
 use bevy_reflect::{prelude::ReflectDefault, Reflect, TypePath};
 use bevy_time::Time;
-use bevy_transform::TransformSystems;
 use bevy_utils::{PreHashMap, PreHashMapExt, TypeIdHashMap};
 use serde::{Deserialize, Serialize};
 use thread_local::ThreadLocal;
@@ -58,8 +57,9 @@ pub mod prelude {
     #[doc(hidden)]
     pub use crate::{
         animated_field, animation_curves::*, blendable::*, graph::*, transition::*,
-        ActiveAnimation, AnimatedBy, AnimationClip, AnimationEvent, AnimationPlayer,
-        AnimationPlugin, AnimationTargetId, RepeatAnimation, VariableCurve,
+        ActiveAnimation, AnimatedBy, AnimationAdvanceSystems, AnimationApply,
+        AnimationApplySystems, AnimationClip, AnimationEvent, AnimationPlayer, AnimationPlugin,
+        AnimationTargetId, RepeatAnimation, VariableCurve,
     };
 }
 
@@ -287,15 +287,7 @@ impl AnimationClip {
         target_id: AnimationTargetId,
         curve: impl AnimationCurve,
     ) {
-        // Update the duration of the animation by this curve duration if it's longer
-        let end = curve.domain().end();
-        if end.is_finite() {
-            self.duration = self.duration.max(end);
-        }
-        self.curves
-            .entry(target_id)
-            .or_default()
-            .push(VariableCurve::new(curve));
+        self.add_variable_curve_to_target(target_id, VariableCurve::new(curve));
     }
 
     /// Like [`add_curve_to_target`], but adding a [`VariableCurve`] directly.
@@ -308,6 +300,7 @@ impl AnimationClip {
         target_id: AnimationTargetId,
         variable_curve: VariableCurve,
     ) {
+        // Update the duration of the animation by this curve duration if it's longer
         let end = variable_curve.0.domain().end();
         if end.is_finite() {
             self.duration = self.duration.max(end);
@@ -560,7 +553,8 @@ impl Default for ActiveAnimation {
 }
 
 impl ActiveAnimation {
-    /// Check if the animation has finished, based on its repetition behavior and the number of times it has repeated.
+    /// Check if the animation has finished, based on its repetition behavior and the number of
+    /// times it has repeated.
     ///
     /// Note: An animation with `RepeatAnimation::Forever` will never finish.
     #[inline]
@@ -570,6 +564,14 @@ impl ActiveAnimation {
             RepeatAnimation::Never => self.completions >= 1,
             RepeatAnimation::Count(n) => self.completions >= n,
         }
+    }
+
+    /// Check if the animation has finished, based on its repetition behavior and the number of
+    /// times it has repeated, since at least the last frame.
+    ///
+    /// Note: An animation with `RepeatAnimation::Forever` will never finish.
+    pub fn is_finished_and_applied(&self) -> bool {
+        self.is_finished() && !self.just_completed()
     }
 
     /// Update the animation given the delta time and the duration of the clip being played.
@@ -623,6 +625,9 @@ impl ActiveAnimation {
     }
 
     /// Sets the weight of this animation.
+    ///
+    /// This scales the node's [`BlendGraph`] weight for this player only,
+    /// including blend and additive blend nodes.
     pub fn set_weight(&mut self, weight: f32) -> &mut Self {
         self.weight = weight;
         self
@@ -924,6 +929,21 @@ impl AnimationPlayer {
             .all(ActiveAnimation::is_finished)
     }
 
+    /// Check if all playing animations have finished, according to the repetition behavior, since
+    /// at least the last frame.
+    pub fn all_finished_and_applied(&self) -> bool {
+        self.active_animations
+            .values()
+            .all(ActiveAnimation::is_finished_and_applied)
+    }
+
+    /// Check if any playing animation has just completed.
+    pub fn any_just_completed(&self) -> bool {
+        self.active_animations
+            .values()
+            .any(ActiveAnimation::just_completed)
+    }
+
     /// Check if all playing animations are paused.
     #[doc(alias = "is_paused")]
     pub fn all_paused(&self) -> bool {
@@ -1146,13 +1166,6 @@ pub fn animate_targets(
                 return;
             };
 
-            // Determine which mask groups this animation target belongs to.
-            let target_mask = blend_graph
-                .mask_groups
-                .get(&target_id)
-                .cloned()
-                .unwrap_or_default();
-
             let mut evaluation_state = animation_evaluation_state.get_or_default().borrow_mut();
             let evaluation_state = &mut *evaluation_state;
 
@@ -1172,6 +1185,9 @@ pub fn animate_targets(
                     .copied()
                     .unwrap_or(threaded_blend_subgraph.sorted_edges.len() as u32);
 
+                let active_animation = animation_player.animation(blend_graph_node_index);
+                let node_weight = blend_graph_node.active_weight(active_animation);
+
                 match blend_graph_node.node_type {
                     BlendNodeType::Blend => {
                         // This is a blend node.
@@ -1183,10 +1199,9 @@ pub fn animate_targets(
                             }
                         }
 
-                        if let Err(err) = evaluation_state.push_blend_register_all(
-                            blend_graph_node.weight,
-                            blend_graph_node_index,
-                        ) {
+                        if let Err(err) = evaluation_state
+                            .push_blend_register_all(node_weight, blend_graph_node_index)
+                        {
                             warn!("Animation blending failed: {:?}", err);
                         }
                     }
@@ -1201,31 +1216,21 @@ pub fn animate_targets(
                             }
                         }
 
-                        if let Err(err) = evaluation_state.push_blend_register_all(
-                            blend_graph_node.weight,
-                            blend_graph_node_index,
-                        ) {
+                        if let Err(err) = evaluation_state
+                            .push_blend_register_all(node_weight, blend_graph_node_index)
+                        {
                             warn!("Animation blending failed: {:?}", err);
                         }
                     }
 
                     BlendNodeType::Clip(ref animation_clip_handle) => {
                         // This is a clip node.
-                        let Some(active_animation) = animation_player
-                            .active_animations
-                            .get(&blend_graph_node_index)
-                        else {
+                        let Some(active_animation) = active_animation else {
                             continue;
                         };
 
-                        // If the weight is zero or the current animation target is
-                        // masked out, stop here.
-                        if active_animation.weight == 0.0
-                            || (target_mask
-                                & threaded_blend_graph.computed_masks
-                                    [blend_graph_node_index.index()])
-                                != 0
-                        {
+                        // If the weight is zero, stop here.
+                        if active_animation.weight == 0.0 {
                             continue;
                         }
 
@@ -1260,7 +1265,6 @@ pub fn animate_targets(
                             continue;
                         };
 
-                        let weight = active_animation.weight * blend_graph_node.weight;
                         let seek_time = active_animation.seek_time;
 
                         for curve in curves {
@@ -1286,7 +1290,7 @@ pub fn animate_targets(
                                 &*curve.0,
                                 curve_evaluator,
                                 seek_time,
-                                weight,
+                                node_weight,
                                 blend_graph_node_index,
                             ) {
                                 warn!("Animation application failed: {:?}", err);
@@ -1302,37 +1306,77 @@ pub fn animate_targets(
         });
 }
 
+/// Systems that move state forward.
+///
+/// This set exists in [`PreUpdate`].
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AnimationAdvanceSystems;
+
+/// The schedule that contains animation systems that catch up state changes and put them in action.
+///
+/// This is inserted before [`PostUpdate`].
+/// If you want to order your own schedule relative this schedule and the [`PostUpdate`] schedule,
+/// keep in mind, that this schedule is inserted before [`PostUpdate`], when the [`AnimationPlugin`]
+/// is building.
+///
+/// See the [`bevy_app::Main`] schedule for some details about how schedules are run.
+#[derive(ScheduleLabel, Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AnimationApply;
+
+/// This set exists in [`AnimationApply`].
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AnimationApplySystems {
+    /// Systems that extract, process or rebuild data or data structures to ensure they are ready
+    /// for the update.
+    Prepare,
+    /// Systems that catch up state changes and put them in action.
+    Apply,
+    /// Systems that have to run last and complete the update cycle.
+    Cleanup,
+}
+
 /// Adds animation support to an app
 #[derive(Default)]
 pub struct AnimationPlugin;
 
 impl Plugin for AnimationPlugin {
     fn build(&self, app: &mut App) {
+        app.init_schedule(AnimationApply);
+        let mut main_schedule_order = app.world_mut().resource_mut::<MainScheduleOrder>();
+        main_schedule_order.insert_before(PostUpdate, AnimationApply);
+
         app.init_asset::<AnimationClip>()
             .init_asset::<BlendGraph>()
             .init_asset_loader::<BlendGraphAssetLoader>()
             .register_asset_reflect::<AnimationClip>()
             .register_asset_reflect::<BlendGraph>()
             .init_resource::<ThreadedBlendGraphs>()
-            .add_systems(
-                PostUpdate,
+            .configure_sets(
+                AnimationApply,
                 (
-                    graph::thread_blend_graphs.before(AssetEventSystems),
-                    advance_transitions,
-                    advance_animations,
-                    // TODO: `animate_targets` can animate anything, so
-                    // ambiguity testing currently considers it ambiguous with
-                    // every other system in `PostUpdate`. We may want to move
-                    // it to its own system set after `Update` but before
-                    // `PostUpdate`. For now, we just disable ambiguity testing
-                    // for this system.
-                    animate_targets.ambiguous_with_all(),
-                    trigger_untargeted_animation_events,
-                    expire_completed_transitions,
+                    AnimationApplySystems::Prepare,
+                    AnimationApplySystems::Apply,
+                    AnimationApplySystems::Cleanup,
                 )
-                    .chain()
-                    .in_set(AnimationSystems)
-                    .before(TransformSystems::Propagate),
+                    .chain(),
+            )
+            .add_systems(
+                PreUpdate,
+                (
+                    advance_transitions.in_set(AnimationAdvanceSystems),
+                    advance_animations.in_set(AnimationAdvanceSystems),
+                )
+                    .chain(),
+            )
+            .add_systems(
+                AnimationApply,
+                (
+                    graph::thread_blend_graphs.in_set(AnimationApplySystems::Prepare),
+                    animate_targets.in_set(AnimationApplySystems::Apply),
+                    trigger_untargeted_animation_events.in_set(AnimationApplySystems::Apply),
+                    expire_completed_transitions.in_set(AnimationApplySystems::Cleanup),
+                )
+                    .chain(),
             );
     }
 }
@@ -1601,8 +1645,12 @@ mod tests {
         self as bevy_animation,
         prelude::{BlendableCurve, BlendableKeyframeCurve},
     };
+    use bevy_app::TaskPoolPlugin;
+    use bevy_asset::AssetPlugin;
+    use bevy_curve::{ConstantCurve, Interval};
     use bevy_math::Vec3;
     use bevy_reflect::map::{DynamicMap, Map};
+    use bevy_time::TimePlugin;
     use bevy_transform::components::Transform;
 
     use super::*;
@@ -1816,6 +1864,20 @@ mod tests {
     }
 
     #[test]
+    fn active_weight_scales_graph_weight() {
+        let node = graph::BlendGraphNode {
+            node_type: BlendNodeType::Blend,
+            mask: 0,
+            weight: 2.0,
+        };
+        let mut active_animation = ActiveAnimation::default();
+        active_animation.set_weight(0.25);
+
+        assert_eq!(node.active_weight(Some(&active_animation)), 0.5);
+        assert_eq!(node.active_weight(None), 2.0);
+    }
+
+    #[test]
     fn test_blend_node_index_as_key_of_dynamic_map() {
         let mut map = DynamicMap::default();
         map.insert_boxed(
@@ -1937,5 +1999,82 @@ mod tests {
         assert_eq!(value, None);
         let value = clip.sample_clamped(animated_field!(Transform::translation), target_2, 1.0);
         assert_eq!(value, None);
+    }
+
+    #[test]
+    fn test_shared_clip_mask() {
+        for use_root in [false, true] {
+            let mut app = App::new();
+            app.add_plugins((
+                TaskPoolPlugin::default(),
+                TimePlugin,
+                AssetPlugin::default(),
+                AnimationPlugin,
+            ));
+
+            let masked_id = AnimationTargetId::from_name(&Name::new("masked"));
+            let unmasked_id = AnimationTargetId::from_name(&Name::new("unmasked"));
+            let mut add_clip = |translation: Vec3| {
+                let mut clip = AnimationClip::default();
+                for target_id in [masked_id, unmasked_id] {
+                    clip.add_curve_to_target(
+                        target_id,
+                        BlendableCurve::new(
+                            animated_field!(Transform::translation),
+                            ConstantCurve::new(Interval::EVERYWHERE, translation),
+                        ),
+                    );
+                }
+                app.world_mut()
+                    .resource_mut::<Assets<AnimationClip>>()
+                    .add(clip)
+            };
+            let shared_clip = add_clip(Vec3::new(1.0, 2.0, 3.0));
+            let zero_clip = add_clip(Vec3::ZERO);
+
+            let mut graph = BlendGraph::new();
+            let root = graph.root;
+            graph.add_target_to_mask_group(masked_id, 0);
+            let masked = graph.add_blend_with_mask(1, 2.0, root);
+            let parent = if use_root {
+                root
+            } else {
+                graph.add_blend(1.0, root)
+            };
+            let shared = graph.add_clip(shared_clip, 1.0, masked);
+            graph.add_edge(parent, shared);
+            let zero = graph.add_clip(zero_clip, 1.0, root);
+            let graph = app
+                .world_mut()
+                .resource_mut::<Assets<BlendGraph>>()
+                .add(graph);
+
+            let mut player = AnimationPlayer::default();
+            player.play(shared);
+            player.play(zero);
+            let player = app
+                .world_mut()
+                .spawn((player, BlendGraphHandle(graph)))
+                .id();
+            let [masked_entity, unmasked_entity] = [masked_id, unmasked_id].map(|target_id| {
+                app.world_mut()
+                    .spawn((target_id, AnimatedBy(player), Transform::default()))
+                    .id()
+            });
+
+            app.update();
+            app.update();
+
+            for (entity, expected) in [
+                (masked_entity, Vec3::new(1.0, 2.0, 3.0) / 2.0),
+                (unmasked_entity, Vec3::new(1.0, 2.0, 3.0) * 3.0 / 4.0),
+            ] {
+                let translation = app.world().get::<Transform>(entity).unwrap().translation;
+                assert!(
+                    translation.abs_diff_eq(expected, 1e-6),
+                    "expected {expected}, got {translation}"
+                );
+            }
+        }
     }
 }

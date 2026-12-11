@@ -81,6 +81,7 @@ std = [
   "arrayvec/std",
   "log/std",
   "bevy_platform/std",
+  "dep:crossbeam-utils",
 ]
 
 ## `critical-section` provides the building blocks for synchronization primitives
@@ -134,6 +135,8 @@ slotmap = { version = "1.0.7", default-features = false }
 rand = { version = "0.10", default-features = false, optional = true }
 
 concurrent-queue = { version = "2.5.0", default-features = false }
+crossbeam-utils = { version = "0.8", default-features = false, optional = true }
+
 [target.'cfg(not(all(target_has_atomic = "8", target_has_atomic = "16", target_has_atomic = "32", target_has_atomic = "64", target_has_atomic = "ptr")))'.dependencies]
 concurrent-queue = { version = "2.5.0", default-features = false, features = [
   "portable-atomic",

@@ -549,7 +549,8 @@ fn update_uinode_geometry_recursive(
             return;
         }
 
-        if !force_update
+        if !is_ghost_node
+            && !force_update
             && !tree_changed.is_changed()
             && !computed_layout.layout_dirty()
             && !computed_layout.subtree_dirty()
