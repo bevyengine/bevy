@@ -320,8 +320,6 @@ fn slider_on_interaction<E: EventPattern<Event: EntityEvent>>(
     }
 }
 
-/// Positions the slider thumb's `100% x 100%` travel container via [`UiTransform`] instead of
-/// mutating [`Node::left`] so dragging avoids triggering UI layout recalculations.
 fn slider_on_change_value<C: Component>(
     insert: On<Insert<C>>,
     sliders: Query<(Entity, &SliderValue, &SliderRange), With<DemoSlider>>,
@@ -329,12 +327,9 @@ fn slider_on_change_value<C: Component>(
     mut thumb_tracks: Query<&mut UiTransform, With<DemoSliderThumbTrack>>,
 ) {
     if let Ok((slider_ent, value, range)) = sliders.get(insert.entity) {
-        let translation = percent(range.thumb_position(value.0) * 100.0);
         for child in children.iter_descendants(slider_ent) {
-            if let Ok(mut track_transform) = thumb_tracks.get_mut(child)
-                && track_transform.translation.x != translation
-            {
-                track_transform.translation.x = translation;
+            if let Ok(mut track_transform) = thumb_tracks.get_mut(child) {
+                track_transform.translation.x = percent(range.thumb_position(value.0) * 100.0);
             }
         }
     }

@@ -221,8 +221,6 @@ fn horizontal_slider() -> impl Scene {
     }
 }
 
-/// Update thumb color and position using [`UiTransform`] on the `100% x 100%` travel container
-/// instead of mutating [`Node`] insets, avoiding UI layout recalculations.
 fn update_slider_visuals(
     sliders: Query<
         (
@@ -236,7 +234,6 @@ fn update_slider_visuals(
         (
             Or<(
                 Changed<SliderValue>,
-                Changed<SliderRange>,
                 Changed<Hovered>,
                 Changed<SliderDragState>,
             )>,
@@ -250,32 +247,23 @@ fn update_slider_visuals(
     for (slider_ent, value, range, hovered, drag_state, is_vertical) in sliders.iter() {
         let position = range.thumb_position(value.0) * 100.0;
         let is_active = hovered.0 | drag_state.dragging;
-        let color = if is_active {
-            SLIDER_THUMB.lighter(0.3)
-        } else {
-            SLIDER_THUMB
-        };
 
         for child in children.iter_descendants(slider_ent) {
             if let Ok(mut track_transform) = thumb_tracks.get_mut(child) {
                 if is_vertical {
                     // Anchored at `bottom: 0`, so moving upward requires a negative Y translation.
-                    let translation = percent(-position);
-                    if track_transform.translation.y != translation {
-                        track_transform.translation.y = translation;
-                    }
+                    track_transform.translation.y = percent(-position);
                 } else {
-                    let translation = percent(position);
-                    if track_transform.translation.x != translation {
-                        track_transform.translation.x = translation;
-                    }
+                    track_transform.translation.x = percent(position);
                 }
             }
 
-            if let Ok(mut thumb_bg) = thumbs.get_mut(child)
-                && thumb_bg.0 != color
-            {
-                thumb_bg.0 = color;
+            if let Ok(mut thumb_bg) = thumbs.get_mut(child) {
+                thumb_bg.0 = if is_active {
+                    SLIDER_THUMB.lighter(0.3)
+                } else {
+                    SLIDER_THUMB
+                };
             }
         }
     }

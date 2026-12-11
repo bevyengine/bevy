@@ -10,7 +10,7 @@ pull_requests: [26903]
 - If your systems, themes, or tests inspect or override the toggle slide's horizontal position, use `UiTransform::translation.x` (or `UiGlobalTransform`) instead of `Node::left`.
 - Avoid setting a custom `UiTransform::translation.x` on the toggle slide entity, as `ToggleSwitchPlugin` overwrites it on state changes.
 
-`DragProxyPlugin` now anchors a `DragProxy` entity's `Node` at `PositionType::Absolute` with `left: Val::ZERO`, `top: Val::ZERO`, `right: Val::Auto`, and `bottom: Val::Auto`, and writes the pointer position (`Val2::px(...)`) to `UiTransform::translation`. `UiTransform::scale` and `UiTransform::rotation` are preserved.
+`DragProxyPlugin` now anchors a `DragProxy` entity's `Node` at `PositionType::Absolute` with `left: Val::ZERO` and `top: Val::ZERO`, and writes the pointer position (`Val2::px(...)`) to `UiTransform::translation`. `UiTransform::scale` and `UiTransform::rotation` are preserved.
 
 - If you inspect a `DragProxy` entity's position in systems or tests, read `UiTransform::translation` (or `UiGlobalTransform`) instead of `Node::left` and `Node::top`.
 - If you apply a custom `UiTransform::translation` (such as `Val2::percent(-50.0, -50.0)` to center the proxy on the cursor), place that offset on a child node instead, or use `DragProxy::offset` for logical pixel offsets:

@@ -40,7 +40,6 @@ fn main() {
                 update_button_style2,
                 update_slider_style.after(update_widget_values),
                 update_slider_style2.after(update_widget_values),
-                update_slider_thumb_position.after(update_widget_values),
                 update_checkbox_or_radio_style.after(update_widget_values),
                 update_checkbox_or_radio_style2.after(update_widget_values),
                 update_menu_item_style,
@@ -470,9 +469,18 @@ fn slider(min: f32, max: f32, value: f32) -> impl Bundle {
 /// Update the visuals of the slider based on the slider state.
 fn update_slider_style(
     sliders: Query<
-        (Entity, &Hovered, &SliderDragState, Has<InteractionDisabled>),
+        (
+            Entity,
+            &SliderValue,
+            &SliderRange,
+            &Hovered,
+            &SliderDragState,
+            Has<InteractionDisabled>,
+        ),
         (
             Or<(
+                Changed<SliderValue>,
+                Changed<SliderRange>,
                 Changed<Hovered>,
                 Changed<SliderDragState>,
                 Added<InteractionDisabled>,
@@ -481,39 +489,18 @@ fn update_slider_style(
         ),
     >,
     children: Query<&Children>,
+    mut thumb_tracks: Query<&mut UiTransform, With<DemoSliderThumbTrack>>,
     mut thumbs: Query<(&mut BackgroundColor, Has<DemoSliderThumb>), Without<DemoSlider>>,
 ) {
-    for (slider_ent, hovered, drag_state, disabled) in sliders.iter() {
+    for (slider_ent, value, range, hovered, drag_state, disabled) in sliders.iter() {
         for child in children.iter_descendants(slider_ent) {
+            if let Ok(mut track_transform) = thumb_tracks.get_mut(child) {
+                track_transform.translation.x = percent(range.thumb_position(value.0) * 100.0);
+            }
             if let Ok((mut thumb_bg, is_thumb)) = thumbs.get_mut(child)
                 && is_thumb
             {
                 thumb_bg.0 = thumb_color(disabled, hovered.0 | drag_state.dragging);
-            }
-        }
-    }
-}
-
-/// Position the slider thumb's `100% x 100%` travel container using [`UiTransform`] instead of
-/// mutating [`Node::left`] so dragging the slider does not trigger UI layout recalculations.
-fn update_slider_thumb_position(
-    sliders: Query<
-        (Entity, &SliderValue, &SliderRange),
-        (
-            Or<(Changed<SliderValue>, Changed<SliderRange>)>,
-            With<DemoSlider>,
-        ),
-    >,
-    children: Query<&Children>,
-    mut thumb_tracks: Query<&mut UiTransform, With<DemoSliderThumbTrack>>,
-) {
-    for (slider_ent, value, range) in sliders.iter() {
-        let translation = percent(range.thumb_position(value.0) * 100.0);
-        for child in children.iter_descendants(slider_ent) {
-            if let Ok(mut track_transform) = thumb_tracks.get_mut(child)
-                && track_transform.translation.x != translation
-            {
-                track_transform.translation.x = translation;
             }
         }
     }

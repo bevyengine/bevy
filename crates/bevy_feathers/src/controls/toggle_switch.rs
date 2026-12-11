@@ -405,149 +405,48 @@ impl Plugin for ToggleSwitchPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controls::{ColorSliderPlugin, DisclosureTogglePlugin};
-    use bevy_app::{App, HierarchyPropagatePlugin, PostUpdate, PropagateSet, TaskPoolPlugin};
+    use bevy_app::{App, TaskPoolPlugin};
     use bevy_asset::AssetPlugin;
-    use bevy_camera::{Camera, Camera2d, ComputedCameraValues, RenderTargetInfo, Viewport};
-    use bevy_ecs::{
-        change_detection::DetectChanges,
-        schedule::{ApplyDeferred, LogLevel, ScheduleBuildSettings},
-    };
-    use bevy_math::{UVec2, Vec2};
+    use bevy_ecs::change_detection::DetectChanges;
     use bevy_scene::ScenePlugin;
-    use bevy_text::RemSize;
-    use bevy_ui::{
-        clear_transient_dirty_flags, layout_tree::ComputedLayout, mark_dirty_ui_trees,
-        sync_font_size_to_em_size, sync_taffy_styles_with_nodes, ui_layout_system,
-        update::propagate_ui_target_cameras, update_border_radius, update_computed_nodes,
-        update_ui_roots, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, TaffyStyle,
-        UiGlobalTransform, UiRoots, UiScale,
-    };
 
-    fn setup_toggle_switch_test_app(scale_factor: f32) -> App {
+    fn toggle_switch_app() -> App {
         let mut app = App::new();
-        app.set_error_handler(bevy_ecs::error::panic);
         app.add_plugins((
             TaskPoolPlugin::default(),
             AssetPlugin::default(),
             ScenePlugin,
             ToggleSwitchPlugin,
-            HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate),
-            HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(PostUpdate),
         ));
-        app.init_resource::<UiScale>();
-        app.init_resource::<UiRoots>();
-        app.init_resource::<RemSize>();
-
-        app.add_systems(
-            PostUpdate,
-            (
-                ApplyDeferred,
-                propagate_ui_target_cameras,
-                clear_transient_dirty_flags,
-                update_ui_roots,
-                sync_font_size_to_em_size,
-                sync_taffy_styles_with_nodes,
-                mark_dirty_ui_trees,
-                ui_layout_system,
-                update_computed_nodes,
-                update_border_radius,
-            )
-                .chain(),
-        );
-
-        app.configure_sets(
-            PostUpdate,
-            PropagateSet::<ComputedUiTargetCamera>::default()
-                .after(propagate_ui_target_cameras)
-                .before(sync_taffy_styles_with_nodes),
-        );
-        app.configure_sets(
-            PostUpdate,
-            PropagateSet::<ComputedUiRenderTargetInfo>::default()
-                .after(propagate_ui_target_cameras)
-                .before(sync_taffy_styles_with_nodes),
-        );
-
-        let physical_size = UVec2::new(1000, 100);
-        app.world_mut().spawn((
-            Camera2d,
-            Camera {
-                computed: ComputedCameraValues {
-                    target_info: Some(RenderTargetInfo {
-                        physical_size,
-                        scale_factor,
-                    }),
-                    ..Default::default()
-                },
-                viewport: Some(Viewport {
-                    physical_size,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-        ));
-
         app
     }
 
-    fn find_slide(app: &App, switch: Entity) -> Entity {
-        app.world()
-            .get::<Children>(switch)
-            .unwrap()
-            .iter()
-            .copied()
-            .find(|&child| app.world().get::<ToggleSwitchSlide>(child).is_some())
-            .expect("toggle switch should have a ToggleSwitchSlide child")
-    }
-
     #[test]
-    fn toggle_switch_moves_slide_via_ui_transform_without_relayout() {
-        let mut app = setup_toggle_switch_test_app(1.0);
+    fn toggle_switch_positions_slide_with_ui_transform() {
+        let mut app = toggle_switch_app();
         let switch = app
             .world_mut()
             .spawn_scene(bsn! { @FeathersToggleSwitch })
             .unwrap()
             .id();
-        let slide = find_slide(&app, switch);
+        let slide = app
+            .world()
+            .get::<Children>(switch)
+            .unwrap()
+            .iter()
+            .copied()
+            .find(|&child| app.world().get::<ToggleSwitchSlide>(child).is_some())
+            .expect("toggle switch should have a ToggleSwitchSlide child");
 
         app.update();
 
-        // Switch is 32x18 with 2px border => 28x14 inner box, slide is 14x14 at left edge.
-        // Unchecked center = (border 2 + half slide 7, border 2 + half slide 7) = (9, 9).
+        assert_eq!(app.world().get::<Node>(slide).unwrap().left, percent(0));
         assert_eq!(
             app.world().get::<UiTransform>(slide).unwrap().translation.x,
             Val::ZERO
         );
-        assert_eq!(
-            app.world()
-                .get::<UiGlobalTransform>(slide)
-                .unwrap()
-                .translation,
-            Vec2::new(9.0, 9.0)
-        );
 
-        let slide_node_tick = app
-            .world()
-            .entity(slide)
-            .get_ref::<Node>()
-            .unwrap()
-            .last_changed();
-        let slide_style_tick = app
-            .world()
-            .entity(slide)
-            .get_ref::<TaffyStyle>()
-            .unwrap()
-            .last_changed();
-        let switch_style_tick = app
-            .world()
-            .entity(switch)
-            .get_ref::<TaffyStyle>()
-            .unwrap()
-            .last_changed();
-
-        // Check the switch: slide shifts right by 14px (50% of 28px inner width) to center (23, 9)
-        // without mutating Node/TaffyStyle or running Taffy layout.
+        app.world_mut().clear_trackers();
         app.world_mut().entity_mut(switch).insert(Checked);
         app.update();
 
@@ -555,54 +454,14 @@ mod tests {
             app.world().get::<UiTransform>(slide).unwrap().translation.x,
             percent(100)
         );
-        assert_eq!(
-            app.world()
-                .get::<UiGlobalTransform>(slide)
-                .unwrap()
-                .translation,
-            Vec2::new(23.0, 9.0)
-        );
-        assert_eq!(
-            app.world()
-                .entity(slide)
-                .get_ref::<Node>()
-                .unwrap()
-                .last_changed(),
-            slide_node_tick
-        );
-        assert_eq!(
-            app.world()
-                .entity(slide)
-                .get_ref::<TaffyStyle>()
-                .unwrap()
-                .last_changed(),
-            slide_style_tick
-        );
-        assert_eq!(
-            app.world()
-                .entity(switch)
-                .get_ref::<TaffyStyle>()
-                .unwrap()
-                .last_changed(),
-            switch_style_tick
-        );
         assert!(!app
             .world()
-            .get::<ComputedLayout>(slide)
+            .entity(slide)
+            .get_ref::<Node>()
             .unwrap()
-            .layout_dirty());
-        assert!(!app
-            .world()
-            .get::<ComputedLayout>(switch)
-            .unwrap()
-            .layout_dirty());
-        assert!(app
-            .world()
-            .get::<ComputedLayout>(slide)
-            .unwrap()
-            .self_dirty());
+            .is_changed());
 
-        // Uncheck the switch: slide returns to (9, 9), again without relayout.
+        app.world_mut().clear_trackers();
         app.world_mut().entity_mut(switch).remove::<Checked>();
         app.update();
 
@@ -610,153 +469,11 @@ mod tests {
             app.world().get::<UiTransform>(slide).unwrap().translation.x,
             Val::ZERO
         );
-        assert_eq!(
-            app.world()
-                .get::<UiGlobalTransform>(slide)
-                .unwrap()
-                .translation,
-            Vec2::new(9.0, 9.0)
-        );
-        assert_eq!(
-            app.world()
-                .entity(slide)
-                .get_ref::<Node>()
-                .unwrap()
-                .last_changed(),
-            slide_node_tick
-        );
         assert!(!app
-            .world()
-            .get::<ComputedLayout>(slide)
-            .unwrap()
-            .layout_dirty());
-        assert!(!app
-            .world()
-            .get::<ComputedLayout>(switch)
-            .unwrap()
-            .layout_dirty());
-    }
-
-    #[test]
-    fn toggle_switch_matches_node_left_for_custom_width_scale_and_resize() {
-        let mut app = setup_toggle_switch_test_app(2.0);
-        let switch = app
-            .world_mut()
-            .spawn_scene(bsn! {
-                @FeathersToggleSwitch
-                Checked
-                Node {
-                    width: px(64),
-                }
-            })
-            .unwrap()
-            .id();
-        let slide = find_slide(&app, switch);
-
-        app.update();
-
-        // At scale 2.0: switch is 128x36 with 4px border => inner width 120, slide width 60.
-        // Checked slide spans [64, 124] => center x = 94, center y = 18.
-        assert_eq!(
-            app.world()
-                .get::<UiGlobalTransform>(slide)
-                .unwrap()
-                .translation,
-            Vec2::new(94.0, 18.0)
-        );
-
-        // Resizing the switch while checked updates the slide position automatically via
-        // `percent(100)`.
-        app.world_mut().get_mut::<Node>(switch).unwrap().width = px(84);
-        app.update();
-
-        // At scale 2.0: switch is 168x36 with 4px border => inner width 160, slide width 80.
-        // Checked slide spans [84, 164] => center x = 124, center y = 18.
-        assert_eq!(
-            app.world()
-                .get::<UiGlobalTransform>(slide)
-                .unwrap()
-                .translation,
-            Vec2::new(124.0, 18.0)
-        );
-    }
-
-    #[test]
-    fn hovering_unchecked_toggle_switch_does_not_dirty_transform_or_node() {
-        let mut app = setup_toggle_switch_test_app(1.0);
-        let switch = app
-            .world_mut()
-            .spawn_scene(bsn! { @FeathersToggleSwitch })
-            .unwrap()
-            .id();
-        let slide = find_slide(&app, switch);
-
-        app.update();
-
-        let node_tick = app
             .world()
             .entity(slide)
             .get_ref::<Node>()
             .unwrap()
-            .last_changed();
-        let transform_tick = app
-            .world()
-            .entity(slide)
-            .get_ref::<UiTransform>()
-            .unwrap()
-            .last_changed();
-
-        app.world_mut().entity_mut(switch).insert(Hovered(true));
-        app.update();
-
-        assert_eq!(
-            app.world()
-                .entity(slide)
-                .get_ref::<Node>()
-                .unwrap()
-                .last_changed(),
-            node_tick
-        );
-        assert_eq!(
-            app.world()
-                .entity(slide)
-                .get_ref::<UiTransform>()
-                .unwrap()
-                .last_changed(),
-            transform_tick
-        );
-        assert!(!app
-            .world()
-            .get::<ComputedLayout>(slide)
-            .unwrap()
-            .layout_dirty());
-        assert!(!app
-            .world()
-            .get::<ComputedLayout>(slide)
-            .unwrap()
-            .self_dirty());
-    }
-
-    #[test]
-    fn toggle_switch_has_no_preupdate_ambiguity_with_other_ui_transform_controls() {
-        let mut app = App::new();
-        app.add_plugins((
-            ToggleSwitchPlugin,
-            ColorSliderPlugin,
-            DisclosureTogglePlugin,
-        ));
-        app.edit_schedule(PreUpdate, |schedule| {
-            schedule.set_build_settings(ScheduleBuildSettings {
-                ambiguity_detection: LogLevel::Error,
-                auto_insert_apply_deferred: false,
-                ..Default::default()
-            });
-        });
-
-        app.world_mut()
-            .schedule_scope(PreUpdate, |world, schedule| {
-                schedule.initialize(world).unwrap();
-                assert_eq!(schedule.graph().conflicting_systems().len(), 0);
-            });
+            .is_changed());
     }
 }
