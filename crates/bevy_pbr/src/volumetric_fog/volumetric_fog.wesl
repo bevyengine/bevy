@@ -275,27 +275,20 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
             // scattered in.
 
             // Prepare to sample the shadow map.
-            let cascade_found = get_cascade_index(light_index, P_view.z);
-            let in_cascades = cascade_found < (*light).num_cascades;
-            let cascade_index = min(cascade_found, max((*light).num_cascades, 1u) - 1u);
-            let light_local = world_to_directional_light_local(
-                light_index,
-                cascade_index,
-                vec4(P_world + depth_offset, 1.0)
-            );
-
-            // Local light attenuation through three cases: Beyond the last cascade = 1.0 (no shadowing);
-            // Inside a cascade, but outside its shadow map (w == 0) = 0.0; Inside a cascade
-            // and inside the map = 1.0, then replaced by the shadow map sample below.
-            var local_light_attenuation = select(1.0, f32(light_local.w != 0.0), in_cascades);
-
-            // Otherwise, sample the shadow map to determine whether, and by how
-            // much, this sample is in the light.
-            if (in_cascades && local_light_attenuation != 0.0) {
-                let cascade = &(*light).cascades[cascade_index];
-                let array_index = i32((*light).depth_texture_base_index + cascade_index);
-                local_light_attenuation =
-                    sample_shadow_map_hardware(light_local.xy, light_local.z, array_index);
+            let cascade_index = get_cascade_index(light_index, P_view.z);
+            var local_light_attenuation = 1.0;
+            if (cascade_index < (*light).num_cascades) {
+                let light_local = world_to_directional_light_local(
+                    light_index,
+                    cascade_index,
+                    vec4(P_world + depth_offset, 1.0)
+                );
+                local_light_attenuation = 0.0;
+                if (light_local.w != 0.0) {
+                    let array_index = i32((*light).depth_texture_base_index + cascade_index);
+                    local_light_attenuation =
+                        sample_shadow_map_hardware(light_local.xy, light_local.z, array_index);
+                }
             }
 
             if (local_light_attenuation != 0.0) {
