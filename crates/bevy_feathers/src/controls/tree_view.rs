@@ -22,8 +22,8 @@ use bevy_ui::{
     JustifyContent, Node, Outline, Overflow, PositionType, Selected, UiRect, UiTransform,
 };
 use bevy_ui_widgets::{
-    ControlOrientation, MenuFocusSystem, ScrollArea, SelectedTreeItem, TreeItem, TreeItemChildren,
-    TreeItemToggle, TreeView,
+    ControlOrientation, FlatTreeSpacerBottom, FlatTreeSpacerTop, FlatTreeView, MenuFocusSystem,
+    ScrollArea, SelectedTreeItem, TreeItem, TreeItemChildren, TreeItemToggle, TreeView,
 };
 
 use crate::{
@@ -199,6 +199,179 @@ impl FeathersTreeItem {
                 }
                 Children [
                     {props.children}
+                ]
+            ]
+        }
+    }
+}
+
+/// A flat container that displays a hierarchy of expandable rows indented by [`TreeItem::level`].
+///
+/// Unlike [`FeathersTreeView`], rows live directly inside the scroll container rather than nested
+/// under [`FeathersTreeItemChildren`], making it suitable for keyed diffing and virtualization.
+#[derive(SceneComponent, Default, Clone, Reflect)]
+#[scene(FeathersFlatTreeViewProps)]
+#[reflect(Component, Clone, Default)]
+pub struct FeathersFlatTreeView;
+
+/// Props used to construct a [`FeathersFlatTreeView`] scene.
+pub struct FeathersFlatTreeViewProps {
+    /// The initially selected row of the tree.
+    pub selected: OptionTemplate<EntityTemplate>,
+    /// The flat rows of the tree.
+    pub rows: Box<dyn SceneList>,
+}
+
+impl Default for FeathersFlatTreeViewProps {
+    fn default() -> Self {
+        Self {
+            selected: OptionTemplate::None,
+            rows: Box::new(bsn_list! {}),
+        }
+    }
+}
+
+impl FeathersFlatTreeView {
+    /// Scene function for flat tree view.
+    pub fn scene(props: FeathersFlatTreeViewProps) -> impl Scene {
+        bsn! {
+            Node {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Stretch,
+                justify_content: JustifyContent::Start,
+                padding: UiRect {
+                    top: px(2),
+                    bottom: px(2),
+                    left: px(2),
+                    right: px(14)
+                },
+            }
+            ScrollbarGutter(px(14))
+            FlatTreeView
+            SelectedTreeItem({props.selected})
+            Children [
+                #inner
+                Node {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Stretch,
+                    justify_content: JustifyContent::Start,
+                    overflow: Overflow::scroll_y(),
+                }
+                ScrollArea
+                TreeItemChildren
+                Children [
+                    FlatTreeSpacerTop
+                    Node {
+                        display: Display::None,
+                        height: px(0),
+                        flex_shrink: 0.0,
+                    }
+                    --
+                    {props.rows}
+                    --
+                    FlatTreeSpacerBottom
+                    Node {
+                        display: Display::None,
+                        height: px(0),
+                        flex_shrink: 0.0,
+                    }
+                ]
+                --
+                @FeathersScrollbar {
+                    @target: #inner,
+                    @orientation: {ControlOrientation::Vertical}
+                }
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: px(4),
+                    top: px(0),
+                    bottom: px(0),
+                    width: px(6),
+                }
+            ]
+        }
+    }
+}
+
+/// A flat row of a [`FeathersFlatTreeView`], made of a header line indented by [`TreeItem::level`].
+#[derive(SceneComponent, Default, Clone, Reflect)]
+#[require(FeathersTreeItem)]
+#[scene(FeathersFlatTreeItemProps)]
+#[reflect(Component, Clone, Default)]
+pub struct FeathersFlatTreeItem;
+
+/// Props used to construct a [`FeathersFlatTreeItem`] scene.
+pub struct FeathersFlatTreeItemProps {
+    /// Content shown on the header line, after the disclosure toggle.
+    pub label: Box<dyn SceneList>,
+    /// Whether the row can be expanded.
+    pub expandable: bool,
+    /// Nesting depth of the row, where top-level rows are zero.
+    pub level: u32,
+}
+
+impl Default for FeathersFlatTreeItemProps {
+    fn default() -> Self {
+        Self {
+            label: Box::new(bsn_list! {}),
+            expandable: false,
+            level: 0,
+        }
+    }
+}
+
+impl FeathersFlatTreeItem {
+    /// Scene function for flat tree row.
+    pub fn scene(props: FeathersFlatTreeItemProps) -> impl Scene {
+        let indent = px(INDENT_STEP * props.level as f32);
+        bsn! {
+            Node {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Stretch,
+            }
+            TreeItem {
+                expandable: {props.expandable},
+                level: {props.level},
+            }
+            Children [
+                FeathersTreeItemHeader
+                Node {
+                    min_height: size::ROW_HEIGHT,
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: px(4),
+                    padding: UiRect::axes(px(ROW_PADDING), px(2)),
+                    margin: {UiRect::left(indent)},
+                }
+                Hovered
+                ThemeBackgroundColor(tokens::LISTROW_BG)
+                InheritableThemeTextColor(tokens::LISTROW_TEXT)
+                InheritableFont {
+                    font: FontSourceTemplate::Families(fonts::SANS),
+                    font_size: FontSize::Px(14.0),
+                    weight: FontWeight::NORMAL,
+                }
+                Children [
+                    FeathersTreeItemToggle
+                    TreeItemToggle
+                    Node {
+                        width: px(12),
+                        height: px(12),
+                        display: Display::Flex,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                    }
+                    InheritableThemeTextColor(tokens::BUTTON_TEXT)
+                    Children [
+                        @icon(icons::CHEVRON_RIGHT)
+                        FeathersTreeItemChevron
+                    ]
+                    --
+                    {props.label}
                 ]
             ]
         }
