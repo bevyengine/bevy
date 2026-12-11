@@ -93,7 +93,7 @@ use log::{debug, warn};
 ///         features:::ForcePlugin,
 ///         // More complicated `#[cfg()]`s and annotations are not supported by automatic doc
 ///         // generation, in which case you must wrap it in `#[custom()]`.
-///         #[custom(cfg(target_arch = "wasm32"))]
+///         #[custom(cfg(target_family = "wasm"))]
 ///         web:::WebCompatibilityPlugin,
 ///         // You can nest `PluginGroup`s within other `PluginGroup`s, you just need the
 ///         // `#[plugin_group]` attribute.

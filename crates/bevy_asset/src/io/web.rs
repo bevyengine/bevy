@@ -115,7 +115,7 @@ impl WebAssetReader {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 async fn get<'a>(path: PathBuf) -> Result<Box<dyn Reader>, AssetReaderError> {
     use crate::io::wasm::HttpWasmAssetReader;
 
@@ -125,7 +125,7 @@ async fn get<'a>(path: PathBuf) -> Result<Box<dyn Reader>, AssetReaderError> {
         .map(|r| Box::new(r) as Box<dyn Reader>)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 async fn get(path: PathBuf) -> Result<Box<dyn Reader>, AssetReaderError> {
     use crate::io::VecReader;
     use alloc::{borrow::ToOwned, boxed::Box, vec::Vec};
@@ -143,7 +143,7 @@ async fn get(path: PathBuf) -> Result<Box<dyn Reader>, AssetReaderError> {
     let str_path = &str_path.replace(std::path::MAIN_SEPARATOR, "/");
 
     // The cache is an optimization, a broken entry should not stop the asset from being downloaded.
-    #[cfg(all(not(target_arch = "wasm32"), feature = "web_asset_cache"))]
+    #[cfg(all(not(target_family = "wasm"), feature = "web_asset_cache"))]
     match web_asset_cache::try_load_from_cache(str_path).await {
         Ok(Some(data)) => return Ok(Box::new(VecReader::new(data))),
         Ok(None) => {}
@@ -181,7 +181,7 @@ async fn get(path: PathBuf) -> Result<Box<dyn Reader>, AssetReaderError> {
 
     match response {
         Ok(buffer) => {
-            #[cfg(all(not(target_arch = "wasm32"), feature = "web_asset_cache"))]
+            #[cfg(all(not(target_family = "wasm"), feature = "web_asset_cache"))]
             if let Err(err) = web_asset_cache::save_to_cache(str_path, &buffer).await {
                 warn!("Failed to save {str_path} to the web asset cache: {err}");
             }
@@ -238,7 +238,7 @@ impl AssetReader for WebAssetReader {
 /// A naive implementation of a cache for assets downloaded from the web that never invalidates.
 /// `ureq` currently does not support caching, so this is a simple workaround.
 /// It should eventually be replaced by `http-cache` or similar, see [tracking issue](https://github.com/06chaynes/http-cache/issues/91)
-#[cfg(all(not(target_arch = "wasm32"), feature = "web_asset_cache"))]
+#[cfg(all(not(target_family = "wasm"), feature = "web_asset_cache"))]
 mod web_asset_cache {
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -363,7 +363,7 @@ mod tests {
     #[cfg(all(
         feature = "http",
         not(feature = "web_asset_cache"),
-        not(target_arch = "wasm32")
+        not(target_family = "wasm")
     ))]
     fn serve_once(response: &'static [u8]) -> u16 {
         use std::io::{Read, Write};
@@ -386,7 +386,7 @@ mod tests {
     #[cfg(all(
         feature = "http",
         not(feature = "web_asset_cache"),
-        not(target_arch = "wasm32")
+        not(target_family = "wasm")
     ))]
     async fn read_from_local_server(
         response: &'static [u8],
@@ -404,7 +404,7 @@ mod tests {
     #[cfg(all(
         feature = "http",
         not(feature = "web_asset_cache"),
-        not(target_arch = "wasm32")
+        not(target_family = "wasm")
     ))]
     #[test]
     fn reads_the_response_body() {
@@ -418,7 +418,7 @@ mod tests {
     #[cfg(all(
         feature = "http",
         not(feature = "web_asset_cache"),
-        not(target_arch = "wasm32")
+        not(target_family = "wasm")
     ))]
     #[test]
     fn a_missing_asset_is_not_found() {
@@ -431,7 +431,7 @@ mod tests {
     #[cfg(all(
         feature = "http",
         not(feature = "web_asset_cache"),
-        not(target_arch = "wasm32")
+        not(target_family = "wasm")
     ))]
     #[test]
     fn a_body_cut_short_is_an_error() {

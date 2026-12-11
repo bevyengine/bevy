@@ -50,6 +50,10 @@ serde = { version = "1", optional = true }
 serde_json = { version = "1.0.140", optional = true }
 
 [dev-dependencies]
+# Allow tests to depend on the names of systems.
+bevy_ecs = { path = "../bevy_ecs", version = "0.20.0-dev", features = [
+  "debug",
+] }
 bevy_clipboard = { path = "../bevy_clipboard", version = "0.20.0-dev", default-features = false }
 bevy_image = { path = "../bevy_image", version = "0.20.0-dev" }
 bevy_math = { path = "../bevy_math", version = "0.20.0-dev" }

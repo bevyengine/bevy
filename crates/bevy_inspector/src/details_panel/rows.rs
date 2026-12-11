@@ -5,6 +5,7 @@ use alloc::{
     vec::Vec,
 };
 
+use bevy_camera::visibility::Visibility;
 use bevy_color::{Color, Srgba};
 use bevy_ecs::{
     change_detection::DetectChangesMut,
@@ -13,6 +14,7 @@ use bevy_ecs::{
     event::EntityEvent,
     hierarchy::{ChildOf, Children},
     observer::On,
+    query::With,
     system::{Commands, Query, ResMut},
     world::World,
 };
@@ -28,17 +30,19 @@ use bevy_feathers::{
     display::caption,
     font_styles::InheritableFont,
     rounded_corners::RoundedCorners,
-    theme::{ThemeToken, ThemedText},
+    theme::{ThemeBorderColor, ThemeToken, ThemedText},
     tokens,
 };
 use bevy_log::warn;
+use bevy_picking::{cursor::EntityCursor, events::PointerClick, pointer::PointerButton};
 use bevy_scene::{bsn, on, Scene, WorldSceneExt};
 use bevy_text::{EditableText, FontSource, FontWeight, LineBreak, TextEdit, TextLayout};
 use bevy_ui::{
     percent, px, widget::Text, AlignItems, Checked, Display, FlexDirection, Node, Overflow, UiRect,
     Val,
 };
-use bevy_ui_widgets::{Activate, ValueChange};
+use bevy_ui_widgets::{Activate, ToggleChecked, ValueChange};
+use bevy_window::SystemCursorIcon;
 
 use super::{
     edit::{
@@ -47,9 +51,11 @@ use super::{
         inspector_field_hex_focus_lost, inspector_field_i32_changed, inspector_field_i64_changed,
         inspector_field_text_changed, inspector_field_variant_changed,
     },
+    ticks::{UNWRITTEN_BAR, WRITE_BAR_WIDTH},
     walk::join,
     ComponentDetails, DetailsIndex, FieldEntry, FieldValue, FieldWidget, InspectorField,
-    InspectorFieldGroupBody, InspectorFieldGroupToggle, InspectorSegment, CARD_RADIUS, INDENT,
+    InspectorFieldGroupBody, InspectorFieldGroupToggle, InspectorSegment, CARD_PADDING,
+    CARD_RADIUS, INDENT,
 };
 use crate::{column_split::ColumnSplitLeading, entity_tree::InspectorUi};
 
@@ -79,7 +85,7 @@ pub(super) fn spawn_fields(
             spawn_vector_row(world, container, component, entry, axes, indent);
         } else if end > index + 1 && entry.value == FieldValue::Label(String::new()) {
             if let Some((block, body)) = spawn_field_group(world, container, &entry.label, indent) {
-                track_widget(world, component, entry, block, None);
+                track_widget(world, component, entry, block, None, None);
                 spawn_fields(
                     world,
                     body,
@@ -104,12 +110,14 @@ fn track_widget(
     entry: &FieldEntry,
     entity: Entity,
     text: Option<Entity>,
+    row: Option<Entity>,
 ) {
     world.resource_mut::<DetailsIndex>().fields.insert(
         (component.key.clone(), entry.path.clone()),
         FieldWidget {
             entity,
             text,
+            row,
             value: entry.value.clone(),
         },
     );
@@ -138,6 +146,12 @@ fn vector_axes<'a>(entry: &FieldEntry, children: &'a [FieldEntry]) -> Option<&'a
     .then_some(children)
 }
 
+/// The padding of a field row at `indent`, whose right side leaves room between the widgets and
+/// the write bar.
+fn row_padding(indent: usize) -> UiRect {
+    UiRect::left(px(indent as f32 * INDENT)).with_right(px(CARD_PADDING - WRITE_BAR_WIDTH))
+}
+
 /// Spawns the label of the vector `entry` above a number input for each of its `axes`.
 fn spawn_vector_row(
     world: &mut World,
@@ -155,10 +169,12 @@ fn spawn_vector_row(
                 display: Display::Flex,
                 flex_direction: FlexDirection::Column,
                 row_gap: px(2),
-                padding: UiRect::left(px(indent as f32 * INDENT)),
+                padding: row_padding(indent),
+                border: UiRect::right(px(WRITE_BAR_WIDTH)),
                 min_width: px(0),
                 ..Default::default()
             },
+            ThemeBorderColor(UNWRITTEN_BAR),
             ChildOf(container),
         ))
         .id();
@@ -176,7 +192,7 @@ fn spawn_vector_row(
             ChildOf(row),
         ))
         .id();
-    track_widget(world, component, entry, row, None);
+    track_widget(world, component, entry, row, None, None);
 
     for (axis_entry, (name, sigil)) in axes.iter().zip(AXES) {
         let Some(input) = spawn_number_input(world, inputs, axis_entry, Some(name), sigil) else {
@@ -189,10 +205,11 @@ fn spawn_vector_row(
         let widget = FieldWidget {
             entity: input,
             text: None,
+            row: Some(row),
             value: axis_entry.value.clone(),
         };
         apply_value(world, &widget, &axis_entry.value);
-        track_widget(world, component, axis_entry, input, None);
+        track_widget(world, component, axis_entry, input, None, Some(row));
     }
 }
 
@@ -211,10 +228,10 @@ fn spawn_field_group(
             InspectorUi
             @group()
             Node {
-                padding: px(6),
+                padding: {UiRect::all(px(CARD_PADDING)).with_right(px(0))},
                 row_gap: px(6),
                 border_radius: px(CARD_RADIUS),
-                margin: UiRect::left(px(indent as f32 * INDENT)),
+                margin: {UiRect::left(px(indent as f32 * INDENT)).with_right(px(CARD_PADDING))},
             }
             ThemedText
         },
@@ -231,8 +248,10 @@ fn spawn_field_group(
                 min_width: px(0),
                 ..Default::default()
             },
+            EntityCursor::System(SystemCursorIcon::Pointer),
             ChildOf(block),
         ))
+        .observe(toggle_on_header_click)
         .id();
     let toggle = spawn_child_scene(
         world,
@@ -266,11 +285,33 @@ fn spawn_field_group(
     Some((block, body))
 }
 
-/// Observer that shows or hides the fields of a struct block when its toggle changes.
+/// Observer that flips the disclosure toggle inside a header when the rest of the header is
+/// clicked.
+pub(super) fn toggle_on_header_click(
+    mut click: On<PointerClick>,
+    children: Query<&Children>,
+    toggles: Query<(), With<FeathersDisclosureToggle>>,
+    mut commands: Commands,
+) {
+    if click.button != PointerButton::Primary {
+        return;
+    }
+    let Some(toggle) = children
+        .iter_descendants(click.entity)
+        .find(|entity| toggles.contains(*entity))
+    else {
+        return;
+    };
+    click.propagate(false);
+    commands.trigger(ToggleChecked { entity: toggle });
+}
+
+/// Observer that shows or hides the fields of a struct block when its toggle changes, leaving
+/// hidden fields out of layout and tab navigation.
 pub(crate) fn inspector_field_group_toggled(
     change: On<ValueChange<bool>>,
     toggles: Query<&InspectorFieldGroupToggle>,
-    mut nodes: Query<&mut Node>,
+    mut nodes: Query<(&mut Node, &mut Visibility)>,
     mut commands: Commands,
 ) {
     let Ok(toggle) = toggles.get(change.source) else {
@@ -281,11 +322,16 @@ pub(crate) fn inspector_field_group_toggled(
     } else {
         commands.entity(change.source).remove::<Checked>();
     }
-    if let Ok(mut node) = nodes.get_mut(toggle.0) {
+    if let Ok((mut node, mut visibility)) = nodes.get_mut(toggle.0) {
         node.display = if change.value {
             Display::Flex
         } else {
             Display::None
+        };
+        *visibility = if change.value {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
         };
     }
 }
@@ -342,12 +388,14 @@ fn spawn_field_row(
                 },
                 column_gap: px(6),
                 row_gap: px(2),
-                padding: UiRect::left(px(indent as f32 * INDENT)),
+                padding: row_padding(indent),
+                border: UiRect::right(px(WRITE_BAR_WIDTH)),
                 min_width: px(0),
                 flex_shrink: 1.0,
                 overflow: Overflow::clip_x(),
                 ..Default::default()
             },
+            ThemeBorderColor(UNWRITTEN_BAR),
             ChildOf(container),
         ))
         .id();
@@ -377,7 +425,14 @@ fn spawn_field_row(
         });
     }
 
-    track_widget(world, component, entry, widget.entity, widget.text);
+    track_widget(
+        world,
+        component,
+        entry,
+        widget.entity,
+        widget.text,
+        Some(row),
+    );
     Some(())
 }
 
@@ -463,10 +518,17 @@ fn spawn_segmented(
                 InspectorUi
                 @FeathersButton {
                     @caption: bsn! {
-                        @caption(label)
-                        TextLayout {
-                            linebreak: LineBreak::NoWrap,
+                        Node {
+                            min_width: px(0),
+                            overflow: Overflow::clip_x(),
                         }
+                        ThemedText
+                        Children [
+                            @caption(label)
+                            TextLayout {
+                                linebreak: LineBreak::NoWrap,
+                            }
+                        ]
                     },
                     @variant: {variant},
                     @corners: {corners},
@@ -477,7 +539,6 @@ fn spawn_segmented(
                     flex_basis: px(0),
                     min_width: px(0),
                     padding: UiRect::horizontal(px(4)),
-                    overflow: Overflow::clip_x(),
                 }
                 on(inspector_field_segment_activated)
             },
@@ -570,6 +631,7 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
             return Some(FieldWidget {
                 entity,
                 text: Some(text),
+                row: Some(row),
                 value: value.clone(),
             });
         }
@@ -605,6 +667,7 @@ fn spawn_widget(world: &mut World, row: Entity, entry: &FieldEntry) -> Option<Fi
     Some(FieldWidget {
         entity,
         text: None,
+        row: Some(row),
         value: value.clone(),
     })
 }
@@ -702,7 +765,7 @@ pub(super) fn apply_value(world: &mut World, widget: &FieldWidget, value: &Field
                 }
             }
         }
-        FieldValue::Label(text) => set_text(world, Some(widget.entity), text.clone()),
+        FieldValue::Label(text) => set_text(world, widget.entity, text.clone()),
     }
 }
 
@@ -717,8 +780,8 @@ pub(super) fn replace_text(world: &mut World, entity: Option<Entity>, text: &str
 }
 
 /// Replaces the [`Text`] of `entity` with `value`, unless it already shows `value`.
-fn set_text(world: &mut World, entity: Option<Entity>, value: String) {
-    let Some(mut text) = entity.and_then(|entity| world.get_mut::<Text>(entity)) else {
+pub(super) fn set_text(world: &mut World, entity: Entity, value: String) {
+    let Some(mut text) = world.get_mut::<Text>(entity) else {
         return;
     };
     if text.0 == value {

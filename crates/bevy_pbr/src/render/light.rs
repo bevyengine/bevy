@@ -226,21 +226,21 @@ pub struct GpuLights {
 
 // NOTE: When running bevy on Adreno GPU chipsets in WebGL, any value above 1 will result in a crash
 // when loading "pbr_functions.wesl" in the function apply_fog.
-#[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+#[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
 pub const MAX_DIRECTIONAL_LIGHTS: usize = 1;
 #[cfg(any(
     not(feature = "webgl"),
-    not(target_arch = "wasm32"),
+    not(target_family = "wasm"),
     feature = "webgpu"
 ))]
 pub const MAX_DIRECTIONAL_LIGHTS: usize = 10;
 #[cfg(any(
     not(feature = "webgl"),
-    not(target_arch = "wasm32"),
+    not(target_family = "wasm"),
     feature = "webgpu"
 ))]
 pub const MAX_CASCADES_PER_LIGHT: usize = 4;
-#[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+#[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
 pub const MAX_CASCADES_PER_LIGHT: usize = 1;
 
 pub const MAX_RECT_LIGHTS: usize = 8;
@@ -468,7 +468,7 @@ pub fn extract_lights(
     {
         if !view_visibility.get() {
             if let Ok(mut entity_commands) = commands.get_entity(render_entity) {
-                entity_commands.remove::<ExtractedPointLight>();
+                entity_commands.remove::<(ExtractedPointLight, PointAndSpotLightViewEntities)>();
             }
             continue;
         }
@@ -600,7 +600,7 @@ pub fn extract_lights(
     {
         if !view_visibility.get() {
             if let Ok(mut entity_commands) = commands.get_entity(render_entity) {
-                entity_commands.remove::<ExtractedPointLight>();
+                entity_commands.remove::<(ExtractedPointLight, PointAndSpotLightViewEntities)>();
             }
             continue;
         }
@@ -1145,19 +1145,19 @@ pub fn prepare_lights(
 
     #[cfg(any(
         not(feature = "webgl"),
-        not(target_arch = "wasm32"),
+        not(target_family = "wasm"),
         feature = "webgpu"
     ))]
     let max_texture_array_layers = render_device.limits().max_texture_array_layers as usize;
     #[cfg(any(
         not(feature = "webgl"),
-        not(target_arch = "wasm32"),
+        not(target_family = "wasm"),
         feature = "webgpu"
     ))]
     let max_texture_cubes = max_texture_array_layers / 6;
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     let max_texture_array_layers = 1;
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     let max_texture_cubes = 1;
 
     // When storage buffers are available, rect lights are clustered.
@@ -1503,14 +1503,14 @@ pub fn prepare_lights(
                     not(target_abi = "sim"),
                     any(
                         not(feature = "webgl"),
-                        not(target_arch = "wasm32"),
+                        not(target_family = "wasm"),
                         feature = "webgpu"
                     )
                 ))]
                 dimension: Some(TextureViewDimension::CubeArray),
                 #[cfg(any(
                     target_abi = "sim",
-                    all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu"))
+                    all(feature = "webgl", target_family = "wasm", not(feature = "webgpu"))
                 ))]
                 dimension: Some(TextureViewDimension::Cube),
                 usage: None,
@@ -1555,11 +1555,11 @@ pub fn prepare_lights(
                 format: None,
                 #[cfg(any(
                     not(feature = "webgl"),
-                    not(target_arch = "wasm32"),
+                    not(target_family = "wasm"),
                     feature = "webgpu"
                 ))]
                 dimension: Some(TextureViewDimension::D2Array),
-                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
                 dimension: Some(TextureViewDimension::D2),
                 usage: None,
                 aspect: TextureAspect::DepthOnly,
@@ -2032,10 +2032,7 @@ pub fn prepare_lights(
                 if light.occlusion_culling {
                     commands.entity(view_light_entity).insert((
                         OcclusionCulling,
-                        OcclusionCullingSubview {
-                            depth_texture_view,
-                            depth_texture_size: directional_light_shadow_map.size as u32,
-                        },
+                        OcclusionCullingSubview { depth_texture_view },
                     ));
                     view_occlusion_culling_lights.push(view_light_entity);
                 }
@@ -3160,5 +3157,41 @@ pub fn extract_shadow_lod_origin(
             render_shadow_lod_origin.0 = global_transform.translation();
         }
         None => render_shadow_lod_origin.0 = Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::system::RunSystemOnce;
+    use bevy_render::MainWorld;
+
+    fn hiding_light_despawns_shadow_views(light: impl Bundle) {
+        let mut render_world = World::new();
+        render_world.add_observer(remove_point_and_spot_light_view_entities);
+        let views: Vec<_> = (0..6).map(|_| render_world.spawn_empty().id()).collect();
+        let render_entity = render_world
+            .spawn(PointAndSpotLightViewEntities(views.clone()))
+            .id();
+
+        let mut main_world = MainWorld::default();
+        main_world.init_resource::<PointLightShadowMap>();
+        main_world.init_resource::<DirectionalLightShadowMap>();
+        main_world.spawn((light, RenderEntity::from(render_entity)));
+        render_world.insert_resource(main_world);
+
+        render_world.run_system_once(extract_lights).unwrap();
+
+        assert!(views.iter().all(|&e| render_world.get_entity(e).is_err()));
+    }
+
+    #[test]
+    fn hiding_point_light_despawns_shadow_views() {
+        hiding_light_despawns_shadow_views(PointLight::default());
+    }
+
+    #[test]
+    fn hiding_spot_light_despawns_shadow_views() {
+        hiding_light_despawns_shadow_views(SpotLight::default());
     }
 }

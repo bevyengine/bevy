@@ -55,8 +55,11 @@ use crate::{
 
 mod annotations;
 mod edit;
+mod entity_section;
 mod rows;
 mod sync;
+mod tick_log;
+mod ticks;
 mod walk;
 
 #[derive(Reflect, Debug, Default)]
@@ -201,6 +204,10 @@ fn edit_kinds(app: &mut App, entity: Entity, path: &str, value: FieldValue) {
 fn kinds_app() -> (App, Entity) {
     let mut app = test_app();
     app.register_type::<Kinds>();
+    app.world_mut()
+        .resource_mut::<DetailsCollapsed>()
+        .chosen
+        .insert(Kinds::type_path().into(), CollapseState::Expanded);
     let entity = app.world_mut().spawn(Kinds::default()).id();
     (app, entity)
 }
@@ -261,10 +268,15 @@ mod second {
 struct Marker;
 
 fn test_app() -> App {
+    let mut app = untimed_app();
+    app.add_plugins(bevy_time::TimePlugin);
+    app
+}
+
+fn untimed_app() -> App {
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),
-        bevy_time::TimePlugin,
         AssetPlugin::default(),
         bevy_scene::ScenePlugin,
         InspectorPlugin,
@@ -469,8 +481,20 @@ fn body_children(app: &mut App) -> Vec<Entity> {
         .unwrap_or_default()
 }
 
+/// The children of the panel body other than the entity section.
+fn component_groups(app: &mut App) -> Vec<Entity> {
+    let section = app
+        .world()
+        .resource::<DetailsIndex>()
+        .group(crate::details_panel::entity_section::SECTION_KEY);
+    body_children(app)
+        .into_iter()
+        .filter(|child| Some(*child) != section)
+        .collect()
+}
+
 fn body_message(app: &mut App) -> Option<String> {
-    let children = body_children(app);
+    let children = component_groups(app);
     let [caption] = children.as_slice() else {
         return None;
     };
@@ -630,6 +654,35 @@ enum Level {
 #[derive(Component, Reflect, Debug, Default)]
 #[reflect(Component)]
 struct Lookup(HashMap<String, f32>);
+
+fn click(app: &mut App, target: Entity) {
+    use bevy_camera::NormalizedRenderTarget;
+    use bevy_picking::{
+        backend::HitData,
+        events::{Pointer, PointerClick},
+        pointer::{Location, PointerButton, PointerId},
+    };
+
+    if !app.is_plugin_added::<bevy_ui_widgets::CheckboxPlugin>() {
+        app.add_plugins(bevy_ui_widgets::CheckboxPlugin);
+    }
+    let location = Location {
+        target: NormalizedRenderTarget::None {
+            width: 1,
+            height: 1,
+        },
+        position: bevy_math::Vec2::ZERO,
+    };
+    app.world_mut().trigger(PointerClick {
+        entity: target,
+        pointer: Pointer::new(PointerId::Mouse, location),
+        button: PointerButton::Primary,
+        hit: HitData::new(target, 0.0, None, None),
+        duration: Duration::from_millis(10),
+        count: 1,
+    });
+    app.update();
+}
 
 fn trigger_change<T: Send + Sync + 'static>(app: &mut App, source: Entity, value: T) {
     app.world_mut().trigger(ValueChange {

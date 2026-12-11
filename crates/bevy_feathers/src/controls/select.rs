@@ -13,7 +13,8 @@ use bevy_ecs::{
 use bevy_input_focus::{FocusCause, InputFocus};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::prelude::*;
-use bevy_ui::{px, widget::Text, ComputedNode, Node, Selected};
+use bevy_text::{LineBreak, TextLayout};
+use bevy_ui::{px, widget::Text, ComputedNode, Node, Overflow, Selected};
 use bevy_ui_widgets::{
     listbox_update_selection, ListBox, ReselectListRow, SetSelected, ValueChange,
 };
@@ -21,7 +22,7 @@ use bevy_ui_widgets::{
 use super::{
     FeathersListRow, FeathersListView, FeathersMenu, FeathersMenuButton, FeathersMenuPopup,
 };
-use crate::{display::caption, rounded_corners::RoundedCorners};
+use crate::{display::caption, rounded_corners::RoundedCorners, theme::ThemedText};
 
 const SELECT_ROW_PX: f32 = 28.0;
 
@@ -101,11 +102,25 @@ impl FeathersSelect {
             FeathersSelect
             Children [
                 @FeathersMenuButton {
-                    @caption: bsn! { @caption("") SelectCaption },
+                    @caption: bsn! {
+                        Node {
+                            min_width: px(0),
+                            overflow: Overflow::clip_x(),
+                        }
+                        ThemedText
+                        Children [
+                            @caption("")
+                            SelectCaption
+                            TextLayout {
+                                linebreak: LineBreak::NoWrap,
+                            }
+                        ]
+                    },
                     @corners: {props.corners},
                 }
                 Node {
                     flex_grow: 1.0,
+                    min_width: px(0),
                 }
                 --
                 @FeathersMenuPopup

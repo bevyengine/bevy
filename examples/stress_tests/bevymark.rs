@@ -128,9 +128,9 @@ impl FromStr for AlphaMode {
 
 fn main() {
     // `from_env` panics on the web
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     let args = Args::from_args(&[], &[]).unwrap();
 
     App::new()

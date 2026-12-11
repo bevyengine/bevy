@@ -26,7 +26,7 @@ use bevy_reflect::Reflect;
 ///
 /// In particular, this marker currently has no effect on the "click-to-focus" observer which
 /// lives in [`bevy_input_focus`], as that is a lower-level crate that this one depends on.
-#[derive(Component, Debug, Clone, Copy, Default, Reflect)]
+#[derive(Component, Debug, Clone, Copy, Default, Reflect, PartialEq)]
 #[reflect(Component, Default, Clone)]
 pub struct InteractionDisabled;
 
