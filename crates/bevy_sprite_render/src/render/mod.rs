@@ -111,6 +111,7 @@ bitflags::bitflags! {
         const TONEMAP_METHOD_TONY_MC_MAPFACE    = 6 << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_BLENDER_FILMIC     = 7 << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_PBR_NEUTRAL        = 8 << Self::TONEMAP_METHOD_SHIFT_BITS;
+        const TONEMAP_METHOD_CUSTOM_LUT         = 9 << Self::TONEMAP_METHOD_SHIFT_BITS;
 
     }
 }
@@ -166,7 +167,7 @@ impl SpritePipelineKey {
     }
 
     /// The `TONEMAP_METHOD_*` bits for a tonemapping method.
-    const fn from_tonemapping(tonemapping: Tonemapping) -> Self {
+    const fn from_tonemapping(tonemapping: &Tonemapping) -> Self {
         match tonemapping {
             Tonemapping::None | Tonemapping::Linear => Self::TONEMAP_METHOD_LINEAR,
             Tonemapping::Reinhard => Self::TONEMAP_METHOD_REINHARD,
@@ -179,6 +180,7 @@ impl SpritePipelineKey {
             Tonemapping::TonyMcMapface => Self::TONEMAP_METHOD_TONY_MC_MAPFACE,
             Tonemapping::BlenderFilmic => Self::TONEMAP_METHOD_BLENDER_FILMIC,
             Tonemapping::KhronosPbrNeutral => Self::TONEMAP_METHOD_PBR_NEUTRAL,
+            Tonemapping::CustomLut(_) => Self::TONEMAP_METHOD_CUSTOM_LUT,
         }
     }
 }
@@ -220,6 +222,8 @@ impl SpecializedRenderPipeline for SpritePipeline {
                 shader_defs.push("TONEMAP_METHOD_TONY_MC_MAPFACE".into());
             } else if method == SpritePipelineKey::TONEMAP_METHOD_PBR_NEUTRAL {
                 shader_defs.push("TONEMAP_METHOD_PBR_NEUTRAL".into());
+            } else if method == SpritePipelineKey::TONEMAP_METHOD_CUSTOM_LUT {
+                shader_defs.push("TONEMAP_METHOD_CUSTOM_LUT".into());
             }
 
             // Debanding is tied to tonemapping in the shader, cannot run without it.
@@ -472,7 +476,7 @@ pub fn queue_sprites(
             && let Some(tonemapping) = tonemapping
         {
             view_key |= SpritePipelineKey::TONEMAP_IN_SHADER;
-            view_key |= SpritePipelineKey::from_tonemapping(*tonemapping);
+            view_key |= SpritePipelineKey::from_tonemapping(tonemapping);
             if let Some(DebandDither::Enabled) = dither {
                 view_key |= SpritePipelineKey::DEBAND_DITHER;
             }
@@ -538,8 +542,13 @@ pub fn prepare_sprite_view_bind_groups(
     };
 
     for (entity, tonemapping) in &views {
-        let lut_bindings =
-            get_lut_bindings(&images, &tonemapping_luts, tonemapping, &fallback_image);
+        let lut_bindings = get_lut_bindings(
+            &render_device,
+            &images,
+            &tonemapping_luts,
+            tonemapping,
+            &fallback_image,
+        );
         let view_bind_group = render_device.create_bind_group(
             "mesh2d_view_bind_group",
             &pipeline_cache.get_bind_group_layout(&sprite_pipeline.view_layout),

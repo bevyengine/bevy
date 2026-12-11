@@ -6,21 +6,22 @@ use bevy_render::{
     render_asset::RenderAssets,
     render_resource::{
         BindGroup, BindGroupEntries, BufferId, LoadOp, Operations, PipelineCache,
-        RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureFormat, TextureViewId,
+        RenderPassColorAttachment, RenderPassDescriptor, SamplerId, StoreOp, TextureFormat,
+        TextureViewId,
     },
     renderer::{RenderContext, ViewQuery},
     texture::{FallbackImage, GpuImage},
     view::{ViewTarget, ViewUniformOffset, ViewUniforms},
 };
 
-use super::{get_lut_bindings, Tonemapping};
+use super::get_lut_bindings;
 
 /// A view's cached tonemapping bind group and the inputs it was created from.
 pub struct CachedTonemappingBindGroup {
     view_uniforms: BufferId,
     source: TextureViewId,
     lut: TextureViewId,
-    tonemapping: Tonemapping,
+    lut_sampler: SamplerId,
     bind_group: BindGroup,
 }
 
@@ -62,21 +63,20 @@ pub fn tonemapping(
     let source = post_process.source;
     let destination = post_process.destination;
 
-    let tonemapping = view_tonemapping_pipeline.method;
+    let lut_bindings = get_lut_bindings(
+        ctx.render_device(),
+        &gpu_images,
+        &tonemapping_luts,
+        &view_tonemapping_pipeline.method,
+        &fallback_image,
+    );
     let valid = cache.get(&view_entity).is_some_and(|cached| {
         view_uniforms_id == cached.view_uniforms
             && source.id() == cached.source
-            && cached.lut != fallback_image.d3.texture_view.id()
-            && cached.tonemapping == tonemapping
+            && cached.lut == lut_bindings.0.id()
+            && cached.lut_sampler == lut_bindings.1.id()
     });
     if !valid {
-        let lut_bindings = get_lut_bindings(
-            &gpu_images,
-            &tonemapping_luts,
-            &tonemapping,
-            &fallback_image,
-        );
-
         let bind_group = ctx.render_device().create_bind_group(
             None,
             &pipeline_cache.get_bind_group_layout(&tonemapping_pipeline.texture_bind_group),
@@ -95,7 +95,7 @@ pub fn tonemapping(
                 view_uniforms: view_uniforms_id,
                 source: source.id(),
                 lut: lut_bindings.0.id(),
-                tonemapping,
+                lut_sampler: lut_bindings.1.id(),
                 bind_group,
             },
         );

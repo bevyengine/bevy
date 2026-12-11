@@ -159,7 +159,7 @@ pub fn check_views_need_specialization(
             && let Some(tonemapping) = tonemapping
         {
             view_key |= Mesh2dPipelineKey::TONEMAP_IN_SHADER;
-            view_key |= tonemapping_pipeline_key(*tonemapping);
+            view_key |= tonemapping_pipeline_key(tonemapping);
             if let Some(DebandDither::Enabled) = dither {
                 view_key |= Mesh2dPipelineKey::DEBAND_DITHER;
             }
@@ -638,6 +638,7 @@ bitflags::bitflags! {
         const TONEMAP_METHOD_TONY_MC_MAPFACE    = 6 << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_BLENDER_FILMIC     = 7 << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_PBR_NEUTRAL        = 8 << Self::TONEMAP_METHOD_SHIFT_BITS;
+        const TONEMAP_METHOD_CUSTOM_LUT         = 9 << Self::TONEMAP_METHOD_SHIFT_BITS;
     }
 }
 
@@ -823,6 +824,9 @@ impl SpecializedMeshPipeline for Mesh2dPipeline {
                 Mesh2dPipelineKey::TONEMAP_METHOD_PBR_NEUTRAL => {
                     shader_defs.push("TONEMAP_METHOD_PBR_NEUTRAL".into());
                 }
+                Mesh2dPipelineKey::TONEMAP_METHOD_CUSTOM_LUT => {
+                    shader_defs.push("TONEMAP_METHOD_CUSTOM_LUT".into());
+                }
                 _ => {}
             }
             // Debanding is tied to tonemapping in the shader, cannot run without it.
@@ -978,8 +982,13 @@ pub fn prepare_mesh2d_view_bind_groups(
     };
 
     for (entity, tonemapping) in &views {
-        let lut_bindings =
-            get_lut_bindings(&images, &tonemapping_luts, tonemapping, &fallback_image);
+        let lut_bindings = get_lut_bindings(
+            &render_device,
+            &images,
+            &tonemapping_luts,
+            tonemapping,
+            &fallback_image,
+        );
         let view_bind_group = render_device.create_bind_group(
             "mesh2d_view_bind_group",
             &pipeline_cache.get_bind_group_layout(&mesh2d_pipeline.view_layout),

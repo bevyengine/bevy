@@ -160,6 +160,7 @@ Example | Description
 [Clustered Decals](../examples/3d/clustered_decals.rs) | Demonstrates clustered decals
 [Color grading](../examples/3d/color_grading.rs) | Demonstrates color grading
 [Contact Shadows](../examples/3d/contact_shadows.rs) | Showcases how contact shadows add shadow detail
+[Custom Tonemapping LUT](../examples/3d/custom_tonemapping_lut.rs) | Tonemaps a camera through a lookup table built in code
 [Decal](../examples/3d/decal.rs) | Decal rendering
 [Deferred Rendering](../examples/3d/deferred_rendering.rs) | Renders meshes with both forward and deferred pipelines
 [Depth of field](../examples/3d/depth_of_field.rs) | Demonstrates depth of field
