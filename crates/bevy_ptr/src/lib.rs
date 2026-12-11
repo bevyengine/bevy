@@ -838,9 +838,8 @@ impl<'a, A: IsAligned> Ptr<'a, A> {
     /// Transforms this [`Ptr`] into an [`PtrMut`]
     ///
     /// # Safety
-    /// * The data pointed to by this `Ptr` must be valid for writes.
-    /// * There must be no active references (mutable or otherwise) to the data underlying this `Ptr`.
-    /// * Another [`PtrMut`] for the same [`Ptr`] must not be created until the first is dropped.
+    /// * `self` must have correct provenance to allow reads and writes of the pointee type.
+    /// * Nothing else can read or mutate the pointee while the returned [`PtrMut`] is live.
     #[inline]
     pub unsafe fn assert_unique(self) -> PtrMut<'a, A> {
         PtrMut(self.0, PhantomData)
