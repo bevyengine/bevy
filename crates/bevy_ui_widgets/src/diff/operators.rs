@@ -217,7 +217,7 @@ fn apply_clamped_range<T>(mut list: Vec<T>, range: Range<usize>) -> Vec<T> {
 
 /// DiffRange defines a desired subrange of a list from its total length.
 pub trait DiffRange {
-    //TODO_ROSS: Explain that this returns the desired [start..end) index range for a list of length len.
+    /// Return the desired [start..end] index range for a list of length len.
     fn range(&self, len: usize) -> Range<usize>;
 }
 
@@ -280,9 +280,9 @@ where
 /// Pairs an item with a 0-based index and derefs to T.
 #[derive(Debug, Clone, PartialEq, Eq, Deref, DerefMut)]
 pub struct Indexed<T> {
-    //TODO_ROSS: Explain that this is the item's 0-based position at the point with_index ran.
+    /// 0-based index at the point with_index ran.
     pub index: usize,
-    //TODO_ROSS: Explain that this is the wrapped item (target of Deref/DerefMut).
+    /// Wrapped item.
     #[deref]
     pub item: T,
 }
@@ -316,9 +316,9 @@ where
 
 /// Lets a resource or component receive item count updates from a diff pipeline.
 pub trait DiffCount {
-    //TODO_ROSS: Explain that this returns the currently stored count (used to avoid redundant change detection).
+    /// Returns current count.
     fn count(&self) -> usize;
-    //TODO_ROSS: Explain that this updates the stored count when it differs from the pipeline length.
+    /// Update the stored count.
     fn set_count(&mut self, count: usize);
 }
 
