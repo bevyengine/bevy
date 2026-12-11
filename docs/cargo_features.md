@@ -212,6 +212,7 @@ This is the complete `bevy` cargo feature list, without "profiles" or "collectio
 |track_location|Enables source location tracking for change detection and spawning/despawning, which can assist with debugging|
 |type_label_buffers|Pre-populate buffer labels with buffer types for debugging.|
 |ui_picking|Provides an implementation for picking UI|
+|unified|Unified input providing support for all device types supported by `bevy_input`.|
 |vorbis|OGG/VORBIS audio format support (through `lewton`)|
 |wav|WAV audio format support (through `hound`)|
 |wayland|Wayland display server support|
