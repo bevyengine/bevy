@@ -258,6 +258,11 @@ use variadics_please::{all_tuples, all_tuples_enumerated};
 ///   by [`SystemParam::get_param`] with the provided [`system_meta`](SystemMeta).
 /// - None of the world accesses may conflict with any prior accesses registered
 ///   on `system_meta`.
+/// - If [`SystemParam::EXCLUSIVITY`] is [`SystemParamExclusivity::Always`],
+///   [`SystemParam::init_access`] must always register [`SystemAccess::Exclusive`] whenever it
+///   returns `Ok(())`.
+/// - If [`SystemParam::EXCLUSIVITY`] is [`SystemParamExclusivity::Never`],
+///   [`SystemParam::init_access`] must never register [`SystemAccess::Exclusive`].
 pub unsafe trait SystemParam: Sized {
     /// Used to store data which persists across invocations of a system.
     type State: Send + Sync + 'static;
@@ -267,6 +272,14 @@ pub unsafe trait SystemParam: Sized {
     ///
     /// You could think of [`SystemParam::Item<'w, 's>`] as being an *operation* that changes the lifetimes bound to `Self`.
     type Item<'world, 'state>: SystemParam<State = Self::State>;
+
+    /// Whether this [`SystemParam`] requires exclusive access to the [`World`],
+    /// if known at compile time.
+    ///
+    /// Specifying [`SystemParamExclusivity::Always`] or [`SystemParamExclusivity::Never`] allows
+    /// [`FunctionSystem`](super::FunctionSystem) to eliminate runtime exclusivity branches when
+    /// running systems.
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Dynamic;
 
     /// Creates a new instance of this param's [`State`](SystemParam::State).
     fn init_state(world: &mut World) -> Self::State;
@@ -420,6 +433,54 @@ pub unsafe trait ReadOnlySystemParam: SystemParam {}
 /// Shorthand way of accessing the associated type [`SystemParam::Item`] for a given [`SystemParam`].
 pub type SystemParamItem<'w, 's, P> = <P as SystemParam>::Item<'w, 's>;
 
+/// Static exclusivity classification of a [`SystemParam`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SystemParamExclusivity {
+    /// [`SystemParam::init_access`] always registers [`SystemAccess::Exclusive`] on success.
+    Always,
+    /// [`SystemParam::init_access`] never registers [`SystemAccess::Exclusive`].
+    Never,
+    /// Exclusivity cannot be determined statically (for example, [`DynSystemParam`],
+    /// variable-length collections that may be empty or contain exclusive parameters, or custom
+    /// implementations that leave the default) and is checked at runtime from [`SystemAccess`].
+    Dynamic,
+}
+
+impl SystemParamExclusivity {
+    /// Combines static exclusivity classifications for a fixed-size list of [`SystemParam`]s.
+    ///
+    /// - Returns [`Always`](Self::Always) if any parameter is [`Always`](Self::Always).
+    /// - Returns [`Never`](Self::Never) if all parameters are [`Never`](Self::Never).
+    /// - Returns [`Dynamic`](Self::Dynamic) otherwise.
+    pub const fn combine<const N: usize>(params: [Self; N]) -> Self {
+        let mut result = Self::Never;
+        let mut i = 0;
+        while i < N {
+            match params[i] {
+                Self::Always => return Self::Always,
+                Self::Never => {}
+                Self::Dynamic => result = Self::Dynamic,
+            }
+            i += 1;
+        }
+        result
+    }
+
+    /// Computes the static exclusivity classification for a variable-length collection of
+    /// [`SystemParam`]s (such as [`Vec`] or [`SmallVec`]).
+    ///
+    /// If the element type is [`Never`](Self::Never), the collection is guaranteed
+    /// non-exclusive regardless of its runtime length. Otherwise, an empty collection is
+    /// non-exclusive while a non-empty one may be exclusive, so exclusivity must be
+    /// determined at runtime ([`Dynamic`](Self::Dynamic)).
+    pub const fn for_collection(self) -> Self {
+        match self {
+            Self::Never => Self::Never,
+            Self::Always | Self::Dynamic => Self::Dynamic,
+        }
+    }
+}
+
 // SAFETY: QueryState is constrained to read-only fetches, so it only reads World.
 unsafe impl<'w, 's, D: ReadOnlyQueryData + 'static, F: QueryFilter + 'static> ReadOnlySystemParam
     for Query<'w, 's, D, F>
@@ -431,6 +492,7 @@ unsafe impl<'w, 's, D: ReadOnlyQueryData + 'static, F: QueryFilter + 'static> Re
 unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam for Query<'_, '_, D, F> {
     type State = QueryState<D, F>;
     type Item<'w, 's> = Query<'w, 's, D, F>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         // SAFETY: `SystemParam::init_access` calls `QueryState::init_access`,
@@ -498,6 +560,7 @@ unsafe impl<'a, 'b, D: IterQueryData + 'static, F: QueryFilter + 'static> System
 {
     type State = QueryState<D, F>;
     type Item<'w, 's> = Single<'w, 's, D, F>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         Query::init_state(world)
@@ -551,6 +614,7 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam
 {
     type State = QueryState<D, F>;
     type Item<'w, 's> = Populated<'w, 's, D, F>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         Query::init_state(world)
@@ -595,6 +659,7 @@ unsafe impl<'w, 's, D: ReadOnlyQueryData + 'static, F: QueryFilter + 'static> Re
 unsafe impl<F: QueryFilter + 'static> SystemParam for SkipIfAny<F> {
     type State = QueryState<(), F>;
     type Item<'w, 's> = SkipIfAny<F>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         Query::init_state(world)
@@ -768,6 +833,7 @@ macro_rules! impl_param_set {
         {
             type State = ($($param::State,)*);
             type Item<'w, 's> = ParamSet<'w, 's, ($($param,)*)>;
+            const EXCLUSIVITY: SystemParamExclusivity = <($($param,)*) as SystemParam>::EXCLUSIVITY;
 
             #[expect(
                 clippy::allow_attributes,
@@ -871,6 +937,7 @@ unsafe impl<'a, T: Resource> ReadOnlySystemParam for Res<'a, T> {}
 unsafe impl<'a, T: Resource> SystemParam for Res<'a, T> {
     type State = ComponentId;
     type Item<'w, 's> = Res<'w, T>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         world.components_registrator().register_component::<T>()
@@ -925,6 +992,7 @@ unsafe impl<'a, T: Resource> SystemParam for Res<'a, T> {
 unsafe impl<'a, T: Resource<Mutability = Mutable>> SystemParam for ResMut<'a, T> {
     type State = ComponentId;
     type Item<'w, 's> = ResMut<'w, T>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         world.components_registrator().register_component::<T>()
@@ -977,6 +1045,7 @@ unsafe impl<'w> ReadOnlySystemParam for &'w World {}
 unsafe impl SystemParam for &'_ World {
     type State = ();
     type Item<'w, 's> = &'w World;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
@@ -1009,6 +1078,7 @@ unsafe impl SystemParam for &'_ World {
 unsafe impl SystemParam for &'_ mut World {
     type State = ();
     type Item<'world, 'state> = &'world mut World;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Always;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
@@ -1046,6 +1116,7 @@ unsafe impl SystemParam for &'_ mut World {
 unsafe impl<'w> SystemParam for DeferredWorld<'w> {
     type State = ();
     type Item<'world, 'state> = DeferredWorld<'world>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
@@ -1239,6 +1310,7 @@ where
 unsafe impl<'a, T: FromWorld + Send + 'static> SystemParam for Local<'a, T> {
     type State = SyncCell<T>;
     type Item<'w, 's> = Local<'s, T>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         SyncCell::new(T::from_world(world))
@@ -1433,6 +1505,7 @@ unsafe impl<T: SystemBuffer> ReadOnlySystemParam for Deferred<'_, T> {}
 unsafe impl<T: SystemBuffer> SystemParam for Deferred<'_, T> {
     type State = SyncCell<T>;
     type Item<'w, 's> = Deferred<'s, T>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     #[track_caller]
     fn init_state(world: &mut World) -> Self::State {
@@ -1474,6 +1547,7 @@ pub struct NonSendMarker(PhantomData<*mut ()>);
 unsafe impl SystemParam for NonSendMarker {
     type State = ();
     type Item<'w, 's> = Self;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     #[inline]
     fn init_state(_world: &mut World) -> Self::State {}
@@ -1509,6 +1583,7 @@ unsafe impl<'w, T> ReadOnlySystemParam for NonSend<'w, T> {}
 unsafe impl<'a, T: 'static> SystemParam for NonSend<'a, T> {
     type State = ComponentId;
     type Item<'w, 's> = NonSend<'w, T>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         world.components_registrator().register_non_send::<T>()
@@ -1555,6 +1630,7 @@ unsafe impl<'a, T: 'static> SystemParam for NonSend<'a, T> {
 unsafe impl<'a, T: 'static> SystemParam for NonSendMut<'a, T> {
     type State = ComponentId;
     type Item<'w, 's> = NonSendMut<'w, T>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         world.components_registrator().register_non_send::<T>()
@@ -1603,6 +1679,7 @@ unsafe impl<'a> ReadOnlySystemParam for &'a Archetypes {}
 unsafe impl<'a> SystemParam for &'a Archetypes {
     type State = ();
     type Item<'w, 's> = &'w Archetypes;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
@@ -1635,6 +1712,7 @@ unsafe impl<'a> ReadOnlySystemParam for &'a ResourceEntities {}
 unsafe impl<'a> SystemParam for &'a ResourceEntities {
     type State = ();
     type Item<'w, 's> = &'w ResourceEntities;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
@@ -1667,6 +1745,7 @@ unsafe impl<'a> ReadOnlySystemParam for &'a Components {}
 unsafe impl<'a> SystemParam for &'a Components {
     type State = ();
     type Item<'w, 's> = &'w Components;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
@@ -1699,6 +1778,7 @@ unsafe impl<'a> ReadOnlySystemParam for &'a Entities {}
 unsafe impl<'a> SystemParam for &'a Entities {
     type State = ();
     type Item<'w, 's> = &'w Entities;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
@@ -1731,6 +1811,7 @@ unsafe impl<'a> ReadOnlySystemParam for &'a EntityAllocator {}
 unsafe impl<'a> SystemParam for &'a EntityAllocator {
     type State = ();
     type Item<'w, 's> = &'w EntityAllocator;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
@@ -1763,6 +1844,7 @@ unsafe impl<'a> ReadOnlySystemParam for &'a Bundles {}
 unsafe impl<'a> SystemParam for &'a Bundles {
     type State = ();
     type Item<'w, 's> = &'w Bundles;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
@@ -1824,6 +1906,7 @@ unsafe impl ReadOnlySystemParam for SystemChangeTick {}
 unsafe impl SystemParam for SystemChangeTick {
     type State = ();
     type Item<'w, 's> = SystemChangeTick;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
@@ -1854,6 +1937,8 @@ unsafe impl<T: SystemParam> SystemParam for Option<T> {
     type State = T::State;
 
     type Item<'world, 'state> = Option<T::Item<'world, 'state>>;
+
+    const EXCLUSIVITY: SystemParamExclusivity = T::EXCLUSIVITY;
 
     fn init_state(world: &mut World) -> Self::State {
         T::init_state(world)
@@ -1895,6 +1980,8 @@ unsafe impl<T: SystemParam> SystemParam for Result<T, SystemParamValidationError
     type State = T::State;
 
     type Item<'world, 'state> = Result<T::Item<'world, 'state>, SystemParamValidationError>;
+
+    const EXCLUSIVITY: SystemParamExclusivity = T::EXCLUSIVITY;
 
     fn init_state(world: &mut World) -> Self::State {
         T::init_state(world)
@@ -1990,6 +2077,8 @@ unsafe impl<T: SystemParam> SystemParam for If<T> {
 
     type Item<'world, 'state> = If<T::Item<'world, 'state>>;
 
+    const EXCLUSIVITY: SystemParamExclusivity = T::EXCLUSIVITY;
+
     fn init_state(world: &mut World) -> Self::State {
         T::init_state(world)
     }
@@ -2036,6 +2125,8 @@ unsafe impl<T: SystemParam> SystemParam for Vec<T> {
     type State = Vec<T::State>;
 
     type Item<'world, 'state> = Vec<T::Item<'world, 'state>>;
+
+    const EXCLUSIVITY: SystemParamExclusivity = T::EXCLUSIVITY.for_collection();
 
     fn init_state(_world: &mut World) -> Self::State {
         Vec::new()
@@ -2088,6 +2179,8 @@ unsafe impl<T: SystemParam> SystemParam for ParamSet<'_, '_, Vec<T>> {
     type State = Vec<T::State>;
 
     type Item<'world, 'state> = ParamSet<'world, 'state, Vec<T>>;
+
+    const EXCLUSIVITY: SystemParamExclusivity = T::EXCLUSIVITY.for_collection();
 
     fn init_state(_world: &mut World) -> Self::State {
         Vec::new()
@@ -2192,6 +2285,8 @@ unsafe impl<T: SystemParam, const N: usize> SystemParam for SmallVec<[T; N]> {
 
     type Item<'world, 'state> = SmallVec<[T::Item<'world, 'state>; N]>;
 
+    const EXCLUSIVITY: SystemParamExclusivity = T::EXCLUSIVITY.for_collection();
+
     fn init_state(_world: &mut World) -> Self::State {
         SmallVec::new()
     }
@@ -2260,6 +2355,8 @@ macro_rules! impl_system_param_tuple {
         unsafe impl<$($param: SystemParam),*> SystemParam for ($($param,)*) {
             type State = ($($param::State,)*);
             type Item<'w, 's> = ($($param::Item::<'w, 's>,)*);
+            const EXCLUSIVITY: SystemParamExclusivity =
+                SystemParamExclusivity::combine([$($param::EXCLUSIVITY,)*]);
 
             #[inline]
             #[track_caller]
@@ -2434,6 +2531,7 @@ unsafe impl<'w, 's, P: ReadOnlySystemParam + 'static> ReadOnlySystemParam
 unsafe impl<P: SystemParam + 'static> SystemParam for StaticSystemParam<'_, '_, P> {
     type State = P::State;
     type Item<'world, 'state> = StaticSystemParam<'world, 'state, P>;
+    const EXCLUSIVITY: SystemParamExclusivity = P::EXCLUSIVITY;
 
     fn init_state(world: &mut World) -> Self::State {
         P::init_state(world)
@@ -2471,6 +2569,7 @@ unsafe impl<P: SystemParam + 'static> SystemParam for StaticSystemParam<'_, '_, 
 unsafe impl<T: ?Sized> SystemParam for PhantomData<T> {
     type State = ();
     type Item<'world, 'state> = Self;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
@@ -2502,6 +2601,7 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam
 {
     type State = QueryState<D, F>;
     type Item<'world, 'state> = &'state mut QueryState<D, F>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         QueryState::new(world)
@@ -2535,6 +2635,7 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> ReadOnlySystemPara
 unsafe impl<P: SystemParam + 'static> SystemParam for &'_ mut SystemState<P> {
     type State = SystemState<P>;
     type Item<'world, 'state> = &'state mut SystemState<P>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         SystemState::new(world)
@@ -2816,6 +2917,9 @@ unsafe impl SystemParam for DynSystemParam<'_, '_> {
     type State = DynSystemParamState;
 
     type Item<'world, 'state> = DynSystemParam<'world, 'state>;
+
+    // The inner parameter type is chosen at runtime, so exclusivity cannot be determined statically.
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Dynamic;
 
     fn init_state(_world: &mut World) -> Self::State {
         DynSystemParamState::new::<()>(())
@@ -3553,5 +3657,245 @@ mod tests {
         system.initialize(&mut world);
 
         assert!(!system.is_send());
+    }
+
+    #[test]
+    fn system_param_static_exclusivity() {
+        use crate::{
+            lifecycle::RemovedComponentMessages,
+            message::{Message, MessageReader, MessageWriter, PopulatedMessageReader},
+            system::SystemName,
+            world::WorldId,
+        };
+
+        #[derive(Resource)]
+        struct TestRes;
+
+        #[derive(Message)]
+        struct TestMsg;
+
+        struct DefaultCustomParam;
+
+        // SAFETY: No world data is accessed.
+        unsafe impl SystemParam for DefaultCustomParam {
+            type State = ();
+            type Item<'world, 'state> = Self;
+
+            fn init_state(_world: &mut World) -> Self::State {}
+
+            fn init_access(
+                _state: &Self::State,
+                _system_meta: &mut SystemMeta,
+                _system_access: &mut SystemAccess,
+            ) -> Result<(), SystemParamAccessConflict> {
+                Ok(())
+            }
+
+            unsafe fn get_param<'world, 'state>(
+                _state: &'state mut Self::State,
+                _system_meta: &SystemMeta,
+                _world: UnsafeWorldCell<'world>,
+                _change_tick: Tick,
+            ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError> {
+                Ok(Self)
+            }
+        }
+
+        #[derive(SystemParam)]
+        struct DerivedUnit;
+
+        #[derive(SystemParam)]
+        struct DerivedRegular<'w, 's> {
+            _query: Query<'w, 's, ()>,
+            _local: Local<'s, usize>,
+        }
+
+        #[derive(SystemParam)]
+        struct DerivedExclusive<'w, 's> {
+            _world: &'w mut World,
+            _local: Local<'s, usize>,
+        }
+
+        #[derive(SystemParam)]
+        struct DerivedDynamic<'w, 's> {
+            _dyn_param: DynSystemParam<'w, 's>,
+            _local: Local<'s, usize>,
+        }
+
+        #[derive(SystemParam)]
+        struct DerivedLongExclusiveInner<'w, 's> {
+            _world: &'w mut World,
+            _l0: Local<'s, usize>,
+            _l1: Local<'s, usize>,
+            _l2: Local<'s, usize>,
+            _l3: Local<'s, usize>,
+            _l4: Local<'s, usize>,
+            _l5: Local<'s, usize>,
+            _l6: Local<'s, usize>,
+            _l7: Local<'s, usize>,
+            _l8: Local<'s, usize>,
+            _l9: Local<'s, usize>,
+            _l10: Local<'s, usize>,
+            _l11: Local<'s, usize>,
+            _l12: Local<'s, usize>,
+            _l13: Local<'s, usize>,
+            _l14: Local<'s, usize>,
+            _l15: Local<'s, usize>,
+        }
+
+        #[derive(SystemParam)]
+        struct DerivedLongExclusiveOuter<'w, 's> {
+            _l0: Local<'s, usize>,
+            _l1: Local<'s, usize>,
+            _l2: Local<'s, usize>,
+            _l3: Local<'s, usize>,
+            _l4: Local<'s, usize>,
+            _l5: Local<'s, usize>,
+            _l6: Local<'s, usize>,
+            _l7: Local<'s, usize>,
+            _l8: Local<'s, usize>,
+            _l9: Local<'s, usize>,
+            _l10: Local<'s, usize>,
+            _l11: Local<'s, usize>,
+            _l12: Local<'s, usize>,
+            _l13: Local<'s, usize>,
+            _l14: Local<'s, usize>,
+            _l15: Local<'s, usize>,
+            _world: &'w mut World,
+        }
+
+        const fn assert_exclusivity<P: SystemParam>(expected: SystemParamExclusivity) {
+            let is_eq = matches!(
+                (P::EXCLUSIVITY, expected),
+                (
+                    SystemParamExclusivity::Always,
+                    SystemParamExclusivity::Always
+                ) | (SystemParamExclusivity::Never, SystemParamExclusivity::Never)
+                    | (
+                        SystemParamExclusivity::Dynamic,
+                        SystemParamExclusivity::Dynamic
+                    )
+            );
+            assert!(is_eq, "unexpected SystemParam::EXCLUSIVITY");
+        }
+
+        const {
+            use SystemParamExclusivity::{Always, Dynamic, Never};
+
+            // Standard non-exclusive params
+            assert_exclusivity::<()>(Never);
+            assert_exclusivity::<Query<'static, 'static, ()>>(Never);
+            assert_exclusivity::<Single<'static, 'static, ()>>(Never);
+            assert_exclusivity::<Populated<'static, 'static, ()>>(Never);
+            assert_exclusivity::<SkipIfAny<()>>(Never);
+            assert_exclusivity::<Res<'static, TestRes>>(Never);
+            assert_exclusivity::<ResMut<'static, TestRes>>(Never);
+            assert_exclusivity::<&'static World>(Never);
+            assert_exclusivity::<DeferredWorld<'static>>(Never);
+            assert_exclusivity::<Local<'static, usize>>(Never);
+            assert_exclusivity::<Commands<'static, 'static>>(Never);
+            assert_exclusivity::<NonSendMarker>(Never);
+            assert_exclusivity::<NonSend<'static, usize>>(Never);
+            assert_exclusivity::<NonSendMut<'static, usize>>(Never);
+            assert_exclusivity::<&'static Archetypes>(Never);
+            assert_exclusivity::<&'static ResourceEntities>(Never);
+            assert_exclusivity::<&'static Components>(Never);
+            assert_exclusivity::<&'static Entities>(Never);
+            assert_exclusivity::<&'static EntityAllocator>(Never);
+            assert_exclusivity::<&'static Bundles>(Never);
+            assert_exclusivity::<SystemChangeTick>(Never);
+            assert_exclusivity::<PhantomData<()>>(Never);
+            assert_exclusivity::<&'static mut QueryState<()>>(Never);
+            assert_exclusivity::<&'static mut SystemState<&'static mut World>>(Never);
+            assert_exclusivity::<WorldId>(Never);
+            assert_exclusivity::<SystemName>(Never);
+            assert_exclusivity::<&'static RemovedComponentMessages>(Never);
+            assert_exclusivity::<MessageReader<'static, 'static, TestMsg>>(Never);
+            assert_exclusivity::<MessageWriter<'static, TestMsg>>(Never);
+            assert_exclusivity::<PopulatedMessageReader<'static, 'static, TestMsg>>(Never);
+
+            // Exclusive param
+            assert_exclusivity::<&'static mut World>(Always);
+
+            // Dynamic and default custom params
+            assert_exclusivity::<DynSystemParam<'static, 'static>>(Dynamic);
+            assert_exclusivity::<DefaultCustomParam>(Dynamic);
+
+            // Wrappers
+            assert_exclusivity::<Option<Res<'static, TestRes>>>(Never);
+            assert_exclusivity::<Option<&'static mut World>>(Always);
+            assert_exclusivity::<Option<DynSystemParam<'static, 'static>>>(Dynamic);
+            assert_exclusivity::<Result<Res<'static, TestRes>, SystemParamValidationError>>(Never);
+            assert_exclusivity::<Result<&'static mut World, SystemParamValidationError>>(Always);
+            assert_exclusivity::<If<Res<'static, TestRes>>>(Never);
+            assert_exclusivity::<If<&'static mut World>>(Always);
+            assert_exclusivity::<StaticSystemParam<'static, 'static, Res<'static, TestRes>>>(Never);
+            assert_exclusivity::<StaticSystemParam<'static, 'static, &'static mut World>>(Always);
+
+            // Collections: non-exclusive element stays statically non-exclusive,
+            // while exclusive/dynamic element must check at runtime (empty vec is non-exclusive).
+            assert_exclusivity::<Vec<Query<'static, 'static, ()>>>(Never);
+            assert_exclusivity::<Vec<&'static mut World>>(Dynamic);
+            assert_exclusivity::<Vec<DynSystemParam<'static, 'static>>>(Dynamic);
+            assert_exclusivity::<SmallVec<[Query<'static, 'static, ()>; 4]>>(Never);
+            assert_exclusivity::<SmallVec<[&'static mut World; 4]>>(Dynamic);
+            assert_exclusivity::<ParamSet<'static, 'static, Vec<Query<'static, 'static, ()>>>>(
+                Never,
+            );
+            assert_exclusivity::<ParamSet<'static, 'static, Vec<&'static mut World>>>(Dynamic);
+
+            // Tuples and ParamSets (three-valued Kleene OR)
+            assert_exclusivity::<(
+                Query<'static, 'static, ()>,
+                Res<'static, TestRes>,
+                Local<'static, usize>,
+            )>(Never);
+            assert_exclusivity::<(&'static mut World, Local<'static, usize>)>(Always);
+            assert_exclusivity::<(Local<'static, usize>, &'static mut World)>(Always);
+            assert_exclusivity::<(&'static mut World, DynSystemParam<'static, 'static>)>(Always);
+            assert_exclusivity::<(DynSystemParam<'static, 'static>, &'static mut World)>(Always);
+            assert_exclusivity::<(
+                Query<'static, 'static, ()>,
+                DynSystemParam<'static, 'static>,
+            )>(Dynamic);
+            assert_exclusivity::<
+                ParamSet<'static, 'static, (Query<'static, 'static, ()>, Res<'static, TestRes>)>,
+            >(Never);
+            assert_exclusivity::<
+                ParamSet<
+                    'static,
+                    'static,
+                    (&'static mut World, &'static mut World, &'static Entities),
+                >,
+            >(Always);
+            assert_exclusivity::<
+                ParamSet<
+                    'static,
+                    'static,
+                    (
+                        Query<'static, 'static, ()>,
+                        DynSystemParam<'static, 'static>,
+                    ),
+                >,
+            >(Dynamic);
+
+            // Derived SystemParams
+            assert_exclusivity::<DerivedUnit>(Never);
+            assert_exclusivity::<DerivedRegular<'static, 'static>>(Never);
+            assert_exclusivity::<DerivedExclusive<'static, 'static>>(Always);
+            assert_exclusivity::<DerivedDynamic<'static, 'static>>(Dynamic);
+            assert_exclusivity::<DerivedLongExclusiveInner<'static, 'static>>(Always);
+            assert_exclusivity::<DerivedLongExclusiveOuter<'static, 'static>>(Always);
+        }
+
+        fn long_exclusive_inner(_: DerivedLongExclusiveInner) {}
+        fn long_exclusive_outer(_: DerivedLongExclusiveOuter) {}
+        let mut world = World::new();
+        assert!(IntoSystem::into_system(long_exclusive_inner)
+            .initialize(&mut world)
+            .is_exclusive());
+        assert!(IntoSystem::into_system(long_exclusive_outer)
+            .initialize(&mut world)
+            .is_exclusive());
     }
 }
