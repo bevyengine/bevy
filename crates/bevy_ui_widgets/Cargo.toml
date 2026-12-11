@@ -45,6 +45,7 @@ ron = "0.12"
 bevy_asset = { path = "../bevy_asset", version = "0.20.0-dev" }
 bevy_image = { path = "../bevy_image", version = "0.20.0-dev" }
 bevy_mesh = { path = "../bevy_mesh", version = "0.20.0-dev" }
+bevy_transform = { path = "../bevy_transform", version = "0.20.0-dev" }
 
 [features]
 default = []
