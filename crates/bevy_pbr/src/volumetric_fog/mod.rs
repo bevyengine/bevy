@@ -50,6 +50,7 @@ use render::{volumetric_fog, VolumetricFogPipeline, VolumetricFogUniformBuffer};
 use crate::{volumetric_fog::render::init_volumetric_fog_pipeline, MeshPipelineSystems};
 
 pub mod render;
+pub(crate) mod surface_shadows;
 
 /// A plugin that implements volumetric fog.
 pub struct VolumetricFogPlugin;
@@ -81,16 +82,25 @@ impl Plugin for VolumetricFogPlugin {
             })
             .init_gpu_resource::<SpecializedRenderPipelines<VolumetricFogPipeline>>()
             .init_gpu_resource::<VolumetricFogUniformBuffer>()
+            .init_gpu_resource::<surface_shadows::FogVolumeShadows>()
             .add_systems(
                 RenderStartup,
                 init_volumetric_fog_pipeline.after(MeshPipelineSystems),
             )
-            .add_systems(ExtractSchedule, render::extract_volumetric_fog)
+            .add_systems(
+                ExtractSchedule,
+                (
+                    render::extract_volumetric_fog,
+                    surface_shadows::extract_fog_volume_shadows,
+                ),
+            )
             .add_systems(
                 Render,
                 (
                     render::prepare_volumetric_fog_pipelines.in_set(RenderSystems::Prepare),
                     render::prepare_volumetric_fog_uniforms.in_set(RenderSystems::Prepare),
+                    surface_shadows::prepare_fog_volume_shadows
+                        .in_set(RenderSystems::PrepareResources),
                     render::prepare_view_depth_textures_for_volumetric_fog
                         .in_set(RenderSystems::Prepare)
                         .before(prepare_core_3d_depth_textures),

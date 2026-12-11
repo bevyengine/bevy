@@ -1,4 +1,5 @@
 use crate::contact_shadows::ContactShadows;
+use crate::volumetric_fog::surface_shadows::{FogVolumeShadows, MAX_FOG_VOLUME_SHADOWS};
 use crate::{resources::prepare_atmosphere_buffers, skin::skin_uniforms_from_world};
 use alloc::sync::Arc;
 use bevy_asset::uuid::Uuid;
@@ -30,6 +31,7 @@ use bevy_light::{
     EnvironmentMapLight, IrradianceVolume, NotShadowCaster, NotShadowReceiver,
     ShadowFilteringMethod, TransmittedShadowReceiver,
 };
+use bevy_log::warn_once;
 use bevy_math::{Affine3, Affine3Ext, Rect, UVec2, Vec3, Vec4};
 use bevy_mesh::{
     skinning::SkinnedMesh, BaseMeshPipelineKey, Mesh, Mesh3d, MeshAttributeCompressionFlags,
@@ -163,6 +165,10 @@ impl Plugin for MeshRenderPlugin {
                         MAX_CASCADES_PER_LIGHT as u32,
                     ),
                     ShaderDefVal::UInt("MAX_RECT_LIGHTS".into(), MAX_RECT_LIGHTS as u32,),
+                    ShaderDefVal::UInt(
+                        "MAX_FOG_VOLUME_SHADOWS".into(),
+                        MAX_FOG_VOLUME_SHADOWS as u32,
+                    ),
                 ],
             });
         load_shader_library!(app, "mesh_view_bindings.wesl");
@@ -393,8 +399,11 @@ pub fn check_views_need_specialization(
         ),
     )>,
     mut seen_views: Local<HashSet<RetainedViewEntity>>,
+    fog_volume_shadows: Option<Res<FogVolumeShadows>>,
+    view_layouts: Res<MeshPipelineViewLayouts>,
 ) {
     seen_views.clear();
+    let has_fog_volume_shadows = fog_volume_shadows.is_some_and(|shadows| shadows.enabled());
 
     for (
         view,
@@ -503,6 +512,18 @@ pub fn check_views_need_specialization(
         if let Some(transmission) = transmission {
             view_key |= MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE;
             view_key |= transmission.quality.pipeline_key();
+        }
+        // Last, once the key holds every other binding of the view layout.
+        if has_fog_volume_shadows {
+            if view_layouts.fog_volume_shadows_fit(MeshPipelineViewLayoutKey::from(view_key)) {
+                view_key |= MeshPipelineKey::FOG_VOLUME_SHADOWS;
+            } else {
+                warn_once!(
+                    "`FogVolume::surface_shadows` is off for a view: the fragment stage of \
+                    mesh pipelines has no storage buffer left for it within the device's \
+                    `max_storage_buffers_per_shader_stage`."
+                );
+            }
         }
         if !view_key_cache
             .get_mut(&view.retained_view_entity)
@@ -3133,7 +3154,8 @@ bitflags::bitflags! {
         const INVERT_CULLING                    = 1 << 22;
         const PREPASS_READS_MATERIAL            = 1 << 23;
         const CONTACT_SHADOWS                   = 1 << 24;
-        const LAST_FLAG                         = Self::CONTACT_SHADOWS.bits();
+        const FOG_VOLUME_SHADOWS                = 1 << 25;
+        const LAST_FLAG                         = Self::FOG_VOLUME_SHADOWS.bits();
 
         const ALL_PREPASS_BITS                  = Self::DEPTH_PREPASS.bits()
                                                 | Self::NORMAL_PREPASS.bits()
@@ -3733,6 +3755,10 @@ impl SpecializedMeshPipeline for MeshPipeline {
 
         if key.contains(MeshPipelineKey::ATMOSPHERE) {
             shader_defs.push("ATMOSPHERE".into());
+        }
+
+        if key.contains(MeshPipelineKey::FOG_VOLUME_SHADOWS) {
+            shader_defs.push("FOG_VOLUME_SHADOWS".into());
         }
 
         if self.binding_arrays_are_usable {

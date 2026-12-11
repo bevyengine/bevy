@@ -245,3 +245,22 @@ struct ClusteredDecal {
 struct ClusteredDecals {
     decals: array<ClusteredDecal>,
 }
+
+struct FogVolumeShadow {
+    local_from_world: mat4x4<f32>,
+    // The volume's bounds in world space.
+    world_min: vec3<f32>,
+    extinction: f32,
+    world_max: vec3<f32>,
+}
+
+struct FogVolumeShadows {
+    // The bounds of all the volumes in world space.
+    bounds_min: vec3<f32>,
+    volume_count: u32,
+    bounds_max: vec3<f32>,
+    volumes: array<FogVolumeShadow, u32(constants::MAX_FOG_VOLUME_SHADOWS)>,
+    // For each clustered light, `ceil(volume_count / 32)` words: bit `i` is set
+    // when the light can reach volume `i`.
+    light_masks: array<u32>,
+}
