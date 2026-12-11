@@ -102,7 +102,14 @@ pub fn init_atmosphere_probe_layout(mut commands: Commands) {
 }
 
 pub(super) fn prepare_atmosphere_probe_bind_groups(
-    probes: Query<(Entity, &AtmosphereProbeTextures), With<AtmosphereEnvironmentMap>>,
+    probes: Query<
+        (
+            Entity,
+            &AtmosphereProbeTextures,
+            Has<AtmosphereProbeBindGroups>,
+        ),
+        With<AtmosphereEnvironmentMap>,
+    >,
     render_device: Res<RenderDevice>,
     layouts: Res<AtmosphereProbeLayouts>,
     atmosphere_sampler: Res<LinearSampler>,
@@ -114,17 +121,45 @@ pub(super) fn prepare_atmosphere_probe_bind_groups(
     pipeline_cache: Res<PipelineCache>,
     mut commands: Commands,
 ) {
-    for (entity, textures) in &probes {
+    if probes.is_empty() {
+        return;
+    }
+
+    let (
+        Some(atmosphere_binding),
+        Some(settings_binding),
+        Some(transforms_binding),
+        Some(view_binding),
+        Some(lights_binding),
+    ) = (
+        atmosphere_uniforms.binding(),
+        settings_uniforms.binding(),
+        atmosphere_transforms.uniforms().binding(),
+        view_uniforms.uniforms.binding(),
+        lights_uniforms.view_gpu_lights.binding(),
+    )
+    else {
+        for (entity, _, has_bind_groups) in &probes {
+            if has_bind_groups {
+                commands
+                    .entity(entity)
+                    .remove::<AtmosphereProbeBindGroups>();
+            }
+        }
+        return;
+    };
+
+    for (entity, textures, _) in &probes {
         let environment = render_device.create_bind_group(
             "environment_bind_group",
             &pipeline_cache.get_bind_group_layout(&layouts.environment),
             &BindGroupEntries::with_indices((
                 // uniforms
-                (0, atmosphere_uniforms.binding().unwrap()),
-                (1, settings_uniforms.binding().unwrap()),
-                (2, atmosphere_transforms.uniforms().binding().unwrap()),
-                (3, view_uniforms.uniforms.binding().unwrap()),
-                (4, lights_uniforms.view_gpu_lights.binding().unwrap()),
+                (0, atmosphere_binding.clone()),
+                (1, settings_binding.clone()),
+                (2, transforms_binding.clone()),
+                (3, view_binding.clone()),
+                (4, lights_binding.clone()),
                 // atmosphere luts and sampler
                 (8, &textures.transmittance_lut.default_view),
                 (9, &textures.multiscattering_lut.default_view),
