@@ -20,11 +20,11 @@ thiserror = { version = "2", default-features = false }
 serde = { version = "1", default-features = false, features = [
   "derive",
 ], optional = true }
-approx = { version = "0.5", default-features = false, optional = true }
+approx = { version = "0.7", default-features = false, optional = true }
 variadics_please = "2.0"
 
 [dev-dependencies]
-approx = "0.5"
+approx = "0.7"
 # Enable the approx feature when testing.
 bevy_math = { path = "../bevy_math", version = "0.20.0-dev", default-features = false, features = [
   "approx",

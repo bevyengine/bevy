@@ -36,7 +36,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 wgpu-types = { version = "30", default-features = false }
 
 [dev-dependencies]
-approx = "0.5.1"
+approx = "0.7.0"
 
 [lints]
 workspace = true

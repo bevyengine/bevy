@@ -25,7 +25,7 @@ serde = { version = "1", default-features = false, features = [
   "derive",
 ], optional = true }
 libm = { version = "0.2", optional = true }
-approx = { version = "0.5", default-features = false, optional = true }
+approx = { version = "0.7", default-features = false, optional = true }
 rand = { version = "0.10", default-features = false, optional = true }
 bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev", default-features = false, features = [
   "glam",
@@ -33,7 +33,7 @@ bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev", default-featu
 variadics_please = "2.0"
 
 [dev-dependencies]
-approx = "0.5"
+approx = "0.7"
 # Supply rngs for examples and tests
 rand = "0.10"
 # Enable the approx feature when testing.
