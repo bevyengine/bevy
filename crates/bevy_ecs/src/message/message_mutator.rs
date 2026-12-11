@@ -1,3 +1,4 @@
+use super::messages::write_batch_if_nonempty;
 #[cfg(feature = "multi_threaded")]
 use crate::message::MessageMutParIter;
 use crate::{
@@ -178,7 +179,7 @@ impl<'w, 's, M: Message> MessageMutator<'w, 's, M> {
     /// See [`Messages`] for details.
     #[track_caller]
     pub fn write_batch(&mut self, messages: impl IntoIterator<Item = M>) -> WriteBatchIds<M> {
-        self.messages.write_batch(messages)
+        write_batch_if_nonempty(&mut self.messages, messages)
     }
 
     /// Writes the default value of the message. Useful when the message is an empty struct.
