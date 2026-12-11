@@ -1,6 +1,6 @@
 //! Provides shadow cascade configuration and construction helpers.
 
-use bevy_camera::{Camera, Projection};
+use bevy_camera::{visibility::RenderLayers, Camera, Projection};
 use bevy_ecs::{entity::EntityHashMap, prelude::*};
 use bevy_math::{ops, Mat4, Vec3A, Vec4};
 use bevy_reflect::prelude::*;
@@ -195,29 +195,37 @@ pub struct Cascade {
 /// Sets up [`Cascades`] for all shadow mapped [`DirectionalLight`]s.
 pub fn build_directional_light_cascades(
     directional_light_shadow_map: Res<DirectionalLightShadowMap>,
-    views: Query<(Entity, &GlobalTransform, &Projection, &Camera)>,
+    views: Query<(
+        Entity,
+        &GlobalTransform,
+        &Projection,
+        &Camera,
+        Option<&RenderLayers>,
+    )>,
     mut lights: Query<(
         &GlobalTransform,
         &DirectionalLight,
         &CascadeShadowConfig,
         &mut Cascades,
+        Option<&RenderLayers>,
     )>,
 ) {
     let views = views
         .iter()
-        .filter_map(|(entity, transform, projection, camera)| {
+        .filter_map(|(entity, transform, projection, camera, layers)| {
             if camera.is_active {
-                Some((entity, projection, transform.to_matrix()))
+                Some((entity, projection, transform.to_matrix(), layers))
             } else {
                 None
             }
         })
         .collect::<Vec<_>>();
 
-    for (transform, directional_light, cascades_config, mut cascades) in &mut lights {
+    for (transform, directional_light, cascades_config, mut cascades, light_layers) in &mut lights {
         if !directional_light.shadow_maps_enabled {
             continue;
         }
+        let light_layers = light_layers.unwrap_or_default();
         cascades.cascades.clear();
 
         // It is very important to the numerical and thus visual stability of shadows that
@@ -230,7 +238,11 @@ pub fn build_directional_light_cascades(
         // The transpose is the inverse for orthogonal matrices.
         let light_from_world = world_from_light.transpose();
 
-        for (view_entity, projection, world_from_view) in views.iter().copied() {
+        for (view_entity, projection, world_from_view, view_layers) in views.iter().copied() {
+            if !light_layers.intersects(view_layers.unwrap_or_default()) {
+                continue;
+            }
+
             let light_view_from_camera = light_from_world * world_from_view;
             let overlap_factor = 1.0 - cascades_config.overlap_proportion;
             let far_bounds = cascades_config.bounds.iter();
@@ -332,5 +344,55 @@ fn calculate_cascade(
         clip_from_cascade,
         clip_from_world,
         texel_size: cascade_texel_size,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_app::{App, Update};
+    use bevy_camera::{Camera, PerspectiveProjection, Projection};
+
+    #[test]
+    fn cascades_only_include_matching_render_layers() {
+        let mut app = App::new();
+        app.insert_resource(DirectionalLightShadowMap::default());
+        app.add_systems(Update, build_directional_light_cascades);
+
+        let camera_layer_1 = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::default(),
+                Projection::Perspective(PerspectiveProjection::default()),
+                Camera::default(),
+                RenderLayers::layer(1),
+            ))
+            .id();
+        let camera_layer_2 = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::default(),
+                Projection::Perspective(PerspectiveProjection::default()),
+                Camera::default(),
+                RenderLayers::layer(2),
+            ))
+            .id();
+
+        let light = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::default(),
+                DirectionalLight { shadow_maps_enabled: true, ..Default::default() },
+                CascadeShadowConfigBuilder::default().build(),
+                Cascades::default(),
+                RenderLayers::layer(1),
+            ))
+            .id();
+
+        app.update();
+
+        let cascades = app.world().get::<Cascades>(light).unwrap();
+        assert!(cascades.cascades.contains_key(&camera_layer_1));
+        assert!(!cascades.cascades.contains_key(&camera_layer_2));
     }
 }
