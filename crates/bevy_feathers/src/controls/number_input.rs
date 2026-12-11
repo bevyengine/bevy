@@ -630,6 +630,9 @@ fn number_input_on_insert_value(
         {
             editable_text.queue_edit(TextEdit::SelectAll);
             editable_text.queue_edit(TextEdit::Insert(new_digits.into()));
+            if !editing {
+                editable_text.queue_edit(TextEdit::TextStart(false));
+            }
         }
 
         update_slider_pos(&clamped_value, soft_limit, &mut gradient);
@@ -738,14 +741,14 @@ fn number_input_init(
         && let Ok((input_value, limit, is_disabled, theme_context, units)) =
             q_number_input.get(root_id)
     {
-        let new_digits = format_value(
-            units_registry.resolve(units),
-            *input_value,
-            drag_state.mode == EditMode::Editing,
-        );
+        let editing = drag_state.mode == EditMode::Editing;
+        let new_digits = format_value(units_registry.resolve(units), *input_value, editing);
         if editable_text.value() != new_digits {
             editable_text.queue_edit(TextEdit::SelectAll);
             editable_text.queue_edit(TextEdit::Insert(new_digits.into()));
+            if !editing {
+                editable_text.queue_edit(TextEdit::TextStart(false));
+            }
         }
 
         update_slider_pos(input_value, limit, &mut gradient);
@@ -1929,21 +1932,42 @@ pub trait UnitsFormat: Send + Sync {
 /// back to 0.0099999998°; this formats it as 0.01.
 ///
 /// The number is rounded to the significant digits that the stored format can reliably hold
-/// (6 for `f32`, 15 for the others), then printed in the shortest form.
+/// (6 for `f32`, 15 for the others), then printed in the shortest form, with an exponent when
+/// the magnitude is outside `1e-6..1e15`.
 pub fn format_display_value(display: f64, fmt: NumericFormat) -> String {
-    match fmt {
-        NumericFormat::F32 => format!("{:.5e}", display)
-            .parse::<f32>()
-            .unwrap_or(display as f32)
-            .to_string(),
-        _ => format!("{:.14e}", display)
-            .parse::<f64>()
-            .unwrap_or(display)
-            .to_string(),
+    format_number(match fmt {
+        NumericFormat::F32 => NumericValue::F32(
+            format!("{:.5e}", display)
+                .parse::<f32>()
+                .unwrap_or(display as f32),
+        ),
+        _ => NumericValue::F64(
+            format!("{:.14e}", display)
+                .parse::<f64>()
+                .unwrap_or(display),
+        ),
+    })
+}
+
+/// Formats `value` in its shortest form. Floats whose magnitude is outside `1e-6..1e15` use
+/// exponent notation, such as `3.4028235e38`, so that they stay short enough to read. Negative
+/// zero is shown as `0`.
+pub fn format_number(value: NumericValue) -> String {
+    let magnitude = value.as_f64().abs();
+    if magnitude == 0.0 {
+        return "0".to_string();
+    }
+    if (1e-6..1e15).contains(&magnitude) {
+        return value.to_string();
+    }
+    match value {
+        NumericValue::F32(value) => format!("{value:e}"),
+        NumericValue::F64(value) => format!("{value:e}"),
+        _ => value.to_string(),
     }
 }
 
-/// Replace the field text with the non-editing form of `value`.
+/// Replace the field text with the non-editing form of `value`, scrolled to its start.
 ///
 /// Edit mode shows a typeable stand-in (for example `20d` instead of `20°`).
 /// Exiting edit mode has to put the display form back even when the number
@@ -1958,6 +1982,7 @@ fn write_display_text(
         editable_text.queue_edit(TextEdit::SelectAll);
         editable_text.queue_edit(TextEdit::Insert(display.into()));
     }
+    editable_text.queue_edit(TextEdit::TextStart(false));
 }
 
 /// Converts a value to display units and formats it.
@@ -2000,7 +2025,7 @@ impl UnitsFormat for Dimensionless {
 
     fn format(&self, display: f64, fmt: NumericFormat, _editing: bool) -> String {
         // No conversion, so the value is exact; format it at its native precision.
-        NumericValue::from_f64(display, fmt).to_string()
+        format_number(NumericValue::from_f64(display, fmt))
     }
 
     fn parse(&self, text: &str) -> Result<f64, String> {
@@ -2095,7 +2120,7 @@ impl<S: StandardUnitKind> UnitsFormat for S {
             && shown_unit.scale == display_unit.scale
         {
             // No conversion, so the value is exact.
-            NumericValue::from_f64(shown, fmt).to_string()
+            format_number(NumericValue::from_f64(shown, fmt))
         } else {
             format_display_value(shown, fmt)
         };
@@ -3137,6 +3162,44 @@ mod tests {
         let value = NumericValue::F32(12.345678);
         assert_eq!(format_value(&Dimensionless, value, false), "12.345678");
         assert_eq!(format_value(&LengthMeters, value, false), "12.345678m");
+    }
+
+    #[test]
+    fn very_large_and_small_floats_format_with_an_exponent() {
+        let cases = [
+            (NumericValue::F32(f32::MAX), "3.4028235e38"),
+            (NumericValue::F32(-1e25), "-1e25"),
+            (NumericValue::F32(1.5e-7), "1.5e-7"),
+            (NumericValue::F64(1e300), "1e300"),
+            (NumericValue::F32(123456.78), "123456.78"),
+            (NumericValue::F32(0.000_25), "0.00025"),
+            (NumericValue::F32(0.0), "0"),
+            (NumericValue::I64(i64::MIN), "-9223372036854775808"),
+        ];
+        for (value, text) in cases {
+            assert_eq!(format_value(&Dimensionless, value, false), text);
+        }
+        assert_eq!(
+            format_value(&LengthMeters, NumericValue::F32(2e20), false),
+            "2e20m"
+        );
+        assert_eq!(Dimensionless.parse("3.4028235e38"), Ok(3.4028235e38));
+        assert_eq!(LengthMeters.parse("2e20m"), Ok(2e20));
+    }
+
+    #[test]
+    fn negative_zero_formats_as_zero() {
+        assert_eq!(format_number(NumericValue::F32(-0.0)), "0");
+        assert_eq!(format_number(NumericValue::F64(-0.0)), "0");
+        assert_eq!(format_display_value(-0.0, NumericFormat::F32), "0");
+        assert_eq!(
+            format_value(&LengthMeters, NumericValue::F32(-0.0), false),
+            "0m"
+        );
+        assert_eq!(
+            format_value(&AngleDegrees, NumericValue::F32(-0.0), true),
+            "0d"
+        );
     }
 
     #[test]

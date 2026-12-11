@@ -4,9 +4,9 @@
 //! The Resources tab lists the app's resources, such as `ClearColor`, which can be edited the same
 //! way. Clicking an object in the scene selects it.
 //!
-//! Run with the `bevy_inspector` feature enabled, and `debug` for readable names of unregistered types:
+//! Run with the `bevy_inspector` feature enabled:
 //! ```bash
-//! cargo run --example local_inspector --features="bevy_inspector,debug"
+//! cargo run --example local_inspector --features="bevy_inspector"
 //! ```
 
 use bevy::{
@@ -17,6 +17,7 @@ use bevy::{
         theme::UiTheme,
         FeathersPlugins,
     },
+    input_focus::tab_navigation::TabGroup,
     inspector::{
         details_panel::details_panel, entity_tree::InspectorUi, world_tabs::world_tabs,
         InspectableEntity, InspectorPlugin, InspectorSelection,
@@ -202,6 +203,7 @@ fn inspector_ui() -> impl Scene {
     bsn! {
         InspectorUi
         Name::new("Inspector")
+        TabGroup
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),

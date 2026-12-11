@@ -56,8 +56,8 @@ use bevy_ui::{
     PositionType, ScrollIntoView, Selected, UiRect, Val,
 };
 use bevy_ui_widgets::{
-    tree_view_expand_self_update, tree_view_self_update, SelectedTreeItem, TreeItem,
-    TreeItemChildren, TreeItemExpandChange, ValueChange,
+    tree_view_expand_self_update, SelectedTreeItem, TreeItem, TreeItemChildren,
+    TreeItemExpandChange, ValueChange,
 };
 use bevy_utils::DebugName;
 
@@ -273,12 +273,34 @@ pub fn entity_tree_body() -> impl Scene {
                 flex_grow: 1.0,
                 min_height: px(0),
             }
-            on(tree_view_self_update)
+            on(inspector_tree_self_update)
             on(tree_view_expand_self_update)
             on(inspector_tree_selected)
             on(inspector_tree_expanded)
         ]
     }
+}
+
+/// Observer that applies the tree's selection requests to its [`SelectedTreeItem`].
+///
+/// A header row only takes the selection while no entity is inspected, so clicking it leaves the
+/// row of the inspected entity selected.
+pub fn inspector_tree_self_update(
+    change: On<ValueChange<Option<Entity>>>,
+    trees: Query<(), With<InspectorTreeView>>,
+    headers: Query<(), With<InspectorHeaderRow>>,
+    selection: Res<InspectorSelection>,
+    mut commands: Commands,
+) {
+    if !trees.contains(change.source) {
+        return;
+    }
+    if selection.0.is_some() && change.value.is_some_and(|row| headers.contains(row)) {
+        return;
+    }
+    commands
+        .entity(change.source)
+        .insert(SelectedTreeItem(change.value));
 }
 
 /// Observer that records the inspected entity of the selected row in [`InspectorSelection`].
@@ -2836,11 +2858,46 @@ mod tests {
     }
 
     #[test]
+    fn selecting_a_header_row_keeps_the_inspected_row_selected() {
+        let mut app = test_app();
+        let (_, tree) = spawn_tree(&mut app);
+        app.world_mut()
+            .entity_mut(tree)
+            .observe(inspector_tree_self_update);
+        let target = app.world_mut().spawn(Name::new("Target")).id();
+        sync(&mut app);
+        let header = local_header(&header_rows(app.world(), tree)).unwrap();
+        let request = |app: &mut App, row: Option<Entity>| {
+            app.world_mut().trigger(ValueChange {
+                source: tree,
+                value: row,
+                is_final: true,
+            });
+            app.update();
+        };
+
+        let row = row_of(&app, target);
+        request(&mut app, Some(row));
+        request(&mut app, Some(header));
+        assert_eq!(selected_row(&app, tree), Some(row));
+        assert_eq!(
+            app.world().resource::<InspectorSelection>().0,
+            Some(InspectableEntity::new(target, InspectorSource::Local))
+        );
+
+        app.world_mut().resource_mut::<InspectorSelection>().0 = None;
+        request(&mut app, Some(header));
+        assert_eq!(selected_row(&app, tree), Some(header));
+        sync(&mut app);
+        assert_eq!(selected_row(&app, tree), Some(header));
+    }
+
+    #[test]
     fn clicking_the_eye_toggles_visibility_without_selecting_the_row() {
         let (mut app, tree) = tree_app();
         app.world_mut()
             .entity_mut(tree)
-            .observe(tree_view_self_update)
+            .observe(inspector_tree_self_update)
             .observe(inspector_tree_selected);
         let entity = app.world_mut().spawn(Visibility::Visible).id();
         sync(&mut app);
