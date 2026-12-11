@@ -89,10 +89,8 @@ impl EmbeddedAssetRegistry {
         self.dir.insert_meta(asset_path, value);
     }
 
-    /// Inserts a file embedded by [`embedded_asset!`]: as asset metadata if `asset_path` ends in
-    /// `.meta`, and as an asset otherwise. A `.meta` file holds the metadata of the asset it
-    /// sits beside, so `image.png.meta` is stored as the metadata of `image.png`, just as for
-    /// files in the `assets` folder.
+    /// Inserts a file embedded by [`embedded_asset!`]. Files ending in `.meta` are stored
+    /// as asset metadata for the asset named before the `.meta` extension.
     ///
     /// [`embedded_asset!`]: crate::embedded_asset
     #[doc(hidden)]
@@ -367,15 +365,15 @@ pub fn _embedded_asset_path(
 /// available for some reason, you can use the [`embedded_path!`] macro to debug.
 ///
 /// To give an embedded asset a `.meta` file, embed that file too. A path ending in `.meta` is
-/// stored as the metadata of the asset it sits beside, just as for files in the `assets` folder.
-/// For example, to load `rock.svg` with the loader and settings in `rock.svg.meta`:
+/// stored as the metadata of the asset with the same name up to that extension.
+/// For example, to load `filter.svg` with the loader and settings in `filter.svg.meta`:
 ///
 /// ```ignore
-/// embedded_asset!(app, "rock.svg");
-/// embedded_asset!(app, "rock.svg.meta");
+/// embedded_asset!(app, "filter.svg");
+/// embedded_asset!(app, "filter.svg.meta");
 /// ```
 ///
-/// Hot-reloading `embedded` assets and their `.meta` files is supported. Just enable the
+/// Hot-reloading `embedded` assets and their `.meta` files is supported. Enable the
 /// `embedded_watcher` cargo feature.
 ///
 /// [`AssetPath`]: crate::AssetPath
