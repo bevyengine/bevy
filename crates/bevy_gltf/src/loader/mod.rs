@@ -58,6 +58,7 @@ use wgpu_types::Face;
 
 use crate::{
     convert_coordinates::ConvertCoordinates as _,
+    material::GltfMaterialKey,
     vertex_attributes::{convert_attribute, morph_targets, position_bounds},
     Gltf, GltfAssetLabel, GltfExtras, GltfMaterial, GltfMaterialExtras, GltfMaterialName,
     GltfMeshExtras, GltfMeshName, GltfNode, GltfSceneExtras, GltfSceneName, GltfSkin,
@@ -73,10 +74,7 @@ use self::{
     },
     gltf_ext::{
         check_for_cycles, get_linear_textures,
-        material::{
-            alpha_mode, material_label, needs_tangents, uv_channel,
-            warn_on_differing_texture_transforms,
-        },
+        material::{alpha_mode, needs_tangents, uv_channel, warn_on_differing_texture_transforms},
         mesh::{primitive_name, primitive_topology},
         scene::{node_name, node_transform},
         texture::{texture_sampler, texture_transform_to_affine2},
@@ -740,24 +738,26 @@ impl GltfLoader {
             }
         }
 
+        let load_materials = !settings.load_materials.is_empty();
+
         let mut materials = vec![];
         let mut named_materials = <HashMap<_, _>>::default();
         // Only include materials in the output if they're set to be retained in the MAIN_WORLD and/or RENDER_WORLD by the load_materials flag
-        if !settings.load_materials.is_empty() {
+        if load_materials {
             // NOTE: materials must be loaded after textures because image load() calls will happen
             // before load_builder().with_settings().load(), preventing is_srgb from being set
             // properly.
-            for material in gltf.materials() {
-                let (label, gltf_material) = load_material(
+            for (material_index, material) in gltf.materials().enumerate() {
+                let gltf_material = load_material(
                     &material,
                     &texture_handles,
                     false,
                     load_context.path().clone(),
                 );
-                let handle = load_context.add_labeled_asset(label.clone(), gltf_material.clone());
+                let gltf_material = materials.push_mut(gltf_material);
 
                 if let Some(name) = material.name() {
-                    named_materials.insert(name.into(), handle.clone());
+                    named_materials.insert(name.into(), material_index);
                 }
 
                 // let extensions handle material data
@@ -765,13 +765,13 @@ impl GltfLoader {
                     extension.on_material(
                         load_context,
                         &material,
-                        handle.clone(),
-                        &gltf_material,
-                        &label.clone(),
+                        GltfMaterialKey {
+                            index: Some(material_index),
+                            scale_inverted: false,
+                        },
+                        gltf_material,
                     );
                 }
-
-                materials.push(handle);
             }
         }
         let mut meshes = vec![];
@@ -958,10 +958,6 @@ impl GltfLoader {
                     &gltf_mesh,
                     &primitive,
                     mesh_handle,
-                    primitive
-                        .material()
-                        .index()
-                        .and_then(|i| materials.get(i).cloned()),
                     primitive.extras().as_deref().map(GltfExtras::from),
                     primitive
                         .material()
@@ -976,16 +972,14 @@ impl GltfLoader {
                 primitives,
                 gltf_mesh.extras().as_deref().map(GltfExtras::from),
             );
+            meshes.push(mesh);
 
-            let handle = load_context.add_labeled_asset(mesh.asset_label().to_string(), mesh);
             if let Some(name) = gltf_mesh.name() {
-                named_meshes.insert(name.into(), handle.clone());
+                named_meshes.insert(name.into(), gltf_mesh.index());
             }
             for extension in extensions.iter_mut() {
-                extension.on_gltf_mesh(load_context, &gltf_mesh, handle.clone());
+                extension.on_gltf_mesh(load_context, &gltf_mesh);
             }
-
-            meshes.push(handle);
         }
 
         let skinned_mesh_inverse_bindposes: Vec<_> = gltf
@@ -1012,17 +1006,10 @@ impl GltfLoader {
             })
             .collect();
 
-        let mut nodes = HashMap::<usize, Handle<GltfNode>>::default();
+        let mut nodes = Vec::with_capacity(gltf.nodes().len());
+        let mut skins = Vec::with_capacity(gltf.skins().len());
         let mut named_nodes = <HashMap<_, _>>::default();
-        let mut skins = <HashMap<_, _>>::default();
         let mut named_skins = <HashMap<_, _>>::default();
-
-        // First, create the node handles.
-        for node in gltf.nodes() {
-            let label = GltfAssetLabel::Node(node.index());
-            let label_handle = load_context.get_label_handle(label.to_string());
-            nodes.insert(node.index(), label_handle);
-        }
 
         // Then check for cycles.
         check_for_cycles(&gltf)?;
@@ -1033,54 +1020,11 @@ impl GltfLoader {
 
         // Now populate the nodes.
         for node in gltf.nodes() {
-            let skin = node.skin().map(|skin| {
-                skins
-                    .entry(skin.index())
-                    .or_insert_with(|| {
-                        let joints: Vec<_> = skin
-                            .joints()
-                            .map(|joint| nodes.get(&joint.index()).unwrap().clone())
-                            .collect();
+            let skin = node.skin().map(|skin| skin.index());
 
-                        if joints.len() > MAX_JOINTS {
-                            warn!(
-                                "The glTF skin {} has {} joints, but the maximum supported is {}",
-                                skin.name()
-                                    .map(ToString::to_string)
-                                    .unwrap_or_else(|| skin.index().to_string()),
-                                joints.len(),
-                                MAX_JOINTS
-                            );
-                        }
+            let children = node.children().map(|node| node.index()).collect();
 
-                        let gltf_skin = GltfSkin::new(
-                            &skin,
-                            joints,
-                            skinned_mesh_inverse_bindposes[skin.index()].clone(),
-                            skin.extras().as_deref().map(GltfExtras::from),
-                        );
-
-                        let handle = load_context
-                            .add_labeled_asset(gltf_skin.asset_label().to_string(), gltf_skin);
-
-                        if let Some(name) = skin.name() {
-                            named_skins.insert(name.into(), handle.clone());
-                        }
-
-                        handle
-                    })
-                    .clone()
-            });
-
-            let children = node
-                .children()
-                .map(|child| nodes.get(&child.index()).unwrap().clone())
-                .collect();
-
-            let mesh = node
-                .mesh()
-                .map(|mesh| mesh.index())
-                .and_then(|i| meshes.get(i).cloned());
+            let mesh = node.mesh().map(|mesh| mesh.index());
 
             let gltf_node = GltfNode::new(
                 &node,
@@ -1092,7 +1036,7 @@ impl GltfLoader {
             );
 
             let instances = instance_transforms(&gltf.document, &node, &buffer_data)?;
-            if node.skin().is_some() && !instances.is_empty() {
+            if skin.is_some() && !instances.is_empty() {
                 warn!(
                     "Spawning skinned node {} once, ignoring its {EXT_MESH_GPU_INSTANCING} instances",
                     node.index()
@@ -1105,21 +1049,41 @@ impl GltfLoader {
             #[cfg(feature = "bevy_animation")]
             let gltf_node = gltf_node.with_animation_root(animation_roots.contains(&node.index()));
 
-            let handle =
-                load_context.add_labeled_asset(gltf_node.asset_label().to_string(), gltf_node);
-            nodes.insert(node.index(), handle.clone());
+            nodes.push(gltf_node);
             if let Some(name) = node.name() {
-                named_nodes.insert(name.into(), handle);
+                named_nodes.insert(name.into(), node.index());
             }
         }
 
-        let mut nodes_to_sort = nodes.into_iter().collect::<Vec<_>>();
-        nodes_to_sort.sort_by_key(|(i, _)| *i);
-        let nodes = nodes_to_sort
-            .into_iter()
-            .map(|(_, resolved)| resolved)
-            .collect();
+        for skin in gltf.skins() {
+            let joints: Vec<_> = skin.joints().map(|node| node.index()).collect();
 
+            if joints.len() > MAX_JOINTS {
+                warn!(
+                    "The glTF skin {} has {} joints, but the maximum supported is {}",
+                    skin.name()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| skin.index().to_string()),
+                    joints.len(),
+                    MAX_JOINTS
+                );
+            }
+
+            let gltf_skin = GltfSkin::new(
+                &skin,
+                joints,
+                skinned_mesh_inverse_bindposes[skin.index()].clone(),
+                skin.extras().as_deref().map(GltfExtras::from),
+            );
+            skins.push(gltf_skin);
+
+            if let Some(name) = skin.name() {
+                named_skins.insert(name.into(), skin.index());
+            }
+        }
+
+        let mut created_materials_state =
+            CreatedMaterialsState::new(load_materials, gltf.materials().len());
         let mut scenes = vec![];
         let mut named_scenes = <HashMap<_, _>>::default();
         let mut active_camera_found = false;
@@ -1160,9 +1124,10 @@ impl GltfLoader {
                             #[cfg(feature = "bevy_animation")]
                             None,
                             &node_instances,
-                            &texture_handles,
                             &convert_coordinates,
+                            &materials,
                             &mut extensions,
+                            &mut created_materials_state,
                             skinned_mesh_bounds_policy,
                         );
                         if result.is_err() {
@@ -1247,7 +1212,7 @@ impl GltfLoader {
             named_scenes,
             meshes,
             named_meshes,
-            skins: skins.into_values().collect(),
+            skins,
             named_skins,
             materials,
             named_materials,
@@ -1362,7 +1327,7 @@ fn load_material(
     textures: &[Handle<Image>],
     is_scale_inverted: bool,
     asset_path: AssetPath<'_>,
-) -> (String, GltfMaterial) {
+) -> GltfMaterial {
     let pbr = material.pbr_metallic_roughness();
 
     // TODO: handle missing label handle errors here?
@@ -1607,10 +1572,7 @@ fn load_material(
         specular_tint_texture: specular.specular_color_texture,
     };
 
-    (
-        material_label(material, is_scale_inverted).to_string(),
-        gltf_material,
-    )
+    gltf_material
 }
 
 /// Loads a glTF node.
@@ -1627,9 +1589,10 @@ fn load_node(
     #[cfg(feature = "bevy_animation")] animation_roots: &HashSet<usize>,
     #[cfg(feature = "bevy_animation")] mut animation_context: Option<AnimationContext>,
     node_instances: &[Vec<Transform>],
-    textures: &[Handle<Image>],
     convert_coordinates: &GltfConvertCoordinates,
+    materials: &[GltfMaterial],
     extensions: &mut [Box<dyn extensions::ErasedGltfExtensionHandler>],
+    created_materials_state: &mut CreatedMaterialsState,
     skinned_mesh_bounds_policy: GltfSkinnedMeshBoundsPolicy,
 ) -> Result<(), GltfError> {
     let mut gltf_error = None;
@@ -1745,20 +1708,8 @@ fn load_node(
                 })
                 .collect();
             // Whether the materials for each `is_scale_inverted` value are loaded.
-            let mut materials_loaded = [false; 2];
             let mut spawn = |parent: &mut ChildSpawner, world_transform: &Transform| {
                 let is_scale_inverted = is_scale_inverted(world_transform);
-                if !core::mem::replace(&mut materials_loaded[usize::from(is_scale_inverted)], true)
-                {
-                    load_primitive_materials(
-                        &mesh,
-                        is_scale_inverted,
-                        root_load_context,
-                        load_context,
-                        textures,
-                        extensions,
-                    );
-                }
                 max_morph_target_count = spawn_primitives(
                     gltf_node,
                     &mesh,
@@ -1769,7 +1720,9 @@ fn load_node(
                     load_context,
                     entity_to_skin_index_map,
                     convert_coordinates,
+                    materials,
                     extensions,
+                    created_materials_state,
                     skinned_mesh_bounds_policy,
                 );
             };
@@ -1888,9 +1841,10 @@ fn load_node(
                 #[cfg(feature = "bevy_animation")]
                 animation_context.clone(),
                 node_instances,
-                textures,
                 convert_coordinates,
+                materials,
                 extensions,
+                created_materials_state,
                 skinned_mesh_bounds_policy,
             ) {
                 gltf_error = Some(err);
@@ -1955,45 +1909,105 @@ fn is_scale_inverted(world_transform: &Transform) -> bool {
     world_transform.scale.is_negative_bitmask().count_ones() & 1 == 1
 }
 
-/// Adds the materials of `mesh`'s primitives as labeled assets, unless they
-/// already exist.
-fn load_primitive_materials(
-    mesh: &gltf::Mesh,
-    is_scale_inverted: bool,
-    root_load_context: &LoadContext,
-    load_context: &mut LoadContext,
-    textures: &[Handle<Image>],
-    extensions: &mut [Box<dyn extensions::ErasedGltfExtensionHandler>],
-) {
-    for primitive in mesh.primitives() {
-        let material = primitive.material();
-        let material_label = material_label(&material, is_scale_inverted).to_string();
+/// Struct holding the current state of materials that have been created while building nodes.
+///
+/// This is an optimization: most GLTF files don't use default materials or inverted scales. By
+/// creating this materials only as we see they are needed, we don't need to do a second pass or
+/// pre-create these materials.
+struct CreatedMaterialsState {
+    /// Indicates whether the default material has been created.
+    default: bool,
+    /// Indicates whether the default material with its scale inverted has been created.
+    default_scale_inverted: bool,
+    /// Indicates whether the material at the corresponding index has had a scale-inverted material
+    /// created.
+    ///
+    /// If [`None`], materials haven't been loaded, so the caller should use the default material
+    /// instead.
+    materials_scale_inverted: Option<Vec<bool>>,
+}
 
-        // This adds materials that Bevy modifies depending on how they're used, like those with inverted scale.
-        if !root_load_context.has_labeled_asset(&material_label)
-            && !load_context.has_labeled_asset(&material_label)
-        {
-            let (label, gltf_material) = load_material(
-                &material,
-                textures,
-                is_scale_inverted,
-                load_context.path().clone(),
-            );
-            // TODO: maybe move this into `load_material` ?
-            let handle = load_context.add_labeled_asset(label.clone(), gltf_material.clone());
-
-            // let extensions handle material data
-            for extension in extensions.iter_mut() {
-                extension.on_material(
-                    load_context,
-                    &material,
-                    handle.clone(),
-                    &gltf_material,
-                    &label.clone(),
-                );
-            }
+impl CreatedMaterialsState {
+    fn new(load_materials: bool, material_count: usize) -> Self {
+        Self {
+            default: false,
+            default_scale_inverted: false,
+            materials_scale_inverted: load_materials.then(|| vec![false; material_count]),
         }
     }
+}
+
+/// Creates any materials used by this mesh that haven't previously been created.
+fn get_material_key_for_primitive(
+    primitive: &gltf::Primitive,
+    scale_inverted: bool,
+    materials: &[GltfMaterial],
+    extensions: &mut [Box<dyn extensions::ErasedGltfExtensionHandler>],
+    load_context: &mut LoadContext<'_>,
+    created_materials_state: &mut CreatedMaterialsState,
+) -> GltfMaterialKey {
+    let material = primitive.material();
+
+    // If materials haven't been loaded, we should use the default material for everything.
+    let index = if created_materials_state.materials_scale_inverted.is_none() {
+        None
+    } else {
+        material.index()
+    };
+
+    let key = GltfMaterialKey {
+        index,
+        scale_inverted,
+    };
+
+    let gltf_material = if let Some(index) = index {
+        if !scale_inverted {
+            // This is a normal material that has already been loaded.
+            return key;
+        }
+        if core::mem::replace(
+            &mut created_materials_state
+                .materials_scale_inverted
+                .as_mut()
+                .unwrap()[index],
+            true,
+        ) {
+            // Already created this inverted material.
+            return key;
+        }
+        *&mut created_materials_state
+            .materials_scale_inverted
+            .as_mut()
+            .unwrap()[index] = true;
+
+        let mut inverted_material = materials[index].clone();
+        if let Some(cull_mode) = &mut inverted_material.cull_mode {
+            *cull_mode = Face::Front;
+        }
+        inverted_material
+    } else {
+        let (flag, cull_mode) = if scale_inverted {
+            (
+                &mut created_materials_state.default_scale_inverted,
+                Face::Front,
+            )
+        } else {
+            (&mut created_materials_state.default, Face::Back)
+        };
+        if core::mem::replace(flag, true) {
+            return key;
+        }
+        GltfMaterial {
+            cull_mode: Some(cull_mode),
+            ..Default::default()
+        }
+    };
+
+    for extension in extensions {
+        extension.on_material(load_context, &material, key, &gltf_material);
+    }
+
+    key
 }
 
 /// Spawns an entity under `parent` for each primitive of `mesh`, the mesh of
@@ -2011,13 +2025,14 @@ fn spawn_primitives(
     load_context: &mut LoadContext,
     entity_to_skin_index_map: &mut EntityHashMap<usize>,
     convert_coordinates: &GltfConvertCoordinates,
+    materials: &[GltfMaterial],
     extensions: &mut [Box<dyn extensions::ErasedGltfExtensionHandler>],
+    created_materials_state: &mut CreatedMaterialsState,
     skinned_mesh_bounds_policy: GltfSkinnedMeshBoundsPolicy,
 ) -> usize {
     let mut max_morph_target_count = 0;
     for (primitive, (mesh_handle, aabb)) in mesh.primitives().zip(primitive_meshes) {
         let material = primitive.material();
-        let material_label = material_label(&material, is_scale_inverted).to_string();
 
         // Apply the inverse of the conversion transform that's been
         // applied to the mesh asset. This preserves the mesh's relation
@@ -2081,6 +2096,15 @@ fn spawn_primitives(
             entity_to_skin_index_map.insert(mesh_entity.id(), skin.index());
         }
 
+        let material_key = get_material_key_for_primitive(
+            &primitive,
+            is_scale_inverted,
+            materials,
+            extensions,
+            load_context,
+            created_materials_state,
+        );
+
         // enable extension processing for a Bevy-created construct
         // that is the Mesh and Material merged on a single entity
         for extension in extensions.iter_mut() {
@@ -2089,8 +2113,8 @@ fn spawn_primitives(
                 &primitive,
                 mesh,
                 &material,
+                material_key,
                 &mut mesh_entity,
-                &material_label,
             );
         }
     }
@@ -2316,7 +2340,7 @@ pub struct MorphTargetNames {
 mod test {
     use std::path::Path;
 
-    use crate::{Gltf, GltfAssetLabel, GltfLoaderSettings, GltfMaterial, GltfNode, GltfSkin};
+    use crate::{material::GltfMaterialKey, Gltf, GltfLoaderSettings};
     use bevy_app::{App, TaskPoolPlugin};
     use bevy_asset::{
         io::{
@@ -2432,20 +2456,15 @@ mod test {
         let asset_server = app.world().resource::<AssetServer>();
         let handle = asset_server.load(gltf_path);
         let gltf_root_assets = app.world().resource::<Assets<Gltf>>();
-        let gltf_node_assets = app.world().resource::<Assets<GltfNode>>();
         let gltf_root = gltf_root_assets.get(&handle).unwrap();
         assert!(gltf_root.nodes.len() == 1, "Single node");
         assert!(
             gltf_root.named_nodes.contains_key("TestSingleNode"),
             "Named node is in named nodes"
         );
-        let gltf_node = gltf_node_assets
-            .get(gltf_root.named_nodes.get("TestSingleNode").unwrap())
-            .unwrap();
+        let gltf_node = &gltf_root.nodes[*gltf_root.named_nodes.get("TestSingleNode").unwrap()];
         assert_eq!(gltf_node.name, "TestSingleNode", "Correct name");
-        assert_eq!(gltf_node.index, 0, "Correct index");
         assert_eq!(gltf_node.children.len(), 0, "No children");
-        assert_eq!(gltf_node.asset_label(), GltfAssetLabel::Node(0));
     }
 
     #[test]
@@ -2474,13 +2493,8 @@ mod test {
         let asset_server = app.world().resource::<AssetServer>();
         let handle = asset_server.load(gltf_path);
         let gltf_root_assets = app.world().resource::<Assets<Gltf>>();
-        let gltf_node_assets = app.world().resource::<Assets<GltfNode>>();
         let gltf_root = gltf_root_assets.get(&handle).unwrap();
-        let result = gltf_root
-            .nodes
-            .iter()
-            .map(|h| gltf_node_assets.get(h).unwrap())
-            .collect::<Vec<_>>();
+        let result = gltf_root.nodes.iter().collect::<Vec<_>>();
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].name, "l1");
         assert_eq!(result[0].children.len(), 0);
@@ -2515,13 +2529,8 @@ mod test {
         let asset_server = app.world().resource::<AssetServer>();
         let handle = asset_server.load(gltf_path);
         let gltf_root_assets = app.world().resource::<Assets<Gltf>>();
-        let gltf_node_assets = app.world().resource::<Assets<GltfNode>>();
         let gltf_root = gltf_root_assets.get(&handle).unwrap();
-        let result = gltf_root
-            .nodes
-            .iter()
-            .map(|h| gltf_node_assets.get(h).unwrap())
-            .collect::<Vec<_>>();
+        let result = gltf_root.nodes.iter().collect::<Vec<_>>();
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].name, "l1");
         assert_eq!(result[0].children.len(), 1);
@@ -2574,13 +2583,8 @@ mod test {
         let asset_server = app.world().resource::<AssetServer>();
         let handle = asset_server.load(gltf_path);
         let gltf_root_assets = app.world().resource::<Assets<Gltf>>();
-        let gltf_node_assets = app.world().resource::<Assets<GltfNode>>();
         let gltf_root = gltf_root_assets.get(&handle).unwrap();
-        let result = gltf_root
-            .nodes
-            .iter()
-            .map(|h| gltf_node_assets.get(h).unwrap())
-            .collect::<Vec<_>>();
+        let result = gltf_root.nodes.iter().collect::<Vec<_>>();
         assert_eq!(result.len(), 7);
         assert_eq!(result[0].name, "l1");
         assert_eq!(result[0].children.len(), 1);
@@ -2740,8 +2744,6 @@ mod test {
         let asset_server = app.world().resource::<AssetServer>();
         let handle = asset_server.load(gltf_path);
         let gltf_root_assets = app.world().resource::<Assets<Gltf>>();
-        let gltf_node_assets = app.world().resource::<Assets<GltfNode>>();
-        let gltf_skin_assets = app.world().resource::<Assets<GltfSkin>>();
         let gltf_inverse_bind_matrices = app
             .world()
             .resource::<Assets<SkinnedMeshInverseBindposes>>();
@@ -2750,16 +2752,16 @@ mod test {
         assert_eq!(gltf_root.skins.len(), 1);
         assert_eq!(gltf_root.nodes.len(), 3);
 
-        let skin = gltf_skin_assets.get(&gltf_root.skins[0]).unwrap();
+        let skin = &gltf_root.skins[0];
         assert_eq!(skin.joints.len(), 2);
-        assert_eq!(skin.joints[0], gltf_root.nodes[1]);
-        assert_eq!(skin.joints[1], gltf_root.nodes[2]);
+        assert_eq!(skin.joints[0], 1);
+        assert_eq!(skin.joints[1], 2);
         assert!(gltf_inverse_bind_matrices.contains(&skin.inverse_bind_matrices));
 
-        let skinned_node = gltf_node_assets.get(&gltf_root.nodes[0]).unwrap();
+        let skinned_node = &gltf_root.nodes[0];
         assert_eq!(skinned_node.name, "skinned");
         assert_eq!(skinned_node.children.len(), 2);
-        assert_eq!(skinned_node.skin.as_ref(), Some(&gltf_root.skins[0]));
+        assert_eq!(skinned_node.skin, Some(0));
     }
 
     fn test_app_custom_asset_source() -> (App, Dir) {
@@ -2833,8 +2835,6 @@ mod test {
     #[test]
     fn reads_images_in_custom_asset_source() {
         let (mut app, dir) = test_app_custom_asset_source();
-
-        app.init_asset::<GltfMaterial>();
 
         // Note: We need the material here since otherwise we don't store the texture handle, which
         // can result in the image getting dropped leading to the gltf never being loaded with
@@ -3290,15 +3290,15 @@ mod test {
         })
     }
 
-    /// The material label the loader assigns a mesh entity.
+    /// The material key the loader assigns a mesh entity.
     #[derive(bevy_ecs::component::Component)]
-    struct MaterialLabel(String);
+    struct MaterialKey(GltfMaterialKey);
 
-    /// Inserts [`MaterialLabel`] on mesh entities.
+    /// Inserts [`MaterialKey`] on mesh entities.
     #[derive(Clone)]
-    struct MaterialLabelHandler;
+    struct MaterialKeyHandler;
 
-    impl super::extensions::GltfExtensionHandler for MaterialLabelHandler {
+    impl super::extensions::GltfExtensionHandler for MaterialKeyHandler {
         fn dyn_clone(&self) -> Box<dyn super::extensions::ErasedGltfExtensionHandler> {
             Box::new(self.clone())
         }
@@ -3309,10 +3309,10 @@ mod test {
             _primitive: &gltf::Primitive,
             _mesh: &gltf::Mesh,
             _material: &gltf::Material,
+            material_key: GltfMaterialKey,
             entity: &mut bevy_ecs::world::EntityWorldMut,
-            material_label: &str,
         ) {
-            entity.insert(MaterialLabel(material_label.to_owned()));
+            entity.insert(MaterialKey(material_key));
         }
     }
 
@@ -3338,7 +3338,7 @@ mod test {
                     .resource::<super::extensions::GltfExtensionHandlers>()
                     .0
                     .write_blocking()
-                    .push(Box::new(MaterialLabelHandler));
+                    .push(Box::new(MaterialKeyHandler));
             },
         );
 
@@ -3358,11 +3358,7 @@ mod test {
             .resource::<Assets<Gltf>>()
             .get(&asset_server.load(gltf_path))
             .unwrap();
-        let node = app
-            .world()
-            .resource::<Assets<GltfNode>>()
-            .get(&gltf.named_nodes["Instanced"])
-            .unwrap();
+        let node = &gltf.nodes[gltf.named_nodes["Instanced"]];
         assert_eq!(node.instances.len(), expected.len());
         for (actual, expected) in node.instances.iter().zip(&expected) {
             assert!(
@@ -3411,14 +3407,11 @@ mod test {
                 .abs_diff_eq(instanced_world_from_local * instance.to_matrix(), 1e-4));
             // Only the mirrored instance gets the material with inverted
             // culling.
-            let material = GltfAssetLabel::Material {
-                index: 0,
-                is_scale_inverted: index == 2,
+            let material = GltfMaterialKey {
+                index: Some(0),
+                scale_inverted: index == 2,
             };
-            assert_eq!(
-                world.get::<MaterialLabel>(mesh_entity).unwrap().0,
-                material.to_string()
-            );
+            assert_eq!(world.get::<MaterialKey>(mesh_entity).unwrap().0, material);
         }
     }
 
