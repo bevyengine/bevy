@@ -73,6 +73,12 @@ pub(crate) fn create_raw_vulkan_instance(
     settings: &RawVulkanInitSettings,
     additional_features: &mut AdditionalVulkanFeatures,
 ) -> Instance {
+    //Ensures that the it returns a Vulkan backends only if present in the instance descriptor
+    //if not present it returns an instance based on the instance_descriptor
+    if instance_descriptor.backends != wgpu::Backends::VULKAN {
+        return Instance::new(instance_descriptor);
+    }
+
     // SAFETY: Registering callbacks is unsafe. Callback authors promise not to remove features
     // or change the instance to something it does not support
     unsafe {
@@ -148,5 +154,63 @@ impl AdditionalVulkanFeatures {
 
     pub fn remove<T: Any>(&mut self) {
         self.0.remove(&TypeId::of::<T>());
+    }
+}
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+    use wgpu::Backends;
+
+    fn block_on_test<F: Future>(fut: F) -> F::Output {
+        let mut fut = pin!(fut);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(val) => return val,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+    use super::*;
+
+    fn raw_vulkan_init_testing(expected_backends: Backends) {
+        let settings = RawVulkanInitSettings::default();
+        let mut instance_descriptor = InstanceDescriptor::new_without_display_handle();
+        instance_descriptor.backends = expected_backends;
+        let mut additional_features = AdditionalVulkanFeatures::default();
+        let instance =
+            create_raw_vulkan_instance(instance_descriptor, &settings, &mut additional_features);
+
+        let adapters = block_on_test(instance.enumerate_adapters(Backends::all()));
+
+        assert!(
+            !adapters.is_empty(),
+            "No adapters found, requested backends: {expected_backends:?}"
+        );
+        for adapter in adapters {
+            let backend = adapter.get_info().backend;
+            assert!(
+                expected_backends.contains(backend.into()),
+                "Expected Backends: {expected_backends:?} doesnt match the adapters backend: {backend:?}"
+            );
+        }
+    }
+    #[test]
+    fn non_vulkan_backends() {
+        #[cfg(target_os = "windows")]
+        raw_vulkan_init_testing(Backends::DX12);
+        #[cfg(target_os = "macos")]
+        raw_vulkan_init_testing(Backends::METAL);
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        {
+            raw_vulkan_init_testing(Backends::VULKAN);
+            #[cfg(feature = "gles")]
+            raw_vulkan_init_testing(Backends::GL);
+        }
+
+        raw_vulkan_init_testing(Backends::all());
     }
 }
