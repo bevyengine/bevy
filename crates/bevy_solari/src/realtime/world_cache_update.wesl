@@ -4,6 +4,7 @@ import bevy_render::maths::PI;
 import package::realtime::presample_light_tiles::unpack_resolved_light_sample;
 import package::scene::sampling::{calculate_resolved_light_contribution, trace_visibility, sample_environment_map_light};
 import package::scene::bindings::{trace_ray, resolve_ray_hit_full, RAY_T_MIN};
+import package::scene::brdf::total_hemispherical_reflectance;
 import package::realtime::world_cache_query::query_world_cache;
 import package::realtime::bindings::{
     light_tile_resolved_samples,
@@ -37,9 +38,12 @@ fn update_world_cache(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(g
     if ray.kind != RAY_QUERY_INTERSECTION_NONE {
         let ray_hit = resolve_ray_hit_full(ray, -ray_direction, 0.0);
         if ray.front_face || ray_hit.double_sided {
-            let cell_life = atomicLoad(&world_cache.life[cell_index]);
-            let radiance = query_world_cache(ray_hit.world_position, ray_hit.geometric_world_normal, view.world_position, cell_life, &rng);
-            new_radiance += ray_hit.material.base_color * radiance;
+            let hit_reflectance = total_hemispherical_reflectance(-ray_direction, ray_hit.world_normal, ray_hit.material);
+            if any(hit_reflectance > vec3(0.0)) {
+                let cell_life = atomicLoad(&world_cache.life[cell_index]);
+                let radiance = query_world_cache(ray_hit.world_position, ray_hit.geometric_world_normal, view.world_position, cell_life, &rng);
+                new_radiance += hit_reflectance * radiance;
+            }
         }
     } else {
         // The ray is cut short at world_cache_max_gi_ray_distance to save on traversal costs.
