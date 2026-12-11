@@ -89,6 +89,29 @@ impl EmbeddedAssetRegistry {
         self.dir.insert_meta(asset_path, value);
     }
 
+    /// Inserts a file embedded by [`embedded_asset!`]: as asset metadata if `asset_path` ends in
+    /// `.meta`, and as an asset otherwise. A `.meta` file holds the metadata of the asset it
+    /// sits beside, so `image.png.meta` is stored as the metadata of `image.png`, just as for
+    /// files in the `assets` folder.
+    ///
+    /// [`embedded_asset!`]: crate::embedded_asset
+    #[doc(hidden)]
+    pub fn insert_embedded_file(
+        &self,
+        full_path: PathBuf,
+        asset_path: &Path,
+        value: impl Into<Value>,
+    ) {
+        if asset_path
+            .extension()
+            .is_some_and(|extension| extension == "meta")
+        {
+            self.insert_meta(&full_path, &asset_path.with_extension(""), value);
+        } else {
+            self.insert_asset(full_path, asset_path, value);
+        }
+    }
+
     /// Removes an asset stored using `full_path` (the full path as [`file`] would return for that file, if it was capable of
     /// running in a non-rust file). If no asset is stored with at `full_path` its a no-op.
     /// It returning `Option` contains the originally stored `Data` or `None`.
@@ -343,7 +366,17 @@ pub fn _embedded_asset_path(
 /// Generally the [`AssetPath`] generated will be predictable, but if your asset isn't
 /// available for some reason, you can use the [`embedded_path!`] macro to debug.
 ///
-/// Hot-reloading `embedded` assets is supported. Just enable the `embedded_watcher` cargo feature.
+/// To give an embedded asset a `.meta` file, embed that file too. A path ending in `.meta` is
+/// stored as the metadata of the asset it sits beside, just as for files in the `assets` folder.
+/// For example, to load `rock.svg` with the loader and settings in `rock.svg.meta`:
+///
+/// ```ignore
+/// embedded_asset!(app, "rock.svg");
+/// embedded_asset!(app, "rock.svg.meta");
+/// ```
+///
+/// Hot-reloading `embedded` assets and their `.meta` files is supported. Just enable the
+/// `embedded_watcher` cargo feature.
 ///
 /// [`AssetPath`]: crate::AssetPath
 /// [`embedded_asset!`]: crate::embedded_asset
@@ -360,7 +393,7 @@ macro_rules! embedded_asset {
             .resource_mut::<$crate::io::embedded::EmbeddedAssetRegistry>();
         let path = $crate::embedded_path!($source_path, $path);
         let watched_path = $crate::io::embedded::watched_path(::core::file!(), $path);
-        embedded.insert_asset(watched_path, &path, ::core::include_bytes!($path));
+        embedded.insert_embedded_file(watched_path, &path, ::core::include_bytes!($path));
     }};
 }
 
@@ -539,6 +572,19 @@ mod tests {
         );
         // Really, should be "my_crate/src/the/asset.png"
         assert_eq!(asset_path, Path::new("my_crate/the/asset.png"));
+    }
+
+    #[test]
+    fn embedded_meta_file_is_stored_as_metadata() {
+        let reg = EmbeddedAssetRegistry::default();
+        let asset = std::path::PathBuf::from("a/b/icon.svg");
+        let meta = std::path::PathBuf::from("a/b/icon.svg.meta");
+        reg.insert_embedded_file(asset.clone(), &asset, b"<svg/>");
+        reg.insert_embedded_file(meta.clone(), &meta, b"(meta)");
+
+        assert_eq!(reg.dir.get_asset(&asset).unwrap().value(), b"<svg/>");
+        assert_eq!(reg.dir.get_metadata(&asset).unwrap().value(), b"(meta)");
+        assert!(reg.dir.get_asset(&meta).is_none());
     }
 
     #[test]
