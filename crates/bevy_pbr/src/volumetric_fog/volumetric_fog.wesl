@@ -66,7 +66,12 @@ struct VolumetricFog {
     scattering_asymmetry: f32,
     light_intensity: f32,
     jitter_strength: f32,
+    flags: u32,
 }
+
+// NOTE: These must match `VolumetricFogFlags` in `volumetric_fog/render.rs`.
+const VOLUMETRIC_FOG_FLAGS_POINT_LIGHTS_BIT: u32 = 1u << 0u;
+const VOLUMETRIC_FOG_FLAGS_SPOT_LIGHTS_BIT: u32  = 1u << 1u;
 
 @group(1) @binding(0) var<uniform> volumetric_fog: VolumetricFog;
 
@@ -124,6 +129,7 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let light_tint = volumetric_fog.light_tint;
     let light_intensity = volumetric_fog.light_intensity;
     let jitter_strength = volumetric_fog.jitter_strength;
+    let flags = volumetric_fog.flags;
 
     // Unpack the view.
     let exposure = view.exposure;
@@ -208,6 +214,7 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // going to recompute this over and over again for each directional light,
     // coming up with the same values each time.
     var background_alpha = 1.0;
+    var has_computed_background_alpha = false;
 
     // If we have a density texture, transform to its local space.
     @if(DENSITY_TEXTURE)
@@ -223,6 +230,8 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         if (((*light).flags & DIRECTIONAL_LIGHT_FLAGS_VOLUMETRIC_BIT) == 0) {
             break;
         }
+
+        has_computed_background_alpha = true;
 
         let L = (*light).direction_to_light.xyz;
 
@@ -325,24 +334,29 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
 
-    // Point lights, Spot lights, and ambient light
-    let is_orthographic = view.clip_from_view[3].w == 1.0;
+    // Point lights, Spot lights, and transmittance fallback for ambient light
+    let has_volumetric_point_lights = (flags & VOLUMETRIC_FOG_FLAGS_POINT_LIGHTS_BIT) != 0u;
+    let has_volumetric_spot_lights = (flags & VOLUMETRIC_FOG_FLAGS_SPOT_LIGHTS_BIT) != 0u;
+    let has_volumetric_clustered_lights = has_volumetric_point_lights || has_volumetric_spot_lights;
 
-    // Reset `background_alpha` for a new raymarch.
-    background_alpha = 1.0;
+    if (has_volumetric_clustered_lights) {
+        let is_orthographic = view.clip_from_view[3].w == 1.0;
 
-    // Start raymarching.
-    for (var step = 0u; step < step_count; step += 1u) {
-        // As an optimization, break if we've gotten too dark.
-        if (background_alpha < 0.001) {
-            break;
-        }
+        // Reset `background_alpha` for a new raymarch.
+        background_alpha = 1.0;
 
-        // Calculate where we are in the ray.
-        let P_world = Ro_world + Rd_world * f32(step) * step_size_world;
-        let P_view = start_pos_view + Rd_view * f32(step) * step_size_world;
+        // Start raymarching.
+        for (var step = 0u; step < step_count; step += 1u) {
+            // As an optimization, break if we've gotten too dark.
+            if (background_alpha < 0.001) {
+                break;
+            }
 
-        var density = density_factor;
+            // Calculate where we are in the ray.
+            let P_world = Ro_world + Rd_world * f32(step) * step_size_world;
+            let P_view = start_pos_view + Rd_view * f32(step) * step_size_world;
+
+            var density = density_factor;
             // Take the density texture into account, if there is one.
             //
             // The uvs should never go outside the (0, 0, 0) to (1, 1, 1) box,
@@ -357,75 +371,111 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
                 density = 0.0;
             }
 
-        var sample_color = vec3(0.0);
+            var sample_color = vec3(0.0);
 
-        let cluster_index = clustering::view_fragment_cluster_index(frag_coord.xy, P_view.z, is_orthographic);
-        var clusterable_object_index_ranges = clustering::unpack_clusterable_object_index_ranges(cluster_index);
-        for (var i: u32 = clusterable_object_index_ranges.first_point_light_index_offset;
-            i < clusterable_object_index_ranges.first_rect_light_index_offset;
-            i = i + 1u)
-        {
-            let light_id = clustering::get_clusterable_object_id(i);
-            let light = &clustered_lights.data[light_id];
-            if (((*light).flags & POINT_LIGHT_FLAGS_VOLUMETRIC_BIT) == 0) {
-                continue;
+            let cluster_index = clustering::view_fragment_cluster_index(frag_coord.xy, P_view.z, is_orthographic);
+            var clusterable_object_index_ranges = clustering::unpack_clusterable_object_index_ranges(cluster_index);
+            let start_light_index = select(
+                clusterable_object_index_ranges.first_spot_light_index_offset,
+                clusterable_object_index_ranges.first_point_light_index_offset,
+                has_volumetric_point_lights
+            );
+            let end_light_index = select(
+                clusterable_object_index_ranges.first_spot_light_index_offset,
+                clusterable_object_index_ranges.first_rect_light_index_offset,
+                has_volumetric_spot_lights
+            );
+            for (var i: u32 = start_light_index;
+                i < end_light_index;
+                i = i + 1u)
+            {
+                let light_id = clustering::get_clusterable_object_id(i);
+                let light = &clustered_lights.data[light_id];
+                if (((*light).flags & POINT_LIGHT_FLAGS_VOLUMETRIC_BIT) == 0) {
+                    continue;
+                }
+
+                let light_to_frag = (*light).position_radius.xyz - P_world;
+                let V = Rd_world;
+                let L = normalize(light_to_frag);
+                let distance_square = dot(light_to_frag, light_to_frag);
+                let distance_atten = getDistanceAttenuation(distance_square, (*light).color_inverse_square_range.w);
+                var local_light_attenuation = distance_atten;
+                if (i < clusterable_object_index_ranges.first_spot_light_index_offset) {
+                    var shadow: f32 = 1.0;
+                    if (((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
+                        shadow = fetch_point_shadow_without_normal(light_id, vec4(P_world, 1.0), position.xy);
+                    }
+                    local_light_attenuation *= shadow;
+                } else {
+                    // spot light attenuation
+                    // reconstruct spot dir from x/z and y-direction flag
+                    var spot_dir = vec3<f32>((*light).light_custom_data.x, 0.0, (*light).light_custom_data.y);
+                    spot_dir.y = sqrt(max(0.0, 1.0 - spot_dir.x * spot_dir.x - spot_dir.z * spot_dir.z));
+                    if ((*light).flags & POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
+                        spot_dir.y = -spot_dir.y;
+                    }
+
+                    // calculate attenuation based on filament formula https://google.github.io/filament/Filament.md.html#listing_glslpunctuallight
+                    // spot_scale and spot_offset have been precomputed
+                    // note we normalize here to get "l" from the filament listing. spot_dir is already normalized
+                    let cd = dot(-spot_dir, normalize(light_to_frag));
+                    let attenuation = saturate(cd * (*light).light_custom_data.z + (*light).light_custom_data.w);
+                    let spot_attenuation = attenuation * attenuation;
+
+                    var shadow: f32 = 1.0;
+                    if (((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
+                        shadow = fetch_spot_shadow_without_normal(light_id, vec4(P_world, 1.0), position.xy);
+                    }
+                    local_light_attenuation *= spot_attenuation * shadow;
+                }
+
+                let light_attenuation = exp(-density * bounding_radius * (absorption + scattering));
+                let light_factors_per_step = fog_color * light_tint * light_attenuation *
+                    scattering * density * step_size_world * light_intensity * exposure;
+
+                // Modulate the factor we calculated above by the phase, fog color,
+                // light color, light tint.
+                let light_color_per_step = (*light).color_inverse_square_range.rgb * light_factors_per_step;
+
+                // Accumulate the light.
+                sample_color += light_color_per_step * local_light_attenuation;
             }
 
-            let light_to_frag = (*light).position_radius.xyz - P_world;
-            let V = Rd_world;
-            let L = normalize(light_to_frag);
-            let distance_square = dot(light_to_frag, light_to_frag);
-            let distance_atten = getDistanceAttenuation(distance_square, (*light).color_inverse_square_range.w);
-            var local_light_attenuation = distance_atten;
-            if (i < clusterable_object_index_ranges.first_spot_light_index_offset) {
-                var shadow: f32 = 1.0;
-                if (((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
-                    shadow = fetch_point_shadow_without_normal(light_id, vec4(P_world, 1.0), position.xy);
-                }
-                local_light_attenuation *= shadow;
-            } else {
-                // spot light attenuation
-                // reconstruct spot dir from x/z and y-direction flag
-                var spot_dir = vec3<f32>((*light).light_custom_data.x, 0.0, (*light).light_custom_data.y);
-                spot_dir.y = sqrt(max(0.0, 1.0 - spot_dir.x * spot_dir.x - spot_dir.z * spot_dir.z));
-                if ((*light).flags & POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
-                    spot_dir.y = -spot_dir.y;
-                }
+            // Calculate absorption (amount of light absorbed by the fog) and
+            // out-scattering (amount of light the fog scattered away).
+            let sample_attenuation = exp(-step_size_world * density * (absorption + scattering));
 
-                // calculate attenuation based on filament formula https://google.github.io/filament/Filament.md.html#listing_glslpunctuallight
-                // spot_scale and spot_offset have been precomputed
-                // note we normalize here to get "l" from the filament listing. spot_dir is already normalized
-                let cd = dot(-spot_dir, normalize(light_to_frag));
-                let attenuation = saturate(cd * (*light).light_custom_data.z + (*light).light_custom_data.w);
-                let spot_attenuation = attenuation * attenuation;
-
-                var shadow: f32 = 1.0;
-                if (((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
-                    shadow = fetch_spot_shadow_without_normal(light_id, vec4(P_world, 1.0), position.xy);
-                }
-                local_light_attenuation *= spot_attenuation * shadow;
-            }
-
-            let light_attenuation = exp(-density * bounding_radius * (absorption + scattering));
-            let light_factors_per_step = fog_color * light_tint * light_attenuation *
-                scattering * density * step_size_world * light_intensity * exposure;
-
-            // Modulate the factor we calculated above by the phase, fog color,
-            // light color, light tint.
-            let light_color_per_step = (*light).color_inverse_square_range.rgb * light_factors_per_step;
-
-            // Accumulate the light.
-            sample_color += light_color_per_step * local_light_attenuation;
+            // Process absorption and out-scattering.
+            background_alpha *= sample_attenuation;
+            accumulated_color += sample_color * background_alpha;
         }
+    } else if (!has_computed_background_alpha) {
+        // No volumetric lights affected this view, so compute transmittance
+        // (`background_alpha`) for absorption and ambient light without
+        // inspecting clusters.
+        @if(DENSITY_TEXTURE) {
+            for (var step = 0u; step < step_count; step += 1u) {
+                if (background_alpha < 0.001) {
+                    break;
+                }
 
-        // Calculate absorption (amount of light absorbed by the fog) and
-        // out-scattering (amount of light the fog scattered away).
-        let sample_attenuation = exp(-step_size_world * density * (absorption + scattering));
+                var density = density_factor;
+                let P_uvw = Ro_uvw + Rd_step_uvw * f32(step);
+                if (all(P_uvw >= vec3(0.0)) && all(P_uvw <= vec3(1.0))) {
+                    density *= textureSampleLevel(density_texture, density_sampler, P_uvw + density_texture_offset, 0.0).r;
+                } else {
+                    density = 0.0;
+                }
 
-        // Process absorption and out-scattering.
-        background_alpha *= sample_attenuation;
-        accumulated_color += sample_color * background_alpha;
-
+                let sample_attenuation = exp(-step_size_world * density * (absorption + scattering));
+                background_alpha *= sample_attenuation;
+            }
+        } @else {
+            if (step_count > 0u) {
+                background_alpha = exp(-ray_length_view * density_factor * (absorption + scattering));
+            }
+        }
     }
     let extinction = absorption + scattering;
     if (extinction > 0.0) {
