@@ -1234,7 +1234,7 @@ mod tests {
             let ambiguities: Vec<_> = schedule
                 .graph()
                 .conflicting_systems()
-                .to_string(schedule.graph(), world.components())
+                .iter_pair_strings(schedule.graph(), world.components())
                 .map(|item| {
                     (
                         item.0,
@@ -1293,7 +1293,7 @@ mod tests {
             let ambiguities: Vec<_> = schedule
                 .graph()
                 .conflicting_systems()
-                .to_string(schedule.graph(), world.components())
+                .iter_pair_strings(schedule.graph(), world.components())
                 .map(|item| {
                     (
                         item.0,
@@ -1347,7 +1347,7 @@ mod tests {
             let ambiguities: Vec<_> = schedule
                 .graph()
                 .conflicting_systems()
-                .to_string(schedule.graph(), world.components())
+                .iter_pair_strings(schedule.graph(), world.components())
                 .map(|item| (item.0, item.1))
                 .collect();
 

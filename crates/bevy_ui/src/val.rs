@@ -1,7 +1,10 @@
-use bevy_math::{MismatchedUnitsError, StableInterpolate as _, TryStableInterpolate, Vec2};
+use bevy_math::{StableInterpolate as _, TryStableInterpolate, Vec2};
+use bevy_platform::{hash::FixedHasher, sync::RwLock};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_text::{EmSize, FontSize, RemSize, DEFAULT_REM_SIZE_PX};
+use core::cell::Cell;
 use core::ops::{Div, DivAssign, Mul, MulAssign, Neg};
+use indexmap::IndexSet;
 use thiserror::Error;
 
 #[cfg(feature = "serialize")]
@@ -20,7 +23,7 @@ pub struct ValContext {
     /// `Val::Em` values are normalized, so `em(1)` is `em_size * scale_factor` in physical pixels.
     pub em_size: f32,
     /// The root font size in logical pixels.
-    /// `Val::Em` values are normalized, so `rem(1)` is `rem_size * scale_factor` in physical pixels.
+    /// `Val::Rem` values are normalized, so `rem(1)` is `rem_size * scale_factor` in physical pixels.
     pub rem_size: f32,
 }
 
@@ -190,6 +193,13 @@ pub enum Val {
     /// Unlike [`Val::Em`] this ignores the node's own font size, so it means the same
     /// length anywhere in the hierarchy. Resolved from the [`RemSize`] resource.
     Rem(f32),
+    /// A length calculated by a function, see [`Val::calc`].
+    Calc {
+        /// The function used to calculate the length.
+        calc: CalcId,
+        /// Multiplier applied to the function's result.
+        scalar: f32,
+    },
     /// The smallest size that can fit the node's contents, taking all available
     /// soft wrapping opportunities.
     ///
@@ -285,6 +295,12 @@ impl core::str::FromStr for Val {
 
 impl PartialEq for Val {
     fn eq(&self, other: &Self) -> bool {
+        if let Self::Calc { calc: a, scalar: s } = self
+            && let Self::Calc { calc: b, scalar: t } = other
+        {
+            return a == b && s == t;
+        }
+
         match (self.unit_value(), other.unit_value()) {
             // All zero-value variants are considered equal.
             (Ok((u, a)), Ok((v, b))) => (u, a) == (v, b) || (a == 0. && b == 0.),
@@ -314,6 +330,7 @@ impl Val {
             Self::VMax(v) => Ok((ValUnit::VMax, v)),
             Self::Em(v) => Ok((ValUnit::Em, v)),
             Self::Rem(v) => Ok((ValUnit::Rem, v)),
+            Self::Calc { .. } => Err(ValArithmeticError::Opaque),
             _ => Err(ValArithmeticError::NonEvaluable),
         }
     }
@@ -335,6 +352,27 @@ impl Val {
             Ok((_, value)) => Ok(value),
             Err(err) => Err(err),
         }
+    }
+
+    /// Returns true if this `Val` is a non-numeric keyword value.
+    pub const fn is_keyword(self) -> bool {
+        matches!(
+            self,
+            Val::Auto
+                | Val::MinContent
+                | Val::MaxContent
+                | Val::FitContent
+                | Val::Stretch
+                | Val::Content
+        )
+    }
+
+    /// If the `Val` is a numeric variant, apply the function `f` to its inner value.
+    pub fn map_value<F>(self, f: F) -> Result<Self, ValArithmeticError>
+    where
+        F: FnOnce(f32) -> f32,
+    {
+        self.unit_value().map(|(u, v)| u.with_value(f(v)))
     }
 
     /// Returns a [`UiRect`] with its `left` equal to this value,
@@ -475,7 +513,8 @@ impl Val {
 
     /// Try to add two `Val`s.
     ///
-    /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ or both are `Val::Auto`.
+    /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ, [`ValArithmeticError::NonEvaluable`] if
+    /// either `Val` is a keyword and [`ValArithmeticError::Opaque`] if either `Val` is `Calc`.
     ///
     /// ```
     /// # use bevy_ui::{Val, ValArithmeticError};
@@ -485,9 +524,15 @@ impl Val {
     ///     Err(ValArithmeticError::IncompatibleUnits)
     /// );
     /// ```
-    pub const fn try_add(self, val: Val) -> Result<Val, ValArithmeticError> {
+    pub const fn try_add(self, rhs: Val) -> Result<Val, ValArithmeticError> {
+        if self.is_keyword() || rhs.is_keyword() {
+            return Err(ValArithmeticError::NonEvaluable);
+        }
+        if matches!(self, Val::Calc { .. }) || matches!(rhs, Val::Calc { .. }) {
+            return Err(ValArithmeticError::Opaque);
+        }
         if let Ok((u, x)) = self.unit_value()
-            && let Ok((v, y)) = val.unit_value()
+            && let Ok((v, y)) = rhs.unit_value()
             && (u as u8) == (v as u8)
         {
             Ok(u.with_value(x + y))
@@ -498,7 +543,8 @@ impl Val {
 
     /// Try to subtract one `Val` from another.
     ///
-    /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ or both are `Val::Auto`.
+    /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ, [`ValArithmeticError::NonEvaluable`] if
+    /// either `Val` is a keyword and [`ValArithmeticError::Opaque`] if either `Val` is `Calc`.
     ///
     /// ```
     /// # use bevy_ui::{Val, ValArithmeticError};
@@ -508,14 +554,64 @@ impl Val {
     ///     Err(ValArithmeticError::IncompatibleUnits)
     /// );
     /// ```
-    pub const fn try_sub(self, val: Val) -> Result<Val, ValArithmeticError> {
+    pub const fn try_sub(self, rhs: Val) -> Result<Val, ValArithmeticError> {
+        if self.is_keyword() || rhs.is_keyword() {
+            return Err(ValArithmeticError::NonEvaluable);
+        }
+        if matches!(self, Val::Calc { .. }) || matches!(rhs, Val::Calc { .. }) {
+            return Err(ValArithmeticError::Opaque);
+        }
         if let Ok((u, x)) = self.unit_value()
-            && let Ok((v, y)) = val.unit_value()
+            && let Ok((v, y)) = rhs.unit_value()
             && (u as u8) == (v as u8)
         {
             Ok(u.with_value(x - y))
         } else {
             Err(ValArithmeticError::IncompatibleUnits)
+        }
+    }
+
+    /// Try to multiply a `Val` by a scalar.
+    ///
+    /// Returns [`ValArithmeticError::NonEvaluable`] if the `Val` is a keyword.
+    ///
+    /// ```
+    /// # use bevy_ui::{Val, ValArithmeticError};
+    /// assert_eq!(Val::Px(3.).try_mul(2.), Ok(Val::Px(6.)));
+    /// assert_eq!(Val::Auto.try_mul(2.), Err(ValArithmeticError::NonEvaluable));
+    /// ```
+    pub fn try_mul(self, rhs: f32) -> Result<Val, ValArithmeticError> {
+        match self.unit_value() {
+            Ok((unit, value)) => Ok(unit.with_value(value * rhs)),
+            Err(_) => match self {
+                Self::Calc { calc, scalar } => Ok(Self::Calc {
+                    calc,
+                    scalar: scalar * rhs,
+                }),
+                _ => Err(ValArithmeticError::NonEvaluable),
+            },
+        }
+    }
+
+    /// Try to divide a `Val` by a scalar.
+    ///
+    /// Returns [`ValArithmeticError::NonEvaluable`] if the `Val` is a keyword.
+    ///
+    /// ```
+    /// # use bevy_ui::{Val, ValArithmeticError};
+    /// assert_eq!(Val::Px(6.).try_div(2.), Ok(Val::Px(3.)));
+    /// assert_eq!(Val::Auto.try_div(2.), Err(ValArithmeticError::NonEvaluable));
+    /// ```
+    pub fn try_div(self, rhs: f32) -> Result<Val, ValArithmeticError> {
+        match self.unit_value() {
+            Ok((unit, value)) => Ok(unit.with_value(value / rhs)),
+            Err(_) => match self {
+                Self::Calc { calc, scalar } => Ok(Self::Calc {
+                    calc,
+                    scalar: scalar / rhs,
+                }),
+                _ => Err(ValArithmeticError::NonEvaluable),
+            },
         }
     }
 }
@@ -554,6 +650,7 @@ impl MulAssign<f32> for Val {
             | Val::VMax(value)
             | Val::Em(value)
             | Val::Rem(value) => *value *= rhs,
+            Val::Calc { scalar, .. } => *scalar *= rhs,
             _non_numeric => {}
         }
     }
@@ -579,6 +676,7 @@ impl DivAssign<f32> for Val {
             | Val::VMax(value)
             | Val::Em(value)
             | Val::Rem(value) => *value /= rhs,
+            Val::Calc { scalar, .. } => *scalar /= rhs,
             _non_numeric => {}
         }
     }
@@ -588,26 +686,25 @@ impl Neg for Val {
     type Output = Val;
 
     fn neg(self) -> Self::Output {
-        match self.unit_value() {
-            Ok((unit, value)) => unit.with_value(-value),
-            Err(_) => self,
-        }
+        self * -1.
     }
 }
 
 #[derive(Debug, Eq, PartialEq, Clone, Copy, Error)]
 pub enum ValArithmeticError {
-    #[error("the given variant of Val is not evaluable (non-numeric)")]
+    #[error("the given variant of Val is not evaluable (a keyword)")]
     NonEvaluable,
     #[error("the given variants of Val have incompatible units")]
     IncompatibleUnits,
+    #[error("unable to do arithmetic on an opaque Calc")]
+    Opaque,
 }
 
 impl Val {
     /// Resolves this [`Val`] to a value in physical pixels from the given context and `physical_base_value`.
     ///
     /// Returns a [`ValArithmeticError::NonEvaluable`] if the [`Val`] is impossible to resolve into a concrete value.
-    pub const fn resolve(
+    pub fn resolve(
         self,
         context: &ValContext,
         physical_base_value: f32,
@@ -625,7 +722,27 @@ impl Val {
             }
             Val::Em(value) => Ok(value * context.em_size * context.scale_factor),
             Val::Rem(value) => Ok(value * context.rem_size * context.scale_factor),
+            Val::Calc { calc, scalar } => Ok(calc.resolve(context, physical_base_value).0 * scalar),
             _ => Err(ValArithmeticError::NonEvaluable),
+        }
+    }
+
+    /// Creates a `Val` from a function
+    ///
+    /// The function cannot capture its environment, and is lost if it is serialized.
+    ///
+    /// ```
+    /// # use bevy_ui::Val;
+    /// // A quarter of the viewport's width, clamped between 200 and 400 logical pixels.
+    /// let sidebar_width = Val::calc(|ctx| ctx.vw(25.).clamp(200., 400.));
+    ///
+    /// // The parent's width minus a 1rem gutter on each side.
+    /// let content_width = Val::calc(|ctx| ctx.percent(100.) - 2. * ctx.rem(1.));
+    /// ```
+    pub fn calc(f: fn(&CalcContext) -> f32) -> Val {
+        Val::Calc {
+            calc: CalcId::new(f),
+            scalar: 1.,
         }
     }
 }
@@ -646,14 +763,35 @@ impl From<Val> for FontSize {
             Val::VMax(vmax) => FontSize::VMax(vmax),
             Val::Rem(rem) => FontSize::Rem(rem),
             Val::Em(em) => FontSize::Rem(em), // see comment above
+            Val::Calc { calc, scalar } => {
+                FontSize::calc(move |ctx| {
+                    calc.resolve(
+                        &ValContext {
+                            scale_factor: 1.,
+                            physical_size: ctx.view,
+                            em_size: ctx.rem,
+                            rem_size: ctx.rem,
+                        },
+                        ctx.rem,
+                    )
+                    .0
+                }) * scalar
+            }
             _ => FontSize::Rem(1.),
         }
     }
 }
 
 impl TryStableInterpolate for Val {
-    type Error = MismatchedUnitsError;
+    type Error = ValArithmeticError;
 
+    /// Try to interpolate between two `Val` endpoints.
+    ///
+    /// Fails with [`ValArithmeticError::NonEvaluable`] if either endpoint is a keyword, and with
+    /// [`ValArithmeticError::IncompatibleUnits`] if the endpoints have different units.
+    /// A [`Val::Calc`] can only be interpolated with an identical [`Val::Calc`], otherwise it fails with
+    /// [`ValArithmeticError::Opaque`].
+    ///
     /// # Example
     ///
     /// ```
@@ -661,16 +799,20 @@ impl TryStableInterpolate for Val {
     /// # use bevy_math::TryStableInterpolate;
     /// assert!(matches!(Val::Px(0.0).try_interpolate_stable(&Val::Px(10.0), 0.5), Ok(Val::Px(5.0))));
     /// ```
-    fn try_interpolate_stable(&self, other: &Self, t: f32) -> Result<Self, Self::Error> {
+    fn try_interpolate_stable(&self, other: &Self, t: f32) -> Result<Self, ValArithmeticError> {
         if let Ok((u, x)) = self.unit_value()
             && let Ok((v, y)) = other.unit_value()
             && u == v
         {
             Ok(u.with_value(x.interpolate_stable(&y, t)))
-        } else if self == other {
+        } else if self.is_keyword() || other.is_keyword() {
+            Err(ValArithmeticError::NonEvaluable)
+        } else if matches!(self, Val::Calc { .. }) && self == other {
             Ok(*self)
+        } else if matches!(self, Val::Calc { .. }) || matches!(other, Val::Calc { .. }) {
+            Err(ValArithmeticError::Opaque)
         } else {
-            Err(MismatchedUnitsError)
+            Err(ValArithmeticError::IncompatibleUnits)
         }
     }
 }
@@ -755,6 +897,129 @@ pub fn vmin<T: ValNum>(value: T) -> Val {
 /// Returns a [`Val::VMax`] representing a percentage of the viewport's larger dimension.
 pub fn vmax<T: ValNum>(value: T) -> Val {
     Val::VMax(value.val_num_f32())
+}
+
+static CALC_FUNCTIONS: RwLock<IndexSet<fn(&CalcContext) -> f32, FixedHasher>> =
+    RwLock::new(IndexSet::with_hasher(FixedHasher));
+
+/// The id of a function that calculates a length, see [`Val::calc`].
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[reflect(opaque, PartialEq, Debug, Clone)]
+#[cfg_attr(feature = "serialize", reflect(Serialize, Deserialize))]
+pub struct CalcId(u16);
+
+impl CalcId {
+    /// Registers a function and returns a 2-byte id that can be used to look it up.
+    /// Storing the id instead of a function pointer keeps [`Val`] at 8 bytes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if more than 65,536 different functions are registered.
+    pub fn new(f: fn(&CalcContext) -> f32) -> Self {
+        let index = CALC_FUNCTIONS.read().unwrap().get_index_of(&f);
+        let index = match index {
+            Some(index) => index,
+            // Returns the existing index if another thread added `f` since the read lock was released.
+            None => CALC_FUNCTIONS.write().unwrap().insert_full(f).0,
+        };
+        Self(u16::try_from(index).expect("too many calc functions"))
+    }
+
+    /// Resolves the `Calc` to a value in physical pixels using the given context and basis.
+    /// A result of `NaN` is replaced by `0.`, and any other result is clamped between -2^24 and 2^24.
+    /// Returns the value, along with true if the associated function used the percentage basis or false otherwise.
+    pub fn resolve(self, context: &ValContext, basis: f32) -> (f32, bool) {
+        resolve_calc(self.get(), context, basis)
+    }
+
+    /// Returns the function corresponding to this id.
+    pub fn get(self) -> fn(&CalcContext) -> f32 {
+        CALC_FUNCTIONS.read().unwrap()[self.0 as usize]
+    }
+}
+
+/// Resolves a calc function to a value in physical pixels using the given context and basis.
+/// A result of `NaN` is replaced by `0.`, and any other result is clamped between -2^24 and 2^24.
+/// Returns the value, along with true if the associated function used the percentage basis or false otherwise.
+pub fn resolve_calc(f: fn(&CalcContext) -> f32, context: &ValContext, basis: f32) -> (f32, bool) {
+    let calc_context = CalcContext {
+        context,
+        basis,
+        used_percent: Cell::new(false),
+    };
+    let value = f(&calc_context) * context.scale_factor;
+    (
+        if value.is_nan() {
+            0.
+        } else {
+            value.clamp(-16_777_216., 16_777_216.)
+        },
+        calc_context.used_percent.get(),
+    )
+}
+
+#[cfg(feature = "serialize")]
+impl serde::Serialize for CalcId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        bevy_log::warn_once!(
+            "A calc function can't be serialized, it will be deserialized as a function returning zero."
+        );
+        serializer.serialize_unit()
+    }
+}
+
+#[cfg(feature = "serialize")]
+impl<'de> serde::Deserialize<'de> for CalcId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        <()>::deserialize(deserializer)?;
+        bevy_log::warn_once!("Deserialized a calc without a function. It will return zero.");
+        Ok(CalcId::new(|_| 0.))
+    }
+}
+
+/// Converts lengths in each [`Val`] unit to logical pixels, passed to the function of a [`Val::calc`].
+pub struct CalcContext<'a> {
+    context: &'a ValContext,
+    basis: f32,
+    used_percent: Cell<bool>,
+}
+
+impl CalcContext<'_> {
+    /// Length in logical pixels as a percentage of the parent node's length, see [`Val::Percent`].
+    pub fn percent(&self, value: f32) -> f32 {
+        self.used_percent.set(true);
+        self.basis * value / 100. / self.context.scale_factor
+    }
+
+    /// Length in logical pixels as a percentage of the viewport width.
+    pub fn vw(&self, value: f32) -> f32 {
+        self.context.physical_size.x * value / 100. / self.context.scale_factor
+    }
+
+    /// Length in logical pixels as a percentage of the viewport height.
+    pub fn vh(&self, value: f32) -> f32 {
+        self.context.physical_size.y * value / 100. / self.context.scale_factor
+    }
+
+    /// Length in logical pixels as a percentage of the viewport's smaller dimension.
+    pub fn vmin(&self, value: f32) -> f32 {
+        self.context.physical_size.min_element() * value / 100. / self.context.scale_factor
+    }
+
+    /// Length in logical pixels as a percentage of the viewport's larger dimension.
+    pub fn vmax(&self, value: f32) -> f32 {
+        self.context.physical_size.max_element() * value / 100. / self.context.scale_factor
+    }
+
+    /// Length in logical pixels as a multiple of the node's own font size.
+    pub fn em(&self, value: f32) -> f32 {
+        self.context.em_size * value
+    }
+
+    /// Length in logical pixels as a multiple of the root font size.
+    pub fn rem(&self, value: f32) -> f32 {
+        self.context.rem_size * value
+    }
 }
 
 #[cfg(test)]
@@ -907,16 +1172,24 @@ mod tests {
     #[test]
     fn val_try_add_incompatible_variants() {
         assert_eq!(
-            Val::Auto.try_add(Val::Auto),
-            Err(ValArithmeticError::IncompatibleUnits)
-        );
-        assert_eq!(
             Val::Px(1.).try_add(Val::Percent(2.)),
             Err(ValArithmeticError::IncompatibleUnits)
         );
+    }
+
+    #[test]
+    fn val_try_add_keyword_is_non_evaluable() {
+        assert_eq!(
+            Val::Auto.try_add(Val::Auto),
+            Err(ValArithmeticError::NonEvaluable)
+        );
         assert_eq!(
             Val::Auto.try_add(Val::Px(1.)),
-            Err(ValArithmeticError::IncompatibleUnits)
+            Err(ValArithmeticError::NonEvaluable)
+        );
+        assert_eq!(
+            Val::Px(1.).try_add(Val::MinContent),
+            Err(ValArithmeticError::NonEvaluable)
         );
     }
 
@@ -936,16 +1209,135 @@ mod tests {
     #[test]
     fn val_try_sub_incompatible_variants() {
         assert_eq!(
-            Val::Auto.try_sub(Val::Auto),
-            Err(ValArithmeticError::IncompatibleUnits)
-        );
-        assert_eq!(
             Val::Px(1.).try_sub(Val::Percent(2.)),
             Err(ValArithmeticError::IncompatibleUnits)
         );
+    }
+
+    #[test]
+    fn val_try_sub_keyword_is_non_evaluable() {
+        assert_eq!(
+            Val::Auto.try_sub(Val::Auto),
+            Err(ValArithmeticError::NonEvaluable)
+        );
         assert_eq!(
             Val::Auto.try_sub(Val::Px(1.)),
+            Err(ValArithmeticError::NonEvaluable)
+        );
+        assert_eq!(
+            Val::Px(1.).try_sub(Val::MinContent),
+            Err(ValArithmeticError::NonEvaluable)
+        );
+    }
+
+    #[test]
+    fn val_try_mul() {
+        assert_eq!(Val::Px(3.).try_mul(2.), Ok(Val::Px(6.)));
+        assert_eq!(Val::Percent(3.).try_mul(2.), Ok(Val::Percent(6.)));
+        assert_eq!(Val::Rem(3.).try_mul(-1.), Ok(Val::Rem(-3.)));
+        assert_eq!(Val::Auto.try_mul(2.), Err(ValArithmeticError::NonEvaluable));
+        assert_eq!(
+            Val::Stretch.try_mul(2.),
+            Err(ValArithmeticError::NonEvaluable)
+        );
+    }
+
+    #[test]
+    fn val_try_div() {
+        assert_eq!(Val::Px(6.).try_div(2.), Ok(Val::Px(3.)));
+        assert_eq!(Val::Percent(6.).try_div(2.), Ok(Val::Percent(3.)));
+        assert_eq!(Val::Em(6.).try_div(-2.), Ok(Val::Em(-3.)));
+        assert_eq!(Val::Auto.try_div(2.), Err(ValArithmeticError::NonEvaluable));
+        assert_eq!(
+            Val::FitContent.try_div(2.),
+            Err(ValArithmeticError::NonEvaluable)
+        );
+    }
+
+    #[test]
+    fn val_is_keyword() {
+        for keyword in [
+            Val::Auto,
+            Val::MinContent,
+            Val::MaxContent,
+            Val::FitContent,
+            Val::Stretch,
+            Val::Content,
+        ] {
+            assert!(keyword.is_keyword());
+        }
+        for numeric in [
+            Val::Px(1.),
+            Val::Percent(1.),
+            Val::Vw(1.),
+            Val::Vh(1.),
+            Val::VMin(1.),
+            Val::VMax(1.),
+            Val::Em(1.),
+            Val::Rem(1.),
+        ] {
+            assert!(!numeric.is_keyword());
+        }
+    }
+
+    #[test]
+    fn val_numeric_operators() {
+        assert_eq!(Val::Px(3.) * 2., Val::Px(6.));
+        assert_eq!(Val::Px(6.) / 2., Val::Px(3.));
+        assert_eq!(-Val::Px(3.), Val::Px(-3.));
+        let mut val = Val::Percent(3.);
+        val *= 2.;
+        assert_eq!(val, Val::Percent(6.));
+        val /= 3.;
+        assert_eq!(val, Val::Percent(2.));
+    }
+
+    #[test]
+    fn val_mul_keyword_is_unchanged() {
+        assert_eq!(Val::Auto * 2., Val::Auto);
+    }
+
+    #[test]
+    fn val_mul_assign_keyword_is_unchanged() {
+        let mut val = Val::Auto;
+        val *= 2.;
+        assert_eq!(val, Val::Auto);
+    }
+
+    #[test]
+    fn val_div_keyword_is_unchanged() {
+        assert_eq!(Val::Auto / 2., Val::Auto);
+    }
+
+    #[test]
+    fn val_div_assign_keyword_is_unchanged() {
+        let mut val = Val::Auto;
+        val /= 2.;
+        assert_eq!(val, Val::Auto);
+    }
+
+    #[test]
+    fn val_neg_keyword_is_unchanged() {
+        assert_eq!(-Val::Auto, Val::Auto);
+    }
+
+    #[test]
+    fn val_try_interpolate_stable() {
+        assert_eq!(
+            Val::Px(0.).try_interpolate_stable(&Val::Px(10.), 0.5),
+            Ok(Val::Px(5.))
+        );
+        assert_eq!(
+            Val::Px(0.).try_interpolate_stable(&Val::Percent(10.), 0.5),
             Err(ValArithmeticError::IncompatibleUnits)
+        );
+        assert_eq!(
+            Val::Auto.try_interpolate_stable(&Val::Px(10.), 0.5),
+            Err(ValArithmeticError::NonEvaluable)
+        );
+        assert_eq!(
+            Val::Auto.try_interpolate_stable(&Val::Auto, 0.5),
+            Err(ValArithmeticError::NonEvaluable)
         );
     }
 
@@ -1032,6 +1424,129 @@ mod tests {
     #[test]
     fn default_val_equals_const_default_val() {
         assert_eq!(Val::default(), Val::DEFAULT);
+    }
+
+    #[test]
+    fn calc_resolves_in_logical_pixels() {
+        let context = ValContext::new(2., vec2(1000., 500.), EmSize(10.), RemSize(20.));
+        let calc = Val::calc(|ctx| 10. + ctx.percent(13.) + ctx.vh(20.) + ctx.em(1.) + ctx.rem(1.));
+        assert_eq!(
+            calc.resolve(&context, 200.),
+            Ok(20. + 26. + 100. + 20. + 40.)
+        );
+    }
+
+    #[test]
+    fn calc_viewport_min_and_max() {
+        let context = ValContext::new(2., vec2(1000., 500.), EmSize(10.), RemSize(20.));
+        assert_eq!(Val::calc(|ctx| ctx.vmin(2.)).resolve(&context, 0.), Ok(10.));
+        assert_eq!(Val::calc(|ctx| ctx.vmax(2.)).resolve(&context, 0.), Ok(20.));
+    }
+
+    #[test]
+    fn calc_scales_and_negates() {
+        let context = ValContext::TEST_CONTEXT;
+        let calc = Val::calc(|ctx| 10. + ctx.percent(1.));
+        assert_eq!((calc * 2.).resolve(&context, 200.), Ok(24.));
+        assert_eq!((2. * calc).resolve(&context, 200.), Ok(24.));
+        assert_eq!((calc / 2.).resolve(&context, 200.), Ok(6.));
+        assert_eq!((-calc).resolve(&context, 200.), Ok(-12.));
+        assert_ne!(calc * 2., calc);
+    }
+
+    #[test]
+    fn calc_nan_is_zero_and_infinity_is_clamped() {
+        let context = ValContext::TEST_CONTEXT;
+        assert_eq!(Val::calc(|_| f32::NAN).resolve(&context, 0.), Ok(0.));
+        assert_eq!(
+            Val::calc(|ctx| 100. / ctx.percent(1.)).resolve(&context, 0.),
+            Ok(16_777_216.)
+        );
+    }
+
+    #[test]
+    fn calc_cannot_be_added() {
+        let calc = Val::calc(|_| 10.);
+        assert_eq!(calc.try_add(Val::Px(1.)), Err(ValArithmeticError::Opaque));
+        assert_eq!(calc.try_sub(calc), Err(ValArithmeticError::Opaque));
+    }
+
+    #[test]
+    fn calc_equality_is_by_function() {
+        let f: fn(&CalcContext) -> f32 = |_| 10.;
+        assert_eq!(Val::calc(f), Val::calc(f));
+        assert_ne!(Val::calc(f), Val::calc(|_| 20.));
+        assert_ne!(Val::calc(f), Val::Px(10.));
+        assert_ne!(Val::calc(f), Val::Auto);
+    }
+
+    #[test]
+    fn calc_only_interpolates_with_itself() {
+        let calc = Val::calc(|_| 10.);
+        assert!(matches!(
+            calc.try_interpolate_stable(&calc, 0.5),
+            Ok(val) if val == calc
+        ));
+        assert!(calc.try_interpolate_stable(&Val::Px(10.), 0.5).is_err());
+        assert!(Val::Px(10.).try_interpolate_stable(&calc, 0.5).is_err());
+    }
+
+    #[test]
+    fn reflection_preserves_calc() {
+        use bevy_reflect::{FromReflect, PartialReflect};
+
+        let calc = Val::calc(|_| 10.);
+        let dynamic = calc.to_dynamic().unwrap();
+        assert_eq!(Val::from_reflect(dynamic.as_ref()), Some(calc));
+        let cloned = calc.reflect_clone().unwrap();
+        assert_eq!(cloned.downcast_ref::<Val>(), Some(&calc));
+    }
+
+    #[cfg(feature = "serialize")]
+    #[test]
+    fn calc_serialization_is_lossy() {
+        let ron = ron::to_string(&Val::calc(|_| 10.)).unwrap();
+        let calc = ron::from_str::<Val>(&ron).unwrap();
+        assert!(matches!(calc, Val::Calc { .. }));
+        assert_eq!(calc.resolve(&ValContext::TEST_CONTEXT, 0.), Ok(0.));
+        let ron = ron::to_string(&Val::Percent(50.)).unwrap();
+        assert_eq!(ron::from_str::<Val>(&ron).unwrap(), Val::Percent(50.));
+    }
+
+    #[cfg(feature = "serialize")]
+    #[test]
+    fn calc_reflect_serialization_is_lossy() {
+        use bevy_reflect::serde::{ReflectDeserializer, ReflectSerializer};
+        use bevy_reflect::{FromReflect, TypeRegistry};
+        use serde::de::DeserializeSeed;
+
+        let mut registry = TypeRegistry::default();
+        registry.register::<Val>();
+        let calc = Val::calc(|_| 10.);
+        let ron = ron::to_string(&ReflectSerializer::new(&calc, &registry)).unwrap();
+        let mut deserializer = ron::Deserializer::from_str(&ron).unwrap();
+        let reflected = ReflectDeserializer::new(&registry)
+            .deserialize(&mut deserializer)
+            .unwrap();
+        let calc = Val::from_reflect(reflected.as_ref()).unwrap();
+        assert!(matches!(calc, Val::Calc { .. }));
+        assert_eq!(calc.resolve(&ValContext::TEST_CONTEXT, 0.), Ok(0.));
+    }
+
+    #[test]
+    fn val_is_eight_bytes() {
+        assert_eq!(size_of::<Val>(), 8);
+        assert_eq!(size_of::<crate::GridTrack>(), 16);
+    }
+
+    #[test]
+    fn font_size_from_calc() {
+        let font_size =
+            FontSize::from(Val::calc(|ctx| ctx.percent(50.) + ctx.em(1.) + ctx.vh(10.)) * 2.);
+        assert_eq!(
+            font_size.eval(vec2(1000., 500.), RemSize(20.)),
+            2. * (10. + 20. + 50.)
+        );
     }
 
     #[test]

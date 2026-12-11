@@ -21,7 +21,6 @@ use bevy_ecs::{
 };
 use bevy_platform::collections::{hash_map::Entry, HashMap, HashSet};
 use bevy_reflect::{prelude::ReflectDefault, Reflect, TypePath};
-use bitvec::vec::BitVec;
 use derive_more::derive::From;
 use petgraph::{
     graph::{DiGraph, NodeIndex},
@@ -32,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use thiserror::Error;
 
-use crate::{AnimationClip, AnimationTargetId};
+use crate::{ActiveAnimation, AnimationClip, AnimationEventTarget, AnimationTargetId};
 
 /// A graph structure that describes how animation clips are to be blended
 /// together.
@@ -375,8 +374,8 @@ pub struct ThreadedBlendGraph {
     /// A list of the children of each node, sorted in ascending order.
     pub sorted_edges: Vec<BlendNodeIndex>,
 
-    /// A mapping from node index to a bitfield specifying the mask groups that
-    /// this node masks *out* (i.e. doesn't animate).
+    /// A bitfield for each entry in [`Self::threaded_graph`] specifying the
+    /// mask groups that this node masks *out* (i.e. doesn't animate).
     ///
     /// A 1 in bit position N indicates that this node doesn't animate any
     /// targets of mask group N.
@@ -771,6 +770,12 @@ impl BlendGraphNode {
     pub fn remove_mask_group(&mut self, group: u32) -> &mut Self {
         self.remove_mask(1 << group)
     }
+
+    /// This node's weight, scaled by the [`ActiveAnimation`]'s weight if the player
+    /// has an entry for the node.
+    pub(crate) fn active_weight(&self, active_animation: Option<&ActiveAnimation>) -> f32 {
+        self.weight * active_animation.map_or(1.0, ActiveAnimation::weight)
+    }
 }
 
 impl Index<BlendNodeIndex> for BlendGraph {
@@ -959,7 +964,7 @@ pub(crate) fn thread_blend_graphs(
                     .populate_clip_to_graphs_table(id, &mut threaded_blend_graphs.clip_to_graphs);
                 threaded_blend_graph.build_from(&blend_graph.graph, blend_graph.root, 0);
 
-                threaded_blend_graph.rebuild_target_subgraphs(&blend_graph.graph, &animation_clips);
+                threaded_blend_graph.rebuild_target_subgraphs(blend_graph, &animation_clips);
                 animation_target_graphs_rebuilt_this_frame.insert(id);
 
                 // Write in the threaded graph.
@@ -997,7 +1002,7 @@ pub(crate) fn thread_blend_graphs(
                         && let Some(blend_graph) = blend_graphs.get(*graph_id)
                     {
                         threaded_blend_graph
-                            .rebuild_target_subgraphs(&blend_graph.graph, &animation_clips);
+                            .rebuild_target_subgraphs(blend_graph, &animation_clips);
                     }
                 }
             }
@@ -1030,7 +1035,7 @@ impl ThreadedBlendGraph {
             .extend(iter::repeat_n(0..0, node_count));
 
         self.computed_masks.clear();
-        self.computed_masks.extend(iter::repeat_n(0, node_count));
+        self.computed_masks.reserve(node_count);
 
         self.animation_clips.clear();
         for node in blend_graph.graph.node_weights() {
@@ -1046,13 +1051,10 @@ impl ThreadedBlendGraph {
     /// Recursively constructs the [`ThreadedBlendGraph`] for the subtree
     /// rooted at the given node.
     ///
-    /// `mask` specifies the computed mask of the parent node. (It could be
-    /// fetched from the [`Self::computed_masks`] field, but we pass it
-    /// explicitly as a micro-optimization.)
+    /// `mask` specifies the computed mask of the parent node.
     fn build_from(&mut self, graph: &BlendDiGraph, node_index: BlendNodeIndex, mut mask: u64) {
         // Accumulate the mask.
         mask |= graph.node_weight(node_index).unwrap().mask;
-        self.computed_masks[node_index.index()] = mask;
 
         // Gather up the indices of our children, and sort them.
         let mut kids: SmallVec<[BlendNodeIndex; 8]> = graph
@@ -1072,20 +1074,24 @@ impl ThreadedBlendGraph {
 
         // Finally, push our index.
         self.threaded_graph.push(node_index);
+        self.computed_masks.push(mask);
     }
 
     /// Creates subgraphs for each animation target consisting of only the nodes
     /// that affect that target.
-    fn rebuild_target_subgraphs(&mut self, graph: &BlendDiGraph, clips: &Assets<AnimationClip>) {
+    fn rebuild_target_subgraphs(
+        &mut self,
+        blend_graph: &BlendGraph,
+        clips: &Assets<AnimationClip>,
+    ) {
+        let graph = &blend_graph.graph;
         self.animation_target_to_threaded_subgraph.clear();
 
         // We traverse the graph looking for animation clips. Each animation
         // clip that we've processed is inserted into this list.
         let mut seen_animation_clips = HashSet::new();
 
-        // Create a vector for each node that stores whether the node is
-        // relevant to the target in question.
-        let mut node_is_relevant: BitVec = iter::repeat_n(false, graph.node_count()).collect();
+        let mut stack = Vec::new();
 
         // Search for animation clips. When we find one we haven't seen before,
         // create a target subgraph for it.
@@ -1103,7 +1109,15 @@ impl ThreadedBlendGraph {
                 BlendNodeType::Blend | BlendNodeType::Add => continue,
             };
 
-            for animation_target_id in animation_clip.curves().keys() {
+            let animation_clip_curve_target_ids = animation_clip.curves().keys();
+            let animation_clip_event_target_ids =
+                animation_clip.events.keys().filter_map(|k| match k {
+                    AnimationEventTarget::Root => None,
+                    AnimationEventTarget::Node(id) => Some(id),
+                });
+            for animation_target_id in
+                animation_clip_curve_target_ids.chain(animation_clip_event_target_ids)
+            {
                 if self
                     .animation_target_to_threaded_subgraph
                     .contains_key(animation_target_id)
@@ -1113,9 +1127,9 @@ impl ThreadedBlendGraph {
 
                 let threaded_subgraph = self.create_target_subgraph(
                     *animation_target_id,
-                    graph,
+                    blend_graph,
                     clips,
-                    &mut node_is_relevant,
+                    &mut stack,
                 );
 
                 self.animation_target_to_threaded_subgraph
@@ -1129,55 +1143,59 @@ impl ThreadedBlendGraph {
     fn create_target_subgraph(
         &self,
         animation_target_id: AnimationTargetId,
-        graph: &BlendDiGraph,
+        blend_graph: &BlendGraph,
         clips: &Assets<AnimationClip>,
-        node_is_relevant: &mut BitVec,
+        stack: &mut Vec<bool>,
     ) -> ThreadedBlendSubgraph {
-        node_is_relevant.fill(false);
+        stack.clear();
 
+        let target_mask = blend_graph
+            .mask_groups
+            .get(&animation_target_id)
+            .copied()
+            .unwrap_or_default();
         let mut threaded_subgraph = ThreadedBlendSubgraph::default();
 
         // We only need to do a single pass over the postorder traversal,
         // because a subset of a postorder traversal is also a postorder
         // traversal.
-        for node_index in &self.threaded_graph {
-            let Some(node) = graph.node_weight(*node_index) else {
-                continue;
+        for (node_index, mask) in self.threaded_graph.iter().zip(&self.computed_masks) {
+            let range = &self.sorted_edge_list_ranges[node_index.index()];
+            let kids = &self.sorted_edges[range.start as usize..range.end as usize];
+
+            // The kids are on top of the stack, first kid on top.
+            let start = stack.len() - kids.len();
+            let relevant = &stack[start..];
+
+            let keep = match &blend_graph[*node_index].node_type {
+                // Only add this node if the clip has curves and/or events
+                // that affect this target.
+                BlendNodeType::Clip(clip_handle) => {
+                    target_mask & mask == 0
+                        && clips
+                            .get(clip_handle)
+                            .is_some_and(|clip| clip.is_relevant_to_target(animation_target_id))
+                }
+                // Add this node if any of its children are relevant.
+                BlendNodeType::Add | BlendNodeType::Blend => relevant.contains(&true),
             };
 
-            match &node.node_type {
-                BlendNodeType::Clip(clip_handle) => {
-                    // Only add this node if the clip has curves and/or events
-                    // that affect this target.
-                    if clips
-                        .get(clip_handle)
-                        .is_some_and(|clip| clip.is_relevant_to_target(animation_target_id))
-                    {
-                        threaded_subgraph.add_node(
-                            *node_index,
-                            &self.sorted_edge_list_ranges,
-                            &self.sorted_edges,
-                            node_is_relevant,
-                        );
-                    }
-                }
-
-                BlendNodeType::Add | BlendNodeType::Blend => {
-                    // Add this node if any of its children are relevant.
-                    let sorted_edge_range =
-                        self.sorted_edge_list_ranges[node_index.index()].clone();
-                    if sorted_edge_range.into_iter().any(|sorted_edge_index| {
-                        node_is_relevant[self.sorted_edges[sorted_edge_index as usize].index()]
-                    }) {
-                        threaded_subgraph.add_node(
-                            *node_index,
-                            &self.sorted_edge_list_ranges,
-                            &self.sorted_edges,
-                            node_is_relevant,
-                        );
-                    }
-                }
+            if keep {
+                threaded_subgraph.threaded_graph.push(*node_index);
+                threaded_subgraph
+                    .sorted_edge_list_offsets
+                    .push(threaded_subgraph.sorted_edges.len() as u32);
+                // Make sure to only copy an edge if it points to a node that
+                // we judged relevant.
+                threaded_subgraph.sorted_edges.extend(
+                    kids.iter()
+                        .zip(relevant.iter().rev())
+                        .filter_map(|(kid, &r)| r.then_some(*kid)),
+                );
             }
+
+            stack.truncate(start);
+            stack.push(keep);
         }
 
         threaded_subgraph
@@ -1214,45 +1232,6 @@ impl ThreadedBlendGraph {
                 graphs.remove();
             }
         }
-    }
-}
-
-impl ThreadedBlendSubgraph {
-    /// Copies a node from a threaded blend graph to its subgraph and adds
-    /// the index of the node to the `node_is_relevant` table.
-    ///
-    /// `original_sorted_edge_list_ranges` and `original_sorted_edges` are
-    /// expected to be the [`ThreadedBlendGraph::sorted_edge_list_ranges`]
-    /// and [`ThreadedBlendGraph::sorted_edges`] fields from the containing
-    /// threaded graph respectively.
-    fn add_node(
-        &mut self,
-        node_index: NodeIndex<u32>,
-        original_sorted_edge_list_ranges: &[Range<u32>],
-        original_sorted_edges: &[NodeIndex<u32>],
-        node_is_relevant: &mut BitVec,
-    ) {
-        node_is_relevant.set(node_index.index(), true);
-
-        self.threaded_graph.push(node_index);
-
-        // Copy over the edges.
-        let sorted_edge_range_start = self.sorted_edges.len() as u32;
-        let original_sorted_edge_list_range =
-            original_sorted_edge_list_ranges[node_index.index()].clone();
-        for original_sorted_edge_index in original_sorted_edge_list_range {
-            let edge_dest = original_sorted_edges[original_sorted_edge_index as usize];
-            // Make sure to only copy an edge if it points to a node that we
-            // judged relevant.
-            // Otherwise, `animate_targets` will spend a lot of time looking at
-            // irrelevant nodes.
-            // As we're traversing in postorder, we already visited `edge_dest`
-            // by now, so we know whether it's relevant or not.
-            if node_is_relevant[edge_dest.index()] {
-                self.sorted_edges.push(edge_dest);
-            }
-        }
-        self.sorted_edge_list_offsets.push(sorted_edge_range_start);
     }
 }
 
@@ -1416,6 +1395,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shared_node_masks() {
+        let (mut graph, mut clips) = (BlendGraph::new(), Assets::<AnimationClip>::default());
+        let outer = graph.add_blend_with_mask(0b01, 1.0, graph.root);
+        let inner = graph.add_blend_with_mask(0b10, 1.0, outer);
+        let shared = graph.add_blend_with_mask(0b100, 1.0, inner);
+        graph.add_edge(graph.root, shared);
+        let target_id = AnimationTargetId::from_name(&Name::new("MyTarget"));
+        let clip = clips.add(create_animation_clip_for_target(target_id));
+        let clip_node = graph.add_clip(clip, 1.0, shared);
+
+        let threaded_graph = create_threaded_graph_from_blend_graph(&graph, &clips);
+        for node in [shared, clip_node] {
+            let masks = threaded_graph
+                .threaded_graph
+                .iter()
+                .zip(&threaded_graph.computed_masks)
+                .filter(|(node_index, _)| **node_index == node)
+                .map(|(_, mask)| *mask)
+                .sorted()
+                .collect::<Vec<_>>();
+            assert_eq!(masks, [0b100, 0b111]);
+        }
+    }
+
+    #[test]
+    fn subgraph_prunes_masked_clips() {
+        let (mut graph, mut clips) = (BlendGraph::new(), Assets::<AnimationClip>::default());
+        let target_id = AnimationTargetId::from_name(&Name::new("MyTarget"));
+        graph.add_target_to_mask_group(target_id, 0);
+        let masked = graph.add_blend_with_mask(1, 1.0, graph.root);
+        let clip = clips.add(create_animation_clip_for_target(target_id));
+        let clip_node = graph.add_clip(clip, 1.0, masked);
+        graph.add_edge(graph.root, clip_node);
+
+        let threaded_graph = create_threaded_graph_from_blend_graph(&graph, &clips);
+        let subgraph = &threaded_graph.animation_target_to_threaded_subgraph[&target_id];
+        assert_eq!(subgraph.threaded_graph, [clip_node, graph.root]);
+        assert_eq!(subgraph.sorted_edges, [clip_node]);
+    }
+
     /// Creates a threaded graph and all the target subgraphs from the given
     /// blend graph, just as `thread_blend_graphs` does.
     fn create_threaded_graph_from_blend_graph(
@@ -1425,7 +1445,7 @@ mod tests {
         let mut threaded_blend_graph = ThreadedBlendGraph::default();
         threaded_blend_graph.init(blend_graph);
         threaded_blend_graph.build_from(&blend_graph.graph, blend_graph.root, 0);
-        threaded_blend_graph.rebuild_target_subgraphs(&blend_graph.graph, animation_clips);
+        threaded_blend_graph.rebuild_target_subgraphs(blend_graph, animation_clips);
         threaded_blend_graph
     }
 
