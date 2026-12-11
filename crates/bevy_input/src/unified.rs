@@ -137,7 +137,7 @@ pub enum ButtonControl {
     CharacterKey(char),
     /// A button on a mouse, like "Mouse1" or "Mouse4".
     Mouse(MouseButton),
-    /// A button on a gamepad ("North", "Start", "DPadLeft").
+    /// A button on a gamepad ("North", "Start", "`DPadLeft`").
     Gamepad(GamepadButton),
     /// A button used alongside another button to create a "shortcut" ("Ctrl", "Shift").
     Modifier(ModifierKey),

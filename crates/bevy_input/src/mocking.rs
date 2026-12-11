@@ -12,7 +12,7 @@ use bevy_reflect::Reflect;
 #[cfg(all(feature = "serialize", feature = "bevy_reflect"))]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 
-/// A resource holding a pair of values: a [`Control`] input value for the actual input being activated, and a [`MockedControl`] input value representing the converted value that is output.
+/// A resource holding a pair of values: a [`Control`](crate::unified::Control) input value for the actual input being activated, and a [`MockedControl`] input value representing the converted value that is output.
 #[derive(Resource, Debug, Clone, PartialEq)]
 #[cfg_attr(
     feature = "bevy_reflect",
@@ -26,7 +26,7 @@ use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 )]
 pub struct MockedInputs(pub HashMap<ButtonControl, MockedControl>);
 
-/// A simulated [`Control`] value that is created from a different [`Control`] variant.
+/// A simulated [`Control`](crate::unified::Control) value that is created from a different [`Control`](crate::unified::Control) variant.
 #[derive(Debug, PartialEq, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
