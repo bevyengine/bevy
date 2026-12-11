@@ -477,6 +477,9 @@ impl<'a, T, A: IsAligned> MovingPtr<'a, T, A> {
     /// - `inner` must have correct provenance to allow read and writes of the pointee type.
     /// - The lifetime `'a` must be constrained such that this [`MovingPtr`] will stay valid and nothing
     ///   else can read or mutate the pointee while this [`MovingPtr`] is live.
+    /// - Ownership of the value pointed to by `inner` is transferred to the returned [`MovingPtr`].
+    ///   The caller must have the right to drop or move out of the pointee, and ensure that nothing
+    ///   else reads or drops it afterwards.
     ///
     /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline]
@@ -575,7 +578,8 @@ impl<'a, T, A: IsAligned> MovingPtr<'a, T, A> {
     /// # Safety
     ///  - `dst` must be valid for writes.
     ///  - If the `A` type parameter is [`Aligned`] then `dst` must be [properly aligned] for `T`.
-    ///  - The `dst` and the pointer `self` contains must not point at the same memory address.
+    ///  - The region of memory beginning at `src` with a size of `size_of::<T>()` bytes must not
+    ///    overlap with the region of memory beginning at `dst` with the same size.
     ///
     /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline]
@@ -587,7 +591,7 @@ impl<'a, T, A: IsAligned> MovingPtr<'a, T, A> {
         //  - The caller is required to ensure that `dst` must be valid for writes.
         //  - As `A` is `Aligned`, the caller is required to ensure that `dst` is aligned and `src` must
         //    be aligned by the type's invariants.
-        //  - The caller is required to ensure that `dst` and `src` do not point to the same memory address.
+        //  - The caller is required to ensure that memory regions starting at `src` and `dst` do not overlap.
         //  - We took self by move and forgotten it, so nothing else can observe `src` being moved out.
         unsafe { A::copy_nonoverlapping(src, dst, 1) };
     }
@@ -984,6 +988,8 @@ impl<'a, A: IsAligned> OwningPtr<'a, A> {
     /// - `inner` must have correct provenance to allow read and writes of the pointee type.
     /// - The lifetime `'a` must be constrained such that this [`OwningPtr`] will stay valid and nothing
     ///   else can read or mutate the pointee while this [`OwningPtr`] is live.
+    /// - Ownership of the pointee is transferred to the returned [`OwningPtr`]. The caller must have the
+    ///   right to drop or move out of the pointee, and ensure that nothing else reads or drops it afterwards.
     ///
     /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline]
