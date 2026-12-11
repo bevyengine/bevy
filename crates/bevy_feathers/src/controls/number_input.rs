@@ -95,6 +95,11 @@ const BASE_DRAG_SPEED: f64 = 0.01f64;
 ///
 /// Additional components can be inserted into this widget to customize the behavior: see
 /// [`SoftLimit`], [`HardLimit`], [`NumberInputPrecision`], and [`NumberInputStep`].
+///
+/// The format used to display the value is determined by the [`NumericValue`] component.
+/// Keep it in sync (ensuring that e.g. an `f32` property is edited by a [`NumericValue::F32`]);
+/// if it is misconfigured incrementing values may break,
+/// causing the chevrons and arrow keys to appear stuck at certain values.
 #[derive(SceneComponent, Default, Clone, Reflect)]
 #[scene(FeathersNumberInputProps)]
 #[reflect(Component, Default, Clone)]
@@ -1501,13 +1506,13 @@ fn effective_precision(
         (Some(precision), Some(step_precision)) if precision.0 >= step_precision.0 => {
             Some(*precision)
         }
-        (Some(_), _) => {
+        (Some(_), Some(step_precision)) => {
             warn_once!(
                 "NumberInputPrecision is too coarse to show the NumberInputStep; rounding to the step instead"
             );
-            step_precision
+            Some(step_precision)
         }
-        (None, _) => step_precision,
+        (_, step_precision) => step_precision,
     }
 }
 
