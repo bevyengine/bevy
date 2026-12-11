@@ -629,7 +629,7 @@ impl<'a, T, A: IsAligned> MovingPtr<'a, T, A> {
     ///
     /// # Safety
     ///  - `f` must return a non-null pointer to a valid field inside `T`
-    ///  - If `A` is [`Aligned`], then `T` must not be `repr(packed)`
+    ///  - If `A` is [`Aligned`], the pointer returned by `f` must be [properly aligned] for `U`.
     ///  - `self` should not be accessed or dropped as if it were a complete value after this function returns.
     ///    Other fields that have not been moved out of may still be accessed or dropped separately.
     ///  - This function cannot alias the field with any other access, including other calls to [`move_field`]
@@ -679,6 +679,7 @@ impl<'a, T, A: IsAligned> MovingPtr<'a, T, A> {
     ///
     /// [`forget`]: core::mem::forget
     /// [`move_field`]: Self::move_field
+    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline(always)]
     pub unsafe fn move_field<U>(&self, f: impl Fn(*mut T) -> *mut U) -> MovingPtr<'a, U, A> {
         MovingPtr(
@@ -698,7 +699,7 @@ impl<'a, T, A: IsAligned> MovingPtr<'a, MaybeUninit<T>, A> {
     ///
     /// # Safety
     ///  - `f` must return a non-null pointer to a valid field inside `T`
-    ///  - If `A` is [`Aligned`], then `T` must not be `repr(packed)`
+    ///  - If `A` is [`Aligned`], the pointer returned by `f` must be properly aligned for `U`.
     ///  - `self` should not be accessed or dropped as if it were a complete value after this function returns.
     ///    Other fields that have not been moved out of may still be accessed or dropped separately.
     ///  - This function cannot alias the field with any other access, including other calls to [`move_field`]
@@ -706,6 +707,7 @@ impl<'a, T, A: IsAligned> MovingPtr<'a, MaybeUninit<T>, A> {
     ///
     /// [`forget`]: core::mem::forget
     /// [`move_field`]: Self::move_field
+    /// [properly aligned]: https://doc.rust-lang.org/std/ptr/index.html#alignment
     #[inline(always)]
     pub unsafe fn move_maybe_uninit_field<U>(
         &self,
