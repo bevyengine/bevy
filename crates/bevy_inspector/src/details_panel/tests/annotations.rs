@@ -46,6 +46,28 @@ fn shows_annotated_fields_read_only() {
 }
 
 #[test]
+fn read_only_floats_are_formatted_like_number_inputs() {
+    assert_eq!(
+        read_only(FieldValue::Number(NumericValue::F32(f32::MAX))),
+        FieldValue::Label("3.4028235e38".to_string())
+    );
+    assert_eq!(
+        read_only(FieldValue::Number(NumericValue::F64(1.5e-9))),
+        FieldValue::Label("1.5e-9".to_string())
+    );
+
+    let heavy = Annotated {
+        mass: f32::MAX,
+        ..annotated()
+    };
+    let entries = field_entries(&heavy, &TypeRegistry::new());
+    assert_eq!(
+        entry(&entries, "mass").value,
+        FieldValue::Label("3.4028235e38 kg".to_string())
+    );
+}
+
+#[test]
 fn rejects_edits_to_read_only_fields() {
     let mut app = test_app();
     app.register_type::<Annotated>();

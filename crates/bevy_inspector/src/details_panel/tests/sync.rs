@@ -94,11 +94,56 @@ fn rebuilds_on_selection_and_updates_values_in_place() {
 }
 
 #[test]
+fn clicking_a_component_header_collapses_and_expands_its_group() {
+    let mut app = test_app();
+    inspect(&mut app, Subject::default());
+    let subject = Subject::type_path();
+    let name = |app: &App| {
+        let group = app
+            .world()
+            .resource::<DetailsIndex>()
+            .group(subject)
+            .unwrap();
+        descendant_with::<super::super::sync::InspectorDetailsName>(app.world(), group).unwrap()
+    };
+
+    let label = name(&app);
+    click(&mut app, label);
+    refresh(&mut app);
+    assert_eq!(
+        app.world()
+            .resource::<DetailsCollapsed>()
+            .state(&subject.into(), 0),
+        CollapseState::Collapsed
+    );
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(subject, "scale")
+        .is_none());
+
+    let label = name(&app);
+    click(&mut app, label);
+    refresh(&mut app);
+    assert_eq!(
+        app.world()
+            .resource::<DetailsCollapsed>()
+            .state(&subject.into(), 0),
+        CollapseState::Expanded
+    );
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(subject, "scale")
+        .is_some());
+}
+
+#[test]
 fn groups_start_collapsed_when_configured_and_expand_when_toggled() {
     let mut app = test_app();
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
-        .by_default = true;
+        .by_default = CollapseState::Collapsed;
     inspect(&mut app, Subject::default());
     let subject = Subject::type_path();
     let index = app.world().resource::<DetailsIndex>();
@@ -159,12 +204,12 @@ fn keeps_each_group_column_split_across_respawns() {
 
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
-        .toggled
-        .insert(subject.into());
+        .chosen
+        .insert(subject.into(), CollapseState::Collapsed);
     refresh(&mut app);
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
-        .toggled
+        .chosen
         .remove(subject);
     refresh(&mut app);
 
@@ -191,8 +236,8 @@ fn keeps_collapsed_and_column_split_state_across_selections() {
     app.update();
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
-        .toggled
-        .insert(subject.into());
+        .chosen
+        .insert(subject.into(), CollapseState::Collapsed);
     refresh(&mut app);
 
     let other = app
@@ -387,8 +432,8 @@ fn separates_components_sharing_a_short_name() {
 
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
-        .toggled
-        .insert(first.into());
+        .chosen
+        .insert(first.into(), CollapseState::Collapsed);
     refresh(&mut app);
 
     let index = app.world().resource::<DetailsIndex>();
@@ -842,4 +887,168 @@ fn respawns_the_group_when_an_edited_map_key_is_removed() {
     assert_ne!(index.group(component), Some(group));
     assert_eq!(index.widget(component, "0[\"a\"]"), None);
     assert!(index.widget(component, "0[\"b\"]").is_some());
+}
+
+#[derive(Component, Reflect, Debug, Default)]
+#[reflect(Component, Default)]
+struct Listing {
+    first: Vec<u32>,
+    second: Vec<u32>,
+}
+
+fn listing(items: u32) -> Listing {
+    Listing {
+        first: (0..items).collect(),
+        second: (0..items).collect(),
+    }
+}
+
+fn select_new<B: bevy_ecs::bundle::Bundle>(app: &mut App, bundle: B) -> Entity {
+    let entity = app.world_mut().spawn(bundle).id();
+    select(
+        app,
+        Some(InspectableEntity::new(entity, InspectorSource::Local)),
+    );
+    entity
+}
+
+fn toggle_group(app: &mut App, component: &str, state: CollapseState) {
+    let toggle = app
+        .world_mut()
+        .spawn(InspectorDetailsComponent(component.into()))
+        .observe(inspector_details_toggled)
+        .id();
+    app.world_mut().trigger(ValueChange {
+        source: toggle,
+        value: state.is_expanded(),
+        is_final: true,
+    });
+    app.world_mut().flush();
+    refresh(app);
+}
+
+#[test]
+fn components_with_more_rows_than_the_limit_start_collapsed() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    inspect(&mut app, (Subject::default(), listing(15)));
+    let listing = Listing::type_path();
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.group(listing).is_some());
+    assert!(index.widget(listing, "first").is_none());
+    assert!(index.widget(Subject::type_path(), "scale").is_some());
+    let fields = fields_container(&app, listing);
+    assert_eq!(
+        app.world().get::<Node>(fields).unwrap().display,
+        Display::None
+    );
+}
+
+#[test]
+fn components_within_the_row_limit_start_expanded() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    app.world_mut().resource_mut::<DetailsCollapsed>().row_limit = 40;
+    inspect(&mut app, listing(15));
+
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(Listing::type_path(), "first")
+        .is_some());
+}
+
+#[test]
+fn an_expanded_large_component_stays_expanded_across_selections() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    inspect(&mut app, listing(15));
+    let listing_path = Listing::type_path();
+
+    toggle_group(&mut app, listing_path, CollapseState::Expanded);
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_some());
+
+    select_new(&mut app, listing(15));
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_some());
+}
+
+#[test]
+fn a_chosen_collapsed_state_holds_whatever_the_row_count() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    inspect(&mut app, listing(1));
+    let listing_path = Listing::type_path();
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_some());
+
+    toggle_group(&mut app, listing_path, CollapseState::Collapsed);
+    select_new(&mut app, listing(15));
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_none());
+
+    toggle_group(&mut app, listing_path, CollapseState::Expanded);
+    select_new(&mut app, listing(1));
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_some());
+}
+
+#[test]
+fn a_shown_component_stays_expanded_when_its_rows_grow_past_the_limit() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    let entity = inspect(&mut app, listing(5));
+    let listing_path = Listing::type_path();
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_some());
+
+    *app.world_mut().get_mut::<Listing>(entity).unwrap() = listing(15);
+    refresh(&mut app);
+    refresh(&mut app);
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.widget(listing_path, "first").is_some());
+    assert!(index.widget(listing_path, "first[14]").is_some());
+    assert!(!app
+        .world()
+        .resource::<DetailsCollapsed>()
+        .chosen
+        .contains_key(listing_path));
+}
+
+#[test]
+fn a_shown_component_stays_collapsed_when_its_rows_drop_below_the_limit() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    let entity = inspect(&mut app, listing(15));
+    let listing_path = Listing::type_path();
+    let group = app.world().resource::<DetailsIndex>().group(listing_path);
+
+    *app.world_mut().get_mut::<Listing>(entity).unwrap() = listing(1);
+    refresh(&mut app);
+    refresh(&mut app);
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.widget(listing_path, "first").is_none());
+    assert_eq!(index.group(listing_path), group);
 }
