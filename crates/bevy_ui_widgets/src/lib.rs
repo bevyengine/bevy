@@ -52,6 +52,8 @@ extern crate alloc;
 mod button;
 mod checkbox;
 mod dialog;
+#[expect(missing_docs, reason = "diff docs are not written yet")]
+pub mod diff;
 mod dock;
 mod drag_proxy;
 mod list;
