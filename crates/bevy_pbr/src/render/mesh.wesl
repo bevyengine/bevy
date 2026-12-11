@@ -8,12 +8,18 @@ import package::render::{
 };
 
 @if(MORPH_TARGETS)
-/// The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
-/// See https://github.com/gfx-rs/naga/issues/2416
-fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> UncompressedVertex {
+/// The instance_index and vertex_index_in parameters must match vertex_no_morph fields.
+/// This is a work around for a wgpu dx12 bug where reading vertex.index outside the
+/// vertex entry point skips adding first_vertex.
+/// See https://github.com/gfx-rs/naga/issues/2416 and https://github.com/gfx-rs/wgpu/issues/4564
+fn morph_vertex(
+    vertex_in: UncompressedVertex,
+    instance_index: u32,
+    vertex_index_in: u32,
+) -> UncompressedVertex {
     var vertex = vertex_in;
     let first_vertex = mesh[instance_index].first_vertex_index;
-    let vertex_index = vertex.index - first_vertex;
+    let vertex_index = vertex_index_in - first_vertex;
     let morph_descriptor_index = mesh[instance_index].morph_descriptor_index;
 
     let weight_count = package::render::morph::layer_count(morph_descriptor_index);
@@ -36,7 +42,11 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
 @if(MORPH_TARGETS)
-    var vertex = morph_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index);
+    var vertex = morph_vertex(
+        uncompressed_vertex_no_morph,
+        vertex_no_morph.instance_index,
+        vertex_no_morph.index
+    );
 @else
     var vertex = uncompressed_vertex_no_morph;
 
