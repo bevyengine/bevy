@@ -7,6 +7,7 @@ use alloc::{format, string::String};
 use bevy_math::{ops, Vec3, Vec4};
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::prelude::*;
+use derive_more::derive::From;
 use thiserror::Error;
 
 /// Non-linear standard RGB with alpha.
@@ -435,11 +436,12 @@ impl From<Srgba> for wgpu_types::Color {
 }
 
 /// Error returned if a hex string could not be parsed as a color.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq, Eq, From)]
 pub enum HexColorError {
     /// Parsing error.
-    #[error("Invalid hex string")]
-    Parse(#[from] core::num::ParseIntError),
+    #[error("Invalid hex string: {0}")]
+    #[from(core::num::ParseIntError)]
+    Parse(core::num::ParseIntError),
     /// Invalid length.
     #[error("Unexpected length of hex string")]
     Length,

@@ -8,7 +8,10 @@ use crate::{
 };
 use alloc::{boxed::Box, string::ToString, vec, vec::Vec};
 use atomicow::CowArc;
-use bevy_ecs::{error::BevyError, world::World};
+use bevy_ecs::{
+    error::{BevyError, ErrorChain},
+    world::World,
+};
 use bevy_platform::collections::{hash_map::Entry, HashMap, HashSet};
 use bevy_reflect::TypePath;
 use bevy_tasks::{BoxedFuture, ConditionalSendFuture};
@@ -16,6 +19,7 @@ use core::{
     any::{type_name, Any, TypeId},
     convert::Infallible,
 };
+use derive_more::derive::From;
 use ron::error::SpannedError;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -351,7 +355,7 @@ pub enum LoadDirectError {
     #[error("Requested to load an asset path ({0:?}) with a subasset, but this is unsupported. See issue #18291")]
     RequestedSubasset(AssetPath<'static>),
     /// A general [`AssetLoadError`] for an asset dependency.
-    #[error("Failed to load dependency {dependency:?} {error}")]
+    #[error("Failed to load dependency {dependency:?}: {error}")]
     LoadError {
         /// Which dependency failed.
         dependency: AssetPath<'static>,
@@ -361,13 +365,14 @@ pub enum LoadDirectError {
 }
 
 /// An error that occurs while deserializing [`AssetMeta`].
-#[derive(Error, Debug, Clone, PartialEq, Eq)]
+#[derive(Error, Debug, Clone, PartialEq, Eq, From)]
 pub enum DeserializeMetaError {
     /// Failed to deserialize the asset metadata.
-    #[error("Failed to deserialize asset meta: {0:?}")]
-    DeserializeSettings(#[from] SpannedError),
+    #[error("Failed to deserialize asset meta: {0}")]
+    #[from(SpannedError)]
+    DeserializeSettings(SpannedError),
     /// Failed to deserialize the minimal asset metadata.
-    #[error("Failed to deserialize minimal asset meta: {0:?}")]
+    #[error("Failed to deserialize minimal asset meta: {0}")]
     DeserializeMinimal(SpannedError),
 }
 
@@ -617,9 +622,9 @@ impl<'a> LoadContext<'a> {
         reader
             .read_to_end(&mut bytes)
             .await
-            .map_err(|source| ReadAssetBytesError::Io {
+            .map_err(|error| ReadAssetBytesError::Io {
                 path: path.path().to_path_buf(),
-                source,
+                error,
             })?;
         Ok(bytes)
     }
@@ -762,9 +767,9 @@ pub enum ReadAssetBytesError {
     #[error(transparent)]
     ReadAssetError(#[from] ReadAssetError),
     /// Encountered an I/O error while loading an asset.
-    #[error("Encountered an io error while loading asset at `{}`: {source}", path.display())]
+    #[error("Encountered an io error while loading asset at `{}`: {}", path.display(), ErrorChain(.error))]
     Io {
         path: PathBuf,
-        source: std::io::Error,
+        error: std::io::Error,
     },
 }

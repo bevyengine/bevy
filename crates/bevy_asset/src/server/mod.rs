@@ -27,6 +27,7 @@ use alloc::{
 };
 use atomicow::CowArc;
 use bevy_diagnostic::{DiagnosticPath, Diagnostics};
+use bevy_ecs::error::ErrorChain;
 use bevy_ecs::prelude::*;
 use bevy_platform::{
     collections::HashSet,
@@ -40,6 +41,7 @@ use core::{
     task::Poll,
 };
 use crossbeam_channel::{Receiver, Sender};
+use derive_more::derive::From;
 use futures_lite::{FutureExt, StreamExt};
 use info::*;
 use loaders::*;
@@ -420,7 +422,7 @@ impl AssetServer {
                 .load_internal(Some(owned_handle), path, false, None)
                 .await
             {
-                error!("{}", err);
+                error!("{err}");
             }
             drop(guard);
         });
@@ -2298,7 +2300,7 @@ pub enum AssetLoadError {
 
 /// An error that can occur during asset loading.
 #[derive(Error, Debug, Clone)]
-#[error("Failed to load asset '{path}' with asset loader '{loader_name}': {error}")]
+#[error("Failed to load asset '{path}' with asset loader '{loader_name}': {error:#}")]
 pub struct AssetLoaderError {
     path: AssetPath<'static>,
     loader_name: &'static str,
@@ -2322,7 +2324,7 @@ impl AssetLoaderError {
 
 /// An error that occurs while resolving an asset added by `add_async`.
 #[derive(Error, Debug, Clone)]
-#[error("An error occurred while resolving an asset added by `add_async`: {error}")]
+#[error("An error occurred while resolving an asset added by `add_async`: {}", ErrorChain(&**.error))]
 pub struct AddAsyncError {
     error: Arc<dyn core::error::Error + Send + Sync + 'static>,
 }
@@ -2388,7 +2390,7 @@ pub enum WaitForAssetError {
     DependencyFailed(Arc<AssetLoadError>),
 }
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum WriteDefaultMetaError {
     #[error(transparent)]
     MissingAssetLoader(#[from] MissingAssetLoaderForExtensionError),
@@ -2397,10 +2399,11 @@ pub enum WriteDefaultMetaError {
     #[error(transparent)]
     MissingAssetWriter(#[from] MissingAssetWriterError),
     #[error("failed to write default asset meta file: {0}")]
-    FailedToWriteMeta(#[from] AssetWriterError),
+    #[from(AssetWriterError)]
+    FailedToWriteMeta(AssetWriterError),
     #[error("asset meta file already exists, so avoiding overwrite")]
     MetaAlreadyExists,
-    #[error("encountered an I/O error while reading the existing meta file: {0}")]
+    #[error("encountered an I/O error while reading the existing meta file: {}", ErrorChain(.0))]
     IoErrorFromExistingMetaCheck(Arc<std::io::Error>),
     #[error("encountered HTTP status {0} when reading the existing meta file")]
     HttpErrorFromExistingMetaCheck(u16),

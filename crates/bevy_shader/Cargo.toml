@@ -11,6 +11,7 @@ keywords = ["bevy", "shader"]
 [dependencies]
 # bevy
 bevy_asset = { path = "../bevy_asset", version = "0.20.0-dev" }
+bevy_ecs = { path = "../bevy_ecs", version = "0.20.0-dev", default-features = false }
 bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev" }
 bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev" }
 bevy_utils = { path = "../bevy_utils", version = "0.20.0-dev" }
@@ -19,6 +20,7 @@ bevy_utils = { path = "../bevy_utils", version = "0.20.0-dev" }
 wgpu-types = { version = "30", default-features = false }
 serde = { version = "1", features = ["derive"] }
 thiserror = { version = "2", default-features = false }
+derive_more = { version = "2", default-features = false, features = ["from"] }
 wesl = { version = "0.6.0", features = ["naga-ext"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 

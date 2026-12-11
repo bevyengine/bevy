@@ -17,6 +17,7 @@ use bevy_camera::{
 use bevy_color::{Color, LinearRgba};
 use bevy_ecs::{
     entity::{Entity, EntityHashMap},
+    error::ErrorChain,
     hierarchy::ChildSpawner,
     name::Name,
     world::World,
@@ -41,6 +42,7 @@ use bevy_reflect::TypePath;
 use bevy_tasks::IoTaskPool;
 use bevy_transform::components::Transform;
 use bevy_world_serialization::WorldAsset;
+use derive_more::derive::From;
 use gltf::{
     accessor::Iter,
     image::Source,
@@ -88,7 +90,7 @@ use crate::convert_coordinates::GltfConvertCoordinates;
 pub const MAX_JOINTS: usize = 256;
 
 /// An error that occurs when loading a glTF file.
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum GltfError {
     /// Unsupported primitive mode.
     #[error("unsupported primitive mode")]
@@ -98,13 +100,15 @@ pub enum GltfError {
     },
     /// Invalid glTF file.
     #[error("invalid glTF file: {0}")]
-    Gltf(#[from] gltf::Error),
+    #[from(gltf::Error)]
+    Gltf(gltf::Error),
     /// Binary blob is missing.
     #[error("binary blob is missing")]
     MissingBlob,
     /// Decoding the base64 mesh data failed.
-    #[error("failed to decode base64 mesh data")]
-    Base64Decode(#[from] base64::DecodeError),
+    #[error("failed to decode base64 mesh data: {0}")]
+    #[from(base64::DecodeError)]
+    Base64Decode(base64::DecodeError),
     /// Unsupported buffer format.
     #[error("unsupported buffer format")]
     BufferFormatUnsupported,
@@ -117,33 +121,39 @@ pub enum GltfError {
     InvalidImageMimeType(String),
     /// Error when loading a texture. Might be due to a disabled image file format feature.
     #[error("You may need to add the feature for the file format: {0}")]
-    ImageError(#[from] TextureError),
+    #[from(TextureError)]
+    ImageError(TextureError),
     /// The image URI was unable to be resolved with respect to the asset path.
     #[error("invalid image uri: {0}. asset path error={1}")]
     InvalidImageUri(String, ParseAssetPathError),
     /// Failed to read bytes from an asset path.
     #[error("failed to read from an asset path: {0}")]
-    ReadAssetError(#[from] ReadAssetError),
+    #[from(ReadAssetError)]
+    ReadAssetError(ReadAssetError),
     /// Failed to load asset from an asset path.
     #[error("failed to load asset from an asset path: {0}")]
-    AssetLoadError(#[from] AssetLoadError),
+    #[from(AssetLoadError)]
+    AssetLoadError(AssetLoadError),
     /// Missing sampler for an animation.
     #[error("Missing sampler for animation {0}")]
     #[from(ignore)]
     MissingAnimationSampler(usize),
     /// Failed to generate tangents.
     #[error("failed to generate tangents: {0}")]
-    GenerateTangentsError(#[from] bevy_mesh::GenerateTangentsError),
+    #[from(bevy_mesh::GenerateTangentsError)]
+    GenerateTangentsError(bevy_mesh::GenerateTangentsError),
     /// Failed to generate morph targets.
     #[error("failed to generate morph targets: {0}")]
-    MorphTarget(#[from] bevy_mesh::morph::MorphBuildError),
+    #[from(bevy_mesh::morph::MorphBuildError)]
+    MorphTarget(bevy_mesh::morph::MorphBuildError),
     /// Circular children in Nodes
     #[error("GLTF model must be a tree, found cycle instead at node indices: {0:?}")]
     #[from(ignore)]
     CircularChildren(String),
     /// Failed to load a file.
-    #[error("failed to load file: {0}")]
-    Io(#[from] Error),
+    #[error("failed to load file: {}", ErrorChain(.0))]
+    #[from(Error)]
+    Io(Error),
     /// A buffer view's meshopt compression data is malformed.
     #[error("invalid meshopt compression data on buffer view {buffer_view}: {message}")]
     InvalidMeshoptCompression {
@@ -2972,7 +2982,8 @@ mod test {
                     // Depending on the `image` crate's feature flags, we may get different errors.
                     // Specifically, either the `image/png` mime type is warned about, or the buffer
                     // is not big enough to be valid PNG data.
-                    err.contains("failed to load an image: unexpected end of file")
+                    (err.contains("failed to load an image")
+                        && err.contains("unexpected end of file"))
                         || err.contains("invalid image mime type: image/png"),
                     "incorrect error message: {err}"
                 );

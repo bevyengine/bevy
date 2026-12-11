@@ -613,7 +613,7 @@ pub enum CachedSceneError {
 #[derive(Error, Debug)]
 pub enum ApplySceneError {
     /// Caused when a [`Template`] fails to build
-    #[error("Failed to build a Template in the current Scene: {0}")]
+    #[error("Failed to build a Template in the current Scene: {0:#}")]
     TemplateBuildError(BevyError),
     /// Caused when the cached [`ResolvedScene`] fails to apply a [`ResolvedScene`].
     #[error("Failed to apply the cached Scene (asset path: \"{cached:?}\"): {error}")]

@@ -17,7 +17,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use bevy_ecs::error::BevyError;
+use bevy_ecs::error::{BevyError, ErrorChain};
 use bevy_reflect::TypePath;
 use bevy_tasks::{BoxedFuture, ConditionalSendFuture};
 use serde::{Deserialize, Serialize};
@@ -185,11 +185,11 @@ pub enum ProcessError {
     #[error("The wrong meta type was passed into a processor. This is probably an internal implementation error.")]
     WrongMetaType,
     /// Encountered an error while saving the asset.
-    #[error("Encountered an error while saving the asset: {0}")]
+    #[error("Encountered an error while saving the asset: {0:#}")]
     #[from(ignore)]
     AssetSaveError(BevyError),
     /// Encountered an error while transforming the asset.
-    #[error("Encountered an error while transforming the asset: {0}")]
+    #[error("Encountered an error while transforming the asset: {}", ErrorChain(&**.0))]
     #[from(ignore)]
     AssetTransformError(Box<dyn core::error::Error + Send + Sync + 'static>),
     /// Assets without extensions are not supported.

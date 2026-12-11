@@ -23,6 +23,7 @@ bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev", default-fea
 # other
 gilrs = "0.11.0"
 thiserror = { version = "2", default-features = false }
+derive_more = { version = "2", default-features = false, features = ["from"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [lints]
