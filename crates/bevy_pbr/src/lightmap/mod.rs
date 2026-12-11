@@ -19,6 +19,9 @@
 //! multiple meshes can share the same material, whereas sharing lightmaps is
 //! nonsensical).
 //!
+//! Meshes that use the same lightmap image share a single slot in the
+//! lightmap slabs, so an atlas shared by many meshes costs one slot.
+//!
 //! Note that multiple meshes can't be drawn in a single drawcall if they use
 //! different lightmap textures, unless bindless textures are in use. If you
 //! want to instance a lightmapped mesh, and your platform doesn't support
@@ -48,7 +51,7 @@ use bevy_ecs::{
 };
 use bevy_image::Image;
 use bevy_math::{uvec2, vec4, Rect, UVec2};
-use bevy_platform::collections::HashSet;
+use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
     render_asset::RenderAssets,
@@ -131,6 +134,9 @@ pub(crate) struct RenderLightmap {
 
     // Whether or not bicubic sampling should be used for this lightmap.
     pub(crate) bicubic_sampling: bool,
+
+    /// The lightmap image, which may be shared with other entities.
+    image_id: AssetId<Image>,
 }
 
 /// Stores data for all lightmaps in the render world.
@@ -150,10 +156,70 @@ pub struct RenderLightmaps {
 
     free_slabs: FixedBitSet,
 
+    /// The slot that each unique lightmap asset occupies.
+    image_slots: LightmapImageSlots,
+
     pending_lightmaps: HashSet<(LightmapSlabIndex, LightmapSlotIndex)>,
 
     /// Whether bindless textures are supported on this platform.
     pub(crate) bindless_supported: bool,
+}
+
+/// Reference-counting slab/slot tracker for lightmaps, keyed per-asset.
+///
+/// Extremely simple, just records the in-use slots and the number of users.
+#[derive(Default)]
+struct LightmapImageSlots(HashMap<AssetId<Image>, LightmapImageSlot>);
+
+struct LightmapImageSlot {
+    slab_index: LightmapSlabIndex,
+    slot_index: LightmapSlotIndex,
+    users: u32,
+}
+
+impl LightmapImageSlots {
+    /// Adds a user of the given image. Returns its slot if the image already
+    /// has one, or `None` if a slot needs to be allocated with [`Self::insert`].
+    fn acquire(
+        &mut self,
+        image_id: AssetId<Image>,
+    ) -> Option<(LightmapSlabIndex, LightmapSlotIndex)> {
+        let slot = self.0.get_mut(&image_id)?;
+        slot.users += 1;
+        Some((slot.slab_index, slot.slot_index))
+    }
+
+    /// Records a newly allocated slot for an image, with one user.
+    fn insert(
+        &mut self,
+        image_id: AssetId<Image>,
+        slab_index: LightmapSlabIndex,
+        slot_index: LightmapSlotIndex,
+    ) {
+        self.0.insert(
+            image_id,
+            LightmapImageSlot {
+                slab_index,
+                slot_index,
+                users: 1,
+            },
+        );
+    }
+
+    /// Removes a user of the given image. Returns its slot if that was the
+    /// last user, in which case the slot should be freed.
+    fn release(
+        &mut self,
+        image_id: AssetId<Image>,
+    ) -> Option<(LightmapSlabIndex, LightmapSlotIndex)> {
+        let slot = self.0.get_mut(&image_id)?;
+        slot.users -= 1;
+        if slot.users > 0 {
+            return None;
+        }
+        let slot = self.0.remove(&image_id)?;
+        Some((slot.slab_index, slot.slot_index))
+    }
 }
 
 /// A binding array that contains lightmaps.
@@ -214,11 +280,19 @@ fn extract_lightmaps(
 
     // Loop over each entity.
     for (entity, view_visibility, lightmap) in changed_lightmaps_query.iter() {
-        if render_lightmaps
-            .render_lightmaps
-            .contains_key(&MainEntity::from(entity))
-        {
-            continue;
+        let main_entity = MainEntity::from(entity);
+        let image_id = lightmap.image.id();
+
+        if let Some(render_lightmap) = render_lightmaps.render_lightmaps.get_mut(&main_entity) {
+            render_lightmap.uv_rect = lightmap.uv_rect;
+            render_lightmap.bicubic_sampling = lightmap.bicubic_sampling;
+            if render_lightmap.image_id == image_id {
+                continue;
+            }
+
+            let old_image_id = render_lightmap.image_id;
+            render_lightmaps.render_lightmaps.remove(&main_entity);
+            render_lightmaps.release(&fallback_images, old_image_id);
         }
 
         // Only process visible entities.
@@ -226,21 +300,17 @@ fn extract_lightmaps(
             continue;
         }
 
-        let (slab_index, slot_index) =
-            render_lightmaps.allocate(&fallback_images, lightmap.image.id());
+        let (slab_index, slot_index) = render_lightmaps.allocate(&fallback_images, image_id);
         render_lightmaps.render_lightmaps.insert(
-            entity.into(),
+            main_entity,
             RenderLightmap::new(
                 lightmap.uv_rect,
                 slab_index,
                 slot_index,
                 lightmap.bicubic_sampling,
+                image_id,
             ),
         );
-
-        render_lightmaps
-            .pending_lightmaps
-            .insert((slab_index, slot_index));
     }
 
     for entity in removed_lightmaps_query.read() {
@@ -248,21 +318,14 @@ fn extract_lightmaps(
             continue;
         }
 
-        let Some(RenderLightmap {
-            slab_index,
-            slot_index,
-            ..
-        }) = render_lightmaps
+        let Some(RenderLightmap { image_id, .. }) = render_lightmaps
             .render_lightmaps
             .remove(&MainEntity::from(entity))
         else {
             continue;
         };
 
-        render_lightmaps.remove(&fallback_images, slab_index, slot_index);
-        render_lightmaps
-            .pending_lightmaps
-            .remove(&(slab_index, slot_index));
+        render_lightmaps.release(&fallback_images, image_id);
     }
 
     render_lightmaps
@@ -287,19 +350,21 @@ fn extract_lightmaps(
 }
 
 impl RenderLightmap {
-    /// Creates a new lightmap from a texture, a UV rect, and a slab and slot
-    /// index pair.
+    /// Creates a new lightmap from a UV rect, a slab and slot index pair, and
+    /// the lightmap asset.
     fn new(
         uv_rect: Rect,
         slab_index: LightmapSlabIndex,
         slot_index: LightmapSlotIndex,
         bicubic_sampling: bool,
+        image_id: AssetId<Image>,
     ) -> Self {
         Self {
             uv_rect,
             slab_index,
             slot_index,
             bicubic_sampling,
+            image_id,
         }
     }
 }
@@ -341,6 +406,7 @@ pub fn init_render_lightmaps(
         render_lightmaps: default(),
         slabs: vec![],
         free_slabs: FixedBitSet::new(),
+        image_slots: default(),
         pending_lightmaps: default(),
         bindless_supported,
     });
@@ -357,11 +423,17 @@ impl RenderLightmaps {
         slab_index
     }
 
+    /// Returns the slot of the given lightmap image, allocating one if no other
+    /// entity uses that image yet.
     fn allocate(
         &mut self,
         fallback_images: &FallbackImage,
         image_id: AssetId<Image>,
     ) -> (LightmapSlabIndex, LightmapSlotIndex) {
+        if let Some(slot) = self.image_slots.acquire(image_id) {
+            return slot;
+        }
+
         let slab_index = match self.free_slabs.minimum() {
             None => self.create_slab(fallback_images),
             Some(slab_index) => slab_index.into(),
@@ -373,15 +445,19 @@ impl RenderLightmaps {
             self.free_slabs.remove(slab_index.into());
         }
 
+        self.image_slots.insert(image_id, slab_index, slot_index);
+        self.pending_lightmaps.insert((slab_index, slot_index));
         (slab_index, slot_index)
     }
 
-    fn remove(
-        &mut self,
-        fallback_images: &FallbackImage,
-        slab_index: LightmapSlabIndex,
-        slot_index: LightmapSlotIndex,
-    ) {
+    /// Releases an entity's use of the given lightmap image, freeing its slot
+    /// if no other entity uses it.
+    fn release(&mut self, fallback_images: &FallbackImage, image_id: AssetId<Image>) {
+        let Some((slab_index, slot_index)) = self.image_slots.release(image_id) else {
+            return;
+        };
+
+        self.pending_lightmaps.remove(&(slab_index, slot_index));
         let slab = &mut self.slabs[usize::from(slab_index)];
         slab.remove(fallback_images, slot_index);
 
@@ -517,5 +593,38 @@ impl From<LightmapSlotIndex> for u16 {
 impl From<LightmapSlotIndex> for u32 {
     fn from(value: LightmapSlotIndex) -> Self {
         value.0.get() as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy_asset::{uuid::Uuid, AssetId};
+    use bevy_image::Image;
+
+    use super::{LightmapImageSlots, LightmapSlabIndex, LightmapSlotIndex};
+
+    fn image(n: u128) -> AssetId<Image> {
+        AssetId::Uuid {
+            uuid: Uuid::from_u128(n),
+        }
+    }
+
+    #[test]
+    fn entities_using_the_same_image_share_its_slot() {
+        let mut slots = LightmapImageSlots::default();
+        let slot = (LightmapSlabIndex::from(3u32), LightmapSlotIndex::from(2u32));
+
+        assert_eq!(slots.acquire(image(1)), None);
+        slots.insert(image(1), slot.0, slot.1);
+        assert_eq!(slots.acquire(image(1)), Some(slot));
+        assert_eq!(slots.acquire(image(1)), Some(slot));
+        assert_eq!(slots.acquire(image(2)), None);
+
+        // The slot is only freed when its last user releases it.
+        assert_eq!(slots.release(image(1)), None);
+        assert_eq!(slots.release(image(1)), None);
+        assert_eq!(slots.release(image(1)), Some(slot));
+        assert_eq!(slots.acquire(image(1)), None);
+        assert_eq!(slots.release(image(1)), None);
     }
 }
