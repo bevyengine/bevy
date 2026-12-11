@@ -149,7 +149,17 @@ pub enum TouchPhase {
 /// It is used to store the position and force of a touch input and also the `id` of the finger.
 /// The data of the touch input comes from the [`TouchInput`] event and is being stored
 /// inside of the [`Touches`] `bevy` resource.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, PartialEq, Clone, Copy)]
+#[cfg_attr(
+    feature = "bevy_reflect",
+    derive(Reflect),
+    reflect(Debug, PartialEq, Clone)
+)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    all(feature = "serialize", feature = "bevy_reflect"),
+    reflect(Serialize, Deserialize)
+)]
 pub struct Touch {
     /// The id of the touch input.
     id: u64,

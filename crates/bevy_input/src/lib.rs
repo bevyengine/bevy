@@ -21,6 +21,7 @@ mod axis;
 mod button_input;
 /// Common run conditions
 pub mod common_conditions;
+mod timestamp;
 
 #[cfg(feature = "gamepad")]
 pub mod gamepad;
@@ -37,6 +38,12 @@ pub mod mouse;
 // Also enabled with `mouse` because `MouseWheel` reuses `TouchPhase` for trackpad scroll phases.
 #[cfg(any(feature = "touch", feature = "mouse"))]
 pub mod touch;
+
+#[cfg(feature = "unified")]
+pub mod unified;
+
+#[cfg(feature = "unified")]
+pub mod mocking;
 
 pub use axis::*;
 pub use button_input::*;
