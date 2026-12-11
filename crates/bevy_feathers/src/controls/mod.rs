@@ -22,6 +22,8 @@ mod split_pane;
 mod tabs;
 mod text_input;
 mod toggle_switch;
+mod tooltip;
+mod tooltip_spawner;
 mod tree_view;
 mod virtual_keyboard;
 
@@ -47,6 +49,8 @@ pub use split_pane::*;
 pub use tabs::*;
 pub use text_input::*;
 pub use toggle_switch::*;
+pub use tooltip::*;
+pub use tooltip_spawner::*;
 pub use tree_view::*;
 pub use virtual_keyboard::*;
 
@@ -81,6 +85,7 @@ impl PluginGroup for ControlsPlugin {
             .add(FeathersTabsPlugin)
             .add(TextInputPlugin)
             .add(ToggleSwitchPlugin)
+            .add(FeathersTooltipPlugin)
             .add(TreeViewPlugin)
     }
 }
