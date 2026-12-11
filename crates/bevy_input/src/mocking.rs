@@ -1,10 +1,10 @@
 //! Simulating input values of one input type based on a different input type.
-use bevy_ecs::{resource::Resource};
-use bevy_math::{Rot2};
+use bevy_ecs::resource::Resource;
+use bevy_math::Rot2;
 
 use bevy_platform::collections::HashMap;
 
-use crate::unified::{ButtonControl, ThrottleControl, AxisControl, DualAxisControl, DeltaControl};
+use crate::unified::{AxisControl, ButtonControl, DeltaControl, DualAxisControl, ThrottleControl};
 
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::Reflect;
@@ -78,6 +78,6 @@ pub enum MockedControl {
     /// An accumulated input that tracks the distance moved from the last measurement.
     Delta {
         /// The [`DeltaControl`] variant that should be simulated.
-        delta: DeltaControl
+        delta: DeltaControl,
     },
 }

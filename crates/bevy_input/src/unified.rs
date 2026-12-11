@@ -13,7 +13,12 @@ use bevy_ecs::prelude::ReflectMessage;
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 
 use crate::{
-    gamepad::{GamepadAxis, GamepadButton}, keyboard::KeyCode, mocking::MockedControl, mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButton}, timestamp::InputTimestamp, touch::Touch,
+    gamepad::{GamepadAxis, GamepadButton},
+    keyboard::KeyCode,
+    mocking::MockedControl,
+    mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButton},
+    timestamp::InputTimestamp,
+    touch::Touch,
 };
 
 /// A unified input message, composited from all connected input devices.
@@ -208,8 +213,7 @@ pub enum AxisControl {
         control: DeltaControl,
         /// A rotation value that indicates which axis direction (`0.0` to `1.0`, or `-1.0` to `0.0`) the [`DeltaControl`] value converts to.
         direction: Rot2,
-    }
-    // Custom(InputId)
+    }, // Custom(InputId)
 }
 
 /// A two dimensional input type that actuates between `(-1.0, -1.0)` and `(1.0, 1.0)`.
@@ -231,8 +235,7 @@ pub enum DualAxisControl {
     FromDelta {
         /// The [`DeltaControl`] variant to convert from.
         control: DeltaControl,
-    }
-    // Custom(InputId)
+    }, // Custom(InputId)
 }
 
 /// An accumulated input type that tracks the distance moved from the last measurement.

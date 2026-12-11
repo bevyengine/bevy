@@ -19,9 +19,9 @@ extern crate alloc;
 
 mod axis;
 mod button_input;
-mod timestamp;
 /// Common run conditions
 pub mod common_conditions;
+mod timestamp;
 
 #[cfg(feature = "gamepad")]
 pub mod gamepad;
