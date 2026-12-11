@@ -51,7 +51,7 @@ fn setup(
         CascadeShadowConfigBuilder {
             num_cascades: if cfg!(all(
                 feature = "webgl2",
-                target_arch = "wasm32",
+                target_family = "wasm",
                 not(feature = "webgpu")
             )) {
                 // Limited to 1 cascade in WebGL

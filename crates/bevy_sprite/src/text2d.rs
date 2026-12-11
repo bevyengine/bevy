@@ -297,7 +297,6 @@ pub fn update_text2d_layout(
                 }
                 Err(
                     e @ (TextError::FailedToAddGlyph(_)
-                    | TextError::MissingAtlasLayout
                     | TextError::MissingAtlasTexture
                     | TextError::InconsistentAtlasState),
                 ) => {
@@ -326,7 +325,6 @@ pub fn update_text2d_layout(
             Err(
                 e @ (TextError::FailedToAddGlyph(_)
                 | TextError::FailedToGetGlyphImage(_)
-                | TextError::MissingAtlasLayout
                 | TextError::MissingAtlasTexture
                 | TextError::InconsistentAtlasState
                 | TextError::DegenerateScaleFactor),

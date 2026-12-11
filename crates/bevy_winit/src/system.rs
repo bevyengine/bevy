@@ -38,7 +38,7 @@ use bevy_ecs::{prelude::MessageReader, query::With, system::Res};
 use bevy_math::{IVec2, UVec2};
 #[cfg(target_os = "ios")]
 use winit::platform::ios::WindowExtIOS;
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 use winit::platform::web::WindowExtWebSys;
 
 /// Creates new windows on the [`winit`] backend for each entity with a newly-added
@@ -98,7 +98,7 @@ pub fn create_windows(
                     }
                 }
 
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(target_family = "wasm")]
                 {
                     if window.fit_canvas_to_parent {
                         let canvas = winit_window
@@ -514,7 +514,7 @@ pub(crate) fn changed_windows(
                 warn!("Winit does not currently support updating transparency after window creation.");
             }
 
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(target_family = "wasm")]
             if window.canvas != cache.canvas {
                 window.canvas.clone_from(&cache.canvas);
                 warn!(
