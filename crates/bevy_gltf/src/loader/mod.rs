@@ -1343,7 +1343,7 @@ async fn load_image<'a, 'b>(
                 })
             } else {
                 let image_path = gltf_path
-                    .resolve_embed_str(uri)
+                    .resolve_embed(uri)
                     .map_err(|err| GltfError::InvalidImageUri(uri.to_owned(), err))?;
                 Ok(ImageOrPath::Path {
                     path: image_path,
@@ -2132,7 +2132,7 @@ async fn load_buffers(
                         // TODO: Remove this and add dep
                         let buffer_path = load_context
                             .path()
-                            .resolve_embed_str(uri)
+                            .resolve_embed(uri)
                             .map_err(|err| GltfError::InvalidBufferUri(uri.to_owned(), err))?;
                         let mut buffer_reader = load_context.read_asset(buffer_path).await?;
                         let mut data = vec![];
@@ -2321,7 +2321,7 @@ mod test {
     use bevy_asset::{
         io::{
             memory::{Dir, MemoryAssetReader},
-            AssetSourceBuilder, AssetSourceId,
+            AssetSourceBuilder, DEFAULT_ASSET_SOURCE_NAME,
         },
         AssetApp, AssetLoader, AssetPlugin, AssetServer, Assets, Handle, LoadContext, LoadState,
     };
@@ -2337,7 +2337,7 @@ mod test {
         let mut app = App::new();
         let reader = MemoryAssetReader { root: dir };
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(move || Box::new(reader.clone())),
         )
         .add_plugins((
@@ -2769,7 +2769,7 @@ mod test {
         let custom_reader = MemoryAssetReader { root: dir.clone() };
         // Create a default asset source so we definitely don't try to read from disk.
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(move || {
                 Box::new(MemoryAssetReader {
                     root: Dir::default(),

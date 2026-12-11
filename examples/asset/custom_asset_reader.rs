@@ -5,8 +5,8 @@
 use bevy::{
     asset::{
         io::{
-            AssetReader, AssetReaderError, AssetSource, AssetSourceBuilder, AssetSourceId,
-            ErasedAssetReader, PathStream, Reader,
+            AssetReader, AssetReaderError, AssetSource, AssetSourceBuilder, ErasedAssetReader,
+            PathStream, Reader, DEFAULT_ASSET_SOURCE_NAME,
         },
         CowArc,
     },
@@ -50,7 +50,7 @@ struct CustomAssetReaderPlugin;
 impl Plugin for CustomAssetReaderPlugin {
     fn build(&self, app: &mut App) {
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(|| {
                 Box::new(CustomAssetReader(
                     // This is the default reader for the current platform

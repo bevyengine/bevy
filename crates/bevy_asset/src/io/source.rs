@@ -10,109 +10,13 @@ use alloc::{
 use atomicow::CowArc;
 use bevy_ecs::resource::Resource;
 use bevy_platform::collections::HashMap;
-use core::{fmt::Display, hash::Hash, time::Duration};
+use core::time::Duration;
 use thiserror::Error;
 use tracing::warn;
 
 use super::{ErasedAssetReader, ErasedAssetWriter};
 
-/// A reference to an "asset source", which maps to an [`AssetReader`](crate::io::AssetReader) and/or [`AssetWriter`](crate::io::AssetWriter).
-///
-/// * [`AssetSourceId::Default`] corresponds to "default asset paths" that don't specify a source: `/path/to/asset.png`
-/// * [`AssetSourceId::Name`] corresponds to asset paths that _do_ specify a source: `remote://path/to/asset.png`, where `remote` is the name.
-#[derive(Default, Clone, Debug, Eq)]
-pub enum AssetSourceId<'a> {
-    /// The default asset source.
-    #[default]
-    Default,
-    /// A non-default named asset source.
-    Name(CowArc<'a, str>),
-}
-
-impl<'a> Display for AssetSourceId<'a> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self.as_str() {
-            None => write!(f, "AssetSourceId::Default"),
-            Some(v) => write!(f, "AssetSourceId::Name({v})"),
-        }
-    }
-}
-
-impl<'a> AssetSourceId<'a> {
-    /// Creates a new [`AssetSourceId`]
-    pub fn new(source: Option<impl Into<CowArc<'a, str>>>) -> AssetSourceId<'a> {
-        match source {
-            Some(source) => AssetSourceId::Name(source.into()),
-            None => AssetSourceId::Default,
-        }
-    }
-
-    /// Returns [`None`] if this is [`AssetSourceId::Default`] and [`Some`] containing the
-    /// name if this is [`AssetSourceId::Name`].
-    pub fn as_str(&self) -> Option<&str> {
-        match self {
-            AssetSourceId::Default => None,
-            AssetSourceId::Name(v) => Some(v),
-        }
-    }
-
-    /// If this is not already an owned / static id, create one. Otherwise, it will return itself (with a static lifetime).
-    pub fn into_owned(self) -> AssetSourceId<'static> {
-        match self {
-            AssetSourceId::Default => AssetSourceId::Default,
-            AssetSourceId::Name(v) => AssetSourceId::Name(v.into_owned()),
-        }
-    }
-
-    /// Clones into an owned [`AssetSourceId<'static>`].
-    /// This is equivalent to `.clone().into_owned()`.
-    #[inline]
-    pub fn clone_owned(&self) -> AssetSourceId<'static> {
-        self.clone().into_owned()
-    }
-}
-
-// This is only implemented for static lifetimes to ensure `Path::clone` does not allocate
-// by ensuring that this is stored as a `CowArc::Static`.
-// Please read https://github.com/bevyengine/bevy/issues/19844 before changing this!
-impl From<&'static str> for AssetSourceId<'static> {
-    fn from(value: &'static str) -> Self {
-        AssetSourceId::Name(value.into())
-    }
-}
-
-impl<'a, 'b> From<&'a AssetSourceId<'b>> for AssetSourceId<'b> {
-    fn from(value: &'a AssetSourceId<'b>) -> Self {
-        value.clone()
-    }
-}
-
-impl From<Option<&'static str>> for AssetSourceId<'static> {
-    fn from(value: Option<&'static str>) -> Self {
-        match value {
-            Some(value) => AssetSourceId::Name(value.into()),
-            None => AssetSourceId::Default,
-        }
-    }
-}
-
-impl From<String> for AssetSourceId<'static> {
-    fn from(value: String) -> Self {
-        AssetSourceId::Name(value.into())
-    }
-}
-
-impl<'a> Hash for AssetSourceId<'a> {
-    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        self.as_str().hash(state);
-    }
-}
-
-impl<'a> PartialEq for AssetSourceId<'a> {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_str().eq(&other.as_str())
-    }
-}
+pub const DEFAULT_ASSET_SOURCE_NAME: &str = "default";
 
 /// Metadata about an "asset source", such as how to construct the [`AssetReader`](crate::io::AssetReader) and [`AssetWriter`](crate::io::AssetWriter) for the source,
 /// and whether or not the source is processed.
@@ -165,11 +69,11 @@ impl AssetSourceBuilder {
         }
     }
 
-    /// Builds a new [`AssetSource`] with the given `id`. If `watch` is true, the unprocessed source will watch for changes.
+    /// Builds a new [`AssetSource`] with the given `name`. If `watch` is true, the unprocessed source will watch for changes.
     /// If `watch_processed` is true, the processed source will watch for changes.
     pub fn build(
         &mut self,
-        id: AssetSourceId<'static>,
+        name: CowArc<'static, str>,
         watch: bool,
         watch_processed: bool,
     ) -> AssetSource {
@@ -177,7 +81,7 @@ impl AssetSourceBuilder {
         let writer = self.writer.as_mut().and_then(|w| w(false));
         let processed_writer = self.processed_writer.as_mut().and_then(|w| w(true));
         let mut source = AssetSource {
-            id: id.clone(),
+            name: name.clone(),
             reader,
             writer,
             processed_reader: self
@@ -202,7 +106,7 @@ impl AssetSourceBuilder {
                 }
                 None => {
                     if let Some(warning) = self.watch_warning {
-                        warn!("{id} does not have an AssetWatcher configured. {warning}");
+                        warn!("{name} does not have an AssetWatcher configured. {warning}");
                     }
                 }
             }
@@ -217,7 +121,9 @@ impl AssetSourceBuilder {
                 }
                 None => {
                     if let Some(warning) = self.processed_watch_warning {
-                        warn!("{id} does not have a processed AssetWatcher configured. {warning}");
+                        warn!(
+                            "{name} does not have a processed AssetWatcher configured. {warning}"
+                        );
                     }
                 }
             }
@@ -326,69 +232,47 @@ impl AssetSourceBuilder {
 /// A [`Resource`] that hold (repeatable) functions capable of producing new [`AssetReader`](crate::io::AssetReader) and [`AssetWriter`](crate::io::AssetWriter) instances
 /// for a given asset source.
 #[derive(Resource, Default)]
-pub struct AssetSourceBuilders {
-    sources: HashMap<CowArc<'static, str>, AssetSourceBuilder>,
-    default: Option<AssetSourceBuilder>,
-}
+pub struct AssetSourceBuilders(HashMap<CowArc<'static, str>, AssetSourceBuilder>);
 
 impl AssetSourceBuilders {
     /// Inserts a new builder with the given `id`
-    pub fn insert(&mut self, id: impl Into<AssetSourceId<'static>>, source: AssetSourceBuilder) {
-        match id.into() {
-            AssetSourceId::Default => {
-                self.default = Some(source);
-            }
-            AssetSourceId::Name(name) => {
-                self.sources.insert(name, source);
-            }
-        }
+    pub fn insert(&mut self, name: impl Into<CowArc<'static, str>>, source: AssetSourceBuilder) {
+        self.0.insert(name.into(), source);
     }
 
     /// Gets a mutable builder with the given `id`, if it exists.
-    pub fn get_mut<'a, 'b>(
-        &'a mut self,
-        id: impl Into<AssetSourceId<'b>>,
-    ) -> Option<&'a mut AssetSourceBuilder> {
-        match id.into() {
-            AssetSourceId::Default => self.default.as_mut(),
-            AssetSourceId::Name(name) => self.sources.get_mut(&name.into_owned()),
-        }
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut AssetSourceBuilder> {
+        self.0.get_mut(name)
     }
 
     /// Builds a new [`AssetSources`] collection. If `watch` is true, the unprocessed sources will watch for changes.
     /// If `watch_processed` is true, the processed sources will watch for changes.
     pub fn build_sources(&mut self, watch: bool, watch_processed: bool) -> AssetSources {
+        if !self.0.contains_key(DEFAULT_ASSET_SOURCE_NAME) {
+            panic!("Attempted to create AssetSources without the default source");
+        }
+
         let mut sources = <HashMap<_, _>>::default();
-        for (id, source) in &mut self.sources {
-            let source = source.build(
-                AssetSourceId::Name(id.clone_owned()),
-                watch,
-                watch_processed,
-            );
+        for (id, source) in &mut self.0 {
+            let source = source.build(id.clone(), watch, watch_processed);
             sources.insert(id.clone_owned(), source);
         }
 
-        AssetSources {
-            sources,
-            default: self
-                .default
-                .as_mut()
-                .map(|p| p.build(AssetSourceId::Default, watch, watch_processed))
-                .expect(MISSING_DEFAULT_SOURCE),
-        }
+        AssetSources(sources)
     }
 
     /// Initializes the default [`AssetSourceBuilder`] if it has not already been set.
     pub fn init_default_source(&mut self, path: &str, processed_path: Option<&str>) {
-        self.default
-            .get_or_insert_with(|| AssetSourceBuilder::platform_default(path, processed_path));
+        self.0
+            .entry(DEFAULT_ASSET_SOURCE_NAME.into())
+            .or_insert_with(|| AssetSourceBuilder::platform_default(path, processed_path));
     }
 }
 
 /// A collection of unprocessed and processed [`AssetReader`](crate::io::AssetReader), [`AssetWriter`](crate::io::AssetWriter), and [`AssetWatcher`] instances
-/// for a specific asset source, identified by an [`AssetSourceId`].
+/// for a specific asset source.
 pub struct AssetSource {
-    id: AssetSourceId<'static>,
+    name: CowArc<'static, str>,
     reader: Box<dyn ErasedAssetReader>,
     writer: Option<Box<dyn ErasedAssetWriter>>,
     processed_reader: Option<Arc<dyn ErasedAssetReader>>,
@@ -405,10 +289,10 @@ pub struct AssetSource {
 }
 
 impl AssetSource {
-    /// Returns this source's id.
+    /// Returns this source's name.
     #[inline]
-    pub fn id(&self) -> AssetSourceId<'static> {
-        self.id.clone()
+    pub fn name(&self) -> CowArc<'static, str> {
+        self.name.clone()
     }
 
     /// Return's this source's unprocessed [`AssetReader`](crate::io::AssetReader).
@@ -422,7 +306,7 @@ impl AssetSource {
     pub fn writer(&self) -> Result<&dyn ErasedAssetWriter, MissingAssetWriterError> {
         self.writer
             .as_deref()
-            .ok_or_else(|| MissingAssetWriterError(self.id.clone_owned()))
+            .ok_or_else(|| MissingAssetWriterError(self.name.clone_owned()))
     }
 
     /// Return's this source's processed [`AssetReader`](crate::io::AssetReader), if it exists.
@@ -432,7 +316,7 @@ impl AssetSource {
     ) -> Result<&dyn ErasedAssetReader, MissingProcessedAssetReaderError> {
         self.processed_reader
             .as_deref()
-            .ok_or_else(|| MissingProcessedAssetReaderError(self.id.clone_owned()))
+            .ok_or_else(|| MissingProcessedAssetReaderError(self.name.clone_owned()))
     }
 
     /// Return's this source's ungated processed [`AssetReader`](crate::io::AssetReader), if it
@@ -449,7 +333,7 @@ impl AssetSource {
     ) -> Result<&dyn ErasedAssetWriter, MissingProcessedAssetWriterError> {
         self.processed_writer
             .as_deref()
-            .ok_or_else(|| MissingProcessedAssetWriterError(self.id.clone_owned()))
+            .ok_or_else(|| MissingProcessedAssetWriterError(self.name.clone_owned()))
     }
 
     /// Return's this source's unprocessed event receiver, if the source is currently watching for changes.
@@ -581,7 +465,7 @@ impl AssetSource {
         if let Some(reader) = self.processed_reader.take() {
             self.ungated_processed_reader = Some(reader.clone());
             self.processed_reader = Some(Arc::new(ProcessorGatedReader::new(
-                self.id(),
+                self.name(),
                 reader,
                 processing_state,
             )));
@@ -590,52 +474,41 @@ impl AssetSource {
 }
 
 /// A collection of [`AssetSource`]s.
-pub struct AssetSources {
-    sources: HashMap<CowArc<'static, str>, AssetSource>,
-    default: AssetSource,
-}
+pub struct AssetSources(HashMap<CowArc<'static, str>, AssetSource>);
 
 impl AssetSources {
     /// Gets the [`AssetSource`] with the given `id`, if it exists.
-    pub fn get<'a, 'b>(
-        &'a self,
-        id: impl Into<AssetSourceId<'b>>,
-    ) -> Result<&'a AssetSource, MissingAssetSourceError> {
-        match id.into().into_owned() {
-            AssetSourceId::Default => Ok(&self.default),
-            AssetSourceId::Name(name) => self
-                .sources
-                .get(&name)
-                .ok_or(MissingAssetSourceError(AssetSourceId::Name(name))),
-        }
+    pub fn get(&self, name: &str) -> Result<&AssetSource, MissingAssetSourceError> {
+        self.0
+            .get(name)
+            // TODO: This allocation is silly. Just return Option::None instead and have the caller
+            // handle it.
+            .ok_or_else(|| MissingAssetSourceError(CowArc::Owned(name.into())))
     }
 
-    /// Iterates all asset sources in the collection (including the default source).
+    /// Iterates all asset sources in the collection.
     pub fn iter(&self) -> impl Iterator<Item = &AssetSource> {
-        self.sources.values().chain(Some(&self.default))
+        self.0.values()
     }
 
-    /// Mutably iterates all asset sources in the collection (including the default source).
+    /// Mutably iterates all asset sources in the collection.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut AssetSource> {
-        self.sources.values_mut().chain(Some(&mut self.default))
+        self.0.values_mut()
     }
 
-    /// Iterates all processed asset sources in the collection (including the default source).
+    /// Iterates all processed asset sources in the collection.
     pub fn iter_processed(&self) -> impl Iterator<Item = &AssetSource> {
         self.iter().filter(|p| p.should_process())
     }
 
-    /// Mutably iterates all processed asset sources in the collection (including the default source).
+    /// Mutably iterates all processed asset sources in the collection.
     pub fn iter_processed_mut(&mut self) -> impl Iterator<Item = &mut AssetSource> {
         self.iter_mut().filter(|p| p.should_process())
     }
 
-    /// Iterates over the [`AssetSourceId`] of every [`AssetSource`] in the collection (including the default source).
-    pub fn ids(&self) -> impl Iterator<Item = AssetSourceId<'static>> + '_ {
-        self.sources
-            .keys()
-            .map(|k| AssetSourceId::Name(k.clone_owned()))
-            .chain(Some(AssetSourceId::Default))
+    /// Iterates over the names of every [`AssetSource`] in the collection.
+    pub fn names(&self) -> impl Iterator<Item = CowArc<'static, str>> + '_ {
+        self.0.keys().cloned()
     }
 
     /// This will cause processed [`AssetReader`](crate::io::AssetReader) futures (such as [`AssetReader::read`](crate::io::AssetReader::read)) to wait until
@@ -650,22 +523,19 @@ impl AssetSources {
 /// An error returned when an [`AssetSource`] does not exist for a given id.
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 #[error("Asset Source '{0}' does not exist")]
-pub struct MissingAssetSourceError(AssetSourceId<'static>);
+pub struct MissingAssetSourceError(CowArc<'static, str>);
 
 /// An error returned when an [`AssetWriter`](crate::io::AssetWriter) does not exist for a given id.
 #[derive(Error, Debug, Clone)]
 #[error("Asset Source '{0}' does not have an AssetWriter.")]
-pub struct MissingAssetWriterError(AssetSourceId<'static>);
+pub struct MissingAssetWriterError(CowArc<'static, str>);
 
 /// An error returned when a processed [`AssetReader`](crate::io::AssetReader) does not exist for a given id.
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 #[error("Asset Source '{0}' does not have a processed AssetReader.")]
-pub struct MissingProcessedAssetReaderError(AssetSourceId<'static>);
+pub struct MissingProcessedAssetReaderError(CowArc<'static, str>);
 
 /// An error returned when a processed [`AssetWriter`](crate::io::AssetWriter) does not exist for a given id.
 #[derive(Error, Debug, Clone)]
 #[error("Asset Source '{0}' does not have a processed AssetWriter.")]
-pub struct MissingProcessedAssetWriterError(AssetSourceId<'static>);
-
-const MISSING_DEFAULT_SOURCE: &str =
-    "A default AssetSource is required. Add one to `AssetSourceBuilders`";
+pub struct MissingProcessedAssetWriterError(CowArc<'static, str>);

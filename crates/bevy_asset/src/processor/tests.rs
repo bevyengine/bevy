@@ -27,7 +27,7 @@ use crate::{
     io::{
         memory::{Dir, MemoryAssetReader, MemoryAssetWriter},
         AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceBuilders, AssetSourceEvent,
-        AssetSourceId, AssetWatcher, PathStream, Reader,
+        AssetWatcher, PathStream, Reader, DEFAULT_ASSET_SOURCE_NAME,
     },
     processor::{
         AssetProcessor, GetProcessorError, LoadTransformAndSave, LogEntry, Process, ProcessContext,
@@ -69,7 +69,7 @@ fn create_empty_asset_processor() -> AssetProcessor {
     let dir = Dir::default();
     let memory_reader = MemoryAssetReader { root: dir.clone() };
     sources.insert(
-        AssetSourceId::Default,
+        DEFAULT_ASSET_SOURCE_NAME,
         AssetSourceBuilder::new(move || Box::new(memory_reader.clone())),
     );
 
@@ -305,7 +305,7 @@ fn create_app_with_asset_processor(extra_sources: &[String]) -> AppWithProcessor
 
     fn create_source(
         app: &mut App,
-        source_id: AssetSourceId<'static>,
+        source_name: CowArc<'static, str>,
         source_gate: Arc<RwLock<()>>,
     ) -> UnfinishedProcessingDirs {
         let source_dir = Dir::default();
@@ -334,7 +334,7 @@ fn create_app_with_asset_processor(extra_sources: &[String]) -> AppWithProcessor
         impl AssetWatcher for FakeWatcher {}
 
         app.register_asset_source(
-            source_id,
+            source_name,
             AssetSourceBuilder::new(move || Box::new(source_memory_reader.clone()))
                 .with_writer(move |_| Some(Box::new(source_memory_writer.clone())))
                 .with_watcher(move |sender: async_channel::Sender<AssetSourceEvent>| {
@@ -352,18 +352,18 @@ fn create_app_with_asset_processor(extra_sources: &[String]) -> AppWithProcessor
         }
     }
 
-    let default_source_dirs = create_source(&mut app, AssetSourceId::Default, source_gate.clone());
+    let default_source_dirs = create_source(
+        &mut app,
+        DEFAULT_ASSET_SOURCE_NAME.into(),
+        source_gate.clone(),
+    );
 
     let extra_sources_dirs = extra_sources
         .iter()
         .map(|source_name| {
             (
                 source_name.clone(),
-                create_source(
-                    &mut app,
-                    AssetSourceId::Name(source_name.clone().into()),
-                    source_gate.clone(),
-                ),
+                create_source(&mut app, source_name.clone().into(), source_gate.clone()),
             )
         })
         .collect::<Vec<_>>();
@@ -1614,7 +1614,7 @@ fn only_reprocesses_wrong_hash_on_startup() {
     };
 
     app.register_asset_source(
-        AssetSourceId::Default,
+        DEFAULT_ASSET_SOURCE_NAME,
         AssetSourceBuilder::new(move || Box::new(source_memory_reader.clone()))
             .with_processed_reader(move || Box::new(processed_memory_reader.clone()))
             .with_processed_writer(move |_| Some(Box::new(processed_memory_writer.clone()))),

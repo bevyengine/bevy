@@ -205,7 +205,7 @@ pub use uuid;
 pub mod common_loaders;
 
 use crate::{
-    io::{embedded::EmbeddedAssetRegistry, AssetSourceBuilder, AssetSourceBuilders, AssetSourceId},
+    io::{embedded::EmbeddedAssetRegistry, AssetSourceBuilder, AssetSourceBuilders},
     processor::{AssetProcessor, Process},
 };
 use alloc::{
@@ -575,13 +575,13 @@ pub trait AssetApp {
     fn register_asset_loader<L: AssetLoader>(&mut self, loader: L) -> &mut Self;
     /// Registers the given `processor` in the [`App`]'s [`AssetProcessor`].
     fn register_asset_processor<P: Process>(&mut self, processor: P) -> &mut Self;
-    /// Registers the given [`AssetSourceBuilder`] with the given `id`.
+    /// Registers the given [`AssetSourceBuilder`] with the given `name`.
     ///
     /// Note that asset sources must be registered before adding [`AssetPlugin`] to your application,
     /// since registered asset sources are built at that point and not after.
     fn register_asset_source(
         &mut self,
-        id: impl Into<AssetSourceId<'static>>,
+        name: impl Into<CowArc<'static, str>>,
         source: AssetSourceBuilder,
     ) -> &mut Self;
     /// Sets the default asset processor for the given `extension`.
@@ -625,19 +625,19 @@ impl AssetApp for App {
 
     fn register_asset_source(
         &mut self,
-        id: impl Into<AssetSourceId<'static>>,
+        name: impl Into<CowArc<'static, str>>,
         source: AssetSourceBuilder,
     ) -> &mut Self {
-        let id = id.into();
+        let name = name.into();
         if self.world().get_resource::<AssetServer>().is_some() {
-            error!("{} must be registered before `AssetPlugin` (typically added as part of `DefaultPlugins`)", id);
+            error!("{} must be registered before `AssetPlugin` (typically added as part of `DefaultPlugins`)", name);
         }
 
         {
             let mut sources = self
                 .world_mut()
                 .get_resource_or_init::<AssetSourceBuilders>();
-            sources.insert(id, source);
+            sources.insert(name, source);
         }
 
         self
@@ -735,8 +735,8 @@ mod tests {
         io::{
             gated::{GateOpener, GatedReader},
             memory::{Dir, MemoryAssetReader, MemoryAssetWriter},
-            AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceEvent, AssetSourceId,
-            AssetWatcher, Reader,
+            AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceEvent, AssetWatcher,
+            Reader, DEFAULT_ASSET_SOURCE_NAME,
         },
         loader::{AssetLoader, LoadContext},
         Asset, AssetApp, AssetEvent, AssetId, AssetLoadError, AssetLoadFailedEvent, AssetPath,
@@ -974,7 +974,7 @@ mod tests {
         let dir_clone = dir.clone();
         let dir_clone2 = dir.clone();
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(move || {
                 Box::new(MemoryAssetReader {
                     root: dir_clone.clone(),
@@ -1002,7 +1002,7 @@ mod tests {
         let mut app = App::new();
         let (gated_memory_reader, gate_opener) = GatedReader::new(MemoryAssetReader { root: dir });
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(move || Box::new(gated_memory_reader.clone())),
         )
         .add_plugins((
@@ -1918,7 +1918,7 @@ mod tests {
             for error in errors.read() {
                 let (load_state, _, _) = server.get_load_states(error.id).unwrap();
                 assert!(load_state.is_failed());
-                assert_eq!(*error.path.source(), AssetSourceId::Name("unstable".into()));
+                assert_eq!(error.path.source().as_ref(), "unstable");
                 match &error.error {
                     AssetLoadError::AssetReaderError(read_error) => match read_error {
                         AssetReaderError::Io(_) => {
@@ -1959,7 +1959,7 @@ mod tests {
 
         let mut app = App::new();
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(move || {
                 // This reader is unused, but we set it here so we don't accidentally use the
                 // filesystem.
@@ -2083,7 +2083,7 @@ mod tests {
             LoadState::Loading => None,
             LoadState::Failed(err) => {
                 let error_message = format!("{err}");
-                assert!(error_message.contains("Requested to load an asset path (a.cool.ron#A) with a subasset, but this is unsupported"), "what? \"{error_message}\"");
+                assert!(error_message.contains("Requested to load an asset path (default://a.cool.ron#A) with a subasset, but this is unsupported"), "what? \"{error_message}\"");
                 Some(())
             }
             state => panic!("Unexpected asset state: {state:?}"),
@@ -2194,7 +2194,7 @@ mod tests {
         let mut app = App::new();
         let memory_reader = MemoryAssetReader { root: dir };
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(move || Box::new(memory_reader.clone())),
         )
         .add_plugins((
@@ -2600,7 +2600,7 @@ mod tests {
         impl AssetWatcher for FakeWatcher {}
 
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(move || Box::new(memory_reader.clone())).with_watcher(
                 move |sender| {
                     sender_sender.send(sender).unwrap();

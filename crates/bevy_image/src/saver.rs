@@ -158,7 +158,7 @@ mod tests {
     use bevy_asset::{
         io::{
             memory::{Dir, MemoryAssetReader, MemoryAssetWriter},
-            AssetSourceBuilder, AssetSourceId,
+            AssetSourceBuilder, DEFAULT_ASSET_SOURCE_NAME,
         },
         saver::{save_using_saver, SavedAsset},
         AssetApp, AssetPath, AssetPlugin, AssetServer, Assets, RenderAssetUsages,
@@ -180,7 +180,7 @@ mod tests {
         let dir_clone_1 = dir.clone();
         let dir_clone_2 = dir.clone();
         app.register_asset_source(
-            AssetSourceId::Default,
+            DEFAULT_ASSET_SOURCE_NAME,
             AssetSourceBuilder::new(move || {
                 Box::new(MemoryAssetReader {
                     root: dir_clone_1.clone(),
