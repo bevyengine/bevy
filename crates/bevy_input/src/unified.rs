@@ -13,11 +13,7 @@ use bevy_ecs::prelude::ReflectMessage;
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 
 use crate::{
-    gamepad::{GamepadAxis, GamepadButton},
-    keyboard::KeyCode,
-    mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButton},
-    touch::Touch,
-    InputTimestamp,
+    gamepad::{GamepadAxis, GamepadButton}, keyboard::KeyCode, mocking::MockedControl, mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButton}, timestamp::InputTimestamp, touch::Touch,
 };
 
 /// A unified input message, composited from all connected input devices.
@@ -27,7 +23,7 @@ use crate::{
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
-    reflect(Debug, PartialEq, Clone, Message)
+    reflect(Message, PartialEq, Debug, Clone)
 )]
 #[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
@@ -37,6 +33,8 @@ use crate::{
 pub struct InputMessage {
     /// Which control was pressed, moved or otherwise activated.
     pub control: Control,
+    /// A simulated `Control` value that is created from a different type of `Control` value (e.g. a [`ButtonControl`] value created from an [`AxisControl`]).
+    pub mocked: Option<MockedControl>,
     /// The normalized value of the message.
     ///
     /// This varies by the "shape" of the input: buttons, throttles and gamepad sticks all store different information.
@@ -116,7 +114,7 @@ pub enum Control {
 }
 
 /// A kind of buttonlike input, which can be pressed or released.
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -138,43 +136,11 @@ pub enum ButtonControl {
     Gamepad(GamepadButton),
     /// A button used alongside another button to create a "shortcut" ("Ctrl", "Shift").
     Modifier(ModifierKey),
-    /// A converted button type that is simulated from a [`ThrottleControl`] value.
-    FromThrottle {
-        /// The [`ThrottleControl`] variant to convert from.
-        control: ThrottleControl,
-        /// A threshold value that the throttle must surpass before a "pressed" state is activated.
-        threshold: Option<f32>,
-        /// Whether the conversion should prevent quick, successive changes to the [`ThrottleControl`] value from activating "pressed" and "released" events.
-        hysteresis: bool,
-    },
-    /// A converted button type that is simulated from an [`AxisControl`] value.
-    FromAxis {
-        /// The [`AxisControl`] variant to convert from.
-        control: AxisControl,
-        /// The direction of the [`AxisControl`] that activates a "pressed" state.
-        direction: f32,
-        /// A threshold value that the axis must surpass before a "pressed" state is activated.
-        threshold: Option<f32>,
-    },
-    /// A converted button type that is simulated from a [`DualAxisControl`] value.
-    FromDualAxis {
-        /// The [`DualAxisControl`] variant to convert from.
-        control: DualAxisControl,
-        wedge_start: Rot2,
-        wedge_end: Rot2,
-    },
-    /// A converted button type that is simulated from a [`DeltaControl`] value.
-    FromDelta {
-        /// The [`DeltaControl`] variant to convert from.
-        control: DeltaControl,
-        wedge_start: Rot2,
-        wedge_end: Rot2,
-    },
     // Custom(InputId),
 }
 
 /// A specific key used alongside another keyboard key to create a "shortcut".
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -213,27 +179,6 @@ pub enum ModifierKey {
 pub enum ThrottleControl {
     /// A trigger or similar input type from a gamepad.
     Gamepad(GamepadButton),
-    /// A converted throttle type that is simulated from an [`AxisControl`].
-    FromAxis {
-        /// The [`AxisControl`] variant to convert from.
-        control: AxisControl,
-        /// A signed float value that determines which [`AxisControl`] direction is converted into the [`ThrottleControl`].
-        direction: f32,
-    },
-    /// A converted throttle type that is simulated from a [`DualAxisControl`].
-    FromDualAxis {
-        /// The [`DualAxisControl`] variant to convert from.
-        control: DualAxisControl,
-        /// A rotation value that determines which [`DualAxisControl`] direction is converted into the [`ThrottleControl`].
-        direction: Rot2,
-    },
-    /// A converted throttle type that is simulated from a [`DeltaControl`].
-    FromDelta {
-        /// The [`DeltaControl`] variant to convert from.
-        control: DeltaControl,
-        /// A rotation value that determines which [`DeltaControl`] direction is converted into the [`ThrottleControl`].
-        direction: Rot2,
-    },
     // Custom(InputId),
 }
 
@@ -250,6 +195,20 @@ pub enum ThrottleControl {
     reflect(Serialize, Deserialize)
 )]
 pub enum AxisControl {
+    /// A converted axis type that is simulated from a [`ThrottleControl`].
+    FromThrottle {
+        /// The [`ThrottleControl`] variant to convert from.
+        control: ThrottleControl,
+        /// A signed float value that indicates which axis direction (`0.0` to `1.0`, or `-1.0` to `0.0`) the [`ThrottleControl`] value converts to.
+        direction: f32,
+    },
+    /// A converted dual axis type that is simulated from a [`DeltaControl`].
+    FromDelta {
+        /// The [`DeltaControl`] variant to convert from.
+        control: DeltaControl,
+        /// A rotation value that indicates which axis direction (`0.0` to `1.0`, or `-1.0` to `0.0`) the [`DeltaControl`] value converts to.
+        direction: Rot2,
+    }
     // Custom(InputId)
 }
 
@@ -268,6 +227,11 @@ pub enum AxisControl {
 pub enum DualAxisControl {
     /// A joystick input from a gamepad device.
     Joystick(GamepadAxis),
+    /// A converted dual axis type that is simulated from a [`DeltaControl`].
+    FromDelta {
+        /// The [`DeltaControl`] variant to convert from.
+        control: DeltaControl,
+    }
     // Custom(InputId)
 }
 
