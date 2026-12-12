@@ -27,7 +27,10 @@ auto_register_static = [
   "auto_register",
   "bevy_reflect2_macros/auto_register_static",
 ]
-std = ["bevy_platform/std"]
+## Adds `serde` serialization and deserialization of reflected values (the `serde` module, and
+## `ReflectSerialize` / `ReflectDeserialize` type data for built-in types).
+serde = ["dep:serde", "dep:erased-serde"]
+std = ["bevy_platform/std", "erased-serde?/std", "serde?/std"]
 
 ## `critical-section` provides the building blocks for synchronization primitives
 ## on all platforms, including `no_std`.
@@ -45,7 +48,19 @@ bevy_ptr = { path = "../bevy_ptr", version = "0.20.0-dev" }
 bevy_utils = { path = "../bevy_utils", version = "0.20.0-dev", default-features = false }
 
 thiserror = { version = "2", default-features = false }
+erased-serde = { version = "0.4", default-features = false, features = [
+  "alloc",
+], optional = true }
+serde = { version = "1", default-features = false, features = [
+  "alloc",
+], optional = true }
 inventory = { version = "0.3", optional = true }
+
+[dev-dependencies]
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+ron = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.140"
 
 [lints]
 workspace = true

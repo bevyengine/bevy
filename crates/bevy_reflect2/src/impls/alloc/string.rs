@@ -1,7 +1,19 @@
+#[cfg(feature = "serde")]
+use crate::serde::{ReflectDeserialize, ReflectSerialize};
 use crate::{self as bevy_reflect2, impl_reflect};
 
 impl_reflect!(
-    #[reflect(primitive = String, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = String,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     ::alloc::string::String
 );
 

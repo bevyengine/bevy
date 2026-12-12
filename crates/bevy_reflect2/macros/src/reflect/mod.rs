@@ -162,7 +162,8 @@ fn reflect_impl(
         &module_path,
         &full_type_path,
         &short_type_path,
-        type_ident_str.len(),
+        &type_ident_str,
+        &generic_type_path_impl,
     );
 
     let vtable = container_attributes.vtable(&bevy_reflect);
