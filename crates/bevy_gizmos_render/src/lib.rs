@@ -20,6 +20,8 @@ pub enum GizmoRenderSystems {
 pub mod retained;
 #[cfg(feature = "bevy_pbr")]
 pub mod transform_gizmo_render;
+#[cfg(feature = "bevy_pbr")]
+pub mod viewport_gizmo_render;
 
 #[cfg(feature = "bevy_sprite_render")]
 mod pipeline_2d;
