@@ -82,7 +82,7 @@ macro_rules! impl_reflect_tuple {
                         TypePath::new(
                             TypePathStr::Lazy(<Self as GenericTypePath>::type_path),
                             TypePathStr::Lazy(<Self as GenericTypePath>::short_type_path),
-                            0..0,
+                            "",
                             None,
                             None,
                         ),
