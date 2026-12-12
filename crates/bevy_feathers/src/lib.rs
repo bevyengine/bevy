@@ -74,10 +74,8 @@ impl Plugin for FeathersCorePlugin {
         app.init_resource::<UiTheme>();
 
         // Embedded font
-        embedded_asset!(app, "assets/fonts/FiraSans-Bold.ttf");
-        embedded_asset!(app, "assets/fonts/FiraSans-BoldItalic.ttf");
-        embedded_asset!(app, "assets/fonts/FiraSans-Regular.ttf");
-        embedded_asset!(app, "assets/fonts/FiraSans-Italic.ttf");
+        embedded_asset!(app, "assets/fonts/Firava.ttf");
+        embedded_asset!(app, "assets/fonts/FiravaItalic.ttf");
         embedded_asset!(app, "assets/fonts/FiraMono-Medium.ttf");
         embedded_asset!(app, "assets/fonts/NotoSansSymbols2-U+1F7D5.ttf");
         embedded_asset!(app, "assets/fonts/KeySymbols.ttf");

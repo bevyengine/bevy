@@ -42,16 +42,10 @@ impl FromWorld for FeathersFonts {
     fn from_world(world: &mut World) -> Self {
         let asset_server = world.resource::<AssetServer>();
         Self(
-            [
-                fonts::REGULAR,
-                fonts::ITALIC,
-                fonts::BOLD,
-                fonts::BOLD_ITALIC,
-                fonts::KEY_SYMBOLS,
-            ]
-            .into_iter()
-            .map(|path| asset_server.load(path))
-            .collect(),
+            [fonts::REGULAR, fonts::ITALIC, fonts::KEY_SYMBOLS]
+                .into_iter()
+                .map(|path| asset_server.load(path))
+                .collect(),
         )
     }
 }

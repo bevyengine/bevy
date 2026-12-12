@@ -3273,11 +3273,10 @@ mod tests {
         registry.insert(units);
         // `SelectAll` needs a text layout, which needs a font.
         let mut font_cx = bevy_text::FontCx::default();
-        let font = bevy_text::Font::from_bytes(
-            include_bytes!("../assets/fonts/FiraSans-Regular.ttf").to_vec(),
-        );
+        let font =
+            bevy_text::Font::from_bytes(include_bytes!("../assets/fonts/Firava.ttf").to_vec());
         font_cx.collection.register_fonts(font.data, None);
-        font_cx.set_sans_serif_family("Fira Sans").unwrap();
+        font_cx.set_sans_serif_family("Firava").unwrap();
         app.insert_resource(registry)
             .insert_resource(font_cx)
             .init_resource::<bevy_text::LayoutCx>()
