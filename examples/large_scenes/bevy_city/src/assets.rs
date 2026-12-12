@@ -399,8 +399,7 @@ pub fn load_assets(
         }
         .from_asset(format!("{base_url}/city-kit-roads/tile-low.glb")));
         let default_material: Handle<StandardMaterial> = load_asset!(format!(
-            "{base_url}/city-kit-roads/tile-low.glb#{}/std",
-            GltfAssetLabel::DefaultMaterial
+            "{base_url}/city-kit-roads/tile-low.glb#Material0/std",
         ));
         let grass_material =
             materials.add(StandardMaterial::from_color(Color::srgb_u8(97, 203, 139)));
