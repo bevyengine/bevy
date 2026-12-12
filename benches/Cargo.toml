@@ -31,6 +31,7 @@ bevy_reflect = { path = "../crates/bevy_reflect", optional = true, features = [
   "functions",
 ] }
 bevy_camera = { path = "../crates/bevy_camera", optional = true }
+bevy_light = { path = "../crates/bevy_light", optional = true }
 bevy_mesh = { path = "../crates/bevy_mesh", optional = true }
 bevy_asset = { path = "../crates/bevy_asset", optional = true }
 bevy_render = { path = "../crates/bevy_render", optional = true }
@@ -71,6 +72,7 @@ criterion = { version = "0.8.0", features = ["html_reports"] }
 default = [
   "bench_camera",
   "bench_ecs",
+  "bench_light",
   "bench_math",
   "bench_picking",
   "bench_platform",
@@ -92,6 +94,15 @@ bench_ecs = [
   "dep:bevy_reflect",
   "dep:bevy_tasks",
   "bevy_math/bevy_reflect",
+]
+
+bench_light = [
+  "dep:bevy_light",
+  "dep:bevy_asset",
+  "dep:bevy_camera",
+  "dep:bevy_ecs",
+  "dep:bevy_mesh",
+  "dep:bevy_tasks",
 ]
 
 bench_math = ["dep:bevy_math", "dep:bevy_curve", "dep:bevy_shape"]
@@ -193,6 +204,12 @@ name = "ecs"
 path = "benches/bevy_ecs/main.rs"
 harness = false
 required-features = ["bench_ecs"]
+
+[[bench]]
+name = "light"
+path = "benches/bevy_light/main.rs"
+harness = false
+required-features = ["bench_light"]
 
 [[bench]]
 name = "math"
