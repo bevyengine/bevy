@@ -43,17 +43,29 @@ pub struct ViewportGizmoRenderPlugin;
 
 impl Plugin for ViewportGizmoRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, spawn_viewport_gizmo_ui_for_new_cameras)
-            .add_systems(
-                PostUpdate,
-                sync_viewport_gizmo_cameras.after(TransformSystems::Propagate),
-            );
+        app.add_systems(
+            Update,
+            (
+                spawn_viewport_gizmo_ui_for_new_cameras,
+                cleanup_orphaned_viewport_gizmos,
+            ),
+        )
+        .add_systems(
+            PostUpdate,
+            sync_viewport_gizmo_cameras.after(TransformSystems::Propagate),
+        );
     }
 }
 
 /// Marks that a view camera already has its viewport gizmo UI spawned.
 #[derive(Component)]
 struct ViewportGizmoUi;
+
+/// Axis mesh root belonging to a view camera's orientation widget.
+#[derive(Component)]
+struct ViewportGizmoAxesRoot {
+    view_camera: Entity,
+}
 
 /// Camera that renders the orientation widget into a [`ViewportNode`].
 ///
@@ -75,8 +87,8 @@ fn spawn_viewport_gizmo_ui_for_new_cameras(
 
     for view_camera in &cameras {
         let image = images.add(Image::new_target_texture(
-            0,
-            0,
+            1,
+            1,
             TextureFormat::Bgra8UnormSrgb,
             None,
         ));
@@ -85,7 +97,12 @@ fn spawn_viewport_gizmo_ui_for_new_cameras(
         let tip = meshes.add(Cone::new(0.08, 0.18).mesh().build());
 
         let root = commands
-            .spawn((Transform::IDENTITY, Visibility::default(), layer.clone()))
+            .spawn((
+                Transform::IDENTITY,
+                Visibility::default(),
+                layer.clone(),
+                ViewportGizmoAxesRoot { view_camera },
+            ))
             .id();
 
         spawn_axis(
@@ -149,6 +166,30 @@ fn spawn_viewport_gizmo_ui_for_new_cameras(
         ));
 
         commands.entity(view_camera).insert(ViewportGizmoUi);
+    }
+}
+
+fn cleanup_orphaned_viewport_gizmos(
+    mut commands: Commands,
+    view_cameras: Query<Entity, With<ViewportGizmo>>,
+    widget_cameras: Query<(Entity, &ViewportGizmoWidgetCamera)>,
+    axes_roots: Query<(Entity, &ViewportGizmoAxesRoot)>,
+    gizmo_ui: Query<(Entity, &UiTargetCamera), With<ViewportNode>>,
+) {
+    for (entity, widget) in &widget_cameras {
+        if view_cameras.get(widget.view_camera).is_err() {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (entity, axes) in &axes_roots {
+        if view_cameras.get(axes.view_camera).is_err() {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (entity, UiTargetCamera(target)) in &gizmo_ui {
+        if view_cameras.get(*target).is_err() {
+            commands.entity(entity).despawn();
+        }
     }
 }
 
