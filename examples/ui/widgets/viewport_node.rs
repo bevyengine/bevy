@@ -76,14 +76,13 @@ fn test(
         .observe(on_drag_viewport);
 }
 
-fn on_drag_viewport(drag: On<PointerDrag>, mut node_query: Query<&mut Node>) {
+fn on_drag_viewport(drag: On<PointerDrag>, mut transform_query: Query<&mut UiTransform>) {
     if matches!(drag.button, PointerButton::Secondary) {
-        let mut node = node_query.get_mut(drag.entity).unwrap();
+        let mut transform = transform_query.get_mut(drag.entity).unwrap();
 
-        if let (Val::Px(top), Val::Px(left)) = (node.top, node.left) {
-            node.left = px(left + drag.delta.x);
-            node.top = px(top + drag.delta.y);
-        };
+        if let (Val::Px(x), Val::Px(y)) = (transform.translation.x, transform.translation.y) {
+            transform.translation = Val2::px(x + drag.delta.x, y + drag.delta.y);
+        }
     }
 }
 

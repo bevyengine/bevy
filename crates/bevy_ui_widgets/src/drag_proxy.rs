@@ -24,7 +24,8 @@ use bevy_picking::{
 };
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_ui::{
-    ComputedNode, ComputedUiTargetCamera, Node, PositionType, UiGlobalTransform, UiScale, Val,
+    ComputedNode, ComputedUiTargetCamera, Node, PositionType, UiGlobalTransform, UiScale,
+    UiTransform, Val, Val2,
 };
 
 /// Marks a UI ancestor that receives drag-proxy visuals.
@@ -44,6 +45,13 @@ pub struct DragOverlayRoot;
 /// proxy is reparented. The visual must have [`Node`], and an ancestor must have
 /// [`DragOverlayRoot`]. An entity without [`Node`] is ignored. Without an overlay root, the proxy
 /// keeps its current parent and its absolute position remains relative to that parent.
+///
+/// [`DragProxyPlugin`] anchors [`Node::position_type`] to [`PositionType::Absolute`] and
+/// [`Node::left`] and [`Node::top`] to [`Val::ZERO`], then moves the proxy by updating
+/// [`UiTransform::translation`] directly so dragging avoids layout recalculations. Custom
+/// [`UiTransform::scale`] and [`UiTransform::rotation`] values are preserved; apply percentage
+/// self-offsets (such as `-50%` centering) on a child node, and use [`DragProxy::offset`] for
+/// logical pixel offsets.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
 #[reflect(Component, Clone, PartialEq)]
 pub struct DragProxy {
@@ -77,6 +85,7 @@ fn update_drag_proxies(
         Entity,
         Ref<DragProxy>,
         &mut Node,
+        &mut UiTransform,
         Option<&ChildOf>,
         Option<&DragProxySource>,
     )>,
@@ -93,7 +102,7 @@ fn update_drag_proxies(
     target_cameras: Query<&ComputedUiTargetCamera>,
     cameras: Query<&Camera>,
 ) {
-    for (entity, proxy, mut node, parent, tracked_source) in &mut proxies {
+    for (entity, proxy, mut node, mut transform, parent, tracked_source) in &mut proxies {
         let pointer_drag = pointer_state
             .as_ref()
             .and_then(|pointer_state| pointer_state.get(proxy.pointer_id, PointerButton::Primary));
@@ -160,9 +169,21 @@ fn update_drag_proxies(
             .unwrap_or_default();
         let position =
             (location.position - viewport_rect.min) / scale + proxy.offset - overlay_origin;
-        node.position_type = PositionType::Absolute;
-        node.left = Val::Px(position.x);
-        node.top = Val::Px(position.y);
+        // Anchor layout once at the overlay's origin and move the proxy via `UiTransform`
+        // so dragging does not mutate `Node` and trigger UI layout recalculations every frame.
+        if node.position_type != PositionType::Absolute {
+            node.position_type = PositionType::Absolute;
+        }
+        if node.left != Val::ZERO {
+            node.left = Val::ZERO;
+        }
+        if node.top != Val::ZERO {
+            node.top = Val::ZERO;
+        }
+        let translation = Val2::px(position.x, position.y);
+        if transform.translation != translation {
+            transform.translation = translation;
+        }
     }
 }
 
@@ -217,13 +238,14 @@ mod tests {
     use bevy_ecs::hierarchy::{ChildOf, Children};
     use bevy_input::{keyboard::Key, InputPlugin};
     use bevy_input_focus::{InputDispatchPlugin, InputFocusPlugin};
+    use bevy_math::Rot2;
     use bevy_picking::{
         backend::HitData,
         events::{DragEntry, Pointer, PointerCancel, PointerDragEnd, PointerState},
         pointer::{Location, PointerButton, PointerLocation, PointerMap},
         Pickable,
     };
-    use bevy_ui::{Node, PositionType, UiScale, Val};
+    use bevy_ui::{Node, PositionType, UiScale, UiTransform, Val, Val2};
     use bevy_window::{PrimaryWindow, Window, WindowRef};
 
     #[test]
@@ -313,8 +335,103 @@ mod tests {
         );
         let node = app.world().entity(proxy).get::<Node>().unwrap();
         assert_eq!(node.position_type, PositionType::Absolute);
-        assert_eq!(node.left, Val::Px(50.0));
-        assert_eq!(node.top, Val::Px(80.0));
+        assert_eq!(node.left, Val::ZERO);
+        assert_eq!(node.top, Val::ZERO);
+        let transform = app.world().entity(proxy).get::<UiTransform>().unwrap();
+        assert_eq!(transform.translation, Val2::px(50.0, 80.0));
+    }
+
+    #[test]
+    fn moving_proxy_updates_translation_and_preserves_scale_and_rotation() {
+        let mut app = App::new();
+        app.add_plugins(DragProxyPlugin);
+        app.init_resource::<PointerState>();
+        app.init_resource::<PointerMap>();
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let overlay = app.world_mut().spawn(DragOverlayRoot).id();
+        let source = app.world_mut().spawn(ChildOf(overlay)).id();
+        let target = NormalizedRenderTarget::Window(
+            WindowRef::Entity(window).normalize(Some(window)).unwrap(),
+        );
+        let pointer = app
+            .world_mut()
+            .spawn((
+                PointerId::Mouse,
+                PointerLocation::new(Location {
+                    target: target.clone(),
+                    position: Vec2::new(100.0, 80.0),
+                }),
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<PointerState>()
+            .get_mut(PointerId::Mouse, PointerButton::Primary)
+            .dragging
+            .insert(
+                source,
+                DragEntry {
+                    start_pos: Vec2::new(100.0, 80.0),
+                    latest_pos: Vec2::new(100.0, 80.0),
+                },
+            );
+        let custom_scale = Vec2::new(1.5, 0.75);
+        let custom_rotation = Rot2::FRAC_PI_4;
+        let proxy = app
+            .world_mut()
+            .spawn((
+                Node::default(),
+                UiTransform {
+                    translation: Val2::ZERO,
+                    scale: custom_scale,
+                    rotation: custom_rotation,
+                },
+                ChildOf(source),
+                DragProxy {
+                    pointer_id: PointerId::Mouse,
+                    offset: Vec2::ZERO,
+                },
+            ))
+            .id();
+
+        app.update();
+
+        let transform = app.world().get::<UiTransform>(proxy).unwrap();
+        assert_eq!(transform.translation, Val2::px(100.0, 80.0));
+        assert_eq!(transform.scale, custom_scale);
+        assert_eq!(transform.rotation, custom_rotation);
+
+        app.world_mut().clear_trackers();
+        app.world_mut()
+            .get_mut::<PointerLocation>(pointer)
+            .unwrap()
+            .location = Some(Location {
+            target,
+            position: Vec2::new(140.0, 110.0),
+        });
+        app.update();
+
+        let transform = app.world().get::<UiTransform>(proxy).unwrap();
+        assert_eq!(transform.translation, Val2::px(140.0, 110.0));
+        assert_eq!(transform.scale, custom_scale);
+        assert_eq!(transform.rotation, custom_rotation);
+        assert!(!app
+            .world()
+            .entity(proxy)
+            .get_ref::<Node>()
+            .unwrap()
+            .is_changed());
+
+        app.world_mut().clear_trackers();
+        app.update();
+        assert!(!app
+            .world()
+            .entity(proxy)
+            .get_ref::<UiTransform>()
+            .unwrap()
+            .is_changed());
     }
 
     #[test]
