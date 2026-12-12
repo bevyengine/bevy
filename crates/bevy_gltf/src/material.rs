@@ -1,16 +1,38 @@
-use bevy_asset::{Asset, Handle};
+use bevy_asset::Handle;
 use bevy_color::{Color, LinearRgba};
 use bevy_image::Image;
 use bevy_material::AlphaMode;
 use bevy_math::Affine2;
 use bevy_mesh::UvChannel;
-use bevy_reflect::TypePath;
 use wgpu_types::Face;
+
+/// A key used to identify a [`GltfMaterial`] instance.
+///
+/// The [`GltfLoader`] will in some cases produce multiple variations of the same material to
+/// conform to the spec. This key can be used to cache results for every unique variation.
+///
+/// [`GltfLoader`]: crate::loader::GltfLoader
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub struct GltfMaterialKey {
+    /// The index of the material originally in [`Gltf::materials`].
+    ///
+    /// If [`None`], this material refers to the default material.
+    ///
+    /// [`Gltf::materials`]: crate::assets::Gltf::materials
+    pub index: Option<usize>,
+    /// Whether this material corresponds to the material being inverted (opposite culling mode).
+    ///
+    /// If a GLTF node has its scale inverted (e.g., its scale is `(-1, 1, 1)`), GLTF assumes the
+    /// intent is that the mesh should be mirrored, despite the fact that "standard" rendering will
+    /// result in the mesh appearing "inside out". In these cases, we flip the
+    /// [`GltfMaterial::cull_mode`] to properly conform to the GLTF spec.
+    pub scale_inverted: bool,
+}
 
 /// Data to build a Gltf Material
 ///
 /// See [`StandardMaterial`](https://docs.rs/bevy/latest/bevy/pbr/struct.StandardMaterial.html) for details
-#[derive(Asset, Debug, Clone, TypePath)]
+#[derive(Debug, Clone)]
 pub struct GltfMaterial {
     /// The color of the surface of the material before lighting.
     pub base_color: Color,
