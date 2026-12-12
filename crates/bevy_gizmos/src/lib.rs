@@ -39,6 +39,7 @@ pub mod rounded_box;
 mod simplex_stroke_font;
 pub mod stroke_text;
 pub mod transform_gizmo;
+pub mod viewport_gizmo;
 
 #[cfg(feature = "bevy_mesh")]
 pub mod skinned_mesh_bounds;
@@ -76,6 +77,7 @@ pub mod prelude {
         TransformGizmoPlugin, TransformGizmoSettings, TransformGizmoSpace, TransformGizmoState,
         TransformGizmoSystems,
     };
+    pub use crate::viewport_gizmo::ViewportGizmo;
 }
 
 use bevy_app::{App, FixedFirst, FixedLast, Last, Plugin, RunFixedMainLoop};

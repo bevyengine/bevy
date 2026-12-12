@@ -11,6 +11,8 @@ keywords = ["bevy"]
 [features]
 webgl = []
 webgpu = []
+bevy_pbr = ["dep:bevy_pbr", "dep:bevy_ui"]
+bevy_sprite_render = ["dep:bevy_sprite_render"]
 
 [dependencies]
 # Bevy
@@ -35,6 +37,7 @@ bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev" }
 bevy_color = { path = "../bevy_color", version = "0.20.0-dev" }
 bevy_material = { path = "../bevy_material", version = "0.20.0-dev" }
 bevy_log = { path = "../bevy_log", version = "0.20.0-dev" }
+bevy_ui = { path = "../bevy_ui", version = "0.20.0-dev", optional = true }
 
 # other
 bytemuck = "1.0"
