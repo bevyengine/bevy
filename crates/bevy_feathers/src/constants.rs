@@ -22,16 +22,17 @@ pub mod fonts {
     pub const SANS: &str = "Fira Sans, Key Symbols";
 }
 
-/// Icon paths
+/// Icon paths. Each is an SVG document, for use with [`icon`](crate::display::icon) and
+/// [`SvgIcon`](crate::display::SvgIcon).
 pub mod icons {
     /// Downward-pointing chevron
-    pub const CHEVRON_DOWN: &str = "embedded://bevy_feathers/assets/icons/chevron-down.png";
+    pub const CHEVRON_DOWN: &str = "embedded://bevy_feathers/assets/icons/chevron-down.svg";
     /// Right-pointing chevron
-    pub const CHEVRON_RIGHT: &str = "embedded://bevy_feathers/assets/icons/chevron-right.png";
+    pub const CHEVRON_RIGHT: &str = "embedded://bevy_feathers/assets/icons/chevron-right.svg";
     /// Two columns of three dots, used as a drag handle
-    pub const GRIP_VERTICAL: &str = "embedded://bevy_feathers/assets/icons/grip-vertical.png";
+    pub const GRIP_VERTICAL: &str = "embedded://bevy_feathers/assets/icons/grip-vertical.svg";
     /// Diagonal Cross
-    pub const X: &str = "embedded://bevy_feathers/assets/icons/x.png";
+    pub const X: &str = "embedded://bevy_feathers/assets/icons/x.svg";
 }
 
 /// Size constants
