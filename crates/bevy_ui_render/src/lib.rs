@@ -7,11 +7,14 @@
 
 //! Provides rendering functionality for `bevy_ui`.
 
+extern crate self as bevy_ui_render;
+
 mod blur;
 pub mod box_shadow;
 pub mod clipping;
 mod gradient;
 mod image;
+pub mod paint_layers;
 pub use image::ImageNodeAssetChangedSystems;
 mod pipeline;
 pub mod render_pass;
@@ -51,7 +54,7 @@ use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::IntoScheduleConfigs;
 use bevy_ecs::system::SystemParam;
 use bevy_image::{prelude::*, TRANSPARENT_IMAGE_HANDLE};
-use bevy_math::{proj, Affine2, FloatOrd, Rect, UVec4, Vec2};
+use bevy_math::{proj, Affine2, Rect, UVec4, Vec2};
 use bevy_render::{
     render_asset::RenderAssets,
     render_phase::{
@@ -92,6 +95,10 @@ pub use ui_material_pipeline::*;
 use ui_texture_slice_pipeline::UiTextureSlicerPlugin;
 
 use crate::clipping::clip_polygon;
+use crate::paint_layers::{
+    PaintOrder, BACKGROUND_COLOR_PAINT_LAYER, BORDER_PAINT_LAYER, IMAGE_PAINT_LAYER,
+    INLINE_IMAGE_PAINT_LAYER, TEXT_PAINT_LAYER, TEXT_STRIKETHROUGH_PAINT_LAYER,
+};
 use crate::shader_flags::INVERT;
 use crate::text::{
     calculate_text_scroll_clip, extract_preedit_underlines, extract_text_cursor,
@@ -105,35 +112,6 @@ pub mod prelude {
     pub use crate::{
         ui_material::*, ui_material_pipeline::UiMaterialPlugin, BoxShadowSamples, UiAntiAlias,
     };
-}
-
-/// Local Z offsets of "extracted nodes" for a given entity. These exist to allow rendering multiple "extracted nodes"
-/// for a given source entity (ex: render both a background color _and_ a custom material for a given node).
-///
-/// When possible these offsets should be defined in _this_ module to ensure z-index coordination across contexts.
-/// When this is _not_ possible, pick a suitably unique index unlikely to clash with other things (ex: `0.1826823` not `0.1`).
-///
-/// Offsets should be unique for a given node entity to avoid z fighting.
-/// These should pretty much _always_ be larger than -0.5 and smaller than 0.5 to avoid clipping into nodes
-/// above / below the current node in the stack.
-///
-/// A z-index of 0.0 is the baseline, which is used as the primary "background color" of the node.
-///
-/// Note that nodes "stack" on each other, so a negative offset on the node above could clip _into_
-/// a positive offset on a node below.
-pub mod stack_z_offsets {
-    pub const BOX_SHADOW: f32 = -0.1;
-    pub const BACKGROUND_COLOR: f32 = 0.0;
-    pub const BORDER: f32 = 0.01;
-    pub const GRADIENT: f32 = 0.02;
-    pub const BORDER_GRADIENT: f32 = 0.03;
-    pub const IMAGE: f32 = 0.04;
-    pub const MATERIAL: f32 = 0.05;
-    pub const TEXT_SELECTION: f32 = 0.055;
-    pub const TEXT: f32 = 0.06;
-    pub const TEXT_STRIKETHROUGH: f32 = 0.07;
-    pub const TEXT_CURSOR: f32 = 0.08;
-    pub const INLINE_IMAGE: f32 = 0.09;
 }
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone, SystemSet)]
@@ -221,6 +199,8 @@ impl Plugin for UiRenderPlugin {
 
         #[cfg(feature = "bevy_ui_debug")]
         app.init_resource::<GlobalUiDebugOptions>();
+
+        app.init_resource::<PaintOrder>();
 
         app.add_systems(
             PostUpdate,
@@ -310,6 +290,9 @@ impl Plugin for UiRenderPlugin {
                 ui_pass.after(Core3dSystems::PostProcess).before(upscaling),
             );
 
+        app.add_plugins(bevy_render::extract_resource::ExtractResourcePlugin::<
+            PaintOrder,
+        >::default());
         app.add_plugins(UiTextureSlicerPlugin);
         app.add_plugins(GradientPlugin);
         app.add_plugins(BoxShadowPlugin);
@@ -365,7 +348,8 @@ impl<'w, 's> UiCameraMapper<'w, 's> {
 }
 
 pub struct ExtractedUiNode {
-    pub z_order: f32,
+    pub stack_index: u32,
+    pub paint_layer: u32,
     pub image: AssetId<Image>,
     pub clip: Option<CalculatedClip>,
     pub item: ExtractedUiItem,
@@ -448,6 +432,7 @@ type UiNodeQueryFilter = (
 pub fn extract_uinode_changes(
     mut commands: Commands,
     mut extracted_uinodes: ResMut<ExtractedUiNodes>,
+    paint_order: Extract<Res<PaintOrder>>,
     all_uinodes_query: Extract<Query<Entity, UiNodeQueryFilter>>,
     changed_uinodes_query: Extract<
         Query<
@@ -603,7 +588,7 @@ pub fn extract_uinode_changes(
     #[cfg(not(feature = "bevy_ui_debug"))]
     let must_wipe_all_nodes = false;
 
-    if must_wipe_all_nodes {
+    if must_wipe_all_nodes || paint_order.is_changed() {
         for main_entity in &all_uinodes_query {
             process_changed_entity(
                 main_entity.into(),
@@ -733,6 +718,7 @@ pub fn extract_uinode_changes(
 pub fn extract_uinode_background_colors(
     mut commands: Commands,
     extracted_uinodes: ResMut<ExtractedUiNodes>,
+    paint_order: Extract<Res<PaintOrder>>,
     uinode_query: Extract<
         Query<(
             Entity,
@@ -749,6 +735,10 @@ pub fn extract_uinode_background_colors(
     >,
     camera_map: Extract<UiCameraMap>,
 ) {
+    let Ok(paint_layer) = paint_order.get_layer_index(BACKGROUND_COLOR_PAINT_LAYER) else {
+        return;
+    };
+
     let extracted_uinodes = extracted_uinodes.into_inner();
     let mut camera_mapper = camera_map.get_mapper();
 
@@ -800,7 +790,8 @@ pub fn extract_uinode_background_colors(
             extracted_sub_uinodes.insert(
                 commands.spawn_empty().id(),
                 ExtractedUiNode {
-                    z_order: stack_index as f32 + stack_z_offsets::BACKGROUND_COLOR,
+                    stack_index,
+                    paint_layer,
                     clip: clip.cloned(),
                     image: AssetId::default(),
                     transform: transform.into(),
@@ -827,7 +818,8 @@ pub fn extract_uinode_background_colors(
             extracted_sub_uinodes.insert(
                 commands.spawn_empty().id(),
                 ExtractedUiNode {
-                    z_order: stack_index as f32 + stack_z_offsets::BACKGROUND_COLOR,
+                    stack_index,
+                    paint_layer,
                     clip: clip.cloned(),
                     image: AssetId::default(),
                     transform: transform.into(),
@@ -852,6 +844,7 @@ pub fn extract_uinode_background_colors(
 
 pub fn extract_inline_images(
     mut commands: Commands,
+    paint_order: Extract<Res<PaintOrder>>,
     extracted_uinodes: ResMut<ExtractedUiNodes>,
     uinode_query: Extract<
         Query<(
@@ -868,6 +861,10 @@ pub fn extract_inline_images(
     inline_image_query: Extract<Query<&InlineImage, With<InlineBox>>>,
     camera_map: Extract<UiCameraMap>,
 ) {
+    let Ok(paint_layer) = paint_order.get_layer_index(INLINE_IMAGE_PAINT_LAYER) else {
+        return;
+    };
+
     let extracted_uinodes = extracted_uinodes.into_inner();
     let mut camera_mapper = camera_map.get_mapper();
     for (entity, text_layout, camera, inherited_visibility, stack_index, transform, clip, uinode) in
@@ -908,7 +905,8 @@ pub fn extract_inline_images(
                 .insert(
                     commands.spawn_empty().id(),
                     ExtractedUiNode {
-                        z_order: stack_index as f32 + stack_z_offsets::INLINE_IMAGE,
+                        stack_index,
+                        paint_layer,
                         clip: clip.cloned(),
                         image: image.image.id(),
                         transform: Affine2::from(*transform)
@@ -934,6 +932,7 @@ pub fn extract_inline_images(
 
 pub fn extract_uinode_images(
     mut commands: Commands,
+    paint_order: Extract<Res<PaintOrder>>,
     extracted_uinodes: ResMut<ExtractedUiNodes>,
     texture_atlases: Extract<Res<Assets<TextureAtlasLayout>>>,
     uinode_query: Extract<
@@ -951,6 +950,10 @@ pub fn extract_uinode_images(
     >,
     camera_map: Extract<UiCameraMap>,
 ) {
+    let Ok(paint_layer) = paint_order.get_layer_index(IMAGE_PAINT_LAYER) else {
+        return;
+    };
+
     let extracted_uinodes = extracted_uinodes.into_inner();
     let mut camera_mapper = camera_map.get_mapper();
 
@@ -1054,7 +1057,8 @@ pub fn extract_uinode_images(
             .insert(
                 commands.spawn_empty().id(),
                 ExtractedUiNode {
-                    z_order: stack_index as f32 + stack_z_offsets::IMAGE,
+                    stack_index,
+                    paint_layer,
                     clip: clip.cloned(),
                     image: image.image.id(),
                     transform: Affine2::from(*transform)
@@ -1102,6 +1106,7 @@ pub fn bevel_colors(colors: [LinearRgba; 4], bevel: Bevel) -> [LinearRgba; 4] {
 
 pub fn extract_uinode_borders(
     mut commands: Commands,
+    paint_order: Extract<Res<PaintOrder>>,
     extracted_uinodes: ResMut<ExtractedUiNodes>,
     uinode_query: Extract<
         Query<(
@@ -1118,6 +1123,10 @@ pub fn extract_uinode_borders(
     >,
     camera_map: Extract<UiCameraMap>,
 ) {
+    let Ok(paint_layer) = paint_order.get_layer_index(BORDER_PAINT_LAYER) else {
+        return;
+    };
+
     let extracted_uinodes = extracted_uinodes.into_inner();
     let image = AssetId::<Image>::default();
     let mut camera_mapper = camera_map.get_mapper();
@@ -1169,7 +1178,8 @@ pub fn extract_uinode_borders(
             let node_ctx = BorderNodeContext {
                 entity: entity.into(),
                 camera_entity: extracted_camera_entity,
-                z_order: stack_index as f32 + stack_z_offsets::BORDER,
+                stack_index,
+                paint_layer,
                 clip: maybe_clip.cloned(),
             };
             let base_transform: Affine2 = transform.into();
@@ -1261,7 +1271,8 @@ pub fn extract_uinode_borders(
                 .insert(
                     commands.spawn_empty().id(),
                     ExtractedUiNode {
-                        z_order: stack_index as f32 + stack_z_offsets::BORDER,
+                        stack_index,
+                        paint_layer,
                         image,
                         clip: maybe_clip.cloned(),
                         transform: transform.into(),
@@ -1305,7 +1316,8 @@ pub fn shrink_border_radius(
 pub struct BorderNodeContext {
     entity: MainEntity,
     camera_entity: Entity,
-    z_order: f32,
+    stack_index: u32,
+    paint_layer: u32,
     clip: Option<CalculatedClip>,
 }
 
@@ -1354,7 +1366,8 @@ pub fn push_border_ring(
         completed_flags |= border_flags;
 
         let extracted_node = ExtractedUiNode {
-            z_order: node.z_order,
+            stack_index: node.stack_index,
+            paint_layer: node.paint_layer,
             image,
             clip: node.clip.clone(),
             transform: ring.transform,
@@ -1569,6 +1582,7 @@ pub fn extract_ui_camera_view(
 
 pub fn extract_viewport_nodes(
     mut commands: Commands,
+    paint_order: Extract<Res<PaintOrder>>,
     extracted_uinodes: ResMut<ExtractedUiNodes>,
     camera_query: Extract<Query<(&Camera, &RenderTarget)>>,
     uinode_query: Extract<
@@ -1585,6 +1599,10 @@ pub fn extract_viewport_nodes(
     >,
     camera_map: Extract<UiCameraMap>,
 ) {
+    let Ok(paint_layer) = paint_order.get_layer_index(IMAGE_PAINT_LAYER) else {
+        return;
+    };
+
     let extracted_uinodes = extracted_uinodes.into_inner();
     let mut camera_mapper = camera_map.get_mapper();
 
@@ -1638,7 +1656,8 @@ pub fn extract_viewport_nodes(
             .insert(
                 commands.spawn_empty().id(),
                 ExtractedUiNode {
-                    z_order: stack_index as f32 + stack_z_offsets::IMAGE,
+                    stack_index,
+                    paint_layer,
                     clip: clip.cloned(),
                     image: image.id(),
                     transform: Affine2::from(*transform)
@@ -1671,6 +1690,7 @@ pub fn extract_viewport_nodes(
 
 pub fn extract_text_sections(
     mut commands: Commands,
+    paint_order: Extract<Res<PaintOrder>>,
     extracted_uinodes: ResMut<ExtractedUiNodes>,
     uinode_query: Extract<
         Query<(
@@ -1691,6 +1711,10 @@ pub fn extract_text_sections(
     text_styles: Extract<Query<&TextColor>>,
     camera_map: Extract<UiCameraMap>,
 ) {
+    let Ok(paint_layer) = paint_order.get_layer_index(TEXT_PAINT_LAYER) else {
+        return;
+    };
+
     let extracted_uinodes = extracted_uinodes.into_inner();
     let mut camera_mapper = camera_map.get_mapper();
 
@@ -1801,7 +1825,8 @@ pub fn extract_text_sections(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            z_order: stack_index as f32 + stack_z_offsets::TEXT,
+                            stack_index,
+                            paint_layer,
                             image: atlas_info.texture,
                             clip: clip.clone(),
                             item: ExtractedUiItem::Glyphs {
@@ -1817,6 +1842,7 @@ pub fn extract_text_sections(
 
 pub fn extract_text_shadows(
     mut commands: Commands,
+    paint_order: Extract<Res<PaintOrder>>,
     extracted_uinodes: ResMut<ExtractedUiNodes>,
     uinode_query: Extract<
         Query<(
@@ -1836,6 +1862,10 @@ pub fn extract_text_shadows(
     text_decoration_query: Extract<Query<(Has<Strikethrough>, Has<Underline>)>>,
     camera_map: Extract<UiCameraMap>,
 ) {
+    let Ok(paint_layer) = paint_order.get_layer_index(TEXT_PAINT_LAYER) else {
+        return;
+    };
+
     let extracted_uinodes = extracted_uinodes.into_inner();
     let mut camera_mapper = camera_map.get_mapper();
 
@@ -1907,7 +1937,8 @@ pub fn extract_text_shadows(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
                             transform: node_transform,
-                            z_order: stack_index as f32 + stack_z_offsets::TEXT,
+                            stack_index,
+                            paint_layer,
                             image: atlas_info.texture,
                             clip: clip.clone(),
                             item: ExtractedUiItem::Glyphs {
@@ -1940,7 +1971,8 @@ pub fn extract_text_shadows(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            z_order: stack_index as f32 + stack_z_offsets::TEXT,
+                            stack_index,
+                            paint_layer,
                             clip: clip.clone(),
                             image: AssetId::default(),
                             transform: node_transform
@@ -1971,7 +2003,8 @@ pub fn extract_text_shadows(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            z_order: stack_index as f32 + stack_z_offsets::TEXT,
+                            stack_index,
+                            paint_layer,
                             clip: clip.clone(),
                             image: AssetId::default(),
                             transform: node_transform
@@ -1998,6 +2031,7 @@ pub fn extract_text_shadows(
 
 pub fn extract_text_decorations(
     mut commands: Commands,
+    paint_order: Extract<Res<PaintOrder>>,
     extracted_uinodes: ResMut<ExtractedUiNodes>,
     uinode_query: Extract<
         Query<(
@@ -2023,6 +2057,9 @@ pub fn extract_text_decorations(
     >,
     camera_map: Extract<UiCameraMap>,
 ) {
+    let text_layer = paint_order.get_layer_index(TEXT_PAINT_LAYER);
+    let strikethrough_layer = paint_order.get_layer_index(TEXT_STRIKETHROUGH_PAINT_LAYER);
+
     let extracted_uinodes = extracted_uinodes.into_inner();
     let mut camera_mapper = camera_map.get_mapper();
 
@@ -2080,7 +2117,9 @@ pub fn extract_text_decorations(
                 continue;
             };
 
-            if let Some(text_background_color) = text_background_color {
+            if let Some(text_background_color) = text_background_color
+                && let Ok(paint_layer) = text_layer
+            {
                 extracted_uinodes
                     .uinodes
                     .entry(entity.into())
@@ -2089,7 +2128,8 @@ pub fn extract_text_decorations(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            z_order: stack_index as f32 + stack_z_offsets::TEXT,
+                            stack_index,
+                            paint_layer,
                             clip: clip.clone(),
                             image: AssetId::default(),
                             transform: transform * Affine2::from_translation(run.bounds.center()),
@@ -2110,7 +2150,9 @@ pub fn extract_text_decorations(
                     );
             }
 
-            if maybe_strikethrough.is_some() {
+            if maybe_strikethrough.is_some()
+                && let Ok(paint_layer) = strikethrough_layer
+            {
                 let color = maybe_strikethrough_color
                     .map(|sc| sc.0)
                     .unwrap_or(text_color.0)
@@ -2124,7 +2166,8 @@ pub fn extract_text_decorations(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            z_order: stack_index as f32 + stack_z_offsets::TEXT_STRIKETHROUGH,
+                            stack_index,
+                            paint_layer,
                             clip: clip.clone(),
                             image: AssetId::default(),
                             transform: transform
@@ -2146,7 +2189,9 @@ pub fn extract_text_decorations(
                     );
             }
 
-            if maybe_underline.is_some() {
+            if maybe_underline.is_some()
+                && let Ok(paint_layer) = strikethrough_layer
+            {
                 let color = maybe_underline_color
                     .map(|uc| uc.0)
                     .unwrap_or(text_color.0)
@@ -2160,7 +2205,8 @@ pub fn extract_text_decorations(
                     .insert(
                         commands.spawn_empty().id(),
                         ExtractedUiNode {
-                            z_order: stack_index as f32 + stack_z_offsets::TEXT_STRIKETHROUGH,
+                            stack_index,
+                            paint_layer,
                             clip: clip.clone(),
                             image: AssetId::default(),
                             transform: transform
@@ -2310,7 +2356,10 @@ pub fn queue_uinodes(
                 draw_function,
                 pipeline: *pipeline,
                 entity: (*render_entity, *main_entity),
-                sort_key: FloatOrd(extracted_uinode.z_order),
+                sort_key: UiSortKey::new(
+                    extracted_uinode.stack_index,
+                    extracted_uinode.paint_layer,
+                ),
                 // batch_range will be calculated in prepare_uinodes
                 batch_range: 0..0,
                 extra_index: PhaseItemExtraIndex::None,
