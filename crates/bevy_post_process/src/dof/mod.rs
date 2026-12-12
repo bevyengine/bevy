@@ -510,6 +510,7 @@ pub fn prepare_auxiliary_depth_of_field_textures(
             format: view_target.main_texture_format(),
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
 
         let texture = texture_cache.get(&render_device, texture_descriptor);
