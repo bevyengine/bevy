@@ -407,8 +407,9 @@ impl HardLimit {
 ///
 /// With [`NumberInputSnapToStep`], values snap to the step first and are then rounded to remove
 /// floating point noise, for both dragging and the chevron buttons. Without this component, the
-/// precision is inferred from the step size.
-/// Values entered by typing are never rounded.
+/// precision is inferred from the step size. A float input with no precision, step or
+/// [`SoftLimit`] rounds dragged values to the resolution of the drag, one decimal place finer once
+/// Shift is held during the drag. Values entered by typing are never rounded.
 ///
 /// The value in this component represents the number of decimal places of desired precision, so a
 /// value of 2 would round to the nearest 1/100th. A value of -3 would round to the nearest
@@ -575,6 +576,10 @@ struct DragState {
 
     /// Conversion factor from pixels dragged to value
     drag_speed: f64,
+
+    /// Precision for dragged values that no other component rounds. It is raised to the fine drag
+    /// resolution once Shift is held during the drag.
+    drag_precision: Option<NumberInputPrecision>,
 
     /// Similar to drag distance in the drag event, but includes scaling caused by modifier keys.
     value_offset: f64,
@@ -1077,35 +1082,14 @@ fn scrubber_on_drag_start(
         );
         drag.max_distance = 0.0;
         drag.value_offset = 0.0f64;
-        // Use various heuristics to determine drag speed based on which components are present.
-        // Drag speed is in display units per pixel.
-        let units = units_registry.resolve(units);
-        drag.drag_speed = if let Some(SoftLimit(nrange)) = soft_limit {
-            let (start, end) = match nrange {
-                NumericRange::F32(range) => (*range.start() as f64, *range.end() as f64),
-                NumericRange::F64(range) => (*range.start(), *range.end()),
-                NumericRange::I32(range) => (*range.start() as f64, *range.end() as f64),
-                NumericRange::I64(range) => (*range.start() as f64, *range.end() as f64),
-            };
-            (units.canonical_to_display(end) - units.canonical_to_display(start)) / slider_size
-        } else if let Some(NumberInputStep(step)) = step {
-            *step * BASE_DRAG_SPEED
-        } else if matches!(
-            input_value.format(),
-            NumericFormat::I32 | NumericFormat::I64
-        ) {
-            // Treat integers as having a step size of 1
-            BASE_DRAG_SPEED
-        } else if let Some(prec) = precision {
-            // Derive from precision
-            10.0_f64.powf(-(prec.0 as f64))
-        } else {
-            // No clues present, so we'll have to guess. Use an adaptive algorithm based on
-            // present value; this determines the nearest power of 10 to the current magnitude.
-            let m = units.canonical_to_display(input_value.as_f64()).abs();
-            let decade = if m >= 1.0 { m.log10().floor() } else { 0.0 };
-            BASE_DRAG_SPEED * 10f64.powf(decade)
-        };
+        (drag.drag_speed, drag.drag_precision) = drag_speed_and_precision(
+            units_registry.resolve(units),
+            *input_value,
+            soft_limit,
+            precision,
+            step,
+            slider_size,
+        );
 
         set_slidebar_styles(
             text_id,
@@ -1156,6 +1140,10 @@ fn scrubber_on_drag(
             let mut delta = drag_delta as f64 * drag_state.drag_speed;
             if keys.pressed(Key::Shift) {
                 delta *= 0.1;
+                if drag_state.drag_precision.is_some() {
+                    drag_state.drag_precision =
+                        Some(precision_for_drag_speed(drag_state.drag_speed * 0.1));
+                }
             }
             drag_state.value_offset += delta;
             emit_drag_value_change(
@@ -1384,6 +1372,50 @@ fn emit_drag_value_change(
     trigger_value_change(commands, value, source, is_final);
 }
 
+/// The drag speed in display units per pixel, chosen from the components present, and the
+/// precision to round dragged values to when the speed is guessed from the value's magnitude.
+fn drag_speed_and_precision(
+    units: &dyn UnitsFormat,
+    value: NumericValue,
+    soft_limit: Option<&SoftLimit>,
+    precision: Option<&NumberInputPrecision>,
+    step: Option<&NumberInputStep>,
+    slider_size: f64,
+) -> (f64, Option<NumberInputPrecision>) {
+    if let Some(SoftLimit(nrange)) = soft_limit {
+        let (start, end) = match nrange {
+            NumericRange::F32(range) => (*range.start() as f64, *range.end() as f64),
+            NumericRange::F64(range) => (*range.start(), *range.end()),
+            NumericRange::I32(range) => (*range.start() as f64, *range.end() as f64),
+            NumericRange::I64(range) => (*range.start() as f64, *range.end() as f64),
+        };
+        let speed =
+            (units.canonical_to_display(end) - units.canonical_to_display(start)) / slider_size;
+        (speed, None)
+    } else if let Some(NumberInputStep(step)) = step {
+        (*step * BASE_DRAG_SPEED, None)
+    } else if matches!(value.format(), NumericFormat::I32 | NumericFormat::I64) {
+        // Treat integers as having a step size of 1
+        (BASE_DRAG_SPEED, None)
+    } else if let Some(prec) = precision {
+        // Derive from precision
+        (10.0_f64.powf(-(prec.0 as f64)), None)
+    } else {
+        // No clues present, so we'll have to guess. Use an adaptive algorithm based on
+        // present value; this determines the nearest power of 10 to the current magnitude.
+        let m = units.canonical_to_display(value.as_f64()).abs();
+        let decade = if m >= 1.0 { m.log10().floor() } else { 0.0 };
+        let speed = BASE_DRAG_SPEED * 10f64.powf(decade);
+        (speed, Some(precision_for_drag_speed(speed)))
+    }
+}
+
+/// The precision that resolves one pixel of movement at `drag_speed`, so a speed of 0.01 display
+/// units per pixel rounds to 2 decimal places.
+fn precision_for_drag_speed(drag_speed: f64) -> NumberInputPrecision {
+    NumberInputPrecision(-drag_speed.log10().round() as i32)
+}
+
 /// Compute the final value of a drag: the [`dragged_value`] with the hard limit applied.
 ///
 /// Dragging is normally confined to the [`SoftLimit`]. When the input wraps at a [`HardLimit`],
@@ -1405,6 +1437,7 @@ fn drag_value_with_limits(
             soft_limit
         };
 
+    let precision = precision.copied().or(drag_state.drag_precision);
     let value = dragged_value(
         units,
         drag_state.base_value,
@@ -1412,7 +1445,7 @@ fn drag_value_with_limits(
         effective_soft_limit,
         step,
         snap_to_step,
-        precision,
+        precision.as_ref(),
     );
     // Hard limit is absolute and always applied last.
     apply_hard_limit(value, hard_limit, wrap)
@@ -2795,6 +2828,133 @@ mod tests {
             &drag_state,
         );
         assert_eq!(value, NumericValue::F64(360.0));
+    }
+
+    fn adaptive_drag(
+        units: &dyn UnitsFormat,
+        base: NumericValue,
+        pixels: f64,
+        fine: bool,
+    ) -> NumericValue {
+        let (speed, precision) = drag_speed_and_precision(units, base, None, None, None, 100.0);
+        let (speed, precision) = if fine {
+            (speed * 0.1, Some(precision_for_drag_speed(speed * 0.1)))
+        } else {
+            (speed, precision)
+        };
+        let drag_state = DragState {
+            base_value: base,
+            value_offset: pixels * speed,
+            drag_precision: precision,
+            ..Default::default()
+        };
+        drag_value_with_limits(units, None, None, None, None, false, None, &drag_state)
+    }
+
+    #[test]
+    fn adaptive_drag_rounds_small_values_to_hundredths() {
+        let value = adaptive_drag(&Dimensionless, NumericValue::F32(1.2), 17.291667, false);
+        assert_eq!(value, NumericValue::F32(1.37));
+
+        let value = adaptive_drag(&Dimensionless, NumericValue::F64(0.0), -37.291667, false);
+        assert_eq!(value, NumericValue::F64(-0.37));
+    }
+
+    #[test]
+    fn adaptive_drag_rounds_hundreds_to_whole_numbers() {
+        let value = adaptive_drag(&Dimensionless, NumericValue::F64(250.0), 12.7291, false);
+        assert_eq!(value, NumericValue::F64(263.0));
+
+        let value = adaptive_drag(&Dimensionless, NumericValue::F64(-250.0), -12.7291, false);
+        assert_eq!(value, NumericValue::F64(-263.0));
+    }
+
+    #[test]
+    fn adaptive_drag_rounds_in_display_units() {
+        let base = NumericValue::F64(45f64.to_radians());
+        let value = adaptive_drag(&AngleDegrees, base, 12.345, false);
+        assert_eq!(
+            value,
+            NumericValue::F64(AngleDegrees.display_to_canonical(46.2))
+        );
+    }
+
+    #[test]
+    fn fine_drag_keeps_one_more_decimal_place() {
+        let value = adaptive_drag(&Dimensionless, NumericValue::F64(0.5), 37.291667, true);
+        assert_eq!(value, NumericValue::F64(0.537));
+
+        let value = adaptive_drag(&Dimensionless, NumericValue::F64(250.0), 12.7291, true);
+        assert_eq!(value, NumericValue::F64(251.3));
+    }
+
+    #[test]
+    fn drag_with_limit_step_or_precision_is_not_rounded_to_drag_resolution() {
+        let base = NumericValue::F64(0.5);
+        let precision = NumberInputPrecision(4);
+        let step = NumberInputStep(0.25);
+        let soft_limit = SoftLimit::f64(0.0..=1.0);
+        for (soft_limit, precision, step) in [
+            (Some(&soft_limit), None, None),
+            (None, Some(&precision), None),
+            (None, None, Some(&step)),
+        ] {
+            let (_, drag_precision) =
+                drag_speed_and_precision(&Dimensionless, base, soft_limit, precision, step, 100.0);
+            assert!(drag_precision.is_none());
+        }
+
+        let (speed, drag_precision) =
+            drag_speed_and_precision(&Dimensionless, base, None, Some(&precision), None, 100.0);
+        let drag_state = DragState {
+            base_value: base,
+            value_offset: 37.291667 * speed,
+            drag_precision,
+            ..Default::default()
+        };
+        let value = drag_value_with_limits(
+            &Dimensionless,
+            None,
+            None,
+            Some(&precision),
+            None,
+            false,
+            None,
+            &drag_state,
+        );
+        assert_eq!(value, NumericValue::F64(0.5037));
+
+        let (_, drag_precision) =
+            drag_speed_and_precision(&Dimensionless, base, None, None, Some(&step), 100.0);
+        let drag_state = DragState {
+            base_value: base,
+            value_offset: 0.3,
+            drag_precision,
+            ..Default::default()
+        };
+        let value = drag_value_with_limits(
+            &Dimensionless,
+            None,
+            None,
+            None,
+            Some(&step),
+            true,
+            None,
+            &drag_state,
+        );
+        assert_eq!(value, NumericValue::F64(0.75));
+
+        let value = drag_value_with_limits(
+            &Dimensionless,
+            None,
+            None,
+            None,
+            Some(&step),
+            false,
+            None,
+            &drag_state,
+        );
+        assert_eq!(value, NumericValue::F64(0.5 + 0.3));
     }
 
     #[test]
