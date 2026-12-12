@@ -1,6 +1,6 @@
 ---
 title: Gltf assets are now much more direct.
-pull_requests: []
+pull_requests: [26929]
 ---
 
 Previously, `Gltf` assets had many different subassets. Some of these like `Image` and `Mesh` were
