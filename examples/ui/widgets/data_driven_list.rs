@@ -5,8 +5,8 @@ use core::cmp::Ordering;
 use bevy::{
     prelude::*,
     ui_widgets::diff::{
-        apply_diff_with, filter_with_res, from_resource, run_diff, sort_with_res, tap, DiffFilter,
-        DiffHandler, DiffItem, DiffOp, DiffOutput, DiffPlan, DiffSlot, DiffSort,
+        apply_diff_with, filter_with_res, from_resource, run_diff, sort_with_res, DefaultDiffFeed,
+        DiffFeed, DiffFilter, DiffHandler, DiffItem, DiffOp, DiffSlot, DiffSort,
     },
 };
 
@@ -38,10 +38,16 @@ fn main() {
             from_resource(|lb: &Leaderboard| lb.players.clone())
                 .pipe(filter_with_res::<Leaderboard, _>())
                 .pipe(sort_with_res::<Leaderboard, _>())
-                .pipe(run_diff)
-                .pipe(tap(inspect_diff))
-                .pipe(apply_diff_with::<LeaderboardSlot, _, _>(LeaderboardHandler))
+                .pipe(run_diff::<Player>())
                 .after(advance_year),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                apply_diff_with::<LeaderboardSlot, Player, _>(LeaderboardHandler),
+                inspect_diff,
+            )
+                .chain(),
         );
     app.run();
 }
@@ -221,12 +227,12 @@ struct DiffHudText;
 struct Pinned;
 
 fn inspect_diff(
-    InRef(output): InRef<DiffOutput<Player>>,
+    feeds: Query<&DiffFeed<Player>, (With<DefaultDiffFeed>, Changed<DiffFeed<Player>>)>,
     mut hud: Query<&mut Text, With<DiffHudText>>,
 ) {
-    if let DiffPlan::Edit(ref ops) = output.plan {
+    for feed in &feeds {
         let (mut ins, mut rem, mut upd, mut mov) = (0, 0, 0, 0);
-        for op in ops {
+        for op in feed.last_ops() {
             match op {
                 DiffOp::Insert { .. } => ins += 1,
                 DiffOp::Remove { .. } => rem += 1,
