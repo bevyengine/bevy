@@ -4740,6 +4740,18 @@ category = "Gizmos"
 wasm = true
 
 [[example]]
+name = "viewport_pane_gizmos"
+path = "examples/gizmos/viewport_pane_gizmos.rs"
+doc-scrape-examples = true
+required-features = ["free_camera", "bevy_feathers"]
+
+[package.metadata.example.viewport_pane_gizmos]
+name = "Viewport Pane Gizmos"
+description = "Editor pane with Scene View select and viewport orientation gizmos"
+category = "Gizmos"
+wasm = true
+
+[[example]]
 name = "axes"
 path = "examples/gizmos/axes.rs"
 doc-scrape-examples = true
