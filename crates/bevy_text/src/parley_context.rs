@@ -4,6 +4,7 @@ use bevy_derive::Deref;
 use bevy_derive::DerefMut;
 use bevy_ecs::resource::Resource;
 use bevy_platform::collections::HashMap;
+use parley::fontique::{FallbackKey, FamilyId, Script};
 use parley::FontContext;
 use parley::LayoutContext;
 use swash::scale::ScaleContext;
@@ -40,6 +41,10 @@ pub struct FontCx {
     pub context: FontContext,
     /// Backup, used to restore the generic family mappings after the font [`Collection`](parley::fontique::Collection) is cleared.
     generic_families: HashMap<GenericFontFamily, String>,
+    /// Fallback families by name, in the order added with [`Self::add_fallback_family`].
+    fallback_families: Vec<(Script, String)>,
+    /// Set when a fallback family is added, so that the font collection is updated.
+    pub(crate) fallbacks_added: bool,
 }
 
 impl FontCx {
@@ -151,6 +156,65 @@ impl FontCx {
     /// Sets the fangsong generic family mapping.
     pub fn set_fang_song_family(&mut self, family_name: &str) -> Result<(), TextError> {
         self.set_generic_family(GenericFontFamily::FangSong, family_name)
+    }
+
+    /// Adds a font family to fall back on for text in the given script, when none of the
+    /// families that a [`TextFont`](crate::TextFont) names has a glyph for a character.
+    ///
+    /// `script` is an ISO 15924 script code in title case, such as `*b"Deva"` (Devanagari),
+    /// `*b"Thai"`, `*b"Cyrl"` (Cyrillic) or `*b"Grek"` (Greek). Families added for the same script
+    /// are tried in the order they were added.
+    ///
+    /// The family is looked up by name once a font of that family is in the font collection, so
+    /// this can be called before the font asset has loaded. Keep a [`Handle`](bevy_asset::Handle)
+    /// to the font so that it stays loaded.
+    ///
+    /// With the `system_font_discovery` feature, fallbacks for most scripts are found among the
+    /// system fonts without calling this. A script that has fallback families added here uses
+    /// those instead of the system's.
+    ///
+    /// ```
+    /// # use bevy_text::FontCx;
+    /// # let mut font_cx = FontCx::default();
+    /// font_cx.add_fallback_family(*b"Deva", "Noto Sans Devanagari");
+    /// ```
+    pub fn add_fallback_family(&mut self, script: [u8; 4], family_name: &str) {
+        self.fallback_families
+            .push((Script::from_bytes(script), family_name.to_string()));
+        self.fallbacks_added = true;
+    }
+
+    /// Sets the fallbacks of each script with a family added by [`Self::add_fallback_family`]
+    /// to those of its families that are in the font collection. Returns true if any changed.
+    pub(crate) fn apply_fallback_families(&mut self) -> bool {
+        self.fallbacks_added = false;
+        let mut changed = false;
+        let mut scripts: Vec<Script> = self.fallback_families.iter().map(|(s, _)| *s).collect();
+        scripts.sort_unstable();
+        scripts.dedup();
+        for script in scripts {
+            let ids: Vec<FamilyId> = self
+                .fallback_families
+                .iter()
+                .filter(|(s, _)| *s == script)
+                .filter_map(|(_, name)| self.context.collection.family_id(name))
+                .collect();
+            // An empty list would hide the system's fallbacks for the script.
+            if ids.is_empty() {
+                continue;
+            }
+            let key = FallbackKey::new(script, None);
+            if !self
+                .context
+                .collection
+                .fallback_families(key)
+                .eq(ids.iter().copied())
+            {
+                self.context.collection.set_fallbacks(key, ids.into_iter());
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Call after clearing the font `Collection` to restore the generic family mappings.

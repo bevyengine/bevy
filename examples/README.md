@@ -616,7 +616,9 @@ Example | Description
 [Editable Text Filter](../examples/ui/text/editable_text_filter.rs) | Demonstrates an 8-character hex input using EditableTextFilter
 [Feathers Counter](../examples/ui/widgets/feathers_counter.rs) | Simple counter using feathers
 [Feathers Dock](../examples/ui/widgets/feathers_dock.rs) | A dock layout styled with Feathers
+[Feathers Fallback Fonts](../examples/ui/widgets/feathers_fallback_fonts.rs) | Adds fallback fonts for scripts that the feathers font does not cover
 [Feathers Number Input](../examples/ui/widgets/feathers_number_input.rs) | Feathers Number Input Options
+[Feathers System Fonts](../examples/ui/widgets/feathers_system_fonts.rs) | Uses system fonts for scripts that the feathers font does not cover
 [Feathers Widgets](../examples/ui/widgets/feathers_gallery.rs) | Gallery of Feathers Widgets
 [Fixed Node](../examples/ui/layout/fixed_node.rs) | Demonstrates how to use FixedNode to lay out a UI node as a root node
 [Flex Layout](../examples/ui/layout/flex_layout.rs) | Demonstrates how the AlignItems and JustifyContent properties can be composed to layout nodes and position text

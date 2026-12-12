@@ -2,24 +2,25 @@
 
 /// Font asset paths
 pub mod fonts {
-    /// Default regular font path
-    pub const REGULAR: &str = "embedded://bevy_feathers/assets/fonts/FiraSans-Regular.ttf";
-    /// Regular italic font path
-    pub const ITALIC: &str = "embedded://bevy_feathers/assets/fonts/FiraSans-Italic.ttf";
-    /// Bold font path
-    pub const BOLD: &str = "embedded://bevy_feathers/assets/fonts/FiraSans-Bold.ttf";
-    /// Bold italic font path
-    pub const BOLD_ITALIC: &str = "embedded://bevy_feathers/assets/fonts/FiraSans-BoldItalic.ttf";
+    /// Upright font path: Firava, a variable version of Fira Sans that has every weight.
+    pub const REGULAR: &str = "embedded://bevy_feathers/assets/fonts/Firava.ttf";
+    /// Italic font path
+    pub const ITALIC: &str = "embedded://bevy_feathers/assets/fonts/FiravaItalic.ttf";
     /// Monospace font path
     pub const MONO: &str = "embedded://bevy_feathers/assets/fonts/FiraMono-Medium.ttf";
     /// Supplemental font containing symbols for keyboard modifier keys (command, shift, option,
-    /// etc.) which are missing from Fira Sans.
+    /// etc.) which are missing from Firava.
     pub const KEY_SYMBOLS: &str = "embedded://bevy_feathers/assets/fonts/KeySymbols.ttf";
-    /// Font family list for regular text: Fira Sans, falling back to the key symbols font for
-    /// glyphs that Fira Sans lacks. Font weight and style select the matching Fira Sans face.
+    /// Font family list for regular text: Firava, falling back to the key symbols font for
+    /// glyphs that Firava lacks. Font weight and style select the matching Firava face.
+    ///
+    /// Firava covers Latin scripts only. Text in other scripts, such as Cyrillic, Greek or
+    /// Devanagari, uses the fallback families for that script: the system's, with the
+    /// `system_font_discovery` feature, or those added with
+    /// [`FontCx::add_fallback_family`](bevy_text::FontCx::add_fallback_family).
     ///
     /// These fonts are loaded by [`FeathersCorePlugin`](crate::FeathersCorePlugin).
-    pub const SANS: &str = "Fira Sans, Key Symbols";
+    pub const SANS: &str = "Firava, Key Symbols";
 }
 
 /// Icon paths
