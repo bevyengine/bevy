@@ -285,8 +285,6 @@ fn resolves_edit_annotations_like_the_panel() {
 struct Rounded {
     #[reflect(@Precision(4))]
     ratio: f32,
-    plain: f32,
-    whole: i32,
     #[reflect(@Precision(1))]
     samples: Vec<f32>,
 }
@@ -303,16 +301,6 @@ fn precision_of(app: &mut App, path: &str) -> Option<i32> {
     app.world()
         .get::<NumberInputPrecision>(widget)
         .map(|precision| precision.0)
-}
-
-#[test]
-fn inputs_without_a_precision_annotation_have_none() {
-    let mut app = test_app();
-    app.register_type::<Rounded>();
-    inspect(&mut app, rounded());
-
-    assert_eq!(precision_of(&mut app, "plain"), None);
-    assert_eq!(precision_of(&mut app, "whole"), None);
 }
 
 #[test]

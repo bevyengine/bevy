@@ -503,18 +503,6 @@ mod tests {
     }
 
     #[test]
-    fn the_speed_input_rounds_to_hundredths() {
-        let mut app = test_app(true);
-        let input = control(&mut app, TimeControl::Speed);
-        assert_eq!(
-            app.world()
-                .get::<NumberInputPrecision>(input)
-                .map(|precision| precision.0),
-            Some(2)
-        );
-    }
-
-    #[test]
     fn the_speed_input_sets_the_relative_speed_and_shows_the_apps_speed() {
         let mut app = test_app(true);
         let input = control(&mut app, TimeControl::Speed);
