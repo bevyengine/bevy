@@ -4,7 +4,7 @@ use alloc::{vec, vec::Vec};
 use bevy_log::warn_once;
 use bevy_platform::collections::HashMap;
 
-use super::{DiffItem, DiffOp};
+use super::{DiffItem, DiffOp, DiffPlan};
 
 #[cfg(debug_assertions)]
 fn assert_unique_ids<T: DiffItem>(label: &str, items: &[T]) {
@@ -27,13 +27,36 @@ fn assert_unique_ids<T: DiffItem>(label: &str, items: &[T]) {
 /// operations.
 /// `DiffItem::Id` must be unique across the entire list; this pancis in debug builds and warns
 /// and guards on release.
+fn exceeds_threshold(structural_ops: usize, total_len: usize, threshold: f32) -> bool {
+    if threshold >= 1.0 || structural_ops == 0 || total_len == 0 {
+        return false;
+    }
+    if threshold <= 0.0 {
+        return true;
+    }
+    (structural_ops as f32 / total_len as f32) >= threshold
+}
+
+/// Computes the minimal edit script between `old` and `new` without bailing out to a reset.
 pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
+    match calculate_diff_plan(old, new, 1.0) {
+        DiffPlan::Edit(ops) => ops,
+        DiffPlan::Unchanged | DiffPlan::Reset => Vec::new(),
+    }
+}
+
+/// Computes a [`DiffPlan`] between `old` and `new`, bailing out early to [`DiffPlan::Reset`]
+/// before LIS if structural churn `(removes + inserts + moves) / (old.len() + new.len())`
+/// meets or exceeds `reset_threshold` (`0.0..=1.0`; `1.0` disables bailing out).
+pub fn calculate_diff_plan<T: DiffItem>(old: &[T], new: &[T], reset_threshold: f32) -> DiffPlan {
     #[cfg(debug_assertions)]
     {
         assert_unique_ids("old", old);
         assert_unique_ids("new", new);
     }
 
+    let threshold = reset_threshold.clamp(0.0, 1.0);
+    let total_len = old.len() + new.len();
     let mut ops = Vec::new();
 
     // 1. Common prefix
@@ -59,16 +82,32 @@ pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
 
     // 3. Fast paths when one middle slice is empty
     if start == old_end {
+        let inserts = new_end - start;
+        if exceeds_threshold(inserts, total_len, threshold) {
+            return DiffPlan::Reset;
+        }
         for new_index in start..new_end {
             ops.push(DiffOp::Insert { new_index });
         }
-        return ops;
+        return if ops.is_empty() {
+            DiffPlan::Unchanged
+        } else {
+            DiffPlan::Edit(ops)
+        };
     }
     if start == new_end {
+        let removes = old_end - start;
+        if exceeds_threshold(removes, total_len, threshold) {
+            return DiffPlan::Reset;
+        }
         for old_index in start..old_end {
             ops.push(DiffOp::Remove { old_index });
         }
-        return ops;
+        return if ops.is_empty() {
+            DiffPlan::Unchanged
+        } else {
+            DiffPlan::Edit(ops)
+        };
     }
 
     // 4. Keyed diff + LIS on the remaining middle slice
@@ -101,6 +140,12 @@ pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
         }
     }
 
+    let inserts = new_mid_len - survivors.len();
+    let removes = old_mid_len - survivors.len();
+    if exceeds_threshold(inserts + removes, total_len, threshold) {
+        return DiffPlan::Reset;
+    }
+
     for (offset, &survived) in surviving_old.iter().enumerate() {
         if !survived {
             ops.push(DiffOp::Remove {
@@ -110,8 +155,10 @@ pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
     }
 
     let in_lis: Vec<bool> = longest_increasing_subsequence(&survivors);
+    let mut moves = 0;
     for (&(old_index, new_index), keep) in survivors.iter().zip(in_lis) {
         if !keep {
+            moves += 1;
             ops.push(DiffOp::Move {
                 old_index,
                 new_index,
@@ -119,7 +166,15 @@ pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
         }
     }
 
-    ops
+    if exceeds_threshold(inserts + removes + moves, total_len, threshold) {
+        return DiffPlan::Reset;
+    }
+
+    if ops.is_empty() {
+        DiffPlan::Unchanged
+    } else {
+        DiffPlan::Edit(ops)
+    }
 }
 
 fn longest_increasing_subsequence(survivors: &[(usize, usize)]) -> Vec<bool> {
