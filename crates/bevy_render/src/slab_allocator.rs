@@ -1050,6 +1050,7 @@ where
 
                 // Create the buffer and its data in one go.
                 let buffer_usages = large_object_slab.element_layout.buffer_usages()
+                    | BufferUsages::COPY_SRC
                     | BufferUsages::COPY_DST
                     | self.extra_buffer_usages;
                 let buffer = render_device.create_buffer(&BufferDescriptor {
@@ -1378,6 +1379,22 @@ mod tests {
             "reallocating live keys left the previous dedicated slabs behind"
         );
         assert_eq!(allocator.key_to_slab.len(), 4);
+    }
+
+    #[test]
+    fn large_object_slab_buffer_has_copy_src() {
+        let (device, queue) = create_dummy_device();
+        let mut allocator = SlabAllocator::<TestItem>::new();
+
+        allocate_large_round(&mut allocator, 0..1, &device, &queue);
+        allocator.copy_element_data(&0, 4, |_| {}, &device, &queue);
+
+        let slab_id = allocator.key_to_slab[&0];
+        assert!(allocator
+            .buffer_for_slab(slab_id)
+            .unwrap()
+            .usage()
+            .contains(BufferUsages::COPY_SRC));
     }
 
     /// A slab genuinely emptied during an allocation stage must be reclaimed, or
