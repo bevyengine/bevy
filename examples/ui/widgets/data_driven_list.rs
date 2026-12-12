@@ -6,7 +6,7 @@ use bevy::{
     prelude::*,
     ui_widgets::diff::{
         apply_diff_with, filter_with_res, from_resource, run_diff, sort_with_res, DefaultDiffFeed,
-        DiffFeed, DiffFilter, DiffHandler, DiffItem, DiffOp, DiffSlot, DiffSort,
+        DiffFeed, DiffFilter, DiffHandler, DiffItem, DiffOp, DiffPlan, DiffSlot, DiffSort,
     },
 };
 
@@ -231,19 +231,21 @@ fn inspect_diff(
     mut hud: Query<&mut Text, With<DiffHudText>>,
 ) {
     for feed in &feeds {
-        let (mut ins, mut rem, mut upd, mut mov) = (0, 0, 0, 0);
-        for op in feed.last_ops() {
-            match op {
-                DiffOp::Insert { .. } => ins += 1,
-                DiffOp::Remove { .. } => rem += 1,
-                DiffOp::Update { .. } => upd += 1,
-                DiffOp::Move { .. } => mov += 1,
+        if let DiffPlan::Edit(ops) = feed.plan() {
+            let (mut ins, mut rem, mut upd, mut mov) = (0, 0, 0, 0);
+            for op in ops {
+                match op {
+                    DiffOp::Insert { .. } => ins += 1,
+                    DiffOp::Remove { .. } => rem += 1,
+                    DiffOp::Update { .. } => upd += 1,
+                    DiffOp::Move { .. } => mov += 1,
+                }
             }
-        }
-        for mut t in &mut hud {
-            t.0 = format!(
-                "Last diff:   +{ins} ins   |   -{rem} rem   |   ~{upd} upd   |   ^{mov} mov"
-            );
+            for mut t in &mut hud {
+                t.0 = format!(
+                    "Last diff:   +{ins} ins   |   -{rem} rem   |   ~{upd} upd   |   ^{mov} mov"
+                );
+            }
         }
     }
 }

@@ -113,12 +113,12 @@ pub struct DiffData<T>(pub T);
 /// edit script from the previous revision, and a monotonic revision counter.
 ///
 /// Lives on a headless feed entity — either the lazy-spawned `(DiffFeed<T>, DefaultDiffFeed)`
-/// entity for [`run_diff`], a `(DiffFeed<T>, P)` entity for [`run_diff_as`], or any dynamically
+/// entity for [`run_diff`], a `(DiffFeed<T>, P)` entity for [`run_diff_into`], or any dynamically
 /// spawned entity passed to [`run_diff_feed`].
 #[derive(Component, Debug)]
 pub struct DiffFeed<T> {
     items: Vec<T>,
-    ops: Vec<DiffOp>,
+    plan: DiffPlan,
     revision: u64,
 }
 
@@ -126,7 +126,7 @@ impl<T> Default for DiffFeed<T> {
     fn default() -> Self {
         Self {
             items: Vec::new(),
-            ops: Vec::new(),
+            plan: DiffPlan::Unchanged,
             revision: 0,
         }
     }
@@ -138,9 +138,9 @@ impl<T> DiffFeed<T> {
         &self.items
     }
 
-    /// Returns the edit script from `revision - 1` to `revision`.
-    pub fn last_ops(&self) -> &[DiffOp] {
-        &self.ops
+    /// Returns the [`DiffPlan`] from `revision - 1` to `revision`.
+    pub fn plan(&self) -> &DiffPlan {
+        &self.plan
     }
 
     /// Returns the monotonic revision number incremented whenever `items` changes.
@@ -275,11 +275,27 @@ pub enum DiffOp {
     },
 }
 
-fn publish_into_feed<T: DiffItem>(feed: &mut Mut<DiffFeed<T>>, new_items: Vec<T>) {
-    let ops = calculate_diff(&feed.items, &new_items);
-    if !ops.is_empty() {
+/// `DiffPlan` is the result of [`calculate_diff_plan`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum DiffPlan {
+    /// The item list has not changed since the last diff.
+    #[default]
+    Unchanged,
+    /// Apply an incremental edit script.
+    Edit(Vec<DiffOp>),
+    /// Bail out of incremental diffing and respawn all managed rows from `items`.
+    Reset,
+}
+
+fn publish_into_feed<T: DiffItem>(
+    feed: &mut Mut<DiffFeed<T>>,
+    new_items: Vec<T>,
+    reset_threshold: f32,
+) {
+    let plan = calculate_diff_plan(&feed.items, &new_items, reset_threshold);
+    if !matches!(plan, DiffPlan::Unchanged) {
         feed.items = new_items;
-        feed.ops = ops;
+        feed.plan = plan;
         feed.revision += 1;
     }
 }
@@ -290,12 +306,32 @@ pub fn run_diff<T>() -> impl System<In = In<Vec<T>>, Out = ()>
 where
     T: DiffItem,
 {
-    run_diff_as::<T, DefaultDiffFeed>()
+    run_diff_into_with_threshold::<T, DefaultDiffFeed>(1.0)
 }
 
-/// `run_diff_as` is a pipeable system that diffs incoming `Vec<T>` snapshots and publishes them
-/// to the lazily-spawned `(DiffFeed<T>, P)` entity for static `(T, P)` feeds.
-pub fn run_diff_as<T, P>() -> impl System<In = In<Vec<T>>, Out = ()>
+/// `run_diff_with_threshold` is like [`run_diff`], bailing out early to [`DiffPlan::Reset`]
+/// during diffing if structural churn meets or exceeds `reset_threshold` (`0.0..=1.0`).
+pub fn run_diff_with_threshold<T>(reset_threshold: f32) -> impl System<In = In<Vec<T>>, Out = ()>
+where
+    T: DiffItem,
+{
+    run_diff_into_with_threshold::<T, DefaultDiffFeed>(reset_threshold)
+}
+
+/// `run_diff_into` is a pipeable system that diffs incoming `Vec<T>` snapshots and publishes them
+/// to the lazy-spawned `(DiffFeed<T>, P)` entity for static `(T, P)` feeds.
+pub fn run_diff_into<T, P>() -> impl System<In = In<Vec<T>>, Out = ()>
+where
+    T: DiffItem,
+    P: Component + Default,
+{
+    run_diff_into_with_threshold::<T, P>(1.0)
+}
+
+/// `run_diff_into_with_threshold` is like [`run_diff_into`] with a structural churn `reset_threshold`.
+pub fn run_diff_into_with_threshold<T, P>(
+    reset_threshold: f32,
+) -> impl System<In = In<Vec<T>>, Out = ()>
 where
     T: DiffItem,
     P: Component + Default,
@@ -305,14 +341,14 @@ where
               mut feeds: Query<&mut DiffFeed<T>, With<P>>,
               mut commands: Commands| {
             if let Some(mut feed) = feeds.iter_mut().next() {
-                publish_into_feed(&mut feed, new_items);
+                publish_into_feed(&mut feed, new_items, reset_threshold);
             } else {
-                let ops = calculate_diff(&[], &new_items);
-                let revision = u64::from(!ops.is_empty());
+                let plan = calculate_diff_plan(&[], &new_items, reset_threshold);
+                let revision = u64::from(!matches!(plan, DiffPlan::Unchanged));
                 commands.spawn((
                     DiffFeed {
                         items: new_items,
-                        ops,
+                        plan,
                         revision,
                     },
                     P::default(),
@@ -328,10 +364,21 @@ pub fn run_diff_feed<T>(feed_entity: Entity) -> impl System<In = In<Vec<T>>, Out
 where
     T: DiffItem,
 {
+    run_diff_feed_with_threshold::<T>(feed_entity, 1.0)
+}
+
+/// `run_diff_feed_with_threshold` is like [`run_diff_feed`] with a structural churn `reset_threshold`.
+pub fn run_diff_feed_with_threshold<T>(
+    feed_entity: Entity,
+    reset_threshold: f32,
+) -> impl System<In = In<Vec<T>>, Out = ()>
+where
+    T: DiffItem,
+{
     IntoSystem::into_system(
         move |In(new_items): In<Vec<T>>, mut feeds: Query<&mut DiffFeed<T>>| {
             if let Ok(mut feed) = feeds.get_mut(feed_entity) {
-                publish_into_feed(&mut feed, new_items);
+                publish_into_feed(&mut feed, new_items, reset_threshold);
             }
         },
     )
@@ -569,7 +616,11 @@ where
                 {
                     let feed = world.get::<DiffFeed<T>>(feed_entity).unwrap();
                     let ops_opt: Option<&[DiffOp]> = if use_feed_ops {
-                        Some(&feed.ops)
+                        match &feed.plan {
+                            DiffPlan::Edit(ops) => Some(ops.as_slice()),
+                            DiffPlan::Reset => None,
+                            DiffPlan::Unchanged => Some(&[]),
+                        }
                     } else {
                         fallback_ops.as_deref()
                     };
@@ -826,7 +877,7 @@ mod tests {
                     )
                         .chain(),
                     (
-                        (|items: Res<ItemsB>| items.0.clone()).pipe(run_diff_as::<Item, FeedB>()),
+                        (|items: Res<ItemsB>| items.0.clone()).pipe(run_diff_into::<Item, FeedB>()),
                         apply_diff_from::<SlotB, FeedB, Item, _, _>(item_scene),
                     )
                         .chain(),
@@ -1400,5 +1451,81 @@ mod tests {
         app.world_mut().despawn(feed_a);
         app.world_mut().flush();
         assert!(app.world_mut().run_system(sys_a).is_err());
+    }
+
+    #[test]
+    fn reset_threshold_bails_out_during_diffing_on_high_structural_churn() {
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
+            .init_resource::<ItemsA>()
+            .add_systems(
+                Update,
+                (
+                    from_resource(|items: &ItemsA| items.0.clone())
+                        .pipe(run_diff_with_threshold::<Item>(0.5)),
+                    apply_diff::<SlotA, Item, _, _>(item_scene),
+                )
+                    .chain(),
+            );
+
+        let container = app.world_mut().spawn_empty().id();
+        let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
+
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![
+            Item::new(1, "a"),
+            Item::new(2, "b"),
+            Item::new(3, "c"),
+            Item::new(4, "d"),
+        ];
+        app.update();
+        let initial_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+
+        // 100% in-place updates (0 structural ops) should NOT trigger a reset
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![
+            Item::new(1, "A"),
+            Item::new(2, "B"),
+            Item::new(3, "C"),
+            Item::new(4, "D"),
+        ];
+        app.update();
+        assert_eq!(
+            app.world().get::<DiffSlot>(slot).unwrap().rows(),
+            initial_rows.as_slice()
+        );
+
+        // 25% structural churn (1 remove + 1 insert out of 8) stays below 0.5 -> preserves survivors
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![
+            Item::new(1, "A"),
+            Item::new(2, "B"),
+            Item::new(3, "C"),
+            Item::new(5, "E"),
+        ];
+        app.update();
+        let after_small = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+        assert_eq!(after_small[0], initial_rows[0]);
+        assert_eq!(after_small[1], initial_rows[1]);
+        assert_eq!(after_small[2], initial_rows[2]);
+
+        // 50% structural churn (2 removes + 2 inserts out of 8) hits 0.5 -> bails out to DiffPlan::Reset
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![
+            Item::new(1, "A"),
+            Item::new(2, "B"),
+            Item::new(6, "F"),
+            Item::new(7, "G"),
+        ];
+        app.update();
+        let after_big = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+        assert_ne!(after_big[0], after_small[0]);
+        assert_ne!(after_big[1], after_small[1]);
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "1:A", "2:B", "6:F", "7:G"]
+        );
+        let feed = app
+            .world_mut()
+            .query_filtered::<&DiffFeed<Item>, With<DefaultDiffFeed>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(*feed.plan(), DiffPlan::Reset);
     }
 }
