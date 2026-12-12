@@ -46,6 +46,7 @@ use bevy_window::SystemCursorIcon;
 
 use super::{
     annotations::FieldAnnotations,
+    copy::{component_text, copy_button, InspectorDetailsCopy},
     edit::same_value,
     entity_section::prepend_entity_section,
     inspector_details_toggled,
@@ -111,6 +112,11 @@ pub fn sync_details_panel(world: &mut World) {
     let inspected = crate::world_to_inspect(world, &inspector_source);
     let mut components = inspect_components(inspected, selection.clone(), local);
     let empty = empty_state(inspected, maybe_selected, &components);
+    let resource = maybe_selected.is_some_and(|entity| {
+        inspected
+            .get_entity(entity)
+            .is_ok_and(|entity| entity.contains::<IsResource>())
+    });
     if local
         && matches!(empty, None | Some(EmptyState::NoComponents))
         && let Some(entity) = maybe_selected
@@ -131,7 +137,14 @@ pub fn sync_details_panel(world: &mut World) {
         .map(|entity| written_by_app(world, entity, &components))
         .unwrap_or_default();
     if !components.is_empty() {
-        sync_groups(world, body, &components, &written, selection_changed);
+        sync_groups(
+            world,
+            body,
+            &components,
+            &written,
+            selection_changed,
+            resource,
+        );
     }
 }
 
@@ -303,15 +316,20 @@ fn reset_body(
 /// Groups of removed components, and groups whose collapsed state or field layout changed, are
 /// respawned or despawned. The remaining groups have their widget values updated in place.
 /// [`DetailsCollapsed::row_limit`] is checked against the row count a group had when it was first
-/// spawned for the current selection.
+/// spawned for the current selection. The groups of a `resource` entity start expanded.
 fn sync_groups(
     world: &mut World,
     body: Entity,
     components: &[ComponentDetails],
     written: &HashSet<ComponentKey>,
     selection_changed: bool,
+    resource: bool,
 ) {
     let collapsed = world.resource::<DetailsCollapsed>().clone();
+    let state_of = |key: &ComponentKey, rows: usize| match resource {
+        true => collapsed.resource_state(key),
+        false => collapsed.state(key, rows),
+    };
     let judged: HashMap<ComponentKey, usize> = match selection_changed {
         true => HashMap::default(),
         false => world
@@ -334,7 +352,7 @@ fn sync_groups(
         .iter()
         .filter(|(key, group)| {
             rows.get(key)
-                .is_none_or(|&rows| group.state != collapsed.state(key, rows))
+                .is_none_or(|&rows| group.state != state_of(key, rows))
         })
         .map(|(key, _)| key.clone())
         .collect();
@@ -360,7 +378,7 @@ fn sync_groups(
                 };
                 despawn_group(world, &component.key);
                 let rows = rows[&component.key];
-                let state = collapsed.state(&component.key, rows);
+                let state = state_of(&component.key, rows);
                 spawn_group(world, body, component, state, rows);
                 reordered = true;
                 rows_of(world, &component.key, &paths)
@@ -483,6 +501,12 @@ fn spawn_group(
         },
     );
 
+    if let Some(slot) = descendant_with::<InspectorDetailsHeaderSlot>(world, group)
+        && component_text(world, &component.key).is_some()
+    {
+        spawn_copy_button(world, slot, &component.key);
+    }
+
     if let Some(toggle) = descendant_with::<FeathersDisclosureToggle>(world, group) {
         let mut toggle = world.entity_mut(toggle);
         toggle.insert(InspectorDetailsComponent(component.key.clone()));
@@ -518,8 +542,32 @@ fn spawn_group(
     spawn_fields(world, container, component, &component.fields, 0);
 }
 
+/// Puts a copy button for `key` in place of the header `slot`.
+fn spawn_copy_button(world: &mut World, slot: Entity, key: &ComponentKey) {
+    let Some(&ChildOf(parent)) = world.get::<ChildOf>(slot) else {
+        return;
+    };
+    let Some(index) = world
+        .get::<Children>(parent)
+        .and_then(|children| children.iter().position(|&child| child == slot))
+    else {
+        return;
+    };
+    let Some(button) = spawn_child_scene(world, parent, copy_button()) else {
+        return;
+    };
+    world
+        .entity_mut(button)
+        .insert(InspectorDetailsCopy(key.clone()));
+    world.entity_mut(parent).insert_child(index, button);
+    world.entity_mut(slot).despawn();
+}
+
 #[derive(Component, Debug, Default, Clone, Copy)]
 pub(super) struct InspectorDetailsName;
+
+#[derive(Component, Debug, Default, Clone, Copy)]
+struct InspectorDetailsHeaderSlot;
 
 #[derive(Component, Debug, Default, Clone, Copy)]
 struct InspectorDetailsHeader;
@@ -612,6 +660,7 @@ fn component_group(name: String, memory: String) -> impl Scene {
                     }
                     ThemeTextColor(tokens::TEXT_DIM)
                     --
+                    InspectorDetailsHeaderSlot
                     Node {
                         width: px(15),
                         height: px(15),
