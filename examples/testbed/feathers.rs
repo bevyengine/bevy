@@ -92,7 +92,12 @@ enum Scene {
 }
 
 impl Scene {
-    const ALL_ORDERED: &'static [Scene] = &[Scene::Buttons, Scene::Checkboxes, Scene::Radios, Scene::Sliders];
+    const ALL_ORDERED: &'static [Scene] = &[
+        Scene::Buttons,
+        Scene::Checkboxes,
+        Scene::Radios,
+        Scene::Sliders,
+    ];
 }
 
 impl std::str::FromStr for Scene {
