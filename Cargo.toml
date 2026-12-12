@@ -1666,6 +1666,18 @@ category = "3D Rendering"
 wasm = true
 
 [[example]]
+name = "split_screen_viewport_gizmo"
+path = "examples/3d/split_screen_viewport_gizmo.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.split_screen_viewport_gizmo]
+name = "Split Screen Viewport Gizmo"
+description = "Split screen with a viewport orientation gizmo in each view"
+category = "3D Rendering"
+wasm = true
+
+[[example]]
 name = "texture"
 path = "examples/3d/texture.rs"
 doc-scrape-examples = true
@@ -4712,6 +4724,18 @@ required-features = ["free_camera", "bevy_feathers"]
 [package.metadata.example.transform_gizmo]
 name = "Transform Gizmo"
 description = "Interactive transform gizmo for translating, rotating, and scaling entities"
+category = "Gizmos"
+wasm = true
+
+[[example]]
+name = "transform_viewport_gizmo"
+path = "examples/gizmos/transform_viewport_gizmo.rs"
+doc-scrape-examples = true
+required-features = ["free_camera", "bevy_feathers"]
+
+[package.metadata.example.transform_viewport_gizmo]
+name = "Transform Viewport Gizmo"
+description = "Transform gizmo plus Godot-style viewport orientation gizmo"
 category = "Gizmos"
 wasm = true
 
