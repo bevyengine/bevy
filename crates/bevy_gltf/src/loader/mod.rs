@@ -1112,7 +1112,6 @@ impl GltfLoader {
                         let result = load_node(
                             &node,
                             parent,
-                            load_context,
                             &mut scene_load_context,
                             settings,
                             &mut node_index_to_entity_map,
@@ -1489,7 +1488,7 @@ fn load_material(
     let base_emissive = LinearRgba::rgb(emissive[0], emissive[1], emissive[2]);
     let emissive = base_emissive * material.emissive_strength().unwrap_or(1.0);
 
-    let gltf_material = GltfMaterial {
+    GltfMaterial {
         base_color: Color::linear_rgba(color[0], color[1], color[2], color[3]),
         base_color_channel,
         base_color_texture,
@@ -1570,16 +1569,13 @@ fn load_material(
         specular_tint_channel: specular.specular_color_channel,
         #[cfg(feature = "pbr_specular_textures")]
         specular_tint_texture: specular.specular_color_texture,
-    };
-
-    gltf_material
+    }
 }
 
 /// Loads a glTF node.
 fn load_node(
     gltf_node: &Node,
     child_spawner: &mut ChildSpawner,
-    root_load_context: &LoadContext,
     load_context: &mut LoadContext,
     settings: &GltfLoaderSettings,
     node_index_to_entity_map: &mut HashMap<usize, Entity>,
@@ -1829,7 +1825,6 @@ fn load_node(
             if let Err(err) = load_node(
                 &child,
                 parent,
-                root_load_context,
                 load_context,
                 settings,
                 node_index_to_entity_map,
@@ -1975,10 +1970,6 @@ fn get_material_key_for_primitive(
             // Already created this inverted material.
             return key;
         }
-        *&mut created_materials_state
-            .materials_scale_inverted
-            .as_mut()
-            .unwrap()[index] = true;
 
         let mut inverted_material = materials[index].clone();
         if let Some(cull_mode) = &mut inverted_material.cull_mode {

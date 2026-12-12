@@ -17,6 +17,8 @@ pub struct GltfMaterialKey {
     /// The index of the material originally in [`Gltf::materials`].
     ///
     /// If [`None`], this material refers to the default material.
+    ///
+    /// [`Gltf::materials`]: crate::assets::Gltf::materials
     pub index: Option<usize>,
     /// Whether this material corresponds to the material being inverted (opposite culling mode).
     ///

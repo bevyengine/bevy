@@ -157,7 +157,7 @@ impl GltfNode {
 /// Part of a [`GltfMesh`] that consists of a [`Mesh`], an optional [`GltfMaterial`] and [`GltfExtras`].
 ///
 /// See [the relevant glTF specification section](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#reference-mesh-primitive).
-#[derive(Asset, Debug, Clone, TypePath)]
+#[derive(Debug, Clone)]
 pub struct GltfPrimitive {
     /// Computed name for a primitive - either a user defined primitive name from gLTF or a generated name from index
     pub name: String,
