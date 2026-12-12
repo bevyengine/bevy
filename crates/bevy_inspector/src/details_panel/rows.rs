@@ -24,8 +24,8 @@ use bevy_feathers::{
     controls::{
         list_rows_from_strings, ButtonVariant, ColorInputValue, FeathersButton, FeathersCheckbox,
         FeathersColorInput, FeathersDisclosureToggle, FeathersNumberInput, FeathersSelect,
-        FeathersTextInput, FeathersTextInputContainer, HardLimit, NumberInputSnapToStep,
-        NumberInputStep,
+        FeathersTextInput, FeathersTextInputContainer, HardLimit, NumberInputPrecision,
+        NumberInputSnapToStep, NumberInputStep,
     },
     display::caption,
     font_styles::InheritableFont,
@@ -473,6 +473,11 @@ fn spawn_number_input(
         world
             .entity_mut(entity)
             .insert((NumberInputStep(step), NumberInputSnapToStep));
+    }
+    if let Some(precision) = entry.annotations.precision {
+        world
+            .entity_mut(entity)
+            .insert(NumberInputPrecision(precision));
     }
     Some(entity)
 }

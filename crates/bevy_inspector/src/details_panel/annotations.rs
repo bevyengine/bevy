@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use bevy_annotations::{DisplayName, ReadOnly, Step, Unit, ValueRange};
+use bevy_annotations::{DisplayName, Precision, ReadOnly, Step, Unit, ValueRange};
 use bevy_reflect::{attributes::CustomAttributes, TypeInfo};
 use bevy_ui_widgets::{NumericRange, NumericValue};
 
@@ -20,6 +20,8 @@ pub struct FieldAnnotations {
     pub range: Option<ValueRange>,
     /// The increment of a number input.
     pub step: Option<f64>,
+    /// The number of decimal places a dragged number is rounded to.
+    pub precision: Option<i32>,
     /// The unit shown with a number.
     pub unit: Option<&'static str>,
     /// The display names of the variants of an enum, as pairs of variant and display name.
@@ -34,6 +36,7 @@ impl FieldAnnotations {
             read_only: attributes.contains::<ReadOnly>(),
             range: attributes.value_range(),
             step: attributes.get::<Step>().map(|step| step.0),
+            precision: attributes.get::<Precision>().map(|precision| precision.0),
             unit: attributes.get::<Unit>().map(|unit| unit.0),
             variant_names: Vec::new(),
         }
@@ -69,11 +72,12 @@ impl FieldAnnotations {
     }
 
     /// The annotations that also constrain the items of a list, array, map or set, and the
-    /// payload of an `Option`: the range, step and unit.
+    /// payload of an `Option`: the range, step, precision and unit.
     pub(super) fn value_constraints(&self) -> Self {
         Self {
             range: self.range.clone(),
             step: self.step,
+            precision: self.precision,
             unit: self.unit,
             ..Self::default()
         }
@@ -94,6 +98,7 @@ impl FieldAnnotations {
             read_only: self.read_only || other.read_only,
             range: self.range.or(other.range),
             step: self.step.or(other.step),
+            precision: self.precision.or(other.precision),
             unit: self.unit.or(other.unit),
             variant_names: if self.variant_names.is_empty() {
                 other.variant_names
