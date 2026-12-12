@@ -946,6 +946,9 @@ pub fn check_prepass_views_need_specialization(
         if motion_vector_prepass.is_some() {
             view_key |= MeshPipelineKey::MOTION_VECTOR_PREPASS;
         }
+        if view.invert_culling {
+            view_key |= MeshPipelineKey::INVERT_CULLING;
+        }
 
         if let Some(current_key) = view_key_cache.get_mut(&view.retained_view_entity) {
             if *current_key != view_key {
@@ -1632,3 +1635,62 @@ pub type DrawDepthOnlyPrepass = (
     SetPrepassEmptyMaterialBindGroup<3>,
     DrawMesh,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::system::RunSystemOnce;
+    use bevy_math::UVec4;
+    use bevy_render::view::ColorGrading;
+
+    #[test]
+    fn prepass_view_key_tracks_invert_culling() {
+        let mut render_world = World::new();
+        render_world.init_resource::<ViewKeyPrepassCache>();
+        render_world.init_resource::<DirtySpecializations>();
+
+        let retained_view_entity =
+            RetainedViewEntity::new(MainEntity::from(Entity::PLACEHOLDER), None, 0);
+        let view = render_world
+            .spawn((
+                ExtractedView {
+                    retained_view_entity,
+                    clip_from_view: Mat4::IDENTITY,
+                    world_from_view: GlobalTransform::IDENTITY,
+                    clip_from_world: None,
+                    target_format: TextureFormat::Rgba8UnormSrgb,
+                    viewport: UVec4::new(0, 0, 1, 1),
+                    color_grading: ColorGrading::default(),
+                    invert_culling: false,
+                },
+                Msaa::Off,
+                DepthPrepass,
+            ))
+            .id();
+
+        for invert_culling in [false, true, false] {
+            render_world
+                .get_mut::<ExtractedView>(view)
+                .unwrap()
+                .invert_culling = invert_culling;
+            render_world
+                .resource_mut::<DirtySpecializations>()
+                .views
+                .clear();
+
+            render_world
+                .run_system_once(check_prepass_views_need_specialization)
+                .unwrap();
+
+            assert_eq!(
+                render_world.resource::<ViewKeyPrepassCache>()[&retained_view_entity]
+                    .contains(MeshPipelineKey::INVERT_CULLING),
+                invert_culling
+            );
+            assert!(render_world
+                .resource::<DirtySpecializations>()
+                .views
+                .contains(&retained_view_entity));
+        }
+    }
+}
