@@ -1,7 +1,7 @@
 ---
 title: Firava and fallback fonts in Feathers
 authors: ["@viridia"]
-pull_requests: []
+pull_requests: [26955]
 ---
 
 Bevy Feathers now uses Firava, a variable version of the Fira Sans font. This gives developers

@@ -1,6 +1,6 @@
 ---
 title: Feathers uses Firava instead of Fira Sans
-pull_requests: []
+pull_requests: [26955]
 ---
 
 `fonts::BOLD` and `fonts::BOLD_ITALIC` are removed from Feathers. Use `fonts::SANS` with `FontWeight::BOLD` and the italic style.
