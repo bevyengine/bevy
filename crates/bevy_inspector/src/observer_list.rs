@@ -651,6 +651,7 @@ mod tests {
             InspectorObserversPlugin,
         ));
         app.init_asset::<bevy_image::Image>();
+        app.init_asset::<bevy_image::Svg>();
         app.init_asset::<bevy_text::Font>();
         let body = app.world_mut().spawn(InspectorUi).id();
         let count = (ObserverListCount, Text::default(), ChildOf(body));
