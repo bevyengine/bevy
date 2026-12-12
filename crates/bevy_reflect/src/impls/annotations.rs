@@ -1,5 +1,5 @@
 use crate::{attributes::CustomAttributes, std_traits::ReflectDefault};
-use bevy_annotations::{DisplayName, ReadOnly, Step, Tooltip, Unit, ValueRange};
+use bevy_annotations::{DisplayName, Precision, ReadOnly, Step, Tooltip, Unit, ValueRange};
 use bevy_reflect_derive::{impl_reflect, impl_reflect_opaque};
 use core::ops::RangeInclusive;
 
@@ -12,6 +12,11 @@ impl_reflect!(
     #[reflect(Clone, Debug, PartialEq)]
     #[type_path = "bevy_annotations"]
     struct Step(f64);
+);
+impl_reflect!(
+    #[reflect(Clone, Debug, PartialEq)]
+    #[type_path = "bevy_annotations"]
+    struct Precision(i32);
 );
 impl_reflect!(
     #[reflect(Clone, Debug, PartialEq)]
@@ -85,7 +90,7 @@ mod tests {
     struct Movement {
         #[reflect(@ValueRange(0.0..=20.0), @Step(0.5), @Unit("m/s"))]
         speed: f32,
-        #[reflect(@DisplayName("Jump Height"), @Tooltip("Peak height of a jump"))]
+        #[reflect(@DisplayName("Jump Height"), @Tooltip("Peak height of a jump"), @Precision(2))]
         jump: f32,
         #[reflect(@ReadOnly)]
         grounded: bool,
@@ -112,6 +117,7 @@ mod tests {
             jump.get_attribute::<DisplayName>(),
             Some(&DisplayName("Jump Height"))
         );
+        assert_eq!(jump.get_attribute::<Precision>(), Some(&Precision(2)));
         assert!(info.field("grounded").unwrap().has_attribute::<ReadOnly>());
         assert!(info.has_attribute::<Tooltip>());
     }

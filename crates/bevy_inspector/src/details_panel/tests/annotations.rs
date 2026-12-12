@@ -1,5 +1,7 @@
 use super::*;
 use crate::details_panel::walk::walk_entries;
+use bevy_annotations::Precision;
+use bevy_feathers::controls::NumberInputPrecision;
 
 #[test]
 fn reads_annotations_into_field_entries() {
@@ -276,4 +278,56 @@ fn resolves_edit_annotations_like_the_panel() {
         assert_eq!(found.annotations, full.annotations, "{}", full.path);
         assert!(targeted.len() < 10, "{}: {targeted:?}", full.path);
     }
+}
+
+#[derive(Component, Reflect, Debug, Default)]
+#[reflect(Component, Default)]
+struct Rounded {
+    #[reflect(@Precision(4))]
+    ratio: f32,
+    plain: f32,
+    whole: i32,
+    #[reflect(@Precision(1))]
+    samples: Vec<f32>,
+}
+
+fn rounded() -> Rounded {
+    Rounded {
+        samples: vec![0.5],
+        ..Default::default()
+    }
+}
+
+fn precision_of(app: &mut App, path: &str) -> Option<i32> {
+    let widget = field_widget(app, path);
+    app.world()
+        .get::<NumberInputPrecision>(widget)
+        .map(|precision| precision.0)
+}
+
+#[test]
+fn inputs_without_a_precision_annotation_have_none() {
+    let mut app = test_app();
+    app.register_type::<Rounded>();
+    inspect(&mut app, rounded());
+
+    assert_eq!(precision_of(&mut app, "plain"), None);
+    assert_eq!(precision_of(&mut app, "whole"), None);
+}
+
+#[test]
+fn annotated_precision_sets_the_input_precision() {
+    let mut app = test_app();
+    app.register_type::<Rounded>();
+    inspect(&mut app, rounded());
+
+    assert_eq!(precision_of(&mut app, "ratio"), Some(4));
+}
+
+#[test]
+fn precision_applies_to_collection_items() {
+    let entries = field_entries(&rounded(), &TypeRegistry::new());
+
+    assert_eq!(entry(&entries, "ratio").annotations.precision, Some(4));
+    assert_eq!(entry(&entries, "samples[0]").annotations.precision, Some(1));
 }

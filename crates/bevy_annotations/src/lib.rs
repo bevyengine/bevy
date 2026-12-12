@@ -19,7 +19,7 @@
 //! Several annotations can be attached to the same item.
 //!
 //! ```ignore
-//! use bevy_annotations::{DisplayName, ValueRange, ReadOnly, Step, Tooltip, Unit};
+//! use bevy_annotations::{DisplayName, Precision, ValueRange, ReadOnly, Step, Tooltip, Unit};
 //! use bevy_reflect::{Reflect, TypeInfo, Typed};
 //!
 //! #[derive(Reflect)]
@@ -27,7 +27,7 @@
 //! struct Movement {
 //!     #[reflect(@ValueRange(0.0..=20.0), @Step(0.5), @Unit("m/s"))]
 //!     speed: f32,
-//!     #[reflect(@DisplayName("Jump Height"), @Tooltip("Peak height of a jump"))]
+//!     #[reflect(@DisplayName("Jump Height"), @Tooltip("Peak height of a jump"), @Precision(2))]
 //!     jump: f32,
 //!     #[reflect(@ReadOnly)]
 //!     grounded: bool,
@@ -44,6 +44,7 @@
 //!
 //! let jump = info.field("jump").unwrap();
 //! assert_eq!(jump.get_attribute::<DisplayName>(), Some(&DisplayName("Jump Height")));
+//! assert_eq!(jump.get_attribute::<Precision>(), Some(&Precision(2)));
 //!
 //! assert!(info.field("grounded").unwrap().has_attribute::<ReadOnly>());
 //! assert!(info.has_attribute::<Tooltip>());
@@ -74,6 +75,11 @@ impl ValueRange {
 /// The increment applied per step or drag on a numeric field, such as `@Step(0.5)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Step(pub f64);
+
+/// The number of decimal places a dragged numeric value is rounded to, such as `@Precision(2)`.
+/// Typed values keep their digits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Precision(pub i32);
 
 /// A unit label shown next to a value, such as `@Unit("m")`, `@Unit("deg")` or `@Unit("s")`.
 #[derive(Clone, Copy, Debug, PartialEq)]

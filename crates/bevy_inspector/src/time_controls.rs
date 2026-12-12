@@ -24,7 +24,10 @@ use bevy_ecs::{
     template::template,
 };
 use bevy_feathers::{
-    controls::{ButtonVariant, FeathersButton, FeathersNumberInput, NumberInputStep, SoftLimit},
+    controls::{
+        ButtonVariant, FeathersButton, FeathersNumberInput, NumberInputPrecision, NumberInputStep,
+        SoftLimit,
+    },
     display::caption,
     rounded_corners::RoundedCorners,
 };
@@ -56,8 +59,8 @@ pub enum TimeControl {
     /// A button that runs one frame of paused virtual time, which advances by that frame's real
     /// time scaled by the relative speed.
     Step,
-    /// A number input showing the relative speed of virtual time, and setting it between
-    /// [`MIN_SPEED`] and [`MAX_SPEED`].
+    /// A number input showing the relative speed of virtual time, rounded to two decimal places,
+    /// and setting it between [`MIN_SPEED`] and [`MAX_SPEED`].
     Speed,
 }
 
@@ -162,6 +165,7 @@ pub fn time_controls() -> impl Scene {
             }
             TimeControl::Speed
             NumberInputStep(0.25)
+            NumberInputPrecision(2)
             template(|_| Ok(SoftLimit::f32(MIN_SPEED..=MAX_DRAG_SPEED)))
             Node { width: px(104) }
             on(speed_changed)
@@ -496,6 +500,18 @@ mod tests {
         );
         assert_eq!(variant(&mut app, TimeControl::Play), ButtonVariant::Normal);
         assert!(!step_disabled(&mut app));
+    }
+
+    #[test]
+    fn the_speed_input_rounds_to_hundredths() {
+        let mut app = test_app(true);
+        let input = control(&mut app, TimeControl::Speed);
+        assert_eq!(
+            app.world()
+                .get::<NumberInputPrecision>(input)
+                .map(|precision| precision.0),
+            Some(2)
+        );
     }
 
     #[test]
