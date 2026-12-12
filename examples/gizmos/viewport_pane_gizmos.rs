@@ -6,6 +6,8 @@
 //!
 //! Hold right mouse on a viewport to enter flythrough ([`FreeCamera`]) for that
 //! view — Unity-style. Release to exit.
+//!
+//! Transform modes: header buttons or `W` / `E` / `R` (disabled during flythrough).
 
 use bevy::{
     app::Propagate,
@@ -13,13 +15,19 @@ use bevy::{
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin, FreeCameraState},
     feathers::{
         containers::*,
-        controls::{list_rows_from_strings, FeathersSelect, OptionIndex},
+        controls::{
+            list_rows_from_strings, ButtonVariant, FeathersSelect, FeathersToolButton, OptionIndex,
+        },
         dark_theme::create_dark_theme,
+        display::caption,
         theme::{SurfaceLevel, ThemeBackgroundColor, ThemeContext, UiTheme},
         tokens, FeathersPlugins,
     },
     gizmos::{
-        transform_gizmo::{TransformGizmoCamera, TransformGizmoFocus, TransformGizmoPlugin},
+        transform_gizmo::{
+            TransformGizmoCamera, TransformGizmoFocus, TransformGizmoMode, TransformGizmoPlugin,
+            TransformGizmoSettings,
+        },
         viewport_gizmo::ViewportGizmo,
     },
     gizmos_render::viewport_gizmo_render::ViewportGizmoRenderPlugin,
@@ -31,7 +39,7 @@ use bevy::{
     prelude::*,
     render::render_resource::TextureFormat,
     ui::widget::ViewportNode,
-    ui_widgets::ValueChange,
+    ui_widgets::{Activate, ValueChange},
 };
 
 fn main() {
@@ -46,7 +54,14 @@ fn main() {
         ))
         .insert_resource(UiTheme(create_dark_theme()))
         .add_systems(Startup, setup)
-        .add_systems(Update, viewport_flythrough)
+        .add_systems(
+            Update,
+            (
+                viewport_flythrough,
+                gizmo_mode_shortcuts,
+                sync_gizmo_mode_buttons,
+            ),
+        )
         .run();
 }
 
@@ -95,6 +110,10 @@ struct PaneViewCamera;
 struct PaneViewport {
     camera: Entity,
 }
+
+/// Header tool button bound to a [`TransformGizmoMode`].
+#[derive(Component, Clone, Copy, Default)]
+struct GizmoModeButton(TransformGizmoMode);
 
 const CAMERA_POSES: [Vec3; 4] = [
     Vec3::new(0.0, 4.0, 8.0),
@@ -185,6 +204,41 @@ fn setup(
         .spawn_scene(bsn! {
             @pane_header()
             Children [
+                // Left: transform mode tools
+                Node {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: px(4),
+                }
+                Children [
+                    @FeathersToolButton {
+                        @variant: ButtonVariant::Primary,
+                        @caption: bsn! { @caption("Translate") },
+                    }
+                    GizmoModeButton(TransformGizmoMode::Translate)
+                    on(|_: On<Activate>, mut settings: ResMut<TransformGizmoSettings>| {
+                        settings.mode = TransformGizmoMode::Translate;
+                    })
+                    --
+                    @FeathersToolButton {
+                        @caption: bsn! { @caption("Rotate") },
+                    }
+                    GizmoModeButton(TransformGizmoMode::Rotate)
+                    on(|_: On<Activate>, mut settings: ResMut<TransformGizmoSettings>| {
+                        settings.mode = TransformGizmoMode::Rotate;
+                    })
+                    --
+                    @FeathersToolButton {
+                        @caption: bsn! { @caption("Scale") },
+                    }
+                    GizmoModeButton(TransformGizmoMode::Scale)
+                    on(|_: On<Activate>, mut settings: ResMut<TransformGizmoSettings>| {
+                        settings.mode = TransformGizmoMode::Scale;
+                    })
+                ]
+                --
+                // Right: viewport layout select
                 @FeathersSelect {
                     @options: list_rows_from_strings(
                         [
@@ -225,8 +279,6 @@ fn setup(
                         ViewportLayout::from_index(option.0),
                     );
                 })
-                --
-                @flex_spacer()
             ]
         })
         .id();
@@ -535,4 +587,34 @@ fn on_click_select(
         commands.entity(e).remove::<TransformGizmoFocus>();
     }
     commands.entity(click.entity).insert(TransformGizmoFocus);
+}
+
+/// `W` / `E` / `R` switch gizmo mode (skipped while flythrough owns those keys).
+fn gizmo_mode_shortcuts(
+    keys: Res<ButtonInput<KeyCode>>,
+    free_cameras: Query<(), (With<FreeCamera>, With<PaneViewCamera>)>,
+    mut settings: ResMut<TransformGizmoSettings>,
+) {
+    if !free_cameras.is_empty() {
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyW) {
+        settings.mode = TransformGizmoMode::Translate;
+    } else if keys.just_pressed(KeyCode::KeyE) {
+        settings.mode = TransformGizmoMode::Rotate;
+    } else if keys.just_pressed(KeyCode::KeyR) {
+        settings.mode = TransformGizmoMode::Scale;
+    }
+}
+
+fn sync_gizmo_mode_buttons(
+    settings: Res<TransformGizmoSettings>,
+    mut buttons: Query<(&GizmoModeButton, &mut ButtonVariant)>,
+) {
+    if !settings.is_changed() {
+        return;
+    }
+    for (button, mut variant) in &mut buttons {
+        *variant = ButtonVariant::selected(button.0 == settings.mode);
+    }
 }
