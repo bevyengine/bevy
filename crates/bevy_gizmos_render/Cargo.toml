@@ -12,7 +12,6 @@ keywords = ["bevy"]
 webgl = []
 webgpu = []
 bevy_pbr = ["dep:bevy_pbr", "dep:bevy_ui"]
-bevy_sprite_render = ["dep:bevy_sprite_render"]
 
 [dependencies]
 # Bevy
