@@ -157,7 +157,7 @@ struct ColorWheelMaterial {
     #[uniform(0)]
     scale: f32,
 
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     #[uniform(0)]
     _webgl2_padding_8b: Vec2,
 }
@@ -279,7 +279,7 @@ fn update_wheel_color(
             let material = r_materials.add(ColorWheelMaterial {
                 hue: wheel_value.hue,
                 scale,
-                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
                 _webgl2_padding_8b: Default::default(),
             });
             commands.entity(*inner_ent).insert(MaterialNode(material));

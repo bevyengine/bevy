@@ -56,8 +56,8 @@ use bevy_ui::{
     PositionType, ScrollIntoView, Selected, UiRect, Val,
 };
 use bevy_ui_widgets::{
-    tree_view_expand_self_update, tree_view_self_update, SelectedTreeItem, TreeItem,
-    TreeItemChildren, TreeItemExpandChange, ValueChange,
+    tree_view_expand_self_update, SelectedTreeItem, TreeItem, TreeItemChildren,
+    TreeItemExpandChange, ValueChange,
 };
 use bevy_utils::DebugName;
 
@@ -273,12 +273,34 @@ pub fn entity_tree_body() -> impl Scene {
                 flex_grow: 1.0,
                 min_height: px(0),
             }
-            on(tree_view_self_update)
+            on(inspector_tree_self_update)
             on(tree_view_expand_self_update)
             on(inspector_tree_selected)
             on(inspector_tree_expanded)
         ]
     }
+}
+
+/// Observer that applies the tree's selection requests to its [`SelectedTreeItem`].
+///
+/// A header row only takes the selection while no entity is inspected, so clicking it leaves the
+/// row of the inspected entity selected.
+pub fn inspector_tree_self_update(
+    change: On<ValueChange<Option<Entity>>>,
+    trees: Query<(), With<InspectorTreeView>>,
+    headers: Query<(), With<InspectorHeaderRow>>,
+    selection: Res<InspectorSelection>,
+    mut commands: Commands,
+) {
+    if !trees.contains(change.source) {
+        return;
+    }
+    if selection.0.is_some() && change.value.is_some_and(|row| headers.contains(row)) {
+        return;
+    }
+    commands
+        .entity(change.source)
+        .insert(SelectedTreeItem(change.value));
 }
 
 /// Observer that records the inspected entity of the selected row in [`InspectorSelection`].
@@ -1599,24 +1621,31 @@ fn is_excluded(world: &World, entity: Entity) -> bool {
     if entity_ref.contains::<IsResource>()
         || entity_ref.contains::<SystemIdMarker>()
         || entity_ref.contains::<Observer>()
-        || entity_ref.contains::<InspectorUi>()
     {
         return true;
     }
+    inspector_ui_root(world, entity).is_none_or(|root| world.get::<InspectorUi>(root).is_some())
+}
 
+/// Whether `entity` is part of the inspector's own UI: it or an ancestor has [`InspectorUi`].
+pub(crate) fn is_inspector_ui(world: &World, entity: Entity) -> bool {
+    inspector_ui_root(world, entity).is_some_and(|root| world.get::<InspectorUi>(root).is_some())
+}
+
+/// The nearest of `entity` and its ancestors with [`InspectorUi`], or else its root. `None` when
+/// one of them is missing.
+fn inspector_ui_root(world: &World, entity: Entity) -> Option<Entity> {
     let mut current = entity;
-    while let Some(child_of) = world.get::<ChildOf>(current) {
-        current = child_of.parent();
-        match world.get_entity(current) {
-            Ok(parent) => {
-                if parent.contains::<InspectorUi>() {
-                    return true;
-                }
-            }
-            Err(_) => return true,
+    loop {
+        let entity_ref = world.get_entity(current).ok()?;
+        if entity_ref.contains::<InspectorUi>() {
+            return Some(current);
+        }
+        match entity_ref.get::<ChildOf>() {
+            Some(child_of) => current = child_of.parent(),
+            None => return Some(current),
         }
     }
-    false
 }
 
 fn visible_children(world: &World, entity: Entity) -> Vec<Entity> {
@@ -1650,9 +1679,15 @@ pub(crate) fn entity_label(
     priorities: Option<&LabelResolutionRegistry>,
     entity: Entity,
 ) -> String {
-    let Some(ids) = shown_components(world, entity) else {
-        return entity.to_string();
-    };
+    resolved_entity_label(world, priorities, entity).unwrap_or_else(|| entity.to_string())
+}
+
+pub(crate) fn resolved_entity_label(
+    world: &World,
+    priorities: Option<&LabelResolutionRegistry>,
+    entity: Entity,
+) -> Option<String> {
+    let ids = shown_components(world, entity)?;
 
     let component_data: Vec<(ComponentId, String, Option<LabelDefinitionPriority>)> = ids
         .into_iter()
@@ -1679,9 +1714,7 @@ pub(crate) fn entity_label(
         })
         .collect();
 
-    resolve_label(world, entity, &label_data)
-        .map(|label| label.label.as_str().to_string())
-        .unwrap_or_else(|| entity.to_string())
+    resolve_label(world, entity, &label_data).map(|label| label.label.as_str().to_string())
 }
 
 fn row_eye(world: &World, row: Entity) -> Option<Entity> {
@@ -2825,11 +2858,46 @@ mod tests {
     }
 
     #[test]
+    fn selecting_a_header_row_keeps_the_inspected_row_selected() {
+        let mut app = test_app();
+        let (_, tree) = spawn_tree(&mut app);
+        app.world_mut()
+            .entity_mut(tree)
+            .observe(inspector_tree_self_update);
+        let target = app.world_mut().spawn(Name::new("Target")).id();
+        sync(&mut app);
+        let header = local_header(&header_rows(app.world(), tree)).unwrap();
+        let request = |app: &mut App, row: Option<Entity>| {
+            app.world_mut().trigger(ValueChange {
+                source: tree,
+                value: row,
+                is_final: true,
+            });
+            app.update();
+        };
+
+        let row = row_of(&app, target);
+        request(&mut app, Some(row));
+        request(&mut app, Some(header));
+        assert_eq!(selected_row(&app, tree), Some(row));
+        assert_eq!(
+            app.world().resource::<InspectorSelection>().0,
+            Some(InspectableEntity::new(target, InspectorSource::Local))
+        );
+
+        app.world_mut().resource_mut::<InspectorSelection>().0 = None;
+        request(&mut app, Some(header));
+        assert_eq!(selected_row(&app, tree), Some(header));
+        sync(&mut app);
+        assert_eq!(selected_row(&app, tree), Some(header));
+    }
+
+    #[test]
     fn clicking_the_eye_toggles_visibility_without_selecting_the_row() {
         let (mut app, tree) = tree_app();
         app.world_mut()
             .entity_mut(tree)
-            .observe(tree_view_self_update)
+            .observe(inspector_tree_self_update)
             .observe(inspector_tree_selected);
         let entity = app.world_mut().spawn(Visibility::Visible).id();
         sync(&mut app);

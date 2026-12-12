@@ -44,7 +44,7 @@ impl Plugin for PanicHandlerPlugin {
             static SET_HOOK: std::sync::Once = std::sync::Once::new();
             SET_HOOK.call_once(|| {
                 cfg_select! {
-                    all(target_arch = "wasm32", feature = "web") => {
+                    all(target_family = "wasm", feature = "web") => {
                         // This provides better panic handling in JS engines (displays the panic message and improves the backtrace).
                         std::panic::set_hook(alloc::boxed::Box::new(
                             console_error_panic_hook::hook,

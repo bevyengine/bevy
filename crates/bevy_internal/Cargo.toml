@@ -493,8 +493,7 @@ async_executor = [
   "bevy_transform/async_executor",
 ]
 
-# Enables use of browser APIs.
-# Note this is currently only applicable on `wasm32` architectures.
+## Enables use of browser APIs when built for Wasm.
 web = ["bevy_app/web", "bevy_platform/web", "bevy_reflect/web"]
 
 # Input sources.

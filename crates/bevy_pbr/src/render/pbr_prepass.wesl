@@ -123,7 +123,7 @@ fn fragment(
                 uv,
                 bias.mip_bias,
             ).rgb;
-        let TBN = pbr_functions::calculate_tbn_mikktspace(normal, in.world_tangent);
+        let TBN = pbr_functions::calculate_tbn_mikktspace(in.world_normal, in.world_tangent);
 
         normal = pbr_functions::apply_normal_mapping(
             flags,

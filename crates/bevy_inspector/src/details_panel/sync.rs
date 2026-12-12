@@ -6,7 +6,7 @@ use alloc::{
 };
 
 use bevy_app::{Propagate, PropagateOver};
-use bevy_color::{Alpha, Srgba};
+use bevy_color::Srgba;
 use bevy_dev_tools::inspection::{
     component_inspection::{ComponentDetailLevel, ComponentInspectionSettings},
     entity_inspection::EntityInspectionSettings,
@@ -33,6 +33,7 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_input_focus::InputFocus;
+use bevy_picking::cursor::EntityCursor;
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::PartialReflect;
 use bevy_scene::{bsn, on, Scene};
@@ -41,21 +42,23 @@ use bevy_ui::{
     px, widget::Text, AlignItems, BoxShadow, Checked, Display, FlexDirection, JustifyContent, Node,
     Overflow, UiRect,
 };
+use bevy_window::SystemCursorIcon;
 
 use super::{
     annotations::FieldAnnotations,
     edit::same_value,
     entity_section::prepend_entity_section,
     inspector_details_toggled,
-    rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields},
+    rows::{apply_value, descendant_with, spawn_child_scene, spawn_fields, toggle_on_header_click},
     ticks::{
         changed_paths, rows_of, show_ticks, spawn_ticks_row, written_by_app, UNWRITTEN_BAR,
         WRITE_BAR_WIDTH,
     },
     walk::field_entries,
-    ComponentDetails, ComponentKey, DetailsCollapsed, DetailsColumnSplits, DetailsIndex,
-    DetailsPanelSync, EmptyState, FieldEntry, FieldValue, GroupWidget, InspectorDetailsBody,
-    InspectorDetailsComponent, InspectorDetailsFields, RowLayout, CARD_PADDING, CARD_RADIUS,
+    CollapseState, ComponentDetails, ComponentKey, DetailsCollapsed, DetailsColumnSplits,
+    DetailsIndex, DetailsPanelSync, EmptyState, FieldEntry, FieldValue, GroupWidget,
+    InspectorDetailsBody, InspectorDetailsComponent, InspectorDetailsFields, RowLayout,
+    CARD_PADDING, CARD_RADIUS,
 };
 use crate::{
     column_split::ColumnSplit, entity_tree::InspectorUi, InspectableEntity, InspectorSelection,
@@ -128,7 +131,7 @@ pub fn sync_details_panel(world: &mut World) {
         .map(|entity| written_by_app(world, entity, &components))
         .unwrap_or_default();
     if !components.is_empty() {
-        sync_groups(world, body, &components, &written);
+        sync_groups(world, body, &components, &written, selection_changed);
     }
 }
 
@@ -299,21 +302,39 @@ fn reset_body(
 ///
 /// Groups of removed components, and groups whose collapsed state or field layout changed, are
 /// respawned or despawned. The remaining groups have their widget values updated in place.
+/// [`DetailsCollapsed::row_limit`] is checked against the row count a group had when it was first
+/// spawned for the current selection.
 fn sync_groups(
     world: &mut World,
     body: Entity,
     components: &[ComponentDetails],
     written: &HashSet<ComponentKey>,
+    selection_changed: bool,
 ) {
     let collapsed = world.resource::<DetailsCollapsed>().clone();
-    let present: HashSet<&ComponentKey> =
-        components.iter().map(|component| &component.key).collect();
+    let judged: HashMap<ComponentKey, usize> = match selection_changed {
+        true => HashMap::default(),
+        false => world
+            .resource::<DetailsIndex>()
+            .groups
+            .iter()
+            .map(|(key, group)| (key.clone(), group.judged_rows))
+            .collect(),
+    };
+    let rows: HashMap<&ComponentKey, usize> = components
+        .iter()
+        .map(|component| {
+            let rows = judged.get(&component.key).copied();
+            (&component.key, rows.unwrap_or(component.fields.len()))
+        })
+        .collect();
     let stale: Vec<ComponentKey> = world
         .resource::<DetailsIndex>()
         .groups
         .iter()
         .filter(|(key, group)| {
-            !present.contains(key) || group.expanded == collapsed.is_collapsed(key)
+            rows.get(key)
+                .is_none_or(|&rows| group.state != collapsed.state(key, rows))
         })
         .map(|(key, _)| key.clone())
         .collect();
@@ -338,8 +359,9 @@ fn sync_groups(
                     false => Vec::new(),
                 };
                 despawn_group(world, &component.key);
-                let expanded = !collapsed.is_collapsed(&component.key);
-                spawn_group(world, body, component, expanded);
+                let rows = rows[&component.key];
+                let state = collapsed.state(&component.key, rows);
+                spawn_group(world, body, component, state, rows);
                 reordered = true;
                 rows_of(world, &component.key, &paths)
             }
@@ -362,10 +384,11 @@ fn update_in_place(world: &mut World, component: &ComponentDetails) -> Option<Ve
     {
         let index = world.resource::<DetailsIndex>();
         let group = index.groups.get(&component.key)?;
-        if group.ticks.is_some() != (group.expanded && component.ticks.is_some()) {
+        let expanded = group.state.is_expanded();
+        if group.ticks.is_some() != (expanded && component.ticks.is_some()) {
             return None;
         }
-        if !group.expanded {
+        if !expanded {
             return Some(Vec::new());
         }
         if group.layout.len() != component.fields.len()
@@ -426,9 +449,16 @@ fn order_groups(world: &mut World, body: Entity, components: &[ComponentDetails]
     }
 }
 
-/// Spawns the group of `component` at the end of the panel body, with its field rows if
-/// `expanded` is set.
-fn spawn_group(world: &mut World, body: Entity, component: &ComponentDetails, expanded: bool) {
+/// Spawns the group of `component` at the end of the panel body, with its field rows if `state`
+/// is expanded. `judged_rows` is the row count the row limit was checked against.
+fn spawn_group(
+    world: &mut World,
+    body: Entity,
+    component: &ComponentDetails,
+    state: CollapseState,
+    judged_rows: usize,
+) {
+    let expanded = state.is_expanded();
     let Some(group) = spawn_child_scene(
         world,
         body,
@@ -444,7 +474,8 @@ fn spawn_group(world: &mut World, body: Entity, component: &ComponentDetails, ex
         component.key.clone(),
         GroupWidget {
             entity: group,
-            expanded,
+            state,
+            judged_rows,
             layout: component.fields.iter().map(RowLayout::new).collect(),
             header,
             ticks,
@@ -526,6 +557,8 @@ fn component_group(name: String, memory: String) -> impl Scene {
             }
             ThemeBackgroundColor(tokens::SUBPANE_HEADER_BG)
             ThemeBorderColor(UNWRITTEN_BAR)
+            EntityCursor::System(SystemCursorIcon::Pointer)
+            on(toggle_on_header_click)
             InheritableThemeTextColor(tokens::LISTROW_TEXT)
             InheritableFont {
                 font: FontSourceTemplate::Families(fonts::SANS),

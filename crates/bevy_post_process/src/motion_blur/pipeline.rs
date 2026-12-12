@@ -130,7 +130,7 @@ impl SpecializedRenderPipeline for MotionBlurPipeline {
             shader_defs.push(ShaderDefVal::from("MULTISAMPLED"));
         }
 
-        #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+        #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
         {
             shader_defs.push("SIXTEEN_BYTE_ALIGNMENT".into());
         }

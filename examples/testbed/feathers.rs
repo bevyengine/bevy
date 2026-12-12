@@ -21,9 +21,9 @@ pub struct Args {
 }
 
 fn main() {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     let args: Args = Args::from_args(&[], &[]).unwrap();
 
     let mut app = App::new();
@@ -45,6 +45,11 @@ fn main() {
         (buttons::setup, buttons::scene.spawn()),
     )
     .add_systems(OnExit(Scene::Buttons), buttons::teardown)
+    .add_systems(
+        OnEnter(Scene::Checkboxes),
+        (checkboxes::setup, checkboxes::scene.spawn()),
+    )
+    .add_systems(OnExit(Scene::Checkboxes), checkboxes::teardown)
     .add_systems(
         OnEnter(Scene::Sliders),
         (sliders::setup, sliders::scene.spawn()),
@@ -73,13 +78,15 @@ fn main() {
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, States, Default)]
 enum Scene {
     #[default]
+    /// Actions and Toggles
     Buttons,
+    Checkboxes,
     /// Inputs & Value Entry
     Sliders,
 }
 
 impl Scene {
-    const ALL_ORDERED: &'static [Scene] = &[Scene::Buttons, Scene::Sliders];
+    const ALL_ORDERED: &'static [Scene] = &[Scene::Buttons, Scene::Checkboxes, Scene::Sliders];
 }
 
 impl std::str::FromStr for Scene {
@@ -287,6 +294,145 @@ mod buttons {
             }
             Node { width: {BUTTON_WIDTH} }
             AutoFocus
+        }
+    }
+}
+
+/// Regression test for [`FeathersCheckbox`]
+mod checkboxes {
+    use bevy::{
+        feathers::{
+            controls::FeathersCheckbox,
+            display::{caption, label},
+            theme::ThemeBackgroundColor,
+            tokens,
+        },
+        input_focus::{AutoFocus, InputFocusVisible},
+        prelude::*,
+        ui::{Checked, InteractionDisabled, Pressed},
+    };
+
+    use super::ForceHovered;
+
+    const LABEL_WIDTH: Val = Val::Px(100.0);
+
+    pub fn setup(mut focus_visible: ResMut<InputFocusVisible>) {
+        // Needed so that the `AutoFocus` checkbox displays its focus ring.
+        focus_visible.0 = true;
+    }
+
+    pub fn teardown(mut focus_visible: ResMut<InputFocusVisible>) {
+        focus_visible.0 = false;
+    }
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::Checkboxes})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::Checkboxes})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                @interaction_states()
+                --
+                @focus_ring()
+            ]
+        }
+    }
+
+    /// Every interaction state for both checked and unchecked checkboxes.
+    fn interaction_states() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @labeled_row("Default", bsn_list! {
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Unchecked") }
+                    }
+                    --
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Checked") }
+                    }
+                    Checked
+                })
+                --
+                @labeled_row("Hovered", bsn_list! {
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Unchecked") }
+                    }
+                    ForceHovered
+                    --
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Checked") }
+                    }
+                    Checked
+                    ForceHovered
+                })
+                --
+                @labeled_row("Pressed", bsn_list! {
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Unchecked") }
+                    }
+                    Pressed
+                    --
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Checked") }
+                    }
+                    Checked
+                    Pressed
+                })
+                --
+                @labeled_row("Disabled", bsn_list! {
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Unchecked") }
+                    }
+                    InteractionDisabled
+                    --
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Checked") }
+                    }
+                    Checked
+                    InteractionDisabled
+                })
+            ]
+        }
+    }
+
+    /// A checkbox displaying its focus ring.
+    fn focus_ring() -> impl Scene {
+        bsn! {
+            @labeled_row("Focused", bsn! {
+                @FeathersCheckbox
+                AutoFocus
+            })
+        }
+    }
+
+    /// A row with a fixed-width label and a checkbox widget.
+    fn labeled_row(name: &'static str, checkboxes: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {checkboxes}
+            ]
         }
     }
 }

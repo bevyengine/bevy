@@ -293,7 +293,7 @@ impl ErasedLoadedAsset {
     /// Cast this loaded asset as the given type. If the type does not match,
     /// the original type-erased asset is returned.
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        not(target_family = "wasm"),
         expect(
             clippy::result_large_err,
             reason = "Returning the passed in ErasedLoadedAsset"

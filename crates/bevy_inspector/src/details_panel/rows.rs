@@ -5,6 +5,7 @@ use alloc::{
     vec::Vec,
 };
 
+use bevy_camera::visibility::Visibility;
 use bevy_color::{Color, Srgba};
 use bevy_ecs::{
     change_detection::DetectChangesMut,
@@ -13,6 +14,7 @@ use bevy_ecs::{
     event::EntityEvent,
     hierarchy::{ChildOf, Children},
     observer::On,
+    query::With,
     system::{Commands, Query, ResMut},
     world::World,
 };
@@ -32,13 +34,15 @@ use bevy_feathers::{
     tokens,
 };
 use bevy_log::warn;
+use bevy_picking::{cursor::EntityCursor, events::PointerClick, pointer::PointerButton};
 use bevy_scene::{bsn, on, Scene, WorldSceneExt};
 use bevy_text::{EditableText, FontSource, FontWeight, LineBreak, TextEdit, TextLayout};
 use bevy_ui::{
     percent, px, widget::Text, AlignItems, Checked, Display, FlexDirection, Node, Overflow, UiRect,
     Val,
 };
-use bevy_ui_widgets::{Activate, ValueChange};
+use bevy_ui_widgets::{Activate, ToggleChecked, ValueChange};
+use bevy_window::SystemCursorIcon;
 
 use super::{
     edit::{
@@ -244,8 +248,10 @@ fn spawn_field_group(
                 min_width: px(0),
                 ..Default::default()
             },
+            EntityCursor::System(SystemCursorIcon::Pointer),
             ChildOf(block),
         ))
+        .observe(toggle_on_header_click)
         .id();
     let toggle = spawn_child_scene(
         world,
@@ -279,11 +285,33 @@ fn spawn_field_group(
     Some((block, body))
 }
 
-/// Observer that shows or hides the fields of a struct block when its toggle changes.
+/// Observer that flips the disclosure toggle inside a header when the rest of the header is
+/// clicked.
+pub(super) fn toggle_on_header_click(
+    mut click: On<PointerClick>,
+    children: Query<&Children>,
+    toggles: Query<(), With<FeathersDisclosureToggle>>,
+    mut commands: Commands,
+) {
+    if click.button != PointerButton::Primary {
+        return;
+    }
+    let Some(toggle) = children
+        .iter_descendants(click.entity)
+        .find(|entity| toggles.contains(*entity))
+    else {
+        return;
+    };
+    click.propagate(false);
+    commands.trigger(ToggleChecked { entity: toggle });
+}
+
+/// Observer that shows or hides the fields of a struct block when its toggle changes, leaving
+/// hidden fields out of layout and tab navigation.
 pub(crate) fn inspector_field_group_toggled(
     change: On<ValueChange<bool>>,
     toggles: Query<&InspectorFieldGroupToggle>,
-    mut nodes: Query<&mut Node>,
+    mut nodes: Query<(&mut Node, &mut Visibility)>,
     mut commands: Commands,
 ) {
     let Ok(toggle) = toggles.get(change.source) else {
@@ -294,11 +322,16 @@ pub(crate) fn inspector_field_group_toggled(
     } else {
         commands.entity(change.source).remove::<Checked>();
     }
-    if let Ok(mut node) = nodes.get_mut(toggle.0) {
+    if let Ok((mut node, mut visibility)) = nodes.get_mut(toggle.0) {
         node.display = if change.value {
             Display::Flex
         } else {
             Display::None
+        };
+        *visibility = if change.value {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
         };
     }
 }
@@ -485,10 +518,17 @@ fn spawn_segmented(
                 InspectorUi
                 @FeathersButton {
                     @caption: bsn! {
-                        @caption(label)
-                        TextLayout {
-                            linebreak: LineBreak::NoWrap,
+                        Node {
+                            min_width: px(0),
+                            overflow: Overflow::clip_x(),
                         }
+                        ThemedText
+                        Children [
+                            @caption(label)
+                            TextLayout {
+                                linebreak: LineBreak::NoWrap,
+                            }
+                        ]
                     },
                     @variant: {variant},
                     @corners: {corners},
@@ -499,7 +539,6 @@ fn spawn_segmented(
                     flex_basis: px(0),
                     min_width: px(0),
                     padding: UiRect::horizontal(px(4)),
-                    overflow: Overflow::clip_x(),
                 }
                 on(inspector_field_segment_activated)
             },

@@ -41,6 +41,7 @@ use bevy_feathers::{
     tokens, FeathersPlugins,
 };
 use bevy_input::{keyboard::KeyCode, ButtonInput, InputSystems};
+use bevy_input_focus::tab_navigation::TabGroup;
 use bevy_log::warn;
 use bevy_picking::{cursor::EntityCursor, Pickable};
 use bevy_scene::prelude::*;
@@ -56,7 +57,7 @@ use bevy_ui_widgets::{
 use bevy_window::SystemCursorIcon;
 
 use crate::{
-    details_panel::{details_body, DetailsCollapsed},
+    details_panel::{details_body, CollapseState, DetailsCollapsed},
     entity_tree::{entity_tree_body, InspectorUi},
     resource_list::resource_list_body,
     time_controls::{time_control_keys, time_controls, TimeControlKeys},
@@ -117,7 +118,7 @@ impl Plugin for InspectorOverlayPlugin {
             );
         app.world_mut()
             .resource_mut::<DetailsCollapsed>()
-            .by_default = true;
+            .by_default = CollapseState::Collapsed;
     }
 }
 
@@ -281,6 +282,9 @@ impl InspectorPanels {
     pub const RESOURCES: &'static str = "inspector.resources";
     /// The key of the details panel.
     pub const DETAILS: &'static str = "inspector.details";
+    /// The key of the observer list panel, which
+    /// [`InspectorObserversPlugin`](crate::observer_list::InspectorObserversPlugin) registers.
+    pub const OBSERVERS: &'static str = "inspector.observers";
     /// The key of the group in the middle that shows the app. It is not a panel, so it cannot be
     /// registered or closed.
     pub const APP: &'static str = "inspector.app";
@@ -739,6 +743,7 @@ fn overlay_scene() -> impl Scene {
         InspectorOverlay
         InspectorUi
         Name::new("Inspector")
+        TabGroup
         GlobalZIndex(OVERLAY_Z)
         Node {
             position_type: PositionType::Absolute,
@@ -2305,5 +2310,27 @@ mod tests {
         assert_eq!(single::<With<InspectorTreeView>>(&mut app), tree_view);
         let (tabs, _) = group_tabs(&mut app, DETAILS);
         assert_eq!(tabs, [DETAILS, "app.stats"]);
+    }
+
+    #[test]
+    fn the_observers_tab_follows_the_resources_and_lists_when_activated() {
+        use crate::observer_list::{InspectorObserverRow, InspectorObserversPlugin};
+        use bevy_ecs::observer::Observer;
+
+        let mut app = test_app();
+        app.add_plugins(InspectorObserversPlugin);
+        let observer = Observer::with_dynamic_runner(|_, _, _, _, _| {});
+        let observer = app.world_mut().spawn(observer).id();
+        press(&mut app);
+        let (tabs, active) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES, RESOURCES, InspectorPanels::OBSERVERS]);
+        assert_eq!(active.as_deref(), Some(ENTITIES));
+        assert_eq!(title(&mut app, InspectorPanels::OBSERVERS), "Observers");
+
+        activate(&mut app, InspectorPanels::OBSERVERS);
+        assert!(!shows(&mut app, ENTITIES));
+        let row = single::<With<InspectorObserverRow>>(&mut app);
+        let shown = app.world().get::<InspectorObserverRow>(row).unwrap();
+        assert_eq!(shown.observer, observer);
     }
 }

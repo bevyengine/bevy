@@ -16,7 +16,7 @@ use bevy_ecs::world::unsafe_world_cell::UnsafeWorldCell;
 use bevy_ecs::world::DeferredWorld;
 #[cfg(feature = "trace")]
 use bevy_log::info_span;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 use bevy_tasks::ComputeTaskPool;
 use core::marker::PhantomData;
 use wgpu::CommandBuffer;
@@ -77,12 +77,12 @@ impl PendingCommandBuffers {
 
         let commands = self.0.commands.drain(..);
 
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(target_family = "wasm")]
         {
             finish_sequential(commands)
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_family = "wasm"))]
         {
             finish_parallel(commands)
         }
@@ -101,7 +101,7 @@ impl PendingCommandBuffers {
 ///
 /// Used on wasm, where wgpu command encoders and buffers are `!Send` and so
 /// cannot be finished across task pool threads.
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 fn finish_sequential(
     commands: impl Iterator<Item = PendingCommandBuffer>,
 ) -> impl Iterator<Item = CommandBuffer> {
@@ -113,7 +113,7 @@ fn finish_sequential(
 
 /// Finishes pending command encoders in parallel on the [`ComputeTaskPool`],
 /// then reassembles the command buffers in their original order.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 fn finish_parallel(
     commands: impl Iterator<Item = PendingCommandBuffer>,
 ) -> impl Iterator<Item = CommandBuffer> {
