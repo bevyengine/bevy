@@ -53,7 +53,6 @@ mod button;
 mod checkbox;
 mod context_menu;
 mod dialog;
-#[expect(missing_docs, reason = "diff docs are not written yet")]
 pub mod diff;
 mod dock;
 mod drag_proxy;

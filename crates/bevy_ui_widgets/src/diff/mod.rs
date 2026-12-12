@@ -24,6 +24,7 @@ use bevy_ecs::{
         OrderedRelationshipSourceCollection, Relationship, RelationshipSourceCollection,
         RelationshipTarget,
     },
+    system::{SystemId, SystemState},
     world::{CommandQueue, DeferredWorld},
 };
 use bevy_log::warn_once;
@@ -108,6 +109,76 @@ where
 #[derive(Component, Debug, Clone, PartialEq, Eq, Deref, DerefMut)]
 pub struct DiffData<T>(pub T);
 
+/// `DiffFeed<T>` stores the last published snapshot for a diff pipeline, an
+/// edit script from the previous revision, and a monotonic revision counter.
+///
+/// Lives on a headless feed entity — either the lazy-spawned `(DiffFeed<T>, DefaultDiffFeed)`
+/// entity for [`run_diff`], a `(DiffFeed<T>, P)` entity for [`run_diff_as`], or any dynamically
+/// spawned entity passed to [`run_diff_feed`].
+#[derive(Component, Debug)]
+pub struct DiffFeed<T> {
+    items: Vec<T>,
+    ops: Vec<DiffOp>,
+    revision: u64,
+}
+
+impl<T> Default for DiffFeed<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            ops: Vec::new(),
+            revision: 0,
+        }
+    }
+}
+
+impl<T> DiffFeed<T> {
+    /// Returns the latest published item slice.
+    pub fn items(&self) -> &[T] {
+        &self.items
+    }
+
+    /// Returns the edit script from `revision - 1` to `revision`.
+    pub fn last_ops(&self) -> &[DiffOp] {
+        &self.ops
+    }
+
+    /// Returns the monotonic revision number incremented whenever `items` changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+/// Marker on a lazy-spawned default [`DiffFeed<T>`] entity used by [`run_diff`].
+#[derive(Component, Default, Debug, Clone, Copy)]
+pub struct DefaultDiffFeed;
+
+/// Optional relationship on a [`DiffSlot`] entity subscribing it to a specific [`DiffFeed<T>`]
+/// entity. When absent, [`apply_diff`] subscribes to the default `(DiffFeed<T>, DefaultDiffFeed)`
+/// entity (or `(DiffFeed<T>, P)` for [`apply_diff_from`]).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+#[relationship(relationship_target = DiffSubscribers)]
+pub struct DiffSource(pub Entity);
+
+/// Relationship target on a [`DiffFeed<T>`] entity listing all [`DiffSlot`] entities subscribed
+/// to it via [`DiffSource`].
+#[derive(Component, Debug, Default)]
+#[relationship_target(relationship = DiffSource)]
+pub struct DiffSubscribers(Vec<Entity>);
+
+/// Lifecycle helper that owns a registered one-shot [`SystemId`] and automatically unregisters
+/// it when this component is removed, replaced, or its entity is despawned.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+#[component(on_discard = unregister_diff_pipeline)]
+pub struct DiffPipeline(pub SystemId);
+
+fn unregister_diff_pipeline(mut world: DeferredWorld, context: HookContext) {
+    if let Some(pipeline) = world.get::<DiffPipeline>(context.entity) {
+        let id = pipeline.0;
+        world.commands().unregister_system(id);
+    }
+}
+
 /// `DiffSlot<R>` is an anchor component for an entity in a relationship with a parent entity.
 /// Managed rows are spliced immediately after the anchor, so static headers and footers are kept
 /// in place. When `DiffSlot<R>` gets discarded, all managed rows are despawned.
@@ -116,6 +187,8 @@ pub struct DiffData<T>(pub T);
 pub struct DiffSlot<R: Relationship = ChildOf> {
     initialized: bool,
     rows: Vec<Entity>,
+    // Feed and revision used for current state — can differ from DiffSource when switching feeds
+    feed_cursor: Option<(Entity, u64)>,
     _rel: PhantomData<fn() -> R>,
 }
 
@@ -124,6 +197,7 @@ impl<R: Relationship> Default for DiffSlot<R> {
         Self {
             initialized: false,
             rows: Vec::new(),
+            feed_cursor: None,
             _rel: PhantomData,
         }
     }
@@ -151,6 +225,13 @@ impl<R: Relationship> DiffSlot<R> {
     pub fn clear(&mut self) {
         self.initialized = false;
         self.rows.clear();
+        self.feed_cursor = None;
+    }
+
+    /// Marks this slot for a full respawn from its subscribed [`DiffFeed`] on the next apply.
+    pub fn reset(&mut self) {
+        self.initialized = false;
+        self.feed_cursor = None;
     }
 }
 
@@ -194,51 +275,72 @@ pub enum DiffOp {
     },
 }
 
-/// `DiffOutput` is the result of a `run_diff` call. It bundles the latest snapshot with
-/// a computed `DiffPlan` to be piped into an `apply_diff*` system or inspected.
-pub struct DiffOutput<T> {
-    /// `items` holds the current data item list for this frame.
-    pub items: Vec<T>,
-    /// `plan` contains the edit script generated from the previous and current data item list.
-    pub plan: DiffPlan,
-}
-
-/// `DiffPlan` is an edit script resulting from a call to [`calculate_diff`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum DiffPlan {
-    /// `Unchanged` indicates the data item list hasn't changed since the last diff.
-    #[default]
-    Unchanged,
-    /// `Edit` contains an edit script to be applied to the entity rows.
-    Edit(Vec<DiffOp>),
-    /// `Reset` indicates the entire data list has been replaced and the handler should despawn
-    /// and recreate the entire entity list.
-    Reset,
-}
-
-/// `run_diff` is a stateful pipeable system that computes `DiffOutput<T>` via `calculate_diff`.
-pub fn run_diff<T>(In(new_items): In<Vec<T>>, mut prev: Local<Vec<T>>) -> DiffOutput<T>
-where
-    T: DiffItem,
-{
-    let ops = calculate_diff(&prev, &new_items);
-    let plan = if ops.is_empty() {
-        DiffPlan::Unchanged
-    } else {
-        prev.clone_from(&new_items);
-        DiffPlan::Edit(ops)
-    };
-    DiffOutput {
-        items: new_items,
-        plan,
+fn publish_into_feed<T: DiffItem>(feed: &mut Mut<DiffFeed<T>>, new_items: Vec<T>) {
+    let ops = calculate_diff(&feed.items, &new_items);
+    if !ops.is_empty() {
+        feed.items = new_items;
+        feed.ops = ops;
+        feed.revision += 1;
     }
 }
 
-/// `apply_diff` applies a `DiffOutput<T>` to the world, reconciling a DiffSlot<ChildOf> marked with
-/// marker component `M`. To apply diffs with a custom handler, use [`apply_diff_with`].
-pub fn apply_diff<M, T, S, F>(
-    template: F,
-) -> impl System<In = In<DiffOutput<T>>, Out = ()>
+/// `run_diff` is a pipeable system that diffs incoming `Vec<T>` snapshots and publishes them to
+/// the lazy-spawned `(DiffFeed<T>, DefaultDiffFeed)` entity.
+pub fn run_diff<T>() -> impl System<In = In<Vec<T>>, Out = ()>
+where
+    T: DiffItem,
+{
+    run_diff_as::<T, DefaultDiffFeed>()
+}
+
+/// `run_diff_as` is a pipeable system that diffs incoming `Vec<T>` snapshots and publishes them
+/// to the lazily-spawned `(DiffFeed<T>, P)` entity for static `(T, P)` feeds.
+pub fn run_diff_as<T, P>() -> impl System<In = In<Vec<T>>, Out = ()>
+where
+    T: DiffItem,
+    P: Component + Default,
+{
+    IntoSystem::into_system(
+        move |In(new_items): In<Vec<T>>,
+              mut feeds: Query<&mut DiffFeed<T>, With<P>>,
+              mut commands: Commands| {
+            if let Some(mut feed) = feeds.iter_mut().next() {
+                publish_into_feed(&mut feed, new_items);
+            } else {
+                let ops = calculate_diff(&[], &new_items);
+                let revision = u64::from(!ops.is_empty());
+                commands.spawn((
+                    DiffFeed {
+                        items: new_items,
+                        ops,
+                        revision,
+                    },
+                    P::default(),
+                ));
+            }
+        },
+    )
+}
+
+/// `run_diff_feed` is a pipeable system that diffs incoming `Vec<T>` snapshots and publishes them
+/// to a specific `feed` entity carrying [`DiffFeed<T>`].
+pub fn run_diff_feed<T>(feed_entity: Entity) -> impl System<In = In<Vec<T>>, Out = ()>
+where
+    T: DiffItem,
+{
+    IntoSystem::into_system(
+        move |In(new_items): In<Vec<T>>, mut feeds: Query<&mut DiffFeed<T>>| {
+            if let Ok(mut feed) = feeds.get_mut(feed_entity) {
+                publish_into_feed(&mut feed, new_items);
+            }
+        },
+    )
+}
+
+/// `apply_diff` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<ChildOf>`] entities marked with
+/// `M` using a scene template. Slots with a [`DiffSource`] read that feed; otherwise they read
+/// `(DiffFeed<T>, DefaultDiffFeed)`.
+pub fn apply_diff<M, T, S, F>(template: F) -> impl System<In = (), Out = ()>
 where
     M: Component,
     T: DiffItem,
@@ -248,11 +350,9 @@ where
     apply_diff_related::<M, ChildOf, T, S, F>(template)
 }
 
-// `apply_diff_related` applies a `DiffOutput<T>` to the world, reconciling a DiffSlot<R> marked with
-// marker component `M`. To apply diffs with a custom handler, use [`apply_diff_related_with`].
-pub fn apply_diff_related<M, R, T, S, F>(
-    template: F,
-) -> impl System<In = In<DiffOutput<T>>, Out = ()>
+/// `apply_diff_related` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<R>`] entities marked
+/// with `M` using a scene template.
+pub fn apply_diff_related<M, R, T, S, F>(template: F) -> impl System<In = (), Out = ()>
 where
     M: Component,
     R: Relationship,
@@ -261,30 +361,26 @@ where
     S: Scene,
     F: FnMut(&T) -> S + Send + Sync + 'static,
 {
-    apply_diff_related_with::<M, R, T, _>(SceneHandler {
+    apply_diff_related_from_with::<M, DefaultDiffFeed, R, T, _>(SceneHandler {
         template,
         _scene: PhantomData,
     })
 }
 
-/// `apply_diff_with` applies a `DiffOutput<T>` to the world, reconciling a DiffSlot<ChildOf> marked with
-/// marker component `M` and using `DiffHandler` `H`.
-pub fn apply_diff_with<M, T, H>(
-    handler: H,
-) -> impl System<In = In<DiffOutput<T>>, Out = ()>
+/// `apply_diff_with` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<ChildOf>`] entities marked
+/// with `M` using [`DiffHandler`] `H`.
+pub fn apply_diff_with<M, T, H>(handler: H) -> impl System<In = (), Out = ()>
 where
     M: Component,
     T: DiffItem,
     H: DiffHandler<T>,
 {
-    apply_diff_related_with::<M, ChildOf, T, H>(handler)
+    apply_diff_related_from_with::<M, DefaultDiffFeed, ChildOf, T, H>(handler)
 }
 
-// `apply_diff_related_with` applies a `DiffOutput<T>` to the world, reconciling a DiffSlot<R> marked with
-// marker component `M` and using `DiffHandler` `H`.
-pub fn apply_diff_related_with<M, R, T, H>(
-    mut handler: H,
-) -> impl System<In = In<DiffOutput<T>>, Out = ()>
+/// `apply_diff_related_with` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<R>`] entities
+/// marked with `M` using [`DiffHandler`] `H`.
+pub fn apply_diff_related_with<M, R, T, H>(handler: H) -> impl System<In = (), Out = ()>
 where
     M: Component,
     R: Relationship,
@@ -292,164 +388,294 @@ where
     T: DiffItem,
     H: DiffHandler<T>,
 {
-    let mut slot_query: Option<QueryState<(Entity, Option<&R>), With<M>>> = None;
+    apply_diff_related_from_with::<M, DefaultDiffFeed, R, T, H>(handler)
+}
 
-    IntoSystem::into_system(move |In(diff): In<DiffOutput<T>>, world: &mut World| {
-        let query = slot_query.get_or_insert_with(|| world.query_filtered());
-        let anchors: Vec<(Entity, Option<Entity>)> = query
-            .iter(world)
-            .map(|(anchor, rel)| (anchor, rel.map(Relationship::get)))
-            .collect();
+/// `apply_diff_from` watches `(DiffFeed<T>, P)` (or [`DiffSource`]) and reconciles
+/// [`DiffSlot<ChildOf>`] entities marked with `M` using a scene template.
+pub fn apply_diff_from<M, P, T, S, F>(template: F) -> impl System<In = (), Out = ()>
+where
+    M: Component,
+    P: Component,
+    T: DiffItem,
+    S: Scene,
+    F: FnMut(&T) -> S + Send + Sync + 'static,
+{
+    apply_diff_related_from_with::<M, P, ChildOf, T, _>(SceneHandler {
+        template,
+        _scene: PhantomData,
+    })
+}
 
-        for (anchor, target_opt) in anchors {
-            let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) else {
-                continue;
+/// `apply_diff_from_with` watches `(DiffFeed<T>, P)` (or [`DiffSource`]) and reconciles
+/// [`DiffSlot<ChildOf>`] entities marked with `M` using [`DiffHandler`] `H`.
+pub fn apply_diff_from_with<M, P, T, H>(handler: H) -> impl System<In = (), Out = ()>
+where
+    M: Component,
+    P: Component,
+    T: DiffItem,
+    H: DiffHandler<T>,
+{
+    apply_diff_related_from_with::<M, P, ChildOf, T, H>(handler)
+}
+
+/// `apply_diff_related_from_with` watches `(DiffFeed<T>, P)` (or [`DiffSource`]) and reconciles
+/// [`DiffSlot<R>`] entities marked with `M` using [`DiffHandler`] `H`.
+pub fn apply_diff_related_from_with<M, P, R, T, H>(
+    mut handler: H,
+) -> impl System<In = (), Out = ()>
+where
+    M: Component,
+    P: Component,
+    R: Relationship,
+    <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
+    T: DiffItem,
+    H: DiffHandler<T>,
+{
+    IntoSystem::into_system(
+        move |world: &mut World,
+              state: &mut SystemState<(
+            Query<Entity, Changed<DiffFeed<T>>>,
+            Query<Entity, (With<DiffFeed<T>>, With<P>)>,
+            Query<
+                (Entity, Option<&R>, Option<&DiffSource>),
+                (
+                    With<M>,
+                    With<DiffSlot<R>>,
+                    Or<(Changed<DiffSlot<R>>, Changed<DiffSource>, Changed<R>)>,
+                ),
+            >,
+            Query<(Entity, Option<&R>, Option<&DiffSource>), (With<M>, With<DiffSlot<R>>)>,
+        )>| {
+            let Ok((changed_feeds_q, default_feed_q, dirty_slots_q, all_slots_q)) =
+                state.get(world)
+            else {
+                return;
             };
-            let mut initialized = slot_comp.initialized;
-            let mut rows = core::mem::take(&mut slot_comp.rows);
 
-            let Some(target) = target_opt else {
-                if initialized {
-                    initialized = false;
-                    let mut queue = CommandQueue::default();
-                    {
-                        let mut commands = Commands::new(&mut queue, world);
-                        for e in rows.drain(..) {
-                            handler.remove(e, world, &mut commands);
+            let has_changed_feeds = !changed_feeds_q.is_empty();
+            if !has_changed_feeds && dirty_slots_q.is_empty() {
+                return;
+            }
+
+            let default_feed = default_feed_q.iter().next();
+            let anchors: Vec<(Entity, Option<Entity>, Option<Entity>)> = if has_changed_feeds {
+                all_slots_q
+                    .iter()
+                    .map(|(anchor, rel, src)| {
+                        (anchor, rel.map(Relationship::get), src.map(|s| s.0))
+                    })
+                    .collect()
+            } else {
+                dirty_slots_q
+                    .iter()
+                    .map(|(anchor, rel, src)| {
+                        (anchor, rel.map(Relationship::get), src.map(|s| s.0))
+                    })
+                    .collect()
+            };
+
+            for (anchor, target_opt, source_opt) in anchors {
+                let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) else {
+                    continue;
+                };
+                let mut initialized = slot_comp.initialized;
+                let mut rows = core::mem::take(&mut slot_comp.rows);
+                let feed_cursor = slot_comp.feed_cursor;
+
+                let Some(target) = target_opt else {
+                    if initialized {
+                        initialized = false;
+                        let mut queue = CommandQueue::default();
+                        {
+                            let mut commands = Commands::new(&mut queue, world);
+                            for e in rows.drain(..) {
+                                handler.remove(e, world, &mut commands);
+                            }
                         }
+                        if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
+                            slot_comp.initialized = initialized;
+                            slot_comp.rows = rows;
+                            slot_comp.feed_cursor = None;
+                        }
+                        queue.apply(world);
+                    } else {
+                        if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
+                            slot_comp.rows = rows;
+                        }
+                        warn_once!(
+                            "DiffSlot entity {anchor} has no relationship target; \
+                             relate DiffSlot to the target container."
+                        );
                     }
+                    continue;
+                };
+
+                let Some(feed_entity) = source_opt.or(default_feed) else {
                     if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-                        slot_comp.initialized = initialized;
                         slot_comp.rows = rows;
                     }
-                    queue.apply(world);
-                } else {
+                    continue;
+                };
+
+                let Some(feed_revision) =
+                    world.get::<DiffFeed<T>>(feed_entity).map(|f| f.revision)
+                else {
                     if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
                         slot_comp.rows = rows;
                     }
                     warn_once!(
-                        "DiffSlot entity {anchor} has no relationship target; \
-                         relate DiffSlot to the target container."
+                        "DiffSource entity {feed_entity} on DiffSlot {anchor} does not have a matching DiffFeed."
                     );
-                }
-                continue;
-            };
+                    continue;
+                };
 
-            let reparented = rows
-                .first()
-                .and_then(|&e| world.get::<R>(e))
-                .is_some_and(|r| r.get() != target);
+                let reparented = rows
+                    .first()
+                    .and_then(|&e| world.get::<R>(e))
+                    .is_some_and(|r| r.get() != target);
 
-            let is_reset = !initialized || reparented || matches!(diff.plan, DiffPlan::Reset);
-            if !is_reset && !matches!(diff.plan, DiffPlan::Edit(_)) {
-                if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-                    slot_comp.rows = rows;
-                }
-                continue;
-            }
-
-            let mut queue = CommandQueue::default();
-            let mut in_place_updates: Vec<(Entity, T)> = Vec::new();
-            {
-                let mut commands = Commands::new(&mut queue, world);
-                if is_reset {
-                    initialized = true;
-                    for e in rows.drain(..) {
-                        handler.remove(e, world, &mut commands);
+                if initialized && !reparented && feed_cursor == Some((feed_entity, feed_revision)) {
+                    if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
+                        slot_comp.rows = rows;
                     }
-                    for item in &diff.items {
-                        let e = handler.insert(item, world, &mut commands);
-                        commands
-                            .entity(e)
-                            .insert((R::from(target), DiffData(item.clone())));
-                        rows.push(e);
-                    }
-                    splice_after_anchor::<R>(&mut commands, target, anchor, &rows);
-                } else if let DiffPlan::Edit(ref ops) = diff.plan {
-                    let mut old: Vec<Option<Entity>> = rows.drain(..).map(Some).collect();
-                    let mut next: Vec<Option<Entity>> = vec![None; diff.items.len()];
-                    let mut order_changed = false;
-                    for &op in ops {
-                        match op {
-                            DiffOp::Remove { old_index } => {
-                                if let Some(e) = old[old_index].take() {
-                                    handler.remove(e, world, &mut commands);
+                    continue;
+                }
+
+                let use_feed_ops = initialized
+                    && !reparented
+                    && feed_cursor.is_some_and(|(e, r)| {
+                        e == feed_entity && r.checked_add(1) == Some(feed_revision)
+                    });
+
+                let fallback_ops: Option<Vec<DiffOp>> =
+                    if !use_feed_ops && initialized && !reparented && !rows.is_empty() {
+                        let old_items: Vec<T> = rows
+                            .iter()
+                            .filter_map(|e| world.get::<DiffData<T>>(e).map(|d| d.0.clone()))
+                            .collect();
+                        if old_items.len() == rows.len() {
+                            let feed_items = &world.get::<DiffFeed<T>>(feed_entity).unwrap().items;
+                            Some(calculate_diff(&old_items, feed_items))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                let mut queue = CommandQueue::default();
+                let mut in_place_updates: Vec<(Entity, T)> = Vec::new();
+                {
+                    let feed = world.get::<DiffFeed<T>>(feed_entity).unwrap();
+                    let ops_opt: Option<&[DiffOp]> = if use_feed_ops {
+                        Some(&feed.ops)
+                    } else {
+                        fallback_ops.as_deref()
+                    };
+
+                    let mut commands = Commands::new(&mut queue, world);
+                    if let Some(ops) = ops_opt {
+                        let mut old: Vec<Option<Entity>> = rows.drain(..).map(Some).collect();
+                        let mut next: Vec<Option<Entity>> = vec![None; feed.items.len()];
+                        let mut order_changed = false;
+                        for &op in ops {
+                            match op {
+                                DiffOp::Remove { old_index } => {
+                                    if let Some(e) = old[old_index].take() {
+                                        handler.remove(e, world, &mut commands);
+                                    }
                                 }
-                            }
-                            DiffOp::Move {
-                                old_index,
-                                new_index,
-                            } => {
-                                if let Some(e) = old[old_index].take() {
-                                    handler.moved(e, old_index, new_index, world, &mut commands);
+                                DiffOp::Move {
+                                    old_index,
+                                    new_index,
+                                } => {
+                                    if let Some(e) = old[old_index].take() {
+                                        handler.moved(e, old_index, new_index, world, &mut commands);
+                                        next[new_index] = Some(e);
+                                    }
+                                    order_changed = true;
+                                }
+                                DiffOp::Insert { new_index } => {
+                                    let item = &feed.items[new_index];
+                                    let e = handler.insert(item, world, &mut commands);
+                                    commands
+                                        .entity(e)
+                                        .insert((R::from(target), DiffData(item.clone())));
                                     next[new_index] = Some(e);
+                                    order_changed = true;
                                 }
-                                order_changed = true;
-                            }
-                            DiffOp::Insert { new_index } => {
-                                let item = &diff.items[new_index];
-                                let e = handler.insert(item, world, &mut commands);
-                                commands
-                                    .entity(e)
-                                    .insert((R::from(target), DiffData(item.clone())));
-                                next[new_index] = Some(e);
-                                order_changed = true;
-                            }
-                            DiffOp::Update { .. } => {}
-                        }
-                    }
-
-                    // Place LIS survivors in order
-                    let mut unmoved = old.into_iter().flatten();
-                    for entry in &mut next {
-                        if entry.is_none() {
-                            *entry = unmoved.next();
-                        }
-                    }
-
-                    rows = next.into_iter().flatten().collect();
-
-                    for &op in ops {
-                        if let DiffOp::Update { new_index } = op {
-                            let entity = rows[new_index];
-                            let new_item = &diff.items[new_index];
-                            let replacement = if let Some(data) = world.get::<DiffData<T>>(entity) {
-                                handler.update(entity, &data.0, new_item, world, &mut commands)
-                            } else {
-                                None
-                            };
-                            if let Some(new_entity) = replacement {
-                                commands
-                                    .entity(new_entity)
-                                    .insert((R::from(target), DiffData(new_item.clone())));
-                                rows[new_index] = new_entity;
-                                order_changed = true;
-                            } else {
-                                in_place_updates.push((entity, new_item.clone()));
+                                DiffOp::Update { .. } => {}
                             }
                         }
-                    }
 
-                    if order_changed {
+                        // Place LIS survivors in order
+                        let mut unmoved = old.into_iter().flatten();
+                        for entry in &mut next {
+                            if entry.is_none() {
+                                *entry = unmoved.next();
+                            }
+                        }
+
+                        rows = next.into_iter().flatten().collect();
+
+                        for &op in ops {
+                            if let DiffOp::Update { new_index } = op {
+                                let entity = rows[new_index];
+                                let new_item = &feed.items[new_index];
+                                let replacement =
+                                    if let Some(data) = world.get::<DiffData<T>>(entity) {
+                                        handler.update(entity, &data.0, new_item, world, &mut commands)
+                                    } else {
+                                        None
+                                    };
+                                if let Some(new_entity) = replacement {
+                                    commands
+                                        .entity(new_entity)
+                                        .insert((R::from(target), DiffData(new_item.clone())));
+                                    rows[new_index] = new_entity;
+                                    order_changed = true;
+                                } else {
+                                    in_place_updates.push((entity, new_item.clone()));
+                                }
+                            }
+                        }
+
+                        if order_changed {
+                            splice_after_anchor::<R>(&mut commands, target, anchor, &rows);
+                        }
+                    } else {
+                        initialized = true;
+                        for e in rows.drain(..) {
+                            handler.remove(e, world, &mut commands);
+                        }
+                        for item in &feed.items {
+                            let e = handler.insert(item, world, &mut commands);
+                            commands
+                                .entity(e)
+                                .insert((R::from(target), DiffData(item.clone())));
+                            rows.push(e);
+                        }
                         splice_after_anchor::<R>(&mut commands, target, anchor, &rows);
                     }
                 }
-            }
 
-            if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-                slot_comp.initialized = initialized;
-                slot_comp.rows = rows;
-            }
-            for (entity, new_item) in in_place_updates {
-                if let Some(mut data) = world.get_mut::<DiffData<T>>(entity) {
-                    data.0 = new_item;
-                } else if let Ok(mut ent) = world.get_entity_mut(entity) {
-                    ent.insert(DiffData(new_item));
+                if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
+                    slot_comp.initialized = initialized;
+                    slot_comp.rows = rows;
+                    slot_comp.feed_cursor = Some((feed_entity, feed_revision));
                 }
+                for (entity, new_item) in in_place_updates {
+                    if let Some(mut data) = world.get_mut::<DiffData<T>>(entity) {
+                        data.0 = new_item;
+                    } else if let Ok(mut ent) = world.get_entity_mut(entity) {
+                        ent.insert(DiffData(new_item));
+                    }
+                }
+                queue.apply(world);
             }
-            queue.apply(world);
-        }
-    })
+        },
+    )
 }
 
 fn splice_after_anchor<R>(commands: &mut Commands, target: Entity, anchor: Entity, rows: &[Entity])
@@ -523,8 +749,9 @@ where
 mod tests {
     use super::*;
     use alloc::{format, string::String};
-    use bevy_app::{App, TaskPoolPlugin, Update};
+    use bevy_app::{App, PostUpdate, TaskPoolPlugin, Update};
     use bevy_asset::AssetPlugin;
+    use bevy_ecs::system::RunSystemOnce;
     use bevy_platform::collections::HashMap;
     use bevy_scene::ScenePlugin;
 
@@ -569,6 +796,9 @@ mod tests {
     #[require(DiffSlot)]
     struct SlotB;
 
+    #[derive(Component, Default)]
+    struct FeedB;
+
     #[derive(Component, Debug, PartialEq, Eq)]
     struct Tag(&'static str);
 
@@ -590,12 +820,16 @@ mod tests {
             .add_systems(
                 Update,
                 (
-                    (|items: Res<ItemsA>| items.0.clone())
-                        .pipe(run_diff)
-                        .pipe(apply_diff::<SlotA, _, _, _>(item_scene)),
-                    (|items: Res<ItemsB>| items.0.clone())
-                        .pipe(run_diff)
-                        .pipe(apply_diff::<SlotB, _, _, _>(item_scene)),
+                    (
+                        (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<Item>()),
+                        apply_diff::<SlotA, Item, _, _>(item_scene),
+                    )
+                        .chain(),
+                    (
+                        (|items: Res<ItemsB>| items.0.clone()).pipe(run_diff_as::<Item, FeedB>()),
+                        apply_diff_from::<SlotB, FeedB, Item, _, _>(item_scene),
+                    )
+                        .chain(),
                 ),
             );
         app
@@ -841,11 +1075,11 @@ mod tests {
             .init_resource::<ItemsA>()
             .add_systems(
                 Update,
-                (|items: Res<ItemsA>| items.0.clone())
-                    .pipe(run_diff)
-                    .pipe(apply_diff_related::<CustomSlot, MemberOf, _, _, _>(
-                        item_scene,
-                    )),
+                (
+                    (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<Item>()),
+                    apply_diff_related::<CustomSlot, MemberOf, Item, _, _>(item_scene),
+                )
+                    .chain(),
             );
 
         let group = app.world_mut().spawn_empty().id();
@@ -951,9 +1185,11 @@ mod tests {
             .init_resource::<Cards>()
             .add_systems(
                 Update,
-                from_resource(|c: &Cards| c.0.clone())
-                    .pipe(run_diff)
-                    .pipe(apply_diff_with::<CardSlot, _, _>(CardHandler)),
+                (
+                    from_resource(|c: &Cards| c.0.clone()).pipe(run_diff::<Card>()),
+                    apply_diff_with::<CardSlot, Card, _>(CardHandler),
+                )
+                    .chain(),
             );
 
         let container = app.world_mut().spawn_empty().id();
@@ -994,5 +1230,175 @@ mod tests {
             app.world().get::<Children>(container).unwrap().iter().collect::<Vec<_>>(),
             vec![slot, next_rows[0], next_rows[1], next_rows[2]]
         );
+    }
+
+    #[test]
+    fn decoupled_post_update_and_one_shot_coalescing() {
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
+            .init_resource::<ItemsA>()
+            .add_systems(PostUpdate, apply_diff::<SlotA, Item, _, _>(item_scene));
+
+        let container = app.world_mut().spawn_empty().id();
+        let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
+
+        // First one-shot diff
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a"), Item::new(2, "b")];
+        app.world_mut()
+            .run_system_once(
+                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+            )
+            .unwrap();
+        app.update();
+        assert_eq!(describe_children(app.world(), container), vec!["slot", "1:a", "2:b"]);
+        let row2 = app.world().get::<DiffSlot>(slot).unwrap().rows()[1];
+
+        // Two consecutive one-shot diffs before apply_diff runs in PostUpdate:
+        // revision jumps by 2, fallback diffs against DiffData and preserves surviving row2.
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(3, "c")];
+        app.world_mut()
+            .run_system_once(
+                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+            )
+            .unwrap();
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(2, "B"), Item::new(4, "d")];
+        app.world_mut()
+            .run_system_once(
+                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+            )
+            .unwrap();
+        app.update();
+
+        assert_eq!(describe_children(app.world(), container), vec!["slot", "2:B", "4:d"]);
+        assert_eq!(app.world().get::<DiffSlot>(slot).unwrap().rows()[0], row2);
+
+        // Explicit reset respawns rows cleanly on the same frame without re-running run_diff
+        app.world_mut().get_mut::<DiffSlot>(slot).unwrap().reset();
+        app.update();
+        assert_eq!(describe_children(app.world(), container), vec!["slot", "2:B", "4:d"]);
+        assert_ne!(app.world().get::<DiffSlot>(slot).unwrap().rows()[0], row2);
+    }
+
+    #[test]
+    fn late_parented_slot_populates_from_saved_feed() {
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
+            .init_resource::<ItemsA>()
+            .add_systems(PostUpdate, apply_diff::<SlotA, Item, _, _>(item_scene));
+
+        let container = app.world_mut().spawn_empty().id();
+        let slot = app.world_mut().spawn(SlotA).id();
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a"), Item::new(2, "b")];
+        app.world_mut()
+            .run_system_once(
+                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+            )
+            .unwrap();
+        app.update();
+        assert!(app.world().get::<DiffSlot>(slot).unwrap().rows().is_empty());
+
+        // Parent slot on the next frame without re-running run_diff
+        app.world_mut().entity_mut(slot).insert(ChildOf(container));
+        app.update();
+        assert_eq!(describe_children(app.world(), container), vec!["slot", "1:a", "2:b"]);
+    }
+
+    #[test]
+    fn shared_default_feed_drives_multiple_templates() {
+        fn alt_scene(item: &Item) -> impl Scene + use<> {
+            let name = format!("alt-{}", item.id);
+            bsn! {
+                Name(name)
+            }
+        }
+
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
+            .init_resource::<ItemsA>()
+            .add_systems(
+                Update,
+                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    apply_diff::<SlotA, Item, _, _>(item_scene),
+                    apply_diff::<SlotB, Item, _, _>(alt_scene),
+                ),
+            );
+
+        let c_a = app.world_mut().spawn_empty().id();
+        let slot_a = app.world_mut().spawn((SlotA, ChildOf(c_a))).id();
+        let c_b = app.world_mut().spawn_empty().id();
+        let slot_b = app.world_mut().spawn((SlotB, ChildOf(c_b))).id();
+
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a"), Item::new(2, "b")];
+        app.update();
+
+        let rows_a = app.world().get::<DiffSlot>(slot_a).unwrap().rows();
+        let rows_b = app.world().get::<DiffSlot>(slot_b).unwrap().rows();
+        assert_eq!(rows_a.len(), 2);
+        assert_eq!(rows_b.len(), 2);
+        assert_eq!(app.world().get::<Name>(rows_a[0]).unwrap().as_str(), "item-1");
+        assert_eq!(app.world().get::<Name>(rows_b[0]).unwrap().as_str(), "alt-1");
+    }
+
+    #[test]
+    fn dynamic_feed_subscription_switch_and_pipeline_cleanup() {
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
+            .init_resource::<ItemsA>()
+            .init_resource::<ItemsB>()
+            .add_systems(PostUpdate, apply_diff::<DiffSlot, Item, _, _>(item_scene));
+
+        // Dynamically spawn two feeds mid-execution with zero marker types
+        let feed_a = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
+        let sys_a = app.world_mut().register_system(
+            from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff_feed::<Item>(feed_a)),
+        );
+        app.world_mut().entity_mut(feed_a).insert(DiffPipeline(sys_a));
+
+        let feed_b = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
+        let sys_b = app.world_mut().register_system(
+            from_resource(|items: &ItemsB| items.0.clone()).pipe(run_diff_feed::<Item>(feed_b)),
+        );
+        app.world_mut().entity_mut(feed_b).insert(DiffPipeline(sys_b));
+
+        // Publish to both feeds BEFORE the slot even exists (tests late subscriber!)
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a1"), Item::new(2, "a2")];
+        app.world_mut().run_system(sys_a).unwrap();
+        app.world_mut().resource_mut::<ItemsB>().0 = vec![Item::new(2, "b2"), Item::new(3, "b3")];
+        app.world_mut().run_system(sys_b).unwrap();
+
+        // Spawn slot subscribed to feed_a — populates immediately without re-running sys_a
+        let container = app.world_mut().spawn_empty().id();
+        let slot = app
+            .world_mut()
+            .spawn((
+                DiffSlot::<ChildOf>::default(),
+                DiffSource(feed_a),
+                ChildOf(container),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "1:a1", "2:a2"]
+        );
+        let row2 = app.world().get::<DiffSlot>(slot).unwrap().rows()[1];
+
+        // Switch subscription to feed_b at runtime — preserves shared item #2!
+        app.world_mut().entity_mut(slot).insert(DiffSource(feed_b));
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "2:b2", "3:b3"]
+        );
+        assert_eq!(app.world().get::<DiffSlot>(slot).unwrap().rows()[0], row2);
+
+        // Despawning feed_a automatically unregisters sys_a via DiffPipeline on_discard
+        app.world_mut().despawn(feed_a);
+        app.world_mut().flush();
+        assert!(app.world_mut().run_system(sys_a).is_err());
     }
 }
