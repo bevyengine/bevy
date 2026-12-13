@@ -523,13 +523,8 @@ pub fn extract_cameras(
     visibility_extraction_system_param: VisibilityExtractionSystemParam,
     extracted_swap_chains: Query<(MainEntity, &ExtractedWindow)>,
     mut active_cameras_per_target: Local<HashMap<NormalizedRenderTarget, usize>>,
-    // For the warning at the end of this system about HDR render targets
-    // without tonemapping. Maps each HDR render target to a camera to name in
-    // the warning and whether any camera on that target tonemaps.
-    mut hdr_targets: Local<HashMap<NormalizedRenderTarget, (Entity, bool)>>,
 ) {
     main_pass_formats.clear();
-    hdr_targets.clear();
     let primary_window = primary_window.iter().next();
 
     // Count cameras per render target to make sure tonemapping isn't duplicated.
@@ -681,12 +676,6 @@ pub fn extract_cameras(
                         view_display_target.color_space
                     );
                 }
-                if let Some(target) = &target {
-                    hdr_targets
-                        .entry(target.clone())
-                        .or_insert((main_entity, false))
-                        .1 |= tonemapping_enabled;
-                }
             }
             let target_format = main_texture_format(
                 hdr_output,
@@ -772,17 +761,6 @@ pub fn extract_cameras(
                 commands.remove::<NoIndirectDrawing>();
             }
         };
-    }
-
-    for (camera, tonemaps) in hdr_targets.values() {
-        if !tonemaps {
-            warn_once!(
-                "Camera {camera} renders to an HDR display, but no camera on that render target \
-                has tonemapping enabled. Colors above 1.0 reach the display unchanged and can be \
-                far too bright. Give a camera on this render target a Tonemapping method, or \
-                Tonemapping::Linear if the colors already suit the display."
-            );
-        }
     }
 }
 
