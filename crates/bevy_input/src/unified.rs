@@ -131,9 +131,15 @@ pub enum Control {
     reflect(Serialize, Deserialize)
 )]
 pub enum ButtonControl {
-    /// A key on a keyboard ("J", or "+").
+    /// The location of a physical key on a US QWERTY-styled keyboard ("J", or "Space").
+    ///
+    /// You should prefer this variant for keyboard input when you want to respond to the **physical keyboard key** being pressed, not the character that the key represents.
     PhysicalKey(KeyCode),
-    /// A `char` type, used in place of winit's `Key` type.
+    /// A `char` type (Unicode scalar value), used in place of winit's `Key` type.
+    /// This represents the actual value that is produced when pressing a key on a keyboard (regardless of the keyboard's layout) as determined by the host computer's system language.
+    ///
+    /// You should prefer this variant for keyboard input when you want to respond to the **character** being pressed, not the physical key.
+    /// Keep in mind that capitalizations ("A" vs. "a") have different Unicode values, meaning they won't provide the same `CharacterKey` values.
     CharacterKey(char),
     /// A button on a mouse, like "Mouse1" or "Mouse4".
     Mouse(MouseButton),
