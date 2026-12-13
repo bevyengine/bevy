@@ -41,7 +41,8 @@ const TOOLTIP_WINDOW_MARGIN: f32 = 4.0;
     Pickable::IGNORE,
     GlobalZIndex(TOOLTIP_Z_INDEX),
     OverrideClip,
-    AccessibilityNode(accesskit::Node::new(Role::Tooltip))
+    AccessibilityNode(accesskit::Node::new(Role::Tooltip)),
+    TooltipDescribes
 )]
 pub struct TooltipPopup {
     /// The side of the anchor where the tooltip is shown when there is room for it.
@@ -121,8 +122,8 @@ fn make_tooltip_content_unpickable(
     }
 }
 
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-struct TooltipDescribes(Entity);
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+struct TooltipDescribes(Option<Entity>);
 
 fn add_description(commands: &mut Commands, anchor: Entity, id: NodeId) {
     commands
@@ -155,22 +156,19 @@ fn remove_description(commands: &mut Commands, anchor: Entity, id: NodeId) {
 }
 
 fn update_tooltip_descriptions(
-    q_tooltips: Query<
-        (
-            Entity,
-            Ref<TooltipPopup>,
-            Ref<PopoverAnchor>,
-            Option<Ref<ChildOf>>,
-            Option<&TooltipDescribes>,
-        ),
-        With<TooltipPopup>,
-    >,
+    mut q_tooltips: Query<(
+        Entity,
+        Ref<TooltipPopup>,
+        Ref<PopoverAnchor>,
+        Option<Ref<ChildOf>>,
+        &mut TooltipDescribes,
+    )>,
     q_changed_nodes: Query<(), Changed<AccessibilityNode>>,
     mut removed_parents: RemovedComponents<ChildOf>,
     mut commands: Commands,
 ) {
     let removed_parents: Vec<Entity> = removed_parents.read().collect();
-    for (tooltip, popup, anchor, parent, describes) in q_tooltips.iter() {
+    for (tooltip, popup, anchor, parent, mut describes) in q_tooltips.iter_mut() {
         let target = match *anchor {
             PopoverAnchor::Parent => parent.as_ref().map(|parent| parent.parent()),
             PopoverAnchor::Entity(anchor) => Some(anchor),
@@ -186,15 +184,11 @@ fn update_tooltip_descriptions(
         }
         let anchor = target;
         let id = NodeId(tooltip.to_bits());
-        let previous = describes.map(|describes| describes.0);
-        if previous != anchor {
-            if let Some(previous) = previous {
+        if describes.0 != anchor {
+            if let Some(previous) = describes.0 {
                 remove_description(&mut commands, previous, id);
             }
-            match anchor {
-                Some(anchor) => commands.entity(tooltip).insert(TooltipDescribes(anchor)),
-                None => commands.entity(tooltip).remove::<TooltipDescribes>(),
-            };
+            describes.0 = anchor;
         }
         if let Some(anchor) = anchor {
             add_description(&mut commands, anchor, id);
@@ -204,13 +198,14 @@ fn update_tooltip_descriptions(
 
 fn remove_tooltip_description(
     remove: On<Remove<TooltipPopup>>,
-    q_describes: Query<&TooltipDescribes>,
+    mut q_describes: Query<&mut TooltipDescribes>,
     mut commands: Commands,
 ) {
     let tooltip = remove.entity;
-    if let Ok(describes) = q_describes.get(tooltip) {
-        remove_description(&mut commands, describes.0, NodeId(tooltip.to_bits()));
-        commands.entity(tooltip).try_remove::<TooltipDescribes>();
+    if let Ok(mut describes) = q_describes.get_mut(tooltip)
+        && let Some(anchor) = describes.0.take()
+    {
+        remove_description(&mut commands, anchor, NodeId(tooltip.to_bits()));
     }
 }
 
