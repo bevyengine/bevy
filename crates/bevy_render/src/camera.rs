@@ -666,16 +666,16 @@ pub fn extract_cameras(
                 shares_target,
             );
             let runs_tonemapping_pass = tonemapping_enabled && !in_shader;
-            if view_display_target.is_hdr() {
-                if target_texture_format.is_some_and(|format| format.is_srgb()) {
-                    warn_once!(
-                        "A render target in ManualDisplayTargets uses the HDR color space {:?}, \
-                        but its texture format {output_texture_format:?} is sRGB. The GPU applies \
-                        the sRGB curve on top of the HDR encoding, so colors come out wrong. Use \
-                        a format without sRGB, such as Rgba16Float.",
-                        view_display_target.color_space
-                    );
-                }
+            if view_display_target.is_hdr()
+                && target_texture_format.is_some_and(|format| format.is_srgb())
+            {
+                warn_once!(
+                    "A render target in ManualDisplayTargets uses the HDR color space {:?}, \
+                    but its texture format {output_texture_format:?} is sRGB. The GPU applies \
+                    the sRGB curve on top of the HDR encoding, so colors come out wrong. Use \
+                    a format without sRGB, such as Rgba16Float.",
+                    view_display_target.color_space
+                );
             }
             let target_format = main_texture_format(
                 hdr_output,
