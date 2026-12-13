@@ -68,6 +68,9 @@ pub enum UpdateAction {
     /// Keep the existing row entity in place and update its [`DiffData<T>`].
     Keep,
     /// Replace the row entity in the slot with the newly returned entity.
+    ///
+    /// `apply_diff*` calls [`DiffHandler::remove`] on the replaced entity (and tracks it in
+    /// [`DiffRetained`] if that returns [`RemoveAction::Retain`]).
     Replace(Entity),
 }
 
@@ -93,8 +96,9 @@ pub trait DiffHandler<T: DiffItem>: Send + Sync + 'static {
 
     /// Updates an existing row entity when the data content has changed.
     /// Return [`UpdateAction::Keep`] to keep the entity in place and update [`DiffData<T>`],
-    /// or [`UpdateAction::Replace`] to replace it in the slot.
-    /// [`apply_diff`] will update the relationship component and [`DiffData`] in both cases.
+    /// or [`UpdateAction::Replace`] to replace it in the slot (in which case `apply_diff*` calls
+    /// [`DiffHandler::remove`] on the old entity and attaches the relationship and [`DiffData`]
+    /// to the new entity).
     fn update(
         &mut self,
         _entity: Entity,
@@ -697,7 +701,7 @@ where
                         let mut old: Vec<Option<Entity>> = old_rows.iter().map(Some).collect();
                         let mut removed_flags = vec![false; old_rows.len()];
                         let mut newly_retained = vec![false; old_rows.len()];
-                        let mut replacements: Vec<(Entity, Entity)> = Vec::new();
+                        let mut replacements: Vec<(Entity, Entity, bool)> = Vec::new();
                         let mut next: Vec<Option<Entity>> = vec![None; feed.items.len()];
                         let mut order_changed = false;
                         for &op in ops {
@@ -761,15 +765,18 @@ where
                                     UpdateAction::Keep
                                 };
                                 match action {
-                                    UpdateAction::Replace(new_entity) => {
+                                    UpdateAction::Replace(new_entity) if new_entity != entity => {
+                                        let retain_old =
+                                            handler.remove(entity, world, &mut commands)
+                                                == RemoveAction::Retain;
                                         commands
                                             .entity(new_entity)
                                             .insert((R::from(target), DiffData(new_item.clone())));
-                                        replacements.push((entity, new_entity));
+                                        replacements.push((entity, new_entity, retain_old));
                                         rows[new_index] = new_entity;
                                         order_changed = true;
                                     }
-                                    UpdateAction::Keep => {
+                                    UpdateAction::Replace(_) | UpdateAction::Keep => {
                                         in_place_updates.push((entity, new_item.clone()));
                                     }
                                 }
@@ -854,10 +861,13 @@ fn remap_retained_rows(
     old_rows: &[Entity],
     removed: &[bool],
     newly_retained: &[bool],
-    replacements: &[(Entity, Entity)],
+    replacements: &[(Entity, Entity, bool)],
     prev_retained: Vec<(Entity, Option<Entity>)>,
 ) -> Vec<(Entity, Option<Entity>)> {
-    if prev_retained.is_empty() && !newly_retained.iter().any(|&b| b) {
+    if prev_retained.is_empty()
+        && !newly_retained.iter().any(|&b| b)
+        && !replacements.iter().any(|&(_, _, retain)| retain)
+    {
         return prev_retained;
     }
 
@@ -867,7 +877,9 @@ fn remap_retained_rows(
         .map(|(i, &e)| {
             if removed[i] {
                 None
-            } else if let Some(&(_, new_e)) = replacements.iter().find(|&&(old_e, _)| old_e == e) {
+            } else if let Some(&(_, new_e, _)) =
+                replacements.iter().find(|&&(old_e, _, _)| old_e == e)
+            {
                 Some(new_e)
             } else {
                 Some(e)
@@ -905,6 +917,11 @@ fn remap_retained_rows(
         }
         if newly_retained[i] {
             out.push((old_e, next_survivor[i]));
+        } else if let Some(&(_, new_e, true)) = replacements
+            .iter()
+            .find(|&&(replaced_e, _, _)| replaced_e == old_e)
+        {
+            out.push((old_e, Some(new_e)));
         }
     }
     for (_, orphaned) in prev_by_anchor {
@@ -1422,7 +1439,6 @@ mod tests {
                 commands: &mut Commands,
             ) -> UpdateAction {
                 if old.version != new.version {
-                    self.remove(entity, world, commands);
                     UpdateAction::Replace(self.insert(new, world, commands))
                 } else {
                     let prev_name = world.get::<Name>(entity).map(Name::as_str).unwrap_or("");
@@ -2029,5 +2045,73 @@ mod tests {
         assert!(describe_children(app.world(), container).is_empty());
         assert!(!app.world().get::<DiffSlot>(slot).unwrap().is_initialized());
         assert!(app.world().get::<DiffSlot>(slot).unwrap().rows().is_empty());
+    }
+
+    #[test]
+    fn update_replace_invokes_remove_and_supports_retain() {
+        struct RetainReplaceHandler;
+
+        impl DiffHandler<Item> for RetainReplaceHandler {
+            fn insert(&mut self, item: &Item, _world: &World, commands: &mut Commands) -> Entity {
+                commands.spawn_scene(item_scene(item)).id()
+            }
+
+            fn update(
+                &mut self,
+                _entity: Entity,
+                _old: &Item,
+                new: &Item,
+                world: &World,
+                commands: &mut Commands,
+            ) -> UpdateAction {
+                UpdateAction::Replace(self.insert(new, world, commands))
+            }
+
+            fn remove(
+                &mut self,
+                _entity: Entity,
+                _world: &World,
+                _commands: &mut Commands,
+            ) -> RemoveAction {
+                RemoveAction::Retain
+            }
+        }
+
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .add_systems(
+            Update,
+            (
+                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+                apply_diff_with::<SlotA, Item, _>(RetainReplaceHandler),
+            )
+                .chain(),
+        );
+
+        let container = app.world_mut().spawn_empty().id();
+        let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
+
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "v1"), Item::new(2, "keep")];
+        app.update();
+        let old_row = app.world().get::<DiffSlot>(slot).unwrap().rows()[0];
+
+        // Replace item 1; handler.remove returns Retain, so old_row stays anchored before v2
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "v2"), Item::new(2, "keep")];
+        app.update();
+        let new_row = app.world().get::<DiffSlot>(slot).unwrap().rows()[0];
+        assert_ne!(old_row, new_row);
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "1:v1", "1:v2", "2:keep"]
+        );
+        assert_eq!(
+            app.world().get::<DiffRetained>(slot).unwrap().rows(),
+            &[(old_row, Some(new_row))]
+        );
     }
 }
