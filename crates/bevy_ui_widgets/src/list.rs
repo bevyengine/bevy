@@ -382,7 +382,8 @@ pub struct ListBoxPlugin;
 
 impl Plugin for ListBoxPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(listbox_on_key_input)
+        app.register_type::<ValueChange<Entity>>()
+            .add_observer(listbox_on_key_input)
             .add_observer(listbox_on_row_click)
             .add_observer(listbox_focus_gained)
             .add_observer(listbox_focus_lost)

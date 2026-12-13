@@ -2357,6 +2357,11 @@ pub struct NumberInputPlugin;
 
 impl Plugin for NumberInputPlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        app.register_type::<ValueChange<f32>>()
+            .register_type::<ValueChange<f64>>()
+            .register_type::<ValueChange<i32>>()
+            .register_type::<ValueChange<i64>>();
+
         let mut registry = UnitsRegistry::default();
         registry.insert(&Dimensionless);
         registry.insert(&LengthMeters);
