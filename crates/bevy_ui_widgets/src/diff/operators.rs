@@ -10,9 +10,10 @@ use bevy_ecs::{
     system::{Adapt, IntoAdapterSystem, RunSystemError},
 };
 use bevy_log::warn_once;
+use bevy_platform::collections::HashMap;
 use core::{cmp::Ordering, ops::Range};
 
-use super::DiffItem;
+use super::{DiffItem, NonUniqueDiffItem};
 
 // --- Sourcing ---
 
@@ -347,6 +348,73 @@ where
             .map(|(index, item)| Indexed { index, item })
             .collect::<Vec<_>>()
     })
+}
+
+/// Pairs a [`NonUniqueDiffItem`] with the 0-based occurrence index of its key so that duplicates
+/// get distinct `(key, occurrence)` [`DiffItem::Id`]s. Derefs to `T`.
+///
+/// Note: This requires a stable list order across frames! Duplicate keys are matched in order
+/// (first copy with first copy, second with second).
+#[derive(Debug, Clone, PartialEq, Eq, Deref, DerefMut)]
+pub struct Occurrence<T: NonUniqueDiffItem> {
+    id: (T::Key, usize),
+    /// Wrapped item.
+    #[deref]
+    pub item: T,
+}
+
+impl<T: NonUniqueDiffItem> Occurrence<T> {
+    /// Returns the 0-based occurrence index of this item's key in the list.
+    pub fn occurrence(&self) -> usize {
+        self.id.1
+    }
+
+    /// Assigns a 0-based occurrence index to each item's [`NonUniqueDiffItem::key`], converting a
+    /// `Vec<T>` with potentially duplicate keys into a `Vec<Occurrence<T>>` with unique
+    /// [`DiffItem::Id`]s.
+    ///
+    /// Requires a stable list order across frames.
+    pub fn from_vec(items: Vec<T>) -> Vec<Self> {
+        let mut counts: HashMap<T::Key, usize> = HashMap::with_capacity(items.len());
+        items
+            .into_iter()
+            .map(|item| {
+                let key = item.key().clone();
+                let occurrence = if let Some(count) = counts.get_mut(&key) {
+                    *count += 1;
+                    *count
+                } else {
+                    counts.insert(key.clone(), 0);
+                    0
+                };
+                Self {
+                    id: (key, occurrence),
+                    item,
+                }
+            })
+            .collect()
+    }
+}
+
+impl<T: NonUniqueDiffItem> DiffItem for Occurrence<T> {
+    type Id = (T::Key, usize);
+
+    fn id(&self) -> &Self::Id {
+        &self.id
+    }
+
+    fn content_eq(&self, other: &Self) -> bool {
+        self.item.content_eq(&other.item)
+    }
+}
+
+/// Wraps each [`NonUniqueDiffItem`] in an [`Occurrence<T>`], disambiguating duplicate keys by
+/// their 0-based occurrence count in the input list.
+///
+/// Requires a stable list order across frames (e.g. from a `Vec` or after a deterministic sort).
+pub fn with_occurrence<T: NonUniqueDiffItem>(
+) -> impl System<In = In<Vec<T>>, Out = Vec<Occurrence<T>>> {
+    IntoSystem::into_system(|In(list): In<Vec<T>>| Occurrence::from_vec(list))
 }
 
 // --- Side Channel ---
@@ -692,6 +760,117 @@ mod tests {
                 .unwrap()
                 .after_filter,
             3
+        );
+    }
+
+    #[test]
+    fn non_unique_diff_item_assigns_occurrences_and_diffs() {
+        use crate::diff::{calculate_diff, run_diff, DefaultDiffFeed, DiffFeed, DiffOp, DiffPlan};
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Tag {
+            label: &'static str,
+            weight: u32,
+        }
+
+        impl NonUniqueDiffItem for Tag {
+            type Key = &'static str;
+
+            fn key(&self) -> &Self::Key {
+                &self.label
+            }
+
+            fn content_eq(&self, other: &Self) -> bool {
+                self.weight == other.weight
+            }
+        }
+
+        let old = Occurrence::from_vec(vec![
+            Tag {
+                label: "a",
+                weight: 1,
+            },
+            Tag {
+                label: "b",
+                weight: 1,
+            },
+            Tag {
+                label: "a",
+                weight: 2,
+            },
+        ]);
+        assert_eq!(old[0].id(), &("a", 0));
+        assert_eq!(old[1].id(), &("b", 0));
+        assert_eq!(old[2].id(), &("a", 1));
+        assert_eq!(old[2].occurrence(), 1);
+        assert_eq!(old[2].weight, 2); // Deref
+
+        // Update the second "a" and add a third "a"
+        let new = Occurrence::from_vec(vec![
+            Tag {
+                label: "a",
+                weight: 1,
+            },
+            Tag {
+                label: "b",
+                weight: 1,
+            },
+            Tag {
+                label: "a",
+                weight: 99,
+            },
+            Tag {
+                label: "a",
+                weight: 3,
+            },
+        ]);
+        let ops = calculate_diff(&old, &new);
+        assert_eq!(
+            ops,
+            vec![
+                DiffOp::Update { new_index: 2 },
+                DiffOp::Insert { new_index: 3 },
+            ]
+        );
+
+        // End-to-end pipeline with `with_occurrence` -> `run_diff`
+        #[derive(Resource)]
+        struct Tags(Vec<Tag>);
+
+        let mut app = App::new();
+        app.insert_resource(Tags(vec![
+            Tag {
+                label: "x",
+                weight: 1,
+            },
+            Tag {
+                label: "x",
+                weight: 2,
+            },
+        ]))
+        .add_systems(
+            Update,
+            from_resource(|t: &Tags| t.0.clone())
+                .pipe(with_occurrence::<Tag>())
+                .pipe(run_diff::<Occurrence<Tag>>()),
+        );
+
+        app.update();
+        let mut feed_q = app
+            .world_mut()
+            .query_filtered::<&DiffFeed<Occurrence<Tag>>, With<DefaultDiffFeed>>();
+        let feed = feed_q.single(app.world()).unwrap();
+        assert_eq!(feed.items().len(), 2);
+        assert_eq!(feed.items()[0].id(), &("x", 0));
+        assert_eq!(feed.items()[1].id(), &("x", 1));
+
+        // Remove one duplicate "x" -> only occurrence 1 is removed
+        app.world_mut().resource_mut::<Tags>().0.pop();
+        app.update();
+        let feed = feed_q.single(app.world()).unwrap();
+        assert_eq!(
+            feed.plan(),
+            &DiffPlan::Edit(vec![DiffOp::Remove { old_index: 1 }])
         );
     }
 }

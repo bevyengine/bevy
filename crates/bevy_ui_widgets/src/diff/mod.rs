@@ -47,6 +47,21 @@ pub trait DiffItem: Clone + Send + Sync + 'static {
     fn content_eq(&self, other: &Self) -> bool;
 }
 
+/// `NonUniqueDiffItem` is a helper trait for list items whose keys may repeat in the same list.
+///  Pair it with [`Occurrence::from_vec`] or the [`with_occurrence`] operator to convert a
+/// `Vec<T>` into `Vec<Occurrence<T>>`, where each item's [`DiffItem::Id`] is `(key, occurrence)`.
+///
+/// Note: Users must provide a stable list order: duplicate keys are matched across frames by their
+/// 0-based occurrence index (first copy with first copy, second with second).
+pub trait NonUniqueDiffItem: Clone + Send + Sync + 'static {
+    /// A stable (possibly non-unique) key used to group items before assigning occurrence indices.
+    type Key: Eq + Hash + Clone + Send + Sync + 'static;
+    /// Returns a reference to this value's key.
+    fn key(&self) -> &Self::Key;
+    /// Return `true` if this item and `other` are similar enough to skip an update.
+    fn content_eq(&self, other: &Self) -> bool;
+}
+
 /// Outcome returned by [`DiffHandler::update`] telling `apply_diff*` how to reconcile the slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateAction {
