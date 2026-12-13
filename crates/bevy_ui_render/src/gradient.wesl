@@ -45,7 +45,7 @@ fn enabled(flags: u32, mask: u32) -> bool {
 @group(0) @binding(0) var<uniform> view: View;
 
 struct GradientVertexOutput {
-    @location(0) uv: vec2<f32>,
+    @location(0) @interpolate(flat) focal_offset: vec2<f32>,
     @location(1) @interpolate(flat) size: vec2<f32>,
     @location(2) @interpolate(flat) flags: u32,
     @location(3) @interpolate(flat) radius_x: vec4<f32>,
@@ -67,7 +67,7 @@ struct GradientVertexOutput {
 @vertex
 fn vertex(
     @location(0) vertex_position: vec3<f32>,
-    @location(1) vertex_uv: vec2<f32>,
+    @location(1) focal_offset: vec2<f32>,
     @location(2) flags: u32,
 
     /// x: top left, y: top right, z: bottom right, w: bottom left.
@@ -88,7 +88,7 @@ fn vertex(
 ) -> GradientVertexOutput {
     var out: GradientVertexOutput;
     out.position = view.clip_from_world * vec4(vertex_position, 1.0);
-    out.uv = vertex_uv;
+    out.focal_offset = focal_offset;
     out.size = size;
     out.flags = flags;
     out.radius_x = radius_x;
@@ -110,7 +110,15 @@ fn vertex(
 fn fragment(in: GradientVertexOutput) -> @location(0) vec4<f32> {
     var g_distance: f32;
     if enabled(in.flags, RADIAL) {
-        g_distance = radial_distance(in.point, in.g_start, in.dir.x);
+        let aspect_ratio = in.dir.x;
+        let focal_coefficient = in.dir.y;
+        let d = (in.point - in.g_start) * vec2(1., aspect_ratio);
+        g_distance = radial_distance(d, in.focal_offset, focal_coefficient);
+        // A displaced ray can land exactly on a translucent stop. Only the
+        // following interval should blend it, even if t rounds to one.
+        if focal_coefficient != 0. && g_distance >= in.end_len && !enabled(in.flags, FILL_END) {
+            return vec4(0.);
+        }
     } else if enabled(in.flags, CONIC) {
         g_distance = conic_distance(in.dir.x, in.point, in.g_start);
     } else {
@@ -149,13 +157,21 @@ fn linear_distance(
     return dot(point - g_start, g_dir);
 }
 
-fn radial_distance(
-    point: vec2<f32>,
-    center: vec2<f32>,
-    ratio: f32,
-) -> f32 {
-    let d = point - center;
-    return length(vec2(d.x, d.y * ratio));
+fn radial_distance(d: vec2<f32>, focus: vec2<f32>, a: f32) -> f32 {
+    let c = dot(d, d);
+    // Zero marks a centered gradient. Its distance is simply the length of d.
+    if a == 0. {
+        return sqrt(c);
+    }
+
+    // In circular gradient space the rim lies at |focus + d / distance| = 1.
+    // Rationalize the positive root when b < 0 to avoid cancellation.
+    let b = dot(d, focus);
+    let k = sqrt(b * b + a * c);
+    if b < 0. {
+        return c / (k - b);
+    }
+    return (k + b) / a;
 }
 
 fn conic_distance(

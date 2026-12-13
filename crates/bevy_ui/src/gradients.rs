@@ -370,6 +370,17 @@ pub struct RadialGradient {
     pub color_space: InterpolationColorSpace,
     /// The center of the radial gradient
     pub position: UiPosition,
+    /// Displacement of the color origin from [the gradient center](Self::position).
+    ///
+    /// Defaults to [`UiPosition::CENTER`] (zero displacement). Use
+    /// `UiPosition::CENTER.at_px(-20., -10.)` to move it left and up.
+    /// Percentages use the full node dimensions. Anchor offsets follow
+    /// [`UiPosition`] conventions, pointing inward from right and bottom anchors.
+    /// When the requested focus reaches or crosses the rim, it is displayed
+    /// just inside the outline. The authored offset is preserved for subsequent resizes.
+    #[reflect(default)]
+    #[cfg_attr(feature = "serialize", serde(default))]
+    pub focal_offset: UiPosition,
     /// Defines the end shape of the radial gradient
     pub shape: RadialGradientShape,
     /// The list of color stops
@@ -382,6 +393,7 @@ impl RadialGradient {
         Self {
             color_space: default(),
             position,
+            focal_offset: default(),
             shape,
             stops,
         }
@@ -397,6 +409,7 @@ impl Default for RadialGradient {
     fn default() -> Self {
         Self {
             position: UiPosition::CENTER,
+            focal_offset: default(),
             shape: RadialGradientShape::ClosestCorner,
             stops: Vec::new(),
             color_space: default(),
@@ -725,4 +738,21 @@ impl InColorSpace for ConicGradient {
         self.color_space = color_space;
         self
     }
+}
+
+#[test]
+fn radial_gradient_authoring() {
+    let mut g = RadialGradient::new(
+        UiPosition::LEFT,
+        RadialGradientShape::ClosestSide,
+        Vec::new(),
+    );
+    assert_eq!(g.focal_offset, UiPosition::CENTER);
+    assert_eq!(RadialGradient::default().focal_offset, UiPosition::CENTER);
+    let offset = UiPosition::CENTER.at_px(-20., -10.);
+    g.focal_offset = offset;
+    let g = g.in_color_space(InterpolationColorSpace::LinearRgba);
+    assert_eq!(g.focal_offset, offset);
+    assert_eq!(g.position, UiPosition::LEFT);
+    assert_eq!(g.color_space, InterpolationColorSpace::LinearRgba);
 }

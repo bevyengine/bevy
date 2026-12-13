@@ -4262,6 +4262,17 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "radial_gradient"
+path = "examples/ui/styling/radial_gradient.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.radial_gradient]
+name = "Radial Gradient"
+description = "Move the focal point inside circular and elliptical gradients"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
 name = "stacked_gradients"
 path = "examples/ui/styling/stacked_gradients.rs"
 doc-scrape-examples = true
