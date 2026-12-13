@@ -27,8 +27,9 @@ fn assert_unique_ids<T: DiffItem>(label: &str, items: &[T]) {
 /// 3. Uses the longest increasing subsequence algorithm on surviving old indices to minimize `Move`
 ///    operations.
 ///
-/// `DiffItem::Id` must be unique across the entire list; this panics in debug builds and warns
-/// and guards in release builds.
+/// `DiffItem::Id` must be unique across each input slice. Debug builds assert uniqueness across
+/// both `old` and `new`; release builds emit `warn_once!` on duplicate `old` middle-slice IDs
+/// and prevent duplicate `new` IDs from matching the same old row twice.
 pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
     #[cfg(debug_assertions)]
     {
