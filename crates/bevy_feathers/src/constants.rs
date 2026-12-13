@@ -34,10 +34,101 @@ pub mod icons {
     pub const X: &str = "embedded://bevy_feathers/assets/icons/x.png";
 }
 
+/// Spacing constants
+pub mod space {
+    use bevy_ui::Val;
+
+    /// Hairline spacing, used for divider lines
+    pub const HAIRLINE: Val = Val::Px(1.0);
+
+    /// Extra-small spacing, used for dense content
+    pub const XS: Val = Val::Px(2.0);
+
+    /// Small spacing, used for regular content
+    pub const S: Val = Val::Px(4.0);
+
+    /// Medium spacing, used for panels
+    pub const M: Val = Val::Px(6.0);
+
+    /// Large spacing, used for large controls
+    pub const L: Val = Val::Px(8.0);
+}
+
+/// Icon size constants
+pub mod icon {
+    use bevy_ui::Val;
+
+    /// Extra-small icon size (12px)
+    pub const XS: Val = Val::Px(12.0);
+
+    /// Small icon size (16px)
+    pub const S: Val = Val::Px(16.0);
+
+    /// Medium icon size (20px)
+    pub const M: Val = Val::Px(20.0);
+
+    /// Large icon size (24px)
+    pub const L: Val = Val::Px(24.0);
+}
+
+/// Border radius constants
+pub mod radius {
+    use bevy_ui::Val;
+
+    /// Small border radius (2px)
+    pub const S: Val = Val::Px(2.0);
+
+    /// Medium border radius (4px)
+    pub const M: Val = Val::Px(4.0);
+
+    /// Full border radius (50%) for circular or pill shapes
+    pub const FULL: Val = Val::Percent(50.0);
+}
+
+/// Border width constants
+pub mod border {
+    use bevy_ui::Val;
+
+    /// Thin border width (1px)
+    pub const THIN: Val = Val::Px(1.0);
+
+    /// Thick border width (2px)
+    pub const THICK: Val = Val::Px(2.0);
+}
+
+/// Font size constants
+pub mod font {
+    use bevy_text::FontSize;
+
+    /// Extra-small font size (11px)
+    pub const XS: FontSize = FontSize::Px(11.0);
+
+    /// Small font size (12px)
+    pub const S: FontSize = FontSize::Px(12.0);
+
+    /// Medium font size (14px), used for most widget captions
+    pub const M: FontSize = FontSize::Px(14.0);
+
+    /// Large font size (16px), used for headers and dialog box titles
+    pub const L: FontSize = FontSize::Px(16.0);
+
+    /// Extra-large font size (18px)
+    pub const XL: FontSize = FontSize::Px(18.0);
+
+    /// Extra-extra-large font size (22px)
+    pub const XXL: FontSize = FontSize::Px(22.0);
+}
+
 /// Size constants
 pub mod size {
     use bevy_text::FontSize;
     use bevy_ui::Val;
+
+    /// Compact row height for dense lists.
+    ///
+    /// Use only for virtualization; otherwise heights should be derived from line-height
+    /// plus top and bottom spacing (e.g. `font::S` + 2 * `space::S` = 20px).
+    pub const ROW_HEIGHT_COMPACT: Val = Val::Px(20.0);
 
     /// Common row size for buttons, sliders, spinners, etc.
     pub const ROW_HEIGHT: Val = Val::Px(24.0);
