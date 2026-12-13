@@ -41,7 +41,8 @@ fn main() {
                 .pipe(filter_with_res::<Leaderboard, _>())
                 .pipe(sort_with_res::<Leaderboard, _>())
                 .pipe(run_diff::<Player>())
-                .after(advance_year),
+                .after(advance_year)
+                .run_if(resource_changed::<Leaderboard>),
         )
         .add_systems(
             PostUpdate,
@@ -76,7 +77,6 @@ struct Leaderboard {
     paused: bool,
     sort: SortBy,
     filter: FilterBy,
-    timer: Timer,
 }
 
 impl Default for Leaderboard {
@@ -88,7 +88,6 @@ impl Default for Leaderboard {
             paused: false,
             sort: SortBy::Elo,
             filter: FilterBy::All,
-            timer: Timer::from_seconds(YEAR_SECONDS, TimerMode::Repeating),
         };
         for _ in 0..8 {
             lb.spawn_player();
@@ -170,8 +169,16 @@ fn hash(mut x: u32) -> u32 {
     x ^ (x >> 16)
 }
 
-fn advance_year(time: Res<Time>, mut lb: ResMut<Leaderboard>) {
-    if !lb.paused && lb.timer.tick(time.delta()).just_finished() {
+struct YearTimer(Timer);
+
+impl Default for YearTimer {
+    fn default() -> Self {
+        Self(Timer::from_seconds(YEAR_SECONDS, TimerMode::Repeating))
+    }
+}
+
+fn advance_year(time: Res<Time>, mut timer: Local<YearTimer>, mut lb: ResMut<Leaderboard>) {
+    if !lb.paused && timer.0.tick(time.delta()).just_finished() {
         lb.step_year();
     }
 }
