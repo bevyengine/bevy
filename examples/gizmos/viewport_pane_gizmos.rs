@@ -8,6 +8,26 @@
 //! view — Unity-style. Release to exit.
 //!
 //! Transform modes: header buttons or `W` / `E` / `R` (disabled during flythrough).
+//!
+//! # Known limitations (Image / `ViewportNode` path)
+//!
+//! Pane cameras render to an `Image` shown by [`ViewportNode`]. The scene and the
+//! orientation widget show, but **mesh transform gizmos are not visible** here:
+//!
+//! - `TransformGizmoRenderPlugin` draws handles with an overlay camera on a
+//!   private render layer that targets the **window** by default.
+//! - The pane camera targets an `Image`, so the overlay never composites into the
+//!   pane texture.
+//! - Retargeting that overlay to the same `Image` races `ViewportNode` resize and
+//!   triggers wgpu validation (depth 1×1 vs color extent). Injecting the gizmo
+//!   layer onto the view camera was also unsafe for this example.
+//!
+//! See `transform_viewport_gizmo` for the working window-target setup. Image-based
+//! editors (e.g. Jackdaw) usually draw transform handles with immediate `Gizmos`
+//! in the same camera pass instead of the mesh overlay.
+//!
+//! Follow-up: make the transform-gizmo overlay follow `TransformGizmoCamera`'s
+//! `RenderTarget` (or a same-camera Image path) without breaking resize.
 
 use bevy::{
     app::Propagate,
