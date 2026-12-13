@@ -1,5 +1,5 @@
 //! Operators for creating diff pipelines. Loosely organized into sourcing, filtering, sorting,
-//! slicing, transformation, side-channel, and tree operators.
+//! slicing, transformation, and side-channel operators.
 //! Example here.
 use alloc::vec::Vec;
 use bevy_derive::{Deref, DerefMut};
@@ -65,8 +65,7 @@ where
 // --- Filters & Ordering ---
 
 /// `DiffFilter` can be implemented by a Resource or Component to provide a filter predicate.
-/// This is required for `filter_with_res`, `filter_with_component`, `reject_with_*`, and
-/// `filter_tree_with_res`.
+/// This is required for `filter_with_res`, `filter_with_component`, and `reject_with_*`.
 pub trait DiffFilter<T> {
     /// Returns true if the item should be included in the list or excluded in reject_* operators.
     fn matches(&self, item: &T) -> bool;
@@ -165,7 +164,7 @@ where
     })
 }
 
-/// Defines an ordering for `sort_with_res`, `sort_with_component`, and `sort_siblings_with_res`.
+/// Defines an ordering for `sort_with_res` and `sort_with_component`.
 pub trait DiffSort<T> {
     /// Defines the relative order of two items. Matches `core::cmp::Ord::cmp`.
     fn compare(&self, a: &T, b: &T) -> Ordering;
@@ -433,216 +432,10 @@ where
     IntoSystem::into_system(IntoAdapterSystem::new(TapAdapter, system))
 }
 
-// --- Tree Operators ---
-
-/// Hierarchical tree node with optional children.
-/// Used for tree operators
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffTreeItem<T> {
-    /// Contains the data for this tree node.
-    pub data: T,
-    /// Hold the ordered child nodes.
-    pub children: Vec<DiffTreeItem<T>>,
-    /// When true, `flatten_tree` expands the children.
-    pub expanded: bool,
-}
-
-impl<T> DiffTreeItem<T> {
-    /// Create an expanded `DiffTreeItem` with the given data and children.
-    pub fn new(data: T, children: Vec<DiffTreeItem<T>>) -> Self {
-        Self {
-            data,
-            children,
-            expanded: true,
-        }
-    }
-
-    /// Create a leaf `DiffTreeItem` with the given data.
-    pub fn leaf(data: T) -> Self {
-        Self {
-            data,
-            children: Vec::new(),
-            expanded: true,
-        }
-    }
-}
-
-/// The flattened output of `flatten_tree`,
-/// carries `depth`, `has_children`, and `expanded` metadata and uses them in `DiffItem::content_eq`.
-#[derive(Debug, Clone, PartialEq, Eq, Deref, DerefMut)]
-pub struct FlatDiffTreeItem<T> {
-    /// Underlying data item T.
-    #[deref]
-    pub data: T,
-    /// 0-based depth level in the tree.
-    pub depth: usize,
-    /// True if the node has children.
-    pub has_children: bool,
-    /// True if the node is currently expanded.
-    pub expanded: bool,
-}
-
-impl<T: DiffItem> DiffItem for FlatDiffTreeItem<T> {
-    type Id = T::Id;
-
-    fn id(&self) -> &Self::Id {
-        self.data.id()
-    }
-
-    fn content_eq(&self, other: &Self) -> bool {
-        self.depth == other.depth
-            && self.has_children == other.has_children
-            && self.expanded == other.expanded
-            && self.data.content_eq(&other.data)
-    }
-}
-
-fn sort_items_recursive<T>(
-    items: &mut [DiffTreeItem<T>],
-    cmp: &mut impl FnMut(&T, &T) -> Ordering,
-) {
-    items.sort_by(|a, b| cmp(&a.data, &b.data));
-    for item in items {
-        sort_items_recursive(&mut item.children, cmp);
-    }
-}
-
-/// `sort_siblings` walks the entire tree and sorts adjacent siblings with the comparator closure.
-pub fn sort_siblings<T>(
-    mut cmp: impl FnMut(&T, &T) -> Ordering + Send + Sync + 'static,
-) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
-where
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(mut items): In<Vec<DiffTreeItem<T>>>| {
-        sort_items_recursive(&mut items, &mut cmp);
-        items
-    })
-}
-
-/// `sort_siblings_with_res` walks the entire tree and sorts adjacent siblings with Resource `R: DiffSort<T>`.
-pub fn sort_siblings_with_res<R, T>(
-) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
-where
-    R: Resource + DiffSort<T>,
-    T: 'static,
-{
-    IntoSystem::into_system(
-        move |In(mut items): In<Vec<DiffTreeItem<T>>>, res: Res<R>| {
-            sort_items_recursive(&mut items, &mut |a, b| res.compare(a, b));
-            items
-        },
-    )
-}
-
-fn filter_items_recursive<T>(
-    items: &mut Vec<DiffTreeItem<T>>,
-    predicate: &mut impl FnMut(&T) -> bool,
-) {
-    items.retain_mut(|item| {
-        filter_items_recursive(&mut item.children, predicate);
-        predicate(&item.data) || !item.children.is_empty()
-    });
-}
-
-/// `filter_tree` filters a `DiffTreeItem` forest recursively, keeping nodes that match or have a matching
-/// descendant. It uses the supplied predicate closure.
-pub fn filter_tree<T>(
-    mut predicate: impl FnMut(&T) -> bool + Send + Sync + 'static,
-) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
-where
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(mut items): In<Vec<DiffTreeItem<T>>>| {
-        filter_items_recursive(&mut items, &mut predicate);
-        items
-    })
-}
-
-/// `filter_tree_with_res` filters a `DiffTreeItem` forest recursively, keeping nodes that match or have a matching
-/// descendant. It uses the supplied `Resource: DiffFilter<T>`
-pub fn filter_tree_with_res<R, T>(
-) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
-where
-    R: Resource + DiffFilter<T>,
-    T: 'static,
-{
-    IntoSystem::into_system(
-        move |In(mut items): In<Vec<DiffTreeItem<T>>>, res: Res<R>| {
-            filter_items_recursive(&mut items, &mut |item| res.matches(item));
-            items
-        },
-    )
-}
-
-fn apply_expanded_recursive<T>(
-    items: &mut [DiffTreeItem<T>],
-    is_expanded: &mut impl FnMut(&T) -> bool,
-) {
-    for item in items {
-        item.expanded = is_expanded(&item.data);
-        apply_expanded_recursive(&mut item.children, is_expanded);
-    }
-}
-
-/// A resource that controls whether a `DiffTreeItem` is expanded or not.
-pub trait DiffExpanded<T> {
-    /// Returning true marks the node as expanded, so children are emitted by `flatten_tree`.
-    fn is_expanded(&self, item: &T) -> bool;
-}
-
-/// Recursively expand or collapse all `DiffTreeItem` nodes in the tree.
-pub fn expand_collapse<R, T>(
-) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
-where
-    R: Resource + DiffExpanded<T>,
-    T: 'static,
-{
-    IntoSystem::into_system(
-        move |In(mut items): In<Vec<DiffTreeItem<T>>>, res: Res<R>| {
-            apply_expanded_recursive(&mut items, &mut |item| res.is_expanded(item));
-            items
-        },
-    )
-}
-
-fn flatten_recursive<T>(
-    items: Vec<DiffTreeItem<T>>,
-    depth: usize,
-    out: &mut Vec<FlatDiffTreeItem<T>>,
-) {
-    for item in items {
-        let has_children = !item.children.is_empty();
-        let expanded = item.expanded;
-        out.push(FlatDiffTreeItem {
-            data: item.data,
-            depth,
-            has_children,
-            expanded,
-        });
-        if expanded && has_children {
-            flatten_recursive(item.children, depth + 1, out);
-        }
-    }
-}
-
-/// Convert a `DiffTreeItem` forest into a flattened list of items, with `depth`, `has_children`, and `expanded` metadata.
-pub fn flatten_tree<T>(
-) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<FlatDiffTreeItem<T>>>
-where
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(items): In<Vec<DiffTreeItem<T>>>| {
-        let mut out = Vec::new();
-        flatten_recursive(items, 0, &mut out);
-        out
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::{string::String, vec};
+    use alloc::vec;
     use bevy_app::{App, Update};
 
     #[derive(Component)]
@@ -775,95 +568,6 @@ mod tests {
             vec![
                 Indexed { index: 0, item: 40 },
                 Indexed { index: 1, item: 30 },
-            ]
-        );
-    }
-
-    #[derive(Resource, Default)]
-    struct TreeFilter(String);
-
-    impl DiffFilter<String> for TreeFilter {
-        fn matches(&self, item: &String) -> bool {
-            item.contains(self.0.as_str())
-        }
-    }
-
-    #[derive(Resource, Default)]
-    struct ExpandedNames(Vec<String>);
-
-    impl DiffExpanded<String> for ExpandedNames {
-        fn is_expanded(&self, item: &String) -> bool {
-            self.0.contains(item)
-        }
-    }
-
-    #[derive(Resource, Default)]
-    struct TreeSource(Vec<DiffTreeItem<String>>);
-
-    #[derive(Resource, Default)]
-    struct FlatOut(Vec<FlatDiffTreeItem<String>>);
-
-    #[test]
-    fn tree_operators_sort_filter_expand_and_flatten() {
-        let mut app = App::new();
-        app.insert_resource(TreeSource(vec![
-            DiffTreeItem::new(
-                "root_b".into(),
-                vec![
-                    DiffTreeItem::leaf("b_2".into()),
-                    DiffTreeItem::leaf("b_1".into()),
-                ],
-            ),
-            DiffTreeItem::new(
-                "root_a".into(),
-                vec![
-                    DiffTreeItem::leaf("a_match".into()),
-                    DiffTreeItem::leaf("a_other".into()),
-                ],
-            ),
-            DiffTreeItem::new("root_c".into(), vec![DiffTreeItem::leaf("c_match".into())]),
-        ]))
-        .insert_resource(TreeFilter("match".into()))
-        .insert_resource(ExpandedNames(vec!["root_a".into()]))
-        .init_resource::<FlatOut>()
-        .add_systems(
-            Update,
-            from_resource(|src: &TreeSource| src.0.clone())
-                .pipe(sort_siblings(|a: &String, b: &String| a.cmp(b)))
-                .pipe(filter_tree_with_res::<TreeFilter, _>())
-                .pipe(expand_collapse::<ExpandedNames, _>())
-                .pipe(flatten_tree())
-                .pipe(
-                    |In(flat): In<Vec<FlatDiffTreeItem<String>>>, mut out: ResMut<FlatOut>| {
-                        out.0 = flat;
-                    },
-                ),
-        );
-
-        app.update();
-
-        // root_b pruned (no matches); root_a expanded -> shows a_match; root_c collapsed -> keeps has_children=true
-        assert_eq!(
-            app.world().resource::<FlatOut>().0,
-            vec![
-                FlatDiffTreeItem {
-                    data: "root_a".into(),
-                    depth: 0,
-                    has_children: true,
-                    expanded: true,
-                },
-                FlatDiffTreeItem {
-                    data: "a_match".into(),
-                    depth: 1,
-                    has_children: false,
-                    expanded: false,
-                },
-                FlatDiffTreeItem {
-                    data: "root_c".into(),
-                    depth: 0,
-                    has_children: true,
-                    expanded: false,
-                },
             ]
         );
     }
