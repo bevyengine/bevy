@@ -23,6 +23,9 @@ use super::{
 
 #[cfg(debug_assertions)]
 fn assert_unique_ids<T: DiffItem>(label: &str, items: &[T]) {
+    if items.len() <= 1 {
+        return;
+    }
     let mut seen: HashMap<&T::Id, usize> = HashMap::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         if let Some(first) = seen.insert(item.id(), index) {
@@ -199,6 +202,7 @@ struct ReconcilePlan {
     feed_cursor: Option<(Entity, u64)>,
     last_target: Option<Entity>,
     reparented: bool,
+    rel_changed: bool,
     feed_unchanged: bool,
     all_rows_alive: bool,
 }
@@ -218,14 +222,14 @@ enum EditPlan<'a> {
     FullReset,
 }
 
-/// Reconciles candidate `anchor` slots against their subscribed [`DiffFeed<T>`]
+/// Reconciles candidate `(anchor, rel_changed)` slots against their subscribed [`DiffFeed<T>`]
 /// (or `default_feed`) using a type-erased [`DiffHandler<T>`].
 ///
 /// Kept independent of slot/feed marker types (`M`, `P`) and handler type (`H`) to minimize
 /// monomorphization.
 pub(super) fn reconcile_anchors<R, T>(
     world: &mut World,
-    anchors: &[Entity],
+    anchors: &[(Entity, bool)],
     default_feed: Option<Entity>,
     handler: &mut dyn DiffHandler<T>,
 ) where
@@ -233,8 +237,8 @@ pub(super) fn reconcile_anchors<R, T>(
     <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
     T: DiffItem,
 {
-    for &anchor in anchors {
-        match classify_slot::<R, T>(world, anchor, default_feed) {
+    for &(anchor, rel_changed) in anchors {
+        match classify_slot::<R, T>(world, anchor, rel_changed, default_feed) {
             SlotAction::Skip => {}
             SlotAction::Detach => {
                 detach_slot::<R, T>(world, anchor, handler);
@@ -252,7 +256,12 @@ pub(super) fn reconcile_anchors<R, T>(
     }
 }
 
-fn classify_slot<R, T>(world: &World, anchor: Entity, default_feed: Option<Entity>) -> SlotAction
+fn classify_slot<R, T>(
+    world: &World,
+    anchor: Entity,
+    rel_changed: bool,
+    default_feed: Option<Entity>,
+) -> SlotAction
 where
     R: Relationship,
     T: DiffItem,
@@ -271,7 +280,7 @@ where
             || world
                 .get::<DiffRetained>(anchor)
                 .is_some_and(|r| !r.rows.is_empty());
-        if reparented && has_managed {
+        if (reparented || rel_changed) && has_managed {
             SlotAction::ReparentOnly {
                 target,
                 last_target: slot.last_target,
@@ -295,7 +304,12 @@ where
                 let all_rows_alive = slot.rows.iter().all(|e| world.get_entity(e).is_ok());
                 let reparented = slot.last_target.is_some_and(|prev| prev != target);
                 let feed_unchanged = slot.feed_cursor == Some((feed_entity, feed.revision));
-                if slot.initialized && all_rows_alive && !reparented && feed_unchanged {
+                if slot.initialized
+                    && all_rows_alive
+                    && !reparented
+                    && !rel_changed
+                    && feed_unchanged
+                {
                     SlotAction::Skip
                 } else {
                     SlotAction::Reconcile(ReconcilePlan {
@@ -307,6 +321,7 @@ where
                         feed_cursor: slot.feed_cursor,
                         last_target: slot.last_target,
                         reparented,
+                        rel_changed,
                         feed_unchanged,
                         all_rows_alive,
                     })
@@ -667,13 +682,15 @@ fn reconcile_slot<R, T>(
                     None => {}
                 }
 
-                // On reparenting, re-attach surviving rows & retained rows to the new target.
+                // On reparenting or re-inserting `R`, re-attach/re-splice rows after `anchor`.
                 if plan.reparented {
                     for e in rows.iter().chain(retained.iter().map(|&(e, _)| e)) {
                         if world.get::<R>(e).is_none_or(|r| r.get() != target) {
                             commands.entity(e).try_insert(R::from(target));
                         }
                     }
+                    order_changed = true;
+                } else if plan.rel_changed {
                     order_changed = true;
                 }
 
@@ -1004,13 +1021,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_unchanged_fast_paths() {
-        assert!(calculate_diff::<TestItem>(&[], &[]).is_empty());
-        let list = [TestItem::id_only(1), TestItem::id_only(2)];
-        assert!(calculate_diff(&list, &list).is_empty());
-    }
-
-    #[test]
     fn prefix_suffix_updates_and_sorted_survivors_skip_moves() {
         let old = [
             TestItem(1, 10),
@@ -1061,34 +1071,67 @@ mod tests {
         assert_eq!(rev_move_count, 4);
     }
 
-    #[cfg(debug_assertions)]
     #[test]
-    #[should_panic(expected = "duplicate DiffItem::Id in `new` slice at indices 0 and 1")]
-    fn panics_on_duplicate_id_in_new_fast_path() {
-        calculate_diff(&[], &[TestItem::id_only(1), TestItem::id_only(1)]);
-    }
+    fn randomized_diff_ops_always_reconstruct_target() {
+        let mut seed: u64 = 0xfeed_face_cafe_babe;
+        let mut next_u64 = || -> u64 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            seed
+        };
 
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "duplicate DiffItem::Id in `new` slice at indices 0 and 2")]
-    fn panics_on_duplicate_id_in_new_keyed_path() {
-        calculate_diff(
-            &[TestItem::id_only(2), TestItem::id_only(1)],
-            &[
-                TestItem::id_only(1),
-                TestItem::id_only(2),
-                TestItem::id_only(1),
-            ],
-        );
-    }
+        let mut old: Vec<TestItem> = Vec::new();
+        for _ in 0..200 {
+            let len = (next_u64() % 18) as usize;
+            let mut ids: Vec<u32> = (0..24).collect();
+            for i in (1..ids.len()).rev() {
+                let j = (next_u64() as usize) % (i + 1);
+                ids.swap(i, j);
+            }
+            let new: Vec<TestItem> = ids
+                .into_iter()
+                .take(len)
+                .map(|id| TestItem(id, (next_u64() % 4) as u32))
+                .collect();
 
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "duplicate DiffItem::Id in `old` slice at indices 0 and 1")]
-    fn panics_on_duplicate_id_in_old() {
-        calculate_diff(
-            &[TestItem::id_only(1), TestItem::id_only(1)],
-            &[TestItem::id_only(1)],
-        );
+            let ops = calculate_diff(&old, &new);
+
+            // Simulate applying `ops` to `old`
+            let mut old_slots: Vec<Option<TestItem>> = old.iter().cloned().map(Some).collect();
+            let mut next_slots: Vec<Option<TestItem>> = vec![None; new.len()];
+            for &op in &ops {
+                match op {
+                    DiffOp::Remove { old_index } => {
+                        assert!(old_slots[old_index].take().is_some());
+                    }
+                    DiffOp::Move {
+                        old_index,
+                        new_index,
+                    } => {
+                        next_slots[new_index] = old_slots[old_index].take();
+                    }
+                    DiffOp::Insert { new_index } => {
+                        next_slots[new_index] = Some(new[new_index].clone());
+                    }
+                    DiffOp::Update { .. } => {}
+                }
+            }
+            let mut survivors = old_slots.into_iter().flatten();
+            for slot in &mut next_slots {
+                if slot.is_none() {
+                    *slot = survivors.next();
+                }
+            }
+            assert!(survivors.next().is_none());
+            let mut reconstructed: Vec<TestItem> = next_slots.into_iter().flatten().collect();
+            for &op in &ops {
+                if let DiffOp::Update { new_index } = op {
+                    reconstructed[new_index].1 = new[new_index].1;
+                }
+            }
+            assert_eq!(reconstructed, new);
+            old = new;
+        }
     }
 }

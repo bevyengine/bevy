@@ -5,6 +5,7 @@ use core::cmp::Ordering;
 use bevy::{
     math::ops,
     prelude::*,
+    ui::UiSystems,
     ui_widgets::diff::{
         apply_diff_with, filter_with_res, from_resource, run_diff, sort_with_res, DefaultDiffFeed,
         DiffFeed, DiffFilter, DiffHandler, DiffItem, DiffOp, DiffPlan, DiffSlot, DiffSort,
@@ -50,7 +51,8 @@ fn main() {
                 apply_diff_with::<LeaderboardSlot, Player, _>(LeaderboardHandler),
                 inspect_diff,
             )
-                .chain(),
+                .chain()
+                .before(UiSystems::Prepare),
         );
     app.run();
 }
@@ -314,6 +316,7 @@ impl DiffHandler<Player> for LeaderboardHandler {
             .entity(entity)
             .remove::<(Pinned, Outline, SlideOffset)>()
             .insert((
+                UiTransform::default(),
                 FadeOut {
                     timer: Timer::from_seconds(FADE_OUT_SECONDS, TimerMode::Once),
                     base_bg,
@@ -390,6 +393,7 @@ fn player_row(player: &Player) -> impl Scene + use<> {
             display: Display::Flex,
             align_items: AlignItems::Center,
             justify_content: JustifyContent::SpaceBetween,
+            overflow: Overflow::clip(),
         }
         BackgroundColor({age_color(player.age)})
         Text({format_player(player)})
