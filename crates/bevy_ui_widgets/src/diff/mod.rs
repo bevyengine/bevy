@@ -45,6 +45,27 @@ pub trait DiffItem: Clone + Send + Sync + 'static {
     fn content_eq(&self, other: &Self) -> bool;
 }
 
+/// Outcome returned by [`DiffHandler::update`] telling `apply_diff*` how to reconcile the slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateAction {
+    /// Keep the existing row entity in place and update its [`DiffData<T>`].
+    Keep,
+    /// Replace the row entity in the slot with the newly returned entity.
+    Replace(Entity),
+}
+
+/// Outcome returned by [`DiffHandler::remove`] telling `apply_diff*` whether the entity is still
+/// mounted in the container while animating out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoveAction {
+    /// The entity is dropped from the slot (despawned or detached into a recycling pool).
+    Remove,
+    /// The entity remains mounted in the container at its old index (tracked in [`DiffRetained`])
+    /// while the handler animates or transitions it out; the handler is responsible for despawning
+    /// it later.
+    Retain,
+}
+
 /// Handles diff operations after an edit script is generated.
 /// During a diff, [apply_diff_with] transforms each [DiffOp] into a mutation supplied by the
 /// [DiffHandler]. Each method has access to a read-only &World and &mut Commands for mutations.
@@ -54,8 +75,8 @@ pub trait DiffHandler<T: DiffItem>: Send + Sync + 'static {
     fn insert(&mut self, item: &T, world: &World, commands: &mut Commands) -> Entity;
 
     /// Updates an existing row entity when the data content has changed.
-    /// Return None to keep the entity in place and update `DiffData<T>` or `Some(new_entity)` to
-    /// replace it.
+    /// Return [`UpdateAction::Keep`] to keep the entity in place and update [`DiffData<T>`],
+    /// or [`UpdateAction::Replace`] to replace it in the slot.
     /// [`apply_diff`] will update the relationship component and [`DiffData`] in both cases.
     fn update(
         &mut self,
@@ -64,15 +85,17 @@ pub trait DiffHandler<T: DiffItem>: Send + Sync + 'static {
         _new: &T,
         _world: &World,
         _commands: &mut Commands,
-    ) -> Option<Entity> {
-        None
+    ) -> UpdateAction {
+        UpdateAction::Keep
     }
 
     /// Called when an item no longer appears in the data list.
-    /// By default, despawns the row entity. If you want to animate it or mark it for removal later,
-    /// implement `remove` and add marker components.
-    fn remove(&mut self, entity: Entity, _world: &World, commands: &mut Commands) {
+    /// By default, despawns the row entity and returns [`RemoveAction::Remove`].
+    /// To animate a row out in-place, attach an animation component and return
+    /// [`RemoveAction::Retain`].
+    fn remove(&mut self, entity: Entity, _world: &World, commands: &mut Commands) -> RemoveAction {
         commands.entity(entity).try_despawn();
+        RemoveAction::Remove
     }
 
     /// Called when an item is moved from one index to another.
@@ -176,6 +199,35 @@ fn unregister_diff_pipeline(mut world: DeferredWorld, context: HookContext) {
     if let Some(pipeline) = world.get::<DiffPipeline>(context.entity) {
         let id = pipeline.0;
         world.commands().unregister_system(id);
+    }
+}
+
+/// Tracks removed row entities kept alive by [`RemoveAction::Retain`] alongside their old
+/// slot indices so [`splice_after_anchor`] preserves their visual position until despawned.
+///
+/// Lazily inserted on a [`DiffSlot`] entity only when a handler returns [`RemoveAction::Retain`].
+/// When discarded, any still-alive retained rows are despawned.
+#[derive(Component, Debug, Default)]
+#[component(on_discard = cleanup_diff_retained)]
+pub struct DiffRetained {
+    rows: Vec<(Entity, usize)>,
+}
+
+impl DiffRetained {
+    /// Returns the currently retained `(entity, old_index)` pairs.
+    pub fn rows(&self) -> &[(Entity, usize)] {
+        &self.rows
+    }
+}
+
+fn cleanup_diff_retained(mut world: DeferredWorld, context: HookContext) {
+    let rows: Vec<Entity> = world
+        .get::<DiffRetained>(context.entity)
+        .map(|retained| retained.rows.iter().map(|&(e, _)| e).collect())
+        .unwrap_or_default();
+    let mut commands = world.commands();
+    for row in rows {
+        commands.entity(row).try_despawn();
     }
 }
 
@@ -529,6 +581,10 @@ where
                 let mut initialized = slot_comp.initialized;
                 let mut rows = core::mem::take(&mut slot_comp.rows);
                 let feed_cursor = slot_comp.feed_cursor;
+                let mut retained = world
+                    .get_mut::<DiffRetained>(anchor)
+                    .map(|mut r| core::mem::take(&mut r.rows))
+                    .unwrap_or_default();
 
                 let Some(target) = target_opt else {
                     if initialized {
@@ -550,6 +606,11 @@ where
                         if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
                             slot_comp.rows = rows;
                         }
+                        if !retained.is_empty()
+                            && let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor)
+                        {
+                            ret_comp.rows = retained;
+                        }
                         warn_once!(
                             "DiffSlot entity {anchor} has no relationship target; \
                              relate DiffSlot to the target container."
@@ -558,9 +619,19 @@ where
                     continue;
                 };
 
+                if !retained.is_empty() {
+                    retained
+                        .retain(|&(e, _)| world.get::<R>(e).is_some_and(|r| r.get() == target));
+                }
+
                 let Some(feed_entity) = source_opt.or(default_feed) else {
                     if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
                         slot_comp.rows = rows;
+                    }
+                    if !retained.is_empty()
+                        && let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor)
+                    {
+                        ret_comp.rows = retained;
                     }
                     continue;
                 };
@@ -570,6 +641,11 @@ where
                 else {
                     if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
                         slot_comp.rows = rows;
+                    }
+                    if !retained.is_empty()
+                        && let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor)
+                    {
+                        ret_comp.rows = retained;
                     }
                     warn_once!(
                         "DiffSource entity {feed_entity} on DiffSlot {anchor} does not have a matching DiffFeed."
@@ -585,6 +661,11 @@ where
                 if initialized && !reparented && feed_cursor == Some((feed_entity, feed_revision)) {
                     if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
                         slot_comp.rows = rows;
+                    }
+                    if !retained.is_empty()
+                        && let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor)
+                    {
+                        ret_comp.rows = retained;
                     }
                     continue;
                 }
@@ -633,8 +714,11 @@ where
                         for &op in ops {
                             match op {
                                 DiffOp::Remove { old_index } => {
-                                    if let Some(e) = old[old_index].take() {
-                                        handler.remove(e, world, &mut commands);
+                                    if let Some(e) = old[old_index].take()
+                                        && handler.remove(e, world, &mut commands)
+                                            == RemoveAction::Retain
+                                    {
+                                        retained.push((e, old_index));
                                     }
                                 }
                                 DiffOp::Move {
@@ -674,31 +758,41 @@ where
                             if let DiffOp::Update { new_index } = op {
                                 let entity = rows[new_index];
                                 let new_item = &feed.items[new_index];
-                                let replacement =
-                                    if let Some(data) = world.get::<DiffData<T>>(entity) {
-                                        handler.update(entity, &data.0, new_item, world, &mut commands)
-                                    } else {
-                                        None
-                                    };
-                                if let Some(new_entity) = replacement {
-                                    commands
-                                        .entity(new_entity)
-                                        .insert((R::from(target), DiffData(new_item.clone())));
-                                    rows[new_index] = new_entity;
-                                    order_changed = true;
+                                let action = if let Some(data) = world.get::<DiffData<T>>(entity) {
+                                    handler.update(entity, &data.0, new_item, world, &mut commands)
                                 } else {
-                                    in_place_updates.push((entity, new_item.clone()));
+                                    UpdateAction::Keep
+                                };
+                                match action {
+                                    UpdateAction::Replace(new_entity) => {
+                                        commands
+                                            .entity(new_entity)
+                                            .insert((R::from(target), DiffData(new_item.clone())));
+                                        rows[new_index] = new_entity;
+                                        order_changed = true;
+                                    }
+                                    UpdateAction::Keep => {
+                                        in_place_updates.push((entity, new_item.clone()));
+                                    }
                                 }
                             }
                         }
 
                         if order_changed {
-                            splice_after_anchor::<R>(&mut commands, target, anchor, &rows);
+                            splice_after_anchor::<R>(
+                                &mut commands,
+                                target,
+                                anchor,
+                                &rows,
+                                &retained,
+                            );
                         }
                     } else {
                         initialized = true;
-                        for e in rows.drain(..) {
-                            handler.remove(e, world, &mut commands);
+                        for (old_index, e) in rows.drain(..).enumerate() {
+                            if handler.remove(e, world, &mut commands) == RemoveAction::Retain {
+                                retained.push((e, old_index));
+                            }
                         }
                         for item in &feed.items {
                             let e = handler.insert(item, world, &mut commands);
@@ -707,15 +801,10 @@ where
                                 .insert((R::from(target), DiffData(item.clone())));
                             rows.push(e);
                         }
-                        splice_after_anchor::<R>(&mut commands, target, anchor, &rows);
+                        splice_after_anchor::<R>(&mut commands, target, anchor, &rows, &retained);
                     }
                 }
 
-                if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-                    slot_comp.initialized = initialized;
-                    slot_comp.rows = rows;
-                    slot_comp.feed_cursor = Some((feed_entity, feed_revision));
-                }
                 for (entity, new_item) in in_place_updates {
                     if let Some(mut data) = world.get_mut::<DiffData<T>>(entity) {
                         data.0 = new_item;
@@ -724,20 +813,66 @@ where
                     }
                 }
                 queue.apply(world);
+
+                if !retained.is_empty() {
+                    retained
+                        .retain(|&(e, _)| world.get::<R>(e).is_some_and(|r| r.get() == target));
+                }
+                if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
+                    slot_comp.initialized = initialized;
+                    slot_comp.rows = rows;
+                    slot_comp.feed_cursor = Some((feed_entity, feed_revision));
+                }
+                if let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor) {
+                    ret_comp.rows = retained;
+                } else if !retained.is_empty()
+                    && let Ok(mut ent) = world.get_entity_mut(anchor)
+                {
+                    ent.insert(DiffRetained { rows: retained });
+                }
             }
         },
     )
 }
 
-fn splice_after_anchor<R>(commands: &mut Commands, target: Entity, anchor: Entity, rows: &[Entity])
-where
+fn splice_after_anchor<R>(
+    commands: &mut Commands,
+    target: Entity,
+    anchor: Entity,
+    rows: &[Entity],
+    retained: &[(Entity, usize)],
+) where
     R: Relationship,
     <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
 {
-    if rows.is_empty() {
+    if rows.is_empty() && retained.is_empty() {
         return;
     }
-    let rows: Box<[Entity]> = rows.into();
+    let desired: Box<[Entity]> = if retained.is_empty() {
+        rows.into()
+    } else {
+        let len = rows.len();
+        let mut sorted_retained: Vec<(Entity, usize)> = retained
+            .iter()
+            .map(|&(e, pos)| (e, pos.min(len)))
+            .collect();
+        sorted_retained.sort_by_key(|&(_, pos)| pos);
+
+        let mut combined = Vec::with_capacity(len + sorted_retained.len());
+        let mut ret_idx = 0;
+        for (idx, &row) in rows.iter().enumerate() {
+            while ret_idx < sorted_retained.len() && sorted_retained[ret_idx].1 <= idx {
+                combined.push(sorted_retained[ret_idx].0);
+                ret_idx += 1;
+            }
+            combined.push(row);
+        }
+        while ret_idx < sorted_retained.len() {
+            combined.push(sorted_retained[ret_idx].0);
+            ret_idx += 1;
+        }
+        combined.into_boxed_slice()
+    };
     commands.queue(move |world: &mut World| {
         let Ok(mut target_ent) = world.get_entity_mut(target) else {
             return;
@@ -751,20 +886,20 @@ where
         };
 
         let start = anchor_pos + 1;
-        if collection.len() >= start + rows.len()
+        if collection.len() >= start + desired.len()
             && collection
                 .iter()
                 .skip(start)
-                .take(rows.len())
-                .eq(rows.iter().copied())
+                .take(desired.len())
+                .eq(desired.iter().copied())
         {
             return;
         }
 
-        let mut managed = EntityHashSet::with_capacity(rows.len());
-        managed.extend(rows.iter().copied());
+        let mut managed = EntityHashSet::with_capacity(desired.len());
+        managed.extend(desired.iter().copied());
 
-        let mut present_managed = EntityHashSet::with_capacity(rows.len());
+        let mut present_managed = EntityHashSet::with_capacity(desired.len());
         for child in collection.iter() {
             if managed.contains(&child) {
                 present_managed.insert(child);
@@ -777,7 +912,7 @@ where
                 reordered.push(child);
             }
         }
-        for &row in rows.iter() {
+        for &row in desired.iter() {
             if present_managed.remove(row) {
                 reordered.push(row);
             }
@@ -1200,15 +1335,15 @@ mod tests {
                 new: &Card,
                 world: &World,
                 commands: &mut Commands,
-            ) -> Option<Entity> {
+            ) -> UpdateAction {
                 if old.version != new.version {
                     self.remove(entity, world, commands);
-                    Some(self.insert(new, world, commands))
+                    UpdateAction::Replace(self.insert(new, world, commands))
                 } else {
                     let prev_name = world.get::<Name>(entity).map(Name::as_str).unwrap_or("");
                     let next_name = format!("{prev_name}->{}", new.value);
                     commands.entity(entity).insert(Name::new(next_name));
-                    None
+                    UpdateAction::Keep
                 }
             }
 
@@ -1527,5 +1662,81 @@ mod tests {
             .single(app.world())
             .unwrap();
         assert_eq!(*feed.plan(), DiffPlan::Reset);
+    }
+
+    #[test]
+    fn retained_rows_stay_in_place_during_inserts_and_moves() {
+        #[derive(Component)]
+        struct FadingOut;
+
+        struct FadeHandler;
+
+        impl DiffHandler<Item> for FadeHandler {
+            fn insert(&mut self, item: &Item, _world: &World, commands: &mut Commands) -> Entity {
+                commands.spawn_scene(item_scene(item)).id()
+            }
+
+            fn remove(
+                &mut self,
+                entity: Entity,
+                _world: &World,
+                commands: &mut Commands,
+            ) -> RemoveAction {
+                commands.entity(entity).insert(FadingOut);
+                RemoveAction::Retain
+            }
+        }
+
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
+            .init_resource::<ItemsA>()
+            .add_systems(
+                Update,
+                (
+                    from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+                    apply_diff_with::<SlotA, Item, _>(FadeHandler),
+                )
+                    .chain(),
+            );
+
+        let container = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn((Tag("header"), ChildOf(container)));
+        let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
+        app.world_mut().spawn((Tag("footer"), ChildOf(container)));
+
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![
+            Item::new(1, "a"),
+            Item::new(2, "b"),
+            Item::new(3, "c"),
+        ];
+        app.update();
+        let fading_row = app.world().get::<DiffSlot>(slot).unwrap().rows()[1];
+
+        // Remove item #2 (marked FadingOut, not despawned) AND insert item #4 on the same frame
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![
+            Item::new(1, "a"),
+            Item::new(3, "c"),
+            Item::new(4, "d"),
+        ];
+        app.update();
+
+        assert!(app.world().entity(fading_row).contains::<FadingOut>());
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["header", "slot", "1:a", "2:b", "3:c", "4:d", "footer"]
+        );
+
+        // Once the animation system despawns fading_row, future diffs stay clean
+        app.world_mut().despawn(fading_row);
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![
+            Item::new(4, "d"),
+            Item::new(1, "a"),
+            Item::new(3, "c"),
+        ];
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["header", "slot", "4:d", "1:a", "3:c", "footer"]
+        );
     }
 }
