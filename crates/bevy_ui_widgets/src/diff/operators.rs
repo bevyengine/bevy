@@ -6,9 +6,10 @@ use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
     component::Mutable,
     prelude::*,
-    query::{QueryFilter, QueryItem, ReadOnlyQueryData},
+    query::{QueryFilter, QueryItem, QuerySingleError, ReadOnlyQueryData},
     system::{Adapt, IntoAdapterSystem, RunSystemError},
 };
+use bevy_log::warn_once;
 use core::{cmp::Ordering, ops::Range};
 
 use super::DiffItem;
@@ -89,16 +90,23 @@ where
     })
 }
 
-/// Retains items matching the first Component C: DiffFilter<T>.
-/// Leaves the list unchanged if no entity has C.
+/// Retains items matching the single Component C: DiffFilter<T>.
+/// Leaves the list unchanged if no entity has C, and warns if multiple entities have C.
 pub fn filter_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffFilter<T>,
     T: 'static,
 {
     IntoSystem::into_system(move |In(mut list): In<Vec<T>>, query: Query<&C>| {
-        if let Some(filter) = query.iter().next() {
-            list.retain(|item| filter.matches(item));
+        match query.single() {
+            Ok(filter) => list.retain(|item| filter.matches(item)),
+            Err(QuerySingleError::NoEntities(_)) => {}
+            Err(QuerySingleError::MultipleEntities(_)) => {
+                warn_once!(
+                    "filter_with_component: expected a single entity with component `{}`, found multiple; skipping",
+                    core::any::type_name::<C>()
+                );
+            }
         }
         list
     })
@@ -129,15 +137,22 @@ where
     })
 }
 
-/// The inverse of `filter_with_component`, drops items matching the first Component C: DiffFilter<T>.
+/// The inverse of `filter_with_component`, drops items matching the single Component C: DiffFilter<T>.
 pub fn reject_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffFilter<T>,
     T: 'static,
 {
     IntoSystem::into_system(move |In(mut list): In<Vec<T>>, query: Query<&C>| {
-        if let Some(filter) = query.iter().next() {
-            list.retain(|item| !filter.matches(item));
+        match query.single() {
+            Ok(filter) => list.retain(|item| !filter.matches(item)),
+            Err(QuerySingleError::NoEntities(_)) => {}
+            Err(QuerySingleError::MultipleEntities(_)) => {
+                warn_once!(
+                    "reject_with_component: expected a single entity with component `{}`, found multiple; skipping",
+                    core::any::type_name::<C>()
+                );
+            }
         }
         list
     })
@@ -188,15 +203,22 @@ where
     })
 }
 
-/// Stable sort the data list in place using the first Component that implements DiffSort<T>.
+/// Stable sort the data list in place using the single Component that implements DiffSort<T>.
 pub fn sort_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffSort<T>,
     T: 'static,
 {
     IntoSystem::into_system(move |In(mut list): In<Vec<T>>, query: Query<&C>| {
-        if let Some(sort) = query.iter().next() {
-            list.sort_by(|a, b| sort.compare(a, b));
+        match query.single() {
+            Ok(sort) => list.sort_by(|a, b| sort.compare(a, b)),
+            Err(QuerySingleError::NoEntities(_)) => {}
+            Err(QuerySingleError::MultipleEntities(_)) => {
+                warn_once!(
+                    "sort_with_component: expected a single entity with component `{}`, found multiple; skipping",
+                    core::any::type_name::<C>()
+                );
+            }
         }
         list
     })
@@ -233,18 +255,27 @@ where
     })
 }
 
-/// window truncates the list to the clamped range provided by the first Component C: DiffRange.
+/// window truncates the list to the clamped range provided by the single Component C: DiffRange.
 pub fn window<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffRange,
     T: 'static,
 {
     IntoSystem::into_system(move |In(list): In<Vec<T>>, query: Query<&C>| {
-        let Some(win) = query.iter().next() else {
-            return list;
-        };
-        let range = win.range(list.len());
-        apply_clamped_range(list, range)
+        match query.single() {
+            Ok(win) => {
+                let range = win.range(list.len());
+                apply_clamped_range(list, range)
+            }
+            Err(QuerySingleError::NoEntities(_)) => list,
+            Err(QuerySingleError::MultipleEntities(_)) => {
+                warn_once!(
+                    "window: expected a single entity with component `{}`, found multiple; skipping",
+                    core::any::type_name::<C>()
+                );
+                list
+            }
+        }
     })
 }
 
