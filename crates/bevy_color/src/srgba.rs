@@ -160,6 +160,9 @@ impl Srgba {
         if let [b'#', rest @ ..] = bytes {
             bytes = rest;
         }
+        if let [b'+', ..] = bytes {
+            return Err(HexColorError::Char('+'));
+        }
         let Ok(hex) = core::str::from_utf8(bytes) else {
             unreachable!()
         };
@@ -524,6 +527,11 @@ mod tests {
 
         assert!(matches!(Srgba::hex("yyy"), Err(HexColorError::Parse(_))));
         assert!(matches!(Srgba::hex("##fff"), Err(HexColorError::Parse(_))));
+        assert_eq!(Srgba::hex("+12345"), Err(HexColorError::Char('+')));
+        assert_eq!(Srgba::hex("#+12345"), Err(HexColorError::Char('+')));
+        assert_eq!(Srgba::hex("+FF"), Err(HexColorError::Char('+')));
+        assert_eq!(Srgba::hex("+FFF"), Err(HexColorError::Char('+')));
+        assert_eq!(Srgba::hex("+123456F"), Err(HexColorError::Char('+')));
     }
 
     #[test]
