@@ -603,17 +603,34 @@ where
                             .get_mut::<DiffSlot<R>>(anchor)
                             .map(|mut s| core::mem::take(&mut s.rows))
                             .unwrap_or_default();
+                        let mut retained = world
+                            .get_mut::<DiffRetained>(anchor)
+                            .map(|mut r| core::mem::take(&mut r.rows))
+                            .unwrap_or_default();
                         let mut queue = CommandQueue::default();
                         {
                             let mut commands = Commands::new(&mut queue, world);
                             for e in rows.drain(..) {
-                                handler.remove(e, world, &mut commands);
+                                if handler.remove(e, world, &mut commands) == RemoveAction::Retain {
+                                    retained.push((e, None));
+                                }
                             }
                         }
                         if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
                             slot_comp.initialized = false;
                             slot_comp.rows = rows;
                             slot_comp.feed_cursor = None;
+                        }
+                        if retained.is_empty() {
+                            if world.get::<DiffRetained>(anchor).is_some()
+                                && let Ok(mut ent) = world.get_entity_mut(anchor)
+                            {
+                                ent.remove::<DiffRetained>();
+                            }
+                        } else if let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor) {
+                            ret_comp.rows = retained;
+                        } else if let Ok(mut ent) = world.get_entity_mut(anchor) {
+                            ent.insert(DiffRetained { rows: retained });
                         }
                         queue.apply(world);
                     } else {
@@ -684,6 +701,7 @@ where
 
                 let mut queue = CommandQueue::default();
                 let mut in_place_updates: Vec<(Entity, T)> = Vec::new();
+                let mut newly_inserted: Vec<Entity> = Vec::new();
                 {
                     let feed = world.get::<DiffFeed<T>>(feed_entity).unwrap();
                     let ops_opt: Option<&[DiffOp]> = if use_feed_ops {
@@ -737,7 +755,8 @@ where
                                     let e = handler.insert(item, world, &mut commands);
                                     commands
                                         .entity(e)
-                                        .insert((R::from(target), DiffData(item.clone())));
+                                        .try_insert((R::from(target), DiffData(item.clone())));
+                                    newly_inserted.push(e);
                                     next[new_index] = Some(e);
                                     order_changed = true;
                                 }
@@ -769,9 +788,11 @@ where
                                         let retain_old =
                                             handler.remove(entity, world, &mut commands)
                                                 == RemoveAction::Retain;
-                                        commands
-                                            .entity(new_entity)
-                                            .insert((R::from(target), DiffData(new_item.clone())));
+                                        commands.entity(new_entity).try_insert((
+                                            R::from(target),
+                                            DiffData(new_item.clone()),
+                                        ));
+                                        newly_inserted.push(new_entity);
                                         replacements.push((entity, new_entity, retain_old));
                                         rows[new_index] = new_entity;
                                         order_changed = true;
@@ -821,7 +842,8 @@ where
                             let e = handler.insert(item, world, &mut commands);
                             commands
                                 .entity(e)
-                                .insert((R::from(target), DiffData(item.clone())));
+                                .try_insert((R::from(target), DiffData(item.clone())));
+                            newly_inserted.push(e);
                             rows.push(e);
                         }
                         splice_after_anchor::<R>(&mut commands, target, anchor, &rows, &retained);
@@ -835,22 +857,63 @@ where
                         ent.insert(DiffData(new_item));
                     }
                 }
-                queue.apply(world);
 
-                if !retained.is_empty() {
-                    retained.retain(|&(e, _)| world.get::<R>(e).is_some_and(|r| r.get() == target));
-                }
+                // Write back DiffSlot and DiffRetained before applying queued commands so that:
+                // 1. If a command/observer despawns `anchor` or removes `DiffSlot`, `on_discard`
+                //    hooks see the full row lists and clean everything up without leaking.
+                // 2. If an observer increments `world.change_tick()`, `DiffSlot` was already
+                //    written at this system's tick and won't trigger a spurious dirty pass next frame.
                 if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
                     slot_comp.initialized = initialized;
                     slot_comp.rows = rows;
                     slot_comp.feed_cursor = Some((feed_entity, feed_revision));
                 }
-                if let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor) {
+                if retained.is_empty() {
+                    if world.get::<DiffRetained>(anchor).is_some()
+                        && let Ok(mut ent) = world.get_entity_mut(anchor)
+                    {
+                        ent.remove::<DiffRetained>();
+                    }
+                } else if let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor) {
                     ret_comp.rows = retained;
-                } else if !retained.is_empty()
-                    && let Ok(mut ent) = world.get_entity_mut(anchor)
-                {
+                } else if let Ok(mut ent) = world.get_entity_mut(anchor) {
                     ent.insert(DiffRetained { rows: retained });
+                }
+
+                queue.apply(world);
+
+                // If `anchor` was despawned or `DiffSlot<R>` was removed during `queue.apply`,
+                // despawn any rows that were materialized by later commands in the same queue.
+                if world.get::<DiffSlot<R>>(anchor).is_none() {
+                    for e in newly_inserted {
+                        if let Ok(ent) = world.get_entity_mut(e) {
+                            ent.despawn();
+                        }
+                    }
+                    continue;
+                }
+
+                // Prune any retained rows that were despawned or detached during `queue.apply`,
+                // reading immutably first to avoid unnecessary change ticks.
+                let needs_prune = world.get::<DiffRetained>(anchor).is_some_and(|r| {
+                    r.rows
+                        .iter()
+                        .any(|&(e, _)| !world.get::<R>(e).is_some_and(|rel| rel.get() == target))
+                });
+                if needs_prune {
+                    let mut pruned = world
+                        .get_mut::<DiffRetained>(anchor)
+                        .map(|mut r| core::mem::take(&mut r.rows))
+                        .unwrap_or_default();
+                    pruned
+                        .retain(|&(e, _)| world.get::<R>(e).is_some_and(|rel| rel.get() == target));
+                    if pruned.is_empty() {
+                        if let Ok(mut ent) = world.get_entity_mut(anchor) {
+                            ent.remove::<DiffRetained>();
+                        }
+                    } else if let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor) {
+                        ret_comp.rows = pruned;
+                    }
                 }
             }
         },
@@ -2113,5 +2176,66 @@ mod tests {
             app.world().get::<DiffRetained>(slot).unwrap().rows(),
             &[(old_row, Some(new_row))]
         );
+    }
+
+    #[test]
+    fn despawning_anchor_inside_queue_apply_does_not_leak_rows() {
+        #[derive(Component)]
+        struct TriggerAnchorDespawn(Entity);
+
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>();
+
+        let container = app.world_mut().spawn_empty().id();
+        let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
+
+        app.add_observer(
+            move |trigger: On<Add<TriggerAnchorDespawn>>,
+                  q: Query<&TriggerAnchorDespawn>,
+                  mut commands: Commands| {
+                if let Ok(t) = q.get(trigger.entity) {
+                    commands.entity(t.0).try_despawn();
+                }
+            },
+        );
+
+        struct DespawningInsertHandler {
+            slot: Entity,
+            armed: bool,
+        }
+
+        impl DiffHandler<Item> for DespawningInsertHandler {
+            fn insert(&mut self, item: &Item, _world: &World, commands: &mut Commands) -> Entity {
+                let e = commands.spawn_scene(item_scene(item)).id();
+                if self.armed {
+                    commands
+                        .entity(e)
+                        .try_insert(TriggerAnchorDespawn(self.slot));
+                }
+                e
+            }
+        }
+
+        app.add_systems(
+            Update,
+            (
+                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+                apply_diff_with::<SlotA, Item, _>(DespawningInsertHandler { slot, armed: true }),
+            )
+                .chain(),
+        );
+
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a"), Item::new(2, "b")];
+        app.update();
+
+        // Anchor was despawned during `queue.apply`, and `on_discard` saw the full rows list so
+        // no row entities leaked into `container`.
+        assert!(app.world().get_entity(slot).is_err());
+        assert!(describe_children(app.world(), container).is_empty());
     }
 }
