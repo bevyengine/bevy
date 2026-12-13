@@ -1,6 +1,9 @@
 //! Operators for creating diff pipelines. Loosely organized into sourcing, filtering, sorting,
 //! slicing, transformation, and side-channel operators.
-//! Example here.
+//!
+//! Operators compose via Bevy's [`IntoSystem::pipe`] into a producer pipeline that feeds
+//! [`crate::diff::run_diff`] (or its variants), e.g.
+//! `from_resource(...).pipe(filter(...)).pipe(sort_by_key(...)).pipe(run_diff::<T>())`.
 use alloc::vec::Vec;
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
@@ -11,7 +14,7 @@ use bevy_ecs::{
 };
 use bevy_log::warn_once;
 use bevy_platform::collections::HashMap;
-use core::{cmp::Ordering, ops::Range};
+use core::{cmp::Ordering, fmt, hash::Hash, ops::Range};
 
 use super::{DiffItem, NonUniqueDiffItem};
 
@@ -350,36 +353,81 @@ where
     })
 }
 
-/// Pairs a [`NonUniqueDiffItem`] with the 0-based occurrence index of its key so that duplicates
-/// get distinct `(key, occurrence)` [`DiffItem::Id`]s. Derefs to `T`.
+/// Wraps an item whose key may repeat in a list, pairing it with a 0-based occurrence index
+/// so duplicates get distinct `(key, occurrence)` [`DiffItem::Id`]s. Derefs to `T`.
 ///
-/// Note: This requires a stable list order across frames! Duplicate keys are matched in order
+/// Construct via [`NonUnique::from_vec`] / [`non_unique`] for types implementing
+/// [`NonUniqueDiffItem`], or via [`NonUnique::from_vec_by`] / [`non_unique_by`] for arbitrary
+/// `PartialEq` types (such as `String` or `u32`).
+///
+/// Requires a stable list order across frames: duplicate keys are matched in occurrence order
 /// (first copy with first copy, second with second).
-#[derive(Debug, Clone, PartialEq, Eq, Deref, DerefMut)]
-pub struct Occurrence<T: NonUniqueDiffItem> {
-    id: (T::Key, usize),
+#[derive(Clone, Deref, DerefMut)]
+pub struct NonUnique<T, K = T> {
+    id: (K, usize),
+    content_eq: fn(&T, &T) -> bool,
     /// Wrapped item.
     #[deref]
     pub item: T,
 }
 
-impl<T: NonUniqueDiffItem> Occurrence<T> {
+impl<T: fmt::Debug, K: fmt::Debug> fmt::Debug for NonUnique<T, K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NonUnique")
+            .field("id", &self.id)
+            .field("item", &self.item)
+            .finish()
+    }
+}
+
+impl<T: PartialEq, K: PartialEq> PartialEq for NonUnique<T, K> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.item == other.item
+    }
+}
+
+impl<T: Eq, K: Eq> Eq for NonUnique<T, K> {}
+
+impl<T, K> NonUnique<T, K> {
     /// Returns the 0-based occurrence index of this item's key in the list.
     pub fn occurrence(&self) -> usize {
         self.id.1
     }
+}
 
+impl<T: NonUniqueDiffItem> NonUnique<T, T::Key> {
     /// Assigns a 0-based occurrence index to each item's [`NonUniqueDiffItem::key`], converting a
-    /// `Vec<T>` with potentially duplicate keys into a `Vec<Occurrence<T>>` with unique
+    /// `Vec<T>` with potentially duplicate keys into a `Vec<NonUnique<T, T::Key>>` with unique
     /// [`DiffItem::Id`]s.
     ///
     /// Requires a stable list order across frames.
     pub fn from_vec(items: Vec<T>) -> Vec<Self> {
-        let mut counts: HashMap<T::Key, usize> = HashMap::with_capacity(items.len());
+        Self::from_vec_with(items, |item| item.key().clone(), T::content_eq)
+    }
+}
+
+impl<T: PartialEq, K: Eq + Hash + Clone> NonUnique<T, K> {
+    /// Assigns a 0-based occurrence index to each key produced by `key_fn`, converting a `Vec<T>`
+    /// with potentially duplicate keys into a `Vec<NonUnique<T, K>>` with unique [`DiffItem::Id`]s.
+    /// Uses `PartialEq` for [`DiffItem::content_eq`].
+    ///
+    /// Requires a stable list order across frames.
+    pub fn from_vec_by(items: Vec<T>, key_fn: impl FnMut(&T) -> K) -> Vec<Self> {
+        Self::from_vec_with(items, key_fn, PartialEq::eq)
+    }
+}
+
+impl<T, K: Eq + Hash + Clone> NonUnique<T, K> {
+    fn from_vec_with(
+        items: Vec<T>,
+        mut key_fn: impl FnMut(&T) -> K,
+        content_eq: fn(&T, &T) -> bool,
+    ) -> Vec<Self> {
+        let mut counts: HashMap<K, usize> = HashMap::with_capacity(items.len());
         items
             .into_iter()
             .map(|item| {
-                let key = item.key().clone();
+                let key = key_fn(&item);
                 let occurrence = if let Some(count) = counts.get_mut(&key) {
                     *count += 1;
                     *count
@@ -389,6 +437,7 @@ impl<T: NonUniqueDiffItem> Occurrence<T> {
                 };
                 Self {
                     id: (key, occurrence),
+                    content_eq,
                     item,
                 }
             })
@@ -396,25 +445,44 @@ impl<T: NonUniqueDiffItem> Occurrence<T> {
     }
 }
 
-impl<T: NonUniqueDiffItem> DiffItem for Occurrence<T> {
-    type Id = (T::Key, usize);
+impl<T, K> DiffItem for NonUnique<T, K>
+where
+    T: Clone + Send + Sync + 'static,
+    K: Eq + Hash + Clone + Send + Sync + 'static,
+{
+    type Id = (K, usize);
 
     fn id(&self) -> &Self::Id {
         &self.id
     }
 
     fn content_eq(&self, other: &Self) -> bool {
-        self.item.content_eq(&other.item)
+        (self.content_eq)(&self.item, &other.item)
     }
 }
 
-/// Wraps each [`NonUniqueDiffItem`] in an [`Occurrence<T>`], disambiguating duplicate keys by
-/// their 0-based occurrence count in the input list.
+/// Wraps each [`NonUniqueDiffItem`] in a [`NonUnique<T, T::Key>`], disambiguating duplicate keys
+/// by their 0-based occurrence count in the input list.
 ///
 /// Requires a stable list order across frames (e.g. from a `Vec` or after a deterministic sort).
-pub fn with_occurrence<T: NonUniqueDiffItem>(
-) -> impl System<In = In<Vec<T>>, Out = Vec<Occurrence<T>>> {
-    IntoSystem::into_system(|In(list): In<Vec<T>>| Occurrence::from_vec(list))
+pub fn non_unique<T: NonUniqueDiffItem>(
+) -> impl System<In = In<Vec<T>>, Out = Vec<NonUnique<T, T::Key>>> {
+    IntoSystem::into_system(|In(list): In<Vec<T>>| NonUnique::from_vec(list))
+}
+
+/// Wraps each item in a [`NonUnique<T, K>`] using `key_fn` to extract a (possibly duplicate) key,
+/// disambiguating duplicates by their 0-based occurrence count in the input list.
+///
+/// Useful for foreign or primitive types (such as `String` or `u32`) that cannot implement
+/// [`NonUniqueDiffItem`] directly. Requires a stable list order across frames.
+pub fn non_unique_by<T, K>(
+    mut key_fn: impl FnMut(&T) -> K + Send + Sync + 'static,
+) -> impl System<In = In<Vec<T>>, Out = Vec<NonUnique<T, K>>>
+where
+    T: Clone + PartialEq + Send + Sync + 'static,
+    K: Eq + Hash + Clone + Send + Sync + 'static,
+{
+    IntoSystem::into_system(move |In(list): In<Vec<T>>| NonUnique::from_vec_by(list, &mut key_fn))
 }
 
 // --- Side Channel ---
@@ -785,7 +853,7 @@ mod tests {
             }
         }
 
-        let old = Occurrence::from_vec(vec![
+        let old = NonUnique::from_vec(vec![
             Tag {
                 label: "a",
                 weight: 1,
@@ -806,7 +874,7 @@ mod tests {
         assert_eq!(old[2].weight, 2); // Deref
 
         // Update the second "a" and add a third "a"
-        let new = Occurrence::from_vec(vec![
+        let new = NonUnique::from_vec(vec![
             Tag {
                 label: "a",
                 weight: 1,
@@ -833,7 +901,7 @@ mod tests {
             ]
         );
 
-        // End-to-end pipeline with `with_occurrence` -> `run_diff`
+        // End-to-end pipeline with `non_unique` -> `run_diff`
         #[derive(Resource)]
         struct Tags(Vec<Tag>);
 
@@ -851,14 +919,14 @@ mod tests {
         .add_systems(
             Update,
             from_resource(|t: &Tags| t.0.clone())
-                .pipe(with_occurrence::<Tag>())
-                .pipe(run_diff::<Occurrence<Tag>>()),
+                .pipe(non_unique::<Tag>())
+                .pipe(run_diff::<NonUnique<Tag, &'static str>>()),
         );
 
         app.update();
         let mut feed_q = app
             .world_mut()
-            .query_filtered::<&DiffFeed<Occurrence<Tag>>, With<DefaultDiffFeed>>();
+            .query_filtered::<&DiffFeed<NonUnique<Tag, &'static str>>, With<DefaultDiffFeed>>();
         let feed = feed_q.single(app.world()).unwrap();
         assert_eq!(feed.items().len(), 2);
         assert_eq!(feed.items()[0].id(), &("x", 0));
@@ -872,5 +940,34 @@ mod tests {
             feed.plan(),
             &DiffPlan::Edit(vec![DiffOp::Remove { old_index: 1 }])
         );
+
+        // Closure-based `non_unique_by` works on foreign/primitive types without a trait impl
+        let strings = NonUnique::from_vec_by(
+            vec!["a".to_string(), "b".to_string(), "a".to_string()],
+            Clone::clone,
+        );
+        assert_eq!(strings[0].id(), &("a".to_string(), 0));
+        assert_eq!(strings[2].id(), &("a".to_string(), 1));
+        assert_eq!(strings[2].occurrence(), 1);
+
+        #[derive(Resource)]
+        struct Names(Vec<String>);
+
+        let mut str_app = App::new();
+        str_app
+            .insert_resource(Names(vec!["a".to_string(), "a".to_string()]))
+            .add_systems(
+                Update,
+                from_resource(|n: &Names| n.0.clone())
+                    .pipe(non_unique_by(Clone::clone))
+                    .pipe(run_diff::<NonUnique<String>>()),
+            );
+        str_app.update();
+        let mut str_feed_q = str_app
+            .world_mut()
+            .query_filtered::<&DiffFeed<NonUnique<String>>, With<DefaultDiffFeed>>();
+        let str_feed = str_feed_q.single(str_app.world()).unwrap();
+        assert_eq!(str_feed.items().len(), 2);
+        assert_eq!(str_feed.items()[1].id(), &("a".to_string(), 1));
     }
 }
