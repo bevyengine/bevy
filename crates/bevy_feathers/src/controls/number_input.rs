@@ -1748,7 +1748,6 @@ fn number_input_on_arrow_keys(
 ) {
     if !matches!(press.input.key_code, KeyCode::ArrowUp | KeyCode::ArrowDown)
         || !press.input.state.is_pressed()
-        || keys.any_pressed([Key::Control, Key::Shift, Key::Alt, Key::Super])
     {
         return;
     }
@@ -1777,10 +1776,22 @@ fn number_input_on_arrow_keys(
             Err(_) => value,
         };
 
+        let multiplier = if keys.pressed(Key::Control) {
+            100.0
+        } else if keys.pressed(Key::Shift) {
+            10.0
+        } else if keys.pressed(Key::Alt) {
+            0.1
+        } else {
+            1.0
+        };
+
+        let adjusted_step = NumberInputStep(step.copied().unwrap_or_default().0 * multiplier);
+
         let new_value = chevron_value(
             units,
             new_value,
-            step,
+            Some(&adjusted_step),
             snap_to_step,
             precision,
             is_increment,
