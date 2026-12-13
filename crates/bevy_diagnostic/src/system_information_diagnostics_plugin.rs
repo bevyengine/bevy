@@ -218,7 +218,9 @@ mod internal {
                 self.last_refresh = Instant::now();
 
                 let sysinfo_refresh_data = SysinfoRefreshData::new(&mut self.system);
-                self.sender.send(sysinfo_refresh_data).unwrap();
+                if self.sender.send(sysinfo_refresh_data).is_err() {
+                    return Poll::Ready(());
+                }
             }
 
             // Always reschedules
@@ -287,6 +289,29 @@ mod internal {
 
             info!("{system_info:?}");
             system_info
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use core::{
+            future::Future,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+        use std::sync::mpsc;
+
+        use super::DiagnosticTask;
+
+        #[test]
+        fn poll_after_receiver_dropped() {
+            let (tx, rx) = mpsc::channel();
+            let Some(task) = DiagnosticTask::new(tx) else {
+                return;
+            };
+            drop(rx);
+            let mut cx = Context::from_waker(Waker::noop());
+            assert_eq!(pin!(task).poll(&mut cx), Poll::Ready(()));
         }
     }
 }
