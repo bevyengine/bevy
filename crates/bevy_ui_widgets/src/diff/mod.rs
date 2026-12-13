@@ -266,6 +266,8 @@ pub struct DiffSlot<R: Relationship = ChildOf> {
     rows: Vec<Entity>,
     // Feed and revision used for current state — can differ from DiffSource when switching feeds
     feed_cursor: Option<(Entity, u64)>,
+    // Last relationship target entity this slot reconciled into, for reliable reparent detection
+    last_target: Option<Entity>,
     _rel: PhantomData<fn() -> R>,
 }
 
@@ -275,6 +277,7 @@ impl<R: Relationship> Default for DiffSlot<R> {
             initialized: false,
             rows: Vec::new(),
             feed_cursor: None,
+            last_target: None,
             _rel: PhantomData,
         }
     }
@@ -303,12 +306,14 @@ impl<R: Relationship> DiffSlot<R> {
         self.initialized = false;
         self.rows.clear();
         self.feed_cursor = None;
+        self.last_target = None;
     }
 
     /// Marks this slot for a full respawn from its subscribed [`DiffFeed`] on the next apply.
     pub fn reset(&mut self) {
         self.initialized = false;
         self.feed_cursor = None;
+        self.last_target = None;
     }
 }
 
@@ -595,7 +600,8 @@ where
                 };
                 let mut initialized = slot_ref.initialized;
                 let feed_cursor = slot_ref.feed_cursor;
-                let first_row = slot_ref.rows.first().copied();
+                let last_target = slot_ref.last_target;
+                let all_rows_alive = slot_ref.rows.iter().all(|e| world.get_entity(e).is_ok());
 
                 let Some(target) = target_opt else {
                     if initialized {
@@ -620,6 +626,7 @@ where
                             slot_comp.initialized = false;
                             slot_comp.rows = rows;
                             slot_comp.feed_cursor = None;
+                            slot_comp.last_target = None;
                         }
                         if retained.is_empty() {
                             if world.get::<DiffRetained>(anchor).is_some()
@@ -656,11 +663,10 @@ where
                     continue;
                 };
 
-                let reparented = first_row
-                    .and_then(|e| world.get::<R>(e))
-                    .is_some_and(|r| r.get() != target);
+                let reparented = initialized && last_target.is_some_and(|prev| prev != target);
+                let feed_unchanged = feed_cursor == Some((feed_entity, feed_revision));
 
-                if initialized && !reparented && feed_cursor == Some((feed_entity, feed_revision)) {
+                if initialized && all_rows_alive && !reparented && feed_unchanged {
                     continue;
                 }
 
@@ -668,50 +674,64 @@ where
                     .get_mut::<DiffSlot<R>>(anchor)
                     .map(|mut s| core::mem::take(&mut s.rows))
                     .unwrap_or_default();
+                if !all_rows_alive {
+                    rows.retain(|&e| world.get_entity(e).is_ok());
+                }
                 let mut retained = world
                     .get_mut::<DiffRetained>(anchor)
                     .map(|mut r| core::mem::take(&mut r.rows))
                     .unwrap_or_default();
                 if !retained.is_empty() {
-                    retained.retain(|&(e, _)| world.get::<R>(e).is_some_and(|r| r.get() == target));
+                    retained.retain(|&(e, _)| {
+                        world
+                            .get::<R>(e)
+                            .is_some_and(|r| r.get() == target || Some(r.get()) == last_target)
+                    });
                 }
 
                 let use_feed_ops = initialized
-                    && !reparented
+                    && all_rows_alive
+                    && !feed_unchanged
                     && rows.len() == feed_prev_len
                     && feed_cursor.is_some_and(|(e, r)| {
                         e == feed_entity && r.checked_add(1) == Some(feed_revision)
                     });
 
-                let fallback_ops: Option<Vec<DiffOp>> =
-                    if !use_feed_ops && initialized && !reparented && !rows.is_empty() {
-                        let old_items: Vec<T> = rows
-                            .iter()
-                            .filter_map(|e| world.get::<DiffData<T>>(e).map(|d| d.0.clone()))
-                            .collect();
-                        if old_items.len() == rows.len() {
-                            let feed_items = &world.get::<DiffFeed<T>>(feed_entity).unwrap().items;
-                            Some(calculate_diff(&old_items, feed_items))
-                        } else {
-                            None
-                        }
+                let fallback_ops: Option<Vec<DiffOp>> = if !use_feed_ops
+                    && initialized
+                    && !(all_rows_alive && feed_unchanged)
+                    && !rows.is_empty()
+                {
+                    let old_items: Vec<T> = rows
+                        .iter()
+                        .filter_map(|e| world.get::<DiffData<T>>(e).map(|d| d.0.clone()))
+                        .collect();
+                    if old_items.len() == rows.len() {
+                        let feed_items = &world.get::<DiffFeed<T>>(feed_entity).unwrap().items;
+                        Some(calculate_diff(&old_items, feed_items))
                     } else {
                         None
-                    };
+                    }
+                } else {
+                    None
+                };
 
                 let mut queue = CommandQueue::default();
                 let mut in_place_updates: Vec<(Entity, T)> = Vec::new();
                 let mut newly_inserted: Vec<Entity> = Vec::new();
                 {
                     let feed = world.get::<DiffFeed<T>>(feed_entity).unwrap();
-                    let ops_opt: Option<&[DiffOp]> = if use_feed_ops {
-                        match &feed.plan {
-                            DiffPlan::Edit(ops) => Some(ops.as_slice()),
-                            DiffPlan::Unchanged => Some(&[]),
-                        }
-                    } else {
-                        fallback_ops.as_deref()
-                    };
+                    let ops_opt: Option<&[DiffOp]> =
+                        if initialized && all_rows_alive && feed_unchanged {
+                            Some(&[])
+                        } else if use_feed_ops {
+                            match &feed.plan {
+                                DiffPlan::Edit(ops) => Some(ops.as_slice()),
+                                DiffPlan::Unchanged => Some(&[]),
+                            }
+                        } else {
+                            fallback_ops.as_deref()
+                        };
 
                     let mut commands = Commands::new(&mut queue, world);
                     if let Some(ops) = ops_opt {
@@ -812,6 +832,20 @@ where
                             retained,
                         );
 
+                        if reparented {
+                            for e in rows.iter() {
+                                if world.get::<R>(e).is_none_or(|r| r.get() != target) {
+                                    commands.entity(e).try_insert(R::from(target));
+                                }
+                            }
+                            for &(e, _) in &retained {
+                                if world.get::<R>(e).is_none_or(|r| r.get() != target) {
+                                    commands.entity(e).try_insert(R::from(target));
+                                }
+                            }
+                            order_changed = true;
+                        }
+
                         if order_changed {
                             splice_after_anchor::<R>(
                                 &mut commands,
@@ -867,6 +901,7 @@ where
                     slot_comp.initialized = initialized;
                     slot_comp.rows = rows;
                     slot_comp.feed_cursor = Some((feed_entity, feed_revision));
+                    slot_comp.last_target = Some(target);
                 }
                 if retained.is_empty() {
                     if world.get::<DiffRetained>(anchor).is_some()
@@ -1338,14 +1373,26 @@ mod tests {
         let slot = app.world_mut().spawn((SlotA, ChildOf(c1))).id();
         app.world_mut().spawn((Tag("f"), ChildOf(c2)));
 
-        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a")];
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a"), Item::new(2, "b")];
         app.update();
-        assert_eq!(describe_children(app.world(), c1), vec!["slot", "1:a"]);
+        assert_eq!(
+            describe_children(app.world(), c1),
+            vec!["slot", "1:a", "2:b"]
+        );
+        let before_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+        app.world_mut().entity_mut(before_rows[0]).insert(Pinned);
 
         app.world_mut().entity_mut(slot).insert(ChildOf(c2));
         app.update();
         assert!(describe_children(app.world(), c1).is_empty());
-        assert_eq!(describe_children(app.world(), c2), vec!["f", "slot", "1:a"]);
+        assert_eq!(
+            describe_children(app.world(), c2),
+            vec!["f", "slot", "1:a", "2:b"]
+        );
+        // Surviving rows are re-attached in place, preserving entity identity and local state
+        let after_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+        assert_eq!(after_rows, before_rows);
+        assert!(app.world().entity(before_rows[0]).contains::<Pinned>());
     }
 
     #[test]
@@ -2237,5 +2284,36 @@ mod tests {
         // no row entities leaked into `container`.
         assert!(app.world().get_entity(slot).is_err());
         assert!(describe_children(app.world(), container).is_empty());
+    }
+
+    #[test]
+    fn external_row_despawn_respawns_only_missing_row() {
+        let mut app = test_app();
+        let container = app.world_mut().spawn_empty().id();
+        let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
+
+        app.world_mut().resource_mut::<ItemsA>().0 =
+            vec![Item::new(1, "a"), Item::new(2, "b"), Item::new(3, "c")];
+        app.update();
+        let initial_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+        app.world_mut().entity_mut(initial_rows[0]).insert(Pinned);
+        app.world_mut().entity_mut(initial_rows[2]).insert(Pinned);
+
+        // Externally despawn the middle row, then trigger a feed update
+        app.world_mut().despawn(initial_rows[1]);
+        app.world_mut().resource_mut::<ItemsA>().0 =
+            vec![Item::new(1, "a"), Item::new(2, "B"), Item::new(3, "c")];
+        app.update();
+
+        let after_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+        assert_eq!(after_rows[0], initial_rows[0]);
+        assert_ne!(after_rows[1], initial_rows[1]);
+        assert_eq!(after_rows[2], initial_rows[2]);
+        assert!(app.world().entity(after_rows[0]).contains::<Pinned>());
+        assert!(app.world().entity(after_rows[2]).contains::<Pinned>());
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "1:a", "2:B", "3:c"]
+        );
     }
 }
