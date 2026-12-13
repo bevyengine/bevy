@@ -111,7 +111,10 @@ pub struct BlitPipelineKey {
     /// Color space of the source texture. When `Some(Srgb)` or `Some(Oklab)`, the blit converts
     /// to linear RGB before writing to the output target.
     pub source_space: Option<CompositingSpace>,
-    /// The color space to encode for. `None` or an SDR color space writes linear color.
+    /// The color space of the display that the blit encodes for. With an HDR color space, the
+    /// blit applies the gamut conversion and transfer function of that color space. With `None`
+    /// or an SDR color space, the blit writes linear color, and an sRGB target format applies
+    /// the sRGB curve.
     pub display_color_space: Option<SurfaceColorSpace>,
 }
 

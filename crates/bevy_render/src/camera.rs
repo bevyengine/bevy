@@ -685,7 +685,7 @@ pub fn extract_cameras(
                     hdr_targets
                         .entry(target.clone())
                         .or_insert((main_entity, false))
-                        .1 |= runs_tonemapping_pass || in_shader;
+                        .1 |= tonemapping_enabled;
                 }
             }
             let target_format = main_texture_format(
