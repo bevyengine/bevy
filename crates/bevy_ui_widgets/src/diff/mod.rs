@@ -15,11 +15,12 @@ pub use algorithms::*;
 pub use operators::*;
 
 use alloc::{boxed::Box, vec, vec::Vec};
-use bevy_derive::{Deref, DerefMut};
+use bevy_derive::Deref;
 use bevy_ecs::{
     entity::{EntityHashMap, EntityHashSet},
     lifecycle::HookContext,
     prelude::*,
+    query::QuerySingleError,
     relationship::{
         OrderedRelationshipSourceCollection, Relationship, RelationshipSourceCollection,
         RelationshipTarget,
@@ -28,6 +29,7 @@ use bevy_ecs::{
     world::{CommandQueue, DeferredWorld},
 };
 use bevy_log::warn_once;
+use bevy_reflect::Reflect;
 use bevy_scene::prelude::*;
 use core::{hash::Hash, marker::PhantomData};
 
@@ -148,10 +150,13 @@ where
     }
 }
 
-/// `DiffData<T>` is a component on the row entity that holds the current data item.
+/// `DiffData<T>` is a read-only component on each row entity that holds its current data item.
 /// If you watch `Changed<DiffData<T>>`, your systems can update rows in place.
-#[derive(Component, Debug, Clone, PartialEq, Eq, Deref, DerefMut)]
-pub struct DiffData<T>(pub T);
+///
+/// The inner value is exposed via `Deref` (not `DerefMut`) so callers cannot mutate
+/// [`DiffItem::id`] out from under the reconciliation pipeline.
+#[derive(Component, Debug, Clone, PartialEq, Eq, Deref)]
+pub struct DiffData<T>(T);
 
 /// `DiffFeed<T>` stores the last published snapshot for a diff pipeline, an
 /// edit script from the previous revision, and a monotonic revision counter.
@@ -196,25 +201,28 @@ impl<T> DiffFeed<T> {
 }
 
 /// Marker on a lazy-spawned default [`DiffFeed<T>`] entity used by [`run_diff`].
-#[derive(Component, Default, Debug, Clone, Copy)]
+#[derive(Component, Default, Debug, Clone, Copy, Reflect)]
+#[reflect(Component)]
 pub struct DefaultDiffFeed;
 
 /// Optional relationship on a [`DiffSlot`] entity subscribing it to a specific [`DiffFeed<T>`]
 /// entity. When absent, [`apply_diff`] subscribes to the default `(DiffFeed<T>, DefaultDiffFeed)`
 /// entity (or `(DiffFeed<T>, P)` for [`apply_diff_from`]).
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Reflect)]
+#[reflect(Component)]
 #[relationship(relationship_target = DiffSubscribers)]
-pub struct DiffSource(pub Entity);
+pub struct DiffSource(#[entities] pub Entity);
 
 /// Relationship target on a [`DiffFeed<T>`] entity listing all [`DiffSlot`] entities subscribed
 /// to it via [`DiffSource`].
-#[derive(Component, Debug, Default)]
+#[derive(Component, Debug, Default, Deref, Reflect)]
+#[reflect(Component)]
 #[relationship_target(relationship = DiffSource)]
 pub struct DiffSubscribers(Vec<Entity>);
 
 /// Lifecycle helper that owns a registered one-shot [`SystemId`] and automatically unregisters
 /// it when this component is removed, replaced, or its entity is despawned.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Component, Debug, PartialEq, Eq)]
 #[component(on_discard = unregister_diff_pipeline)]
 pub struct DiffPipeline(pub SystemId);
 
@@ -231,7 +239,8 @@ fn unregister_diff_pipeline(mut world: DeferredWorld, context: HookContext) {
 ///
 /// Lazily inserted on a [`DiffSlot`] entity only when a handler returns [`RemoveAction::Retain`].
 /// When discarded, any still-alive retained rows are despawned.
-#[derive(Component, Debug, Default)]
+#[derive(Component, Debug, Default, Reflect)]
+#[reflect(Component)]
 #[component(on_discard = cleanup_diff_retained)]
 pub struct DiffRetained {
     rows: Vec<(Entity, Option<Entity>)>,
@@ -284,6 +293,8 @@ impl<R: Relationship> Default for DiffSlot<R> {
 }
 
 impl<R: Relationship> Clone for DiffSlot<R> {
+    /// Returns an empty, uninitialized [`DiffSlot`] so cloning a slot entity does not alias
+    /// ownership of the original slot's managed rows.
     fn clone(&self) -> Self {
         Self::default()
     }
@@ -389,6 +400,9 @@ where
 
 /// `run_diff_into` is a pipeable system that diffs incoming `Vec<T>` snapshots and publishes them
 /// to the lazy-spawned `(DiffFeed<T>, P)` entity for static `(T, P)` feeds.
+///
+/// Only one producer should publish into a given `(T, P)` feed; if multiple `(DiffFeed<T>, P)`
+/// entities exist, a warning is logged and the update is skipped.
 pub fn run_diff_into<T, P>() -> impl System<In = In<Vec<T>>, Out = ()>
 where
     T: DiffItem,
@@ -398,24 +412,31 @@ where
         move |In(new_items): In<Vec<T>>,
               mut feeds: Query<&mut DiffFeed<T>, With<P>>,
               mut commands: Commands| {
-            if let Some(mut feed) = feeds.iter_mut().next() {
-                publish_into_feed(&mut feed, new_items);
-            } else {
-                let ops = calculate_diff(&[], &new_items);
-                let (plan, revision) = if ops.is_empty() {
-                    (DiffPlan::Unchanged, 0)
-                } else {
-                    (DiffPlan::Edit(ops), 1)
-                };
-                commands.spawn((
-                    DiffFeed {
-                        items: new_items,
-                        prev_len: 0,
-                        plan,
-                        revision,
-                    },
-                    P::default(),
-                ));
+            match feeds.single_mut() {
+                Ok(mut feed) => publish_into_feed(&mut feed, new_items),
+                Err(QuerySingleError::NoEntities(_)) => {
+                    let ops = calculate_diff(&[], &new_items);
+                    let (plan, revision) = if ops.is_empty() {
+                        (DiffPlan::Unchanged, 0)
+                    } else {
+                        (DiffPlan::Edit(ops), 1)
+                    };
+                    commands.spawn((
+                        DiffFeed {
+                            items: new_items,
+                            prev_len: 0,
+                            plan,
+                            revision,
+                        },
+                        P::default(),
+                    ));
+                }
+                Err(QuerySingleError::MultipleEntities(_)) => {
+                    warn_once!(
+                        "run_diff_into found multiple `(DiffFeed, P)` entities; \
+                         only one feed entity per `(T, P)` marker is supported"
+                    );
+                }
             }
         },
     )
@@ -532,7 +553,7 @@ where
     IntoSystem::into_system(
         move |world: &mut World,
               state: &mut SystemState<(
-            Query<Entity, Changed<DiffFeed<T>>>,
+            Query<(Entity, Option<&DiffSubscribers>), Changed<DiffFeed<T>>>,
             Query<Entity, (With<DiffFeed<T>>, With<P>)>,
             Query<
                 (Entity, Option<&R>, Option<&DiffSource>),
@@ -564,8 +585,20 @@ where
                 return;
             }
 
-            let default_feed = default_feed_q.iter().next();
-            let anchors: Vec<(Entity, Option<Entity>, Option<Entity>)> = if has_changed_feeds {
+            let default_feed = match default_feed_q.single() {
+                Ok(e) => Some(e),
+                Err(QuerySingleError::NoEntities(_)) => None,
+                Err(QuerySingleError::MultipleEntities(_)) => {
+                    warn_once!(
+                        "apply_diff found multiple `(DiffFeed, P)` entities; \
+                         only one default feed entity per `(T, P)` marker is supported"
+                    );
+                    default_feed_q.iter().next()
+                }
+            };
+
+            let default_feed_changed = default_feed.is_some_and(|e| changed_feeds_q.contains(e));
+            let anchors: Vec<(Entity, Option<Entity>, Option<Entity>)> = if default_feed_changed {
                 removed_sources.clear();
                 removed_rels.clear();
                 all_slots_q
@@ -581,8 +614,23 @@ where
                         (anchor, rel.map(Relationship::get), src.map(|s| s.0))
                     })
                     .collect();
-                if has_removals {
+                if has_changed_feeds || has_removals {
                     let mut seen: EntityHashSet = list.iter().map(|&(e, _, _)| e).collect();
+                    for (_, subs) in &changed_feeds_q {
+                        if let Some(subs) = subs {
+                            for sub in subs.iter() {
+                                if seen.insert(sub)
+                                    && let Ok((anchor, rel, src)) = all_slots_q.get(sub)
+                                {
+                                    list.push((
+                                        anchor,
+                                        rel.map(Relationship::get),
+                                        src.map(|s| s.0),
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     for entity in removed_sources.read().chain(removed_rels.read()) {
                         if seen.insert(entity)
                             && let Ok((anchor, rel, src)) = all_slots_q.get(entity)

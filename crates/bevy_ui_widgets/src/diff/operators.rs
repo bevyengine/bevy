@@ -148,6 +148,9 @@ where
 }
 
 /// The inverse of `filter_with_component`, drops items matching the single Component `C: DiffFilter<T>`.
+///
+/// Expects a single entity with `C`. If none exist, passes the list through unchanged; if multiple
+/// exist, logs a warning once and passes the list through unchanged.
 pub fn reject_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffFilter<T>,
@@ -214,6 +217,9 @@ where
 }
 
 /// Stable sort the data list in place using the single Component that implements `DiffSort<T>`.
+///
+/// Expects a single entity with `C`. If none exist, passes the list through unchanged; if multiple
+/// exist, logs a warning once and passes the list through unchanged.
 pub fn sort_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffSort<T>,
@@ -266,6 +272,9 @@ where
 }
 
 /// `window` truncates the list to the clamped range provided by the single Component `C: DiffRange`.
+///
+/// Expects a single entity with `C`. If none exist, passes the list through unchanged; if multiple
+/// exist, logs a warning once and passes the list through unchanged.
 pub fn window<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffRange,
@@ -362,13 +371,12 @@ where
 ///
 /// Requires a stable list order across frames: duplicate keys are matched in occurrence order
 /// (first copy with first copy, second with second).
-#[derive(Clone, Deref, DerefMut)]
+#[derive(Clone, Deref)]
 pub struct NonUnique<T, K = T> {
     id: (K, usize),
     content_eq: fn(&T, &T) -> bool,
-    /// Wrapped item.
     #[deref]
-    pub item: T,
+    item: T,
 }
 
 impl<T: fmt::Debug, K: fmt::Debug> fmt::Debug for NonUnique<T, K> {
