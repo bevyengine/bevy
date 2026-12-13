@@ -83,8 +83,7 @@ impl Fixture {
         }
     }
 
-    // Request the next frame before polling so edits made while hidden
-    // are tested on the first frame after the gradient becomes visible.
+    // Capture the first visible frame so a later update can't hide stale gradients.
     fn capture(&mut self) -> impl Fn(u32, u32) -> [u8; 4] + use<> {
         let (send, recv) = std::sync::mpsc::channel();
         self.app
@@ -157,8 +156,7 @@ fn displaced_ellipse_preserves_rim_and_underlay() {
         centered(195, 115),
         "expected a visible underlay"
     );
-    // The white layer is half opaque at each ray midpoint. The blue
-    // underlay contributes no red, so linear 0.5 encodes as sRGB 188.
+    // Half-opaque white over blue gives linear red 0.5 (sRGB 188).
     for (x, y) in [(85, 60), (165, 60), (125, 40), (125, 80)] {
         assert!(moved(x, y)[0].abs_diff(188) <= 1, "midpoint ({x},{y})");
     }
@@ -176,7 +174,7 @@ fn displaced_ellipse_preserves_rim_and_underlay() {
     scene.app.world_mut().get_mut::<Node>(node).unwrap().width = px(160);
     let resized = scene.capture();
     assert_eq!(resized(120, 60), [255; 4]);
-    // One pixel inside the ellipse's top edge is still an interior request.
+    // A focus one pixel inside the rim should stay put.
     set_focus(scene.app.world_mut(), UiPosition::CENTER.at_px(0., -39.));
     let near_rim = scene.capture();
     assert_eq!(near_rim(80, 21), [255; 4]);
@@ -190,7 +188,7 @@ fn displaced_ellipse_preserves_rim_and_underlay() {
 #[ignore = "requires GPU"]
 fn displaced_radial_distances() {
     let mut scene = Fixture::new(256);
-    // Odd dimensions put the center at the middle of pixel (127, 127).
+    // Align the center with pixel (127, 127).
     let node = scene
         .app
         .world_mut()
@@ -223,7 +221,7 @@ fn displaced_radial_distances() {
         }
     };
 
-    // Halfway from the focus to each cardinal rim point, linear 0.5 is sRGB 188.
+    // Each ray midpoint is 50% white (sRGB 188).
     let circle = RadialGradientShape::Circle(px(60));
     check(
         circle,
@@ -237,10 +235,10 @@ fn displaced_radial_distances() {
             (-10, 25, 188),
         ],
     );
-    // Extend the ramp beyond the rim. At the rim 20% white remains (sRGB 124).
+    // With black at 125%, the rim is 20% white (sRGB 124).
     check(circle, -20., -12., 125., &[(60, 0, 124), (80, 3, 0)]);
 
-    // Check focus, near and far midpoints, and both ends of the short axis.
+    // Sample the focus, both midpoints and both ends of the short axis.
     let ellipse = |x: i32, y: i32| RadialGradientShape::Ellipse(px(x), px(y));
     check(
         ellipse(1024, 4),
@@ -268,7 +266,7 @@ fn displaced_radial_distances() {
             (-4, 0, 0),
         ],
     );
-    // Short-axis samples alone can miss incorrect scaling along the long axis.
+    // Off-axis samples catch incorrect aspect ratios.
     check(ellipse(128, 4), 0., 2., 100., &[(64, 1, 188)]);
     check(ellipse(4, 128), 2., 0., 100., &[(1, 64, 188)]);
 }
@@ -277,15 +275,14 @@ fn displaced_radial_distances() {
 #[ignore = "requires GPU"]
 fn exact_stop_opacity() {
     let mut scene = Fixture::new(256);
-    // The odd width puts the gradient center on a pixel center. For the
-    // displaced circle, the midpoint between x=30 and x=60 is exactly x=45.
+    // The midpoint between the focus and the right rim falls on pixel 105.
     let blue = Color::srgba(0., 0., 1., 0.5);
     for (top, stops) in [
         (
             0,
             vec![Color::WHITE.into(), blue.into(), Color::BLACK.into()],
         ),
-        // The first interval's normalized t rounds to 1 even just past its end.
+        // Just past the stop, t still rounds to 1.
         (
             128,
             vec![
@@ -342,8 +339,7 @@ fn fractional_ellipse_rim_color() {
     let radii = unit * 5.;
     let rim = unit * Vec2::new(3., 4.);
     let inside = Vec2::new(rim.x, rim.y.next_down());
-    // Align the interior highlight with the same pixel center as the
-    // contact case. Clamping both inputs would make this pixel black twice.
+    // Align both highlights so the same pixel detects unwanted clamping.
     let mut samples = Vec::new();
     for (offset, origin) in [
         (rim, center),

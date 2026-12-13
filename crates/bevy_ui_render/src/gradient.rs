@@ -194,10 +194,8 @@ struct RadialPayload {
     focus: Vec2,
 }
 
-// Signed squared clearance in the common scale of the ellipse. For a
-// requested f32 offset and radii, each scaled component has at most 48
-// significant bits. Near contact, the larger component and radius are
-// comparable, so their sum and difference are exact in f64.
+// Near the rim, radius and major are comparable 48-bit products of f32
+// inputs, so their sum and difference are exact in f64.
 fn squared_clearance(radius: f64, scaled: bevy_math::DVec2) -> f64 {
     let components = scaled.abs();
     let major = components.max_element();
@@ -207,8 +205,7 @@ fn squared_clearance(radius: f64, scaled: bevy_math::DVec2) -> f64 {
     let remaining = difference * sum;
     let minor_squared = minor * minor;
     if remaining == minor_squared {
-        // Recover the two product residuals only on a rounded tie. An
-        // epsilon here would also inset genuinely interior requests.
+        // Break rounded ties with the residuals. An epsilon would move interior foci.
         return difference.mul_add(sum, -remaining) - minor.mul_add(minor, -minor_squared);
     }
     remaining - minor_squared
@@ -230,12 +227,9 @@ fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) ->
     {
         return centered;
     }
-    // Normalize the requested displacement against the full ellipse, before clipping.
-    // Keep interior requests unchanged even within half a pixel of the rim.
     let delta = offset.as_dvec2();
     let radii = size.as_dvec2();
-    // Compare in a common scale before division. Dividing each axis first
-    // can round an exact rim point like (9, 40) on radius 41 inward.
+    // Dividing first can round (9, 40) inside a circle of radius 41.
     let scale = Vec2::new(size.y, size.x).as_dvec2();
     let radius = radii.x * radii.y;
     let radius_squared = radius * radius;
@@ -246,7 +240,7 @@ fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) ->
         if !length.is_finite() || length <= 0. {
             return centered;
         }
-        // Inset by half a physical pixel, or half of the ray for very small nodes.
+        // Inset half a physical pixel, capped at half the ray.
         let inset = (0.5 / f64::from(length)).min(0.5);
         (center.as_dvec2() + rim * (1. - inset)).as_vec2()
     } else {
@@ -255,14 +249,13 @@ fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) ->
     if !start.is_finite() || start == center {
         return centered;
     }
-    // Rounding the absolute position can put an interior request on the rim.
-    // Move one representable step toward the center in that case only.
     let coefficient = |p: Vec2| {
         let offset = p.as_dvec2() - center.as_dvec2();
         squared_clearance(radius, offset * scale) / radius_squared
     };
     let mut a = coefficient(start);
     if a <= 0. {
+        // Adding the center can round an interior focus onto the rim.
         for axis in 0..2 {
             if start[axis] > center[axis] {
                 start[axis] = start[axis].next_down();
@@ -1116,8 +1109,7 @@ mod radial_gradient_tests {
 
     #[test]
     fn rounded_product_ties_preserve_the_clearance_sign() {
-        // r² − 2m² is exactly ±1 here, even though (r − m)(r + m) and
-        // m² round to the same f64. Neither case is exact rim contact.
+        // (r − m)(r + m) and m² round to the same f64 despite differing by ±1.
         for (r, m) in [
             (318_281_039_i64, 225_058_681_i64),
             (768_398_401, 543_339_720),

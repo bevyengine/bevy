@@ -370,14 +370,11 @@ pub struct RadialGradient {
     pub color_space: InterpolationColorSpace,
     /// The center of the radial gradient
     pub position: UiPosition,
-    /// Displacement of the color origin from [the gradient center](Self::position).
+    /// Offset of the color origin from [the gradient center](Self::position).
+    /// Defaults to [`UiPosition::CENTER`] (no offset).
     ///
-    /// Defaults to [`UiPosition::CENTER`] (zero displacement). Use
-    /// `UiPosition::CENTER.at_px(-20., -10.)` to move it left and up.
-    /// Percentages use the full node dimensions. Anchor offsets follow
-    /// [`UiPosition`] conventions, pointing inward from right and bottom anchors.
-    /// When the requested focus reaches or crosses the rim, it is displayed
-    /// just inside the outline. The authored offset is preserved for subsequent resizes.
+    /// Percentages use the full node size. Right and bottom anchors offset inward.
+    /// A focus on or beyond the rim renders just inside it without changing this value.
     #[reflect(default)]
     #[cfg_attr(feature = "serialize", serde(default))]
     pub focal_offset: UiPosition,

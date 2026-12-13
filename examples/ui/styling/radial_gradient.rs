@@ -1,5 +1,4 @@
-//! Compare a centered radial gradient with a movable focal point.
-//! Drag either shape in the right column. Press R to restore the centered highlights.
+//! Drag the highlights on the right to move the focal points. Press R to reset.
 
 use bevy::prelude::*;
 
@@ -135,7 +134,6 @@ fn update_focus(gradient: &mut RadialGradient, cursor: Option<Vec2>, reset: bool
     if reset {
         gradient.focal_offset = default();
     } else if let Some(position) = cursor {
-        // The normalized point is measured in node fractions from the center.
         gradient.focal_offset = UiPosition::CENTER.at_percent(100. * position.x, 100. * position.y);
     }
 }
