@@ -4,7 +4,7 @@ use alloc::{vec, vec::Vec};
 use bevy_log::warn_once;
 use bevy_platform::collections::HashMap;
 
-use super::{DiffItem, DiffOp, DiffPlan};
+use super::{DiffItem, DiffOp};
 
 #[cfg(debug_assertions)]
 fn assert_unique_ids<T: DiffItem>(label: &str, items: &[T]) {
@@ -19,18 +19,6 @@ fn assert_unique_ids<T: DiffItem>(label: &str, items: &[T]) {
     }
 }
 
-fn exceeds_threshold(structural_ops: usize, total_len: usize, threshold: f32) -> bool {
-    // Threshold >= 1.0 disables bail-out.
-    // Zero structural churn never triggers a reset.
-    if threshold >= 1.0 || structural_ops == 0 || total_len == 0 {
-        return false;
-    }
-    if threshold <= 0.0 {
-        return true;
-    }
-    (structural_ops as f32 / total_len as f32) >= threshold
-}
-
 /// `calculate_diff` runs several passes to generate a list of operations from an old and new
 /// list of [`DiffItem`]:
 ///
@@ -42,24 +30,12 @@ fn exceeds_threshold(structural_ops: usize, total_len: usize, threshold: f32) ->
 /// `DiffItem::Id` must be unique across the entire list; this panics in debug builds and warns
 /// and guards in release builds.
 pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
-    match calculate_diff_plan(old, new, 1.0) {
-        DiffPlan::Edit(ops) => ops,
-        DiffPlan::Unchanged | DiffPlan::Reset => Vec::new(),
-    }
-}
-
-/// Computes a [`DiffPlan`] between `old` and `new`, bailing out early to [`DiffPlan::Reset`]
-/// before LIS if structural churn `(removes + inserts + moves) / (old.len() + new.len())`
-/// meets or exceeds `reset_threshold` (`0.0..=1.0`; `1.0` disables bailing out).
-pub fn calculate_diff_plan<T: DiffItem>(old: &[T], new: &[T], reset_threshold: f32) -> DiffPlan {
     #[cfg(debug_assertions)]
     {
         assert_unique_ids("old", old);
         assert_unique_ids("new", new);
     }
 
-    let threshold = reset_threshold.clamp(0.0, 1.0);
-    let total_len = old.len() + new.len();
     let mut ops = Vec::new();
 
     // Stage 1: Trim common prefix and suffix.
@@ -85,16 +61,10 @@ pub fn calculate_diff_plan<T: DiffItem>(old: &[T], new: &[T], reset_threshold: f
     // Stage 2: Reconcile the remaining middle slice.
     match (old_end - start, new_end - start) {
         (0, 0) => {}
-        (0, inserts) => {
-            if exceeds_threshold(inserts, total_len, threshold) {
-                return DiffPlan::Reset;
-            }
+        (0, _) => {
             ops.extend((start..new_end).map(|new_index| DiffOp::Insert { new_index }));
         }
-        (removes, 0) => {
-            if exceeds_threshold(removes, total_len, threshold) {
-                return DiffPlan::Reset;
-            }
+        (_, 0) => {
             ops.extend((start..old_end).map(|old_index| DiffOp::Remove { old_index }));
         }
         (old_mid_len, new_mid_len) => {
@@ -132,21 +102,10 @@ pub fn calculate_diff_plan<T: DiffItem>(old: &[T], new: &[T], reset_threshold: f
                 }
             }
 
-            // Bail out if inserts + removes already exceed the reset threshold.
-            let inserts = new_mid_len - survivors.len();
-            let removes = old_mid_len - survivors.len();
-            if exceeds_threshold(inserts + removes, total_len, threshold) {
-                return DiffPlan::Reset;
-            }
-
             // Stage 5: Compute LIS over surviving old indices to minimize Move ops.
-            let (in_lis, lis_len) = longest_increasing_subsequence(&survivors);
-            let moves = survivors.len() - lis_len;
-            if exceeds_threshold(inserts + removes + moves, total_len, threshold) {
-                return DiffPlan::Reset;
-            }
+            let in_lis = longest_increasing_subsequence(&survivors);
 
-            // Stage 6: Emit Removes and Moves now that we know we won't bail out to Reset.
+            // Stage 6: Emit Removes and Moves.
             ops.extend(
                 surviving_old
                     .iter()
@@ -165,22 +124,18 @@ pub fn calculate_diff_plan<T: DiffItem>(old: &[T], new: &[T], reset_threshold: f
         }
     }
 
-    if ops.is_empty() {
-        DiffPlan::Unchanged
-    } else {
-        DiffPlan::Edit(ops)
-    }
+    ops
 }
 
 /// Computes the Longest Increasing Subsequence (LIS) over `survivors` (ordered by `new_index`,
 /// compared by `old_index`) using O(N log N) patience sorting.
 ///
-/// Returns `(in_lis, lis_len)` where `in_lis[i]` is `true` if `survivors[i]` belongs to the LIS
-/// and can stay in place without a [`DiffOp::Move`].
-fn longest_increasing_subsequence(survivors: &[(usize, usize)]) -> (Vec<bool>, usize) {
+/// Returns `in_lis` where `in_lis[i]` is `true` if `survivors[i]` belongs to the LIS and can stay
+/// in place without a [`DiffOp::Move`].
+fn longest_increasing_subsequence(survivors: &[(usize, usize)]) -> Vec<bool> {
     let mut in_lis = vec![false; survivors.len()];
     if survivors.is_empty() {
-        return (in_lis, 0);
+        return in_lis;
     }
 
     // `tails[k]` = index into `survivors` of the smallest `old_idx`
@@ -208,7 +163,7 @@ fn longest_increasing_subsequence(survivors: &[(usize, usize)]) -> (Vec<bool>, u
         cur = prev[idx];
     }
 
-    (in_lis, tails.len())
+    in_lis
 }
 
 #[cfg(all(test, debug_assertions))]
