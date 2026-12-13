@@ -3,7 +3,7 @@ use crate::{
     prelude::World,
     system::{
         ReadOnlySystemParam, SystemAccess, SystemMeta, SystemParam, SystemParamAccessConflict,
-        SystemParamValidationError,
+        SystemParamExclusivity, SystemParamValidationError,
     },
     world::unsafe_world_cell::UnsafeWorldCell,
 };
@@ -55,6 +55,7 @@ impl SystemName {
 unsafe impl SystemParam for SystemName {
     type State = ();
     type Item<'w, 's> = SystemName;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
