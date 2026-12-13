@@ -748,12 +748,8 @@ impl GltfLoader {
             // before load_builder().with_settings().load(), preventing is_srgb from being set
             // properly.
             for (material_index, material) in gltf.materials().enumerate() {
-                let gltf_material = load_material(
-                    &material,
-                    &texture_handles,
-                    false,
-                    load_context.path().clone(),
-                );
+                let gltf_material =
+                    load_material(&material, &texture_handles, load_context.path().clone());
                 let gltf_material = materials.push_mut(gltf_material);
 
                 if let Some(name) = material.name() {
@@ -1324,7 +1320,6 @@ async fn load_image<'a, 'b>(
 fn load_material(
     material: &Material,
     textures: &[Handle<Image>],
-    is_scale_inverted: bool,
     asset_path: AssetPath<'_>,
 ) -> GltfMaterial {
     let pbr = material.pbr_metallic_roughness();
@@ -1501,8 +1496,6 @@ fn load_material(
         double_sided: material.double_sided(),
         cull_mode: if material.double_sided() {
             None
-        } else if is_scale_inverted {
-            Some(Face::Front)
         } else {
             Some(Face::Back)
         },
