@@ -1,4 +1,4 @@
-//! Diffing and reconciling ECS trees
+//! Diffing and reconciling ECS lists
 //!
 //! Provides a low-level, unopinionated interface for updating the ECS world with evolving data lists.
 //! Mark a child entity for insertion with `DiffSlot` then build a pipeline system to keep it updated.
@@ -620,7 +620,7 @@ where
                 list
             };
 
-            reconcile_anchors::<R, T, H>(world, &anchors, default_feed, &mut handler);
+            reconcile_anchors::<R, T>(world, &anchors, default_feed, &mut handler);
         },
     )
 }

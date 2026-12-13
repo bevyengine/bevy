@@ -101,6 +101,8 @@ pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
             let mut survivors: Vec<(usize, usize)> =
                 Vec::with_capacity(new_mid_len.min(old_mid_len));
             let mut surviving_old = vec![false; old_mid_len];
+            let mut survivors_sorted = true;
+            let mut prev_old_idx = 0;
 
             for (offset, item) in new[start..new_end].iter().enumerate() {
                 let new_idx = start + offset;
@@ -109,6 +111,10 @@ pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
                 match old_index_by_id.remove(item.id()) {
                     Some(old_idx) => {
                         surviving_old[old_idx - start] = true;
+                        if !survivors.is_empty() && old_idx < prev_old_idx {
+                            survivors_sorted = false;
+                        }
+                        prev_old_idx = old_idx;
                         survivors.push((old_idx, new_idx));
                         if !old[old_idx].content_eq(item) {
                             ops.push(DiffOp::Update { new_index: new_idx });
@@ -118,10 +124,7 @@ pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
                 }
             }
 
-            // Stage 5: Compute LIS over surviving old indices to minimize Move ops.
-            let in_lis = longest_increasing_subsequence(&survivors);
-
-            // Stage 6: Emit Removes and Moves.
+            // Stage 5: Emit Removes, then compute LIS only if survivors changed relative order.
             ops.extend(
                 surviving_old
                     .iter()
@@ -131,12 +134,15 @@ pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
                         old_index: start + offset,
                     }),
             );
-            ops.extend(survivors.iter().zip(in_lis).filter(|&(_, keep)| !keep).map(
-                |(&(old_index, new_index), _)| DiffOp::Move {
-                    old_index,
-                    new_index,
-                },
-            ));
+            if !survivors_sorted {
+                let in_lis = longest_increasing_subsequence(&survivors);
+                ops.extend(survivors.iter().zip(in_lis).filter(|&(_, keep)| !keep).map(
+                    |(&(old_index, new_index), _)| DiffOp::Move {
+                        old_index,
+                        new_index,
+                    },
+                ));
+            }
         }
     }
 
@@ -149,6 +155,8 @@ pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
 /// Returns `in_lis` where `in_lis[i]` is `true` if `survivors[i]` belongs to the LIS and can stay
 /// in place without a [`DiffOp::Move`].
 fn longest_increasing_subsequence(survivors: &[(usize, usize)]) -> Vec<bool> {
+    const NO_PREV: usize = usize::MAX;
+
     let mut in_lis = vec![false; survivors.len()];
     if survivors.is_empty() {
         return in_lis;
@@ -157,14 +165,14 @@ fn longest_increasing_subsequence(survivors: &[(usize, usize)]) -> Vec<bool> {
     // `tails[k]` = index into `survivors` of the smallest `old_idx`
     // that ends an increasing subsequence of length `k + 1`.
     let mut tails: Vec<usize> = Vec::new();
-    // `prev[i]` = previous survivor index in the LIS ending at `i`.
-    let mut prev: Vec<Option<usize>> = vec![None; survivors.len()];
+    // `prev[i]` = previous survivor index in the LIS ending at `i` (`NO_PREV` if none).
+    let mut prev: Vec<usize> = vec![NO_PREV; survivors.len()];
 
     for (i, &(old_idx, _)) in survivors.iter().enumerate() {
         // Binary-search for the first tail whose `old_idx >= current old_idx`.
         let pos = tails.partition_point(|&t| survivors[t].0 < old_idx);
         if pos > 0 {
-            prev[i] = Some(tails[pos - 1]);
+            prev[i] = tails[pos - 1];
         }
         match tails.get_mut(pos) {
             Some(slot) => *slot = i,
@@ -173,10 +181,10 @@ fn longest_increasing_subsequence(survivors: &[(usize, usize)]) -> Vec<bool> {
     }
 
     // Backtrack from the end of the longest subsequence.
-    let mut cur = tails.last().copied();
-    while let Some(idx) = cur {
-        in_lis[idx] = true;
-        cur = prev[idx];
+    let mut cur = tails.last().copied().unwrap_or(NO_PREV);
+    while cur != NO_PREV {
+        in_lis[cur] = true;
+        cur = prev[cur];
     }
 
     in_lis
@@ -211,25 +219,25 @@ enum EditPlan<'a> {
 }
 
 /// Reconciles candidate `anchor` slots against their subscribed [`DiffFeed<T>`]
-/// (or `default_feed`) using [`DiffHandler`] `H`.
+/// (or `default_feed`) using a type-erased [`DiffHandler<T>`].
 ///
-/// Kept independent of slot/feed marker types (`M`, `P`) to minimize monomorphization.
-pub(super) fn reconcile_anchors<R, T, H>(
+/// Kept independent of slot/feed marker types (`M`, `P`) and handler type (`H`) to minimize
+/// monomorphization.
+pub(super) fn reconcile_anchors<R, T>(
     world: &mut World,
     anchors: &[Entity],
     default_feed: Option<Entity>,
-    handler: &mut H,
+    handler: &mut dyn DiffHandler<T>,
 ) where
     R: Relationship,
     <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
     T: DiffItem,
-    H: DiffHandler<T>,
 {
     for &anchor in anchors {
         match classify_slot::<R, T>(world, anchor, default_feed) {
             SlotAction::Skip => {}
             SlotAction::Detach => {
-                detach_slot::<R, T, H>(world, anchor, handler);
+                detach_slot::<R, T>(world, anchor, handler);
             }
             SlotAction::ReparentOnly {
                 target,
@@ -238,7 +246,7 @@ pub(super) fn reconcile_anchors<R, T, H>(
                 reparent_only_slot::<R>(world, anchor, target, last_target);
             }
             SlotAction::Reconcile(plan) => {
-                reconcile_slot::<R, T, H>(world, anchor, plan, handler);
+                reconcile_slot::<R, T>(world, anchor, plan, handler);
             }
         }
     }
@@ -383,11 +391,10 @@ fn remap_dead_row_anchors(
     }
 }
 
-fn detach_slot<R, T, H>(world: &mut World, anchor: Entity, handler: &mut H)
+fn detach_slot<R, T>(world: &mut World, anchor: Entity, handler: &mut dyn DiffHandler<T>)
 where
     R: Relationship,
     T: DiffItem,
-    H: DiffHandler<T>,
 {
     let has_rows = world
         .get::<DiffSlot<R>>(anchor)
@@ -458,16 +465,15 @@ where
     }
 }
 
-fn reconcile_slot<R, T, H>(
+fn reconcile_slot<R, T>(
     world: &mut World,
     anchor: Entity,
     mut plan: ReconcilePlan,
-    handler: &mut H,
+    handler: &mut dyn DiffHandler<T>,
 ) where
     R: Relationship,
     <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
     T: DiffItem,
-    H: DiffHandler<T>,
 {
     let target = plan.target;
 
@@ -502,29 +508,24 @@ fn reconcile_slot<R, T, H>(
             e == plan.feed_entity && r.checked_add(1) == Some(plan.feed_revision)
         });
 
-    let fallback_ops = if !use_feed_ops
-        && plan.initialized
-        && !(plan.all_rows_alive && plan.feed_unchanged)
-        && !rows.is_empty()
-    {
-        let old_items: Vec<T> = rows
-            .iter()
-            .filter_map(|e| world.get::<DiffData<T>>(e).map(|d| d.0.clone()))
-            .collect();
-        (old_items.len() == rows.len()).then(|| {
-            let feed_items = &world.get::<DiffFeed<T>>(plan.feed_entity).unwrap().items;
-            calculate_diff(&old_items, feed_items)
-        })
-    } else {
-        None
-    };
-
     // Stage 3: Apply the chosen edit plan via `DiffHandler` and queue sibling splicing.
     let mut queue = CommandQueue::default();
     let mut in_place_updates: Vec<(Entity, T)> = Vec::new();
     let mut newly_inserted: Vec<Entity> = Vec::new();
     {
         let feed = world.get::<DiffFeed<T>>(plan.feed_entity).unwrap();
+        let fallback_ops = if !use_feed_ops
+            && plan.initialized
+            && !(plan.all_rows_alive && plan.feed_unchanged)
+            && !rows.is_empty()
+        {
+            rows.iter()
+                .map(|e| world.get::<DiffData<T>>(e).map(|d| d.0.clone()))
+                .collect::<Option<Vec<T>>>()
+                .map(|old_items| calculate_diff(&old_items, &feed.items))
+        } else {
+            None
+        };
         let edit_plan = if plan.initialized && plan.all_rows_alive && plan.feed_unchanged {
             EditPlan::Incremental(&[])
         } else if use_feed_ops {
@@ -867,6 +868,44 @@ fn remap_retained_rows(
     out
 }
 
+fn build_desired_rows(rows: &[Entity], retained: &[(Entity, Option<Entity>)]) -> Box<[Entity]> {
+    if retained.is_empty() {
+        return rows.into();
+    }
+    let mut before_map: EntityHashMap<Vec<Entity>> = EntityHashMap::default();
+    let mut anchor_order: Vec<Entity> = Vec::new();
+    let mut trailing: Vec<Entity> = Vec::new();
+    for &(ret_e, before_row) in retained {
+        match before_row {
+            Some(anchor_row) => {
+                before_map
+                    .entry(anchor_row)
+                    .or_insert_with(|| {
+                        anchor_order.push(anchor_row);
+                        Vec::new()
+                    })
+                    .push(ret_e);
+            }
+            None => trailing.push(ret_e),
+        }
+    }
+
+    let mut combined = Vec::with_capacity(rows.len() + retained.len());
+    for &row in rows {
+        if let Some(before) = before_map.remove(&row) {
+            combined.extend(before);
+        }
+        combined.push(row);
+    }
+    for anchor_row in anchor_order {
+        if let Some(leftover) = before_map.remove(&anchor_row) {
+            combined.extend(leftover);
+        }
+    }
+    combined.extend(trailing);
+    combined.into_boxed_slice()
+}
+
 fn splice_after_anchor<R>(
     commands: &mut Commands,
     target: Entity,
@@ -880,42 +919,7 @@ fn splice_after_anchor<R>(
     if rows.is_empty() && retained.is_empty() {
         return;
     }
-    let desired: Box<[Entity]> = if retained.is_empty() {
-        rows.into()
-    } else {
-        let mut before_map: EntityHashMap<Vec<Entity>> = EntityHashMap::default();
-        let mut anchor_order: Vec<Entity> = Vec::new();
-        let mut trailing: Vec<Entity> = Vec::new();
-        for &(ret_e, before_row) in retained {
-            match before_row {
-                Some(anchor_row) => {
-                    before_map
-                        .entry(anchor_row)
-                        .or_insert_with(|| {
-                            anchor_order.push(anchor_row);
-                            Vec::new()
-                        })
-                        .push(ret_e);
-                }
-                None => trailing.push(ret_e),
-            }
-        }
-
-        let mut combined = Vec::with_capacity(rows.len() + retained.len());
-        for &row in rows {
-            if let Some(before) = before_map.remove(&row) {
-                combined.extend(before);
-            }
-            combined.push(row);
-        }
-        for anchor_row in anchor_order {
-            if let Some(leftover) = before_map.remove(&anchor_row) {
-                combined.extend(leftover);
-            }
-        }
-        combined.extend(trailing);
-        combined.into_boxed_slice()
-    };
+    let desired = build_desired_rows(rows, retained);
     commands.queue(move |world: &mut World| {
         let Ok(mut target_ent) = world.get_entity_mut(target) else {
             return;
@@ -976,12 +980,18 @@ fn splice_after_anchor<R>(
     });
 }
 
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    #[derive(Clone)]
-    struct TestItem(u32);
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct TestItem(u32, u32);
+
+    impl TestItem {
+        fn id_only(id: u32) -> Self {
+            Self(id, id)
+        }
+    }
 
     impl DiffItem for TestItem {
         type Id = u32;
@@ -989,28 +999,96 @@ mod tests {
             &self.0
         }
         fn content_eq(&self, other: &Self) -> bool {
-            self.0 == other.0
+            self.1 == other.1
         }
     }
 
     #[test]
-    #[should_panic(expected = "duplicate DiffItem::Id in `new` slice at indices 0 and 1")]
-    fn panics_on_duplicate_id_in_new_fast_path() {
-        calculate_diff(&[], &[TestItem(1), TestItem(1)]);
+    fn empty_and_unchanged_fast_paths() {
+        assert!(calculate_diff::<TestItem>(&[], &[]).is_empty());
+        let list = [TestItem::id_only(1), TestItem::id_only(2)];
+        assert!(calculate_diff(&list, &list).is_empty());
     }
 
+    #[test]
+    fn prefix_suffix_updates_and_sorted_survivors_skip_moves() {
+        let old = [
+            TestItem(1, 10),
+            TestItem(2, 20),
+            TestItem(3, 30),
+            TestItem(4, 40),
+        ];
+        let new = [
+            TestItem(1, 11),
+            TestItem(2, 20),
+            TestItem(5, 50),
+            TestItem(4, 41),
+        ];
+        let ops = calculate_diff(&old, &new);
+        assert!(ops.contains(&DiffOp::Update { new_index: 0 }));
+        assert!(ops.contains(&DiffOp::Update { new_index: 3 }));
+        assert!(ops.contains(&DiffOp::Remove { old_index: 2 }));
+        assert!(ops.contains(&DiffOp::Insert { new_index: 2 }));
+        assert!(!ops.iter().any(|op| matches!(op, DiffOp::Move { .. })));
+    }
+
+    #[test]
+    fn lis_emits_minimal_moves_for_rotation_and_reversal() {
+        let old: Vec<TestItem> = (1..=5).map(TestItem::id_only).collect();
+        // Rotate right by 1: [5, 1, 2, 3, 4] -> LIS is [1, 2, 3, 4], so only 1 Move needed.
+        let rotated = [5, 1, 2, 3, 4]
+            .into_iter()
+            .map(TestItem::id_only)
+            .collect::<Vec<_>>();
+        let rot_moves: Vec<_> = calculate_diff(&old, &rotated)
+            .into_iter()
+            .filter(|op| matches!(op, DiffOp::Move { .. }))
+            .collect();
+        assert_eq!(
+            rot_moves,
+            vec![DiffOp::Move {
+                old_index: 4,
+                new_index: 0
+            }]
+        );
+
+        // Full reversal: [5, 4, 3, 2, 1] -> LIS length 1, so 4 Moves needed.
+        let reversed: Vec<TestItem> = (1..=5).rev().map(TestItem::id_only).collect();
+        let rev_move_count = calculate_diff(&old, &reversed)
+            .into_iter()
+            .filter(|op| matches!(op, DiffOp::Move { .. }))
+            .count();
+        assert_eq!(rev_move_count, 4);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "duplicate DiffItem::Id in `new` slice at indices 0 and 1")]
+    fn panics_on_duplicate_id_in_new_fast_path() {
+        calculate_diff(&[], &[TestItem::id_only(1), TestItem::id_only(1)]);
+    }
+
+    #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "duplicate DiffItem::Id in `new` slice at indices 0 and 2")]
     fn panics_on_duplicate_id_in_new_keyed_path() {
         calculate_diff(
-            &[TestItem(2), TestItem(1)],
-            &[TestItem(1), TestItem(2), TestItem(1)],
+            &[TestItem::id_only(2), TestItem::id_only(1)],
+            &[
+                TestItem::id_only(1),
+                TestItem::id_only(2),
+                TestItem::id_only(1),
+            ],
         );
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "duplicate DiffItem::Id in `old` slice at indices 0 and 1")]
     fn panics_on_duplicate_id_in_old() {
-        calculate_diff(&[TestItem(1), TestItem(1)], &[TestItem(1)]);
+        calculate_diff(
+            &[TestItem::id_only(1), TestItem::id_only(1)],
+            &[TestItem::id_only(1)],
+        );
     }
 }
