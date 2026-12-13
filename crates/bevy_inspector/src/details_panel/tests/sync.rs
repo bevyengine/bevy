@@ -1052,3 +1052,69 @@ fn a_shown_component_stays_collapsed_when_its_rows_drop_below_the_limit() {
     assert!(index.widget(listing_path, "first").is_none());
     assert_eq!(index.group(listing_path), group);
 }
+
+#[derive(Resource, Reflect, Debug, Default)]
+#[reflect(Resource, Default)]
+struct Tuning {
+    first: Vec<u32>,
+    second: Vec<u32>,
+}
+
+fn select_resource(app: &mut App, tuning: Tuning) {
+    app.register_type::<Tuning>();
+    app.world_mut().spawn((InspectorUi, InspectorDetailsBody));
+    app.insert_resource(tuning);
+    let id = app.world().component_id::<Tuning>().unwrap();
+    let entity = app.world().resource_entities().get(id).unwrap();
+    select(
+        app,
+        Some(InspectableEntity::new(entity, InspectorSource::Local)),
+    );
+}
+
+#[test]
+fn a_selected_resource_starts_expanded_when_components_start_collapsed() {
+    let mut app = test_app();
+    app.world_mut()
+        .resource_mut::<DetailsCollapsed>()
+        .by_default = CollapseState::Collapsed;
+    select_resource(&mut app, Tuning::default());
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.widget(Tuning::type_path(), "first").is_some());
+    let section = super::super::entity_section::SECTION_KEY;
+    assert!(index.group(section).is_some());
+    assert!(index.fields.keys().all(|(key, _)| &*key.0 != section));
+}
+
+#[test]
+fn a_selected_resource_with_more_rows_than_the_limit_starts_expanded() {
+    let mut app = test_app();
+    select_resource(
+        &mut app,
+        Tuning {
+            first: (0..15).collect(),
+            second: (0..15).collect(),
+        },
+    );
+
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(Tuning::type_path(), "first")
+        .is_some());
+}
+
+#[test]
+fn a_collapsed_choice_holds_for_a_selected_resource() {
+    let mut app = test_app();
+    app.world_mut()
+        .resource_mut::<DetailsCollapsed>()
+        .chosen
+        .insert(Tuning::type_path().into(), CollapseState::Collapsed);
+    select_resource(&mut app, Tuning::default());
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.group(Tuning::type_path()).is_some());
+    assert!(index.widget(Tuning::type_path(), "first").is_none());
+}
