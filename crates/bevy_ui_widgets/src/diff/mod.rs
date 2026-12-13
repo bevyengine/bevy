@@ -143,6 +143,7 @@ pub struct DiffData<T>(pub T);
 #[derive(Component, Debug)]
 pub struct DiffFeed<T> {
     items: Vec<T>,
+    prev_len: usize,
     plan: DiffPlan,
     revision: u64,
 }
@@ -151,6 +152,7 @@ impl<T> Default for DiffFeed<T> {
     fn default() -> Self {
         Self {
             items: Vec::new(),
+            prev_len: 0,
             plan: DiffPlan::Unchanged,
             revision: 0,
         }
@@ -348,6 +350,7 @@ fn publish_into_feed<T: DiffItem>(
 ) {
     let plan = calculate_diff_plan(&feed.items, &new_items, reset_threshold);
     if !matches!(plan, DiffPlan::Unchanged) {
+        feed.prev_len = feed.items.len();
         feed.items = new_items;
         feed.plan = plan;
         feed.revision += 1;
@@ -402,6 +405,7 @@ where
                 commands.spawn((
                     DiffFeed {
                         items: new_items,
+                        prev_len: 0,
                         plan,
                         revision,
                     },
@@ -616,8 +620,9 @@ where
                     continue;
                 };
 
-                let Some(feed_revision) =
-                    world.get::<DiffFeed<T>>(feed_entity).map(|f| f.revision)
+                let Some((feed_revision, feed_prev_len)) = world
+                    .get::<DiffFeed<T>>(feed_entity)
+                    .map(|f| (f.revision, f.prev_len))
                 else {
                     warn_once!(
                         "DiffSource entity {feed_entity} on DiffSlot {anchor} does not have a matching DiffFeed."
@@ -648,6 +653,7 @@ where
 
                 let use_feed_ops = initialized
                     && !reparented
+                    && rows.len() == feed_prev_len
                     && feed_cursor.is_some_and(|(e, r)| {
                         e == feed_entity && r.checked_add(1) == Some(feed_revision)
                     });
