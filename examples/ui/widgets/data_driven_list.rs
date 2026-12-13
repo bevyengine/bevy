@@ -7,6 +7,7 @@ use bevy::{
     ui_widgets::diff::{
         apply_diff_with, filter_with_res, from_resource, run_diff, sort_with_res, DefaultDiffFeed,
         DiffFeed, DiffFilter, DiffHandler, DiffItem, DiffOp, DiffPlan, DiffSlot, DiffSort,
+        RemoveAction, UpdateAction,
     },
 };
 
@@ -289,14 +290,19 @@ impl DiffHandler<Player> for LeaderboardHandler {
         new: &Player,
         _world: &World,
         commands: &mut Commands,
-    ) -> Option<Entity> {
+    ) -> UpdateAction {
         commands
             .entity(entity)
             .insert((Text::new(format_player(new)), BackgroundColor(age_color(new.age))));
-        None
+        UpdateAction::Keep
     }
 
-    fn remove(&mut self, entity: Entity, world: &World, commands: &mut Commands) {
+    fn remove(
+        &mut self,
+        entity: Entity,
+        world: &World,
+        commands: &mut Commands,
+    ) -> RemoveAction {
         let base_bg = world
             .get::<BackgroundColor>(entity)
             .map_or(Color::srgb(0.2, 0.2, 0.2), |bg| bg.0);
@@ -310,6 +316,7 @@ impl DiffHandler<Player> for LeaderboardHandler {
                 },
                 Pickable::IGNORE,
             ));
+        RemoveAction::Retain
     }
 
     fn moved(
