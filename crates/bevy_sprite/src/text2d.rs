@@ -388,15 +388,17 @@ pub fn calculate_bounds_text2d(
 #[cfg(test)]
 mod tests {
 
-    use bevy_app::{App, PostUpdate, Update};
+    use bevy_app::{App, PostUpdate};
     use bevy_asset::{load_internal_binary_asset, AssetEventSystems, Handle};
     use bevy_camera::{
         visibility::{ViewVisibility, VisibilityPlugin, VisibilitySystems, VisibleEntities},
         Camera2d, CameraProjection, ComputedCameraValues, OrthographicProjection, Projection,
         RenderTargetInfo,
     };
-    use bevy_ecs::schedule::IntoScheduleConfigs;
-    use bevy_ecs::{hierarchy::ChildOf, system::RunSystemOnce, world::World};
+    use bevy_ecs::{
+        bundle::Bundle, hierarchy::ChildOf, schedule::IntoScheduleConfigs, system::RunSystemOnce,
+        world::World,
+    };
     use bevy_math::UVec2;
     use bevy_text::{
         detect_text_needs_rerender, InlineBox, InlineBoxKind, TextElement, TextIterScratch,
@@ -450,8 +452,12 @@ mod tests {
     const FIRST_TEXT: &str = "Sample text.";
     const SECOND_TEXT: &str = "Another, longer sample text.";
 
-    fn init_text_resources(app: &mut App) {
-        app.init_resource::<Assets<Font>>()
+    fn setup(scale_factor: f32, text_bundle: impl Bundle) -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, VisibilityPlugin))
+            .init_resource::<Assets<bevy_mesh::Mesh>>()
+            .init_resource::<Assets<bevy_mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .init_resource::<Assets<Font>>()
             .init_resource::<Assets<Image>>()
             .init_resource::<FontAtlasSet>()
             .init_resource::<TextPipeline>()
@@ -460,7 +466,20 @@ mod tests {
             .init_resource::<ScaleCx>()
             .init_resource::<TextIterScratch>()
             .init_resource::<RemSize>()
-            .init_resource::<DefaultFontSource>();
+            .init_resource::<DefaultFontSource>()
+            .add_systems(
+                PostUpdate,
+                (detect_text_needs_rerender, update_text2d_layout)
+                    .chain()
+                    .before(AssetEventSystems)
+                    .before(VisibilitySystems::CalculateBounds),
+            )
+            .add_systems(
+                PostUpdate,
+                calculate_bounds_text2d
+                    .in_set(VisibilitySystems::CalculateBounds)
+                    .after(update_text2d_layout),
+            );
 
         // A font is needed to ensure the text is laid out with an actual size.
         load_internal_binary_asset!(
@@ -479,44 +498,37 @@ mod tests {
             .resource_mut::<FontCx>()
             .collection
             .register_fonts(data, None);
-    }
 
-    fn setup() -> (App, Entity) {
-        setup_with_scale_factor(1.)
-    }
+        let mut projection = OrthographicProjection::default_2d();
+        projection.update(1000.0 / scale_factor, 1000.0 / scale_factor);
+        let frustum = projection.compute_frustum(&GlobalTransform::default());
 
-    fn setup_with_scale_factor(scale_factor: f32) -> (App, Entity) {
-        let mut app = App::new();
-        init_text_resources(&mut app);
-        app.add_systems(
-            Update,
-            (
-                detect_text_needs_rerender,
-                update_text2d_layout,
-                calculate_bounds_text2d,
-            )
-                .chain(),
-        );
+        let camera = world
+            .spawn((
+                Camera2d,
+                Camera {
+                    computed: ComputedCameraValues {
+                        target_info: Some(RenderTargetInfo {
+                            physical_size: UVec2::splat(1000),
+                            scale_factor,
+                        }),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                Projection::Orthographic(projection),
+                frustum,
+            ))
+            .id();
 
-        app.world_mut().spawn(Camera {
-            computed: ComputedCameraValues {
-                target_info: Some(RenderTargetInfo {
-                    physical_size: UVec2::splat(1000),
-                    scale_factor,
-                }),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        let text_entity = world.spawn(text_bundle).id();
 
-        let entity = app.world_mut().spawn(Text2d::new(FIRST_TEXT)).id();
-
-        (app, entity)
+        (app, camera, text_entity)
     }
 
     #[test]
     fn calculate_bounds_text2d_create_aabb() {
-        let (mut app, entity) = setup();
+        let (mut app, _, entity) = setup(1.0, Text2d::new(FIRST_TEXT));
 
         assert!(!app
             .world()
@@ -544,7 +556,7 @@ mod tests {
 
     #[test]
     fn calculate_bounds_text2d_update_aabb() {
-        let (mut app, entity) = setup();
+        let (mut app, _, entity) = setup(1.0, Text2d::new(FIRST_TEXT));
 
         // Creates the initial AABB after text layouting.
         app.update();
@@ -582,7 +594,7 @@ mod tests {
 
     #[test]
     fn calculate_bounds_text2d_uses_logical_size() {
-        let (mut app, entity) = setup_with_scale_factor(2.);
+        let (mut app, _, entity) = setup(2.0, Text2d::new(FIRST_TEXT));
 
         app.update();
 
@@ -605,57 +617,10 @@ mod tests {
         );
     }
 
-    fn setup_with_visibility() -> (App, Entity) {
-        let mut app = App::new();
-        app.add_plugins((TransformPlugin, VisibilityPlugin))
-            .init_resource::<Assets<bevy_mesh::Mesh>>()
-            .init_resource::<Assets<bevy_mesh::skinning::SkinnedMeshInverseBindposes>>();
-        init_text_resources(&mut app);
-        app.add_systems(
-            PostUpdate,
-            (detect_text_needs_rerender, update_text2d_layout)
-                .chain()
-                .before(AssetEventSystems)
-                .before(VisibilitySystems::CalculateBounds),
-        )
-        .add_systems(
-            PostUpdate,
-            calculate_bounds_text2d
-                .in_set(VisibilitySystems::CalculateBounds)
-                .after(update_text2d_layout),
-        );
-
-        let mut projection = OrthographicProjection::default_2d();
-        projection.update(1000.0, 1000.0);
-        let frustum = projection.compute_frustum(&GlobalTransform::default());
-
-        let camera = app
-            .world_mut()
-            .spawn((
-                Camera2d,
-                Camera {
-                    computed: ComputedCameraValues {
-                        target_info: Some(RenderTargetInfo {
-                            physical_size: UVec2::splat(1000),
-                            scale_factor: 1.0,
-                        }),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                Projection::Orthographic(projection),
-                frustum,
-            ))
-            .id();
-
-        (app, camera)
-    }
-
     // Regression test for https://github.com/bevyengine/bevy/issues/26968
     #[test]
     fn text2d_updates_while_off_screen() {
-        let (mut app, camera) = setup_with_visibility();
-        let entity = app.world_mut().spawn(Text2d::new(FIRST_TEXT)).id();
+        let (mut app, camera, entity) = setup(1.0, Text2d::new(FIRST_TEXT));
 
         // 1. Initial on-screen update.
         app.update();
@@ -728,11 +693,7 @@ mod tests {
 
     #[test]
     fn text2d_updates_child_span_while_hidden() {
-        let (mut app, camera) = setup_with_visibility();
-        let entity = app
-            .world_mut()
-            .spawn((Text2d::new("Score: "), Visibility::Hidden))
-            .id();
+        let (mut app, camera, entity) = setup(1.0, (Text2d::new("Score: "), Visibility::Hidden));
         let span = app
             .world_mut()
             .spawn((TextSpan::new("aaa"), ChildOf(entity)))
@@ -786,16 +747,15 @@ mod tests {
 
     #[test]
     fn off_screen_text2d_growth_becomes_visible() {
-        let (mut app, camera) = setup_with_visibility();
         // Camera frustum spans [-500, 500] on X. Place a 1-character left-anchored text at x = -550.
-        let entity = app
-            .world_mut()
-            .spawn((
+        let (mut app, camera, entity) = setup(
+            1.0,
+            (
                 Text2d::new("A"),
                 Anchor::CENTER_LEFT,
                 Transform::from_xyz(-550.0, 0.0, 0.0),
-            ))
-            .id();
+            ),
+        );
 
         app.update();
         assert!(!app.world().get::<ViewVisibility>(entity).unwrap().get());
@@ -816,14 +776,13 @@ mod tests {
 
     #[test]
     fn text2d_updates_when_changed_while_camera_inactive() {
-        let (mut app, entity) = setup();
+        let (mut app, camera, entity) = setup(1.0, Text2d::new(FIRST_TEXT));
         app.update();
 
         let first_size = app.world().get::<TextLayoutInfo>(entity).unwrap().size;
 
         // Deactivate camera.
-        let mut camera_query = app.world_mut().query::<&mut Camera>();
-        camera_query.single_mut(app.world_mut()).unwrap().is_active = false;
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = false;
         app.update();
 
         // Mutate text while no active camera is available, then run an extra frame so `Changed<Text2d>` expires.
@@ -832,7 +791,7 @@ mod tests {
         app.update();
 
         // Reactivate camera and verify the queued text change is processed.
-        camera_query.single_mut(app.world_mut()).unwrap().is_active = true;
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = true;
         app.update();
 
         let second_size = app.world().get::<TextLayoutInfo>(entity).unwrap().size;
@@ -841,16 +800,12 @@ mod tests {
 
     #[test]
     fn multi_layer_scale_factor_cache_uses_entity_mask() {
-        let (mut app, first_entity) = setup_with_scale_factor(2.0);
+        let (mut app, camera, first_entity) =
+            setup(2.0, (Text2d::new(FIRST_TEXT), RenderLayers::layer(0)));
 
         // Give the existing scale=2.0 camera layers [0, 1], and spawn a scale=3.0 camera on layer [1].
-        let camera_entity = app
-            .world_mut()
-            .query_filtered::<Entity, With<Camera>>()
-            .single(app.world())
-            .unwrap();
         app.world_mut()
-            .entity_mut(camera_entity)
+            .entity_mut(camera)
             .insert(RenderLayers::from_layers(&[0, 1]));
 
         app.world_mut().spawn((
@@ -867,9 +822,6 @@ mod tests {
             RenderLayers::layer(1),
         ));
 
-        app.world_mut()
-            .entity_mut(first_entity)
-            .insert(RenderLayers::layer(0));
         let second_entity = app
             .world_mut()
             .spawn((Text2d::new(FIRST_TEXT), RenderLayers::from_layers(&[0, 1])))
@@ -895,12 +847,7 @@ mod tests {
 
     #[test]
     fn text2d_ignores_camera3d_scale_factor() {
-        let (mut app, entity) = setup_with_scale_factor(2.0);
-        let camera_2d = app
-            .world_mut()
-            .query_filtered::<Entity, (With<Camera>, Without<Camera3d>)>()
-            .single(app.world())
-            .unwrap();
+        let (mut app, camera_2d, entity) = setup(2.0, Text2d::new(FIRST_TEXT));
 
         app.world_mut().spawn((
             Camera3d::default(),
@@ -949,7 +896,7 @@ mod tests {
 
     #[test]
     fn text2d_reprocess_queue_prunes_despawned_entities() {
-        let (mut app, surviving_entity) = setup();
+        let (mut app, camera, surviving_entity) = setup(1.0, Text2d::new(FIRST_TEXT));
         let despawned_entity = app.world_mut().spawn(Text2d::new(FIRST_TEXT)).id();
         app.update();
 
@@ -960,8 +907,7 @@ mod tests {
             .size;
 
         // Deactivate camera and mutate both Text2d entities so both enter `reprocess_queue`.
-        let mut camera_query = app.world_mut().query::<&mut Camera>();
-        camera_query.single_mut(app.world_mut()).unwrap().is_active = false;
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = false;
         *app.world_mut().get_mut::<Text2d>(surviving_entity).unwrap() = Text2d::new(SECOND_TEXT);
         *app.world_mut().get_mut::<Text2d>(despawned_entity).unwrap() = Text2d::new(SECOND_TEXT);
         app.update();
@@ -972,7 +918,7 @@ mod tests {
         app.update();
 
         // Reactivate camera and verify the surviving entity updates cleanly.
-        camera_query.single_mut(app.world_mut()).unwrap().is_active = true;
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = true;
         app.update();
 
         assert!(app.world().get_entity(despawned_entity).is_err());
