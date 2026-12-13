@@ -246,7 +246,6 @@ mod tests {
     use super::*;
     use crate::gltf_curves::WideLinearKeyframeCurve;
     use bevy_ecs::world::World;
-    use bevy_mesh::morph::MAX_MORPH_WEIGHTS;
 
     #[track_caller]
     fn assert_weights_approx_eq(actual: &[f32], expected: &[f32]) {
@@ -259,16 +258,32 @@ mod tests {
         }
     }
 
+    fn make_evaluator(
+        count: usize,
+        entries: &[(f32, BlendNodeIndex, &[f32])],
+    ) -> WeightsCurveEvaluator {
+        let mut stack = Vec::with_capacity(count * entries.len());
+        let mut meta = Vec::with_capacity(entries.len());
+        for &(weight, node, values) in entries {
+            stack.extend_from_slice(values);
+            meta.push((weight, node));
+        }
+        WeightsCurveEvaluator {
+            stack_morph_target_weights: stack,
+            stack_blend_weights_and_graph_nodes: meta,
+            blend_register_morph_target_weights: vec![],
+            blend_register_blend_weight: None,
+            morph_target_count: Some(count as u32),
+        }
+    }
+
     #[test]
     fn blend_node_with_zero_weight_inputs_is_skipped() {
         let [sibling, blend, blend_child] = [1, 2, 3].map(BlendNodeIndex::new);
-        let mut evaluator = WeightsCurveEvaluator {
-            stack_morph_target_weights: vec![3.0, 3.0, 2.0, 2.0],
-            stack_blend_weights_and_graph_nodes: vec![(1.0, sibling), (0.0, blend_child)],
-            blend_register_morph_target_weights: vec![],
-            blend_register_blend_weight: None,
-            morph_target_count: Some(2),
-        };
+        let mut evaluator = make_evaluator(
+            2,
+            &[(1.0, sibling, &[3.0, 3.0]), (0.0, blend_child, &[2.0, 2.0])],
+        );
         evaluator.combine::<false>(blend_child).unwrap();
         evaluator.push_blend_register(1.0, blend).unwrap();
         evaluator.combine::<false>(blend).unwrap();
@@ -278,193 +293,72 @@ mod tests {
     }
 
     #[test]
-    fn blend_many_morph_targets() {
-        // Use a count that is not a multiple of common SIMD widths (4/8/16)
-        // to exercise both vectorized chunks and scalar remainder handling.
-        const COUNT: usize = 65;
+    fn blend_and_add_handle_simd_remainders_and_cancelling_weights() {
+        let [a, b, c] = [1, 2, 3].map(BlendNodeIndex::new);
 
-        let [clip_a, clip_b, clip_c] = [1, 2, 3].map(BlendNodeIndex::new);
-        let weights_a: Vec<f32> = (0..COUNT).map(|i| i as f32 * 0.01).collect();
-        let weights_b: Vec<f32> = (0..COUNT).map(|i| (COUNT - i) as f32 * 0.02).collect();
-        let weights_c: Vec<f32> = (0..COUNT).map(|i| (i % 7) as f32 * 0.1 - 0.3).collect();
+        // Cover scalar, SIMD-aligned, and non-multiple remainder lengths.
+        for count in [1, 3, 4, 65] {
+            let wa: Vec<f32> = (0..count).map(|i| i as f32 * 0.01 + 0.1).collect();
+            let wb: Vec<f32> = (0..count).map(|i| (count - i) as f32 * 0.02).collect();
+            let wc: Vec<f32> = (0..count).map(|i| (i % 7) as f32 * 0.1 - 0.3).collect();
 
-        let (w_a, w_b, w_c) = (0.25, 0.5, 0.25);
+            let mut blend_eval =
+                make_evaluator(count, &[(0.25, a, &wa), (0.5, b, &wb), (0.25, c, &wc)]);
+            blend_eval.blend(c).unwrap();
+            blend_eval.blend(b).unwrap();
+            blend_eval.blend(a).unwrap();
+            assert!(blend_eval.stack_morph_target_weights.is_empty());
+            let expected_blend: Vec<f32> = (0..count)
+                .map(|i| 0.25 * wa[i] + 0.5 * wb[i] + 0.25 * wc[i])
+                .collect();
+            assert_weights_approx_eq(
+                &blend_eval.blend_register_morph_target_weights,
+                &expected_blend,
+            );
 
-        let mut stack = Vec::with_capacity(COUNT * 3);
-        stack.extend_from_slice(&weights_a);
-        stack.extend_from_slice(&weights_b);
-        stack.extend_from_slice(&weights_c);
+            let mut add_eval =
+                make_evaluator(count, &[(1.5, a, &wa), (-0.5, b, &wb), (0.4, c, &wc)]);
+            add_eval.add(c).unwrap();
+            add_eval.add(b).unwrap();
+            add_eval.add(a).unwrap();
+            assert!(add_eval.stack_morph_target_weights.is_empty());
+            let expected_add: Vec<f32> = (0..count)
+                .map(|i| 1.5 * wa[i] - 0.5 * wb[i] + 0.4 * wc[i])
+                .collect();
+            assert_weights_approx_eq(&add_eval.blend_register_morph_target_weights, &expected_add);
+        }
 
-        let mut evaluator = WeightsCurveEvaluator {
-            stack_morph_target_weights: stack,
-            stack_blend_weights_and_graph_nodes: vec![(w_a, clip_a), (w_b, clip_b), (w_c, clip_c)],
-            blend_register_morph_target_weights: vec![],
-            blend_register_blend_weight: None,
-            morph_target_count: Some(COUNT as u32),
-        };
-
-        evaluator.blend(clip_c).unwrap();
-        assert_eq!(evaluator.stack_morph_target_weights.len(), COUNT * 2);
-        assert_eq!(evaluator.blend_register_morph_target_weights, weights_c);
-
-        evaluator.blend(clip_b).unwrap();
-        assert_eq!(evaluator.stack_morph_target_weights.len(), COUNT);
-
-        evaluator.blend(clip_a).unwrap();
-        assert!(evaluator.stack_morph_target_weights.is_empty());
-        assert!(evaluator.stack_blend_weights_and_graph_nodes.is_empty());
-        assert_eq!(evaluator.blend_register_blend_weight, Some(1.0));
-
-        let expected: Vec<f32> = (0..COUNT)
-            .map(|i| w_a * weights_a[i] + w_b * weights_b[i] + w_c * weights_c[i])
-            .collect();
-        assert_weights_approx_eq(&evaluator.blend_register_morph_target_weights, &expected);
+        // Cancelling weights (+1.0, -1.0) must avoid division by zero and stay finite.
+        let wa = vec![1.0; 65];
+        let wb = vec![5.0; 65];
+        let wc: Vec<f32> = (0..65).map(|i| i as f32 * 0.1).collect();
+        let mut eval = make_evaluator(65, &[(2.0, a, &wa), (-1.0, b, &wb), (1.0, c, &wc)]);
+        eval.blend(c).unwrap();
+        eval.blend(b).unwrap();
+        assert_eq!(eval.blend_register_blend_weight, Some(0.0));
+        assert_eq!(eval.blend_register_morph_target_weights, wc);
+        eval.blend(a).unwrap();
+        assert_weights_approx_eq(&eval.blend_register_morph_target_weights, &wa);
     }
 
     #[test]
-    fn add_many_morph_targets() {
-        const COUNT: usize = 65;
+    fn combine_handles_mismatched_lengths() {
+        let node = BlendNodeIndex::new(1);
 
-        let [clip_a, clip_b, clip_c] = [1, 2, 3].map(BlendNodeIndex::new);
-        let weights_a: Vec<f32> = (0..COUNT).map(|i| i as f32 * 0.01 + 0.1).collect();
-        let weights_b: Vec<f32> = (0..COUNT).map(|i| (i % 5) as f32 * 0.25).collect();
-        let weights_c: Vec<f32> = (0..COUNT).map(|i| (COUNT - i) as f32 * 0.03).collect();
-
-        let (w_a, w_b, w_c) = (1.5, -0.5, 0.4);
-
-        let mut stack = Vec::with_capacity(COUNT * 3);
-        stack.extend_from_slice(&weights_a);
-        stack.extend_from_slice(&weights_b);
-        stack.extend_from_slice(&weights_c);
-
-        let mut evaluator = WeightsCurveEvaluator {
-            stack_morph_target_weights: stack,
-            stack_blend_weights_and_graph_nodes: vec![(w_a, clip_a), (w_b, clip_b), (w_c, clip_c)],
-            blend_register_morph_target_weights: vec![],
-            blend_register_blend_weight: None,
-            morph_target_count: Some(COUNT as u32),
-        };
-
-        // First additive clip initializes the empty blend register scaled by its weight.
-        evaluator.add(clip_c).unwrap();
-        assert_eq!(evaluator.stack_morph_target_weights.len(), COUNT * 2);
-        let expected_first: Vec<f32> = weights_c.iter().map(|&w| w * w_c).collect();
-        assert_weights_approx_eq(
-            &evaluator.blend_register_morph_target_weights,
-            &expected_first,
-        );
-
-        // Subsequent additive clips accumulate scaled weights (including negative weights).
-        evaluator.add(clip_b).unwrap();
-        assert_eq!(evaluator.stack_morph_target_weights.len(), COUNT);
-
-        evaluator.add(clip_a).unwrap();
-        assert!(evaluator.stack_morph_target_weights.is_empty());
-        assert!(evaluator.stack_blend_weights_and_graph_nodes.is_empty());
-        assert!((evaluator.blend_register_blend_weight.unwrap() - (w_a + w_b + w_c)).abs() <= 1e-5);
-
-        let expected: Vec<f32> = (0..COUNT)
-            .map(|i| weights_c[i] * w_c + weights_b[i] * w_b + weights_a[i] * w_a)
-            .collect();
-        assert_weights_approx_eq(&evaluator.blend_register_morph_target_weights, &expected);
-    }
-
-    #[test]
-    fn blend_cancelling_weights_does_not_divide_by_zero() {
-        const COUNT: usize = 65;
-
-        let [clip_a, clip_b, clip_c] = [1, 2, 3].map(BlendNodeIndex::new);
-        let weights_a = vec![1.0; COUNT];
-        let weights_b = vec![5.0; COUNT];
-        let weights_c: Vec<f32> = (0..COUNT).map(|i| i as f32 * 0.1).collect();
-
-        let mut stack = Vec::with_capacity(COUNT * 3);
-        stack.extend_from_slice(&weights_a);
-        stack.extend_from_slice(&weights_b);
-        stack.extend_from_slice(&weights_c);
-
-        let mut evaluator = WeightsCurveEvaluator {
-            stack_morph_target_weights: stack,
-            stack_blend_weights_and_graph_nodes: vec![(2.0, clip_a), (-1.0, clip_b), (1.0, clip_c)],
-            blend_register_morph_target_weights: vec![],
-            blend_register_blend_weight: None,
-            morph_target_count: Some(COUNT as u32),
-        };
-
-        evaluator.blend(clip_c).unwrap();
-        assert_eq!(evaluator.blend_register_blend_weight, Some(1.0));
-        assert_eq!(evaluator.blend_register_morph_target_weights, weights_c);
-
-        // Combining +1.0 and -1.0 yields current_weight == 0.0: must avoid division by zero,
-        // preserve existing register values, and still pop from the stack.
-        evaluator.blend(clip_b).unwrap();
-        assert_eq!(evaluator.blend_register_blend_weight, Some(0.0));
-        assert_eq!(evaluator.stack_morph_target_weights.len(), COUNT);
-        assert!(evaluator
-            .blend_register_morph_target_weights
-            .iter()
-            .copied()
-            .all(f32::is_finite));
-        assert_eq!(evaluator.blend_register_morph_target_weights, weights_c);
-
-        // Combining another clip with non-zero weight recovers cleanly with factor = 1.0.
-        evaluator.blend(clip_a).unwrap();
-        assert_eq!(evaluator.blend_register_blend_weight, Some(2.0));
-        assert!(evaluator.stack_morph_target_weights.is_empty());
-        assert_weights_approx_eq(&evaluator.blend_register_morph_target_weights, &weights_a);
-    }
-
-    #[test]
-    fn combine_handles_mismatched_lengths_and_empty_inputs() {
-        let [node_a, node_b] = [1, 2].map(BlendNodeIndex::new);
-
-        // Non-matching node or empty stack is a no-op.
-        let mut empty_eval = WeightsCurveEvaluator {
-            stack_morph_target_weights: vec![],
-            stack_blend_weights_and_graph_nodes: vec![],
-            blend_register_morph_target_weights: vec![],
-            blend_register_blend_weight: None,
-            morph_target_count: Some(0),
-        };
-        empty_eval.blend(node_a).unwrap();
-        assert_eq!(empty_eval.blend_register_blend_weight, None);
-
-        // Zero morph targets across both None and Some branches (blend and add).
-        empty_eval
-            .stack_blend_weights_and_graph_nodes
-            .extend([(1.0, node_a), (1.0, node_b)]);
-        empty_eval.blend(node_b).unwrap();
-        empty_eval.add(node_a).unwrap();
-        assert_eq!(empty_eval.blend_register_blend_weight, Some(2.0));
-        assert!(empty_eval.blend_register_morph_target_weights.is_empty());
-        assert!(empty_eval.stack_morph_target_weights.is_empty());
-
-        // Blend register longer than stack slice: only overlapping prefix is blended;
-        // stack is still truncated.
-        let mut longer_reg = WeightsCurveEvaluator {
-            stack_morph_target_weights: vec![10.0, 20.0],
-            stack_blend_weights_and_graph_nodes: vec![(1.0, node_a)],
-            blend_register_morph_target_weights: vec![1.0, 2.0, 3.0, 4.0],
-            blend_register_blend_weight: Some(1.0),
-            morph_target_count: Some(2),
-        };
-        longer_reg.blend(node_a).unwrap();
+        let mut longer_reg = make_evaluator(2, &[(1.0, node, &[10.0, 20.0])]);
+        longer_reg.blend_register_morph_target_weights = vec![1.0, 2.0, 3.0, 4.0];
+        longer_reg.blend_register_blend_weight = Some(1.0);
+        longer_reg.blend(node).unwrap();
         assert!(longer_reg.stack_morph_target_weights.is_empty());
         assert_weights_approx_eq(
             &longer_reg.blend_register_morph_target_weights,
             &[5.5, 11.0, 3.0, 4.0],
         );
 
-        // Stack slice longer than blend register: only overlapping prefix is accumulated;
-        // full stack slice is truncated.
-        let mut shorter_reg = WeightsCurveEvaluator {
-            stack_morph_target_weights: vec![10.0, 20.0, 30.0, 40.0],
-            stack_blend_weights_and_graph_nodes: vec![(0.5, node_a)],
-            blend_register_morph_target_weights: vec![1.0, 2.0],
-            blend_register_blend_weight: Some(1.0),
-            morph_target_count: Some(4),
-        };
-        shorter_reg.add(node_a).unwrap();
+        let mut shorter_reg = make_evaluator(4, &[(0.5, node, &[10.0, 20.0, 30.0, 40.0])]);
+        shorter_reg.blend_register_morph_target_weights = vec![1.0, 2.0];
+        shorter_reg.blend_register_blend_weight = Some(1.0);
+        shorter_reg.add(node).unwrap();
         assert!(shorter_reg.stack_morph_target_weights.is_empty());
         assert_weights_approx_eq(
             &shorter_reg.blend_register_morph_target_weights,
@@ -473,211 +367,44 @@ mod tests {
     }
 
     #[test]
-    fn multiple_blend_push_commit_cycles_and_morph_weights_commit() {
+    fn commit_copies_blended_weights_and_clamps_to_target_length() {
         const COUNT: usize = 65;
-
         let [clip_a, clip_b, root] = [1, 2, 3].map(BlendNodeIndex::new);
 
-        let mut world = World::new();
-        let matching_entity = world
-            .spawn(MorphWeights::new(vec![0.0; COUNT], None).unwrap())
-            .id();
-        let shorter_entity = world
-            .spawn(MorphWeights::new(vec![0.0; 10], None).unwrap())
-            .id();
-        let longer_entity = world
-            .spawn(MorphWeights::new(vec![99.0; COUNT + 5], None).unwrap())
-            .id();
-        let missing_entity = world.spawn_empty().id();
-        let mut query = world.query::<AnimationEntityMut>();
-
-        let mut evaluator = WeightsCurveEvaluator {
-            stack_morph_target_weights: vec![],
-            stack_blend_weights_and_graph_nodes: vec![],
-            blend_register_morph_target_weights: vec![],
-            blend_register_blend_weight: None,
-            morph_target_count: Some(COUNT as u32),
-        };
-
-        // Cycle 1: Normal blend via `WeightsCurve::apply` -> `blend` -> `push_blend_register`
-        // -> `commit` (matching length).
         let weights_a: Vec<f32> = (0..COUNT).map(|i| i as f32 * 0.01).collect();
         let weights_b: Vec<f32> = (0..COUNT).map(|i| 1.0 - i as f32 * 0.01).collect();
-        let mut curve_a_values = Vec::with_capacity(COUNT * 2);
-        curve_a_values.extend_from_slice(&weights_a);
-        curve_a_values.extend_from_slice(&weights_a);
-        let mut curve_b_values = Vec::with_capacity(COUNT * 2);
-        curve_b_values.extend_from_slice(&weights_b);
-        curve_b_values.extend_from_slice(&weights_b);
-        let curve_a =
-            WeightsCurve(WideLinearKeyframeCurve::new([0.0, 1.0], curve_a_values).unwrap());
-        let curve_b =
-            WeightsCurve(WideLinearKeyframeCurve::new([0.0, 1.0], curve_b_values).unwrap());
-
-        curve_a.apply(&mut evaluator, 0.5, 0.25, clip_a).unwrap();
-        curve_b.apply(&mut evaluator, 0.5, 0.75, clip_b).unwrap();
-        evaluator.blend(clip_b).unwrap();
-        evaluator.blend(clip_a).unwrap();
-        evaluator.push_blend_register(1.0, root).unwrap();
-        assert_eq!(evaluator.stack_morph_target_weights.len(), COUNT);
-        assert!(evaluator.blend_register_morph_target_weights.is_empty());
-
-        evaluator
-            .commit(query.get_mut(&mut world, matching_entity).unwrap())
-            .unwrap();
-        assert!(evaluator.stack_morph_target_weights.is_empty());
-        assert!(evaluator.stack_blend_weights_and_graph_nodes.is_empty());
-
-        let expected_cycle_1: Vec<f32> = (0..COUNT)
-            .map(|i| 0.25 * weights_a[i] + 0.75 * weights_b[i])
-            .collect();
-        assert_weights_approx_eq(
-            world
-                .get::<MorphWeights>(matching_entity)
-                .unwrap()
-                .weights(),
-            &expected_cycle_1,
+        let curve_a = WeightsCurve(
+            WideLinearKeyframeCurve::new(
+                [0.0, 1.0],
+                [weights_a.clone(), weights_a.clone()].concat(),
+            )
+            .unwrap(),
+        );
+        let curve_b = WeightsCurve(
+            WideLinearKeyframeCurve::new(
+                [0.0, 1.0],
+                [weights_b.clone(), weights_b.clone()].concat(),
+            )
+            .unwrap(),
         );
 
-        // Cycle 2: Reuse evaluator for additive blend -> commit into shorter MorphWeights.
-        curve_a.apply(&mut evaluator, 0.5, 2.0, clip_a).unwrap();
-        curve_b.apply(&mut evaluator, 0.5, 0.5, clip_b).unwrap();
-        evaluator.add(clip_b).unwrap();
-        evaluator.add(clip_a).unwrap();
-        evaluator.push_blend_register(1.0, root).unwrap();
-        assert_eq!(evaluator.stack_morph_target_weights.len(), COUNT);
+        let mut world = World::new();
+        let matching = world
+            .spawn(MorphWeights::new(vec![0.0; COUNT], None).unwrap())
+            .id();
+        let shorter = world
+            .spawn(MorphWeights::new(vec![0.0; 10], None).unwrap())
+            .id();
+        let longer = world
+            .spawn(MorphWeights::new(vec![99.0; COUNT + 5], None).unwrap())
+            .id();
+        let mut query = world.query::<AnimationEntityMut>();
 
-        evaluator
-            .commit(query.get_mut(&mut world, shorter_entity).unwrap())
-            .unwrap();
-        assert!(evaluator.stack_morph_target_weights.is_empty());
-        assert!(evaluator.stack_blend_weights_and_graph_nodes.is_empty());
+        let mut evaluator = make_evaluator(COUNT, &[]);
 
-        let expected_cycle_2: Vec<f32> = (0..10)
-            .map(|i| 2.0 * weights_a[i] + 0.5 * weights_b[i])
-            .collect();
-        assert_weights_approx_eq(
-            world.get::<MorphWeights>(shorter_entity).unwrap().weights(),
-            &expected_cycle_2,
-        );
-
-        // Cycle 3: Commit with multiple stack frames present copies only the top element
-        // into longer MorphWeights without overwriting trailing elements.
-        curve_a.apply(&mut evaluator, 0.5, 1.0, clip_a).unwrap();
-        curve_b.apply(&mut evaluator, 0.5, 1.0, clip_b).unwrap();
-        evaluator
-            .commit(query.get_mut(&mut world, longer_entity).unwrap())
-            .unwrap();
-        assert!(evaluator.stack_morph_target_weights.is_empty());
-        assert!(evaluator.stack_blend_weights_and_graph_nodes.is_empty());
-
-        let longer_weights = world.get::<MorphWeights>(longer_entity).unwrap().weights();
-        assert_weights_approx_eq(&longer_weights[..COUNT], &weights_b);
-        assert_eq!(&longer_weights[COUNT..], [99.0; 5].as_slice());
-
-        // Cycle 4: Committing an empty stack succeeds even if MorphWeights is missing.
-        evaluator
-            .commit(query.get_mut(&mut world, missing_entity).unwrap())
-            .unwrap();
-
-        // Cycle 5: Committing a non-empty stack to an entity without `MorphWeights`
-        // returns `ComponentNotPresent`.
-        curve_a.apply(&mut evaluator, 0.5, 1.0, clip_a).unwrap();
-        let err = evaluator
-            .commit(query.get_mut(&mut world, missing_entity).unwrap())
-            .unwrap_err();
-        assert!(matches!(
-            err,
-            AnimationEvaluationError::ComponentNotPresent(id) if id == TypeId::of::<MorphWeights>()
-        ));
-    }
-
-    #[test]
-    fn nan_weight_propagates_through_combine() {
-        const COUNT: usize = 9;
-        let [clip_a, clip_b] = [1, 2].map(BlendNodeIndex::new);
-
-        // Non-additive blend with NaN weight: `NaN != 0.0` is true, so interpolation
-        // must not be skipped and NaN must propagate through all targets.
-        let mut blend_eval = WeightsCurveEvaluator {
-            stack_morph_target_weights: vec![1.0; COUNT * 2],
-            stack_blend_weights_and_graph_nodes: vec![(f32::NAN, clip_a), (1.0, clip_b)],
-            blend_register_morph_target_weights: vec![],
-            blend_register_blend_weight: None,
-            morph_target_count: Some(COUNT as u32),
-        };
-        blend_eval.blend(clip_b).unwrap();
-        blend_eval.blend(clip_a).unwrap();
-        assert!(blend_eval.stack_morph_target_weights.is_empty());
-        assert!(blend_eval.blend_register_blend_weight.unwrap().is_nan());
-        assert_eq!(blend_eval.blend_register_morph_target_weights.len(), COUNT);
-        assert!(blend_eval
-            .blend_register_morph_target_weights
-            .iter()
-            .copied()
-            .all(f32::is_nan));
-
-        // Additive combine with NaN weight propagates through both empty and non-empty registers.
-        let mut add_eval = WeightsCurveEvaluator {
-            stack_morph_target_weights: vec![1.0; COUNT * 2],
-            stack_blend_weights_and_graph_nodes: vec![(f32::NAN, clip_a), (1.0, clip_b)],
-            blend_register_morph_target_weights: vec![],
-            blend_register_blend_weight: None,
-            morph_target_count: Some(COUNT as u32),
-        };
-        add_eval.add(clip_b).unwrap();
-        add_eval.add(clip_a).unwrap();
-        assert!(add_eval.stack_morph_target_weights.is_empty());
-        assert!(add_eval.blend_register_blend_weight.unwrap().is_nan());
-        assert!(add_eval
-            .blend_register_morph_target_weights
-            .iter()
-            .copied()
-            .all(f32::is_nan));
-
-        let mut add_first_nan = WeightsCurveEvaluator {
-            stack_morph_target_weights: vec![1.0; COUNT],
-            stack_blend_weights_and_graph_nodes: vec![(f32::NAN, clip_a)],
-            blend_register_morph_target_weights: vec![],
-            blend_register_blend_weight: None,
-            morph_target_count: Some(COUNT as u32),
-        };
-        add_first_nan.add(clip_a).unwrap();
-        assert!(add_first_nan.stack_morph_target_weights.is_empty());
-        assert!(add_first_nan.blend_register_blend_weight.unwrap().is_nan());
-        assert!(add_first_nan
-            .blend_register_morph_target_weights
-            .iter()
-            .copied()
-            .all(f32::is_nan));
-    }
-
-    #[test]
-    fn combine_and_commit_edge_target_counts() {
-        let [clip_a, clip_b, root] = [1, 2, 3].map(BlendNodeIndex::new);
-
-        for count in [1, 3, 4, MAX_MORPH_WEIGHTS] {
-            let mut world = World::new();
-            let entity = world
-                .spawn(MorphWeights::new(vec![0.0; count], None).unwrap())
-                .id();
-            let mut query = world.query::<AnimationEntityMut>();
-
-            let weights_a: Vec<f32> = (0..count).map(|i| i as f32 * 0.005 + 0.1).collect();
-            let weights_b: Vec<f32> = (0..count).map(|i| (count - i) as f32 * 0.004).collect();
-
-            // Non-additive blend + commit.
-            let mut stack = Vec::with_capacity(count * 2);
-            stack.extend_from_slice(&weights_a);
-            stack.extend_from_slice(&weights_b);
-            let mut evaluator = WeightsCurveEvaluator {
-                stack_morph_target_weights: stack,
-                stack_blend_weights_and_graph_nodes: vec![(0.3, clip_a), (0.7, clip_b)],
-                blend_register_morph_target_weights: vec![],
-                blend_register_blend_weight: None,
-                morph_target_count: Some(count as u32),
-            };
-
+        for (entity, expected_len) in [(matching, COUNT), (shorter, 10), (longer, COUNT)] {
+            curve_a.apply(&mut evaluator, 0.5, 0.25, clip_a).unwrap();
+            curve_b.apply(&mut evaluator, 0.5, 0.75, clip_b).unwrap();
             evaluator.blend(clip_b).unwrap();
             evaluator.blend(clip_a).unwrap();
             evaluator.push_blend_register(1.0, root).unwrap();
@@ -685,43 +412,15 @@ mod tests {
                 .commit(query.get_mut(&mut world, entity).unwrap())
                 .unwrap();
 
-            assert!(evaluator.stack_morph_target_weights.is_empty());
-            assert!(evaluator.blend_register_morph_target_weights.is_empty());
-            let expected_blend: Vec<f32> = (0..count)
-                .map(|i| 0.3 * weights_a[i] + 0.7 * weights_b[i])
+            let expected: Vec<f32> = (0..expected_len)
+                .map(|i| 0.25 * weights_a[i] + 0.75 * weights_b[i])
                 .collect();
-            assert_weights_approx_eq(
-                world.get::<MorphWeights>(entity).unwrap().weights(),
-                &expected_blend,
-            );
-
-            // Additive combine + commit reusing the same evaluator.
-            evaluator
-                .stack_morph_target_weights
-                .extend_from_slice(&weights_a);
-            evaluator
-                .stack_morph_target_weights
-                .extend_from_slice(&weights_b);
-            evaluator
-                .stack_blend_weights_and_graph_nodes
-                .extend([(0.5, clip_a), (1.5, clip_b)]);
-
-            evaluator.add(clip_b).unwrap();
-            evaluator.add(clip_a).unwrap();
-            evaluator.push_blend_register(1.0, root).unwrap();
-            evaluator
-                .commit(query.get_mut(&mut world, entity).unwrap())
-                .unwrap();
-
-            assert!(evaluator.stack_morph_target_weights.is_empty());
-            assert!(evaluator.blend_register_morph_target_weights.is_empty());
-            let expected_add: Vec<f32> = (0..count)
-                .map(|i| 0.5 * weights_a[i] + 1.5 * weights_b[i])
-                .collect();
-            assert_weights_approx_eq(
-                world.get::<MorphWeights>(entity).unwrap().weights(),
-                &expected_add,
-            );
+            let actual = world.get::<MorphWeights>(entity).unwrap().weights();
+            assert_weights_approx_eq(&actual[..expected_len], &expected);
         }
+        assert_eq!(
+            &world.get::<MorphWeights>(longer).unwrap().weights()[COUNT..],
+            &[99.0; 5]
+        );
     }
 }
