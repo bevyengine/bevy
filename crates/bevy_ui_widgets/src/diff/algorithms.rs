@@ -224,9 +224,6 @@ enum EditPlan<'a> {
 
 /// Reconciles candidate `(anchor, rel_changed)` slots against their subscribed [`DiffFeed<T>`]
 /// (or `default_feed`) using a type-erased [`DiffHandler<T>`].
-///
-/// Kept independent of slot/feed marker types (`M`, `P`) and handler type (`H`) to minimize
-/// monomorphization.
 pub(super) fn reconcile_anchors<R, T>(
     world: &mut World,
     anchors: &[(Entity, bool)],
@@ -269,7 +266,7 @@ where
     let Some(slot) = world.get::<DiffSlot<R>>(anchor) else {
         return SlotAction::Skip;
     };
-    // Read `R` and `DiffSource` fresh per anchor so mutations from an earlier anchor's
+    // Read `R` and `DiffSource` per anchor, so mutations from an earlier anchor's
     // `queue.apply(world)` are reflected here.
     let target_opt = world.get::<R>(anchor).map(Relationship::get);
     let source_opt = world.get::<DiffSource>(anchor).map(|s| s.0);
@@ -754,7 +751,7 @@ fn reconcile_slot<R, T>(
     queue.apply(world);
 
     // If `anchor` was despawned or `DiffSlot<R>` was removed during `queue.apply`, despawn any
-    // rows that were materialized by later commands in the same queue.
+    // rows that got materialized by later commands in the same queue.
     if world.get::<DiffSlot<R>>(anchor).is_none() {
         for e in newly_inserted {
             if let Ok(ent) = world.get_entity_mut(e) {

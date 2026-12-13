@@ -1,6 +1,6 @@
 //! Diffing and reconciling ECS lists
 //!
-//! Provides a low-level, unopinionated interface for updating the ECS world with evolving data lists.
+//! Provides a low-level interface for updating the ECS world with evolving data lists.
 //! Mark a child entity for insertion with `DiffSlot` then build a pipeline system to keep it updated.
 //! Use sourcing operators to extract lists from ECS data.
 //! Use pre-diff operators like `filter` and `sort` to transform the data.
@@ -32,7 +32,7 @@ use core::{hash::Hash, marker::PhantomData};
 
 /// `DiffItem` represents a single logical row in a list. It's used to track item uniqueness
 /// and content equality across frames. Implement `DiffItem` directly on your data type to use it in a
-/// diffing pipeline.
+/// diffing pipeline. If you have non-unique items, use [`NonUniqueDiffItem`]
 pub trait DiffItem: Clone + Send + Sync + 'static {
     /// `Id` should be a stable, unique key that is consistent across frames.
     type Id: Eq + Hash + Send + Sync + 'static;
@@ -46,8 +46,8 @@ pub trait DiffItem: Clone + Send + Sync + 'static {
     fn content_eq(&self, other: &Self) -> bool;
 }
 
-/// `NonUniqueDiffItem` is a helper trait for list items whose keys may repeat in the same list.
-/// Pair it with [`NonUnique::from_vec`] or the [`non_unique`] operator to convert a `Vec<T>` into
+/// `NonUniqueDiffItem` is a helper trait for list items whose keys can repeat in the same list.
+/// Use [`NonUnique::from_vec`] or the [`non_unique`] operator to convert a `Vec<T>` into
 /// `Vec<NonUnique<T, T::Key>>`, where each item's [`DiffItem::Id`] is `(key, occurrence)`.
 ///
 /// Note: Users must provide a stable list order: duplicate keys are matched across frames by their
@@ -149,9 +149,6 @@ where
 
 /// `DiffData<T>` is a read-only component on each row entity that holds its current data item.
 /// If you watch `Changed<DiffData<T>>`, your systems can update rows in place.
-///
-/// The inner value is exposed via `Deref` (not `DerefMut`) so callers cannot mutate
-/// [`DiffItem::id`] out from under the reconciliation pipeline.
 #[derive(Component, Debug, Clone, PartialEq, Eq, Deref)]
 pub struct DiffData<T>(T);
 
@@ -203,8 +200,8 @@ impl<T> DiffFeed<T> {
 pub struct DefaultDiffFeed;
 
 /// Optional relationship on a [`DiffSlot`] entity subscribing it to a specific [`DiffFeed<T>`]
-/// entity. When absent, [`apply_diff`] subscribes to the default `(DiffFeed<T>, DefaultDiffFeed)`
-/// entity (or `(DiffFeed<T>, P)` for [`apply_diff_from`]).
+/// entity. When absent, [`apply_diff`] subscribes the slot to the default
+/// `(DiffFeed<T>, DefaultDiffFeed)` entity (or `(DiffFeed<T>, P)` for [`apply_diff_from`]).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Reflect)]
 #[reflect(Component)]
 #[relationship(relationship_target = DiffSubscribers)]
@@ -234,7 +231,7 @@ fn unregister_diff_pipeline(mut world: DeferredWorld, context: HookContext) {
 /// row entity they sit before (`None` for the end of the slot) so splicing preserves their
 /// visual position across subsequent diffs until despawned.
 ///
-/// Lazily inserted on a [`DiffSlot`] entity only when a handler returns [`RemoveAction::Retain`].
+/// Lazy-inserted on a [`DiffSlot`] entity when a handler returns [`RemoveAction::Retain`].
 /// When discarded, any still-alive retained rows are despawned.
 #[derive(Component, Debug, Default, Reflect)]
 #[reflect(Component)]
@@ -290,7 +287,7 @@ impl<R: Relationship> Default for DiffSlot<R> {
 }
 
 impl<R: Relationship> Clone for DiffSlot<R> {
-    /// Returns an empty, uninitialized [`DiffSlot`] so cloning a slot entity does not alias
+    /// Returns an empty, uninitialized [`DiffSlot`], so cloning a slot entity does not alias
     /// ownership of the original slot's managed rows.
     fn clone(&self) -> Self {
         Self::default()
