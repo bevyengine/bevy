@@ -534,20 +534,31 @@ where
                 ),
             >,
             Query<(Entity, Option<&R>, Option<&DiffSource>), (With<M>, With<DiffSlot<R>>)>,
+            RemovedComponents<DiffSource>,
+            RemovedComponents<R>,
         )>| {
-            let Ok((changed_feeds_q, default_feed_q, dirty_slots_q, all_slots_q)) =
-                state.get(world)
+            let Ok((
+                changed_feeds_q,
+                default_feed_q,
+                dirty_slots_q,
+                all_slots_q,
+                mut removed_sources,
+                mut removed_rels,
+            )) = state.get_mut(world)
             else {
                 return;
             };
 
             let has_changed_feeds = !changed_feeds_q.is_empty();
-            if !has_changed_feeds && dirty_slots_q.is_empty() {
+            let has_removals = !removed_sources.is_empty() || !removed_rels.is_empty();
+            if !has_changed_feeds && dirty_slots_q.is_empty() && !has_removals {
                 return;
             }
 
             let default_feed = default_feed_q.iter().next();
             let anchors: Vec<(Entity, Option<Entity>, Option<Entity>)> = if has_changed_feeds {
+                removed_sources.clear();
+                removed_rels.clear();
                 all_slots_q
                     .iter()
                     .map(|(anchor, rel, src)| {
@@ -555,12 +566,23 @@ where
                     })
                     .collect()
             } else {
-                dirty_slots_q
+                let mut list: Vec<(Entity, Option<Entity>, Option<Entity>)> = dirty_slots_q
                     .iter()
                     .map(|(anchor, rel, src)| {
                         (anchor, rel.map(Relationship::get), src.map(|s| s.0))
                     })
-                    .collect()
+                    .collect();
+                if has_removals {
+                    let mut seen: EntityHashSet = list.iter().map(|&(e, _, _)| e).collect();
+                    for entity in removed_sources.read().chain(removed_rels.read()) {
+                        if seen.insert(entity)
+                            && let Ok((anchor, rel, src)) = all_slots_q.get(entity)
+                        {
+                            list.push((anchor, rel.map(Relationship::get), src.map(|s| s.0)));
+                        }
+                    }
+                }
+                list
             };
 
             for (anchor, target_opt, source_opt) in anchors {
@@ -1931,5 +1953,81 @@ mod tests {
             describe_children(app.world(), container),
             vec!["slot", "3:C", "5:E", "6:F", "7:G", "8:H", "9:I"]
         );
+    }
+
+    #[test]
+    fn removing_diff_source_or_relationship_reconciles_without_feed_changes() {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .init_resource::<ItemsB>()
+        .add_systems(
+            Update,
+            (
+                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+                apply_diff::<SlotA, Item, _, _>(item_scene),
+            )
+                .chain(),
+        );
+
+        let custom_feed = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
+        let custom_sys = app.world_mut().register_system(
+            from_resource(|items: &ItemsB| items.0.clone())
+                .pipe(run_diff_feed::<Item>(custom_feed)),
+        );
+        app.world_mut()
+            .entity_mut(custom_feed)
+            .insert(DiffPipeline(custom_sys));
+
+        let container = app.world_mut().spawn_empty().id();
+        let slot = app
+            .world_mut()
+            .spawn((SlotA, ChildOf(container), DiffSource(custom_feed)))
+            .id();
+
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "default")];
+        app.world_mut().resource_mut::<ItemsB>().0 = vec![Item::new(2, "custom")];
+        app.world_mut().run_system(custom_sys).unwrap();
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "2:custom"]
+        );
+
+        // 1. Removing DiffSource without any feed changing falls back to DefaultDiffFeed immediately
+        app.world_mut().entity_mut(slot).remove::<DiffSource>();
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "1:default"]
+        );
+
+        // 2. Re-attach DiffSource, then despawn the subscribed feed without any feed changing
+        app.world_mut()
+            .entity_mut(slot)
+            .insert(DiffSource(custom_feed));
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "2:custom"]
+        );
+
+        app.world_mut().despawn(custom_feed);
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "1:default"]
+        );
+
+        // 3. Removing ChildOf from the slot cleans up its managed rows without any feed changing
+        app.world_mut().entity_mut(slot).remove::<ChildOf>();
+        app.update();
+        assert!(describe_children(app.world(), container).is_empty());
+        assert!(!app.world().get::<DiffSlot>(slot).unwrap().is_initialized());
+        assert!(app.world().get::<DiffSlot>(slot).unwrap().rows().is_empty());
     }
 }
