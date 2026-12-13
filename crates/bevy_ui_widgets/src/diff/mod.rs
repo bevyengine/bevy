@@ -577,20 +577,19 @@ where
             };
 
             for (anchor, target_opt, source_opt) in anchors {
-                let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) else {
+                let Some(slot_ref) = world.get::<DiffSlot<R>>(anchor) else {
                     continue;
                 };
-                let mut initialized = slot_comp.initialized;
-                let mut rows = core::mem::take(&mut slot_comp.rows);
-                let feed_cursor = slot_comp.feed_cursor;
-                let mut retained = world
-                    .get_mut::<DiffRetained>(anchor)
-                    .map(|mut r| core::mem::take(&mut r.rows))
-                    .unwrap_or_default();
+                let mut initialized = slot_ref.initialized;
+                let feed_cursor = slot_ref.feed_cursor;
+                let first_row = slot_ref.rows.first().copied();
 
                 let Some(target) = target_opt else {
                     if initialized {
-                        initialized = false;
+                        let mut rows = world
+                            .get_mut::<DiffSlot<R>>(anchor)
+                            .map(|mut s| core::mem::take(&mut s.rows))
+                            .unwrap_or_default();
                         let mut queue = CommandQueue::default();
                         {
                             let mut commands = Commands::new(&mut queue, world);
@@ -599,20 +598,12 @@ where
                             }
                         }
                         if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-                            slot_comp.initialized = initialized;
+                            slot_comp.initialized = false;
                             slot_comp.rows = rows;
                             slot_comp.feed_cursor = None;
                         }
                         queue.apply(world);
                     } else {
-                        if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-                            slot_comp.rows = rows;
-                        }
-                        if !retained.is_empty()
-                            && let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor)
-                        {
-                            ret_comp.rows = retained;
-                        }
                         warn_once!(
                             "DiffSlot entity {anchor} has no relationship target; \
                              relate DiffSlot to the target container."
@@ -621,55 +612,38 @@ where
                     continue;
                 };
 
-                if !retained.is_empty() {
-                    retained
-                        .retain(|&(e, _)| world.get::<R>(e).is_some_and(|r| r.get() == target));
-                }
-
                 let Some(feed_entity) = source_opt.or(default_feed) else {
-                    if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-                        slot_comp.rows = rows;
-                    }
-                    if !retained.is_empty()
-                        && let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor)
-                    {
-                        ret_comp.rows = retained;
-                    }
                     continue;
                 };
 
                 let Some(feed_revision) =
                     world.get::<DiffFeed<T>>(feed_entity).map(|f| f.revision)
                 else {
-                    if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-                        slot_comp.rows = rows;
-                    }
-                    if !retained.is_empty()
-                        && let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor)
-                    {
-                        ret_comp.rows = retained;
-                    }
                     warn_once!(
                         "DiffSource entity {feed_entity} on DiffSlot {anchor} does not have a matching DiffFeed."
                     );
                     continue;
                 };
 
-                let reparented = rows
-                    .first()
-                    .and_then(|&e| world.get::<R>(e))
+                let reparented = first_row
+                    .and_then(|e| world.get::<R>(e))
                     .is_some_and(|r| r.get() != target);
 
                 if initialized && !reparented && feed_cursor == Some((feed_entity, feed_revision)) {
-                    if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-                        slot_comp.rows = rows;
-                    }
-                    if !retained.is_empty()
-                        && let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor)
-                    {
-                        ret_comp.rows = retained;
-                    }
                     continue;
+                }
+
+                let mut rows = world
+                    .get_mut::<DiffSlot<R>>(anchor)
+                    .map(|mut s| core::mem::take(&mut s.rows))
+                    .unwrap_or_default();
+                let mut retained = world
+                    .get_mut::<DiffRetained>(anchor)
+                    .map(|mut r| core::mem::take(&mut r.rows))
+                    .unwrap_or_default();
+                if !retained.is_empty() {
+                    retained
+                        .retain(|&(e, _)| world.get::<R>(e).is_some_and(|r| r.get() == target));
                 }
 
                 let use_feed_ops = initialized
