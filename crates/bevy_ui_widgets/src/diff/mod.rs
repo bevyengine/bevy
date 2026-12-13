@@ -14,19 +14,16 @@ pub mod operators;
 pub use algorithms::*;
 pub use operators::*;
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::vec::Vec;
 use bevy_derive::Deref;
 use bevy_ecs::{
-    entity::{EntityHashMap, EntityHashSet},
+    entity::EntityHashSet,
     lifecycle::HookContext,
     prelude::*,
     query::QuerySingleError,
-    relationship::{
-        OrderedRelationshipSourceCollection, Relationship, RelationshipSourceCollection,
-        RelationshipTarget,
-    },
+    relationship::{OrderedRelationshipSourceCollection, Relationship, RelationshipTarget},
     system::{SystemId, SystemState},
-    world::{CommandQueue, DeferredWorld},
+    world::DeferredWorld,
 };
 use bevy_log::warn_once;
 use bevy_reflect::Reflect;
@@ -324,7 +321,6 @@ impl<R: Relationship> DiffSlot<R> {
     pub fn reset(&mut self) {
         self.initialized = false;
         self.feed_cursor = None;
-        self.last_target = None;
     }
 }
 
@@ -556,14 +552,14 @@ where
             Query<(Entity, Option<&DiffSubscribers>), Changed<DiffFeed<T>>>,
             Query<Entity, (With<DiffFeed<T>>, With<P>)>,
             Query<
-                (Entity, Option<&R>, Option<&DiffSource>),
+                Entity,
                 (
                     With<M>,
                     With<DiffSlot<R>>,
                     Or<(Changed<DiffSlot<R>>, Changed<DiffSource>, Changed<R>)>,
                 ),
             >,
-            Query<(Entity, Option<&R>, Option<&DiffSource>), (With<M>, With<DiffSlot<R>>)>,
+            Query<Entity, (With<M>, With<DiffSlot<R>>)>,
             RemovedComponents<DiffSource>,
             RemovedComponents<R>,
         )>| {
@@ -598,589 +594,41 @@ where
             };
 
             let default_feed_changed = default_feed.is_some_and(|e| changed_feeds_q.contains(e));
-            let anchors: Vec<(Entity, Option<Entity>, Option<Entity>)> = if default_feed_changed {
+            let anchors: Vec<Entity> = if default_feed_changed {
                 removed_sources.clear();
                 removed_rels.clear();
-                all_slots_q
-                    .iter()
-                    .map(|(anchor, rel, src)| {
-                        (anchor, rel.map(Relationship::get), src.map(|s| s.0))
-                    })
-                    .collect()
+                all_slots_q.iter().collect()
             } else {
-                let mut list: Vec<(Entity, Option<Entity>, Option<Entity>)> = dirty_slots_q
-                    .iter()
-                    .map(|(anchor, rel, src)| {
-                        (anchor, rel.map(Relationship::get), src.map(|s| s.0))
-                    })
-                    .collect();
+                let mut list: Vec<Entity> = dirty_slots_q.iter().collect();
                 if has_changed_feeds || has_removals {
-                    let mut seen: EntityHashSet = list.iter().map(|&(e, _, _)| e).collect();
+                    let mut seen: EntityHashSet = list.iter().copied().collect();
                     for (_, subs) in &changed_feeds_q {
                         if let Some(subs) = subs {
                             for sub in subs.iter() {
-                                if seen.insert(sub)
-                                    && let Ok((anchor, rel, src)) = all_slots_q.get(sub)
-                                {
-                                    list.push((
-                                        anchor,
-                                        rel.map(Relationship::get),
-                                        src.map(|s| s.0),
-                                    ));
+                                if seen.insert(sub) && all_slots_q.contains(sub) {
+                                    list.push(sub);
                                 }
                             }
                         }
                     }
                     for entity in removed_sources.read().chain(removed_rels.read()) {
-                        if seen.insert(entity)
-                            && let Ok((anchor, rel, src)) = all_slots_q.get(entity)
-                        {
-                            list.push((anchor, rel.map(Relationship::get), src.map(|s| s.0)));
+                        if seen.insert(entity) && all_slots_q.contains(entity) {
+                            list.push(entity);
                         }
                     }
                 }
                 list
             };
 
-            for (anchor, target_opt, source_opt) in anchors {
-                let Some(slot_ref) = world.get::<DiffSlot<R>>(anchor) else {
-                    continue;
-                };
-                let mut initialized = slot_ref.initialized;
-                let feed_cursor = slot_ref.feed_cursor;
-                let last_target = slot_ref.last_target;
-                let all_rows_alive = slot_ref.rows.iter().all(|e| world.get_entity(e).is_ok());
-
-                let Some(target) = target_opt else {
-                    if initialized {
-                        let mut rows = world
-                            .get_mut::<DiffSlot<R>>(anchor)
-                            .map(|mut s| core::mem::take(&mut s.rows))
-                            .unwrap_or_default();
-                        let mut retained = world
-                            .get_mut::<DiffRetained>(anchor)
-                            .map(|mut r| core::mem::take(&mut r.rows))
-                            .unwrap_or_default();
-                        let mut queue = CommandQueue::default();
-                        {
-                            let mut commands = Commands::new(&mut queue, world);
-                            for e in rows.drain(..) {
-                                if handler.remove(e, world, &mut commands) == RemoveAction::Retain {
-                                    retained.push((e, None));
-                                }
-                            }
-                        }
-                        if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-                            slot_comp.initialized = false;
-                            slot_comp.rows = rows;
-                            slot_comp.feed_cursor = None;
-                            slot_comp.last_target = None;
-                        }
-                        if retained.is_empty() {
-                            if world.get::<DiffRetained>(anchor).is_some()
-                                && let Ok(mut ent) = world.get_entity_mut(anchor)
-                            {
-                                ent.remove::<DiffRetained>();
-                            }
-                        } else if let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor) {
-                            ret_comp.rows = retained;
-                        } else if let Ok(mut ent) = world.get_entity_mut(anchor) {
-                            ent.insert(DiffRetained { rows: retained });
-                        }
-                        queue.apply(world);
-                    } else {
-                        warn_once!(
-                            "DiffSlot entity {anchor} has no relationship target; \
-                             relate DiffSlot to the target container."
-                        );
-                    }
-                    continue;
-                };
-
-                let Some(feed_entity) = source_opt.or(default_feed) else {
-                    continue;
-                };
-
-                let Some((feed_revision, feed_prev_len)) = world
-                    .get::<DiffFeed<T>>(feed_entity)
-                    .map(|f| (f.revision, f.prev_len))
-                else {
-                    warn_once!(
-                        "DiffSource entity {feed_entity} on DiffSlot {anchor} does not have a matching DiffFeed."
-                    );
-                    continue;
-                };
-
-                let reparented = initialized && last_target.is_some_and(|prev| prev != target);
-                let feed_unchanged = feed_cursor == Some((feed_entity, feed_revision));
-
-                if initialized && all_rows_alive && !reparented && feed_unchanged {
-                    continue;
-                }
-
-                let mut rows = world
-                    .get_mut::<DiffSlot<R>>(anchor)
-                    .map(|mut s| core::mem::take(&mut s.rows))
-                    .unwrap_or_default();
-                if !all_rows_alive {
-                    rows.retain(|&e| world.get_entity(e).is_ok());
-                }
-                let mut retained = world
-                    .get_mut::<DiffRetained>(anchor)
-                    .map(|mut r| core::mem::take(&mut r.rows))
-                    .unwrap_or_default();
-                if !retained.is_empty() {
-                    retained.retain(|&(e, _)| {
-                        world
-                            .get::<R>(e)
-                            .is_some_and(|r| r.get() == target || Some(r.get()) == last_target)
-                    });
-                }
-
-                let use_feed_ops = initialized
-                    && all_rows_alive
-                    && !feed_unchanged
-                    && rows.len() == feed_prev_len
-                    && feed_cursor.is_some_and(|(e, r)| {
-                        e == feed_entity && r.checked_add(1) == Some(feed_revision)
-                    });
-
-                let fallback_ops: Option<Vec<DiffOp>> = if !use_feed_ops
-                    && initialized
-                    && !(all_rows_alive && feed_unchanged)
-                    && !rows.is_empty()
-                {
-                    let old_items: Vec<T> = rows
-                        .iter()
-                        .filter_map(|e| world.get::<DiffData<T>>(e).map(|d| d.0.clone()))
-                        .collect();
-                    if old_items.len() == rows.len() {
-                        let feed_items = &world.get::<DiffFeed<T>>(feed_entity).unwrap().items;
-                        Some(calculate_diff(&old_items, feed_items))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-
-                let mut queue = CommandQueue::default();
-                let mut in_place_updates: Vec<(Entity, T)> = Vec::new();
-                let mut newly_inserted: Vec<Entity> = Vec::new();
-                {
-                    let feed = world.get::<DiffFeed<T>>(feed_entity).unwrap();
-                    let ops_opt: Option<&[DiffOp]> =
-                        if initialized && all_rows_alive && feed_unchanged {
-                            Some(&[])
-                        } else if use_feed_ops {
-                            match &feed.plan {
-                                DiffPlan::Edit(ops) => Some(ops.as_slice()),
-                                DiffPlan::Unchanged => Some(&[]),
-                            }
-                        } else {
-                            fallback_ops.as_deref()
-                        };
-
-                    let mut commands = Commands::new(&mut queue, world);
-                    if let Some(ops) = ops_opt {
-                        let old_rows = core::mem::take(&mut rows);
-                        let mut old: Vec<Option<Entity>> = old_rows.iter().map(Some).collect();
-                        let mut removed_flags = vec![false; old_rows.len()];
-                        let mut newly_retained = vec![false; old_rows.len()];
-                        let mut replacements: Vec<(Entity, Entity, bool)> = Vec::new();
-                        let mut next: Vec<Option<Entity>> = vec![None; feed.items.len()];
-                        let mut order_changed = false;
-                        for &op in ops {
-                            match op {
-                                DiffOp::Remove { old_index } => {
-                                    if let Some(e) = old[old_index].take() {
-                                        removed_flags[old_index] = true;
-                                        if handler.remove(e, world, &mut commands)
-                                            == RemoveAction::Retain
-                                        {
-                                            newly_retained[old_index] = true;
-                                        }
-                                    }
-                                }
-                                DiffOp::Move {
-                                    old_index,
-                                    new_index,
-                                } => {
-                                    if let Some(e) = old[old_index].take() {
-                                        handler.moved(
-                                            e,
-                                            old_index,
-                                            new_index,
-                                            world,
-                                            &mut commands,
-                                        );
-                                        next[new_index] = Some(e);
-                                    }
-                                    order_changed = true;
-                                }
-                                DiffOp::Insert { new_index } => {
-                                    let item = &feed.items[new_index];
-                                    let e = handler.insert(item, world, &mut commands);
-                                    commands
-                                        .entity(e)
-                                        .try_insert((R::from(target), DiffData(item.clone())));
-                                    newly_inserted.push(e);
-                                    next[new_index] = Some(e);
-                                    order_changed = true;
-                                }
-                                DiffOp::Update { .. } => {}
-                            }
-                        }
-
-                        // Place LIS survivors in order
-                        let mut unmoved = old.into_iter().flatten();
-                        for entry in &mut next {
-                            if entry.is_none() {
-                                *entry = unmoved.next();
-                            }
-                        }
-
-                        rows = next.into_iter().flatten().collect();
-
-                        for &op in ops {
-                            if let DiffOp::Update { new_index } = op {
-                                let entity = rows[new_index];
-                                let new_item = &feed.items[new_index];
-                                let action = if let Some(data) = world.get::<DiffData<T>>(entity) {
-                                    handler.update(entity, &data.0, new_item, world, &mut commands)
-                                } else {
-                                    UpdateAction::Keep
-                                };
-                                match action {
-                                    UpdateAction::Replace(new_entity) if new_entity != entity => {
-                                        let retain_old =
-                                            handler.remove(entity, world, &mut commands)
-                                                == RemoveAction::Retain;
-                                        commands.entity(new_entity).try_insert((
-                                            R::from(target),
-                                            DiffData(new_item.clone()),
-                                        ));
-                                        newly_inserted.push(new_entity);
-                                        replacements.push((entity, new_entity, retain_old));
-                                        rows[new_index] = new_entity;
-                                        order_changed = true;
-                                    }
-                                    UpdateAction::Replace(_) | UpdateAction::Keep => {
-                                        in_place_updates.push((entity, new_item.clone()));
-                                    }
-                                }
-                            }
-                        }
-
-                        retained = remap_retained_rows(
-                            &old_rows,
-                            &removed_flags,
-                            &newly_retained,
-                            &replacements,
-                            retained,
-                        );
-
-                        if reparented {
-                            for e in rows.iter() {
-                                if world.get::<R>(e).is_none_or(|r| r.get() != target) {
-                                    commands.entity(e).try_insert(R::from(target));
-                                }
-                            }
-                            for &(e, _) in &retained {
-                                if world.get::<R>(e).is_none_or(|r| r.get() != target) {
-                                    commands.entity(e).try_insert(R::from(target));
-                                }
-                            }
-                            order_changed = true;
-                        }
-
-                        if order_changed {
-                            splice_after_anchor::<R>(
-                                &mut commands,
-                                target,
-                                anchor,
-                                &rows,
-                                &retained,
-                            );
-                        }
-                    } else {
-                        initialized = true;
-                        let old_rows = core::mem::take(&mut rows);
-                        let removed_flags = vec![true; old_rows.len()];
-                        let mut newly_retained = vec![false; old_rows.len()];
-                        for (old_index, e) in old_rows.iter().enumerate() {
-                            if handler.remove(e, world, &mut commands) == RemoveAction::Retain {
-                                newly_retained[old_index] = true;
-                            }
-                        }
-                        retained = remap_retained_rows(
-                            &old_rows,
-                            &removed_flags,
-                            &newly_retained,
-                            &[],
-                            retained,
-                        );
-                        for item in &feed.items {
-                            let e = handler.insert(item, world, &mut commands);
-                            commands
-                                .entity(e)
-                                .try_insert((R::from(target), DiffData(item.clone())));
-                            newly_inserted.push(e);
-                            rows.push(e);
-                        }
-                        splice_after_anchor::<R>(&mut commands, target, anchor, &rows, &retained);
-                    }
-                }
-
-                for (entity, new_item) in in_place_updates {
-                    if let Some(mut data) = world.get_mut::<DiffData<T>>(entity) {
-                        data.0 = new_item;
-                    } else if let Ok(mut ent) = world.get_entity_mut(entity) {
-                        ent.insert(DiffData(new_item));
-                    }
-                }
-
-                // Write back DiffSlot and DiffRetained before applying queued commands so that:
-                // 1. If a command/observer despawns `anchor` or removes `DiffSlot`, `on_discard`
-                //    hooks see the full row lists and clean everything up without leaking.
-                // 2. If an observer increments `world.change_tick()`, `DiffSlot` was already
-                //    written at this system's tick and won't trigger a spurious dirty pass next frame.
-                if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-                    slot_comp.initialized = initialized;
-                    slot_comp.rows = rows;
-                    slot_comp.feed_cursor = Some((feed_entity, feed_revision));
-                    slot_comp.last_target = Some(target);
-                }
-                if retained.is_empty() {
-                    if world.get::<DiffRetained>(anchor).is_some()
-                        && let Ok(mut ent) = world.get_entity_mut(anchor)
-                    {
-                        ent.remove::<DiffRetained>();
-                    }
-                } else if let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor) {
-                    ret_comp.rows = retained;
-                } else if let Ok(mut ent) = world.get_entity_mut(anchor) {
-                    ent.insert(DiffRetained { rows: retained });
-                }
-
-                queue.apply(world);
-
-                // If `anchor` was despawned or `DiffSlot<R>` was removed during `queue.apply`,
-                // despawn any rows that were materialized by later commands in the same queue.
-                if world.get::<DiffSlot<R>>(anchor).is_none() {
-                    for e in newly_inserted {
-                        if let Ok(ent) = world.get_entity_mut(e) {
-                            ent.despawn();
-                        }
-                    }
-                    continue;
-                }
-
-                // Prune any retained rows that were despawned or detached during `queue.apply`,
-                // reading immutably first to avoid unnecessary change ticks.
-                let needs_prune = world.get::<DiffRetained>(anchor).is_some_and(|r| {
-                    r.rows
-                        .iter()
-                        .any(|&(e, _)| !world.get::<R>(e).is_some_and(|rel| rel.get() == target))
-                });
-                if needs_prune {
-                    let mut pruned = world
-                        .get_mut::<DiffRetained>(anchor)
-                        .map(|mut r| core::mem::take(&mut r.rows))
-                        .unwrap_or_default();
-                    pruned
-                        .retain(|&(e, _)| world.get::<R>(e).is_some_and(|rel| rel.get() == target));
-                    if pruned.is_empty() {
-                        if let Ok(mut ent) = world.get_entity_mut(anchor) {
-                            ent.remove::<DiffRetained>();
-                        }
-                    } else if let Some(mut ret_comp) = world.get_mut::<DiffRetained>(anchor) {
-                        ret_comp.rows = pruned;
-                    }
-                }
-            }
+            reconcile_anchors::<R, T, H>(world, &anchors, default_feed, &mut handler);
         },
     )
-}
-
-fn remap_retained_rows(
-    old_rows: &[Entity],
-    removed: &[bool],
-    newly_retained: &[bool],
-    replacements: &[(Entity, Entity, bool)],
-    prev_retained: Vec<(Entity, Option<Entity>)>,
-) -> Vec<(Entity, Option<Entity>)> {
-    if prev_retained.is_empty()
-        && !newly_retained.iter().any(|&b| b)
-        && !replacements.iter().any(|&(_, _, retain)| retain)
-    {
-        return prev_retained;
-    }
-
-    let survived_as: Vec<Option<Entity>> = old_rows
-        .iter()
-        .enumerate()
-        .map(|(i, &e)| {
-            if removed[i] {
-                None
-            } else if let Some(&(_, new_e, _)) =
-                replacements.iter().find(|&&(old_e, _, _)| old_e == e)
-            {
-                Some(new_e)
-            } else {
-                Some(e)
-            }
-        })
-        .collect();
-
-    // For each pre-edit index `i`, record the first surviving entity after `i` (or `None` for end).
-    let mut next_survivor: Vec<Option<Entity>> = vec![None; old_rows.len()];
-    let mut next: Option<Entity> = None;
-    for i in (0..old_rows.len()).rev() {
-        next_survivor[i] = next;
-        if let Some(s) = survived_as[i] {
-            next = Some(s);
-        }
-    }
-
-    let mut prev_by_anchor: EntityHashMap<Vec<Entity>> = EntityHashMap::default();
-    let mut prev_trailing: Vec<Entity> = Vec::new();
-    for (ret_e, before_row) in prev_retained {
-        match before_row {
-            Some(anchor_row) => prev_by_anchor.entry(anchor_row).or_default().push(ret_e),
-            None => prev_trailing.push(ret_e),
-        }
-    }
-
-    // Walk pre-edit visual order so pre-existing and newly retained rows keep their relative order.
-    let mut out = Vec::new();
-    for (i, &old_e) in old_rows.iter().enumerate() {
-        if let Some(before_old) = prev_by_anchor.remove(&old_e) {
-            let new_anchor = survived_as[i].or(next_survivor[i]);
-            for ret_e in before_old {
-                out.push((ret_e, new_anchor));
-            }
-        }
-        if newly_retained[i] {
-            out.push((old_e, next_survivor[i]));
-        } else if let Some(&(_, new_e, true)) = replacements
-            .iter()
-            .find(|&&(replaced_e, _, _)| replaced_e == old_e)
-        {
-            out.push((old_e, Some(new_e)));
-        }
-    }
-    for (_, orphaned) in prev_by_anchor {
-        for ret_e in orphaned {
-            out.push((ret_e, None));
-        }
-    }
-    for ret_e in prev_trailing {
-        out.push((ret_e, None));
-    }
-    out
-}
-
-fn splice_after_anchor<R>(
-    commands: &mut Commands,
-    target: Entity,
-    anchor: Entity,
-    rows: &[Entity],
-    retained: &[(Entity, Option<Entity>)],
-) where
-    R: Relationship,
-    <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
-{
-    if rows.is_empty() && retained.is_empty() {
-        return;
-    }
-    let desired: Box<[Entity]> = if retained.is_empty() {
-        rows.into()
-    } else {
-        let mut before_map: EntityHashMap<Vec<Entity>> = EntityHashMap::default();
-        let mut trailing: Vec<Entity> = Vec::new();
-        for &(ret_e, before_row) in retained {
-            match before_row {
-                Some(anchor_row) => before_map.entry(anchor_row).or_default().push(ret_e),
-                None => trailing.push(ret_e),
-            }
-        }
-
-        let mut combined = Vec::with_capacity(rows.len() + retained.len());
-        for &row in rows {
-            if let Some(before) = before_map.remove(&row) {
-                combined.extend(before);
-            }
-            combined.push(row);
-        }
-        for (_, leftover) in before_map {
-            combined.extend(leftover);
-        }
-        combined.extend(trailing);
-        combined.into_boxed_slice()
-    };
-    commands.queue(move |world: &mut World| {
-        let Ok(mut target_ent) = world.get_entity_mut(target) else {
-            return;
-        };
-        let Some(rel_target) = target_ent.get::<R::RelationshipTarget>() else {
-            return;
-        };
-        let collection = rel_target.collection();
-        let Some(anchor_pos) = collection.iter().position(|e| e == anchor) else {
-            return;
-        };
-
-        let start = anchor_pos + 1;
-        if collection.len() >= start + desired.len()
-            && collection
-                .iter()
-                .skip(start)
-                .take(desired.len())
-                .eq(desired.iter().copied())
-        {
-            return;
-        }
-
-        let mut managed = EntityHashSet::with_capacity(desired.len());
-        managed.extend(desired.iter().copied());
-
-        let mut present_managed = EntityHashSet::with_capacity(desired.len());
-        for child in collection.iter() {
-            if managed.contains(&child) {
-                present_managed.insert(child);
-            }
-        }
-
-        let mut reordered = Vec::with_capacity(collection.len());
-        for child in collection.iter().take(start) {
-            if !managed.contains(&child) {
-                reordered.push(child);
-            }
-        }
-        for &row in desired.iter() {
-            if present_managed.remove(row) {
-                reordered.push(row);
-            }
-        }
-        for child in collection.iter().skip(start) {
-            if !managed.contains(&child) {
-                reordered.push(child);
-            }
-        }
-
-        if let Some(mut rel_target) = target_ent.get_mut::<R::RelationshipTarget>() {
-            let collection = rel_target.collection_mut_risky();
-            collection.clear();
-            collection.extend_from_iter(reordered);
-        }
-    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::{format, string::String};
+    use alloc::{format, string::String, vec};
     use bevy_app::{App, PostUpdate, TaskPoolPlugin, Update};
     use bevy_asset::AssetPlugin;
     use bevy_ecs::system::RunSystemOnce;
@@ -2363,5 +1811,191 @@ mod tests {
             describe_children(app.world(), container),
             vec!["slot", "1:a", "2:B", "3:c"]
         );
+    }
+
+    #[test]
+    fn reconcile_does_not_mark_diff_slot_changed_next_frame() {
+        #[derive(Resource, Default)]
+        struct SlotChangedCount(usize);
+
+        let mut app = test_app();
+        app.init_resource::<SlotChangedCount>().add_systems(
+            PostUpdate,
+            |q: Query<(), Changed<DiffSlot>>, mut count: ResMut<SlotChangedCount>| {
+                count.0 += q.iter().count();
+            },
+        );
+
+        let container = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn((SlotA, ChildOf(container)));
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a")];
+
+        // Frame 1: slot was just Added, so Changed<DiffSlot> fires once.
+        app.update();
+        assert_eq!(app.world().resource::<SlotChangedCount>().0, 1);
+
+        // Frame 2: feed changes and slot reconciles; bypass_change_detection keeps Changed false.
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a"), Item::new(2, "b")];
+        app.update();
+        assert_eq!(app.world().resource::<SlotChangedCount>().0, 1);
+
+        // Frame 3: idle frame must still not trigger Changed<DiffSlot>.
+        app.update();
+        assert_eq!(app.world().resource::<SlotChangedCount>().0, 1);
+    }
+
+    #[test]
+    fn full_reset_while_reparenting_moves_retained_rows_to_new_container() {
+        struct AlwaysRetainHandler;
+
+        impl DiffHandler<Item> for AlwaysRetainHandler {
+            fn insert(&mut self, item: &Item, _world: &World, commands: &mut Commands) -> Entity {
+                commands.spawn_scene(item_scene(item)).id()
+            }
+
+            fn remove(
+                &mut self,
+                _entity: Entity,
+                _world: &World,
+                _commands: &mut Commands,
+            ) -> RemoveAction {
+                RemoveAction::Retain
+            }
+        }
+
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .add_systems(
+            Update,
+            (
+                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+                apply_diff_with::<SlotA, Item, _>(AlwaysRetainHandler),
+            )
+                .chain(),
+        );
+
+        let c1 = app.world_mut().spawn_empty().id();
+        let c2 = app.world_mut().spawn_empty().id();
+        let slot = app.world_mut().spawn((SlotA, ChildOf(c1))).id();
+
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a"), Item::new(2, "b")];
+        app.update();
+        let row_a = app.world().get::<DiffSlot>(slot).unwrap().rows()[0];
+
+        // Retain row_a in c1
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(2, "b")];
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), c1),
+            vec!["slot", "1:a", "2:b"]
+        );
+
+        // Trigger FullReset via slot.reset() AND reparent to c2 on the same frame
+        app.world_mut().get_mut::<DiffSlot>(slot).unwrap().reset();
+        app.world_mut().entity_mut(slot).insert(ChildOf(c2));
+        app.update();
+
+        // Neither row_a nor row_b may remain orphaned in c1; both retained rows move into c2
+        assert!(describe_children(app.world(), c1).is_empty());
+        assert!(app.world().get::<ChildOf>(row_a).is_some_and(|c| c.0 == c2));
+        assert_eq!(
+            describe_children(app.world(), c2),
+            vec!["slot", "2:b", "1:a", "2:b"]
+        );
+    }
+
+    #[test]
+    fn reset_then_detach_cleans_up_existing_rows() {
+        let mut app = test_app();
+        let container = app.world_mut().spawn_empty().id();
+        let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
+
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a"), Item::new(2, "b")];
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "1:a", "2:b"]
+        );
+
+        // Call reset() (sets initialized = false while keeping rows) then detach before apply_diff
+        app.world_mut().get_mut::<DiffSlot>(slot).unwrap().reset();
+        app.world_mut().entity_mut(slot).remove::<ChildOf>();
+        app.update();
+
+        assert!(describe_children(app.world(), container).is_empty());
+        assert!(app.world().get::<DiffSlot>(slot).unwrap().rows().is_empty());
+    }
+
+    #[test]
+    fn multi_anchor_observes_fresh_relationship_after_earlier_anchor_command() {
+        #[derive(Component)]
+        struct DetachOtherSlot(Entity);
+
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>();
+
+        let c1 = app.world_mut().spawn_empty().id();
+        let c2 = app.world_mut().spawn_empty().id();
+        let slot1 = app.world_mut().spawn((SlotA, ChildOf(c1))).id();
+        let slot2 = app.world_mut().spawn((SlotA, ChildOf(c2))).id();
+
+        app.add_observer(
+            |trigger: On<Add<DetachOtherSlot>>,
+             q: Query<&DetachOtherSlot>,
+             mut commands: Commands| {
+                if let Ok(d) = q.get(trigger.entity) {
+                    commands.entity(d.0).remove::<ChildOf>();
+                }
+            },
+        );
+
+        struct DetachingHandler {
+            target_to_detach: Entity,
+            fired: bool,
+        }
+
+        impl DiffHandler<Item> for DetachingHandler {
+            fn insert(&mut self, item: &Item, _world: &World, commands: &mut Commands) -> Entity {
+                let e = commands.spawn_scene(item_scene(item)).id();
+                if !self.fired {
+                    self.fired = true;
+                    commands
+                        .entity(e)
+                        .try_insert(DetachOtherSlot(self.target_to_detach));
+                }
+                e
+            }
+        }
+
+        // Whichever slot runs first detaches slot2; slot2 must see fresh ChildOf = None if detached
+        let _ = slot1;
+        app.add_systems(
+            Update,
+            (
+                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+                apply_diff_with::<SlotA, Item, _>(DetachingHandler {
+                    target_to_detach: slot2,
+                    fired: false,
+                }),
+            )
+                .chain(),
+        );
+
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a")];
+        app.update();
+
+        // slot2 was detached during the first slot's queue.apply, so c2 must not get leaked rows
+        assert!(app.world().get::<ChildOf>(slot2).is_none());
+        assert!(describe_children(app.world(), c2).is_empty());
     }
 }
