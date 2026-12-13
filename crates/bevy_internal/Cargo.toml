@@ -503,7 +503,7 @@ gamepad = ["bevy_input/gamepad", "bevy_input_focus?/gamepad"]
 touch = ["bevy_input/touch"]
 gestures = ["bevy_input/gestures"]
 unified = ["bevy_input/unified"]
-mocking = ["bevy_input/mocking"]
+conversion = ["bevy_input/conversion"]
 
 # Clipboard support
 bevy_clipboard = ["dep:bevy_clipboard"]

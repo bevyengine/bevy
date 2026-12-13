@@ -15,7 +15,7 @@ use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 use crate::{
     gamepad::{GamepadAxis, GamepadButton},
     keyboard::KeyCode,
-    mocking::MockedControl,
+    conversion::ConvertedControl,
     mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButton},
     timestamp::InputTimestamp,
     touch::Touch,
@@ -39,7 +39,7 @@ pub struct InputMessage {
     /// Which control was pressed, moved or otherwise activated.
     pub control: Control,
     /// A simulated `Control` value that is created from a different type of `Control` value (e.g. a [`ButtonControl`] value created from an [`AxisControl`]).
-    pub mocked: Option<MockedControl>,
+    pub converted: Option<ConvertedControl>,
     /// The normalized value of the message.
     ///
     /// This varies by the "shape" of the input: buttons, throttles and gamepad sticks all store different information.

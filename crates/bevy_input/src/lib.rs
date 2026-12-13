@@ -42,8 +42,8 @@ pub mod touch;
 #[cfg(feature = "unified")]
 pub mod unified;
 
-#[cfg(feature = "mocking")]
-pub mod mocking;
+#[cfg(feature = "conversion")]
+pub mod conversion;
 
 pub use axis::*;
 pub use button_input::*;
@@ -82,8 +82,8 @@ pub mod prelude {
     };
 
     #[doc(hidden)]
-    #[cfg(feature = "mocking")]
-    pub use crate::mocking::{MockedControl, MockedInputs};
+    #[cfg(feature = "conversion")]
+    pub use crate::conversion::{ConvertedControl, ConvertedInputs};
 }
 
 use bevy_app::prelude::*;
@@ -118,8 +118,8 @@ use gamepad::{
 #[cfg(feature = "unified")]
 use unified::InputMessage;
 
-#[cfg(feature = "mocking")]
-use mocking::MockedInputs;
+#[cfg(feature = "conversion")]
+use conversion::ConvertedInputs;
 
 #[cfg(all(feature = "serialize", feature = "bevy_reflect"))]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
@@ -194,8 +194,8 @@ impl Plugin for InputPlugin {
         #[cfg(feature = "unified")]
         app.add_message::<InputMessage>();
 
-        #[cfg(feature = "mocking")]
-        app.init_resource::<MockedInputs>();
+        #[cfg(feature = "conversion")]
+        app.init_resource::<ConvertedInputs>();
     }
 }
 

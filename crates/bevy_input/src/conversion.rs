@@ -12,7 +12,7 @@ use bevy_reflect::Reflect;
 #[cfg(all(feature = "serialize", feature = "bevy_reflect"))]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 
-/// A resource holding a pair of values: a [`Control`](crate::unified::Control) input value for the actual input being activated, and a [`MockedControl`] input value representing the converted value that is output.
+/// A resource holding a pair of values: a [`Control`](crate::unified::Control) input value for the actual input being activated, and a [`ConvertedControl`] input value representing the converted value that is output.
 #[derive(Resource, Debug, Default, Clone, PartialEq)]
 #[cfg_attr(
     feature = "bevy_reflect",
@@ -24,9 +24,9 @@ use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
     all(feature = "serialize", feature = "bevy_reflect"),
     reflect(Serialize, Deserialize)
 )]
-pub struct MockedInputs(pub HashMap<ButtonControl, MockedControl>);
+pub struct ConvertedInputs(pub HashMap<ButtonControl, ConvertedControl>);
 
-/// A simulated [`Control`](crate::unified::Control) value that is created from a different [`Control`](crate::unified::Control) variant.
+/// A converted [`Control`](crate::unified::Control) value that is created from a different [`Control`](crate::unified::Control) variant.
 #[derive(Debug, PartialEq, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
@@ -38,7 +38,7 @@ pub struct MockedInputs(pub HashMap<ButtonControl, MockedControl>);
     all(feature = "serialize", feature = "bevy_reflect"),
     reflect(Serialize, Deserialize)
 )]
-pub enum MockedControl {
+pub enum ConvertedControl {
     /// A converted button type that is simulated from a [`ThrottleControl`] value.
     ButtonFromThrottle {
         /// The [`ButtonControl`] variant that should be simulated.
