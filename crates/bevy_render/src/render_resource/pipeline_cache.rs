@@ -230,8 +230,6 @@ pub struct PipelineCache {
     pub(crate) synchronous_pipeline_compilation: bool,
     /// If `true`, the shader cache needs to be repopulated from the main world's `Assets<Shader>`.
     needs_shader_reload: bool,
-    /// Shared GPU pipeline cache for every pipeline created by this cache.
-    cache: wgpu::PipelineCache,
 }
 
 impl PipelineCache {
@@ -258,16 +256,6 @@ impl PipelineCache {
         if cfg!(target_abi = "sim") {
             global_shader_defs.push("NO_CUBE_ARRAY_TEXTURES_SUPPORT".into());
         }
-
-        // SAFETY: `data` is `None`, so the `data` provenance requirement of
-        // `wgpu::Device::create_pipeline_cache` is satisfied trivially.
-        let cache = unsafe {
-            device.wgpu_device().create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-                label: Some("bevy_render"),
-                data: None,
-                fallback: true,
-            })
-        };
 
         let available_storage_buffer_bindings =
             device.limits().max_storage_buffers_per_shader_stage;
@@ -296,7 +284,6 @@ impl PipelineCache {
             global_shader_defs,
             synchronous_pipeline_compilation,
             needs_shader_reload: true,
-            cache,
         }
     }
 
@@ -563,7 +550,6 @@ impl PipelineCache {
             })
             .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
 
-        let cache = self.cache.clone();
         create_pipeline_task(
             async move {
                 let mut shader_cache = shader_cache.lock().unwrap();
@@ -658,7 +644,7 @@ impl PipelineCache {
                             },
                         },
                     ),
-                    cache: Some(&cache),
+                    cache: None,
                 };
 
                 Ok(Pipeline::RenderPipeline(
@@ -686,7 +672,6 @@ impl PipelineCache {
             })
             .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
 
-        let cache = self.cache.clone();
         create_pipeline_task(
             async move {
                 let mut shader_cache = shader_cache.lock().unwrap();
@@ -721,7 +706,7 @@ impl PipelineCache {
                         zero_initialize_workgroup_memory: descriptor
                             .zero_initialize_workgroup_memory,
                     },
-                    cache: Some(&cache),
+                    cache: None,
                 };
 
                 Ok(Pipeline::ComputePipeline(
@@ -749,7 +734,6 @@ impl PipelineCache {
             })
             .collect::<SmallVec<[_; BIND_GROUP_LAYOUTS_INLINE_CAPACITY]>>();
 
-        let cache = self.cache.clone();
         create_pipeline_task(
             async move {
                 let mut shader_cache = shader_cache.lock().unwrap();
@@ -860,7 +844,7 @@ impl PipelineCache {
                             },
                         },
                     ),
-                    cache: Some(&cache),
+                    cache: None,
                 };
 
                 Ok(Pipeline::MeshPipeline(
