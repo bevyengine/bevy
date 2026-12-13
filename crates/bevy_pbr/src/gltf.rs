@@ -1,16 +1,20 @@
+use alloc::{borrow::Cow, boxed::Box, format};
+use core::marker::PhantomData;
+
+use bevy_app::App;
+use bevy_asset::{Handle, LoadContext};
+use bevy_ecs::prelude::*;
 use bevy_gltf::{
     extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers},
     gltf, GltfAssetLabel, GltfMaterial,
 };
 
-use crate::{MeshMaterial3d, StandardMaterial};
-use bevy_app::App;
-use bevy_asset::Handle;
-use bevy_ecs::prelude::*;
+use crate::{ExtendedMaterial, Material, MaterialExtension, MeshMaterial3d, StandardMaterial};
 
-use bevy_asset::LoadContext;
-
-pub(crate) fn add_gltf(app: &mut App) {
+/// Registers a [`GltfExtensionHandler`] on the [`App`].
+///
+/// Requires [`bevy_gltf::GltfPlugin`] to have already been added to the app.
+pub fn register_gltf_extension_handler(app: &mut App, handler: impl GltfExtensionHandler) {
     #[cfg(target_family = "wasm")]
     bevy_tasks::block_on(async {
         app.world_mut()
@@ -18,7 +22,7 @@ pub(crate) fn add_gltf(app: &mut App) {
             .0
             .write()
             .await
-            .push(Box::new(GltfExtensionHandlerPbr));
+            .push(Box::new(handler));
     });
 
     #[cfg(not(target_family = "wasm"))]
@@ -26,7 +30,16 @@ pub(crate) fn add_gltf(app: &mut App) {
         .resource_mut::<GltfExtensionHandlers>()
         .0
         .write_blocking()
-        .push(Box::new(GltfExtensionHandlerPbr));
+        .push(Box::new(handler));
+}
+
+pub(crate) fn add_gltf(app: &mut App) {
+    register_gltf_extension_handler(
+        app,
+        GltfMaterialHandler::new("std", |_, _, material| {
+            standard_material_from_gltf_material(material)
+        }),
+    );
 }
 
 /// Converts a [`GltfMaterial`] to a [`StandardMaterial`]
@@ -99,43 +112,122 @@ pub fn standard_material_from_gltf_material(material: &GltfMaterial) -> Standard
     }
 }
 
-#[derive(Default, Clone)]
-struct GltfExtensionHandlerPbr;
+/// A [`GltfExtensionHandler`] that builds a custom [`Material`] `M` for each glTF material
+/// and attaches [`MeshMaterial3d<M>`](MeshMaterial3d) to spawned mesh primitives.
+///
+/// Each glTF material is converted once and stored as a labeled sub-asset under
+/// `{material_label}/{label_suffix}`, so primitives sharing a glTF material automatically
+/// share the same [`Handle<M>`] (preserving batching and instancing).
+///
+/// To replace [`StandardMaterial`] with an [`ExtendedMaterial<StandardMaterial, E>`](ExtendedMaterial),
+/// disable `PbrPlugin::gltf_enable_standard_materials` and register [`gltf_extended_material_handler`]
+/// via [`register_gltf_extension_handler`].
+pub struct GltfMaterialHandler<M: Material, F> {
+    label_suffix: Cow<'static, str>,
+    build: F,
+    _marker: PhantomData<fn() -> M>,
+}
 
-impl GltfExtensionHandler for GltfExtensionHandlerPbr {
-    fn dyn_clone(&self) -> Box<dyn ErasedGltfExtensionHandler> {
-        Box::new((*self).clone())
+impl<M: Material, F: Clone> Clone for GltfMaterialHandler<M, F> {
+    fn clone(&self) -> Self {
+        Self {
+            label_suffix: self.label_suffix.clone(),
+            build: self.build.clone(),
+            _marker: PhantomData,
+        }
     }
+}
+
+impl<M: Material, F> GltfMaterialHandler<M, F>
+where
+    F: Fn(&mut LoadContext<'_>, Option<&gltf::Material>, &GltfMaterial) -> M
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    /// Creates a handler that builds material `M` for every glTF material (and the glTF
+    /// default material, where `gltf_material` is `None`).
+    ///
+    /// `label_suffix` is appended to each glTF material's asset label (`{label}/{label_suffix}`)
+    /// and must be unique among registered [`GltfMaterialHandler`]s.
+    pub fn new(label_suffix: impl Into<Cow<'static, str>>, build: F) -> Self {
+        Self {
+            label_suffix: label_suffix.into(),
+            build,
+            _marker: PhantomData,
+        }
+    }
+}
+
+/// Creates a [`GltfMaterialHandler`] that converts every glTF material into an
+/// [`ExtendedMaterial<StandardMaterial, E>`](ExtendedMaterial), using
+/// [`standard_material_from_gltf_material`] for `base` and `build_extension` for `extension`.
+pub fn gltf_extended_material_handler<E, F>(
+    label_suffix: impl Into<Cow<'static, str>>,
+    build_extension: F,
+) -> GltfMaterialHandler<
+    ExtendedMaterial<StandardMaterial, E>,
+    impl Fn(
+            &mut LoadContext<'_>,
+            Option<&gltf::Material>,
+            &GltfMaterial,
+        ) -> ExtendedMaterial<StandardMaterial, E>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+>
+where
+    E: MaterialExtension,
+    F: Fn(&mut LoadContext<'_>, Option<&gltf::Material>, &GltfMaterial) -> E
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    GltfMaterialHandler::new(label_suffix, move |load_context, gltf_mat, mat| {
+        ExtendedMaterial {
+            base: standard_material_from_gltf_material(mat),
+            extension: build_extension(load_context, gltf_mat, mat),
+        }
+    })
+}
+
+impl<M: Material, F> GltfExtensionHandler for GltfMaterialHandler<M, F>
+where
+    F: Fn(&mut LoadContext<'_>, Option<&gltf::Material>, &GltfMaterial) -> M
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    fn dyn_clone(&self) -> Box<dyn ErasedGltfExtensionHandler> {
+        Box::new(self.clone())
+    }
+
     fn on_root(
         &mut self,
         load_context: &mut LoadContext<'_>,
         _gltf: &gltf::Gltf,
         _settings: &bevy_gltf::GltfLoaderSettings,
     ) {
-        // create the `StandardMaterial` for the glTF `DefaultMaterial` so
-        // it can be accessed when meshes don't have materials.
-        let std_label = format!("{}/std", GltfAssetLabel::DefaultMaterial);
-
-        load_context.add_labeled_asset(
-            std_label,
-            standard_material_from_gltf_material(&GltfMaterial::default()),
-        );
+        let label = format!("{}/{}", GltfAssetLabel::DefaultMaterial, self.label_suffix);
+        let material = (self.build)(load_context, None, &GltfMaterial::default());
+        load_context.add_labeled_asset(label, material);
     }
 
     fn on_material(
         &mut self,
         load_context: &mut LoadContext<'_>,
-        _gltf_material: &gltf::Material,
+        gltf_material: &gltf::Material,
         _material: Handle<GltfMaterial>,
         material_asset: &GltfMaterial,
         material_label: &str,
     ) {
-        let std_label = format!("{}/std", material_label);
-
-        load_context.add_labeled_asset(
-            std_label,
-            standard_material_from_gltf_material(material_asset),
-        );
+        let label = format!("{material_label}/{}", self.label_suffix);
+        let material = (self.build)(load_context, Some(gltf_material), material_asset);
+        load_context.add_labeled_asset(label, material);
     }
 
     fn on_spawn_mesh_and_material(
@@ -147,9 +239,43 @@ impl GltfExtensionHandler for GltfExtensionHandlerPbr {
         entity: &mut EntityWorldMut,
         material_label: &str,
     ) {
-        let std_label = format!("{}/std", material_label);
-        let handle = load_context.get_label_handle::<StandardMaterial>(std_label);
-
+        let label = format!("{material_label}/{}", self.label_suffix);
+        let handle = load_context.get_label_handle::<M>(label);
         entity.insert(MeshMaterial3d(handle));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_asset::Asset;
+    use bevy_reflect::Reflect;
+    use bevy_render::render_resource::AsBindGroup;
+
+    #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+    struct TestExtension {
+        #[uniform(100)]
+        tint: f32,
+    }
+
+    impl MaterialExtension for TestExtension {}
+
+    #[test]
+    fn register_gltf_extension_handler_appends_handler() {
+        let mut app = App::new();
+        app.init_resource::<GltfExtensionHandlers>();
+
+        let handler =
+            gltf_extended_material_handler("test_ext", |_, _, _| TestExtension { tint: 0.5 });
+        let _cloned = GltfExtensionHandler::dyn_clone(&handler);
+        register_gltf_extension_handler(&mut app, handler);
+
+        let count = app
+            .world()
+            .resource::<GltfExtensionHandlers>()
+            .0
+            .read_blocking()
+            .len();
+        assert_eq!(count, 1);
     }
 }
