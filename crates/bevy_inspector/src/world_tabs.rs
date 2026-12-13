@@ -1,5 +1,6 @@
 //! Tabs for the inspector's world views.
 
+use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     component::Component,
     entity::Entity,
@@ -77,17 +78,19 @@ pub fn world_tabs() -> impl Scene {
             Node {
                 display: Display::None,
             }
+            Visibility::Hidden
         ]
     }
 }
 
-/// Observer that shows the page of the selected tab of a [`world_tabs`] strip and hides the others.
+/// Observer that shows the page of the selected tab of a [`world_tabs`] strip and hides the others,
+/// leaving the hidden pages out of layout and tab navigation.
 pub fn show_selected_page(
     change: On<ValueChange<Option<Entity>>>,
     tabs: Query<&InspectorPageTab>,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
-    mut pages: Query<(&InspectorPageBody, &mut Node)>,
+    mut pages: Query<(&InspectorPageBody, &mut Node, &mut Visibility)>,
 ) {
     let Some(InspectorPageTab(page)) = change.value.and_then(|tab| tabs.get(tab).ok()) else {
         return;
@@ -99,12 +102,61 @@ pub fn show_selected_page(
         return;
     };
     for sibling in siblings.iter().copied() {
-        if let Ok((body, mut node)) = pages.get_mut(sibling) {
-            node.display = if body.0 == *page {
-                Display::Flex
+        if let Ok((body, mut node, mut visibility)) = pages.get_mut(sibling) {
+            let shown = body.0 == *page;
+            node.display = if shown { Display::Flex } else { Display::None };
+            *visibility = if shown {
+                Visibility::Inherited
             } else {
-                Display::None
+                Visibility::Hidden
             };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::world::World;
+
+    #[test]
+    fn selecting_a_tab_hides_the_other_pages_from_layout_and_tab_navigation() {
+        let mut world = World::new();
+        world.add_observer(show_selected_page);
+        let strip = world.spawn_empty().id();
+        let list = world.spawn(ChildOf(strip)).id();
+        let tab =
+            |world: &mut World, page| world.spawn((InspectorPageTab(page), ChildOf(list))).id();
+        let entities_tab = tab(&mut world, InspectorPage::Entities);
+        let resources_tab = tab(&mut world, InspectorPage::Resources);
+        let page = |world: &mut World, page| {
+            world
+                .spawn((InspectorPageBody(page), Node::default(), ChildOf(strip)))
+                .id()
+        };
+        let entities = page(&mut world, InspectorPage::Entities);
+        let resources = page(&mut world, InspectorPage::Resources);
+        let shown = |world: &World, page| {
+            (
+                world.get::<Node>(page).unwrap().display,
+                *world.get::<Visibility>(page).unwrap(),
+            )
+        };
+
+        for (tab, visible, hidden) in [
+            (resources_tab, resources, entities),
+            (entities_tab, entities, resources),
+        ] {
+            world.trigger(ValueChange {
+                source: list,
+                value: Some(tab),
+                is_final: true,
+            });
+            assert_eq!(
+                shown(&world, visible),
+                (Display::Flex, Visibility::Inherited)
+            );
+            assert_eq!(shown(&world, hidden), (Display::None, Visibility::Hidden));
         }
     }
 }
