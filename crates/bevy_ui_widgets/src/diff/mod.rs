@@ -32,7 +32,7 @@ use bevy_scene::prelude::*;
 use core::{hash::Hash, marker::PhantomData};
 
 /// `DiffItem` represents a single logical row in a list. It's used to track item uniqueness
-/// and content equality across frames. Implement DiffItem directly on your data type to use it in a
+/// and content equality across frames. Implement `DiffItem` directly on your data type to use it in a
 /// diffing pipeline.
 pub trait DiffItem: Clone + Send + Sync + 'static {
     /// `Id` should be a stable, unique key that is consistent across frames.
@@ -69,8 +69,8 @@ pub enum RemoveAction {
 }
 
 /// Handles diff operations after an edit script is generated.
-/// During a diff, [apply_diff_with] transforms each [DiffOp] into a mutation supplied by the
-/// [DiffHandler]. Each method has access to a read-only &World and &mut Commands for mutations.
+/// During a diff, [`apply_diff_with`] transforms each [`DiffOp`] into a mutation supplied by the
+/// [`DiffHandler`]. Each method has access to a read-only `&World` and `&mut Commands` for mutations.
 pub trait DiffHandler<T: DiffItem>: Send + Sync + 'static {
     /// Spawns and returns a new entity when an item has been inserted into the list.
     /// [`apply_diff`] will add the relationship component and [`DiffData`] afterward.
@@ -101,7 +101,7 @@ pub trait DiffHandler<T: DiffItem>: Send + Sync + 'static {
     }
 
     /// Called when an item is moved from one index to another.
-    /// Child ordering is handled by [`splice_after_anchor`] afterward.
+    /// Child ordering is handled automatically afterward.
     fn moved(
         &mut self,
         _entity: Entity,
@@ -207,7 +207,7 @@ fn unregister_diff_pipeline(mut world: DeferredWorld, context: HookContext) {
 }
 
 /// Tracks removed row entities kept alive by [`RemoveAction::Retain`] alongside their old
-/// slot indices so [`splice_after_anchor`] preserves their visual position until despawned.
+/// slot indices so splicing preserves their visual position until despawned.
 ///
 /// Lazily inserted on a [`DiffSlot`] entity only when a handler returns [`RemoveAction::Retain`].
 /// When discarded, any still-alive retained rows are despawned.
@@ -302,7 +302,7 @@ fn cleanup_diff_slot<R: Relationship>(mut world: DeferredWorld, context: HookCon
     }
 }
 
-/// DiffOp represents an entry in the edit script produced by [`calculate_diff`].
+/// `DiffOp` represents an entry in the edit script produced by [`calculate_diff`].
 /// Every `old_index` refers to the old slice of entities before the edit.
 /// Every `new_index` refers to the new slice of entities after the edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,9 +526,7 @@ where
 
 /// `apply_diff_related_from_with` watches `(DiffFeed<T>, P)` (or [`DiffSource`]) and reconciles
 /// [`DiffSlot<R>`] entities marked with `M` using [`DiffHandler`] `H`.
-pub fn apply_diff_related_from_with<M, P, R, T, H>(
-    mut handler: H,
-) -> impl System<In = (), Out = ()>
+pub fn apply_diff_related_from_with<M, P, R, T, H>(mut handler: H) -> impl System<In = (), Out = ()>
 where
     M: Component,
     P: Component,
@@ -647,8 +645,7 @@ where
                     .map(|mut r| core::mem::take(&mut r.rows))
                     .unwrap_or_default();
                 if !retained.is_empty() {
-                    retained
-                        .retain(|&(e, _)| world.get::<R>(e).is_some_and(|r| r.get() == target));
+                    retained.retain(|&(e, _)| world.get::<R>(e).is_some_and(|r| r.get() == target));
                 }
 
                 let use_feed_ops = initialized
@@ -708,7 +705,13 @@ where
                                     new_index,
                                 } => {
                                     if let Some(e) = old[old_index].take() {
-                                        handler.moved(e, old_index, new_index, world, &mut commands);
+                                        handler.moved(
+                                            e,
+                                            old_index,
+                                            new_index,
+                                            world,
+                                            &mut commands,
+                                        );
                                         next[new_index] = Some(e);
                                     }
                                     order_changed = true;
@@ -797,8 +800,7 @@ where
                 queue.apply(world);
 
                 if !retained.is_empty() {
-                    retained
-                        .retain(|&(e, _)| world.get::<R>(e).is_some_and(|r| r.get() == target));
+                    retained.retain(|&(e, _)| world.get::<R>(e).is_some_and(|r| r.get() == target));
                 }
                 if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
                     slot_comp.initialized = initialized;
@@ -834,10 +836,8 @@ fn splice_after_anchor<R>(
         rows.into()
     } else {
         let len = rows.len();
-        let mut sorted_retained: Vec<(Entity, usize)> = retained
-            .iter()
-            .map(|&(e, pos)| (e, pos.min(len)))
-            .collect();
+        let mut sorted_retained: Vec<(Entity, usize)> =
+            retained.iter().map(|&(e, pos)| (e, pos.min(len))).collect();
         sorted_retained.sort_by_key(|&(_, pos)| pos);
 
         let mut combined = Vec::with_capacity(len + sorted_retained.len());
@@ -982,24 +982,28 @@ mod tests {
 
     fn test_app() -> App {
         let mut app = App::new();
-        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
-            .init_resource::<ItemsA>()
-            .init_resource::<ItemsB>()
-            .add_systems(
-                Update,
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .init_resource::<ItemsB>()
+        .add_systems(
+            Update,
+            (
                 (
-                    (
-                        (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<Item>()),
-                        apply_diff::<SlotA, Item, _, _>(item_scene),
-                    )
-                        .chain(),
-                    (
-                        (|items: Res<ItemsB>| items.0.clone()).pipe(run_diff_into::<Item, FeedB>()),
-                        apply_diff_from::<SlotB, FeedB, Item, _, _>(item_scene),
-                    )
-                        .chain(),
-                ),
-            );
+                    (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<Item>()),
+                    apply_diff::<SlotA, Item, _, _>(item_scene),
+                )
+                    .chain(),
+                (
+                    (|items: Res<ItemsB>| items.0.clone()).pipe(run_diff_into::<Item, FeedB>()),
+                    apply_diff_from::<SlotB, FeedB, Item, _, _>(item_scene),
+                )
+                    .chain(),
+            ),
+        );
         app
     }
 
@@ -1033,11 +1037,8 @@ mod tests {
         let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
         app.world_mut().spawn((Tag("footer"), ChildOf(container)));
 
-        app.world_mut().resource_mut::<ItemsA>().0 = vec![
-            Item::new(1, "a"),
-            Item::new(2, "b"),
-            Item::new(3, "c"),
-        ];
+        app.world_mut().resource_mut::<ItemsA>().0 =
+            vec![Item::new(1, "a"), Item::new(2, "b"), Item::new(3, "c")];
         app.update();
         assert_eq!(
             describe_children(app.world(), container),
@@ -1047,11 +1048,8 @@ mod tests {
         let row2 = app.world().get::<DiffSlot>(slot).unwrap().rows()[1];
         app.world_mut().entity_mut(row2).insert(Pinned);
 
-        app.world_mut().resource_mut::<ItemsA>().0 = vec![
-            Item::new(3, "c"),
-            Item::new(4, "d"),
-            Item::new(2, "B"),
-        ];
+        app.world_mut().resource_mut::<ItemsA>().0 =
+            vec![Item::new(3, "c"), Item::new(4, "d"), Item::new(2, "B")];
         app.update();
         assert_eq!(
             describe_children(app.world(), container),
@@ -1095,14 +1093,11 @@ mod tests {
         );
 
         app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(2, "a2"), Item::new(1, "a1")];
-        app.world_mut().resource_mut::<ItemsB>().0 =
-            vec![Item::new(11, "b2"), Item::new(10, "b1")];
+        app.world_mut().resource_mut::<ItemsB>().0 = vec![Item::new(11, "b2"), Item::new(10, "b1")];
         app.update();
         assert_eq!(
             describe_children(app.world(), container),
-            vec![
-                "header", "slot", "2:a2", "1:a1", "divider", "slot", "11:b2", "10:b1", "footer"
-            ]
+            vec!["header", "slot", "2:a2", "1:a1", "divider", "slot", "11:b2", "10:b1", "footer"]
         );
     }
 
@@ -1137,7 +1132,10 @@ mod tests {
 
         app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a"), Item::new(2, "b")];
         app.update();
-        assert_eq!(describe_children(app.world(), c1), vec!["slot", "1:a", "2:b"]);
+        assert_eq!(
+            describe_children(app.world(), c1),
+            vec!["slot", "1:a", "2:b"]
+        );
 
         let c2 = app.world_mut().spawn_empty().id();
         app.world_mut().spawn((Tag("h"), ChildOf(c2)));
@@ -1239,16 +1237,20 @@ mod tests {
     #[test]
     fn custom_relationship_slot_splices_and_cleans_up() {
         let mut app = App::new();
-        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
-            .init_resource::<ItemsA>()
-            .add_systems(
-                Update,
-                (
-                    (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<Item>()),
-                    apply_diff_related::<CustomSlot, MemberOf, Item, _, _>(item_scene),
-                )
-                    .chain(),
-            );
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .add_systems(
+            Update,
+            (
+                (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<Item>()),
+                apply_diff_related::<CustomSlot, MemberOf, Item, _, _>(item_scene),
+            )
+                .chain(),
+        );
 
         let group = app.world_mut().spawn_empty().id();
         let header = app.world_mut().spawn((Tag("h"), MemberOf(group))).id();
@@ -1349,33 +1351,61 @@ mod tests {
         struct CardSlot;
 
         let mut app = App::new();
-        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
-            .init_resource::<Cards>()
-            .add_systems(
-                Update,
-                (
-                    from_resource(|c: &Cards| c.0.clone()).pipe(run_diff::<Card>()),
-                    apply_diff_with::<CardSlot, Card, _>(CardHandler),
-                )
-                    .chain(),
-            );
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<Cards>()
+        .add_systems(
+            Update,
+            (
+                from_resource(|c: &Cards| c.0.clone()).pipe(run_diff::<Card>()),
+                apply_diff_with::<CardSlot, Card, _>(CardHandler),
+            )
+                .chain(),
+        );
 
         let container = app.world_mut().spawn_empty().id();
         let slot = app.world_mut().spawn((CardSlot, ChildOf(container))).id();
 
         app.world_mut().resource_mut::<Cards>().0 = vec![
-            Card { id: 1, version: 1, value: 10 },
-            Card { id: 2, version: 1, value: 20 },
-            Card { id: 3, version: 1, value: 30 },
+            Card {
+                id: 1,
+                version: 1,
+                value: 10,
+            },
+            Card {
+                id: 2,
+                version: 1,
+                value: 20,
+            },
+            Card {
+                id: 3,
+                version: 1,
+                value: 30,
+            },
         ];
         app.update();
         let initial_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
 
         // Update id=1 value in-place, replace id=2 (version bump), move id=3 to front
         app.world_mut().resource_mut::<Cards>().0 = vec![
-            Card { id: 3, version: 1, value: 30 },
-            Card { id: 1, version: 1, value: 11 },
-            Card { id: 2, version: 2, value: 20 },
+            Card {
+                id: 3,
+                version: 1,
+                value: 30,
+            },
+            Card {
+                id: 1,
+                version: 1,
+                value: 11,
+            },
+            Card {
+                id: 2,
+                version: 2,
+                value: 20,
+            },
         ];
         app.update();
         let next_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
@@ -1385,7 +1415,13 @@ mod tests {
         assert_eq!(next_rows[1], initial_rows[0]);
         assert_ne!(next_rows[2], initial_rows[1]);
         assert!(app.world().get_entity(initial_rows[1]).is_err());
-        assert_eq!(app.world().get::<DiffData<Card>>(next_rows[1]).unwrap().value, 11);
+        assert_eq!(
+            app.world()
+                .get::<DiffData<Card>>(next_rows[1])
+                .unwrap()
+                .value,
+            11
+        );
         assert_eq!(
             app.world().get::<Name>(next_rows[1]).unwrap().as_str(),
             "card-1-v1-10->11"
@@ -1395,7 +1431,11 @@ mod tests {
             "card-2-v2-20"
         );
         assert_eq!(
-            app.world().get::<Children>(container).unwrap().iter().collect::<Vec<_>>(),
+            app.world()
+                .get::<Children>(container)
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
             vec![slot, next_rows[0], next_rows[1], next_rows[2]]
         );
     }
@@ -1403,9 +1443,13 @@ mod tests {
     #[test]
     fn decoupled_post_update_and_one_shot_coalescing() {
         let mut app = App::new();
-        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
-            .init_resource::<ItemsA>()
-            .add_systems(PostUpdate, apply_diff::<SlotA, Item, _, _>(item_scene));
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .add_systems(PostUpdate, apply_diff::<SlotA, Item, _, _>(item_scene));
 
         let container = app.world_mut().spawn_empty().id();
         let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
@@ -1418,7 +1462,10 @@ mod tests {
             )
             .unwrap();
         app.update();
-        assert_eq!(describe_children(app.world(), container), vec!["slot", "1:a", "2:b"]);
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "1:a", "2:b"]
+        );
         let row2 = app.world().get::<DiffSlot>(slot).unwrap().rows()[1];
 
         // Two consecutive one-shot diffs before apply_diff runs in PostUpdate:
@@ -1437,22 +1484,32 @@ mod tests {
             .unwrap();
         app.update();
 
-        assert_eq!(describe_children(app.world(), container), vec!["slot", "2:B", "4:d"]);
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "2:B", "4:d"]
+        );
         assert_eq!(app.world().get::<DiffSlot>(slot).unwrap().rows()[0], row2);
 
         // Explicit reset respawns rows cleanly on the same frame without re-running run_diff
         app.world_mut().get_mut::<DiffSlot>(slot).unwrap().reset();
         app.update();
-        assert_eq!(describe_children(app.world(), container), vec!["slot", "2:B", "4:d"]);
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "2:B", "4:d"]
+        );
         assert_ne!(app.world().get::<DiffSlot>(slot).unwrap().rows()[0], row2);
     }
 
     #[test]
     fn late_parented_slot_populates_from_saved_feed() {
         let mut app = App::new();
-        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
-            .init_resource::<ItemsA>()
-            .add_systems(PostUpdate, apply_diff::<SlotA, Item, _, _>(item_scene));
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .add_systems(PostUpdate, apply_diff::<SlotA, Item, _, _>(item_scene));
 
         let container = app.world_mut().spawn_empty().id();
         let slot = app.world_mut().spawn(SlotA).id();
@@ -1468,7 +1525,10 @@ mod tests {
         // Parent slot on the next frame without re-running run_diff
         app.world_mut().entity_mut(slot).insert(ChildOf(container));
         app.update();
-        assert_eq!(describe_children(app.world(), container), vec!["slot", "1:a", "2:b"]);
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "1:a", "2:b"]
+        );
     }
 
     #[test]
@@ -1481,19 +1541,23 @@ mod tests {
         }
 
         let mut app = App::new();
-        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
-            .init_resource::<ItemsA>()
-            .add_systems(
-                Update,
-                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
-            )
-            .add_systems(
-                PostUpdate,
-                (
-                    apply_diff::<SlotA, Item, _, _>(item_scene),
-                    apply_diff::<SlotB, Item, _, _>(alt_scene),
-                ),
-            );
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .add_systems(
+            Update,
+            from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                apply_diff::<SlotA, Item, _, _>(item_scene),
+                apply_diff::<SlotB, Item, _, _>(alt_scene),
+            ),
+        );
 
         let c_a = app.world_mut().spawn_empty().id();
         let slot_a = app.world_mut().spawn((SlotA, ChildOf(c_a))).id();
@@ -1507,30 +1571,44 @@ mod tests {
         let rows_b = app.world().get::<DiffSlot>(slot_b).unwrap().rows();
         assert_eq!(rows_a.len(), 2);
         assert_eq!(rows_b.len(), 2);
-        assert_eq!(app.world().get::<Name>(rows_a[0]).unwrap().as_str(), "item-1");
-        assert_eq!(app.world().get::<Name>(rows_b[0]).unwrap().as_str(), "alt-1");
+        assert_eq!(
+            app.world().get::<Name>(rows_a[0]).unwrap().as_str(),
+            "item-1"
+        );
+        assert_eq!(
+            app.world().get::<Name>(rows_b[0]).unwrap().as_str(),
+            "alt-1"
+        );
     }
 
     #[test]
     fn dynamic_feed_subscription_switch_and_pipeline_cleanup() {
         let mut app = App::new();
-        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
-            .init_resource::<ItemsA>()
-            .init_resource::<ItemsB>()
-            .add_systems(PostUpdate, apply_diff::<DiffSlot, Item, _, _>(item_scene));
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .init_resource::<ItemsB>()
+        .add_systems(PostUpdate, apply_diff::<DiffSlot, Item, _, _>(item_scene));
 
         // Dynamically spawn two feeds mid-execution with zero marker types
         let feed_a = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
         let sys_a = app.world_mut().register_system(
             from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff_feed::<Item>(feed_a)),
         );
-        app.world_mut().entity_mut(feed_a).insert(DiffPipeline(sys_a));
+        app.world_mut()
+            .entity_mut(feed_a)
+            .insert(DiffPipeline(sys_a));
 
         let feed_b = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
         let sys_b = app.world_mut().register_system(
             from_resource(|items: &ItemsB| items.0.clone()).pipe(run_diff_feed::<Item>(feed_b)),
         );
-        app.world_mut().entity_mut(feed_b).insert(DiffPipeline(sys_b));
+        app.world_mut()
+            .entity_mut(feed_b)
+            .insert(DiffPipeline(sys_b));
 
         // Publish to both feeds BEFORE the slot even exists (tests late subscriber!)
         app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a1"), Item::new(2, "a2")];
@@ -1573,17 +1651,21 @@ mod tests {
     #[test]
     fn reset_threshold_bails_out_during_diffing_on_high_structural_churn() {
         let mut app = App::new();
-        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
-            .init_resource::<ItemsA>()
-            .add_systems(
-                Update,
-                (
-                    from_resource(|items: &ItemsA| items.0.clone())
-                        .pipe(run_diff_with_threshold::<Item>(0.5)),
-                    apply_diff::<SlotA, Item, _, _>(item_scene),
-                )
-                    .chain(),
-            );
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .add_systems(
+            Update,
+            (
+                from_resource(|items: &ItemsA| items.0.clone())
+                    .pipe(run_diff_with_threshold::<Item>(0.5)),
+                apply_diff::<SlotA, Item, _, _>(item_scene),
+            )
+                .chain(),
+        );
 
         let container = app.world_mut().spawn_empty().id();
         let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
@@ -1670,36 +1752,34 @@ mod tests {
         }
 
         let mut app = App::new();
-        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), ScenePlugin))
-            .init_resource::<ItemsA>()
-            .add_systems(
-                Update,
-                (
-                    from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
-                    apply_diff_with::<SlotA, Item, _>(FadeHandler),
-                )
-                    .chain(),
-            );
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .add_systems(
+            Update,
+            (
+                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+                apply_diff_with::<SlotA, Item, _>(FadeHandler),
+            )
+                .chain(),
+        );
 
         let container = app.world_mut().spawn_empty().id();
         app.world_mut().spawn((Tag("header"), ChildOf(container)));
         let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
         app.world_mut().spawn((Tag("footer"), ChildOf(container)));
 
-        app.world_mut().resource_mut::<ItemsA>().0 = vec![
-            Item::new(1, "a"),
-            Item::new(2, "b"),
-            Item::new(3, "c"),
-        ];
+        app.world_mut().resource_mut::<ItemsA>().0 =
+            vec![Item::new(1, "a"), Item::new(2, "b"), Item::new(3, "c")];
         app.update();
         let fading_row = app.world().get::<DiffSlot>(slot).unwrap().rows()[1];
 
         // Remove item #2 (marked FadingOut, not despawned) AND insert item #4 on the same frame
-        app.world_mut().resource_mut::<ItemsA>().0 = vec![
-            Item::new(1, "a"),
-            Item::new(3, "c"),
-            Item::new(4, "d"),
-        ];
+        app.world_mut().resource_mut::<ItemsA>().0 =
+            vec![Item::new(1, "a"), Item::new(3, "c"), Item::new(4, "d")];
         app.update();
 
         assert!(app.world().entity(fading_row).contains::<FadingOut>());
@@ -1710,11 +1790,8 @@ mod tests {
 
         // Once the animation system despawns fading_row, future diffs stay clean
         app.world_mut().despawn(fading_row);
-        app.world_mut().resource_mut::<ItemsA>().0 = vec![
-            Item::new(4, "d"),
-            Item::new(1, "a"),
-            Item::new(3, "c"),
-        ];
+        app.world_mut().resource_mut::<ItemsA>().0 =
+            vec![Item::new(4, "d"), Item::new(1, "a"), Item::new(3, "c")];
         app.update();
         assert_eq!(
             describe_children(app.world(), container),

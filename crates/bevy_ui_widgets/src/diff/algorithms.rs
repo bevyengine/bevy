@@ -19,14 +19,6 @@ fn assert_unique_ids<T: DiffItem>(label: &str, items: &[T]) {
     }
 }
 
-/// `calculate_diff` runs several passes to generate a list of operations from an old and new
-/// list of [`DiffItem`].
-/// 1. Checks the prefix and suffix for common items.
-/// 2. Computes removals/insertions/updates on the middle slice using keyed diff.
-/// 3. Uses the longest increasing subsequence algorithm on survivng old indices to minimize Move
-/// operations.
-/// `DiffItem::Id` must be unique across the entire list; this pancis in debug builds and warns
-/// and guards on release.
 fn exceeds_threshold(structural_ops: usize, total_len: usize, threshold: f32) -> bool {
     if threshold >= 1.0 || structural_ops == 0 || total_len == 0 {
         return false;
@@ -37,7 +29,16 @@ fn exceeds_threshold(structural_ops: usize, total_len: usize, threshold: f32) ->
     (structural_ops as f32 / total_len as f32) >= threshold
 }
 
-/// Computes the minimal edit script between `old` and `new` without bailing out to a reset.
+/// `calculate_diff` runs several passes to generate a list of operations from an old and new
+/// list of [`DiffItem`]:
+///
+/// 1. Checks the prefix and suffix for common items.
+/// 2. Computes removals/insertions/updates on the middle slice using keyed diff.
+/// 3. Uses the longest increasing subsequence algorithm on surviving old indices to minimize `Move`
+///    operations.
+///
+/// `DiffItem::Id` must be unique across the entire list; this panics in debug builds and warns
+/// and guards in release builds.
 pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
     match calculate_diff_plan(old, new, 1.0) {
         DiffPlan::Edit(ops) => ops,

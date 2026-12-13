@@ -1,5 +1,6 @@
 use crate::{MenuFocusSystem, ValueChange};
 use core::ops::Range;
+use crate::diff::{DiffCount, DiffRange};
 use accesskit::Role;
 use bevy_a11y::AccessibilityNode;
 use bevy_app::{App, Plugin, PostUpdate};
@@ -28,7 +29,6 @@ use bevy_input_focus::{
 };
 use bevy_picking::{events::PointerClick, pointer::PointerButton};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
-use crate::diff::{DiffCount, DiffRange};
 use bevy_ui::{
     px, ComputedNode, Display, Expandable, Expanded, InteractionDisabled, Node, ScrollPosition,
     Selectable, Selected, UiSystems,
@@ -438,11 +438,7 @@ fn parent_row(
         .and_then(|(.., disabled)| if disabled { None } else { Some(parent) })
 }
 
-fn owning_tree(
-    row: Entity,
-    parents: &Query<&ChildOf>,
-    trees: &AnyTreeQuery,
-) -> Option<Entity> {
+fn owning_tree(row: Entity, parents: &Query<&ChildOf>, trees: &AnyTreeQuery) -> Option<Entity> {
     parents
         .iter_ancestors(row)
         .find(|ancestor| trees.contains(*ancestor))
@@ -819,10 +815,25 @@ pub fn sync_flat_tree_viewport(
 /// Updates the [`FlatTreeSpacerTop`] and [`FlatTreeSpacerBottom`] heights inside each
 /// [`FlatTreeView`] scroll container to match its [`FlatTreeViewport`].
 pub fn sync_flat_tree_spacers(
-    trees: Query<(Entity, &FlatTreeViewport, Option<&Children>), (With<FlatTreeView>, Changed<FlatTreeViewport>)>,
+    trees: Query<
+        (Entity, &FlatTreeViewport, Option<&Children>),
+        (With<FlatTreeView>, Changed<FlatTreeViewport>),
+    >,
     children_query: Query<&Children>,
-    mut top_spacers: Query<&mut Node, (With<FlatTreeSpacerTop>, bevy_ecs::query::Without<FlatTreeSpacerBottom>)>,
-    mut bottom_spacers: Query<&mut Node, (With<FlatTreeSpacerBottom>, bevy_ecs::query::Without<FlatTreeSpacerTop>)>,
+    mut top_spacers: Query<
+        &mut Node,
+        (
+            With<FlatTreeSpacerTop>,
+            bevy_ecs::query::Without<FlatTreeSpacerBottom>,
+        ),
+    >,
+    mut bottom_spacers: Query<
+        &mut Node,
+        (
+            With<FlatTreeSpacerBottom>,
+            bevy_ecs::query::Without<FlatTreeSpacerTop>,
+        ),
+    >,
 ) {
     for (tree, viewport, tree_children) in &trees {
         let (top_h, bottom_h) = viewport.spacer_heights(viewport.total_rows);
@@ -1855,7 +1866,10 @@ mod tests {
             .spawn((FlatTreeView::default(), ChildOf(window)))
             .observe(tree_view_self_update)
             .id();
-        let scroll = app.world_mut().spawn((TreeItemChildren, ChildOf(tree))).id();
+        let scroll = app
+            .world_mut()
+            .spawn((TreeItemChildren, ChildOf(tree)))
+            .id();
 
         let root_a = app
             .world_mut()
