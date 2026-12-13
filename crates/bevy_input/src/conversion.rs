@@ -44,7 +44,9 @@ pub enum ConvertedControl {
         /// The [`ButtonControl`] variant that should be simulated.
         button: ButtonControl,
         /// A threshold value that the source input needs to hit before the mocked button is "pressed".
-        threshold: f32,
+        ///
+        /// For example, if this is set to `Some(0.5)`, then the input throttle would have to be actuated beyond `0.5` (held more than halfway down) before the converted button would be "pressed".
+        threshold: Option<f32>,
         /// Whether the conversion should prevent quick, successive changes to the [`ThrottleControl`] value from activating "pressed" and "released" events.
         hysteresis: bool,
     },
@@ -52,9 +54,11 @@ pub enum ConvertedControl {
     ButtonFromAxis {
         /// The [`ButtonControl`] variant that should be simulated.
         button: ButtonControl,
-        /// A single axis direction that maps to the value of a button "press".
+        /// The signed direction (either `0.0` to `1.0` or `-1.0` to `0.0`) of the [`AxisControl`] that will map to the value of a button "press".
         direction: f32,
-        /// A threshold value that the source input needs to hit before the mocked button is "pressed".
+        /// A threshold value that the [`AxisControl`] needs to reach before the mocked button reaches a "pressed" state.
+        ///
+        /// For example, if this is set to `Some(0.5)`, then the input axis would have to be moved beyond `0.5` before the converted button would be "pressed".
         threshold: Option<f32>,
     },
     /// A converted button type that is simulated from a [`DualAxisControl`] value.
@@ -65,6 +69,12 @@ pub enum ConvertedControl {
         wedge_start: Rot2,
         /// A rotation that maps to the value of a button "release".
         wedge_end: Rot2,
+        /// The values representing in order:
+        /// - Livezone Lowerbound: the value below which inputs will be rounded down to -1.0.
+        /// - Deadzone Lowerbound: the value above which negative inputs will be rounded up to 0.0.
+        /// - Deadzone Upperbound: the value below which positive inputs will be rounded down to 0.0.
+        /// - Livezone Upperbound: the value above which inputs will be rounded up to 1.0.
+        deadzone: Option<(f32, f32, f32, f32)>,
     },
     /// A converted button type that is simulated from a [`DeltaControl`] value.
     ButtonFromDelta {
@@ -74,6 +84,12 @@ pub enum ConvertedControl {
         wedge_start: Rot2,
         /// A rotation that maps to the value of a button "release".
         wedge_end: Rot2,
+        /// The values representing in order:
+        /// - Livezone Lowerbound: the value below which inputs will be rounded down to -1.0.
+        /// - Deadzone Lowerbound: the value above which negative inputs will be rounded up to 0.0.
+        /// - Deadzone Upperbound: the value below which positive inputs will be rounded down to 0.0.
+        /// - Livezone Upperbound: the value above which inputs will be rounded up to 1.0.
+        deadzone: Option<(f32, f32, f32, f32)>,
     },
     /// Simulates a generic "button"-like input, which can be pressed or released.
     ///
