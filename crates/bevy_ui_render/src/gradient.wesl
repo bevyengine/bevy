@@ -135,6 +135,11 @@ fn fragment(in: GradientVertexOutput) -> @location(0) vec4<f32> {
         in.flags
     );
 
+    // Coverage cannot change the contribution of a transparent radial interval.
+    if enabled(in.flags, RADIAL) && gradient_color.a == 0. {
+        return gradient_color;
+    }
+
     if enabled(in.flags, BORDER_ANY) {
         return draw_uinode_border(gradient_color, in.point, in.size, in.radius_x, in.radius_y, in.border, in.flags);
     } else {
