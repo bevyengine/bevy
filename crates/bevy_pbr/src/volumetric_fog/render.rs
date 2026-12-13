@@ -17,7 +17,7 @@ use bevy_ecs::{
     system::{Commands, Local, Query, Res, ResMut},
 };
 use bevy_image::Image;
-use bevy_light::{FogVolume, VolumetricFog, VolumetricLight};
+use bevy_light::{cluster::GlobalClusterSettings, FogVolume, VolumetricFog, VolumetricLight};
 use bevy_math::{vec4, Affine3A, Mat4, Vec3, Vec3A, Vec4};
 use bevy_mesh::{Mesh, MeshVertexBufferLayoutRef};
 use bevy_render::{
@@ -142,12 +142,14 @@ bitflags! {
     }
 }
 
-/// Accumulates the [`RenderLayers`] covered by active volumetric shadow-casting
-/// point and spot lights so each view can cheaply test whether its volumetric
-/// fog pass needs to inspect clustered lights.
+/// Accumulates active volumetric shadow-casting point and spot lights (and their
+/// [`RenderLayers`] for CPU clustering) so each view can cheaply test whether its
+/// volumetric fog pass needs to inspect clustered lights.
 struct VolumetricClusteredLightLayers {
     point_lights: RenderLayers,
     spot_lights: RenderLayers,
+    any_point_lights: bool,
+    any_spot_lights: bool,
 }
 
 impl VolumetricClusteredLightLayers {
@@ -155,6 +157,8 @@ impl VolumetricClusteredLightLayers {
         Self {
             point_lights: RenderLayers::none(),
             spot_lights: RenderLayers::none(),
+            any_point_lights: false,
+            any_spot_lights: false,
         }
     }
 
@@ -166,8 +170,10 @@ impl VolumetricClusteredLightLayers {
             if light.volumetric && light.shadow_maps_enabled {
                 let light_layers = maybe_layers.unwrap_or_default();
                 if light.spot_light_angles.is_some() {
+                    layers.any_spot_lights = true;
                     layers.spot_lights = layers.spot_lights.union(light_layers);
                 } else {
+                    layers.any_point_lights = true;
                     layers.point_lights = layers.point_lights.union(light_layers);
                 }
             }
@@ -175,12 +181,29 @@ impl VolumetricClusteredLightLayers {
         layers
     }
 
-    fn flags_for_view(&self, view_layers: &RenderLayers) -> VolumetricFogFlags {
+    fn flags_for_view(
+        &self,
+        view_layers: &RenderLayers,
+        gpu_clustering: bool,
+    ) -> VolumetricFogFlags {
+        // GPU clustering inserts all clustered lights into every view's clusters regardless
+        // of `RenderLayers`, while CPU clustering filters per view layer.
+        let has_point = if gpu_clustering {
+            self.any_point_lights
+        } else {
+            self.point_lights.intersects(view_layers)
+        };
+        let has_spot = if gpu_clustering {
+            self.any_spot_lights
+        } else {
+            self.spot_lights.intersects(view_layers)
+        };
+
         let mut flags = VolumetricFogFlags::empty();
-        if self.point_lights.intersects(view_layers) {
+        if has_point {
             flags |= VolumetricFogFlags::VOLUMETRIC_POINT_LIGHTS;
         }
-        if self.spot_lights.intersects(view_layers) {
+        if has_spot {
             flags |= VolumetricFogFlags::VOLUMETRIC_SPOT_LIGHTS;
         }
         flags
@@ -718,6 +741,7 @@ pub fn prepare_volumetric_fog_uniforms(
     )>,
     fog_volumes: Query<(Entity, &FogVolume, &GlobalTransform)>,
     point_lights: Query<(&ExtractedPointLight, Option<&RenderLayers>)>,
+    global_cluster_settings: Option<Res<GlobalClusterSettings>>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     mut local_from_world_matrices: Local<Vec<Affine3A>>,
@@ -736,6 +760,8 @@ pub fn prepare_volumetric_fog_uniforms(
         return;
     };
 
+    let gpu_clustering =
+        global_cluster_settings.is_some_and(|settings| settings.gpu_clustering.is_some());
     let volumetric_clustered_light_layers = if uniform_count > 0 {
         VolumetricClusteredLightLayers::from_extracted_lights(point_lights.iter())
     } else {
@@ -745,7 +771,7 @@ pub fn prepare_volumetric_fog_uniforms(
     for (view_entity, extracted_view, volumetric_fog, maybe_view_layers) in view_targets.iter() {
         let world_from_view = extracted_view.world_from_view.affine();
         let flags = volumetric_clustered_light_layers
-            .flags_for_view(maybe_view_layers.unwrap_or_default())
+            .flags_for_view(maybe_view_layers.unwrap_or_default(), gpu_clustering)
             .bits();
 
         let mut view_fog_volumes = vec![];
@@ -1006,7 +1032,11 @@ mod tests {
         ]);
 
         assert_eq!(
-            layers.flags_for_view(&RenderLayers::default()),
+            layers.flags_for_view(&RenderLayers::default(), false),
+            VolumetricFogFlags::empty()
+        );
+        assert_eq!(
+            layers.flags_for_view(&RenderLayers::default(), true),
             VolumetricFogFlags::empty()
         );
     }
@@ -1025,30 +1055,37 @@ mod tests {
             (&spot_layer_70, Some(&layer_70)),
         ]);
 
+        // CPU clustering filters clustered lights by view `RenderLayers`.
         assert_eq!(
-            layers.flags_for_view(&RenderLayers::default()),
+            layers.flags_for_view(&RenderLayers::default(), false),
             VolumetricFogFlags::VOLUMETRIC_POINT_LIGHTS
         );
         assert_eq!(
-            layers.flags_for_view(&layer_1),
+            layers.flags_for_view(&layer_1, false),
             VolumetricFogFlags::VOLUMETRIC_SPOT_LIGHTS
         );
         assert_eq!(
-            layers.flags_for_view(&layer_70),
+            layers.flags_for_view(&layer_70, false),
             VolumetricFogFlags::VOLUMETRIC_SPOT_LIGHTS
         );
         assert_eq!(
-            layers.flags_for_view(&RenderLayers::from_layers(&[0, 1])),
+            layers.flags_for_view(&RenderLayers::from_layers(&[0, 1]), false),
             VolumetricFogFlags::VOLUMETRIC_POINT_LIGHTS
                 | VolumetricFogFlags::VOLUMETRIC_SPOT_LIGHTS
         );
         assert_eq!(
-            layers.flags_for_view(&RenderLayers::layer(2)),
+            layers.flags_for_view(&RenderLayers::layer(2), false),
             VolumetricFogFlags::empty()
         );
         assert_eq!(
-            layers.flags_for_view(&RenderLayers::none()),
+            layers.flags_for_view(&RenderLayers::none(), false),
             VolumetricFogFlags::empty()
         );
+
+        // GPU clustering includes every clustered light in every view regardless of `RenderLayers`.
+        let both = VolumetricFogFlags::VOLUMETRIC_POINT_LIGHTS
+            | VolumetricFogFlags::VOLUMETRIC_SPOT_LIGHTS;
+        assert_eq!(layers.flags_for_view(&RenderLayers::layer(2), true), both);
+        assert_eq!(layers.flags_for_view(&RenderLayers::none(), true), both);
     }
 }
