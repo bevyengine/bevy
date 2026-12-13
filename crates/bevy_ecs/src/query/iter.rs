@@ -1101,11 +1101,48 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> Iterator for QueryIter<'w, 's, D,
         }
     }
 
+    #[inline]
+    fn nth(&mut self, mut n: usize) -> Option<Self::Item> {
+        loop {
+            let item = self.next()?;
+            if n == 0 {
+                return Some(item);
+            }
+            n -= 1;
+            if D::IS_ARCHETYPAL && F::IS_ARCHETYPAL {
+                // Every remaining row in this storage is a match.
+                let remaining = self.cursor.current_len - self.cursor.current_row;
+                let skip = n.min(remaining as usize);
+                self.cursor.current_row += skip as u32;
+                n -= skip;
+                // Drop whole storages that end before the target.
+                while let Some(len) = self
+                    .cursor
+                    .remaining_storage_entity_counts(self.tables, self.archetypes)
+                    .next() // peeks: this iterates a copy
+                    && n >= len as usize
+                {
+                    n -= len as usize;
+                    self.cursor.storage_id_iter.next(); // drops that same storage
+                }
+            }
+        }
+    }
+
     fn size_hint(&self) -> (usize, Option<usize>) {
         let max_size = self.cursor.max_remaining(self.tables, self.archetypes);
         let archetype_query = D::IS_ARCHETYPAL && F::IS_ARCHETYPAL;
         let min_size = if archetype_query { max_size } else { 0 };
         (min_size as usize, Some(max_size as usize))
+    }
+
+    fn count(self) -> usize {
+        if D::IS_ARCHETYPAL && F::IS_ARCHETYPAL {
+            // Every remaining row matches, including those in the current storage.
+            self.cursor.max_remaining(self.tables, self.archetypes) as usize
+        } else {
+            self.fold(0, |count, _| count + 1)
+        }
     }
 
     #[inline]
@@ -3181,19 +3218,33 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
         }
     }
 
+    /// Entity counts of the storages not yet visited.
+    fn remaining_storage_entity_counts(
+        &self,
+        tables: &'w Tables,
+        archetypes: &'w Archetypes,
+    ) -> impl Iterator<Item = u32> + use<'w, 's, D, F> {
+        let is_dense = self.is_dense;
+        self.storage_id_iter.clone().map(move |id| {
+            // SAFETY: `is_dense` says which id `storage_id_iter` holds.
+            unsafe {
+                if is_dense {
+                    tables[id.table_id].entity_count()
+                } else {
+                    archetypes[id.archetype_id].len()
+                }
+            }
+        })
+    }
+
     /// How many values will this cursor return at most?
     ///
     /// Note that if `D::IS_ARCHETYPAL && F::IS_ARCHETYPAL`, the return value
     /// will be **the exact count of remaining values**.
     fn max_remaining(&self, tables: &'w Tables, archetypes: &'w Archetypes) -> u32 {
-        let ids = self.storage_id_iter.clone();
-        let remaining_matched: u32 = if self.is_dense {
-            // SAFETY: The if check ensures that storage_id_iter stores TableIds
-            unsafe { ids.map(|id| tables[id.table_id].entity_count()).sum() }
-        } else {
-            // SAFETY: The if check ensures that storage_id_iter stores ArchetypeIds
-            unsafe { ids.map(|id| archetypes[id.archetype_id].len()).sum() }
-        };
+        let remaining_matched: u32 = self
+            .remaining_storage_entity_counts(tables, archetypes)
+            .sum();
         remaining_matched + self.current_len - self.current_row
     }
 
