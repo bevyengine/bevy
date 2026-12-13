@@ -28,6 +28,7 @@ where
 }
 
 /// `from_query` starts a diff pipeline by mapping every item matching Query<D> into T.
+/// Queries don't return items in a stable order, so follow it with a deterministic sort.
 pub fn from_query<D, T>(
     mut extract: impl FnMut(QueryItem<'_, '_, D>) -> T + Send + Sync + 'static,
 ) -> impl System<In = (), Out = Vec<T>>
