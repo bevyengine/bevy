@@ -476,9 +476,12 @@ impl Plugin for InspectorPlugin {
             app.add_plugins(ColumnSplitPlugin);
         }
 
-        embedded_asset!(app, "assets/icons/eye.png");
-        embedded_asset!(app, "assets/icons/eye-closed.png");
-        embedded_asset!(app, "assets/icons/filter.png");
+        embedded_asset!(app, "assets/icons/eye.svg");
+        embedded_asset!(app, "assets/icons/eye.svg.meta");
+        embedded_asset!(app, "assets/icons/eye-closed.svg");
+        embedded_asset!(app, "assets/icons/eye-closed.svg.meta");
+        embedded_asset!(app, "assets/icons/filter.svg");
+        embedded_asset!(app, "assets/icons/filter.svg.meta");
 
         time_controls::add_time_controls(app);
         app.init_resource::<InspectorSources>()
@@ -615,6 +618,7 @@ pub(crate) fn inspector_test_app() -> App {
         bevy_scene::ScenePlugin,
     ))
     .init_asset::<bevy_image::Image>()
+    .init_asset::<bevy_image::Svg>()
     .init_asset::<bevy_text::Font>()
     .init_resource::<UiTheme>()
     .init_resource::<bevy_input_focus::InputFocus>();
