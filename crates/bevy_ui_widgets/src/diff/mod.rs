@@ -39,9 +39,11 @@ pub trait DiffItem: Clone + Send + Sync + 'static {
     type Id: Eq + Hash + Send + Sync + 'static;
     /// Returns a reference to this value's unique identifier.
     fn id(&self) -> &Self::Id;
-    /// Return `true` if this item is close enough to the other to avoid an update.
+    /// Return `true` if this item and the previous item are similar enough to skip an update.
+    ///
     /// Unlike implementing `PartialEq` or `Eq`, you can ignore certain fields here instead of
-    /// narrowing your data type. Be careful to avoid stale data.
+    /// narrowing your data type. Do not compare values with tolerances, or differences under
+    /// your tolerance value might accumulate and silently fail to cause an update.
     fn content_eq(&self, other: &Self) -> bool;
 }
 
