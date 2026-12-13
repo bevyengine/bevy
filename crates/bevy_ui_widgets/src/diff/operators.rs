@@ -35,7 +35,6 @@ where
 ///
 /// Note: ECS query iteration order is not stable across archetype changes or swap-removes;
 /// follow `from_query` with a deterministic `sort*` operator when stable UI order is needed.
-/// Queries don't return items in a stable order, so follow it with a deterministic sort.
 pub fn from_query<D, T>(
     mut extract: impl FnMut(QueryItem<'_, '_, D>) -> T + Send + Sync + 'static,
 ) -> impl System<In = (), Out = Vec<T>>
@@ -977,5 +976,84 @@ mod tests {
         let str_feed = str_feed_q.single(str_app.world()).unwrap();
         assert_eq!(str_feed.items().len(), 2);
         assert_eq!(str_feed.items()[1].id(), &("a".to_string(), 1));
+    }
+
+    #[test]
+    fn clamped_range_count_change_detection_and_multi_component_passthrough() {
+        // Inverted and out-of-bounds ranges clamp cleanly to empty
+        assert_eq!(
+            apply_clamped_range(vec![1, 2, 3, 4], Range { start: 5, end: 2 }),
+            Vec::<i32>::new()
+        );
+        assert_eq!(
+            apply_clamped_range(vec![1, 2, 3, 4], 100..200),
+            Vec::<i32>::new()
+        );
+        assert_eq!(apply_clamped_range(vec![1, 2, 3, 4], 2..99), vec![3, 4]);
+
+        // count_into_res does not mark resource changed when count is unchanged
+        #[derive(Resource, Default)]
+        struct CountRes(usize);
+        impl DiffCount for CountRes {
+            fn count(&self) -> usize {
+                self.0
+            }
+            fn set_count(&mut self, count: usize) {
+                self.0 = count;
+            }
+        }
+
+        #[derive(Resource, Default)]
+        struct CountChanges(usize);
+
+        #[derive(Component)]
+        struct EvenFilter;
+        impl DiffFilter<u32> for EvenFilter {
+            fn matches(&self, item: &u32) -> bool {
+                item.is_multiple_of(2)
+            }
+        }
+
+        #[derive(Resource)]
+        struct Nums(Vec<u32>);
+
+        #[derive(Resource, Default)]
+        struct Out(Vec<u32>);
+
+        let mut app = App::new();
+        app.insert_resource(Nums(vec![1, 2, 3]))
+            .init_resource::<CountRes>()
+            .init_resource::<CountChanges>()
+            .init_resource::<Out>()
+            .add_systems(
+                Update,
+                (
+                    from_resource(|n: &Nums| n.0.clone())
+                        .pipe(filter_with_component::<EvenFilter, _>())
+                        .pipe(count_into_res::<CountRes, _>())
+                        .pipe(|In(v): In<Vec<u32>>, mut out: ResMut<Out>| out.0 = v),
+                    |res: Res<CountRes>, mut changes: ResMut<CountChanges>| {
+                        if res.is_changed() {
+                            changes.0 += 1;
+                        }
+                    },
+                )
+                    .chain(),
+            );
+
+        // 0 EvenFilter entities -> passthrough [1, 2, 3], count changes from 0 -> 3
+        app.update();
+        assert_eq!(app.world().resource::<Out>().0, vec![1, 2, 3]);
+        assert_eq!(app.world().resource::<CountChanges>().0, 1);
+
+        // Next frame with same length -> CountRes is NOT marked changed again
+        app.update();
+        assert_eq!(app.world().resource::<CountChanges>().0, 1);
+
+        // 2 EvenFilter entities -> MultipleEntities warns and passes list through unchanged
+        app.world_mut().spawn(EvenFilter);
+        app.world_mut().spawn(EvenFilter);
+        app.update();
+        assert_eq!(app.world().resource::<Out>().0, vec![1, 2, 3]);
     }
 }
