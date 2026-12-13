@@ -1,5 +1,4 @@
-//! Resolution of per-camera [`CompositingSpace`] requests, and a check on
-//! how the cameras in a stack tonemap.
+//! Resolution of per-camera [`CompositingSpace`] requests.
 //!
 //! Cameras that render to the same target share a main texture when their
 //! settings match. A camera with [`ClearColorConfig::None`] draws on top of
@@ -13,6 +12,10 @@
 //!
 //! [`check_stacked_tonemapping`] warns when a camera's tonemapping pass
 //! tonemaps pixels that an earlier camera in the stack already tonemapped.
+//! This applies only to cameras that run the tonemapping pass. SDR cameras
+//! that share a render target tonemap in their material shaders instead, so
+//! the stacks that this check finds are in practice
+//! [`Hdr`](bevy_camera::Hdr) cameras.
 
 use bevy_camera::{Camera2d, ClearColorConfig, CompositingSpace};
 use bevy_ecs::{
@@ -355,6 +358,10 @@ fn resolve_members(
 
 /// Warns when a camera's tonemapping pass tonemaps pixels that another camera
 /// on the same main texture already tonemapped.
+///
+/// Only views with [`ExtractedCamera::runs_tonemapping_pass`] can tonemap
+/// twice. A view that tonemaps in its material shaders applies the curve only
+/// to its own geometry.
 pub fn check_stacked_tonemapping(
     views: Query<(
         &ExtractedCamera,
@@ -364,28 +371,24 @@ pub fn check_stacked_tonemapping(
     )>,
 ) {
     let flags = || {
-        views
-            .iter()
-            .map(|(camera, view, msaa, tonemapping)| {
-                (
-                    main_texture_key(camera, view, *msaa),
-                    applies_tone_curve(camera, tonemapping),
-                    !matches!(camera.clear_color, ClearColorConfig::None),
-                )
-            })
+        views.iter().map(|(camera, view, msaa, tonemapping)| {
+            (
+                main_texture_key(camera, view, *msaa),
+                applies_tone_curve(camera, tonemapping),
+                !matches!(camera.clear_color, ClearColorConfig::None),
+            )
+        })
     };
     if !may_tonemap_twice(flags) {
         return;
     }
 
-    let inputs = views
-        .iter()
-        .map(|(camera, view, msaa, tonemapping)| {
-            (
-                main_texture_key(camera, view, *msaa),
-                tonemap_input(camera, view, tonemapping),
-            )
-        });
+    let inputs = views.iter().map(|(camera, view, msaa, tonemapping)| {
+        (
+            main_texture_key(camera, view, *msaa),
+            tonemap_input(camera, view, tonemapping),
+        )
+    });
     for error in check_tonemapping(inputs) {
         match error {
             StackedTonemappingError::TonemappedTwice { earlier, later } => warn_once!(
