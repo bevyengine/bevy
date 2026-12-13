@@ -1,6 +1,6 @@
 //! Diffing and reconciling ECS trees
 //!
-//! Provides a low-level, unopinionated interface for updating the ECS world with evolving data lists
+//! Provides a low-level, unopinionated interface for updating the ECS world with evolving data lists.
 //! Mark a child entity for insertion with `DiffSlot` then build a pipeline system to keep it updated.
 //! Use sourcing operators to extract lists from ECS data.
 //! Use pre-diff operators like `filter` and `sort` to transform the data.
@@ -48,8 +48,8 @@ pub trait DiffItem: Clone + Send + Sync + 'static {
 }
 
 /// `NonUniqueDiffItem` is a helper trait for list items whose keys may repeat in the same list.
-///  Pair it with [`Occurrence::from_vec`] or the [`with_occurrence`] operator to convert a
-/// `Vec<T>` into `Vec<Occurrence<T>>`, where each item's [`DiffItem::Id`] is `(key, occurrence)`.
+/// Pair it with [`NonUnique::from_vec`] or the [`non_unique`] operator to convert a `Vec<T>` into
+/// `Vec<NonUnique<T, T::Key>>`, where each item's [`DiffItem::Id`] is `(key, occurrence)`.
 ///
 /// Note: Users must provide a stable list order: duplicate keys are matched across frames by their
 /// 0-based occurrence index (first copy with first copy, second with second).
