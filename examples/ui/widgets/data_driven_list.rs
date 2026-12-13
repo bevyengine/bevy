@@ -3,6 +3,7 @@
 use core::cmp::Ordering;
 
 use bevy::{
+    math::ops,
     prelude::*,
     ui_widgets::diff::{
         apply_diff_with, filter_with_res, from_resource, run_diff, sort_with_res, DefaultDiffFeed,
@@ -145,7 +146,7 @@ impl Player {
             1 => {
                 // oscillates up and down
                 let phase = (self.age as f32 + (seed % 10) as f32) * 0.9;
-                (phase.sin() * 45.0) as i32
+                (ops::sin(phase) * 45.0) as i32
             }
             _ => -10 - (seed % 20) as i32, // declines over time
         };
@@ -291,18 +292,14 @@ impl DiffHandler<Player> for LeaderboardHandler {
         _world: &World,
         commands: &mut Commands,
     ) -> UpdateAction {
-        commands
-            .entity(entity)
-            .insert((Text::new(format_player(new)), BackgroundColor(age_color(new.age))));
+        commands.entity(entity).insert((
+            Text::new(format_player(new)),
+            BackgroundColor(age_color(new.age)),
+        ));
         UpdateAction::Keep
     }
 
-    fn remove(
-        &mut self,
-        entity: Entity,
-        world: &World,
-        commands: &mut Commands,
-    ) -> RemoveAction {
+    fn remove(&mut self, entity: Entity, world: &World, commands: &mut Commands) -> RemoveAction {
         let base_bg = world
             .get::<BackgroundColor>(entity)
             .map_or(Color::srgb(0.2, 0.2, 0.2), |bg| bg.0);
@@ -365,7 +362,7 @@ fn animate_slides(
     mut commands: Commands,
     mut rows: Query<(Entity, &mut SlideOffset, &mut UiTransform)>,
 ) {
-    let decay = (-12.0 * time.delta_secs()).exp();
+    let decay = ops::exp(-12.0 * time.delta_secs());
     for (entity, mut slide, mut transform) in &mut rows {
         slide.0 *= decay;
         if slide.0.abs() < 0.5 {
@@ -447,7 +444,7 @@ fn showcase() -> impl SceneList {
                 --
                 {action_button("Pause", |lb| lb.paused = true)}
                 --
-                {action_button("+1 Year", |lb| lb.step_year())}
+                {action_button("+1 Year", Leaderboard::step_year)}
                 --
                 StatusText
                 Text("Year 1 | Playing | Sort: ELO | Filter: All")

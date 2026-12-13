@@ -16,7 +16,7 @@ use super::DiffItem;
 
 // --- Sourcing ---
 
-/// `from_resource` starts a diff pipeline by extracting a Vec<T> from Resource R.
+/// `from_resource` starts a diff pipeline by extracting a `Vec<T>` from Resource `R`.
 pub fn from_resource<R, T>(
     mut extract: impl FnMut(&R) -> Vec<T> + Send + Sync + 'static,
 ) -> impl System<In = (), Out = Vec<T>>
@@ -27,7 +27,10 @@ where
     IntoSystem::into_system(move |res: Res<R>| extract(&res))
 }
 
-/// `from_query` starts a diff pipeline by mapping every item matching Query<D> into T.
+/// `from_query` starts a diff pipeline by mapping every item matching `Query<D>` into `T`.
+///
+/// Note: ECS query iteration order is not stable across archetype changes or swap-removes;
+/// follow `from_query` with a deterministic `sort*` operator when stable UI order is needed.
 /// Queries don't return items in a stable order, so follow it with a deterministic sort.
 pub fn from_query<D, T>(
     mut extract: impl FnMut(QueryItem<'_, '_, D>) -> T + Send + Sync + 'static,
@@ -41,8 +44,11 @@ where
     })
 }
 
-/// `from_query_filtered` starts a diff pipeline by mapping every item matching Query<D> with
-/// QueryFilter F into T.
+/// `from_query_filtered` starts a diff pipeline by mapping every item matching `Query<D>` with
+/// `QueryFilter` `F` into `T`.
+///
+/// Note: ECS query iteration order is not stable across archetype changes or swap-removes;
+/// follow `from_query_filtered` with a deterministic `sort*` operator when stable UI order is needed.
 pub fn from_query_filtered<D, F, T>(
     mut extract: impl FnMut(QueryItem<'_, '_, D>) -> T + Send + Sync + 'static,
 ) -> impl System<In = (), Out = Vec<T>>
@@ -79,7 +85,7 @@ where
     })
 }
 
-/// Retains items matching Resource R: DiffFilter<T>.
+/// Retains items matching Resource `R: DiffFilter<T>`.
 pub fn filter_with_res<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     R: Resource + DiffFilter<T>,
@@ -91,7 +97,7 @@ where
     })
 }
 
-/// Retains items matching the single Component C: DiffFilter<T>.
+/// Retains items matching the single Component `C: DiffFilter<T>`.
 /// Leaves the list unchanged if no entity has C, and warns if multiple entities have C.
 pub fn filter_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
@@ -126,7 +132,7 @@ where
     })
 }
 
-/// The inverse of `filter_with_res`, drops items matching Resource R: DiffFilter<T>.
+/// The inverse of `filter_with_res`, drops items matching Resource `R: DiffFilter<T>`.
 pub fn reject_with_res<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     R: Resource + DiffFilter<T>,
@@ -138,7 +144,7 @@ where
     })
 }
 
-/// The inverse of `filter_with_component`, drops items matching the single Component C: DiffFilter<T>.
+/// The inverse of `filter_with_component`, drops items matching the single Component `C: DiffFilter<T>`.
 pub fn reject_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffFilter<T>,
@@ -159,9 +165,9 @@ where
     })
 }
 
-/// Defines an ordering for sort_with_res, sort_with_component, and sort_siblings_with_res.
+/// Defines an ordering for `sort_with_res`, `sort_with_component`, and `sort_siblings_with_res`.
 pub trait DiffSort<T> {
-    /// Defines the relative order of two items. Matches std::compare::Ord::cmp.
+    /// Defines the relative order of two items. Matches `core::cmp::Ord::cmp`.
     fn compare(&self, a: &T, b: &T) -> Ordering;
 }
 
@@ -192,7 +198,7 @@ where
     })
 }
 
-/// Stable sort the data list in place using a Resource that implements DiffSort<T>.
+/// Stable sort the data list in place using a Resource that implements `DiffSort<T>`.
 pub fn sort_with_res<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     R: Resource + DiffSort<T>,
@@ -204,7 +210,7 @@ where
     })
 }
 
-/// Stable sort the data list in place using the single Component that implements DiffSort<T>.
+/// Stable sort the data list in place using the single Component that implements `DiffSort<T>`.
 pub fn sort_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffSort<T>,
@@ -238,13 +244,13 @@ fn apply_clamped_range<T>(mut list: Vec<T>, range: Range<usize>) -> Vec<T> {
     list
 }
 
-/// DiffRange defines a desired subrange of a list from its total length.
+/// `DiffRange` defines a desired subrange of a list from its total length.
 pub trait DiffRange {
     /// Return the desired [start..end] index range for a list of length len.
     fn range(&self, len: usize) -> Range<usize>;
 }
 
-/// slice truncates the list to the clamped range provided by a DiffRange resource.
+/// `slice` truncates the list to the clamped range provided by a `DiffRange` resource.
 pub fn slice<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     R: Resource + DiffRange,
@@ -256,14 +262,14 @@ where
     })
 }
 
-/// window truncates the list to the clamped range provided by the single Component C: DiffRange.
+/// `window` truncates the list to the clamped range provided by the single Component `C: DiffRange`.
 pub fn window<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component + DiffRange,
     T: 'static,
 {
-    IntoSystem::into_system(move |In(list): In<Vec<T>>, query: Query<&C>| {
-        match query.single() {
+    IntoSystem::into_system(
+        move |In(list): In<Vec<T>>, query: Query<&C>| match query.single() {
             Ok(win) => {
                 let range = win.range(list.len());
                 apply_clamped_range(list, range)
@@ -276,8 +282,8 @@ where
                 );
                 list
             }
-        }
-    })
+        },
+    )
 }
 
 // --- Transformation ---
@@ -312,7 +318,7 @@ where
 /// Pairs an item with a 0-based index and derefs to T.
 #[derive(Debug, Clone, PartialEq, Eq, Deref, DerefMut)]
 pub struct Indexed<T> {
-    /// 0-based index at the point with_index ran.
+    /// 0-based index at the point `with_index` ran.
     pub index: usize,
     /// Wrapped item.
     #[deref]
@@ -331,7 +337,7 @@ impl<T: DiffItem> DiffItem for Indexed<T> {
     }
 }
 
-/// Wraps each item in an Indexed<T> to show its position in the list.
+/// Wraps each item in an `Indexed<T>` to show its position in the list.
 pub fn with_index<T>() -> impl System<In = In<Vec<T>>, Out = Vec<Indexed<T>>>
 where
     T: 'static,
@@ -354,7 +360,7 @@ pub trait DiffCount {
     fn set_count(&mut self, count: usize);
 }
 
-/// Records the current list length into a Resource R: DiffCount.
+/// Records the current list length into a Resource `R: DiffCount`.
 pub fn count_into_res<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     R: Resource<Mutability = Mutable> + DiffCount,
@@ -369,7 +375,7 @@ where
     })
 }
 
-/// Records the current list length into every Component C: DiffCount.
+/// Records the current list length into every Component `C: DiffCount`.
 pub fn count_into_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
 where
     C: Component<Mutability = Mutable> + DiffCount,
@@ -387,9 +393,7 @@ where
 }
 
 /// Run a pure closure on the data list, then pass the result through unchanged.
-pub fn inspect<T>(
-    mut f: impl FnMut(&T) + Send + Sync + 'static,
-) -> impl System<In = In<T>, Out = T>
+pub fn inspect<T>(mut f: impl FnMut(&T) + Send + Sync + 'static) -> impl System<In = In<T>, Out = T>
 where
     T: 'static,
 {
@@ -419,7 +423,7 @@ where
     }
 }
 
-/// Run an arbitrary ECS system taking InRef<T> as a side-channel observer, then pass T through unchanged.
+/// Run an arbitrary ECS system taking `InRef<T>` as a side-channel observer, then pass `T` through unchanged.
 pub fn tap<T, M>(
     system: impl IntoSystem<InRef<'static, T>, (), M>,
 ) -> impl System<In = In<T>, Out = T>
@@ -444,7 +448,7 @@ pub struct DiffTreeItem<T> {
 }
 
 impl<T> DiffTreeItem<T> {
-    /// Create an expanded DiffTreeItem with the given data and children.
+    /// Create an expanded `DiffTreeItem` with the given data and children.
     pub fn new(data: T, children: Vec<DiffTreeItem<T>>) -> Self {
         Self {
             data,
@@ -453,7 +457,7 @@ impl<T> DiffTreeItem<T> {
         }
     }
 
-/// Create a leaf DiffTreeItem with the given data.
+    /// Create a leaf `DiffTreeItem` with the given data.
     pub fn leaf(data: T) -> Self {
         Self {
             data,
@@ -463,8 +467,8 @@ impl<T> DiffTreeItem<T> {
     }
 }
 
-/// The flattened output of flatten_tree,
-/// carries depth/has_children/expanded metadata and uses them in `DiffItem::content_eq`.
+/// The flattened output of `flatten_tree`,
+/// carries `depth`, `has_children`, and `expanded` metadata and uses them in `DiffItem::content_eq`.
 #[derive(Debug, Clone, PartialEq, Eq, Deref, DerefMut)]
 pub struct FlatDiffTreeItem<T> {
     /// Underlying data item T.
@@ -503,7 +507,7 @@ fn sort_items_recursive<T>(
     }
 }
 
-/// sort_siblings walks the entire tree and sorts adjacent siblings with the comparator closure.
+/// `sort_siblings` walks the entire tree and sorts adjacent siblings with the comparator closure.
 pub fn sort_siblings<T>(
     mut cmp: impl FnMut(&T, &T) -> Ordering + Send + Sync + 'static,
 ) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
@@ -516,17 +520,19 @@ where
     })
 }
 
-/// sort_siblings_with_res walks the entire tree and sorts adjacent siblings with Resource R: DiffSort<T>.
+/// `sort_siblings_with_res` walks the entire tree and sorts adjacent siblings with Resource `R: DiffSort<T>`.
 pub fn sort_siblings_with_res<R, T>(
 ) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
 where
     R: Resource + DiffSort<T>,
     T: 'static,
 {
-    IntoSystem::into_system(move |In(mut items): In<Vec<DiffTreeItem<T>>>, res: Res<R>| {
-        sort_items_recursive(&mut items, &mut |a, b| res.compare(a, b));
-        items
-    })
+    IntoSystem::into_system(
+        move |In(mut items): In<Vec<DiffTreeItem<T>>>, res: Res<R>| {
+            sort_items_recursive(&mut items, &mut |a, b| res.compare(a, b));
+            items
+        },
+    )
 }
 
 fn filter_items_recursive<T>(
@@ -539,7 +545,7 @@ fn filter_items_recursive<T>(
     });
 }
 
-/// filter_tree filters a DiffItemTree recursively, keeping nodes that match or have a matching
+/// `filter_tree` filters a `DiffTreeItem` forest recursively, keeping nodes that match or have a matching
 /// descendant. It uses the supplied predicate closure.
 pub fn filter_tree<T>(
     mut predicate: impl FnMut(&T) -> bool + Send + Sync + 'static,
@@ -553,7 +559,7 @@ where
     })
 }
 
-/// filter_tree_with_res filters a DiffItemTree recursively, keeping nodes that match or have a matching
+/// `filter_tree_with_res` filters a `DiffTreeItem` forest recursively, keeping nodes that match or have a matching
 /// descendant. It uses the supplied `Resource: DiffFilter<T>`
 pub fn filter_tree_with_res<R, T>(
 ) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
@@ -561,10 +567,12 @@ where
     R: Resource + DiffFilter<T>,
     T: 'static,
 {
-    IntoSystem::into_system(move |In(mut items): In<Vec<DiffTreeItem<T>>>, res: Res<R>| {
-        filter_items_recursive(&mut items, &mut |item| res.matches(item));
-        items
-    })
+    IntoSystem::into_system(
+        move |In(mut items): In<Vec<DiffTreeItem<T>>>, res: Res<R>| {
+            filter_items_recursive(&mut items, &mut |item| res.matches(item));
+            items
+        },
+    )
 }
 
 fn apply_expanded_recursive<T>(
@@ -577,23 +585,25 @@ fn apply_expanded_recursive<T>(
     }
 }
 
-/// A resource that controls whether a DiffTreeItem is expanded or not.
+/// A resource that controls whether a `DiffTreeItem` is expanded or not.
 pub trait DiffExpanded<T> {
-    /// Returning true marks the node as expanded, so children are emitted by flatten_tree.
+    /// Returning true marks the node as expanded, so children are emitted by `flatten_tree`.
     fn is_expanded(&self, item: &T) -> bool;
 }
 
-/// Recursively expand or collapse all DiffTreeItem nodes in the tree.
+/// Recursively expand or collapse all `DiffTreeItem` nodes in the tree.
 pub fn expand_collapse<R, T>(
 ) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<DiffTreeItem<T>>>
 where
     R: Resource + DiffExpanded<T>,
     T: 'static,
 {
-    IntoSystem::into_system(move |In(mut items): In<Vec<DiffTreeItem<T>>>, res: Res<R>| {
-        apply_expanded_recursive(&mut items, &mut |item| res.is_expanded(item));
-        items
-    })
+    IntoSystem::into_system(
+        move |In(mut items): In<Vec<DiffTreeItem<T>>>, res: Res<R>| {
+            apply_expanded_recursive(&mut items, &mut |item| res.is_expanded(item));
+            items
+        },
+    )
 }
 
 fn flatten_recursive<T>(
@@ -616,7 +626,7 @@ fn flatten_recursive<T>(
     }
 }
 
-/// Convert a DiffItemTree into a flattened list of items, with depth/has_children/expanded metadata.
+/// Convert a `DiffTreeItem` forest into a flattened list of items, with `depth`, `has_children`, and `expanded` metadata.
 pub fn flatten_tree<T>(
 ) -> impl System<In = In<Vec<DiffTreeItem<T>>>, Out = Vec<FlatDiffTreeItem<T>>>
 where
@@ -730,9 +740,11 @@ mod tests {
                     .pipe(inspect(|items: &Vec<Indexed<u32>>| {
                         assert!(items.len() <= 2);
                     }))
-                    .pipe(|In(items): In<Vec<Indexed<u32>>>, mut cap: ResMut<Captured>| {
-                        cap.0 = items;
-                    }),
+                    .pipe(
+                        |In(items): In<Vec<Indexed<u32>>>, mut cap: ResMut<Captured>| {
+                            cap.0 = items;
+                        },
+                    ),
             );
 
         for (score, active) in [
@@ -932,26 +944,37 @@ mod tests {
             .add_systems(
                 Update,
                 from_resource(|s: &Source| s.0.clone())
-                    .pipe(tap(|InRef(list): InRef<Vec<u32>>, mut log: ResMut<ResTapLog>| {
-                        log.before = list.len();
-                    }))
+                    .pipe(tap(
+                        |InRef(list): InRef<Vec<u32>>, mut log: ResMut<ResTapLog>| {
+                            log.before = list.len();
+                        },
+                    ))
                     .pipe(filter_with_component::<CompFilter, _>())
                     .pipe(reject_with_component::<CompReject, _>())
-                    .pipe(tap(|InRef(list): InRef<Vec<u32>>, mut q: Query<&mut CompTapLog>| {
-                        for mut log in &mut q {
-                            log.after_filter = list.len();
-                        }
-                    }))
+                    .pipe(tap(
+                        |InRef(list): InRef<Vec<u32>>, mut q: Query<&mut CompTapLog>| {
+                            for mut log in &mut q {
+                                log.after_filter = list.len();
+                            }
+                        },
+                    ))
                     .pipe(sort_with_component::<CompSortDesc, _>())
-                    .pipe(tap(|InRef(list): InRef<Vec<u32>>, mut log: ResMut<ResTapLog>| {
-                        log.after = list.len();
-                    }))
+                    .pipe(tap(
+                        |InRef(list): InRef<Vec<u32>>, mut log: ResMut<ResTapLog>| {
+                            log.after = list.len();
+                        },
+                    ))
                     .pipe(|In(v): In<Vec<u32>>, mut out: ResMut<Out>| out.0 = v),
             );
 
         let log_entity = app
             .world_mut()
-            .spawn((CompFilter { min: 20 }, CompReject(40), CompSortDesc, CompTapLog::default()))
+            .spawn((
+                CompFilter { min: 20 },
+                CompReject(40),
+                CompSortDesc,
+                CompTapLog::default(),
+            ))
             .id();
 
         app.update();
@@ -959,6 +982,12 @@ mod tests {
         assert_eq!(app.world().resource::<Out>().0, vec![50, 30, 20]);
         assert_eq!(app.world().resource::<ResTapLog>().before, 5);
         assert_eq!(app.world().resource::<ResTapLog>().after, 3);
-        assert_eq!(app.world().get::<CompTapLog>(log_entity).unwrap().after_filter, 3);
+        assert_eq!(
+            app.world()
+                .get::<CompTapLog>(log_entity)
+                .unwrap()
+                .after_filter,
+            3
+        );
     }
 }
