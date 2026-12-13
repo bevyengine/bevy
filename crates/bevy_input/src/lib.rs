@@ -56,6 +56,9 @@ pub mod prelude {
     pub use crate::{Axis, ButtonInput};
 
     #[doc(hidden)]
+    pub use crate::timestamp::{InputTimestamp, TimestampSource};
+
+    #[doc(hidden)]
     #[cfg(feature = "gamepad")]
     pub use crate::gamepad::{Gamepad, GamepadAxis, GamepadButton, GamepadSettings};
 
