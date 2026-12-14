@@ -919,49 +919,50 @@ pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            PostUpdate,
-            (open_submenu_on_hover, update_submenus)
-                .chain()
-                .before(VisibilitySystems::VisibilityPropagate),
-        )
-        .add_systems(
-            PostUpdate,
-            (
-                menu_acquire_focus.in_set(MenuFocusSystem),
-                menu_on_lose_focus,
-                update_submenus,
+        app.register_type::<ValueChange<bool>>()
+            .add_systems(
+                PostUpdate,
+                (open_submenu_on_hover, update_submenus)
+                    .chain()
+                    .before(VisibilitySystems::VisibilityPropagate),
             )
-                .chain()
-                .after(VisibilitySystems::VisibilityPropagate)
-                .before(InputFocusSystems::FocusChangeEvents)
-                .before(text_input_autoscroll_system)
-                .before(UiSystems::PostLayout),
-        )
-        .add_observer(menu_item_checkbox_on_insert)
-        .add_observer(menu_on_key_event)
-        .add_observer(menu_item_on_pointer_down)
-        .add_observer(menu_item_on_pointer_up)
-        .add_observer(menu_item_on_pointer_click)
-        .add_observer(menu_item_on_pointer_drag_end)
-        .add_observer(menu_item_on_pointer_cancel)
-        .add_observer(menubutton_on_key_event)
-        .add_observer(menubutton_on_activate)
-        .add_observer(submenu_on_menu_event)
-        .add_observer(submenu_item_on_insert)
-        .add_observer(popup_stops_pointer_event::<PointerPress>)
-        .add_observer(popup_stops_pointer_event::<PointerRelease>)
-        .add_observer(popup_stops_pointer_event::<PointerClick>)
-        .add_observer(popup_stops_pointer_event::<PointerCancel>)
-        .add_observer(popup_stops_pointer_event::<PointerDragStart>)
-        .add_observer(popup_stops_pointer_event::<PointerDrag>)
-        .add_observer(popup_stops_pointer_event::<PointerDragEnd>)
-        .add_observer(popup_stops_pointer_event::<PointerDragEnter>)
-        .add_observer(popup_stops_pointer_event::<PointerDragOver>)
-        .add_observer(popup_stops_pointer_event::<PointerDragLeave>)
-        .add_observer(popup_stops_pointer_event::<PointerDragDrop>)
-        .add_observer(popup_stops_pointer_event::<PointerScroll>)
-        .add_observer(popup_keeps_focus);
+            .add_systems(
+                PostUpdate,
+                (
+                    menu_acquire_focus.in_set(MenuFocusSystem),
+                    menu_on_lose_focus,
+                    update_submenus,
+                )
+                    .chain()
+                    .after(VisibilitySystems::VisibilityPropagate)
+                    .before(InputFocusSystems::FocusChangeEvents)
+                    .before(text_input_autoscroll_system)
+                    .before(UiSystems::PostLayout),
+            )
+            .add_observer(menu_item_checkbox_on_insert)
+            .add_observer(menu_on_key_event)
+            .add_observer(menu_item_on_pointer_down)
+            .add_observer(menu_item_on_pointer_up)
+            .add_observer(menu_item_on_pointer_click)
+            .add_observer(menu_item_on_pointer_drag_end)
+            .add_observer(menu_item_on_pointer_cancel)
+            .add_observer(menubutton_on_key_event)
+            .add_observer(menubutton_on_activate)
+            .add_observer(submenu_on_menu_event)
+            .add_observer(submenu_item_on_insert)
+            .add_observer(popup_stops_pointer_event::<PointerPress>)
+            .add_observer(popup_stops_pointer_event::<PointerRelease>)
+            .add_observer(popup_stops_pointer_event::<PointerClick>)
+            .add_observer(popup_stops_pointer_event::<PointerCancel>)
+            .add_observer(popup_stops_pointer_event::<PointerDragStart>)
+            .add_observer(popup_stops_pointer_event::<PointerDrag>)
+            .add_observer(popup_stops_pointer_event::<PointerDragEnd>)
+            .add_observer(popup_stops_pointer_event::<PointerDragEnter>)
+            .add_observer(popup_stops_pointer_event::<PointerDragOver>)
+            .add_observer(popup_stops_pointer_event::<PointerDragLeave>)
+            .add_observer(popup_stops_pointer_event::<PointerDragDrop>)
+            .add_observer(popup_stops_pointer_event::<PointerScroll>)
+            .add_observer(popup_keeps_focus);
     }
 }
 

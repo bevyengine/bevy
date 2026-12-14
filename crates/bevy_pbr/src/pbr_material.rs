@@ -430,6 +430,12 @@ pub struct StandardMaterial {
     /// it to right-handed conventions.
     pub flip_normal_map_y: bool,
 
+    /// Scales the x and y of the tangent-space normal from
+    /// [`StandardMaterial::normal_map_texture`] (glTF `normalTexture.scale`).
+    ///
+    /// `0.0` disables the bumps, `1.0` (default) is unchanged.
+    pub normal_map_scale: f32,
+
     /// The UV channel to use for the [`StandardMaterial::occlusion_texture`].
     ///
     /// Defaults to [`UvChannel::Uv0`].
@@ -940,6 +946,7 @@ impl Default for StandardMaterial {
             #[cfg(feature = "pbr_anisotropy_texture")]
             anisotropy_texture: None,
             flip_normal_map_y: false,
+            normal_map_scale: 1.0,
             double_sided: false,
             cull_mode: Some(Face::Back),
             unlit: false,
@@ -1089,6 +1096,7 @@ pub struct StandardMaterialUniform {
     pub max_relief_mapping_search_steps: u32,
     /// ID for specifying which deferred lighting pass should be used for rendering this material, if any.
     pub deferred_lighting_pass_id: u32,
+    pub normal_map_scale: f32,
 }
 
 impl AsBindGroupShaderType<StandardMaterialUniform> for StandardMaterial {
@@ -1256,6 +1264,7 @@ impl AsBindGroupShaderType<StandardMaterialUniform> for StandardMaterial {
             lightmap_exposure: self.lightmap_exposure,
             max_relief_mapping_search_steps: self.parallax_mapping_method.max_steps(),
             deferred_lighting_pass_id: self.deferred_lighting_pass_id as u32,
+            normal_map_scale: self.normal_map_scale,
             uv_transform: self.uv_transform.into(),
         }
     }

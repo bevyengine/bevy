@@ -279,7 +279,8 @@ pub struct CheckboxPlugin;
 
 impl Plugin for CheckboxPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(checkbox_on_key_input)
+        app.register_type::<ValueChange<bool>>()
+            .add_observer(checkbox_on_key_input)
             .add_observer(checkbox_on_pointer_click)
             .add_observer(checkbox_on_pointer_down)
             .add_observer(checkbox_on_pointer_up)

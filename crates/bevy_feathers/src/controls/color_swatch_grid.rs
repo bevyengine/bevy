@@ -421,6 +421,7 @@ pub struct ColorSwatchGridPlugin;
 
 impl Plugin for ColorSwatchGridPlugin {
     fn build(&self, app: &mut bevy_app::App) {
-        app.add_systems(PostUpdate, update_cell_ring.in_set(FeathersSystems));
+        app.register_type::<ValueChange<Color>>()
+            .add_systems(PostUpdate, update_cell_ring.in_set(FeathersSystems));
     }
 }
