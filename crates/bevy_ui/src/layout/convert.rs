@@ -1,14 +1,17 @@
+use alloc::borrow::Cow;
+use core::num::NonZero;
 use std::sync::LazyLock;
 
 use bevy_ecs::component::Component;
 use taffy::style_helpers;
+use tracing::warn;
 
 use crate::{
     resolve_calc, AlignContent, AlignItems, AlignSelf, BoxSizing, CalcContext, Display,
-    FlexDirection, FlexWrap, GridAutoFlow, GridPlacement, GridTrack, GridTrackRepetition,
-    InlineDirection, JustifyContent, JustifyItems, JustifySelf, MaxTrackSizingFunction,
-    MinTrackSizingFunction, Node, OverflowAxis, PositionType, RepeatedGridTrack, UiRect, Val,
-    ValContext,
+    FlexDirection, FlexWrap, GridAutoFlow, GridPlacement, GridTemplateArea, GridTemplateAreas,
+    GridTrack, GridTrackPlacement, GridTrackRepetition, InlineDirection, JustifyContent,
+    JustifyItems, JustifySelf, MaxTrackSizingFunction, MinTrackSizingFunction, Node, OverflowAxis,
+    PositionType, RepeatedGridTrack, UiRect, Val, ValContext,
 };
 
 /// A calc function and the context needed to resolve it during layout.
@@ -363,6 +366,17 @@ pub fn update_taffy_style_from_node(
             .iter()
             .map(|track| track.clone_into_repeated_taffy_track(context, calcs)),
     );
+    style.grid_template_areas = node.grid_template_areas.as_ref().map(Into::into);
+    sync_template_line_names(
+        &node.grid_template_column_names,
+        &node.grid_template_columns,
+        &mut style.grid_template_column_names,
+    );
+    sync_template_line_names(
+        &node.grid_template_row_names,
+        &node.grid_template_rows,
+        &mut style.grid_template_row_names,
+    );
     style.grid_auto_rows.clear();
     style.grid_auto_rows.extend(
         node.grid_auto_rows
@@ -375,8 +389,36 @@ pub fn update_taffy_style_from_node(
             .iter()
             .map(|track| track.into_taffy_track(context, calcs)),
     );
-    style.grid_row = node.grid_row.into();
-    style.grid_column = node.grid_column.into();
+    style.grid_row = (&node.grid_row).into();
+    style.grid_column = (&node.grid_column).into();
+}
+
+fn sync_template_line_names(
+    source_names: &[Vec<Cow<'static, str>>],
+    tracks: &[RepeatedGridTrack],
+    target_names: &mut Vec<Vec<String>>,
+) {
+    target_names.clear();
+    let has_repeat_line_names = tracks.iter().any(|track| !track.line_names.is_empty());
+    if source_names.is_empty() && !has_repeat_line_names {
+        return;
+    }
+
+    target_names.extend(
+        source_names
+            .iter()
+            .map(|set| set.iter().map(|name| name.as_ref().to_owned()).collect()),
+    );
+
+    // Taffy's NamedLineResolver only visits repeated track `line_names` while iterating
+    // `grid_template_{column,row}_names`, so pad with empty line-name sets when any
+    // repeated track carries line names.
+    if has_repeat_line_names {
+        let min_len = tracks.len() + 1;
+        if target_names.len() < min_len {
+            target_names.resize_with(min_len, Vec::new);
+        }
+    }
 }
 
 impl From<AlignItems> for taffy::style::AlignItems {
@@ -576,24 +618,57 @@ impl From<GridAutoFlow> for taffy::style::GridAutoFlow {
     }
 }
 
+impl From<&GridTemplateArea> for taffy::style::GridTemplateArea<String> {
+    fn from(value: &GridTemplateArea) -> Self {
+        Self {
+            name: value.name.as_ref().to_owned(),
+            row_start: value.row_start,
+            row_end: value.row_end,
+            column_start: value.column_start,
+            column_end: value.column_end,
+        }
+    }
+}
+
+impl From<&GridTemplateAreas> for taffy::style::GridTemplateAreas<String> {
+    fn from(value: &GridTemplateAreas) -> Self {
+        Self {
+            areas: value.areas.iter().map(Into::into).collect(),
+            row_count: value.row_count,
+            column_count: value.column_count,
+        }
+    }
+}
+
+impl From<&GridTrackPlacement> for taffy::style::GridPlacement<String> {
+    fn from(value: &GridTrackPlacement) -> Self {
+        match value {
+            GridTrackPlacement::Auto => taffy::style::GridPlacement::Auto,
+            GridTrackPlacement::Line(line) => style_helpers::line(line.get()),
+            GridTrackPlacement::NamedLine(name, index) => taffy::style::GridPlacement::NamedLine(
+                name.as_ref().to_owned(),
+                index.map_or(0, NonZero::get),
+            ),
+            GridTrackPlacement::Span(span) => style_helpers::span(span.get()),
+            GridTrackPlacement::NamedSpan(name, span) => {
+                taffy::style::GridPlacement::NamedSpan(name.as_ref().to_owned(), span.get())
+            }
+        }
+    }
+}
+
+impl From<&GridPlacement> for taffy::geometry::Line<taffy::style::GridPlacement<String>> {
+    fn from(value: &GridPlacement) -> Self {
+        taffy::geometry::Line {
+            start: (&value.start).into(),
+            end: (&value.end).into(),
+        }
+    }
+}
+
 impl From<GridPlacement> for taffy::geometry::Line<taffy::style::GridPlacement<String>> {
     fn from(value: GridPlacement) -> Self {
-        let span = value.get_span().unwrap_or(1);
-        match (value.get_start(), value.get_end()) {
-            (Some(start), Some(end)) => taffy::geometry::Line {
-                start: style_helpers::line(start),
-                end: style_helpers::line(end),
-            },
-            (Some(start), None) => taffy::geometry::Line {
-                start: style_helpers::line(start),
-                end: style_helpers::span(span),
-            },
-            (None, Some(end)) => taffy::geometry::Line {
-                start: style_helpers::span(span),
-                end: style_helpers::line(end),
-            },
-            (None, None) => style_helpers::span(span),
-        }
+        (&value).into()
     }
 }
 
@@ -724,7 +799,10 @@ impl RepeatedGridTrack {
         context: &ValContext,
         calcs: &mut StyleCalcs,
     ) -> taffy::style::GridTemplateComponent<String> {
-        if self.tracks.len() == 1 && self.repetition == GridTrackRepetition::Count(1) {
+        if self.tracks.len() == 1
+            && self.repetition == GridTrackRepetition::Count(1)
+            && self.line_names.is_empty()
+        {
             let min = self.tracks[0]
                 .min_sizing_function
                 .into_taffy(context, calcs);
@@ -744,15 +822,34 @@ impl RepeatedGridTrack {
                 })
                 .collect();
 
-            match self.repetition {
-                GridTrackRepetition::Count(count) => style_helpers::repeat(count, taffy_tracks),
-                GridTrackRepetition::AutoFit => {
-                    style_helpers::repeat(taffy::style::RepetitionCount::AutoFit, taffy_tracks)
-                }
-                GridTrackRepetition::AutoFill => {
-                    style_helpers::repeat(taffy::style::RepetitionCount::AutoFill, taffy_tracks)
-                }
+            let count = match self.repetition {
+                GridTrackRepetition::Count(count) => taffy::style::RepetitionCount::Count(count),
+                GridTrackRepetition::AutoFit => taffy::style::RepetitionCount::AutoFit,
+                GridTrackRepetition::AutoFill => taffy::style::RepetitionCount::AutoFill,
+            };
+
+            let mut line_names: Vec<Vec<String>> = self
+                .line_names
+                .iter()
+                .map(|set| set.iter().map(|name| name.as_ref().to_owned()).collect())
+                .collect();
+
+            let expected_len = taffy_tracks.len() + 1;
+            if !line_names.is_empty() && line_names.len() != expected_len {
+                warn!(
+                    "RepeatedGridTrack has {} tracks but {} line name sets (expected 0 or {}); normalizing to avoid layout panic",
+                    taffy_tracks.len(),
+                    line_names.len(),
+                    expected_len
+                );
+                line_names.resize_with(expected_len, Vec::new);
             }
+
+            taffy::GridTemplateComponent::Repeat(taffy::style::GridTemplateRepetition {
+                count,
+                tracks: taffy_tracks,
+                line_names,
+            })
         }
     }
 }
@@ -847,6 +944,9 @@ mod tests {
                 GridTrack::fr(1.0),
             ],
             grid_template_columns: RepeatedGridTrack::px(5, 10.0),
+            grid_template_areas: None,
+            grid_template_column_names: Vec::new(),
+            grid_template_row_names: Vec::new(),
             grid_auto_rows: vec![
                 GridTrack::fit_content_px(10.0),
                 GridTrack::fit_content_percent(25.0),
@@ -1026,7 +1126,7 @@ mod tests {
             taffy_style.grid_column,
             taffy::geometry::Line {
                 start: sh::line(4),
-                end: sh::span(1)
+                end: sh::auto()
             }
         );
         assert_eq!(taffy_style.grid_row, sh::span(3));
@@ -1057,5 +1157,81 @@ mod tests {
                 (lhs - rhs).abs() < 0.0001
             });
         }
+    }
+
+    #[test]
+    fn test_convert_named_grids() {
+        let areas = GridTemplateAreas::parse(&["header header", "nav main"]).unwrap();
+        let node = Node {
+            display: Display::Grid,
+            grid_template_columns: vec![
+                RepeatedGridTrack::px::<RepeatedGridTrack>(2, 100.0)
+                    .with_line_names([["col-start"], ["col-end"]]),
+            ],
+            grid_template_rows: vec![GridTrack::px(50.0), GridTrack::px(150.0)],
+            grid_template_areas: Some(areas),
+            grid_template_row_names: vec![
+                vec![Cow::Borrowed("row-top")],
+                vec![Cow::Borrowed("row-mid")],
+                vec![Cow::Borrowed("row-bot")],
+            ],
+            grid_row: GridPlacement::area("header"),
+            grid_column: GridPlacement::named_start_index("col-start", 1)
+                .set_named_span("col-end", 2),
+            ..Default::default()
+        };
+
+        let context = ValContext::new(
+            1.0,
+            Vec2::new(800., 600.),
+            EmSize(DEFAULT_REM_SIZE_PX),
+            RemSize(DEFAULT_REM_SIZE_PX),
+        );
+        let mut taffy_style = TaffyStyle::default();
+        update_taffy_style_from_node(&node, &context, &mut taffy_style);
+        let style = taffy_style.style;
+
+        let taffy_areas = style.grid_template_areas.expect("areas should be present");
+        assert_eq!(taffy_areas.row_count, 2);
+        assert_eq!(taffy_areas.column_count, 2);
+        assert_eq!(taffy_areas.areas.len(), 3);
+        assert_eq!(taffy_areas.areas[0].name, "header");
+        assert_eq!(
+            (
+                taffy_areas.areas[0].row_start,
+                taffy_areas.areas[0].row_end,
+                taffy_areas.areas[0].column_start,
+                taffy_areas.areas[0].column_end,
+            ),
+            (1, 2, 1, 3)
+        );
+
+        // Outer column names are padded to tracks.len() + 1 so Taffy visits repeated line_names.
+        assert_eq!(
+            style.grid_template_column_names,
+            vec![Vec::<String>::new(), Vec::new()]
+        );
+        assert_eq!(
+            style.grid_template_row_names,
+            vec![
+                vec!["row-top".to_owned()],
+                vec!["row-mid".to_owned()],
+                vec!["row-bot".to_owned()],
+            ]
+        );
+        assert_eq!(
+            style.grid_row,
+            taffy::geometry::Line {
+                start: taffy::style::GridPlacement::NamedLine("header".to_owned(), 0),
+                end: taffy::style::GridPlacement::NamedLine("header".to_owned(), 0),
+            }
+        );
+        assert_eq!(
+            style.grid_column,
+            taffy::geometry::Line {
+                start: taffy::style::GridPlacement::NamedLine("col-start".to_owned(), 1),
+                end: taffy::style::GridPlacement::NamedSpan("col-end".to_owned(), 2),
+            }
+        );
     }
 }

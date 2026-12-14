@@ -4231,6 +4231,17 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "named_grid"
+path = "examples/ui/layout/named_grid.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.named_grid]
+name = "Named CSS Grid"
+description = "An example demonstrating named CSS Grid template areas and grid lines"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
 name = "gradients"
 path = "examples/ui/styling/gradients.rs"
 doc-scrape-examples = true
