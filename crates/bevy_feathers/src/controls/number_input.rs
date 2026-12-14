@@ -405,16 +405,20 @@ impl HardLimit {
 /// A component which controls the rounding of the number value during dragging. This is also used
 /// as a heuristic to determine drag speed when there is no soft limit or step size specified.
 ///
-/// With [`NumberInputSnapToStep`], values snap to the step first and are then rounded to remove
-/// floating point noise, for both dragging and the chevron buttons. Without this component, the
-/// precision is inferred from the step size. A float input with no precision, step or
-/// [`SoftLimit`] rounds dragged values to the resolution of the drag, one decimal place finer once
-/// Shift is held during the drag. Values entered by typing are never rounded.
-///
 /// The value in this component represents the number of decimal places of desired precision, so a
 /// value of 2 would round to the nearest 1/100th. A value of -3 would round to the nearest
-/// thousand. When snapping to the step, a precision too coarse to show the step is raised to fit
-/// it.
+/// thousand.
+///
+/// Values entered by typing are never rounded. Dragged values are rounded as follows:
+///
+/// - With this component, they are rounded to its precision.
+/// - Without it, the precision is inferred from the [`NumberInputStep`], if there is one.
+/// - A float input with no precision, step or [`SoftLimit`] rounds to the resolution of the drag,
+///   which is one decimal place finer while Shift is held.
+///
+/// With [`NumberInputSnapToStep`], dragged values and the chevron buttons snap to the step first.
+/// The result is then rounded to remove floating point noise, and a precision too coarse to show
+/// the step is raised to fit it.
 ///
 /// Precision is measured in display units (see [`UnitsFormat`]), so for an angle displayed in
 /// degrees, a precision of 1 rounds to the nearest tenth of a degree.
@@ -578,7 +582,7 @@ struct DragState {
     drag_speed: f64,
 
     /// Precision for dragged values that no other component rounds. It is raised to the fine drag
-    /// resolution once Shift is held during the drag.
+    /// resolution (one additional decimal point) if Shift is held during the drag.
     drag_precision: Option<NumberInputPrecision>,
 
     /// Similar to drag distance in the drag event, but includes scaling caused by modifier keys.
