@@ -27,6 +27,9 @@ pub struct InputTimestamp {
 }
 
 /// The source of an [`InputTimestamp`].
+///
+/// Even though different input sources may run in different schedules or at different rates, the timestamps produced by each input are all comparable.
+/// We differentiate the source of each timestamp to help identify where a particular input originated from.
 #[derive(Debug, Hash, PartialOrd, Ord, PartialEq, Eq, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
