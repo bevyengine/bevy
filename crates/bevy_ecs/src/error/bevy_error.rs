@@ -1,9 +1,4 @@
-use alloc::{
-    borrow::Cow,
-    boxed::Box,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
 use bevy_platform::cell::SyncCell;
 use core::{
     any::Any,
@@ -269,7 +264,7 @@ impl BevyError {
                 // TODO: Cache
                 let full_backtrace = std::env::var("BEVY_BACKTRACE").is_ok_and(|val| val == "full");
 
-                let backtrace_str = backtrace.to_string();
+                let backtrace_str = alloc::string::ToString::to_string(backtrace);
                 let mut skip_next_location_line = false;
                 for line in backtrace_str.split('\n') {
                     if !full_backtrace {
@@ -646,13 +641,11 @@ impl Display for BevyError {
             write!(Indented { inner: f, indent }, "{cause}")?;
         }
 
-        #[cfg(feature = "backtrace")]
-        {
-            let mut backtrace = String::new();
-            self.format_backtrace(&mut backtrace)?;
-            if !backtrace.is_empty() {
-                write!(f, "\n\n{}", backtrace.trim_end())?;
-            }
+        // empty if the `backtrace` feature is disabled or no backtrace was captured
+        let mut backtrace = String::new();
+        self.format_backtrace(&mut backtrace)?;
+        if !backtrace.is_empty() {
+            write!(f, "\n\n{}", backtrace.trim_end())?;
         }
         Ok(())
     }
