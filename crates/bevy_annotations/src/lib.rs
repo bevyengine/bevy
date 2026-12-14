@@ -77,9 +77,18 @@ impl ValueRange {
 pub struct Step(pub f64);
 
 /// The number of decimal places a dragged numeric value is rounded to, such as `@Precision(2)`.
-/// Typed values keep their digits.
+/// Typed values are entered and stored exactly.
+///
+/// The default is two decimal places. A field without this annotation leaves the rounding to the
+/// widget that edits it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Precision(pub i32);
+
+impl Default for Precision {
+    fn default() -> Self {
+        Self(2)
+    }
+}
 
 /// A unit label shown next to a value, such as `@Unit("m")`, `@Unit("deg")` or `@Unit("s")`.
 #[derive(Clone, Copy, Debug, PartialEq)]
