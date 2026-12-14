@@ -1,65 +1,64 @@
 //! The standard `bevy_feathers` dark theme.
 use crate::{
-    palette,
-    theme::SurfaceLevel,
+    theme::{SurfaceLevel, ThemeProps},
     tokens::{self, semantic},
 };
 use bevy_color::{Color, Luminance};
 use bevy_platform::collections::HashMap;
 
-use crate::theme::ThemeProps;
+// Cool-slate neutral dark surfaces and text.
+const SURFACE_0: Color = Color::oklcha(0.2414, 0.0095, 285.67, 1.0);
+const SURFACE_1: Color = Color::oklcha(0.2866, 0.0072, 285.93, 1.0);
+const SURFACE_2: Color = Color::oklcha(0.3373, 0.0071, 274.77, 1.0);
+const SOLID: Color = Color::oklcha(0.3992, 0.0101, 278.38, 1.0);
+const BORDER: Color = Color::oklcha(0.3757, 0.0017, 286.32, 1.0);
+const TEXT_DEFAULT: Color = Color::oklcha(0.7607, 0.0014, 286.37, 1.0);
+const TEXT_DIM: Color = Color::oklcha(0.6106, 0.003, 286.31, 1.0);
+const ACCENT: Color = Color::oklcha(0.542, 0.1594, 255.4, 1.0);
+const X_AXIS: Color = Color::oklcha(0.5232, 0.1404, 13.84, 1.0);
+const Y_AXIS: Color = Color::oklcha(0.5866, 0.1543, 129.84, 1.0);
+const Z_AXIS: Color = Color::oklcha(0.4847, 0.1249, 253.08, 1.0);
+const W_AXIS: Color = Color::oklcha(0.9, 0.01, 95.0, 1.0);
 
 /// Create a [`ThemeProps`] object and populate it with the colors for the default dark theme.
 pub fn create_dark_theme() -> ThemeProps {
     ThemeProps {
         semantic_base: HashMap::from([
-            (semantic::SURFACE_WINDOW, palette::GRAY_0),
-            (semantic::SURFACE_PANE_BODY, palette::GRAY_1),
-            (semantic::SURFACE_PANE_HEADER, palette::GRAY_0),
-            (semantic::SURFACE_SUBPANE_BODY, palette::GRAY_1),
-            (semantic::SURFACE_SUBPANE_HEADER, palette::GRAY_2),
-            (semantic::SURFACE_GROUP, palette::GRAY_2),
-            (semantic::SURFACE_DIALOG, palette::GRAY_1),
-            (semantic::SURFACE_MENU, palette::GRAY_1),
-            (semantic::BORDER_DEFAULT, palette::WARM_GRAY_1),
-            (semantic::TEXT_DEFAULT, palette::LIGHT_GRAY_1),
-            (semantic::TEXT_DIM, palette::LIGHT_GRAY_2),
-            (semantic::TEXT_ACCENT, palette::ACCENT.lighter(0.15)),
-            (
-                semantic::TEXT_DISABLED,
-                palette::LIGHT_GRAY_1.with_alpha(0.4),
-            ),
-            (semantic::TEXT_ON_ACCENT, palette::WHITE),
-            (semantic::FILL_ACCENT_DEFAULT, palette::ACCENT),
-            (semantic::FILL_ACCENT_HOVER, palette::ACCENT.lighter(0.05)),
-            (semantic::FILL_ACCENT_PRESSED, palette::ACCENT.lighter(0.1)),
-            (
-                semantic::FILL_ACCENT_DISABLED,
-                palette::GRAY_3.with_alpha(0.7),
-            ),
-            (semantic::FILL_SOLID_DEFAULT, palette::GRAY_3),
-            (semantic::FILL_SOLID_HOVER, palette::GRAY_3.lighter(0.05)),
-            (semantic::FILL_SOLID_PRESSED, palette::GRAY_3.lighter(0.1)),
-            (
-                semantic::FILL_SOLID_DISABLED,
-                palette::GRAY_2.with_alpha(0.7),
-            ),
+            (semantic::SURFACE_WINDOW, SURFACE_0),
+            (semantic::SURFACE_PANE_BODY, SURFACE_1),
+            (semantic::SURFACE_PANE_HEADER, SURFACE_0),
+            (semantic::SURFACE_SUBPANE_BODY, SURFACE_1),
+            (semantic::SURFACE_SUBPANE_HEADER, SURFACE_2),
+            (semantic::SURFACE_GROUP, SURFACE_2),
+            (semantic::SURFACE_DIALOG, SURFACE_1),
+            (semantic::SURFACE_MENU, SURFACE_1),
+            (semantic::BORDER_DEFAULT, BORDER),
+            (semantic::TEXT_DEFAULT, TEXT_DEFAULT),
+            (semantic::TEXT_DIM, TEXT_DIM),
+            (semantic::TEXT_ACCENT, ACCENT.lighter(0.15)),
+            (semantic::TEXT_DISABLED, TEXT_DEFAULT.with_alpha(0.4)),
+            (semantic::TEXT_ON_ACCENT, Color::WHITE),
+            (semantic::FILL_ACCENT_DEFAULT, ACCENT),
+            (semantic::FILL_ACCENT_HOVER, ACCENT.lighter(0.05)),
+            (semantic::FILL_ACCENT_PRESSED, ACCENT.lighter(0.1)),
+            (semantic::FILL_ACCENT_DISABLED, SOLID.with_alpha(0.7)),
+            (semantic::FILL_SOLID_DEFAULT, SOLID),
+            (semantic::FILL_SOLID_HOVER, SOLID.lighter(0.05)),
+            (semantic::FILL_SOLID_PRESSED, SOLID.lighter(0.1)),
+            (semantic::FILL_SOLID_DISABLED, SURFACE_2.with_alpha(0.7)),
             (semantic::FILL_ITEM_DEFAULT, Color::NONE),
-            (semantic::FILL_ITEM_HOVER, palette::GRAY_1.lighter(0.05)),
-            (semantic::FILL_ITEM_PRESSED, palette::GRAY_1.lighter(0.1)),
-            (
-                semantic::FILL_ITEM_SELECTED,
-                palette::ACCENT.with_alpha(0.3),
-            ),
-            (semantic::FILL_FIELD_DEFAULT, palette::GRAY_2),
-            (semantic::FILL_FIELD_HOVER, palette::GRAY_2.lighter(0.05)),
-            (semantic::FILL_FIELD_PRESSED, palette::GRAY_2.lighter(0.1)),
+            (semantic::FILL_ITEM_HOVER, SURFACE_1.lighter(0.05)),
+            (semantic::FILL_ITEM_PRESSED, SURFACE_1.lighter(0.1)),
+            (semantic::FILL_ITEM_SELECTED, ACCENT.with_alpha(0.3)),
+            (semantic::FILL_FIELD_DEFAULT, SURFACE_2),
+            (semantic::FILL_FIELD_HOVER, SURFACE_2.lighter(0.05)),
+            (semantic::FILL_FIELD_PRESSED, SURFACE_2.lighter(0.1)),
             (semantic::FILL_NONE, Color::NONE),
-            (semantic::AXIS_X, palette::X_AXIS),
-            (semantic::AXIS_Y, palette::Y_AXIS),
-            (semantic::AXIS_Z, palette::Z_AXIS),
-            (semantic::AXIS_W, palette::W_AXIS),
-            (semantic::FOCUS_RING, palette::ACCENT.with_alpha(0.5)),
+            (semantic::AXIS_X, X_AXIS),
+            (semantic::AXIS_Y, Y_AXIS),
+            (semantic::AXIS_Z, Z_AXIS),
+            (semantic::AXIS_W, W_AXIS),
+            (semantic::FOCUS_RING, ACCENT.with_alpha(0.5)),
         ]),
         semantic_overrides: HashMap::from([
             (
@@ -68,35 +67,35 @@ pub fn create_dark_theme() -> ThemeProps {
                 // the additional contrast is insufficient to need correction.
                 SurfaceLevel::Highest,
                 HashMap::from([
-                    (semantic::FILL_SOLID_DEFAULT, palette::GRAY_3.lighter(0.05)), // We don't have a GRAY_4
-                    (semantic::FILL_SOLID_HOVER, palette::GRAY_3.lighter(0.1)),
-                    (semantic::FILL_SOLID_PRESSED, palette::GRAY_3.lighter(0.15)),
+                    (semantic::FILL_SOLID_DEFAULT, SOLID.lighter(0.05)),
+                    (semantic::FILL_SOLID_HOVER, SOLID.lighter(0.1)),
+                    (semantic::FILL_SOLID_PRESSED, SOLID.lighter(0.15)),
                     (
                         semantic::FILL_SOLID_DISABLED,
-                        palette::GRAY_3.lighter(0.05).with_alpha(0.7),
+                        SOLID.lighter(0.05).with_alpha(0.7),
                     ),
-                    (semantic::FILL_FIELD_DEFAULT, palette::GRAY_3),
-                    (semantic::FILL_FIELD_HOVER, palette::GRAY_3.lighter(0.02)), // Field hover is subtle
-                    (semantic::FILL_FIELD_PRESSED, palette::GRAY_3.lighter(0.05)),
-                    (semantic::FILL_ITEM_HOVER, palette::GRAY_3.lighter(0.05)),
-                    (semantic::FILL_ITEM_PRESSED, palette::GRAY_3.lighter(0.1)),
+                    (semantic::FILL_FIELD_DEFAULT, SOLID),
+                    (semantic::FILL_FIELD_HOVER, SOLID.lighter(0.02)), // Field hover is subtle
+                    (semantic::FILL_FIELD_PRESSED, SOLID.lighter(0.05)),
+                    (semantic::FILL_ITEM_HOVER, SOLID.lighter(0.05)),
+                    (semantic::FILL_ITEM_PRESSED, SOLID.lighter(0.1)),
                 ]),
             ),
             (
                 SurfaceLevel::Higher,
                 HashMap::from([
-                    (semantic::FILL_FIELD_DEFAULT, palette::GRAY_3),
-                    (semantic::FILL_ITEM_HOVER, palette::GRAY_2.lighter(0.02)), // Field hover is subtle
-                    (semantic::FILL_ITEM_PRESSED, palette::GRAY_2.lighter(0.05)),
+                    (semantic::FILL_FIELD_DEFAULT, SOLID),
+                    (semantic::FILL_ITEM_HOVER, SURFACE_2.lighter(0.02)), // Field hover is subtle
+                    (semantic::FILL_ITEM_PRESSED, SURFACE_2.lighter(0.05)),
                 ]),
             ),
             (
                 SurfaceLevel::Floating,
                 HashMap::from([
-                    (semantic::FILL_SOLID_DEFAULT, palette::GRAY_3),
-                    (semantic::FILL_FIELD_DEFAULT, palette::GRAY_3),
-                    (semantic::FILL_ITEM_HOVER, palette::GRAY_2.lighter(0.02)), // Field hover is subtle
-                    (semantic::FILL_ITEM_PRESSED, palette::GRAY_2.lighter(0.05)),
+                    (semantic::FILL_SOLID_DEFAULT, SOLID),
+                    (semantic::FILL_FIELD_DEFAULT, SOLID),
+                    (semantic::FILL_ITEM_HOVER, SURFACE_2.lighter(0.02)), // Field hover is subtle
+                    (semantic::FILL_ITEM_PRESSED, SURFACE_2.lighter(0.05)),
                 ]),
             ),
         ]),

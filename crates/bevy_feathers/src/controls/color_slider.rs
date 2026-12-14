@@ -29,7 +29,6 @@ use crate::{
     alpha_pattern::{AlphaPattern, AlphaPatternMaterial},
     controls::{FeathersDisclosureToggle, FeathersSlider, FeathersTextInput, ToggleSwitchSlide},
     focus::FocusIndicator,
-    palette,
     rounded_corners::RoundedCorners,
 };
 
@@ -308,11 +307,11 @@ impl FeathersColorSlider {
                     }
                     SliderThumb
                     ColorSliderThumb
-                    BorderColor::all(palette::WHITE)
+                    BorderColor::all(Color::WHITE)
                     Outline {
                         width: px(1),
                         offset: px(0),
-                        color: palette::BLACK
+                        color: Color::BLACK
                     }
                     UiTransform::from_translation(Val2::percent(-50., -50.))
                 ]

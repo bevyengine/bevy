@@ -59,17 +59,16 @@ pub fn basic_example_theme(text_color: Color) -> ThemeProps {
     color.insert(bevy::feathers::tokens::SLIDER_BG_HOVER, Color::BLACK);
     color.insert(bevy::feathers::tokens::SLIDER_BG_PRESSED, Color::BLACK);
 
-    color.insert(
-        bevy::feathers::tokens::TEXT_INPUT_CURSOR,
-        bevy::feathers::palette::ACCENT.lighter(0.2),
-    );
-    color.insert(
-        bevy::feathers::tokens::TEXT_INPUT_SELECTION,
-        bevy::feathers::palette::ACCENT,
-    );
+    let gray_0: Color = palettes::tailwind::SLATE_900.into();
+    let gray_1: Color = palettes::tailwind::SLATE_800.into();
+    let gray_2: Color = palettes::tailwind::SLATE_700.into();
+    let accent: Color = palettes::tailwind::BLUE_600.into();
+
+    color.insert(bevy::feathers::tokens::TEXT_INPUT_CURSOR, accent.lighter(0.2));
+    color.insert(bevy::feathers::tokens::TEXT_INPUT_SELECTION, accent);
     color.insert(
         bevy::feathers::tokens::TEXT_INPUT_SELECTION_UNFOCUSED,
-        bevy::feathers::palette::TRANSPARENT,
+        Color::NONE,
     );
 
     // Checkbox tokens
@@ -77,116 +76,53 @@ pub fn basic_example_theme(text_color: Color) -> ThemeProps {
     color.insert(bevy::feathers::tokens::CHECKBOX_BG, Color::BLACK);
     color.insert(bevy::feathers::tokens::CHECKBOX_MARK, Color::WHITE);
     color.insert(bevy::feathers::tokens::CHECKBOX_BORDER, Color::BLACK);
-    color.insert(
-        bevy::feathers::tokens::CHECKBOX_BORDER_HOVER,
-        bevy::feathers::palette::GRAY_2,
-    );
+    color.insert(bevy::feathers::tokens::CHECKBOX_BORDER_HOVER, gray_2);
     color.insert(
         bevy::feathers::tokens::CHECKBOX_BORDER_CHECKED_HOVER,
-        bevy::feathers::palette::GRAY_0,
+        gray_0,
     );
-    color.insert(
-        bevy::feathers::tokens::CHECKBOX_BORDER_PRESSED,
-        bevy::feathers::palette::GRAY_1,
-    );
+    color.insert(bevy::feathers::tokens::CHECKBOX_BORDER_PRESSED, gray_1);
     color.insert(
         bevy::feathers::tokens::CHECKBOX_BORDER_CHECKED_PRESSED,
-        bevy::feathers::palette::GRAY_1,
+        gray_1,
     );
     color.insert(
         bevy::feathers::tokens::CHECKBOX_BORDER_CHECKED,
         Color::BLACK,
     );
-    color.insert(
-        bevy::feathers::tokens::CHECKBOX_BG_HOVER,
-        bevy::feathers::palette::GRAY_0,
-    );
+    color.insert(bevy::feathers::tokens::CHECKBOX_BG_HOVER, gray_0);
     color.insert(bevy::feathers::tokens::CHECKBOX_BG_CHECKED, Color::BLACK);
     color.insert(
         bevy::feathers::tokens::CHECKBOX_BG_CHECKED_HOVER,
         Color::BLACK,
     );
-    color.insert(
-        bevy::feathers::tokens::CHECKBOX_BG_CHECKED_PRESSED,
-        bevy::feathers::palette::GRAY_1,
-    );
+    color.insert(bevy::feathers::tokens::CHECKBOX_BG_CHECKED_PRESSED, gray_1);
     color.insert(bevy::feathers::tokens::CHECKBOX_BG_PRESSED, Color::BLACK);
     // Feathers Button / Select
-    color.insert(
-        bevy::feathers::tokens::BUTTON_BG,
-        bevy::feathers::palette::TRANSPARENT,
-    );
-    color.insert(
-        bevy::feathers::tokens::BUTTON_BG_HOVER,
-        bevy::feathers::palette::TRANSPARENT,
-    );
-    color.insert(
-        bevy::feathers::tokens::BUTTON_BG_PRESSED,
-        bevy::feathers::palette::TRANSPARENT,
-    );
-    color.insert(
-        bevy::feathers::tokens::MENU_BG,
-        bevy::feathers::palette::GRAY_0,
-    );
-    color.insert(
-        bevy::feathers::tokens::MENU_BORDER,
-        bevy::feathers::palette::GRAY_0,
-    );
-    color.insert(
-        bevy::feathers::tokens::MENUITEM_BG_HOVER,
-        bevy::feathers::palette::TRANSPARENT,
-    );
-    color.insert(
-        bevy::feathers::tokens::MENUITEM_BG_PRESSED,
-        bevy::feathers::palette::TRANSPARENT,
-    );
-    color.insert(
-        bevy::feathers::tokens::MENUITEM_BG_FOCUSED,
-        bevy::feathers::palette::TRANSPARENT,
-    );
-    color.insert(
-        bevy::feathers::tokens::LISTROW_BG,
-        bevy::feathers::palette::TRANSPARENT,
-    );
-    color.insert(
-        bevy::feathers::tokens::LISTROW_BG_HOVER,
-        bevy::feathers::palette::BLACK,
-    );
-    color.insert(
-        bevy::feathers::tokens::LISTROW_BG_SELECTED,
-        bevy::feathers::palette::BLACK,
-    );
-    color.insert(
-        bevy::feathers::tokens::TREE_ROW_BG_SELECTED,
-        bevy::feathers::palette::BLACK,
-    );
+    color.insert(bevy::feathers::tokens::BUTTON_BG, Color::NONE);
+    color.insert(bevy::feathers::tokens::BUTTON_BG_HOVER, Color::NONE);
+    color.insert(bevy::feathers::tokens::BUTTON_BG_PRESSED, Color::NONE);
+    color.insert(bevy::feathers::tokens::MENU_BG, gray_0);
+    color.insert(bevy::feathers::tokens::MENU_BORDER, gray_0);
+    color.insert(bevy::feathers::tokens::MENUITEM_BG_HOVER, Color::NONE);
+    color.insert(bevy::feathers::tokens::MENUITEM_BG_PRESSED, Color::NONE);
+    color.insert(bevy::feathers::tokens::MENUITEM_BG_FOCUSED, Color::NONE);
+    color.insert(bevy::feathers::tokens::LISTROW_BG, Color::NONE);
+    color.insert(bevy::feathers::tokens::LISTROW_BG_HOVER, Color::BLACK);
+    color.insert(bevy::feathers::tokens::LISTROW_BG_SELECTED, Color::BLACK);
+    color.insert(bevy::feathers::tokens::TREE_ROW_BG_SELECTED, Color::BLACK);
     color.insert(bevy::feathers::tokens::BUTTON_TEXT, text_color);
     color.insert(bevy::feathers::tokens::LISTROW_TEXT, text_color);
 
     // Slider tokens
-    color.insert(
-        bevy::feathers::tokens::SLIDER_BG,
-        bevy::feathers::palette::BLACK,
-    );
-    color.insert(
-        bevy::feathers::tokens::SLIDER_BG_HOVER,
-        bevy::feathers::palette::GRAY_0,
-    );
-    color.insert(
-        bevy::feathers::tokens::SLIDER_BG_PRESSED,
-        bevy::feathers::palette::GRAY_1,
-    );
-    color.insert(
-        bevy::feathers::tokens::SLIDER_BAR,
-        bevy::feathers::palette::ACCENT,
-    );
-    color.insert(
-        bevy::feathers::tokens::SLIDER_BAR_HOVER,
-        bevy::feathers::palette::ACCENT.lighter(0.05),
-    );
+    color.insert(bevy::feathers::tokens::SLIDER_BG, Color::BLACK);
+    color.insert(bevy::feathers::tokens::SLIDER_BG_HOVER, gray_0);
+    color.insert(bevy::feathers::tokens::SLIDER_BG_PRESSED, gray_1);
+    color.insert(bevy::feathers::tokens::SLIDER_BAR, accent);
+    color.insert(bevy::feathers::tokens::SLIDER_BAR_HOVER, accent.lighter(0.05));
     color.insert(
         bevy::feathers::tokens::SLIDER_BAR_PRESSED,
-        bevy::feathers::palette::ACCENT.lighter(0.1),
+        accent.lighter(0.1),
     );
     color.insert(bevy::feathers::tokens::SLIDER_TEXT, text_color);
 

@@ -24,7 +24,6 @@ use bevy_window::SystemCursorIcon;
 use crate::{
     controls::{ColorSwatchValue, FeathersColorSwatch},
     focus::FocusIndicator,
-    palette,
     theme::ThemeBorderColor,
     tokens, FeathersSystems,
 };
@@ -400,7 +399,7 @@ fn update_cell_ring(
 ) {
     for (children, checked) in q_cells.iter() {
         let (border, outline) = if checked {
-            (palette::BLACK, palette::WHITE)
+            (Color::BLACK, Color::WHITE)
         } else {
             (Color::NONE, Color::NONE)
         };

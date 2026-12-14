@@ -2,7 +2,7 @@ use core::f32::consts::TAU;
 
 use bevy_app::{Plugin, PostUpdate};
 use bevy_asset::{Asset, Assets};
-use bevy_color::{Hsla, Hsva, Hwba};
+use bevy_color::{Color, Hsla, Hsva, Hwba};
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut, Ref},
     component::Component,
@@ -34,7 +34,7 @@ use bevy_ui::{
 use bevy_ui_render::{prelude::UiMaterial, ui_material::MaterialNode, UiMaterialPlugin};
 use bevy_ui_widgets::ValueChange;
 
-use crate::{palette, theme::ThemeBackgroundColor, tokens, FeathersSystems};
+use crate::{theme::ThemeBackgroundColor, tokens, FeathersSystems};
 
 // Constants must be the same as in `color_wheel.wesl`
 const RING_WIDTH: f32 = 12.0;
@@ -201,11 +201,11 @@ impl FeathersColorWheel {
                         border_radius: BorderRadius::MAX,
                     }
                     ColorWheelTriangleThumb
-                    BorderColor::all(palette::WHITE)
+                    BorderColor::all(Color::WHITE)
                     Outline {
                         width: px(1),
                         offset: px(0),
-                        color: palette::BLACK
+                        color: Color::BLACK
                     }
                     Pickable::IGNORE
                     --
@@ -219,11 +219,11 @@ impl FeathersColorWheel {
                         border_radius: BorderRadius::MAX,
                     }
                     ColorWheelRingThumb
-                    BorderColor::all(palette::WHITE)
+                    BorderColor::all(Color::WHITE)
                     Outline {
                         width: px(1),
                         offset: px(0),
-                        color: palette::BLACK
+                        color: Color::BLACK
                     }
                     Pickable::IGNORE
                 ]

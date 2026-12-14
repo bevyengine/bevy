@@ -1,7 +1,7 @@
 //! This example shows off the various Bevy Feathers widgets.
 
 use bevy::{
-    color::{palettes, Luminance},
+    color::palettes,
     ecs::template::OptionTemplate,
     feathers::{
         constants::{fonts, icons},
@@ -10,9 +10,9 @@ use bevy::{
         dark_theme::create_dark_theme,
         display::{caption, icon, label, label_dim, label_small},
         font_styles::InheritableFont,
-        palette,
+        light_theme::create_light_theme,
         rounded_corners::RoundedCorners,
-        theme::{ThemeBackgroundColor, ThemeBorderColor, ThemeProps, UiTheme},
+        theme::{ThemeBackgroundColor, ThemeBorderColor, UiTheme},
         tokens, FeathersPlugins,
     },
     input_focus::{tab_navigation::TabGroup, AutoFocus, InputFocus},
@@ -915,7 +915,7 @@ fn demo_column_2() -> impl Scene {
                                         Node {
                                             flex_grow: 1.0,
                                         }
-                                        BorderColor::all(palette::X_AXIS)
+                                        ThemeBorderColor(tokens::TEXT_INPUT_X_AXIS)
                                         on(|value_change: On<ValueChange<f32>>, mut states: ResMut<DemoWidgetStates>| {
                                             states.vec3_prop.x = value_change.value;
                                         })
@@ -967,7 +967,7 @@ fn demo_column_2() -> impl Scene {
                                         Node {
                                             flex_grow: 1.0,
                                         }
-                                        BorderColor::all(palette::X_AXIS)
+                                        ThemeBorderColor(tokens::TEXT_INPUT_X_AXIS)
                                         --
                                         @FeathersNumberInput {
                                             @sigil_color: tokens::TEXT_INPUT_Y_AXIS,
@@ -1618,19 +1618,4 @@ fn toggle_demo_dialog(
             commands.entity(dialog).despawn();
         }
     }
-}
-
-fn create_light_theme() -> ThemeProps {
-    let mut theme = create_dark_theme();
-    for v in theme.semantic_base.values_mut() {
-        let lum = 1. - v.luminance();
-        *v = v.with_luminance(lum);
-    }
-    for map in theme.semantic_overrides.values_mut() {
-        for v in map.values_mut() {
-            let lum = 1. - v.luminance();
-            *v = v.with_luminance(lum);
-        }
-    }
-    theme
 }

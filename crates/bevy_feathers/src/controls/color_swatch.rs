@@ -15,7 +15,6 @@ use bevy_ui_render::ui_material::MaterialNode;
 use crate::{
     alpha_pattern::{AlphaPattern, AlphaPatternMaterial},
     constants::size,
-    palette,
     rounded_corners::RoundedCorners,
 };
 
@@ -75,7 +74,7 @@ impl FeathersColorSwatch {
                     border_radius: {RoundedCorners::Right.to_border_radius(props.border_radius)}, // TODO: intersect with prop
                 }
                 ColorSwatchFg
-                BackgroundColor({palette::ACCENT})
+                BackgroundColor(Color::NONE)
                 ZIndex(1)
             }
         });
@@ -100,7 +99,7 @@ impl FeathersColorSwatch {
                     border_radius: {props.corners.to_border_radius(props.border_radius)},
                 }
                 ColorSwatchFg
-                BackgroundColor({palette::ACCENT.with_alpha(0.5)})
+                BackgroundColor(Color::NONE)
                 --
                 @{non_alpha_fg}
             ]

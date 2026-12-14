@@ -30,7 +30,8 @@ use bevy_ui::{
 use bevy_ui_render::{prelude::UiMaterial, ui_material::MaterialNode, UiMaterialPlugin};
 use bevy_ui_widgets::ValueChange;
 
-use crate::{palette, theme::ThemeBackgroundColor, tokens, FeathersSystems};
+use bevy_color::Color;
+use crate::{theme::ThemeBackgroundColor, tokens, FeathersSystems};
 
 const COLOR_PLANE_THUMB_SIZE: f32 = 10.0;
 
@@ -173,11 +174,11 @@ impl FeathersColorPlane {
                         border_radius: BorderRadius::MAX,
                     }
                     ColorPlaneThumb
-                    BorderColor::all(palette::WHITE)
+                    BorderColor::all(Color::WHITE)
                     Outline {
                         width: px(1),
                         offset: px(0),
-                        color: palette::BLACK
+                        color: Color::BLACK
                     }
                     Pickable::IGNORE
                     UiTransform::from_translation(Val2::percent(-50., -50.),)

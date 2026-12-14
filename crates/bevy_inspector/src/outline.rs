@@ -10,7 +10,8 @@ use bevy_ecs::{
     schedule::IntoScheduleConfigs,
     system::{In, IntoSystem, Query, Res, ResMut},
 };
-use bevy_feathers::palette;
+use bevy_color::Color;
+use bevy_feathers::{theme::UiTheme, tokens};
 use bevy_gizmos::{
     config::{GizmoConfig, GizmoConfigGroup, GizmoConfigStore},
     gizmos::Gizmos,
@@ -158,9 +159,16 @@ fn set_outline_layers(
     Some(outline)
 }
 
-fn draw_outline(In(outline): In<Option<Outline>>, mut gizmos: Gizmos<InspectorOutline>) {
+fn draw_outline(
+    In(outline): In<Option<Outline>>,
+    mut gizmos: Gizmos<InspectorOutline>,
+    theme: Option<Res<UiTheme>>,
+) {
     if let Some(outline) = outline {
-        gizmos.aabb_3d(outline.aabb, outline.transform, palette::ACCENT);
+        let color = theme
+            .map(|theme| theme.color(&tokens::BUTTON_PRIMARY_BG))
+            .unwrap_or(Color::WHITE);
+        gizmos.aabb_3d(outline.aabb, outline.transform, color);
     }
 }
 
