@@ -97,7 +97,7 @@ fn swatch(
             stops: vec![Color::WHITE.into(), accent.into(), rim.into()],
             ..default()
         })
-        @{interactive.then(|| bsn! { Interactive })}
+        @{interactive.then_some(bsn! { Interactive })}
     }
 }
 
@@ -119,10 +119,10 @@ fn follow_pointer(
         let position = cursor
             .filter(|&point| node.contains_point(*transform, point))
             .and_then(|point| node.normalize_point(*transform, point));
-        if reset || position.is_some() {
-            if let Gradient::Radial(gradient) = &mut background.0[0] {
-                update_focus(gradient, position, reset);
-            }
+        if (reset || position.is_some())
+            && let Some(Gradient::Radial(gradient)) = background.0.first_mut()
+        {
+            update_focus(gradient, position, reset);
         }
     }
 }

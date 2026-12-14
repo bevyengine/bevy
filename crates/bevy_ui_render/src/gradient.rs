@@ -18,9 +18,8 @@ use bevy_ecs::{
 };
 use bevy_math::{
     ops::{cos, sin},
-    FloatOrd, Rect, Vec2,
+    Affine2, FloatOrd, Vec2, Vec2Swizzles,
 };
-use bevy_math::{Affine2, Vec2Swizzles};
 use bevy_mesh::VertexBufferLayout;
 use bevy_render::{
     render_phase::*,
@@ -717,7 +716,6 @@ pub fn prepare_gradient(
         // Buffer indexes
         let mut vertices_index = 0;
         let mut indices_index = 0;
-
         let mut sorted_stops = vec![];
 
         for ui_phase in phases.values_mut() {
@@ -834,11 +832,10 @@ pub fn prepare_gradient(
                     };
 
                     let rect_size = uinode.size;
-
-                    // Specify the corners of the node
-                    let corner_points = QUAD_VERTEX_POSITIONS.map(|pos| pos * rect_size);
-                    let positions =
-                        corner_points.map(|pos| geometry.transform.transform_point2(pos));
+                    let corners = QUAD_VERTEX_POSITIONS.map(|pos| {
+                        let point = pos * rect_size;
+                        (geometry.transform.transform_point2(point), point)
+                    });
 
                     let mut flags = if let NodeType::Border(borders) = gradient.node_type {
                         borders
@@ -850,7 +847,7 @@ pub fn prepare_gradient(
                         ResolvedGradient::Linear { angle } => {
                             let corner_index = (angle - FRAC_PI_2).rem_euclid(TAU) / FRAC_PI_2;
                             (
-                                corner_points[corner_index as usize].into(),
+                                corners[corner_index as usize].1.into(),
                                 // CSS angles increase in a clockwise direction
                                 [sin(angle), -cos(angle)],
                                 [0.; 2],
@@ -877,16 +874,7 @@ pub fn prepare_gradient(
 
                     flags |= g_flags;
 
-                    let vertices = clip_polygon(
-                        geometry.clip.as_ref(),
-                        &[
-                            (positions[0], corner_points[0]),
-                            (positions[1], corner_points[1]),
-                            (positions[2], corner_points[2]),
-                            (positions[3], corner_points[3]),
-                        ],
-                        |a, b, t| a.lerp(b, t),
-                    );
+                    let vertices = clip_polygon(geometry.clip.as_ref(), &corners, Vec2::lerp);
                     if vertices.is_empty() {
                         continue;
                     }
@@ -1177,24 +1165,22 @@ mod radial_gradient_tests {
     fn containment_and_recovery() {
         let d = Vec2::new(24., -18.);
         for radii in [Vec2::splat(30.), Vec2::new(40., 22.5)] {
-            for _ in 0..2 {
-                for scale in [2., 1., 0.5, 0., 2.] {
-                    let p = radial_payload(Vec2::ZERO, radii * scale, d, Affine2::IDENTITY);
-                    if scale == 0. {
-                        assert_eq!(p.start, Vec2::ZERO);
-                        continue;
-                    }
-                    assert!(p.focus.length() < 1. && p.focal_coefficient > 0.);
-                    if scale > 1. {
-                        assert_eq!(p.start, d);
-                    } else {
-                        assert!(
-                            p.start
-                                .abs_diff_eq(d.normalize() * (30. * scale - 0.5), 1e-4),
-                            "{:?}",
-                            p.start
-                        );
-                    }
+            for scale in [2., 1., 0.5, 0.] {
+                let p = radial_payload(Vec2::ZERO, radii * scale, d, Affine2::IDENTITY);
+                if scale == 0. {
+                    assert_eq!(p.start, Vec2::ZERO);
+                    continue;
+                }
+                assert!(p.focus.length() < 1. && p.focal_coefficient > 0.);
+                if scale > 1. {
+                    assert_eq!(p.start, d);
+                } else {
+                    assert!(
+                        p.start
+                            .abs_diff_eq(d.normalize() * (30. * scale - 0.5), 1e-4),
+                        "{:?}",
+                        p.start
+                    );
                 }
             }
         }

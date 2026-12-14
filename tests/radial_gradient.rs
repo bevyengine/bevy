@@ -275,6 +275,52 @@ fn displaced_radial_distances() {
 
 #[test]
 #[ignore = "requires GPU"]
+fn focus_recovers_after_two_resize_cycles() {
+    let mut scene = Fixture::new(128);
+    let node = scene.app.world_mut().spawn(Node::default()).id();
+    scene.warm_up();
+
+    for shape in [
+        RadialGradientShape::Circle(percent(50)),
+        RadialGradientShape::Ellipse(percent(50), percent(25)),
+    ] {
+        scene
+            .app
+            .world_mut()
+            .entity_mut(node)
+            .insert(BackgroundGradient::from(RadialGradient {
+                shape,
+                focal_offset: UiPosition::CENTER.at_px(30., 0.),
+                stops: vec![Color::WHITE.into(), Color::BLACK.into()],
+                color_space: InterpolationColorSpace::LinearRgba,
+                ..default()
+            }));
+
+        // Odd heights align the horizontal axis with pixel centers.
+        // At contact and beyond, the focus is half a pixel inside the right rim.
+        let full = (121, 121, 90);
+        let contact = (60, 61, 59);
+        let outside = (30, 31, 29);
+        for (width, height, peak) in [full, contact, outside, full, contact, outside, full] {
+            let mut layout = scene.app.world_mut().get_mut::<Node>(node).unwrap();
+            layout.width = px(width);
+            layout.height = px(height);
+
+            let shot = scene.capture();
+            assert_eq!(
+                shot(peak, height / 2),
+                [255; 4],
+                "{shape:?} at width {width}"
+            );
+            assert!(shot(width / 2, height / 2)[0] < 255);
+            assert_eq!(shot(width, height / 2)[3], 0);
+            assert!((0..height).all(|y| (0..width).all(|x| shot(x, y)[3] == 255)));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires GPU"]
 fn exact_stop_opacity() {
     let mut scene = Fixture::new(256);
     // The midpoint between the focus and the right rim falls on pixel 105.

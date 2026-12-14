@@ -358,7 +358,7 @@ impl LinearGradient {
 /// A radial gradient
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/gradient/radial-gradient>
-#[derive(Clone, PartialEq, Debug, Reflect)]
+#[derive(Default, Clone, PartialEq, Debug, Reflect)]
 #[reflect(PartialEq)]
 #[cfg_attr(
     feature = "serialize",
@@ -388,29 +388,16 @@ impl RadialGradient {
     /// Create a new radial gradient
     pub fn new(position: UiPosition, shape: RadialGradientShape, stops: Vec<ColorStop>) -> Self {
         Self {
-            color_space: default(),
             position,
-            focal_offset: default(),
             shape,
             stops,
+            ..default()
         }
     }
 
     pub const fn in_color_space(mut self, color_space: InterpolationColorSpace) -> Self {
         self.color_space = color_space;
         self
-    }
-}
-
-impl Default for RadialGradient {
-    fn default() -> Self {
-        Self {
-            position: UiPosition::CENTER,
-            focal_offset: default(),
-            shape: RadialGradientShape::ClosestCorner,
-            stops: Vec::new(),
-            color_space: default(),
-        }
     }
 }
 
@@ -750,7 +737,10 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(g.focal_offset, UiPosition::CENTER);
-        assert_eq!(RadialGradient::default().focal_offset, UiPosition::CENTER);
+        let centered = RadialGradient::default();
+        assert_eq!(centered.position, UiPosition::CENTER);
+        assert_eq!(centered.focal_offset, UiPosition::CENTER);
+        assert_eq!(centered.shape, RadialGradientShape::ClosestCorner);
         let offset = UiPosition::CENTER.at_px(-20., -10.);
         g.focal_offset = offset;
         let g = g.in_color_space(InterpolationColorSpace::LinearRgba);
