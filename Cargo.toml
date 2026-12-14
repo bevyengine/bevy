@@ -4740,14 +4740,26 @@ category = "Gizmos"
 wasm = true
 
 [[example]]
-name = "viewport_pane_gizmos"
-path = "examples/gizmos/viewport_pane_gizmos.rs"
+name = "pane_viewport_transform_gizmos"
+path = "examples/gizmos/pane_viewport_transform_gizmos.rs"
 doc-scrape-examples = true
 required-features = ["free_camera", "bevy_feathers"]
 
-[package.metadata.example.viewport_pane_gizmos]
-name = "Viewport Pane Gizmos"
-description = "Editor pane with Scene View select and viewport orientation gizmos"
+[package.metadata.example.pane_viewport_transform_gizmos]
+name = "Pane Viewport Transform Gizmos"
+description = "Editor pane with multi-viewport layout, transform gizmos, and orientation widgets"
+category = "Gizmos"
+wasm = true
+
+[[example]]
+name = "pane_transform_gizmos"
+path = "examples/gizmos/pane_transform_gizmos.rs"
+doc-scrape-examples = true
+required-features = ["free_camera", "bevy_feathers"]
+
+[package.metadata.example.pane_transform_gizmos]
+name = "Pane Transform Gizmos"
+description = "Editor pane with multi-viewport layout and transform gizmos (no orientation widget)"
 category = "Gizmos"
 wasm = true
 
