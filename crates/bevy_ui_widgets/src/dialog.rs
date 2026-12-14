@@ -16,14 +16,15 @@ use bevy_ecs::{
 };
 use bevy_input_focus::tab_navigation::TabGroup;
 use bevy_log::warn;
-use bevy_math::Vec2;
+use bevy_math::{IVec2, Vec2};
 use bevy_picking::{
     events::{PointerDrag, PointerDragEnd, PointerDragStart, PointerPress},
     pointer::PointerButton,
 };
 use bevy_reflect::Reflect;
 use bevy_ui::{
-    px, ComputedNode, GlobalZIndex, Node, PositionType, UiScale, UiTransform, Val, Val2, ZIndex,
+    px, ComputedNode, GlobalZIndex, Node, NodeEdge, PositionType, UiScale, UiTransform, Val, Val2,
+    ZIndex,
 };
 use bevy_window::{PrimaryWindow, Window};
 
@@ -31,6 +32,9 @@ use crate::ModalDialog;
 
 /// A dialog box. When [`ModalDialog`] is also present it traps focus and is backed by a
 /// [`crate::ModalDialogBarrier`]; when absent it is a movable, non-blocking floating window.
+///
+/// Add a [`DialogDragHandle`] to a descendant such as a title bar to move the dialog by dragging,
+/// and [`DialogResize`] to the dialog to resize it from its edges and corners.
 #[derive(Component, Debug, Reflect, Clone, Default)]
 #[require(AccessibilityNode(accesskit::Node::new(Role::Dialog)))]
 #[require(TabGroup { order: 0, modal: false })]
@@ -244,64 +248,16 @@ impl Default for DialogResize {
     }
 }
 
-/// An edge or corner of a [`Dialog`].
-#[derive(Debug, Reflect, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DialogEdge {
-    /// The top edge.
-    Top,
-    /// The bottom edge.
-    Bottom,
-    /// The left edge.
-    Left,
-    /// The right edge.
-    Right,
-    /// The top left corner.
-    TopLeft,
-    /// The top right corner.
-    TopRight,
-    /// The bottom left corner.
-    BottomLeft,
-    /// The bottom right corner.
-    BottomRight,
-}
-
-impl DialogEdge {
-    const ALL: [DialogEdge; 8] = [
-        DialogEdge::Top,
-        DialogEdge::Bottom,
-        DialogEdge::Left,
-        DialogEdge::Right,
-        DialogEdge::TopLeft,
-        DialogEdge::TopRight,
-        DialogEdge::BottomLeft,
-        DialogEdge::BottomRight,
-    ];
-
-    fn sides(self) -> (i8, i8) {
-        match self {
-            DialogEdge::Top => (0, -1),
-            DialogEdge::Bottom => (0, 1),
-            DialogEdge::Left => (-1, 0),
-            DialogEdge::Right => (1, 0),
-            DialogEdge::TopLeft => (-1, -1),
-            DialogEdge::TopRight => (1, -1),
-            DialogEdge::BottomLeft => (-1, 1),
-            DialogEdge::BottomRight => (1, 1),
-        }
-    }
-
-    fn nodes(self) -> Vec<Node> {
-        let (x, y) = self.sides();
-        match (x, y) {
-            (0, _) | (_, 0) => {
-                alloc::vec![strip(x, y, RESIZE_CORNER_SIZE - RESIZE_HANDLE_THICKNESS)]
-            }
-            _ => alloc::vec![corner_arm(x, y, true), corner_arm(x, y, false)],
-        }
+fn handle_nodes(edge: NodeEdge) -> Vec<Node> {
+    let IVec2 { x, y } = edge.direction();
+    if edge.is_corner() {
+        alloc::vec![corner_arm(x, y, true), corner_arm(x, y, false)]
+    } else {
+        alloc::vec![strip(x, y, RESIZE_CORNER_SIZE - RESIZE_HANDLE_THICKNESS)]
     }
 }
 
-fn set_side(node: &mut Node, side: i8, horizontal: bool, offset: Val) {
+fn set_side(node: &mut Node, side: i32, horizontal: bool, offset: Val) {
     match (side, horizontal) {
         (-1, true) => node.left = offset,
         (1, true) => node.right = offset,
@@ -311,7 +267,7 @@ fn set_side(node: &mut Node, side: i8, horizontal: bool, offset: Val) {
     }
 }
 
-fn strip(x: i8, y: i8, inset: f32) -> Node {
+fn strip(x: i32, y: i32, inset: f32) -> Node {
     let mut node = Node {
         position_type: PositionType::Absolute,
         ..Default::default()
@@ -331,7 +287,7 @@ fn strip(x: i8, y: i8, inset: f32) -> Node {
     node
 }
 
-fn corner_arm(x: i8, y: i8, horizontal: bool) -> Node {
+fn corner_arm(x: i32, y: i32, horizontal: bool) -> Node {
     let mut node = Node {
         position_type: PositionType::Absolute,
         ..Default::default()
@@ -357,7 +313,7 @@ const RESIZE_HANDLE_Z: i32 = 10;
 #[derive(Component, Debug, Reflect, Clone, Copy, PartialEq, Eq)]
 #[require(DialogResizeState)]
 #[reflect(Component)]
-pub struct DialogResizeHandle(pub DialogEdge);
+pub struct DialogResizeHandle(pub NodeEdge);
 
 /// The owning dialog's size and translation when a resize begins.
 #[derive(Component, Debug, Reflect, Clone, Default)]
@@ -378,8 +334,8 @@ fn spawn_resize_handles(
     if !q_dialog.contains(dialog) {
         return;
     }
-    for edge in DialogEdge::ALL {
-        for node in edge.nodes() {
+    for edge in NodeEdge::ALL {
+        for node in handle_nodes(edge) {
             commands.spawn((
                 DialogResizeHandle(edge),
                 node,
@@ -459,7 +415,7 @@ fn dialog_resize(
         drag.distance / ui_scale.0,
         primary_window.size() / ui_scale.0,
     );
-    let (sx, sy) = edge.sides();
+    let IVec2 { x: sx, y: sy } = edge.direction();
     let (min_x, max_x) = length_bounds(resize.min_size.x, node.min_width, node.max_width);
     let (min_y, max_y) = length_bounds(resize.min_size.y, node.min_height, node.max_height);
     let (width, shift_x) = resized(sx, state.start_size.x, delta.x, min_x, max_x);
@@ -492,7 +448,7 @@ fn length_bounds(min_size: f32, min: Val, max: Val) -> (f32, f32) {
     (lower, upper)
 }
 
-fn resized(side: i8, start: f32, delta: f32, min: f32, max: f32) -> (f32, f32) {
+fn resized(side: i32, start: f32, delta: f32, min: f32, max: f32) -> (f32, f32) {
     match side {
         1 => ((start + delta).clamp(min, max), 0.),
         -1 => {
@@ -722,7 +678,7 @@ mod tests {
         f.app.update();
     }
 
-    fn handles(f: &mut Fixture, owner: Entity) -> Vec<(Entity, DialogEdge)> {
+    fn handles(f: &mut Fixture, owner: Entity) -> Vec<(Entity, NodeEdge)> {
         let world = f.app.world_mut();
         world
             .query::<(Entity, &DialogResizeHandle, &ChildOf)>()
@@ -732,7 +688,7 @@ mod tests {
             .collect()
     }
 
-    fn handle(f: &mut Fixture, edge: DialogEdge) -> Entity {
+    fn handle(f: &mut Fixture, edge: NodeEdge) -> Entity {
         let dialog = f.dialog;
         handles(f, dialog)
             .into_iter()
@@ -753,11 +709,10 @@ mod tests {
         rect_of(f, f.dialog)
     }
 
-    fn resize(f: &mut Fixture, edge: DialogEdge, distance: Vec2) -> Rect {
+    fn resize(f: &mut Fixture, edge: NodeEdge, distance: Vec2) -> Rect {
         let handle = handle(f, edge);
         let before = rect(f);
-        let (x, y) = edge.sides();
-        let start = before.center() + before.half_size() * Vec2::new(x.into(), y.into());
+        let start = before.center() + before.half_size() * edge.direction().as_vec2();
         let scale = f.scale;
         drag_steps(f, handle, start * scale, &[distance * scale]);
         rect(f)
@@ -786,13 +741,13 @@ mod tests {
     fn a_resizable_dialog_has_handles_for_each_edge_and_corner() {
         let mut f = fixture();
         let dialog = f.dialog;
-        let mut edges: Vec<DialogEdge> = handles(&mut f, dialog)
+        let mut edges: Vec<NodeEdge> = handles(&mut f, dialog)
             .into_iter()
             .map(|(_, edge)| edge)
             .collect();
-        edges.sort_by_key(|edge| DialogEdge::ALL.iter().position(|e| e == edge));
+        edges.sort_by_key(|edge| NodeEdge::ALL.iter().position(|e| e == edge));
         edges.dedup();
-        assert_eq!(edges, DialogEdge::ALL);
+        assert_eq!(edges, NodeEdge::ALL);
         assert_rect(rect(&f), START, DIALOG);
     }
 
@@ -800,37 +755,37 @@ mod tests {
     fn each_edge_moves_only_its_own_side() {
         let cases = [
             (
-                DialogEdge::Right,
+                NodeEdge::Right,
                 Vec2::new(30., 5.),
                 START,
                 DIALOG + Vec2::new(30., 0.),
             ),
             (
-                DialogEdge::Bottom,
+                NodeEdge::Bottom,
                 Vec2::new(5., 15.),
                 START,
                 DIALOG + Vec2::new(0., 15.),
             ),
             (
-                DialogEdge::Left,
+                NodeEdge::Left,
                 Vec2::new(-20., 5.),
                 START - Vec2::new(20., 0.),
                 DIALOG + Vec2::new(20., 0.),
             ),
             (
-                DialogEdge::Top,
+                NodeEdge::Top,
                 Vec2::new(5., -10.),
                 START - Vec2::new(0., 10.),
                 DIALOG + Vec2::new(0., 10.),
             ),
             (
-                DialogEdge::BottomRight,
+                NodeEdge::BottomRight,
                 Vec2::new(10., 12.),
                 START,
                 DIALOG + Vec2::new(10., 12.),
             ),
             (
-                DialogEdge::TopLeft,
+                NodeEdge::TopLeft,
                 Vec2::new(-8., -6.),
                 START - Vec2::new(8., 6.),
                 DIALOG + Vec2::new(8., 6.),
@@ -845,7 +800,7 @@ mod tests {
     #[test]
     fn resizing_follows_every_step_of_a_drag() {
         let mut f = fixture();
-        let handle = handle(&mut f, DialogEdge::Left);
+        let handle = handle(&mut f, NodeEdge::Left);
         let from = Vec2::new(START.x, START.y + 40.);
         let steps = [Vec2::new(-5., 0.), Vec2::new(-12., 0.), Vec2::new(-30., 0.)];
         let hit = HitData::new(f.window, 0.0, None, None);
@@ -876,14 +831,14 @@ mod tests {
     #[test]
     fn left_and_top_resizes_stop_at_the_minimum_with_the_far_edge_fixed() {
         let mut f = fixture();
-        let resized = resize(&mut f, DialogEdge::Left, Vec2::new(200., 0.));
+        let resized = resize(&mut f, NodeEdge::Left, Vec2::new(200., 0.));
         assert_rect(
             resized,
             Vec2::new(START.x + DIALOG.x - MIN.x, START.y),
             Vec2::new(MIN.x, DIALOG.y),
         );
         let mut f = fixture();
-        let resized = resize(&mut f, DialogEdge::Top, Vec2::new(0., 150.));
+        let resized = resize(&mut f, NodeEdge::Top, Vec2::new(0., 150.));
         assert_rect(
             resized,
             Vec2::new(START.x, START.y + DIALOG.y - MIN.y),
@@ -900,21 +855,21 @@ mod tests {
             ..Default::default()
         };
         let mut f = fixture_with(1., limits.clone());
-        let resized = resize(&mut f, DialogEdge::Left, Vec2::new(-80., 0.));
+        let resized = resize(&mut f, NodeEdge::Left, Vec2::new(-80., 0.));
         assert_rect(
             resized,
             Vec2::new(START.x + DIALOG.x - 150., START.y),
             Vec2::new(150., DIALOG.y),
         );
         let mut f = fixture_with(1., limits.clone());
-        let resized = resize(&mut f, DialogEdge::Left, Vec2::new(60., 0.));
+        let resized = resize(&mut f, NodeEdge::Left, Vec2::new(60., 0.));
         assert_rect(
             resized,
             Vec2::new(START.x + DIALOG.x - 100., START.y),
             Vec2::new(100., DIALOG.y),
         );
         let mut f = fixture_with(1., limits);
-        let resized = resize(&mut f, DialogEdge::Top, Vec2::new(0., -60.));
+        let resized = resize(&mut f, NodeEdge::Top, Vec2::new(0., -60.));
         assert_rect(
             resized,
             Vec2::new(START.x, START.y + DIALOG.y - 110.),
@@ -925,13 +880,13 @@ mod tests {
     #[test]
     fn resizing_under_a_ui_scale_moves_the_edge_with_the_pointer() {
         let mut f = fixture_with(2., Node::default());
-        let resized = resize(&mut f, DialogEdge::Left, Vec2::new(-20., 0.));
+        let resized = resize(&mut f, NodeEdge::Left, Vec2::new(-20., 0.));
         assert_rect(
             resized,
             START - Vec2::new(20., 0.),
             DIALOG + Vec2::new(20., 0.),
         );
-        let resized = resize(&mut f, DialogEdge::TopLeft, Vec2::new(-10., -15.));
+        let resized = resize(&mut f, NodeEdge::TopLeft, Vec2::new(-10., -15.));
         assert_rect(
             resized,
             START - Vec2::new(30., 15.),
@@ -1053,11 +1008,11 @@ mod tests {
             assert_title_reachable(&f);
         }
         for (edge, distance) in [
-            (DialogEdge::Top, Vec2::new(0., -far)),
-            (DialogEdge::TopLeft, Vec2::new(-far, -far)),
-            (DialogEdge::Right, Vec2::new(far, 0.)),
-            (DialogEdge::Left, Vec2::new(-far, 0.)),
-            (DialogEdge::Bottom, Vec2::new(0., far)),
+            (NodeEdge::Top, Vec2::new(0., -far)),
+            (NodeEdge::TopLeft, Vec2::new(-far, -far)),
+            (NodeEdge::Right, Vec2::new(far, 0.)),
+            (NodeEdge::Left, Vec2::new(-far, 0.)),
+            (NodeEdge::Bottom, Vec2::new(0., far)),
         ] {
             let mut f = fixture();
             resize(&mut f, edge, distance);
@@ -1087,23 +1042,15 @@ mod tests {
         let window = SIZE.as_vec2();
         let near = 5.;
         let cases = [
+            (NodeEdge::Left, Vec2::new(near, START.y), Vec2::new(-1., 0.)),
             (
-                DialogEdge::Left,
-                Vec2::new(near, START.y),
-                Vec2::new(-1., 0.),
-            ),
-            (
-                DialogEdge::Right,
+                NodeEdge::Right,
                 Vec2::new(window.x - near - DIALOG.x, START.y),
                 Vec2::new(1., 0.),
             ),
+            (NodeEdge::Top, Vec2::new(START.x, near), Vec2::new(0., -1.)),
             (
-                DialogEdge::Top,
-                Vec2::new(START.x, near),
-                Vec2::new(0., -1.),
-            ),
-            (
-                DialogEdge::Bottom,
+                NodeEdge::Bottom,
                 Vec2::new(START.x, window.y - near - DIALOG.y),
                 Vec2::new(0., 1.),
             ),
@@ -1136,10 +1083,10 @@ mod tests {
     #[test]
     fn left_and_top_handles_do_nothing_when_the_translation_is_not_px() {
         for edge in [
-            DialogEdge::Left,
-            DialogEdge::Top,
-            DialogEdge::TopLeft,
-            DialogEdge::TopRight,
+            NodeEdge::Left,
+            NodeEdge::Top,
+            NodeEdge::TopLeft,
+            NodeEdge::TopRight,
         ] {
             let mut f = fixture();
             let dialog = f.dialog;
@@ -1166,7 +1113,7 @@ mod tests {
             )));
         f.app.update();
         let before = rect(&f);
-        let after = resize(&mut f, DialogEdge::Right, Vec2::new(30., 0.));
+        let after = resize(&mut f, NodeEdge::Right, Vec2::new(30., 0.));
         assert_rect(after, before.min, before.size() + Vec2::new(30., 0.));
     }
 }
