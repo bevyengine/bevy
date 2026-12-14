@@ -2,9 +2,12 @@
 //!
 //! This example sets up many animated sprites in different sizes, rotations, and scales in the world.
 //! It also moves the camera over them to see how well frustum culling works.
+//!
+//! Pass `--zoom-out` to keep every sprite on screen, and `--hues N` to tint them with N hues.
 
 use std::time::Duration;
 
+use argh::FromArgs;
 use bevy::{
     diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin},
     prelude::*,
@@ -16,7 +19,26 @@ use rand::RngExt;
 
 const CAMERA_SPEED: f32 = 1000.0;
 
+#[derive(FromArgs, Resource)]
+/// `many_animated_sprites` stress test
+struct Args {
+    /// zoom out until every sprite is on screen and only rotate the camera. Stresses work that
+    /// scales with visible sprites rather than culling.
+    #[argh(switch)]
+    zoom_out: bool,
+
+    /// the number of hues to tint the sprites with. 0 leaves them untinted.
+    #[argh(option, default = "0")]
+    hues: u32,
+}
+
 fn main() {
+    // `from_env` panics on the web
+    #[cfg(not(target_family = "wasm"))]
+    let args: Args = argh::from_env();
+    #[cfg(target_family = "wasm")]
+    let args = Args::from_args(&[], &[]).unwrap();
+
     App::new()
         // Since this is also used as a benchmark, we want it to display performance data.
         .add_plugins((
@@ -32,6 +54,7 @@ fn main() {
             }),
         ))
         .insert_resource(WinitSettings::continuous())
+        .insert_resource(args)
         .add_systems(Startup, setup)
         .add_systems(
             Update,
@@ -48,6 +71,7 @@ fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,
     mut texture_atlases: ResMut<Assets<TextureAtlasLayout>>,
+    args: Res<Args>,
 ) {
     warn!(include_str!("warning_string.txt"));
 
@@ -68,7 +92,18 @@ fn setup(
 
     // Spawns the camera
 
-    commands.spawn(Camera2d);
+    commands.spawn((
+        Camera2d,
+        Projection::Orthographic(OrthographicProjection {
+            // Fits the map's diagonal in the window's height, so it stays on screen as it rotates.
+            scale: if args.zoom_out {
+                map_size.length() * tile_size.y / 1080.0
+            } else {
+                1.0
+            },
+            ..OrthographicProjection::default_2d()
+        }),
+    ));
 
     // Builds and spawns the sprites
     for y in -half_y..half_y {
@@ -88,6 +123,12 @@ fn setup(
                         index: rng.random_range(0..frame_count),
                     }),
                     custom_size: Some(tile_size),
+                    color: if args.hues == 0 {
+                        Color::WHITE
+                    } else {
+                        let hue = rng.random_range(0..args.hues) as f32 / args.hues as f32;
+                        Color::hsl(hue * 360.0, 0.8, 0.7)
+                    },
                     ..default()
                 },
                 Transform {
@@ -102,8 +143,15 @@ fn setup(
 }
 
 // System for rotating and translating the camera
-fn move_camera(time: Res<Time>, mut camera_transform: Single<&mut Transform, With<Camera>>) {
+fn move_camera(
+    time: Res<Time>,
+    args: Res<Args>,
+    mut camera_transform: Single<&mut Transform, With<Camera>>,
+) {
     camera_transform.rotate(Quat::from_rotation_z(time.delta_secs() * 0.5));
+    if args.zoom_out {
+        return;
+    }
     **camera_transform = **camera_transform
         * Transform::from_translation(Vec3::X * CAMERA_SPEED * time.delta_secs());
 }
