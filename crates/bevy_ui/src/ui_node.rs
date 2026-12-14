@@ -2524,11 +2524,7 @@ pub struct GridTemplateArea {
 
 impl GridTemplateArea {
     /// Creates a new [`GridTemplateArea`] from 1-indexed row and column line ranges.
-    pub fn new(
-        name: impl Into<Cow<'static, str>>,
-        rows: Range<u16>,
-        columns: Range<u16>,
-    ) -> Self {
+    pub fn new(name: impl Into<Cow<'static, str>>, rows: Range<u16>, columns: Range<u16>) -> Self {
         Self {
             name: name.into(),
             row_start: rows.start,
@@ -3049,9 +3045,8 @@ impl GridPlacement {
     ///
     /// Panics if `span` is `0`.
     pub fn set_span(mut self, span: u16) -> Self {
-        let span = GridTrackPlacement::Span(
-            try_into_grid_span(span).expect("Invalid span value of 0."),
-        );
+        let span =
+            GridTrackPlacement::Span(try_into_grid_span(span).expect("Invalid span value of 0."));
         match (&self.start, &self.end) {
             (GridTrackPlacement::Line(_) | GridTrackPlacement::NamedLine(_, _), _) => {
                 self.end = span;
@@ -3087,11 +3082,7 @@ impl GridPlacement {
     /// # Panics
     ///
     /// Panics if `index` is `0`.
-    pub fn set_named_start_index(
-        mut self,
-        name: impl Into<Cow<'static, str>>,
-        index: i16,
-    ) -> Self {
+    pub fn set_named_start_index(mut self, name: impl Into<Cow<'static, str>>, index: i16) -> Self {
         let new_start = GridTrackPlacement::NamedLine(
             name.into(),
             Some(try_into_grid_index(index).expect("Invalid start value of 0.")),
@@ -4342,22 +4333,19 @@ mod tests {
             GridPlacement::default().set_named_end_index("col", 0)
         })
         .is_err());
-        assert!(std::panic::catch_unwind(|| {
-            GridPlacement::default().set_named_span("col", 0)
-        })
-        .is_err());
+        assert!(
+            std::panic::catch_unwind(|| { GridPlacement::default().set_named_span("col", 0) })
+                .is_err()
+        );
     }
 
     #[test]
     fn grid_template_areas_parse_valid() {
         use crate::{GridTemplateArea, GridTemplateAreas};
 
-        let parsed = GridTemplateAreas::parse(&[
-            "header header ...",
-            "nav    main   .",
-            ".      .      .",
-        ])
-        .unwrap();
+        let parsed =
+            GridTemplateAreas::parse(&["header header ...", "nav    main   .", ".      .      ."])
+                .unwrap();
 
         assert_eq!(parsed.row_count, 3);
         assert_eq!(parsed.column_count, 3);
@@ -4465,8 +4453,11 @@ mod tests {
         })
         .is_err());
         assert!(std::panic::catch_unwind(|| {
-            RepeatedGridTrack::px::<RepeatedGridTrack>(2, 10.0)
-                .with_line_names([["a"], ["b"], ["c"]])
+            RepeatedGridTrack::px::<RepeatedGridTrack>(2, 10.0).with_line_names([
+                ["a"],
+                ["b"],
+                ["c"],
+            ])
         })
         .is_err());
     }

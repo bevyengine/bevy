@@ -4258,12 +4258,8 @@ fn named_grid_template_areas_layout() {
     let mut app = setup_ui_test_app();
     let world = app.world_mut();
 
-    let areas = GridTemplateAreas::parse(&[
-        "header  header",
-        "sidebar main",
-        "footer  footer",
-    ])
-    .unwrap();
+    let areas =
+        GridTemplateAreas::parse(&["header  header", "sidebar main", "footer  footer"]).unwrap();
 
     let area_node = |name: &'static str| Node {
         grid_row: GridPlacement::area(name),
@@ -4301,9 +4297,18 @@ fn named_grid_template_areas_layout() {
     };
 
     assert_eq!(rect(header), (Vec2::new(0.0, 0.0), Vec2::new(400.0, 50.0)));
-    assert_eq!(rect(sidebar), (Vec2::new(0.0, 50.0), Vec2::new(100.0, 210.0)));
-    assert_eq!(rect(main), (Vec2::new(100.0, 50.0), Vec2::new(300.0, 210.0)));
-    assert_eq!(rect(footer), (Vec2::new(0.0, 260.0), Vec2::new(400.0, 40.0)));
+    assert_eq!(
+        rect(sidebar),
+        (Vec2::new(0.0, 50.0), Vec2::new(100.0, 210.0))
+    );
+    assert_eq!(
+        rect(main),
+        (Vec2::new(100.0, 50.0), Vec2::new(300.0, 210.0))
+    );
+    assert_eq!(
+        rect(footer),
+        (Vec2::new(0.0, 260.0), Vec2::new(400.0, 40.0))
+    );
 }
 
 #[test]
@@ -4385,10 +4390,8 @@ fn repeated_grid_track_line_names_layout() {
             display: Display::Grid,
             width: px(300.0),
             height: px(100.0),
-            grid_template_columns: vec![
-                RepeatedGridTrack::px::<RepeatedGridTrack>(3, 100.0)
-                    .with_line_names([["col-start"], ["col-end"]]),
-            ],
+            grid_template_columns: vec![RepeatedGridTrack::px::<RepeatedGridTrack>(3, 100.0)
+                .with_line_names([["col-start"], ["col-end"]])],
             grid_template_rows: vec![GridTrack::px(100.0)],
             ..default()
         })

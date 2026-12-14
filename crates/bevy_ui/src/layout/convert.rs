@@ -1164,10 +1164,8 @@ mod tests {
         let areas = GridTemplateAreas::parse(&["header header", "nav main"]).unwrap();
         let node = Node {
             display: Display::Grid,
-            grid_template_columns: vec![
-                RepeatedGridTrack::px::<RepeatedGridTrack>(2, 100.0)
-                    .with_line_names([["col-start"], ["col-end"]]),
-            ],
+            grid_template_columns: vec![RepeatedGridTrack::px::<RepeatedGridTrack>(2, 100.0)
+                .with_line_names([["col-start"], ["col-end"]])],
             grid_template_rows: vec![GridTrack::px(50.0), GridTrack::px(150.0)],
             grid_template_areas: Some(areas),
             grid_template_row_names: vec![
