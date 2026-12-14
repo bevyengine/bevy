@@ -292,6 +292,10 @@ impl Plugin for MeshRenderPlugin {
                                 // the indices of the morph descriptors in the
                                 // buffer.
                                 .after(prepare_morph_descriptors),
+                            update_relocated_mesh_material_bindings
+                                .in_set(RenderSystems::PrepareMeshes)
+                                .after(collect_meshes_for_gpu_building)
+                                .before(set_mesh_motion_vector_flags),
                             collect_gpu_culled_meshes.in_set(RenderSystems::PrepareMeshes)
                                 .after(collect_meshes_for_gpu_building)
                                 .before(set_mesh_motion_vector_flags),
@@ -306,8 +310,13 @@ impl Plugin for MeshRenderPlugin {
                     )
                     .add_systems(
                         Render,
-                        no_gpu_preprocessing::write_batched_instance_buffer::<MeshPipeline>
-                            .in_set(RenderSystems::PrepareResourcesFlush),
+                        (
+                            update_relocated_mesh_material_bindings
+                                .in_set(RenderSystems::PrepareMeshes)
+                                .before(set_mesh_motion_vector_flags),
+                            no_gpu_preprocessing::write_batched_instance_buffer::<MeshPipeline>
+                                .in_set(RenderSystems::PrepareResourcesFlush),
+                        ),
                     );
             };
 
@@ -2757,6 +2766,74 @@ pub fn collect_meshes_for_gpu_building(
     previous_input_buffer.ensure_nonempty();
 }
 
+/// Propagates updated [`MaterialBindingId`]s for materials that relocated
+/// during [`RenderSystems::PrepareAssets`] to existing mesh instances and marks
+/// those entities in [`DirtySpecializations::changed_renderables`] so their
+/// render phase bins are refreshed.
+pub fn update_relocated_mesh_material_bindings(
+    render_mesh_instances: Res<RenderMeshInstances>,
+    batched_instance_buffers: Option<
+        Res<gpu_preprocessing::BatchedInstanceBuffers<MeshUniform, MeshInputUniform>>,
+    >,
+    mesh_material_ids: Res<RenderMaterialInstances>,
+    render_material_bindings: Res<RenderMaterialBindings>,
+    mut dirty_specializations: ResMut<DirtySpecializations>,
+) {
+    let relocated = render_material_bindings.relocated();
+    if relocated.is_empty() {
+        return;
+    }
+
+    let mut update_instance = |entity: MainEntity,
+                               shared: &RenderMeshInstanceSharedFlatBlob,
+                               gpu_uniform_index: Option<u32>| {
+        let Some(mesh_material) = mesh_material_ids.mesh_material(entity) else {
+            return;
+        };
+        if !relocated.contains(&mesh_material) {
+            return;
+        }
+        let Some(&new_binding) = render_material_bindings.get(&mesh_material) else {
+            return;
+        };
+        if shared.material_bindings_index() != new_binding {
+            shared.set_material_bindings_index(new_binding);
+            if let (Some(current_uniform_index), Some(buffers)) =
+                (gpu_uniform_index, batched_instance_buffers.as_deref())
+            {
+                let current_input_buffer = &buffers.current_input_buffer;
+                let mut uniform = current_input_buffer.get_unchecked(current_uniform_index);
+                let lightmap_slot = uniform.material_and_lightmap_bind_group_slot & 0xffff_0000;
+                let material_slot = u32::from(new_binding.slot);
+                debug_assert!(
+                    material_slot <= 0xFFFF,
+                    "Material bind group slot {material_slot} overflowed"
+                );
+                uniform.material_and_lightmap_bind_group_slot = material_slot | lightmap_slot;
+                current_input_buffer.set(current_uniform_index, uniform);
+            }
+        }
+        dirty_specializations.changed_renderables.insert(entity);
+    };
+
+    match *render_mesh_instances {
+        RenderMeshInstances::GpuBuilding(ref render_mesh_instances) => {
+            for (&entity, render_mesh_instance) in render_mesh_instances.iter() {
+                update_instance(
+                    entity,
+                    &render_mesh_instance.shared,
+                    Some(render_mesh_instance.gpu_specific.current_uniform_index()),
+                );
+            }
+        }
+        RenderMeshInstances::CpuBuilding(ref render_mesh_instances) => {
+            for (&entity, render_mesh_instance) in render_mesh_instances.iter() {
+                update_instance(entity, &render_mesh_instance.shared, None);
+            }
+        }
+    }
+}
+
 /// All data needed to construct a pipeline for rendering 3D meshes.
 #[derive(Resource, Clone)]
 pub struct MeshPipeline {
@@ -4974,5 +5051,282 @@ mod tests {
             // Check for equality.
             assert_eq!(test_zero_positions, reference_zero_positions);
         }
+    }
+
+    #[test]
+    fn update_relocated_mesh_material_bindings_gpu() {
+        use core::any::TypeId;
+
+        use bevy_asset::{uuid::Uuid, UntypedAssetId};
+        use bevy_ecs::{
+            change_detection::Tick, entity::Entity, system::RunSystemOnce, world::World,
+        };
+        use bevy_render::{
+            batching::gpu_preprocessing::BatchedInstanceBuffers,
+            camera::DirtySpecializations,
+            material_bind_groups::{
+                MaterialBindGroupIndex, MaterialBindGroupSlot, MaterialBindingId,
+                RenderMaterialBindings,
+            },
+            sync_world::MainEntity,
+        };
+
+        use super::{
+            update_relocated_mesh_material_bindings, MeshInputUniform, MeshUniform,
+            RenderMaterialInstance, RenderMaterialInstances, RenderMeshInstanceGpu,
+            RenderMeshInstanceGpuFlatBlob, RenderMeshInstanceSharedFlatBlob, RenderMeshInstances,
+            RenderMeshInstancesGpu,
+        };
+
+        let mut world = World::new();
+
+        let relocated_material = UntypedAssetId::Uuid {
+            type_id: TypeId::of::<()>(),
+            uuid: Uuid::from_u128(1),
+        };
+        let static_material = UntypedAssetId::Uuid {
+            type_id: TypeId::of::<()>(),
+            uuid: Uuid::from_u128(2),
+        };
+
+        let old_binding = MaterialBindingId {
+            group: MaterialBindGroupIndex(0),
+            slot: MaterialBindGroupSlot(2),
+        };
+        let new_binding = MaterialBindingId {
+            group: MaterialBindGroupIndex(1),
+            slot: MaterialBindGroupSlot(7),
+        };
+        let unchanged_binding = MaterialBindingId {
+            group: MaterialBindGroupIndex(0),
+            slot: MaterialBindGroupSlot(4),
+        };
+
+        let mut bindings = RenderMaterialBindings::default();
+        bindings.insert_binding(relocated_material, old_binding);
+        bindings.insert_binding(relocated_material, new_binding);
+        bindings.insert_binding(static_material, unchanged_binding);
+
+        let stale_entity = MainEntity::from(Entity::from_raw_u32(1).unwrap());
+        let already_updated_entity = MainEntity::from(Entity::from_raw_u32(2).unwrap());
+        let unrelated_entity = MainEntity::from(Entity::from_raw_u32(3).unwrap());
+
+        let mut material_instances = RenderMaterialInstances::default();
+        material_instances.instances.insert(
+            stale_entity,
+            RenderMaterialInstance {
+                asset_id: relocated_material,
+                last_change_tick: Tick::new(0),
+            },
+        );
+        material_instances.instances.insert(
+            already_updated_entity,
+            RenderMaterialInstance {
+                asset_id: relocated_material,
+                last_change_tick: Tick::new(0),
+            },
+        );
+        material_instances.instances.insert(
+            unrelated_entity,
+            RenderMaterialInstance {
+                asset_id: static_material,
+                last_change_tick: Tick::new(0),
+            },
+        );
+
+        let mut batched_buffers =
+            BatchedInstanceBuffers::<MeshUniform, MeshInputUniform>::default();
+        let lightmap_slot_bits = 0x0005_0000u32;
+
+        let stale_uniform_idx = batched_buffers.current_input_buffer.add(MeshInputUniform {
+            material_and_lightmap_bind_group_slot: lightmap_slot_bits | old_binding.slot.0,
+            ..Default::default()
+        });
+        let updated_uniform_idx = batched_buffers.current_input_buffer.add(MeshInputUniform {
+            material_and_lightmap_bind_group_slot: lightmap_slot_bits | new_binding.slot.0,
+            ..Default::default()
+        });
+        let unrelated_uniform_idx = batched_buffers.current_input_buffer.add(MeshInputUniform {
+            material_and_lightmap_bind_group_slot: lightmap_slot_bits | unchanged_binding.slot.0,
+            ..Default::default()
+        });
+
+        let make_gpu_instance = |binding: MaterialBindingId, uniform_idx: u32| {
+            let shared = RenderMeshInstanceSharedFlatBlob::default();
+            shared.set_material_bindings_index(binding);
+            let gpu_specific = RenderMeshInstanceGpuFlatBlob::default();
+            gpu_specific.set_current_uniform_index(uniform_idx);
+            RenderMeshInstanceGpu {
+                shared,
+                gpu_specific,
+                render_layers: None,
+            }
+        };
+
+        let mut gpu_instances = RenderMeshInstancesGpu::default();
+        gpu_instances.insert(
+            stale_entity,
+            make_gpu_instance(old_binding, stale_uniform_idx),
+        );
+        gpu_instances.insert(
+            already_updated_entity,
+            make_gpu_instance(new_binding, updated_uniform_idx),
+        );
+        gpu_instances.insert(
+            unrelated_entity,
+            make_gpu_instance(unchanged_binding, unrelated_uniform_idx),
+        );
+
+        world.insert_resource(RenderMeshInstances::GpuBuilding(gpu_instances));
+        world.insert_resource(batched_buffers);
+        world.insert_resource(material_instances);
+        world.insert_resource(bindings);
+        world.insert_resource(DirtySpecializations::default());
+
+        world
+            .run_system_once(update_relocated_mesh_material_bindings)
+            .unwrap();
+
+        let RenderMeshInstances::GpuBuilding(gpu_instances) =
+            world.resource::<RenderMeshInstances>()
+        else {
+            unreachable!();
+        };
+        let batched_buffers =
+            world.resource::<BatchedInstanceBuffers<MeshUniform, MeshInputUniform>>();
+        let dirty = world.resource::<DirtySpecializations>();
+
+        // Stale mesh gets its cached binding and GPU slot updated while keeping lightmap bits.
+        assert_eq!(
+            gpu_instances[&stale_entity]
+                .shared
+                .material_bindings_index(),
+            new_binding
+        );
+        assert_eq!(
+            batched_buffers
+                .current_input_buffer
+                .get_unchecked(stale_uniform_idx)
+                .material_and_lightmap_bind_group_slot,
+            lightmap_slot_bits | new_binding.slot.0
+        );
+        assert!(dirty.changed_renderables.contains(&stale_entity));
+
+        // Mesh already re-extracted this frame (e.g. transform change) still needs respecialization
+        // so its render phase bin updates to the new slab group.
+        assert_eq!(
+            gpu_instances[&already_updated_entity]
+                .shared
+                .material_bindings_index(),
+            new_binding
+        );
+        assert!(dirty.changed_renderables.contains(&already_updated_entity));
+
+        // Unrelated mesh is untouched.
+        assert_eq!(
+            gpu_instances[&unrelated_entity]
+                .shared
+                .material_bindings_index(),
+            unchanged_binding
+        );
+        assert_eq!(
+            batched_buffers
+                .current_input_buffer
+                .get_unchecked(unrelated_uniform_idx)
+                .material_and_lightmap_bind_group_slot,
+            lightmap_slot_bits | unchanged_binding.slot.0
+        );
+        assert!(!dirty.changed_renderables.contains(&unrelated_entity));
+    }
+
+    #[test]
+    fn update_relocated_mesh_material_bindings_cpu() {
+        use core::any::TypeId;
+
+        use bevy_asset::{uuid::Uuid, UntypedAssetId};
+        use bevy_ecs::{
+            change_detection::Tick, entity::Entity, system::RunSystemOnce, world::World,
+        };
+        use bevy_render::{
+            camera::DirtySpecializations,
+            material_bind_groups::{
+                MaterialBindGroupIndex, MaterialBindGroupSlot, MaterialBindingId,
+                RenderMaterialBindings,
+            },
+            sync_world::MainEntity,
+        };
+
+        use super::{
+            update_relocated_mesh_material_bindings, MeshTransforms, RenderMaterialInstance,
+            RenderMaterialInstances, RenderMeshInstanceCpu, RenderMeshInstanceSharedFlatBlob,
+            RenderMeshInstances, RenderMeshInstancesCpu,
+        };
+
+        let mut world = World::new();
+
+        let relocated_material = UntypedAssetId::Uuid {
+            type_id: TypeId::of::<()>(),
+            uuid: Uuid::from_u128(10),
+        };
+        let old_binding = MaterialBindingId {
+            group: MaterialBindGroupIndex(0),
+            slot: MaterialBindGroupSlot(1),
+        };
+        let new_binding = MaterialBindingId {
+            group: MaterialBindGroupIndex(2),
+            slot: MaterialBindGroupSlot(5),
+        };
+
+        let mut bindings = RenderMaterialBindings::default();
+        bindings.insert_binding(relocated_material, old_binding);
+        bindings.insert_binding(relocated_material, new_binding);
+
+        let entity = MainEntity::from(Entity::from_raw_u32(1).unwrap());
+        let mut material_instances = RenderMaterialInstances::default();
+        material_instances.instances.insert(
+            entity,
+            RenderMaterialInstance {
+                asset_id: relocated_material,
+                last_change_tick: Tick::new(0),
+            },
+        );
+
+        let shared = RenderMeshInstanceSharedFlatBlob::default();
+        shared.set_material_bindings_index(old_binding);
+        let mut cpu_instances = RenderMeshInstancesCpu::default();
+        cpu_instances.insert(
+            entity,
+            RenderMeshInstanceCpu {
+                shared,
+                transforms: MeshTransforms {
+                    world_from_local: bevy_math::Affine3::IDENTITY,
+                    previous_world_from_local: bevy_math::Affine3::IDENTITY,
+                    flags: 0,
+                },
+                render_layers: None,
+            },
+        );
+
+        world.insert_resource(RenderMeshInstances::CpuBuilding(cpu_instances));
+        world.insert_resource(material_instances);
+        world.insert_resource(bindings);
+        world.insert_resource(DirtySpecializations::default());
+
+        world
+            .run_system_once(update_relocated_mesh_material_bindings)
+            .unwrap();
+
+        let RenderMeshInstances::CpuBuilding(cpu_instances) =
+            world.resource::<RenderMeshInstances>()
+        else {
+            unreachable!();
+        };
+        let dirty = world.resource::<DirtySpecializations>();
+
+        assert_eq!(
+            cpu_instances[&entity].shared.material_bindings_index(),
+            new_binding
+        );
+        assert!(dirty.changed_renderables.contains(&entity));
     }
 }
