@@ -73,8 +73,8 @@ pub(crate) fn create_raw_vulkan_instance(
     settings: &RawVulkanInitSettings,
     additional_features: &mut AdditionalVulkanFeatures,
 ) -> Instance {
-    //Ensures that the it returns a Vulkan backends only if present in the instance descriptor
-    //if not present it returns an instance based on the instance_descriptor
+    // Ensures that it returns a Vulkan backends only if present in the instance descriptor
+    // if not present it returns an instance based on the instance_descriptor
     if !instance_descriptor
         .backends
         .contains(wgpu::Backends::VULKAN)
