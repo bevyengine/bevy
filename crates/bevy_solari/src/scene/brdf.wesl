@@ -22,13 +22,24 @@ struct LobeReflectances {
 
 /// Hemispherical reflectance of each lobe
 fn lobe_reflectances(F0_metal: vec3<f32>, F0_dielectric: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>) -> LobeReflectances {
-    let multiscattering_factor = 1.0 / (F_ab.x + F_ab.y) - 1.0;
+    let multiscattering_factor = 1.0 / max(F_ab.x + F_ab.y, 0.0001) - 1.0;
     let rho_specular_metallic = (F0_metal * F_ab.x + F_ab.y) * (1.0 + F0_metal * multiscattering_factor);
     let rho_specular_dielectric = (F0_dielectric * F_ab.x + F_ab.y) * (1.0 + F0_dielectric * multiscattering_factor);
     return LobeReflectances(
         mix(rho_specular_dielectric, rho_specular_metallic, material.metallic),
-        (1.0 - material.metallic) * (1.0 - rho_specular_dielectric) * material.base_color,
+        (1.0 - material.metallic) * max(1.0 - rho_specular_dielectric, vec3(0.0)) * material.base_color,
     );
+}
+
+/// Total hemispherical reflectance (`diffuse + specular`) at viewing direction `wo`
+fn total_hemispherical_reflectance(wo: vec3<f32>, world_normal: vec3<f32>, material: ResolvedMaterial) -> vec3<f32> {
+    let NdotV = dot(world_normal, wo);
+    if !(NdotV >= 0.0001) { return vec3(0.0); }
+    let F_ab = F_AB(material.perceptual_roughness, NdotV);
+    let F0_metal = material.base_color;
+    let F0_dielectric = calculate_F0_dielectric(vec3(material.reflectance));
+    let rho = lobe_reflectances(F0_metal, F0_dielectric, material, F_ab);
+    return saturate(rho.diffuse + rho.specular);
 }
 
 fn specular_lobe_sampling_probability(rho: LobeReflectances, perceptual_roughness: f32) -> f32 {
