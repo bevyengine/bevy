@@ -530,8 +530,8 @@ impl<'w> EntityWorldMut<'w> {
 
     /// Temporarily removes a [`Component`] `T` from this [`Entity`] and runs the
     /// provided closure on it, returning the result if `T` was available.
-    /// This will trigger the `Remove` and `Discard` component hooks without
-    /// causing an archetype move.
+    /// This will trigger the `Discard` and `Insert` component hooks without
+    /// causing an archetype move, and without needing to clone the component out.
     ///
     /// This is most useful with immutable components, where removal and reinsertion
     /// is the only way to modify a value.
@@ -583,8 +583,8 @@ impl<'w> EntityWorldMut<'w> {
 
     /// Temporarily removes a [`Component`] `T` from this [`Entity`] and runs the
     /// provided closure on it, returning the result if `T` was available.
-    /// This will trigger the `Remove` and `Discard` component hooks without
-    /// causing an archetype move.
+    /// This will trigger the `Discard` and `Insert` component hooks without
+    /// causing an archetype move, and without needing to clone the component out.
     ///
     /// This is most useful with immutable components, where removal and reinsertion
     /// is the only way to modify a value.
