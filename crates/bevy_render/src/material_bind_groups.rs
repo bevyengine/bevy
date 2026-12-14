@@ -65,6 +65,12 @@ pub struct RenderMaterialBindings {
     #[deref]
     bindings: HashMap<UntypedAssetId, MaterialBindingId>,
 
+    /// Material asset IDs whose [`MaterialBindingId`] (bind group index or
+    /// slot) changed during [`Self::prepare_material`] this frame.
+    ///
+    /// Cleared at the end of each frame in [`RenderSystems::Cleanup`].
+    relocated: HashSet<UntypedAssetId>,
+
     /// The bind group we're building up.
     ///
     /// This is cleared and reused for every asset that we build in order to
@@ -318,8 +324,8 @@ enum BindingResourceArray<'a> {
 
 /// The location of a material (either bindless or non-bindless) within the
 /// slabs.
-#[derive(Clone, Copy, Debug, Default, Pod, Zeroable, Reflect)]
-#[reflect(Clone, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable, Reflect)]
+#[reflect(Clone, Default, PartialEq)]
 #[repr(C)]
 pub struct MaterialBindingId {
     /// The index of the bind group (slab) where the GPU data is located.
@@ -353,7 +359,7 @@ impl From<u32> for MaterialBindGroupIndex {
 /// In bindless mode, this slot is needed to locate the material data in each
 /// bind group, since multiple materials are packed into a single slab. In
 /// non-bindless mode, this slot is always 0.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable, Reflect, Deref, DerefMut)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable, Reflect, Deref, DerefMut)]
 #[reflect(Default, Clone, PartialEq)]
 #[repr(C)]
 pub struct MaterialBindGroupSlot(pub u32);
@@ -540,11 +546,14 @@ impl Plugin for MaterialBindGroupPlugin {
             .add_systems(
                 Render,
                 (
-                    prepare_material_bind_groups,
-                    write_material_bind_group_buffers,
-                )
-                    .chain()
-                    .in_set(RenderSystems::PrepareBindGroups),
+                    (
+                        prepare_material_bind_groups,
+                        write_material_bind_group_buffers,
+                    )
+                        .chain()
+                        .in_set(RenderSystems::PrepareBindGroups),
+                    clear_relocated_material_bindings.in_set(RenderSystems::Cleanup),
+                ),
             );
     }
 }
@@ -2754,7 +2763,41 @@ impl MaterialBindGroupAllocators {
     }
 }
 
+/// A render-world system that clears the set of relocated material bindings at
+/// the end of each frame.
+fn clear_relocated_material_bindings(mut render_material_bindings: ResMut<RenderMaterialBindings>) {
+    render_material_bindings.clear_relocated();
+}
+
 impl RenderMaterialBindings {
+    /// Returns the set of material asset IDs whose [`MaterialBindingId`]
+    /// changed during [`Self::prepare_material`] this frame.
+    pub fn relocated(&self) -> &HashSet<UntypedAssetId> {
+        &self.relocated
+    }
+
+    /// Clears the set of relocated material asset IDs.
+    pub fn clear_relocated(&mut self) {
+        self.relocated.clear();
+    }
+
+    /// Inserts or updates a material's [`MaterialBindingId`], recording it in
+    /// [`Self::relocated`] if an existing binding moved to a different
+    /// `(group, slot)`.
+    pub fn insert_binding(
+        &mut self,
+        material_id: UntypedAssetId,
+        binding: MaterialBindingId,
+    ) -> Option<MaterialBindingId> {
+        let old_binding = self.bindings.insert(material_id, binding);
+        if let Some(old_binding) = old_binding
+            && old_binding != binding
+        {
+            self.relocated.insert(material_id);
+        }
+        old_binding
+    }
+
     /// Prepares a material asset for the render world.
     ///
     /// This method allocates the material in the bind group allocators and
@@ -2806,6 +2849,9 @@ impl RenderMaterialBindings {
                             let new_binding = bind_group_allocator
                                 .allocate_unprepared(&mut self.bind_group_builder, material_layout);
                             *occupied_entry.get_mut() = new_binding;
+                            if new_binding != old_binding {
+                                self.relocated.insert(material_id.into());
+                            }
                             Ok(new_binding)
                         }
                     }
@@ -2833,7 +2879,7 @@ impl RenderMaterialBindings {
                         // Store the resulting bind group directly in the slot.
                         let material_binding_id = bind_group_allocator
                             .allocate_prepared(prepared_bind_group, material_layout.clone());
-                        self.insert(material_id.into(), material_binding_id);
+                        self.insert_binding(material_id.into(), material_binding_id);
                         Ok(material_binding_id)
                     }
                     Err(AsBindGroupError::RetryNextUpdate) => {
@@ -2860,7 +2906,9 @@ impl RenderMaterialBindings {
     ) where
         M: Asset + AsBindGroup + Clone,
     {
-        if let Some(material_binding_id) = self.remove(&source_asset.untyped()) {
+        let source_asset = source_asset.untyped();
+        if let Some(material_binding_id) = self.bindings.remove(&source_asset) {
+            self.relocated.remove(&source_asset);
             let bind_group_allocator = bind_group_allocators.get_mut(&TypeId::of::<M>()).unwrap();
             bind_group_allocator.free(material_binding_id);
         }
@@ -2905,5 +2953,42 @@ mod tests {
         // Can find an actual entry.
         let table = slab.get_bindless_index_table(BindlessIndex(2)).unwrap();
         assert_eq!(table.binding_number, BindingNumber(1));
+    }
+
+    #[test]
+    fn render_material_bindings_tracks_relocations() {
+        let mut bindings = RenderMaterialBindings::default();
+        let material_id = UntypedAssetId::Uuid {
+            type_id: TypeId::of::<()>(),
+            uuid: bevy_asset::uuid::Uuid::from_u128(1),
+        };
+        let initial = MaterialBindingId {
+            group: MaterialBindGroupIndex(0),
+            slot: MaterialBindGroupSlot(1),
+        };
+        let relocated = MaterialBindingId {
+            group: MaterialBindGroupIndex(1),
+            slot: MaterialBindGroupSlot(3),
+        };
+
+        // Initial insertion is not a relocation.
+        assert_eq!(bindings.insert_binding(material_id, initial), None);
+        assert!(bindings.relocated().is_empty());
+
+        // Reinserting the same binding is not a relocation.
+        assert_eq!(bindings.insert_binding(material_id, initial), Some(initial));
+        assert!(bindings.relocated().is_empty());
+
+        // Moving to a different `(group, slot)` marks the material as relocated.
+        assert_eq!(
+            bindings.insert_binding(material_id, relocated),
+            Some(initial)
+        );
+        assert!(bindings.relocated().contains(&material_id));
+        assert_eq!(bindings.get(&material_id), Some(&relocated));
+
+        // Clearing resets the relocated set.
+        bindings.clear_relocated();
+        assert!(bindings.relocated().is_empty());
     }
 }
