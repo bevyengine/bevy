@@ -3030,15 +3030,17 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
             bin_metadata.buffer().unwrap(),
             bin_indices.buffer().unwrap(),
         ];
-        let mut staging: [_; 3] = core::array::from_fn(|index| {
-            render_queue
-                .write_buffer_with(
+        let [Some(mut instances_staging), Some(mut bin_metadata_staging), Some(mut bin_indices_staging)] =
+            core::array::from_fn(|index| {
+                render_queue.write_buffer_with(
                     buffers[index],
                     0,
                     BufferSize::new(sizes[index] as u64).unwrap(),
                 )
-                .expect("failed to allocate scene unpacking staging buffer")
-        });
+            })
+        else {
+            continue;
+        };
         let mut offsets = [0; 3];
 
         // Now loop over all the batch sets in the phase. Look up the
@@ -3061,19 +3063,19 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
                 &mut offsets[0],
                 instances,
                 alignment,
-                Some(staging[0].slice(..)),
+                Some(instances_staging.slice(..)),
             );
             let bin_metadata_range = append_scene_unpacking_data(
                 &mut offsets[1],
                 bin_metadata,
                 alignment,
-                Some(staging[1].slice(..)),
+                Some(bin_metadata_staging.slice(..)),
             );
             let bin_indices_range = append_scene_unpacking_data(
                 &mut offsets[2],
                 bin_indices,
                 alignment,
-                Some(staging[2].slice(..)),
+                Some(bin_indices_staging.slice(..)),
             );
 
             // This scratch buffer is written by the GPU and needs no upload.
