@@ -1,7 +1,7 @@
 ---
 title: Named CSS Grid Areas and Grid Lines
-authors: []
-pull_requests: []
+authors: ["@rossleonardy"]
+pull_requests: [26992]
 ---
 
 Bevy UI's CSS Grid layout now supports **named grid template areas** and **named grid lines**.

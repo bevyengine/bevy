@@ -1,6 +1,6 @@
 ---
 title: "`GridPlacement` is no longer `Copy`"
-pull_requests: []
+pull_requests: [26992]
 ---
 
 To support CSS named grid areas, named grid lines, and named spans, `GridPlacement` now stores `GridTrackPlacement` endpoints that can hold `Cow<'static, str>` names.
