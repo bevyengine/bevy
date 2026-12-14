@@ -1696,7 +1696,6 @@ fn load_node(
                     )
                 })
                 .collect();
-            // Whether the materials for each `is_scale_inverted` value are loaded.
             let mut spawn = |parent: &mut ChildSpawner, world_transform: &Transform| {
                 let is_scale_inverted = is_scale_inverted(world_transform);
                 max_morph_target_count = spawn_primitives(
@@ -1900,7 +1899,7 @@ fn is_scale_inverted(world_transform: &Transform) -> bool {
 /// Struct holding the current state of materials that have been created while building nodes.
 ///
 /// This is an optimization: most GLTF files don't use default materials or inverted scales. By
-/// creating this materials only as we see they are needed, we don't need to do a second pass or
+/// creating these materials only as we see they are needed, we don't need to do a second pass or
 /// pre-create these materials.
 struct CreatedMaterialsState {
     /// Indicates whether the default material has been created.
