@@ -5,7 +5,6 @@ use bevy::{
         find_root_bone_recursive, AnimationTargetId, RepeatAnimation, RootMotion, RootMotionConfig,
         RootMotionMode,
     },
-    app::AnimationSystems,
     color::palettes::css::SILVER,
     light::CascadeShadowConfigBuilder,
     prelude::*,
@@ -21,12 +20,10 @@ fn main() {
         .add_plugins(DefaultPlugins)
         .add_systems(Startup, setup)
         .add_systems(Update, toggle_root_motion)
-        // We apply the root motion after the animations are processed, but before propagating the transform
+        // Animations are applied before `PostUpdate`: move the entity before transforms are propagated
         .add_systems(
             PostUpdate,
-            apply_root_motion
-                .after(AnimationSystems)
-                .before(TransformSystems::Propagate),
+            apply_root_motion.before(TransformSystems::Propagate),
         )
         .run();
 }
@@ -107,7 +104,7 @@ fn setup(
              q_animation_target_id: Query<&AnimationTargetId>,
              asset_server: Res<AssetServer>,
              mut q_animation_player: Query<&mut AnimationPlayer>,
-             mut animation_graphs: ResMut<Assets<AnimationGraph>>,
+             mut blend_graphs: ResMut<Assets<BlendGraph>>,
              mut commands: Commands| {
                 for scene in q_children.get(trigger.event_target()).unwrap().iter() {
                     let Ok(scene_children) = q_children.get(scene) else {
@@ -115,18 +112,18 @@ fn setup(
                     };
                     for scene_child in scene_children {
                         if let Ok(mut animation_player) = q_animation_player.get_mut(*scene_child) {
-                            let mut animation_graph = AnimationGraph::new();
+                            let mut blend_graph = BlendGraph::new();
                             let clip_handle =
                                 asset_server.load(GltfAssetLabel::Animation(2).from_asset(MODEL));
                             let animation_node_index =
-                                animation_graph.add_clip(clip_handle, 1.0, animation_graph.root);
+                                blend_graph.add_clip(clip_handle, 1.0, blend_graph.root);
                             animation_player
                                 .play(animation_node_index)
                                 .set_repeat(RepeatAnimation::Forever)
                                 .set_speed(0.5);
-                            commands.entity(*scene_child).insert(AnimationGraphHandle(
-                                animation_graphs.add(animation_graph),
-                            ));
+                            commands
+                                .entity(*scene_child)
+                                .insert(BlendGraphHandle(blend_graphs.add(blend_graph)));
                             // Here we dig in the rig hierarchy to find the root bone.
                             let root_motion_target_id = find_root_bone_recursive(
                                 *scene_child,

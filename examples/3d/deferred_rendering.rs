@@ -171,7 +171,7 @@ fn setup(
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::new(2.0, 1.0, 1.0))),
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Srgba::hex("888888").unwrap().into(),
+            base_color: srgba!("888888").into(),
             unlit: true,
             cull_mode: None,
             ..default()
@@ -290,7 +290,7 @@ fn switch_mode(
     text.clear();
 
     if keys.just_pressed(KeyCode::Space) {
-        pause.0 = !pause.0;
+        pause.0.toggle();
     }
 
     if keys.just_pressed(KeyCode::Digit1) {
@@ -331,7 +331,7 @@ fn switch_mode(
     }
 
     if keys.just_pressed(KeyCode::KeyH) {
-        *hide_ui = !*hide_ui;
+        hide_ui.toggle();
     }
 
     if !*hide_ui {

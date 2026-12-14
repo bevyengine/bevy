@@ -1,8 +1,12 @@
 //! glTF extensions defined by the Khronos Group and other vendors
 
+mod ext_mesh_gpu_instancing;
 mod khr_materials_anisotropy;
 mod khr_materials_clearcoat;
+mod khr_materials_dispersion;
 mod khr_materials_specular;
+#[cfg(feature = "meshopt")]
+pub mod khr_meshopt_compression;
 
 use alloc::sync::Arc;
 use async_lock::RwLock;
@@ -24,7 +28,8 @@ use {bevy_animation::AnimationClip, bevy_platform::collections::HashSet};
 use crate::{GltfLoaderSettings, GltfMaterial, GltfMesh};
 
 pub(crate) use self::{
-    khr_materials_anisotropy::AnisotropyExtension, khr_materials_clearcoat::ClearcoatExtension,
+    ext_mesh_gpu_instancing::instance_transforms, khr_materials_anisotropy::AnisotropyExtension,
+    khr_materials_clearcoat::ClearcoatExtension, khr_materials_dispersion::DispersionExtension,
     khr_materials_specular::SpecularExtension,
 };
 
@@ -36,7 +41,7 @@ pub struct GltfExtensionHandlers(pub Arc<RwLock<Vec<Box<dyn ErasedGltfExtensionH
 /// glTF Extensions can attach data to any objects in a glTF file.
 /// This is done by inserting data in the `extensions` sub-object, and
 /// data in the extensions sub-object is keyed by the id of the extension.
-/// For example: `KHR_materials_variants`, `EXT_meshopt_compression`, or `BEVY_my_tool`
+/// For example: `KHR_materials_variants`, `EXT_meshopt_compression`, or `BEVY_my_tool`.
 ///
 /// A list of publicly known extensions and their ids can be found
 /// in the [KhronosGroup/glTF](https://github.com/KhronosGroup/glTF/blob/main/extensions/README.md)
@@ -56,7 +61,7 @@ pub struct GltfExtensionHandlers(pub Arc<RwLock<Vec<Box<dyn ErasedGltfExtensionH
 /// Each invocation will receive all extension data, which is required because
 /// many extensions require accessing data defined by other extensions.
 ///
-/// The hooks are always called once, even if there is no extension data
+/// The hooks are always called once, even if there is no extension data.
 /// This is useful for scenarios where additional extension data isn't
 /// required, but processing should still happen.
 pub trait GltfExtensionHandler: Send + Sync + 'static {
@@ -132,7 +137,7 @@ pub trait GltfExtensionHandler: Send + Sync + 'static {
     }
 
     /// Called when an individual glTF primitive is processed
-    /// glTF primitives are what become a Bevy `Mesh`
+    /// glTF primitives are what become a Bevy `Mesh`.
     /// This hook is useful for extensions that need to
     /// decompress or transform primitives and their associated
     /// glTF data.

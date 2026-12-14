@@ -13,7 +13,8 @@ use bevy_ecs::{
 use bevy_input_focus::{FocusCause, InputFocus};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::prelude::*;
-use bevy_ui::{px, widget::Text, ComputedNode, Node, Selected};
+use bevy_text::{LineBreak, TextLayout};
+use bevy_ui::{px, widget::Text, ComputedNode, Node, Overflow, Selected};
 use bevy_ui_widgets::{
     listbox_update_selection, ListBox, ReselectListRow, SetSelected, ValueChange,
 };
@@ -21,7 +22,7 @@ use bevy_ui_widgets::{
 use super::{
     FeathersListRow, FeathersListView, FeathersMenu, FeathersMenuButton, FeathersMenuPopup,
 };
-use crate::{display::caption, rounded_corners::RoundedCorners};
+use crate::{display::caption, rounded_corners::RoundedCorners, theme::ThemedText};
 
 const SELECT_ROW_PX: f32 = 28.0;
 
@@ -55,10 +56,10 @@ pub fn list_rows_from_strings(
             .map(|(i, label)| -> Box<dyn SceneList> {
                 let label: String = label.as_ref().into();
                 if Some(i) == selected {
-                    bsn! { @FeathersListRow Selected OptionIndex(i) Children [ caption(label) ] }
+                    bsn! { @FeathersListRow Selected OptionIndex(i) Children [ @caption(label) ] }
                         .into()
                 } else {
-                    bsn! { @FeathersListRow OptionIndex(i) Children [ caption(label) ] }.into()
+                    bsn! { @FeathersListRow OptionIndex(i) Children [ @caption(label) ] }.into()
                 }
             })
             .collect::<Vec<_>>(),
@@ -83,7 +84,7 @@ pub struct FeathersSelectProps {
 impl Default for FeathersSelectProps {
     fn default() -> Self {
         Self {
-            options: Box::new(bsn_list!()),
+            options: Box::new(bsn_list! {}),
             corners: Default::default(),
             max_visible: 8,
         }
@@ -100,31 +101,40 @@ impl FeathersSelect {
             @FeathersMenu
             FeathersSelect
             Children [
-                (
-                    @FeathersMenuButton {
-                        @caption: bsn! { caption("") SelectCaption },
-                        @corners: {props.corners},
+                @FeathersMenuButton {
+                    @caption: bsn! {
+                        Node {
+                            min_width: px(0),
+                            overflow: Overflow::clip_x(),
+                        }
+                        ThemedText
+                        Children [
+                            @caption("")
+                            SelectCaption
+                            TextLayout {
+                                linebreak: LineBreak::NoWrap,
+                            }
+                        ]
+                    },
+                    @corners: {props.corners},
+                }
+                Node {
+                    flex_grow: 1.0,
+                    min_width: px(0),
+                }
+                --
+                @FeathersMenuPopup
+                Children [
+                    @FeathersListView {
+                        @rows: {props.options}
                     }
+                    on(listbox_update_selection)
+                    on(re_emit_listbox_value)
+                    on(close_popup_on_reselect)
                     Node {
-                        flex_grow: 1.0,
+                        max_height: {max_height},
                     }
-                ),
-                (
-                    @FeathersMenuPopup
-                    Children [
-                        (
-                            @FeathersListView {
-                                @rows: {props.options}
-                            }
-                            on(listbox_update_selection)
-                            on(re_emit_listbox_value)
-                            on(close_popup_on_reselect)
-                            Node {
-                                max_height: {max_height},
-                            }
-                        )
-                    ]
-                )
+                ]
             ]
         }
     }
@@ -304,10 +314,11 @@ pub struct SelectPlugin;
 
 impl Plugin for SelectPlugin {
     fn build(&self, app: &mut bevy_app::App) {
-        app.add_systems(
-            Update,
-            (sync_caption, focus_select_popup, sync_select_width),
-        )
-        .add_observer(select_on_set_selected);
+        app.register_type::<ValueChange<Entity>>()
+            .add_systems(
+                Update,
+                (sync_caption, focus_select_popup, sync_select_width),
+            )
+            .add_observer(select_on_set_selected);
     }
 }

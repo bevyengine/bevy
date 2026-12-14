@@ -95,6 +95,9 @@ pub struct GltfMaterial {
     /// The [index of refraction](https://en.wikipedia.org/wiki/Refractive_index) of the material.
     pub ior: f32,
 
+    /// The strength of chromatic dispersion. Corresponds to `KHR_materials_dispersion`.
+    pub dispersion: f32,
+
     /// How far, on average, light travels through the volume beneath the material's
     /// surface before being absorbed.
     pub attenuation_distance: f32,
@@ -107,6 +110,9 @@ pub struct GltfMaterial {
 
     /// Used to fake the lighting of bumps and dents on a material.
     pub normal_map_texture: Option<Handle<Image>>,
+
+    /// Scale of the normal map's x and y (`normalTexture.scale`). Defaults to `1.0`.
+    pub normal_map_scale: f32,
 
     /// The UV channel to use for the [`GltfMaterial::occlusion_texture`].
     pub occlusion_channel: UvChannel,
@@ -208,7 +214,7 @@ impl Default for GltfMaterial {
             metallic_roughness_texture: None,
             // Minimum real-world reflectance is 2%, most materials between 2-5%
             // Expressed in a linear scale and equivalent to 4% reflectance see
-            // <https://google.github.io/filament/Material%20Properties.pdf>
+            // <https://google.github.io/filament/notes/material_properties.html>
             reflectance: 0.5,
             specular_transmission: 0.0,
             #[cfg(feature = "pbr_transmission_textures")]
@@ -221,12 +227,14 @@ impl Default for GltfMaterial {
             #[cfg(feature = "pbr_transmission_textures")]
             thickness_texture: None,
             ior: 1.5,
+            dispersion: 0.0,
             attenuation_color: Color::WHITE,
             attenuation_distance: f32::INFINITY,
             occlusion_channel: UvChannel::Uv0,
             occlusion_texture: None,
             normal_map_channel: UvChannel::Uv0,
             normal_map_texture: None,
+            normal_map_scale: 1.0,
             #[cfg(feature = "pbr_specular_textures")]
             specular_channel: UvChannel::Uv0,
             #[cfg(feature = "pbr_specular_textures")]

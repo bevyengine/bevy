@@ -30,7 +30,7 @@ import package::render::forward_io::VertexOutput;
 @if(BINDLESS)
 import package::render::pbr_bindings::material_indices;
 
-// prepare a basic PbrInput from the vertex stage output, mesh binding and view binding
+/// prepare a basic PbrInput from the vertex stage output, mesh binding and view binding
 fn pbr_input_from_vertex_output(
     in: VertexOutput,
     is_front: bool,
@@ -66,8 +66,8 @@ fn pbr_input_from_vertex_output(
     return pbr_input;
 }
 
-// Prepare a full PbrInput by sampling all textures to resolve
-// the material members
+/// Prepare a full PbrInput by sampling all textures to resolve
+/// the material members
 fn pbr_input_from_standard_material(
     in: VertexOutput,
     is_front: bool,
@@ -103,13 +103,15 @@ fn pbr_input_from_standard_material(
     let is_logically_front = pbr_functions::winding_corrected_front_facing(pbr_input.flags, is_front);
 
     // Neubelt and Pettineo 2013, "Crafting a Next-gen Material Pipeline for The Order: 1886"
-    let NdotV = max(dot(pbr_input.N, pbr_input.V), 0.0001);
+    let NdotV = clamp(dot(pbr_input.N, pbr_input.V), 0.0001, 1.0);
 
     // Fill in the sample bias so we can sample from textures.
     var bias: SampleBias;
 @if(MESHLET_MESH_MATERIAL_PASS) {
-    bias.ddx_uv = in.ddx_uv;
-    bias.ddy_uv = in.ddy_uv;
+    // Apply mip bias by scaling the gradients used by textureSampleGrad.
+    let mip_scale = exp2(view.mip_bias);
+    bias.ddx_uv = in.ddx_uv * mip_scale;
+    bias.ddy_uv = in.ddy_uv * mip_scale;
 }
 @else {
     bias.mip_bias = view.mip_bias;
@@ -233,15 +235,21 @@ pbr_input.material.uv_transform = uv_transform;
     if ((flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u) {
 @if(BINDLESS) {
         pbr_input.material.ior = pbr_bindings::material_array[material_indices[slot].material].ior;
+        pbr_input.material.dispersion =
+                pbr_bindings::material_array[material_indices[slot].material].dispersion;
         pbr_input.material.attenuation_color =
                 pbr_bindings::material_array[material_indices[slot].material].attenuation_color;
         pbr_input.material.attenuation_distance =
                 pbr_bindings::material_array[material_indices[slot].material].attenuation_distance;
+        pbr_input.material.normal_map_scale =
+                pbr_bindings::material_array[material_indices[slot].material].normal_map_scale;
 }
 @else {
         pbr_input.material.ior = pbr_bindings::material.ior;
+        pbr_input.material.dispersion = pbr_bindings::material.dispersion;
         pbr_input.material.attenuation_color = pbr_bindings::material.attenuation_color;
         pbr_input.material.attenuation_distance = pbr_bindings::material.attenuation_distance;
+        pbr_input.material.normal_map_scale = pbr_bindings::material.normal_map_scale;
 }
 
         // reflectance
@@ -354,9 +362,14 @@ pbr_input.material.uv_transform = uv_transform;
             let metallic_roughness = textureSampleGrad(texture, sampler_, coords, bias.ddx_uv, bias.ddy_uv);
             @else
             let metallic_roughness = textureSampleBias(texture, sampler_, coords, bias.mip_bias);
-            // Sampling from GLTF standard channels for now
-            metallic *= metallic_roughness.b;
-            perceptual_roughness *= metallic_roughness.g;
+            if ((flags & pbr_types::STANDARD_MATERIAL_FLAGS_METALLIC_ROUGHNESS_RG_BIT) != 0u) {
+                perceptual_roughness *= metallic_roughness.r;
+                metallic *= metallic_roughness.g;
+            } else {
+                // Sampling from GLTF standard channels
+                perceptual_roughness *= metallic_roughness.g;
+                metallic *= metallic_roughness.b;
+            }
         }
         pbr_input.material.metallic = metallic;
         pbr_input.material.perceptual_roughness = perceptual_roughness;
@@ -528,7 +541,7 @@ pbr_input.material.uv_transform = uv_transform;
             diffuse_occlusion *= textureSampleBias(texture, sampler_, coords, bias.mip_bias).r;
         }
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
-        let ssao_tex_pos = vec2<i32>(in.position.xy - view.viewport.xy);
+        let ssao_tex_pos = vec2<i32>(in.position.xy - view.main_pass_viewport.xy);
         let ssao = textureLoad(screen_space_ambient_occlusion_texture, ssao_tex_pos, 0i).r;
         let ssao_multibounce = ssao_multibounce(ssao, pbr_input.material.base_color.rgb);
         diffuse_occlusion = min(diffuse_occlusion, ssao_multibounce);
@@ -540,14 +553,13 @@ pbr_input.material.uv_transform = uv_transform;
         pbr_input.diffuse_occlusion = diffuse_occlusion;
         pbr_input.specular_occlusion = specular_occlusion;
 
+@if(VERTEX_UVS && VERTEX_TANGENTS)
+        let TBN = pbr_functions::calculate_tbn_mikktspace(in.world_normal, in.world_tangent);
+
         // N (normal vector)
 @if(!LOAD_PREPASS_NORMALS) {
 
         pbr_input.N = normalize(pbr_input.world_normal);
-        pbr_input.clearcoat_N = pbr_input.N;
-
-@if(VERTEX_UVS && VERTEX_TANGENTS)
-        let TBN = pbr_functions::calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent);
 
 @if(VERTEX_UVS && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
 
@@ -574,9 +586,14 @@ pbr_input.material.uv_transform = uv_transform;
             double_sided,
             is_logically_front,
             Nt,
+            pbr_input.material.normal_map_scale,
         );
 
 }
+
+}
+
+        pbr_input.clearcoat_N = normalize(pbr_input.world_normal);
 
 @if(VERTEX_UVS && VERTEX_TANGENTS && STANDARD_MATERIAL_CLEARCOAT) {
 
@@ -609,6 +626,7 @@ pbr_input.material.uv_transform = uv_transform;
             double_sided,
             is_logically_front,
             clearcoat_Nt,
+            1.0,
         );
 
 }
@@ -665,8 +683,6 @@ pbr_input.material.uv_transform = uv_transform;
         let anisotropy_B = normalize(cross(pbr_input.world_normal, anisotropy_T));
         pbr_input.anisotropy_T = anisotropy_T;
         pbr_input.anisotropy_B = anisotropy_B;
-
-}
 
 }
 

@@ -14,7 +14,6 @@ use crate::{
     event::{EntityComponentsTrigger, GlobalTrigger},
     lifecycle::{AddEvent, DiscardEvent, InsertEvent, ADD, DISCARD, INSERT},
     observer::Observers,
-    query::DebugCheckedUnwrap as _,
     relationship::RelationshipHookMode,
     storage::{SparseSets, Storages, Table},
     world::{unsafe_world_cell::UnsafeWorldCell, World},
@@ -68,6 +67,7 @@ impl<'w> BundleInserter<'w> {
                 &world.components,
                 &world.observers,
                 archetype_id,
+                change_tick,
             )
         };
 
@@ -85,7 +85,7 @@ impl<'w> BundleInserter<'w> {
             archetype
                 .edges()
                 .get_archetype_after_bundle_insert_internal(bundle_id)
-                .debug_checked_unwrap()
+                .unwrap_unchecked()
                 .into()
         };
 
@@ -225,7 +225,7 @@ impl<'w> BundleInserter<'w> {
                 if let Some(swapped_entity) = result.swapped_entity {
                     let swapped_location =
                         // SAFETY: If the swap was successful, swapped_entity must be valid.
-                        unsafe { entities.get_spawned(swapped_entity).debug_checked_unwrap() };
+                        unsafe { entities.get_spawned(swapped_entity).unwrap_unchecked() };
                     // SAFETY: entity already existed, its archetype_row just changed
                     unsafe {
                         entities.update_existing_location(
@@ -266,7 +266,7 @@ impl<'w> BundleInserter<'w> {
                 if let Some(swapped_entity) = result.swapped_entity {
                     let swapped_location =
                         // SAFETY: If the swap was successful, swapped_entity must be valid.
-                        unsafe { entities.get_spawned(swapped_entity).debug_checked_unwrap() };
+                        unsafe { entities.get_spawned(swapped_entity).unwrap_unchecked() };
                     // SAFETY: Existing entity has changed archetype row
                     unsafe {
                         entities.update_existing_location(
@@ -308,7 +308,7 @@ impl<'w> BundleInserter<'w> {
                 if let Some(swapped_entity) = move_result.swapped_entity {
                     let swapped_location =
                         // SAFETY: If the swap was successful, swapped_entity must be valid.
-                        unsafe { entities.get_spawned(swapped_entity).debug_checked_unwrap() };
+                        unsafe { entities.get_spawned(swapped_entity).unwrap_unchecked() };
 
                     // SAFETY: Existing entity has changed archetype row
                     unsafe {
@@ -550,6 +550,7 @@ impl BundleInfo {
         components: &Components,
         observers: &Observers,
         archetype_id: ArchetypeId,
+        change_tick: Tick,
     ) -> (ArchetypeId, bool) {
         if let Some(archetype_after_insert_id) = archetypes[archetype_id]
             .edges()
@@ -627,9 +628,11 @@ impl BundleInfo {
                     new_table_components.sort_unstable();
                     // SAFETY: all component ids in `new_table_components` exist
                     table_id = unsafe {
-                        storages
-                            .tables
-                            .get_id_or_insert(&new_table_components, components)
+                        storages.tables.get_id_or_insert(
+                            &new_table_components,
+                            components,
+                            change_tick,
+                        )
                     };
 
                     new_table_components

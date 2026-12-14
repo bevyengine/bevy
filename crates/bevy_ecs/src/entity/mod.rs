@@ -211,6 +211,18 @@ impl EntityIndex {
     }
 }
 
+/// Parses the [`Display`](fmt::Display) form of an [`EntityIndex`].
+impl core::str::FromStr for EntityIndex {
+    type Err = ParseEntityError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.parse::<u32>()
+            .ok()
+            .and_then(EntityIndex::from_raw_u32)
+            .ok_or(ParseEntityError)
+    }
+}
+
 impl SparseSetIndex for EntityIndex {
     #[inline]
     fn sparse_set_index(&self) -> usize {
@@ -334,6 +346,17 @@ impl EntityGeneration {
     }
 }
 
+/// Parses the [`Display`](fmt::Display) form of an [`EntityGeneration`].
+impl core::str::FromStr for EntityGeneration {
+    type Err = ParseEntityError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.parse::<u32>()
+            .map(EntityGeneration::from_bits)
+            .map_err(|_| ParseEntityError)
+    }
+}
+
 /// Unique identifier for an entity in a [`World`].
 /// Note that this is just an id, not the entity itself.
 /// Further, the entity this id refers to may no longer exist in the [`World`].
@@ -416,7 +439,14 @@ impl EntityGeneration {
 #[cfg_attr(feature = "bevy_reflect", reflect(Hash, PartialEq, Debug, Clone))]
 #[cfg_attr(
     all(feature = "bevy_reflect", feature = "serialize"),
-    reflect(Serialize, Deserialize)
+    reflect(
+        Serialize,
+        Deserialize,
+        @bevy_reflect::annotations::SerializedAs::String {
+            format: None,
+            pattern: Some("^([0-9]+v[0-9]+|PLACEHOLDER)$"),
+        }
+    )
 )]
 // Alignment repr necessary to allow LLVM to better output
 // optimized codegen for `to_bits`, `PartialEq` and `Ord`.
@@ -629,16 +659,22 @@ impl Entity {
     }
 }
 
+/// Human-readable formats use the [`Display`](fmt::Display) form, binary formats use [`Entity::to_bits`].
 #[cfg(feature = "serialize")]
 impl Serialize for Entity {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        serializer.serialize_u64(self.to_bits())
+        if serializer.is_human_readable() {
+            serializer.collect_str(self)
+        } else {
+            serializer.serialize_u64(self.to_bits())
+        }
     }
 }
 
+/// Human-readable formats expect the [`Display`](fmt::Display) form, binary formats expect [`Entity::to_bits`].
 #[cfg(feature = "serialize")]
 impl<'de> Deserialize<'de> for Entity {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -646,9 +682,49 @@ impl<'de> Deserialize<'de> for Entity {
         D: serde::Deserializer<'de>,
     {
         use serde::de::Error;
-        let id: u64 = Deserialize::deserialize(deserializer)?;
-        Entity::try_from_bits(id)
-            .ok_or_else(|| D::Error::custom("Attempting to deserialize an invalid entity."))
+
+        struct EntityVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for EntityVisitor {
+            type Value = Entity;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("an entity in the form `{index}v{generation}` or `PLACEHOLDER`")
+            }
+
+            fn visit_str<E: Error>(self, v: &str) -> Result<Self::Value, E> {
+                v.parse().map_err(E::custom)
+            }
+        }
+
+        if deserializer.is_human_readable() {
+            deserializer.deserialize_str(EntityVisitor)
+        } else {
+            let id: u64 = Deserialize::deserialize(deserializer)?;
+            Entity::try_from_bits(id)
+                .ok_or_else(|| D::Error::custom("Attempting to deserialize an invalid entity."))
+        }
+    }
+}
+
+/// An error returned when parsing an [`Entity`] from a string fails.
+#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
+#[error("expected an entity in the form `{{index}}v{{generation}}` or `PLACEHOLDER`")]
+pub struct ParseEntityError;
+
+/// Parses the [`Display`](fmt::Display) form of an [`Entity`].
+impl core::str::FromStr for Entity {
+    type Err = ParseEntityError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s == "PLACEHOLDER" {
+            return Ok(Self::PLACEHOLDER);
+        }
+        let (index, generation) = s.split_once('v').ok_or(ParseEntityError)?;
+        Ok(Self::from_index_and_generation(
+            index.parse::<EntityIndex>()?,
+            generation.parse::<EntityGeneration>()?,
+        ))
     }
 }
 
@@ -1207,6 +1283,8 @@ impl EntityMeta {
 
 /// A location of an entity in an archetype.
 #[derive(Copy, Clone, Debug, PartialEq)]
+// Specifying alignment helps codegen around `UnsafeEntityCell`.
+#[repr(align(8))]
 pub struct EntityLocation {
     /// The ID of the [`Archetype`] the [`Entity`] belongs to.
     ///
@@ -1417,38 +1495,66 @@ mod tests {
     // part of the best-case performance changes in PR#9903.
     #[test]
     fn entity_hash_keeps_similar_ids_together() {
-        use core::hash::BuildHasher;
-        let hash = EntityHash;
+        // On 32-bit targets, bits 25 and up hold H2 instead of the index.
+        const SLOT_BITS_32: u32 = (1 << 25) - 1;
 
-        let first_id = 0xC0FFEE << 8;
-        let first_hash = hash.hash_one(Entity::from_index(
-            EntityIndex::from_raw_u32(first_id).unwrap(),
-        ));
-
+        let first = entity(0xC0FFEE << 8).to_bits();
         for i in 1..=255 {
-            let id = first_id + i;
-            let hash = hash.hash_one(Entity::from_index(EntityIndex::from_raw_u32(id).unwrap()));
-            assert_eq!(first_hash.wrapping_sub(hash) as u32, i);
+            let next = entity((0xC0FFEE << 8) + i).to_bits();
+            let diff_64 = EntityHasher::hash_for_64_bit(first)
+                .wrapping_sub(EntityHasher::hash_for_64_bit(next));
+            let diff_32 = EntityHasher::hash_for_32_bit(first)
+                .wrapping_sub(EntityHasher::hash_for_32_bit(next));
+            assert_eq!(diff_64 as u32, i);
+            assert_eq!(diff_32 as u32 & SLOT_BITS_32, i);
         }
+    }
+
+    fn entity(id: u32) -> Entity {
+        Entity::from_index(EntityIndex::from_raw_u32(id).unwrap())
+    }
+
+    /// H2 as `hashbrown` takes it on 64-bit targets: the top 7 bits.
+    fn h2_64(id: u32) -> u64 {
+        EntityHasher::hash_for_64_bit(entity(id).to_bits()) >> 57
+    }
+
+    /// H2 as `hashbrown` takes it on 32-bit targets: the top 7 bits after truncating to `usize`.
+    fn h2_32(id: u32) -> u64 {
+        (EntityHasher::hash_for_32_bit(entity(id).to_bits()) as u32 >> 25) as u64
+    }
+
+    /// Similar ids sit in neighboring slots, so they need distinct H2s, or
+    /// probing compares more keys than it should.
+    fn distinct_h2s_of_similar_ids(h2: impl Fn(u32) -> u64) -> usize {
+        let mut seen = [false; 128];
+        for id in 0..1024 {
+            seen[h2(id) as usize] = true;
+        }
+        seen.iter().filter(|seen| **seen).count()
     }
 
     #[test]
     fn entity_hash_id_bitflip_affects_high_7_bits() {
-        use core::hash::BuildHasher;
-
-        let hash = EntityHash;
-
         let first_id = 0xC0FFEE;
-        let first_hash = hash.hash_one(Entity::from_index(
-            EntityIndex::from_raw_u32(first_id).unwrap(),
-        )) >> 57;
-
         for bit in 0..u32::BITS {
             let id = first_id ^ (1 << bit);
-            let hash =
-                hash.hash_one(Entity::from_index(EntityIndex::from_raw_u32(id).unwrap())) >> 57;
-            assert_ne!(hash, first_hash);
+            assert_ne!(h2_64(id), h2_64(first_id), "64-bit H2, bit {bit}");
+            assert_ne!(h2_32(id), h2_32(first_id), "32-bit H2, bit {bit}");
         }
+    }
+
+    #[test]
+    fn entity_hash_spreads_high_7_bits_of_similar_ids() {
+        use core::hash::BuildHasher;
+
+        assert_eq!(distinct_h2s_of_similar_ids(h2_64), 128, "64-bit H2");
+        assert_eq!(distinct_h2s_of_similar_ids(h2_32), 128, "32-bit H2");
+
+        // `EntityHash` itself, with H2 taken the way `hashbrown` does on this target.
+        let hash_bits = usize::BITS.min(u64::BITS);
+        let h2 = |id| (EntityHash.hash_one(entity(id)) >> (hash_bits - 7)) & 0x7f;
+        assert_eq!(distinct_h2s_of_similar_ids(h2), 128, "this target's H2");
     }
 
     #[test]
@@ -1478,6 +1584,78 @@ mod tests {
         let entity = Entity::PLACEHOLDER;
         let string = format!("{entity:?}");
         assert_eq!(string, "PLACEHOLDER");
+    }
+
+    #[test]
+    fn entity_index_from_str() {
+        use alloc::string::ToString;
+
+        let index = EntityIndex::from_raw_u32(42).unwrap();
+        assert_eq!(index.to_string().parse::<EntityIndex>(), Ok(index));
+        assert_eq!("42".parse::<EntityIndex>(), Ok(index));
+        assert_eq!("4294967295".parse::<EntityIndex>(), Err(ParseEntityError));
+        assert_eq!("abc".parse::<EntityIndex>(), Err(ParseEntityError));
+    }
+
+    #[test]
+    fn entity_generation_from_str() {
+        use alloc::string::ToString;
+
+        let generation = EntityGeneration::FIRST.after_versions(3);
+        assert_eq!(
+            generation.to_string().parse::<EntityGeneration>(),
+            Ok(generation)
+        );
+        assert_eq!("3".parse::<EntityGeneration>(), Ok(generation));
+        assert_eq!("abc".parse::<EntityGeneration>(), Err(ParseEntityError));
+    }
+
+    #[test]
+    fn entity_from_str() {
+        use alloc::string::ToString;
+
+        let entity = Entity::from_index_and_generation(
+            EntityIndex::from_raw_u32(42).unwrap(),
+            EntityGeneration::FIRST.after_versions(3),
+        );
+        assert_eq!(entity.to_string().parse::<Entity>(), Ok(entity));
+        assert_eq!("42v3".parse::<Entity>(), Ok(entity));
+        assert_eq!("PLACEHOLDER".parse::<Entity>(), Ok(Entity::PLACEHOLDER));
+
+        for invalid in [
+            "",
+            "42",
+            "v3",
+            "42v",
+            "-1v0",
+            "42v-1",
+            "4294967295v0",
+            "42v3 ",
+            "4294967298",
+        ] {
+            assert_eq!(invalid.parse::<Entity>(), Err(ParseEntityError));
+        }
+    }
+
+    #[cfg(feature = "serialize")]
+    #[test]
+    fn entity_serde() {
+        use serde_test::{assert_de_tokens_error, assert_tokens, Configure, Token};
+
+        let entity = Entity::from_index_and_generation(
+            EntityIndex::from_raw_u32(2).unwrap(),
+            EntityGeneration::FIRST.after_versions(1),
+        );
+        assert_tokens(&entity.readable(), &[Token::Str("2v1")]);
+        assert_tokens(&entity.compact(), &[Token::U64(entity.to_bits())]);
+        assert_tokens(
+            &Entity::PLACEHOLDER.readable(),
+            &[Token::Str("PLACEHOLDER")],
+        );
+        assert_de_tokens_error::<serde_test::Readable<Entity>>(
+            &[Token::U64(4294967290)],
+            "invalid type: integer `4294967290`, expected an entity in the form `{index}v{generation}` or `PLACEHOLDER`",
+        );
     }
 
     #[test]

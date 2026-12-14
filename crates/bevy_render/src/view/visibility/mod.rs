@@ -1,6 +1,7 @@
 use core::{any::TypeId, mem};
 
 use bevy_ecs::{
+    change_detection::Tick,
     component::Component,
     entity::Entity,
     prelude::ReflectComponent,
@@ -66,7 +67,7 @@ pub struct RenderShadowMapVisibleEntities {
     /// A mapping from each subview (cascade or cubemap face) to the entities
     /// visible from it.
     #[reflect(ignore, clone)]
-    pub subviews: HashMap<RetainedViewEntity, RenderVisibleEntities>,
+    pub subviews: HashMap<RetainedViewEntity, (Tick, RenderVisibleEntities)>,
 }
 
 /// Stores a list of all entities that are visible from a single view for a
@@ -208,6 +209,10 @@ impl RenderVisibleEntitiesClass {
             #[cfg(feature = "trace")]
             let _old_entity_cpu_culling_span =
                 info_span!("old_entity_cpu_culling", name = "old_entity_cpu_culling").entered();
+
+            self.entities_cpu_culling
+                .reserve(visible_mesh_entities_cpu_culling.len());
+
             for (render_entity, visible_main_entity) in visible_mesh_entities_cpu_culling {
                 // Mark entities as removed until we see the one we're looking at.
                 while old_entity_cpu_culling_iter
@@ -250,15 +255,6 @@ impl RenderVisibleEntitiesClass {
         }
     }
 
-    /// Adds a new entity to the [`Self::added_entities`] list.
-    ///
-    /// After calling this method one or more times, you must call
-    /// [`Self::sort_added_entities`] to ensure the [`Self::added_entities`]
-    /// list is sorted.
-    pub fn add_entity(&mut self, pair: (Entity, MainEntity)) {
-        self.added_entities.push(pair);
-    }
-
     /// Returns the list of newly-added entities.
     pub fn added_entities(&self) -> &[(Entity, MainEntity)] {
         &self.added_entities
@@ -297,8 +293,8 @@ impl RenderVisibleEntitiesClass {
 
     /// Sorts the [`Self::added_entities`] list.
     ///
-    /// You must call this after adding entities to the list via
-    /// [`Self::add_entity`].
+    /// You must call this after pushing entities onto the list, as the
+    /// `DirtySpecializations` iterator will binary search it.
     pub fn sort_added_entities(&mut self) {
         self.added_entities
             .sort_unstable_by_key(|(_, main_entity)| *main_entity);
@@ -360,7 +356,7 @@ pub fn collect_visible_cpu_culled_entities(
         mut maybe_render_shadow_map_visible_entities_cpu_culling,
     ) in lights.iter_mut()
     {
-        for (subview, render_visible_entities) in
+        for (subview, (_, render_visible_entities)) in
             render_shadow_map_visible_entities.subviews.iter_mut()
         {
             let mut maybe_render_subview_visible_entities_cpu_culling =

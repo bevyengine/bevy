@@ -40,7 +40,12 @@ struct Args {
 }
 
 fn main() {
+    // `from_env` panics on the web
+    #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
+    #[cfg(target_family = "wasm")]
+    let args = Args::from_args(&[], &[]).unwrap();
+
     let total_gradients = args.gradient_count;
 
     println!("Gradient stress test with {total_gradients} gradients");
@@ -77,6 +82,8 @@ fn main() {
 }
 
 fn setup(mut commands: Commands, args: Res<Args>) {
+    warn!(include_str!("warning_string.txt"));
+
     commands.spawn(Camera2d);
 
     let rows_to_spawn = args.gradient_count.div_ceil(COLS);

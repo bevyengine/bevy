@@ -47,33 +47,51 @@
 //!
 //! For more guidance on this, see the documentation for [`EntityEvent`].
 
+extern crate alloc;
+
 mod button;
 mod checkbox;
+mod context_menu;
 mod dialog;
+mod dock;
+mod drag_proxy;
 mod list;
 mod menu;
 mod modal;
+mod numeric;
 mod observe;
 pub mod popover;
 mod radio;
 mod scrollarea;
 mod scrollbar;
 mod slider;
+mod split_pane;
+mod tabs;
 mod text_input;
+mod tooltip;
+mod tree;
 
 use bevy_input_focus::pointer_focus::PointerFocusPlugin;
 pub use button::*;
 pub use checkbox::*;
+pub use context_menu::*;
 pub use dialog::*;
+pub use dock::*;
+pub use drag_proxy::*;
 pub use list::*;
 pub use menu::*;
 pub use modal::*;
+pub use numeric::*;
 pub use observe::*;
 pub use radio::*;
 pub use scrollarea::*;
 pub use scrollbar::*;
 pub use slider::*;
+pub use split_pane::*;
+pub use tabs::*;
 pub use text_input::*;
+pub use tooltip::*;
+pub use tree::*;
 
 use bevy_app::{PluginGroup, PluginGroupBuilder};
 use bevy_ecs::{entity::Entity, event::EntityEvent, reflect::ReflectEvent};
@@ -91,16 +109,23 @@ impl PluginGroup for UiWidgetsPlugins {
         PluginGroupBuilder::start::<Self>()
             .add(ButtonPlugin)
             .add(CheckboxPlugin)
+            .add(ContextMenuPlugin)
             .add(TextInputPlugin)
             .add(ListBoxPlugin)
             .add(MenuPlugin)
             .add(DialogPlugin)
+            .add(DockPlugin)
+            .add(DragProxyPlugin)
             .add(ModalDialogPlugin)
             .add(PopoverPlugin)
             .add(RadioGroupPlugin)
             .add(ScrollAreaPlugin)
             .add(ScrollbarPlugin)
             .add(SliderPlugin)
+            .add(SplitPanePlugin)
+            .add(TabPlugin)
+            .add(TooltipPlugin)
+            .add(TreePlugin)
             .add(PointerFocusPlugin)
     }
 }

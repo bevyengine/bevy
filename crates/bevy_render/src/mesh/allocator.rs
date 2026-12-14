@@ -11,8 +11,8 @@ use bevy_ecs::{
     world::{FromWorld, World},
 };
 use bevy_log::warn;
-use bevy_math::bounding::{Aabb2d, BoundingVolume};
 use bevy_mesh::Indices;
+use bevy_shape::{Aabb2d, BoundingVolume};
 use glam::Vec4;
 use wgpu::{BufferUsages, DownlevelFlags, COPY_BUFFER_ALIGNMENT};
 
@@ -355,10 +355,11 @@ impl MeshAllocator {
     /// Returns the number of index allocations that this mesh allocator
     /// manages.
     pub fn index_allocation_count(&self) -> usize {
-        self.key_to_slab
-            .keys()
-            .filter(|key| key.class == ElementClass::Index)
-            .count()
+        self.slabs
+            .values()
+            .filter(|slab| slab.element_layout().class == ElementClass::Index)
+            .map(Slab::allocation_count)
+            .sum()
     }
 
     /// Given the ID of a mesh, returns the ID of the slab that contains the
@@ -752,8 +753,8 @@ mod tests {
     use super::*;
     use crate::test_utils::create_dummy_device;
     use bevy_asset::{uuid::Uuid, RenderAssetUsages};
-    use bevy_math::bounding::Aabb3d;
     use bevy_mesh::PrimitiveTopology;
+    use bevy_shape::Aabb3d;
     use glam::{Vec2, Vec3};
 
     fn test_mesh() -> Mesh {
@@ -955,6 +956,7 @@ mod tests {
             mesh_id,
             ElementClass::MorphTarget
         ));
+        assert_eq!(mesh_allocator.index_allocation_count(), 1);
 
         mesh_allocator.free_meshes(&extracted_meshes);
 

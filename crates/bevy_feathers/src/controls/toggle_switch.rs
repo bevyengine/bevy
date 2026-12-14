@@ -2,8 +2,6 @@ use accesskit::Role;
 use bevy_a11y::AccessibilityNode;
 use bevy_app::{Plugin, PreUpdate};
 use bevy_ecs::{
-    bundle::Bundle,
-    children,
     component::Component,
     entity::Entity,
     hierarchy::Children,
@@ -14,19 +12,18 @@ use bevy_ecs::{
     system::{Commands, Query},
     world::Mut,
 };
-use bevy_input_focus::tab_navigation::TabIndex;
 use bevy_picking::{cursor::EntityCursor, hover::Hovered, PickingSystems};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::prelude::*;
 use bevy_ui::{
-    percent, px, BorderRadius, Checked, InteractionDisabled, Node, PositionType, Pressed, UiRect,
-    UiSystems,
+    percent, px, Checked, InteractionDisabled, Node, PositionType, Pressed, UiSystems, UiTransform,
+    Val,
 };
 use bevy_ui_widgets::{ActivateOnPress, Checkbox};
 
 use crate::{
     constants::size,
-    controls::ColorSliderThumb,
+    controls::{ColorSliderThumb, FeathersDisclosureToggle},
     focus::FocusIndicator,
     theme::{ThemeBackgroundColor, ThemeBorderColor},
     tokens,
@@ -63,9 +60,8 @@ impl FeathersToggleSwitch {
             AccessibilityNode(accesskit::Node::new(Role::Switch))
             Hovered
             EntityCursor::System(bevy_window::SystemCursorIcon::Pointer)
-            TabIndex(0)
             FocusIndicator
-            Children [(
+            Children [
                 Node {
                     position_type: PositionType::Absolute,
                     left: percent(0),
@@ -78,7 +74,7 @@ impl FeathersToggleSwitch {
                 ToggleSwitchSlide
                 ThemeBackgroundColor(tokens::SWITCH_SLIDE_BG)
                 ThemeBorderColor(tokens::SWITCH_SLIDE_BORDER)
-            )]
+            ]
         }
     }
 }
@@ -87,54 +83,6 @@ impl FeathersToggleSwitch {
 #[derive(Component, Default, Clone, Reflect)]
 #[reflect(Component, Clone, Default)]
 pub(crate) struct ToggleSwitchSlide;
-
-/// Template function to spawn a toggle switch.
-///
-/// # Arguments
-/// * `props` - construction properties for the toggle switch.
-/// * `overrides` - a bundle of components that are merged in with the normal toggle switch components.
-///
-/// # Emitted events
-/// * [`bevy_ui_widgets::ValueChange<bool>`] with the new value when the toggle switch changes state.
-///
-/// These events can be disabled by adding an [`bevy_ui::InteractionDisabled`] component to the bundle
-#[deprecated(since = "0.19.0", note = "Use the toggle_switch() BSN function")]
-pub fn toggle_switch_bundle<B: Bundle>(overrides: B) -> impl Bundle {
-    (
-        Node {
-            width: size::TOGGLE_WIDTH,
-            height: size::TOGGLE_HEIGHT,
-            border: UiRect::all(px(2)),
-            border_radius: BorderRadius::all(px(5)),
-            ..Default::default()
-        },
-        Checkbox,
-        FeathersToggleSwitch,
-        ThemeBackgroundColor(tokens::SWITCH_BG),
-        ThemeBorderColor(tokens::SWITCH_BORDER),
-        AccessibilityNode(accesskit::Node::new(Role::Switch)),
-        Hovered::default(),
-        EntityCursor::System(bevy_window::SystemCursorIcon::Pointer),
-        TabIndex(0),
-        FocusIndicator,
-        overrides,
-        children![(
-            Node {
-                position_type: PositionType::Absolute,
-                left: percent(0),
-                top: px(0),
-                bottom: px(0),
-                width: percent(50),
-                border: UiRect::all(px(2)),
-                border_radius: BorderRadius::all(px(3)),
-                ..Default::default()
-            },
-            ToggleSwitchSlide,
-            ThemeBackgroundColor(tokens::SWITCH_SLIDE_BG),
-            ThemeBorderColor(tokens::SWITCH_SLIDE_BORDER)
-        )],
-    )
-}
 
 fn update_switch_styles(
     q_switches: Query<
@@ -160,8 +108,12 @@ fn update_switch_styles(
     >,
     q_children: Query<&Children>,
     mut q_slide: Query<
-        (&mut Node, &ThemeBackgroundColor, &ThemeBorderColor),
-        With<ToggleSwitchSlide>,
+        (&mut UiTransform, &ThemeBackgroundColor, &ThemeBorderColor),
+        (
+            With<ToggleSwitchSlide>,
+            Without<ColorSliderThumb>,
+            Without<FeathersDisclosureToggle>,
+        ),
     >,
     mut commands: Commands,
 ) {
@@ -183,7 +135,7 @@ fn update_switch_styles(
             continue;
         };
         // Safety: since we just checked the query, should always work.
-        let (ref mut slide_style, slide_bg_color, slide_border_color) =
+        let (ref mut slide_transform, slide_bg_color, slide_border_color) =
             q_slide.get_mut(slide_ent).unwrap();
         set_switch_styles(
             switch_ent,
@@ -195,7 +147,7 @@ fn update_switch_styles(
             activate_on_press,
             outline_bg,
             outline_border,
-            slide_style,
+            slide_transform,
             slide_bg_color,
             slide_border_color,
             &mut commands,
@@ -219,8 +171,12 @@ fn update_switch_styles_remove(
     >,
     q_children: Query<&Children>,
     mut q_slide: Query<
-        (&mut Node, &ThemeBackgroundColor, &ThemeBorderColor),
-        (With<ToggleSwitchSlide>, Without<ColorSliderThumb>),
+        (&mut UiTransform, &ThemeBackgroundColor, &ThemeBorderColor),
+        (
+            With<ToggleSwitchSlide>,
+            Without<ColorSliderThumb>,
+            Without<FeathersDisclosureToggle>,
+        ),
     >,
     mut removed_disabled: RemovedComponents<InteractionDisabled>,
     mut removed_checked: RemovedComponents<Checked>,
@@ -252,7 +208,7 @@ fn update_switch_styles_remove(
                     return;
                 };
                 // Safety: since we just checked the query, should always work.
-                let (ref mut slide_style, slide_bg_color, slide_border_color) =
+                let (ref mut slide_transform, slide_bg_color, slide_border_color) =
                     q_slide.get_mut(slide_ent).unwrap();
                 set_switch_styles(
                     switch_ent,
@@ -264,7 +220,7 @@ fn update_switch_styles_remove(
                     activate_on_press,
                     outline_bg,
                     outline_border,
-                    slide_style,
+                    slide_transform,
                     slide_bg_color,
                     slide_border_color,
                     &mut commands,
@@ -283,7 +239,7 @@ fn set_switch_styles(
     activate_on_press: bool,
     outline_bg: &ThemeBackgroundColor,
     outline_border: &ThemeBorderColor,
-    slide_style: &mut Mut<Node>,
+    slide_transform: &mut Mut<UiTransform>,
     slide_bg_color: &ThemeBackgroundColor,
     slide_border_color: &ThemeBorderColor,
     commands: &mut Commands,
@@ -376,9 +332,12 @@ fn set_switch_styles(
         }
     };
 
+    // The slide occupies 50% of the switch's inner width and is anchored at `left: 0%`.
+    // Translating by 100% of the slide's own width shifts it to the right half without
+    // modifying `Node` or triggering UI layout recalculation.
     let slide_pos = match checked {
-        true => percent(50),
-        false => percent(0),
+        true => percent(100),
+        false => Val::ZERO,
     };
 
     let cursor_shape = match disabled {
@@ -415,8 +374,8 @@ fn set_switch_styles(
     }
 
     // Change slide position
-    if slide_pos != slide_style.left {
-        slide_style.left = slide_pos;
+    if slide_pos != slide_transform.translation.x {
+        slide_transform.translation.x = slide_pos;
     }
 
     // Change cursor shape
@@ -440,5 +399,81 @@ impl Plugin for ToggleSwitchPlugin {
                 .chain()
                 .in_set(PickingSystems::Last),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_app::{App, TaskPoolPlugin};
+    use bevy_asset::AssetPlugin;
+    use bevy_ecs::change_detection::DetectChanges;
+    use bevy_scene::ScenePlugin;
+
+    fn toggle_switch_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+            ToggleSwitchPlugin,
+        ));
+        app
+    }
+
+    #[test]
+    fn toggle_switch_positions_slide_with_ui_transform() {
+        let mut app = toggle_switch_app();
+        let switch = app
+            .world_mut()
+            .spawn_scene(bsn! { @FeathersToggleSwitch })
+            .unwrap()
+            .id();
+        let slide = app
+            .world()
+            .get::<Children>(switch)
+            .unwrap()
+            .iter()
+            .copied()
+            .find(|&child| app.world().get::<ToggleSwitchSlide>(child).is_some())
+            .expect("toggle switch should have a ToggleSwitchSlide child");
+
+        app.update();
+
+        assert_eq!(app.world().get::<Node>(slide).unwrap().left, percent(0));
+        assert_eq!(
+            app.world().get::<UiTransform>(slide).unwrap().translation.x,
+            Val::ZERO
+        );
+
+        app.world_mut().clear_trackers();
+        app.world_mut().entity_mut(switch).insert(Checked);
+        app.update();
+
+        assert_eq!(
+            app.world().get::<UiTransform>(slide).unwrap().translation.x,
+            percent(100)
+        );
+        assert!(!app
+            .world()
+            .entity(slide)
+            .get_ref::<Node>()
+            .unwrap()
+            .is_changed());
+
+        app.world_mut().clear_trackers();
+        app.world_mut().entity_mut(switch).remove::<Checked>();
+        app.update();
+
+        assert_eq!(
+            app.world().get::<UiTransform>(slide).unwrap().translation.x,
+            Val::ZERO
+        );
+        assert!(!app
+            .world()
+            .entity(slide)
+            .get_ref::<Node>()
+            .unwrap()
+            .is_changed());
     }
 }

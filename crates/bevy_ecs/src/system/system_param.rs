@@ -11,20 +11,17 @@ use crate::{
     component::{ComponentId, Components, Mutable},
     entity::{Entities, EntityAllocator},
     query::{
-        Access, FilteredAccess, FilteredAccessSet, IterQueryData, QueryData, QueryFilter,
-        QuerySingleError, QueryState, ReadOnlyQueryData,
+        FilteredAccess, IterQueryData, QueryData, QueryFilter, QuerySingleError, QueryState,
+        ReadOnlyQueryData,
     },
-    resource::{Resource, IS_RESOURCE},
-    system::{Query, Single, SystemMeta},
-    world::{
-        unsafe_world_cell::UnsafeWorldCell, DeferredWorld, FilteredResources, FilteredResourcesMut,
-        FromWorld, World,
-    },
+    resource::{Resource, ResourceEntities, IS_RESOURCE},
+    system::{Query, Single, SkipIfAny, SystemAccess, SystemMeta, SystemState},
+    world::{unsafe_world_cell::UnsafeWorldCell, DeferredWorld, FromWorld, World},
 };
+
 use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 pub use bevy_ecs_macros::SystemParam;
 use bevy_platform::cell::SyncCell;
-use bevy_ptr::UnsafeCellDeref;
 use bevy_utils::prelude::DebugName;
 use core::{
     any::Any,
@@ -89,7 +86,7 @@ use variadics_please::{all_tuples, all_tuples_enumerated};
 /// [`PhantomData`] is a special type of `SystemParam` that does nothing.
 /// This is useful for constraining generic types or lifetimes.
 ///
-/// # Example
+/// ### Example
 ///
 /// ```
 /// # use bevy_ecs::prelude::*;
@@ -111,7 +108,7 @@ use variadics_please::{all_tuples, all_tuples_enumerated};
 /// # bevy_ecs::system::assert_is_system(my_system::<()>);
 /// ```
 ///
-/// # Generic `SystemParam`s
+/// ## Generic `SystemParam`s
 ///
 /// When using the derive macro, you may see an error in the form of:
 ///
@@ -123,7 +120,7 @@ use variadics_please::{all_tuples, all_tuples_enumerated};
 /// To solve this error, you can wrap the field of type `[ParamType]` with [`StaticSystemParam`]
 /// (i.e. `StaticSystemParam<[ParamType]>`).
 ///
-/// ## Details
+/// ### Details
 ///
 /// The derive macro requires that the [`SystemParam`] implementation of
 /// each field `F`'s [`Item`](`SystemParam::Item`)'s is itself `F`
@@ -157,6 +154,52 @@ use variadics_please::{all_tuples, all_tuples_enumerated};
 /// let expected = "Parameter `MyParam::foo` failed validation: Custom Message";
 /// # #[cfg(feature="Trace")] // Without debug_utils/debug enabled MyParam::foo is stripped and breaks the assert
 /// assert!(err.to_string().contains(expected));
+/// ```
+///
+/// ## Custom Access Conflict Errors
+///
+/// When using the derive macro, any [`SystemParamAccessConflict`]s will be propagated from the sub-parameters.
+///
+/// If the derived [`SystemParam`] is `pub` and does not have any `pub` fields,
+/// the macro will assume it fully encapsulates the inner system parameters,
+/// and will report the conflict using the name of the derived [`SystemParam`].
+///
+/// If the derived [`SystemParam`] is non-`pub` or does have `pub` fields,
+/// the macro will assume it is a parameter bundle and report the conflict using
+/// the name and suggestions from the inner [`SystemParam`].
+///
+/// To customize this behavior, add a `#[system_param(map_access_conflict)]` attribute.
+/// This may optionally take a function to call, like `#[system_param(map_access_conflict(custom_fn))]`,
+/// but will default to `Self::map_access_conflict` if not specified.
+/// That function will be called with the [`&mut SystemAccess`](crate::system::SystemAccess)
+/// and inner [`SystemParamAccessConflict`], and should return a [`SystemParamAccessConflict`].
+///
+/// ```
+/// # use bevy_ecs::prelude::*;
+/// # #[derive(Resource)]
+/// # struct SomeResource;
+/// # use bevy_ecs::system::{SystemAccess, SystemParamAccessConflict, SystemParam};
+/// #
+/// #[derive(SystemParam)]
+/// #[system_param(map_access_conflict)]
+/// // Is short for:
+/// // #[system_param(map_access_conflict(Self::map_access_conflict))]
+/// pub struct MyParam {
+///     // ...
+/// }
+///
+/// impl MyParam {
+///     fn map_access_conflict(
+///         access: &SystemAccess,
+///         err: SystemParamAccessConflict,
+///     ) -> SystemParamAccessConflict {
+///         // To hide the type of the inner parameter,
+///         // wrap the access in a new `SystemParamAccessConflict`
+///         SystemParamAccessConflict::new::<Self>(err.access)
+///             .with_suggestion("...")
+///             .with_suggestion_if_exclusive(access, "...")
+///     }
+/// }
 /// ```
 ///
 /// ## Builders
@@ -215,6 +258,11 @@ use variadics_please::{all_tuples, all_tuples_enumerated};
 ///   by [`SystemParam::get_param`] with the provided [`system_meta`](SystemMeta).
 /// - None of the world accesses may conflict with any prior accesses registered
 ///   on `system_meta`.
+/// - If [`SystemParam::EXCLUSIVITY`] is [`SystemParamExclusivity::Always`],
+///   [`SystemParam::init_access`] must always register [`SystemAccess::Exclusive`] whenever it
+///   returns `Ok(())`.
+/// - If [`SystemParam::EXCLUSIVITY`] is [`SystemParamExclusivity::Never`],
+///   [`SystemParam::init_access`] must never register [`SystemAccess::Exclusive`].
 pub unsafe trait SystemParam: Sized {
     /// Used to store data which persists across invocations of a system.
     type State: Send + Sync + 'static;
@@ -225,18 +273,30 @@ pub unsafe trait SystemParam: Sized {
     /// You could think of [`SystemParam::Item<'w, 's>`] as being an *operation* that changes the lifetimes bound to `Self`.
     type Item<'world, 'state>: SystemParam<State = Self::State>;
 
+    /// Whether this [`SystemParam`] requires exclusive access to the [`World`],
+    /// if known at compile time.
+    ///
+    /// Specifying [`SystemParamExclusivity::Always`] or [`SystemParamExclusivity::Never`] allows
+    /// [`FunctionSystem`](super::FunctionSystem) to eliminate runtime exclusivity branches when
+    /// running systems.
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Dynamic;
+
     /// Creates a new instance of this param's [`State`](SystemParam::State).
     fn init_state(world: &mut World) -> Self::State;
 
     /// Registers any [`World`] access used by this [`SystemParam`].
     ///
-    /// This method must panic if the access would conflict with any existing access in the [`FilteredAccessSet`].
+    /// This method must return [`Err`] if the access would conflict with any existing
+    /// access in the [`SystemAccess`].
+    #[expect(
+        clippy::result_large_err,
+        reason = "These methods will all be inlined, and boxing makes APIs like `fn with_code(self)` awkward."
+    )]
     fn init_access(
         state: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    );
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict>;
 
     /// Applies any deferred mutations stored in this [`SystemParam`]'s state.
     /// This is used to apply [`Commands`] during [`ApplyDeferred`](crate::prelude::ApplyDeferred).
@@ -272,9 +332,11 @@ pub unsafe trait SystemParam: Sized {
     ///
     /// - The passed [`UnsafeWorldCell`] must have access to any world data registered
     ///   in [`init_access`](SystemParam::init_access).
+    /// - The passed [`UnsafeWorldCell`] must not be accessed in any way if no
+    ///   access was registered in [`init_access`](SystemParam::init_access).
     /// - [`SystemParam::init_access`] must not request conflicting access.
     ///   If `Self` is `ReadOnlySystemParam`, the access is read-only and can never conflict.
-    ///   Otherwise, [`SystemParam::init_access`] must be called to ensure it does not panic.
+    ///   Otherwise, [`SystemParam::init_access`] must be called to ensure it does not return [`Err`].
     /// - `world` must be the same [`World`] that was used to initialize [`state`](SystemParam::init_state).
     unsafe fn get_param<'world, 'state>(
         state: &'state mut Self::State,
@@ -282,6 +344,84 @@ pub unsafe trait SystemParam: Sized {
         world: UnsafeWorldCell<'world>,
         change_tick: Tick,
     ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError>;
+}
+
+/// An error returned from [`SystemParam::init_access`].
+///
+/// This contains information about the parameter that had an access conflict,
+/// and can be used to construct a panic message.
+pub struct SystemParamAccessConflict {
+    /// The access requested by the conflicting parameter.
+    pub access: SystemAccess,
+
+    /// The type name of the conflicting parameter.
+    pub param: DebugName,
+
+    /// A list of suggestions to display to the user.
+    pub suggestions: Vec<DebugName>,
+
+    /// The error code used by this parameter.
+    ///
+    /// If both conflicting parameters have the same `code`,
+    /// it will be included in the error message.
+    /// If either parameter has `None`, or the values differ,
+    /// the generic `B0007` will be used instead.
+    pub code: Option<&'static str>,
+}
+
+impl SystemParamAccessConflict {
+    /// Constructs a new [`SystemParamAccessConflict`] with the provided [`SystemAccess`]
+    /// and the parameter name initialized from the type name of `T`.
+    pub fn new<T>(access: SystemAccess) -> Self {
+        Self {
+            access,
+            param: DebugName::type_name::<T>(),
+            suggestions: Vec::new(),
+            code: None,
+        }
+    }
+
+    /// Update the parameter name to the type name of `T`.
+    pub fn with_param<T>(mut self) -> Self {
+        self.param = DebugName::type_name::<T>();
+        self
+    }
+
+    /// Adds a suggestion that will be reported in the panic message.
+    ///
+    /// The suggestion should be a gerund phrase, like `"Using a different parameter"`.
+    pub fn with_suggestion(mut self, suggestion: &'static str) -> Self {
+        self.suggestions.push(DebugName::borrowed(suggestion));
+        self
+    }
+
+    /// Adds a suggestion that will be reported in the panic message
+    /// if the provided `access` is [`SystemAccess::Exclusive`].
+    ///
+    /// This can be used to suggest APIs on `World` that will have the same effect as the parameter.
+    ///
+    /// The suggestion should be a gerund phrase, like `"Calling ``World::resource()``"`.
+    pub fn with_suggestion_if_exclusive(
+        mut self,
+        access: &SystemAccess,
+        suggestion: &'static str,
+    ) -> Self {
+        if let SystemAccess::Exclusive = access {
+            self.suggestions.push(DebugName::borrowed(suggestion));
+        }
+        self
+    }
+
+    /// Sets the error code for this parameter.
+    ///
+    /// If both conflicting parameters have the same `code`,
+    /// it will be included in the error message.
+    /// If either parameter has `None`, or the values differ,
+    /// the generic `B0007` will be used instead.
+    pub fn with_code(mut self, code: &'static str) -> Self {
+        self.code = Some(code);
+        self
+    }
 }
 
 /// A [`SystemParam`] that only reads a given [`World`].
@@ -293,6 +433,54 @@ pub unsafe trait ReadOnlySystemParam: SystemParam {}
 /// Shorthand way of accessing the associated type [`SystemParam::Item`] for a given [`SystemParam`].
 pub type SystemParamItem<'w, 's, P> = <P as SystemParam>::Item<'w, 's>;
 
+/// Static exclusivity classification of a [`SystemParam`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SystemParamExclusivity {
+    /// [`SystemParam::init_access`] always registers [`SystemAccess::Exclusive`] on success.
+    Always,
+    /// [`SystemParam::init_access`] never registers [`SystemAccess::Exclusive`].
+    Never,
+    /// Exclusivity cannot be determined statically (for example, [`DynSystemParam`],
+    /// variable-length collections that may be empty or contain exclusive parameters, or custom
+    /// implementations that leave the default) and is checked at runtime from [`SystemAccess`].
+    Dynamic,
+}
+
+impl SystemParamExclusivity {
+    /// Combines static exclusivity classifications for a fixed-size list of [`SystemParam`]s.
+    ///
+    /// - Returns [`Always`](Self::Always) if any parameter is [`Always`](Self::Always).
+    /// - Returns [`Never`](Self::Never) if all parameters are [`Never`](Self::Never).
+    /// - Returns [`Dynamic`](Self::Dynamic) otherwise.
+    pub const fn combine<const N: usize>(params: [Self; N]) -> Self {
+        let mut result = Self::Never;
+        let mut i = 0;
+        while i < N {
+            match params[i] {
+                Self::Always => return Self::Always,
+                Self::Never => {}
+                Self::Dynamic => result = Self::Dynamic,
+            }
+            i += 1;
+        }
+        result
+    }
+
+    /// Computes the static exclusivity classification for a variable-length collection of
+    /// [`SystemParam`]s (such as [`Vec`] or [`SmallVec`]).
+    ///
+    /// If the element type is [`Never`](Self::Never), the collection is guaranteed
+    /// non-exclusive regardless of its runtime length. Otherwise, an empty collection is
+    /// non-exclusive while a non-empty one may be exclusive, so exclusivity must be
+    /// determined at runtime ([`Dynamic`](Self::Dynamic)).
+    pub const fn for_collection(self) -> Self {
+        match self {
+            Self::Never => Self::Never,
+            Self::Always | Self::Dynamic => Self::Dynamic,
+        }
+    }
+}
+
 // SAFETY: QueryState is constrained to read-only fetches, so it only reads World.
 unsafe impl<'w, 's, D: ReadOnlyQueryData + 'static, F: QueryFilter + 'static> ReadOnlySystemParam
     for Query<'w, 's, D, F>
@@ -300,10 +488,11 @@ unsafe impl<'w, 's, D: ReadOnlyQueryData + 'static, F: QueryFilter + 'static> Re
 }
 
 // SAFETY: Relevant query ComponentId access is applied to SystemMeta. If
-// this Query conflicts with any prior access, a panic will occur.
+// this Query conflicts with any prior access, an `Err` will be returned.
 unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam for Query<'_, '_, D, F> {
     type State = QueryState<D, F>;
     type Item<'w, 's> = Query<'w, 's, D, F>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         // SAFETY: `SystemParam::init_access` calls `QueryState::init_access`,
@@ -314,11 +503,39 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam for Qu
 
     fn init_access(
         state: &Self::State,
-        system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
-        state.init_access(Some(system_meta.name()), component_access_set, world.into());
+        _system_meta: &mut SystemMeta,
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        system_access
+            .try_extend_metadata()
+            // When conflicting with `Exclusive` access, report the main query access and ignore nested queries
+            .map_err(|_| state.component_access().clone().into())
+            .and_then(|()| {
+                let SystemAccess::Shared(component_access_set) = system_access else {
+                    unreachable!()
+                };
+                state.init_access(component_access_set)
+            })
+            .map_err(|access| {
+                let suggestion = match system_access {
+                    SystemAccess::None => unreachable!(),
+                    SystemAccess::Exclusive => "Using a `&mut QueryState` parameter",
+                    SystemAccess::Shared(access) => {
+                        // If `Without<IsResource>` will solve the conflict, suggest that directly,
+                        // as it's hard to discover otherwise.
+                        let mut without_isresource = state.component_access.clone();
+                        without_isresource.and_without(IS_RESOURCE);
+                        if access.is_compatible_single(&without_isresource) {
+                            "Using `Without<IsResource>` to exclude resources from the query."
+                        } else {
+                            "Using `Without<T>` to create disjoint queries."
+                        }
+                    }
+                };
+                SystemParamAccessConflict::new::<Self>(SystemAccess::Shared(access))
+                    .with_suggestion(suggestion)
+                    .with_code("B0001")
+            })
     }
 
     #[inline]
@@ -337,12 +554,13 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam for Qu
 }
 
 // SAFETY: Relevant query ComponentId access is applied to SystemMeta. If
-// this Query conflicts with any prior access, a panic will occur.
+// this Query conflicts with any prior access, an `Err` will be returned.
 unsafe impl<'a, 'b, D: IterQueryData + 'static, F: QueryFilter + 'static> SystemParam
     for Single<'a, 'b, D, F>
 {
     type State = QueryState<D, F>;
     type Item<'w, 's> = Single<'w, 's, D, F>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         Query::init_state(world)
@@ -351,10 +569,10 @@ unsafe impl<'a, 'b, D: IterQueryData + 'static, F: QueryFilter + 'static> System
     fn init_access(
         state: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
-        Query::init_access(state, system_meta, component_access_set, world);
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        Query::init_access(state, system_meta, system_access)
+            .map_err(SystemParamAccessConflict::with_param::<Self>)
     }
 
     #[inline]
@@ -390,12 +608,13 @@ unsafe impl<'a, 'b, D: ReadOnlyQueryData + 'static, F: QueryFilter + 'static> Re
 }
 
 // SAFETY: Relevant query ComponentId access is applied to SystemMeta. If
-// this Query conflicts with any prior access, a panic will occur.
+// this Query conflicts with any prior access, an `Err` will be returned.
 unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam
     for Populated<'_, '_, D, F>
 {
     type State = QueryState<D, F>;
     type Item<'w, 's> = Populated<'w, 's, D, F>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         Query::init_state(world)
@@ -404,10 +623,10 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam
     fn init_access(
         state: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
-        Query::init_access(state, system_meta, component_access_set, world);
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        Query::init_access(state, system_meta, system_access)
+            .map_err(SystemParamAccessConflict::with_param::<Self>)
     }
 
     #[inline]
@@ -434,6 +653,50 @@ unsafe impl<'w, 's, D: ReadOnlyQueryData + 'static, F: QueryFilter + 'static> Re
     for Populated<'w, 's, D, F>
 {
 }
+
+// SAFETY: Relevant query ComponentId access is applied to SystemMeta. If
+// this Query conflicts with any prior access, a panic will occur.
+unsafe impl<F: QueryFilter + 'static> SystemParam for SkipIfAny<F> {
+    type State = QueryState<(), F>;
+    type Item<'w, 's> = SkipIfAny<F>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
+
+    fn init_state(world: &mut World) -> Self::State {
+        Query::init_state(world)
+    }
+
+    fn init_access(
+        state: &Self::State,
+        system_meta: &mut SystemMeta,
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        Query::init_access(state, system_meta, system_access)
+            .map_err(SystemParamAccessConflict::with_param::<Self>)
+    }
+
+    #[inline]
+    unsafe fn get_param<'w, 's>(
+        state: &'s mut Self::State,
+        system_meta: &SystemMeta,
+        world: UnsafeWorldCell<'w>,
+        change_tick: Tick,
+    ) -> Result<Self::Item<'w, 's>, SystemParamValidationError> {
+        // SAFETY: Delegate to existing `SystemParam` implementations.
+        let query = unsafe { Query::get_param(state, system_meta, world, change_tick) }?;
+        if query.is_empty() {
+            Ok(SkipIfAny {
+                _filter: PhantomData,
+            })
+        } else {
+            Err(SystemParamValidationError::skipped::<Self>(
+                "Matching entities found in SkipIfAny filter",
+            ))
+        }
+    }
+}
+
+// SAFETY: QueryState is constrained to read-only fetches, so it only reads World.
+unsafe impl<F: QueryFilter + 'static> ReadOnlySystemParam for SkipIfAny<F> {}
 
 /// A collection of potentially conflicting [`SystemParam`]s allowed by disjoint access.
 ///
@@ -565,11 +828,12 @@ macro_rules! impl_param_set {
         { }
 
         // SAFETY: Relevant parameter ComponentId access is applied to SystemMeta. If any ParamState conflicts
-        // with any prior access, a panic will occur.
+        // with any prior access, an `Err` will be returned.
         unsafe impl<'_w, '_s, $($param: SystemParam,)*> SystemParam for ParamSet<'_w, '_s, ($($param,)*)>
         {
             type State = ($($param::State,)*);
             type Item<'w, 's> = ParamSet<'w, 's, ($($param,)*)>;
+            const EXCLUSIVITY: SystemParamExclusivity = <($($param,)*) as SystemParam>::EXCLUSIVITY;
 
             #[expect(
                 clippy::allow_attributes,
@@ -591,20 +855,21 @@ macro_rules! impl_param_set {
                 non_snake_case,
                 reason = "Certain variable names are provided by the caller, not by us."
             )]
-            fn init_access(state: &Self::State, system_meta: &mut SystemMeta, component_access_set: &mut FilteredAccessSet, world: &mut World) {
+            fn init_access(state: &Self::State, system_meta: &mut SystemMeta, system_access: &mut SystemAccess) -> Result<(), SystemParamAccessConflict> {
                 let ($($param,)*) = state;
                 $(
                     // Call `init_access` on a clone of the original access set to check for conflicts
-                    let component_access_set_clone = &mut component_access_set.clone();
-                    $param::init_access($param, system_meta, component_access_set_clone, world);
+                    let system_access_clone = &mut system_access.clone();
+                    $param::init_access($param, system_meta, system_access_clone)?;
                 )*
                 $(
                     // Pretend to add the param to the system alone to gather the new access,
                     // then merge its access into the system.
-                    let mut access_set = FilteredAccessSet::new();
-                    $param::init_access($param, system_meta, &mut access_set, world);
-                    component_access_set.extend(access_set);
+                    let mut param_access = SystemAccess::default();
+                    $param::init_access($param, system_meta, &mut param_access)?;
+                    system_access.extend(param_access);
                 )*
+                Ok(())
             }
 
             fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
@@ -668,10 +933,11 @@ all_tuples_enumerated!(impl_param_set, 1, 8, P, p);
 unsafe impl<'a, T: Resource> ReadOnlySystemParam for Res<'a, T> {}
 
 // SAFETY: Res ComponentId access is applied to SystemMeta. If this Res
-// conflicts with any prior access, a panic will occur.
+// conflicts with any prior access, an `Err` will be returned.
 unsafe impl<'a, T: Resource> SystemParam for Res<'a, T> {
     type State = ComponentId;
     type Item<'w, 's> = Res<'w, T>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         world.components_registrator().register_component::<T>()
@@ -679,26 +945,18 @@ unsafe impl<'a, T: Resource> SystemParam for Res<'a, T> {
 
     fn init_access(
         &component_id: &Self::State,
-        system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
+        _system_meta: &mut SystemMeta,
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
         let mut filter = FilteredAccess::default();
         filter.add_read(component_id);
         filter.and_with(IS_RESOURCE);
 
-        let conflicts = component_access_set.get_conflicts_single(&filter);
-        if conflicts.is_empty() {
-            component_access_set.add(filter);
-            return;
-        }
-
-        let mut accesses = conflicts.format_conflict_list(world.as_unsafe_world_cell());
-        // Access list may be empty (if access to all components requested)
-        if !accesses.is_empty() {
-            accesses.push(' ');
-        }
-        panic!("error[B0002]: Res<{}> in system {} conflicts with a previous system parameter. Consider removing the duplicate access using `Without<IsResource>` to create disjoint Queries or merging conflicting Queries into a `ParamSet`. See: https://bevy.org/learn/errors/b0002", DebugName::type_name::<T>(), system_meta.name);
+        system_access.try_extend_single(filter).map_err(|access| {
+            SystemParamAccessConflict::new::<Self>(access)
+                .with_suggestion_if_exclusive(system_access, "Calling `World::resource()`")
+                .with_code("B0002")
+        })
     }
 
     #[inline]
@@ -714,9 +972,14 @@ unsafe impl<'a, T: Resource> SystemParam for Res<'a, T> {
         Ok(Res {
             value: ptr.deref(),
             ticks: ComponentTicksRef {
-                added: ticks.added.deref(),
-                changed: ticks.changed.deref(),
-                changed_by: ticks.changed_by.map(|changed_by| changed_by.deref()),
+                // SAFETY: Read access was registered in `init_access`
+                added: unsafe { ticks.added.as_ref_unchecked() },
+                // SAFETY: Read access was registered in `init_access`
+                changed: unsafe { ticks.changed.as_ref_unchecked() },
+                // SAFETY: Read access was registered in `init_access`
+                changed_by: ticks
+                    .changed_by
+                    .map(|changed_by| unsafe { changed_by.as_ref_unchecked() }),
                 last_run: system_meta.last_run,
                 this_run: change_tick,
             },
@@ -725,10 +988,11 @@ unsafe impl<'a, T: Resource> SystemParam for Res<'a, T> {
 }
 
 // SAFETY: Res ComponentId access is applied to SystemMeta. If this Res
-// conflicts with any prior access, a panic will occur.
+// conflicts with any prior access, an `Err` will be returned.
 unsafe impl<'a, T: Resource<Mutability = Mutable>> SystemParam for ResMut<'a, T> {
     type State = ComponentId;
     type Item<'w, 's> = ResMut<'w, T>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         world.components_registrator().register_component::<T>()
@@ -736,26 +1000,18 @@ unsafe impl<'a, T: Resource<Mutability = Mutable>> SystemParam for ResMut<'a, T>
 
     fn init_access(
         &component_id: &Self::State,
-        system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
+        _system_meta: &mut SystemMeta,
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
         let mut filter = FilteredAccess::default();
         filter.add_write(component_id);
         filter.and_with(IS_RESOURCE);
 
-        let conflicts = component_access_set.get_conflicts_single(&filter);
-        if conflicts.is_empty() {
-            component_access_set.add(filter);
-            return;
-        }
-
-        let mut accesses = conflicts.format_conflict_list(world.as_unsafe_world_cell());
-        // Access list may be empty (if access to all components requested)
-        if !accesses.is_empty() {
-            accesses.push(' ');
-        }
-        panic!("error[B0002]: ResMut<{}> in system {} conflicts with a previous system parameter. Consider removing the duplicate access or using `Without<IsResource>` to create disjoint Queries or merging conflicting Queries into a `ParamSet`. See: https://bevy.org/learn/errors/b0002", DebugName::type_name::<T>(), system_meta.name);
+        system_access.try_extend_single(filter).map_err(|access| {
+            SystemParamAccessConflict::new::<Self>(access)
+                .with_suggestion_if_exclusive(system_access, "Calling `World::resource_mut()`")
+                .with_code("B0002")
+        })
     }
 
     #[inline]
@@ -785,29 +1041,25 @@ unsafe impl<'a, T: Resource<Mutability = Mutable>> SystemParam for ResMut<'a, T>
 // SAFETY: only reads world
 unsafe impl<'w> ReadOnlySystemParam for &'w World {}
 
-// SAFETY: `read_all` access is set and conflicts result in a panic
+// SAFETY: `read_all` access is set and conflicts result in an `Err`
 unsafe impl SystemParam for &'_ World {
     type State = ();
     type Item<'w, 's> = &'w World;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
     fn init_access(
         _state: &Self::State,
         _system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
         let mut filtered_access = FilteredAccess::default();
-
         filtered_access.read_all();
-        if !component_access_set
-            .get_conflicts_single(&filtered_access)
-            .is_empty()
-        {
-            panic!("&World conflicts with a previous mutable system parameter. Allowing this would break Rust's mutability rules");
-        }
-        component_access_set.add(filtered_access);
+
+        system_access
+            .try_extend_single(filtered_access)
+            .map_err(SystemParamAccessConflict::new::<Self>)
     }
 
     #[inline]
@@ -817,8 +1069,46 @@ unsafe impl SystemParam for &'_ World {
         world: UnsafeWorldCell<'w>,
         _change_tick: Tick,
     ) -> Result<Self::Item<'w, 's>, SystemParamValidationError> {
-        // SAFETY: Read-only access to the entire world was registered in `init_state`.
+        // SAFETY: Read-only access to the entire world was registered in `init_access`.
         Ok(unsafe { world.world() })
+    }
+}
+
+// SAFETY: `write_all` access is set and conflicts result in an `Err`
+unsafe impl SystemParam for &'_ mut World {
+    type State = ();
+    type Item<'world, 'state> = &'world mut World;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Always;
+
+    fn init_state(_world: &mut World) -> Self::State {}
+
+    fn init_access(
+        _state: &Self::State,
+        system_meta: &mut SystemMeta,
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        // Exclusive systems must be ran on the main thread.
+        system_meta.set_non_send();
+
+        system_access.try_extend_exclusive().map_err(|access| {
+            SystemParamAccessConflict::new::<Self>(access)
+                .with_suggestion("Using a `&mut SystemState` parameter")
+                .with_suggestion(
+                    "Using a `Commands` parameter instead of `&mut World` to defer changes",
+                )
+                .with_code("B0008")
+        })
+    }
+
+    #[inline]
+    unsafe fn get_param<'world, 'state>(
+        _state: &'state mut Self::State,
+        _system_meta: &SystemMeta,
+        world: UnsafeWorldCell<'world>,
+        _change_tick: Tick,
+    ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError> {
+        // SAFETY: Write access to the entire world was registered in `init_access`.
+        Ok(unsafe { world.world_mut() })
     }
 }
 
@@ -826,21 +1116,21 @@ unsafe impl SystemParam for &'_ World {
 unsafe impl<'w> SystemParam for DeferredWorld<'w> {
     type State = ();
     type Item<'world, 'state> = DeferredWorld<'world>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
     fn init_access(
         _state: &Self::State,
-        system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
-        assert!(
-            !component_access_set.combined_access().has_any_read(),
-            "DeferredWorld in system {} conflicts with a previous access.",
-            system_meta.name,
-        );
-        component_access_set.write_all();
+        _system_meta: &mut SystemMeta,
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        let mut filtered_access = FilteredAccess::default();
+        filtered_access.write_all();
+
+        system_access
+            .try_extend_single(filtered_access)
+            .map_err(SystemParamAccessConflict::new::<Self>)
     }
 
     unsafe fn get_param<'world, 'state>(
@@ -849,7 +1139,7 @@ unsafe impl<'w> SystemParam for DeferredWorld<'w> {
         world: UnsafeWorldCell<'world>,
         _change_tick: Tick,
     ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError> {
-        // SAFETY: Upheld by caller
+        // SAFETY: Write access to the entire world was registered in `init_access`
         Ok(unsafe { world.into_deferred() })
     }
 }
@@ -1020,6 +1310,7 @@ where
 unsafe impl<'a, T: FromWorld + Send + 'static> SystemParam for Local<'a, T> {
     type State = SyncCell<T>;
     type Item<'w, 's> = Local<'s, T>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         SyncCell::new(T::from_world(world))
@@ -1028,9 +1319,9 @@ unsafe impl<'a, T: FromWorld + Send + 'static> SystemParam for Local<'a, T> {
     fn init_access(
         _state: &Self::State,
         _system_meta: &mut SystemMeta,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        _system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        Ok(())
     }
 
     #[inline]
@@ -1214,6 +1505,7 @@ unsafe impl<T: SystemBuffer> ReadOnlySystemParam for Deferred<'_, T> {}
 unsafe impl<T: SystemBuffer> SystemParam for Deferred<'_, T> {
     type State = SyncCell<T>;
     type Item<'w, 's> = Deferred<'s, T>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     #[track_caller]
     fn init_state(world: &mut World) -> Self::State {
@@ -1223,10 +1515,10 @@ unsafe impl<T: SystemBuffer> SystemParam for Deferred<'_, T> {
     fn init_access(
         _state: &Self::State,
         system_meta: &mut SystemMeta,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        _system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
         system_meta.set_has_deferred();
+        Ok(())
     }
 
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
@@ -1248,40 +1540,6 @@ unsafe impl<T: SystemBuffer> SystemParam for Deferred<'_, T> {
     }
 }
 
-/// A dummy type to tell the executor to run the system exclusively.
-pub struct ExclusiveMarker(PhantomData<()>);
-
-// SAFETY: No world access.
-unsafe impl SystemParam for ExclusiveMarker {
-    type State = ();
-    type Item<'w, 's> = Self;
-
-    #[inline]
-    fn init_state(_world: &mut World) -> Self::State {}
-
-    fn init_access(
-        _state: &Self::State,
-        system_meta: &mut SystemMeta,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
-        system_meta.set_exclusive();
-    }
-
-    #[inline]
-    unsafe fn get_param<'world, 'state>(
-        _state: &'state mut Self::State,
-        _system_meta: &SystemMeta,
-        _world: UnsafeWorldCell<'world>,
-        _change_tick: Tick,
-    ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError> {
-        Ok(Self(PhantomData))
-    }
-}
-
-// SAFETY: Does not read any world state
-unsafe impl ReadOnlySystemParam for ExclusiveMarker {}
-
 /// A dummy type that is [`!Send`](Send), to force systems to run on the main thread.
 pub struct NonSendMarker(PhantomData<*mut ()>);
 
@@ -1289,6 +1547,7 @@ pub struct NonSendMarker(PhantomData<*mut ()>);
 unsafe impl SystemParam for NonSendMarker {
     type State = ();
     type Item<'w, 's> = Self;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     #[inline]
     fn init_state(_world: &mut World) -> Self::State {}
@@ -1296,10 +1555,10 @@ unsafe impl SystemParam for NonSendMarker {
     fn init_access(
         _state: &Self::State,
         system_meta: &mut SystemMeta,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        _system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
         system_meta.set_non_send();
+        Ok(())
     }
 
     #[inline]
@@ -1320,10 +1579,11 @@ unsafe impl ReadOnlySystemParam for NonSendMarker {}
 unsafe impl<'w, T> ReadOnlySystemParam for NonSend<'w, T> {}
 
 // SAFETY: NonSendComponentId access is applied to SystemMeta. If this
-// NonSend conflicts with any prior access, a panic will occur.
+// NonSend conflicts with any prior access, an `Err` will be returned.
 unsafe impl<'a, T: 'static> SystemParam for NonSend<'a, T> {
     type State = ComponentId;
     type Item<'w, 's> = NonSend<'w, T>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         world.components_registrator().register_non_send::<T>()
@@ -1332,19 +1592,20 @@ unsafe impl<'a, T: 'static> SystemParam for NonSend<'a, T> {
     fn init_access(
         &component_id: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
         system_meta.set_non_send();
 
-        let combined_access = component_access_set.combined_access();
-        assert!(
-            !combined_access.has_write(component_id),
-            "error[B0002]: NonSend<{}> in system {} conflicts with a previous mutable resource access ({0}). Consider removing the duplicate access. See: https://bevy.org/learn/errors/b0002",
-            DebugName::type_name::<T>(),
-            system_meta.name,
-        );
-        component_access_set.add_unfiltered_component_read(component_id);
+        let mut filtered_access = FilteredAccess::default();
+        filtered_access.add_read(component_id);
+
+        system_access
+            .try_extend_single(filtered_access)
+            .map_err(|access| {
+                SystemParamAccessConflict::new::<Self>(access)
+                    .with_suggestion_if_exclusive(system_access, "Calling `World::non_send()`")
+                    .with_code("B0002")
+            })
     }
 
     #[inline]
@@ -1365,10 +1626,11 @@ unsafe impl<'a, T: 'static> SystemParam for NonSend<'a, T> {
 }
 
 // SAFETY: NonSendMut ComponentId access is applied to SystemMeta. If this
-// NonSendMut conflicts with any prior access, a panic will occur.
+// NonSendMut conflicts with any prior access, an `Err` will be returned.
 unsafe impl<'a, T: 'static> SystemParam for NonSendMut<'a, T> {
     type State = ComponentId;
     type Item<'w, 's> = NonSendMut<'w, T>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         world.components_registrator().register_non_send::<T>()
@@ -1377,22 +1639,20 @@ unsafe impl<'a, T: 'static> SystemParam for NonSendMut<'a, T> {
     fn init_access(
         &component_id: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
         system_meta.set_non_send();
 
-        let combined_access = component_access_set.combined_access();
-        if combined_access.has_write(component_id) {
-            panic!(
-                "error[B0002]: NonSendMut<{}> in system {} conflicts with a previous mutable resource access ({0}). Consider removing the duplicate access. See: https://bevy.org/learn/errors/b0002",
-                DebugName::type_name::<T>(), system_meta.name);
-        } else if combined_access.has_read(component_id) {
-            panic!(
-                "error[B0002]: NonSendMut<{}> in system {} conflicts with a previous immutable resource access ({0}). Consider removing the duplicate access. See: https://bevy.org/learn/errors/b0002",
-                DebugName::type_name::<T>(), system_meta.name);
-        }
-        component_access_set.add_unfiltered_component_write(component_id);
+        let mut filtered_access = FilteredAccess::default();
+        filtered_access.add_write(component_id);
+
+        system_access
+            .try_extend_single(filtered_access)
+            .map_err(|access| {
+                SystemParamAccessConflict::new::<Self>(access)
+                    .with_suggestion_if_exclusive(system_access, "Calling `World::non_send_mut()`")
+                    .with_code("B0002")
+            })
     }
 
     #[inline]
@@ -1419,15 +1679,19 @@ unsafe impl<'a> ReadOnlySystemParam for &'a Archetypes {}
 unsafe impl<'a> SystemParam for &'a Archetypes {
     type State = ();
     type Item<'w, 's> = &'w Archetypes;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
     fn init_access(
         _state: &Self::State,
         _system_meta: &mut SystemMeta,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        system_access.try_extend_metadata().map_err(|access| {
+            SystemParamAccessConflict::new::<Self>(access)
+                .with_suggestion_if_exclusive(system_access, "Calling `World::archetypes()`")
+        })
     }
 
     #[inline]
@@ -1441,6 +1705,39 @@ unsafe impl<'a> SystemParam for &'a Archetypes {
     }
 }
 
+// SAFETY: Only reads World resource entities
+unsafe impl<'a> ReadOnlySystemParam for &'a ResourceEntities {}
+
+// SAFETY: no component value access
+unsafe impl<'a> SystemParam for &'a ResourceEntities {
+    type State = ();
+    type Item<'w, 's> = &'w ResourceEntities;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
+
+    fn init_state(_world: &mut World) -> Self::State {}
+
+    fn init_access(
+        _state: &Self::State,
+        _system_meta: &mut SystemMeta,
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        system_access.try_extend_metadata().map_err(|access| {
+            SystemParamAccessConflict::new::<Self>(access)
+                .with_suggestion_if_exclusive(system_access, "Calling `World::resource_entities()`")
+        })
+    }
+
+    #[inline]
+    unsafe fn get_param<'w, 's>(
+        _state: &'s mut Self::State,
+        _system_meta: &SystemMeta,
+        world: UnsafeWorldCell<'w>,
+        _change_tick: Tick,
+    ) -> Result<Self::Item<'w, 's>, SystemParamValidationError> {
+        Ok(world.resource_entities())
+    }
+}
+
 // SAFETY: Only reads World components
 unsafe impl<'a> ReadOnlySystemParam for &'a Components {}
 
@@ -1448,15 +1745,19 @@ unsafe impl<'a> ReadOnlySystemParam for &'a Components {}
 unsafe impl<'a> SystemParam for &'a Components {
     type State = ();
     type Item<'w, 's> = &'w Components;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
     fn init_access(
         _state: &Self::State,
         _system_meta: &mut SystemMeta,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        system_access.try_extend_metadata().map_err(|access| {
+            SystemParamAccessConflict::new::<Self>(access)
+                .with_suggestion_if_exclusive(system_access, "Calling `World::components()`")
+        })
     }
 
     #[inline]
@@ -1477,15 +1778,19 @@ unsafe impl<'a> ReadOnlySystemParam for &'a Entities {}
 unsafe impl<'a> SystemParam for &'a Entities {
     type State = ();
     type Item<'w, 's> = &'w Entities;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
     fn init_access(
         _state: &Self::State,
         _system_meta: &mut SystemMeta,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        system_access.try_extend_metadata().map_err(|access| {
+            SystemParamAccessConflict::new::<Self>(access)
+                .with_suggestion_if_exclusive(system_access, "Calling `World::entities()`")
+        })
     }
 
     #[inline]
@@ -1506,15 +1811,19 @@ unsafe impl<'a> ReadOnlySystemParam for &'a EntityAllocator {}
 unsafe impl<'a> SystemParam for &'a EntityAllocator {
     type State = ();
     type Item<'w, 's> = &'w EntityAllocator;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
     fn init_access(
         _state: &Self::State,
         _system_meta: &mut SystemMeta,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        system_access.try_extend_metadata().map_err(|access| {
+            SystemParamAccessConflict::new::<Self>(access)
+                .with_suggestion_if_exclusive(system_access, "Calling `World::entity_allocator()`")
+        })
     }
 
     #[inline]
@@ -1535,15 +1844,19 @@ unsafe impl<'a> ReadOnlySystemParam for &'a Bundles {}
 unsafe impl<'a> SystemParam for &'a Bundles {
     type State = ();
     type Item<'w, 's> = &'w Bundles;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
     fn init_access(
         _state: &Self::State,
         _system_meta: &mut SystemMeta,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        system_access.try_extend_metadata().map_err(|access| {
+            SystemParamAccessConflict::new::<Self>(access)
+                .with_suggestion_if_exclusive(system_access, "Calling `World::bundles()`")
+        })
     }
 
     #[inline]
@@ -1593,15 +1906,16 @@ unsafe impl ReadOnlySystemParam for SystemChangeTick {}
 unsafe impl SystemParam for SystemChangeTick {
     type State = ();
     type Item<'w, 's> = SystemChangeTick;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
     fn init_access(
         _state: &Self::State,
         _system_meta: &mut SystemMeta,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        _system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        Ok(())
     }
 
     #[inline]
@@ -1624,6 +1938,8 @@ unsafe impl<T: SystemParam> SystemParam for Option<T> {
 
     type Item<'world, 'state> = Option<T::Item<'world, 'state>>;
 
+    const EXCLUSIVITY: SystemParamExclusivity = T::EXCLUSIVITY;
+
     fn init_state(world: &mut World) -> Self::State {
         T::init_state(world)
     }
@@ -1631,10 +1947,9 @@ unsafe impl<T: SystemParam> SystemParam for Option<T> {
     fn init_access(
         state: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
-        T::init_access(state, system_meta, component_access_set, world);
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        T::init_access(state, system_meta, system_access)
     }
 
     #[inline]
@@ -1666,6 +1981,8 @@ unsafe impl<T: SystemParam> SystemParam for Result<T, SystemParamValidationError
 
     type Item<'world, 'state> = Result<T::Item<'world, 'state>, SystemParamValidationError>;
 
+    const EXCLUSIVITY: SystemParamExclusivity = T::EXCLUSIVITY;
+
     fn init_state(world: &mut World) -> Self::State {
         T::init_state(world)
     }
@@ -1673,10 +1990,9 @@ unsafe impl<T: SystemParam> SystemParam for Result<T, SystemParamValidationError
     fn init_access(
         state: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
-        T::init_access(state, system_meta, component_access_set, world);
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        T::init_access(state, system_meta, system_access)
     }
 
     #[inline]
@@ -1761,6 +2077,8 @@ unsafe impl<T: SystemParam> SystemParam for If<T> {
 
     type Item<'world, 'state> = If<T::Item<'world, 'state>>;
 
+    const EXCLUSIVITY: SystemParamExclusivity = T::EXCLUSIVITY;
+
     fn init_state(world: &mut World) -> Self::State {
         T::init_state(world)
     }
@@ -1768,10 +2086,9 @@ unsafe impl<T: SystemParam> SystemParam for If<T> {
     fn init_access(
         state: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
-        T::init_access(state, system_meta, component_access_set, world);
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        T::init_access(state, system_meta, system_access)
     }
 
     #[inline]
@@ -1803,11 +2120,13 @@ unsafe impl<T: SystemParam> SystemParam for If<T> {
 unsafe impl<T: ReadOnlySystemParam> ReadOnlySystemParam for If<T> {}
 
 // SAFETY: Registers access for each element of `state`.
-// If any one conflicts, it will panic.
+// If any one conflicts, it will return an `Err`.
 unsafe impl<T: SystemParam> SystemParam for Vec<T> {
     type State = Vec<T::State>;
 
     type Item<'world, 'state> = Vec<T::Item<'world, 'state>>;
+
+    const EXCLUSIVITY: SystemParamExclusivity = T::EXCLUSIVITY.for_collection();
 
     fn init_state(_world: &mut World) -> Self::State {
         Vec::new()
@@ -1816,12 +2135,12 @@ unsafe impl<T: SystemParam> SystemParam for Vec<T> {
     fn init_access(
         state: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
         for state in state {
-            T::init_access(state, system_meta, component_access_set, world);
+            T::init_access(state, system_meta, system_access)?;
         }
+        Ok(())
     }
 
     #[inline]
@@ -1855,11 +2174,13 @@ unsafe impl<T: SystemParam> SystemParam for Vec<T> {
 
 // SAFETY: Registers access for each element of `state`.
 // If any one conflicts with a previous parameter,
-// the call passing a copy of the current access will panic.
+// the call passing a copy of the current access will return `Err`.
 unsafe impl<T: SystemParam> SystemParam for ParamSet<'_, '_, Vec<T>> {
     type State = Vec<T::State>;
 
     type Item<'world, 'state> = ParamSet<'world, 'state, Vec<T>>;
+
+    const EXCLUSIVITY: SystemParamExclusivity = T::EXCLUSIVITY.for_collection();
 
     fn init_state(_world: &mut World) -> Self::State {
         Vec::new()
@@ -1868,21 +2189,21 @@ unsafe impl<T: SystemParam> SystemParam for ParamSet<'_, '_, Vec<T>> {
     fn init_access(
         state: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
         for state in state {
             // Call `init_access` on a clone of the original access set to check for conflicts
-            let component_access_set_clone = &mut component_access_set.clone();
-            T::init_access(state, system_meta, component_access_set_clone, world);
+            let system_access_clone = &mut system_access.clone();
+            T::init_access(state, system_meta, system_access_clone)?;
         }
         for state in state {
             // Pretend to add the param to the system alone to gather the new access,
             // then merge its access into the system.
-            let mut access_set = FilteredAccessSet::new();
-            T::init_access(state, system_meta, &mut access_set, world);
-            component_access_set.extend(access_set);
+            let mut param_access = SystemAccess::default();
+            T::init_access(state, system_meta, &mut param_access)?;
+            system_access.extend(param_access);
         }
+        Ok(())
     }
 
     #[inline]
@@ -1958,11 +2279,13 @@ impl<T: SystemParam> ParamSet<'_, '_, Vec<T>> {
 }
 
 // SAFETY: Registers access for each element of `state`.
-// If any one conflicts, it will panic.
+// If any one conflicts, it will return `Err`.
 unsafe impl<T: SystemParam, const N: usize> SystemParam for SmallVec<[T; N]> {
     type State = SmallVec<[T::State; N]>;
 
     type Item<'world, 'state> = SmallVec<[T::Item<'world, 'state>; N]>;
+
+    const EXCLUSIVITY: SystemParamExclusivity = T::EXCLUSIVITY.for_collection();
 
     fn init_state(_world: &mut World) -> Self::State {
         SmallVec::new()
@@ -1971,12 +2294,12 @@ unsafe impl<T: SystemParam, const N: usize> SystemParam for SmallVec<[T; N]> {
     fn init_access(
         state: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
         for state in state {
-            T::init_access(state, system_meta, component_access_set, world);
+            T::init_access(state, system_meta, system_access)?;
         }
+        Ok(())
     }
 
     #[inline]
@@ -2032,6 +2355,8 @@ macro_rules! impl_system_param_tuple {
         unsafe impl<$($param: SystemParam),*> SystemParam for ($($param,)*) {
             type State = ($($param::State,)*);
             type Item<'w, 's> = ($($param::Item::<'w, 's>,)*);
+            const EXCLUSIVITY: SystemParamExclusivity =
+                SystemParamExclusivity::combine([$($param::EXCLUSIVITY,)*]);
 
             #[inline]
             #[track_caller]
@@ -2039,10 +2364,12 @@ macro_rules! impl_system_param_tuple {
                 ($($param::init_state(world),)*)
             }
 
-            fn init_access(state: &Self::State, _system_meta: &mut SystemMeta, _component_access_set: &mut FilteredAccessSet, _world: &mut World) {
+            fn init_access(state: &Self::State, _system_meta: &mut SystemMeta, _system_access: &mut SystemAccess) -> Result<(), SystemParamAccessConflict> {
                 let ($($param,)*) = state;
-                $($param::init_access($param, _system_meta, _component_access_set, _world);)*
+                $($param::init_access($param, _system_meta, _system_access)?;)*
+                Ok(())
             }
+
 
             #[inline]
             fn apply(($($param,)*): &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
@@ -2204,6 +2531,7 @@ unsafe impl<'w, 's, P: ReadOnlySystemParam + 'static> ReadOnlySystemParam
 unsafe impl<P: SystemParam + 'static> SystemParam for StaticSystemParam<'_, '_, P> {
     type State = P::State;
     type Item<'world, 'state> = StaticSystemParam<'world, 'state, P>;
+    const EXCLUSIVITY: SystemParamExclusivity = P::EXCLUSIVITY;
 
     fn init_state(world: &mut World) -> Self::State {
         P::init_state(world)
@@ -2212,10 +2540,9 @@ unsafe impl<P: SystemParam + 'static> SystemParam for StaticSystemParam<'_, '_, 
     fn init_access(
         state: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
-        P::init_access(state, system_meta, component_access_set, world);
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        P::init_access(state, system_meta, system_access)
     }
 
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
@@ -2242,15 +2569,16 @@ unsafe impl<P: SystemParam + 'static> SystemParam for StaticSystemParam<'_, '_, 
 unsafe impl<T: ?Sized> SystemParam for PhantomData<T> {
     type State = ();
     type Item<'world, 'state> = Self;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
     fn init_access(
         _state: &Self::State,
         _system_meta: &mut SystemMeta,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        _system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        Ok(())
     }
 
     #[inline]
@@ -2266,6 +2594,73 @@ unsafe impl<T: ?Sized> SystemParam for PhantomData<T> {
 
 // SAFETY: No world access.
 unsafe impl<T: ?Sized> ReadOnlySystemParam for PhantomData<T> {}
+
+// SAFETY: No world access.
+unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam
+    for &'_ mut QueryState<D, F>
+{
+    type State = QueryState<D, F>;
+    type Item<'world, 'state> = &'state mut QueryState<D, F>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
+
+    fn init_state(world: &mut World) -> Self::State {
+        QueryState::new(world)
+    }
+
+    fn init_access(
+        _state: &Self::State,
+        _system_meta: &mut SystemMeta,
+        _system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        Ok(())
+    }
+
+    unsafe fn get_param<'world, 'state>(
+        state: &'state mut Self::State,
+        _system_meta: &SystemMeta,
+        _world: UnsafeWorldCell<'world>,
+        _change_tick: Tick,
+    ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError> {
+        Ok(state)
+    }
+}
+
+// SAFETY: QueryState does not hold references to the world, so is safe to use as a read-only system parameter.
+unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> ReadOnlySystemParam
+    for &'_ mut QueryState<D, F>
+{
+}
+
+// SAFETY: No world access.
+unsafe impl<P: SystemParam + 'static> SystemParam for &'_ mut SystemState<P> {
+    type State = SystemState<P>;
+    type Item<'world, 'state> = &'state mut SystemState<P>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
+
+    fn init_state(world: &mut World) -> Self::State {
+        SystemState::new(world)
+    }
+
+    fn init_access(
+        _state: &Self::State,
+        _system_meta: &mut SystemMeta,
+        _system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        Ok(())
+    }
+
+    unsafe fn get_param<'world, 'state>(
+        state: &'state mut Self::State,
+        _system_meta: &SystemMeta,
+        _world: UnsafeWorldCell<'world>,
+        _change_tick: Tick,
+    ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError> {
+        Ok(state)
+    }
+}
+
+// SAFETY: SystemState does not hold references to the world, so is safe to use as a read-only system parameter.
+unsafe impl<P: SystemParam + 'static> ReadOnlySystemParam for &'_ mut SystemState<P> {}
 
 /// A [`SystemParam`] with a type that can be configured at runtime.
 ///
@@ -2464,12 +2859,15 @@ trait DynParamState: Sync + Send + Any {
     fn queue(&mut self, system_meta: &SystemMeta, world: DeferredWorld);
 
     /// Registers any [`World`] access used by this [`SystemParam`]
+    #[expect(
+        clippy::result_large_err,
+        reason = "These methods will all be inlined, and boxing makes APIs like `fn with_code(self)` awkward."
+    )]
     fn init_access(
         &self,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    );
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict>;
 
     /// Validates the inner parameter by calling [`SystemParam::get_param`] and discarding the value.
     ///
@@ -2498,10 +2896,9 @@ impl<T: SystemParam + 'static> DynParamState for ParamState<T> {
     fn init_access(
         &self,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
-        T::init_access(&self.0, system_meta, component_access_set, world);
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        T::init_access(&self.0, system_meta, system_access)
     }
 
     unsafe fn validate(
@@ -2521,6 +2918,9 @@ unsafe impl SystemParam for DynSystemParam<'_, '_> {
 
     type Item<'world, 'state> = DynSystemParam<'world, 'state>;
 
+    // The inner parameter type is chosen at runtime, so exclusivity cannot be determined statically.
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Dynamic;
+
     fn init_state(_world: &mut World) -> Self::State {
         DynSystemParamState::new::<()>(())
     }
@@ -2528,12 +2928,9 @@ unsafe impl SystemParam for DynSystemParam<'_, '_> {
     fn init_access(
         state: &Self::State,
         system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
-        state
-            .0
-            .init_access(system_meta, component_access_set, world);
+        system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        state.0.init_access(system_meta, system_access)
     }
 
     #[inline]
@@ -2563,95 +2960,6 @@ unsafe impl SystemParam for DynSystemParam<'_, '_> {
 
     fn queue(state: &mut Self::State, system_meta: &SystemMeta, world: DeferredWorld) {
         state.0.queue(system_meta, world);
-    }
-}
-
-// SAFETY: Resource ComponentId access is applied to the access. If this FilteredResources
-// conflicts with any prior access, a panic will occur.
-unsafe impl SystemParam for FilteredResources<'_, '_> {
-    type State = Access;
-
-    type Item<'world, 'state> = FilteredResources<'world, 'state>;
-
-    fn init_state(_world: &mut World) -> Self::State {
-        Access::new()
-    }
-
-    fn init_access(
-        access: &Self::State,
-        system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
-        let combined_access = component_access_set.combined_access();
-        let conflicts = combined_access.get_conflicts(access);
-        if !conflicts.is_empty() {
-            let accesses = conflicts.format_conflict_list(world.into());
-            let system_name = &system_meta.name;
-            panic!("error[B0002]: FilteredResources in system {system_name} accesses resources(s){accesses} in a way that conflicts with a previous system parameter. Consider removing the duplicate access. See: https://bevy.org/learn/errors/b0002");
-        }
-
-        let mut filter = FilteredAccess::matches_everything();
-        filter.access_mut().extend(access);
-        filter.and_with(IS_RESOURCE);
-        component_access_set.add(filter);
-    }
-
-    unsafe fn get_param<'world, 'state>(
-        state: &'state mut Self::State,
-        system_meta: &SystemMeta,
-        world: UnsafeWorldCell<'world>,
-        change_tick: Tick,
-    ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError> {
-        // SAFETY: The caller ensures that `world` has access to anything registered in `init_access`,
-        // and we registered all resource access in `state``.
-        Ok(unsafe { FilteredResources::new(world, state, system_meta.last_run, change_tick) })
-    }
-}
-
-// SAFETY: FilteredResources only reads resources.
-unsafe impl ReadOnlySystemParam for FilteredResources<'_, '_> {}
-
-// SAFETY: Resource ComponentId access is applied to the access. If this FilteredResourcesMut
-// conflicts with any prior access, a panic will occur.
-unsafe impl SystemParam for FilteredResourcesMut<'_, '_> {
-    type State = Access;
-
-    type Item<'world, 'state> = FilteredResourcesMut<'world, 'state>;
-
-    fn init_state(_world: &mut World) -> Self::State {
-        Access::new()
-    }
-
-    fn init_access(
-        access: &Self::State,
-        system_meta: &mut SystemMeta,
-        component_access_set: &mut FilteredAccessSet,
-        world: &mut World,
-    ) {
-        let combined_access = component_access_set.combined_access();
-        let conflicts = combined_access.get_conflicts(access);
-        if !conflicts.is_empty() {
-            let accesses = conflicts.format_conflict_list(world.into());
-            let system_name = &system_meta.name;
-            panic!("error[B0002]: FilteredResourcesMut in system {system_name} accesses resources(s){accesses} in a way that conflicts with a previous system parameter. Consider removing the duplicate access. See: https://bevy.org/learn/errors/b0002");
-        }
-
-        let mut filter = FilteredAccess::matches_everything();
-        filter.access_mut().extend(access);
-        filter.and_with(IS_RESOURCE);
-        component_access_set.add(filter);
-    }
-
-    unsafe fn get_param<'world, 'state>(
-        state: &'state mut Self::State,
-        system_meta: &SystemMeta,
-        world: UnsafeWorldCell<'world>,
-        change_tick: Tick,
-    ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError> {
-        // SAFETY: The caller ensures that `world` has access to anything registered in `init_access`,
-        // and we registered all resource access in `state``.
-        Ok(unsafe { FilteredResourcesMut::new(world, state, system_meta.last_run, change_tick) })
     }
 }
 
@@ -2744,10 +3052,13 @@ impl Display for SystemParamValidationError {
 
 #[cfg(test)]
 mod tests {
+    use bevy_ecs_macros::Component;
+
     use super::*;
     use crate::query::Without;
     use crate::resource::IsResource;
-    use crate::system::assert_is_system;
+    use crate::schedule::Schedule;
+    use crate::system::{assert_is_system, Commands, IntoSystem, System};
     use crate::world::EntityMut;
     use core::cell::RefCell;
 
@@ -2762,7 +3073,7 @@ mod tests {
         }
         let mut world = World::new();
         world.insert_non_send(A(42));
-        let mut schedule = crate::schedule::Schedule::default();
+        let mut schedule = Schedule::default();
         schedule.add_systems(my_system);
         schedule.run(&mut world);
     }
@@ -2982,6 +3293,70 @@ mod tests {
         assert_is_system(my_system);
     }
 
+    #[test]
+    fn system_param_map_access_conflict() {
+        let mut world = World::new();
+        let mut system_meta = SystemMeta::new::<()>();
+
+        #[derive(SystemParam)]
+        pub struct Opaque<'w, 's> {
+            _query: Query<'w, 's, ()>,
+        }
+
+        let state = Opaque::init_state(&mut world);
+        let access = Opaque::init_access(&state, &mut system_meta, &mut SystemAccess::Exclusive)
+            .unwrap_err();
+        assert_eq!(access.code, None);
+        assert_eq!(access.param, DebugName::type_name::<Opaque>());
+
+        #[derive(SystemParam)]
+        pub struct Transparent<'w, 's> {
+            pub _query: Query<'w, 's, ()>,
+        }
+
+        let state = Transparent::init_state(&mut world);
+        let access =
+            Transparent::init_access(&state, &mut system_meta, &mut SystemAccess::Exclusive)
+                .unwrap_err();
+        assert_eq!(access.code, Some("B0001"));
+        assert_eq!(access.param, DebugName::type_name::<Query<()>>());
+
+        #[derive(SystemParam)]
+        #[system_param(map_access_conflict)]
+        struct AutoMapped<'w, 's> {
+            _query: Query<'w, 's, ()>,
+        }
+
+        impl AutoMapped<'_, '_> {
+            fn map_access_conflict(
+                _access: &SystemAccess,
+                err: SystemParamAccessConflict,
+            ) -> SystemParamAccessConflict {
+                err.with_param::<u8>().with_code("auto")
+            }
+        }
+
+        let state = AutoMapped::init_state(&mut world);
+        let access =
+            AutoMapped::init_access(&state, &mut system_meta, &mut SystemAccess::Exclusive)
+                .unwrap_err();
+        assert_eq!(access.code, Some("auto"));
+        assert_eq!(access.param, DebugName::type_name::<u8>());
+
+        #[derive(SystemParam)]
+        #[system_param(map_access_conflict(|_, err: SystemParamAccessConflict| err.with_param::<u16>().with_code("manual")))]
+        struct ManualMapped<'w, 's> {
+            _query: Query<'w, 's, ()>,
+        }
+
+        let state = ManualMapped::init_state(&mut world);
+        let access =
+            ManualMapped::init_access(&state, &mut system_meta, &mut SystemAccess::Exclusive)
+                .unwrap_err();
+        assert_eq!(access.code, Some("manual"));
+        assert_eq!(access.param, DebugName::type_name::<u16>());
+    }
+
     // Compile test for https://github.com/bevyengine/bevy/pull/9589.
     #[test]
     fn non_sync_local() {
@@ -2990,7 +3365,7 @@ mod tests {
         }
 
         let mut world = World::new();
-        let mut schedule = crate::schedule::Schedule::default();
+        let mut schedule = Schedule::default();
         schedule.add_systems(non_sync_system);
         schedule.run(&mut world);
     }
@@ -3005,7 +3380,7 @@ mod tests {
 
         let mut world = World::new();
         world.insert_non_send(core::ptr::null_mut::<u8>());
-        let mut schedule = crate::schedule::Schedule::default();
+        let mut schedule = Schedule::default();
         schedule.add_systems((non_send_param_set, non_send_param_set, non_send_param_set));
         schedule.run(&mut world);
     }
@@ -3020,7 +3395,7 @@ mod tests {
 
         let mut world = World::new();
         world.insert_non_send(core::ptr::null_mut::<u8>());
-        let mut schedule = crate::schedule::Schedule::default();
+        let mut schedule = Schedule::default();
         schedule.add_systems((non_send_param_set, non_send_param_set, non_send_param_set));
         schedule.run(&mut world);
     }
@@ -3039,7 +3414,7 @@ mod tests {
         #[derive(Resource)]
         pub struct MissingResource;
 
-        let mut schedule = crate::schedule::Schedule::default();
+        let mut schedule = Schedule::default();
         schedule.add_systems(res_system);
         let mut world = World::new();
         schedule.run(&mut world);
@@ -3055,11 +3430,472 @@ mod tests {
         #[derive(Message)]
         pub struct MissingEvent;
 
-        let mut schedule = crate::schedule::Schedule::default();
+        let mut schedule = Schedule::default();
         schedule.add_systems(message_system);
         let mut world = World::new();
         schedule.run(&mut world);
 
         fn message_system(_: MessageReader<MissingEvent>) {}
+    }
+
+    #[test]
+    fn test_exclusive_system_params() {
+        #[derive(Resource, Default)]
+        struct Res {
+            test_value: u32,
+        }
+
+        fn my_system(world: &mut World, mut local: Local<u32>, _phantom: PhantomData<Vec<u32>>) {
+            assert_eq!(world.resource::<Res>().test_value, *local);
+            *local += 1;
+            world.resource_mut::<Res>().test_value += 1;
+        }
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(my_system);
+
+        let mut world = World::default();
+        world.init_resource::<Res>();
+
+        schedule.run(&mut world);
+        schedule.run(&mut world);
+
+        assert_eq!(2, world.get_resource::<Res>().unwrap().test_value);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "World"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_commands_first() {
+        fn system(_: Commands, _: &mut World) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "World"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_commands_second() {
+        fn system(_: &mut World, _: Commands) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "World"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_entities_first() {
+        fn system(_: &Entities, _: &mut World) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "Entities"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_entities_second() {
+        fn system(_: &mut World, _: &Entities) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "Archetypes"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_archetypes() {
+        fn system(_: &mut World, _: &Archetypes) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "Components"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_components() {
+        fn system(_: &mut World, _: &Components) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "EntityAllocator"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_entity_allocator() {
+        fn system(_: &mut World, _: &EntityAllocator) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "Bundles"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_bundles() {
+        fn system(_: &mut World, _: &Bundles) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "World"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_immutable_world() {
+        fn system(_: &mut World, _: &World) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "DeferredWorld"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_deferred_world() {
+        fn system(_: &mut World, _: DeferredWorld) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    fn mutable_world_with_query_and_system_state_works() {
+        fn system(_: &mut World, _: &mut QueryState<()>, _: &mut SystemState<()>) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    fn mutable_world_param_set_works() {
+        fn system(_: ParamSet<(&mut World, &mut World, &Entities)>) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "World"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_param_set_conflicts_outside() {
+        fn system(_: &Entities, _: ParamSet<(&mut World, &Entities)>) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "Entities"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_param_set_conflicts_outside_reverse() {
+        fn system(_: ParamSet<(&mut World, &Entities)>, _: &Entities) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "Entities"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_optional_entities() {
+        fn system(_: &mut World, _: Option<&Entities>) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "error[B0008]"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_optional_query() {
+        #[derive(Component)]
+        struct A;
+        fn system(_: &mut World, _: Option<Query<&mut A>>) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "error[B0008]"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_query() {
+        #[derive(Component)]
+        struct A;
+        fn system(_: &mut World, _: Query<&mut A>) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "debug", should_panic(expected = "error[B0008]"))]
+    #[cfg_attr(not(feature = "debug"), should_panic)]
+    fn mutable_world_conflicts_with_empty_query() {
+        fn system(_: &mut World, _: Query<()>) {}
+        assert_is_system(system);
+    }
+
+    #[test]
+    fn metadata_readers_work() {
+        fn system1(
+            _: &World,
+            _: &Entities,
+            _: &Archetypes,
+            _: &Components,
+            _: &EntityAllocator,
+            _: &Bundles,
+            _: Commands,
+        ) {
+        }
+        assert_is_system(system1);
+
+        fn system2(
+            _: DeferredWorld,
+            _: &Entities,
+            _: &Archetypes,
+            _: &Components,
+            _: &EntityAllocator,
+            _: &Bundles,
+            _: Commands,
+        ) {
+        }
+        assert_is_system(system2);
+    }
+
+    #[test]
+    fn query_and_query_state_works() {
+        #[derive(Component)]
+        struct A;
+        #[derive(Component)]
+        struct B;
+
+        fn system1(_: &mut QueryState<&mut A>, _: Query<&mut B>) {}
+        assert_is_system(system1);
+
+        fn system2(_: &mut QueryState<&mut A>, _: Query<&mut A>) {}
+        assert_is_system(system2);
+    }
+
+    #[test]
+    fn exclusive_systems_are_non_send() {
+        fn test_system(_: &mut World) {}
+
+        let mut world = World::new();
+        let mut system = IntoSystem::into_system(test_system);
+        system.initialize(&mut world);
+
+        assert!(!system.is_send());
+    }
+
+    #[test]
+    fn system_param_static_exclusivity() {
+        use crate::{
+            lifecycle::RemovedComponentMessages,
+            message::{Message, MessageReader, MessageWriter, PopulatedMessageReader},
+            system::SystemName,
+            world::WorldId,
+        };
+
+        #[derive(Resource)]
+        struct TestRes;
+
+        #[derive(Message)]
+        struct TestMsg;
+
+        struct DefaultCustomParam;
+
+        // SAFETY: No world data is accessed.
+        unsafe impl SystemParam for DefaultCustomParam {
+            type State = ();
+            type Item<'world, 'state> = Self;
+
+            fn init_state(_world: &mut World) -> Self::State {}
+
+            fn init_access(
+                _state: &Self::State,
+                _system_meta: &mut SystemMeta,
+                _system_access: &mut SystemAccess,
+            ) -> Result<(), SystemParamAccessConflict> {
+                Ok(())
+            }
+
+            unsafe fn get_param<'world, 'state>(
+                _state: &'state mut Self::State,
+                _system_meta: &SystemMeta,
+                _world: UnsafeWorldCell<'world>,
+                _change_tick: Tick,
+            ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError> {
+                Ok(Self)
+            }
+        }
+
+        #[derive(SystemParam)]
+        struct DerivedUnit;
+
+        #[derive(SystemParam)]
+        struct DerivedRegular<'w, 's> {
+            _query: Query<'w, 's, ()>,
+            _local: Local<'s, usize>,
+        }
+
+        #[derive(SystemParam)]
+        struct DerivedExclusive<'w, 's> {
+            _world: &'w mut World,
+            _local: Local<'s, usize>,
+        }
+
+        #[derive(SystemParam)]
+        struct DerivedDynamic<'w, 's> {
+            _dyn_param: DynSystemParam<'w, 's>,
+            _local: Local<'s, usize>,
+        }
+
+        #[derive(SystemParam)]
+        struct DerivedLongExclusiveInner<'w, 's> {
+            _world: &'w mut World,
+            _l0: Local<'s, usize>,
+            _l1: Local<'s, usize>,
+            _l2: Local<'s, usize>,
+            _l3: Local<'s, usize>,
+            _l4: Local<'s, usize>,
+            _l5: Local<'s, usize>,
+            _l6: Local<'s, usize>,
+            _l7: Local<'s, usize>,
+            _l8: Local<'s, usize>,
+            _l9: Local<'s, usize>,
+            _l10: Local<'s, usize>,
+            _l11: Local<'s, usize>,
+            _l12: Local<'s, usize>,
+            _l13: Local<'s, usize>,
+            _l14: Local<'s, usize>,
+            _l15: Local<'s, usize>,
+        }
+
+        #[derive(SystemParam)]
+        struct DerivedLongExclusiveOuter<'w, 's> {
+            _l0: Local<'s, usize>,
+            _l1: Local<'s, usize>,
+            _l2: Local<'s, usize>,
+            _l3: Local<'s, usize>,
+            _l4: Local<'s, usize>,
+            _l5: Local<'s, usize>,
+            _l6: Local<'s, usize>,
+            _l7: Local<'s, usize>,
+            _l8: Local<'s, usize>,
+            _l9: Local<'s, usize>,
+            _l10: Local<'s, usize>,
+            _l11: Local<'s, usize>,
+            _l12: Local<'s, usize>,
+            _l13: Local<'s, usize>,
+            _l14: Local<'s, usize>,
+            _l15: Local<'s, usize>,
+            _world: &'w mut World,
+        }
+
+        const fn assert_exclusivity<P: SystemParam>(expected: SystemParamExclusivity) {
+            let is_eq = matches!(
+                (P::EXCLUSIVITY, expected),
+                (
+                    SystemParamExclusivity::Always,
+                    SystemParamExclusivity::Always
+                ) | (SystemParamExclusivity::Never, SystemParamExclusivity::Never)
+                    | (
+                        SystemParamExclusivity::Dynamic,
+                        SystemParamExclusivity::Dynamic
+                    )
+            );
+            assert!(is_eq, "unexpected SystemParam::EXCLUSIVITY");
+        }
+
+        const {
+            use SystemParamExclusivity::{Always, Dynamic, Never};
+
+            // Standard non-exclusive params
+            assert_exclusivity::<()>(Never);
+            assert_exclusivity::<Query<'static, 'static, ()>>(Never);
+            assert_exclusivity::<Single<'static, 'static, ()>>(Never);
+            assert_exclusivity::<Populated<'static, 'static, ()>>(Never);
+            assert_exclusivity::<SkipIfAny<()>>(Never);
+            assert_exclusivity::<Res<'static, TestRes>>(Never);
+            assert_exclusivity::<ResMut<'static, TestRes>>(Never);
+            assert_exclusivity::<&'static World>(Never);
+            assert_exclusivity::<DeferredWorld<'static>>(Never);
+            assert_exclusivity::<Local<'static, usize>>(Never);
+            assert_exclusivity::<Commands<'static, 'static>>(Never);
+            assert_exclusivity::<NonSendMarker>(Never);
+            assert_exclusivity::<NonSend<'static, usize>>(Never);
+            assert_exclusivity::<NonSendMut<'static, usize>>(Never);
+            assert_exclusivity::<&'static Archetypes>(Never);
+            assert_exclusivity::<&'static ResourceEntities>(Never);
+            assert_exclusivity::<&'static Components>(Never);
+            assert_exclusivity::<&'static Entities>(Never);
+            assert_exclusivity::<&'static EntityAllocator>(Never);
+            assert_exclusivity::<&'static Bundles>(Never);
+            assert_exclusivity::<SystemChangeTick>(Never);
+            assert_exclusivity::<PhantomData<()>>(Never);
+            assert_exclusivity::<&'static mut QueryState<()>>(Never);
+            assert_exclusivity::<&'static mut SystemState<&'static mut World>>(Never);
+            assert_exclusivity::<WorldId>(Never);
+            assert_exclusivity::<SystemName>(Never);
+            assert_exclusivity::<&'static RemovedComponentMessages>(Never);
+            assert_exclusivity::<MessageReader<'static, 'static, TestMsg>>(Never);
+            assert_exclusivity::<MessageWriter<'static, TestMsg>>(Never);
+            assert_exclusivity::<PopulatedMessageReader<'static, 'static, TestMsg>>(Never);
+
+            // Exclusive param
+            assert_exclusivity::<&'static mut World>(Always);
+
+            // Dynamic and default custom params
+            assert_exclusivity::<DynSystemParam<'static, 'static>>(Dynamic);
+            assert_exclusivity::<DefaultCustomParam>(Dynamic);
+
+            // Wrappers
+            assert_exclusivity::<Option<Res<'static, TestRes>>>(Never);
+            assert_exclusivity::<Option<&'static mut World>>(Always);
+            assert_exclusivity::<Option<DynSystemParam<'static, 'static>>>(Dynamic);
+            assert_exclusivity::<Result<Res<'static, TestRes>, SystemParamValidationError>>(Never);
+            assert_exclusivity::<Result<&'static mut World, SystemParamValidationError>>(Always);
+            assert_exclusivity::<If<Res<'static, TestRes>>>(Never);
+            assert_exclusivity::<If<&'static mut World>>(Always);
+            assert_exclusivity::<StaticSystemParam<'static, 'static, Res<'static, TestRes>>>(Never);
+            assert_exclusivity::<StaticSystemParam<'static, 'static, &'static mut World>>(Always);
+
+            // Collections: non-exclusive element stays statically non-exclusive,
+            // while exclusive/dynamic element must check at runtime (empty vec is non-exclusive).
+            assert_exclusivity::<Vec<Query<'static, 'static, ()>>>(Never);
+            assert_exclusivity::<Vec<&'static mut World>>(Dynamic);
+            assert_exclusivity::<Vec<DynSystemParam<'static, 'static>>>(Dynamic);
+            assert_exclusivity::<SmallVec<[Query<'static, 'static, ()>; 4]>>(Never);
+            assert_exclusivity::<SmallVec<[&'static mut World; 4]>>(Dynamic);
+            assert_exclusivity::<ParamSet<'static, 'static, Vec<Query<'static, 'static, ()>>>>(
+                Never,
+            );
+            assert_exclusivity::<ParamSet<'static, 'static, Vec<&'static mut World>>>(Dynamic);
+
+            // Tuples and ParamSets (three-valued Kleene OR)
+            assert_exclusivity::<(
+                Query<'static, 'static, ()>,
+                Res<'static, TestRes>,
+                Local<'static, usize>,
+            )>(Never);
+            assert_exclusivity::<(&'static mut World, Local<'static, usize>)>(Always);
+            assert_exclusivity::<(Local<'static, usize>, &'static mut World)>(Always);
+            assert_exclusivity::<(&'static mut World, DynSystemParam<'static, 'static>)>(Always);
+            assert_exclusivity::<(DynSystemParam<'static, 'static>, &'static mut World)>(Always);
+            assert_exclusivity::<(
+                Query<'static, 'static, ()>,
+                DynSystemParam<'static, 'static>,
+            )>(Dynamic);
+            assert_exclusivity::<
+                ParamSet<'static, 'static, (Query<'static, 'static, ()>, Res<'static, TestRes>)>,
+            >(Never);
+            assert_exclusivity::<
+                ParamSet<
+                    'static,
+                    'static,
+                    (&'static mut World, &'static mut World, &'static Entities),
+                >,
+            >(Always);
+            assert_exclusivity::<
+                ParamSet<
+                    'static,
+                    'static,
+                    (
+                        Query<'static, 'static, ()>,
+                        DynSystemParam<'static, 'static>,
+                    ),
+                >,
+            >(Dynamic);
+
+            // Derived SystemParams
+            assert_exclusivity::<DerivedUnit>(Never);
+            assert_exclusivity::<DerivedRegular<'static, 'static>>(Never);
+            assert_exclusivity::<DerivedExclusive<'static, 'static>>(Always);
+            assert_exclusivity::<DerivedDynamic<'static, 'static>>(Dynamic);
+            assert_exclusivity::<DerivedLongExclusiveInner<'static, 'static>>(Always);
+            assert_exclusivity::<DerivedLongExclusiveOuter<'static, 'static>>(Always);
+        }
+
+        fn long_exclusive_inner(_: DerivedLongExclusiveInner) {}
+        fn long_exclusive_outer(_: DerivedLongExclusiveOuter) {}
+        let mut world = World::new();
+        assert!(IntoSystem::into_system(long_exclusive_inner)
+            .initialize(&mut world)
+            .is_exclusive());
+        assert!(IntoSystem::into_system(long_exclusive_outer)
+            .initialize(&mut world)
+            .is_exclusive());
     }
 }

@@ -487,13 +487,6 @@ impl App {
         self
     }
 
-    /// Inserts the [`!Send`](Send) resource into the app, overwriting any existing data
-    /// of the same type.
-    #[deprecated(since = "0.19.0", note = "use App::insert_non_send")]
-    pub fn insert_non_send_resource<R: 'static>(&mut self, resource: R) -> &mut Self {
-        self.insert_non_send(resource)
-    }
-
     /// Inserts the [`!Send`](Send) data into the app, overwriting any existing data
     /// of the same type.
     ///
@@ -516,12 +509,6 @@ impl App {
     pub fn insert_non_send<R: 'static>(&mut self, resource: R) -> &mut Self {
         self.world_mut().insert_non_send(resource);
         self
-    }
-
-    /// Inserts the [`!Send`](Send) resource into the app if there is no existing instance of `R`.
-    #[deprecated(since = "0.19.0", note = "use App::init_non_send")]
-    pub fn init_non_send_resource<R: 'static + FromWorld>(&mut self) -> &mut Self {
-        self.init_non_send::<R>()
     }
 
     /// Inserts the [`!Send`](Send) data into the app if there is no existing instance of `R`.
@@ -1027,7 +1014,7 @@ impl App {
     /// ```
     pub fn register_required_components_with<T: Component, R: Component>(
         &mut self,
-        constructor: fn() -> R,
+        constructor: impl Fn() -> R + 'static,
     ) -> &mut Self {
         self.world_mut()
             .register_required_components_with::<T, R>(constructor);
@@ -1157,7 +1144,7 @@ impl App {
     /// ```
     pub fn try_register_required_components_with<T: Component, R: Component>(
         &mut self,
-        constructor: fn() -> R,
+        constructor: impl Fn() -> R + 'static,
     ) -> Result<(), RequiredComponentsError> {
         self.world_mut()
             .try_register_required_components_with::<T, R>(constructor)
@@ -1528,7 +1515,7 @@ type RunnerFn = Box<dyn FnOnce(App) -> AppExit>;
 
 fn run_once(mut app: App) -> AppExit {
     while app.plugins_state() == PluginsState::Adding {
-        #[cfg(not(all(target_arch = "wasm32", feature = "web")))]
+        #[cfg(not(all(target_family = "wasm", feature = "web")))]
         bevy_tasks::tick_global_task_pools_on_main_thread();
     }
     app.finish();

@@ -24,7 +24,7 @@ use derive_more::derive::From;
 /// # use bevy_mesh::{Mesh, Mesh2d};
 /// # use bevy_color::palettes::basic::RED;
 /// # use bevy_asset::Assets;
-/// # use bevy_math::primitives::Circle;
+/// # use bevy_shape::Circle;
 /// #
 /// // Spawn an entity with a mesh using `ColorMaterial`.
 /// fn setup(
@@ -78,7 +78,7 @@ impl AsAssetId for Mesh2d {
 /// # use bevy_mesh::{Mesh, Mesh3d};
 /// # use bevy_color::palettes::basic::RED;
 /// # use bevy_asset::Assets;
-/// # use bevy_math::primitives::Capsule3d;
+/// # use bevy_shape::Capsule3d;
 /// #
 /// // Spawn an entity with a mesh using `StandardMaterial`.
 /// fn setup(
@@ -96,7 +96,18 @@ impl AsAssetId for Mesh2d {
 /// }
 /// ```
 #[derive(
-    Component, FromTemplate, Clone, Debug, Default, Deref, DerefMut, Reflect, PartialEq, Eq, From,
+    Component,
+    FromTemplate,
+    Clone,
+    Debug,
+    Default,
+    Deref,
+    DerefMut,
+    Reflect,
+    PartialEq,
+    Eq,
+    Hash,
+    From,
 )]
 #[reflect(Component, Default, Clone, PartialEq)]
 #[require(Transform)]

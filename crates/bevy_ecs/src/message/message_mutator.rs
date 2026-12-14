@@ -1,3 +1,4 @@
+use super::messages::write_batch_if_nonempty;
 #[cfg(feature = "multi_threaded")]
 use crate::message::MessageMutParIter;
 use crate::{
@@ -5,7 +6,7 @@ use crate::{
         Message, MessageCursor, MessageId, MessageMutIterator, MessageMutIteratorWithId, Messages,
         WriteBatchIds,
     },
-    system::{Local, ResMut, SystemParam},
+    system::{Local, ResMut, SystemAccess, SystemParam, SystemParamAccessConflict},
 };
 
 /// Reads and writes [`Message`]s of type `T`, keeping track of which messages have already been read.
@@ -54,6 +55,7 @@ use crate::{
 /// [`MessageReader`]: super::MessageReader
 /// [`MessageWriter`]: super::MessageWriter
 #[derive(SystemParam, Debug)]
+#[system_param(map_access_conflict)]
 pub struct MessageMutator<'w, 's, M: Message> {
     pub(super) reader: Local<'s, MessageCursor<M>>,
     #[system_param(validation_message = "Message not initialized")]
@@ -61,6 +63,14 @@ pub struct MessageMutator<'w, 's, M: Message> {
 }
 
 impl<'w, 's, M: Message> MessageMutator<'w, 's, M> {
+    /// Modifies the [`SystemParamAccessConflict`] returned by [`SystemParam::init_access`].
+    fn map_access_conflict(
+        _access: &SystemAccess,
+        err: SystemParamAccessConflict,
+    ) -> SystemParamAccessConflict {
+        SystemParamAccessConflict::new::<Self>(err.access).with_code("B0009")
+    }
+
     /// Iterates over the messages this [`MessageMutator`] has not seen yet. This updates the
     /// [`MessageMutator`]'s message counter, which means subsequent message reads will not include messages
     /// that happened before now.
@@ -169,7 +179,7 @@ impl<'w, 's, M: Message> MessageMutator<'w, 's, M> {
     /// See [`Messages`] for details.
     #[track_caller]
     pub fn write_batch(&mut self, messages: impl IntoIterator<Item = M>) -> WriteBatchIds<M> {
-        self.messages.write_batch(messages)
+        write_batch_if_nonempty(&mut self.messages, messages)
     }
 
     /// Writes the default value of the message. Useful when the message is an empty struct.

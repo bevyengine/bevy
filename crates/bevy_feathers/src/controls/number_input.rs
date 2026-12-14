@@ -10,27 +10,29 @@ use bevy_ecs::{
     hierarchy::{ChildOf, Children},
     lifecycle::{Add, Insert, Remove},
     observer::On,
-    query::{Changed, Has, With, Without},
+    query::{Changed, Has, Or, With, Without},
     reflect::ReflectComponent,
     resource::Resource,
     schedule::IntoScheduleConfigs,
-    system::{Commands, Query, Res},
+    system::{Commands, Query, Res, ResMut},
 };
 use bevy_input::{
     keyboard::{Key, KeyCode, KeyboardInput},
     ButtonInput,
 };
-use bevy_input_focus::{FocusGained, FocusLost, FocusedInput, InputFocus, InputFocusSystems};
+use bevy_input_focus::{
+    AcquireFocus, FocusGained, FocusLost, FocusedInput, InputFocus, InputFocusSystems,
+};
 use bevy_log::{warn, warn_once};
-use bevy_math::ops;
+use bevy_math::Rot2;
 use bevy_picking::{
     cursor::EntityCursor,
     events::{
         PointerCancel, PointerDrag, PointerDragEnd, PointerDragStart, PointerPress, PointerRelease,
     },
-    hover::Hovered,
+    hover::{Hovered, PointerCaptureMap},
     pointer::PointerButton,
-    PickingSystems,
+    Pickable, PickingSystems,
 };
 use bevy_platform::collections::HashMap;
 use bevy_reflect::std_traits::ReflectDefault;
@@ -44,17 +46,19 @@ use bevy_ui::{
     percent, px, widget::Text, AlignItems, AlignSelf, BackgroundGradient, ColorStop, ComputedNode,
     ComputedUiRenderTargetInfo, Display, Gradient, InteractionDisabled, InterpolationColorSpace,
     JustifyContent, LinearGradient, Node, PositionType, UiGlobalTransform, UiRect, UiScale,
+    UiTransform,
 };
-use bevy_ui_widgets::ValueChange;
+use bevy_ui_widgets::{NumericFormat, NumericRange, NumericValue, ValueChange};
 use smol_str::SmolStr;
 
 use crate::{
-    constants::{fonts, size},
+    constants::{fonts, icons, size},
     controls::{FeathersSlider, FeathersTextInput, FeathersTextInputContainer},
+    display::icon,
     rounded_corners::RoundedCorners,
     theme::{
-        SurfaceLevel, ThemeBackgroundColor, ThemeBorderColor, ThemeContext, ThemeTextColor,
-        ThemeToken, UiTheme,
+        InheritableThemeTextColor, SurfaceLevel, ThemeBackgroundColor, ThemeBorderColor,
+        ThemeContext, ThemeTextColor, ThemeToken, ThemedText, UiTheme,
     },
     tokens,
 };
@@ -68,8 +72,8 @@ const BASE_DRAG_SPEED: f64 = 0.01f64;
 /// synchronization:
 /// * it emits values (via a [`ValueChange<T>`]) event as the user types or drags.
 ///   The type of ``T`` will be ``f32``, ``f64``, ``i32``, or ``i64`` depending on the
-///   [`NumberInputValue`] component variant.
-/// * it listens for the insertion of the [`NumberInputValue`] component, and replaces
+///   [`NumericValue`] component variant.
+/// * it listens for the insertion of the [`NumericValue`] component, and replaces
 ///   the contents of the text buffer based on the value in that event.
 ///
 /// This is spawnable by inheriting it as a "scene component" with optional [`FeathersNumberInputProps`].
@@ -82,7 +86,7 @@ const BASE_DRAG_SPEED: f64 = 0.01f64;
 /// synchronize this value with the [`FeathersNumberInput`] widget in both directions:
 /// * When a [`ValueChange`] event is received, update the app-specific property.
 /// * When the app-specific property changes - either in response to a [`ValueChange`] event, or
-///   because of some other action, insert a [`NumberInputValue`] component to update the
+///   because of some other action, insert a [`NumericValue`] component to update the
 ///   displayed value.
 ///
 /// The `is_final` boolean in [`ValueChange`] is set to false while dragging, however you should
@@ -91,10 +95,15 @@ const BASE_DRAG_SPEED: f64 = 0.01f64;
 ///
 /// Additional components can be inserted into this widget to customize the behavior: see
 /// [`SoftLimit`], [`HardLimit`], [`NumberInputPrecision`], and [`NumberInputStep`].
+///
+/// The format used to display the value is determined by the [`NumericValue`] component.
+/// Keep it in sync (ensuring that e.g. an `f32` property is edited by a [`NumericValue::F32`]);
+/// if it is misconfigured incrementing values may break,
+/// causing the chevrons and arrow keys to appear stuck at certain values.
 #[derive(SceneComponent, Default, Clone, Reflect)]
 #[scene(FeathersNumberInputProps)]
 #[reflect(Component, Default, Clone)]
-#[require(NumberInputValue)]
+#[require(NumericValue)]
 pub struct FeathersNumberInput;
 
 /// Props used to construct a [`FeathersNumberInput`] scene.
@@ -105,6 +114,12 @@ pub struct FeathersNumberInputProps {
     /// A caption to be placed on the left side of the input, next to the colored stripe.
     /// Usually one of "X", "Y" or "Z".
     pub label_text: Option<&'static str>,
+    /// A caption to be placed inside the input, left-justified, with the value right-justified.
+    /// The caption is hidden while the value is being edited.
+    ///
+    /// This saves space in dense, compact layouts where there's no room for a separate label
+    /// next to each input, such as the property fields in Blender's node graph editor.
+    pub interior_label_text: Option<&'static str>,
 }
 
 impl Default for FeathersNumberInputProps {
@@ -112,9 +127,31 @@ impl Default for FeathersNumberInputProps {
         Self {
             sigil_color: tokens::TEXT_INPUT_LABEL_BG,
             label_text: None,
+            interior_label_text: None,
         }
     }
 }
+
+/// Width of the clickable strip for each step chevron.
+const CHEVRON_WIDTH: f32 = 16.0;
+
+/// Horizontal inset of the interior label and value, which leaves room for the chevrons.
+const INTERIOR_LABEL_INSET: f32 = CHEVRON_WIDTH + 4.0;
+
+/// Marks the interior label of a number input.
+#[derive(Component, Clone, Default, Reflect)]
+#[reflect(Component)]
+struct NumberInputInteriorLabel;
+
+/// Marks the decrement (left-end) chevron of a number input.
+#[derive(Component, Clone, Default, Reflect)]
+#[reflect(Component)]
+struct NumberInputDecrement;
+
+/// Marks the increment (right-end) chevron of a number input.
+#[derive(Component, Clone, Default, Reflect)]
+#[reflect(Component)]
+struct NumberInputIncrement;
 
 impl FeathersNumberInput {
     fn scene(props: FeathersNumberInputProps) -> impl Scene {
@@ -139,7 +176,7 @@ impl FeathersNumberInput {
                 {
                     // Label section
                     props.label_text.map(|text| {
-                        bsn_list!(
+                        bsn! {
                             Node {
                                 display: Display::Flex,
                                 align_items: AlignItems::Center,
@@ -151,329 +188,189 @@ impl FeathersNumberInput {
                             Children [
                                 Text(text)
                                 TextFont {
-                                    font: FontSourceTemplate::Handle(fonts::REGULAR),
+                                    font: FontSourceTemplate::Families(fonts::SANS),
                                     font_size: size::COMPACT_FONT,
                                 }
                                 PropagateOver<TextFont>
                                 ThemeTextColor(tokens::TEXT_INPUT_TEXT)
                             ]
-                        )
+                        }
                     })
-                },
-
-                (
-                    // The editable text entity
-                    @FeathersTextInput {
-                        @max_characters: 30usize, // 20 digits + units
+                }
+                --
+                // The editable text entity
+                @FeathersTextInput {
+                    @max_characters: 30usize, // 20 digits + units
+                }
+                DragState
+                Node {
+                    flex_grow: 1.0,
+                    align_items: AlignItems::Center,
+                    align_self: AlignSelf::Stretch,
+                    border_radius: {
+                        if props.label_text.is_some() {
+                            RoundedCorners::Right.to_border_radius(4.0)
+                        } else {
+                            RoundedCorners::All.to_border_radius(4.0)
+                        }
+                    },
+                    padding: {
+                        if props.interior_label_text.is_some() {
+                            UiRect::horizontal(px(INTERIOR_LABEL_INSET))
+                        } else {
+                            UiRect::DEFAULT
+                        }
+                    },
+                }
+                Hovered
+                LineHeight::Px(24.0) // TODO: Make const for this
+                TextLayout {
+                    justify: {
+                        if props.interior_label_text.is_some() {
+                            Justify::Right
+                        } else {
+                            Justify::Center
+                        }
+                    },
+                }
+                ThemeTextColor(tokens::TEXT_INPUT_TEXT)
+                InheritableThemeTextColor(tokens::TEXT_INPUT_TEXT)
+                // Use a gradient to draw the moving bar, this lets us round corners
+                BackgroundGradient(vec![Gradient::Linear(LinearGradient {
+                    angle: PI * 0.5,
+                    stops: vec![
+                        ColorStop::new(Color::NONE, percent(0)),
+                        ColorStop::new(Color::NONE, percent(50)),
+                        ColorStop::new(Color::NONE, percent(50)),
+                        ColorStop::new(Color::NONE, percent(100)),
+                    ],
+                    color_space: InterpolationColorSpace::Srgba,
+                })])
+                EntityCursor::System(bevy_window::SystemCursorIcon::ColResize)
+                on(number_input_init)
+                on(number_input_on_enter_key)
+                on(number_input_on_focus_gained)
+                on(number_input_on_focus_lost)
+                on(number_input_hovered)
+                on(number_input_on_arrow_keys)
+                on(update_chevron_visibility)
+                Children [
+                    {
+                        // Interior label, overlaid on the left of the editable text and hidden
+                        // while editing.
+                        props.interior_label_text.map(|text| {
+                            bsn! {
+                                Text(text)
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: px(INTERIOR_LABEL_INSET),
+                                }
+                                TextFont {
+                                    font: FontSourceTemplate::Families(fonts::SANS),
+                                    font_size: size::COMPACT_FONT,
+                                }
+                                ThemedText
+                                NumberInputInteriorLabel
+                                Pickable::IGNORE
+                            }
+                        })
                     }
-                    DragState
+                    --
+                    // Invisible child on top of input field which intercepts drag
+                    // events (conditionally) and handles scrubbing gestures.
                     Node {
-                        flex_grow: 1.0,
-                        align_items: AlignItems::Center,
-                        align_self: AlignSelf::Stretch,
-                        border_radius: {
-                            if props.label_text.is_some() {
-                                RoundedCorners::Right.to_border_radius(4.0)
-                            } else {
-                                RoundedCorners::All.to_border_radius(4.0)
-                            }
-                        },
+                        position_type: PositionType::Absolute,
+                        left: px(0),
+                        top: px(0),
+                        bottom: px(0),
+                        right: px(0),
                     }
-                    Hovered
-                    template_value(LineHeight::Px(24.0)) // TODO: Make const for this
-                    TextLayout {
-                        justify: Justify::Center,
+                    on(scrubber_on_press)
+                    on(scrubber_on_release)
+                    on(scrubber_on_drag_start)
+                    on(scrubber_on_drag)
+                    on(scrubber_on_drag_end)
+                    on(scrubber_on_drag_cancel)
+                    --
+                    // The decrement chevron of a number input
+                    @number_input_chevron(if props.label_text.is_some() {
+                        RoundedCorners::None
+                    } else {
+                        RoundedCorners::Left
+                    })
+                    Node {
+                        left: px(0),
                     }
-                    ThemeTextColor(tokens::TEXT_INPUT_TEXT)
-                    // Use a gradient to draw the moving bar, this lets us round corners
-                    BackgroundGradient(vec![Gradient::Linear(LinearGradient {
-                        angle: PI * 0.5,
-                        stops: vec![
-                            ColorStop::new(Color::NONE, percent(0)),
-                            ColorStop::new(Color::NONE, percent(50)),
-                            ColorStop::new(Color::NONE, percent(50)),
-                            ColorStop::new(Color::NONE, percent(100)),
-                        ],
-                        color_space: InterpolationColorSpace::Srgba,
-                    })])
-                    EntityCursor::System(bevy_window::SystemCursorIcon::ColResize)
-                    on(number_input_init)
-                    on(number_input_on_enter_key)
-                    on(number_input_on_focus_gained)
-                    on(number_input_on_focus_lost)
-                    on(number_input_hovered)
+                    NumberInputDecrement
                     Children [
-                        (
-                            // Invisible child on top of input field which intercepts drag
-                            // events (conditionally) and handles scrubbing gestures.
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: px(0),
-                                top: px(0),
-                                bottom: px(0),
-                                right: px(0),
-                            }
-                            on(scrubber_on_press)
-                            on(scrubber_on_release)
-                            on(scrubber_on_drag_start)
-                            on(scrubber_on_drag)
-                            on(scrubber_on_drag_end)
-                            on(scrubber_on_drag_cancel)
-                        ),
+                        @icon(icons::CHEVRON_DOWN)
+                        UiTransform {
+                            rotation: Rot2::radians(std::f32::consts::FRAC_PI_2)
+                        }
                     ]
-                ),
+                    --
+                    // The increment chevron of a number input
+                    @number_input_chevron(RoundedCorners::Right)
+                    Node {
+                        right: px(0),
+                    }
+                    NumberInputIncrement
+                    Children [
+                        @icon(icons::CHEVRON_RIGHT)
+                    ]
+                ]
             ]
         }
     }
 }
 
-/// Used to indicate what format of numbers we are editing. This affects the type
-/// of [`ValueChange`] event that is emitted.
-#[derive(Default, Clone, Copy, Reflect)]
-pub enum NumberFormat {
-    /// A 32-bit float
-    #[default]
-    F32,
-    /// A 64-bit float
-    F64,
-    /// A 32-bit integer
-    I32,
-    /// A 64-bit integer
-    I64,
-}
-
-/// Represents numbers in different formats.
-#[derive(Component, Debug, PartialEq, Clone, Copy, Reflect)]
-#[component(immutable)]
-pub enum NumberInputValue {
-    /// An `f32` value
-    F32(f32),
-    /// An `f64` value
-    F64(f64),
-    /// An `i32` value
-    I32(i32),
-    /// An `i64` value
-    I64(i64),
-}
-
-impl core::fmt::Display for NumberInputValue {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            NumberInputValue::F32(v) => write!(f, "{}", v),
-            NumberInputValue::F64(v) => write!(f, "{}", v),
-            NumberInputValue::I32(v) => write!(f, "{}", v),
-            NumberInputValue::I64(v) => write!(f, "{}", v),
+/// Common parts of the increment and decrement chevrons: a full-height clickable strip at one end
+/// of the input, hidden until the input is hovered.
+fn number_input_chevron(corners: RoundedCorners) -> impl Scene {
+    bsn! {
+        Node {
+            position_type: PositionType::Absolute,
+            display: Display::None,
+            top: px(0),
+            bottom: px(0),
+            width: px(CHEVRON_WIDTH),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border_radius: {corners.to_border_radius(4.0)},
         }
-    }
-}
-
-impl NumberInputValue {
-    fn format(&self) -> NumberFormat {
-        match self {
-            Self::F32(_) => NumberFormat::F32,
-            Self::F64(_) => NumberFormat::F64,
-            Self::I32(_) => NumberFormat::I32,
-            Self::I64(_) => NumberFormat::I64,
-        }
-    }
-
-    fn parse_from(value: &str, fmt: NumberFormat) -> Result<Self, String> {
-        match fmt {
-            NumberFormat::F32 => value
-                .parse::<f32>()
-                .map(NumberInputValue::F32)
-                .map_err(|_| format!("Could not parse '{}' as f32", value)),
-            NumberFormat::F64 => value
-                .parse::<f64>()
-                .map(NumberInputValue::F64)
-                .map_err(|_| format!("Could not parse '{}' as f64", value)),
-            NumberFormat::I32 => value
-                .parse::<i32>()
-                .map(NumberInputValue::I32)
-                .map_err(|_| format!("Could not parse '{}' as i32", value)),
-            NumberFormat::I64 => value
-                .parse::<i64>()
-                .map(NumberInputValue::I64)
-                .map_err(|_| format!("Could not parse '{}' as i64", value)),
-        }
-    }
-
-    /// Offset this value by `delta` (in value units), preserving the variant.
-    fn offset_by(self, delta: f64) -> Self {
-        match self {
-            NumberInputValue::F32(v) => NumberInputValue::F32(v + delta as f32),
-            NumberInputValue::F64(v) => NumberInputValue::F64(v + delta),
-            NumberInputValue::I32(v) => {
-                NumberInputValue::I32(v.saturating_add(delta.round() as i32))
-            }
-            NumberInputValue::I64(v) => {
-                NumberInputValue::I64(v.saturating_add(delta.round() as i64))
-            }
-        }
-    }
-
-    /// Scale this value by `scale` (in value units), preserving the variant.
-    fn scale_by(self, scale: f64) -> Self {
-        match self {
-            NumberInputValue::F32(v) => NumberInputValue::F32((v as f64 * scale) as f32),
-            NumberInputValue::F64(v) => NumberInputValue::F64(v * scale),
-            NumberInputValue::I32(v) => NumberInputValue::I32((v as f64 * scale).round() as i32),
-            NumberInputValue::I64(v) => NumberInputValue::I64((v as f64 * scale).round() as i64),
-        }
-    }
-
-    fn as_f64(&self) -> f64 {
-        match *self {
-            NumberInputValue::F32(v) => v as f64,
-            NumberInputValue::F64(v) => v,
-            NumberInputValue::I32(v) => v as f64,
-            NumberInputValue::I64(v) => v as f64,
-        }
-    }
-}
-
-impl Default for NumberInputValue {
-    fn default() -> Self {
-        Self::F32(0.0)
-    }
-}
-
-/// Represents numeric limits in different number formats.
-#[derive(Debug, PartialEq, Clone, Reflect)]
-pub enum NumberInputRange {
-    /// An 'f32' range.
-    F32(RangeInclusive<f32>),
-    /// An 'f64' range.
-    F64(RangeInclusive<f64>),
-    /// An 'i32' range.
-    I32(RangeInclusive<i32>),
-    /// An 'i64' range.
-    I64(RangeInclusive<i64>),
-}
-
-impl NumberInputRange {
-    /// Clamp a numeric value of varying type to be within this range.
-    pub fn clamp(&self, n: NumberInputValue) -> NumberInputValue {
-        match (self, n) {
-            (Self::F32(r), NumberInputValue::F32(v)) => {
-                NumberInputValue::F32(v.clamp(*r.start(), *r.end()))
-            }
-            (Self::F64(r), NumberInputValue::F64(v)) => {
-                NumberInputValue::F64(v.clamp(*r.start(), *r.end()))
-            }
-            (Self::I32(r), NumberInputValue::I32(v)) => {
-                NumberInputValue::I32(v.clamp(*r.start(), *r.end()))
-            }
-            (Self::I64(r), NumberInputValue::I64(v)) => {
-                NumberInputValue::I64(v.clamp(*r.start(), *r.end()))
-            }
-            (range, value) => {
-                warn_once!("Number input range type mismatch: {range:?} {value:?}");
-                n
-            }
-        }
-    }
-
-    /// Wrap a numeric value of varying type to be within this range.
-    pub fn wrap(&self, n: NumberInputValue) -> NumberInputValue {
-        match (self, n) {
-            (Self::F32(r), NumberInputValue::F32(v)) => {
-                let range = r.end() - r.start();
-                NumberInputValue::F32(r.start() + (v - r.start()).rem_euclid(range))
-            }
-            (Self::F64(r), NumberInputValue::F64(v)) => {
-                let range = r.end() - r.start();
-                NumberInputValue::F64(r.start() + (v - r.start()).rem_euclid(range))
-            }
-            (Self::I32(r), NumberInputValue::I32(v)) => {
-                let range = r.end() - r.start();
-                NumberInputValue::I32(r.start() + (v - r.start()).rem_euclid(range))
-            }
-            (Self::I64(r), NumberInputValue::I64(v)) => {
-                let range = r.end() - r.start();
-                NumberInputValue::I64(r.start() + (v - r.start()).rem_euclid(range))
-            }
-            (range, value) => {
-                warn_once!("Number input range type mismatch: {range:?} {value:?}");
-                n
-            }
-        }
-    }
-
-    /// Compute the position of the thumb on the slide bar, as a value between 0 and 1, taking
-    /// into account the proportion of the value between the minimum and maximum limits.
-    pub fn thumb_position(&self, value: NumberInputValue) -> f32 {
-        match (self, value) {
-            (Self::F32(range), NumberInputValue::F32(n)) => {
-                if range.end() > range.start() {
-                    (n - range.start()) / (range.end() - range.start())
-                } else {
-                    0.5
-                }
-            }
-
-            (Self::F64(range), NumberInputValue::F64(n)) => {
-                if range.end() > range.start() {
-                    ((n - range.start()) / (range.end() - range.start())) as f32
-                } else {
-                    0.5
-                }
-            }
-
-            (Self::I32(range), NumberInputValue::I32(n)) => {
-                if range.end() > range.start() {
-                    (n - range.start()) as f32 / (range.end() - range.start()) as f32
-                } else {
-                    0.5
-                }
-            }
-
-            (Self::I64(range), NumberInputValue::I64(n)) => {
-                if range.end() > range.start() {
-                    (n - range.start()) as f32 / (range.end() - range.start()) as f32
-                } else {
-                    0.5
-                }
-            }
-
-            (range, value) => {
-                warn_once!("Number input range type mismatch: {range:?} {value:?}");
-                0.5
-            }
-        }
-    }
-}
-
-impl Default for NumberInputRange {
-    fn default() -> Self {
-        Self::F32(0.0..=0.0)
+        Hovered
+        ThemeBackgroundColor(tokens::BUTTON_PLAIN_BG)
+        EntityCursor::System(bevy_window::SystemCursorIcon::Pointer)
+        on(chevron_on_press)
+        on(chevron_on_acquire_focus)
+        on(chevron_on_hover)
     }
 }
 
 /// A soft limit represents the range of values that can be reached via dragging. Values outside
 /// this range can still be entered by typing.
 #[derive(Component, Default, Clone, Reflect)]
-pub struct SoftLimit(pub NumberInputRange);
+pub struct SoftLimit(pub NumericRange);
 
 impl SoftLimit {
     /// Create a [`SoftLimit`] for `f32` values.
     pub fn f32(range: RangeInclusive<f32>) -> Self {
-        Self(NumberInputRange::F32(range))
+        Self(NumericRange::F32(range))
     }
 
     /// Create a [`SoftLimit`] for `f64` values.
     pub fn f64(range: RangeInclusive<f64>) -> Self {
-        Self(NumberInputRange::F64(range))
+        Self(NumericRange::F64(range))
     }
 
     /// Create a [`SoftLimit`] for `i32` values.
     pub fn i32(range: RangeInclusive<i32>) -> Self {
-        Self(NumberInputRange::I32(range))
+        Self(NumericRange::I32(range))
     }
 
     /// Create a [`SoftLimit`] for `i64` values.
     pub fn i64(range: RangeInclusive<i64>) -> Self {
-        Self(NumberInputRange::I64(range))
+        Self(NumericRange::I64(range))
     }
 }
 
@@ -481,63 +378,65 @@ impl SoftLimit {
 /// be clamped within the range.
 // Note: Similar in concept to `SliderRange`, but the latter only handles f32s.
 #[derive(Component, Default, Clone, Reflect)]
-pub struct HardLimit(pub NumberInputRange);
+pub struct HardLimit(pub NumericRange);
 
 impl HardLimit {
     /// Create a [`HardLimit`] for `f32` values.
     pub fn f32(range: RangeInclusive<f32>) -> Self {
-        Self(NumberInputRange::F32(range))
+        Self(NumericRange::F32(range))
     }
 
     /// Create a [`HardLimit`] for `f64` values.
     pub fn f64(range: RangeInclusive<f64>) -> Self {
-        Self(NumberInputRange::F64(range))
+        Self(NumericRange::F64(range))
     }
 
     /// Create a [`HardLimit`] for `i32` values.
     pub fn i32(range: RangeInclusive<i32>) -> Self {
-        Self(NumberInputRange::I32(range))
+        Self(NumericRange::I32(range))
     }
 
     /// Create a [`HardLimit`] for `i64` values.
     pub fn i64(range: RangeInclusive<i64>) -> Self {
-        Self(NumberInputRange::I64(range))
+        Self(NumericRange::I64(range))
     }
 }
 
 /// A component which controls the rounding of the number value during dragging. This is also used
 /// as a heuristic to determine drag speed when there is no soft limit or step size specified.
 ///
-/// Stepping is not affected, although presumably the step size will be an integer multiple of the
-/// rounding factor. This also doesn't prevent the edited value from being set to non-rounded values
-/// by other means, such as manually entering digits via a numeric input field.
+/// With [`NumberInputSnapToStep`], values snap to the step first and are then rounded to remove
+/// floating point noise, for both dragging and the chevron buttons. Without this component, the
+/// precision is inferred from the step size.
+/// Values entered by typing are never rounded.
 ///
 /// The value in this component represents the number of decimal places of desired precision, so a
 /// value of 2 would round to the nearest 1/100th. A value of -3 would round to the nearest
-/// thousand.
+/// thousand. When snapping to the step, a precision too coarse to show the step is raised to fit
+/// it.
+///
+/// Precision is measured in display units (see [`UnitsFormat`]), so for an angle displayed in
+/// degrees, a precision of 1 rounds to the nearest tenth of a degree.
 #[derive(Component, Debug, Clone, Copy, Reflect)]
 #[reflect(Component, Default)]
 pub struct NumberInputPrecision(pub i32);
 
 impl NumberInputPrecision {
-    fn round_f32(&self, value: f32) -> f32 {
-        let factor = ops::powf(10.0_f32, self.0 as f32);
-        (value * factor).round() / factor
-    }
-
     fn round_f64(&self, value: f64) -> f64 {
-        let factor = f64::powf(10.0_f64, self.0 as f64);
-        (value * factor).round() / factor
-    }
-
-    fn round(&self, value: NumberInputValue) -> NumberInputValue {
-        match value {
-            NumberInputValue::F32(v) => NumberInputValue::F32(self.round_f32(v)),
-            NumberInputValue::F64(v) => NumberInputValue::F64(self.round_f64(v)),
-            // Decimal-place rounding only affects integers at negative precision
-            // (round to 10/100/...); left as identity for now.
-            other => other,
+        // Powers of ten are exact in `f64` up to 10^22.
+        let places = self.0.clamp(-22, 22);
+        let factor = 10f64.powi(places.abs());
+        if places < 0 {
+            return (value / factor).round() * factor;
         }
+        let scaled = value * factor;
+        // Past the range where `f64` holds integers exactly, scaling and unscaling the value loses
+        // more precision than the rounding gains.
+        let largest_exact_integer = 2f64.powi(53);
+        if scaled.abs() > largest_exact_integer {
+            return value;
+        }
+        scaled.round() / factor
     }
 }
 
@@ -548,16 +447,53 @@ impl Default for NumberInputPrecision {
 }
 
 /// A component which controls the step size when incrementing or decrementing the value.
-/// This also is used as a heuristic to determine drag speed when there is no soft limit present.
+/// This also is used as a heuristic to determine drag speed when there is no soft limit present,
+/// and dragged values snap to the step when [`NumberInputSnapToStep`] is present.
+///
+/// The step is measured in display units (see [`UnitsFormat`]), so for an angle displayed in
+/// degrees, a step of 1 is one degree.
 #[derive(Component, Debug, Clone, Copy, Reflect)]
 #[reflect(Component, Default)]
 pub struct NumberInputStep(pub f64);
+
+impl NumberInputStep {
+    /// Snap a value in display units to the nearest multiple of the step. Steps that are not
+    /// positive and finite leave the value unchanged.
+    fn snap_f64(&self, display: f64) -> f64 {
+        if !self.is_valid() {
+            return display;
+        }
+        (display / self.0).round() * self.0
+    }
+
+    /// The coarsest precision that leaves the step unchanged, or `None` if the step is invalid or
+    /// is not a decimal of at most 15 places.
+    fn decimal_places(&self) -> Option<i32> {
+        if !self.is_valid() {
+            return None;
+        }
+        (-15..=15).find(|&places| NumberInputPrecision(places).round_f64(self.0) == self.0)
+    }
+
+    fn is_valid(&self) -> bool {
+        self.0.is_finite() && self.0 > 0.0
+    }
+}
 
 impl Default for NumberInputStep {
     fn default() -> Self {
         Self(1.0f64)
     }
 }
+
+/// Marker component which makes dragged values snap to the nearest multiple of the
+/// [`NumberInputStep`], and chevron buttons step to the next multiple. Without it, dragging is only
+/// rounded by [`NumberInputPrecision`]. If there is no [`NumberInputPrecision`], values are rounded
+/// to the decimal places of the step. Values can still land off the step at a limit that is not a
+/// multiple of the step.
+#[derive(Component, Default, Debug, Clone, Copy, Reflect)]
+#[reflect(Component, Default)]
+pub struct NumberInputSnapToStep;
 
 /// Indicates whether the number input should wrap around the min/max value.
 /// This component only applies to [`HardLimit`].
@@ -577,8 +513,8 @@ pub enum NumberInputWrap {
 /// The enclosed string should be the id of a [`UnitsFormat`] that has previously been registered,
 /// such as ``length_meters`` or ``angle_degrees``.
 ///
-/// Note on serialization: it intended that this component, like most feathers-related
-/// component be serializable via reflection, so that it can be edited in the planned Bevy scene
+/// Note on serialization: it is intended that this component, like most feathers-related
+/// components be serializable via reflection, so that it can be edited in the planned Bevy scene
 /// editor. The objects pointed to by this id, however, are static and not meant to be serialized.
 #[derive(Component, Default, Debug, Clone, Reflect)]
 #[reflect(Component, Default)]
@@ -647,16 +583,16 @@ struct DragState {
     max_distance: f32,
 
     /// The value of the input when dragging started.
-    base_value: NumberInputValue,
+    base_value: NumericValue,
 }
 
 /// Observer which sets the text content of the field when the number value component changes.
 fn number_input_on_insert_value(
-    update: On<Insert<NumberInputValue>>,
+    update: On<Insert<NumericValue>>,
     q_children: Query<&Children>,
     q_number_input: Query<
         (
-            &NumberInputValue,
+            &NumericValue,
             Option<&SoftLimit>,
             Option<&HardLimit>,
             Option<&NumberInputUnits>,
@@ -679,12 +615,24 @@ fn number_input_on_insert_value(
             None => input_value,
         };
         let (mut editable_text, mut gradient, drag_state) = q_text_input.get_mut(text_id).unwrap();
-        let new_digits = units_registry
-            .resolve(units)
-            .format(clamped_value, drag_state.mode == EditMode::Editing);
-        if editable_text.value() != &new_digits {
+        let editing = drag_state.mode == EditMode::Editing;
+        let new_digits = format_value(units_registry.resolve(units), clamped_value, editing);
+        // Skip the rewrite if the field already shows the new value. But `value()`
+        // doesn't include queued edits, which are applied later in the frame.
+        // When leaving edit mode, the handler queues a rewrite back to the old value.
+        // Depending on the timing of this event, the typed text could already match the
+        // new value while this old rewrite is still queued. To prevent the old rewrite
+        // from landing, we force a rewrite to the new value outside of edit mode if
+        // there are any pending edits. While editing, the pending edits are the user's
+        // keystrokes and must not be overwritten.
+        if editable_text.value() != new_digits
+            || (!editing && !editable_text.pending_edits.is_empty())
+        {
             editable_text.queue_edit(TextEdit::SelectAll);
             editable_text.queue_edit(TextEdit::Insert(new_digits.into()));
+            if !editing {
+                editable_text.queue_edit(TextEdit::TextStart(false));
+            }
         }
 
         update_slider_pos(&clamped_value, soft_limit, &mut gradient);
@@ -695,10 +643,7 @@ fn number_input_on_insert_value(
 fn number_input_on_insert_disabled(
     insert: On<Insert<InteractionDisabled>>,
     q_children: Query<&Children>,
-    q_number_input: Query<
-        (Has<InteractionDisabled>, Option<&ThemeContext>),
-        With<FeathersNumberInput>,
-    >,
+    q_number_input: Query<Option<&ThemeContext>, With<FeathersNumberInput>>,
     mut q_text_input: Query<(&Hovered, &mut BackgroundGradient)>,
     theme: Res<UiTheme>,
     input_focus: Res<InputFocus>,
@@ -710,20 +655,22 @@ fn number_input_on_insert_disabled(
 
     if let Some(text_id) = text_input_id
         && let Ok((&Hovered(hovered), mut gradient)) = q_text_input.get_mut(text_id)
-        && let Ok((is_disabled, theme_context)) = q_number_input.get(insert.event_target())
+        && let Ok(theme_context) = q_number_input.get(insert.event_target())
     {
         set_slidebar_styles(
             text_id,
             &theme,
             theme_context.map(|tc| tc.0).unwrap_or(SurfaceLevel::Base),
-            is_disabled,
+            true,
             false,
             hovered,
             input_focus.get() == Some(text_id),
             &mut gradient,
             &mut commands,
         );
-        commands.entity(text_id).insert(TextReadWriteMode::ReadOnly);
+        commands
+            .entity(text_id)
+            .try_insert(TextReadWriteMode::ReadOnly);
     }
 }
 
@@ -731,10 +678,7 @@ fn number_input_on_insert_disabled(
 fn number_input_on_remove_disabled(
     remove: On<Remove<InteractionDisabled>>,
     q_children: Query<&Children>,
-    q_number_input: Query<
-        (Has<InteractionDisabled>, Option<&ThemeContext>),
-        With<FeathersNumberInput>,
-    >,
+    q_number_input: Query<Option<&ThemeContext>, With<FeathersNumberInput>>,
     mut q_text_input: Query<(&Hovered, &mut BackgroundGradient)>,
     theme: Res<UiTheme>,
     input_focus: Res<InputFocus>,
@@ -746,20 +690,22 @@ fn number_input_on_remove_disabled(
 
     if let Some(text_id) = text_input_id
         && let Ok((&Hovered(hovered), mut gradient)) = q_text_input.get_mut(text_id)
-        && let Ok((is_disabled, theme_context)) = q_number_input.get(remove.event_target())
+        && let Ok(theme_context) = q_number_input.get(remove.event_target())
     {
         set_slidebar_styles(
             text_id,
             &theme,
             theme_context.map(|tc| tc.0).unwrap_or(SurfaceLevel::Base),
-            is_disabled,
+            false,
             false,
             hovered,
             input_focus.get() == Some(text_id),
             &mut gradient,
             &mut commands,
         );
-        commands.entity(text_id).insert(TextReadWriteMode::Editable);
+        commands
+            .entity(text_id)
+            .try_insert(TextReadWriteMode::Editable);
     }
 }
 
@@ -769,7 +715,7 @@ fn number_input_init(
     q_parent: Query<&ChildOf>,
     q_number_input: Query<
         (
-            &NumberInputValue,
+            &NumericValue,
             Option<&SoftLimit>,
             Has<InteractionDisabled>,
             Option<&ThemeContext>,
@@ -795,13 +741,14 @@ fn number_input_init(
         && let Ok((input_value, limit, is_disabled, theme_context, units)) =
             q_number_input.get(root_id)
     {
-        let new_digits = units_registry
-            .resolve(units)
-            .format(*input_value, drag_state.mode == EditMode::Editing);
-        let old_digits = editable_text.value().to_string();
-        if old_digits != new_digits {
+        let editing = drag_state.mode == EditMode::Editing;
+        let new_digits = format_value(units_registry.resolve(units), *input_value, editing);
+        if editable_text.value() != new_digits {
             editable_text.queue_edit(TextEdit::SelectAll);
             editable_text.queue_edit(TextEdit::Insert(new_digits.into()));
+            if !editing {
+                editable_text.queue_edit(TextEdit::TextStart(false));
+            }
         }
 
         update_slider_pos(input_value, limit, &mut gradient);
@@ -859,44 +806,74 @@ fn number_input_on_enter_key(
     q_parent: Query<&ChildOf>,
     q_number_input: Query<
         (
-            &NumberInputValue,
+            &NumericValue,
             Option<&HardLimit>,
             Option<&NumberInputWrap>,
             Option<&NumberInputUnits>,
         ),
         With<FeathersNumberInput>,
     >,
-    mut q_text_input: Query<(&EditableText, &mut DragState)>,
+    mut q_text_input: Query<(&mut EditableText, &mut DragState)>,
+    q_children: Query<&Children>,
+    mut q_label: Query<&mut Node, With<NumberInputInteriorLabel>>,
     units_registry: Res<UnitsRegistry>,
     mut commands: Commands,
 ) {
-    if key_input.input.key_code != KeyCode::Enter {
+    if !(key_input.input.state.is_pressed()
+        && matches!(
+            key_input.input.key_code,
+            KeyCode::Enter | KeyCode::NumpadEnter
+        ))
+    {
         return;
     }
 
     let text_id = key_input.event_target();
     if let Ok(&ChildOf(root)) = q_parent.get(text_id)
         && let Ok((input_value, hard_limit, wrap, units)) = q_number_input.get(root)
-        && let Ok((editable_text, mut drag_state)) = q_text_input.get_mut(text_id)
+        && let Ok((mut editable_text, mut drag_state)) = q_text_input.get_mut(text_id)
     {
-        let text_value = editable_text.value().to_string();
+        let text_value = editable_text.value().into_owned();
         drag_state.mode = EditMode::Idle; // Boot us out of editing mode
+        show_interior_label(text_id, true, &q_children, &mut q_label);
         commands
             .entity(text_id)
             .insert(TextReadWriteMode::Static) // Hide selection
             .insert(EntityCursor::System(
                 bevy_window::SystemCursorIcon::ColResize,
             ));
+        let units = units_registry.resolve(units);
         emit_value_change(
             text_value,
             input_value.format(),
-            units_registry.resolve(units),
+            units,
             root,
             hard_limit,
             wrap,
             &mut commands,
             true,
         );
+        // The value observer only rewrites the field when NumericValue changes.
+        // Leaving edit mode without a change must still restore the display form.
+        write_display_text(&mut editable_text, units, *input_value);
+    }
+}
+
+/// Shows or hides the interior label, if there is one. It is hidden while editing.
+fn show_interior_label(
+    text_id: Entity,
+    visible: bool,
+    q_children: &Query<&Children>,
+    q_label: &mut Query<&mut Node, With<NumberInputInteriorLabel>>,
+) {
+    for child in q_children.iter_descendants(text_id) {
+        if let Ok(mut node) = q_label.get_mut(child) {
+            node.display = if visible {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
     }
 }
 
@@ -913,7 +890,7 @@ fn number_input_on_focus_lost(
     q_parent: Query<&ChildOf>,
     q_number_input: Query<
         (
-            &NumberInputValue,
+            &NumericValue,
             Has<InteractionDisabled>,
             Option<&HardLimit>,
             Option<&NumberInputWrap>,
@@ -921,7 +898,9 @@ fn number_input_on_focus_lost(
         ),
         With<FeathersNumberInput>,
     >,
-    mut q_text_input: Query<(&EditableText, &mut DragState)>,
+    mut q_text_input: Query<(&mut EditableText, &mut DragState)>,
+    q_children: Query<&Children>,
+    mut q_label: Query<&mut Node, With<NumberInputInteriorLabel>>,
     units_registry: Res<UnitsRegistry>,
     mut commands: Commands,
 ) {
@@ -929,13 +908,14 @@ fn number_input_on_focus_lost(
 
     if let Ok(&ChildOf(root)) = q_parent.get(editable_text_id)
         && let Ok((input_value, disabled, hard_limit, wrap, units)) = q_number_input.get(root)
-        && let Ok((editable_text, mut drag_state)) = q_text_input.get_mut(editable_text_id)
+        && let Ok((mut editable_text, mut drag_state)) = q_text_input.get_mut(editable_text_id)
     {
-        let text_value = editable_text.value().to_string();
+        let text_value = editable_text.value().into_owned();
+        let units = units_registry.resolve(units);
         emit_value_change(
             text_value,
             input_value.format(),
-            units_registry.resolve(units),
+            units,
             root,
             hard_limit,
             wrap,
@@ -944,6 +924,8 @@ fn number_input_on_focus_lost(
         );
 
         drag_state.mode = EditMode::Idle;
+        write_display_text(&mut editable_text, units, *input_value);
+        show_interior_label(editable_text_id, true, &q_children, &mut q_label);
 
         // Restore cursor and rwmode back to normal.
         commands
@@ -997,7 +979,9 @@ fn scrubber_on_release(
         &UiGlobalTransform,
     )>,
     q_parent: Query<&ChildOf>,
-    q_units: Query<(&NumberInputValue, Option<&NumberInputUnits>), Without<InteractionDisabled>>,
+    q_units: Query<(&NumericValue, Option<&NumberInputUnits>), Without<InteractionDisabled>>,
+    q_children: Query<&Children>,
+    mut q_label: Query<&mut Node, With<NumberInputInteriorLabel>>,
     ui_scale: Res<UiScale>,
     units_registry: Res<UnitsRegistry>,
     mut commands: Commands,
@@ -1036,16 +1020,16 @@ fn scrubber_on_release(
             };
 
             drag_state.mode = EditMode::Editing;
+            show_interior_label(text_id, false, &q_children, &mut q_label);
             commands
                 .entity(text_id)
                 .insert(TextReadWriteMode::Editable)
                 .insert(EntityCursor::System(bevy_window::SystemCursorIcon::Text));
 
-            // Replace the text before editing; this let's us change the degree symbol (°), which
+            // Replace the text before editing; this lets us change the degree symbol (°), which
             // is hard to type, into `d`, which is easier.
-            let editable_digits = units_registry.resolve(units).format(*value, true);
-            let old_digits = editable_text.value().to_string();
-            if old_digits != editable_digits {
+            let editable_digits = format_value(units_registry.resolve(units), *value, true);
+            if editable_text.value() != editable_digits {
                 editable_text.queue_edit(TextEdit::SelectAll);
                 editable_text.queue_edit(TextEdit::Insert(editable_digits.into()));
             }
@@ -1056,24 +1040,27 @@ fn scrubber_on_release(
 
 fn scrubber_on_drag_start(
     mut drag_start: On<PointerDragStart>,
+    mut capture_map: ResMut<PointerCaptureMap>,
     q_root: Query<(
-        &NumberInputValue,
+        &NumericValue,
         Option<&SoftLimit>,
         Option<&NumberInputPrecision>,
         Option<&NumberInputStep>,
         Has<InteractionDisabled>,
         Option<&ThemeContext>,
+        Option<&NumberInputUnits>,
     )>,
     mut q_text_input: Query<(&mut BackgroundGradient, &mut DragState)>,
     mut q_scrubber: Query<&ComputedNode>,
     q_parent: Query<&ChildOf>,
     input_focus: Res<InputFocus>,
     theme: Res<UiTheme>,
+    units_registry: Res<UnitsRegistry>,
     mut commands: Commands,
 ) {
     if let Ok(&ChildOf(text_id)) = q_parent.get(drag_start.event_target())
         && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
-        && let Ok((input_value, soft_limit, precision, step, disabled, theme_context)) =
+        && let Ok((input_value, soft_limit, precision, step, disabled, theme_context, units)) =
             q_root.get(root_id)
         && let Ok((mut gradient, mut drag)) = q_text_input.get_mut(text_id)
         && !disabled
@@ -1083,19 +1070,30 @@ fn scrubber_on_drag_start(
         let slider_size = (node.size().x * node.inverse_scale_factor).max(1.0) as f64;
         drag_start.propagate(false);
         drag.base_value = *input_value;
+        capture_map.capture(
+            drag_start.pointer.id,
+            drag_start.event_target(),
+            drag_start.hit.clone(),
+        );
         drag.max_distance = 0.0;
         drag.value_offset = 0.0f64;
         // Use various heuristics to determine drag speed based on which components are present.
+        // Drag speed is in display units per pixel.
+        let units = units_registry.resolve(units);
         drag.drag_speed = if let Some(SoftLimit(nrange)) = soft_limit {
-            match nrange {
-                NumberInputRange::F32(range) => (range.end() - range.start()) as f64 / slider_size,
-                NumberInputRange::F64(range) => (range.end() - range.start()) / slider_size,
-                NumberInputRange::I32(range) => (range.end() - range.start()) as f64 / slider_size,
-                NumberInputRange::I64(range) => (range.end() - range.start()) as f64 / slider_size,
-            }
+            let (start, end) = match nrange {
+                NumericRange::F32(range) => (*range.start() as f64, *range.end() as f64),
+                NumericRange::F64(range) => (*range.start(), *range.end()),
+                NumericRange::I32(range) => (*range.start() as f64, *range.end() as f64),
+                NumericRange::I64(range) => (*range.start() as f64, *range.end() as f64),
+            };
+            (units.canonical_to_display(end) - units.canonical_to_display(start)) / slider_size
         } else if let Some(NumberInputStep(step)) = step {
             *step * BASE_DRAG_SPEED
-        } else if matches!(input_value.format(), NumberFormat::I32 | NumberFormat::I64) {
+        } else if matches!(
+            input_value.format(),
+            NumericFormat::I32 | NumericFormat::I64
+        ) {
             // Treat integers as having a step size of 1
             BASE_DRAG_SPEED
         } else if let Some(prec) = precision {
@@ -1104,7 +1102,7 @@ fn scrubber_on_drag_start(
         } else {
             // No clues present, so we'll have to guess. Use an adaptive algorithm based on
             // present value; this determines the nearest power of 10 to the current magnitude.
-            let m = input_value.as_f64().abs();
+            let m = units.canonical_to_display(input_value.as_f64()).abs();
             let decade = if m >= 1.0 { m.log10().floor() } else { 0.0 };
             BASE_DRAG_SPEED * 10f64.powf(decade)
         };
@@ -1129,8 +1127,11 @@ fn scrubber_on_drag(
         Option<&SoftLimit>,
         Option<&HardLimit>,
         Option<&NumberInputPrecision>,
+        Option<&NumberInputStep>,
+        Has<NumberInputSnapToStep>,
         Has<InteractionDisabled>,
         Option<&NumberInputWrap>,
+        Option<&NumberInputUnits>,
     )>,
     mut q_text_input: Query<&mut DragState>,
     mut q_scrubber: Query<&UiGlobalTransform>,
@@ -1138,10 +1139,12 @@ fn scrubber_on_drag(
     mut commands: Commands,
     ui_scale: Res<UiScale>,
     keys: Res<ButtonInput<Key>>,
+    units_registry: Res<UnitsRegistry>,
 ) {
     if let Ok(&ChildOf(text_id)) = q_parent.get(drag.event_target())
         && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
-        && let Ok((soft_limit, hard_limit, precision, disabled, wrap)) = q_root.get(root_id)
+        && let Ok((soft_limit, hard_limit, precision, step, snap_to_step, disabled, wrap, units)) =
+            q_root.get(root_id)
         && let Ok(mut drag_state) = q_text_input.get_mut(text_id)
         && let Ok(transform) = q_scrubber.get_mut(drag.entity)
         && drag_state.mode == EditMode::Scrubbing
@@ -1158,9 +1161,12 @@ fn scrubber_on_drag(
             emit_drag_value_change(
                 &mut commands,
                 root_id,
+                units_registry.resolve(units),
                 soft_limit,
                 hard_limit,
                 precision,
+                step,
+                snap_to_step,
                 wrap,
                 &mut drag_state,
                 false,
@@ -1171,23 +1177,37 @@ fn scrubber_on_drag(
 
 fn scrubber_on_drag_end(
     mut drag_end: On<PointerDragEnd>,
+    mut capture_map: ResMut<PointerCaptureMap>,
     q_root: Query<(
         Option<&SoftLimit>,
         Option<&HardLimit>,
         Option<&NumberInputPrecision>,
+        Option<&NumberInputStep>,
+        Has<NumberInputSnapToStep>,
         Has<InteractionDisabled>,
         Option<&NumberInputWrap>,
         Option<&ThemeContext>,
+        Option<&NumberInputUnits>,
     )>,
     mut q_text_input: Query<(&Hovered, &mut BackgroundGradient, &mut DragState)>,
     q_parent: Query<&ChildOf>,
     mut commands: Commands,
     theme: Res<UiTheme>,
+    units_registry: Res<UnitsRegistry>,
 ) {
     if let Ok(&ChildOf(text_id)) = q_parent.get(drag_end.event_target())
         && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
-        && let Ok((soft_limit, hard_limit, precision, disabled, wrap, theme_context)) =
-            q_root.get(root_id)
+        && let Ok((
+            soft_limit,
+            hard_limit,
+            precision,
+            step,
+            snap_to_step,
+            disabled,
+            wrap,
+            theme_context,
+            units,
+        )) = q_root.get(root_id)
         && let Ok((&Hovered(hovered), mut gradient, mut drag_state)) = q_text_input.get_mut(text_id)
         && drag_state.mode == EditMode::Scrubbing
     {
@@ -1196,9 +1216,12 @@ fn scrubber_on_drag_end(
             emit_drag_value_change(
                 &mut commands,
                 root_id,
+                units_registry.resolve(units),
                 soft_limit,
                 hard_limit,
                 precision,
+                step,
+                snap_to_step,
                 wrap,
                 &mut drag_state,
                 true,
@@ -1215,6 +1238,7 @@ fn scrubber_on_drag_end(
             &mut gradient,
             &mut commands,
         );
+        capture_map.release(drag_end.pointer.id);
     }
 }
 
@@ -1252,7 +1276,7 @@ fn scrubber_on_drag_cancel(
 }
 
 fn update_slider_pos(
-    input_value: &NumberInputValue,
+    input_value: &NumericValue,
     limit: Option<&SoftLimit>,
     gradient: &mut BackgroundGradient,
 ) {
@@ -1327,32 +1351,181 @@ fn set_slidebar_styles(
     // Change cursor shape and text color
     commands
         .entity(slidebar_id)
-        .insert(EntityCursor::System(cursor_shape))
-        .insert(ThemeTextColor(font_color_token));
+        .try_insert(EntityCursor::System(cursor_shape))
+        .try_insert(ThemeTextColor(font_color_token.clone()))
+        // Also pass the color down to the interior label.
+        .try_insert(InheritableThemeTextColor(font_color_token));
 }
 
 fn emit_drag_value_change(
     commands: &mut Commands,
     source: Entity,
+    units: &dyn UnitsFormat,
     soft_limit: Option<&SoftLimit>,
     hard_limit: Option<&HardLimit>,
     precision: Option<&NumberInputPrecision>,
+    step: Option<&NumberInputStep>,
+    snap_to_step: bool,
     wrap: Option<&NumberInputWrap>,
     drag_state: &mut DragState,
     is_final: bool,
 ) {
-    // Relative scrub: always measured from the value at drag start.
-    let mut value = drag_state.base_value.offset_by(drag_state.value_offset);
+    let value = drag_value_with_limits(
+        units,
+        soft_limit,
+        hard_limit,
+        precision,
+        step,
+        snap_to_step,
+        wrap,
+        drag_state,
+    );
+
+    trigger_value_change(commands, value, source, is_final);
+}
+
+/// Compute the final value of a drag: the [`dragged_value`] with the hard limit applied.
+///
+/// Dragging is normally confined to the [`SoftLimit`]. When the input wraps at a [`HardLimit`],
+/// the soft limit is skipped so the value can wrap around instead of stopping at its ends.
+fn drag_value_with_limits(
+    units: &dyn UnitsFormat,
+    soft_limit: Option<&SoftLimit>,
+    hard_limit: Option<&HardLimit>,
+    precision: Option<&NumberInputPrecision>,
+    step: Option<&NumberInputStep>,
+    snap_to_step: bool,
+    wrap: Option<&NumberInputWrap>,
+    drag_state: &DragState,
+) -> NumericValue {
+    let effective_soft_limit =
+        if matches!(wrap, Some(NumberInputWrap::Wrap)) && hard_limit.is_some() {
+            None
+        } else {
+            soft_limit
+        };
+
+    let value = dragged_value(
+        units,
+        drag_state.base_value,
+        drag_state.value_offset,
+        effective_soft_limit,
+        step,
+        snap_to_step,
+        precision,
+    );
+    // Hard limit is absolute and always applied last.
+    apply_hard_limit(value, hard_limit, wrap)
+}
+
+/// Compute a scrubbed value from the value at drag start and an offset in display units, before
+/// the hard limit is applied. The value snaps to `step` only when `snap_to_step` is true.
+fn dragged_value(
+    units: &dyn UnitsFormat,
+    base: NumericValue,
+    value_offset: f64,
+    soft_limit: Option<&SoftLimit>,
+    step: Option<&NumberInputStep>,
+    snap_to_step: bool,
+    precision: Option<&NumberInputPrecision>,
+) -> NumericValue {
+    let mut display = units.canonical_to_display(base.as_f64()) + value_offset;
+    if snap_to_step && let Some(step) = step {
+        display = step.snap_f64(display);
+    }
+    if let Some(precision) = effective_precision(precision, step, snap_to_step) {
+        display = precision.round_f64(display);
+    }
+    let mut value = NumericValue::from_f64(units.display_to_canonical(display), base.format());
 
     // Dragging is confined to the soft range; typing can still exceed it.
     if let Some(SoftLimit(range)) = soft_limit {
         value = range.clamp(value);
     }
-    if let Some(precision) = precision {
-        value = precision.round(value);
+    value
+}
+
+/// Compute the value after a chevron press, before the hard limit is applied.
+///
+/// With `snap_to_step`, the value moves to the adjacent multiple of the step, rounded to the
+/// effective precision; otherwise it moves by one step. Targets that store as the current value
+/// are skipped, and if none of the next 16 differ, the value is returned unchanged.
+fn chevron_value(
+    units: &dyn UnitsFormat,
+    value: NumericValue,
+    step: Option<&NumberInputStep>,
+    snap_to_step: bool,
+    precision: Option<&NumberInputPrecision>,
+    is_increment: bool,
+) -> NumericValue {
+    let step = step.copied().unwrap_or_default();
+    if !step.is_valid() {
+        return value;
     }
-    // Hard limit is absolute and always applied last.
-    let value = match (wrap, hard_limit) {
+    let display = units.canonical_to_display(value.as_f64());
+    // Targets are `origin + n * step`: multiples of the step when snapping, offsets from the value
+    // otherwise.
+    let (origin, position, precision) = if snap_to_step {
+        let precision = effective_precision(precision, Some(&step), true);
+        (0.0, display / step.0, precision)
+    } else {
+        (display, 0.0, None)
+    };
+    // Values converted from canonical units, or computed in `f64`, can land a few ULPs short of a
+    // multiple.
+    let slop = (4.0 * f64::EPSILON * position.abs().max(1.0)).min(0.25);
+    let (sign, mut steps) = if is_increment {
+        (1.0, (position + slop).floor())
+    } else {
+        (-1.0, (position - slop).ceil())
+    };
+    for _ in 0..16 {
+        steps += sign;
+        let target = origin + steps * step.0;
+        let target = precision.map_or(target, |precision| precision.round_f64(target));
+        let next = NumericValue::from_f64(units.display_to_canonical(target), value.format());
+        if next != value {
+            return next;
+        }
+    }
+    value
+}
+
+/// The precision used for rounding.
+///
+/// When snapping to the step, this is the explicit precision raised to the decimal places of the
+/// step, so that rounding never moves a value off the step. Steps that are not short decimals, such
+/// as 1/3, are not rounded at all.
+fn effective_precision(
+    precision: Option<&NumberInputPrecision>,
+    step: Option<&NumberInputStep>,
+    snap_to_step: bool,
+) -> Option<NumberInputPrecision> {
+    let Some(step) = step.filter(|step| snap_to_step && step.is_valid()) else {
+        return precision.copied();
+    };
+    let step_precision = step.decimal_places().map(NumberInputPrecision);
+    match (precision, step_precision) {
+        (Some(precision), Some(step_precision)) if precision.0 >= step_precision.0 => {
+            Some(*precision)
+        }
+        (Some(_), Some(step_precision)) => {
+            warn_once!(
+                "NumberInputPrecision is too coarse to show the NumberInputStep; rounding to the step instead"
+            );
+            Some(step_precision)
+        }
+        (_, step_precision) => step_precision,
+    }
+}
+
+/// Clamp or wrap the value to the hard limit, if there is one.
+fn apply_hard_limit(
+    value: NumericValue,
+    hard_limit: Option<&HardLimit>,
+    wrap: Option<&NumberInputWrap>,
+) -> NumericValue {
+    match (wrap, hard_limit) {
         (Some(NumberInputWrap::Wrap), Some(HardLimit(range))) => range.wrap(value),
         (Some(NumberInputWrap::Wrap), None) => {
             warn_once!("NumberInputWrap::Wrap specified without a HardLimit; ignoring wrap");
@@ -1360,14 +1533,12 @@ fn emit_drag_value_change(
         }
         (_, Some(HardLimit(range))) => range.clamp(value),
         (_, None) => value,
-    };
-
-    trigger_value_change(commands, value, source, is_final);
+    }
 }
 
 fn emit_value_change(
     text_value: String,
-    format: NumberFormat,
+    format: NumericFormat,
     units: &'static dyn UnitsFormat,
     source: Entity,
     hard_limit: Option<&HardLimit>,
@@ -1380,21 +1551,13 @@ fn emit_value_change(
         return;
     }
 
-    let Ok(new_value) = units.parse(text_value.to_owned(), format) else {
+    let Ok(new_value) = parse_value(units, text_value, format) else {
         // TODO: should handle errors better than this
         warn!("number input parsing failed, invalid format");
         return;
     };
 
-    let value = match (wrap, hard_limit) {
-        (Some(NumberInputWrap::Wrap), Some(HardLimit(range))) => range.wrap(new_value),
-        (Some(NumberInputWrap::Wrap), None) => {
-            warn_once!("NumberInputWrap::Wrap specified without a HardLimit; ignoring wrap");
-            new_value
-        }
-        (_, Some(HardLimit(range))) => range.clamp(new_value),
-        (_, None) => new_value,
-    };
+    let value = apply_hard_limit(new_value, hard_limit, wrap);
 
     trigger_value_change(commands, value, source, is_final);
 }
@@ -1403,27 +1566,27 @@ fn emit_value_change(
 /// parameter type based on the enum variant.
 fn trigger_value_change(
     commands: &mut Commands,
-    value: NumberInputValue,
+    value: NumericValue,
     source: Entity,
     is_final: bool,
 ) {
     match value {
-        NumberInputValue::F32(value) => commands.trigger(ValueChange {
+        NumericValue::F32(value) => commands.trigger(ValueChange {
             source,
             value,
             is_final,
         }),
-        NumberInputValue::F64(value) => commands.trigger(ValueChange {
+        NumericValue::F64(value) => commands.trigger(ValueChange {
             source,
             value,
             is_final,
         }),
-        NumberInputValue::I32(value) => commands.trigger(ValueChange {
+        NumericValue::I32(value) => commands.trigger(ValueChange {
             source,
             value,
             is_final,
         }),
-        NumberInputValue::I64(value) => commands.trigger(ValueChange {
+        NumericValue::I64(value) => commands.trigger(ValueChange {
             source,
             value,
             is_final,
@@ -1512,6 +1675,221 @@ fn update_slidebar_styles_context(
     }
 }
 
+// Updates the visibility of the chevron buttons based on the hover state and value limits.
+fn update_chevron_visibility(
+    hover: On<Insert<Hovered>>,
+    q_hovered: Query<&Hovered>,
+    q_parent: Query<&ChildOf>,
+    q_number_input: Query<
+        (&NumericValue, Option<&HardLimit>, Has<SoftLimit>),
+        With<FeathersNumberInput>,
+    >,
+    q_children: Query<&Children>,
+    mut q_chevron: Query<
+        (
+            &mut Node,
+            Has<NumberInputDecrement>,
+            Has<NumberInputIncrement>,
+        ),
+        Or<(With<NumberInputDecrement>, With<NumberInputIncrement>)>,
+    >,
+) {
+    let text_input = hover.entity;
+    let Ok(hovered) = q_hovered.get(text_input) else {
+        return;
+    };
+    let Ok(&ChildOf(root)) = q_parent.get(text_input) else {
+        return;
+    };
+    let Ok((value, hard_limit, has_soft_limit)) = q_number_input.get(root) else {
+        return;
+    };
+    let base_visible = hovered.0 && !has_soft_limit;
+
+    let (is_at_min, is_at_max) = if let Some(HardLimit(range)) = hard_limit {
+        (is_at_limit_min(value, range), is_at_limit_max(value, range))
+    } else {
+        (false, false)
+    };
+
+    for child in q_children.iter_descendants(text_input) {
+        if let Ok((mut node, is_dec, is_inc)) = q_chevron.get_mut(child) {
+            let disabled_by_limit = (is_at_min && is_dec) || (is_at_max && is_inc);
+            node.display = if base_visible && !disabled_by_limit {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
+    }
+}
+
+// Increments or decrements the value by the step size when an up or down arrow key is pressed.
+fn number_input_on_arrow_keys(
+    mut press: On<FocusedInput<KeyboardInput>>,
+    keys: Res<ButtonInput<Key>>,
+    q_parent: Query<&ChildOf>,
+    q_number_input: Query<
+        (
+            &NumericValue,
+            Option<&HardLimit>,
+            Option<&NumberInputStep>,
+            Has<NumberInputSnapToStep>,
+            Option<&NumberInputPrecision>,
+            Option<&NumberInputWrap>,
+            Has<InteractionDisabled>,
+            Option<&NumberInputUnits>,
+        ),
+        With<FeathersNumberInput>,
+    >,
+    q_text_input: Query<&EditableText>,
+    units_registry: Res<UnitsRegistry>,
+    mut commands: Commands,
+) {
+    if !matches!(press.input.key_code, KeyCode::ArrowUp | KeyCode::ArrowDown)
+        || !press.input.state.is_pressed()
+    {
+        return;
+    }
+    press.propagate(false);
+
+    let text_id = press.event_target();
+    let is_increment = press.input.key_code == KeyCode::ArrowUp;
+    if let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
+        && let Ok((&value, hard_limit, step, snap_to_step, precision, wrap, disabled, units)) =
+            q_number_input.get(root_id)
+        && let Ok(editable_text) = q_text_input.get(text_id)
+        && !disabled
+    {
+        let units = units_registry.resolve(units);
+
+        // If the number the user already entered is valid, use that.
+        let text_value = editable_text.value().into_owned();
+        let text_value = text_value.trim();
+        if text_value.is_empty() {
+            return;
+        }
+
+        let new_value = match parse_value(units, text_value, value.format()) {
+            Ok(new_value) => new_value,
+            // Else, use the previous value.
+            Err(_) => value,
+        };
+
+        let multiplier = if keys.pressed(Key::Control) {
+            100.0
+        } else if keys.pressed(Key::Shift) {
+            10.0
+        } else if keys.pressed(Key::Alt) {
+            0.1
+        } else {
+            1.0
+        };
+
+        let adjusted_step = NumberInputStep(step.copied().unwrap_or_default().0 * multiplier);
+
+        let new_value = chevron_value(
+            units,
+            new_value,
+            Some(&adjusted_step),
+            snap_to_step,
+            precision,
+            is_increment,
+        );
+        let new_value = apply_hard_limit(new_value, hard_limit, wrap);
+        if new_value == value {
+            return;
+        }
+        trigger_value_change(&mut commands, new_value, root_id, true);
+    }
+}
+
+// Increments or decrements the value by the step size when a chevron is pressed.
+fn chevron_on_press(
+    mut press: On<PointerPress>,
+    q_chevron: Query<Has<NumberInputIncrement>>,
+    q_parent: Query<&ChildOf>,
+    q_number_input: Query<
+        (
+            &NumericValue,
+            Option<&HardLimit>,
+            Option<&NumberInputStep>,
+            Has<NumberInputSnapToStep>,
+            Option<&NumberInputPrecision>,
+            Option<&NumberInputWrap>,
+            Has<InteractionDisabled>,
+            Option<&NumberInputUnits>,
+        ),
+        With<FeathersNumberInput>,
+    >,
+    units_registry: Res<UnitsRegistry>,
+    mut commands: Commands,
+) {
+    // Don't let the press reach the text input or the scrubber.
+    press.propagate(false);
+    if press.button != PointerButton::Primary {
+        return;
+    }
+
+    let chevron_id = press.event_target();
+    if let Ok(is_increment) = q_chevron.get(chevron_id)
+        && let Ok(&ChildOf(text_id)) = q_parent.get(chevron_id)
+        && let Ok(&ChildOf(root_id)) = q_parent.get(text_id)
+        && let Ok((&value, hard_limit, step, snap_to_step, precision, wrap, disabled, units)) =
+            q_number_input.get(root_id)
+        && !disabled
+    {
+        let units = units_registry.resolve(units);
+        let value = chevron_value(units, value, step, snap_to_step, precision, is_increment);
+        let value = apply_hard_limit(value, hard_limit, wrap);
+        trigger_value_change(&mut commands, value, root_id, true);
+    }
+}
+
+// Highlights a chevron while the pointer is over it.
+fn chevron_on_hover(
+    hover: On<Insert<Hovered>>,
+    q_chevron: Query<&Hovered>,
+    mut commands: Commands,
+) {
+    if let Ok(&Hovered(hovered)) = q_chevron.get(hover.entity) {
+        commands
+            .entity(hover.entity)
+            .insert(ThemeBackgroundColor(if hovered {
+                tokens::BUTTON_PLAIN_BG_HOVER
+            } else {
+                tokens::BUTTON_PLAIN_BG
+            }));
+    }
+}
+
+// Prevents clicking a chevron from focusing the text input.
+fn chevron_on_acquire_focus(mut acquire_focus: On<AcquireFocus>) {
+    acquire_focus.propagate(false);
+}
+
+// Checks if the value is at the minimum limit of the range.
+fn is_at_limit_min(value: &NumericValue, range: &NumericRange) -> bool {
+    match (range, value) {
+        (NumericRange::F32(r), NumericValue::F32(v)) => v <= r.start(),
+        (NumericRange::F64(r), NumericValue::F64(v)) => v <= r.start(),
+        (NumericRange::I32(r), NumericValue::I32(v)) => v <= r.start(),
+        (NumericRange::I64(r), NumericValue::I64(v)) => v <= r.start(),
+        _ => false,
+    }
+}
+
+// Checks if the value is at the maximum limit of the range.
+fn is_at_limit_max(value: &NumericValue, range: &NumericRange) -> bool {
+    match (range, value) {
+        (NumericRange::F32(r), NumericValue::F32(v)) => v >= r.end(),
+        (NumericRange::F64(r), NumericValue::F64(v)) => v >= r.end(),
+        (NumericRange::I32(r), NumericValue::I32(v)) => v >= r.end(),
+        (NumericRange::I64(r), NumericValue::I64(v)) => v >= r.end(),
+        _ => false,
+    }
+}
+
 /// Trait that represents numerical units such as meters, seconds, degrees, etc.
 /// [`UnitsFormat`] objects are static constants; a reference to this object can be associated
 /// with a number input widget to allow display and conversion of number values with units.
@@ -1520,6 +1898,13 @@ fn update_slidebar_styles_context(
 ///
 /// A [`UnitsFormat`] must be added to the [`UnitsRegistry`] resource before it can be used.
 /// Widgets reference the units indirectly by id, allowing them to be serialized.
+///
+/// There are two unit spaces: the *canonical* units that the value is stored in (and that
+/// [`ValueChange`], [`SoftLimit`] and [`HardLimit`] use), and the *display* units that the user
+/// sees and types. [`UnitsFormat::canonical_to_display`] and [`UnitsFormat::display_to_canonical`] map between
+/// them; formatting and parsing deal only in display units. The number input applies
+/// [`NumberInputPrecision`] and [`NumberInputStep`] in display units, so a precision of 1 on an
+/// angle means tenths of a degree, not tenths of a radian.
 pub trait UnitsFormat: Send + Sync {
     /// Unique id of this format, e.g. ``"length_meters"``. This will be stored in the
     /// [`NumberInputUnits`] component and used to locate this object in the units registry.
@@ -1528,15 +1913,116 @@ pub trait UnitsFormat: Send + Sync {
     /// `length_meters`, `time_seconds`, or `angle_degrees`.
     fn id(&self) -> &'static str;
 
-    /// Format the value as a string, with the default units. The `editing` parameter allows us
-    /// to format the string differently when the user is editing than when displaying or scrubbing.
-    /// This can be used, for example, to transform the unicode degree symbol, (°), which is hard
-    /// to type, into something easier.
-    fn format(&self, value: NumberInputValue, editing: bool) -> String;
+    /// Convert a value in canonical units to display units. This conversion must be a monotonically
+    /// increasing function: higher input values must lead to a higher return value. The default conversion function is the identity function, returning the input `value` directly.
+    fn canonical_to_display(&self, value: f64) -> f64 {
+        value
+    }
 
-    /// Parse the input value into a numerical quantity. If the string includes a units signifier,
-    /// convert the value into the canonical units.
-    fn parse(&self, value: String, fmt: NumberFormat) -> Result<NumberInputValue, String>;
+    /// Convert a value in display units to canonical units. This is the inverse of
+    /// [`UnitsFormat::canonical_to_display`].
+    fn display_to_canonical(&self, display: f64) -> f64 {
+        display
+    }
+
+    /// Format a value, already converted to display units, as a string. `fmt` is the format of
+    /// the stored value, which tells how many digits are meaningful; see
+    /// [`format_display_value`]. The `editing` parameter allows us to format the string
+    /// differently when the user is editing than when displaying or scrubbing. This can be used,
+    /// for example, to transform the unicode degree symbol, (°), which is hard to type, into
+    /// something easier.
+    fn format(&self, display: f64, fmt: NumericFormat, editing: bool) -> String;
+
+    /// Parse the input text into a value in display units. If the text includes a units
+    /// signifier for some other unit, convert the value into display units.
+    fn parse(&self, text: &str) -> Result<f64, String>;
+}
+
+/// Formats a number that has been converted from canonical to display units, removing the
+/// noise introduced by the conversion. For example, 0.01° stored as an `f32` radian converts
+/// back to 0.0099999998°; this formats it as 0.01.
+///
+/// The number is rounded to the significant digits that the stored format can reliably hold
+/// (6 for `f32`, 15 for the others), then printed in the shortest form, with an exponent when
+/// the magnitude is outside `1e-6..1e15`.
+pub fn format_display_value(display: f64, fmt: NumericFormat) -> String {
+    format_number(match fmt {
+        NumericFormat::F32 => NumericValue::F32(
+            format!("{:.5e}", display)
+                .parse::<f32>()
+                .unwrap_or(display as f32),
+        ),
+        _ => NumericValue::F64(
+            format!("{:.14e}", display)
+                .parse::<f64>()
+                .unwrap_or(display),
+        ),
+    })
+}
+
+/// Formats `value` in its shortest form. Floats whose magnitude is outside `1e-6..1e15` use
+/// exponent notation, such as `3.4028235e38`, so that they stay short enough to read. Negative
+/// zero is shown as `0`.
+pub fn format_number(value: NumericValue) -> String {
+    let magnitude = value.as_f64().abs();
+    if magnitude == 0.0 {
+        return "0".to_string();
+    }
+    if (1e-6..1e15).contains(&magnitude) {
+        return value.to_string();
+    }
+    match value {
+        NumericValue::F32(value) => format!("{value:e}"),
+        NumericValue::F64(value) => format!("{value:e}"),
+        _ => value.to_string(),
+    }
+}
+
+/// Replace the field text with the non-editing form of `value`, scrolled to its start.
+///
+/// Edit mode shows a typeable stand-in (for example `20d` instead of `20°`).
+/// Exiting edit mode has to put the display form back even when the number
+/// itself did not change, because nothing else rewrites the text in that case.
+fn write_display_text(
+    editable_text: &mut EditableText,
+    units: &dyn UnitsFormat,
+    value: NumericValue,
+) {
+    let display = format_value(units, value, false);
+    if editable_text.value() != display {
+        editable_text.queue_edit(TextEdit::SelectAll);
+        editable_text.queue_edit(TextEdit::Insert(display.into()));
+    }
+    editable_text.queue_edit(TextEdit::TextStart(false));
+}
+
+/// Converts a value to display units and formats it.
+fn format_value(units: &dyn UnitsFormat, value: NumericValue, editing: bool) -> String {
+    units.format(
+        units.canonical_to_display(value.as_f64()),
+        value.format(),
+        editing,
+    )
+}
+
+/// Parses text in display units and converts it to a canonical value of the given format.
+fn parse_value(
+    units: &dyn UnitsFormat,
+    text: &str,
+    fmt: NumericFormat,
+) -> Result<NumericValue, String> {
+    let display = units.parse(text)?;
+    Ok(NumericValue::from_f64(
+        units.display_to_canonical(display),
+        fmt,
+    ))
+}
+
+/// Parses a plain number, with no units suffix.
+fn parse_number(text: &str) -> Result<f64, String> {
+    text.trim()
+        .parse::<f64>()
+        .map_err(|_| format!("Could not parse '{}' as a number", text))
 }
 
 /// A [`UnitsFormat`] meaning "no units", which is the default units. This just does straight-up
@@ -1548,12 +2034,13 @@ impl UnitsFormat for Dimensionless {
         "none"
     }
 
-    fn format(&self, value: NumberInputValue, _editing: bool) -> String {
-        value.to_string()
+    fn format(&self, display: f64, fmt: NumericFormat, _editing: bool) -> String {
+        // No conversion, so the value is exact; format it at its native precision.
+        format_number(NumericValue::from_f64(display, fmt))
     }
 
-    fn parse(&self, value: String, fmt: NumberFormat) -> Result<NumberInputValue, String> {
-        NumberInputValue::parse_from(value.as_str(), fmt)
+    fn parse(&self, text: &str) -> Result<f64, String> {
+        parse_number(text)
     }
 }
 
@@ -1617,35 +2104,46 @@ impl<S: StandardUnitKind> UnitsFormat for S {
         Self::ID
     }
 
-    fn format(&self, value: NumberInputValue, editing: bool) -> String {
+    fn canonical_to_display(&self, value: f64) -> f64 {
         let units_table = self.units();
-        let display_unit = &units_table[if editing {
+        value * units_table[self.canonical_index()].scale / units_table[self.display_index()].scale
+    }
+
+    fn display_to_canonical(&self, display: f64) -> f64 {
+        let units_table = self.units();
+        display * units_table[self.display_index()].scale
+            / units_table[self.canonical_index()].scale
+    }
+
+    fn format(&self, display: f64, fmt: NumericFormat, editing: bool) -> String {
+        let units_table = self.units();
+        let display_unit = &units_table[self.display_index()];
+        let shown_unit = &units_table[if editing {
             self.editing_index()
         } else {
             self.display_index()
         }];
-        let canonical_unit = &units_table[self.canonical_index()];
 
-        // Convert from canonical units to display units. This is the inverse of the scaling
-        // applied in `parse`, which multiplies by `editing.scale / canonical.scale`.
-        let scale = canonical_unit.scale / display_unit.scale;
-
-        // Format at the value's native precision.
-        let display_value = match value {
-            NumberInputValue::F32(v) => format!("{}", (v as f64 * scale) as f32),
-            NumberInputValue::F64(v) => format!("{}", v * scale),
-            NumberInputValue::I32(v) => format!("{}", v as f64 * scale),
-            NumberInputValue::I64(v) => format!("{}", v as f64 * scale),
+        // The editing unit is normally just a different spelling of the display unit, but
+        // rescale in case it isn't.
+        let shown = display * display_unit.scale / shown_unit.scale;
+        let digits = if display_unit.scale == units_table[self.canonical_index()].scale
+            && shown_unit.scale == display_unit.scale
+        {
+            // No conversion, so the value is exact.
+            format_number(NumericValue::from_f64(shown, fmt))
+        } else {
+            format_display_value(shown, fmt)
         };
 
         // Append the display suffix
-        format!("{}{}", display_value, display_unit.suffixes[0])
+        format!("{}{}", digits, shown_unit.suffixes[0])
     }
 
-    fn parse(&self, value: String, fmt: NumberFormat) -> Result<NumberInputValue, String> {
+    fn parse(&self, text: &str) -> Result<f64, String> {
         // Parse the input string, isolate the units token, find matching unit in table.
         // This will eventually be a parser to support complex exprs.
-        let trimmed = value.trim();
+        let trimmed = text.trim();
 
         // Find where the numeric part ends (after the last digit, decimal point, or exponent)
         let mut magnitude_end = 0;
@@ -1680,15 +2178,15 @@ impl<S: StandardUnitKind> UnitsFormat for S {
         let suffix_str = trimmed[magnitude_end..].trim();
 
         // Parse the magnitude
-        let magnitude = NumberInputValue::parse_from(magnitude_str, fmt)?;
+        let magnitude = parse_number(magnitude_str)?;
 
         // Find matching unit suffix
         let units_table = self.units();
-        let canonical_unit = &units_table[self.canonical_index()];
+        let display_unit = &units_table[self.display_index()];
 
-        let editing_unit = if suffix_str.is_empty() {
+        let typed_unit = if suffix_str.is_empty() {
             // If no suffix provided, use the default display unit
-            &units_table[self.display_index()]
+            display_unit
         } else {
             // Search for matching suffix in any unit
             units_table
@@ -1697,9 +2195,8 @@ impl<S: StandardUnitKind> UnitsFormat for S {
                 .ok_or_else(|| format!("Unknown unit suffix: '{}'", suffix_str))?
         };
 
-        // Scale by editing units
-        let scale_factor = editing_unit.scale / canonical_unit.scale;
-        Ok(magnitude.scale_by(scale_factor))
+        // Convert from the typed units to display units.
+        Ok(magnitude * typed_unit.scale / display_unit.scale)
     }
 }
 
@@ -1809,6 +2306,33 @@ impl StandardUnitKind for AngleDegrees {
     }
 }
 
+/// Unit representing a fraction, displayed as a percentage: 0.4 shows as 40%. Typed text is read
+/// as a percentage, with or without the sign.
+pub struct RatioPercent;
+
+impl StandardUnitKind for RatioPercent {
+    const ID: &'static str = "ratio_percent";
+
+    fn units(&self) -> &'static [StandardUnitItem] {
+        &[
+            // The stored ratio; no suffix, since nobody types one.
+            StandardUnitItem {
+                suffixes: &[],
+                scale: 1.0,
+            },
+            StandardUnitItem {
+                suffixes: &["%"],
+                scale: 0.01,
+            },
+        ]
+    }
+
+    /// Display as a percentage, not a ratio.
+    fn display_index(&self) -> usize {
+        1
+    }
+}
+
 /// Resource which contains registry of various units, which allows unit definitions to be serialized
 /// and references in the editor.
 #[derive(Resource, Default)]
@@ -1844,11 +2368,17 @@ pub struct NumberInputPlugin;
 
 impl Plugin for NumberInputPlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        app.register_type::<ValueChange<f32>>()
+            .register_type::<ValueChange<f64>>()
+            .register_type::<ValueChange<i32>>()
+            .register_type::<ValueChange<i64>>();
+
         let mut registry = UnitsRegistry::default();
         registry.insert(&Dimensionless);
         registry.insert(&LengthMeters);
         registry.insert(&TimeSeconds);
         registry.insert(&AngleDegrees);
+        registry.insert(&RatioPercent);
         app.insert_resource(registry);
 
         app.add_systems(
@@ -1865,21 +2395,23 @@ impl Plugin for NumberInputPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy_app::App;
+    use bevy_ecs::world::World;
 
     #[test]
     fn test_length_meters_format() {
         let length = LengthMeters;
-        let value = NumberInputValue::F64(100.0);
-        let formatted = length.format(value, false);
+        let value = NumericValue::F64(100.0);
+        let formatted = format_value(&length, value, false);
         assert_eq!(formatted, "100m");
     }
 
     #[test]
     fn test_length_meters_parse() {
         let length = LengthMeters;
-        let result = length.parse("100m".to_string(), NumberFormat::F64);
+        let result = parse_value(&length, "100m", NumericFormat::F64);
         match result.unwrap() {
-            NumberInputValue::F64(val) => assert!((val - 100.0).abs() < 1e-6),
+            NumericValue::F64(val) => assert!((val - 100.0).abs() < 1e-6),
             _ => panic!("Expected F64 variant"),
         }
     }
@@ -1887,10 +2419,10 @@ mod tests {
     #[test]
     fn test_length_meters_convert_km_to_m() {
         let length = LengthMeters;
-        let result = length.parse("1km".to_string(), NumberFormat::F64);
+        let result = parse_value(&length, "1km", NumericFormat::F64);
         assert!(result.is_ok());
         match result.unwrap() {
-            NumberInputValue::F64(val) => assert!((val - 1000.0).abs() < 1e-6),
+            NumericValue::F64(val) => assert!((val - 1000.0).abs() < 1e-6),
             _ => panic!("Expected F64 variant"),
         }
     }
@@ -1898,9 +2430,9 @@ mod tests {
     #[test]
     fn test_length_meters_convert_mm_to_m() {
         let length = LengthMeters;
-        let result = length.parse("1mm".to_string(), NumberFormat::F64);
+        let result = parse_value(&length, "1mm", NumericFormat::F64);
         match result.unwrap() {
-            NumberInputValue::F64(val) => assert!((val - 0.001).abs() < 1e-6),
+            NumericValue::F64(val) => assert!((val - 0.001).abs() < 1e-6),
             _ => panic!("Expected F64 variant"),
         }
     }
@@ -1908,20 +2440,20 @@ mod tests {
     #[test]
     fn test_angle_degrees_format() {
         let angle = AngleDegrees;
-        let value = NumberInputValue::F64(std::f64::consts::PI / 4.0); // 45 degrees in radians
-        let formatted = angle.format(value, false);
+        let value = NumericValue::F64(std::f64::consts::PI / 4.0); // 45 degrees in radians
+        let formatted = format_value(&angle, value, false);
         assert_eq!(formatted, "45°");
 
-        let formatted = angle.format(value, true);
+        let formatted = format_value(&angle, value, true);
         assert_eq!(formatted, "45d");
     }
 
     #[test]
     fn test_angle_degrees_parse() {
         let angle = AngleDegrees;
-        let result = angle.parse("45d".to_string(), NumberFormat::F64);
+        let result = parse_value(&angle, "45d", NumericFormat::F64);
         match result.unwrap() {
-            NumberInputValue::F64(val) => assert!((val - std::f64::consts::PI / 4.0).abs() < 1e-6),
+            NumericValue::F64(val) => assert!((val - std::f64::consts::PI / 4.0).abs() < 1e-6),
             _ => panic!("Expected F64 variant"),
         }
     }
@@ -1929,9 +2461,9 @@ mod tests {
     #[test]
     fn test_angle_degrees_convert_rad_to_deg() {
         let angle = AngleDegrees;
-        let result = angle.parse("1rad".to_string(), NumberFormat::F64);
+        let result = parse_value(&angle, "1rad", NumericFormat::F64);
         match result.unwrap() {
-            NumberInputValue::F64(val) => assert!((val - 1.0).abs() < 1e-6),
+            NumericValue::F64(val) => assert!((val - 1.0).abs() < 1e-6),
             _ => panic!("Expected F64 variant"),
         }
     }
@@ -1939,9 +2471,9 @@ mod tests {
     #[test]
     fn test_angle_degrees_parse_deg_suffix() {
         let angle = AngleDegrees;
-        let result = angle.parse("90deg".to_string(), NumberFormat::F64);
+        let result = parse_value(&angle, "90deg", NumericFormat::F64);
         match result.unwrap() {
-            NumberInputValue::F64(val) => assert!((val - std::f64::consts::PI / 2.0).abs() < 1e-6),
+            NumericValue::F64(val) => assert!((val - std::f64::consts::PI / 2.0).abs() < 1e-6),
             _ => panic!("Expected F64 variant"),
         }
     }
@@ -1949,16 +2481,949 @@ mod tests {
     #[test]
     fn test_parse_negative_numbers() {
         let length = LengthMeters;
-        let result = length.parse("-100".to_string(), NumberFormat::F64);
+        let result = parse_value(&length, "-100", NumericFormat::F64);
         match result.unwrap() {
-            NumberInputValue::F64(val) => assert!((val - (-100.0)).abs() < 1e-6),
+            NumericValue::F64(val) => assert!((val - (-100.0)).abs() < 1e-6),
             _ => panic!("Expected F64 variant"),
         }
 
-        let result = length.parse("-50.5cm".to_string(), NumberFormat::F64);
+        let result = parse_value(&length, "-50.5cm", NumericFormat::F64);
         match result.unwrap() {
-            NumberInputValue::F64(val) => assert!((val - (-0.505)).abs() < 1e-6),
+            NumericValue::F64(val) => assert!((val - (-0.505)).abs() < 1e-6),
             _ => panic!("Expected F64 variant"),
+        }
+    }
+
+    fn round(units: &dyn UnitsFormat, value: NumericValue, precision: i32) -> NumericValue {
+        let precision = NumberInputPrecision(precision);
+        dragged_value(units, value, 0.0, None, None, false, Some(&precision))
+    }
+
+    fn chevron(value: f64, step: f64, snap_to_step: bool, is_increment: bool) -> NumericValue {
+        chevron_value(
+            &Dimensionless,
+            NumericValue::F64(value),
+            Some(&NumberInputStep(step)),
+            snap_to_step,
+            None,
+            is_increment,
+        )
+    }
+
+    fn snap(units: &dyn UnitsFormat, value: NumericValue, step: f64) -> NumericValue {
+        dragged_value(
+            units,
+            value,
+            0.0,
+            None,
+            Some(&NumberInputStep(step)),
+            true,
+            None,
+        )
+    }
+
+    fn format_name(format: NumericFormat) -> &'static str {
+        match format {
+            NumericFormat::F32 => "f32",
+            NumericFormat::F64 => "f64",
+            NumericFormat::I32 => "i32",
+            NumericFormat::I64 => "i64",
+        }
+    }
+
+    /// Assert that `value` sits on the multiple of `step` at `expected`, in display units.
+    fn assert_on_multiple(
+        units: &dyn UnitsFormat,
+        value: NumericValue,
+        step: f64,
+        expected: f64,
+        context: &str,
+    ) {
+        let multiples = units.canonical_to_display(value.as_f64()) / step;
+        assert!(
+            (multiples - expected).abs() < 0.25,
+            "{context}: {multiples} multiples of {step}",
+        );
+    }
+
+    /// Press a chevron `presses` times up from zero, then down past zero to `-presses`, checking
+    /// that every press lands on the adjacent multiple.
+    fn assert_chevron_walk(
+        units: &dyn UnitsFormat,
+        format: NumericFormat,
+        step: f64,
+        precision: Option<&NumberInputPrecision>,
+        presses: i32,
+    ) {
+        let step_size = NumberInputStep(step);
+        let mut value = NumericValue::from_f64(units.display_to_canonical(0.0), format);
+        for index in 1..=presses {
+            value = chevron_value(units, value, Some(&step_size), true, precision, true);
+            assert_on_multiple(
+                units,
+                value,
+                step,
+                index as f64,
+                &format!("{} incrementing in {}", units.id(), format_name(format)),
+            );
+        }
+        for index in (-presses..presses).rev() {
+            value = chevron_value(units, value, Some(&step_size), true, precision, false);
+            assert_on_multiple(
+                units,
+                value,
+                step,
+                index as f64,
+                &format!("{} decrementing in {}", units.id(), format_name(format)),
+            );
+        }
+    }
+
+    #[test]
+    fn precision_rounds_in_display_units() {
+        // 0.31 rad is about 17.761973°; precision 2 should round to hundredths of a degree.
+        let rounded = round(&AngleDegrees, NumericValue::F32(0.31), 2);
+        assert_eq!(format_value(&AngleDegrees, rounded, false), "17.76°");
+
+        // Negative precision rounds integers to tens.
+        let rounded = round(&Dimensionless, NumericValue::I32(1234), -1);
+        assert_eq!(rounded, NumericValue::I32(1230));
+    }
+
+    #[test]
+    fn converted_values_format_without_noise() {
+        for hundredths in -36000..=36000 {
+            let degrees = hundredths as f64 / 100.0;
+            let value =
+                parse_value(&AngleDegrees, &format!("{degrees}d"), NumericFormat::F32).unwrap();
+            assert_eq!(
+                format_value(&AngleDegrees, value, false),
+                format!("{}°", degrees as f32)
+            );
+        }
+    }
+
+    #[test]
+    fn ratio_percent_formats_and_parses() {
+        for (ratio, shown) in [(0.3, "30%"), (0.07, "7%"), (0.955, "95.5%"), (1.0, "100%")] {
+            let value = NumericValue::F32(ratio);
+            assert_eq!(format_value(&RatioPercent, value, false), shown);
+            for typed in [shown, shown.trim_end_matches('%'), &format!("{shown} ")] {
+                let read = parse_value(&RatioPercent, typed, NumericFormat::F32);
+                assert_eq!(read, Ok(value), "{typed:?}");
+            }
+        }
+
+        // Precision 1 rounds to tenths of a percent.
+        let rounded = round(&RatioPercent, NumericValue::F32(0.12345), 1);
+        assert_eq!(format_value(&RatioPercent, rounded, false), "12.3%");
+    }
+
+    #[test]
+    fn step_snaps_to_nearest_multiple() {
+        assert_eq!(
+            snap(&Dimensionless, NumericValue::F64(78.09567), 0.5),
+            NumericValue::F64(78.0)
+        );
+        assert_eq!(
+            snap(&Dimensionless, NumericValue::F64(78.3), 0.5),
+            NumericValue::F64(78.5)
+        );
+        assert_eq!(
+            snap(&Dimensionless, NumericValue::F64(-1.3), 0.5),
+            NumericValue::F64(-1.5)
+        );
+        assert_eq!(
+            snap(&Dimensionless, NumericValue::I32(7), 0.5),
+            NumericValue::I32(7)
+        );
+    }
+
+    #[test]
+    fn step_snap_then_precision_removes_noise() {
+        let snapped = snap(&Dimensionless, NumericValue::F64(0.138), 0.05);
+        assert!((snapped.as_f64() - 0.15).abs() < 1e-12);
+        let value = dragged_value(
+            &Dimensionless,
+            NumericValue::F64(0.138),
+            0.0,
+            None,
+            Some(&NumberInputStep(0.05)),
+            true,
+            Some(&NumberInputPrecision(2)),
+        );
+        assert_eq!(value, NumericValue::F64(0.15));
+    }
+
+    #[test]
+    fn step_snaps_in_display_units() {
+        let snapped = snap(&AngleDegrees, NumericValue::F32(0.31), 5.0);
+        assert_eq!(format_value(&AngleDegrees, snapped, false), "20°");
+
+        let snapped = snap(&RatioPercent, NumericValue::F32(0.437), 10.0);
+        assert_eq!(format_value(&RatioPercent, snapped, false), "40%");
+    }
+
+    #[test]
+    fn drag_snaps_to_step_then_hard_limit() {
+        let base = NumericValue::F64(78.0);
+        let step = NumberInputStep(0.5);
+        let precision = NumberInputPrecision(2);
+
+        let value = dragged_value(
+            &Dimensionless,
+            base,
+            0.09567,
+            None,
+            None,
+            true,
+            Some(&precision),
+        );
+        assert_eq!(value, NumericValue::F64(78.1));
+
+        let value = dragged_value(&Dimensionless, base, 0.09567, None, Some(&step), true, None);
+        assert_eq!(value, NumericValue::F64(78.0));
+
+        let value = dragged_value(
+            &Dimensionless,
+            base,
+            0.3,
+            None,
+            Some(&step),
+            true,
+            Some(&precision),
+        );
+        assert_eq!(value, NumericValue::F64(78.5));
+
+        let hard_limit = HardLimit::f64(0.0..=78.3);
+        assert_eq!(
+            apply_hard_limit(value, Some(&hard_limit), None),
+            NumericValue::F64(78.3)
+        );
+    }
+
+    #[test]
+    fn drag_snaps_integers_to_step() {
+        let value = dragged_value(
+            &Dimensionless,
+            NumericValue::I32(10),
+            13.4,
+            None,
+            Some(&NumberInputStep(5.0)),
+            true,
+            None,
+        );
+        assert_eq!(value, NumericValue::I32(25));
+    }
+
+    #[test]
+    fn drag_without_snap_marker_only_rounds() {
+        let base = NumericValue::F64(78.0);
+        let step = NumberInputStep(0.5);
+        let precision = NumberInputPrecision(2);
+
+        let value = dragged_value(
+            &Dimensionless,
+            base,
+            0.3,
+            None,
+            Some(&step),
+            false,
+            Some(&precision),
+        );
+        assert_eq!(value, NumericValue::F64(78.3));
+
+        let value = dragged_value(
+            &Dimensionless,
+            NumericValue::I32(10),
+            13.4,
+            None,
+            Some(&NumberInputStep(5.0)),
+            false,
+            None,
+        );
+        assert_eq!(value, NumericValue::I32(23));
+    }
+
+    #[test]
+    fn invalid_step_leaves_value_unchanged() {
+        for step in [0.0, -1.0, f64::NAN] {
+            let value = NumericValue::F64(1.2345);
+            assert_eq!(snap(&Dimensionless, value, step), value);
+        }
+    }
+
+    #[test]
+    fn drag_snaps_within_soft_limit() {
+        let soft_limit = SoftLimit::f64(0.0..=78.2);
+        let value = dragged_value(
+            &Dimensionless,
+            NumericValue::F64(78.0),
+            0.3,
+            Some(&soft_limit),
+            Some(&NumberInputStep(0.5)),
+            true,
+            None,
+        );
+        assert_eq!(value, NumericValue::F64(78.2));
+    }
+
+    #[test]
+    fn drag_wraps_past_soft_limit() {
+        let soft_limit = SoftLimit::f64(0.0..=360.0);
+        let hard_limit = HardLimit::f64(0.0..=360.0);
+        let drag_state = DragState {
+            base_value: NumericValue::F64(350.0),
+            value_offset: 20.0,
+            ..Default::default()
+        };
+
+        let value = drag_value_with_limits(
+            &Dimensionless,
+            Some(&soft_limit),
+            Some(&hard_limit),
+            None,
+            None,
+            false,
+            Some(&NumberInputWrap::Wrap),
+            &drag_state,
+        );
+        assert_eq!(value, NumericValue::F64(10.0));
+    }
+
+    #[test]
+    fn drag_wrap_without_hard_limit_keeps_soft_limit() {
+        let soft_limit = SoftLimit::f64(0.0..=360.0);
+        let drag_state = DragState {
+            base_value: NumericValue::F64(350.0),
+            value_offset: 20.0,
+            ..Default::default()
+        };
+
+        let value = drag_value_with_limits(
+            &Dimensionless,
+            Some(&soft_limit),
+            None,
+            None,
+            None,
+            false,
+            Some(&NumberInputWrap::Wrap),
+            &drag_state,
+        );
+        assert_eq!(value, NumericValue::F64(360.0));
+    }
+
+    #[test]
+    fn chevron_snaps_to_next_multiple() {
+        assert_eq!(chevron(78.3, 0.5, true, true), NumericValue::F64(78.5));
+        assert_eq!(chevron(78.3, 0.5, true, false), NumericValue::F64(78.0));
+        assert_eq!(chevron(78.5, 0.5, true, true), NumericValue::F64(79.0));
+        assert_eq!(chevron(78.5, 0.5, true, false), NumericValue::F64(78.0));
+        assert_eq!(chevron(-1.3, 0.5, true, true), NumericValue::F64(-1.0));
+        assert_eq!(chevron(-1.3, 0.5, true, false), NumericValue::F64(-1.5));
+        assert_eq!(chevron(0.15, 0.05, true, true), NumericValue::F64(0.2));
+        assert_eq!(chevron(0.15, 0.05, true, false), NumericValue::F64(0.1));
+    }
+
+    #[test]
+    fn chevron_moves_to_adjacent_multiple() {
+        // Each of these steps reads slightly off its multiples once stored as `f32`.
+        let float_cases: [(&dyn UnitsFormat, f64); _] = [
+            (&Dimensionless, 0.1),
+            (&AngleDegrees, 1.0),
+            (&AngleDegrees, 0.1),
+            (&RatioPercent, 0.1),
+        ];
+        for (units, step) in float_cases {
+            assert_chevron_walk(units, NumericFormat::F32, step, None, 100);
+        }
+
+        // Integers take the same path through the check for sitting on a multiple.
+        assert_chevron_walk(&Dimensionless, NumericFormat::I32, 15.0, None, 100);
+    }
+
+    #[test]
+    fn chevron_does_not_skip_multiples_at_large_magnitudes() {
+        let step = NumberInputStep(1.0);
+        for start in [1e12, -1e12] {
+            let mut value = NumericValue::F64(start);
+            for press in 1..=3 {
+                value = chevron_value(&Dimensionless, value, Some(&step), true, None, true);
+                assert_eq!(
+                    value,
+                    NumericValue::F64(start + press as f64),
+                    "from {start:e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chevron_steps_where_f32_barely_resolves_the_step() {
+        // At these magnitudes, neighboring `f32` values are between half a step and a full step
+        // apart, so most multiples of the step cannot be stored exactly.
+        let cases = [
+            (0.001, 8_192.001),
+            (0.01, 65_536.01),
+            (0.05, 262_144.05),
+            (0.1, 524_288.1),
+            (15.0, 67_108_875.0),
+            (45.0, 268_435_485.0),
+        ];
+        for (step, start) in cases {
+            for is_increment in [true, false] {
+                let mut value = NumericValue::F32(start);
+                for press in 1..=8 {
+                    let next = chevron_value(
+                        &Dimensionless,
+                        value,
+                        Some(&NumberInputStep(step)),
+                        true,
+                        None,
+                        is_increment,
+                    );
+                    let moved = next.as_f64() - value.as_f64();
+                    let moved = if is_increment { moved } else { -moved };
+                    assert!(
+                        moved > 0.0 && moved < 2.0 * step,
+                        "step {step} from {start}, press {press} moved {moved}",
+                    );
+                    value = next;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn precision_rounding_moves_values_by_at_most_half_a_unit() {
+        // Scaling these by the precision factor takes them past the range where `f64` holds
+        // integers exactly.
+        let precision = NumberInputPrecision(2);
+        for value in [100_000_000_000_000.03, -100_000_000_000_000.03] {
+            let rounded = precision.round_f64(value);
+            assert!(
+                (rounded - value).abs() <= 0.005,
+                "{value} rounded to {rounded}"
+            );
+        }
+
+        for precision in [NumberInputPrecision(-400), NumberInputPrecision(400)] {
+            assert!(precision.round_f64(5.0).is_finite());
+        }
+    }
+
+    #[test]
+    fn chevron_steps_finer_than_the_precision() {
+        // 1/3 and 1e-7 have more decimal places than can be inferred, and a precision of 0 is too
+        // coarse for 0.001, so rounding to either would undo the step.
+        let cases = [
+            (1.0 / 3.0, None),
+            (1e-7, None),
+            (0.001, Some(NumberInputPrecision(0))),
+        ];
+        for (step, precision) in cases {
+            for format in [NumericFormat::F32, NumericFormat::F64] {
+                assert_chevron_walk(&Dimensionless, format, step, precision.as_ref(), 10);
+            }
+        }
+    }
+
+    #[test]
+    fn chevron_moves_values_off_a_multiple_to_the_adjacent_one() {
+        let cases = [
+            (
+                NumericValue::F32(1_000_000.0 + 0.375),
+                1.0,
+                false,
+                NumericValue::F32(1_000_000.0),
+            ),
+            (
+                NumericValue::F32(100.00001),
+                1.0,
+                false,
+                NumericValue::F32(100.0),
+            ),
+            (
+                NumericValue::F32(10.000005),
+                1.0,
+                false,
+                NumericValue::F32(10.0),
+            ),
+            (
+                NumericValue::F32(59_035.88),
+                0.1,
+                true,
+                NumericValue::F32(59_035.9),
+            ),
+        ];
+        for (value, step, is_increment, expected) in cases {
+            assert_eq!(
+                chevron_value(
+                    &Dimensionless,
+                    value,
+                    Some(&NumberInputStep(step)),
+                    true,
+                    None,
+                    is_increment,
+                ),
+                expected,
+                "{} by {step}",
+                value.as_f64(),
+            );
+        }
+    }
+
+    #[test]
+    fn chevron_skips_targets_the_format_cannot_hold() {
+        let cases = [
+            (NumericValue::I32(3), 0.5, true, NumericValue::I32(4)),
+            (NumericValue::I32(3), 0.5, false, NumericValue::I32(2)),
+            (NumericValue::I32(-3), 0.5, true, NumericValue::I32(-2)),
+            (NumericValue::I32(-3), 0.5, false, NumericValue::I32(-4)),
+            // Neighboring `f32` values are 2 apart above 2^24.
+            (
+                NumericValue::F32(16_777_216.0),
+                1.0,
+                true,
+                NumericValue::F32(16_777_218.0),
+            ),
+            (
+                NumericValue::F32(16_777_218.0),
+                1.0,
+                false,
+                NumericValue::F32(16_777_216.0),
+            ),
+        ];
+        for (value, step, is_increment, expected) in cases {
+            for snap_to_step in [true, false] {
+                assert_eq!(
+                    chevron_value(
+                        &Dimensionless,
+                        value,
+                        Some(&NumberInputStep(step)),
+                        snap_to_step,
+                        None,
+                        is_increment,
+                    ),
+                    expected,
+                    "{} by {step}, snapping: {snap_to_step}",
+                    value.as_f64(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn precision_is_raised_only_when_too_coarse_for_the_step() {
+        let cases = [
+            (2, 0.05, Some(2)),
+            (10, 1e-7, Some(10)),
+            (-1, 10.0, Some(-1)),
+            (-1, 15.0, Some(0)),
+            (0, 0.001, Some(3)),
+            (2, 1.0 / 3.0, None),
+        ];
+        for (precision, step, expected) in cases {
+            let effective = effective_precision(
+                Some(&NumberInputPrecision(precision)),
+                Some(&NumberInputStep(step)),
+                true,
+            );
+            assert_eq!(
+                effective.map(|precision| precision.0),
+                expected,
+                "precision {precision} with step {step}",
+            );
+        }
+    }
+
+    #[test]
+    fn chevron_with_invalid_step_leaves_value_unchanged() {
+        for step in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            for snap_to_step in [true, false] {
+                for is_increment in [true, false] {
+                    let value = chevron_value(
+                        &Dimensionless,
+                        NumericValue::F64(5.0),
+                        Some(&NumberInputStep(step)),
+                        snap_to_step,
+                        None,
+                        is_increment,
+                    );
+                    assert_eq!(value, NumericValue::F64(5.0), "step {step}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chevron_steps_from_f64_radians_just_short_of_a_multiple() {
+        // π/3 reads as 59.99999999999999°.
+        let step = NumberInputStep(15.0);
+        let value = NumericValue::F64(std::f64::consts::FRAC_PI_3);
+        let up = chevron_value(&AngleDegrees, value, Some(&step), true, None, true);
+        let down = chevron_value(&AngleDegrees, value, Some(&step), true, None, false);
+        assert_eq!(format_value(&AngleDegrees, up, false), "75°");
+        assert_eq!(format_value(&AngleDegrees, down, false), "45°");
+    }
+
+    #[test]
+    fn chevron_steps_through_f32_degrees() {
+        // Radians stored as `f32` convert back to degrees slightly off each multiple of 15°.
+        let step = NumberInputStep(15.0);
+        let mut value = NumericValue::F32(0.0);
+        for degrees in (15..=360).step_by(15) {
+            value = chevron_value(&AngleDegrees, value, Some(&step), true, None, true);
+            assert_eq!(
+                format_value(&AngleDegrees, value, false),
+                format!("{degrees}°"),
+            );
+        }
+    }
+
+    #[test]
+    fn chevron_without_snap_marker_adds_step() {
+        assert_eq!(chevron(78.3, 0.5, false, true), NumericValue::F64(78.8));
+        assert_eq!(chevron(78.3, 0.5, false, false), NumericValue::F64(77.8));
+        assert_eq!(chevron(78.5, 0.5, false, true), NumericValue::F64(79.0));
+    }
+
+    #[test]
+    fn chevron_snaps_in_display_units_then_hard_limit() {
+        let value = chevron_value(
+            &AngleDegrees,
+            NumericValue::F32(0.31),
+            Some(&NumberInputStep(5.0)),
+            true,
+            None,
+            true,
+        );
+        assert_eq!(format_value(&AngleDegrees, value, false), "20°");
+
+        let hard_limit = HardLimit::f64(0.0..=78.7);
+        let value = chevron(78.5, 0.5, true, true);
+        assert_eq!(
+            apply_hard_limit(value, Some(&hard_limit), None),
+            NumericValue::F64(78.7)
+        );
+    }
+
+    #[test]
+    fn step_decimal_places() {
+        assert_eq!(NumberInputStep(5.0).decimal_places(), Some(0));
+        assert_eq!(NumberInputStep(0.5).decimal_places(), Some(1));
+        assert_eq!(NumberInputStep(0.05).decimal_places(), Some(2));
+        assert_eq!(NumberInputStep(0.125).decimal_places(), Some(3));
+        assert_eq!(NumberInputStep(1e-7).decimal_places(), Some(7));
+        assert_eq!(NumberInputStep(100.0).decimal_places(), Some(-2));
+        assert_eq!(NumberInputStep(100_000.0).decimal_places(), Some(-5));
+        assert_eq!(NumberInputStep(1.0 / 3.0).decimal_places(), None);
+        assert_eq!(NumberInputStep(0.0).decimal_places(), None);
+    }
+
+    #[test]
+    fn drag_infers_precision_from_step() {
+        let step = NumberInputStep(0.05);
+        let value = dragged_value(
+            &Dimensionless,
+            NumericValue::F64(0.1),
+            0.038,
+            None,
+            Some(&step),
+            true,
+            None,
+        );
+        assert_eq!(value, NumericValue::F64(0.15));
+
+        let value = dragged_value(
+            &Dimensionless,
+            NumericValue::F64(0.1),
+            0.038,
+            None,
+            Some(&step),
+            true,
+            Some(&NumberInputPrecision(0)),
+        );
+        assert_eq!(value, NumericValue::F64(0.15));
+
+        let value = dragged_value(
+            &Dimensionless,
+            NumericValue::F64(0.1),
+            0.038,
+            None,
+            Some(&step),
+            false,
+            None,
+        );
+        assert!((value.as_f64() - 0.138).abs() < 1e-12);
+    }
+
+    #[test]
+    fn chevron_precision_is_raised_to_fit_step() {
+        let step = NumberInputStep(0.05);
+        let value = chevron_value(
+            &Dimensionless,
+            NumericValue::F64(0.1),
+            Some(&step),
+            true,
+            Some(&NumberInputPrecision(1)),
+            true,
+        );
+        assert_eq!(value, NumericValue::F64(0.15));
+    }
+
+    #[test]
+    fn unconverted_values_format_exactly() {
+        // No conversion, so all of the f32's digits are shown.
+        let value = NumericValue::F32(12.345678);
+        assert_eq!(format_value(&Dimensionless, value, false), "12.345678");
+        assert_eq!(format_value(&LengthMeters, value, false), "12.345678m");
+    }
+
+    #[test]
+    fn very_large_and_small_floats_format_with_an_exponent() {
+        let cases = [
+            (NumericValue::F32(f32::MAX), "3.4028235e38"),
+            (NumericValue::F32(-1e25), "-1e25"),
+            (NumericValue::F32(1.5e-7), "1.5e-7"),
+            (NumericValue::F64(1e300), "1e300"),
+            (NumericValue::F32(123456.78), "123456.78"),
+            (NumericValue::F32(0.000_25), "0.00025"),
+            (NumericValue::F32(0.0), "0"),
+            (NumericValue::I64(i64::MIN), "-9223372036854775808"),
+        ];
+        for (value, text) in cases {
+            assert_eq!(format_value(&Dimensionless, value, false), text);
+        }
+        assert_eq!(
+            format_value(&LengthMeters, NumericValue::F32(2e20), false),
+            "2e20m"
+        );
+        assert_eq!(Dimensionless.parse("3.4028235e38"), Ok(3.4028235e38));
+        assert_eq!(LengthMeters.parse("2e20m"), Ok(2e20));
+    }
+
+    #[test]
+    fn negative_zero_formats_as_zero() {
+        assert_eq!(format_number(NumericValue::F32(-0.0)), "0");
+        assert_eq!(format_number(NumericValue::F64(-0.0)), "0");
+        assert_eq!(format_display_value(-0.0, NumericFormat::F32), "0");
+        assert_eq!(
+            format_value(&LengthMeters, NumericValue::F32(-0.0), false),
+            "0m"
+        );
+        assert_eq!(
+            format_value(&AngleDegrees, NumericValue::F32(-0.0), true),
+            "0d"
+        );
+    }
+
+    #[test]
+    fn parse_converts_to_display_units() {
+        assert_eq!(AngleDegrees.parse("45"), Ok(45.0));
+        assert_eq!(AngleDegrees.parse("1rad"), Ok(180.0 / std::f64::consts::PI));
+        assert_eq!(LengthMeters.parse("2km"), Ok(2000.0));
+    }
+
+    #[test]
+    fn despawn_disabled_number_input_does_not_panic() {
+        let mut world = World::new();
+        world.init_resource::<UiTheme>();
+        world.init_resource::<InputFocus>();
+
+        let text_id = world
+            .spawn((
+                Hovered::default(),
+                BackgroundGradient(vec![Gradient::Linear(LinearGradient {
+                    angle: 0.0,
+                    stops: vec![
+                        ColorStop::new(Color::NONE, percent(0)),
+                        ColorStop::new(Color::NONE, percent(50)),
+                        ColorStop::new(Color::NONE, percent(50)),
+                        ColorStop::new(Color::NONE, percent(100)),
+                    ],
+                    color_space: InterpolationColorSpace::Srgba,
+                })]),
+            ))
+            .id();
+
+        let number_input = world
+            .spawn((FeathersNumberInput, InteractionDisabled))
+            .add_child(text_id)
+            .id();
+
+        world
+            .entity_mut(number_input)
+            .observe(number_input_on_insert_disabled)
+            .observe(number_input_on_remove_disabled);
+
+        world.despawn(number_input);
+        world.flush();
+    }
+
+    /// How the app in [`editing_app`] responds to a [`ValueChange`].
+    #[derive(Clone, Copy)]
+    enum Accept {
+        /// Ignores it.
+        Never,
+        /// Inserts the new [`NumericValue`] from its observer.
+        InObserver,
+        /// Stores the value, and a later system inserts the new [`NumericValue`],
+        /// as `feathers_gallery` does.
+        InSystem,
+    }
+
+    #[derive(Resource, Default)]
+    struct StoredValue(Option<i32>);
+
+    /// Spawns a number input with its edit-mode observers, and puts the field
+    /// in edit mode showing `typed`.
+    fn editing_app(
+        value: NumericValue,
+        units: &'static dyn UnitsFormat,
+        typed: &str,
+        accept: Accept,
+    ) -> (App, Entity, Entity) {
+        let mut app = App::new();
+        let mut registry = UnitsRegistry::default();
+        registry.insert(units);
+        // `SelectAll` needs a text layout, which needs a font.
+        let mut font_cx = bevy_text::FontCx::default();
+        let font = bevy_text::Font::from_bytes(
+            include_bytes!("../assets/fonts/FiraSans-Regular.ttf").to_vec(),
+        );
+        font_cx.collection.register_fonts(font.data, None);
+        font_cx.set_sans_serif_family("Fira Sans").unwrap();
+        app.insert_resource(registry)
+            .insert_resource(font_cx)
+            .init_resource::<bevy_text::LayoutCx>()
+            .init_resource::<bevy_clipboard::Clipboard>()
+            .add_systems(bevy_app::Update, bevy_text::apply_text_edits);
+
+        let text_id = app
+            .world_mut()
+            .spawn((
+                EditableText::default(),
+                DragState {
+                    mode: EditMode::Editing,
+                    ..Default::default()
+                },
+                BackgroundGradient(Vec::new()),
+            ))
+            .observe(number_input_on_enter_key)
+            .observe(number_input_on_focus_lost)
+            .id();
+        let root = app
+            .world_mut()
+            .spawn((FeathersNumberInput, value, NumberInputUnits::new(units)))
+            .add_child(text_id)
+            .observe(number_input_on_insert_value)
+            .id();
+        match accept {
+            Accept::Never => {}
+            Accept::InObserver => {
+                app.world_mut().entity_mut(root).observe(
+                    |change: On<ValueChange<i32>>, mut commands: Commands| {
+                        commands
+                            .entity(change.source)
+                            .insert(NumericValue::I32(change.value));
+                    },
+                );
+            }
+            Accept::InSystem => {
+                app.world_mut().entity_mut(root).observe(
+                    |change: On<ValueChange<i32>>, mut stored: ResMut<StoredValue>| {
+                        stored.0 = Some(change.value);
+                    },
+                );
+                app.init_resource::<StoredValue>().add_systems(
+                    bevy_app::Update,
+                    (move |mut stored: ResMut<StoredValue>, mut commands: Commands| {
+                        if let Some(value) = stored.0.take() {
+                            commands.entity(root).insert(NumericValue::I32(value));
+                        }
+                    })
+                    .before(bevy_text::apply_text_edits),
+                );
+            }
+        }
+
+        let mut editable_text = app.world_mut().get_mut::<EditableText>(text_id).unwrap();
+        editable_text.queue_edit(TextEdit::Insert(typed.into()));
+        app.update();
+        (app, root, text_id)
+    }
+
+    fn press_enter(app: &mut App, text_id: Entity) {
+        let window = app.world_mut().spawn_empty().id();
+        app.world_mut().trigger(FocusedInput::new(
+            text_id,
+            KeyboardInput {
+                key_code: KeyCode::Enter,
+                logical_key: Key::Enter,
+                state: bevy_input::ButtonState::Pressed,
+                text: None,
+                repeat: false,
+                window,
+            },
+            window,
+        ));
+    }
+
+    fn lose_focus(app: &mut App, text_id: Entity) {
+        app.world_mut().trigger(FocusLost { entity: text_id });
+    }
+
+    fn field_text(app: &App, text_id: Entity) -> String {
+        app.world()
+            .get::<EditableText>(text_id)
+            .unwrap()
+            .value()
+            .into_owned()
+    }
+
+    #[test]
+    fn leaving_edit_mode_shows_accepted_value() {
+        for accept in [Accept::InObserver, Accept::InSystem] {
+            for leave in [press_enter, lose_focus] {
+                let (mut app, root, text_id) =
+                    editing_app(NumericValue::I32(20), &Dimensionless, "25", accept);
+                leave(&mut app, text_id);
+                app.world_mut().flush();
+                app.update();
+
+                assert_eq!(
+                    app.world().get::<NumericValue>(root),
+                    Some(&NumericValue::I32(25))
+                );
+                assert_eq!(field_text(&app, text_id), "25");
+            }
+        }
+    }
+
+    #[test]
+    fn leaving_edit_mode_shows_unchanged_value() {
+        for leave in [press_enter, lose_focus] {
+            let (mut app, _, text_id) =
+                editing_app(NumericValue::I32(20), &Dimensionless, "25", Accept::Never);
+            leave(&mut app, text_id);
+            app.world_mut().flush();
+            app.update();
+
+            assert_eq!(field_text(&app, text_id), "20");
+        }
+    }
+
+    #[test]
+    fn leaving_edit_mode_restores_display_form() {
+        let value = NumericValue::F64(20f64.to_radians());
+        for leave in [press_enter, lose_focus] {
+            let (mut app, _, text_id) = editing_app(value, &AngleDegrees, "20d", Accept::Never);
+            leave(&mut app, text_id);
+            app.world_mut().flush();
+            app.update();
+
+            assert_eq!(field_text(&app, text_id), "20°");
         }
     }
 }

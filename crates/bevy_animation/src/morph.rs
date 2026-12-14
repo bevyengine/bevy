@@ -1,10 +1,10 @@
 use crate::{
-    animatable::Animatable,
     animation_curves::{AnimationCurve, AnimationCurveEvaluator, EvaluatorId},
-    graph::AnimationNodeIndex,
+    blendable::Blendable,
+    graph::BlendNodeIndex,
     AnimationEntityMut, AnimationEvaluationError,
 };
-use bevy_math::curve::{iterable::IterableCurve, Interval};
+use bevy_curve::{iterable::IterableCurve, Interval};
 use bevy_mesh::morph::MorphWeights;
 use bevy_reflect::{FromReflect, Reflect, Reflectable};
 use core::{
@@ -37,7 +37,7 @@ struct WeightsCurveEvaluator {
     /// words, `Self::stack_morph_target_weights.len() *
     /// Self::morph_target_counts as usize ==
     /// Self::stack_blend_weights_and_graph_nodes`.
-    stack_blend_weights_and_graph_nodes: Vec<(f32, AnimationNodeIndex)>,
+    stack_blend_weights_and_graph_nodes: Vec<(f32, BlendNodeIndex)>,
 
     /// The morph target weights in the blend register, if any.
     ///
@@ -95,9 +95,9 @@ where
         curve_evaluator: &mut dyn AnimationCurveEvaluator,
         t: f32,
         weight: f32,
-        graph_node: AnimationNodeIndex,
+        graph_node: BlendNodeIndex,
     ) -> Result<(), AnimationEvaluationError> {
-        let curve_evaluator = curve_evaluator
+        let curve_evaluator = (curve_evaluator as &mut dyn Any)
             .downcast_mut::<WeightsCurveEvaluator>()
             .unwrap();
 
@@ -126,7 +126,7 @@ where
 impl WeightsCurveEvaluator {
     fn combine(
         &mut self,
-        graph_node: AnimationNodeIndex,
+        graph_node: BlendNodeIndex,
         additive: bool,
     ) -> Result<(), AnimationEvaluationError> {
         let Some(&(_, top_graph_node)) = self.stack_blend_weights_and_graph_nodes.last() else {
@@ -165,7 +165,7 @@ impl WeightsCurveEvaluator {
                 {
                     if additive {
                         *dest += src * weight_to_blend;
-                    } else {
+                    } else if *current_weight != 0.0 {
                         *dest = f32::interpolate(dest, &src, weight_to_blend / *current_weight);
                     }
                 }
@@ -177,24 +177,27 @@ impl WeightsCurveEvaluator {
 }
 
 impl AnimationCurveEvaluator for WeightsCurveEvaluator {
-    fn blend(&mut self, graph_node: AnimationNodeIndex) -> Result<(), AnimationEvaluationError> {
+    fn blend(&mut self, graph_node: BlendNodeIndex) -> Result<(), AnimationEvaluationError> {
         self.combine(graph_node, /*additive=*/ false)
     }
 
-    fn add(&mut self, graph_node: AnimationNodeIndex) -> Result<(), AnimationEvaluationError> {
+    fn add(&mut self, graph_node: BlendNodeIndex) -> Result<(), AnimationEvaluationError> {
         self.combine(graph_node, /*additive=*/ true)
     }
 
     fn push_blend_register(
         &mut self,
         weight: f32,
-        graph_node: AnimationNodeIndex,
+        graph_node: BlendNodeIndex,
     ) -> Result<(), AnimationEvaluationError> {
-        if self.blend_register_blend_weight.take().is_some() {
-            self.stack_morph_target_weights
-                .append(&mut self.blend_register_morph_target_weights);
-            self.stack_blend_weights_and_graph_nodes
-                .push((weight, graph_node));
+        match self.blend_register_blend_weight.take() {
+            Some(blend_register_weight) if blend_register_weight != 0.0 => {
+                self.stack_morph_target_weights
+                    .append(&mut self.blend_register_morph_target_weights);
+                self.stack_blend_weights_and_graph_nodes
+                    .push((weight, graph_node));
+            }
+            _ => self.blend_register_morph_target_weights.clear(),
         }
         Ok(())
     }
@@ -223,5 +226,28 @@ impl AnimationCurveEvaluator for WeightsCurveEvaluator {
         self.stack_morph_target_weights.clear();
         self.stack_blend_weights_and_graph_nodes.clear();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blend_node_with_zero_weight_inputs_is_skipped() {
+        let [sibling, blend, blend_child] = [1, 2, 3].map(BlendNodeIndex::new);
+        let mut evaluator = WeightsCurveEvaluator {
+            stack_morph_target_weights: vec![3.0, 3.0, 2.0, 2.0],
+            stack_blend_weights_and_graph_nodes: vec![(1.0, sibling), (0.0, blend_child)],
+            blend_register_morph_target_weights: vec![],
+            blend_register_blend_weight: None,
+            morph_target_count: Some(2),
+        };
+        evaluator.combine(blend_child, false).unwrap();
+        evaluator.push_blend_register(1.0, blend).unwrap();
+        evaluator.combine(blend, false).unwrap();
+        evaluator.combine(sibling, false).unwrap();
+
+        assert_eq!(evaluator.blend_register_morph_target_weights, [3.0, 3.0]);
     }
 }
