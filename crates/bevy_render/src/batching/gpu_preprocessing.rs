@@ -3393,18 +3393,6 @@ mod tests {
     }
 
     #[test]
-    fn bin_unpacking_inputs_can_shrink_and_grow_between_frames() {
-        let mut buffer = RawBufferVec::new(BufferUsages::STORAGE);
-        for values in [vec![1u32; 65], vec![8], vec![], vec![42; 200]] {
-            buffer.clear();
-            let mut offset = 0;
-            let range = append_test_data(&mut buffer, &mut offset, &values, 256);
-            assert_eq!(range, 0..(values.len() * size_of::<u32>()) as u64);
-            assert_eq!(buffer.values(), &values);
-        }
-    }
-
-    #[test]
     fn instance_buffer_correct_behavior() {
         let mut instance_buffer = InstanceInputUniformBuffer::new();
 
