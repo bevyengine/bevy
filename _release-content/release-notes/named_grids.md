@@ -5,13 +5,13 @@ pull_requests: [26992]
 ---
 
 Bevy UI's CSS Grid layout now supports **named grid template areas** and **named grid lines**.
-Instead of tracking numeric row and column indices across complex layouts, you can declare 
+Instead of tracking numeric row and column indices across complex layouts, you can declare
 semantic region names and line names directly on grid containers. Then, place children by name.
 
 ## Named Grid Template Areas
 
-Define named regions on a grid container using `GridTemplateAreas::parse` 
-(or `FromStr` / `GridTemplateAreas::from_areas`) and assign it to `Node::grid_template_areas`. Children can then be 
+Define named regions on a grid container using `GridTemplateAreas::parse`
+(or `FromStr` / `GridTemplateAreas::from_areas`) and assign it to `Node::grid_template_areas`. Children can then be
 placed into a region with `GridPlacement::area`:
 
 ```rust
@@ -51,8 +51,8 @@ have matching column counts and every named area forms a single contiguous recta
 ## Named Grid Lines and Spans
 
 You can also name individual grid lines on a container via `Node::grid_template_column_names` and
-`Node::grid_template_row_names`, or inside repeated tracks with `RepeatedGridTrack::with_line_names`. 
-Grid items can reference those lines with `GridPlacement::named_start`, `named_start_index`, `named_end`, 
+`Node::grid_template_row_names`, or inside repeated tracks with `RepeatedGridTrack::with_line_names`.
+Grid items can reference those lines with `GridPlacement::named_start`, `named_start_index`, `named_end`,
 `named_end_index`, `named_start_end`, `named_span`, or `GridTrackPlacement`:
 
 ```rust
