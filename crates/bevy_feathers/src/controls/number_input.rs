@@ -203,7 +203,7 @@ impl FeathersNumberInput {
                     @max_characters: 30usize, // 20 digits + units
                 }
                 DragState
-                NumberInputFit
+                NumberInputDisplayText
                 Node {
                     flex_grow: 1.0,
                     align_items: AlignItems::Center,
@@ -587,15 +587,24 @@ struct DragState {
     base_value: NumericValue,
 }
 
+/// The text a number input displays for its value, shortened when the full text is wider than
+/// the field.
+///
+/// Shortening only affects what is displayed. The stored value keeps its digits, and the full text
+/// is restored when the field is edited or becomes wide enough.
 #[derive(Component, Default, Clone, Reflect)]
 #[reflect(Component)]
-struct NumberInputFit {
+struct NumberInputDisplayText {
+    /// The complete text of the value.
     full: String,
+    /// The field width that `shown` was fitted to.
     width: f32,
+    /// The text placed in the field, equal to `full` when it fits.
     shown: String,
 }
 
-impl NumberInputFit {
+impl NumberInputDisplayText {
+    /// Whether `text` is the shortened form of the value and not its full text.
     fn is_shortened(&self, text: &str) -> bool {
         self.shown != self.full && text == self.shown
     }
@@ -618,7 +627,7 @@ fn number_input_on_insert_value(
         &mut EditableText,
         &mut BackgroundGradient,
         &DragState,
-        Option<&NumberInputFit>,
+        Option<&NumberInputDisplayText>,
     )>,
     units_registry: Res<UnitsRegistry>,
 ) {
@@ -838,7 +847,11 @@ fn number_input_on_enter_key(
         ),
         With<FeathersNumberInput>,
     >,
-    mut q_text_input: Query<(&mut EditableText, &mut DragState, Option<&NumberInputFit>)>,
+    mut q_text_input: Query<(
+        &mut EditableText,
+        &mut DragState,
+        Option<&NumberInputDisplayText>,
+    )>,
     q_children: Query<&Children>,
     mut q_label: Query<&mut Node, With<NumberInputInteriorLabel>>,
     units_registry: Res<UnitsRegistry>,
@@ -972,7 +985,11 @@ fn number_input_on_focus_lost(
         ),
         With<FeathersNumberInput>,
     >,
-    mut q_text_input: Query<(&mut EditableText, &mut DragState, Option<&NumberInputFit>)>,
+    mut q_text_input: Query<(
+        &mut EditableText,
+        &mut DragState,
+        Option<&NumberInputDisplayText>,
+    )>,
     q_children: Query<&Children>,
     mut q_label: Query<&mut Node, With<NumberInputInteriorLabel>>,
     units_registry: Res<UnitsRegistry>,
@@ -1818,7 +1835,7 @@ fn number_input_on_arrow_keys(
         ),
         With<FeathersNumberInput>,
     >,
-    q_text_input: Query<(&EditableText, &DragState, Option<&NumberInputFit>)>,
+    q_text_input: Query<(&EditableText, &DragState, Option<&NumberInputDisplayText>)>,
     units_registry: Res<UnitsRegistry>,
     mut commands: Commands,
 ) {
@@ -2071,7 +2088,11 @@ fn format_value(units: &dyn UnitsFormat, value: NumericValue, editing: bool) -> 
     )
 }
 
-fn is_shortened_display(text: &str, drag_state: &DragState, fit: Option<&NumberInputFit>) -> bool {
+fn is_shortened_display(
+    text: &str,
+    drag_state: &DragState,
+    fit: Option<&NumberInputDisplayText>,
+) -> bool {
     drag_state.mode != EditMode::Editing && fit.is_some_and(|fit| fit.is_shortened(text))
 }
 
@@ -2086,7 +2107,7 @@ fn fit_number_input_text(
             &ChildOf,
             &mut EditableText,
             &DragState,
-            &mut NumberInputFit,
+            &mut NumberInputDisplayText,
             Ref<TextFont>,
             Option<&TextReadWriteMode>,
         ),
@@ -2135,7 +2156,7 @@ fn fit_number_input_text(
             } else {
                 full.clone()
             };
-            *fit = NumberInputFit { full, width, shown };
+            *fit = NumberInputDisplayText { full, width, shown };
         }
 
         if current != fit.shown {
@@ -3787,7 +3808,7 @@ mod tests {
             .spawn((
                 editable_text,
                 DragState::default(),
-                NumberInputFit::default(),
+                NumberInputDisplayText::default(),
                 BackgroundGradient(Vec::new()),
             ))
             .observe(number_input_on_enter_key)
