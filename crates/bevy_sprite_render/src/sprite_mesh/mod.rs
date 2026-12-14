@@ -83,7 +83,7 @@ fn add_mesh(
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct SpriteMeshMaterialBucketKey {
     image: AssetId<Image>,
-    texture_atlas_layout: Option<AssetId<TextureAtlasLayout>>,
+    texture_atlas: Option<(AssetId<TextureAtlasLayout>, usize)>,
     color: [FloatOrd; 4],
     flip_x: bool,
     flip_y: bool,
@@ -104,7 +104,10 @@ impl SpriteMeshMaterialBucketKey {
     fn new(sprite: &Sprite, anchor: &Anchor) -> Self {
         Self {
             image: sprite.image.id(),
-            texture_atlas_layout: sprite.texture_atlas.as_ref().map(|a| a.layout.id()),
+            texture_atlas: sprite
+                .texture_atlas
+                .as_ref()
+                .map(|a| (a.layout.id(), a.index)),
             color: sprite.color.to_linear().to_f32_array().map(FloatOrd),
             flip_x: sprite.flip_x,
             flip_y: sprite.flip_y,
