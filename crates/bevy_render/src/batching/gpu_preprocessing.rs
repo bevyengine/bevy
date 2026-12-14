@@ -2936,11 +2936,7 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
             })
             .or_default();
 
-        // Clear the input data and lists of jobs before repacking, while
-        // retaining shared GPU buffers and CPU capacity.
-        view_phase_bin_unpacking_buffers.instances.clear();
-        view_phase_bin_unpacking_buffers.bin_metadata.clear();
-        view_phase_bin_unpacking_buffers.bin_indices.clear();
+        // Clear the job lists before repacking.
         view_phase_bin_unpacking_buffers
             .indexed_unpacking_jobs
             .clear();
