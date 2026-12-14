@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 
-#[derive(Component)]
+#[derive(Component, Clone, Default)]
 struct Interactive;
 
 fn main() {
@@ -17,91 +17,88 @@ fn main() {
 fn setup(mut commands: Commands) {
     commands.spawn(Camera2d);
 
-    commands
-        .spawn(Node {
+    commands.spawn_scene(bsn! {
+        Node {
             width: percent(100),
             height: percent(100),
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
             row_gap: px(18),
+        }
+        Children [
+            Text::new("Radial gradients")
+            TextFont { font_size: px(32) }
+            --
+            Text::new("Drag either shape on the right to move its highlight. Press R to reset.")
+            TextColor(Color::srgb_u8(185, 200, 225))
+            --
+            Node { column_gap: px(64) }
+            Children [
+                @gradient_column(false)
+                --
+                @gradient_column(true)
+            ]
+        ]
+    });
+}
+
+fn gradient_column(interactive: bool) -> impl Scene {
+    let label = if interactive {
+        "Interactive"
+    } else {
+        "Centered"
+    };
+
+    bsn! {
+        Node {
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: px(28),
+        }
+        Children [
+            Text::new(label)
+            TextFont { font_size: px(20) }
+            --
+            @swatch(
+                interactive,
+                (224, 224),
+                RadialGradientShape::Circle(percent(50)),
+                Color::srgb_u8(22, 196, 211),
+                Color::srgb_u8(21, 48, 136),
+            )
+            --
+            @swatch(
+                interactive,
+                (352, 160),
+                RadialGradientShape::Ellipse(percent(50), percent(50)),
+                Color::srgb_u8(255, 144, 65),
+                Color::srgb_u8(142, 31, 86),
+            )
+        ]
+    }
+}
+
+fn swatch(
+    interactive: bool,
+    (width, height): (i32, i32),
+    shape: RadialGradientShape,
+    accent: Color,
+    rim: Color,
+) -> impl Scene {
+    bsn! {
+        Node {
+            width: px(width),
+            height: px(height),
+            border_radius: BorderRadius::MAX_ELLIPTICAL,
+        }
+        BackgroundGradient::from(RadialGradient {
+            shape,
+            stops: vec![Color::WHITE.into(), accent.into(), rim.into()],
             ..default()
         })
-        .with_children(|root| {
-            root.spawn((
-                Text::new("Radial gradients"),
-                TextFont {
-                    font_size: FontSize::Px(32.),
-                    ..default()
-                },
-            ));
-            root.spawn((
-                Text::new(
-                    "Drag either shape on the right to move its highlight. Press R to reset.",
-                ),
-                TextColor(Color::srgb_u8(185, 200, 225)),
-            ));
-            root.spawn(Node {
-                column_gap: px(64),
-                ..default()
-            })
-            .with_children(|row| {
-                for interactive in [false, true] {
-                    row.spawn(Node {
-                        flex_direction: FlexDirection::Column,
-                        align_items: AlignItems::Center,
-                        row_gap: px(28),
-                        ..default()
-                    })
-                    .with_children(|column| {
-                        column.spawn((
-                            Text::new(if interactive {
-                                "Interactive"
-                            } else {
-                                "Centered"
-                            }),
-                            TextFont {
-                                font_size: FontSize::Px(20.),
-                                ..default()
-                            },
-                        ));
-                        for (width, height, shape, accent, rim) in [
-                            (
-                                224,
-                                224,
-                                RadialGradientShape::Circle(percent(50)),
-                                Color::srgb_u8(22, 196, 211),
-                                Color::srgb_u8(21, 48, 136),
-                            ),
-                            (
-                                352,
-                                160,
-                                RadialGradientShape::Ellipse(percent(50), percent(50)),
-                                Color::srgb_u8(255, 144, 65),
-                                Color::srgb_u8(142, 31, 86),
-                            ),
-                        ] {
-                            let mut node = column.spawn((
-                                Node {
-                                    width: px(width),
-                                    height: px(height),
-                                    border_radius: BorderRadius::MAX_ELLIPTICAL,
-                                    ..default()
-                                },
-                                BackgroundGradient::from(RadialGradient {
-                                    shape,
-                                    stops: vec![Color::WHITE.into(), accent.into(), rim.into()],
-                                    ..default()
-                                }),
-                            ));
-                            if interactive {
-                                node.insert(Interactive);
-                            }
-                        }
-                    });
-                }
-            });
-        });
+        @{interactive.then(|| bsn! { Interactive })}
+    }
 }
 
 fn follow_pointer(
