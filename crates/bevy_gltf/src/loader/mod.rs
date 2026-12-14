@@ -1987,6 +1987,11 @@ fn get_material_key_for_primitive(
     };
 
     for extension in extensions {
+        // Note: the `material` here can be wrong if
+        // `created_materials_state.materials_scale_inverted.is_none()` (i.e., material loading is
+        // disabled). `gltf` doesn't have a way to get the default material for a `gltf::Gltf` so
+        // we'll just have to live with this weirdness.
+        // https://github.com/gltf-rs/gltf/issues/482
         extension.on_material(load_context, &material, key, &gltf_material);
     }
 
