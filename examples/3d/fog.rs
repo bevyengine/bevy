@@ -59,7 +59,7 @@ fn setup_pyramid_scene(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let stone = materials.add(StandardMaterial {
-        base_color: Srgba::hex("28221B").unwrap().into(),
+        base_color: srgba!("28221B").into(),
         perceptual_roughness: 1.0,
         ..default()
     });
@@ -77,7 +77,7 @@ fn setup_pyramid_scene(
     commands.spawn((
         Mesh3d(meshes.add(Sphere::default())),
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Srgba::hex("126212CC").unwrap().into(),
+            base_color: srgba!("126212CC").into(),
             reflectance: 1.0,
             perceptual_roughness: 0.0,
             metallic: 0.5,
@@ -104,7 +104,7 @@ fn setup_pyramid_scene(
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::new(2.0, 1.0, 1.0))),
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Srgba::hex("888888").unwrap().into(),
+            base_color: srgba!("888888").into(),
             unlit: true,
             cull_mode: None,
             ..default()

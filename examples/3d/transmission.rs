@@ -39,7 +39,7 @@ use bevy::{
 // *Note:* TAA is not _required_ for specular transmission, but
 // it _greatly enhances_ the look of the resulting blur effects.
 // Sadly, it's not available under WebGL.
-#[cfg(any(feature = "webgpu", not(target_arch = "wasm32")))]
+#[cfg(any(feature = "webgpu", not(target_family = "wasm")))]
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 
 use rand::random;
@@ -311,9 +311,9 @@ fn setup(
         },
         Tonemapping::TonyMcMapface,
         Exposure { ev100: 6.0 },
-        #[cfg(any(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(any(feature = "webgpu", not(target_family = "wasm")))]
         Msaa::Off,
-        #[cfg(any(feature = "webgpu", not(target_arch = "wasm32")))]
+        #[cfg(any(feature = "webgpu", not(target_family = "wasm")))]
         TemporalAntiAliasing::default(),
         EnvironmentMapLight {
             intensity: 25.0,
@@ -471,7 +471,7 @@ fn example_control_system(
         }
     }
 
-    #[cfg(any(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(any(feature = "webgpu", not(target_family = "wasm")))]
     if input.just_pressed(KeyCode::KeyD) {
         if depth_prepass.is_none() {
             commands.entity(camera_entity).insert(DepthPrepass);
@@ -480,7 +480,7 @@ fn example_control_system(
         }
     }
 
-    #[cfg(any(feature = "webgpu", not(target_arch = "wasm32")))]
+    #[cfg(any(feature = "webgpu", not(target_family = "wasm")))]
     if input.just_pressed(KeyCode::KeyT) {
         if temporal_jitter.is_none() {
             commands
@@ -588,7 +588,7 @@ fn example_control_system(
         state.perceptual_roughness,
         state.reflectance,
         if hdr { "ON " } else { "OFF" },
-        if cfg!(any(feature = "webgpu", not(target_arch = "wasm32"))) {
+        if cfg!(any(feature = "webgpu", not(target_family = "wasm"))) {
             if depth_prepass.is_some() {
                 "ON "
             } else {
@@ -597,7 +597,7 @@ fn example_control_system(
         } else {
             "N/A (WebGL)"
         },
-        if cfg!(any(feature = "webgpu", not(target_arch = "wasm32"))) {
+        if cfg!(any(feature = "webgpu", not(target_family = "wasm"))) {
             if temporal_jitter.is_some() {
                 if depth_prepass.is_some() {
                     "ON "

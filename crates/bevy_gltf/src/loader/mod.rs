@@ -37,7 +37,7 @@ use bevy_mesh::{
 };
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::TypePath;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 use bevy_tasks::IoTaskPool;
 use bevy_transform::components::Transform;
 use bevy_world_serialization::WorldAsset;
@@ -687,7 +687,7 @@ impl GltfLoader {
         // later in the loader when looking up handles for materials. However this would mean
         // that the material's load context would no longer track those images as dependencies.
         let mut texture_handles = Vec::new();
-        if gltf.textures().len() == 1 || cfg!(target_arch = "wasm32") {
+        if gltf.textures().len() == 1 || cfg!(target_family = "wasm") {
             for texture in gltf.textures() {
                 let image = load_image(
                     texture.clone(),
@@ -708,7 +708,7 @@ impl GltfLoader {
         } else {
             // This cfg is redundant, but if we don't explicitly cfg it out, Wasm will compile it
             // and fail.
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(target_family = "wasm"))]
             {
                 let textures = IoTaskPool::get().scope(|scope| {
                     gltf.textures().for_each(|gltf_texture| {
@@ -1389,12 +1389,14 @@ fn load_material(
         .unwrap_or_default();
     let normal_map_texture: Option<Handle<Image>> =
         material.normal_texture().map(|normal_texture| {
-            // TODO: handle normal_texture.scale
             textures
                 .get(normal_texture.texture().index())
                 .cloned()
                 .unwrap_or_default()
         });
+    let normal_map_scale = material
+        .normal_texture()
+        .map_or(1.0, |normal_texture| normal_texture.scale());
 
     let metallic_roughness_channel = pbr
         .metallic_roughness_texture()
@@ -1534,6 +1536,7 @@ fn load_material(
         metallic_roughness_texture,
         normal_map_channel,
         normal_map_texture,
+        normal_map_scale,
         double_sided: material.double_sided(),
         cull_mode: if material.double_sided() {
             None

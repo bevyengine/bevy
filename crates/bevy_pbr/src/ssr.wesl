@@ -143,6 +143,14 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // Don't do anything if the surface is too rough or too smooth
     let perceptual_roughness = pbr_input.material.perceptual_roughness;
 
+    // The main pass already added the environment map's specular for these
+    // surfaces (see `use_ssr` in `pbr_functions.wesl`), so adding the
+    // fallback below would count it twice.
+    if (perceptual_roughness > ssr_settings.max_perceptual_roughness
+        || perceptual_roughness < ssr_settings.min_perceptual_roughness) {
+        return fragment;
+    }
+
     var min_fade: f32;
     if (ssr_settings.min_perceptual_roughness >= ssr_settings.min_perceptual_roughness_fully_active) {
         min_fade = step(ssr_settings.min_perceptual_roughness, perceptual_roughness);

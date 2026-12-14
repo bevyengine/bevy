@@ -67,6 +67,7 @@ impl<'w> BundleInserter<'w> {
                 &world.components,
                 &world.observers,
                 archetype_id,
+                change_tick,
             )
         };
 
@@ -549,6 +550,7 @@ impl BundleInfo {
         components: &Components,
         observers: &Observers,
         archetype_id: ArchetypeId,
+        change_tick: Tick,
     ) -> (ArchetypeId, bool) {
         if let Some(archetype_after_insert_id) = archetypes[archetype_id]
             .edges()
@@ -626,9 +628,11 @@ impl BundleInfo {
                     new_table_components.sort_unstable();
                     // SAFETY: all component ids in `new_table_components` exist
                     table_id = unsafe {
-                        storages
-                            .tables
-                            .get_id_or_insert(&new_table_components, components)
+                        storages.tables.get_id_or_insert(
+                            &new_table_components,
+                            components,
+                            change_tick,
+                        )
                     };
 
                     new_table_components

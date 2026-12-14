@@ -69,9 +69,9 @@ struct Args {
 /// This example shows what happens when there is a lot of buttons on screen.
 fn main() {
     // `from_env` panics on the web
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     let args = Args::from_args(&[], &[]).unwrap();
 
     let mut app = App::new();
@@ -90,7 +90,7 @@ fn main() {
     ))
     .insert_resource(WinitSettings::continuous())
     .add_systems(Startup, || warn!(include_str!("warning_string.txt")))
-    .add_systems(Update, (button_system, set_text_colors_changed));
+    .add_systems(Update, button_system);
 
     if !args.no_camera {
         app.add_systems(Startup, |mut commands: Commands| {
@@ -129,12 +129,6 @@ fn main() {
     }
 
     app.insert_resource(args).run();
-}
-
-fn set_text_colors_changed(mut colors: Query<&mut TextColor>) {
-    for mut text_color in colors.iter_mut() {
-        text_color.set_changed();
-    }
 }
 
 #[derive(Component)]

@@ -435,7 +435,7 @@ mod tests {
                 schedule
                     .graph()
                     .conflicting_systems()
-                    .to_string(schedule.graph(), world.components())
+                    .iter_pair_strings(schedule.graph(), world.components())
                     .map(|(system_a, system_b, _)| (system_a, system_b))
                     .collect()
             })

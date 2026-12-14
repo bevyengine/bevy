@@ -41,14 +41,14 @@ const SHIFT_SUPER: u8 = SHIFT | SUPER;
 const SHIFT_ALT: u8 = SHIFT | ALT;
 
 /// Whether shortcuts follow the macOS layout (Cmd as the command key, Option
-/// for word navigation). Compile-time everywhere except wasm32, where one
+/// for word navigation). Compile-time everywhere except Wasm, where one
 /// binary serves every host OS and the browser has to be asked at runtime.
 fn mac_host() -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     {
         cfg!(target_os = "macos")
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     {
         use bevy_platform::sync::OnceLock;
         static MAC: OnceLock<bool> = OnceLock::new();

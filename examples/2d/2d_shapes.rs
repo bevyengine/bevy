@@ -13,7 +13,7 @@
 //! `POLYGON_MODE_LINE` on the gpu.
 
 use bevy::prelude::*;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 use bevy::sprite_render::{Wireframe2dConfig, Wireframe2dPlugin};
 use bevy::{
     feathers::{controls::FeathersCheckbox, theme::UiTheme, FeathersPlugins},
@@ -49,7 +49,7 @@ fn main() {
     app.add_plugins((
         DefaultPlugins,
         FeathersPlugins,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_family = "wasm"))]
         Wireframe2dPlugin::default(),
     ))
     .init_resource::<AppStatus>()
@@ -168,7 +168,7 @@ fn setup(
 
 /// Spawns the checkboxes in the bottom left corner of the screen.
 fn spawn_buttons(commands: &mut Commands) {
-    if !cfg!(target_arch = "wasm32") {
+    if !cfg!(target_family = "wasm") {
         commands.spawn_scene(bsn! {
             @bottom_left_scene()
             Children [
@@ -189,7 +189,7 @@ fn spawn_buttons(commands: &mut Commands) {
 
 fn handle_value_change_checkbox(
     event: On<ValueChange<bool>>,
-    #[cfg(not(target_arch = "wasm32"))] mut wireframe_config: ResMut<Wireframe2dConfig>,
+    #[cfg(not(target_family = "wasm"))] mut wireframe_config: ResMut<Wireframe2dConfig>,
     mut app_status: ResMut<AppStatus>,
     checkbox_input_q: Query<&CheckboxInput, With<FeathersCheckbox>>,
 ) {
@@ -198,9 +198,9 @@ fn handle_value_change_checkbox(
             CheckboxInput::Rotation => {
                 app_status.rotation = event.value;
             }
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(target_family = "wasm")]
             CheckboxInput::Wireframe => {}
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(target_family = "wasm"))]
             CheckboxInput::Wireframe => {
                 wireframe_config.global = event.value;
             }

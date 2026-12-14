@@ -336,21 +336,24 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
         let table_id = archetype.table_id();
         let table = self.tables.get(table_id).unwrap_unchecked();
 
-        // Note: we cannot use `filter_table` here because the table might have been accessed by another system.
-        // If that happens the summary_tick might have traveled backwards, and that would hide some updates from
-        // this system.
-
-        D::set_archetype(
-            &mut self.cursor.fetch,
-            &self.query_state.fetch_state,
+        F::set_archetype(
+            &mut self.cursor.filter,
+            &self.query_state.filter_state,
             archetype_id,
             archetype,
             table_id,
             table,
         );
-        F::set_archetype(
-            &mut self.cursor.filter,
-            &self.query_state.filter_state,
+        // SAFETY: set_archetype was called prior.
+        let fetched_table =
+            unsafe { F::filter_table(&self.query_state.filter_state, &mut self.cursor.filter) };
+        if !fetched_table {
+            return accum;
+        }
+
+        D::set_archetype(
+            &mut self.cursor.fetch,
+            &self.query_state.fetch_state,
             archetype_id,
             archetype,
             table_id,
@@ -425,23 +428,24 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
             "archetype and its table must have the same length. "
         );
 
-        // Note: we cannot use `filter_table` here because the table might have been accessed by another system.
-        // If that happens the summary_tick might have traveled backwards, and that would hide some updates from
-        // this system.
-        // This can happen even if this archetype is the only one currently having entities in the table,
-        // because there might previously have been another entity in the table that was in a different archetype.
-
-        D::set_archetype(
-            &mut self.cursor.fetch,
-            &self.query_state.fetch_state,
+        F::set_archetype(
+            &mut self.cursor.filter,
+            &self.query_state.filter_state,
             archetype_id,
             archetype,
             table_id,
             table,
         );
-        F::set_archetype(
-            &mut self.cursor.filter,
-            &self.query_state.filter_state,
+        // SAFETY: set_archetype was called prior.
+        let fetched_table =
+            unsafe { F::filter_table(&self.query_state.filter_state, &mut self.cursor.filter) };
+        if !fetched_table {
+            return accum;
+        }
+
+        D::set_archetype(
+            &mut self.cursor.fetch,
+            &self.query_state.fetch_state,
             archetype_id,
             archetype,
             table_id,
@@ -3258,12 +3262,12 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
             let table_id = archetype.table_id();
             let table = tables.get(table_id).unwrap_unchecked();
 
-            // SAFETY: `archetype` and `tables` are from the world that `fetch` was created for,
-            // `fetch_state` is the state that `fetch` was initialized with.
+            // SAFETY: `archetype` and `tables` are from the world that `filter` was created for.
+            // `filter_state` is the state that `filter` was initialized with.
             unsafe {
-                D::set_archetype(
-                    &mut self.fetch,
-                    &query_state.fetch_state,
+                F::set_archetype(
+                    &mut self.filter,
+                    &query_state.filter_state,
                     archetype_id,
                     archetype,
                     table_id,
@@ -3271,12 +3275,19 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
                 );
             }
 
-            // SAFETY: `archetype` and `tables` are from the world that `filter` was created for.
-            // `filter_state` is the state that `filter` was initialized with.
+            // SAFETY: set_archetype was called prior.
+            let fetched_table =
+                unsafe { F::filter_table(&query_state.filter_state, &mut self.filter) };
+            if !fetched_table {
+                continue;
+            }
+
+            // SAFETY: `archetype` and `tables` are from the world that `fetch` was created for,
+            // `fetch_state` is the state that `fetch` was initialized with.
             unsafe {
-                F::set_archetype(
-                    &mut self.filter,
-                    &query_state.filter_state,
+                D::set_archetype(
+                    &mut self.fetch,
+                    &query_state.fetch_state,
                     archetype_id,
                     archetype,
                     table_id,

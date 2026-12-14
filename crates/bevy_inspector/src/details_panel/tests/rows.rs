@@ -1,5 +1,6 @@
 use super::*;
 use crate::details_panel::rows::descendant_with;
+use bevy_camera::visibility::Visibility;
 
 #[test]
 fn keeps_opaque_captions_stable() {
@@ -202,10 +203,47 @@ fn struct_fields_are_grouped_in_a_collapsible_block() {
         app.world().get::<Node>(body).unwrap().display,
         Display::None
     );
+    assert_eq!(
+        app.world().get::<Visibility>(body),
+        Some(&Visibility::Hidden)
+    );
     trigger_change(&mut app, toggle, true);
     assert_eq!(
         app.world().get::<Node>(body).unwrap().display,
         Display::Flex
+    );
+    assert_eq!(
+        app.world().get::<Visibility>(body),
+        Some(&Visibility::Inherited)
+    );
+}
+
+#[test]
+fn clicking_a_struct_block_header_or_toggle_collapses_and_expands_it() {
+    let mut app = test_app();
+    inspect(&mut app, Subject::default());
+
+    let block = widget_at(&app, "nested").unwrap();
+    let world = app.world();
+    let body = descendant_with::<InspectorFieldGroupBody>(world, block).unwrap();
+    let label = descendant_with::<Text>(world, block).unwrap();
+
+    click(&mut app, label);
+    assert_eq!(
+        app.world().get::<Node>(body).unwrap().display,
+        Display::None
+    );
+    click(&mut app, label);
+    assert_eq!(
+        app.world().get::<Node>(body).unwrap().display,
+        Display::Flex
+    );
+
+    let toggle = descendant_with::<InspectorFieldGroupToggle>(app.world(), block).unwrap();
+    click(&mut app, toggle);
+    assert_eq!(
+        app.world().get::<Node>(body).unwrap().display,
+        Display::None
     );
 }
 

@@ -537,7 +537,7 @@ where
 
 /// The buffer of GPU preprocessing work items for a single view.
 #[cfg_attr(
-    not(target_arch = "wasm32"),
+    not(target_family = "wasm"),
     expect(
         clippy::large_enum_variant,
         reason = "See https://github.com/bevyengine/bevy/issues/19220"

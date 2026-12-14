@@ -1,6 +1,6 @@
 use crate::{
-    layout_tree::ComputedLayout, ComputedNode, ComputedUiRenderTargetInfo, ContentSize,
-    FixedMeasure, Measure, MeasureArgs, Node, NodeMeasure,
+    layout_tree::ComputedLayout, resolve_taffy_calc, ComputedNode, ComputedUiRenderTargetInfo,
+    ContentSize, FixedMeasure, Measure, MeasureArgs, Node, NodeMeasure,
 };
 use bevy_asset::Assets;
 use bevy_color::Color;
@@ -207,7 +207,6 @@ impl Measure for TextMeasure {
         let MeasureArgs {
             available_width,
             buffer,
-            font_system,
             style,
             ..
         } = measure_args;
@@ -218,9 +217,8 @@ impl Measure for TextMeasure {
                 width: width.effective,
                 height: height.effective,
             };
-            let calc = |_, _| 0.;
-            let padding = style.padding.resolve_or_zero(context, calc);
-            let border = style.border.resolve_or_zero(context, calc);
+            let padding = style.padding.resolve_or_zero(context, resolve_taffy_calc);
+            let border = style.border.resolve_or_zero(context, resolve_taffy_calc);
             let total_x_inset = padding.left + padding.right + border.left + border.right;
             width.min = width.min.map(|min| (min - total_x_inset).max(0.));
             width.max = width.max.map(|max| (max - total_x_inset).max(0.));
@@ -249,7 +247,7 @@ impl Measure for TextMeasure {
                 if width.effective.is_some() || available_width.is_definite() {
                     if let Some(buffer) = buffer {
                         self.info
-                            .compute_size(TextBounds::new_horizontal(x), buffer, font_system)
+                            .compute_size(TextBounds::new_horizontal(x), buffer)
                     } else {
                         error!("text measure failed, buffer is missing");
                         Vec2::default()
@@ -368,7 +366,6 @@ pub fn measure_text_system(
             Err(
                 e @ (TextError::FailedToAddGlyph(_)
                 | TextError::FailedToGetGlyphImage(_)
-                | TextError::MissingAtlasLayout
                 | TextError::MissingAtlasTexture
                 | TextError::InconsistentAtlasState),
             ) => {
@@ -452,7 +449,6 @@ pub fn text_system(
                 }
                 Err(
                     e @ (TextError::FailedToAddGlyph(_)
-                    | TextError::MissingAtlasLayout
                     | TextError::MissingAtlasTexture
                     | TextError::InconsistentAtlasState),
                 ) => {
