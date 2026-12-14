@@ -28,10 +28,7 @@ commands.spawn((
 ));
 ```
 
-`BillboardExtension` has two settings:
-
-- `lock_y`: keeps the billboard upright, rotating it only around the world Y axis.
-- `depth_test`: can be turned off to draw the billboard over the geometry in front of it.
+`BillboardExtension` has a `lock_y` setting that keeps the billboard upright, rotating it only around the world Y axis.
 
 Billboards are rotated in the vertex shader, so they don't need per-frame `Transform` updates.
 In addition, billboards that share a mesh can be batched together.

@@ -38,7 +38,6 @@ mod theme;
 enum ExampleSetting {
     AutoOrbit(bool),
     LockY(bool),
-    DepthTest(bool),
     AlphaBlend(bool),
     Unlit(bool),
     ReceiveShadows(bool),
@@ -115,8 +114,7 @@ fn setup(
         Mesh3d(meshes.add(Plane3d::default().mesh().size(20.0, 20.0))),
         MeshMaterial3d(standard_materials.add(Color::srgb(0.3, 0.5, 0.3))),
     ));
-    // Wall. Stands in the middle of the billboards so that the depth
-    // test has a visible effect
+    // Wall. Stands in the middle of the billboards, so that they are partially hidden by it
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::new(12.0, 3.0, 0.2))),
         MeshMaterial3d(standard_materials.add(Color::srgb(0.6, 0.3, 0.3))),
@@ -204,15 +202,6 @@ Zoom: Mouse wheel",
             )
             --
             @radio::feathers_option_buttons(
-                "Depth Test",
-                &[
-                    (ExampleSetting::DepthTest(true), "On"),
-                    (ExampleSetting::DepthTest(false), "Off"),
-                ],
-                0,
-            )
-            --
-            @radio::feathers_option_buttons(
                 "Alpha",
                 &[
                     (ExampleSetting::AlphaBlend(false), "Mask"),
@@ -281,7 +270,6 @@ fn handle_setting_change(
     for (_, material) in materials.iter_mut() {
         match *setting {
             ExampleSetting::LockY(lock_y) => material.extension.lock_y = lock_y,
-            ExampleSetting::DepthTest(depth_test) => material.extension.depth_test = depth_test,
             ExampleSetting::AlphaBlend(true) => material.base.alpha_mode = AlphaMode::Blend,
             ExampleSetting::AlphaBlend(false) => material.base.alpha_mode = AlphaMode::Mask(0.5),
             ExampleSetting::Unlit(unlit) => material.base.unlit = unlit,
