@@ -4,6 +4,7 @@ use bevy_app::{Plugin, PostUpdate};
 use bevy_asset::{Asset, AssetEventSystems, AssetId, Assets, Handle, StrongHandle};
 use bevy_color::ColorToComponents;
 use bevy_ecs::{
+    change_detection::DetectChangesMut,
     entity::Entity,
     query::{Added, Changed, Or},
     schedule::IntoScheduleConfigs,
@@ -178,8 +179,14 @@ fn get_or_insert_material<M: Asset>(
 /// for hot reload.
 fn add_material(
     mut commands: Commands,
-    sprites: Query<
-        (Entity, &Sprite, &Anchor, Option<&SpriteMaterialCount>),
+    mut sprites: Query<
+        (
+            Entity,
+            &Sprite,
+            &Anchor,
+            Option<&SpriteMaterialCount>,
+            Option<&mut MeshMaterial2d<SpriteMeshMaterial>>,
+        ),
         Or<(
             Changed<Sprite>,
             Changed<Anchor>,
@@ -193,7 +200,7 @@ fn add_material(
 ) {
     evict_unused_materials(&mut cached_materials);
 
-    for (entity, sprite, anchor, count) in sprites {
+    for (entity, sprite, anchor, count, material) in &mut sprites {
         if count.is_some_and(|c| c.0 != 0) {
             continue;
         }
@@ -206,7 +213,11 @@ fn add_material(
             || make_sprite_mesh_material(&texture_atlas_layouts, sprite, *anchor),
         );
 
-        commands.entity(entity).insert(MeshMaterial2d(handle));
+        if let Some(mut material) = material {
+            material.set_if_neq(MeshMaterial2d(handle));
+        } else {
+            commands.entity(entity).insert(MeshMaterial2d(handle));
+        }
     }
 }
 
