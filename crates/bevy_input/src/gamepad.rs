@@ -1309,7 +1309,7 @@ impl AxisSettings {
 
     #[inline(always)]
     fn get_axis_position_from_value(&self, value: f32) -> ScaledAxisWithDeadZonePosition {
-        if value < self.deadzone_upperbound && value > self.deadzone_lowerbound {
+        if value >= self.deadzone_lowerbound && value <= self.deadzone_upperbound {
             ScaledAxisWithDeadZonePosition::Dead
         } else if value > self.livezone_upperbound {
             ScaledAxisWithDeadZonePosition::AboveHigh
@@ -1906,6 +1906,18 @@ mod tests {
             expected, actual.map(|f| f.scaled.to_f32()),
             "Testing filtering for {settings:?} with new_raw_value = {new_raw_value:?}, old_raw_value = {old_raw_value:?}",
         );
+    }
+
+    #[test]
+    fn test_axis_settings_zero_width_livezones() {
+        let settings = [
+            AxisSettings::new(0.0, 0.0, 0.05, 0.95, 0.0).unwrap(),
+            AxisSettings::new(-0.95, -0.05, 0.0, 0.0, 0.0).unwrap(),
+        ];
+        let values = settings.map(|settings| settings.filter(0.0, None).unwrap().scaled.to_f32());
+
+        assert!(values.iter().all(|value| value.is_finite()), "{values:?}");
+        assert_eq!(values, [0.0, 0.0]);
     }
 
     #[test]
