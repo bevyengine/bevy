@@ -13,7 +13,6 @@ use bevy_ecs::prelude::ReflectMessage;
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 
 use crate::{
-    conversion::ConvertedControl,
     gamepad::{GamepadAxis, GamepadButton},
     keyboard::KeyCode,
     mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButton},
