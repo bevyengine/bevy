@@ -216,7 +216,7 @@ fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) ->
     let centered = RadialPayload {
         start: center,
         aspect_ratio: if ratio.is_finite() { ratio } else { 1. },
-        focal_coefficient: 0.,
+        focal_coefficient: 1.,
         focus: Vec2::ZERO,
     };
     if offset == Vec2::ZERO
@@ -1063,7 +1063,7 @@ mod radial_gradient_tests {
         let p = radial_payload(node, Vec2::splat(60.), Vec2::ZERO, Affine2::IDENTITY);
         assert_eq!(p.start, node);
         assert_eq!(p.aspect_ratio, 1.);
-        assert_eq!(p.focal_coefficient, 0.);
+        assert_eq!(p.focal_coefficient, 1.);
         assert_eq!(p.focus, Vec2::ZERO);
         assert_eq!(size_of::<UiGradientVertex>(), 148);
         let layout = UiGradientVertex::layout();
@@ -1252,7 +1252,7 @@ mod radial_gradient_tests {
         ] {
             let p = radial_payload(c, r, d, transform);
             assert!(p.aspect_ratio.is_finite());
-            assert_eq!(p.focal_coefficient, 0.);
+            assert_eq!(p.focal_coefficient, 1.);
             assert_eq!((p.focus, p.start), (Vec2::ZERO, c));
         }
         let p = radial_payload(Vec2::ZERO, Vec2::splat(0.25), Vec2::X, transform);

@@ -115,7 +115,7 @@ fn fragment(in: GradientVertexOutput) -> @location(0) vec4<f32> {
         let d = (in.point - in.g_start) * vec2(1., aspect_ratio);
         g_distance = radial_distance(d, in.focal_offset, focal_coefficient);
         // Avoid blending a translucent stop twice when t rounds to one.
-        if focal_coefficient != 0. && g_distance >= in.end_len && !enabled(in.flags, FILL_END) {
+        if any(in.focal_offset != vec2(0.)) && g_distance >= in.end_len && !enabled(in.flags, FILL_END) {
             return vec4(0.);
         }
     } else if enabled(in.flags, CONIC) {
@@ -162,11 +162,6 @@ fn linear_distance(
 
 fn radial_distance(d: vec2<f32>, focus: vec2<f32>, a: f32) -> f32 {
     let c = dot(d, d);
-    // Zero marks a centered gradient.
-    if a == 0. {
-        return sqrt(c);
-    }
-
     // Solve |focus + d / distance| = 1 in circular gradient space.
     let b = dot(d, focus);
     let k = sqrt(b * b + a * c);
