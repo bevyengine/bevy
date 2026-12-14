@@ -221,7 +221,10 @@ impl IRect {
     /// ```
     #[inline]
     pub fn center(&self) -> IVec2 {
-        (self.min + self.max) / 2
+        IVec2::new(
+            ((i64::from(self.min.x) + i64::from(self.max.x)) / 2) as i32,
+            ((i64::from(self.min.y) + i64::from(self.max.y)) / 2) as i32,
+        )
     }
 
     /// Check if a point lies within this rectangle, inclusive of its edges.
@@ -381,6 +384,19 @@ mod tests {
         assert!(r.contains(IVec2::new(7, -10)));
         assert!(r.contains(IVec2::new(7, 0)));
         assert!(!r.contains(IVec2::new(50, -5)));
+    }
+
+    #[test]
+    fn test_center_integer_limits() {
+        assert_eq!(
+            IRect::new(i32::MAX - 3, 0, i32::MAX, 2).center(),
+            IVec2::new(i32::MAX - 2, 1)
+        );
+        assert_eq!(
+            IRect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX).center(),
+            IVec2::new(0, 0)
+        );
+        assert_eq!(IRect::new(-3, -3, 0, 0).center(), IVec2::new(-1, -1));
     }
 
     #[test]
