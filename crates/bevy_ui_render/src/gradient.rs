@@ -199,15 +199,10 @@ fn squared_clearance(radius: f64, scaled: bevy_math::DVec2) -> f64 {
     let components = scaled.abs();
     let major = components.max_element();
     let minor = components.min_element();
-    let difference = radius - major;
-    let sum = radius + major;
-    let remaining = difference * sum;
-    let minor_squared = minor * minor;
-    if remaining == minor_squared {
-        // Break rounded ties with the residuals. An epsilon would move interior foci.
-        return difference.mul_add(sum, -remaining) - minor.mul_add(minor, -minor_squared);
-    }
-    remaining - minor_squared
+    // Compensate for rounding in the smaller square, including near rim contact.
+    let square = minor * minor;
+    let error = minor.mul_add(minor, -square);
+    (radius - major).mul_add(radius + major, -square) - error
 }
 
 fn radial_payload(center: Vec2, size: Vec2, offset: Vec2, transform: Affine2) -> RadialPayload {
