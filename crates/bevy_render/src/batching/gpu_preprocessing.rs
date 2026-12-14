@@ -1404,12 +1404,7 @@ fn append_scene_unpacking_data<T: Pod>(
     alignment: usize,
     staging: Option<WriteOnly<'_, [u8]>>,
 ) -> Range<u64> {
-    let item_size = size_of::<T>();
-    // Storage binding alignment is a power of two. Account for strides that
-    // aren't powers of two, such as the 12-byte GpuBinMetadata, when padding.
-    let item_alignment = 1usize << item_size.trailing_zeros();
-    let aligned_start = (*offset / item_size).next_multiple_of(alignment.div_ceil(item_alignment));
-    let start = aligned_start * item_size;
+    let start = offset.next_multiple_of(alignment);
     let end = start + size_of_val(values);
     if let Some(mut staging) = staging {
         staging.slice(*offset..start).fill(0);
@@ -3023,7 +3018,10 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
             sizes[0] / size_of::<GpuRenderBinnedMeshInstance>(),
             &render_device,
         );
-        bin_metadata.reserve(sizes[1] / size_of::<GpuBinMetadata>(), &render_device);
+        bin_metadata.reserve(
+            sizes[1].div_ceil(size_of::<GpuBinMetadata>()),
+            &render_device,
+        );
         bin_indices.reserve(sizes[2] / size_of::<u32>(), &render_device);
         let buffers = [
             instances.buffer().unwrap(),
@@ -3287,17 +3285,18 @@ mod tests {
 
     fn append_test_data<T: Pod>(
         buffer: &mut RawBufferVec<T>,
+        offset: &mut usize,
         values: &[T],
         alignment: usize,
     ) -> Range<u64> {
-        let item_size = size_of::<T>();
-        let mut offset = buffer.len() * item_size;
-        let mut size = offset;
+        let mut size = *offset;
         let range = append_scene_unpacking_data(&mut size, values, alignment, None);
-        buffer.values_mut().resize(size / item_size, T::zeroed());
+        buffer
+            .values_mut()
+            .resize(size.div_ceil(size_of::<T>()), T::zeroed());
         let staging = WriteOnly::from_mut(bytemuck::cast_slice_mut(buffer.values_mut()));
         assert_eq!(
-            append_scene_unpacking_data(&mut offset, values, alignment, Some(staging)),
+            append_scene_unpacking_data(offset, values, alignment, Some(staging)),
             range
         );
         range
@@ -3305,7 +3304,7 @@ mod tests {
 
     #[test]
     fn bin_unpacking_ranges_preserve_batch_local_indices() {
-        for (alignment, second_metadata_start) in [(4, 24), (16, 48), (256, 768)] {
+        for (alignment, second_metadata_start) in [(4, 24), (16, 32), (256, 256)] {
             let mut buffers = ViewPhaseSceneUnpackingBuffers::default();
             // Keep holes in the bin index table. Metadata indices must stay
             // local to each batch set, including after its inputs are packed.
@@ -3322,6 +3321,7 @@ mod tests {
                     vec![0, 0],
                 ),
             ];
+            let mut offsets = [0; 3];
             let mut ranges = Vec::new();
             for (instances, metadata, indices) in &inputs {
                 let instances: Vec<GpuRenderBinnedMeshInstance> = instances
@@ -3329,13 +3329,24 @@ mod tests {
                     .map(|&(input, bin)| bytemuck::cast([input, bin]))
                     .collect();
                 ranges.push((
-                    append_test_data(&mut buffers.instances, &instances, alignment),
+                    append_test_data(
+                        &mut buffers.instances,
+                        &mut offsets[0],
+                        &instances,
+                        alignment,
+                    ),
                     append_test_data(
                         &mut buffers.bin_metadata,
+                        &mut offsets[1],
                         bytemuck::cast_slice(metadata),
                         alignment,
                     ),
-                    append_test_data(&mut buffers.bin_indices, indices, alignment),
+                    append_test_data(
+                        &mut buffers.bin_indices,
+                        &mut offsets[2],
+                        indices,
+                        alignment,
+                    ),
                 ));
             }
 
@@ -3390,7 +3401,8 @@ mod tests {
         let mut buffer = RawBufferVec::new(BufferUsages::STORAGE);
         for values in [vec![1u32; 65], vec![8], vec![], vec![42; 200]] {
             buffer.clear();
-            let range = append_test_data(&mut buffer, &values, 256);
+            let mut offset = 0;
+            let range = append_test_data(&mut buffer, &mut offset, &values, 256);
             assert_eq!(range, 0..(values.len() * size_of::<u32>()) as u64);
             assert_eq!(buffer.values(), &values);
         }
