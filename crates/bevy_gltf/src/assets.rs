@@ -177,6 +177,7 @@ impl GltfPrimitive {
         gltf_mesh: &gltf::Mesh,
         gltf_primitive: &gltf::Primitive,
         mesh: Handle<Mesh>,
+        load_materials: bool,
         extras: Option<GltfExtras>,
         material_extras: Option<GltfExtras>,
     ) -> Self {
@@ -189,7 +190,11 @@ impl GltfPrimitive {
                     mesh_name.to_string()
                 }
             },
-            material: gltf_primitive.material().index(),
+            material: if load_materials {
+                gltf_primitive.material().index()
+            } else {
+                None
+            },
             mesh,
             extras,
             material_extras,

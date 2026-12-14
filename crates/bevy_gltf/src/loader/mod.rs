@@ -954,6 +954,7 @@ impl GltfLoader {
                     &gltf_mesh,
                     &primitive,
                     mesh_handle,
+                    load_materials,
                     primitive.extras().as_deref().map(GltfExtras::from),
                     primitive
                         .material()
