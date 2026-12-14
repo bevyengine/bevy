@@ -3367,13 +3367,14 @@ fn create_bin_unpacking_bind_groups(
         else {
             continue;
         };
-        let Some(view_phase_bin_unpacking_buffers) = scene_unpacking_buffers
-            .view_phase_buffers
-            .get(&SceneUnpackingBuffersKey {
-                phase: *phase_type_id,
-                view: *view_entity,
-            })
+        let key = SceneUnpackingBuffersKey {
+            phase: *phase_type_id,
+            view: *view_entity,
+        };
+        let Some(view_phase_bin_unpacking_buffers) =
+            scene_unpacking_buffers.view_phase_buffers.get(&key)
         else {
+            bin_unpacking_bind_groups.remove(&key);
             continue;
         };
 
@@ -3382,6 +3383,7 @@ fn create_bin_unpacking_bind_groups(
             view_phase_bin_unpacking_buffers.bin_metadata.buffer(),
             view_phase_bin_unpacking_buffers.bin_indices.buffer(),
         ) else {
+            bin_unpacking_bind_groups.remove(&key);
             continue;
         };
 
@@ -3399,10 +3401,7 @@ fn create_bin_unpacking_bind_groups(
 
         // Create the actual bind groups.
         bin_unpacking_bind_groups.insert(
-            SceneUnpackingBuffersKey {
-                phase: *phase_type_id,
-                view: *view_entity,
-            },
+            key,
             ViewPhaseBinUnpackingBindGroups {
                 indexed: match maybe_indexed_work_item_buffer {
                     Some(indexed_work_item_buffer) => view_phase_bin_unpacking_buffers
@@ -3535,26 +3534,25 @@ fn create_uniform_allocation_bind_groups(
     };
 
     for (phase_type_id, phase_indirect_parameters_buffers) in indirect_parameters_buffers.iter() {
-        let Some(view_phase_bin_unpacking_buffers) = scene_unpacking_buffers
-            .view_phase_buffers
-            .get(&SceneUnpackingBuffersKey {
-                phase: *phase_type_id,
-                view: *view_entity,
-            })
+        let key = SceneUnpackingBuffersKey {
+            phase: *phase_type_id,
+            view: *view_entity,
+        };
+        let Some(view_phase_bin_unpacking_buffers) =
+            scene_unpacking_buffers.view_phase_buffers.get(&key)
         else {
+            uniform_allocation_bind_groups.remove(&key);
             continue;
         };
         let Some(bin_metadata_buffer) = view_phase_bin_unpacking_buffers.bin_metadata.buffer()
         else {
+            uniform_allocation_bind_groups.remove(&key);
             continue;
         };
 
         // Create the actual bind groups.
         uniform_allocation_bind_groups.insert(
-            SceneUnpackingBuffersKey {
-                phase: *phase_type_id,
-                view: *view_entity,
-            },
+            key,
             ViewPhaseUniformAllocationBindGroups {
                 indexed: match phase_indirect_parameters_buffers.indexed.metadata_buffer() {
                     None => vec![],
