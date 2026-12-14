@@ -45,6 +45,10 @@ fn fragment(
     let flags = pbr_bindings::material.flags;
 @if(!MESHLET_MESH_MATERIAL_PASS && !BINDLESS)
     let uv_transform = pbr_bindings::material.uv_transform;
+@if(!MESHLET_MESH_MATERIAL_PASS && BINDLESS)
+    let normal_map_scale = pbr_bindings::material_array[material_indices[slot].material].normal_map_scale;
+@if(!MESHLET_MESH_MATERIAL_PASS && !BINDLESS)
+    let normal_map_scale = pbr_bindings::material.normal_map_scale;
 
     // If we're in the crossfade section of a visibility range, conditionally
     // discard the fragment according to the visibility pattern.
@@ -131,6 +135,7 @@ fn fragment(
             double_sided,
             is_logically_front,
             Nt,
+            normal_map_scale,
         );
 
 }

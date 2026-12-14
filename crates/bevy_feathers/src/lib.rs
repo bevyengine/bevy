@@ -32,7 +32,7 @@ use bevy_ecs::{
 use bevy_input_focus::tab_navigation::TabNavigationPlugin;
 use bevy_picking::cursor::{CursorIconPlugin, DefaultCursor, EntityCursor};
 use bevy_text::{TextColor, TextFont};
-use bevy_ui::{AccessibilityUiSystems, UiSystems};
+use bevy_ui::{widget::update_image_content_size_system, AccessibilityUiSystems, UiSystems};
 use bevy_ui_render::{ImageNodeAssetChangedSystems, UiMaterialPlugin};
 
 use crate::{
@@ -83,10 +83,15 @@ impl Plugin for FeathersCorePlugin {
         embedded_asset!(app, "assets/fonts/KeySymbols.ttf");
 
         // Embedded icons
-        embedded_asset!(app, "assets/icons/chevron-down.png");
-        embedded_asset!(app, "assets/icons/chevron-right.png");
-        embedded_asset!(app, "assets/icons/grip-vertical.png");
-        embedded_asset!(app, "assets/icons/x.png");
+        embedded_asset!(app, "assets/icons/chevron-down.svg");
+        embedded_asset!(app, "assets/icons/chevron-down.svg.meta");
+        embedded_asset!(app, "assets/icons/chevron-right.svg");
+        embedded_asset!(app, "assets/icons/chevron-right.svg.meta");
+        embedded_asset!(app, "assets/icons/grip-vertical.svg");
+        embedded_asset!(app, "assets/icons/grip-vertical.svg.meta");
+        embedded_asset!(app, "assets/icons/x.svg");
+        embedded_asset!(app, "assets/icons/x.svg.meta");
+        app.init_resource::<display::SvgIconRasters>();
 
         // Embedded shader
         embedded_asset!(app, "assets/shaders/alpha_pattern.wesl");
@@ -124,6 +129,15 @@ impl Plugin for FeathersCorePlugin {
         app.insert_resource(DefaultCursor(EntityCursor::System(
             bevy_window::SystemCursorIcon::Default,
         )));
+
+        // Runs after `UiSystems::Propagate`, so the scale factor is up to date, and before the
+        // icon's image is measured.
+        app.add_systems(
+            PostUpdate,
+            display::rasterize_svg_icons
+                .in_set(UiSystems::Content)
+                .before(update_image_content_size_system),
+        );
 
         app.add_systems(
             PostUpdate,
