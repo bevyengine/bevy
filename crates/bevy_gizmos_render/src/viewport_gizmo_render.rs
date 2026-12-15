@@ -4,7 +4,7 @@
 //! that reuses a shared [`GizmoAsset`] (same axis colors as the transform gizmo)
 //! and keeps it pinned in the view's top-right corner.
 
-use bevy_app::{App, Plugin, PostUpdate, Startup, Update};
+use bevy_app::{App, Plugin, PostUpdate, Startup, TransformGizmoRenderStep, Update};
 use bevy_asset::{Assets, Handle};
 use bevy_camera::{visibility::RenderLayers, Camera, Projection};
 use bevy_ecs::{
@@ -64,7 +64,8 @@ impl Plugin for ViewportGizmoRenderPlugin {
                 )
                     .chain()
                     .after(TransformSystems::Propagate)
-                    .after(bevy_render::camera::camera_system),
+                    .after(bevy_render::camera::camera_system)
+                    .before(TransformGizmoRenderStep),
             );
     }
 }
