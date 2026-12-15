@@ -59,8 +59,7 @@ use crate::{
     InspectorSources, PanelSync,
 };
 
-/// The default maximum number of rows a diagnostic list shows. The count line says how many more
-/// there are.
+/// The default maximum number of rows the diagnostic list shows.
 pub const MAX_DIAGNOSTIC_ROWS: usize = 40;
 
 const GRAPH_BARS: usize = 24;
