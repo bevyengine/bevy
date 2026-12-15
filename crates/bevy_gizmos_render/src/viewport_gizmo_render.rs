@@ -1,247 +1,250 @@
 //! Viewport orientation gizmo (corner axis widget).
 //!
-//! Spawns a small 3D axis widget in the top-right of each camera marked with
-//! [`ViewportGizmo`], matching that camera's orientation.
+//! For each camera marked with [`ViewportGizmo`], spawns a retained [`Gizmo`]
+//! that reuses a shared [`GizmoAsset`] (same axis colors as the transform gizmo)
+//! and keeps it pinned in the view's top-right corner.
 
-use bevy_app::{App, Plugin, PostUpdate, Update};
+use bevy_app::{App, Plugin, PostUpdate, Startup, Update};
 use bevy_asset::{Assets, Handle};
-use bevy_camera::{
-    visibility::{RenderLayers, Visibility},
-    Camera, Camera3d, ClearColorConfig, RenderTarget,
-};
-use bevy_color::Color;
+use bevy_camera::{visibility::RenderLayers, Camera, Projection};
 use bevy_ecs::{
     component::Component,
     entity::Entity,
-    hierarchy::ChildOf,
     query::{With, Without},
+    resource::Resource,
     schedule::IntoScheduleConfigs,
-    system::{Commands, Query, ResMut},
+    system::{Commands, Query, Res, ResMut},
 };
-use bevy_gizmos::viewport_gizmo::ViewportGizmo;
-use bevy_image::Image;
-use bevy_math::{Quat, Vec3};
-use bevy_mesh::{Mesh, Mesh3d, MeshBuilder, Meshable};
-use bevy_pbr::{MeshMaterial3d, StandardMaterial};
-use bevy_render::render_resource::TextureFormat;
-use bevy_shape::{Cone, Cylinder};
+use bevy_gizmos::{
+    config::GizmoLineConfig,
+    retained::Gizmo,
+    transform_gizmo::{COLOR_X, COLOR_Y, COLOR_Z},
+    viewport_gizmo::ViewportGizmo,
+    GizmoAsset,
+};
+use bevy_math::{Quat, Vec2, Vec3};
 use bevy_transform::{
     components::{GlobalTransform, Transform},
+    systems::propagate_transforms_for,
     TransformSystems,
 };
-use bevy_ui::{px, widget::ViewportNode, Node, PositionType, UiTargetCamera};
 
-/// Render layer used only by viewport orientation gizmo meshes / cameras.
-const VIEWPORT_GIZMO_LAYER: usize = 16;
+/// First private layer reserved for per-camera viewport orientation gizmos.
+/// Layers 15–16 are used by the transform-gizmo overlay path.
+const VIEWPORT_GIZMO_LAYER_BASE: usize = 20;
 
-const GIZMO_UI_SIZE: f32 = 96.0;
-/// Distance of the widget camera from the origin (world axes center).
-const GIZMO_CAMERA_DISTANCE: f32 = 2.75;
+/// NDC-style offset within the view frustum (right / up as fractions of half extents).
+const AXIS_INDICATOR_NDC: Vec2 = Vec2::new(0.85, 0.80);
 
-/// Spawns a top-right orientation gizmo for each camera with [`ViewportGizmo`].
+/// Distance in front of the camera used for perspective placement.
+const AXIS_INDICATOR_DEPTH: f32 = 0.5;
+
+/// Fraction of half-frustum height used as the indicator scale.
+const AXIS_INDICATOR_SIZE_FACTOR: f32 = 0.07;
+
+/// Spawns and syncs a top-right orientation gizmo for each [`ViewportGizmo`] camera.
 pub struct ViewportGizmoRenderPlugin;
 
 impl Plugin for ViewportGizmoRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            (
-                spawn_viewport_gizmo_ui_for_new_cameras,
-                cleanup_orphaned_viewport_gizmos,
-            ),
-        )
-        .add_systems(
-            PostUpdate,
-            sync_viewport_gizmo_cameras.after(TransformSystems::Propagate),
-        );
+        app.init_resource::<ViewportGizmoLayerAllocator>()
+            .add_systems(Startup, init_viewport_gizmo_asset)
+            .add_systems(
+                Update,
+                (
+                    spawn_viewport_gizmos_for_new_cameras,
+                    cleanup_orphaned_viewport_gizmos,
+                ),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    sync_viewport_gizmos,
+                    propagate_transforms_for::<With<ViewportGizmoIndicator>>.ambiguous_with_all(),
+                )
+                    .chain()
+                    .after(TransformSystems::Propagate)
+                    .after(bevy_render::camera::camera_system),
+            );
     }
 }
 
-/// Marks that a view camera already has its viewport gizmo UI spawned.
-#[derive(Component)]
-struct ViewportGizmoUi;
+#[derive(Resource)]
+struct ViewportGizmoAsset(Handle<GizmoAsset>);
 
-/// Axis mesh root belonging to a view camera's orientation widget.
+/// Allocates a unique [`RenderLayers`] bit per viewport orientation gizmo.
+#[derive(Resource)]
+struct ViewportGizmoLayerAllocator {
+    next: usize,
+}
+
+impl Default for ViewportGizmoLayerAllocator {
+    fn default() -> Self {
+        Self {
+            next: VIEWPORT_GIZMO_LAYER_BASE,
+        }
+    }
+}
+
+impl ViewportGizmoLayerAllocator {
+    fn next_layer(&mut self) -> usize {
+        let layer = self.next;
+        self.next += 1;
+        layer
+    }
+}
+
+/// Retained axis indicator belonging to a view camera.
 #[derive(Component)]
-struct ViewportGizmoAxesRoot {
+struct ViewportGizmoIndicator {
     view_camera: Entity,
+    layer: usize,
 }
 
-/// Camera that renders the orientation widget into a [`ViewportNode`].
-///
-/// `view_camera` is the main camera whose corner this widget belongs to.
+/// Marks that a view camera already has its orientation gizmo spawned.
 #[derive(Component)]
-pub struct ViewportGizmoWidgetCamera {
-    /// The view camera this widget is attached to.
-    pub view_camera: Entity,
+struct ViewportGizmoSpawned {
+    indicator: Entity,
 }
 
-fn spawn_viewport_gizmo_ui_for_new_cameras(
+fn init_viewport_gizmo_asset(mut commands: Commands, mut assets: ResMut<Assets<GizmoAsset>>) {
+    let mut asset = GizmoAsset::default();
+    asset.line(Vec3::ZERO, Vec3::X, COLOR_X);
+    asset.line(Vec3::ZERO, Vec3::Y, COLOR_Y);
+    asset.line(Vec3::ZERO, Vec3::Z, COLOR_Z);
+    commands.insert_resource(ViewportGizmoAsset(assets.add(asset)));
+}
+
+fn spawn_viewport_gizmos_for_new_cameras(
     mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    cameras: Query<Entity, (With<ViewportGizmo>, Without<ViewportGizmoUi>)>,
+    asset: Option<Res<ViewportGizmoAsset>>,
+    mut layers: ResMut<ViewportGizmoLayerAllocator>,
+    cameras: Query<
+        (Entity, Option<&RenderLayers>),
+        (With<ViewportGizmo>, Without<ViewportGizmoSpawned>),
+    >,
 ) {
-    let layer = RenderLayers::layer(VIEWPORT_GIZMO_LAYER);
+    let Some(asset) = asset else {
+        return;
+    };
 
-    for view_camera in &cameras {
-        let image = images.add(Image::new_target_texture(
-            1,
-            1,
-            TextureFormat::Bgra8UnormSrgb,
-            None,
-        ));
+    for (view_camera, existing_layers) in &cameras {
+        let layer = layers.next_layer();
+        let gizmo_layers = RenderLayers::layer(layer);
 
-        let shaft = meshes.add(Cylinder::new(0.035, 0.55).mesh().build());
-        let tip = meshes.add(Cone::new(0.08, 0.18).mesh().build());
+        let camera_layers = match existing_layers {
+            Some(current) => current.union(&gizmo_layers),
+            // Cameras without `RenderLayers` render layer 0 by default.
+            None => RenderLayers::default().with(layer),
+        };
+        commands.entity(view_camera).insert(camera_layers);
 
-        let root = commands
+        let indicator = commands
             .spawn((
-                Transform::IDENTITY,
-                Visibility::default(),
-                layer.clone(),
-                ViewportGizmoAxesRoot { view_camera },
-            ))
-            .id();
-
-        spawn_axis(
-            &mut commands,
-            root,
-            &mut materials,
-            shaft.clone(),
-            tip.clone(),
-            layer.clone(),
-            Color::srgb(1.0, 0.2, 0.2),
-            Quat::from_rotation_z(-core::f32::consts::FRAC_PI_2),
-        );
-        spawn_axis(
-            &mut commands,
-            root,
-            &mut materials,
-            shaft.clone(),
-            tip.clone(),
-            layer.clone(),
-            Color::srgb(0.2, 1.0, 0.2),
-            Quat::IDENTITY,
-        );
-        spawn_axis(
-            &mut commands,
-            root,
-            &mut materials,
-            shaft,
-            tip,
-            layer.clone(),
-            Color::srgb(0.2, 0.45, 1.0),
-            Quat::from_rotation_x(core::f32::consts::FRAC_PI_2),
-        );
-
-        let widget_camera = commands
-            .spawn((
-                Camera3d::default(),
-                Camera {
-                    order: -1,
-                    // Transparent clear — `None` leaves previous frames and looks like a shadow blob.
-                    clear_color: ClearColorConfig::Custom(Color::NONE),
-                    ..Default::default()
+                Gizmo {
+                    handle: asset.0.clone(),
+                    line_config: GizmoLineConfig {
+                        width: 2.0,
+                        ..Default::default()
+                    },
+                    depth_bias: -0.5,
                 },
-                RenderTarget::Image(image.into()),
-                ViewportGizmoWidgetCamera { view_camera },
-                layer.clone(),
-                Transform::from_xyz(0.0, 0.0, GIZMO_CAMERA_DISTANCE),
+                Transform::default(),
+                gizmo_layers,
+                ViewportGizmoIndicator { view_camera, layer },
             ))
             .id();
 
-        commands.spawn((
-            UiTargetCamera(view_camera),
-            Node {
-                position_type: PositionType::Absolute,
-                top: px(12),
-                right: px(12),
-                width: px(GIZMO_UI_SIZE),
-                height: px(GIZMO_UI_SIZE),
-                ..Default::default()
-            },
-            ViewportNode::new(widget_camera),
-        ));
-
-        commands.entity(view_camera).insert(ViewportGizmoUi);
+        commands
+            .entity(view_camera)
+            .insert(ViewportGizmoSpawned { indicator });
     }
 }
 
 fn cleanup_orphaned_viewport_gizmos(
     mut commands: Commands,
-    view_cameras: Query<Entity, With<ViewportGizmo>>,
-    widget_cameras: Query<(Entity, &ViewportGizmoWidgetCamera)>,
-    axes_roots: Query<(Entity, &ViewportGizmoAxesRoot)>,
-    gizmo_ui: Query<(Entity, &UiTargetCamera), With<ViewportNode>>,
+    marked: Query<Entity, With<ViewportGizmo>>,
+    spawned: Query<(Entity, &ViewportGizmoSpawned)>,
+    indicators: Query<(Entity, &ViewportGizmoIndicator)>,
+    layers: Query<&RenderLayers>,
 ) {
-    for (entity, widget) in &widget_cameras {
-        if view_cameras.get(widget.view_camera).is_err() {
-            commands.entity(entity).despawn();
+    // Drop indicators whose view camera lost `ViewportGizmo` or was despawned.
+    for (entity, indicator) in &indicators {
+        if marked.get(indicator.view_camera).is_ok() {
+            continue;
         }
-    }
-    for (entity, axes) in &axes_roots {
-        if view_cameras.get(axes.view_camera).is_err() {
-            commands.entity(entity).despawn();
+
+        if let Ok(current) = layers.get(indicator.view_camera) {
+            commands
+                .entity(indicator.view_camera)
+                .insert(current.clone().without(indicator.layer));
         }
+        if let Ok(mut entity_commands) = commands.get_entity(indicator.view_camera) {
+            entity_commands.remove::<ViewportGizmoSpawned>();
+        }
+        commands.entity(entity).despawn();
     }
-    for (entity, UiTargetCamera(target)) in &gizmo_ui {
-        if view_cameras.get(*target).is_err() {
-            commands.entity(entity).despawn();
+
+    // Drop spawn markers if the indicator entity disappeared.
+    for (camera, state) in &spawned {
+        if indicators.get(state.indicator).is_err() {
+            commands.entity(camera).remove::<ViewportGizmoSpawned>();
         }
     }
 }
 
-fn sync_viewport_gizmo_cameras(
-    view_cameras: Query<&GlobalTransform, With<ViewportGizmo>>,
-    mut widget_cameras: Query<(&ViewportGizmoWidgetCamera, &mut Transform)>,
+fn sync_viewport_gizmos(
+    cameras: Query<(&GlobalTransform, &Projection, &Camera), With<ViewportGizmo>>,
+    mut indicators: Query<(&ViewportGizmoIndicator, &mut Transform)>,
 ) {
-    for (widget, mut transform) in &mut widget_cameras {
-        let Ok(view_gt) = view_cameras.get(widget.view_camera) else {
+    for (indicator, mut transform) in &mut indicators {
+        let Ok((cam_tf, projection, camera)) = cameras.get(indicator.view_camera) else {
             continue;
         };
-        let rotation = view_gt.rotation();
-        // Same orientation as the view camera, looking at the world-axes origin.
-        *transform = Transform {
-            translation: rotation * Vec3::Z * GIZMO_CAMERA_DISTANCE,
-            rotation,
-            scale: Vec3::ONE,
+        let Some(pose) = orientation_gizmo_pose(cam_tf, projection, camera) else {
+            continue;
         };
+        *transform = pose;
     }
 }
 
-fn spawn_axis(
-    commands: &mut Commands,
-    root: Entity,
-    materials: &mut Assets<StandardMaterial>,
-    shaft: Handle<Mesh>,
-    tip: Handle<Mesh>,
-    layer: RenderLayers,
-    color: Color,
-    rotation: Quat,
-) {
-    let material = materials.add(StandardMaterial {
-        base_color: color,
-        unlit: true,
-        cull_mode: None,
-        ..Default::default()
-    });
+fn orientation_gizmo_pose(
+    cam_tf: &GlobalTransform,
+    projection: &Projection,
+    camera: &Camera,
+) -> Option<Transform> {
+    // Prefer the live viewport aspect (correct for `ViewportNode` / Image targets)
+    // over the possibly stale value stored on the projection.
+    let viewport_aspect = camera
+        .logical_viewport_size()
+        .filter(|size| size.y > f32::EPSILON)
+        .map(|size| size.x / size.y);
 
-    let shaft_tf = Transform::from_rotation(rotation).with_translation(rotation * Vec3::Y * 0.275);
-    let tip_tf = Transform::from_rotation(rotation).with_translation(rotation * Vec3::Y * 0.64);
+    let (half_width, half_height) = match projection {
+        Projection::Perspective(proj) => {
+            let half_height = AXIS_INDICATOR_DEPTH * (proj.fov * 0.5).tan();
+            let aspect = viewport_aspect.unwrap_or(proj.aspect_ratio);
+            (half_height * aspect, half_height)
+        }
+        Projection::Orthographic(proj) => {
+            let half_height = proj.area.height() * 0.5;
+            let half_width = viewport_aspect
+                .map(|aspect| half_height * aspect)
+                .unwrap_or_else(|| proj.area.width() * 0.5);
+            (half_width, half_height)
+        }
+        Projection::Custom(_) => return None,
+    };
 
-    let shaft_e = commands
-        .spawn((
-            Mesh3d(shaft),
-            MeshMaterial3d(material.clone()),
-            shaft_tf,
-            layer.clone(),
-        ))
-        .id();
-    let tip_e = commands
-        .spawn((Mesh3d(tip), MeshMaterial3d(material), tip_tf, layer))
-        .id();
-    commands.entity(shaft_e).insert(ChildOf(root));
-    commands.entity(tip_e).insert(ChildOf(root));
+    let translation = cam_tf.translation()
+        + cam_tf.forward().as_vec3() * AXIS_INDICATOR_DEPTH
+        + cam_tf.right().as_vec3() * (AXIS_INDICATOR_NDC.x * half_width)
+        + cam_tf.up().as_vec3() * (AXIS_INDICATOR_NDC.y * half_height);
+    let scale = Vec3::splat(half_height * AXIS_INDICATOR_SIZE_FACTOR);
+
+    Some(Transform {
+        translation,
+        rotation: Quat::IDENTITY,
+        scale,
+    })
 }
