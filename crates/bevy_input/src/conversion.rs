@@ -4,7 +4,9 @@ use bevy_math::Rot2;
 
 use bevy_platform::collections::HashMap;
 
-use crate::unified::{AxisControl, ButtonControl, Control, DeltaControl, DualAxisControl, ThrottleControl};
+use crate::unified::{
+    AxisControl, ButtonControl, Control, DeltaControl, DualAxisControl, ThrottleControl,
+};
 
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::Reflect;
