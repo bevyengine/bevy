@@ -17,7 +17,6 @@ pub use operators::*;
 use alloc::{vec, vec::Vec};
 use bevy_derive::Deref;
 use bevy_ecs::{
-    entity::EntityHashSet,
     lifecycle::HookContext,
     prelude::*,
     relationship::{OrderedRelationshipSourceCollection, Relationship, RelationshipTarget},
@@ -559,76 +558,46 @@ where
     IntoSystem::into_system(
         move |world: &mut World,
               state: &mut SystemState<(
-            Query<(Entity, Option<&DiffSubscribers>), Changed<DiffFeed<T>>>,
+            Query<Ref<DiffFeed<T>>>,
             Option<Res<DefaultDiffFeed<T>>>,
             Query<
-                (Entity, Option<Ref<R>>),
                 (
-                    With<M>,
-                    With<DiffSlot<R>>,
-                    Or<(Changed<DiffSlot<R>>, Changed<DiffSource>, Changed<R>)>,
+                    Entity,
+                    Ref<DiffSlot<R>>,
+                    Option<Ref<DiffSource>>,
+                    Option<Ref<R>>,
                 ),
+                With<M>,
             >,
-            Query<(Entity, Option<Ref<R>>), (With<M>, With<DiffSlot<R>>)>,
-            RemovedComponents<DiffSource>,
-            RemovedComponents<R>,
         )>| {
-            let Ok((
-                changed_feeds_q,
-                default_feed_res,
-                dirty_slots_q,
-                all_slots_q,
-                mut removed_sources,
-                mut removed_rels,
-            )) = state.get_mut(world)
-            else {
+            let Ok((feeds_q, default_feed_res, all_slots_q)) = state.get_mut(world) else {
                 return;
             };
-
-            let has_changed_feeds = !changed_feeds_q.is_empty();
-            let has_removals = !removed_sources.is_empty() || !removed_rels.is_empty();
-            if !has_changed_feeds && dirty_slots_q.is_empty() && !has_removals {
-                return;
-            }
 
             let default_feed = default_feed_res.as_deref().map(DefaultDiffFeed::entity);
-
-            let default_feed_changed = default_feed.is_some_and(|e| changed_feeds_q.contains(e));
-            let anchors: Vec<(Entity, bool)> = if default_feed_changed {
-                removed_sources.clear();
-                removed_rels.clear();
-                all_slots_q
-                    .iter()
-                    .map(|(e, rel)| (e, rel.is_some_and(|r| r.is_changed())))
-                    .collect()
-            } else {
-                let mut list: Vec<(Entity, bool)> = dirty_slots_q
-                    .iter()
-                    .map(|(e, rel)| (e, rel.is_some_and(|r| r.is_changed())))
-                    .collect();
-                if has_changed_feeds || has_removals {
-                    let mut seen: EntityHashSet = list.iter().map(|&(e, _)| e).collect();
-                    for (_, subs) in &changed_feeds_q {
-                        if let Some(subs) = subs {
-                            for sub in subs.iter() {
-                                if seen.insert(sub)
-                                    && let Ok((e, rel)) = all_slots_q.get(sub)
-                                {
-                                    list.push((e, rel.is_some_and(|r| r.is_changed())));
-                                }
-                            }
-                        }
-                    }
-                    for entity in removed_sources.read().chain(removed_rels.read()) {
-                        if seen.insert(entity)
-                            && let Ok((e, rel)) = all_slots_q.get(entity)
-                        {
-                            list.push((e, rel.is_some_and(|r| r.is_changed())));
-                        }
-                    }
+            let mut anchors: Vec<(Entity, bool)> = Vec::new();
+            for (entity, slot, source, rel) in &all_slots_q {
+                let rel_changed = rel.as_ref().is_some_and(DetectChanges::is_changed);
+                let needs_work = if rel.is_none() {
+                    slot.initialized || !slot.rows.is_empty() || slot.is_changed()
+                } else {
+                    let feed_entity = source.as_deref().map(|s| s.0).or(default_feed);
+                    let feed_needs_sync = feed_entity.is_some_and(|f| {
+                        feeds_q.get(f).is_ok_and(|feed| {
+                            feed.is_changed()
+                                || !slot.initialized
+                                || slot.feed_cursor != Some((f, feed.revision))
+                        })
+                    });
+                    slot.is_changed()
+                        || rel_changed
+                        || source.as_ref().is_some_and(DetectChanges::is_changed)
+                        || feed_needs_sync
+                };
+                if needs_work {
+                    anchors.push((entity, rel_changed));
                 }
-                list
-            };
+            }
 
             if !anchors.is_empty() {
                 // Advance the world change tick past `state`'s `last_run` so any nested slots,
@@ -878,7 +847,7 @@ mod tests {
     }
 
     #[test]
-    fn reparenting_slot_moves_rows_to_new_container() {
+    fn reparenting_slot_resets_rows_into_new_container() {
         let mut app = test_app();
         let c1 = app.world_mut().spawn_empty().id();
         let c2 = app.world_mut().spawn_empty().id();
@@ -892,7 +861,6 @@ mod tests {
             vec!["slot", "1:a", "2:b"]
         );
         let before_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
-        app.world_mut().entity_mut(before_rows[0]).insert(Pinned);
 
         app.world_mut().entity_mut(slot).insert(ChildOf(c2));
         app.update();
@@ -901,10 +869,10 @@ mod tests {
             describe_children(app.world(), c2),
             vec!["f", "slot", "1:a", "2:b"]
         );
-        // Surviving rows are re-attached in place, preserving entity identity and local state
-        let after_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
-        assert_eq!(after_rows, before_rows);
-        assert!(app.world().entity(before_rows[0]).contains::<Pinned>());
+        // Reparenting performs a full reset: old rows are despawned and fresh rows populate `c2`.
+        for row in before_rows {
+            assert!(app.world().get_entity(row).is_err());
+        }
     }
 
     #[test]
@@ -1222,7 +1190,7 @@ mod tests {
         let row2 = app.world().get::<DiffSlot>(slot).unwrap().rows()[1];
 
         // Two consecutive one-shot diffs before apply_diff runs in PostUpdate:
-        // revision jumps by 2, fallback diffs against DiffData and preserves surviving row2.
+        // revision jumps by 2, triggering a full reset to the latest snapshot.
         app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(3, "c")];
         app.world_mut()
             .run_system_once(
@@ -1241,7 +1209,9 @@ mod tests {
             describe_children(app.world(), container),
             vec!["slot", "2:B", "4:d"]
         );
-        assert_eq!(app.world().get::<DiffSlot>(slot).unwrap().rows()[0], row2);
+        let after_coalesce_row = app.world().get::<DiffSlot>(slot).unwrap().rows()[0];
+        assert_ne!(after_coalesce_row, row2);
+        assert!(app.world().get_entity(row2).is_err());
 
         // Explicit reset respawns rows cleanly on the same frame without re-running run_diff
         app.world_mut().get_mut::<DiffSlot>(slot).unwrap().reset();
@@ -1250,7 +1220,10 @@ mod tests {
             describe_children(app.world(), container),
             vec!["slot", "2:B", "4:d"]
         );
-        assert_ne!(app.world().get::<DiffSlot>(slot).unwrap().rows()[0], row2);
+        assert_ne!(
+            app.world().get::<DiffSlot>(slot).unwrap().rows()[0],
+            after_coalesce_row
+        );
     }
 
     #[test]
@@ -1380,14 +1353,14 @@ mod tests {
         );
         let row2 = app.world().get::<DiffSlot>(slot).unwrap().rows()[1];
 
-        // Switch subscription to feed_b at runtime — preserves shared item #2!
+        // Switch subscription to feed_b at runtime — full resets cleanly to feed_b's items.
         app.world_mut().entity_mut(slot).insert(DiffSource(feed_b));
         app.update();
         assert_eq!(
             describe_children(app.world(), container),
             vec!["slot", "2:b2", "3:b3"]
         );
-        assert_eq!(app.world().get::<DiffSlot>(slot).unwrap().rows()[0], row2);
+        assert!(app.world().get_entity(row2).is_err());
     }
 
     #[test]
@@ -1531,7 +1504,7 @@ mod tests {
     }
 
     #[test]
-    fn external_row_despawn_respawns_only_missing_row() {
+    fn external_row_despawn_triggers_full_reset() {
         let mut app = test_app();
         let container = app.world_mut().spawn_empty().id();
         let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
@@ -1540,8 +1513,6 @@ mod tests {
             vec![Item::new(1, "a"), Item::new(2, "b"), Item::new(3, "c")];
         app.update();
         let initial_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
-        app.world_mut().entity_mut(initial_rows[0]).insert(Pinned);
-        app.world_mut().entity_mut(initial_rows[2]).insert(Pinned);
 
         // Externally despawn the middle row, then trigger a feed update
         app.world_mut().despawn(initial_rows[1]);
@@ -1550,11 +1521,10 @@ mod tests {
         app.update();
 
         let after_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
-        assert_eq!(after_rows[0], initial_rows[0]);
-        assert_ne!(after_rows[1], initial_rows[1]);
-        assert_eq!(after_rows[2], initial_rows[2]);
-        assert!(app.world().entity(after_rows[0]).contains::<Pinned>());
-        assert!(app.world().entity(after_rows[2]).contains::<Pinned>());
+        assert_eq!(after_rows.len(), 3);
+        for old_row in initial_rows {
+            assert!(app.world().get_entity(old_row).is_err());
+        }
         assert_eq!(
             describe_children(app.world(), container),
             vec!["slot", "1:a", "2:B", "3:c"]
@@ -1615,7 +1585,10 @@ mod tests {
     }
 
     #[test]
-    fn reparent_without_active_feed_moves_rows_to_new_container() {
+    fn paused_apply_diff_detects_removed_source_and_relationship() {
+        #[derive(Resource)]
+        struct ApplyEnabled(bool);
+
         let mut app = App::new();
         app.add_plugins((
             TaskPoolPlugin::default(),
@@ -1623,44 +1596,66 @@ mod tests {
             ScenePlugin,
         ))
         .init_resource::<ItemsA>()
-        .add_systems(Update, apply_diff::<SlotA, Item, _, _>(item_scene));
+        .init_resource::<ItemsB>()
+        .insert_resource(ApplyEnabled(true));
 
         let custom_feed = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
-        let sys = app.world_mut().register_system(
-            from_resource(|items: &ItemsA| items.0.clone())
-                .pipe(run_diff_feed::<Item>(custom_feed)),
+        app.add_systems(
+            Update,
+            (
+                from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
+                from_resource(|items: &ItemsB| items.0.clone())
+                    .pipe(run_diff_feed::<Item>(custom_feed)),
+                apply_diff::<SlotA, Item, _, _>(item_scene)
+                    .run_if(|enabled: Res<ApplyEnabled>| enabled.0),
+            )
+                .chain(),
         );
 
-        let c1 = app.world_mut().spawn_empty().id();
-        let c2 = app.world_mut().spawn_empty().id();
+        let container = app.world_mut().spawn_empty().id();
         let slot = app
             .world_mut()
-            .spawn((SlotA, ChildOf(c1), DiffSource(custom_feed)))
+            .spawn((SlotA, ChildOf(container), DiffSource(custom_feed)))
             .id();
 
-        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a"), Item::new(2, "b")];
-        app.world_mut().run_system(sys).unwrap();
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "default")];
+        app.world_mut().resource_mut::<ItemsB>().0 = vec![Item::new(2, "custom")];
         app.update();
-        let rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
         assert_eq!(
-            describe_children(app.world(), c1),
-            vec!["slot", "1:a", "2:b"]
+            describe_children(app.world(), container),
+            vec!["slot", "2:custom"]
         );
 
-        // Despawn the only feed (no DefaultDiffFeed exists), then reparent slot to c2
-        app.world_mut().despawn(custom_feed);
-        app.world_mut().entity_mut(slot).insert(ChildOf(c2));
-        app.update();
+        // Pause `apply_diff`, remove `DiffSource`, advance 3 frames past RemovedComponents window.
+        app.world_mut().resource_mut::<ApplyEnabled>().0 = false;
+        app.world_mut().entity_mut(slot).remove::<DiffSource>();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "2:custom"]
+        );
 
-        assert!(describe_children(app.world(), c1).is_empty());
+        // Resume `apply_diff`: slot detects fallback to `DefaultDiffFeed<Item>` without feed change.
+        app.world_mut().resource_mut::<ApplyEnabled>().0 = true;
+        app.update();
         assert_eq!(
-            describe_children(app.world(), c2),
-            vec!["slot", "1:a", "2:b"]
+            describe_children(app.world(), container),
+            vec!["slot", "1:default"]
         );
-        assert_eq!(
-            app.world().get::<DiffSlot>(slot).unwrap().rows(),
-            rows.as_slice()
-        );
+
+        // Pause `apply_diff`, remove `ChildOf`, advance 3 frames, then resume -> rows detach cleanly.
+        app.world_mut().resource_mut::<ApplyEnabled>().0 = false;
+        app.world_mut().entity_mut(slot).remove::<ChildOf>();
+        for _ in 0..3 {
+            app.update();
+        }
+        app.world_mut().resource_mut::<ApplyEnabled>().0 = true;
+        app.update();
+        assert!(describe_children(app.world(), container).is_empty());
+        assert!(!app.world().get::<DiffSlot>(slot).unwrap().is_initialized());
+        assert!(app.world().get::<DiffSlot>(slot).unwrap().rows().is_empty());
     }
 
     #[test]

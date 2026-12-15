@@ -15,25 +15,7 @@ use bevy_ecs::{
 use bevy_log::warn_once;
 use bevy_platform::collections::HashMap;
 
-use super::{
-    DiffContext, DiffData, DiffFeed, DiffHandler, DiffItem, DiffOp, DiffPlan, DiffSlot, DiffSource,
-};
-
-#[cfg(debug_assertions)]
-fn assert_unique_ids<T: DiffItem>(label: &str, items: &[T]) {
-    if items.len() <= 1 {
-        return;
-    }
-    let mut seen: HashMap<&T::Id, usize> = HashMap::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        if let Some(first) = seen.insert(item.id(), index) {
-            panic!(
-                "duplicate DiffItem::Id in `{label}` slice at indices {first} and {index}; \
-                 every item in a diff input must have a unique Id"
-            );
-        }
-    }
-}
+use super::{DiffContext, DiffFeed, DiffHandler, DiffItem, DiffOp, DiffPlan, DiffSlot, DiffSource};
 
 /// `calculate_diff` runs several passes to generate a list of operations from an old and new
 /// list of [`DiffItem`]:
@@ -43,16 +25,11 @@ fn assert_unique_ids<T: DiffItem>(label: &str, items: &[T]) {
 /// 3. Uses the longest increasing subsequence algorithm on surviving old indices to minimize `Move`
 ///    operations.
 ///
-/// `DiffItem::Id` must be unique across each input slice. Debug builds assert uniqueness across
-/// both `old` and `new`; release builds emit `warn_once!` on duplicate `old` middle-slice IDs
-/// and prevent duplicate `new` IDs from matching the same old row twice.
+/// `DiffItem::Id` must be unique across each input slice (use [`NonUnique`](super::NonUnique) /
+/// [`non_unique`](super::non_unique) for lists with duplicate keys). Duplicate `old` middle-slice
+/// IDs emit `warn_once!`, and duplicate `new` IDs are prevented from matching the same old row
+/// twice.
 pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
-    #[cfg(debug_assertions)]
-    {
-        assert_unique_ids("old", old);
-        assert_unique_ids("new", new);
-    }
-
     let mut ops = Vec::new();
 
     // Stage 1: Trim common prefix and suffix.
@@ -207,7 +184,6 @@ struct ReconcilePlan {
 enum SlotAction {
     Skip,
     Detach,
-    ReparentOnly { target: Entity },
     Reconcile(ReconcilePlan),
 }
 
@@ -229,9 +205,6 @@ pub(super) fn reconcile_anchors<R, T>(
             SlotAction::Detach => {
                 detach_slot::<R, T>(world, anchor, handler);
             }
-            SlotAction::ReparentOnly { target } => {
-                reparent_only_slot::<R>(world, anchor, target);
-            }
             SlotAction::Reconcile(plan) => {
                 reconcile_slot::<R, T>(world, anchor, plan, handler);
             }
@@ -252,29 +225,19 @@ where
     let Some(slot) = world.get::<DiffSlot<R>>(anchor) else {
         return SlotAction::Skip;
     };
-    // Read `R` and `DiffSource` per anchor, so mutations from an earlier anchor's
-    // `queue.apply(world)` are reflected here.
+    // Read `R` and `DiffSource` per anchor so mutations from an earlier anchor are reflected here.
     let target_opt = world.get::<R>(anchor).map(Relationship::get);
     let source_opt = world.get::<DiffSource>(anchor).map(|s| s.0);
 
-    let reparent_if_needed = |target: Entity| {
-        let reparented = slot.last_target.is_some_and(|prev| prev != target);
-        if (reparented || rel_changed) && !slot.rows.is_empty() {
-            SlotAction::ReparentOnly { target }
-        } else {
-            SlotAction::Skip
-        }
-    };
-
     match (target_opt, source_opt.or(default_feed)) {
         (None, _) => SlotAction::Detach,
-        (Some(target), None) => reparent_if_needed(target),
+        (Some(_), None) => SlotAction::Skip,
         (Some(target), Some(feed_entity)) => match world.get::<DiffFeed<T>>(feed_entity) {
             None => {
                 warn_once!(
                     "DiffSource entity {feed_entity} on DiffSlot {anchor} does not have a matching DiffFeed."
                 );
-                reparent_if_needed(target)
+                SlotAction::Skip
             }
             Some(feed) => {
                 let all_rows_alive = slot.rows.iter().all(|e| world.get_entity(e).is_ok());
@@ -303,34 +266,6 @@ where
                 }
             }
         },
-    }
-}
-
-fn reparent_only_slot<R>(world: &mut World, anchor: Entity, target: Entity)
-where
-    R: Relationship,
-    <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
-{
-    let mut rows = world
-        .get_mut::<DiffSlot<R>>(anchor)
-        .map(|mut s| core::mem::take(&mut s.bypass_change_detection().rows))
-        .unwrap_or_default();
-
-    rows.retain(|&e| world.get_entity(e).is_ok());
-
-    for &e in &rows {
-        if world.get::<R>(e).is_none_or(|r| r.get() != target)
-            && let Ok(mut ent) = world.get_entity_mut(e)
-        {
-            ent.insert(R::from(target));
-        }
-    }
-    splice_after_anchor::<R>(world, target, anchor, &rows);
-
-    if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-        let slot = slot_comp.bypass_change_detection();
-        slot.rows = rows;
-        slot.last_target = Some(target);
     }
 }
 
@@ -383,15 +318,29 @@ fn reconcile_slot<R, T>(
 {
     let target = plan.target;
 
-    // Stage 1: Take current rows out of the anchor and prune dead entries.
+    // Fast path: same target, rows alive, feed unchanged, only `R` was re-inserted -> resplice.
+    if plan.initialized && plan.all_rows_alive && !plan.reparented && plan.feed_unchanged {
+        if plan.rel_changed {
+            let rows = world
+                .get_mut::<DiffSlot<R>>(anchor)
+                .map(|mut s| core::mem::take(&mut s.bypass_change_detection().rows))
+                .unwrap_or_default();
+            splice_after_anchor::<R>(world, target, anchor, &rows);
+            if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
+                let slot = slot_comp.bypass_change_detection();
+                slot.rows = rows;
+                slot.last_target = Some(target);
+            }
+        }
+        return;
+    }
+
+    // Stage 1: Take current rows out of the anchor.
     // Bypass change detection so internal reconciliation never re-triggers `Changed<DiffSlot<R>>`.
     let mut rows = world
         .get_mut::<DiffSlot<R>>(anchor)
         .map(|mut s| core::mem::take(&mut s.bypass_change_detection().rows))
         .unwrap_or_default();
-    if !plan.all_rows_alive {
-        rows.retain(|&e| world.get_entity(e).is_ok());
-    }
 
     // Stage 2: Temporarily take `items` and `plan` out of `DiffFeed<T>` so we can pass
     // borrowed slices alongside `&mut World` to `handler.apply` without cloning `items`.
@@ -414,47 +363,31 @@ fn reconcile_slot<R, T>(
 
     let use_feed_ops = plan.initialized
         && plan.all_rows_alive
+        && !plan.reparented
         && !plan.feed_unchanged
         && rows.len() == plan.feed_prev_len
         && plan.feed_cursor.is_some_and(|(e, r)| {
             e == plan.feed_entity && r.checked_add(1) == Some(plan.feed_revision)
         });
 
-    let fallback_ops = if !use_feed_ops
-        && plan.initialized
-        && !(plan.all_rows_alive && plan.feed_unchanged)
-        && !rows.is_empty()
-    {
-        rows.iter()
-            .map(|e| world.get::<DiffData<T>>(e).map(|d| d.0.clone()))
-            .collect::<Option<Vec<T>>>()
-            .map(|old_items| calculate_diff(&old_items, &feed_items))
-    } else {
-        None
-    };
-
-    let ops: Option<&[DiffOp]> = if plan.initialized && plan.all_rows_alive && plan.feed_unchanged {
-        Some(&[])
-    } else if use_feed_ops {
+    let ops: Option<&[DiffOp]> = if use_feed_ops {
         match &feed_plan {
             DiffPlan::Edit(ops) => Some(ops.as_slice()),
             DiffPlan::Unchanged => Some(&[]),
         }
     } else {
-        fallback_ops.as_deref()
+        None
     };
 
     // Stage 3: Invoke the handler directly on `&mut World`.
-    if ops != Some(&[]) {
-        let mut ctx = DiffContext {
-            anchor,
-            target,
-            items: &feed_items,
-            ops,
-            rows: &mut rows,
-        };
-        handler.apply(world, &mut ctx);
-    }
+    let mut ctx = DiffContext {
+        anchor,
+        target,
+        items: &feed_items,
+        ops,
+        rows: &mut rows,
+    };
+    handler.apply(world, &mut ctx);
 
     // Restore `DiffFeed<T>` fields without triggering change detection.
     if let Some(mut feed) = world.get_mut::<DiffFeed<T>>(plan.feed_entity) {
@@ -470,17 +403,9 @@ fn reconcile_slot<R, T>(
         return;
     }
 
-    // On reparenting or re-inserting `R`, re-attach/re-splice rows after `anchor`.
-    if plan.reparented {
-        for &e in &rows {
-            if world.get::<R>(e).is_none_or(|r| r.get() != target)
-                && let Ok(mut ent) = world.get_entity_mut(e)
-            {
-                ent.insert(R::from(target));
-            }
-        }
-        splice_after_anchor::<R>(world, target, anchor, &rows);
-    } else if plan.rel_changed {
+    // If `R` was re-inserted on the same target alongside an incremental edit (e.g. update-only),
+    // ensure rows are spliced after `anchor`'s new position.
+    if plan.rel_changed && use_feed_ops {
         splice_after_anchor::<R>(world, target, anchor, &rows);
     }
 
@@ -743,5 +668,22 @@ mod tests {
             assert_eq!(reconstructed, new);
             old = new;
         }
+    }
+
+    #[test]
+    fn duplicate_ids_do_not_panic_or_double_match() {
+        let old = [TestItem(1, 10), TestItem(2, 20), TestItem(1, 30)];
+        let new = [
+            TestItem(2, 20),
+            TestItem(1, 10),
+            TestItem(1, 40),
+            TestItem(3, 50),
+        ];
+        let ops = calculate_diff(&old, &new);
+
+        // One old `1` is removed and the duplicate `1` in `new` is inserted rather than matching twice.
+        assert!(ops.contains(&DiffOp::Remove { old_index: 0 }));
+        assert!(ops.contains(&DiffOp::Insert { new_index: 2 }));
+        assert!(ops.contains(&DiffOp::Insert { new_index: 3 }));
     }
 }
