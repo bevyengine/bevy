@@ -225,10 +225,7 @@ pub struct FreeCameraState {
     /// Enables [`FreeCamera`] controls when `true`.
     pub enabled: bool,
     /// Internal flag indicating if this controller has been initialized by the [`FreeCameraPlugin`].
-    ///
-    /// Set to `true` when constructing state from an existing transform to skip the
-    /// one-time controls log and yaw/pitch sync on the first update.
-    pub initialized: bool,
+    initialized: bool,
     /// This [`FreeCamera`]'s pitch rotation.
     pub pitch: f32,
     /// This [`FreeCamera`]'s yaw rotation.
@@ -280,15 +277,6 @@ pub fn run_freecamera_controller(
     let dt = time.delta_secs();
 
     let Ok((mut transform, mut state, config)) = query.single_mut() else {
-        // Controller entity removed/disabled mid-grab — don't leave the cursor locked.
-        if *toggle_cursor_grab || *mouse_cursor_grab {
-            *toggle_cursor_grab = false;
-            *mouse_cursor_grab = false;
-            for (_, mut cursor_options) in &mut windows {
-                cursor_options.grab_mode = CursorGrabMode::None;
-                cursor_options.visible = true;
-            }
-        }
         return;
     };
 
@@ -350,11 +338,12 @@ pub fn run_freecamera_controller(
         toggle_cursor_grab.toggle();
         cursor_grab_change = true;
     }
-    // Use `pressed` (not only just_pressed) so enabling the controller mid-hold
-    // — e.g. right-click on a UI viewport — still enters look mode.
-    let mouse_held = mouse_button_input.pressed(config.mouse_key_cursor_grab);
-    if mouse_held != *mouse_cursor_grab {
-        *mouse_cursor_grab = mouse_held;
+    if mouse_button_input.just_pressed(config.mouse_key_cursor_grab) {
+        *mouse_cursor_grab = true;
+        cursor_grab_change = true;
+    }
+    if mouse_button_input.just_released(config.mouse_key_cursor_grab) {
+        *mouse_cursor_grab = false;
         cursor_grab_change = true;
     }
     let cursor_grab = *mouse_cursor_grab || *toggle_cursor_grab;
