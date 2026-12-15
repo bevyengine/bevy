@@ -8,12 +8,11 @@ use crate::{
     change_detection::{MaybeLocation, Tick},
     component::{ComponentId, Components, StorageType},
     entity::{Entity, EntityLocation},
-    event::{EntityComponentsTrigger, GlobalTrigger},
-    lifecycle::{DiscardEvent, RemoveEvent, DISCARD, REMOVE},
+    event::GlobalTrigger,
     observer::Observers,
     relationship::RelationshipHookMode,
     storage::{SparseSets, Storages, Table, TableId},
-    world::{unsafe_world_cell::UnsafeWorldCell, World},
+    world::{deferred_world::CachedIterator, unsafe_world_cell::UnsafeWorldCell, World},
 };
 
 // SAFETY:
@@ -163,51 +162,25 @@ impl<'w> BundleRemover<'w> {
         unsafe {
             // SAFETY: We only keep access to archetype/bundle data.
             let mut deferred_world = self.world.into_deferred();
-            let bundle_components_in_archetype = || {
+            let mut cached_bundle_components_in_archetype = CachedIterator::from_factory(|| {
                 self.bundle_info
                     .as_ref()
                     .iter_explicit_components()
                     .filter(|component_id| self.old_archetype.as_ref().contains(*component_id))
-            };
-            if self.old_archetype.as_ref().has_discard_observer() {
-                let components = bundle_components_in_archetype().collect::<Vec<_>>();
-                // SAFETY: the DISCARD event_key corresponds to the Discard event's type
-                deferred_world.trigger_raw(
-                    DISCARD,
-                    &mut DiscardEvent { entity },
-                    &mut EntityComponentsTrigger {
-                        components: &components,
-                        old_archetype: Some(self.old_archetype.as_ref()),
-                        new_archetype: Some(self.new_archetype.as_ref()),
-                    },
-                    caller,
-                );
-            }
+            });
             deferred_world.trigger_on_discard(
                 self.old_archetype.as_ref(),
+                Some(self.new_archetype.as_ref()),
                 entity,
-                bundle_components_in_archetype(),
+                &mut cached_bundle_components_in_archetype,
                 caller,
                 self.relationship_hook_mode,
             );
-            if self.old_archetype.as_ref().has_remove_observer() {
-                let components = bundle_components_in_archetype().collect::<Vec<_>>();
-                // SAFETY: the REMOVE event_key corresponds to the Remove event's type
-                deferred_world.trigger_raw(
-                    REMOVE,
-                    &mut RemoveEvent { entity },
-                    &mut EntityComponentsTrigger {
-                        components: &components,
-                        old_archetype: Some(self.old_archetype.as_ref()),
-                        new_archetype: Some(self.new_archetype.as_ref()),
-                    },
-                    caller,
-                );
-            }
             deferred_world.trigger_on_remove(
                 self.old_archetype.as_ref(),
+                Some(self.new_archetype.as_ref()),
                 entity,
-                bundle_components_in_archetype(),
+                &mut cached_bundle_components_in_archetype,
                 caller,
             );
         }

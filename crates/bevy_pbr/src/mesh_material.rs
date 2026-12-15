@@ -38,6 +38,7 @@ use derive_more::derive::From;
 /// }
 /// ```
 #[derive(Component, FromTemplate, Clone, Debug, Deref, DerefMut, Reflect, From)]
+#[component(summary_tick)]
 #[reflect(Component, Default, Clone, PartialEq)]
 pub struct MeshMaterial3d<M: Material>(pub Handle<M>);
 

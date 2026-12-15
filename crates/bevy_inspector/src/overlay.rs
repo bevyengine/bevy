@@ -41,6 +41,7 @@ use bevy_feathers::{
     tokens, FeathersPlugins,
 };
 use bevy_input::{keyboard::KeyCode, ButtonInput, InputSystems};
+use bevy_input_focus::tab_navigation::TabGroup;
 use bevy_log::warn;
 use bevy_picking::{cursor::EntityCursor, Pickable};
 use bevy_scene::prelude::*;
@@ -56,7 +57,7 @@ use bevy_ui_widgets::{
 use bevy_window::SystemCursorIcon;
 
 use crate::{
-    details_panel::{details_body, DetailsCollapsed},
+    details_panel::{details_body, CollapseState, DetailsCollapsed},
     entity_tree::{entity_tree_body, InspectorUi},
     resource_list::resource_list_body,
     time_controls::{time_control_keys, time_controls, TimeControlKeys},
@@ -117,7 +118,7 @@ impl Plugin for InspectorOverlayPlugin {
             );
         app.world_mut()
             .resource_mut::<DetailsCollapsed>()
-            .by_default = true;
+            .by_default = CollapseState::Collapsed;
     }
 }
 
@@ -742,6 +743,7 @@ fn overlay_scene() -> impl Scene {
         InspectorOverlay
         InspectorUi
         Name::new("Inspector")
+        TabGroup
         GlobalZIndex(OVERLAY_Z)
         Node {
             position_type: PositionType::Absolute,

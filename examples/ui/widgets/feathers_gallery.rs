@@ -25,9 +25,10 @@ use bevy::{
         popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
         radio_self_update, slider_self_update, split_pane_self_update, tablist_self_update,
         tree_view_expand_self_update, tree_view_self_update, Activate, ActivateOnPress,
-        ContextMenuRequest, ControlOrientation, DragOverlayRoot, HasContextMenu, NumericRange,
-        NumericValue, RadioGroup, RequestClose, SelectedTab, SliderPrecision, SliderStep,
-        SliderValue, Tab, TabDragMode, TabLocked, TabMoved, TreeItemExpandChange, ValueChange,
+        ContextMenuRequest, ControlOrientation, DialogResize, DragOverlayRoot, HasContextMenu,
+        NumericRange, NumericValue, RadioGroup, RequestClose, SelectedTab, SliderPrecision,
+        SliderStep, SliderValue, Tab, TabDragMode, TabLocked, TabMoved, TreeItemExpandChange,
+        ValueChange,
     },
     window::SystemCursorIcon,
 };
@@ -1679,6 +1680,7 @@ fn toggle_demo_dialog(
                     @caption("Close this dialog to unset the toggle.")
                 }
             }
+            DialogResize
             // The dialog despawns itself on close; this just clears the toggle.
             on(|_close: On<RequestClose>, mut commands: Commands, toggles: Query<Entity, With<DemoDialogToggle>>| {
                 for toggle in toggles.iter() {

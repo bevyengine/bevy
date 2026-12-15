@@ -4206,3 +4206,49 @@ fn text_wraps_at_the_width_it_was_measured_at() {
         assert_eq!(info.size.y, line.y);
     }
 }
+
+#[test]
+fn flattened_node_should_move_when_sibling_is_resized() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let sibling = world
+        .spawn(Node {
+            width: px(10.),
+            ..default()
+        })
+        .id();
+    let child = world
+        .spawn(Node {
+            width: px(10.),
+            ..default()
+        })
+        .id();
+    let ghost = world.spawn(GhostNode).add_child(child).id();
+    world
+        .spawn(Node {
+            width: px(100.),
+            ..default()
+        })
+        .add_children(&[sibling, ghost]);
+
+    app.update();
+    let x1 = app
+        .world()
+        .get::<UiGlobalTransform>(child)
+        .unwrap()
+        .translation
+        .x;
+
+    app.world_mut().get_mut::<Node>(sibling).unwrap().width = px(20.);
+    app.update();
+
+    let x2 = app
+        .world()
+        .get::<UiGlobalTransform>(child)
+        .unwrap()
+        .translation
+        .x;
+
+    assert!(x1 != x2);
+}
