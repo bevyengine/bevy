@@ -29,8 +29,8 @@ use bevy_scene::prelude::*;
 use core::{hash::Hash, marker::PhantomData};
 
 /// `DiffItem` represents a single logical row in a list. It's used to track item uniqueness
-/// and content equality across frames. Implement `DiffItem` directly on your data type to use it in a
-/// diffing pipeline. If you have non-unique items, use [`NonUniqueDiffItem`]
+/// and content equality across frames. Implement `DiffItem` directly on your data type to use it
+/// in a diffing pipeline.
 pub trait DiffItem: Clone + Send + Sync + 'static {
     /// `Id` should be a stable, unique key that is consistent across frames.
     type Id: Eq + Hash + Send + Sync + 'static;
@@ -41,21 +41,6 @@ pub trait DiffItem: Clone + Send + Sync + 'static {
     /// Unlike implementing `PartialEq` or `Eq`, you can ignore certain fields here instead of
     /// narrowing your data type. Do not compare values with tolerances, or differences under
     /// your tolerance value might accumulate and silently fail to cause an update.
-    fn content_eq(&self, other: &Self) -> bool;
-}
-
-/// `NonUniqueDiffItem` is a helper trait for list items whose keys can repeat in the same list.
-/// Use [`NonUnique::from_vec`] or the [`non_unique`] operator to convert a `Vec<T>` into
-/// `Vec<NonUnique<T, T::Key>>`, where each item's [`DiffItem::Id`] is `(key, occurrence)`.
-///
-/// Note: Users must provide a stable list order: duplicate keys are matched across frames by their
-/// 0-based occurrence index (first copy with first copy, second with second).
-pub trait NonUniqueDiffItem: Clone + Send + Sync + 'static {
-    /// A stable (possibly non-unique) key used to group items before assigning occurrence indices.
-    type Key: Eq + Hash + Clone + Send + Sync + 'static;
-    /// Returns a reference to this value's key.
-    fn key(&self) -> &Self::Key;
-    /// Return `true` if this item and `other` are similar enough to skip an update.
     fn content_eq(&self, other: &Self) -> bool;
 }
 
