@@ -352,7 +352,8 @@ pub struct SplitPanePlugin;
 
 impl Plugin for SplitPanePlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(split_pane_on_drag_start)
+        app.register_type::<ValueChange<Vec<f32>>>()
+            .add_observer(split_pane_on_drag_start)
             .add_observer(split_pane_on_drag)
             .add_observer(split_pane_on_drag_end)
             .add_observer(split_pane_on_cancel)

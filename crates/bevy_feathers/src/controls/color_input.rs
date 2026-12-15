@@ -1355,6 +1355,7 @@ pub struct ColorInputPlugin;
 
 impl Plugin for ColorInputPlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        app.register_type::<ValueChange<Color>>();
         app.init_resource::<ColorInputSettings>();
 
         #[cfg(feature = "bevy_settings")]

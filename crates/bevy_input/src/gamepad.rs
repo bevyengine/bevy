@@ -1309,7 +1309,7 @@ impl AxisSettings {
 
     #[inline(always)]
     fn get_axis_position_from_value(&self, value: f32) -> ScaledAxisWithDeadZonePosition {
-        if value < self.deadzone_upperbound && value > self.deadzone_lowerbound {
+        if value >= self.deadzone_lowerbound && value <= self.deadzone_upperbound {
             ScaledAxisWithDeadZonePosition::Dead
         } else if value > self.livezone_upperbound {
             ScaledAxisWithDeadZonePosition::AboveHigh
