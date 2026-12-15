@@ -34,20 +34,8 @@ use crate::{
     reflect(Serialize, Deserialize)
 )]
 pub struct InputMessage {
-    /// The [`Control`] variant that is produced by this message.
-    /// When evaluating each `InputMessage`, this should be the field you read from.
-    ///
-    /// By default, this value will contain the [`Control`] variant produced by the input (for example, `Control::Button(ButtonControl::PhysicalKey(KeyCode::KeyW))` for a `W` key press on a keyboard).
-    ///
-    /// If you're using input conversion, this value is the converted [`Control`] variant, not the source [`Control`].
-    /// To see which [`Control`] variant was actually pressed for a converted input, see the `source` field.
+    /// The [`Control`] variant representing the input that is being activated.
     pub control: Control,
-    /// Which control was originally pressed, moved or otherwise activated.
-    ///
-    /// This field is intended for debugging purposes only.
-    /// When evaluating each `InputMessage` for evaluating actions or gameplay, you should read the `control` field instead of this.
-    /// If an input is not using input conversion (i.e. it does not have a conversion entry inside of the [`ConvertedInputs`](crate::conversion::ConvertedInputs) resource), this field will read `None`.
-    pub source: Option<Control>,
     /// The normalized value of the message.
     ///
     /// This varies by the "shape" of the input: buttons, throttles and gamepad sticks all store different information.

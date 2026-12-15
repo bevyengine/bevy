@@ -42,9 +42,6 @@ pub mod touch;
 #[cfg(feature = "unified")]
 pub mod unified;
 
-#[cfg(feature = "conversion")]
-pub mod conversion;
-
 pub use axis::*;
 pub use button_input::*;
 
@@ -80,10 +77,6 @@ pub mod prelude {
         AxisControl, ButtonControl, Control, DeltaControl, DualAxisControl, ModifierKey,
         ThrottleControl,
     };
-
-    #[doc(hidden)]
-    #[cfg(feature = "conversion")]
-    pub use crate::conversion::{ConvertedControl, ConvertedInputs};
 }
 
 use bevy_app::prelude::*;
@@ -117,9 +110,6 @@ use gamepad::{
 
 #[cfg(feature = "unified")]
 use unified::InputMessage;
-
-#[cfg(feature = "conversion")]
-use conversion::ConvertedInputs;
 
 #[cfg(all(feature = "serialize", feature = "bevy_reflect"))]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
@@ -193,9 +183,6 @@ impl Plugin for InputPlugin {
 
         #[cfg(feature = "unified")]
         app.add_message::<InputMessage>();
-
-        #[cfg(feature = "conversion")]
-        app.init_resource::<ConvertedInputs>();
     }
 }
 

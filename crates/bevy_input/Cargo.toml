@@ -12,7 +12,6 @@ keywords = ["bevy"]
 default = ["std", "bevy_reflect", "bevy_ecs/async_executor", "smol_str"]
 
 # Functionality
-conversion = ["unified"]
 
 ## Input sources
 mouse = []
