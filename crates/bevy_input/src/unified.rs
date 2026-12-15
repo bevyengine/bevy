@@ -175,7 +175,7 @@ pub enum ModifierKey {
     Ctrl,
     /// The `Alt` key.
     Alt,
-    /// The `Option` key for MacOS, equivalent to `Alt` on other platforms.
+    /// The `Option` key for macOS, equivalent to `Alt` on other platforms.
     Option,
     /// The `Shift` key.
     Shift,
