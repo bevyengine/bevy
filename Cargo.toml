@@ -4735,7 +4735,7 @@ required-features = ["free_camera", "bevy_feathers"]
 
 [package.metadata.example.transform_viewport_gizmo]
 name = "Transform Viewport Gizmo"
-description = "Transform gizmo plus Godot-style viewport orientation gizmo"
+description = "Transform gizmo plus viewport orientation gizmo"
 category = "Gizmos"
 wasm = true
 

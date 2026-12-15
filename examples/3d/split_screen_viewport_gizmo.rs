@@ -1,6 +1,6 @@
 //! Split screen with a viewport orientation gizmo in each view.
 //!
-//! Same four-camera layout as `split_screen`, with a Godot-style orientation
+//! Same four-camera layout as `split_screen`, with an orientation
 //! widget in the top-right of every quadrant.
 
 use std::f32::consts::PI;

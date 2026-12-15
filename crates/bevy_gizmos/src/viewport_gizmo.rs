@@ -1,4 +1,4 @@
-//! Viewport orientation gizmo (Godot-style widget for a camera view).
+//! Viewport orientation gizmo (corner widget for a camera view).
 
 use bevy_ecs::{component::Component, reflect::ReflectComponent};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};

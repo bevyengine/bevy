@@ -1,6 +1,6 @@
 //! Transform gizmo + viewport orientation gizmo.
 //!
-//! Same interactive transform gizmo as `transform_gizmo`, with a Godot-style
+//! Same interactive transform gizmo as `transform_gizmo`, with an
 //! orientation widget in the top-right of the camera view.
 //! - Click an object to select it (primary mouse button)
 //! - Radio buttons switch between Translate/Rotate/Scale modes and toggle World/Local space.
