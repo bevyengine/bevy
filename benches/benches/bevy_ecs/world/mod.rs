@@ -4,6 +4,7 @@ mod despawn_recursive;
 mod entity_allocator;
 mod entity_fetch;
 mod entity_hash;
+mod query_new;
 mod spawn;
 mod world_get;
 
@@ -14,6 +15,7 @@ use despawn_recursive::*;
 use entity_allocator::*;
 use entity_fetch::*;
 use entity_hash::*;
+use query_new::*;
 use spawn::*;
 use world_get::*;
 
@@ -33,6 +35,7 @@ criterion_group!(
     world_query_get,
     world_query_iter,
     world_query_for_each,
+    world_query_new,
     world_spawn,
     world_spawn_batch,
     world_despawn,
