@@ -285,6 +285,9 @@ impl InspectorPanels {
     /// The key of the observer list panel, which
     /// [`InspectorObserversPlugin`](crate::observer_list::InspectorObserversPlugin) registers.
     pub const OBSERVERS: &'static str = "inspector.observers";
+    /// The key of the query list panel, which
+    /// [`InspectorQueryPlugin`](crate::query_list::InspectorQueryPlugin) registers.
+    pub const QUERY: &'static str = "inspector.query";
     /// The key of the group in the middle that shows the app. It is not a panel, so it cannot be
     /// registered or closed.
     pub const APP: &'static str = "inspector.app";
@@ -2332,5 +2335,35 @@ mod tests {
         let row = single::<With<InspectorObserverRow>>(&mut app);
         let shown = app.world().get::<InspectorObserverRow>(row).unwrap();
         assert_eq!(shown.observer, observer);
+    }
+
+    #[test]
+    fn the_query_tab_follows_the_observers_and_lists_what_is_typed() {
+        use crate::observer_list::InspectorObserversPlugin;
+        use crate::query_list::{
+            InspectorQueryList, InspectorQueryPlugin, InspectorQueryRow, QueryListText,
+        };
+
+        let mut app = test_app();
+        app.add_plugins((InspectorObserversPlugin, InspectorQueryPlugin));
+        let probe = app.world_mut().spawn((Name::new("Probe"), Extra)).id();
+        press(&mut app);
+        let (tabs, _) = group_tabs(&mut app, ENTITIES);
+        let observers = InspectorPanels::OBSERVERS;
+        assert_eq!(
+            tabs,
+            [ENTITIES, RESOURCES, observers, InspectorPanels::QUERY]
+        );
+        assert_eq!(title(&mut app, InspectorPanels::QUERY), "Query");
+
+        activate(&mut app, InspectorPanels::QUERY);
+        let list = single::<With<InspectorQueryList>>(&mut app);
+        app.world_mut().get_mut::<QueryListText>(list).unwrap().0 = "Extra".into();
+        app.update();
+        let row = single::<With<InspectorQueryRow>>(&mut app);
+        assert_eq!(
+            app.world().get::<InspectorQueryRow>(row).unwrap().entity,
+            probe
+        );
     }
 }
