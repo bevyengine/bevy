@@ -2806,7 +2806,6 @@ mod viewport_node {
     ) {
         commands.spawn((
             Camera3d::default(),
-            AmbientLight::default(),
             DespawnOnExit(super::Scene::ViewportNode),
         ));
 
@@ -2821,14 +2820,16 @@ mod viewport_node {
                     ..default()
                 },
                 RenderTarget::Image(image_handle.into()),
-                AmbientLight::default(),
                 DespawnOnExit(super::Scene::ViewportNode),
             ))
             .id();
 
         commands.spawn((
             Mesh3d(meshes.add(Cuboid::new(5.0, 5.0, 5.0))),
-            MeshMaterial3d(materials.add(Color::WHITE)),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                unlit: true,
+                ..default()
+            })),
             Transform {
                 translation: Vec3::new(0.0, 0.0, -10.0),
                 rotation: Quat::from_euler(EulerRot::XYZ, 0.4, 0.7, 0.1),
