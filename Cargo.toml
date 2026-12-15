@@ -4731,7 +4731,7 @@ wasm = true
 name = "pane_viewport_transform_gizmos"
 path = "examples/gizmos/pane_viewport_transform_gizmos.rs"
 doc-scrape-examples = true
-required-features = ["free_camera", "bevy_feathers"]
+required-features = ["bevy_feathers"]
 
 [package.metadata.example.pane_viewport_transform_gizmos]
 name = "Pane Viewport Transform Gizmos"

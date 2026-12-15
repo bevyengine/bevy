@@ -19,9 +19,12 @@ use bevy::{
         AXIS_TIP_LENGTH, COLOR_VIEW, COLOR_X, COLOR_Y, COLOR_Z, INACTIVE_ALPHA, ROTATE_RING_RADIUS,
         SCALE_CUBE_SIZE, VIEW_CIRCLE_MAJOR, VIEW_RING_MAJOR,
     },
-    picking::pointer::PointerLocation,
+    picking::{
+        hover::HoverMap,
+        pointer::{PointerId, PointerLocation},
+    },
     prelude::*,
-    ui::{widget::ViewportNode, ComputedNode, UiGlobalTransform},
+    ui::{widget::ViewportNode, ComputedNode, UiGlobalTransform, UiScale},
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 
@@ -45,6 +48,7 @@ pub fn install_pane_line_transform_gizmo(app: &mut App) {
         .add_systems(
             Update,
             (
+                sync_transform_gizmo_camera_to_hovered_viewport,
                 pane_transform_gizmo_hover,
                 pane_transform_gizmo_drag,
                 draw_pane_transform_line_gizmos,
@@ -65,8 +69,9 @@ pub fn configure_pane_transform_line_gizmos(
     config.depth_bias = -1.0;
     config.line.width = 3.0;
     config.render_layers = RenderLayers::layer(PANE_TRANSFORM_GIZMO_LAYER);
-    // Confining the cursor fights `ViewportNode` pointer remapping during drag.
-    settings.confine_cursor = false;
+    // Jackdaw: confine to the window during drag; cursor is remapped from the
+    // window even when it leaves the pane.
+    settings.confine_cursor = true;
 }
 
 /// Default scene layer plus the pane transform line-gizmo layer.
@@ -80,22 +85,82 @@ fn hide_mesh_transform_gizmo_overlay(mut roots: Query<&mut Visibility, With<Tran
     }
 }
 
-/// Cursor in the pane camera's logical viewport space.
+/// Move [`TransformGizmoCamera`] to the hovered `ViewportNode` camera.
 ///
-/// Prefer Bevy's remapped [`PointerLocation`] on the [`ViewportNode`] (same path
-/// as mesh picking). Fall back to Jackdaw-style window→viewport remap while a
-/// drag is active and the pointer has left the pane.
-fn viewport_cursor_for_camera(
+/// Matches Jackdaw: gizmo input follows the viewport under the cursor, without
+/// requiring an RMB "activate viewport" click first.
+pub fn sync_transform_gizmo_camera_to_hovered_viewport(
+    mut commands: Commands,
+    hover_map: Res<HoverMap>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    state: Res<TransformGizmoState>,
+    viewports: Query<&ViewportNode>,
+    gizmo_cameras: Query<Entity, With<TransformGizmoCamera>>,
+) {
+    // Keep the camera stable while dragging handles or flying (RMB).
+    if state.active || mouse.pressed(MouseButton::Right) {
+        return;
+    }
+
+    let hovered_camera = hover_map
+        .iter()
+        .filter(|(pointer_id, _)| matches!(pointer_id, PointerId::Mouse))
+        .flat_map(|(_, hits)| hits.keys())
+        .find_map(|entity| {
+            viewports
+                .get(*entity)
+                .ok()
+                .and_then(|node| node.camera)
+        });
+
+    let Some(camera) = hovered_camera else {
+        return;
+    };
+
+    if gizmo_cameras.iter().any(|existing| existing == camera) {
+        return;
+    }
+
+    for existing in &gizmo_cameras {
+        commands.entity(existing).remove::<TransformGizmoCamera>();
+    }
+    commands.entity(camera).insert(TransformGizmoCamera);
+}
+
+/// UI-logical cursor (Jackdaw `UiCursorPos`): window logical / [`UiScale`].
+fn ui_cursor_pos(window: &Window, ui_scale: f32) -> Option<Vec2> {
+    Some(window.cursor_position()? / ui_scale)
+}
+
+/// Jackdaw `ViewportRemap`: window UI-logical → camera viewport.
+/// Outside the pane is fine — used for captured-viewport drag.
+fn window_to_viewport_cursor(
+    ui_cursor: Vec2,
+    camera: &Camera,
+    computed: &ComputedNode,
+    ui_tf: &UiGlobalTransform,
+) -> Option<Vec2> {
+    let scale = computed.inverse_scale_factor();
+    let vp_size = computed.size() * scale;
+    if vp_size.x <= f32::EPSILON || vp_size.y <= f32::EPSILON {
+        return None;
+    }
+    let top_left = ui_tf.translation * scale - vp_size * 0.5;
+    let target = camera.logical_viewport_size().unwrap_or(vp_size);
+    Some((ui_cursor - top_left) * (target / vp_size))
+}
+
+/// Hover: prefer [`PointerLocation`] on the pane; else Jackdaw window remap.
+fn hover_viewport_cursor(
     camera_entity: Entity,
     camera: &Camera,
-    window_cursor: Vec2,
+    ui_cursor: Vec2,
     viewports: &Query<(
         &ViewportNode,
         &PointerLocation,
         &ComputedNode,
         &UiGlobalTransform,
     )>,
-    allow_outside: bool,
 ) -> Option<Vec2> {
     for (node, pointer, computed, ui_tf) in viewports {
         if node.camera != Some(camera_entity) {
@@ -104,19 +169,7 @@ fn viewport_cursor_for_camera(
         if let Some(location) = &pointer.location {
             return Some(location.position);
         }
-        if !allow_outside {
-            return None;
-        }
-        // Jackdaw ViewportRemap: ComputedNode is physical; window cursor is logical.
-        let scale = computed.inverse_scale_factor();
-        let vp_size = computed.size() * scale;
-        if vp_size.x <= f32::EPSILON || vp_size.y <= f32::EPSILON {
-            return None;
-        }
-        let top_left = ui_tf.translation * scale - vp_size * 0.5;
-        let local = window_cursor - top_left;
-        let target = camera.logical_viewport_size().unwrap_or(vp_size);
-        return Some(local / vp_size * target);
+        return window_to_viewport_cursor(ui_cursor, camera, computed, ui_tf);
     }
     None
 }
@@ -125,6 +178,7 @@ fn pane_transform_gizmo_hover(
     focus: Option<Single<&GlobalTransform, With<TransformGizmoFocus>>>,
     marked_cameras: Query<(Entity, &Camera, &GlobalTransform), With<TransformGizmoCamera>>,
     window: Single<&Window, With<PrimaryWindow>>,
+    ui_scale: Res<UiScale>,
     settings: Res<TransformGizmoSettings>,
     mut state: ResMut<TransformGizmoState>,
     viewports: Query<(
@@ -146,11 +200,11 @@ fn pane_transform_gizmo_hover(
     let Ok((camera_entity, camera, cam_tf)) = marked_cameras.single() else {
         return;
     };
-    let Some(window_cursor) = window.cursor_position() else {
+    let Some(ui_cursor) = ui_cursor_pos(&window, ui_scale.0) else {
         return;
     };
     let Some(cursor_pos) =
-        viewport_cursor_for_camera(camera_entity, camera, window_cursor, &viewports, false)
+        hover_viewport_cursor(camera_entity, camera, ui_cursor, &viewports)
     else {
         return;
     };
@@ -251,32 +305,58 @@ fn pane_transform_gizmo_drag(
     marked_cameras: Query<(Entity, &Camera, &GlobalTransform), With<TransformGizmoCamera>>,
     primary_window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    ui_scale: Res<UiScale>,
     settings: Res<TransformGizmoSettings>,
     mut state: ResMut<TransformGizmoState>,
     mut saved_grab_mode: Local<CursorGrabMode>,
-    viewports: Query<(
-        &ViewportNode,
-        &PointerLocation,
-        &ComputedNode,
-        &UiGlobalTransform,
-    )>,
+    // Viewport UI node captured at drag start (Jackdaw).
+    mut drag_viewport: Local<Option<Entity>>,
+    viewports: Query<(Entity, &ViewportNode, &ComputedNode, &UiGlobalTransform)>,
 ) {
     let Ok((camera_entity, camera, cam_tf)) = marked_cameras.single() else {
         return;
     };
     let (window, mut cursor_opts) = primary_window.into_inner();
-    let Some(window_cursor) = window.cursor_position() else {
+
+    if state.active && !mouse.pressed(MouseButton::Left) {
+        state.active = false;
+        state.axis = None;
+        state.entity = None;
+        *drag_viewport = None;
+        if settings.confine_cursor {
+            cursor_opts.grab_mode = *saved_grab_mode;
+        }
+        return;
+    }
+
+    let Some(ui_cursor) = ui_cursor_pos(&window, ui_scale.0) else {
         return;
     };
-    // During a drag, keep remapping even if the cursor leaves the pane.
-    let Some(cursor_pos) = viewport_cursor_for_camera(
-        camera_entity,
-        camera,
-        window_cursor,
-        &viewports,
-        state.active,
-    ) else {
-        return;
+
+    // Drag always remaps from the window cursor against the captured pane —
+    // never PointerLocation (Jackdaw).
+    let cursor_pos = if state.active {
+        let Some(viewport_entity) = *drag_viewport else {
+            return;
+        };
+        let Ok((_, _, computed, ui_tf)) = viewports.get(viewport_entity) else {
+            return;
+        };
+        let Some(pos) = window_to_viewport_cursor(ui_cursor, camera, computed, ui_tf) else {
+            return;
+        };
+        pos
+    } else {
+        let Some((_, _, computed, ui_tf)) = viewports
+            .iter()
+            .find(|(_, node, _, _)| node.camera == Some(camera_entity))
+        else {
+            return;
+        };
+        let Some(pos) = window_to_viewport_cursor(ui_cursor, camera, computed, ui_tf) else {
+            return;
+        };
+        pos
     };
 
     if mouse.just_pressed(MouseButton::Left) && !state.active {
@@ -324,12 +404,20 @@ fn pane_transform_gizmo_drag(
                 }
             };
 
+            let Some((viewport_entity, _, _, _)) = viewports
+                .iter()
+                .find(|(_, node, _, _)| node.camera == Some(camera_entity))
+            else {
+                return;
+            };
+
             state.active = true;
             state.axis = Some(axis);
             state.start_transform = *transform;
             state.entity = Some(entity);
             state.drag_start_world = drag_start_world;
             state.gizmo_origin = gizmo_pos;
+            *drag_viewport = Some(viewport_entity);
 
             if settings.confine_cursor {
                 *saved_grab_mode = cursor_opts.grab_mode;
@@ -494,16 +582,6 @@ fn pane_transform_gizmo_drag(
                     None => new_scale,
                 };
             }
-        }
-        return;
-    }
-
-    if state.active && !mouse.pressed(MouseButton::Left) {
-        state.active = false;
-        state.axis = None;
-        state.entity = None;
-        if settings.confine_cursor {
-            cursor_opts.grab_mode = *saved_grab_mode;
         }
     }
 }
