@@ -324,12 +324,7 @@ fn setup(
         ))
         .id();
 
-    build_viewport_layout(
-        &mut commands,
-        &mut images,
-        grid_root,
-        ViewportLayout::One,
-    );
+    build_viewport_layout(&mut commands, &mut images, grid_root, ViewportLayout::One);
 }
 
 fn clear_viewport_grid(
@@ -636,8 +631,9 @@ fn viewport_flythrough(
         let delta = time.delta_secs() * speed;
         let forward = *transform.forward();
         let right = *transform.right();
-        transform.translation +=
-            axis.normalize().x * delta * right + axis.y * delta * Vec3::Y + axis.z * delta * forward;
+        transform.translation += axis.normalize().x * delta * right
+            + axis.y * delta * Vec3::Y
+            + axis.z * delta * forward;
     }
 }
 
