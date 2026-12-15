@@ -2561,23 +2561,50 @@ pub struct GridTemplateAreas {
 impl GridTemplateAreas {
     /// Constructs a [`GridTemplateAreas`] directly from a list of [`GridTemplateArea`]s,
     /// inferring `row_count` and `column_count` from the maximum extents of the areas.
-    pub fn from_areas(areas: impl Into<Vec<GridTemplateArea>>) -> Self {
+    ///
+    /// Returns an error if any area has an empty name, invalid 1-indexed bounds
+    /// (`start == 0` or `end <= start`), or a duplicate name.
+    pub fn from_areas(
+        areas: impl Into<Vec<GridTemplateArea>>,
+    ) -> Result<Self, GridTemplateAreasError> {
         let areas = areas.into();
+        for (i, area) in areas.iter().enumerate() {
+            if area.name.is_empty() {
+                return Err(GridTemplateAreasError::InvalidAreaName {
+                    name: String::new(),
+                });
+            }
+            if area.row_start == 0
+                || area.row_end <= area.row_start
+                || area.column_start == 0
+                || area.column_end <= area.column_start
+            {
+                return Err(GridTemplateAreasError::InvalidAreaBounds {
+                    name: area.name.as_ref().to_owned(),
+                });
+            }
+            if areas[..i].iter().any(|prev| prev.name == area.name) {
+                return Err(GridTemplateAreasError::DuplicateAreaName {
+                    name: area.name.as_ref().to_owned(),
+                });
+            }
+        }
+
         let row_count = areas
             .iter()
-            .map(|area| area.row_end.saturating_sub(1))
+            .map(|area| area.row_end - 1)
             .max()
             .unwrap_or(0);
         let column_count = areas
             .iter()
-            .map(|area| area.column_end.saturating_sub(1))
+            .map(|area| area.column_end - 1)
             .max()
             .unwrap_or(0);
-        Self {
+        Ok(Self {
             areas,
             row_count,
             column_count,
-        }
+        })
     }
 
     /// Parses CSS-style `grid-template-areas` row strings into a [`GridTemplateAreas`].
@@ -2585,7 +2612,7 @@ impl GridTemplateAreas {
     /// Cells consisting solely of `.` characters (such as `.` or `...`) represent unnamed cells.
     /// Every row must have the same number of columns, and every named area must form a single
     /// contiguous rectangle.
-    /// <https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/grid-template-areas)>
+    /// <https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/grid-template-areas>
     ///
     /// # Example
     /// ```
@@ -2744,6 +2771,24 @@ pub enum GridTemplateAreasError {
     /// The template had malformed quote syntax.
     #[error("Invalid quoted row syntax in grid template areas")]
     InvalidSyntax,
+    /// An area had an empty name.
+    #[error("Grid template area name '{name}' is invalid")]
+    InvalidAreaName {
+        /// The invalid area name.
+        name: String,
+    },
+    /// An area had invalid 1-indexed line bounds (`start == 0` or `end <= start`).
+    #[error("Grid template area '{name}' has invalid 1-indexed bounds (expected 1 <= start < end)")]
+    InvalidAreaBounds {
+        /// The name of the area with invalid bounds.
+        name: String,
+    },
+    /// Two areas in the template shared the same name.
+    #[error("Duplicate grid template area name '{name}'")]
+    DuplicateAreaName {
+        /// The duplicated area name.
+        name: String,
+    },
     /// The template exceeded the maximum supported dimensions (`u16::MAX - 1`).
     #[error("Grid template areas dimensions exceed maximum supported track count")]
     TemplateTooLarge,
@@ -4384,9 +4429,63 @@ mod tests {
         let from_areas = GridTemplateAreas::from_areas(vec![
             GridTemplateArea::new("a", 1..2, 1..4),
             GridTemplateArea::new("b", 2..4, 1..2),
-        ]);
+        ])
+        .unwrap();
         assert_eq!(from_areas.row_count, 3);
         assert_eq!(from_areas.column_count, 3);
+    }
+
+    #[test]
+    fn grid_template_areas_from_areas_validation() {
+        use crate::{GridTemplateArea, GridTemplateAreas, GridTemplateAreasError};
+
+        // Empty list is allowed
+        assert_eq!(
+            GridTemplateAreas::from_areas(Vec::new()),
+            Ok(GridTemplateAreas::default())
+        );
+        // Empty name
+        assert_eq!(
+            GridTemplateAreas::from_areas(vec![GridTemplateArea::new("", 1..2, 1..2)]),
+            Err(GridTemplateAreasError::InvalidAreaName {
+                name: String::new()
+            })
+        );
+        // Invalid bounds: zero start, empty range, inverted range
+        assert_eq!(
+            GridTemplateAreas::from_areas(vec![GridTemplateArea::new("a", 0..2, 1..2)]),
+            Err(GridTemplateAreasError::InvalidAreaBounds {
+                name: "a".to_owned()
+            })
+        );
+        assert_eq!(
+            GridTemplateAreas::from_areas(vec![GridTemplateArea::new("a", 1..2, 2..2)]),
+            Err(GridTemplateAreasError::InvalidAreaBounds {
+                name: "a".to_owned()
+            })
+        );
+        assert_eq!(
+            GridTemplateAreas::from_areas(vec![GridTemplateArea {
+                name: "a".into(),
+                row_start: 3,
+                row_end: 2,
+                column_start: 1,
+                column_end: 2,
+            }]),
+            Err(GridTemplateAreasError::InvalidAreaBounds {
+                name: "a".to_owned()
+            })
+        );
+        // Duplicate area name
+        assert_eq!(
+            GridTemplateAreas::from_areas(vec![
+                GridTemplateArea::new("a", 1..2, 1..2),
+                GridTemplateArea::new("a", 2..3, 1..2),
+            ]),
+            Err(GridTemplateAreasError::DuplicateAreaName {
+                name: "a".to_owned()
+            })
+        );
     }
 
     #[test]
