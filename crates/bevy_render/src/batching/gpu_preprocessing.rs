@@ -1426,6 +1426,22 @@ fn scene_unpacking_inputs(
     )
 }
 
+fn reserve_scene_unpacking_buffer<T: Pod>(
+    buffer: &mut RawBufferVec<T>,
+    size: usize,
+    render_device: &RenderDevice,
+) {
+    let item_size = size_of::<T>();
+    let mut capacity = size.div_ceil(item_size);
+    if capacity > buffer.capacity() {
+        let max_buffer_size =
+            usize::try_from(render_device.limits().max_buffer_size).unwrap_or(usize::MAX);
+        let max_capacity = max_buffer_size / item_size;
+        capacity += (capacity / 10).min(max_capacity.saturating_sub(capacity));
+    }
+    buffer.reserve(capacity, render_device);
+}
+
 /// A key used to look up the bin unpacking buffers for a specific phase of a
 /// specific view.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -3002,15 +3018,9 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
             bin_indices,
             ..
         } = view_phase_bin_unpacking_buffers;
-        instances.reserve(
-            sizes[0] / size_of::<GpuRenderBinnedMeshInstance>(),
-            &render_device,
-        );
-        bin_metadata.reserve(
-            sizes[1].div_ceil(size_of::<GpuBinMetadata>()),
-            &render_device,
-        );
-        bin_indices.reserve(sizes[2] / size_of::<u32>(), &render_device);
+        reserve_scene_unpacking_buffer(instances, sizes[0], &render_device);
+        reserve_scene_unpacking_buffer(bin_metadata, sizes[1], &render_device);
+        reserve_scene_unpacking_buffer(bin_indices, sizes[2], &render_device);
         let buffers = [
             instances.buffer().unwrap(),
             bin_metadata.buffer().unwrap(),
