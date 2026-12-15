@@ -267,7 +267,7 @@ pub fn observer_list_body() -> impl Scene {
     }
 }
 
-fn status_text() -> impl Scene {
+pub(crate) fn status_text() -> impl Scene {
     bsn! {
         Text(String::new())
         TextFont {
@@ -553,7 +553,7 @@ fn write_rows(world: &mut World, list: Entity, planned: &[Row]) {
     }
 }
 
-fn show_text<C: Component>(world: &mut World, list: Entity, text: Option<&str>) {
+pub(crate) fn show_text<C: Component>(world: &mut World, list: Entity, text: Option<&str>) {
     let Some(body) = world.get::<ChildOf>(list).map(ChildOf::parent) else {
         return;
     };
@@ -578,7 +578,11 @@ fn show_text<C: Component>(world: &mut World, list: Entity, text: Option<&str>) 
     }
 }
 
-fn find_with<C: Component>(world: &World, root: Entity, skip: Option<Entity>) -> Option<Entity> {
+pub(crate) fn find_with<C: Component>(
+    world: &World,
+    root: Entity,
+    skip: Option<Entity>,
+) -> Option<Entity> {
     let mut stack = alloc::vec![root];
     while let Some(entity) = stack.pop() {
         if Some(entity) == skip {
