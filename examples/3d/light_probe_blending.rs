@@ -164,6 +164,7 @@ fn main() {
             }),
             FeathersPlugins,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_plugins(FreeCameraPlugin)
         .insert_resource(UiTheme(basic_example_theme(Color::WHITE)))
         .init_resource::<AppStatus>()

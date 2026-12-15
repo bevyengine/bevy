@@ -10,6 +10,7 @@ use std::f32::consts::PI;
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, FreeCameraPlugin))
+        .init_resource::<GlobalAmbientLight>()
         .init_gizmo_group::<MyRoundGizmos>()
         .add_systems(Startup, setup)
         .add_systems(

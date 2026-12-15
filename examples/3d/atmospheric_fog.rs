@@ -15,6 +15,7 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(
             Startup,
             (setup_camera_fog, setup_terrain_scene, setup_instructions),

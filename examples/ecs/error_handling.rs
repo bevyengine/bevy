@@ -22,6 +22,7 @@ fn main() {
     app.set_error_handler(warn);
 
     app.add_plugins(DefaultPlugins);
+    app.init_resource::<GlobalAmbientLight>();
 
     #[cfg(feature = "mesh_picking")]
     app.add_plugins(MeshPickingPlugin);

@@ -30,6 +30,7 @@ fn main() {
             }),
             ..default()
         }))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, test_setup::setup)
         .add_systems(
             Update,

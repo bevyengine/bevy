@@ -35,6 +35,7 @@ fn main() {
     )));
 
     app.add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(
             Update,

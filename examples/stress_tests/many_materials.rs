@@ -37,6 +37,7 @@ fn main() {
             FrameTimeDiagnosticsPlugin::default(),
             LogDiagnosticsPlugin::default(),
         ))
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(WinitSettings::continuous())
         .insert_resource(args)
         .add_systems(Startup, setup)

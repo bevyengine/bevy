@@ -97,6 +97,7 @@ fn main() {
                 // WinitPlugin will panic in environments without a display server.
                 .disable::<WinitPlugin>(),
         )
+        .init_resource::<GlobalAmbientLight>()
         .add_plugins(ImageCopyPlugin)
         // headless frame capture
         .add_plugins(CaptureFramePlugin)

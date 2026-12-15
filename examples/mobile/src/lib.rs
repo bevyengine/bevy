@@ -45,6 +45,7 @@ pub fn main() {
                 ..default()
             }),
     )
+    .init_resource::<GlobalAmbientLight>()
     // Make the winit loop wait more aggressively when no user input is received
     // This can help reduce cpu usage on mobile devices
     .insert_resource(WinitSettings::mobile())

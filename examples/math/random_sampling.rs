@@ -12,6 +12,7 @@ use rand::{distr::Distribution, SeedableRng};
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, (handle_mouse, handle_keypress))
         .run();

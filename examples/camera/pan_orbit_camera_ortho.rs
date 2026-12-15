@@ -18,6 +18,7 @@ fn main() {
             DefaultPanOrbitCameraPlugins,
             CustomInputPlugin,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, (setup, setup_ui))
         .run();
 }

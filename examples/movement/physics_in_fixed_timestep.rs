@@ -100,6 +100,7 @@ use bevy::{color::palettes::tailwind, input::mouse::AccumulatedMouseMotion, prel
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .init_resource::<DidFixedTimestepRunThisFrame>()
         .add_systems(Startup, (spawn_text, spawn_player, spawn_environment))
         // At the beginning of each frame, clear the flag that indicates whether the fixed timestep has run this frame.

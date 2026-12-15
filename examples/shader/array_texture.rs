@@ -24,6 +24,7 @@ fn main() {
             DefaultPlugins,
             MaterialPlugin::<ArrayTextureMaterial>::default(),
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, update_mesh_tags)
         .run();

@@ -20,6 +20,7 @@ fn main() {
             mode: AssetMode::Processed,
             ..default()
         }))
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(DirectionalLightShadowMap { size: 4096 })
         .add_systems(Startup, spawn_scene)
         .add_systems(Update, rotate)

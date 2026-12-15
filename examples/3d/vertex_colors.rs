@@ -5,6 +5,7 @@ use bevy::{mesh::VertexAttributeValues, prelude::*};
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .run();
 }
