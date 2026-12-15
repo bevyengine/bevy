@@ -3220,6 +3220,136 @@ mod tests {
         assert!(cascade_data_for_view(&cascades, &frusta, view_entity).is_some());
     }
 
+    fn create_dummy_device() -> (RenderDevice, RenderQueue) {
+        use bevy_platform::future::block_on;
+        use wgpu::{
+            BackendOptions, Backends, DeviceDescriptor, Instance, InstanceDescriptor,
+            InstanceFlags, NoopBackendOptions, RequestAdapterOptions,
+        };
+
+        let instance = Instance::new(InstanceDescriptor {
+            backends: Backends::NOOP,
+            flags: InstanceFlags::default(),
+            memory_budget_thresholds: Default::default(),
+            display: None,
+            backend_options: BackendOptions {
+                noop: NoopBackendOptions {
+                    enable: true,
+                    // The default noop limits are unlimited, which reports a
+                    // zero uniform offset alignment that encase rejects.
+                    limits: Some(wgpu::Limits::default()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        });
+
+        let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
+            .expect("the noop backend should always produce an adapter");
+        let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor {
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .expect("the noop backend should always produce a device");
+
+        (RenderDevice::from(device), RenderQueue::new(queue))
+    }
+
+    #[test]
+    fn directional_shadow_view_without_cascade_data_is_skipped() {
+        let (render_device, render_queue) = create_dummy_device();
+
+        let mut world = World::new();
+        world.insert_resource(TextureCache::default());
+        world.insert_resource(render_device);
+        world.insert_resource(render_queue);
+        world.insert_resource(GlobalClusterableObjectMeta::new(BufferBindingType::Uniform));
+        world.insert_resource(LightMeta::default());
+        world.insert_resource(GlobalAmbientLight::default());
+        world.insert_resource(PointLightShadowMap::default());
+        world.insert_resource(DirectionalLightShadowMap::default());
+        world.insert_resource(ViewBinnedRenderPhases::<Shadow>::default());
+        world.insert_resource(GpuPreprocessingSupport {
+            max_supported_mode: GpuPreprocessingMode::None,
+        });
+        world.insert_resource(LightKeyCache::default());
+        world.insert_resource(SpecializedShadowMaterialPipelineCache::default());
+
+        let main_world_view = Entity::from_raw_u32(0).unwrap();
+        let main_world_light = Entity::from_raw_u32(1).unwrap();
+
+        let view_entity = world
+            .spawn((
+                Camera3d::default(),
+                MainEntity::from(main_world_view),
+                ExtractedView {
+                    retained_view_entity: RetainedViewEntity::new(
+                        MainEntity::from(main_world_view),
+                        None,
+                        0,
+                    ),
+                    clip_from_view: Mat4::IDENTITY,
+                    world_from_view: GlobalTransform::IDENTITY,
+                    clip_from_world: None,
+                    target_format: TextureFormat::Rgba8UnormSrgb,
+                    viewport: UVec4::new(0, 0, 1280, 720),
+                    color_grading: bevy_render::view::ColorGrading::default(),
+                    invert_culling: false,
+                },
+                ExtractedClusterConfig {
+                    near: 0.1,
+                    far: 1000.0,
+                    dimensions: bevy_math::UVec3::new(1, 1, 1),
+                },
+            ))
+            .id();
+
+        world.insert_resource(SortedCameras(vec![bevy_render::camera::SortedCamera {
+            entity: view_entity,
+            order: 0,
+            target: None,
+            output_mode: bevy_camera::CameraOutputMode::default(),
+        }]));
+
+        let light_entity = world
+            .spawn((
+                MainEntity::from(main_world_light),
+                ExtractedDirectionalLight {
+                    color: LinearRgba::WHITE,
+                    illuminance: 1.0,
+                    transform: GlobalTransform::IDENTITY,
+                    shadow_maps_enabled: true,
+                    contact_shadows_enabled: false,
+                    volumetric: false,
+                    affects_lightmapped_mesh_diffuse: false,
+                    shadow_depth_bias: 0.0,
+                    shadow_normal_bias: 0.0,
+                    cascade_shadow_config: CascadeShadowConfig {
+                        bounds: vec![10.0],
+                        overlap_proportion: 0.2,
+                        minimum_distance: 0.0,
+                    },
+                    // The view was activated after cascades were built this frame.
+                    cascades: EntityHashMap::default(),
+                    frusta: EntityHashMap::default(),
+                    soft_shadow_size: None,
+                    occlusion_culling: false,
+                    sun_disk_angular_size: 0.0,
+                    sun_disk_intensity: 0.0,
+                },
+                RenderLayers::default(),
+            ))
+            .id();
+
+        world.run_system_once(prepare_lights).unwrap();
+
+        let light_view_entities = world.get::<DirectionalLightViewEntities>(light_entity);
+        assert!(
+            light_view_entities.is_none_or(|entities| entities.is_empty()),
+            "no shadow views should be created without cascade data"
+        );
+    }
+
     #[test]
     fn hiding_spot_light_despawns_shadow_views() {
         hiding_light_despawns_shadow_views(SpotLight::default());
