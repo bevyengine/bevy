@@ -61,7 +61,6 @@ wgpu-types = ["dep:wgpu-types"]
 ## supported platforms.
 std = [
   "erased-serde/std",
-  "downcast-rs/std",
   "serde/std",
   "glam?/std",
   "smol_str?/std",
@@ -90,8 +89,7 @@ auto_register_static = [
   "bevy_reflect_derive/auto_register_static",
 ]
 
-## Enables use of browser APIs.
-## Note this is currently only applicable on `wasm32` architectures.
+## Enables use of browser APIs when built for Wasm.
 web = ["bevy_platform/web", "uuid?/js"]
 
 [dependencies]
@@ -114,7 +112,6 @@ erased-serde = { version = "0.4", default-features = false, features = [
   "alloc",
 ] }
 disqualified = { version = "1.0", default-features = false }
-downcast-rs = { version = "2", default-features = false }
 thiserror = { version = "2", default-features = false }
 derive_more = { version = "2", default-features = false, features = ["from"] }
 serde = { version = "1", default-features = false, features = ["alloc"] }

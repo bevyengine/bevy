@@ -37,7 +37,7 @@ import package::{
     render::mesh_view_bindings as view_bindings,
     atmosphere::functions::directional_light_transmittance,
 };
-import bevy_render::maths::{PI, orthonormalize, quat_rotate};
+import bevy_render::maths::{PI, orthonormalize, pow5, quat_rotate};
 
 const LAYER_BASE: u32 = 0;
 const LAYER_CLEARCOAT: u32 = 1;
@@ -304,7 +304,7 @@ fn V_Kelemen(LdotH: f32) -> f32 {
 /// F_Schlick(v,h,f_0,f_90) = f_0 + (f_90 − f_0) (1 − v⋅h)^5
 fn F_Schlick_vec(f0: vec3<f32>, f90: f32, VdotH: f32) -> vec3<f32> {
     // not using mix to keep the vec3 and float versions identical
-    return f0 + (f90 - f0) * pow(1.0 - VdotH, 5.0);
+    return f0 + (f90 - f0) * pow5(1.0 - VdotH);
 }
 
 /// Fresnel function
@@ -312,7 +312,7 @@ fn F_Schlick_vec(f0: vec3<f32>, f90: f32, VdotH: f32) -> vec3<f32> {
 /// F_Schlick(v,h,f_0,f_90) = f_0 + (f_90 − f_0) (1 − v⋅h)^5
 fn F_Schlick(f0: f32, f90: f32, VdotH: f32) -> f32 {
     // not using mix to keep the vec3 and float versions identical
-    return f0 + (f90 - f0) * pow(1.0 - VdotH, 5.0);
+    return f0 + (f90 - f0) * pow5(1.0 - VdotH);
 }
 
 fn fresnel(f0: vec3<f32>, LdotH: f32) -> vec3<f32> {
@@ -1046,6 +1046,9 @@ fn rect_light(
     let distance_square = dot(light_to_frag, light_to_frag);
     let inverse_range_squared = 1.0 / max((*light).range * (*light).range, 0.0001);
     let range_falloff = getRangeFalloff(distance_square, inverse_range_squared);
+    if range_falloff <= 0.0 {
+        return vec3<f32>(0.0);
+    }
 
     let light_normal = cross((*light).up, (*light).right);
     let hw = (*light).right * (*light).width  * 0.5;
@@ -1063,7 +1066,7 @@ fn rect_light(
 
     let LUT_SCALE = 63.0 / 64.0;
     let LUT_BIAS  =  0.5 / 64.0;
-    let uv = vec2<f32>(perceptual_roughness, sqrt(1.0 - NdotV)) * LUT_SCALE + LUT_BIAS;
+    let uv = vec2<f32>(perceptual_roughness, sqrt(saturate(1.0 - NdotV))) * LUT_SCALE + LUT_BIAS;
     let t1 = textureSampleLevel(view_bindings::area_light_luts, view_bindings::linear_sampler, uv, 0, 0.0);
     let t2 = textureSampleLevel(view_bindings::area_light_luts, view_bindings::linear_sampler, uv, 1, 0.0);
 
@@ -1094,7 +1097,7 @@ fn rect_light(
     let clearcoat_NdotV = (*input).layers[LAYER_CLEARCOAT].NdotV;
 
     // Sample LUTs for clearcoat layer
-    let cc_uv = vec2<f32>(clearcoat_perceptual_roughness, sqrt(1.0 - clearcoat_NdotV)) * LUT_SCALE + LUT_BIAS;
+    let cc_uv = vec2<f32>(clearcoat_perceptual_roughness, sqrt(saturate(1.0 - clearcoat_NdotV))) * LUT_SCALE + LUT_BIAS;
     let tc1 = textureSampleLevel(view_bindings::area_light_luts, view_bindings::linear_sampler, cc_uv, 0, 0.0);
     let tc2 = textureSampleLevel(view_bindings::area_light_luts, view_bindings::linear_sampler, cc_uv, 1, 0.0);
     let Minv_cc = mat3x3<f32>(
@@ -1102,7 +1105,10 @@ fn rect_light(
         vec3<f32>(0.0,   1.0, 0.0),
         vec3<f32>(tc1.z, 0.0, tc1.w),
     );
-    let spec_cc = ltc_integrate_quad(clearcoat_N, V, P, Minv_cc, corners);
+    var spec_cc = 0.0;
+    if clearcoat_strength > 0.0 {
+        spec_cc = ltc_integrate_quad(clearcoat_N, V, P, Minv_cc, corners);
+    }
 
     // Clearcoat has F0=0.04
     let spec_weight_cc = 0.04 * tc2.x + (1.0 - 0.04) * tc2.y;

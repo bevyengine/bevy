@@ -8,7 +8,7 @@ repository = "https://github.com/bevyengine/bevy"
 license = "MIT OR Apache-2.0"
 keywords = ["ecs", "game", "bevy"]
 categories = ["game-engines", "data-structures"]
-rust-version = "1.95.0"
+rust-version = "1.100.0"
 
 [features]
 default = ["std", "bevy_reflect", "async_executor", "backtrace"]
@@ -20,7 +20,12 @@ default = ["std", "bevy_reflect", "async_executor", "backtrace"]
 multi_threaded = ["bevy_tasks/multi_threaded"]
 
 ## Adds serialization support through `serde`.
-serialize = ["dep:serde", "bevy_platform/serialize", "indexmap/serde"]
+serialize = [
+  "dep:serde",
+  "bevy_platform/serialize",
+  "bevy_reflect?/annotations",
+  "indexmap/serde",
+]
 
 ## Adds runtime reflection support using `bevy_reflect`.
 bevy_reflect = ["dep:bevy_reflect"]
@@ -76,6 +81,7 @@ std = [
   "arrayvec/std",
   "log/std",
   "bevy_platform/std",
+  "dep:crossbeam-utils",
 ]
 
 ## `critical-section` provides the building blocks for synchronization primitives
@@ -129,6 +135,8 @@ slotmap = { version = "1.0.7", default-features = false }
 rand = { version = "0.10", default-features = false, optional = true }
 
 concurrent-queue = { version = "2.5.0", default-features = false }
+crossbeam-utils = { version = "0.8", default-features = false, optional = true }
+
 [target.'cfg(not(all(target_has_atomic = "8", target_has_atomic = "16", target_has_atomic = "32", target_has_atomic = "64", target_has_atomic = "ptr")))'.dependencies]
 concurrent-queue = { version = "2.5.0", default-features = false, features = [
   "portable-atomic",

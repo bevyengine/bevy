@@ -172,6 +172,7 @@ pub(crate) fn assign_objects_to_clusters(
             &GlobalTransform,
             &ViewVisibility,
             Has<EnvironmentMapLight>,
+            Option<&RenderLayers>,
         ),
         With<LightProbe>,
     >,
@@ -255,7 +256,7 @@ pub(crate) fn assign_objects_to_clusters(
         // wouldn't be supported anyhow.
         if global_cluster_settings.supports_storage_buffers {
             clusterable_objects.extend(light_probes_query.iter().filter_map(
-                |(entity, transform, view_visibility, is_reflection_probe)| {
+                |(entity, transform, view_visibility, is_reflection_probe, maybe_layers)| {
                     if view_visibility.get() {
                         Some(ClusterableObjectAssignmentData {
                             entity,
@@ -266,7 +267,7 @@ pub(crate) fn assign_objects_to_clusters(
                             } else {
                                 ClusterableObjectType::IrradianceVolume
                             },
-                            render_layers: RenderLayers::default(),
+                            render_layers: maybe_layers.unwrap_or_default().clone(),
                         })
                     } else {
                         None
