@@ -1,17 +1,25 @@
 //! Tooltips that show when the mouse pointer rests on an entity or input focus moves to it.
+//!
+//! [`Tooltip`] decides when a tooltip shows and hides. [`TooltipPopup`] places the popup next to
+//! the entity and links it to the entity's [`AccessibilityNode`] as its description.
 
 use core::{cmp::Reverse, time::Duration};
 
-use bevy_app::{App, Plugin, PreUpdate};
+use accesskit::{NodeId, Role};
+use bevy_a11y::AccessibilityNode;
+use bevy_app::{App, Plugin, PostUpdate, PreUpdate};
 use bevy_camera::{Camera, NormalizedRenderTarget, RenderTarget};
 use bevy_ecs::{
     component::Component,
-    entity::{ContainsEntity, Entity, EntityHashMap},
+    entity::{ContainsEntity, Entities, Entity, EntityHashMap},
     event::EntityEvent,
-    hierarchy::ChildOf,
+    hierarchy::{ChildOf, Children},
+    lifecycle::{Discard, Remove},
     message::MessageReader,
-    query::{Has, With},
+    observer::On,
+    query::{Added, Changed, Has, Or, With},
     reflect::{ReflectComponent, ReflectEvent, ReflectResource},
+    relationship::RelationshipTarget,
     resource::Resource,
     schedule::{common_conditions::any_with_component, IntoScheduleConfigs, SystemCondition},
     system::{Commands, Local, Query, Res, ResMut, SystemParam},
@@ -28,17 +36,20 @@ use bevy_picking::{
     pointer::{
         Location, PointerAction, PointerId, PointerInput, PointerLocation, PointerPressState,
     },
-    PickingSystems,
+    Pickable, PickingSystems,
 };
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_time::{Real, Time};
 use bevy_ui::{
-    ComputedNode, ComputedUiTargetCamera, DefaultUiCamera, InteractionDisabled, UiScale,
+    ComputedNode, ComputedUiTargetCamera, DefaultUiCamera, GlobalZIndex, InteractionDisabled,
+    OverrideClip, UiScale,
 };
 use bevy_window::{PrimaryWindow, Window};
 
 use crate::{
-    popover::{PopoverAnchor, PopoverSide},
+    popover::{
+        position_popover, Popover, PopoverAlign, PopoverAnchor, PopoverPlacement, PopoverSide,
+    },
     ImeSystems,
 };
 
@@ -48,8 +59,8 @@ use crate::{
 /// This component decides when the tooltip shows and hides, but does not draw anything.
 /// [`TooltipPlugin`] triggers [`ShowTooltip`] on the entity when the tooltip should appear and
 /// [`HideTooltip`] when it should go away. A widget library, or your own observers of those
-/// events, spawn and despawn the popup. [`TooltipDelays`] sets how long the player waits before a
-/// tooltip shows.
+/// events, spawn and despawn the popup, and [`TooltipPopup`] places it next to the entity.
+/// [`TooltipDelays`] sets how long the player waits before a tooltip shows.
 ///
 /// ```
 /// use bevy_ecs::system::Commands;
@@ -554,7 +565,201 @@ fn tooltip_shown(state: Res<TooltipState>) -> bool {
     state.shown.is_some()
 }
 
-/// Plugin that shows and hides [`Tooltip`]s.
+/// The [`GlobalZIndex`] of tooltip popups. It is above dialogs, menus and drag proxies, which
+/// use 200 and below.
+pub const TOOLTIP_Z_INDEX: i32 = 300;
+
+const TOOLTIP_WINDOW_MARGIN: f32 = 4.0;
+
+/// A popup placed next to its [`PopoverAnchor`], drawn above other popups and outside clipping
+/// containers, that describes the anchor's [`AccessibilityNode`]. Content without its own
+/// [`Pickable`] ignores the pointer.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Component, Default, Clone, Debug, PartialEq)]
+#[require(
+    Popover,
+    PopoverAnchor,
+    Pickable::IGNORE,
+    GlobalZIndex(TOOLTIP_Z_INDEX),
+    OverrideClip,
+    AccessibilityNode(accesskit::Node::new(Role::Tooltip))
+)]
+pub struct TooltipPopup {
+    /// The side of the anchor where the tooltip is shown when there is room for it.
+    pub side: PopoverSide,
+    /// The distance between the anchor and the tooltip, in logical pixels.
+    pub gap: f32,
+}
+
+impl Default for TooltipPopup {
+    fn default() -> Self {
+        Self {
+            side: PopoverSide::Top,
+            gap: 4.0,
+        }
+    }
+}
+
+impl TooltipPopup {
+    /// The [`Popover`] placements for this tooltip. The tooltip is centered on the preferred side
+    /// when it fits, then aligned with either end of the anchor, then the same on the opposite side.
+    pub fn popover(&self) -> Popover {
+        let mut positions = Vec::with_capacity(6);
+        for side in [self.side, self.side.mirror()] {
+            for align in [PopoverAlign::Center, PopoverAlign::Start, PopoverAlign::End] {
+                positions.push(PopoverPlacement {
+                    side,
+                    align,
+                    gap: self.gap,
+                });
+            }
+        }
+        Popover {
+            positions,
+            window_margin: TOOLTIP_WINDOW_MARGIN,
+        }
+    }
+}
+
+/// Relates a [`TooltipPopup`] to the entity it describes, which is the entity its
+/// [`PopoverAnchor`] points to. [`TooltipPlugin`] keeps it in step with the anchor.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+#[reflect(Component, Clone, Debug, PartialEq)]
+#[relationship(relationship_target = TooltipPopups)]
+pub struct TooltipPopupOf(Entity);
+
+impl TooltipPopupOf {
+    /// The entity this tooltip describes.
+    pub fn anchor(&self) -> Entity {
+        self.0
+    }
+}
+
+/// The [`TooltipPopup`]s that describe this entity. Each one is listed in the `described_by` of
+/// the entity's [`AccessibilityNode`].
+#[derive(Component, Default, Debug, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq)]
+#[relationship_target(relationship = TooltipPopupOf)]
+pub struct TooltipPopups(Vec<Entity>);
+
+fn sync_tooltip_popover(
+    mut q_tooltips: Query<(&TooltipPopup, &mut Popover), Changed<TooltipPopup>>,
+) {
+    for (tooltip, mut popover) in q_tooltips.iter_mut() {
+        let updated = tooltip.popover();
+        if *popover != updated {
+            *popover = updated;
+        }
+    }
+}
+
+fn make_tooltip_content_unpickable(
+    q_new_tooltips: Query<Entity, Added<TooltipPopup>>,
+    q_moved: Query<Entity, Changed<ChildOf>>,
+    q_tooltips: Query<(), With<TooltipPopup>>,
+    q_parent: Query<&ChildOf>,
+    q_children: Query<&Children>,
+    q_pickable: Query<(), With<Pickable>>,
+    mut commands: Commands,
+) {
+    let mut ignore = |entity: Entity| {
+        if !q_pickable.contains(entity) {
+            commands.entity(entity).try_insert(Pickable::IGNORE);
+        }
+    };
+    for tooltip in q_new_tooltips.iter() {
+        q_children.iter_descendants(tooltip).for_each(&mut ignore);
+    }
+    for entity in q_moved.iter() {
+        if q_tooltips.contains(entity)
+            || !q_parent
+                .iter_ancestors(entity)
+                .any(|ancestor| q_tooltips.contains(ancestor))
+        {
+            continue;
+        }
+        ignore(entity);
+        q_children.iter_descendants(entity).for_each(&mut ignore);
+    }
+}
+
+fn relate_tooltips_to_anchors(
+    q_tooltips: Query<
+        (
+            Entity,
+            &PopoverAnchor,
+            Option<&ChildOf>,
+            Option<&TooltipPopupOf>,
+        ),
+        With<TooltipPopup>,
+    >,
+    entities: &Entities,
+    mut commands: Commands,
+) {
+    for (tooltip, anchor, parent, popup_of) in q_tooltips.iter() {
+        let target = match *anchor {
+            PopoverAnchor::Parent => parent.map(ChildOf::parent),
+            PopoverAnchor::Entity(anchor) => Some(anchor),
+            PopoverAnchor::Point(_) => None,
+        }
+        .filter(|target| *target != tooltip && entities.contains_spawned(*target));
+        if target == popup_of.map(TooltipPopupOf::anchor) {
+            continue;
+        }
+        match target {
+            Some(target) => commands.entity(tooltip).try_insert(TooltipPopupOf(target)),
+            None => commands.entity(tooltip).try_remove::<TooltipPopupOf>(),
+        };
+    }
+}
+
+fn describe_tooltip_anchors(
+    mut q_anchors: Query<
+        (&TooltipPopups, &mut AccessibilityNode),
+        Or<(Changed<TooltipPopups>, Changed<AccessibilityNode>)>,
+    >,
+) {
+    for (popups, mut node) in q_anchors.iter_mut() {
+        for tooltip in popups.iter() {
+            let id = NodeId(tooltip.to_bits());
+            if !node.described_by().contains(&id) {
+                node.push_described_by(id);
+            }
+        }
+    }
+}
+
+fn remove_tooltip_description(
+    discard: On<Discard<TooltipPopupOf>>,
+    q_popup_of: Query<&TooltipPopupOf>,
+    mut q_nodes: Query<&mut AccessibilityNode>,
+) {
+    let tooltip = discard.entity;
+    let Ok(popup_of) = q_popup_of.get(tooltip) else {
+        return;
+    };
+    let id = NodeId(tooltip.to_bits());
+    if let Ok(mut node) = q_nodes.get_mut(popup_of.anchor())
+        && node.described_by().contains(&id)
+    {
+        let remaining: Vec<NodeId> = node
+            .described_by()
+            .iter()
+            .copied()
+            .filter(|other| *other != id)
+            .collect();
+        node.set_described_by(remaining);
+    }
+}
+
+fn unrelate_removed_tooltip(remove: On<Remove<TooltipPopup>>, mut commands: Commands) {
+    commands
+        .entity(remove.entity)
+        .try_remove::<TooltipPopupOf>();
+}
+
+/// Plugin that shows and hides [`Tooltip`]s, and places [`TooltipPopup`]s next to the entities
+/// they describe.
 pub struct TooltipPlugin;
 
 impl Plugin for TooltipPlugin {
@@ -568,16 +773,26 @@ impl Plugin for TooltipPlugin {
                     .after(PickingSystems::Hover)
                     .after(InputFocusSystems::Dispatch)
                     .ambiguous_with(ImeSystems::ToggleWindowIMEInput),
-            );
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    sync_tooltip_popover.before(position_popover),
+                    make_tooltip_content_unpickable,
+                    (relate_tooltips_to_anchors, describe_tooltip_anchors).chain(),
+                ),
+            )
+            .add_observer(remove_tooltip_description)
+            .add_observer(unrelate_removed_tooltip);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_app::{HierarchyPropagatePlugin, PostUpdate, PropagateSet};
+    use bevy_app::{HierarchyPropagatePlugin, PropagateSet};
     use bevy_camera::{ComputedCameraValues, RenderTargetInfo, Viewport};
-    use bevy_ecs::{entity::EntityHashMap, observer::On};
+    use bevy_ecs::{change_detection::DetectChanges, world::Ref};
     use bevy_input::keyboard::Key;
     use bevy_input_focus::FocusCause;
     use bevy_math::UVec2;
@@ -1478,5 +1693,269 @@ mod tests {
                 Some(second_camera)
             )
         );
+    }
+
+    fn popup_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(TooltipPlugin);
+        app
+    }
+
+    fn described_by(app: &App, entity: Entity) -> Vec<NodeId> {
+        app.world()
+            .get::<AccessibilityNode>(entity)
+            .unwrap()
+            .described_by()
+            .to_vec()
+    }
+
+    fn popups(app: &App, entity: Entity) -> Vec<Entity> {
+        app.world()
+            .get::<TooltipPopups>(entity)
+            .map(|popups| popups.iter().collect())
+            .unwrap_or_default()
+    }
+
+    fn button(app: &mut App) -> Entity {
+        app.world_mut()
+            .spawn(AccessibilityNode(accesskit::Node::new(Role::Button)))
+            .id()
+    }
+
+    fn popup_for(app: &mut App, anchor: Entity) -> Entity {
+        app.world_mut()
+            .spawn((TooltipPopup::default(), PopoverAnchor::Entity(anchor)))
+            .id()
+    }
+
+    #[test]
+    fn tooltip_has_the_tooltip_role() {
+        let mut app = popup_app();
+        let tooltip = app.world_mut().spawn(TooltipPopup::default()).id();
+        app.update();
+        let node = app.world().get::<AccessibilityNode>(tooltip).unwrap();
+        assert_eq!(node.role(), Role::Tooltip);
+    }
+
+    #[test]
+    fn tooltip_content_ignores_the_pointer_unless_it_sets_its_own_pickable() {
+        let mut app = popup_app();
+        let tooltip = app.world_mut().spawn(TooltipPopup::default()).id();
+        let child = app.world_mut().spawn(ChildOf(tooltip)).id();
+        let grandchild = app.world_mut().spawn(ChildOf(child)).id();
+        let own = app
+            .world_mut()
+            .spawn((Pickable::default(), ChildOf(tooltip)))
+            .id();
+        app.update();
+        for entity in [tooltip, child, grandchild] {
+            assert_eq!(app.world().get::<Pickable>(entity), Some(&Pickable::IGNORE));
+        }
+        assert_eq!(app.world().get::<Pickable>(own), Some(&Pickable::default()));
+
+        let late = app.world_mut().spawn(ChildOf(grandchild)).id();
+        app.update();
+        assert_eq!(app.world().get::<Pickable>(late), Some(&Pickable::IGNORE));
+    }
+
+    #[test]
+    fn an_idle_frame_changes_nothing() {
+        let mut app = popup_app();
+        let anchor = button(&mut app);
+        let tooltip = popup_for(&mut app, anchor);
+        app.world_mut().spawn(ChildOf(tooltip));
+        app.update();
+        app.update();
+        assert_eq!(popups(&app, anchor), vec![tooltip]);
+
+        let before = app.world_mut().change_tick();
+        let entities = app.world().entities().count_spawned();
+        app.update();
+        let world = app.world_mut();
+        let this_run = world.read_change_tick();
+        let changed = |tick: bevy_ecs::change_detection::Tick| tick.is_newer_than(before, this_run);
+        let mut q_pickable = world.query::<Ref<Pickable>>();
+        assert!(q_pickable
+            .iter(world)
+            .all(|pickable| !changed(pickable.last_changed())));
+        let mut q_node = world.query::<Ref<AccessibilityNode>>();
+        assert!(q_node.iter(world).all(|node| !changed(node.last_changed())));
+        let mut q_popup_of = world.query::<Ref<TooltipPopupOf>>();
+        assert!(q_popup_of
+            .iter(world)
+            .all(|popup_of| !changed(popup_of.last_changed())));
+        let mut q_popups = world.query::<Ref<TooltipPopups>>();
+        assert!(q_popups
+            .iter(world)
+            .all(|popups| !changed(popups.last_changed())));
+        assert_eq!(world.entities().count_spawned(), entities);
+    }
+
+    #[test]
+    fn placements_try_the_preferred_side_then_the_opposite_side() {
+        let mut app = popup_app();
+        let tooltip = app
+            .world_mut()
+            .spawn(TooltipPopup {
+                side: PopoverSide::Left,
+                gap: 6.0,
+            })
+            .id();
+        app.update();
+        let popover = app.world().get::<Popover>(tooltip).unwrap();
+        let placements: Vec<_> = popover
+            .positions
+            .iter()
+            .map(|p| (p.side, p.align))
+            .collect();
+        assert_eq!(
+            placements,
+            vec![
+                (PopoverSide::Left, PopoverAlign::Center),
+                (PopoverSide::Left, PopoverAlign::Start),
+                (PopoverSide::Left, PopoverAlign::End),
+                (PopoverSide::Right, PopoverAlign::Center),
+                (PopoverSide::Right, PopoverAlign::Start),
+                (PopoverSide::Right, PopoverAlign::End),
+            ]
+        );
+        assert!(popover.positions.iter().all(|p| p.gap == 6.0));
+    }
+
+    #[test]
+    fn two_tooltips_describe_one_anchor() {
+        let mut app = popup_app();
+        let anchor = button(&mut app);
+        let tooltip = popup_for(&mut app, anchor);
+        let child_tooltip = app
+            .world_mut()
+            .spawn((TooltipPopup::default(), ChildOf(anchor)))
+            .id();
+        app.update();
+        assert_eq!(popups(&app, anchor), vec![tooltip, child_tooltip]);
+        assert_eq!(
+            app.world().get::<TooltipPopupOf>(child_tooltip),
+            Some(&TooltipPopupOf(anchor))
+        );
+        assert_eq!(
+            described_by(&app, anchor),
+            vec![NodeId(tooltip.to_bits()), NodeId(child_tooltip.to_bits())]
+        );
+    }
+
+    #[test]
+    fn despawning_a_tooltip_removes_only_its_description() {
+        let mut app = popup_app();
+        let other = NodeId(u64::MAX);
+        let mut node = accesskit::Node::new(Role::Button);
+        node.push_described_by(other);
+        let anchor = app.world_mut().spawn(AccessibilityNode(node)).id();
+        let first = popup_for(&mut app, anchor);
+        let second = popup_for(&mut app, anchor);
+        app.update();
+        assert_eq!(
+            described_by(&app, anchor),
+            vec![other, NodeId(first.to_bits()), NodeId(second.to_bits())]
+        );
+
+        app.world_mut().entity_mut(first).despawn();
+        app.update();
+        assert_eq!(
+            described_by(&app, anchor),
+            vec![other, NodeId(second.to_bits())]
+        );
+        assert_eq!(popups(&app, anchor), vec![second]);
+
+        app.world_mut().entity_mut(second).remove::<TooltipPopup>();
+        app.update();
+        assert_eq!(described_by(&app, anchor), vec![other]);
+        assert!(app.world().get::<TooltipPopupOf>(second).is_none());
+        assert!(popups(&app, anchor).is_empty());
+    }
+
+    #[test]
+    fn description_waits_for_the_anchor_accessibility_node() {
+        let mut app = popup_app();
+        let anchor = app.world_mut().spawn_empty().id();
+        let tooltip = popup_for(&mut app, anchor);
+        app.update();
+        app.update();
+        app.world_mut()
+            .entity_mut(anchor)
+            .insert(AccessibilityNode(accesskit::Node::new(Role::Button)));
+        app.update();
+        assert_eq!(described_by(&app, anchor), vec![NodeId(tooltip.to_bits())]);
+    }
+
+    #[test]
+    fn description_follows_anchor_changes_and_parent_loss() {
+        let mut app = popup_app();
+        let first = button(&mut app);
+        let second = button(&mut app);
+        let tooltip = app
+            .world_mut()
+            .spawn((TooltipPopup::default(), ChildOf(first)))
+            .id();
+        let id = NodeId(tooltip.to_bits());
+        app.update();
+        assert_eq!(described_by(&app, first), vec![id]);
+
+        app.world_mut()
+            .entity_mut(tooltip)
+            .insert(PopoverAnchor::Entity(second));
+        app.update();
+        assert!(described_by(&app, first).is_empty());
+        assert_eq!(described_by(&app, second), vec![id]);
+
+        app.world_mut()
+            .entity_mut(tooltip)
+            .insert(PopoverAnchor::Parent);
+        app.update();
+        assert!(described_by(&app, second).is_empty());
+        assert_eq!(described_by(&app, first), vec![id]);
+
+        app.world_mut().entity_mut(tooltip).remove::<ChildOf>();
+        app.update();
+        assert!(described_by(&app, first).is_empty());
+        assert!(app.world().get::<TooltipPopupOf>(tooltip).is_none());
+
+        app.world_mut()
+            .entity_mut(tooltip)
+            .insert(PopoverAnchor::Entity(second));
+        app.update();
+        app.world_mut().entity_mut(tooltip).despawn();
+        app.update();
+        assert!(described_by(&app, second).is_empty());
+    }
+
+    #[test]
+    fn despawning_the_anchor_keeps_the_tooltip() {
+        let mut app = popup_app();
+        let anchor = button(&mut app);
+        let tooltip = popup_for(&mut app, anchor);
+        app.update();
+        app.world_mut().entity_mut(anchor).despawn();
+        app.update();
+        app.update();
+        assert!(app.world().get_entity(tooltip).is_ok());
+        assert!(app.world().get::<TooltipPopupOf>(tooltip).is_none());
+    }
+
+    #[test]
+    fn an_anchor_that_does_not_exist_relates_to_nothing() {
+        let mut app = popup_app();
+        let anchor = app.world_mut().spawn_empty().id();
+        app.world_mut().entity_mut(anchor).despawn();
+        let tooltip = popup_for(&mut app, anchor);
+        app.update();
+        app.update();
+        assert!(app.world().get::<TooltipPopupOf>(tooltip).is_none());
+    }
+
+    #[test]
+    fn tooltip_popup_requires_override_clip() {
+        let mut app = popup_app();
+        let tooltip = app.world_mut().spawn(TooltipPopup::default()).id();
+        assert!(app.world().entity(tooltip).contains::<OverrideClip>());
     }
 }
