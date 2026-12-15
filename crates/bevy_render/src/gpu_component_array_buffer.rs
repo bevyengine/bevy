@@ -2,7 +2,7 @@
 
 use crate::storage::{ShaderBuffer, ShaderBufferData};
 
-use alloc::borrow::Cow;
+use alloc::{borrow::Cow, vec::Vec};
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_asset::{Assets, Handle, RenderAssetUsages};
 use bevy_ecs::{
@@ -74,6 +74,17 @@ where
     phantom: PhantomData<C>,
 }
 
+/// What happened when removing an entity from a [`GpuComponentArray`].
+#[derive(Debug, PartialEq, Eq)]
+enum RemoveOutcome {
+    /// The entity wasn't present in the array.
+    Absent,
+    /// The entity was the last entry, so no entry had to be moved.
+    RemovedLast,
+    /// The displaced entity and its new tag.
+    Displaced(Entity, u32),
+}
+
 impl<C> Plugin for GpuComponentArrayBufferPlugin<C>
 where
     C: GpuComponentArrayBuffer,
@@ -134,6 +145,8 @@ fn update_components<C>(
     mut shader_buffers: ResMut<Assets<ShaderBuffer>>,
     mut removed_components: RemovedComponents<C>,
     mut processed_entities: Local<EntityHashSet>,
+    mut entities_to_remove: Local<Vec<Entity>>,
+    mut retagged_entities: Local<EntityHashSet>,
 ) where
     C: GpuComponentArrayBuffer,
 {
@@ -142,25 +155,12 @@ fn update_components<C>(
     };
 
     processed_entities.clear();
+    entities_to_remove.clear();
+    retagged_entities.clear();
 
     for (entity, maybe_tag, item) in &query {
         match C::extract_component(item) {
-            None => {
-                // Remove the component data. If we swapped in some new data to
-                // fill the gap, update the mesh tag of the entity that that new
-                // data corresponds to.
-                if let Some((displaced_entity, displaced_entity_new_tag)) =
-                    component_array.remove(&mut buffer, entity)
-                {
-                    commands
-                        .entity(displaced_entity)
-                        .insert(MeshTag::with_type::<GpuComponentArray<C>>(
-                            displaced_entity_new_tag,
-                        ));
-                }
-
-                commands.entity(entity).remove::<MeshTag>();
-            }
+            None => entities_to_remove.push(entity),
 
             Some(data) => {
                 if let Some(tag) = maybe_tag
@@ -191,7 +191,7 @@ fn update_components<C>(
                     component_array.push(&mut buffer, entity, data);
                     commands
                         .entity(entity)
-                        .insert(MeshTag::with_type::<GpuComponentArray<C>>(tag as u32));
+                        .try_insert(MeshTag::with_type::<GpuComponentArray<C>>(tag as u32));
                 }
             }
         }
@@ -203,18 +203,30 @@ fn update_components<C>(
     // above.
     // It's possible that the component was removed and then re-added in the
     // same frame.
-    for entity in removed_components
-        .read()
-        .filter(|entity| !processed_entities.contains(entity))
-    {
-        if let Some((displaced_entity, displaced_entity_new_tag)) =
-            component_array.remove(&mut buffer, entity)
-        {
+    let removed_from_events = removed_components.read();
+    let removal_targets = entities_to_remove
+        .iter()
+        .copied()
+        .chain(removed_from_events.filter(|entity| !processed_entities.contains(entity)));
+
+    for entity in removal_targets {
+        let outcome = component_array.remove(&mut buffer, entity);
+        if let RemoveOutcome::Absent = outcome {
+            continue;
+        }
+        if let RemoveOutcome::Displaced(displaced_entity, _) = outcome {
+            retagged_entities.insert(displaced_entity);
+        }
+        commands.entity(entity).try_remove::<MeshTag>();
+    }
+
+    // Issue tag updates only once all removals have happened, so we never
+    // update an entity that was removed (or despawned) later in this run.
+    for &entity in retagged_entities.iter() {
+        if let Some(&tag) = component_array.entity_to_tag.get(&entity) {
             commands
-                .entity(displaced_entity)
-                .insert(MeshTag::with_type::<GpuComponentArray<C>>(
-                    displaced_entity_new_tag,
-                ));
+                .entity(entity)
+                .try_insert(MeshTag::with_type::<GpuComponentArray<C>>(tag));
         }
     }
 }
@@ -293,35 +305,28 @@ where
     /// Removes the data corresponding to the given entity from the component
     /// array.
     ///
-    /// This method swaps in data if needed to fill the gap and returns the
+    /// This method swaps in data if needed to fill the gap and reports the
     /// entity and corresponding data that was swapped in if any.
     ///
-    /// If no data was present for this entity, this function may panic.
-    fn remove(
-        &mut self,
-        buffer: &mut ShaderBuffer,
-        entity_to_remove: Entity,
-    ) -> Option<(Entity, u32)> {
-        debug_assert!(!self.tag_to_entity.is_empty());
+    /// If no data was present for this entity, this method does nothing and
+    /// returns [`RemoveOutcome::Absent`].
+    fn remove(&mut self, buffer: &mut ShaderBuffer, entity_to_remove: Entity) -> RemoveOutcome {
+        let Some(tag_to_remove) = self.entity_to_tag.remove(&entity_to_remove) else {
+            return RemoveOutcome::Absent;
+        };
 
-        let displaced_tag = self.tag_to_entity.len() as u32 - 1;
-        let displaced_data = *self.get(buffer, displaced_tag);
-        let displaced_entity = *self.tag_to_entity.last().unwrap();
-
-        let tag_to_remove = self
-            .entity_to_tag
-            .remove(&entity_to_remove)
-            .expect("Entity must have been present");
         let removed_entity = self.tag_to_entity.swap_remove(tag_to_remove as usize);
         debug_assert_eq!(entity_to_remove, removed_entity);
 
-        if tag_to_remove == displaced_tag {
-            return None;
+        if tag_to_remove as usize == self.tag_to_entity.len() {
+            return RemoveOutcome::RemovedLast;
         }
 
+        let displaced_entity = self.tag_to_entity[tag_to_remove as usize];
+        let displaced_data = *self.get(buffer, self.tag_to_entity.len() as u32);
         *self.entity_to_tag.get_mut(&displaced_entity).unwrap() = tag_to_remove;
         self.set(buffer, tag_to_remove, displaced_data);
-        Some((displaced_entity, tag_to_remove))
+        RemoveOutcome::Displaced(displaced_entity, tag_to_remove)
     }
 }
 
@@ -343,19 +348,24 @@ fn round_buffer_size_up(original_size: usize) -> usize {
 mod tests {
     use std::marker::PhantomData;
 
-    use bevy_asset::{Handle, RenderAssetUsages};
+    use bevy_app::{App, TaskPoolPlugin};
+    use bevy_asset::{AssetApp, AssetPlugin, Assets, Handle, RenderAssetUsages};
     use bevy_ecs::{
         component::Component,
         entity::{Entity, EntityHashMap, EntityIndex},
         query::QueryItem,
+        system::lifetimeless::Read,
     };
+    use bevy_mesh::MeshTag;
     use bytemuck::{Pod, Zeroable};
     use encase::ShaderType;
     use nonmax::NonMaxU32;
 
     use crate::storage::ShaderBuffer;
 
-    use super::{GpuComponentArray, GpuComponentArrayBuffer};
+    use super::{
+        GpuComponentArray, GpuComponentArrayBuffer, GpuComponentArrayBufferPlugin, RemoveOutcome,
+    };
 
     /// A mock CPU-side component that we pretend to extract to the GPU.
     #[derive(Component)]
@@ -547,10 +557,10 @@ mod tests {
             test_data.entity_data_c,
         );
 
-        let maybe_displaced_element = test_data
+        let outcome = test_data
             .gpu_component_array
             .remove(&mut test_data.buffer, test_data.entity_c);
-        assert_eq!(maybe_displaced_element, None);
+        assert_eq!(outcome, RemoveOutcome::RemovedLast);
 
         test_data.check(&[
             (test_data.entity_a, test_data.entity_data_a),
@@ -579,14 +589,180 @@ mod tests {
             test_data.entity_data_c,
         );
 
-        let maybe_displaced_element = test_data
+        let outcome = test_data
             .gpu_component_array
             .remove(&mut test_data.buffer, test_data.entity_a);
-        assert_eq!(maybe_displaced_element, Some((test_data.entity_c, 0)));
+        assert_eq!(outcome, RemoveOutcome::Displaced(test_data.entity_c, 0));
 
         test_data.check(&[
             (test_data.entity_c, test_data.entity_data_c),
             (test_data.entity_b, test_data.entity_data_b),
         ]);
+    }
+
+    #[derive(Component)]
+    struct TestComponent(u32);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+    #[repr(C)]
+    struct TestComponentData(u32);
+
+    impl GpuComponentArrayBuffer for TestComponent {
+        type QueryData = Read<TestComponent>;
+        type QueryFilter = bevy_ecs::query::Changed<TestComponent>;
+        type Out = TestComponentData;
+
+        fn extract_component(item: QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
+            (item.0 != u32::MAX).then_some(TestComponentData(item.0))
+        }
+    }
+
+    fn test_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<ShaderBuffer>()
+            .add_plugins(GpuComponentArrayBufferPlugin::<TestComponent>::default());
+        app
+    }
+
+    fn check_test_app(app: &App, expected: &[(Entity, TestComponentData)]) {
+        let array = app.world().resource::<GpuComponentArray<TestComponent>>();
+        let buffers = app.world().resource::<Assets<ShaderBuffer>>();
+        let buffer = buffers.get(&array.buffer).unwrap();
+        assert_eq!(array.entity_to_tag.len(), expected.len());
+        assert_eq!(array.tag_to_entity.len(), expected.len());
+        for (tag, (entity, data)) in expected.iter().enumerate() {
+            assert_eq!(array.entity_to_tag.get(entity), Some(&(tag as u32)));
+            assert_eq!(array.tag_to_entity.get(tag), Some(entity));
+            assert_eq!(array.get(buffer, tag as u32), data);
+            let mesh_tag = app
+                .world()
+                .get::<MeshTag>(*entity)
+                .expect("entity should have a mesh tag");
+            assert_eq!(mesh_tag.value, tag as u32);
+        }
+    }
+
+    fn mesh_tag(app: &App, entity: Entity) -> Option<u32> {
+        app.world().get::<MeshTag>(entity).map(|tag| tag.value)
+    }
+
+    #[test]
+    fn two_instances_leaving_in_one_frame() {
+        let mut app = test_app();
+        let entities: Vec<Entity> = (0..3)
+            .map(|i| app.world_mut().spawn(TestComponent(i)).id())
+            .collect();
+        app.update();
+        check_test_app(
+            &app,
+            &[
+                (entities[0], TestComponentData(0)),
+                (entities[1], TestComponentData(1)),
+                (entities[2], TestComponentData(2)),
+            ],
+        );
+
+        app.world_mut().despawn(entities[0]);
+        app.world_mut().despawn(entities[2]);
+        app.update();
+
+        check_test_app(&app, &[(entities[1], TestComponentData(1))]);
+    }
+
+    #[test]
+    fn instance_coming_and_going_in_one_frame() {
+        let mut app = test_app();
+        let temporary = app.world_mut().spawn(TestComponent(0)).id();
+        app.world_mut()
+            .entity_mut(temporary)
+            .remove::<TestComponent>();
+        app.update();
+        check_test_app(&app, &[]);
+        assert_eq!(mesh_tag(&app, temporary), None);
+
+        let kept = app.world_mut().spawn(TestComponent(1)).id();
+        app.update();
+
+        let temporary = app.world_mut().spawn(TestComponent(2)).id();
+        app.world_mut()
+            .entity_mut(temporary)
+            .remove::<TestComponent>();
+        app.update();
+        check_test_app(&app, &[(kept, TestComponentData(1))]);
+        assert_eq!(mesh_tag(&app, temporary), None);
+    }
+
+    #[test]
+    fn two_live_components_removed_in_one_frame() {
+        let mut app = test_app();
+        let entities: Vec<Entity> = (0..3)
+            .map(|i| app.world_mut().spawn(TestComponent(i)).id())
+            .collect();
+        app.update();
+
+        app.world_mut()
+            .entity_mut(entities[0])
+            .remove::<TestComponent>();
+        app.world_mut()
+            .entity_mut(entities[2])
+            .remove::<TestComponent>();
+        app.update();
+
+        check_test_app(&app, &[(entities[1], TestComponentData(1))]);
+        assert_eq!(mesh_tag(&app, entities[0]), None);
+        assert_eq!(mesh_tag(&app, entities[2]), None);
+        assert_eq!(mesh_tag(&app, entities[1]), Some(0));
+    }
+
+    #[test]
+    fn component_changed_and_removed_in_one_frame() {
+        let mut app = test_app();
+        let entity_a = app.world_mut().spawn(TestComponent(1)).id();
+        let entity_b = app.world_mut().spawn(TestComponent(2)).id();
+        app.update();
+
+        app.world_mut()
+            .entity_mut(entity_a)
+            .get_mut::<TestComponent>()
+            .unwrap()
+            .0 = 10;
+        app.world_mut()
+            .entity_mut(entity_a)
+            .remove::<TestComponent>();
+        app.update();
+
+        check_test_app(&app, &[(entity_b, TestComponentData(2))]);
+        assert_eq!(mesh_tag(&app, entity_a), None);
+    }
+
+    #[test]
+    fn extract_component_none_removes_instance() {
+        let mut app = test_app();
+        let entity_a = app.world_mut().spawn(TestComponent(1)).id();
+        let entity_b = app.world_mut().spawn(TestComponent(2)).id();
+        let entity_c = app.world_mut().spawn(TestComponent(3)).id();
+        app.update();
+
+        app.world_mut()
+            .entity_mut(entity_a)
+            .get_mut::<TestComponent>()
+            .unwrap()
+            .0 = u32::MAX;
+        app.world_mut()
+            .entity_mut(entity_c)
+            .get_mut::<TestComponent>()
+            .unwrap()
+            .0 = 33;
+        app.update();
+
+        check_test_app(
+            &app,
+            &[
+                (entity_c, TestComponentData(33)),
+                (entity_b, TestComponentData(2)),
+            ],
+        );
+        assert_eq!(mesh_tag(&app, entity_a), None);
     }
 }
