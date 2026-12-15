@@ -119,6 +119,7 @@ impl Plugin for GizmoRenderPlugin {
             if app.is_plugin_added::<bevy_pbr::PbrPlugin>() {
                 app.add_plugins(pipeline_3d::LineGizmo3dPlugin);
                 app.add_plugins(transform_gizmo_render::TransformGizmoRenderPlugin);
+                app.add_plugins(viewport_gizmo_render::ViewportGizmoRenderPlugin);
             } else {
                 tracing::warn!("bevy_pbr feature is enabled but bevy_pbr::PbrPlugin was not detected. Are you sure you loaded GizmoPlugin after PbrPlugin?");
             }

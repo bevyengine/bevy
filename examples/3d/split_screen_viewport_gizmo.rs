@@ -12,7 +12,6 @@ use bevy::{
         FeathersPlugins,
     },
     gizmos::viewport_gizmo::ViewportGizmo,
-    gizmos_render::viewport_gizmo_render::ViewportGizmoRenderPlugin,
     light::CascadeShadowConfigBuilder,
     prelude::*,
     ui_widgets::Activate,
@@ -21,7 +20,7 @@ use bevy::{
 
 fn main() {
     App::new()
-        .add_plugins((DefaultPlugins, FeathersPlugins, ViewportGizmoRenderPlugin))
+        .add_plugins((DefaultPlugins, FeathersPlugins))
         .insert_resource(UiTheme(create_dark_theme()))
         .add_systems(Startup, setup)
         .add_systems(Update, set_camera_viewports)
