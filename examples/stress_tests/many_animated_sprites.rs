@@ -3,7 +3,8 @@
 //! This example sets up many animated sprites in different sizes, rotations, and scales in the world.
 //! It also moves the camera over them to see how well frustum culling works.
 //!
-//! Pass `--zoom-out` to keep every sprite on screen, and `--hues N` to tint them with N hues.
+//! Pass `--zoom-out` to keep every sprite on screen, `--hues N` to tint them with N hues, and
+//! `--benchmark` to step the camera and animations by a fixed amount each frame.
 
 use std::time::Duration;
 
@@ -30,6 +31,11 @@ struct Args {
     /// the number of hues to tint the sprites with. 0 leaves them untinted.
     #[argh(option, default = "0")]
     hues: u32,
+
+    /// step the camera and animations by 1/60 s each frame, so each frame does the same work
+    /// whatever the frame rate.
+    #[argh(switch)]
+    benchmark: bool,
 }
 
 fn main() {
@@ -148,12 +154,13 @@ fn move_camera(
     args: Res<Args>,
     mut camera_transform: Single<&mut Transform, With<Camera>>,
 ) {
-    camera_transform.rotate(Quat::from_rotation_z(time.delta_secs() * 0.5));
+    let step = step(&time, &args).as_secs_f32();
+    camera_transform.rotate(Quat::from_rotation_z(step * 0.5));
     if args.zoom_out {
         return;
     }
-    **camera_transform = **camera_transform
-        * Transform::from_translation(Vec3::X * CAMERA_SPEED * time.delta_secs());
+    **camera_transform =
+        **camera_transform * Transform::from_translation(Vec3::X * CAMERA_SPEED * step);
 }
 
 #[derive(Component, Deref, DerefMut)]
@@ -161,11 +168,13 @@ struct AnimationTimer(Timer);
 
 fn animate_sprite(
     time: Res<Time>,
+    args: Res<Args>,
     texture_atlases: Res<Assets<TextureAtlasLayout>>,
     mut query: Query<(&mut AnimationTimer, &mut Sprite)>,
 ) {
+    let step = step(&time, &args);
     for (mut timer, mut sprite) in query.iter_mut() {
-        timer.tick(time.delta());
+        timer.tick(step);
         if timer.just_finished() {
             let Some(atlas) = &mut sprite.texture_atlas else {
                 continue;
@@ -191,5 +200,14 @@ fn print_sprite_count(time: Res<Time>, mut timer: Local<PrintingTimer>, sprites:
 
     if timer.just_finished() {
         info!("Sprites: {}", sprites.iter().count());
+    }
+}
+
+/// How far to step the camera and animations this frame.
+fn step(time: &Time, args: &Args) -> Duration {
+    if args.benchmark {
+        Duration::from_secs_f64(1.0 / 60.0)
+    } else {
+        time.delta()
     }
 }
