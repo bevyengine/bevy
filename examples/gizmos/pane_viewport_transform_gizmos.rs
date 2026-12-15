@@ -1,33 +1,16 @@
 //! Editor pane with a viewport layout select and embedded 3D viewports.
 //!
-//! The pane body hosts the transform + viewport-orientation gizmo scene
-//! (from `transform_viewport_gizmo`) via [`ViewportNode`]. The header select
-//! switches between 1–4 viewport layouts.
+//! The pane body hosts a transform + viewport-orientation gizmo scene via
+//! [`ViewportNode`]. The header select switches between 1–4 viewport layouts.
 //!
 //! Hold right mouse on a viewport to enter flythrough ([`FreeCamera`]) for that
 //! view — Unity-style. Release to exit.
 //!
 //! Transform modes: header buttons or `W` / `E` / `R` (disabled during flythrough).
 //!
-//! # Known limitations (Image / `ViewportNode` path)
-//!
-//! Pane cameras render to an `Image` shown by [`ViewportNode`]. The scene and the
-//! orientation widget show, but **mesh transform gizmos are not visible** here:
-//!
-//! - `TransformGizmoRenderPlugin` draws handles with an overlay camera on a
-//!   private render layer that targets the **window** by default.
-//! - The pane camera targets an `Image`, so the overlay never composites into the
-//!   pane texture.
-//! - Retargeting that overlay to the same `Image` races `ViewportNode` resize and
-//!   triggers wgpu validation (depth 1×1 vs color extent). Injecting the gizmo
-//!   layer onto the view camera was also unsafe for this example.
-//!
-//! See `transform_viewport_gizmo` for the working window-target setup. Image-based
-//! editors (e.g. Jackdaw) usually draw transform handles with immediate `Gizmos`
-//! in the same camera pass instead of the mesh overlay.
-//!
-//! Follow-up: make the transform-gizmo overlay follow `TransformGizmoCamera`'s
-//! `RenderTarget` (or a same-camera Image path) without breaking resize.
+//! Orientation widgets use a retained [`Gizmo`] in the same camera pass.
+//! Transform handles use example-local line gizmos + `ViewportNode` cursor remap
+//! (see `helpers/pane_line_transform_gizmo.rs`).
 
 use bevy::{
     app::Propagate,
@@ -50,7 +33,6 @@ use bevy::{
         },
         viewport_gizmo::ViewportGizmo,
     },
-    gizmos_render::viewport_gizmo_render::ViewportGizmoRenderPlugin,
     picking::{
         hover::HoverMap,
         pointer::{PointerButton, PointerId},
@@ -62,18 +44,22 @@ use bevy::{
     ui_widgets::{Activate, ValueChange},
 };
 
+#[path = "../helpers/pane_line_transform_gizmo.rs"]
+mod pane_line_transform_gizmo;
+use pane_line_transform_gizmo::*;
+
 fn main() {
-    App::new()
-        .add_plugins((
-            DefaultPlugins,
-            FreeCameraPlugin,
-            MeshPickingPlugin,
-            TransformGizmoPlugin,
-            FeathersPlugins,
-            ViewportGizmoRenderPlugin,
-        ))
-        .insert_resource(UiTheme(create_dark_theme()))
-        .add_systems(Startup, setup)
+    let mut app = App::new();
+    app.add_plugins((
+        DefaultPlugins,
+        FreeCameraPlugin,
+        MeshPickingPlugin,
+        TransformGizmoPlugin,
+        FeathersPlugins,
+    ))
+    .insert_resource(UiTheme(create_dark_theme()));
+    install_pane_line_transform_gizmo(&mut app);
+    app.add_systems(Startup, setup)
         .add_systems(
             Update,
             (
@@ -499,6 +485,7 @@ fn spawn_pane_camera(
         },
         RenderTarget::Image(image.into()),
         Transform::from_translation(pose).looking_at(Vec3::ZERO, Vec3::Y),
+        pane_camera_render_layers(),
         ViewportGizmo,
         PaneViewCamera,
     ));
