@@ -524,8 +524,8 @@ mod tests {
         events::{Pointer, PointerDrag, PointerDragEnd, PointerDragStart, PointerPress},
         pointer::{Location, PointerButton, PointerId},
     };
-    use bevy_ui::IsDefaultUiCamera;
-    use bevy_ui_widgets::{DialogEdge, DialogPlugin, DialogResizeHandle};
+    use bevy_ui::{IsDefaultUiCamera, NodeEdge};
+    use bevy_ui_widgets::{DialogPlugin, DialogResizeHandle};
     use bevy_window::{PrimaryWindow, Window, WindowRef, WindowResolution};
 
     const VIEW: Vec2 = Vec2::new(1280.0, 720.0);
@@ -751,11 +751,11 @@ mod tests {
         app.update();
     }
 
-    fn resize(app: &mut App, key: &str, edge: DialogEdge, distance: Vec2) {
+    fn resize(app: &mut App, key: &str, edge: NodeEdge, distance: Vec2) {
         resize_steps(app, key, edge, &[distance]);
     }
 
-    fn resize_steps(app: &mut App, key: &str, edge: DialogEdge, steps: &[Vec2]) {
+    fn resize_steps(app: &mut App, key: &str, edge: NodeEdge, steps: &[Vec2]) {
         let panel = box_entity(app, key);
         let world = app.world_mut();
         let handle = world
@@ -765,21 +765,8 @@ mod tests {
             .unwrap()
             .0;
         let rect = rect_of(app, key);
-        let from = rect.center() + rect.half_size() * sides(edge);
+        let from = rect.center() + rect.half_size() * edge.direction().as_vec2();
         drag_steps(app, handle, from, steps);
-    }
-
-    fn sides(edge: DialogEdge) -> Vec2 {
-        match edge {
-            DialogEdge::Top => Vec2::new(0.0, -1.0),
-            DialogEdge::Bottom => Vec2::new(0.0, 1.0),
-            DialogEdge::Left => Vec2::new(-1.0, 0.0),
-            DialogEdge::Right => Vec2::new(1.0, 0.0),
-            DialogEdge::TopLeft => Vec2::new(-1.0, -1.0),
-            DialogEdge::TopRight => Vec2::new(1.0, -1.0),
-            DialogEdge::BottomLeft => Vec2::new(-1.0, 1.0),
-            DialogEdge::BottomRight => Vec2::new(1.0, 1.0),
-        }
     }
 
     fn z_index(app: &mut App, key: &str) -> i32 {
@@ -987,7 +974,7 @@ mod tests {
     fn resizing_holds_the_opposite_edge_and_stops_at_the_minimum() {
         let mut app = floating_app();
         let before = rect_of(&mut app, DETAILS);
-        resize(&mut app, DETAILS, DialogEdge::Left, Vec2::new(-40.0, 0.0));
+        resize(&mut app, DETAILS, NodeEdge::Left, Vec2::new(-40.0, 0.0));
         let grown = rect_of(&mut app, DETAILS);
         assert_eq!(grown.min.x, before.min.x - 40.0);
         assert_eq!(grown.max, before.max);
@@ -995,14 +982,14 @@ mod tests {
         resize(
             &mut app,
             DETAILS,
-            DialogEdge::TopLeft,
+            NodeEdge::TopLeft,
             Vec2::new(2000.0, 2000.0),
         );
         let shrunk = rect_of(&mut app, DETAILS);
         assert_eq!(shrunk.size(), FLOATING_MIN_SIZE);
         assert_eq!(shrunk.max, before.max);
 
-        resize(&mut app, DETAILS, DialogEdge::Bottom, Vec2::new(0.0, -30.0));
+        resize(&mut app, DETAILS, NodeEdge::Bottom, Vec2::new(0.0, -30.0));
         assert_eq!(rect_of(&mut app, DETAILS), shrunk);
     }
 
@@ -1048,7 +1035,7 @@ mod tests {
     #[test]
     fn boxes_keep_their_place_when_switching_back_and_forth() {
         let mut app = floating_app();
-        resize(&mut app, ENTITIES, DialogEdge::Right, Vec2::new(60.0, 0.0));
+        resize(&mut app, ENTITIES, NodeEdge::Right, Vec2::new(60.0, 0.0));
         let before = rects(&mut app);
         set_presentation(&mut app, InspectorPresentation::Docked);
         set_presentation(&mut app, InspectorPresentation::Floating);
@@ -1140,7 +1127,7 @@ mod tests {
         let moved = rect_of(&mut app, DETAILS);
         assert!(inside(moved, small), "{moved:?} is outside {small}");
 
-        resize(&mut app, STATS, DialogEdge::Right, Vec2::new(1000.0, 0.0));
+        resize(&mut app, STATS, NodeEdge::Right, Vec2::new(1000.0, 0.0));
         let resized = rect_of(&mut app, STATS);
         assert!(inside(resized, small), "{resized:?} is outside {small}");
     }
@@ -1150,14 +1137,14 @@ mod tests {
         let mut app = floating_app();
         let edge = VIEW.x - MARGIN;
         assert_eq!(rect_of(&mut app, DETAILS).max.x, edge);
-        resize(&mut app, DETAILS, DialogEdge::Right, Vec2::ZERO);
+        resize(&mut app, DETAILS, NodeEdge::Right, Vec2::ZERO);
         assert_eq!(rect_of(&mut app, DETAILS).max.x, edge);
-        resize(&mut app, DETAILS, DialogEdge::Right, Vec2::new(2.0, 0.0));
+        resize(&mut app, DETAILS, NodeEdge::Right, Vec2::new(2.0, 0.0));
         assert_eq!(rect_of(&mut app, DETAILS).max.x, edge);
         resize_steps(
             &mut app,
             DETAILS,
-            DialogEdge::Right,
+            NodeEdge::Right,
             &[Vec2::new(-40.0, 0.0), Vec2::ZERO],
         );
         assert_eq!(rect_of(&mut app, DETAILS).max.x, edge);

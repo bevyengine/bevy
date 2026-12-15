@@ -94,11 +94,56 @@ fn rebuilds_on_selection_and_updates_values_in_place() {
 }
 
 #[test]
+fn clicking_a_component_header_collapses_and_expands_its_group() {
+    let mut app = test_app();
+    inspect(&mut app, Subject::default());
+    let subject = Subject::type_path();
+    let name = |app: &App| {
+        let group = app
+            .world()
+            .resource::<DetailsIndex>()
+            .group(subject)
+            .unwrap();
+        descendant_with::<super::super::sync::InspectorDetailsName>(app.world(), group).unwrap()
+    };
+
+    let label = name(&app);
+    click(&mut app, label);
+    refresh(&mut app);
+    assert_eq!(
+        app.world()
+            .resource::<DetailsCollapsed>()
+            .state(&subject.into(), 0),
+        CollapseState::Collapsed
+    );
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(subject, "scale")
+        .is_none());
+
+    let label = name(&app);
+    click(&mut app, label);
+    refresh(&mut app);
+    assert_eq!(
+        app.world()
+            .resource::<DetailsCollapsed>()
+            .state(&subject.into(), 0),
+        CollapseState::Expanded
+    );
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(subject, "scale")
+        .is_some());
+}
+
+#[test]
 fn groups_start_collapsed_when_configured_and_expand_when_toggled() {
     let mut app = test_app();
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
-        .by_default = true;
+        .by_default = CollapseState::Collapsed;
     inspect(&mut app, Subject::default());
     let subject = Subject::type_path();
     let index = app.world().resource::<DetailsIndex>();
@@ -159,12 +204,12 @@ fn keeps_each_group_column_split_across_respawns() {
 
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
-        .toggled
-        .insert(subject.into());
+        .chosen
+        .insert(subject.into(), CollapseState::Collapsed);
     refresh(&mut app);
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
-        .toggled
+        .chosen
         .remove(subject);
     refresh(&mut app);
 
@@ -191,8 +236,8 @@ fn keeps_collapsed_and_column_split_state_across_selections() {
     app.update();
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
-        .toggled
-        .insert(subject.into());
+        .chosen
+        .insert(subject.into(), CollapseState::Collapsed);
     refresh(&mut app);
 
     let other = app
@@ -387,8 +432,8 @@ fn separates_components_sharing_a_short_name() {
 
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
-        .toggled
-        .insert(first.into());
+        .chosen
+        .insert(first.into(), CollapseState::Collapsed);
     refresh(&mut app);
 
     let index = app.world().resource::<DetailsIndex>();
@@ -842,4 +887,360 @@ fn respawns_the_group_when_an_edited_map_key_is_removed() {
     assert_ne!(index.group(component), Some(group));
     assert_eq!(index.widget(component, "0[\"a\"]"), None);
     assert!(index.widget(component, "0[\"b\"]").is_some());
+}
+
+#[derive(Component, Reflect, Debug, Default)]
+#[reflect(Component, Default)]
+struct Listing {
+    first: Vec<u32>,
+    second: Vec<u32>,
+}
+
+fn listing(items: u32) -> Listing {
+    Listing {
+        first: (0..items).collect(),
+        second: (0..items).collect(),
+    }
+}
+
+fn select_new<B: bevy_ecs::bundle::Bundle>(app: &mut App, bundle: B) -> Entity {
+    let entity = app.world_mut().spawn(bundle).id();
+    select(
+        app,
+        Some(InspectableEntity::new(entity, InspectorSource::Local)),
+    );
+    entity
+}
+
+fn toggle_group(app: &mut App, component: &str, state: CollapseState) {
+    let toggle = app
+        .world_mut()
+        .spawn(InspectorDetailsComponent(component.into()))
+        .observe(inspector_details_toggled)
+        .id();
+    app.world_mut().trigger(ValueChange {
+        source: toggle,
+        value: state.is_expanded(),
+        is_final: true,
+    });
+    app.world_mut().flush();
+    refresh(app);
+}
+
+#[test]
+fn components_with_more_rows_than_the_limit_start_collapsed() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    inspect(&mut app, (Subject::default(), listing(15)));
+    let listing = Listing::type_path();
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.group(listing).is_some());
+    assert!(index.widget(listing, "first").is_none());
+    assert!(index.widget(Subject::type_path(), "scale").is_some());
+    let fields = fields_container(&app, listing);
+    assert_eq!(
+        app.world().get::<Node>(fields).unwrap().display,
+        Display::None
+    );
+}
+
+#[test]
+fn components_within_the_row_limit_start_expanded() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    app.world_mut().resource_mut::<DetailsCollapsed>().row_limit = 40;
+    inspect(&mut app, listing(15));
+
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(Listing::type_path(), "first")
+        .is_some());
+}
+
+#[test]
+fn an_expanded_large_component_stays_expanded_across_selections() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    inspect(&mut app, listing(15));
+    let listing_path = Listing::type_path();
+
+    toggle_group(&mut app, listing_path, CollapseState::Expanded);
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_some());
+
+    select_new(&mut app, listing(15));
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_some());
+}
+
+#[test]
+fn a_chosen_collapsed_state_holds_whatever_the_row_count() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    inspect(&mut app, listing(1));
+    let listing_path = Listing::type_path();
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_some());
+
+    toggle_group(&mut app, listing_path, CollapseState::Collapsed);
+    select_new(&mut app, listing(15));
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_none());
+
+    toggle_group(&mut app, listing_path, CollapseState::Expanded);
+    select_new(&mut app, listing(1));
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_some());
+}
+
+#[test]
+fn a_shown_component_stays_expanded_when_its_rows_grow_past_the_limit() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    let entity = inspect(&mut app, listing(5));
+    let listing_path = Listing::type_path();
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(listing_path, "first")
+        .is_some());
+
+    *app.world_mut().get_mut::<Listing>(entity).unwrap() = listing(15);
+    refresh(&mut app);
+    refresh(&mut app);
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.widget(listing_path, "first").is_some());
+    assert!(index.widget(listing_path, "first[14]").is_some());
+    assert!(!app
+        .world()
+        .resource::<DetailsCollapsed>()
+        .chosen
+        .contains_key(listing_path));
+}
+
+#[test]
+fn a_shown_component_stays_collapsed_when_its_rows_drop_below_the_limit() {
+    let mut app = test_app();
+    app.register_type::<Listing>();
+    let entity = inspect(&mut app, listing(15));
+    let listing_path = Listing::type_path();
+    let group = app.world().resource::<DetailsIndex>().group(listing_path);
+
+    *app.world_mut().get_mut::<Listing>(entity).unwrap() = listing(1);
+    refresh(&mut app);
+    refresh(&mut app);
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.widget(listing_path, "first").is_none());
+    assert_eq!(index.group(listing_path), group);
+}
+
+fn keyboard_app() -> (App, Entity) {
+    let mut app = test_app();
+    app.add_plugins((
+        bevy_text::TextPlugin,
+        bevy_input::InputPlugin,
+        bevy_input_focus::InputFocusPlugin,
+        bevy_input_focus::InputDispatchPlugin,
+        bevy_ui_widgets::CheckboxPlugin,
+        bevy_ui_widgets::ListBoxPlugin,
+        bevy_feathers::controls::SelectPlugin,
+    ));
+    let window = app
+        .world_mut()
+        .spawn((bevy_window::Window::default(), bevy_window::PrimaryWindow))
+        .id();
+    (app, window)
+}
+
+fn focus_with_keyboard(app: &mut App, entity: Entity) {
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(entity, bevy_input_focus::FocusCause::Navigated);
+    app.world_mut()
+        .resource_mut::<bevy_input_focus::InputFocusVisible>()
+        .0 = true;
+    app.update();
+}
+
+fn press_key(app: &mut App, window: Entity, key_code: bevy_input::keyboard::KeyCode) {
+    use bevy_input::{
+        keyboard::{Key, KeyCode, KeyboardInput, NativeKey},
+        ButtonState,
+    };
+    let logical_key = match key_code {
+        KeyCode::ArrowDown => Key::ArrowDown,
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Space => Key::Space,
+        _ => Key::Unidentified(NativeKey::Unidentified),
+    };
+    app.world_mut().write_message(KeyboardInput {
+        key_code,
+        logical_key,
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window,
+    });
+    app.update();
+}
+
+fn focused(app: &App) -> Option<Entity> {
+    app.world().resource::<InputFocus>().get()
+}
+
+fn focus_visible(app: &App) -> bool {
+    app.world()
+        .resource::<bevy_input_focus::InputFocusVisible>()
+        .0
+}
+
+fn card_toggle(app: &App, component: &str) -> Entity {
+    let group = app
+        .world()
+        .resource::<DetailsIndex>()
+        .group(component)
+        .unwrap();
+    descendant_with::<bevy_feathers::controls::FeathersDisclosureToggle>(app.world(), group)
+        .unwrap()
+}
+
+#[test]
+fn a_component_header_keeps_keyboard_focus_when_toggled_with_the_keyboard() {
+    use bevy_input::keyboard::KeyCode;
+    let (mut app, window) = keyboard_app();
+    inspect(&mut app, Subject::default());
+    let subject = Subject::type_path();
+    let state = |app: &App| {
+        app.world()
+            .resource::<DetailsCollapsed>()
+            .state(&subject.into(), 0)
+    };
+    let toggle = card_toggle(&app, subject);
+    focus_with_keyboard(&mut app, toggle);
+
+    press_key(&mut app, window, KeyCode::Space);
+    app.update();
+    assert_eq!(state(&app), CollapseState::Collapsed);
+    assert_eq!(focused(&app), Some(card_toggle(&app, subject)));
+    assert!(focus_visible(&app));
+
+    press_key(&mut app, window, KeyCode::Enter);
+    app.update();
+    assert_eq!(state(&app), CollapseState::Expanded);
+    assert_eq!(focused(&app), Some(card_toggle(&app, subject)));
+    assert!(focus_visible(&app));
+}
+
+#[test]
+fn a_select_keeps_keyboard_focus_when_its_choice_changes_the_variant_fields() {
+    use bevy_feathers::controls::{FeathersMenuButton, FeathersMenuPopup};
+    use bevy_input::keyboard::KeyCode;
+    let (mut app, window) = keyboard_app();
+    app.register_type::<Changing>();
+    let entity = inspect(&mut app, Changing::default());
+    let select = field_widget(&mut app, "payload");
+    let popup = descendant_with::<FeathersMenuPopup>(app.world(), select).unwrap();
+    let listbox = descendant_with::<bevy_ui_widgets::ListBox>(app.world(), select).unwrap();
+    app.world_mut()
+        .entity_mut(popup)
+        .insert(bevy_camera::visibility::Visibility::Visible);
+    focus_with_keyboard(&mut app, listbox);
+
+    press_key(&mut app, window, KeyCode::ArrowDown);
+    press_key(&mut app, window, KeyCode::Enter);
+    app.update();
+    assert!(matches!(
+        app.world().get::<Changing>(entity).unwrap().payload,
+        Payload::Text(_)
+    ));
+    assert_ne!(field_widget(&mut app, "payload"), select);
+    let select = field_widget(&mut app, "payload");
+    let button = descendant_with::<FeathersMenuButton>(app.world(), select).unwrap();
+    assert_eq!(focused(&app), Some(button));
+    assert!(focus_visible(&app));
+}
+
+#[derive(Resource, Reflect, Debug, Default)]
+#[reflect(Resource, Default)]
+struct Tuning {
+    first: Vec<u32>,
+    second: Vec<u32>,
+}
+
+fn select_resource(app: &mut App, tuning: Tuning) {
+    app.register_type::<Tuning>();
+    app.world_mut().spawn((InspectorUi, InspectorDetailsBody));
+    app.insert_resource(tuning);
+    let id = app.world().component_id::<Tuning>().unwrap();
+    let entity = app.world().resource_entities().get(id).unwrap();
+    select(
+        app,
+        Some(InspectableEntity::new(entity, InspectorSource::Local)),
+    );
+}
+
+#[test]
+fn a_selected_resource_starts_expanded_when_components_start_collapsed() {
+    let mut app = test_app();
+    app.world_mut()
+        .resource_mut::<DetailsCollapsed>()
+        .by_default = CollapseState::Collapsed;
+    select_resource(&mut app, Tuning::default());
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.widget(Tuning::type_path(), "first").is_some());
+    let section = super::super::entity_section::SECTION_KEY;
+    assert!(index.group(section).is_some());
+    assert!(index.fields.keys().all(|(key, _)| &*key.0 != section));
+}
+
+#[test]
+fn a_selected_resource_with_more_rows_than_the_limit_starts_expanded() {
+    let mut app = test_app();
+    select_resource(
+        &mut app,
+        Tuning {
+            first: (0..15).collect(),
+            second: (0..15).collect(),
+        },
+    );
+
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(Tuning::type_path(), "first")
+        .is_some());
+}
+
+#[test]
+fn a_collapsed_choice_holds_for_a_selected_resource() {
+    let mut app = test_app();
+    app.world_mut()
+        .resource_mut::<DetailsCollapsed>()
+        .chosen
+        .insert(Tuning::type_path().into(), CollapseState::Collapsed);
+    select_resource(&mut app, Tuning::default());
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.group(Tuning::type_path()).is_some());
+    assert!(index.widget(Tuning::type_path(), "first").is_none());
 }

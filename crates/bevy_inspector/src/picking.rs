@@ -566,6 +566,7 @@ mod tests {
             InspectorPlugin,
         ));
         app.init_asset::<bevy_image::Image>();
+        app.init_asset::<bevy_image::Svg>();
         app.init_asset::<bevy_text::Font>();
         app
     }

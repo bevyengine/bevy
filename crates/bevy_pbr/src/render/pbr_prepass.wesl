@@ -45,6 +45,10 @@ fn fragment(
     let flags = pbr_bindings::material.flags;
 @if(!MESHLET_MESH_MATERIAL_PASS && !BINDLESS)
     let uv_transform = pbr_bindings::material.uv_transform;
+@if(!MESHLET_MESH_MATERIAL_PASS && BINDLESS)
+    let normal_map_scale = pbr_bindings::material_array[material_indices[slot].material].normal_map_scale;
+@if(!MESHLET_MESH_MATERIAL_PASS && !BINDLESS)
+    let normal_map_scale = pbr_bindings::material.normal_map_scale;
 
     // If we're in the crossfade section of a visibility range, conditionally
     // discard the fragment according to the visibility pattern.
@@ -82,7 +86,7 @@ fn fragment(
 @if(STANDARD_MATERIAL_NORMAL_MAP) {
 
 // TODO: Transforming UVs mean we need to apply derivative chain rule for meshlet mesh material pass
-@if(STANDARD_MATERIAL_NORMAL_MAP_UV_B)
+@if(VERTEX_UVS_B && (STANDARD_MATERIAL_NORMAL_MAP_UV_B || !VERTEX_UVS_A))
         let uv = (uv_transform * vec3(in.uv_b, 1.0)).xy;
 @else
         let uv = (uv_transform * vec3(in.uv, 1.0)).xy;
@@ -131,6 +135,7 @@ fn fragment(
             double_sided,
             is_logically_front,
             Nt,
+            normal_map_scale,
         );
 
 }

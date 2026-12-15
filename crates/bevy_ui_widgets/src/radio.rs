@@ -345,7 +345,9 @@ pub struct RadioGroupPlugin;
 
 impl Plugin for RadioGroupPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(radio_group_on_key_input)
+        app.register_type::<ValueChange<bool>>()
+            .register_type::<ValueChange<Entity>>()
+            .add_observer(radio_group_on_key_input)
             .add_observer(radio_button_on_click)
             .add_observer(radio_button_on_key_input)
             .add_observer(radio_button_on_pointer_down)

@@ -179,6 +179,7 @@ fn apply_normal_mapping(
     double_sided: bool,
     is_front: bool,
     in_Nt: vec3<f32>,
+    normal_map_scale: f32,
 ) -> vec3<f32> {
     // Unpack the TBN vectors.
     var T = TBN[0];
@@ -198,6 +199,9 @@ fn apply_normal_mapping(
     if (standard_material_flags & pbr_types::STANDARD_MATERIAL_FLAGS_FLIP_NORMAL_MAP_Y) != 0u {
         Nt.y = -Nt.y;
     }
+
+    // glTF `normalTexture.scale` (normalized below).
+    Nt = vec3<f32>(Nt.xy * normal_map_scale, Nt.z);
 
     if double_sided && !is_front {
         Nt = -Nt;

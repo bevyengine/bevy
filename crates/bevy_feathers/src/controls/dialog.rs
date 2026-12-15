@@ -17,10 +17,9 @@ use bevy_ui::{
     FlexDirection, GlobalZIndex, JustifyContent, Node, OverrideClip, PositionType, UiRect, Val,
 };
 use bevy_ui_widgets::{
-    Activate, Dialog, DialogDragHandle, DialogEdge, DialogResizeHandle, ModalDialog,
-    ModalDialogBarrier, RequestClose,
+    Activate, Dialog, DialogDragHandle, DialogResizeHandle, ModalDialog, ModalDialogBarrier,
+    RequestClose,
 };
-use bevy_window::SystemCursorIcon;
 
 use crate::{
     constants::{fonts, icons, size},
@@ -317,13 +316,7 @@ fn resize_handle_cursor(
     let Ok(DialogResizeHandle(edge)) = q_handles.get(add.event_target()) else {
         return;
     };
-    let icon = match edge {
-        DialogEdge::Top | DialogEdge::Bottom => SystemCursorIcon::NsResize,
-        DialogEdge::Left | DialogEdge::Right => SystemCursorIcon::EwResize,
-        DialogEdge::TopLeft | DialogEdge::BottomRight => SystemCursorIcon::NwseResize,
-        DialogEdge::TopRight | DialogEdge::BottomLeft => SystemCursorIcon::NeswResize,
-    };
     commands
         .entity(add.event_target())
-        .insert(EntityCursor::System(icon));
+        .insert(EntityCursor::System(edge.resize_cursor()));
 }
