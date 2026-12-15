@@ -23,6 +23,10 @@ fn main() {
 
     let mut app = App::new();
     app.add_plugins((DefaultPlugins,))
+        .insert_resource(GlobalAmbientLight {
+            brightness: 80.0,
+            ..default()
+        })
         .add_systems(OnEnter(Scene::Light), light::setup)
         .add_systems(OnEnter(Scene::Bloom), bloom::setup)
         .add_systems(OnEnter(Scene::Gltf), gltf::setup)

@@ -9,6 +9,10 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, MeshPickingPlugin))
+        .insert_resource(GlobalAmbientLight {
+            brightness: 80.0,
+            ..default()
+        })
         .add_systems(Startup, test)
         .add_systems(Update, draw_mesh_intersections)
         .run();
@@ -42,7 +46,6 @@ fn test(
                 ..default()
             },
             RenderTarget::Image(image_handle.clone().into()),
-            AmbientLight::default(),
         ))
         .id();
 

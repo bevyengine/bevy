@@ -33,6 +33,10 @@ fn main() {
         }),
         ..Default::default()
     }))
+    .insert_resource(GlobalAmbientLight {
+        brightness: 80.0,
+        ..default()
+    })
     .add_plugins((
         UiMaterialPlugin::<node_material::DefaultUiMaterial>::default(),
         UiMaterialPlugin::<node_material::CustomUiMaterial>::default(),
@@ -2820,7 +2824,6 @@ mod viewport_node {
                     ..default()
                 },
                 RenderTarget::Image(image_handle.into()),
-                AmbientLight::default(),
                 DespawnOnExit(super::Scene::ViewportNode),
             ))
             .id();
