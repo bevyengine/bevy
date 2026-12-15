@@ -179,7 +179,7 @@ pub enum ModifierKey {
     Option,
     /// The `Shift` key.
     Shift,
-    /// An OS-specific modifier key (The `Windows` key on Windows, `Command` on MacOS, and `Super` on Linux)
+    /// An OS-specific modifier key (The `Windows` key on Windows, `Command` on macOS, and `Super` on Linux)
     Os,
 }
 
