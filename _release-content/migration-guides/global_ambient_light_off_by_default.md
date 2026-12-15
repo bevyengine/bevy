@@ -1,7 +1,9 @@
 ---
-title: "`GlobalAmbientLight` is now off by default"
+title: "`GlobalAmbientLight` is no longer inserted by default"
 pull_requests: [27000]
 ---
 
-`GlobalAmbientLight::default()` now has a `brightness` of `0.0` instead of `80.0`.
-To keep the old look, insert `GlobalAmbientLight { brightness: 80.0, ..default() }`.
+`LightPlugin` no longer inserts `GlobalAmbientLight`, so scenes have no ambient light by default.
+To keep the old look, add `app.init_resource::<GlobalAmbientLight>()`.
+
+Systems that access `Res<GlobalAmbientLight>` or `ResMut<GlobalAmbientLight>` must insert it first or use `Option<Res<GlobalAmbientLight>>`.

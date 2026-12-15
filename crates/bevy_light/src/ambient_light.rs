@@ -41,22 +41,20 @@ impl Default for AmbientLight {
 
 /// The global ambient light, which lights the entire scene equally.
 ///
-/// This resource is inserted by the [`LightPlugin`] and by default it is turned off.
-/// Inserting an [`AmbientLight`] on a camera will override this default.
+/// This resource is not inserted by default, so there is no ambient light unless you add it.
+/// Inserting an [`AmbientLight`] on a camera will override this resource.
 ///
 /// # Examples
 ///
-/// Make ambient light slightly brighter:
+/// Add ambient light to the scene:
 ///
 /// ```
-/// # use bevy_ecs::system::ResMut;
+/// # use bevy_ecs::system::Commands;
 /// # use bevy_light::GlobalAmbientLight;
-/// fn setup_ambient_light(mut ambient_light: ResMut<GlobalAmbientLight>) {
-///    ambient_light.brightness = 100.0;
+/// fn setup_ambient_light(mut commands: Commands) {
+///     commands.insert_resource(GlobalAmbientLight::default());
 /// }
 /// ```
-///
-/// [`LightPlugin`]: crate::LightPlugin
 #[derive(Resource, Clone, Debug, Reflect)]
 #[reflect(Resource, Debug, Default, Clone)]
 pub struct GlobalAmbientLight {
@@ -83,7 +81,7 @@ impl Default for GlobalAmbientLight {
     fn default() -> Self {
         Self {
             color: Color::WHITE,
-            brightness: 0.0,
+            brightness: 80.0,
             affects_lightmapped_meshes: true,
         }
     }

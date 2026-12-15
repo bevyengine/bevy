@@ -164,8 +164,7 @@ pub struct LightPlugin;
 
 impl Plugin for LightPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<GlobalAmbientLight>()
-            .init_resource::<DirectionalLightShadowMap>()
+        app.init_resource::<DirectionalLightShadowMap>()
             .init_resource::<PointLightShadowMap>()
             .init_asset::<ScatteringMedium>()
             .register_required_components::<Camera3d, Clusters>()

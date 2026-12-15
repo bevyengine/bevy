@@ -33,10 +33,7 @@ fn main() {
         }),
         ..Default::default()
     }))
-    .insert_resource(GlobalAmbientLight {
-        brightness: 80.0,
-        ..default()
-    })
+    .init_resource::<GlobalAmbientLight>()
     .add_plugins((
         UiMaterialPlugin::<node_material::DefaultUiMaterial>::default(),
         UiMaterialPlugin::<node_material::CustomUiMaterial>::default(),
