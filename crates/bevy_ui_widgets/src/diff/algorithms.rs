@@ -25,10 +25,8 @@ use super::{DiffContext, DiffFeed, DiffHandler, DiffItem, DiffOp, DiffPlan, Diff
 /// 3. Uses the longest increasing subsequence algorithm on surviving old indices to minimize `Move`
 ///    operations.
 ///
-/// `DiffItem::Id` must be unique across each input slice (use [`NonUnique`](super::NonUnique) /
-/// [`non_unique`](super::non_unique) for lists with duplicate keys). Duplicate `old` middle-slice
-/// IDs emit `warn_once!`, and duplicate `new` IDs are prevented from matching the same old row
-/// twice.
+/// `DiffItem::Id` must be unique across each input slice. Duplicate `old` middle-slice IDs emit
+/// `warn_once!`, and duplicate `new` IDs are prevented from matching the same old row twice.
 pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
     let mut ops = Vec::new();
 
