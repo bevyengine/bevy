@@ -82,7 +82,7 @@ pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
 
             for (offset, item) in new[start..new_end].iter().enumerate() {
                 let new_idx = start + offset;
-                // `remove` instead of `get` guards release builds against duplicate IDs in `new`:
+                // `remove` instead of `get` guards against duplicate IDs in `new`:
                 // only the first occurrence matches an old entity, preventing double-matching.
                 match old_index_by_id.remove(item.id()) {
                     Some(old_idx) => {

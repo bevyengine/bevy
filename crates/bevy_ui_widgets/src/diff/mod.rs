@@ -1,14 +1,19 @@
-//! Diffing and reconciling ECS lists
+//! Diffing and reconciling ECS lists.
 //!
-//! Provides a low-level interface for updating the ECS world with evolving data lists.
-//! Mark a child entity for insertion with `DiffSlot` then build a pipeline system to keep it updated.
-//! Use sourcing operators to extract lists from ECS data.
-//! Use pre-diff operators like `filter` and `sort` to transform the data.
-//! Use `run_diff` and `apply_diff` to check the list for changes and then mutate the ECS world with those changes.
+//! Provides a low-level interface for keeping ECS child lists in sync with evolving data:
+//!
+//! 1. Place a [`DiffSlot`] anchor component inside a container entity (static headers and footers
+//!    before and after the anchor are preserved).
+//! 2. Build a producer pipeline using sourcing helpers ([`from_resource`], [`from_query`],
+//!    [`from_query_filtered`]) and ordinary Bevy systems composed with [`IntoSystem::pipe`],
+//!    ending in [`run_diff`] (or [`run_diff_feed`]).
+//! 3. Reconcile slots with [`apply_diff`] (which spawns rows from a [`Scene`] template on insert
+//!    and updates [`DiffData<T>`] in place so `Changed<DiffData<T>>` systems can update rows
+//!    without losing local state) or [`apply_diff_with`] for a custom [`DiffHandler`].
 
-/// `algorithms` contains diffing algorithms.
+/// Diffing, batch-despawn, and anchor-splicing algorithms.
 pub mod algorithms;
-/// `operators` contains diffing operators.
+/// Sourcing operators for building diff pipelines.
 pub mod operators;
 
 pub use algorithms::*;
@@ -53,8 +58,8 @@ pub struct DiffContext<'a, T> {
     /// The latest item snapshot from the subscribed [`DiffFeed<T>`].
     pub items: &'a [T],
     /// Incremental edit script from the previous revision, or `None` when a full reset is required
-    /// (first sync, [`DiffSlot::reset`], switched feed, skipped revision, or externally despawned
-    /// row).
+    /// (first sync, [`DiffSlot::reset`], reparented slot, switched feed, skipped revision, or
+    /// externally despawned row).
     pub ops: Option<&'a [DiffOp]>,
     /// Current managed row entities; the handler updates this `Vec` in place to match `items`.
     pub rows: &'a mut Vec<Entity>,
@@ -77,7 +82,8 @@ pub trait DiffHandler<T: DiffItem, R: Relationship = ChildOf>: Send + Sync + 'st
 ///
 /// The template closure is **only invoked on insert** (or full reset). Content updates modify
 /// [`DiffData<T>`] in place so `Changed<DiffData<T>>` systems can update rows without clobbering
-/// local state.
+/// local state. Implement a custom [`DiffHandler`] if you need custom update, move, or removal
+/// logic.
 pub struct SceneDiffHandler<F, S> {
     template: F,
     _scene: PhantomData<fn() -> S>,
@@ -215,8 +221,10 @@ where
     }
 }
 
-/// `DiffData<T>` is a read-only component on each row entity that holds its current data item.
-/// If you watch `Changed<DiffData<T>>`, your systems can update rows in place.
+/// Stores the current data item on each row entity managed by [`SceneDiffHandler`] (or a custom
+/// [`DiffHandler`]).
+///
+/// Watch `Changed<DiffData<T>>` to update row visuals in place without losing local state.
 #[derive(Component, Debug, Clone, PartialEq, Eq, Deref)]
 pub struct DiffData<T>(T);
 
@@ -355,7 +363,7 @@ impl<R: Relationship> Clone for DiffSlot<R> {
 
 impl<R: Relationship> DiffSlot<R> {
     /// Returns an ordered slice of managed row entities.
-    /// The slice is valid until the next call to the `apply_diff_*` systems.
+    /// The slice is valid until the next call to an `apply_diff*` system.
     pub fn rows(&self) -> &[Entity] {
         &self.rows
     }
@@ -485,7 +493,8 @@ where
 ///
 /// The `template` closure is **only invoked on insert** (or full reset); content updates modify
 /// [`DiffData<T>`] in place so `Changed<DiffData<T>>` systems can update rows without clobbering
-/// local state.
+/// local state. Implement a custom [`DiffHandler`] with [`apply_diff_with`] for custom update,
+/// move, or removal behavior.
 ///
 /// Requires `ScenePlugin` and `AssetPlugin` (included in `DefaultPlugins`); use
 /// [`apply_diff_with`] for custom or scene-less spawning.
@@ -503,7 +512,9 @@ where
 /// with `M` using a scene template.
 ///
 /// The `template` closure is **only invoked on insert** (or full reset); content updates modify
-/// [`DiffData<T>`] in place.
+/// [`DiffData<T>`] in place so `Changed<DiffData<T>>` systems can update rows without clobbering
+/// local state. Implement a custom [`DiffHandler`] with [`apply_diff_related_with`] for custom
+/// update, move, or removal behavior.
 ///
 /// Requires `ScenePlugin` and `AssetPlugin` (included in `DefaultPlugins`); use
 /// [`apply_diff_related_with`] for custom or scene-less spawning.
