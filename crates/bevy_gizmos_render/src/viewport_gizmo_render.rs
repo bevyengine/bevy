@@ -1,4 +1,4 @@
-//! Viewport orientation gizmo (Godot-style corner widget).
+//! Viewport orientation gizmo (corner axis widget).
 //!
 //! Spawns a small 3D axis widget in the top-right of each camera marked with
 //! [`ViewportGizmo`], matching that camera's orientation.
