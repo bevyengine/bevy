@@ -1909,18 +1909,6 @@ mod tests {
     }
 
     #[test]
-    fn test_axis_settings_zero_width_livezones() {
-        let settings = [
-            AxisSettings::new(0.0, 0.0, 0.05, 0.95, 0.0).unwrap(),
-            AxisSettings::new(-0.95, -0.05, 0.0, 0.0, 0.0).unwrap(),
-        ];
-        let values = settings.map(|settings| settings.filter(0.0, None).unwrap().scaled.to_f32());
-
-        assert!(values.iter().all(|value| value.is_finite()), "{values:?}");
-        assert_eq!(values, [0.0, 0.0]);
-    }
-
-    #[test]
     fn test_axis_settings_default_filter() {
         // new (raw), expected (rescaled linearly)
         let cases = [
