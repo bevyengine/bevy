@@ -1912,18 +1912,13 @@ pub fn prepare_lights(
                 continue;
             }
 
-            let cascades = light
-                .cascades
-                .get(&entity)
-                .unwrap()
-                .iter()
-                .take(MAX_CASCADES_PER_LIGHT);
-            let frusta = light
-                .frusta
-                .get(&entity)
-                .unwrap()
-                .iter()
-                .take(MAX_CASCADES_PER_LIGHT);
+            let (Some(cascades), Some(frusta)) =
+                (light.cascades.get(&entity), light.frusta.get(&entity))
+            else {
+                continue;
+            };
+            let cascades = cascades.iter().take(MAX_CASCADES_PER_LIGHT);
+            let frusta = frusta.iter().take(MAX_CASCADES_PER_LIGHT);
 
             let iter = cascades
                 .zip(frusta)

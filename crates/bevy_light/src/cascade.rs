@@ -165,10 +165,15 @@ impl From<CascadeShadowConfigBuilder> for CascadeShadowConfig {
 }
 
 /// A [`DirectionalLight`]'s per-view list of [`Cascade`]s.
+///
+/// Only views whose [`RenderLayers`] intersect the light's [`RenderLayers`] are included.
 #[derive(Component, Clone, Debug, Default, Reflect)]
 #[reflect(Component, Debug, Default, Clone)]
 pub struct Cascades {
     /// Map from a view to the configuration of each of its [`Cascade`]s.
+    ///
+    /// Views that do not share any [`RenderLayers`] with the light are absent, so indexing
+    /// this map by an arbitrary camera entity may panic.
     pub cascades: EntityHashMap<Vec<Cascade>>,
 }
 
@@ -351,7 +356,7 @@ fn calculate_cascade(
 mod tests {
     use super::*;
     use bevy_app::{App, Update};
-    use bevy_camera::{Camera, PerspectiveProjection, Projection};
+    use bevy_camera::PerspectiveProjection;
 
     #[test]
     fn cascades_only_include_matching_render_layers() {
