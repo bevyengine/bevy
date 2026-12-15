@@ -1,9 +1,10 @@
 use crate::val::*;
-use bevy_math::Vec2;
+use bevy_math::{IVec2, Vec2};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 #[cfg(feature = "serialize")]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 use bevy_utils::default;
+use bevy_window::SystemCursorIcon;
 
 /// A type which is commonly used to define margins, paddings and borders.
 ///
@@ -802,6 +803,80 @@ impl PartialEq for CornerRadius {
     }
 }
 
+/// An edge or corner of a UI node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Debug, PartialEq, Hash, Clone)]
+#[cfg_attr(
+    feature = "serialize",
+    derive(serde::Serialize, serde::Deserialize),
+    reflect(Serialize, Deserialize)
+)]
+pub enum NodeEdge {
+    /// The top edge.
+    Top,
+    /// The bottom edge.
+    Bottom,
+    /// The left edge.
+    Left,
+    /// The right edge.
+    Right,
+    /// The top left corner.
+    TopLeft,
+    /// The top right corner.
+    TopRight,
+    /// The bottom left corner.
+    BottomLeft,
+    /// The bottom right corner.
+    BottomRight,
+}
+
+impl NodeEdge {
+    /// Every edge and corner: the four edges first, then the four corners.
+    pub const ALL: [NodeEdge; 8] = [
+        NodeEdge::Top,
+        NodeEdge::Bottom,
+        NodeEdge::Left,
+        NodeEdge::Right,
+        NodeEdge::TopLeft,
+        NodeEdge::TopRight,
+        NodeEdge::BottomLeft,
+        NodeEdge::BottomRight,
+    ];
+
+    /// The outward direction of this edge or corner, with x pointing right and y pointing down.
+    /// Each component is -1, 0 or 1.
+    pub const fn direction(self) -> IVec2 {
+        match self {
+            NodeEdge::Top => IVec2::new(0, -1),
+            NodeEdge::Bottom => IVec2::new(0, 1),
+            NodeEdge::Left => IVec2::new(-1, 0),
+            NodeEdge::Right => IVec2::new(1, 0),
+            NodeEdge::TopLeft => IVec2::new(-1, -1),
+            NodeEdge::TopRight => IVec2::new(1, -1),
+            NodeEdge::BottomLeft => IVec2::new(-1, 1),
+            NodeEdge::BottomRight => IVec2::new(1, 1),
+        }
+    }
+
+    /// Whether this is a corner rather than an edge.
+    pub const fn is_corner(self) -> bool {
+        matches!(
+            self,
+            NodeEdge::TopLeft | NodeEdge::TopRight | NodeEdge::BottomLeft | NodeEdge::BottomRight
+        )
+    }
+
+    /// The system cursor for resizing a node from this edge or corner.
+    pub const fn resize_cursor(self) -> SystemCursorIcon {
+        match self {
+            NodeEdge::Top | NodeEdge::Bottom => SystemCursorIcon::NsResize,
+            NodeEdge::Left | NodeEdge::Right => SystemCursorIcon::EwResize,
+            NodeEdge::TopLeft | NodeEdge::BottomRight => SystemCursorIcon::NwseResize,
+            NodeEdge::TopRight | NodeEdge::BottomLeft => SystemCursorIcon::NeswResize,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::geometry::*;
@@ -904,5 +979,14 @@ mod tests {
             CornerRadius::new(Val::Auto, percent(1.)),
             CornerRadius::new(percent(1.), Val::Auto),
         );
+    }
+
+    #[test]
+    fn node_edge_corners_point_along_both_axes() {
+        for edge in NodeEdge::ALL {
+            let direction = edge.direction();
+            let axes = (direction.x != 0) as u8 + (direction.y != 0) as u8;
+            assert_eq!(axes, if edge.is_corner() { 2 } else { 1 }, "{edge:?}");
+        }
     }
 }

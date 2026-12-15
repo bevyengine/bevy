@@ -151,6 +151,7 @@ Example | Description
 [Atmosphere](../examples/3d/atmosphere.rs) | A scene showcasing pbr atmospheric scattering
 [Atmospheric Fog](../examples/3d/atmospheric_fog.rs) | A scene showcasing the atmospheric fog effect
 [Auto Exposure](../examples/3d/auto_exposure.rs) | A scene showcasing auto exposure
+[Billboard](../examples/3d/billboard.rs) | Meshes that always face the camera
 [Blend Modes](../examples/3d/blend_modes.rs) | Showcases different blend modes
 [Blur](../examples/3d/blur.rs) | Demonstrates blurring selected UI panels over a live 3D scene
 [Built-in postprocessing](../examples/3d/post_processing.rs) | Demonstrates the built-in postprocessing features
@@ -616,7 +617,9 @@ Example | Description
 [Editable Text Filter](../examples/ui/text/editable_text_filter.rs) | Demonstrates an 8-character hex input using EditableTextFilter
 [Feathers Counter](../examples/ui/widgets/feathers_counter.rs) | Simple counter using feathers
 [Feathers Dock](../examples/ui/widgets/feathers_dock.rs) | A dock layout styled with Feathers
+[Feathers Fallback Fonts](../examples/ui/widgets/feathers_fallback_fonts.rs) | Adds fallback fonts for scripts that the feathers font does not cover
 [Feathers Number Input](../examples/ui/widgets/feathers_number_input.rs) | Feathers Number Input Options
+[Feathers System Fonts](../examples/ui/widgets/feathers_system_fonts.rs) | Uses system fonts for scripts that the feathers font does not cover
 [Feathers Widgets](../examples/ui/widgets/feathers_gallery.rs) | Gallery of Feathers Widgets
 [Fixed Node](../examples/ui/layout/fixed_node.rs) | Demonstrates how to use FixedNode to lay out a UI node as a root node
 [Flex Layout](../examples/ui/layout/flex_layout.rs) | Demonstrates how the AlignItems and JustifyContent properties can be composed to layout nodes and position text

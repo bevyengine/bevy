@@ -1,7 +1,7 @@
 //! Defines the [`World`] and APIs for accessing it directly.
 
 pub(crate) mod command_queue;
-mod deferred_world;
+pub(crate) mod deferred_world;
 mod entity_access;
 mod entity_fetch;
 mod identifier;
@@ -1396,8 +1396,8 @@ impl World {
 
     /// Temporarily removes a [`Component`] `T` from the provided [`Entity`] and
     /// runs the provided closure on it, returning the result if `T` was available.
-    /// This will trigger the `Remove` and `Discard` component hooks without
-    /// causing an archetype move.
+    /// This will trigger the `Discard` and `Insert` component hooks without
+    /// causing an archetype move, and without needing to clone the component out.
     ///
     /// This is most useful with immutable components, where removal and reinsertion
     /// is the only way to modify a value.
@@ -1447,8 +1447,8 @@ impl World {
     /// Temporarily removes a [`Component`] identified by the provided
     /// [`ComponentId`] from the provided [`Entity`] and runs the provided
     /// closure on it, returning the result if the component was available.
-    /// This will trigger the `Remove` and `Discard` component hooks without
-    /// causing an archetype move.
+    /// This will trigger the `Discard` and `Insert` component hooks without
+    /// causing an archetype move, and without needing to clone the component out.
     ///
     /// This is most useful with immutable components, where removal and reinsertion
     /// is the only way to modify a value.
@@ -1481,8 +1481,8 @@ impl World {
 
     /// Temporarily removes a [`Resource`] `R` and
     /// runs the provided closure on it, returning the result if `R` was available.
-    /// This will trigger the `Remove` and `Discard` component hooks without
-    /// causing an archetype move.
+    /// This will trigger the `Discard` and `Insert` component hooks without
+    /// causing an archetype move, and without needing to clone the resource out.
     ///
     /// This is most useful with immutable resources, where removal and reinsertion
     /// is the only way to modify a value.
@@ -1533,8 +1533,8 @@ impl World {
     /// Temporarily removes a [`Resource`] identified by the provided
     /// [`ComponentId`] and runs the provided
     /// closure on it, returning the result if the component was available.
-    /// This will trigger the `Remove` and `Discard` component hooks without
-    /// causing an archetype move.
+    /// This will trigger the `Discard` and `Insert` component hooks without
+    /// causing an archetype move, and without needing to clone the resource out.
     ///
     /// This is most useful with immutable resources, where removal and reinsertion
     /// is the only way to modify a value.
