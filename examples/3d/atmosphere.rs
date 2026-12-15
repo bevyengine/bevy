@@ -43,7 +43,6 @@ fn main() {
         .insert_resource(DefaultOpaqueRendererMethod::deferred())
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(GameState::default())
-        .insert_resource(GlobalAmbientLight::NONE)
         .add_plugins((
             DefaultPlugins,
             #[cfg(feature = "free_camera")]

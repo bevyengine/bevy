@@ -5,7 +5,8 @@ use bevy_reflect::prelude::*;
 
 /// An ambient light, which lights the entire scene equally.
 ///
-/// It can be added to a camera to override [`GlobalAmbientLight`], which is the default that is otherwise used.
+/// It can be added to a camera to override [`GlobalAmbientLight`] for that camera.
+/// With neither present, there is no ambient light.
 #[derive(Component, Clone, Debug, Reflect)]
 #[reflect(Component, Debug, Default, Clone)]
 #[require(Camera)]

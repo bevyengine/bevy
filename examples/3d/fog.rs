@@ -29,7 +29,6 @@ use bevy::{
 
 fn main() {
     App::new()
-        .insert_resource(GlobalAmbientLight::NONE)
         .add_plugins(DefaultPlugins)
         .add_systems(
             Startup,
