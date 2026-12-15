@@ -6,8 +6,7 @@ use crate::{
     change_detection::{ComponentTicks, MaybeLocation, MutUntyped, Tick},
     component::{Component, ComponentId, Components, Mutable, StorageType},
     entity::{Entity, EntityCloner, EntityClonerBuilder, EntityLocation, OptIn, OptOut},
-    event::{EntityComponentsTrigger, EntityEvent, EventTriggerState},
-    lifecycle::{DespawnEvent, DiscardEvent, RemoveEvent, DESPAWN, DISCARD, REMOVE},
+    event::{EntityEvent, EventTriggerState},
     observer::IntoEntityObserver,
     query::{
         has_conflicts, QueryAccessError, ReadOnlyQueryData, ReleaseStateQueryData,
@@ -1721,68 +1720,20 @@ impl<'w> EntityWorldMut<'w> {
 
         // SAFETY: All components in the archetype exist in world
         unsafe {
-            if archetype.has_despawn_observer() {
-                // SAFETY: the DESPAWN event_key corresponds to the Despawn event's type
-                deferred_world.trigger_raw(
-                    DESPAWN,
-                    &mut DespawnEvent {
-                        entity: self.entity,
-                    },
-                    &mut EntityComponentsTrigger {
-                        components: archetype.components(),
-                        old_archetype: Some(archetype),
-                        new_archetype: None,
-                    },
-                    caller,
-                );
-            }
-            deferred_world.trigger_on_despawn(
-                archetype,
-                self.entity,
-                archetype.iter_components(),
-                caller,
-            );
-            if archetype.has_discard_observer() {
-                // SAFETY: the DISCARD event_key corresponds to the Discard event's type
-                deferred_world.trigger_raw(
-                    DISCARD,
-                    &mut DiscardEvent {
-                        entity: self.entity,
-                    },
-                    &mut EntityComponentsTrigger {
-                        components: archetype.components(),
-                        old_archetype: Some(archetype),
-                        new_archetype: None,
-                    },
-                    caller,
-                );
-            }
+            deferred_world.trigger_on_despawn(archetype, self.entity, caller);
             deferred_world.trigger_on_discard(
                 archetype,
+                None,
                 self.entity,
-                archetype.iter_components(),
+                &mut archetype.components(),
                 caller,
                 RelationshipHookMode::Run,
             );
-            if archetype.has_remove_observer() {
-                // SAFETY: the REMOVE event_key corresponds to the Remove event's type
-                deferred_world.trigger_raw(
-                    REMOVE,
-                    &mut RemoveEvent {
-                        entity: self.entity,
-                    },
-                    &mut EntityComponentsTrigger {
-                        components: archetype.components(),
-                        old_archetype: Some(archetype),
-                        new_archetype: None,
-                    },
-                    caller,
-                );
-            }
             deferred_world.trigger_on_remove(
                 archetype,
+                None,
                 self.entity,
-                archetype.iter_components(),
+                &mut archetype.components(),
                 caller,
             );
         }
