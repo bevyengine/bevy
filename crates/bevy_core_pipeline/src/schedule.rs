@@ -15,7 +15,10 @@ use bevy_camera::{ClearColor, NormalizedRenderTarget};
 use bevy_ecs::{
     entity::EntityHashSet,
     prelude::*,
-    schedule::{InternedScheduleLabel, IntoScheduleConfigs, Schedule, ScheduleLabel, SystemSet},
+    schedule::{
+        InternedScheduleLabel, IntoScheduleConfigs, Schedule, ScheduleLabel,
+        SingleThreadedExecutor, SystemSet,
+    },
     system::SystemState,
 };
 #[cfg(feature = "trace")]
@@ -60,6 +63,9 @@ impl Core3d {
         use Core3dSystems::*;
 
         let mut schedule = Schedule::new(Self);
+
+        // This schedule runs once per camera or shadow view, so executor overhead adds up quickly.
+        schedule.set_executor(SingleThreadedExecutor::new());
 
         schedule.set_build_settings(ScheduleBuildSettings {
             auto_insert_apply_deferred: false,
