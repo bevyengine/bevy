@@ -13,7 +13,7 @@ use bevy_ecs::{
     world::Ref,
 };
 use bevy_math::{UVec2, Vec2};
-use bevy_text::{ComputedTextBlock, FontCx};
+use bevy_text::ComputedTextBlock;
 use bevy_utils::default;
 use taffy::{
     compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
@@ -252,7 +252,6 @@ pub fn compute_layout<'w, 's>(
     computed_layout_query: &mut Query<'w, 's, &'static mut ComputedLayout>,
     fixed_node_changes: &EntityHashSet,
     buffer_query: &mut Query<&mut ComputedTextBlock>,
-    font_system: &mut FontCx,
     child_stack: &mut Vec<NodeId>,
     needs_full_walk: bool,
     ghost_stack: &mut Vec<Entity>,
@@ -298,7 +297,6 @@ pub fn compute_layout<'w, 's>(
                 known_height: known_dimensions.height,
                 available_width: available_space.width,
                 available_height: available_space.height,
-                font_system,
                 buffer: None,
                 style,
             };
@@ -548,10 +546,12 @@ impl<'a> UiLayoutTree<'a, '_, '_> {
     }
 
     fn style(&self, node_id: NodeId) -> &'a Style {
-        entity_from_node_id(node_id).map_or(TaffyStyle::viewport_node(), |entity| {
-            self.style_query
+        entity_from_node_id(node_id).map_or(&TaffyStyle::viewport_node().style, |entity| {
+            &self
+                .style_query
                 .get(entity)
                 .expect("Missing TaffyStyle on UI node.")
+                .style
         })
     }
 
@@ -584,7 +584,7 @@ impl<'a> UiLayoutTree<'a, '_, '_> {
                 (_, false) => compute_leaf_layout(
                     inputs,
                     style,
-                    |_, _| 0.0,
+                    super::convert::resolve_taffy_calc,
                     |known_dimensions, available_space| {
                         (tree.measure_function)(
                             known_dimensions,
@@ -628,6 +628,10 @@ impl TraversePartialTree for UiLayoutTree<'_, '_, '_> {
 impl TraverseTree for UiLayoutTree<'_, '_, '_> {}
 
 impl<'tree, 'w, 's> LayoutPartialTree for UiLayoutTree<'tree, 'w, 's> {
+    fn resolve_calc_value(&self, val: taffy::CalcHandle, basis: f32) -> f32 {
+        super::convert::resolve_taffy_calc(val, basis)
+    }
+
     type CoreContainerStyle<'a>
         = &'a Style
     where
@@ -650,8 +654,8 @@ impl<'tree, 'w, 's> LayoutPartialTree for UiLayoutTree<'tree, 'w, 's> {
 }
 
 impl CacheTree for UiLayoutTree<'_, '_, '_> {
-    fn cache_get(&mut self, node_id: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
-        self.layout_mut(node_id).cache.get(input)
+    fn cache_get(&self, node_id: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
+        self.layout(node_id).cache.get(input)
     }
 
     fn cache_store(&mut self, node_id: NodeId, input: &LayoutInput, layout_output: LayoutOutput) {

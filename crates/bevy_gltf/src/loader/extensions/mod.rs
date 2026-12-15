@@ -25,7 +25,7 @@ use bevy_platform::collections::HashMap;
 #[cfg(feature = "bevy_animation")]
 use {bevy_animation::AnimationClip, bevy_platform::collections::HashSet};
 
-use crate::{GltfLoaderSettings, GltfMaterial, GltfMesh};
+use crate::{material::GltfMaterialKey, GltfLoaderSettings, GltfMaterial};
 
 pub(crate) use self::{
     ext_mesh_gpu_instancing::instance_transforms, khr_materials_anisotropy::AnisotropyExtension,
@@ -41,7 +41,7 @@ pub struct GltfExtensionHandlers(pub Arc<RwLock<Vec<Box<dyn ErasedGltfExtensionH
 /// glTF Extensions can attach data to any objects in a glTF file.
 /// This is done by inserting data in the `extensions` sub-object, and
 /// data in the extensions sub-object is keyed by the id of the extension.
-/// For example: `KHR_materials_variants`, `EXT_meshopt_compression`, or `BEVY_my_tool`
+/// For example: `KHR_materials_variants`, `EXT_meshopt_compression`, or `BEVY_my_tool`.
 ///
 /// A list of publicly known extensions and their ids can be found
 /// in the [KhronosGroup/glTF](https://github.com/KhronosGroup/glTF/blob/main/extensions/README.md)
@@ -61,7 +61,7 @@ pub struct GltfExtensionHandlers(pub Arc<RwLock<Vec<Box<dyn ErasedGltfExtensionH
 /// Each invocation will receive all extension data, which is required because
 /// many extensions require accessing data defined by other extensions.
 ///
-/// The hooks are always called once, even if there is no extension data
+/// The hooks are always called once, even if there is no extension data.
 /// This is useful for scenarios where additional extension data isn't
 /// required, but processing should still happen.
 pub trait GltfExtensionHandler: Send + Sync + 'static {
@@ -130,14 +130,13 @@ pub trait GltfExtensionHandler: Send + Sync + 'static {
         &mut self,
         load_context: &mut LoadContext<'_>,
         gltf_material: &gltf::Material,
-        material: Handle<GltfMaterial>,
+        material_key: GltfMaterialKey,
         material_asset: &GltfMaterial,
-        material_label: &str,
     ) {
     }
 
     /// Called when an individual glTF primitive is processed
-    /// glTF primitives are what become a Bevy `Mesh`
+    /// glTF primitives are what become a Bevy `Mesh`.
     /// This hook is useful for extensions that need to
     /// decompress or transform primitives and their associated
     /// glTF data.
@@ -184,13 +183,7 @@ pub trait GltfExtensionHandler: Send + Sync + 'static {
         unused,
         reason = "default trait implementations do not use the arguments because they are no-ops"
     )]
-    fn on_gltf_mesh(
-        &mut self,
-        load_context: &mut LoadContext<'_>,
-        gltf_mesh: &gltf::Mesh,
-        mesh: Handle<GltfMesh>,
-    ) {
-    }
+    fn on_gltf_mesh(&mut self, load_context: &mut LoadContext<'_>, gltf_mesh: &gltf::Mesh) {}
 
     /// mesh and material are spawned as a single Entity,
     /// which means an extension would have to decide for
@@ -205,8 +198,8 @@ pub trait GltfExtensionHandler: Send + Sync + 'static {
         primitive: &gltf::Primitive,
         mesh: &gltf::Mesh,
         material: &gltf::Material,
+        material_key: GltfMaterialKey,
         entity: &mut EntityWorldMut,
-        material_label: &str,
     ) {
     }
 
@@ -323,9 +316,8 @@ pub trait ErasedGltfExtensionHandler: Send + Sync + 'static {
         &mut self,
         load_context: &mut LoadContext<'_>,
         gltf_material: &gltf::Material,
-        material: Handle<GltfMaterial>,
+        material_key: GltfMaterialKey,
         material_asset: &GltfMaterial,
-        material_label: &str,
     );
 
     /// Called when an individual glTF primitive is processed
@@ -343,12 +335,7 @@ pub trait ErasedGltfExtensionHandler: Send + Sync + 'static {
     ) -> BoxedFuture<'a, ()>;
 
     /// Called when an individual glTF Mesh is processed
-    fn on_gltf_mesh(
-        &mut self,
-        load_context: &mut LoadContext<'_>,
-        gltf_mesh: &gltf::Mesh,
-        mesh: Handle<GltfMesh>,
-    );
+    fn on_gltf_mesh(&mut self, load_context: &mut LoadContext<'_>, gltf_mesh: &gltf::Mesh);
 
     /// Called when mesh and material are spawned as a single Entity
     fn on_spawn_mesh_and_material(
@@ -357,8 +344,8 @@ pub trait ErasedGltfExtensionHandler: Send + Sync + 'static {
         primitive: &gltf::Primitive,
         mesh: &gltf::Mesh,
         material: &gltf::Material,
+        material_key: GltfMaterialKey,
         entity: &mut EntityWorldMut,
-        material_label: &str,
     );
 
     /// Called when an individual Scene is done processing
@@ -452,17 +439,15 @@ impl<H: GltfExtensionHandler> ErasedGltfExtensionHandler for H {
         &mut self,
         load_context: &mut LoadContext<'_>,
         gltf_material: &gltf::Material,
-        material: Handle<GltfMaterial>,
+        material_key: GltfMaterialKey,
         material_asset: &GltfMaterial,
-        material_label: &str,
     ) {
         Self::on_material(
             self,
             load_context,
             gltf_material,
-            material,
+            material_key,
             material_asset,
-            material_label,
         );
     }
 
@@ -495,13 +480,8 @@ impl<H: GltfExtensionHandler> ErasedGltfExtensionHandler for H {
         })
     }
 
-    fn on_gltf_mesh(
-        &mut self,
-        load_context: &mut LoadContext<'_>,
-        gltf_mesh: &gltf::Mesh,
-        mesh: Handle<GltfMesh>,
-    ) {
-        Self::on_gltf_mesh(self, load_context, gltf_mesh, mesh);
+    fn on_gltf_mesh(&mut self, load_context: &mut LoadContext<'_>, gltf_mesh: &gltf::Mesh) {
+        Self::on_gltf_mesh(self, load_context, gltf_mesh);
     }
 
     fn on_spawn_mesh_and_material(
@@ -510,8 +490,8 @@ impl<H: GltfExtensionHandler> ErasedGltfExtensionHandler for H {
         primitive: &gltf::Primitive,
         mesh: &gltf::Mesh,
         material: &gltf::Material,
+        material_key: GltfMaterialKey,
         entity: &mut EntityWorldMut,
-        material_label: &str,
     ) {
         Self::on_spawn_mesh_and_material(
             self,
@@ -519,8 +499,8 @@ impl<H: GltfExtensionHandler> ErasedGltfExtensionHandler for H {
             primitive,
             mesh,
             material,
+            material_key,
             entity,
-            material_label,
         );
     }
 

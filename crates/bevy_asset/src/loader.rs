@@ -45,9 +45,7 @@ pub trait AssetLoader: TypePath + Send + Sync + 'static {
 
     /// Returns a list of extensions supported by this [`AssetLoader`], without the preceding dot.
     /// Note that users of this [`AssetLoader`] may choose to load files with a non-matching extension.
-    fn extensions(&self) -> &[&str] {
-        &[]
-    }
+    fn extensions(&self) -> &[&str];
 }
 
 /// Provides type-erased access to an [`AssetLoader`].
@@ -295,7 +293,7 @@ impl ErasedLoadedAsset {
     /// Cast this loaded asset as the given type. If the type does not match,
     /// the original type-erased asset is returned.
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        not(target_family = "wasm"),
         expect(
             clippy::result_large_err,
             reason = "Returning the passed in ErasedLoadedAsset"

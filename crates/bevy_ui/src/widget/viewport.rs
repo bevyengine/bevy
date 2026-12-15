@@ -1,6 +1,6 @@
+use crate::{ComputedNode, Node, VisualBox};
 #[cfg(feature = "bevy_picking")]
-use crate::UiGlobalTransform;
-use crate::{ComputedNode, Node};
+use crate::{ComputedUiTargetCamera, UiGlobalTransform};
 use bevy_asset::Assets;
 #[cfg(feature = "bevy_picking")]
 use bevy_camera::Camera;
@@ -35,7 +35,7 @@ use bevy_reflect::Reflect;
 /// # See Also
 ///
 /// [`update_viewport_render_target_size`]
-#[derive(Component, Default, Debug, Clone, Copy, Reflect, FromTemplate)]
+#[derive(Component, Debug, Clone, Copy, Reflect, FromTemplate)]
 #[reflect(Component, Debug)]
 #[require(Node)]
 #[cfg_attr(
@@ -53,6 +53,8 @@ pub struct ViewportNode {
     /// [`update_viewport_render_target_size`] runs next.
     #[template(built_in)]
     pub camera: Option<Entity>,
+    /// Which region of the UI node the viewport should be drawn within.
+    pub visual_box: VisualBox,
 }
 
 impl ViewportNode {
@@ -61,6 +63,7 @@ impl ViewportNode {
     pub const fn new(camera: Entity) -> Self {
         Self {
             camera: Some(camera),
+            visual_box: VisualBox::PaddingBox,
         }
     }
 }
@@ -78,6 +81,7 @@ pub fn viewport_picking(
         &mut PointerLocation,
         &ComputedNode,
         &UiGlobalTransform,
+        &ComputedUiTargetCamera,
     )>,
     camera_query: Query<(&Camera, &RenderTarget)>,
     hover_map: Res<HoverMap>,
@@ -85,7 +89,6 @@ pub fn viewport_picking(
     mut pointer_inputs: MessageReader<PointerInput>,
 ) {
     use bevy_camera::NormalizedRenderTarget;
-    use bevy_math::Rect;
     // Handle hovered entities.
     let mut viewport_picks: EntityHashMap<PointerId> = hover_map
         .iter()
@@ -114,6 +117,7 @@ pub fn viewport_picking(
         mut viewport_pointer_location,
         computed_node,
         global_transform,
+        ui_target_camera,
     ) in &mut viewport_query
     {
         let Some(pick_pointer_id) = viewport_picks.get(&viewport_entity) else {
@@ -132,12 +136,18 @@ pub fn viewport_picking(
             continue;
         };
 
-        // Create a `Rect` in *physical* coordinates centered at the node's GlobalTransform
-        let node_rect =
-            Rect::from_center_size(global_transform.translation.trunc(), computed_node.size());
-        // Location::position uses *logical* coordinates
-        let top_left = node_rect.min * computed_node.inverse_scale_factor();
-        let logical_size = computed_node.size() * computed_node.inverse_scale_factor();
+        let visual_box = match viewport.visual_box {
+            VisualBox::ContentBox => computed_node.content_box(),
+            VisualBox::PaddingBox => computed_node.padding_box(),
+            VisualBox::BorderBox => computed_node.border_box(),
+        };
+
+        let Some((ui_camera, _)) = ui_target_camera
+            .get()
+            .and_then(|entity| camera_query.get(entity).ok())
+        else {
+            continue;
+        };
 
         let Some(target) = render_target.as_image() else {
             continue;
@@ -147,8 +157,15 @@ pub fn viewport_picking(
             .read()
             .filter(|input| &input.pointer_id == pick_pointer_id)
         {
-            let local_position = (input.location.position - top_left) / logical_size;
-            let position = local_position * cam_viewport_size;
+            let mut pointer_pos =
+                input.location.position * ui_camera.target_scaling_factor().unwrap_or(1.);
+            if let Some(ui_viewport) = ui_camera.physical_viewport_rect() {
+                pointer_pos -= ui_viewport.min.as_vec2();
+            }
+            let position = (global_transform.inverse().transform_point2(pointer_pos)
+                - visual_box.min)
+                / visual_box.size()
+                * cam_viewport_size;
 
             let location = Location {
                 position,
@@ -182,14 +199,21 @@ pub fn update_viewport_render_target_size(
             viewport.camera = None;
             continue;
         };
-        let size = computed_node.size();
-
+        let size = match viewport.visual_box {
+            VisualBox::ContentBox => computed_node.content_box(),
+            VisualBox::PaddingBox => computed_node.padding_box(),
+            VisualBox::BorderBox => computed_node.border_box(),
+        }
+        .size()
+        .as_uvec2()
+        .max(UVec2::ONE);
         let Some(image_handle) = render_target.as_image() else {
             continue;
         };
-        let size = size.as_uvec2().max(UVec2::ONE).to_extents();
         if let Some(mut image) = images.get_mut(image_handle) {
-            image.resize(size);
+            if image.size() != size {
+                image.resize(size.to_extents());
+            }
         } else {
             warn_once!(
                 "Skipping ViewportNode render target resize for camera {camera:?}: image {:?} is missing from Assets<Image>.",

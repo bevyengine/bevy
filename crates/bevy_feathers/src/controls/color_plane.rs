@@ -107,7 +107,7 @@ struct ColorPlaneMaterial {
     #[uniform(0)]
     fixed_channel: f32,
 
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     #[uniform(0)]
     _webgl2_padding_12b: Vec3,
 }
@@ -218,7 +218,7 @@ fn update_plane_color(
             let material = r_materials.add(ColorPlaneMaterial {
                 plane: *plane,
                 fixed_channel: plane_value.0.z,
-                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
                 _webgl2_padding_12b: Default::default(),
             });
             commands.entity(*inner_ent).insert(MaterialNode(material));
@@ -445,6 +445,7 @@ pub struct ColorPlanePlugin;
 
 impl Plugin for ColorPlanePlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        app.register_type::<ValueChange<Vec2>>();
         app.add_plugins(UiMaterialPlugin::<ColorPlaneMaterial>::default());
         app.add_systems(
             PostUpdate,

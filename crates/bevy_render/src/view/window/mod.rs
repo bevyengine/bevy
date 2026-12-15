@@ -858,7 +858,7 @@ pub fn create_surfaces(
             // drop it will cause validation errors in wgpu
             drop(window.swap_chain_texture.take());
             #[cfg_attr(
-                target_arch = "wasm32",
+                target_family = "wasm",
                 expect(clippy::drop_non_drop, reason = "texture views are not drop on wasm")
             )]
             drop(window.swap_chain_texture_view.take());

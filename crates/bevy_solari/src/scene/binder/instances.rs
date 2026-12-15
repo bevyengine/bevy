@@ -2,7 +2,8 @@ use super::{
     allocator::{IndexAllocator, RetainedBindingArray},
     assets::AssetState,
     lights::{GpuLightSource, LightSourceId, LightState},
-    BlasKey, BlasManager, BlasOpacity, RaytracingMesh3d, RaytracingSceneBindings,
+    BlasKey, BlasManager, BlasOpacity, RaytracingMaterial3d, RaytracingMesh3d,
+    RaytracingSceneBindings,
 };
 use bevy_asset::AssetId;
 use bevy_ecs::{
@@ -12,7 +13,7 @@ use bevy_ecs::{
 };
 use bevy_math::{Affine3, Affine3Ext, Vec4};
 use bevy_mesh::Mesh;
-use bevy_pbr::{MeshMaterial3d, PreviousGlobalTransform, StandardMaterial};
+use bevy_pbr::{PreviousGlobalTransform, StandardMaterial};
 use bevy_platform::collections::HashMap;
 use bevy_render::{
     impl_atomic_pod,
@@ -156,17 +157,14 @@ impl InstanceState {
 
 pub type InstanceQueryData<'w> = (
     &'w RaytracingMesh3d,
-    &'w MeshMaterial3d<StandardMaterial>,
+    &'w RaytracingMaterial3d,
     &'w GlobalTransform,
     &'w PreviousGlobalTransform,
 );
 
 pub type ChangedInstanceFilter = (
     With<RaytracingMesh3d>,
-    Or<(
-        Changed<RaytracingMesh3d>,
-        Changed<MeshMaterial3d<StandardMaterial>>,
-    )>,
+    Or<(Changed<RaytracingMesh3d>, Changed<RaytracingMaterial3d>)>,
 );
 
 /// The scene state an instance resolves its GPU data against.

@@ -6,8 +6,7 @@ use crate::{
     change_detection::{ComponentTicks, MaybeLocation, MutUntyped, Tick},
     component::{Component, ComponentId, Components, Mutable, StorageType},
     entity::{Entity, EntityCloner, EntityClonerBuilder, EntityLocation, OptIn, OptOut},
-    event::{EntityComponentsTrigger, EntityEvent, EventTriggerState},
-    lifecycle::{DespawnEvent, DiscardEvent, RemoveEvent, DESPAWN, DISCARD, REMOVE},
+    event::{EntityEvent, EventTriggerState},
     observer::IntoEntityObserver,
     query::{
         has_conflicts, QueryAccessError, ReadOnlyQueryData, ReleaseStateQueryData,
@@ -27,7 +26,11 @@ use crate::{
 
 use alloc::vec::Vec;
 use bevy_ptr::{move_as_ptr, MovingPtr, OwningPtr};
-use core::{any::TypeId, marker::PhantomData, mem::MaybeUninit};
+use core::{
+    any::TypeId,
+    marker::PhantomData,
+    mem::{DropGuard, MaybeUninit},
+};
 
 /// A mutable reference to a particular [`Entity`], and the entire world.
 ///
@@ -526,8 +529,8 @@ impl<'w> EntityWorldMut<'w> {
 
     /// Temporarily removes a [`Component`] `T` from this [`Entity`] and runs the
     /// provided closure on it, returning the result if `T` was available.
-    /// This will trigger the `Remove` and `Discard` component hooks without
-    /// causing an archetype move.
+    /// This will trigger the `Discard` and `Insert` component hooks without
+    /// causing an archetype move, and without needing to clone the component out.
     ///
     /// This is most useful with immutable components, where removal and reinsertion
     /// is the only way to modify a value.
@@ -579,8 +582,8 @@ impl<'w> EntityWorldMut<'w> {
 
     /// Temporarily removes a [`Component`] `T` from this [`Entity`] and runs the
     /// provided closure on it, returning the result if `T` was available.
-    /// This will trigger the `Remove` and `Discard` component hooks without
-    /// causing an archetype move.
+    /// This will trigger the `Discard` and `Insert` component hooks without
+    /// causing an archetype move, and without needing to clone the component out.
     ///
     /// This is most useful with immutable components, where removal and reinsertion
     /// is the only way to modify a value.
@@ -1309,11 +1312,9 @@ impl<'w> EntityWorldMut<'w> {
                                         // SAFETY: The remover is cleaning this up.
                                         .take_component(component_id, location.table_row)
                                 }
-                                StorageType::SparseSet => sets
-                                    .get_mut(component_id)
-                                    .unwrap()
-                                    .remove_and_forget(entity)
-                                    .unwrap(),
+                                StorageType::SparseSet => {
+                                    sets.get_mut(component_id).unwrap().take(entity).unwrap()
+                                }
                             }
                         }),
                     )
@@ -1719,68 +1720,20 @@ impl<'w> EntityWorldMut<'w> {
 
         // SAFETY: All components in the archetype exist in world
         unsafe {
-            if archetype.has_despawn_observer() {
-                // SAFETY: the DESPAWN event_key corresponds to the Despawn event's type
-                deferred_world.trigger_raw(
-                    DESPAWN,
-                    &mut DespawnEvent {
-                        entity: self.entity,
-                    },
-                    &mut EntityComponentsTrigger {
-                        components: archetype.components(),
-                        old_archetype: Some(archetype),
-                        new_archetype: None,
-                    },
-                    caller,
-                );
-            }
-            deferred_world.trigger_on_despawn(
-                archetype,
-                self.entity,
-                archetype.iter_components(),
-                caller,
-            );
-            if archetype.has_discard_observer() {
-                // SAFETY: the DISCARD event_key corresponds to the Discard event's type
-                deferred_world.trigger_raw(
-                    DISCARD,
-                    &mut DiscardEvent {
-                        entity: self.entity,
-                    },
-                    &mut EntityComponentsTrigger {
-                        components: archetype.components(),
-                        old_archetype: Some(archetype),
-                        new_archetype: None,
-                    },
-                    caller,
-                );
-            }
+            deferred_world.trigger_on_despawn(archetype, self.entity, caller);
             deferred_world.trigger_on_discard(
                 archetype,
+                None,
                 self.entity,
-                archetype.iter_components(),
+                &mut archetype.components(),
                 caller,
                 RelationshipHookMode::Run,
             );
-            if archetype.has_remove_observer() {
-                // SAFETY: the REMOVE event_key corresponds to the Remove event's type
-                deferred_world.trigger_raw(
-                    REMOVE,
-                    &mut RemoveEvent {
-                        entity: self.entity,
-                    },
-                    &mut EntityComponentsTrigger {
-                        components: archetype.components(),
-                        old_archetype: Some(archetype),
-                        new_archetype: None,
-                    },
-                    caller,
-                );
-            }
             deferred_world.trigger_on_remove(
                 archetype,
+                None,
                 self.entity,
-                archetype.iter_components(),
+                &mut archetype.components(),
                 caller,
             );
         }
@@ -1948,22 +1901,11 @@ impl<'w> EntityWorldMut<'w> {
     /// # assert_eq!(new_r.0, 1);
     /// ```
     pub fn world_scope<U>(&mut self, f: impl FnOnce(&mut World) -> U) -> U {
-        struct Guard<'w, 'a> {
-            entity_mut: &'a mut EntityWorldMut<'w>,
-        }
-
-        impl Drop for Guard<'_, '_> {
-            #[inline]
-            fn drop(&mut self) {
-                self.entity_mut.update_location();
-            }
-        }
-
         // When `guard` is dropped at the end of this scope,
         // it will update the cached `EntityLocation` for this instance.
         // This will run even in case the closure `f` unwinds.
-        let guard = Guard { entity_mut: self };
-        f(guard.entity_mut.world)
+        let mut guard = DropGuard::new(self, EntityWorldMut::update_location);
+        f(guard.world)
     }
 
     /// Creates a new [`EntityCommands`] instance that writes commands

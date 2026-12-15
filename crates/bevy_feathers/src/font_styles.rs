@@ -42,16 +42,10 @@ impl FromWorld for FeathersFonts {
     fn from_world(world: &mut World) -> Self {
         let asset_server = world.resource::<AssetServer>();
         Self(
-            [
-                fonts::REGULAR,
-                fonts::ITALIC,
-                fonts::BOLD,
-                fonts::BOLD_ITALIC,
-                fonts::KEY_SYMBOLS,
-            ]
-            .into_iter()
-            .map(|path| asset_server.load(path))
-            .collect(),
+            [fonts::REGULAR, fonts::ITALIC, fonts::KEY_SYMBOLS]
+                .into_iter()
+                .map(|path| asset_server.load(path))
+                .collect(),
         )
     }
 }
@@ -66,7 +60,7 @@ pub(crate) fn on_changed_font(
     if let Ok(inheritable_font) = font_style.get(insert.entity) {
         commands.entity(insert.entity).insert(Propagate(TextFont {
             font: inheritable_font.font.clone(),
-            font_size: inheritable_font.font_size,
+            font_size: inheritable_font.font_size.clone(),
             weight: inheritable_font.weight,
             ..Default::default()
         }));
