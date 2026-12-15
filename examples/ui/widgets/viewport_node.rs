@@ -9,7 +9,6 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, MeshPickingPlugin))
-        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, test)
         .add_systems(Update, draw_mesh_intersections)
         .run();
