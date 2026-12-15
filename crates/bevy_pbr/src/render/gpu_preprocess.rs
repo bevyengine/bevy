@@ -3378,7 +3378,6 @@ fn create_bin_unpacking_bind_groups(
         let Some(view_phase_bin_unpacking_buffers) =
             scene_unpacking_buffers.view_phase_buffers.get(&key)
         else {
-            bin_unpacking_bind_groups.remove(&key);
             continue;
         };
 
@@ -3387,7 +3386,6 @@ fn create_bin_unpacking_bind_groups(
             view_phase_bin_unpacking_buffers.bin_metadata.buffer(),
             view_phase_bin_unpacking_buffers.bin_indices.buffer(),
         ) else {
-            bin_unpacking_bind_groups.remove(&key);
             continue;
         };
 
@@ -3545,12 +3543,10 @@ fn create_uniform_allocation_bind_groups(
         let Some(view_phase_bin_unpacking_buffers) =
             scene_unpacking_buffers.view_phase_buffers.get(&key)
         else {
-            uniform_allocation_bind_groups.remove(&key);
             continue;
         };
         let Some(bin_metadata_buffer) = view_phase_bin_unpacking_buffers.bin_metadata.buffer()
         else {
-            uniform_allocation_bind_groups.remove(&key);
             continue;
         };
 
