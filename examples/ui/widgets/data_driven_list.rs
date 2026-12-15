@@ -7,15 +7,14 @@ use bevy::{
     prelude::*,
     ui::UiSystems,
     ui_widgets::diff::{
-        apply_diff_with, filter_with_res, from_resource, run_diff, sort_with_res, DefaultDiffFeed,
-        DiffFeed, DiffFilter, DiffHandler, DiffItem, DiffOp, DiffPlan, DiffSlot, DiffSort,
+        apply_diff, filter_with_res, from_resource, run_diff, sort_with_res, DefaultDiffFeed,
+        DiffData, DiffFeed, DiffFilter, DiffItem, DiffOp, DiffPlan, DiffSlot, DiffSort,
     },
 };
 
 const YEAR_SECONDS: f32 = 1.0;
 const ROW_HEIGHT: f32 = 36.0;
 const ROW_GAP: f32 = 6.0;
-const ROW_STRIDE: f32 = ROW_HEIGHT + ROW_GAP;
 const BADGES: &[&str] = &[
     "[FOX]", "[OCT]", "[OWL]", "[WLF]", "[LIO]", "[FRG]", "[BEE]", "[SHK]", "[DRG]", "[EGL]",
 ];
@@ -25,7 +24,7 @@ fn main() {
     app.add_plugins(DefaultPlugins)
         .init_resource::<Leaderboard>()
         .add_systems(Startup, showcase.spawn())
-        .add_systems(Update, (advance_year, update_status_text, animate_slides))
+        .add_systems(Update, (advance_year, update_status_text))
         .add_systems(
             Update,
             from_resource(|lb: &Leaderboard| lb.players.clone())
@@ -38,8 +37,8 @@ fn main() {
         .add_systems(
             PostUpdate,
             (
-                apply_diff_with::<LeaderboardSlot, Player, _>(LeaderboardHandler),
-                inspect_diff,
+                apply_diff::<LeaderboardSlot, Player, _, _>(player_row),
+                (sync_player_rows, inspect_diff),
             )
                 .chain()
                 .before(UiSystems::Prepare),
@@ -267,61 +266,15 @@ fn format_player(player: &Player) -> String {
     )
 }
 
-#[derive(Component)]
-struct SlideOffset(f32);
-
-struct LeaderboardHandler;
-
-impl DiffHandler<Player> for LeaderboardHandler {
-    fn insert(&mut self, item: &Player, _world: &World, commands: &mut Commands) -> Entity {
-        commands.spawn_scene(player_row(item)).id()
-    }
-
-    fn update(
-        &mut self,
-        entity: Entity,
-        _old: &Player,
-        new: &Player,
-        _world: &World,
-        commands: &mut Commands,
-    ) {
-        commands.entity(entity).insert((
-            Text::new(format_player(new)),
-            BackgroundColor(age_color(new.age)),
-        ));
-    }
-
-    fn moved(
-        &mut self,
-        entity: Entity,
-        old_index: usize,
-        new_index: usize,
-        world: &World,
-        commands: &mut Commands,
-    ) {
-        let existing = world.get::<SlideOffset>(entity).map_or(0.0, |s| s.0);
-        let offset = existing + (old_index as f32 - new_index as f32) * ROW_STRIDE;
-        commands.entity(entity).insert((
-            SlideOffset(offset),
-            UiTransform::from_translation(Val2::px(0.0, offset)),
-        ));
-    }
-}
-
-fn animate_slides(
-    time: Res<Time>,
-    mut commands: Commands,
-    mut rows: Query<(Entity, &mut SlideOffset, &mut UiTransform)>,
+fn sync_player_rows(
+    mut rows: Query<
+        (&DiffData<Player>, &mut Text, &mut BackgroundColor),
+        Changed<DiffData<Player>>,
+    >,
 ) {
-    let decay = ops::exp(-12.0 * time.delta_secs());
-    for (entity, mut slide, mut transform) in &mut rows {
-        slide.0 *= decay;
-        if slide.0.abs() < 0.5 {
-            transform.translation = Val2::ZERO;
-            commands.entity(entity).remove::<SlideOffset>();
-        } else {
-            transform.translation.y = px(slide.0);
-        }
+    for (player, mut text, mut bg) in &mut rows {
+        text.0 = format_player(player);
+        bg.0 = age_color(player.age);
     }
 }
 

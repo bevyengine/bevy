@@ -14,7 +14,7 @@ pub mod operators;
 pub use algorithms::*;
 pub use operators::*;
 
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use bevy_derive::Deref;
 use bevy_ecs::{
     entity::EntityHashSet,
@@ -25,7 +25,7 @@ use bevy_ecs::{
     system::SystemState,
     world::DeferredWorld,
 };
-use bevy_log::warn_once;
+use bevy_log::{error, warn_once};
 use bevy_reflect::Reflect;
 use bevy_scene::prelude::*;
 use core::{hash::Hash, marker::PhantomData};
@@ -61,58 +61,174 @@ pub trait NonUniqueDiffItem: Clone + Send + Sync + 'static {
     fn content_eq(&self, other: &Self) -> bool;
 }
 
-/// Handles diff operations after an edit script is generated.
-/// During a diff, [`apply_diff_with`] transforms each [`DiffOp`] into a mutation supplied by the
-/// [`DiffHandler`]. Each method has access to a read-only `&World` and `&mut Commands` for mutations.
-pub trait DiffHandler<T: DiffItem>: Send + Sync + 'static {
-    /// Spawns and returns a new entity when an item has been inserted into the list.
-    /// [`apply_diff`] will add the relationship component and [`DiffData`] afterward.
-    fn insert(&mut self, item: &T, world: &World, commands: &mut Commands) -> Entity;
+/// Reconciliation inputs passed to [`DiffHandler::apply`].
+pub struct DiffContext<'a, T> {
+    /// The [`DiffSlot`] anchor entity.
+    pub anchor: Entity,
+    /// The container entity (target of relationship `R`).
+    pub target: Entity,
+    /// The latest item snapshot from the subscribed [`DiffFeed<T>`].
+    pub items: &'a [T],
+    /// Incremental edit script from the previous revision, or `None` when a full reset is required
+    /// (first sync, [`DiffSlot::reset`], switched feed, skipped revision, or externally despawned
+    /// row).
+    pub ops: Option<&'a [DiffOp]>,
+    /// Current managed row entities; the handler updates this `Vec` in place to match `items`.
+    pub rows: &'a mut Vec<Entity>,
+}
 
-    /// Updates an existing row entity when the data content has changed.
-    /// `apply_diff*` updates the entity's [`DiffData<T>`] afterward.
-    fn update(
-        &mut self,
-        _entity: Entity,
-        _old: &T,
-        _new: &T,
-        _world: &World,
-        _commands: &mut Commands,
-    ) {
-    }
+/// Applies a diff (or full reset) for a [`DiffSlot<R>`] directly against `&mut World`.
+pub trait DiffHandler<T: DiffItem, R: Relationship = ChildOf>: Send + Sync + 'static {
+    /// Reconciles `ctx.rows` with `ctx.items` using `ctx.ops` (or full reset when `None`).
+    fn apply(&mut self, world: &mut World, ctx: &mut DiffContext<'_, T>);
 
-    /// Called when an item no longer appears in the data list.
-    /// By default, despawns the row entity.
-    fn remove(&mut self, entity: Entity, _world: &World, commands: &mut Commands) {
-        commands.entity(entity).try_despawn();
-    }
-
-    /// Called when an item is moved from one index to another.
-    /// Child ordering is handled automatically afterward.
-    fn moved(
-        &mut self,
-        _entity: Entity,
-        _old_index: usize,
-        _new_index: usize,
-        _world: &World,
-        _commands: &mut Commands,
-    ) {
+    /// Called when `anchor` loses its relationship `R` (detached from its container).
+    /// Defaults to batch-removing and despawning all `rows`.
+    fn detach(&mut self, world: &mut World, target: Option<Entity>, rows: &mut Vec<Entity>) {
+        batch_despawn_related::<R>(world, target, rows);
     }
 }
 
-struct SceneHandler<F, S> {
+/// Default [`DiffHandler`] that spawns rows from a [`Scene`] template on insert and updates
+/// [`DiffData<T>`] in place when item content changes.
+///
+/// The template closure is **only invoked on insert** (or full reset). Content updates modify
+/// [`DiffData<T>`] in place so `Changed<DiffData<T>>` systems can update rows without clobbering
+/// local state.
+pub struct SceneDiffHandler<F, S> {
     template: F,
     _scene: PhantomData<fn() -> S>,
 }
 
-impl<T, S, F> DiffHandler<T> for SceneHandler<F, S>
+impl<F, S> SceneDiffHandler<F, S> {
+    /// Creates a [`SceneDiffHandler`] from a scene template closure.
+    pub fn new(template: F) -> Self {
+        Self {
+            template,
+            _scene: PhantomData,
+        }
+    }
+}
+
+fn spawn_scene_row<R, T, S>(world: &mut World, target: Entity, item: &T, scene: S) -> Entity
+where
+    R: Relationship,
+    T: DiffItem,
+    S: Scene,
+{
+    let mut ent = world.spawn_empty();
+    let id = ent.id();
+    if let Err(err) = ent.apply_scene(scene) {
+        error!("{err}");
+    }
+    if let Ok(mut ent) = world.get_entity_mut(id) {
+        ent.insert((R::from(target), DiffData(item.clone())));
+    }
+    id
+}
+
+fn update_diff_data<T: DiffItem>(world: &mut World, entity: Entity, item: &T) {
+    if let Some(mut data) = world.get_mut::<DiffData<T>>(entity) {
+        data.0 = item.clone();
+    } else if let Ok(mut ent) = world.get_entity_mut(entity) {
+        ent.insert(DiffData(item.clone()));
+    }
+}
+
+impl<T, R, S, F> DiffHandler<T, R> for SceneDiffHandler<F, S>
 where
     T: DiffItem,
+    R: Relationship,
+    <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
     S: Scene,
     F: FnMut(&T) -> S + Send + Sync + 'static,
 {
-    fn insert(&mut self, item: &T, _world: &World, commands: &mut Commands) -> Entity {
-        commands.spawn_scene((self.template)(item)).id()
+    fn apply(&mut self, world: &mut World, ctx: &mut DiffContext<'_, T>) {
+        let Some(ops) = ctx.ops else {
+            // Full reset: batch-despawn previous rows, spawn fresh rows, and splice after anchor.
+            let old_target = ctx
+                .rows
+                .iter()
+                .find_map(|&row| world.get::<R>(row).map(Relationship::get))
+                .or(Some(ctx.target));
+            batch_despawn_related::<R>(world, old_target, ctx.rows);
+            ctx.rows.reserve(ctx.items.len());
+            for item in ctx.items {
+                let entity =
+                    spawn_scene_row::<R, T, S>(world, ctx.target, item, (self.template)(item));
+                ctx.rows.push(entity);
+            }
+            splice_after_anchor::<R>(world, ctx.target, ctx.anchor, ctx.rows);
+            return;
+        };
+
+        if ops.is_empty() {
+            return;
+        }
+
+        let has_structural_ops = ops.iter().any(|op| !matches!(op, DiffOp::Update { .. }));
+        if !has_structural_ops {
+            // Update-only fast path: update `DiffData<T>` directly in place with zero allocations.
+            for &op in ops {
+                if let DiffOp::Update { new_index } = op {
+                    update_diff_data(world, ctx.rows[new_index], &ctx.items[new_index]);
+                }
+            }
+            return;
+        }
+
+        // Structural pass: batch-remove, place moves & inserts, fill LIS survivors, update, splice.
+        let old_rows = core::mem::take(ctx.rows);
+        let mut old: Vec<Option<Entity>> = old_rows.into_iter().map(Some).collect();
+        let mut next: Vec<Option<Entity>> = vec![None; ctx.items.len()];
+        let mut to_remove: Vec<Entity> = Vec::new();
+
+        for &op in ops {
+            if let DiffOp::Remove { old_index } = op
+                && let Some(entity) = old[old_index].take()
+            {
+                to_remove.push(entity);
+            }
+        }
+        let remove_target = to_remove
+            .iter()
+            .find_map(|&row| world.get::<R>(row).map(Relationship::get))
+            .or(Some(ctx.target));
+        batch_despawn_related::<R>(world, remove_target, &mut to_remove);
+
+        for &op in ops {
+            match op {
+                DiffOp::Move {
+                    old_index,
+                    new_index,
+                } => {
+                    next[new_index] = old[old_index].take();
+                }
+                DiffOp::Insert { new_index } => {
+                    let item = &ctx.items[new_index];
+                    let entity =
+                        spawn_scene_row::<R, T, S>(world, ctx.target, item, (self.template)(item));
+                    next[new_index] = Some(entity);
+                }
+                DiffOp::Remove { .. } | DiffOp::Update { .. } => {}
+            }
+        }
+
+        let mut unmoved = old.into_iter().flatten();
+        for entry in &mut next {
+            if entry.is_none() {
+                *entry = unmoved.next();
+            }
+        }
+        *ctx.rows = next.into_iter().flatten().collect();
+
+        for &op in ops {
+            if let DiffOp::Update { new_index } = op {
+                update_diff_data(world, ctx.rows[new_index], &ctx.items[new_index]);
+            }
+        }
+
+        splice_after_anchor::<R>(world, ctx.target, ctx.anchor, ctx.rows);
     }
 }
 
@@ -120,6 +236,18 @@ where
 /// If you watch `Changed<DiffData<T>>`, your systems can update rows in place.
 #[derive(Component, Debug, Clone, PartialEq, Eq, Deref)]
 pub struct DiffData<T>(T);
+
+impl<T> DiffData<T> {
+    /// Creates a new [`DiffData`] wrapping `value`.
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+
+    /// Replaces the stored item value.
+    pub fn set(&mut self, value: T) {
+        self.0 = value;
+    }
+}
 
 /// `DiffFeed<T>` stores the last published snapshot for a diff pipeline, an
 /// edit script from the previous revision, and a monotonic revision counter.
@@ -246,14 +374,20 @@ impl<R: Relationship> DiffSlot<R> {
 }
 
 fn cleanup_diff_slot<R: Relationship>(mut world: DeferredWorld, context: HookContext) {
-    let rows: Vec<Entity> = world
-        .get::<DiffSlot<R>>(context.entity)
-        .map(|slot| slot.rows.clone())
-        .unwrap_or_default();
-    let mut commands = world.commands();
-    for row in rows {
-        commands.entity(row).try_despawn();
+    let Some(slot) = world.get::<DiffSlot<R>>(context.entity) else {
+        return;
+    };
+    if slot.rows.is_empty() {
+        return;
     }
+    let mut rows = slot.rows.clone();
+    let target = world
+        .get::<R>(context.entity)
+        .map(Relationship::get)
+        .or(slot.last_target);
+    world.commands().queue(move |world: &mut World| {
+        batch_despawn_related::<R>(world, target, &mut rows);
+    });
 }
 
 /// `DiffOp` represents an entry in the edit script produced by [`calculate_diff`].
@@ -403,10 +537,7 @@ where
     S: Scene,
     F: FnMut(&T) -> S + Send + Sync + 'static,
 {
-    apply_diff_related_from_with::<M, DefaultDiffFeed, R, T, _>(SceneHandler {
-        template,
-        _scene: PhantomData,
-    })
+    apply_diff_related_from_with::<M, DefaultDiffFeed, R, T, _>(SceneDiffHandler::new(template))
 }
 
 /// `apply_diff_with` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<ChildOf>`] entities marked
@@ -428,7 +559,7 @@ where
     R: Relationship,
     <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
     T: DiffItem,
-    H: DiffHandler<T>,
+    H: DiffHandler<T, R>,
 {
     apply_diff_related_from_with::<M, DefaultDiffFeed, R, T, H>(handler)
 }
@@ -446,10 +577,7 @@ where
     S: Scene,
     F: FnMut(&T) -> S + Send + Sync + 'static,
 {
-    apply_diff_related_from_with::<M, P, ChildOf, T, _>(SceneHandler {
-        template,
-        _scene: PhantomData,
-    })
+    apply_diff_related_from_with::<M, P, ChildOf, T, _>(SceneDiffHandler::new(template))
 }
 
 /// `apply_diff_from_with` watches `(DiffFeed<T>, P)` (or [`DiffSource`]) and reconciles
@@ -473,7 +601,7 @@ where
     R: Relationship,
     <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
     T: DiffItem,
-    H: DiffHandler<T>,
+    H: DiffHandler<T, R>,
 {
     IntoSystem::into_system(
         move |world: &mut World,
@@ -975,33 +1103,82 @@ mod tests {
         struct CardHandler;
 
         impl DiffHandler<Card> for CardHandler {
-            fn insert(&mut self, card: &Card, _world: &World, commands: &mut Commands) -> Entity {
-                let name = format!("card-{}-{}", card.id, card.value);
-                commands.spawn_scene(bsn! { Name(name) }).id()
-            }
+            fn apply(&mut self, world: &mut World, ctx: &mut DiffContext<'_, Card>) {
+                let Some(ops) = ctx.ops else {
+                    batch_despawn_related::<ChildOf>(world, Some(ctx.target), ctx.rows);
+                    for card in ctx.items {
+                        let name = format!("card-{}-{}", card.id, card.value);
+                        let e = world
+                            .spawn((
+                                Name::new(name),
+                                ChildOf(ctx.target),
+                                DiffData::new(card.clone()),
+                            ))
+                            .id();
+                        ctx.rows.push(e);
+                    }
+                    splice_after_anchor::<ChildOf>(world, ctx.target, ctx.anchor, ctx.rows);
+                    return;
+                };
 
-            fn update(
-                &mut self,
-                entity: Entity,
-                _old: &Card,
-                new: &Card,
-                world: &World,
-                commands: &mut Commands,
-            ) {
-                let prev_name = world.get::<Name>(entity).map(Name::as_str).unwrap_or("");
-                let next_name = format!("{prev_name}->{}", new.value);
-                commands.entity(entity).insert(Name::new(next_name));
-            }
+                let old_rows = core::mem::take(ctx.rows);
+                let mut old: Vec<Option<Entity>> = old_rows.into_iter().map(Some).collect();
+                let mut next: Vec<Option<Entity>> = vec![None; ctx.items.len()];
+                let mut to_remove = Vec::new();
+                for &op in ops {
+                    match op {
+                        DiffOp::Remove { old_index } => {
+                            if let Some(e) = old[old_index].take() {
+                                to_remove.push(e);
+                            }
+                        }
+                        DiffOp::Move {
+                            old_index,
+                            new_index,
+                        } => {
+                            if let Some(e) = old[old_index].take() {
+                                world.entity_mut(e).insert(MovedMarker);
+                                next[new_index] = Some(e);
+                            }
+                        }
+                        DiffOp::Insert { new_index } => {
+                            let card = &ctx.items[new_index];
+                            let name = format!("card-{}-{}", card.id, card.value);
+                            let e = world
+                                .spawn((
+                                    Name::new(name),
+                                    ChildOf(ctx.target),
+                                    DiffData::new(card.clone()),
+                                ))
+                                .id();
+                            next[new_index] = Some(e);
+                        }
+                        DiffOp::Update { .. } => {}
+                    }
+                }
+                batch_despawn_related::<ChildOf>(world, Some(ctx.target), &mut to_remove);
 
-            fn moved(
-                &mut self,
-                entity: Entity,
-                _old_index: usize,
-                _new_index: usize,
-                _world: &World,
-                commands: &mut Commands,
-            ) {
-                commands.entity(entity).insert(MovedMarker);
+                let mut unmoved = old.into_iter().flatten();
+                for entry in &mut next {
+                    if entry.is_none() {
+                        *entry = unmoved.next();
+                    }
+                }
+                *ctx.rows = next.into_iter().flatten().collect();
+
+                for &op in ops {
+                    if let DiffOp::Update { new_index } = op {
+                        let entity = ctx.rows[new_index];
+                        let card = &ctx.items[new_index];
+                        let prev_name = world.get::<Name>(entity).map(Name::as_str).unwrap_or("");
+                        let next_name = format!("{prev_name}->{}", card.value);
+                        world.entity_mut(entity).insert(Name::new(next_name));
+                        if let Some(mut data) = world.get_mut::<DiffData<Card>>(entity) {
+                            data.set(card.clone());
+                        }
+                    }
+                }
+                splice_after_anchor::<ChildOf>(world, ctx.target, ctx.anchor, ctx.rows);
             }
         }
 
@@ -1344,7 +1521,7 @@ mod tests {
     }
 
     #[test]
-    fn despawning_anchor_inside_queue_apply_does_not_leak_rows() {
+    fn despawning_anchor_during_handler_apply_does_not_leak_rows() {
         #[derive(Component)]
         struct TriggerAnchorDespawn(Entity);
 
@@ -1369,20 +1546,22 @@ mod tests {
             },
         );
 
-        struct DespawningInsertHandler {
+        struct DespawningInsertHandler<H> {
+            inner: H,
             slot: Entity,
             armed: bool,
         }
 
-        impl DiffHandler<Item> for DespawningInsertHandler {
-            fn insert(&mut self, item: &Item, _world: &World, commands: &mut Commands) -> Entity {
-                let e = commands.spawn_scene(item_scene(item)).id();
+        impl<H: DiffHandler<Item>> DiffHandler<Item> for DespawningInsertHandler<H> {
+            fn apply(&mut self, world: &mut World, ctx: &mut DiffContext<'_, Item>) {
+                self.inner.apply(world, ctx);
                 if self.armed {
-                    commands
-                        .entity(e)
-                        .try_insert(TriggerAnchorDespawn(self.slot));
+                    for &row in ctx.rows.iter() {
+                        if let Ok(mut ent) = world.get_entity_mut(row) {
+                            ent.insert(TriggerAnchorDespawn(self.slot));
+                        }
+                    }
                 }
-                e
             }
         }
 
@@ -1390,7 +1569,11 @@ mod tests {
             Update,
             (
                 from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
-                apply_diff_with::<SlotA, Item, _>(DespawningInsertHandler { slot, armed: true }),
+                apply_diff_with::<SlotA, Item, _>(DespawningInsertHandler {
+                    inner: SceneDiffHandler::new(item_scene),
+                    slot,
+                    armed: true,
+                }),
             )
                 .chain(),
         );
@@ -1398,8 +1581,8 @@ mod tests {
         app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a"), Item::new(2, "b")];
         app.update();
 
-        // Anchor was despawned during `queue.apply`, and `on_discard` saw the full rows list so
-        // no row entities leaked into `container`.
+        // Anchor was despawned during `handler.apply`, so `reconcile_slot` detaches any tracked
+        // rows and nothing leaks into `container`.
         assert!(app.world().get_entity(slot).is_err());
         assert!(describe_children(app.world(), container).is_empty());
     }
@@ -1636,21 +1819,23 @@ mod tests {
             },
         );
 
-        struct SpawningNestedHandler {
+        struct SpawningNestedHandler<H> {
+            inner: H,
             nested_container: Entity,
             spawned: bool,
         }
 
-        impl DiffHandler<Item> for SpawningNestedHandler {
-            fn insert(&mut self, item: &Item, _world: &World, commands: &mut Commands) -> Entity {
-                let e = commands.spawn_scene(item_scene(item)).id();
-                if !self.spawned {
+        impl<H: DiffHandler<Item>> DiffHandler<Item> for SpawningNestedHandler<H> {
+            fn apply(&mut self, world: &mut World, ctx: &mut DiffContext<'_, Item>) {
+                self.inner.apply(world, ctx);
+                if !self.spawned
+                    && let Some(&first) = ctx.rows.first()
+                {
                     self.spawned = true;
-                    commands
-                        .entity(e)
-                        .try_insert(SpawnNestedSlot(self.nested_container));
+                    world
+                        .entity_mut(first)
+                        .insert(SpawnNestedSlot(self.nested_container));
                 }
-                e
             }
         }
 
@@ -1659,6 +1844,7 @@ mod tests {
             (
                 from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
                 apply_diff_with::<SlotA, Item, _>(SpawningNestedHandler {
+                    inner: SceneDiffHandler::new(item_scene),
                     nested_container,
                     spawned: false,
                 }),
@@ -1704,5 +1890,55 @@ mod tests {
             describe_children(app.world(), container),
             vec!["header", "footer", "slot", "1:a", "2:b"]
         );
+    }
+
+    #[test]
+    fn bulk_removal_preserves_static_siblings_and_cleans_children() {
+        let mut app = test_app();
+        let container = app.world_mut().spawn_empty().id();
+        let header = app
+            .world_mut()
+            .spawn((Tag("header"), ChildOf(container)))
+            .id();
+        let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
+        let footer = app
+            .world_mut()
+            .spawn((Tag("footer"), ChildOf(container)))
+            .id();
+
+        app.world_mut().resource_mut::<ItemsA>().0 =
+            (0..200).map(|i| Item::new(i, &format!("v{i}"))).collect();
+        app.update();
+        let rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+        assert_eq!(rows.len(), 200);
+        assert_eq!(app.world().get::<Children>(container).unwrap().len(), 203);
+
+        // Remove all 200 rows at once via incremental batch removal
+        app.world_mut().resource_mut::<ItemsA>().0.clear();
+        app.update();
+        assert!(app.world().get::<DiffSlot>(slot).unwrap().rows().is_empty());
+        assert_eq!(
+            app.world()
+                .get::<Children>(container)
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![header, slot, footer]
+        );
+        for row in rows {
+            assert!(app.world().get_entity(row).is_err());
+        }
+
+        // Repopulate a container with no static siblings, then despawn slot -> Children removed cleanly
+        let bare = app.world_mut().spawn_empty().id();
+        let bare_slot = app.world_mut().spawn((SlotA, ChildOf(bare))).id();
+        app.world_mut().resource_mut::<ItemsA>().0 =
+            (0..50).map(|i| Item::new(i, &format!("b{i}"))).collect();
+        app.update();
+        assert_eq!(app.world().get::<Children>(bare).unwrap().len(), 51);
+
+        app.world_mut().despawn(bare_slot);
+        app.world_mut().flush();
+        assert!(app.world().get::<Children>(bare).is_none());
     }
 }
