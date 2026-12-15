@@ -3,8 +3,10 @@
 //! The pane body hosts a transform + viewport-orientation gizmo scene via
 //! [`ViewportNode`]. The header select switches between 1–4 viewport layouts.
 //!
-//! Hold right mouse on a viewport to enter flythrough ([`FreeCamera`]) for that
-//! view — Unity-style. Release to exit.
+//! Hold right mouse on a viewport to fly that camera (example-local, Jackdaw-style
+//! hold semantics — not [`bevy::camera_controller::free_camera::FreeCamera`],
+//! whose look arms only on `just_pressed`). Release to exit. Transform gizmo
+//! input follows the hovered viewport (no RMB activation click).
 //!
 //! Transform modes: header buttons or `W` / `E` / `R` (disabled during flythrough).
 //!
@@ -15,7 +17,6 @@
 use bevy::{
     app::Propagate,
     camera::RenderTarget,
-    camera_controller::free_camera::{FreeCamera, FreeCameraPlugin, FreeCameraState},
     feathers::{
         containers::*,
         controls::{
@@ -33,16 +34,22 @@ use bevy::{
         },
         viewport_gizmo::ViewportGizmo,
     },
+    input::mouse::AccumulatedMouseMotion,
     picking::{
         hover::HoverMap,
         pointer::{PointerButton, PointerId},
-        Pickable,
+        Pickable, PickingSystems,
     },
     prelude::*,
     render::render_resource::TextureFormat,
     ui::widget::ViewportNode,
     ui_widgets::{Activate, ValueChange},
+    window::{CursorGrabMode, CursorOptions},
 };
+
+const FLY_SENSITIVITY: f32 = 0.002;
+const FLY_WALK_SPEED: f32 = 5.0;
+const FLY_RUN_SPEED: f32 = 15.0;
 
 #[path = "../helpers/pane_line_transform_gizmo.rs"]
 mod pane_line_transform_gizmo;
@@ -52,7 +59,6 @@ fn main() {
     let mut app = App::new();
     app.add_plugins((
         DefaultPlugins,
-        FreeCameraPlugin,
         MeshPickingPlugin,
         TransformGizmoPlugin,
         FeathersPlugins,
@@ -60,6 +66,10 @@ fn main() {
     .insert_resource(UiTheme(create_dark_theme()));
     install_pane_line_transform_gizmo(&mut app);
     app.add_systems(Startup, setup)
+        .add_systems(
+            PreUpdate,
+            viewport_flythrough_start.after(PickingSystems::Hover),
+        )
         .add_systems(
             Update,
             (
@@ -70,6 +80,10 @@ fn main() {
         )
         .run();
 }
+
+/// Marks the pane camera currently driven by RMB flythrough.
+#[derive(Component)]
+struct PaneFlythrough;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewportLayout {
@@ -359,7 +373,8 @@ fn build_viewport_layout(
     for i in 0..count {
         cameras.push(spawn_pane_camera(commands, images, i, i == 0));
     }
-    // Transform gizmo starts on the first view; flythrough attaches on RMB.
+    // Transform gizmo starts on the first view; hover sync + RMB flythrough
+    // move `TransformGizmoCamera` afterward.
 
     match layout {
         ViewportLayout::One => {
@@ -522,63 +537,107 @@ fn spawn_viewport_cell(commands: &mut Commands, parent: Entity, camera: Entity) 
     ));
 }
 
-/// Unity-style flythrough: hold RMB over a pane viewport to drive that camera.
-fn viewport_flythrough(
+/// Begin flythrough on RMB over a pane (Jackdaw: hold/`Down`, not rising-edge).
+fn viewport_flythrough_start(
     mut commands: Commands,
     mouse: Res<ButtonInput<MouseButton>>,
     hover_map: Res<HoverMap>,
     viewports: Query<&PaneViewport>,
-    transforms: Query<&Transform>,
-    free_cameras: Query<Entity, (With<FreeCamera>, With<PaneViewCamera>)>,
+    flying: Query<Entity, With<PaneFlythrough>>,
     gizmo_cameras: Query<Entity, (With<TransformGizmoCamera>, With<PaneViewCamera>)>,
 ) {
-    let hovered_viewport = hover_map
+    if !mouse.just_pressed(MouseButton::Right) {
+        return;
+    }
+
+    let Some(pane) = hover_map
         .iter()
         .filter(|(pointer_id, _)| matches!(pointer_id, PointerId::Mouse))
         .flat_map(|(_, hits)| hits.keys())
-        .find_map(|entity| viewports.get(*entity).ok());
+        .find_map(|entity| viewports.get(*entity).ok())
+    else {
+        return;
+    };
 
-    if mouse.just_pressed(MouseButton::Right) {
-        let Some(pane) = hovered_viewport else {
-            return;
-        };
-        // FreeCameraPlugin only drives a single FreeCamera (`single_mut`).
-        for existing in &free_cameras {
-            commands
-                .entity(existing)
-                .remove::<(FreeCamera, FreeCameraState)>();
+    for existing in &flying {
+        commands.entity(existing).remove::<PaneFlythrough>();
+    }
+    for existing in &gizmo_cameras {
+        if existing != pane.camera {
+            commands.entity(existing).remove::<TransformGizmoCamera>();
         }
-        for existing in &gizmo_cameras {
-            if existing != pane.camera {
-                commands.entity(existing).remove::<TransformGizmoCamera>();
-            }
+    }
+    commands
+        .entity(pane.camera)
+        .insert((PaneFlythrough, TransformGizmoCamera));
+}
+
+/// Hold-RMB fly: look + WASD/QE, cursor locked (same model as Jackdaw camera).
+fn viewport_flythrough(
+    mut commands: Commands,
+    time: Res<Time>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    motion: Res<AccumulatedMouseMotion>,
+    mut windows: Query<&mut CursorOptions>,
+    mut cameras: Query<(Entity, &mut Transform), (With<PaneFlythrough>, With<PaneViewCamera>)>,
+) {
+    let Ok((entity, mut transform)) = cameras.single_mut() else {
+        return;
+    };
+
+    if mouse.just_released(MouseButton::Right) || !mouse.pressed(MouseButton::Right) {
+        commands.entity(entity).remove::<PaneFlythrough>();
+        for mut cursor_options in &mut windows {
+            cursor_options.grab_mode = CursorGrabMode::None;
+            cursor_options.visible = true;
         }
-        let (yaw, pitch) = transforms
-            .get(pane.camera)
-            .map(|tf| {
-                let (y, p, _) = tf.rotation.to_euler(EulerRot::YXZ);
-                (y, p)
-            })
-            .unwrap_or_default();
-        commands.entity(pane.camera).insert((
-            FreeCamera::default(),
-            FreeCameraState {
-                enabled: true,
-                initialized: true,
-                yaw,
-                pitch,
-                ..Default::default()
-            },
-            TransformGizmoCamera,
-        ));
+        return;
     }
 
-    if mouse.just_released(MouseButton::Right) {
-        for existing in &free_cameras {
-            commands
-                .entity(existing)
-                .remove::<(FreeCamera, FreeCameraState)>();
-        }
+    for mut cursor_options in &mut windows {
+        cursor_options.grab_mode = CursorGrabMode::Locked;
+        cursor_options.visible = false;
+    }
+
+    if motion.delta != Vec2::ZERO {
+        let (mut yaw, mut pitch, _) = transform.rotation.to_euler(EulerRot::YXZ);
+        yaw -= motion.delta.x * FLY_SENSITIVITY;
+        pitch = (pitch - motion.delta.y * FLY_SENSITIVITY)
+            .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+        transform.rotation = Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0);
+    }
+
+    let mut axis = Vec3::ZERO;
+    if keys.pressed(KeyCode::KeyW) {
+        axis.z += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyS) {
+        axis.z -= 1.0;
+    }
+    if keys.pressed(KeyCode::KeyD) {
+        axis.x += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyA) {
+        axis.x -= 1.0;
+    }
+    if keys.pressed(KeyCode::KeyE) {
+        axis.y += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyQ) {
+        axis.y -= 1.0;
+    }
+    if axis != Vec3::ZERO {
+        let speed = if keys.pressed(KeyCode::ShiftLeft) {
+            FLY_RUN_SPEED
+        } else {
+            FLY_WALK_SPEED
+        };
+        let delta = time.delta_secs() * speed;
+        let forward = *transform.forward();
+        let right = *transform.right();
+        transform.translation +=
+            axis.normalize().x * delta * right + axis.y * delta * Vec3::Y + axis.z * delta * forward;
     }
 }
 
@@ -599,10 +658,10 @@ fn on_click_select(
 /// `W` / `E` / `R` switch gizmo mode (skipped while flythrough owns those keys).
 fn gizmo_mode_shortcuts(
     keys: Res<ButtonInput<KeyCode>>,
-    free_cameras: Query<(), (With<FreeCamera>, With<PaneViewCamera>)>,
+    flying: Query<(), With<PaneFlythrough>>,
     mut settings: ResMut<TransformGizmoSettings>,
 ) {
-    if !free_cameras.is_empty() {
+    if !flying.is_empty() {
         return;
     }
     if keys.just_pressed(KeyCode::KeyW) {
