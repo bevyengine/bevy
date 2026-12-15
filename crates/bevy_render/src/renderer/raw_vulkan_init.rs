@@ -79,6 +79,10 @@ pub(crate) fn create_raw_vulkan_instance(
         .backends
         .contains(wgpu::Backends::VULKAN)
     {
+        tracing::warn!(
+            "Chosen backends: {:?} does not contain VULKAN, Ignoring raw_vulkan_instance",
+            instance_descriptor.backends
+        );
         return Instance::new(instance_descriptor);
     }
 
