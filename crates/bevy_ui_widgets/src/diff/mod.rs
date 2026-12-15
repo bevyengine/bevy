@@ -20,12 +20,11 @@ use bevy_ecs::{
     entity::EntityHashSet,
     lifecycle::HookContext,
     prelude::*,
-    query::QuerySingleError,
     relationship::{OrderedRelationshipSourceCollection, Relationship, RelationshipTarget},
     system::SystemState,
     world::DeferredWorld,
 };
-use bevy_log::{error, warn_once};
+use bevy_log::error;
 use bevy_reflect::Reflect;
 use bevy_scene::prelude::*;
 use core::{hash::Hash, marker::PhantomData};
@@ -252,9 +251,8 @@ impl<T> DiffData<T> {
 /// `DiffFeed<T>` stores the last published snapshot for a diff pipeline, an
 /// edit script from the previous revision, and a monotonic revision counter.
 ///
-/// Lives on a headless feed entity — either the lazy-spawned `(DiffFeed<T>, DefaultDiffFeed)`
-/// entity for [`run_diff`], a `(DiffFeed<T>, P)` entity for [`run_diff_into`], or any dynamically
-/// spawned entity passed to [`run_diff_feed`].
+/// Lives on a headless feed entity — either the entity owned by [`DefaultDiffFeed<T>`] for
+/// [`run_diff`], or any dynamically spawned entity passed to [`run_diff_feed`].
 #[derive(Component, Debug)]
 pub struct DiffFeed<T> {
     items: Vec<T>,
@@ -291,14 +289,39 @@ impl<T> DiffFeed<T> {
     }
 }
 
-/// Marker on a lazy-spawned default [`DiffFeed<T>`] entity used by [`run_diff`].
-#[derive(Component, Default, Debug, Clone, Copy, Reflect)]
-#[reflect(Component)]
-pub struct DefaultDiffFeed;
+/// Resource holding the entity of the default [`DiffFeed<T>`] used by [`run_diff`] and
+/// [`apply_diff`] (for slots without an explicit [`DiffSource`]).
+///
+/// Initialized automatically via [`FromWorld`] when [`run_diff`] is initialized, guaranteeing at
+/// most one default feed entity per item type `T`.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct DefaultDiffFeed<T: DiffItem>(Entity, PhantomData<fn() -> T>);
+
+impl<T: DiffItem> DefaultDiffFeed<T> {
+    /// Returns the entity carrying the default [`DiffFeed<T>`].
+    pub fn entity(&self) -> Entity {
+        self.0
+    }
+}
+
+impl<T: DiffItem> FromWorld for DefaultDiffFeed<T> {
+    fn from_world(world: &mut World) -> Self {
+        let entity = world.spawn(DiffFeed::<T>::default()).id();
+        Self(entity, PhantomData)
+    }
+}
+
+struct InitDefaultDiffFeed<T: DiffItem>(PhantomData<fn() -> T>);
+
+impl<T: DiffItem> FromWorld for InitDefaultDiffFeed<T> {
+    fn from_world(world: &mut World) -> Self {
+        world.init_resource::<DefaultDiffFeed<T>>();
+        Self(PhantomData)
+    }
+}
 
 /// Optional relationship on a [`DiffSlot`] entity subscribing it to a specific [`DiffFeed<T>`]
-/// entity. When absent, [`apply_diff`] subscribes the slot to the default
-/// `(DiffFeed<T>, DefaultDiffFeed)` entity (or `(DiffFeed<T>, P)` for [`apply_diff_from`]).
+/// entity. When absent, [`apply_diff`] subscribes the slot to [`DefaultDiffFeed<T>`].
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Reflect)]
 #[reflect(Component)]
 #[relationship(relationship_target = DiffSubscribers)]
@@ -440,53 +463,18 @@ fn publish_into_feed<T: DiffItem>(feed: &mut Mut<DiffFeed<T>>, new_items: Vec<T>
 }
 
 /// `run_diff` is a pipeable system that diffs incoming `Vec<T>` snapshots and publishes them to
-/// the lazy-spawned `(DiffFeed<T>, DefaultDiffFeed)` entity.
+/// the [`DefaultDiffFeed<T>`] entity.
 pub fn run_diff<T>() -> impl System<In = In<Vec<T>>, Out = ()>
 where
     T: DiffItem,
 {
-    run_diff_into::<T, DefaultDiffFeed>()
-}
-
-/// `run_diff_into` is a pipeable system that diffs incoming `Vec<T>` snapshots and publishes them
-/// to the lazy-spawned `(DiffFeed<T>, P)` entity for static `(T, P)` feeds.
-///
-/// Only one producer should publish into a given `(T, P)` feed; if multiple `(DiffFeed<T>, P)`
-/// entities exist, a warning is logged and the update is skipped.
-pub fn run_diff_into<T, P>() -> impl System<In = In<Vec<T>>, Out = ()>
-where
-    T: DiffItem,
-    P: Component + Default,
-{
     IntoSystem::into_system(
         move |In(new_items): In<Vec<T>>,
-              mut feeds: Query<&mut DiffFeed<T>, With<P>>,
-              mut commands: Commands| {
-            match feeds.single_mut() {
-                Ok(mut feed) => publish_into_feed(&mut feed, new_items),
-                Err(QuerySingleError::NoEntities(_)) => {
-                    let ops = calculate_diff(&[], &new_items);
-                    let (plan, revision) = if ops.is_empty() {
-                        (DiffPlan::Unchanged, 0)
-                    } else {
-                        (DiffPlan::Edit(ops), 1)
-                    };
-                    commands.spawn((
-                        DiffFeed {
-                            items: new_items,
-                            prev_len: 0,
-                            plan,
-                            revision,
-                        },
-                        P::default(),
-                    ));
-                }
-                Err(QuerySingleError::MultipleEntities(_)) => {
-                    warn_once!(
-                        "run_diff_into found multiple `(DiffFeed, P)` entities; \
-                         only one feed entity per `(T, P)` marker is supported"
-                    );
-                }
+              _init: Local<InitDefaultDiffFeed<T>>,
+              default_feed: Res<DefaultDiffFeed<T>>,
+              mut feeds: Query<&mut DiffFeed<T>>| {
+            if let Ok(mut feed) = feeds.get_mut(default_feed.entity()) {
+                publish_into_feed(&mut feed, new_items);
             }
         },
     )
@@ -509,7 +497,11 @@ where
 
 /// `apply_diff` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<ChildOf>`] entities marked with
 /// `M` using a scene template. Slots with a [`DiffSource`] read that feed; otherwise they read
-/// `(DiffFeed<T>, DefaultDiffFeed)`.
+/// [`DefaultDiffFeed<T>`].
+///
+/// The `template` closure is **only invoked on insert** (or full reset); content updates modify
+/// [`DiffData<T>`] in place so `Changed<DiffData<T>>` systems can update rows without clobbering
+/// local state.
 ///
 /// Requires `ScenePlugin` and `AssetPlugin` (included in `DefaultPlugins`); use
 /// [`apply_diff_with`] for custom or scene-less spawning.
@@ -526,6 +518,9 @@ where
 /// `apply_diff_related` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<R>`] entities marked
 /// with `M` using a scene template.
 ///
+/// The `template` closure is **only invoked on insert** (or full reset); content updates modify
+/// [`DiffData<T>`] in place.
+///
 /// Requires `ScenePlugin` and `AssetPlugin` (included in `DefaultPlugins`); use
 /// [`apply_diff_related_with`] for custom or scene-less spawning.
 pub fn apply_diff_related<M, R, T, S, F>(template: F) -> impl System<In = (), Out = ()>
@@ -537,7 +532,7 @@ where
     S: Scene,
     F: FnMut(&T) -> S + Send + Sync + 'static,
 {
-    apply_diff_related_from_with::<M, DefaultDiffFeed, R, T, _>(SceneDiffHandler::new(template))
+    apply_diff_related_with::<M, R, T, _>(SceneDiffHandler::new(template))
 }
 
 /// `apply_diff_with` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<ChildOf>`] entities marked
@@ -548,56 +543,14 @@ where
     T: DiffItem,
     H: DiffHandler<T>,
 {
-    apply_diff_related_from_with::<M, DefaultDiffFeed, ChildOf, T, H>(handler)
+    apply_diff_related_with::<M, ChildOf, T, H>(handler)
 }
 
 /// `apply_diff_related_with` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<R>`] entities
 /// marked with `M` using [`DiffHandler`] `H`.
-pub fn apply_diff_related_with<M, R, T, H>(handler: H) -> impl System<In = (), Out = ()>
+pub fn apply_diff_related_with<M, R, T, H>(mut handler: H) -> impl System<In = (), Out = ()>
 where
     M: Component,
-    R: Relationship,
-    <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
-    T: DiffItem,
-    H: DiffHandler<T, R>,
-{
-    apply_diff_related_from_with::<M, DefaultDiffFeed, R, T, H>(handler)
-}
-
-/// `apply_diff_from` watches `(DiffFeed<T>, P)` (or [`DiffSource`]) and reconciles
-/// [`DiffSlot<ChildOf>`] entities marked with `M` using a scene template.
-///
-/// Requires `ScenePlugin` and `AssetPlugin` (included in `DefaultPlugins`); use
-/// [`apply_diff_from_with`] for custom or scene-less spawning.
-pub fn apply_diff_from<M, P, T, S, F>(template: F) -> impl System<In = (), Out = ()>
-where
-    M: Component,
-    P: Component,
-    T: DiffItem,
-    S: Scene,
-    F: FnMut(&T) -> S + Send + Sync + 'static,
-{
-    apply_diff_related_from_with::<M, P, ChildOf, T, _>(SceneDiffHandler::new(template))
-}
-
-/// `apply_diff_from_with` watches `(DiffFeed<T>, P)` (or [`DiffSource`]) and reconciles
-/// [`DiffSlot<ChildOf>`] entities marked with `M` using [`DiffHandler`] `H`.
-pub fn apply_diff_from_with<M, P, T, H>(handler: H) -> impl System<In = (), Out = ()>
-where
-    M: Component,
-    P: Component,
-    T: DiffItem,
-    H: DiffHandler<T>,
-{
-    apply_diff_related_from_with::<M, P, ChildOf, T, H>(handler)
-}
-
-/// `apply_diff_related_from_with` watches `(DiffFeed<T>, P)` (or [`DiffSource`]) and reconciles
-/// [`DiffSlot<R>`] entities marked with `M` using [`DiffHandler`] `H`.
-pub fn apply_diff_related_from_with<M, P, R, T, H>(mut handler: H) -> impl System<In = (), Out = ()>
-where
-    M: Component,
-    P: Component,
     R: Relationship,
     <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
     T: DiffItem,
@@ -607,7 +560,7 @@ where
         move |world: &mut World,
               state: &mut SystemState<(
             Query<(Entity, Option<&DiffSubscribers>), Changed<DiffFeed<T>>>,
-            Query<Entity, (With<DiffFeed<T>>, With<P>)>,
+            Option<Res<DefaultDiffFeed<T>>>,
             Query<
                 (Entity, Option<Ref<R>>),
                 (
@@ -622,7 +575,7 @@ where
         )>| {
             let Ok((
                 changed_feeds_q,
-                default_feed_q,
+                default_feed_res,
                 dirty_slots_q,
                 all_slots_q,
                 mut removed_sources,
@@ -638,17 +591,7 @@ where
                 return;
             }
 
-            let default_feed = match default_feed_q.single() {
-                Ok(e) => Some(e),
-                Err(QuerySingleError::NoEntities(_)) => None,
-                Err(QuerySingleError::MultipleEntities(_)) => {
-                    warn_once!(
-                        "apply_diff found multiple `(DiffFeed, P)` entities; \
-                         only one default feed entity per `(T, P)` marker is supported"
-                    );
-                    default_feed_q.iter().next()
-                }
-            };
+            let default_feed = default_feed_res.as_deref().map(DefaultDiffFeed::entity);
 
             let default_feed_changed = default_feed.is_some_and(|e| changed_feeds_q.contains(e));
             let anchors: Vec<(Entity, bool)> = if default_feed_changed {
@@ -749,9 +692,6 @@ mod tests {
     #[require(DiffSlot)]
     struct SlotB;
 
-    #[derive(Component, Default)]
-    struct FeedB;
-
     #[derive(Component, Debug, PartialEq, Eq)]
     struct Tag(&'static str);
 
@@ -773,21 +713,13 @@ mod tests {
             ScenePlugin,
         ))
         .init_resource::<ItemsA>()
-        .init_resource::<ItemsB>()
         .add_systems(
             Update,
             (
-                (
-                    (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<Item>()),
-                    apply_diff::<SlotA, Item, _, _>(item_scene),
-                )
-                    .chain(),
-                (
-                    (|items: Res<ItemsB>| items.0.clone()).pipe(run_diff_into::<Item, FeedB>()),
-                    apply_diff_from::<SlotB, FeedB, Item, _, _>(item_scene),
-                )
-                    .chain(),
-            ),
+                (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<Item>()),
+                apply_diff::<SlotA, Item, _, _>(item_scene),
+            )
+                .chain(),
         );
         app
     }
@@ -862,11 +794,22 @@ mod tests {
     #[test]
     fn multiple_slots_in_one_container_stay_isolated() {
         let mut app = test_app();
+        app.init_resource::<ItemsB>();
+        let feed_b = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
+        app.add_systems(
+            Update,
+            (
+                (|items: Res<ItemsB>| items.0.clone()).pipe(run_diff_feed::<Item>(feed_b)),
+                apply_diff::<SlotB, Item, _, _>(item_scene),
+            )
+                .chain(),
+        );
         let container = app.world_mut().spawn_empty().id();
         app.world_mut().spawn((Tag("header"), ChildOf(container)));
         app.world_mut().spawn((SlotA, ChildOf(container)));
         app.world_mut().spawn((Tag("divider"), ChildOf(container)));
-        app.world_mut().spawn((SlotB, ChildOf(container)));
+        app.world_mut()
+            .spawn((SlotB, DiffSource(feed_b), ChildOf(container)));
         app.world_mut().spawn((Tag("footer"), ChildOf(container)));
 
         app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a1"), Item::new(2, "a2")];
@@ -1721,13 +1664,7 @@ mod tests {
     }
 
     #[test]
-    fn static_named_feeds_and_update_only_fast_path() {
-        #[derive(Component, Default)]
-        struct FeedAlpha;
-
-        #[derive(Component, Default)]
-        struct FeedBeta;
-
+    fn explicit_feeds_and_update_only_fast_path() {
         #[derive(Resource, Default)]
         struct ChangedRows(usize);
 
@@ -1739,16 +1676,20 @@ mod tests {
         ))
         .init_resource::<ItemsA>()
         .init_resource::<ItemsB>()
-        .init_resource::<ChangedRows>()
-        .add_systems(
+        .init_resource::<ChangedRows>();
+
+        let feed_alpha = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
+        let feed_beta = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
+
+        app.add_systems(
             Update,
             (
                 from_resource(|items: &ItemsA| items.0.clone())
-                    .pipe(run_diff_into::<Item, FeedAlpha>()),
+                    .pipe(run_diff_feed::<Item>(feed_alpha)),
                 from_resource(|items: &ItemsB| items.0.clone())
-                    .pipe(run_diff_into::<Item, FeedBeta>()),
-                apply_diff_from::<SlotA, FeedAlpha, Item, _, _>(item_scene),
-                apply_diff_from::<SlotB, FeedBeta, Item, _, _>(item_scene),
+                    .pipe(run_diff_feed::<Item>(feed_beta)),
+                apply_diff::<SlotA, Item, _, _>(item_scene),
+                apply_diff::<SlotB, Item, _, _>(item_scene),
             )
                 .chain(),
         )
@@ -1761,8 +1702,12 @@ mod tests {
 
         let c1 = app.world_mut().spawn_empty().id();
         let c2 = app.world_mut().spawn_empty().id();
-        let slot_a = app.world_mut().spawn((SlotA, ChildOf(c1))).id();
-        app.world_mut().spawn((SlotB, ChildOf(c2)));
+        let slot_a = app
+            .world_mut()
+            .spawn((SlotA, DiffSource(feed_alpha), ChildOf(c1)))
+            .id();
+        app.world_mut()
+            .spawn((SlotB, DiffSource(feed_beta), ChildOf(c2)));
 
         app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a1"), Item::new(2, "a2")];
         app.world_mut().resource_mut::<ItemsB>().0 = vec![Item::new(10, "b1")];
@@ -1774,7 +1719,7 @@ mod tests {
         assert_eq!(describe_children(app.world(), c2), vec!["slot", "10:b1"]);
         let rows_before = app.world().get::<DiffSlot>(slot_a).unwrap().rows().to_vec();
 
-        // Update-only change on FeedAlpha: only 1 DiffData changes, rows stay identical, FeedBeta untouched
+        // Update-only change on feed_alpha: only 1 DiffData changes, rows stay identical, feed_beta untouched
         app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a1"), Item::new(2, "A2")];
         app.update();
         assert_eq!(
@@ -1790,6 +1735,54 @@ mod tests {
         );
         assert_eq!(app.world().resource::<ChangedRows>().0, 1);
         assert_eq!(describe_children(app.world(), c2), vec!["slot", "10:b1"]);
+    }
+
+    #[test]
+    fn two_run_diff_systems_share_default_feed_without_freezing() {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .init_resource::<ItemsB>()
+        .add_systems(
+            Update,
+            (
+                (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<Item>()),
+                (|items: Res<ItemsB>| items.0.clone()).pipe(run_diff::<Item>()),
+                apply_diff::<SlotA, Item, _, _>(item_scene),
+            )
+                .chain(),
+        );
+
+        let container = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn((SlotA, ChildOf(container)));
+
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![Item::new(1, "a")];
+        app.world_mut().resource_mut::<ItemsB>().0 = vec![Item::new(2, "b")];
+        app.update();
+
+        // Only a single DefaultDiffFeed<Item> entity must exist across both `run_diff` systems.
+        let feed_count = app
+            .world_mut()
+            .query::<&DiffFeed<Item>>()
+            .iter(app.world())
+            .count();
+        assert_eq!(feed_count, 1);
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "2:b"]
+        );
+
+        // Subsequent frames continue updating cleanly without freezing.
+        app.world_mut().resource_mut::<ItemsB>().0 = vec![Item::new(3, "c")];
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "3:c"]
+        );
     }
 
     #[test]

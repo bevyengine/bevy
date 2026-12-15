@@ -227,25 +227,30 @@ struct DiffHudText;
 struct Pinned;
 
 fn inspect_diff(
-    feeds: Query<&DiffFeed<Player>, (With<DefaultDiffFeed>, Changed<DiffFeed<Player>>)>,
+    default_feed: Option<Res<DefaultDiffFeed<Player>>>,
+    feeds: Query<&DiffFeed<Player>, Changed<DiffFeed<Player>>>,
     mut hud: Query<&mut Text, With<DiffHudText>>,
 ) {
-    for feed in &feeds {
-        if let DiffPlan::Edit(ops) = feed.plan() {
-            let (mut ins, mut rem, mut upd, mut mov) = (0, 0, 0, 0);
-            for op in ops {
-                match op {
-                    DiffOp::Insert { .. } => ins += 1,
-                    DiffOp::Remove { .. } => rem += 1,
-                    DiffOp::Update { .. } => upd += 1,
-                    DiffOp::Move { .. } => mov += 1,
-                }
+    let Some(default_feed) = default_feed else {
+        return;
+    };
+    let Ok(feed) = feeds.get(default_feed.entity()) else {
+        return;
+    };
+    if let DiffPlan::Edit(ops) = feed.plan() {
+        let (mut ins, mut rem, mut upd, mut mov) = (0, 0, 0, 0);
+        for op in ops {
+            match op {
+                DiffOp::Insert { .. } => ins += 1,
+                DiffOp::Remove { .. } => rem += 1,
+                DiffOp::Update { .. } => upd += 1,
+                DiffOp::Move { .. } => mov += 1,
             }
-            for mut t in &mut hud {
-                t.0 = format!(
-                    "Last diff:   +{ins} ins   |   -{rem} rem   |   ~{upd} upd   |   ^{mov} mov"
-                );
-            }
+        }
+        for mut t in &mut hud {
+            t.0 = format!(
+                "Last diff:   +{ins} ins   |   -{rem} rem   |   ~{upd} upd   |   ^{mov} mov"
+            );
         }
     }
 }

@@ -674,10 +674,14 @@ mod tests {
         );
 
         app.update();
-        let mut feed_q = app
-            .world_mut()
-            .query_filtered::<&DiffFeed<NonUnique<Tag, &'static str>>, With<DefaultDiffFeed>>();
-        let feed = feed_q.single(app.world()).unwrap();
+        let feed_entity = app
+            .world()
+            .resource::<DefaultDiffFeed<NonUnique<Tag, &'static str>>>()
+            .entity();
+        let feed = app
+            .world()
+            .get::<DiffFeed<NonUnique<Tag, &'static str>>>(feed_entity)
+            .unwrap();
         assert_eq!(feed.items().len(), 2);
         assert_eq!(feed.items()[0].id(), &("x", 0));
         assert_eq!(feed.items()[1].id(), &("x", 1));
@@ -685,7 +689,10 @@ mod tests {
         // Remove one duplicate "x" -> only occurrence 1 is removed
         app.world_mut().resource_mut::<Tags>().0.pop();
         app.update();
-        let feed = feed_q.single(app.world()).unwrap();
+        let feed = app
+            .world()
+            .get::<DiffFeed<NonUnique<Tag, &'static str>>>(feed_entity)
+            .unwrap();
         assert_eq!(
             feed.plan(),
             &DiffPlan::Edit(vec![DiffOp::Remove { old_index: 1 }])
@@ -713,10 +720,14 @@ mod tests {
                     .pipe(run_diff::<NonUnique<String>>()),
             );
         str_app.update();
-        let mut str_feed_q = str_app
-            .world_mut()
-            .query_filtered::<&DiffFeed<NonUnique<String>>, With<DefaultDiffFeed>>();
-        let str_feed = str_feed_q.single(str_app.world()).unwrap();
+        let str_feed_entity = str_app
+            .world()
+            .resource::<DefaultDiffFeed<NonUnique<String>>>()
+            .entity();
+        let str_feed = str_app
+            .world()
+            .get::<DiffFeed<NonUnique<String>>>(str_feed_entity)
+            .unwrap();
         assert_eq!(str_feed.items().len(), 2);
         assert_eq!(str_feed.items()[1].id(), &("a".to_string(), 1));
     }
