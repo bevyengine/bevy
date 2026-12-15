@@ -751,7 +751,11 @@ fn extract_mesh_materials<M: Material>(
     changed_meshes_query: Extract<
         Query<
             (Entity, &ViewVisibility, &MeshMaterial3d<M>),
-            Or<(Changed<ViewVisibility>, Changed<MeshMaterial3d<M>>)>,
+            Or<(
+                Changed<ViewVisibility>,
+                Changed<Mesh3d>,
+                Changed<MeshMaterial3d<M>>,
+            )>,
         >,
     >,
 ) {
@@ -1843,5 +1847,67 @@ impl MaterialPropertiesExt for MaterialProperties {
         // So we have to disable the optimization for depth only prepass and always bind the material's bind group.
         self.get_shader(PrepassVertexShader).is_some()
             || self.get_shader(PrepassFragmentShader).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_render::MainWorld;
+
+    #[test]
+    fn mesh_reinsertion_restores_extracted_material_instance() {
+        let mut render_world = World::new();
+        render_world.init_resource::<RenderMaterialInstances>();
+
+        let mut main_world = MainWorld::default();
+        let entity = main_world
+            .spawn((
+                ViewVisibility::VISIBLE,
+                Mesh3d(Handle::default()),
+                MeshMaterial3d::<StandardMaterial>(Handle::default()),
+            ))
+            .id();
+        render_world.insert_resource(main_world);
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(
+            (
+                extract_mesh_materials::<StandardMaterial>,
+                late_sweep_material_instances,
+            )
+                .chain(),
+        );
+        schedule.run(&mut render_world);
+
+        let main_entity = MainEntity::from(entity);
+        assert!(render_world
+            .resource::<RenderMaterialInstances>()
+            .instances
+            .contains_key(&main_entity));
+
+        render_world
+            .resource_mut::<MainWorld>()
+            .entity_mut(entity)
+            .remove::<Mesh3d>();
+
+        schedule.run(&mut render_world);
+
+        assert!(!render_world
+            .resource::<RenderMaterialInstances>()
+            .instances
+            .contains_key(&main_entity));
+
+        render_world
+            .resource_mut::<MainWorld>()
+            .entity_mut(entity)
+            .insert(Mesh3d(Handle::default()));
+
+        schedule.run(&mut render_world);
+
+        assert!(render_world
+            .resource::<RenderMaterialInstances>()
+            .instances
+            .contains_key(&main_entity));
     }
 }
