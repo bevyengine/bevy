@@ -2437,6 +2437,12 @@ struct PreprocessBindGroupBuilder<'a> {
     data_buffer: &'a Buffer,
 }
 
+/// Returns the binding size for `len` [`PreprocessWorkItem`]s, or `None` if
+/// empty so callers omit the bind group rather than binding the entire buffer.
+fn work_item_binding_size(len: usize) -> Option<NonZeroU64> {
+    NonZeroU64::new(len as u64 * u64::from(PreprocessWorkItem::min_size()))
+}
+
 impl<'a> PreprocessBindGroupBuilder<'a> {
     /// Creates the bind groups for mesh preprocessing when GPU frustum culling
     /// and GPU occlusion culling are both disabled.
@@ -2554,11 +2560,8 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                 // Don't use `as_entire_binding()` here; the shader reads the array
                 // length and the underlying buffer may be longer than the actual size
                 // of the vector.
-                let indexed_work_item_buffer_size = NonZero::<u64>::try_from(
-                    indexed_work_item_buffer.len() as u64
-                        * u64::from(PreprocessWorkItem::min_size()),
-                )
-                .ok();
+                let indexed_work_item_buffer_size =
+                    work_item_binding_size(indexed_work_item_buffer.len())?;
 
                 Some(
                     self.render_device.create_bind_group(
@@ -2583,7 +2586,7 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                                 BindingResource::Buffer(BufferBinding {
                                     buffer: indexed_work_item_gpu_buffer,
                                     offset: 0,
-                                    size: indexed_work_item_buffer_size,
+                                    size: Some(indexed_work_item_buffer_size),
                                 }),
                             ),
                             // @group(0) @binding(6) var<storage, read_write>
@@ -2622,7 +2625,7 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                                 BufferBinding {
                                     buffer: late_indexed_work_item_gpu_buffer,
                                     offset: 0,
-                                    size: indexed_work_item_buffer_size,
+                                    size: Some(indexed_work_item_buffer_size),
                                 },
                             ),
                             // @group(0) @binding(13) var<storage, read_write>
@@ -2677,11 +2680,8 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                 // Don't use `as_entire_binding()` here; the shader reads the array
                 // length and the underlying buffer may be longer than the actual size
                 // of the vector.
-                let non_indexed_work_item_buffer_size = NonZero::<u64>::try_from(
-                    non_indexed_work_item_buffer.len() as u64
-                        * u64::from(PreprocessWorkItem::min_size()),
-                )
-                .ok();
+                let non_indexed_work_item_buffer_size =
+                    work_item_binding_size(non_indexed_work_item_buffer.len())?;
 
                 Some(
                     self.render_device.create_bind_group(
@@ -2706,7 +2706,7 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                                 BindingResource::Buffer(BufferBinding {
                                     buffer: non_indexed_work_item_gpu_buffer,
                                     offset: 0,
-                                    size: non_indexed_work_item_buffer_size,
+                                    size: Some(non_indexed_work_item_buffer_size),
                                 }),
                             ),
                             (6, self.data_buffer.as_entire_binding()),
@@ -2743,7 +2743,7 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                                 BufferBinding {
                                     buffer: late_non_indexed_work_item_buffer,
                                     offset: 0,
-                                    size: non_indexed_work_item_buffer_size,
+                                    size: Some(non_indexed_work_item_buffer_size),
                                 },
                             ),
                             // @group(0) @binding(13) var<storage, read_write>
@@ -2795,11 +2795,8 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                 // Don't use `as_entire_binding()` here; the shader reads the array
                 // length and the underlying buffer may be longer than the actual size
                 // of the vector.
-                let late_indexed_work_item_buffer_size = NonZero::<u64>::try_from(
-                    late_indexed_work_item_buffer.len() as u64
-                        * u64::from(PreprocessWorkItem::min_size()),
-                )
-                .ok();
+                let late_indexed_work_item_buffer_size =
+                    work_item_binding_size(late_indexed_work_item_buffer.len())?;
 
                 Some(
                     self.render_device.create_bind_group(
@@ -2824,7 +2821,7 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                                 BindingResource::Buffer(BufferBinding {
                                     buffer: late_indexed_work_item_gpu_buffer,
                                     offset: 0,
-                                    size: late_indexed_work_item_buffer_size,
+                                    size: Some(late_indexed_work_item_buffer_size),
                                 }),
                             ),
                             // @group(0) @binding(6) var<storage, read_write>
@@ -2904,11 +2901,8 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                 // Don't use `as_entire_binding()` here; the shader reads the array
                 // length and the underlying buffer may be longer than the actual size
                 // of the vector.
-                let non_indexed_work_item_buffer_size = NonZero::<u64>::try_from(
-                    late_non_indexed_work_item_buffer.len() as u64
-                        * u64::from(PreprocessWorkItem::min_size()),
-                )
-                .ok();
+                let non_indexed_work_item_buffer_size =
+                    work_item_binding_size(late_non_indexed_work_item_buffer.len())?;
 
                 Some(
                     self.render_device.create_bind_group(
@@ -2933,7 +2927,7 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                                 BindingResource::Buffer(BufferBinding {
                                     buffer: non_indexed_work_item_gpu_buffer,
                                     offset: 0,
-                                    size: non_indexed_work_item_buffer_size,
+                                    size: Some(non_indexed_work_item_buffer_size),
                                 }),
                             ),
                             // @group(0) @binding(6) var<storage, read_write>
@@ -3021,11 +3015,8 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                 // Don't use `as_entire_binding()` here; the shader reads the array
                 // length and the underlying buffer may be longer than the actual size
                 // of the vector.
-                let indexed_work_item_buffer_size = NonZero::<u64>::try_from(
-                    indexed_work_item_buffer.len() as u64
-                        * u64::from(PreprocessWorkItem::min_size()),
-                )
-                .ok();
+                let indexed_work_item_buffer_size =
+                    work_item_binding_size(indexed_work_item_buffer.len())?;
 
                 Some(
                     self.render_device.create_bind_group(
@@ -3044,7 +3035,7 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                                 BindingResource::Buffer(BufferBinding {
                                     buffer: indexed_work_item_gpu_buffer,
                                     offset: 0,
-                                    size: indexed_work_item_buffer_size,
+                                    size: Some(indexed_work_item_buffer_size),
                                 }),
                             ),
                             (6, self.data_buffer.as_entire_binding()),
@@ -3080,11 +3071,8 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                 // Don't use `as_entire_binding()` here; the shader reads the array
                 // length and the underlying buffer may be longer than the actual size
                 // of the vector.
-                let non_indexed_work_item_buffer_size = NonZero::<u64>::try_from(
-                    non_indexed_work_item_buffer.len() as u64
-                        * u64::from(PreprocessWorkItem::min_size()),
-                )
-                .ok();
+                let non_indexed_work_item_buffer_size =
+                    work_item_binding_size(non_indexed_work_item_buffer.len())?;
 
                 Some(
                     self.render_device.create_bind_group(
@@ -3109,7 +3097,7 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                                 BindingResource::Buffer(BufferBinding {
                                     buffer: non_indexed_work_item_gpu_buffer,
                                     offset: 0,
-                                    size: non_indexed_work_item_buffer_size,
+                                    size: Some(non_indexed_work_item_buffer_size),
                                 }),
                             ),
                             // @group(0) @binding(6) var<storage, read_write>
@@ -3644,4 +3632,24 @@ pub fn write_mesh_culling_data_buffer(
         &mut sparse_buffer_update_bind_groups,
         &sparse_buffer_update_pipelines,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU64;
+
+    use bevy_render::{
+        batching::gpu_preprocessing::PreprocessWorkItem, render_resource::ShaderType as _,
+    };
+
+    use super::work_item_binding_size;
+
+    #[test]
+    fn an_empty_work_item_buffer_gets_no_binding() {
+        assert_eq!(work_item_binding_size(0), None);
+        assert_eq!(
+            work_item_binding_size(3).map(NonZeroU64::get),
+            Some(3 * u64::from(PreprocessWorkItem::min_size()))
+        );
+    }
 }
