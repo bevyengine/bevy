@@ -157,7 +157,7 @@ struct ColorWheelMaterial {
     #[uniform(0)]
     scale: f32,
 
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     #[uniform(0)]
     _webgl2_padding_8b: Vec2,
 }
@@ -279,7 +279,7 @@ fn update_wheel_color(
             let material = r_materials.add(ColorWheelMaterial {
                 hue: wheel_value.hue,
                 scale,
-                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
                 _webgl2_padding_8b: Default::default(),
             });
             commands.entity(*inner_ent).insert(MaterialNode(material));
@@ -618,6 +618,7 @@ pub struct ColorWheelPlugin;
 
 impl Plugin for ColorWheelPlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        app.register_type::<ValueChange<ColorWheelValue>>();
         app.add_plugins(UiMaterialPlugin::<ColorWheelMaterial>::default());
         // Ensure thumbs stay inside ring/triangle on next frame when scale and/or layout change
         app.add_systems(PostUpdate, update_wheel_color.in_set(FeathersSystems));

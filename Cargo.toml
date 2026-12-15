@@ -442,7 +442,12 @@ bevy_settings = ["bevy_internal/bevy_settings"]
 bevy_feathers = ["bevy_internal/bevy_feathers", "bevy_ui_widgets"]
 
 # Entity inspector built on bevy_ui and bevy_feathers.
-bevy_inspector = ["bevy_internal/bevy_inspector", "bevy_feathers"]
+bevy_inspector = [
+  "bevy_internal/bevy_inspector",
+  "bevy_feathers",
+  "debug",
+  "system_clipboard",
+]
 
 # Adds an entity inspector to `DefaultPlugins`, hidden until F12 is pressed.
 inspector = [
@@ -762,7 +767,7 @@ critical-section = ["bevy_internal/critical-section"]
 # Uses the `libm` maths library instead of the one provided in `std` and `core`.
 libm = ["bevy_internal/libm"]
 
-# Enables use of browser APIs. Note this is currently only applicable on `wasm32` architectures.
+# Enables use of browser APIs when built for Wasm.
 web = ["bevy_internal/web"]
 
 # Mouse support. Automatically enabled by `bevy_window`.
@@ -830,7 +835,7 @@ indexmap = "2"
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 ureq = { version = "3.0.8", features = ["json"] }
 
-[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
 getrandom = { version = "0.4", default-features = false, features = [
   "wasm_js",
 ] }
@@ -1449,6 +1454,18 @@ doc-scrape-examples = true
 [package.metadata.example.bloom_3d]
 name = "3D Bloom"
 description = "Illustrates bloom configuration using HDR and emissive materials"
+category = "3D Rendering"
+wasm = true
+
+[[example]]
+name = "billboard"
+path = "examples/3d/billboard.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers", "pan_orbit_camera"]
+
+[package.metadata.example.billboard]
+name = "Billboard"
+description = "Meshes that always face the camera"
 category = "3D Rendering"
 wasm = true
 
@@ -5786,6 +5803,30 @@ name = "Feathers Counter"
 description = "Simple counter using feathers"
 category = "UI (User Interface)"
 wasm = true
+
+[[example]]
+name = "feathers_fallback_fonts"
+path = "examples/ui/widgets/feathers_fallback_fonts.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.feathers_fallback_fonts]
+name = "Feathers Fallback Fonts"
+description = "Adds fallback fonts for scripts that the feathers font does not cover"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "feathers_system_fonts"
+path = "examples/ui/widgets/feathers_system_fonts.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers", "system_font_discovery"]
+
+[package.metadata.example.feathers_system_fonts]
+name = "Feathers System Fonts"
+description = "Uses system fonts for scripts that the feathers font does not cover"
+category = "UI (User Interface)"
+wasm = false
 
 [[example]]
 name = "feathers_dock"

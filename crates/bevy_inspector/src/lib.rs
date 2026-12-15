@@ -2,8 +2,8 @@
 //!
 //! The inspector presents the data gathered by [`bevy_dev_tools::inspection`] as interactive
 //! widgets. This crate provides an entity tree panel, see [`entity_tree`], a list of the local
-//! world's resources, see [`resource_list`], and a details panel for the selected entity, see
-//! [`details_panel`].
+//! world's resources, see [`resource_list`], a list of the local world's observers, see
+//! [`observer_list`], and a details panel for the selected entity, see [`details_panel`].
 //!
 //! With the `remote` feature the same panels can inspect a separate running app over the Bevy
 //! Remote Protocol, see the `remote` module.
@@ -30,6 +30,8 @@ pub mod column_split;
 pub mod connection_panel;
 pub mod details_panel;
 pub mod entity_tree;
+pub mod observer_list;
+pub mod observers;
 mod outline;
 pub mod overlay;
 mod picking;
@@ -302,7 +304,7 @@ impl<M: Component> PanelSync<M> {
     }
 }
 
-fn sync_when_shown<M: Component>(
+pub(crate) fn sync_when_shown<M: Component>(
     In(visible): In<bool>,
     mut was_visible: Local<bool>,
     mut sync: ResMut<PanelSync<M>>,
@@ -316,7 +318,7 @@ fn sync_when_shown<M: Component>(
 
 /// Returns `true` if an entity with the marker `M` exists with no [`Visibility::Hidden`] or
 /// [`Display::None`](NodeDisplay::None) on itself or its ancestors.
-fn panel_visible<M: Component>(
+pub(crate) fn panel_visible<M: Component>(
     panels: Query<Entity, With<M>>,
     visibilities: Query<&Visibility>,
     nodes: Query<&Node>,
@@ -474,9 +476,12 @@ impl Plugin for InspectorPlugin {
             app.add_plugins(ColumnSplitPlugin);
         }
 
-        embedded_asset!(app, "assets/icons/eye.png");
-        embedded_asset!(app, "assets/icons/eye-closed.png");
-        embedded_asset!(app, "assets/icons/filter.png");
+        embedded_asset!(app, "assets/icons/eye.svg");
+        embedded_asset!(app, "assets/icons/eye.svg.meta");
+        embedded_asset!(app, "assets/icons/eye-closed.svg");
+        embedded_asset!(app, "assets/icons/eye-closed.svg.meta");
+        embedded_asset!(app, "assets/icons/filter.svg");
+        embedded_asset!(app, "assets/icons/filter.svg.meta");
 
         time_controls::add_time_controls(app);
         app.init_resource::<InspectorSources>()
@@ -613,6 +618,7 @@ pub(crate) fn inspector_test_app() -> App {
         bevy_scene::ScenePlugin,
     ))
     .init_asset::<bevy_image::Image>()
+    .init_asset::<bevy_image::Svg>()
     .init_asset::<bevy_text::Font>()
     .init_resource::<UiTheme>()
     .init_resource::<bevy_input_focus::InputFocus>();

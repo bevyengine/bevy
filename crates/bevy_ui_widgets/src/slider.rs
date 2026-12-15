@@ -758,7 +758,8 @@ pub struct SliderPlugin;
 
 impl Plugin for SliderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(slider_on_pointer_down)
+        app.register_type::<ValueChange<f32>>()
+            .add_observer(slider_on_pointer_down)
             .add_observer(slider_on_pointer_up)
             .add_observer(slider_on_pointer_cancel)
             .add_observer(slider_on_drag_start)

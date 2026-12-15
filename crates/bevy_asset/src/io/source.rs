@@ -476,9 +476,9 @@ impl AssetSource {
         _path: String,
     ) -> impl FnMut() -> Box<dyn ErasedAssetReader> + Send + Sync {
         move || {
-            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            #[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
             return Box::new(super::file::FileAssetReader::new(&_path));
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(target_family = "wasm")]
             return Box::new(super::wasm::HttpWasmAssetReader::new(&_path));
             #[cfg(target_os = "android")]
             return Box::new(super::android::AndroidAssetReader);
@@ -491,30 +491,30 @@ impl AssetSource {
         _path: String,
     ) -> impl FnMut(bool) -> Option<Box<dyn ErasedAssetWriter>> + Send + Sync {
         move |_create_root: bool| {
-            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            #[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
             return Some(Box::new(super::file::FileAssetWriter::new(
                 &_path,
                 _create_root,
             )));
-            #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+            #[cfg(any(target_family = "wasm", target_os = "android"))]
             return None;
         }
     }
 
     /// Returns the default non-existent [`AssetWatcher`] warning for the current platform.
     pub fn get_default_watch_warning() -> &'static str {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(target_family = "wasm")]
         return "Web does not currently support watching assets.";
         #[cfg(target_os = "android")]
         return "Android does not currently support watching assets.";
         #[cfg(all(
-            not(target_arch = "wasm32"),
+            not(target_family = "wasm"),
             not(target_os = "android"),
             not(feature = "file_watcher")
         ))]
         return "Consider enabling the `file_watcher` feature.";
         #[cfg(all(
-            not(target_arch = "wasm32"),
+            not(target_family = "wasm"),
             not(target_os = "android"),
             feature = "file_watcher"
         ))]
@@ -529,7 +529,7 @@ impl AssetSource {
     #[cfg_attr(
         any(
             not(feature = "file_watcher"),
-            target_arch = "wasm32",
+            target_family = "wasm",
             target_os = "android"
         ),
         expect(
@@ -545,7 +545,7 @@ impl AssetSource {
         move |sender: async_channel::Sender<AssetSourceEvent>| {
             #[cfg(all(
                 feature = "file_watcher",
-                not(target_arch = "wasm32"),
+                not(target_family = "wasm"),
                 not(target_os = "android")
             ))]
             {
@@ -568,7 +568,7 @@ impl AssetSource {
             }
             #[cfg(any(
                 not(feature = "file_watcher"),
-                target_arch = "wasm32",
+                target_family = "wasm",
                 target_os = "android"
             ))]
             return None;

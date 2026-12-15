@@ -392,10 +392,7 @@ impl SubApp {
     where
         T: Message,
     {
-        if !self.world.contains_resource::<Messages<T>>() {
-            MessageRegistry::register_message::<T>(self.world_mut());
-        }
-
+        MessageRegistry::register_message::<T>(self.world_mut());
         self
     }
 
