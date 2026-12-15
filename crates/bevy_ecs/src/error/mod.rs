@@ -80,3 +80,7 @@ pub use handler::*;
 ///
 /// The [`BevyError`] type is a type-erased error type with optional Bevy-specific diagnostics.
 pub type Result<T = (), E = BevyError> = core::result::Result<T, E>;
+
+/// An option type for use in fallible systems, commands and observers.
+/// Enables the use of `?` for methods returning `Option`.
+pub type Option<T = ()> = core::option::Option<T>;
