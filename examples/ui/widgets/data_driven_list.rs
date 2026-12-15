@@ -1,14 +1,12 @@
 //! Demonstrates a data-driven list widget with a live ELO leaderboard.
 
-use core::cmp::Ordering;
-
 use bevy::{
     math::ops,
     prelude::*,
     ui::UiSystems,
     ui_widgets::diff::{
-        apply_diff, filter_with_res, from_resource, run_diff, sort_with_res, DefaultDiffFeed,
-        DiffData, DiffFeed, DiffFilter, DiffItem, DiffOp, DiffPlan, DiffSlot, DiffSort,
+        apply_diff, from_resource, run_diff, DefaultDiffFeed, DiffData, DiffFeed, DiffItem, DiffOp,
+        DiffPlan, DiffSlot,
     },
 };
 
@@ -28,8 +26,8 @@ fn main() {
         .add_systems(
             Update,
             from_resource(|lb: &Leaderboard| lb.players.clone())
-                .pipe(filter_with_res::<Leaderboard, _>())
-                .pipe(sort_with_res::<Leaderboard, _>())
+                .pipe(filter_players)
+                .pipe(sort_players)
                 .pipe(run_diff::<Player>())
                 .after(advance_year)
                 .run_if(resource_changed::<Leaderboard>),
@@ -174,24 +172,22 @@ fn advance_year(time: Res<Time>, mut timer: Local<YearTimer>, mut lb: ResMut<Lea
     }
 }
 
-impl DiffFilter<Player> for Leaderboard {
-    fn matches(&self, player: &Player) -> bool {
-        match self.filter {
-            FilterBy::All => true,
-            FilterBy::Under30 => player.age < 30,
-            FilterBy::HighElo => player.elo >= 1400,
-        }
-    }
+fn filter_players(In(mut players): In<Vec<Player>>, lb: Res<Leaderboard>) -> Vec<Player> {
+    players.retain(|player| match lb.filter {
+        FilterBy::All => true,
+        FilterBy::Under30 => player.age < 30,
+        FilterBy::HighElo => player.elo >= 1400,
+    });
+    players
 }
 
-impl DiffSort<Player> for Leaderboard {
-    fn compare(&self, a: &Player, b: &Player) -> Ordering {
-        match self.sort {
-            SortBy::Elo => b.elo.cmp(&a.elo).then(a.id.cmp(&b.id)),
-            SortBy::Age => a.age.cmp(&b.age).then(a.id.cmp(&b.id)),
-            SortBy::Id => a.id.cmp(&b.id),
-        }
-    }
+fn sort_players(In(mut players): In<Vec<Player>>, lb: Res<Leaderboard>) -> Vec<Player> {
+    players.sort_by(|a, b| match lb.sort {
+        SortBy::Elo => b.elo.cmp(&a.elo).then(a.id.cmp(&b.id)),
+        SortBy::Age => a.age.cmp(&b.age).then(a.id.cmp(&b.id)),
+        SortBy::Id => a.id.cmp(&b.id),
+    });
+    players
 }
 
 #[derive(Component, Default, Clone)]
