@@ -33,7 +33,6 @@ fn main() {
         }),
         ..Default::default()
     }))
-    .init_resource::<GlobalAmbientLight>()
     .add_plugins((
         UiMaterialPlugin::<node_material::DefaultUiMaterial>::default(),
         UiMaterialPlugin::<node_material::CustomUiMaterial>::default(),
@@ -2807,6 +2806,7 @@ mod viewport_node {
     ) {
         commands.spawn((
             Camera3d::default(),
+            AmbientLight::default(),
             DespawnOnExit(super::Scene::ViewportNode),
         ));
 
@@ -2821,6 +2821,7 @@ mod viewport_node {
                     ..default()
                 },
                 RenderTarget::Image(image_handle.into()),
+                AmbientLight::default(),
                 DespawnOnExit(super::Scene::ViewportNode),
             ))
             .id();
