@@ -980,7 +980,7 @@ mod tests {
     #[test]
     fn submenu_item_scene_nests_a_hidden_popup_with_its_items() {
         let mut app = scene_app();
-        app.init_asset::<bevy_image::Image>();
+        app.init_asset::<bevy_image::Svg>();
         let item = app
             .world_mut()
             .spawn_scene(bsn! {
@@ -1052,7 +1052,7 @@ mod tests {
     #[test]
     fn submenu_item_stays_highlighted_while_its_submenu_is_open() {
         let mut app = scene_app();
-        app.init_asset::<bevy_image::Image>()
+        app.init_asset::<bevy_image::Svg>()
             .init_resource::<InputFocus>()
             .init_resource::<InputFocusVisible>();
         let item = app
@@ -1097,7 +1097,7 @@ mod tests {
     #[test]
     fn open_submenus_draw_above_the_menus_that_hold_them() {
         let mut app = scene_app();
-        app.init_asset::<bevy_image::Image>()
+        app.init_asset::<bevy_image::Svg>()
             .add_observer(raise_submenu_popup);
         let outer = app
             .world_mut()
@@ -1134,7 +1134,7 @@ mod tests {
     #[test]
     fn each_submenu_popup_is_anchored_to_its_own_item() {
         let mut app = scene_app();
-        app.init_asset::<bevy_image::Image>();
+        app.init_asset::<bevy_image::Svg>();
         let outer = app
             .world_mut()
             .spawn_scene(bsn! {
