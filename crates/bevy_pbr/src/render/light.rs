@@ -1802,8 +1802,12 @@ pub fn prepare_lights(
                     .len()
                     .min(MAX_CASCADES_PER_LIGHT);
 
-                if num_directional_cascades_enabled_for_this_view + cascades
-                    <= max_texture_array_layers
+                // A camera can become active after cascades were built this frame.
+                // If it has no cascade data yet, don't enable shadows for it: the
+                // cascades buffer would otherwise keep default matrices for this view.
+                if cascade_data_for_view(&light.cascades, &light.frusta, entity).is_some()
+                    && num_directional_cascades_enabled_for_this_view + cascades
+                        <= max_texture_array_layers
                 {
                     flags |= DirectionalLightFlags::SHADOW_MAPS_ENABLED;
                     num_cascades += cascades;
@@ -3201,10 +3205,19 @@ mod tests {
     #[test]
     fn missing_directional_light_cascade_data_is_skipped() {
         let view_entity = Entity::from_raw_u32(0).unwrap();
+
         let cascades = EntityHashMap::default();
         let frusta = EntityHashMap::default();
-
         assert!(cascade_data_for_view(&cascades, &frusta, view_entity).is_none());
+
+        // Cascades and frusta must both be available, or shadows are skipped.
+        let mut cascades = EntityHashMap::default();
+        cascades.insert(view_entity, Vec::new());
+        assert!(cascade_data_for_view(&cascades, &frusta, view_entity).is_none());
+
+        let mut frusta = EntityHashMap::default();
+        frusta.insert(view_entity, Vec::new());
+        assert!(cascade_data_for_view(&cascades, &frusta, view_entity).is_some());
     }
 
     #[test]
