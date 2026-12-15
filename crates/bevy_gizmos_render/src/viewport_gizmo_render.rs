@@ -22,7 +22,7 @@ use bevy_gizmos::{
     viewport_gizmo::ViewportGizmo,
     GizmoAsset,
 };
-use bevy_math::{Quat, Vec2, Vec3};
+use bevy_math::{ops, Quat, Vec2, Vec3};
 use bevy_transform::{
     components::{GlobalTransform, Transform},
     systems::propagate_transforms_for,
@@ -222,7 +222,7 @@ fn orientation_gizmo_pose(
 
     let (half_width, half_height) = match projection {
         Projection::Perspective(proj) => {
-            let half_height = AXIS_INDICATOR_DEPTH * (proj.fov * 0.5).tan();
+            let half_height = AXIS_INDICATOR_DEPTH * ops::tan(proj.fov * 0.5);
             let aspect = viewport_aspect.unwrap_or(proj.aspect_ratio);
             (half_height * aspect, half_height)
         }
