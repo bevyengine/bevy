@@ -1,7 +1,7 @@
 //! A unified interface for interacting with all input devices.
 
 use bevy_ecs::{entity::Entity, message::Message};
-use bevy_math::{Rot2, Vec2};
+use bevy_math::Vec2;
 
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::Reflect;
@@ -15,9 +15,8 @@ use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 use crate::{
     gamepad::{GamepadAxis, GamepadButton},
     keyboard::KeyCode,
-    mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButton},
+    mouse::MouseButton,
     timestamp::InputTimestamp,
-    touch::Touch,
 };
 
 /// A unified input message, composited from all connected input devices.
@@ -103,7 +102,7 @@ pub enum InputValue {
 /// This type unifies all supported input kinds across Bevy, for storage in cross-device data structures such as [`InputMessage`].
 ///
 /// Each variant represents a different shape of input, corresponding to a variant on [`InputValue`].
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -176,16 +175,16 @@ pub enum ModifierKey {
     Ctrl,
     /// The `Alt` key.
     Alt,
-    /// The `Option` key.
+    /// The `Option` key for MacOS, equivilant to `Alt` on other platforms.
     Option,
     /// The `Shift` key.
     Shift,
-    /// An OS-specific modifier key (The `Windows` key on Windows, `Super` on Linux)
+    /// An OS-specific modifier key (The `Windows` key on Windows, `Command` on MacOS, and `Super` on Linux)
     Os,
 }
 
 /// An input type that actuates between a value of `0.0` and `1.0`.
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -203,7 +202,7 @@ pub enum ThrottleControl {
 }
 
 /// An input type that actuates between a value of `-1.0` and `1.0`.
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -215,24 +214,13 @@ pub enum ThrottleControl {
     reflect(Serialize, Deserialize)
 )]
 pub enum AxisControl {
-    /// A converted axis type that is simulated from a [`ThrottleControl`].
-    FromThrottle {
-        /// The [`ThrottleControl`] variant to convert from.
-        control: ThrottleControl,
-        /// A signed float value that indicates which axis direction (`0.0` to `1.0`, or `-1.0` to `0.0`) the [`ThrottleControl`] value converts to.
-        direction: f32,
-    },
-    /// A converted dual axis type that is simulated from a [`DeltaControl`].
-    FromDelta {
-        /// The [`DeltaControl`] variant to convert from.
-        control: DeltaControl,
-        /// A rotation value that indicates which axis direction (`0.0` to `1.0`, or `-1.0` to `0.0`) the [`DeltaControl`] value converts to.
-        direction: Rot2,
-    }, // Custom(InputId)
+    /// The throttle axis of a HOTAS setup, or another single axis input on a gamepad-like device, like `GamepadAxis::LeftZ` or `GamepadAxis::RightZ`.
+    ThrottleAxis(GamepadAxis),
+    // Custom(InputId),
 }
 
 /// A two dimensional input type that actuates between `(-1.0, -1.0)` and `(1.0, 1.0)`.
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -246,15 +234,11 @@ pub enum AxisControl {
 pub enum DualAxisControl {
     /// A joystick input from a gamepad device.
     Joystick(GamepadAxis),
-    /// A converted dual axis type that is simulated from a [`DeltaControl`].
-    FromDelta {
-        /// The [`DeltaControl`] variant to convert from.
-        control: DeltaControl,
-    }, // Custom(InputId)
+    // Custom(InputId)
 }
 
 /// An accumulated input type that tracks the distance moved from the last measurement.
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -267,10 +251,12 @@ pub enum DualAxisControl {
 )]
 pub enum DeltaControl {
     /// Input from the movement of a mouse device.
-    MouseMovement(AccumulatedMouseMotion),
+    MouseMovement,
     /// Input from the scroll-wheel of a mouse device.
-    MouseScroll(AccumulatedMouseScroll),
+    MouseScroll,
     /// Input from a trackpad or touchpad device.
-    Touchpad(Touch),
+    ///
+    /// The `u64` value corresponds to the `Entity` ID of the touch input entity.
+    Touchpad(u64),
     // Custom(InputId)
 }

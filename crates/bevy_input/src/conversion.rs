@@ -4,7 +4,7 @@ use bevy_math::Rot2;
 
 use bevy_platform::collections::HashMap;
 
-use crate::unified::{AxisControl, ButtonControl, DeltaControl, DualAxisControl, ThrottleControl};
+use crate::unified::{AxisControl, ButtonControl, Control, DeltaControl, DualAxisControl, ThrottleControl};
 
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::Reflect;
@@ -12,7 +12,7 @@ use bevy_reflect::Reflect;
 #[cfg(all(feature = "serialize", feature = "bevy_reflect"))]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 
-/// A resource holding a pair of values: a [`Control`](crate::unified::Control) input value for the actual input being activated, and a [`ConvertedControl`] input value representing the converted value that is output.
+/// A resource holding a `HashMap` of key/value pairs: a [`Control`](crate::unified::Control) input value for the source input being activated, and a [`ConvertedControl`] input value representing the converted value that is output.
 #[derive(Resource, Debug, Default, Clone, PartialEq)]
 #[cfg_attr(
     feature = "bevy_reflect",
@@ -24,7 +24,7 @@ use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
     all(feature = "serialize", feature = "bevy_reflect"),
     reflect(Serialize, Deserialize)
 )]
-pub struct ConvertedInputs(pub HashMap<ButtonControl, ConvertedControl>);
+pub struct ConvertedInputs(pub HashMap<Control, ConvertedControl>);
 
 /// A converted [`Control`](crate::unified::Control) value that is created from a different [`Control`](crate::unified::Control) variant.
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -65,9 +65,9 @@ pub enum ConvertedControl {
     ButtonFromDualAxis {
         /// The [`ButtonControl`] variant that should be emulated.
         button: ButtonControl,
-        /// A rotation that maps to the value of a button "press".
+        /// A rotation indicating the start of an area that will activate the button.
         wedge_start: Rot2,
-        /// A rotation that maps to the value of a button "release".
+        /// A rotation indicating the end of an area that will activate the button.
         wedge_end: Rot2,
         /// The values representing in order:
         /// - Livezone Lowerbound: the value below which inputs will be rounded down to -1.0.
@@ -80,9 +80,9 @@ pub enum ConvertedControl {
     ButtonFromDelta {
         /// The [`ButtonControl`] variant that should be emulated.
         button: ButtonControl,
-        /// A rotation that maps to the value of a button "press".
+        /// A rotation indicating the start of an area that will activate the button.
         wedge_start: Rot2,
-        /// A rotation that maps to the value of a button "release".
+        /// A rotation indicating the end of an area that will activate the button.
         wedge_end: Rot2,
         /// The values representing in order:
         /// - Livezone Lowerbound: the value below which inputs will be rounded down to -1.0.
