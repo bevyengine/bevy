@@ -7,12 +7,13 @@
 //! the frame rate.
 //!
 //! Pass `--zoom-out` to keep every sprite on screen, and `--hues N` to tint them with N hues.
+//! `--move-percent N` moves N% of them every frame, and `--y-sort` sets z from y, as top-down games do.
 
 use std::time::Duration;
 
 use argh::FromArgs;
 use bevy::{
-    diagnostic::{FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin},
+    diagnostic::{FrameCount, FrameTimeDiagnosticsPlugin, LogDiagnosticsPlugin},
     prelude::*,
     window::{PresentMode, WindowResolution},
     winit::WinitSettings,
@@ -36,6 +37,14 @@ struct Args {
     /// the number of hues to tint the sprites with. 0 leaves them untinted.
     #[argh(option, default = "0")]
     hues: u32,
+
+    /// the percentage of sprites that move every frame.
+    #[argh(option, default = "0")]
+    move_percent: u32,
+
+    /// set each sprite's z from its y, so moving sprites also change draw order.
+    #[argh(switch)]
+    y_sort: bool,
 }
 
 fn main() {
@@ -66,6 +75,7 @@ fn main() {
             Update,
             (
                 animate_sprite,
+                move_sprites,
                 print_sprite_count,
                 move_camera.after(print_sprite_count),
             ),
@@ -115,13 +125,16 @@ fn setup(
     for y in -half_y..half_y {
         for x in -half_x..half_x {
             let position = Vec2::new(x as f32, y as f32);
-            let translation = (position * tile_size).extend(rng.random::<f32>());
+            let mut translation = (position * tile_size).extend(rng.random::<f32>());
+            if args.y_sort {
+                translation.z = y_sort_z(translation.y);
+            }
             let rotation = Quat::from_rotation_z(rng.random::<f32>());
             let scale = Vec3::splat(rng.random::<f32>() * 2.0);
             let mut timer = Timer::from_seconds(0.1, TimerMode::Repeating);
             timer.set_elapsed(Duration::from_secs_f32(rng.random::<f32>()));
 
-            commands.spawn((
+            let sprite = (
                 Sprite {
                     image: texture_handle.clone(),
                     texture_atlas: Some(TextureAtlas {
@@ -143,7 +156,33 @@ fn setup(
                     scale,
                 },
                 AnimationTimer(timer),
-            ));
+            );
+            commands
+                .spawn(sprite)
+                .insert_if(Mover, || rng.random_range(0..100) < args.move_percent);
+        }
+    }
+}
+
+/// Maps y to a z in 0..1 that draws lower sprites in front.
+fn y_sort_z(y: f32) -> f32 {
+    0.5 - y / 100_000.0
+}
+
+#[derive(Component)]
+struct Mover;
+
+// Moves sprites a pixel up, then back down, so they stay in place over time.
+fn move_sprites(
+    args: Res<Args>,
+    frame: Res<FrameCount>,
+    mut sprites: Query<&mut Transform, With<Mover>>,
+) {
+    let offset = if frame.0.is_multiple_of(2) { 0.5 } else { -0.5 };
+    for mut transform in &mut sprites {
+        transform.translation.y += offset;
+        if args.y_sort {
+            transform.translation.z = y_sort_z(transform.translation.y);
         }
     }
 }
