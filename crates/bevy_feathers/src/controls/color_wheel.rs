@@ -618,6 +618,7 @@ pub struct ColorWheelPlugin;
 
 impl Plugin for ColorWheelPlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        app.register_type::<ValueChange<ColorWheelValue>>();
         app.add_plugins(UiMaterialPlugin::<ColorWheelMaterial>::default());
         // Ensure thumbs stay inside ring/triangle on next frame when scale and/or layout change
         app.add_systems(PostUpdate, update_wheel_color.in_set(FeathersSystems));

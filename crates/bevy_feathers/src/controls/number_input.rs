@@ -1841,7 +1841,6 @@ fn number_input_on_arrow_keys(
 ) {
     if !matches!(press.input.key_code, KeyCode::ArrowUp | KeyCode::ArrowDown)
         || !press.input.state.is_pressed()
-        || keys.any_pressed([Key::Control, Key::Shift, Key::Alt, Key::Super])
     {
         return;
     }
@@ -1871,10 +1870,22 @@ fn number_input_on_arrow_keys(
             _ => value,
         };
 
+        let multiplier = if keys.pressed(Key::Control) {
+            100.0
+        } else if keys.pressed(Key::Shift) {
+            10.0
+        } else if keys.pressed(Key::Alt) {
+            0.1
+        } else {
+            1.0
+        };
+
+        let adjusted_step = NumberInputStep(step.copied().unwrap_or_default().0 * multiplier);
+
         let new_value = chevron_value(
             units,
             new_value,
-            step,
+            Some(&adjusted_step),
             snap_to_step,
             precision,
             is_increment,
@@ -2637,6 +2648,11 @@ pub struct NumberInputPlugin;
 
 impl Plugin for NumberInputPlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        app.register_type::<ValueChange<f32>>()
+            .register_type::<ValueChange<f64>>()
+            .register_type::<ValueChange<i32>>()
+            .register_type::<ValueChange<i64>>();
+
         let mut registry = UnitsRegistry::default();
         registry.insert(&Dimensionless);
         registry.insert(&LengthMeters);
@@ -3553,11 +3569,10 @@ mod tests {
         registry.insert(units);
         // `SelectAll` needs a text layout, which needs a font.
         let mut font_cx = FontCx::default();
-        let font = bevy_text::Font::from_bytes(
-            include_bytes!("../assets/fonts/FiraSans-Regular.ttf").to_vec(),
-        );
+        let font =
+            bevy_text::Font::from_bytes(include_bytes!("../assets/fonts/Firava.ttf").to_vec());
         font_cx.collection.register_fonts(font.data, None);
-        font_cx.set_sans_serif_family("Fira Sans").unwrap();
+        font_cx.set_sans_serif_family("Firava").unwrap();
         app.insert_resource(registry)
             .insert_resource(font_cx)
             .init_resource::<LayoutCx>()
