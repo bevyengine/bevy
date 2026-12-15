@@ -1035,6 +1035,17 @@ pub enum LightEntity {
     },
 }
 
+fn cascade_data_for_view<'a>(
+    cascades: &'a EntityHashMap<Vec<Cascade>>,
+    frusta: &'a EntityHashMap<Vec<Frustum>>,
+    view_entity: Entity,
+) -> Option<(&'a [Cascade], &'a [Frustum])> {
+    Some((
+        cascades.get(&view_entity)?.as_slice(),
+        frusta.get(&view_entity)?.as_slice(),
+    ))
+}
+
 pub fn prepare_lights(
     mut commands: Commands,
     mut texture_cache: ResMut<TextureCache>,
@@ -1912,18 +1923,15 @@ pub fn prepare_lights(
                 continue;
             }
 
-            let cascades = light
-                .cascades
-                .get(&entity)
-                .unwrap()
-                .iter()
-                .take(MAX_CASCADES_PER_LIGHT);
-            let frusta = light
-                .frusta
-                .get(&entity)
-                .unwrap()
-                .iter()
-                .take(MAX_CASCADES_PER_LIGHT);
+            // The camera can become active after cascades were built this frame.
+            // In that case its cascade data will be available on the next frame.
+            let Some((cascades, frusta)) =
+                cascade_data_for_view(&light.cascades, &light.frusta, entity)
+            else {
+                continue;
+            };
+            let cascades = cascades.iter().take(MAX_CASCADES_PER_LIGHT);
+            let frusta = frusta.iter().take(MAX_CASCADES_PER_LIGHT);
 
             let iter = cascades
                 .zip(frusta)
@@ -3188,6 +3196,15 @@ mod tests {
     #[test]
     fn hiding_point_light_despawns_shadow_views() {
         hiding_light_despawns_shadow_views(PointLight::default());
+    }
+
+    #[test]
+    fn missing_directional_light_cascade_data_is_skipped() {
+        let view_entity = Entity::from_raw_u32(0).unwrap();
+        let cascades = EntityHashMap::default();
+        let frusta = EntityHashMap::default();
+
+        assert!(cascade_data_for_view(&cascades, &frusta, view_entity).is_none());
     }
 
     #[test]
