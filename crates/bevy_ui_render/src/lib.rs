@@ -363,7 +363,6 @@ pub struct ExtractedUiNodeStyle {
     pub image_size: Vec2,
     pub auto_sized: bool,
     pub visual_box: VisualBox,
-    pub use_node_border: bool,
 }
 
 impl ExtractedUiNodeStyle {
@@ -557,8 +556,7 @@ pub fn extract_uinode_styles(
             style.image_rect = None;
             style.image_size = Vec2::ZERO;
             style.auto_sized = false;
-            style.visual_box = VisualBox::BorderBox;
-            style.use_node_border = true;
+            style.visual_box = viewport_node.visual_box;
         }
 
         style.background_color = background_color.to_linear();
@@ -1598,11 +1596,7 @@ fn push_uinode_vertices(
                 layout.transform * Affine2::from_translation(visual_box.center()),
                 layout.clip.as_ref(),
                 clamped_radius,
-                if style.use_node_border {
-                    uinode.border()
-                } else {
-                    BorderRect::ZERO
-                },
+                BorderRect::ZERO,
                 NodeType::Rect,
                 true,
             );

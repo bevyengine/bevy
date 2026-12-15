@@ -941,6 +941,8 @@ fn spawn_tab_drag_proxy(
         Node {
             display: Display::Flex,
             position_type: PositionType::Absolute,
+            left: Val::ZERO,
+            top: Val::ZERO,
             width: Val::Auto,
             height: length(size.y),
             min_height: size::ROW_HEIGHT,

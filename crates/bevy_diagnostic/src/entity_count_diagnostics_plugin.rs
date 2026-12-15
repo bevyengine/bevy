@@ -1,5 +1,5 @@
 use bevy_app::prelude::*;
-use bevy_ecs::entity::Entities;
+use bevy_ecs::archetype::Archetypes;
 
 use crate::{
     Diagnostic, DiagnosticPath, Diagnostics, RegisterDiagnostic, DEFAULT_MAX_HISTORY_LENGTH,
@@ -42,7 +42,7 @@ impl EntityCountDiagnosticsPlugin {
     pub const ENTITY_COUNT: DiagnosticPath = DiagnosticPath::const_new("entity_count");
 
     /// Updates entity count measurement.
-    pub fn diagnostic_system(mut diagnostics: Diagnostics, entities: &Entities) {
-        diagnostics.add_measurement(&Self::ENTITY_COUNT, || entities.count_spawned() as f64);
+    pub fn diagnostic_system(mut diagnostics: Diagnostics, archetypes: &Archetypes) {
+        diagnostics.add_measurement(&Self::ENTITY_COUNT, || archetypes.entity_count() as f64);
     }
 }
