@@ -42,6 +42,7 @@ fn test(
                 ..default()
             },
             RenderTarget::Image(image_handle.clone().into()),
+            AmbientLight::default(),
         ))
         .id();
 

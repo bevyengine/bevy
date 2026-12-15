@@ -41,7 +41,7 @@ impl Default for AmbientLight {
 
 /// The global ambient light, which lights the entire scene equally.
 ///
-/// This resource is inserted by the [`LightPlugin`] and by default it is set to a low ambient light.
+/// This resource is inserted by the [`LightPlugin`] and by default it is turned off.
 /// Inserting an [`AmbientLight`] on a camera will override this default.
 ///
 /// # Examples
@@ -83,7 +83,7 @@ impl Default for GlobalAmbientLight {
     fn default() -> Self {
         Self {
             color: Color::WHITE,
-            brightness: 80.0,
+            brightness: 0.0,
             affects_lightmapped_meshes: true,
         }
     }

@@ -2820,6 +2820,7 @@ mod viewport_node {
                     ..default()
                 },
                 RenderTarget::Image(image_handle.into()),
+                AmbientLight::default(),
                 DespawnOnExit(super::Scene::ViewportNode),
             ))
             .id();
