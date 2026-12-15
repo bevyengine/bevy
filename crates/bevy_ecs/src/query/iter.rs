@@ -1110,21 +1110,11 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> Iterator for QueryIter<'w, 's, D,
             }
             n -= 1;
             if D::IS_ARCHETYPAL && F::IS_ARCHETYPAL {
-                // Every remaining row in this storage is a match.
-                let remaining = self.cursor.current_len - self.cursor.current_row;
-                let skip = n.min(remaining as usize);
-                self.cursor.current_row += skip as u32;
-                n -= skip;
-                // Drop whole storages that end before the target.
-                while let Some(len) = self
+                // Every remaining row is a match, so rows can be skipped without fetching them.
+                n -= self.cursor.skip_in_current_storage(n);
+                n -= self
                     .cursor
-                    .remaining_storage_entity_counts(self.tables, self.archetypes)
-                    .next() // peeks: this iterates a copy
-                    && n >= len as usize
-                {
-                    n -= len as usize;
-                    self.cursor.storage_id_iter.next(); // drops that same storage
-                }
+                    .skip_whole_storages(n, self.tables, self.archetypes);
             }
         }
     }
@@ -3216,6 +3206,35 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
         } else {
             None
         }
+    }
+
+    /// Advances past up to `n` rows of the current storage without fetching them; returns how many
+    /// were skipped. Only valid when every row matches (`D::IS_ARCHETYPAL && F::IS_ARCHETYPAL`).
+    fn skip_in_current_storage(&mut self, n: usize) -> usize {
+        let skip = n.min((self.current_len - self.current_row) as usize);
+        self.current_row += skip as u32;
+        skip
+    }
+
+    /// Drops unvisited storages, in order, while they hold no more than `n` rows in total; returns
+    /// how many rows they held. Only valid when every row matches
+    /// (`D::IS_ARCHETYPAL && F::IS_ARCHETYPAL`).
+    fn skip_whole_storages(
+        &mut self,
+        n: usize,
+        tables: &'w Tables,
+        archetypes: &'w Archetypes,
+    ) -> usize {
+        let mut skipped = 0;
+        while let Some(len) = self
+            .remaining_storage_entity_counts(tables, archetypes)
+            .next() // peeks: this iterates a copy
+            && skipped + len as usize <= n
+        {
+            skipped += len as usize;
+            self.storage_id_iter.next(); // drops that same storage
+        }
+        skipped
     }
 
     /// Entity counts of the storages not yet visited.
