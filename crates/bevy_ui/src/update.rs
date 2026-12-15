@@ -21,7 +21,14 @@ pub fn propagate_ui_target_cameras(
     ui_scale: Res<UiScale>,
     camera_query: Query<&Camera>,
     target_camera_query: Query<&UiTargetCamera>,
-    ui_root_nodes: Query<Entity, (With<Node>, Without<ChildOf>)>,
+    ui_root_nodes: Query<
+        (
+            Entity,
+            Option<&Propagate<ComputedUiTargetCamera>>,
+            Option<&Propagate<ComputedUiRenderTargetInfo>>,
+        ),
+        (With<Node>, Without<ChildOf>),
+    >,
     parents_query: Query<(), With<ChildOf>>,
     propagate_query: Query<
         Entity,
@@ -42,33 +49,32 @@ pub fn propagate_ui_target_cameras(
         }
     }
 
-    for root_entity in ui_root_nodes.iter() {
+    for (root_entity, current_camera, current_info) in ui_root_nodes.iter() {
         let camera = target_camera_query
             .get(root_entity)
             .ok()
             .map(UiTargetCamera::entity)
             .or(default_camera_entity);
 
-        commands
-            .entity(root_entity)
-            .try_insert(Propagate(ComputedUiTargetCamera { camera }));
+        if current_camera.is_none_or(|current| current.0.get() != camera) {
+            commands
+                .entity(root_entity)
+                .try_insert(Propagate(ComputedUiTargetCamera { camera }));
+        }
 
-        let (scale_factor, physical_size) = camera
+        let target_info = camera
             .and_then(|camera| camera_query.get(camera).ok())
-            .map(|camera| {
-                (
-                    camera.target_scaling_factor().unwrap_or(1.) * ui_scale.0,
-                    camera.physical_viewport_size().unwrap_or(UVec2::ZERO),
-                )
+            .map(|camera| ComputedUiRenderTargetInfo {
+                scale_factor: camera.target_scaling_factor().unwrap_or(1.) * ui_scale.0,
+                physical_size: camera.physical_viewport_size().unwrap_or(UVec2::ZERO),
             })
-            .unwrap_or((1., UVec2::ZERO));
+            .unwrap_or_default();
 
-        commands
-            .entity(root_entity)
-            .try_insert(Propagate(ComputedUiRenderTargetInfo {
-                scale_factor,
-                physical_size,
-            }));
+        if current_info.is_none_or(|current| current.0 != target_info) {
+            commands
+                .entity(root_entity)
+                .try_insert(Propagate(target_info));
+        }
     }
 }
 

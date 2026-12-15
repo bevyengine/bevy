@@ -486,6 +486,21 @@ impl ExtractedView {
     pub fn rangefinder3d(&self) -> ViewRangefinder3d {
         ViewRangefinder3d::from_world_from_view(&self.world_from_view.affine())
     }
+
+    /// Returns the viewport the main pass renders to, as
+    /// `uvec4(origin.x, origin.y, width, height)`.
+    ///
+    /// This is [`ExtractedView::viewport`] with its size replaced by the
+    /// [`MainPassResolutionOverride`], if there is one.
+    pub fn main_pass_viewport(
+        &self,
+        resolution_override: Option<&MainPassResolutionOverride>,
+    ) -> UVec4 {
+        match resolution_override {
+            Some(size) => self.viewport.xy().extend(size.x).extend(size.y),
+            None => self.viewport,
+        }
+    }
 }
 
 /// Configures filmic color grading parameters to adjust the image appearance.
@@ -901,14 +916,14 @@ impl From<ColorGrading> for ColorGradingUniform {
 /// Doing this, however, reduces the amount of control that your app has over
 /// instancing decisions. In certain circumstances, you may want to disable
 /// indirect drawing so that your app can manually instance meshes as it sees
-/// fit. See the `custom_shader_instancing` example.
+/// fit. See the [`custom_shader_instancing` example](https://github.com/bevyengine/bevy/blob/latest/examples/shader_advanced/custom_shader_instancing.rs).
 ///
 /// The vast majority of applications will not need to use this component, as it
 /// generally reduces rendering performance.
 ///
 /// Note: This component should only be added when initially spawning a camera. Adding
 /// or removing after spawn can result in unspecified behavior.
-#[derive(Component, Default)]
+#[derive(Component, Clone, Default)]
 pub struct NoIndirectDrawing;
 
 impl ViewTarget {
@@ -1214,11 +1229,9 @@ pub fn prepare_view_uniforms(
     ) in &views
     {
         let viewport = extracted_view.viewport.as_vec4();
-        let mut main_pass_viewport = viewport;
-        if let Some(resolution_override) = resolution_override {
-            main_pass_viewport.z = resolution_override.0.x as f32;
-            main_pass_viewport.w = resolution_override.0.y as f32;
-        }
+        let main_pass_viewport = extracted_view
+            .main_pass_viewport(resolution_override)
+            .as_vec4();
 
         let unjittered_projection = extracted_view.clip_from_view;
         let mut clip_from_view = unjittered_projection;
@@ -1377,25 +1390,13 @@ pub fn cleanup_view_targets_for_resize(
 /// The settings that decide which cameras share main textures. Cameras with
 /// equal keys share one allocation in [`prepare_view_targets`], and
 /// [`resolve_composition_spaces`] groups them the same way.
-type MainTextureKey = (
-    Option<NormalizedRenderTarget>,
-    TextureUsages,
-    TextureFormat,
-    Msaa,
-);
+///
+/// [`CameraMainTextureUsages`] isn't part of the key, because render world
+/// systems can add usages after [`resolve_composition_spaces`] runs.
+type MainTextureKey = (Option<NormalizedRenderTarget>, TextureFormat, Msaa);
 
-fn main_texture_key(
-    camera: &ExtractedCamera,
-    view: &ExtractedView,
-    texture_usage: &CameraMainTextureUsages,
-    msaa: Msaa,
-) -> MainTextureKey {
-    (
-        camera.target.clone(),
-        texture_usage.0,
-        view.target_format,
-        msaa,
-    )
+fn main_texture_key(camera: &ExtractedCamera, view: &ExtractedView, msaa: Msaa) -> MainTextureKey {
+    (camera.target.clone(), view.target_format, msaa)
 }
 
 pub fn prepare_view_targets(
@@ -1411,13 +1412,25 @@ pub fn prepare_view_targets(
         &Msaa,
         Option<&ResolvedCompositingSpace>,
     )>,
+    stale_view_targets: Query<Entity, (With<ViewTarget>, Without<ExtractedCamera>)>,
     view_target_attachments: Res<ViewTargetAttachments>,
     mut main_texture_atomics: Local<HashMap<MainTextureKey, Weak<AtomicUsize>>>,
 ) {
+    for entity in &stale_view_targets {
+        commands.entity(entity).remove::<ViewTarget>();
+    }
+
     main_texture_atomics.retain(|_, weak| weak.strong_count() > 0);
 
+    let mut usages = HashMap::new();
+    for (_, camera, view, texture_usage, msaa, _) in cameras.iter() {
+        *usages
+            .entry(main_texture_key(camera, view, *msaa))
+            .or_insert(TextureUsages::empty()) |= texture_usage.0;
+    }
+
     let mut textures = <HashMap<_, _>>::default();
-    for (entity, camera, view, texture_usage, msaa, resolved_space) in cameras.iter() {
+    for (entity, camera, view, _, msaa, resolved_space) in cameras.iter() {
         let Some(target_size) = camera.physical_target_size else {
             // If we don't have a target size, we can't create the main texture and have to bail
             commands.entity(entity).try_remove::<ViewTarget>();
@@ -1454,7 +1467,7 @@ pub fn prepare_view_targets(
                 Some(CompositingSpace::Linear) | None => LinearRgba::from(color).into(),
             });
 
-        let key = main_texture_key(camera, view, texture_usage, *msaa);
+        let key = main_texture_key(camera, view, *msaa);
         let (a, b, sampled, main_texture) = textures.entry(key.clone()).or_insert_with(|| {
             let descriptor = TextureDescriptor {
                 label: None,
@@ -1463,7 +1476,7 @@ pub fn prepare_view_targets(
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: main_texture_format,
-                usage: texture_usage.0,
+                usage: usages[&key],
                 view_formats: match main_texture_format {
                     TextureFormat::Bgra8Unorm => &[TextureFormat::Bgra8UnormSrgb],
                     TextureFormat::Rgba8Unorm => &[TextureFormat::Rgba8UnormSrgb],

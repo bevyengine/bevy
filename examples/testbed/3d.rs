@@ -16,9 +16,9 @@ pub struct Args {
 }
 
 fn main() {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     let args: Args = Args::from_args(&[], &[]).unwrap();
 
     let mut app = App::new();
@@ -41,6 +41,10 @@ fn main() {
             white_furnace_environment_map_light::setup,
         )
         .add_systems(OnEnter(Scene::RenderLayers), render_layers::setup)
+        .add_systems(
+            OnEnter(Scene::ClearcoatNormalPrepass),
+            clearcoat_normal_prepass::setup,
+        )
         .add_systems(
             OnEnter(Scene::TransparentSortPosition),
             transparent_sort_position::setup,
@@ -81,6 +85,7 @@ enum Scene {
     WhiteFurnaceSolidColorLight,
     WhiteFurnaceEnvironmentMapLight,
     RenderLayers,
+    ClearcoatNormalPrepass,
     TransparentSortPosition,
 }
 
@@ -95,6 +100,7 @@ impl Scene {
         Scene::WhiteFurnaceSolidColorLight,
         Scene::WhiteFurnaceEnvironmentMapLight,
         Scene::RenderLayers,
+        Scene::ClearcoatNormalPrepass,
         Scene::TransparentSortPosition,
     ];
 }
@@ -840,6 +846,45 @@ mod render_layers {
                 _ => warn!("Unexpected index {index}"),
             }
         }
+    }
+}
+
+mod clearcoat_normal_prepass {
+    use bevy::{core_pipeline::prepass::NormalPrepass, prelude::*};
+
+    const CURRENT_SCENE: super::Scene = super::Scene::ClearcoatNormalPrepass;
+
+    pub fn setup(
+        mut commands: Commands,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut materials: ResMut<Assets<StandardMaterial>>,
+        mut images: ResMut<Assets<Image>>,
+    ) {
+        commands.spawn((
+            Mesh3d(meshes.add(Sphere::default())),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: Color::srgb(0.8, 0.1, 0.1),
+                clearcoat: 1.0,
+                ..default()
+            })),
+            DespawnOnExit(CURRENT_SCENE),
+        ));
+        commands.spawn((
+            Camera3d::default(),
+            NormalPrepass,
+            Msaa::Off,
+            EnvironmentMapLight {
+                intensity: 1000.0,
+                ..EnvironmentMapLight::hemispherical_gradient(
+                    &mut images,
+                    Color::srgb(0.2, 0.4, 1.0),
+                    Color::WHITE,
+                    Color::srgb(0.2, 0.1, 0.0),
+                )
+            },
+            Transform::from_xyz(0.0, 0.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+            DespawnOnExit(CURRENT_SCENE),
+        ));
     }
 }
 

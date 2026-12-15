@@ -28,7 +28,7 @@ fn setup(
             commands.spawn((
                 Mesh3d(sphere_mesh.clone()),
                 MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: Srgba::hex("#ffd891").unwrap().into(),
+                    base_color: srgba!("#ffd891").into(),
                     // vary key PBR parameters on a grid of spheres to show the effect
                     metallic: y01,
                     perceptual_roughness: x01,
@@ -42,7 +42,7 @@ fn setup(
     commands.spawn((
         Mesh3d(sphere_mesh),
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Srgba::hex("#ffd891").unwrap().into(),
+            base_color: srgba!("#ffd891").into(),
             // vary key PBR parameters on a grid of spheres to show the effect
             unlit: true,
             ..default()

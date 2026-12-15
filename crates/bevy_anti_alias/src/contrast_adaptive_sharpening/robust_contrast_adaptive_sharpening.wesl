@@ -21,6 +21,13 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 struct CASUniforms {
     sharpness: f32,
+    @if(SIXTEEN_BYTE_ALIGNMENT)
+    // WebGL2 structs must be 16 byte aligned.
+    _webgl2_padding_0: f32,
+    @if(SIXTEEN_BYTE_ALIGNMENT)
+    _webgl2_padding_1: f32,
+    @if(SIXTEEN_BYTE_ALIGNMENT)
+    _webgl2_padding_2: f32,
 };
 
 @group(0) @binding(0) var screenTexture: texture_2d<f32>;
