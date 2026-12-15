@@ -60,7 +60,10 @@ fn setup(
     let half_y = (map_size.y / 2.0) as i32;
 
     let texture_handle = assets.load("textures/rpg/chars/gabe/gabe-idle-run.png");
-    let texture_atlas = TextureAtlasLayout::from_grid(UVec2::splat(24), 7, 1, None, None);
+    let mut texture_atlas = TextureAtlasLayout::from_grid(UVec2::splat(24), 7, 1, None, None);
+    // Repeat the sheet to get a longer animation.
+    texture_atlas.textures = texture_atlas.textures.repeat(9);
+    let frame_count = texture_atlas.len();
     let texture_atlas_handle = texture_atlases.add(texture_atlas);
 
     // Spawns the camera
@@ -80,7 +83,10 @@ fn setup(
             commands.spawn((
                 Sprite {
                     image: texture_handle.clone(),
-                    texture_atlas: Some(TextureAtlas::from(texture_atlas_handle.clone())),
+                    texture_atlas: Some(TextureAtlas {
+                        layout: texture_atlas_handle.clone(),
+                        index: rng.random_range(0..frame_count),
+                    }),
                     custom_size: Some(tile_size),
                     ..default()
                 },
