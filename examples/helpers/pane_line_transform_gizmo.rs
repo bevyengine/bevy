@@ -195,7 +195,7 @@ fn pane_transform_gizmo_hover(
     let Ok((camera_entity, camera, cam_tf)) = marked_cameras.single() else {
         return;
     };
-    let Some(ui_cursor) = ui_cursor_pos(&window, ui_scale.0) else {
+    let Some(ui_cursor) = ui_cursor_pos(*window, ui_scale.0) else {
         return;
     };
     let Some(cursor_pos) = hover_viewport_cursor(camera_entity, camera, ui_cursor, &viewports)
@@ -323,7 +323,7 @@ fn pane_transform_gizmo_drag(
         return;
     }
 
-    let Some(ui_cursor) = ui_cursor_pos(&window, ui_scale.0) else {
+    let Some(ui_cursor) = ui_cursor_pos(window, ui_scale.0) else {
         return;
     };
 
