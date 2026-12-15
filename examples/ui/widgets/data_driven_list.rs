@@ -9,7 +9,6 @@ use bevy::{
     ui_widgets::diff::{
         apply_diff_with, filter_with_res, from_resource, run_diff, sort_with_res, DefaultDiffFeed,
         DiffFeed, DiffFilter, DiffHandler, DiffItem, DiffOp, DiffPlan, DiffSlot, DiffSort,
-        RemoveAction, UpdateAction,
     },
 };
 
@@ -17,7 +16,6 @@ const YEAR_SECONDS: f32 = 1.0;
 const ROW_HEIGHT: f32 = 36.0;
 const ROW_GAP: f32 = 6.0;
 const ROW_STRIDE: f32 = ROW_HEIGHT + ROW_GAP;
-const FADE_OUT_SECONDS: f32 = 0.35;
 const BADGES: &[&str] = &[
     "[FOX]", "[OCT]", "[OWL]", "[WLF]", "[LIO]", "[FRG]", "[BEE]", "[SHK]", "[DRG]", "[EGL]",
 ];
@@ -27,15 +25,7 @@ fn main() {
     app.add_plugins(DefaultPlugins)
         .init_resource::<Leaderboard>()
         .add_systems(Startup, showcase.spawn())
-        .add_systems(
-            Update,
-            (
-                advance_year,
-                update_status_text,
-                animate_fade_out,
-                animate_slides,
-            ),
-        )
+        .add_systems(Update, (advance_year, update_status_text, animate_slides))
         .add_systems(
             Update,
             from_resource(|lb: &Leaderboard| lb.players.clone())
@@ -278,12 +268,6 @@ fn format_player(player: &Player) -> String {
 }
 
 #[derive(Component)]
-struct FadeOut {
-    timer: Timer,
-    base_bg: Color,
-}
-
-#[derive(Component)]
 struct SlideOffset(f32);
 
 struct LeaderboardHandler;
@@ -300,30 +284,11 @@ impl DiffHandler<Player> for LeaderboardHandler {
         new: &Player,
         _world: &World,
         commands: &mut Commands,
-    ) -> UpdateAction {
+    ) {
         commands.entity(entity).insert((
             Text::new(format_player(new)),
             BackgroundColor(age_color(new.age)),
         ));
-        UpdateAction::Keep
-    }
-
-    fn remove(&mut self, entity: Entity, world: &World, commands: &mut Commands) -> RemoveAction {
-        let base_bg = world
-            .get::<BackgroundColor>(entity)
-            .map_or(Color::srgb(0.2, 0.2, 0.2), |bg| bg.0);
-        commands
-            .entity(entity)
-            .remove::<(Pinned, Outline, SlideOffset)>()
-            .insert((
-                UiTransform::default(),
-                FadeOut {
-                    timer: Timer::from_seconds(FADE_OUT_SECONDS, TimerMode::Once),
-                    base_bg,
-                },
-                Pickable::IGNORE,
-            ));
-        RemoveAction::Retain
     }
 
     fn moved(
@@ -340,30 +305,6 @@ impl DiffHandler<Player> for LeaderboardHandler {
             SlideOffset(offset),
             UiTransform::from_translation(Val2::px(0.0, offset)),
         ));
-    }
-}
-
-fn animate_fade_out(
-    time: Res<Time>,
-    mut commands: Commands,
-    mut rows: Query<(
-        Entity,
-        &mut FadeOut,
-        &mut Node,
-        &mut BackgroundColor,
-        &mut TextColor,
-    )>,
-) {
-    for (entity, mut fade, mut node, mut bg, mut text_color) in &mut rows {
-        fade.timer.tick(time.delta());
-        if fade.timer.is_finished() {
-            commands.entity(entity).despawn();
-            continue;
-        }
-        let remaining = 1.0 - fade.timer.fraction();
-        bg.0 = fade.base_bg.with_alpha(remaining);
-        text_color.0 = Color::WHITE.with_alpha(remaining);
-        node.height = px(ROW_HEIGHT * remaining);
     }
 }
 
