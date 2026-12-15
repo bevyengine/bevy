@@ -21,6 +21,7 @@ use crate::{
     storage::{ComponentSparseSet, Storages, Table},
     system::Commands,
 };
+use alloc::boxed::Box;
 use bevy_platform::sync::atomic::Ordering;
 use bevy_ptr::Ptr;
 use core::{any::TypeId, cell::UnsafeCell, fmt::Debug, marker::PhantomData, ptr::NonNull};
@@ -1165,6 +1166,66 @@ impl<'w> UnsafeEntityCell<'w> {
                 self.location,
             )
         }
+    }
+
+    /// Returns the target entity of the [`Relationship`](crate::relationship::Relationship)
+    /// component with the given [`ComponentId`].
+    ///
+    /// Returns `None` if the entity does not have the component, or the component has no
+    /// relationship accessor of the `Relationship` kind.
+    ///
+    /// # Safety
+    /// - the [`UnsafeEntityCell`] must have permission to access the component
+    /// - no other mutable references to the component may exist at the same time
+    #[inline]
+    pub(crate) unsafe fn related_by_id(self, component_id: ComponentId) -> Option<Entity> {
+        let info = self.world.components().get_info(component_id)?;
+        let entity_field_offset = info.maybe_relationship_accessor().entity_field_offset()?;
+        if entity_field_offset.checked_add(size_of::<Entity>())? > info.layout().size() {
+            return None;
+        }
+        // SAFETY: The caller upholds the access requirements of `get_by_id`.
+        let ptr = unsafe { self.get_by_id(component_id) }?;
+        // SAFETY: `ptr` points to a value of the component described by `info`, and the offset was
+        // read from the same `info`. The `# Safety` contracts of
+        // `ComponentRelationshipAccessor::relationship` and `ComponentDescriptor::new_with_layout`
+        // require the offset to name a field that holds a valid `Entity` in every value of the
+        // component, and the check above keeps the read within the value. A component built from a
+        // layout with an alignment below that of `Entity` may hold the field unaligned.
+        Some(unsafe {
+            ptr.as_ptr()
+                .add(entity_field_offset)
+                .cast::<Entity>()
+                .read_unaligned()
+        })
+    }
+
+    /// Returns an iterator over the source entities of the
+    /// [`RelationshipTarget`](crate::relationship::RelationshipTarget) component with the given
+    /// [`ComponentId`].
+    ///
+    /// Returns `None` if the entity does not have the component, or the component has no
+    /// relationship accessor of the `RelationshipTarget` kind.
+    ///
+    /// # Safety
+    /// - the [`UnsafeEntityCell`] must have permission to access the component
+    /// - no other mutable references to the component may exist while the iterator is alive
+    #[inline]
+    pub(crate) unsafe fn relationship_sources_by_id(
+        self,
+        component_id: ComponentId,
+    ) -> Option<Box<dyn Iterator<Item = Entity> + 'w>> {
+        let info = self.world.components().get_info(component_id)?;
+        let iter = info.maybe_relationship_accessor().sources_iter()?;
+        // SAFETY: The caller upholds the access requirements of `get_by_id`.
+        let ptr = unsafe { self.get_by_id(component_id) }?;
+        // SAFETY: `iter` requires a pointer to a value of the component its accessor was registered
+        // to. `ptr` points to a value of the component described by `info`, and `iter` was read from
+        // the same `info`. `ComponentRelationshipAccessor::relationship_target` builds `iter` for
+        // the component type itself, and the `# Safety` contract of
+        // `ComponentDescriptor::new_with_layout` requires any other `iter` to accept a pointer to any
+        // value of the component.
+        Some(unsafe { iter(ptr) })
     }
 
     /// Retrieves a mutable untyped reference to the given `entity`'s [`Component`] of the given [`ComponentId`].

@@ -222,6 +222,41 @@ impl<'w, 's> FilteredEntityRef<'w, 's> {
             .flatten()
     }
 
+    /// Returns the target entity of the [`Relationship`](crate::relationship::Relationship)
+    /// component with the given [`ComponentId`].
+    ///
+    /// See [`EntityRef::related_by_id`] for the cases that return `None` and for examples.
+    ///
+    /// Also returns `None` if this [`FilteredEntityRef`] has no read access to the component.
+    #[inline]
+    pub fn related_by_id(&self, component_id: ComponentId) -> Option<Entity> {
+        self.access
+            .has_read(component_id)
+            // SAFETY: We have read access
+            .then(|| unsafe { self.entity.related_by_id(component_id) })
+            .flatten()
+    }
+
+    /// Returns an iterator over the source entities of the
+    /// [`RelationshipTarget`](crate::relationship::RelationshipTarget) component with the given
+    /// [`ComponentId`].
+    ///
+    /// See [`EntityRef::relationship_sources_by_id`] for the cases that return `None`, the
+    /// iterator and examples.
+    ///
+    /// Also returns `None` if this [`FilteredEntityRef`] has no read access to the component.
+    #[inline]
+    pub fn relationship_sources_by_id(
+        &self,
+        component_id: ComponentId,
+    ) -> Option<impl Iterator<Item = Entity> + use<'w>> {
+        self.access
+            .has_read(component_id)
+            // SAFETY: We have read access
+            .then(|| unsafe { self.entity.relationship_sources_by_id(component_id) })
+            .flatten()
+    }
+
     /// Returns the source code location from which this entity has been spawned.
     pub fn spawned_by(&self) -> MaybeLocation {
         self.entity.spawned_by()
@@ -677,6 +712,33 @@ impl<'w, 's> FilteredEntityMut<'w, 's> {
     #[inline]
     pub fn get_by_id(&self, component_id: ComponentId) -> Option<Ptr<'_>> {
         self.as_readonly().get_by_id(component_id)
+    }
+
+    /// Returns the target entity of the [`Relationship`](crate::relationship::Relationship)
+    /// component with the given [`ComponentId`].
+    ///
+    /// See [`EntityRef::related_by_id`] for the cases that return `None` and for examples.
+    ///
+    /// Also returns `None` if this [`FilteredEntityMut`] has no read access to the component.
+    #[inline]
+    pub fn related_by_id(&self, component_id: ComponentId) -> Option<Entity> {
+        self.as_readonly().related_by_id(component_id)
+    }
+
+    /// Returns an iterator over the source entities of the
+    /// [`RelationshipTarget`](crate::relationship::RelationshipTarget) component with the given
+    /// [`ComponentId`].
+    ///
+    /// See [`EntityRef::relationship_sources_by_id`] for the cases that return `None`, the
+    /// iterator and examples.
+    ///
+    /// Also returns `None` if this [`FilteredEntityMut`] has no read access to the component.
+    #[inline]
+    pub fn relationship_sources_by_id(
+        &self,
+        component_id: ComponentId,
+    ) -> Option<impl Iterator<Item = Entity> + '_> {
+        self.as_readonly().relationship_sources_by_id(component_id)
     }
 
     /// Gets a [`MutUntyped`] of the component of the given [`ComponentId`] from the entity.

@@ -821,6 +821,37 @@ impl<'w> EntityWorldMut<'w> {
         self.as_readonly().get_by_id(component_ids)
     }
 
+    /// Returns the target entity of the [`Relationship`](crate::relationship::Relationship)
+    /// component with the given [`ComponentId`].
+    ///
+    /// See [`EntityRef::related_by_id`] for the cases that return `None` and for examples.
+    ///
+    /// # Panics
+    ///
+    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
+    #[inline]
+    pub fn related_by_id(&self, component_id: ComponentId) -> Option<Entity> {
+        self.as_readonly().related_by_id(component_id)
+    }
+
+    /// Returns an iterator over the source entities of the
+    /// [`RelationshipTarget`](crate::relationship::RelationshipTarget) component with the given
+    /// [`ComponentId`].
+    ///
+    /// See [`EntityRef::relationship_sources_by_id`] for the cases that return `None`, the
+    /// iterator and examples.
+    ///
+    /// # Panics
+    ///
+    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
+    #[inline]
+    pub fn relationship_sources_by_id(
+        &self,
+        component_id: ComponentId,
+    ) -> Option<impl Iterator<Item = Entity> + '_> {
+        self.as_readonly().relationship_sources_by_id(component_id)
+    }
+
     /// Consumes `self` and returns untyped read-only reference(s) to
     /// component(s) with lifetime `'w` for the current entity, based on the
     /// given [`ComponentId`]s.

@@ -147,6 +147,11 @@ impl ComponentInfo {
     pub fn relationship_accessor(&self) -> Option<&RelationshipAccessor> {
         self.descriptor.relationship_accessor.accessor()
     }
+
+    /// Returns the relationship accessor of this component in its initialized or uninitialized state.
+    pub(crate) fn maybe_relationship_accessor(&self) -> &MaybeRelationshipAccessor {
+        &self.descriptor.relationship_accessor
+    }
 }
 
 /// A value which uniquely identifies the type of a [`Component`] or [`Resource`](crate::resource::Resource) within a
@@ -291,7 +296,12 @@ impl ComponentDescriptor {
     /// # Safety
     /// - the `drop` fn must be usable on a pointer with a value of the layout `layout`
     /// - the component type must be safe to access from any thread (Send + Sync in rust terms)
-    /// - `relationship_accessor` must be valid for this component type if not `None`
+    /// - `relationship_accessor` must be valid for this component type if not `None`:
+    ///   - for [`RelationshipAccessorInitializer::Relationship`], `entity_field_offset` plus the
+    ///     size of [`Entity`](crate::entity::Entity) must not exceed `layout.size()`, and every
+    ///     value of this component must hold a valid [`Entity`](crate::entity::Entity) at that offset
+    ///   - for [`RelationshipAccessorInitializer::RelationshipTarget`], `iter` must be safe to call
+    ///     with a pointer to any value of this component
     pub unsafe fn new_with_layout(
         name: impl Into<Cow<'static, str>>,
         storage_type: StorageType,
