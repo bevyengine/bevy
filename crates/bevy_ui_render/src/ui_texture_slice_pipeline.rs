@@ -12,7 +12,7 @@ use bevy_ecs::{
     },
 };
 use bevy_image::prelude::*;
-use bevy_math::{Affine2, FloatOrd, Rect, Vec2};
+use bevy_math::{Affine2, Rect, Vec2};
 use bevy_mesh::VertexBufferLayout;
 use bevy_platform::collections::HashMap;
 use bevy_render::{
@@ -418,6 +418,7 @@ pub fn extract_ui_texture_slices(
     reason = "it's a system that needs a lot of them"
 )]
 pub fn queue_ui_slices(
+    paint_order: Res<PaintOrder>,
     extracted_ui_slicers: ResMut<ExtractedUiTextureSlices>,
     ui_slicer_pipeline: Res<UiTextureSlicePipeline>,
     mut pipelines: ResMut<SpecializedRenderPipelines<UiTextureSlicePipeline>>,
@@ -427,6 +428,10 @@ pub fn queue_ui_slices(
     pipeline_cache: Res<PipelineCache>,
     draw_functions: Res<DrawFunctions<TransparentUi>>,
 ) {
+    let Ok(paint_layer) = paint_order.get_layer_index(IMAGE_PAINT_LAYER) else {
+        return;
+    };
+
     let draw_function = draw_functions.read().id::<DrawUiTextureSlices>();
     let mut current_camera_entity = Entity::PLACEHOLDER;
     let mut current_phase = None;
@@ -467,7 +472,7 @@ pub fn queue_ui_slices(
                 draw_function,
                 pipeline: *pipeline,
                 entity: (*render_entity, *main_entity),
-                sort_key: FloatOrd(extracted_slicer.stack_index as f32 + stack_z_offsets::IMAGE),
+                sort_key: UiSortKey::new(extracted_slicer.stack_index, paint_layer),
                 batch_range: 0..0,
                 extra_index: PhaseItemExtraIndex::None,
                 indexed: true,
