@@ -1,20 +1,16 @@
-//! Operators for creating diff pipelines. Loosely organized into sourcing, filtering, sorting,
-//! slicing, transformation, and side-channel operators.
+//! Diff-specific sourcing and key-disambiguation operators for building diff pipelines.
 //!
-//! Operators compose via Bevy's [`IntoSystem::pipe`] into a producer pipeline that feeds
-//! [`crate::diff::run_diff`] (or its variants), e.g.
-//! `from_resource(...).pipe(filter(...)).pipe(sort_by_key(...)).pipe(run_diff::<T>())`.
+//! Operators compose via Bevy's [`IntoSystem::pipe`] with ordinary Bevy systems into a producer
+//! pipeline that feeds [`crate::diff::run_diff`] (or [`crate::diff::run_diff_feed`]), e.g.
+//! `from_resource(...).pipe(my_filter).pipe(my_sort).pipe(run_diff::<T>())`.
 use alloc::vec::Vec;
-use bevy_derive::{Deref, DerefMut};
+use bevy_derive::Deref;
 use bevy_ecs::{
-    component::Mutable,
     prelude::*,
-    query::{QueryFilter, QueryItem, QuerySingleError, ReadOnlyQueryData},
-    system::{Adapt, IntoAdapterSystem, RunSystemError},
+    query::{QueryFilter, QueryItem, ReadOnlyQueryData},
 };
-use bevy_log::warn_once;
 use bevy_platform::collections::HashMap;
-use core::{cmp::Ordering, fmt, hash::Hash, ops::Range};
+use core::{fmt, hash::Hash};
 
 use super::{DiffItem, NonUniqueDiffItem};
 
@@ -34,7 +30,7 @@ where
 /// `from_query` starts a diff pipeline by mapping every item matching `Query<D>` into `T`.
 ///
 /// Note: ECS query iteration order is not stable across archetype changes or swap-removes;
-/// follow `from_query` with a deterministic `sort*` operator when stable UI order is needed.
+/// follow `from_query` with a deterministic sort system when stable UI order is needed.
 pub fn from_query<D, T>(
     mut extract: impl FnMut(QueryItem<'_, '_, D>) -> T + Send + Sync + 'static,
 ) -> impl System<In = (), Out = Vec<T>>
@@ -51,7 +47,7 @@ where
 /// `QueryFilter` `F` into `T`.
 ///
 /// Note: ECS query iteration order is not stable across archetype changes or swap-removes;
-/// follow `from_query_filtered` with a deterministic `sort*` operator when stable UI order is needed.
+/// follow `from_query_filtered` with a deterministic sort system when stable UI order is needed.
 pub fn from_query_filtered<D, F, T>(
     mut extract: impl FnMut(QueryItem<'_, '_, D>) -> T + Send + Sync + 'static,
 ) -> impl System<In = (), Out = Vec<T>>
@@ -65,301 +61,7 @@ where
     })
 }
 
-// --- Filters & Ordering ---
-
-/// `DiffFilter` can be implemented by a Resource or Component to provide a filter predicate.
-/// This is required for `filter_with_res`, `filter_with_component`, and `reject_with_*`.
-pub trait DiffFilter<T> {
-    /// Returns true if the item should be included in the list or excluded in reject_* operators.
-    fn matches(&self, item: &T) -> bool;
-}
-
-/// Retains data items when the predicate returns true.
-pub fn filter<T>(
-    mut predicate: impl FnMut(&T) -> bool + Send + Sync + 'static,
-) -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(mut list): In<Vec<T>>| {
-        list.retain(|item| predicate(item));
-        list
-    })
-}
-
-/// Retains items matching Resource `R: DiffFilter<T>`.
-pub fn filter_with_res<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    R: Resource + DiffFilter<T>,
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(mut list): In<Vec<T>>, res: Res<R>| {
-        list.retain(|item| res.matches(item));
-        list
-    })
-}
-
-/// Retains items matching the single Component `C: DiffFilter<T>`.
-/// Leaves the list unchanged if no entity has C, and warns if multiple entities have C.
-pub fn filter_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    C: Component + DiffFilter<T>,
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(mut list): In<Vec<T>>, query: Query<&C>| {
-        match query.single() {
-            Ok(filter) => list.retain(|item| filter.matches(item)),
-            Err(QuerySingleError::NoEntities(_)) => {}
-            Err(QuerySingleError::MultipleEntities(_)) => {
-                warn_once!(
-                    "filter_with_component: expected a single entity with component `{}`, found multiple; skipping",
-                    core::any::type_name::<C>()
-                );
-            }
-        }
-        list
-    })
-}
-
-/// The inverse of `filter`, `reject` drops items when the predicate returns true.
-pub fn reject<T>(
-    mut predicate: impl FnMut(&T) -> bool + Send + Sync + 'static,
-) -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(mut list): In<Vec<T>>| {
-        list.retain(|item| !predicate(item));
-        list
-    })
-}
-
-/// The inverse of `filter_with_res`, drops items matching Resource `R: DiffFilter<T>`.
-pub fn reject_with_res<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    R: Resource + DiffFilter<T>,
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(mut list): In<Vec<T>>, res: Res<R>| {
-        list.retain(|item| !res.matches(item));
-        list
-    })
-}
-
-/// The inverse of `filter_with_component`, drops items matching the single Component `C: DiffFilter<T>`.
-///
-/// Expects a single entity with `C`. If none exist, passes the list through unchanged; if multiple
-/// exist, logs a warning once and passes the list through unchanged.
-pub fn reject_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    C: Component + DiffFilter<T>,
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(mut list): In<Vec<T>>, query: Query<&C>| {
-        match query.single() {
-            Ok(filter) => list.retain(|item| !filter.matches(item)),
-            Err(QuerySingleError::NoEntities(_)) => {}
-            Err(QuerySingleError::MultipleEntities(_)) => {
-                warn_once!(
-                    "reject_with_component: expected a single entity with component `{}`, found multiple; skipping",
-                    core::any::type_name::<C>()
-                );
-            }
-        }
-        list
-    })
-}
-
-/// Defines an ordering for `sort_with_res` and `sort_with_component`.
-pub trait DiffSort<T> {
-    /// Defines the relative order of two items. Matches `core::cmp::Ord::cmp`.
-    fn compare(&self, a: &T, b: &T) -> Ordering;
-}
-
-/// Stable sort the data list in-place.
-pub fn sort<T>(
-    mut cmp: impl FnMut(&T, &T) -> Ordering + Send + Sync + 'static,
-) -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(mut list): In<Vec<T>>| {
-        list.sort_by(|a, b| cmp(a, b));
-        list
-    })
-}
-
-/// Stable sort the data list in-place by extracting an Ord key from each data item.
-pub fn sort_by_key<T, K>(
-    mut key: impl FnMut(&T) -> K + Send + Sync + 'static,
-) -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    T: 'static,
-    K: Ord,
-{
-    IntoSystem::into_system(move |In(mut list): In<Vec<T>>| {
-        list.sort_by_key(|item| key(item));
-        list
-    })
-}
-
-/// Stable sort the data list in place using a Resource that implements `DiffSort<T>`.
-pub fn sort_with_res<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    R: Resource + DiffSort<T>,
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(mut list): In<Vec<T>>, res: Res<R>| {
-        list.sort_by(|a, b| res.compare(a, b));
-        list
-    })
-}
-
-/// Stable sort the data list in place using the single Component that implements `DiffSort<T>`.
-///
-/// Expects a single entity with `C`. If none exist, passes the list through unchanged; if multiple
-/// exist, logs a warning once and passes the list through unchanged.
-pub fn sort_with_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    C: Component + DiffSort<T>,
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(mut list): In<Vec<T>>, query: Query<&C>| {
-        match query.single() {
-            Ok(sort) => list.sort_by(|a, b| sort.compare(a, b)),
-            Err(QuerySingleError::NoEntities(_)) => {}
-            Err(QuerySingleError::MultipleEntities(_)) => {
-                warn_once!(
-                    "sort_with_component: expected a single entity with component `{}`, found multiple; skipping",
-                    core::any::type_name::<C>()
-                );
-            }
-        }
-        list
-    })
-}
-
-// --- Slicing ---
-
-fn apply_clamped_range<T>(mut list: Vec<T>, range: Range<usize>) -> Vec<T> {
-    let len = list.len();
-    let start = range.start.min(len);
-    let end = range.end.clamp(start, len);
-    list.truncate(end);
-    if start > 0 {
-        list.drain(..start);
-    }
-    list
-}
-
-/// `DiffRange` defines a desired subrange of a list from its total length.
-pub trait DiffRange {
-    /// Return the desired `[start..end]` index range for a list of length `len`.
-    fn range(&self, len: usize) -> Range<usize>;
-}
-
-/// `slice` truncates the list to the clamped range provided by a `DiffRange` resource.
-pub fn slice<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    R: Resource + DiffRange,
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(list): In<Vec<T>>, res: Res<R>| {
-        let range = res.range(list.len());
-        apply_clamped_range(list, range)
-    })
-}
-
-/// `window` truncates the list to the clamped range provided by the single Component `C: DiffRange`.
-///
-/// Expects a single entity with `C`. If none exist, passes the list through unchanged; if multiple
-/// exist, logs a warning once and passes the list through unchanged.
-pub fn window<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    C: Component + DiffRange,
-    T: 'static,
-{
-    IntoSystem::into_system(
-        move |In(list): In<Vec<T>>, query: Query<&C>| match query.single() {
-            Ok(win) => {
-                let range = win.range(list.len());
-                apply_clamped_range(list, range)
-            }
-            Err(QuerySingleError::NoEntities(_)) => list,
-            Err(QuerySingleError::MultipleEntities(_)) => {
-                warn_once!(
-                    "window: expected a single entity with component `{}`, found multiple; skipping",
-                    core::any::type_name::<C>()
-                );
-                list
-            }
-        },
-    )
-}
-
-// --- Transformation ---
-
-/// Transform each item T into U in order.
-pub fn map<T, U>(
-    mut f: impl FnMut(T) -> U + Send + Sync + 'static,
-) -> impl System<In = In<Vec<T>>, Out = Vec<U>>
-where
-    T: 'static,
-    U: 'static,
-{
-    IntoSystem::into_system(move |In(list): In<Vec<T>>| {
-        list.into_iter().map(&mut f).collect::<Vec<_>>()
-    })
-}
-
-/// Transform each item T into an iterator of U and flatten the results.
-pub fn flat_map<T, U, I>(
-    mut f: impl FnMut(T) -> I + Send + Sync + 'static,
-) -> impl System<In = In<Vec<T>>, Out = Vec<U>>
-where
-    T: 'static,
-    U: 'static,
-    I: IntoIterator<Item = U>,
-{
-    IntoSystem::into_system(move |In(list): In<Vec<T>>| {
-        list.into_iter().flat_map(&mut f).collect::<Vec<_>>()
-    })
-}
-
-/// Pairs an item with a 0-based index and derefs to T.
-#[derive(Debug, Clone, PartialEq, Eq, Deref, DerefMut)]
-pub struct Indexed<T> {
-    /// 0-based index at the point `with_index` ran.
-    pub index: usize,
-    /// Wrapped item.
-    #[deref]
-    pub item: T,
-}
-
-impl<T: DiffItem> DiffItem for Indexed<T> {
-    type Id = T::Id;
-
-    fn id(&self) -> &Self::Id {
-        self.item.id()
-    }
-
-    fn content_eq(&self, other: &Self) -> bool {
-        self.index == other.index && self.item.content_eq(&other.item)
-    }
-}
-
-/// Wraps each item in an `Indexed<T>` to show its position in the list.
-pub fn with_index<T>() -> impl System<In = In<Vec<T>>, Out = Vec<Indexed<T>>>
-where
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(list): In<Vec<T>>| {
-        list.into_iter()
-            .enumerate()
-            .map(|(index, item)| Indexed { index, item })
-            .collect::<Vec<_>>()
-    })
-}
+// --- Key Disambiguation ---
 
 /// Wraps an item whose key may repeat in a list, pairing it with a 0-based occurrence index
 /// so duplicates get distinct `(key, occurrence)` [`DiffItem::Id`]s. Derefs to `T`.
@@ -490,89 +192,6 @@ where
     K: Eq + Hash + Clone + Send + Sync + 'static,
 {
     IntoSystem::into_system(move |In(list): In<Vec<T>>| NonUnique::from_vec_by(list, &mut key_fn))
-}
-
-// --- Side Channel ---
-
-/// Lets a resource or component receive item count updates from a diff pipeline.
-pub trait DiffCount {
-    /// Returns current count.
-    fn count(&self) -> usize;
-    /// Update the stored count.
-    fn set_count(&mut self, count: usize);
-}
-
-/// Records the current list length into a Resource `R: DiffCount`.
-pub fn count_into_res<R, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    R: Resource<Mutability = Mutable> + DiffCount,
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(list): In<Vec<T>>, mut target: ResMut<R>| {
-        let len = list.len();
-        if target.count() != len {
-            target.set_count(len);
-        }
-        list
-    })
-}
-
-/// Records the current list length into every Component `C: DiffCount`.
-pub fn count_into_component<C, T>() -> impl System<In = In<Vec<T>>, Out = Vec<T>>
-where
-    C: Component<Mutability = Mutable> + DiffCount,
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(list): In<Vec<T>>, mut query: Query<&mut C>| {
-        let len = list.len();
-        for mut target in &mut query {
-            if target.count() != len {
-                target.set_count(len);
-            }
-        }
-        list
-    })
-}
-
-/// Run a pure closure on the data list, then pass the result through unchanged.
-pub fn inspect<T>(mut f: impl FnMut(&T) + Send + Sync + 'static) -> impl System<In = In<T>, Out = T>
-where
-    T: 'static,
-{
-    IntoSystem::into_system(move |In(value): In<T>| {
-        f(&value);
-        value
-    })
-}
-
-struct TapAdapter;
-
-impl<S, T> Adapt<S> for TapAdapter
-where
-    S: System<In = InRef<'static, T>, Out = ()>,
-    T: 'static,
-{
-    type In = In<T>;
-    type Out = T;
-
-    fn adapt(
-        &mut self,
-        input: T,
-        run_system: impl FnOnce(&T) -> Result<(), RunSystemError>,
-    ) -> Result<T, RunSystemError> {
-        run_system(&input)?;
-        Ok(input)
-    }
-}
-
-/// Run an arbitrary ECS system taking `InRef<T>` as a side-channel observer, then pass `T` through unchanged.
-pub fn tap<T, M>(
-    system: impl IntoSystem<InRef<'static, T>, (), M>,
-) -> impl System<In = In<T>, Out = T>
-where
-    T: 'static,
-{
-    IntoSystem::into_system(IntoAdapterSystem::new(TapAdapter, system))
 }
 
 #[cfg(test)]
@@ -730,84 +349,5 @@ mod tests {
             .unwrap();
         assert_eq!(str_feed.items().len(), 2);
         assert_eq!(str_feed.items()[1].id(), &("a".to_string(), 1));
-    }
-
-    #[test]
-    fn clamped_range_count_change_detection_and_multi_component_passthrough() {
-        // Inverted and out-of-bounds ranges clamp cleanly to empty
-        assert_eq!(
-            apply_clamped_range(vec![1, 2, 3, 4], Range { start: 5, end: 2 }),
-            Vec::<i32>::new()
-        );
-        assert_eq!(
-            apply_clamped_range(vec![1, 2, 3, 4], 100..200),
-            Vec::<i32>::new()
-        );
-        assert_eq!(apply_clamped_range(vec![1, 2, 3, 4], 2..99), vec![3, 4]);
-
-        // count_into_res does not mark resource changed when count is unchanged
-        #[derive(Resource, Default)]
-        struct CountRes(usize);
-        impl DiffCount for CountRes {
-            fn count(&self) -> usize {
-                self.0
-            }
-            fn set_count(&mut self, count: usize) {
-                self.0 = count;
-            }
-        }
-
-        #[derive(Resource, Default)]
-        struct CountChanges(usize);
-
-        #[derive(Component)]
-        struct EvenFilter;
-        impl DiffFilter<u32> for EvenFilter {
-            fn matches(&self, item: &u32) -> bool {
-                item.is_multiple_of(2)
-            }
-        }
-
-        #[derive(Resource)]
-        struct Nums(Vec<u32>);
-
-        #[derive(Resource, Default)]
-        struct Out(Vec<u32>);
-
-        let mut app = App::new();
-        app.insert_resource(Nums(vec![1, 2, 3]))
-            .init_resource::<CountRes>()
-            .init_resource::<CountChanges>()
-            .init_resource::<Out>()
-            .add_systems(
-                Update,
-                (
-                    from_resource(|n: &Nums| n.0.clone())
-                        .pipe(filter_with_component::<EvenFilter, _>())
-                        .pipe(count_into_res::<CountRes, _>())
-                        .pipe(|In(v): In<Vec<u32>>, mut out: ResMut<Out>| out.0 = v),
-                    |res: Res<CountRes>, mut changes: ResMut<CountChanges>| {
-                        if res.is_changed() {
-                            changes.0 += 1;
-                        }
-                    },
-                )
-                    .chain(),
-            );
-
-        // 0 EvenFilter entities -> passthrough [1, 2, 3], count changes from 0 -> 3
-        app.update();
-        assert_eq!(app.world().resource::<Out>().0, vec![1, 2, 3]);
-        assert_eq!(app.world().resource::<CountChanges>().0, 1);
-
-        // Next frame with same length -> CountRes is NOT marked changed again
-        app.update();
-        assert_eq!(app.world().resource::<CountChanges>().0, 1);
-
-        // 2 EvenFilter entities -> MultipleEntities warns and passes list through unchanged
-        app.world_mut().spawn(EvenFilter);
-        app.world_mut().spawn(EvenFilter);
-        app.update();
-        assert_eq!(app.world().resource::<Out>().0, vec![1, 2, 3]);
     }
 }
