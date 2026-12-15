@@ -12,12 +12,12 @@ use bevy::{
     app::{App, TransformGizmoRenderStep},
     camera::visibility::RenderLayers,
     gizmos::transform_gizmo::{
-        axis_direction, effective_space, gizmo_rotation, intersect_plane, point_to_ring_screen_dist,
-        point_to_segment_dist, translation_plane_normal, TransformGizmoAxis, TransformGizmoCamera,
-        TransformGizmoFocus, TransformGizmoMode, TransformGizmoRoot, TransformGizmoSettings,
-        TransformGizmoState, TransformGizmoSystems, AXIS_LENGTH, AXIS_START_OFFSET,
-        AXIS_TIP_LENGTH, COLOR_VIEW, COLOR_X, COLOR_Y, COLOR_Z, INACTIVE_ALPHA, ROTATE_RING_RADIUS,
-        SCALE_CUBE_SIZE, VIEW_CIRCLE_MAJOR, VIEW_RING_MAJOR,
+        axis_direction, effective_space, gizmo_rotation, intersect_plane,
+        point_to_ring_screen_dist, point_to_segment_dist, translation_plane_normal,
+        TransformGizmoAxis, TransformGizmoCamera, TransformGizmoFocus, TransformGizmoMode,
+        TransformGizmoRoot, TransformGizmoSettings, TransformGizmoState, TransformGizmoSystems,
+        AXIS_LENGTH, AXIS_START_OFFSET, AXIS_TIP_LENGTH, COLOR_VIEW, COLOR_X, COLOR_Y, COLOR_Z,
+        INACTIVE_ALPHA, ROTATE_RING_RADIUS, SCALE_CUBE_SIZE, VIEW_CIRCLE_MAJOR, VIEW_RING_MAJOR,
     },
     picking::{
         hover::HoverMap,
@@ -106,12 +106,7 @@ pub fn sync_transform_gizmo_camera_to_hovered_viewport(
         .iter()
         .filter(|(pointer_id, _)| matches!(pointer_id, PointerId::Mouse))
         .flat_map(|(_, hits)| hits.keys())
-        .find_map(|entity| {
-            viewports
-                .get(*entity)
-                .ok()
-                .and_then(|node| node.camera)
-        });
+        .find_map(|entity| viewports.get(*entity).ok().and_then(|node| node.camera));
 
     let Some(camera) = hovered_camera else {
         return;
@@ -203,8 +198,7 @@ fn pane_transform_gizmo_hover(
     let Some(ui_cursor) = ui_cursor_pos(&window, ui_scale.0) else {
         return;
     };
-    let Some(cursor_pos) =
-        hover_viewport_cursor(camera_entity, camera, ui_cursor, &viewports)
+    let Some(cursor_pos) = hover_viewport_cursor(camera_entity, camera, ui_cursor, &viewports)
     else {
         return;
     };
