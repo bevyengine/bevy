@@ -2590,11 +2590,7 @@ impl GridTemplateAreas {
             }
         }
 
-        let row_count = areas
-            .iter()
-            .map(|area| area.row_end - 1)
-            .max()
-            .unwrap_or(0);
+        let row_count = areas.iter().map(|area| area.row_end - 1).max().unwrap_or(0);
         let column_count = areas
             .iter()
             .map(|area| area.column_end - 1)
@@ -2778,7 +2774,9 @@ pub enum GridTemplateAreasError {
         name: String,
     },
     /// An area had invalid 1-indexed line bounds (`start == 0` or `end <= start`).
-    #[error("Grid template area '{name}' has invalid 1-indexed bounds (expected 1 <= start < end)")]
+    #[error(
+        "Grid template area '{name}' has invalid 1-indexed bounds (expected 1 <= start < end)"
+    )]
     InvalidAreaBounds {
         /// The name of the area with invalid bounds.
         name: String,
