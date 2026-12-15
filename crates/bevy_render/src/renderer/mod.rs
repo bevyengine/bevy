@@ -93,6 +93,9 @@ pub fn render_system(
 
     world.run_schedule(RenderGraph);
 
+    // Most frames have no screenshot or readback to copy, so skip the extra encoder and submit.
+    if crate::view::screenshot::has_screenshot_targets(world)
+        || crate::gpu_readback::has_requested_readbacks(world)
     {
         let render_device = world.resource::<RenderDevice>();
         let render_queue = world.resource::<RenderQueue>();
