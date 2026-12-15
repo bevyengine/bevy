@@ -165,7 +165,7 @@ pub mod prelude {
 
 use crate::{convert_coordinates::GltfConvertCoordinates, extensions::GltfExtensionHandlers};
 
-pub use {assets::*, label::GltfAssetLabel, loader::*, material::GltfMaterial};
+pub use {assets::*, label::GltfAssetLabel, loader::*, material::*};
 
 /// Re-exports for GLTF
 pub use gltf;
@@ -275,11 +275,6 @@ impl GltfPlugin {
 impl Plugin for GltfPlugin {
     fn build(&self, app: &mut App) {
         app.init_asset::<Gltf>()
-            .init_asset::<GltfNode>()
-            .init_asset::<GltfPrimitive>()
-            .init_asset::<GltfMesh>()
-            .init_asset::<GltfSkin>()
-            .init_asset::<GltfMaterial>()
             .preregister_asset_loader::<GltfLoader>(&["gltf", "glb"])
             .init_resource::<GltfExtensionHandlers>();
     }

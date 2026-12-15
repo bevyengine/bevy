@@ -41,6 +41,7 @@ use derive_more::derive::From;
 #[derive(
     Component, FromTemplate, Clone, Debug, Default, Deref, DerefMut, Reflect, PartialEq, Eq, From,
 )]
+#[component(summary_tick)]
 #[reflect(Component, Default, Clone, PartialEq)]
 #[require(Transform)]
 pub struct Mesh2d(pub Handle<Mesh>);
@@ -109,6 +110,7 @@ impl AsAssetId for Mesh2d {
     Hash,
     From,
 )]
+#[component(summary_tick)]
 #[reflect(Component, Default, Clone, PartialEq)]
 #[require(Transform)]
 pub struct Mesh3d(pub Handle<Mesh>);
