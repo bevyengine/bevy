@@ -21,8 +21,8 @@ pub fn create_dummy_device() -> (RenderDevice, RenderQueue) {
         backend_options: BackendOptions {
             noop: NoopBackendOptions {
                 enable: true,
-                // The default noop limits are unlimited, which reports a
-                // zero uniform offset alignment that encase rejects.
+                // The noop backend reports alignment 1 (`Limits::unlimited()`), but encase
+                // requires the WebGPU minimum of 32, so report spec-valid default limits.
                 limits: Some(wgpu::Limits::default()),
                 ..Default::default()
             },
