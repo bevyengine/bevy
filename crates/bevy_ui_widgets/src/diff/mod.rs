@@ -1961,4 +1961,59 @@ mod tests {
         app.world_mut().flush();
         assert!(app.world().get::<Children>(bare).is_none());
     }
+
+    #[test]
+    fn partial_bulk_removal_preserves_children_without_false_remove_hook() {
+        #[derive(Resource, Default)]
+        struct ChildrenRemoved(usize);
+
+        let mut app = test_app();
+        app.init_resource::<ChildrenRemoved>();
+        app.add_observer(
+            |_trigger: On<Remove<Children>>, mut count: ResMut<ChildrenRemoved>| {
+                count.0 += 1;
+            },
+        );
+
+        let container = app.world_mut().spawn_empty().id();
+        let header = app
+            .world_mut()
+            .spawn((Tag("header"), ChildOf(container)))
+            .id();
+        let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
+        let footer = app
+            .world_mut()
+            .spawn((Tag("footer"), ChildOf(container)))
+            .id();
+
+        app.world_mut().resource_mut::<ItemsA>().0 =
+            (0..100).map(|i| Item::new(i, &format!("v{i}"))).collect();
+        app.update();
+        let initial_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+        assert_eq!(app.world().resource::<ChildrenRemoved>().0, 0);
+
+        // Remove half the rows (every odd item) while keeping header, slot, even rows, and footer.
+        app.world_mut().resource_mut::<ItemsA>().0 = (0..100)
+            .step_by(2)
+            .map(|i| Item::new(i, &format!("v{i}")))
+            .collect();
+        app.update();
+
+        // `Children` was never removed from `container` during partial bulk removal.
+        assert_eq!(app.world().resource::<ChildrenRemoved>().0, 0);
+        let mut expected = vec![header, slot];
+        expected.extend(initial_rows.iter().step_by(2).copied());
+        expected.push(footer);
+        assert_eq!(
+            app.world()
+                .get::<Children>(container)
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for &removed in initial_rows.iter().skip(1).step_by(2) {
+            assert!(app.world().get_entity(removed).is_err());
+        }
+    }
 }

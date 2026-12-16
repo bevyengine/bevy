@@ -419,7 +419,8 @@ fn reconcile_slot<R, T>(
 }
 
 /// Removes `rows` from `target`'s [`RelationshipTarget`] collection in a single O(N) pass and
-/// despawns each entity, avoiding O(N^2) per-entity `Vec::remove` shifts on bulk removal.
+/// despawns each entity, avoiding O(N^2) per-entity `Vec::remove` scans and shifts on bulk
+/// removal (including partial removals and multi-slot containers).
 ///
 /// Drains `rows` in place.
 pub fn batch_despawn_related<R: Relationship>(
@@ -427,37 +428,81 @@ pub fn batch_despawn_related<R: Relationship>(
     target: Option<Entity>,
     rows: &mut Vec<Entity>,
 ) {
-    if rows.is_empty() {
-        return;
-    }
-    if let Some(target) = target
-        && let Ok(mut target_ent) = world.get_entity_mut(target)
-        && let Some(rel_target) = target_ent.get::<R::RelationshipTarget>()
-    {
-        let to_remove: EntityHashSet = rows.iter().collect();
-        let prev_len = rel_target.collection().len();
-        let remaining: Vec<Entity> = rel_target
-            .collection()
-            .iter()
-            .filter(|e| !to_remove.contains(e))
-            .collect();
-        if remaining.len() != prev_len {
-            if remaining.is_empty() {
-                if let Some(mut rel_target) = target_ent.get_mut::<R::RelationshipTarget>() {
-                    rel_target.collection_mut_risky().clear();
-                }
-                target_ent.remove::<R::RelationshipTarget>();
-            } else if let Some(mut rel_target) = target_ent.get_mut::<R::RelationshipTarget>() {
-                let collection = rel_target.collection_mut_risky();
-                collection.clear();
-                collection.extend_from_iter(remaining);
+    // Hold surviving siblings aside behind a single sentinel so `R::on_discard` does O(1) work
+    // per despawn without falsely removing/re-adding `R::RelationshipTarget`.
+    let deferred = (rows.len() > 1)
+        .then_some(target)
+        .flatten()
+        .and_then(|target| {
+            let mut target_ent = world.get_entity_mut(target).ok()?;
+            let rel_target = target_ent.get::<R::RelationshipTarget>()?;
+            let to_remove: EntityHashSet = rows.iter().collect();
+            let prev_len = rel_target.collection().len();
+            let remaining: Vec<Entity> = rel_target
+                .collection()
+                .iter()
+                .filter(|e| !to_remove.contains(e))
+                .collect();
+            if remaining.len() == prev_len {
+                return None;
             }
-        }
-    }
+            if let Some(mut rt) = target_ent.get_mut::<R::RelationshipTarget>() {
+                rt.collection_mut_risky().clear();
+                if let Some(&sentinel) = remaining.first() {
+                    rt.collection_mut_risky().add(sentinel);
+                    return Some((target, sentinel, remaining));
+                }
+            }
+            target_ent.remove::<R::RelationshipTarget>();
+            None
+        });
+
     for entity in rows.drain(..) {
         if let Ok(ent) = world.get_entity_mut(entity) {
             ent.despawn();
         }
+    }
+
+    let Some((target, sentinel, mut remaining)) = deferred else {
+        return;
+    };
+    remaining.retain(|&e| world.get::<R>(e).is_some_and(|r| r.get() == target));
+
+    let Ok(mut target_ent) = world.get_entity_mut(target) else {
+        if <R::RelationshipTarget as RelationshipTarget>::LINKED_SPAWN {
+            for entity in remaining {
+                if let Ok(ent) = world.get_entity_mut(entity) {
+                    ent.despawn();
+                }
+            }
+        }
+        return;
+    };
+
+    if let Some(rt) = target_ent.get::<R::RelationshipTarget>() {
+        let extras: Vec<Entity> = rt.collection().iter().filter(|&e| e != sentinel).collect();
+        if !extras.is_empty() {
+            let seen: EntityHashSet = remaining.iter().collect();
+            remaining.extend(extras.into_iter().filter(|e| !seen.contains(e)));
+        }
+    }
+
+    if remaining.is_empty() {
+        if let Some(mut rt) = target_ent.get_mut::<R::RelationshipTarget>() {
+            rt.collection_mut_risky().clear();
+        }
+        target_ent.remove::<R::RelationshipTarget>();
+    } else if let Some(mut rt) = target_ent.get_mut::<R::RelationshipTarget>() {
+        let collection = rt.collection_mut_risky();
+        collection.clear();
+        collection.extend_from_iter(remaining);
+    } else {
+        let mut collection =
+            <<R::RelationshipTarget as RelationshipTarget>::Collection as RelationshipSourceCollection>::with_capacity(
+                remaining.len(),
+            );
+        collection.extend_from_iter(remaining);
+        target_ent.insert(R::RelationshipTarget::from_collection_risky(collection));
     }
 }
 
