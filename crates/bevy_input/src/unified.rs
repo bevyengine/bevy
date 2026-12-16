@@ -43,6 +43,8 @@ pub struct InputMessage {
     /// Any unit scaling (e.g. for mouse scrolling) or device-specific correction (e.g. for gamestick drift) has already been done,
     /// and values are clamped to the appropriate range.
     pub value: InputValue,
+    /// Whether this input is being held and repeated, or whether the input is a new activation.
+    pub repeated: bool,
     /// The input device that created this message.
     pub device: Entity,
     /// The window that the input device is focused on.
@@ -161,12 +163,12 @@ pub enum ButtonControl {
 pub enum ModifierKey {
     /// The `Ctrl` key.
     Ctrl,
-    /// The `Alt` key.
+    /// The `Alt` key, equivalent to `Option` on macOS.
     Alt,
-    /// The `Option` key for macOS, equivalent to `Alt` on other platforms.
-    Option,
     /// The `Shift` key.
     Shift,
+    /// The `Fn` key.
+    Fn,
     /// An OS-specific modifier key (The `Windows` key on Windows, `Command` on macOS, and `Super` on Linux)
     Os,
 }
@@ -203,7 +205,7 @@ pub enum ThrottleControl {
 )]
 pub enum AxisControl {
     /// The throttle axis of a HOTAS setup, or another single axis input on a gamepad-like device, like `GamepadAxis::LeftZ` or `GamepadAxis::RightZ`.
-    ThrottleAxis(GamepadAxis),
+    Gamepad(GamepadAxis),
     // Custom(InputId),
 }
 
@@ -221,8 +223,27 @@ pub enum AxisControl {
 )]
 pub enum DualAxisControl {
     /// A joystick input from a gamepad device.
-    Joystick(GamepadAxis),
+    Joystick(GamepadStick),
     // Custom(InputId)
+}
+
+/// The Left or Right joystick from a [`Gamepad`] device.
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+#[cfg_attr(
+    feature = "bevy_reflect",
+    derive(Reflect),
+    reflect(Debug, PartialEq, Clone)
+)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    all(feature = "serialize", feature = "bevy_reflect"),
+    reflect(Serialize, Deserialize)
+)]
+pub enum GamepadStick {
+    /// The Left joystick.
+    Left,
+    /// The Right joystick.
+    Right,
 }
 
 /// An accumulated input type that tracks the distance moved from the last measurement.
@@ -244,7 +265,7 @@ pub enum DeltaControl {
     MouseScroll,
     /// Input from a trackpad or touchpad device.
     ///
-    /// The `u64` value corresponds to the `Entity` ID of the touch input entity.
+    /// The `u64` value corresponds to the finger ID.
     Touchpad(u64),
     // Custom(InputId)
 }
