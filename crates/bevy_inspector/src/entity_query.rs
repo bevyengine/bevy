@@ -101,6 +101,8 @@ impl QueryComponents {
         for id in internal.iter().filter(|id| !named(id)) {
             builder.without_id(*id);
         }
+        // Default query filters leave out a disabling component the query already accesses.
+        // Accessing it here lists disabled entities unless the component is named.
         for id in disabling.iter().filter(|id| !named(id)) {
             let mut allowed = FilteredAccess::default();
             allowed.access_mut().add_archetypal(*id);
@@ -129,7 +131,7 @@ pub(crate) fn matching_entities(
     limit: usize,
 ) -> EntityMatches {
     let mut parents = HashMap::default();
-    let mut lowest = BinaryHeap::with_capacity(limit + 1);
+    let mut lowest = BinaryHeap::with_capacity(limit.min(world.entities().len() as usize));
     let mut total = 0;
     for entity in query.iter(world) {
         if is_inspector_ui(world, entity, &mut parents) {

@@ -32,6 +32,7 @@ pub mod connection_panel;
 pub mod details_panel;
 mod entity_query;
 pub mod entity_tree;
+mod list_helpers;
 pub mod observer_list;
 pub mod observers;
 mod outline;

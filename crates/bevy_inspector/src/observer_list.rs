@@ -63,10 +63,8 @@ use bevy_ui_widgets::{
 use bevy_utils::DebugName;
 
 use crate::{
-    entity_tree::{
-        find_with, row_label, rows_container, show_text, status_text, write_label,
-        InspectorRowLabel, FILTER_ICON,
-    },
+    entity_tree::{row_label, rows_container, write_label, InspectorRowLabel, FILTER_ICON},
+    list_helpers::{find_with, show_text, status_text},
     observers::{observer_records, ObserverOrigin, ObserverRecord},
     overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels},
     panel_visible, sync_when_shown, InspectableEntity, InspectorPlugin, InspectorSelection,

@@ -7,7 +7,7 @@ use alloc::{
 };
 use core::cmp::Ordering;
 
-use bevy_app::{Propagate, PropagateOver};
+use bevy_app::Propagate;
 use bevy_camera::visibility::Visibility;
 use bevy_dev_tools::inspection::label_resolution::{
     resolve_label, ComponentLabelData, LabelDefinitionPriority, LabelResolutionRegistry,
@@ -48,8 +48,8 @@ use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, WorldSceneExt};
 use bevy_text::{
-    EditableText, FontSize, FontSource, FontSourceTemplate, FontWeight, LineBreak, Placeholder,
-    TextEdit, TextEditChange, TextFont, TextLayout, TextSpan,
+    EditableText, FontSource, FontWeight, LineBreak, Placeholder, TextEdit, TextEditChange,
+    TextFont, TextLayout, TextSpan,
 };
 use bevy_ui::{
     percent, px, widget::Text, BorderRadius, ComputedNode, Display, Expanded, Node, Overflow,
@@ -1437,19 +1437,6 @@ pub(crate) fn row_label(text: String) -> impl Scene {
     }
 }
 
-pub(crate) fn status_text() -> impl Scene {
-    bsn! {
-        Text(String::new())
-        TextFont {
-            font: FontSourceTemplate::Families(fonts::SANS),
-            font_size: FontSize::Px(13.0),
-            weight: FontWeight::NORMAL,
-        }
-        PropagateOver<TextFont>
-        ThemeTextColor(tokens::LISTROW_TEXT_DISABLED)
-    }
-}
-
 /// The text color of the label of a row, dimmed for an entity that is hidden.
 fn row_label_color(hidden: bool) -> ThemeToken {
     if hidden {
@@ -1869,49 +1856,6 @@ fn child_with<C: Component>(world: &World, entity: Entity) -> Option<Entity> {
                 .get_entity(*child)
                 .is_ok_and(|child| child.contains::<C>())
         })
-}
-
-pub(crate) fn show_text<C: Component>(world: &mut World, list: Entity, text: Option<&str>) {
-    let Some(body) = world.get::<ChildOf>(list).map(ChildOf::parent) else {
-        return;
-    };
-    let Some(entity) = find_with::<C>(world, body, Some(list)) else {
-        return;
-    };
-    let display = if text.is_some() {
-        Display::Flex
-    } else {
-        Display::None
-    };
-    if let Some(mut node) = world.get_mut::<Node>(entity)
-        && node.display != display
-    {
-        node.display = display;
-    }
-    if let Some(text) = text
-        && let Some(mut shown) = world.get_mut::<Text>(entity)
-        && shown.0 != text
-    {
-        shown.0 = text.to_string();
-    }
-}
-
-pub(crate) fn find_with<C: Component>(
-    world: &World,
-    root: Entity,
-    skip: Option<Entity>,
-) -> Option<Entity> {
-    let mut stack = alloc::vec![root];
-    while let Some(entity) = stack.pop() {
-        if Some(entity) == skip {
-            continue;
-        }
-        if world.get::<C>(entity).is_some() {
-            return Some(entity);
-        }
-        stack.extend(world.get::<Children>(entity).into_iter().flatten());
-    }
-    None
 }
 
 #[cfg(test)]

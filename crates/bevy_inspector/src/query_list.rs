@@ -2,8 +2,9 @@
 //! components, and the plugin that adds it.
 //!
 //! [`InspectorQueryPlugin`] registers the panel under [`InspectorPanels::QUERY`]. It is part of
-//! `DefaultPlugins` with the `inspector` cargo feature, and its tab follows the entity tree, the
-//! resource list and the observer list.
+//! `DefaultPlugins` with the `inspector` cargo feature, and its tab follows the
+//! [entity tree](crate::entity_tree), the [resource list](crate::resource_list) and the
+//! [observer list](crate::observer_list).
 //!
 //! The input takes component names separated by spaces: an entity must have each named component,
 //! and must not have one named after `!`. A name is the last segments of a component's type path,
@@ -67,16 +68,17 @@ use bevy_utils::DebugName;
 use crate::{
     entity_query::{disabling_components, matching_entities, EntityMatches, QueryComponents},
     entity_tree::{
-        find_with, resolved_entity_label, row_label, rows_container, show_text, status_text,
-        write_label, InspectorRowLabel, FILTER_ICON,
+        resolved_entity_label, row_label, row_label_entity, rows_container, write_label,
+        InspectorRowLabel, FILTER_ICON,
     },
+    list_helpers::{show_text, status_text},
     overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels},
     panel_visible, sync_when_shown, InspectableEntity, InspectorPlugin, InspectorSelection,
     InspectorSource, InspectorSources, PanelSync,
 };
 
-/// The default maximum number of rows a query list shows. The count line says how many entities
-/// match.
+/// The default [`InspectorQueryList::max_rows`]. The status line above the list still counts every
+/// matching entity.
 pub const MAX_QUERY_ROWS: usize = 500;
 
 const LOCAL_ONLY_NOTE: &str = "Entities are queried in the local world only";
@@ -124,9 +126,6 @@ struct QueryListStatus;
 #[derive(Component, Default, Clone)]
 struct QueryListNote;
 
-#[derive(Component, Default, Clone)]
-struct QueryRowLabel;
-
 /// Pacing of the query list synchronization pass.
 pub type QueryListSync = PanelSync<InspectorQueryList>;
 
@@ -158,9 +157,9 @@ impl Plugin for InspectorQueryPlugin {
                     ),
                 )
                     .chain()
-                    .ambiguous_with_all()
                     .after(DockSystems::Panels)
                     .before(UiSystems::Prepare)
+                    .before(UiSystems::Content)
                     .before(UiSystems::Stack)
                     .before(VisibilitySystems::VisibilityPropagate),
             );
@@ -232,10 +231,13 @@ pub fn inspector_query_row_selected(
     if !lists.contains(change.source) {
         return;
     }
-    selection.0 = change
+    let next = change
         .value
         .and_then(|row| rows.get(row).ok())
         .map(|row| InspectableEntity::new(row.entity, InspectorSource::Local));
+    if selection.0 != next {
+        selection.0 = next;
+    }
 }
 
 fn inspector_query_text_changed(
@@ -421,7 +423,7 @@ fn write_rows(world: &mut World, list: Entity, planned: &[(Entity, InspectorRowL
             },
         };
         order.insert(row, order.len());
-        if let Some(shown) = find_with::<QueryRowLabel>(world, row, None)
+        if let Some(shown) = row_label_entity(world, row)
             && world.get::<InspectorRowLabel>(shown) != Some(label)
         {
             write_label(world, shown, label.clone());
@@ -435,8 +437,13 @@ fn write_rows(world: &mut World, list: Entity, planned: &[(Entity, InspectorRowL
     {
         selected.0 = None;
     }
-    if let Some(mut children) = world.get_mut::<Children>(rows) {
-        children.sort_by_key(|row| order.get(row).copied().unwrap_or(usize::MAX));
+    let key = |row: &Entity| order.get(row).copied().unwrap_or(usize::MAX);
+    if world
+        .get::<Children>(rows)
+        .is_some_and(|children| !children.iter().map(key).is_sorted())
+        && let Some(mut children) = world.get_mut::<Children>(rows)
+    {
+        children.sort_by_key(key);
     }
 }
 
@@ -444,7 +451,6 @@ fn query_row() -> impl Scene {
     bsn! {
         @FeathersTreeItem {
             @label: bsn_list! {
-                QueryRowLabel
                 @row_label(String::new())
                 ThemeTextColor(tokens::LISTROW_TEXT)
             },
@@ -536,7 +542,7 @@ mod tests {
     }
 
     fn label(app: &App, row: Entity) -> String {
-        let label = find_with::<QueryRowLabel>(app.world(), row, None).unwrap();
+        let label = row_label_entity(app.world(), row).unwrap();
         let label = app.world().get::<InspectorRowLabel>(label).unwrap();
         label.text.clone()
     }
@@ -626,6 +632,22 @@ mod tests {
         assert_eq!(row_of(&app, list, second), second_row);
         assert!(app.world().get_entity(first_row).is_err());
         assert_eq!(label(&app, second_row), format!("Renamed ({second})"));
+    }
+
+    #[test]
+    fn an_unchanged_result_leaves_the_rows_untouched() {
+        let (mut app, list, _) = test_app();
+        app.world_mut().spawn(Health);
+        app.world_mut().spawn(Health);
+        type_text(&mut app, list, "Health");
+        let rows = rows_container(app.world(), list);
+        let changed = |app: &App| {
+            let children = app.world().entity(rows).get_change_ticks::<Children>();
+            children.unwrap().changed
+        };
+        let before = changed(&app);
+        sync(&mut app);
+        assert_eq!(changed(&app), before);
     }
 
     #[test]
