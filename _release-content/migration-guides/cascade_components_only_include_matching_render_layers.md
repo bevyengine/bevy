@@ -16,3 +16,5 @@ let Some(cascades) = light.cascades.cascades.get(&camera_entity) else {
     continue;
 };
 ```
+
+`RenderLayers` changes applied after `UpdateDirectionalLightCascades` (for example in `Last`) are picked up by cascade generation on the next frame. Extraction tolerates the missing entries in the meantime.

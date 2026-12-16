@@ -198,6 +198,10 @@ pub struct Cascade {
 }
 
 /// Sets up [`Cascades`] for all shadow mapped [`DirectionalLight`]s.
+///
+/// Cascades are rebuilt in `PostUpdate` from the current `RenderLayers`. A layer change applied
+/// later in the same frame is not reflected here until the next frame; extraction tolerates the
+/// missing entries.
 pub fn build_directional_light_cascades(
     directional_light_shadow_map: Res<DirectionalLightShadowMap>,
     views: Query<(
@@ -227,11 +231,11 @@ pub fn build_directional_light_cascades(
         .collect::<Vec<_>>();
 
     for (transform, directional_light, cascades_config, mut cascades, light_layers) in &mut lights {
+        let light_layers = light_layers.unwrap_or_default();
+        cascades.cascades.clear();
         if !directional_light.shadow_maps_enabled {
             continue;
         }
-        let light_layers = light_layers.unwrap_or_default();
-        cascades.cascades.clear();
 
         // It is very important to the numerical and thus visual stability of shadows that
         // `world_from_light` has orthogonal upper-left 3x3 and zero translation.
@@ -356,13 +360,22 @@ fn calculate_cascade(
 mod tests {
     use super::*;
     use bevy_app::{App, Update};
-    use bevy_camera::PerspectiveProjection;
+    use bevy_camera::{
+        primitives::CascadesFrusta, visibility::ViewVisibility, PerspectiveProjection,
+    };
 
     #[test]
     fn cascades_only_include_matching_render_layers() {
         let mut app = App::new();
         app.insert_resource(DirectionalLightShadowMap::default());
-        app.add_systems(Update, build_directional_light_cascades);
+        app.add_systems(
+            Update,
+            (
+                build_directional_light_cascades,
+                crate::update_directional_light_frusta,
+            )
+                .chain(),
+        );
 
         let camera_layer_1 = app
             .world_mut()
@@ -393,6 +406,8 @@ mod tests {
                 },
                 CascadeShadowConfigBuilder::default().build(),
                 Cascades::default(),
+                CascadesFrusta::default(),
+                ViewVisibility::VISIBLE,
                 RenderLayers::layer(1),
             ))
             .id();
@@ -402,5 +417,61 @@ mod tests {
         let cascades = app.world().get::<Cascades>(light).unwrap();
         assert!(cascades.cascades.contains_key(&camera_layer_1));
         assert!(!cascades.cascades.contains_key(&camera_layer_2));
+
+        let frusta = app.world().get::<CascadesFrusta>(light).unwrap();
+        assert!(frusta.frusta.contains_key(&camera_layer_1));
+        assert!(!frusta.frusta.contains_key(&camera_layer_2));
+    }
+
+    #[test]
+    fn default_render_layers_build_cascades_and_frusta() {
+        let mut app = App::new();
+        app.insert_resource(DirectionalLightShadowMap::default());
+        app.add_systems(
+            Update,
+            (
+                build_directional_light_cascades,
+                crate::update_directional_light_frusta,
+            )
+                .chain(),
+        );
+
+        let camera = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::default(),
+                Projection::Perspective(PerspectiveProjection::default()),
+                Camera::default(),
+            ))
+            .id();
+        let light = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::default(),
+                DirectionalLight {
+                    shadow_maps_enabled: true,
+                    ..Default::default()
+                },
+                CascadeShadowConfigBuilder::default().build(),
+                Cascades::default(),
+                CascadesFrusta::default(),
+                ViewVisibility::VISIBLE,
+            ))
+            .id();
+
+        app.update();
+
+        assert!(app
+            .world()
+            .get::<Cascades>(light)
+            .unwrap()
+            .cascades
+            .contains_key(&camera));
+        assert!(app
+            .world()
+            .get::<CascadesFrusta>(light)
+            .unwrap()
+            .frusta
+            .contains_key(&camera));
     }
 }

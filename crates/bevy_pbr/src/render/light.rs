@@ -1784,7 +1784,10 @@ pub fn prepare_lights(
 
             // Shadow enabled lights are second
             let mut num_cascades = 0;
-            if light.shadow_maps_enabled {
+            if light.shadow_maps_enabled
+                && light.cascades.contains_key(&entity)
+                && light.frusta.contains_key(&entity)
+            {
                 let cascades = light
                     .cascade_shadow_config
                     .bounds
