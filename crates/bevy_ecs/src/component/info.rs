@@ -302,10 +302,10 @@ impl ComponentDescriptor {
     /// - the component type must be safe to access from any thread (Send + Sync in rust terms)
     /// - `relationship_accessor` must be valid for this component type if not `None`:
     ///   - for [`RelationshipAccessorInitializer::Relationship`], `entity_field_offset` plus the
-    ///     size of [`Entity`](crate::entity::Entity) must not exceed `layout.size()`, both
+    ///     size of [`Entity`] must not exceed `layout.size()`, both
     ///     `entity_field_offset` and `layout.align()` must be multiples of the alignment of
-    ///     [`Entity`](crate::entity::Entity), and every value of this component must hold a valid
-    ///     [`Entity`](crate::entity::Entity) at that offset
+    ///     [`Entity`], and every value of this component must hold a valid
+    ///     [`Entity`] at that offset
     ///   - for [`RelationshipAccessorInitializer::RelationshipTarget`], `iter` must be safe to call
     ///     with a pointer to any value of this component
     pub unsafe fn new_with_layout(
