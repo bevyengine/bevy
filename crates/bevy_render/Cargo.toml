@@ -40,6 +40,9 @@ debug = ["type_label_buffers", "bevy_utils/debug"]
 ## Adds serialization support through `serde`.
 serialize = ["bevy_mesh/serialize"]
 
+# Exposes test helpers for reuse by other Bevy crates' tests.
+test_utils = ["wgpu/noop"]
+
 reflect_auto_register = ["bevy_app/reflect_auto_register"]
 reflect_functions = ["bevy_app/reflect_functions"]
 framepace_debug = []

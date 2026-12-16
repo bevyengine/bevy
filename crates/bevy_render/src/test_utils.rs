@@ -21,6 +21,9 @@ pub fn create_dummy_device() -> (RenderDevice, RenderQueue) {
         backend_options: BackendOptions {
             noop: NoopBackendOptions {
                 enable: true,
+                // The default noop limits are unlimited, which reports a
+                // zero uniform offset alignment that encase rejects.
+                limits: Some(wgpu::Limits::default()),
                 ..Default::default()
             },
             ..Default::default()

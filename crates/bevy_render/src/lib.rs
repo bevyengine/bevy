@@ -90,8 +90,9 @@ pub mod sync_world {
 
     pub use bevy_extract::sync_world::{MainEntity, MainEntityHashMap, MainEntityHashSet};
 }
-#[cfg(test)]
-pub(crate) mod test_utils;
+#[cfg(any(test, feature = "test_utils"))]
+#[doc(hidden)]
+pub mod test_utils;
 pub mod texture;
 pub mod transfer_functions;
 pub mod uniform;

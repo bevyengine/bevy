@@ -3176,7 +3176,7 @@ pub fn extract_shadow_lod_origin(
 mod tests {
     use super::*;
     use bevy_ecs::system::RunSystemOnce;
-    use bevy_render::MainWorld;
+    use bevy_render::{test_utils::create_dummy_device, MainWorld};
 
     fn hiding_light_despawns_shadow_views(light: impl Bundle) {
         let mut render_world = World::new();
@@ -3218,41 +3218,6 @@ mod tests {
         let mut frusta = EntityHashMap::default();
         frusta.insert(view_entity, Vec::new());
         assert!(cascade_data_for_view(&cascades, &frusta, view_entity).is_some());
-    }
-
-    fn create_dummy_device() -> (RenderDevice, RenderQueue) {
-        use bevy_platform::future::block_on;
-        use wgpu::{
-            BackendOptions, Backends, DeviceDescriptor, Instance, InstanceDescriptor,
-            InstanceFlags, NoopBackendOptions, RequestAdapterOptions,
-        };
-
-        let instance = Instance::new(InstanceDescriptor {
-            backends: Backends::NOOP,
-            flags: InstanceFlags::default(),
-            memory_budget_thresholds: Default::default(),
-            display: None,
-            backend_options: BackendOptions {
-                noop: NoopBackendOptions {
-                    enable: true,
-                    // The default noop limits are unlimited, which reports a
-                    // zero uniform offset alignment that encase rejects.
-                    limits: Some(wgpu::Limits::default()),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        });
-
-        let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
-            .expect("the noop backend should always produce an adapter");
-        let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor {
-            required_limits: adapter.limits(),
-            ..Default::default()
-        }))
-        .expect("the noop backend should always produce a device");
-
-        (RenderDevice::from(device), RenderQueue::new(queue))
     }
 
     #[test]

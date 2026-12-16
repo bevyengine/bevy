@@ -95,8 +95,10 @@ indexmap = { version = "2" }
 wgpu-types = "30"
 
 [dev-dependencies]
-# noop backend used to exercise render systems without a GPU adapter in tests
-wgpu = { version = "30", default-features = false, features = ["noop"] }
+# Reuse bevy_render's noop-backed test device to exercise render systems without a GPU adapter.
+bevy_render = { path = "../bevy_render", version = "0.20.0-dev", features = [
+  "test_utils",
+] }
 
 [lints]
 workspace = true
