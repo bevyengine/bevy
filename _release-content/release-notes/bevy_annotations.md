@@ -8,14 +8,14 @@ pull_requests: [26164]
 The new `bevy_annotations` crate adds a shared vocabulary of those attributes, so tools like inspectors and editors know what to look for.
 
 ```rust
-use bevy::annotations::{DisplayName, ValueRange, ReadOnly, Step, Tooltip, Unit};
+use bevy::annotations::{DisplayName, Precision, ValueRange, ReadOnly, Step, Tooltip, Unit};
 
 #[derive(Component, Reflect)]
 #[reflect(Component, @Tooltip("Movement settings for a character"))]
 struct Movement {
     #[reflect(@ValueRange(0.0..=20.0), @Step(0.5), @Unit("m/s"))]
     speed: f32,
-    #[reflect(@DisplayName("Jump Height"))]
+    #[reflect(@DisplayName("Jump Height"), @Precision(2))]
     jump: f32,
     #[reflect(@ReadOnly)]
     grounded: bool,
