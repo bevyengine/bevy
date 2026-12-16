@@ -227,7 +227,7 @@ pub enum DualAxisControl {
     // Custom(InputId)
 }
 
-/// The Left or Right joystick from a [`Gamepad`] device.
+/// The Left or Right joystick from a [`Gamepad`](crate::gamepad::Gamepad) device.
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
