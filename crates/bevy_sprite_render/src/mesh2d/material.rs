@@ -908,11 +908,17 @@ pub fn specialize_material2d_meshes(
                 mesh_key: ErasedMeshPipelineKey::new(mesh_key),
                 material_key: material_2d.properties.material_key.clone(),
             };
-            let specializer = specializer.get_or_insert_with(|| Material2dPipelineSpecializer {
-                pipeline: material2d_pipeline.clone(),
-                properties: material_2d.properties.clone(),
-            });
-            specializer.properties = material_2d.properties.clone();
+            let properties = material_2d.properties.clone();
+            let specializer = match &mut specializer {
+                Some(specializer) => {
+                    specializer.properties = properties;
+                    specializer
+                }
+                None => specializer.insert(Material2dPipelineSpecializer {
+                    pipeline: material2d_pipeline.clone(),
+                    properties,
+                }),
+            };
             match pipelines.specialize(&pipeline_cache, specializer, key, &mesh.layout) {
                 Ok(pipeline_id) => {
                     view_specialized_material_pipeline_cache.insert(*visible_entity, pipeline_id);
