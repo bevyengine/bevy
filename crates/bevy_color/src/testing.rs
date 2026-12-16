@@ -42,11 +42,11 @@ pub(crate) fn assert_mat3_approx_eq(a: bevy_math::Mat3, b: bevy_math::Mat3, tole
     }
 }
 
-// Testing Ease trait is implemented fine for colours
+// Testing Ease trait is implemented fine for colors
 #[cfg(test)]
 mod test {
     #[test]
-    pub fn colour_spaces_ease_properly() {
+    pub fn color_spaces_ease_properly() {
         use crate::Gray;
         use crate::{Laba, LinearRgba, Oklaba, Srgba, Xyza};
         use bevy_curve::{Curve, Ease, EaseFunction, EasingCurve};
@@ -74,7 +74,7 @@ mod test {
             );
         }
 
-        // testing for each linear colour space
+        // testing for each linear color space
 
         linear_ease::<Laba>();
         linear_ease::<LinearRgba>();
