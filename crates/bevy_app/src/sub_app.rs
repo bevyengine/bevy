@@ -71,6 +71,7 @@ pub struct SubApp {
     /// The names of plugins that have been added to this app. (used to track duplicates and
     /// already-registered plugins)
     pub(crate) plugin_names: HashSet<String>,
+    pub(crate) blocked_plugins: HashSet<String>,
     /// Panics if an update is attempted while plugins are building.
     pub(crate) plugin_build_depth: usize,
     pub(crate) plugins_state: PluginsState,
@@ -103,6 +104,7 @@ impl Default for SubApp {
             world,
             plugin_registry: Vec::default(),
             plugin_names: HashSet::default(),
+            blocked_plugins: HashSet::default(),
             plugin_build_depth: 0,
             plugins_state: PluginsState::Adding,
             update_schedule: None,
@@ -419,6 +421,24 @@ impl SubApp {
             .iter()
             .filter_map(|p| (&**p as &dyn core::any::Any).downcast_ref())
             .collect()
+    }
+
+    /// See [`App::disable_plugin_by_name`]
+    pub fn block_plugin_by_name(&mut self, name: &str) -> &mut Self {
+        if self.plugin_names.contains(name) {
+            panic!(
+                "Plugin {} was disabled, but after it had already been added.",
+                name
+            )
+        }
+        self.blocked_plugins.insert(String::from(name));
+        self
+    }
+
+    /// See [`App::disable_plugin`]
+    pub fn block_plugin<P: Plugin>(&mut self) -> &mut Self {
+        self.block_plugin_by_name(core::any::type_name::<P>());
+        self
     }
 
     /// Returns `true` if there is no plugin in the middle of being built.

@@ -525,6 +525,10 @@ impl App {
         &mut self,
         plugin: Box<dyn Plugin>,
     ) -> Result<&mut Self, AppError> {
+        if self.main_mut().blocked_plugins.contains(plugin.name()) {
+            debug!("added plugin was blocked: {}", plugin.name());
+            return Ok(self);
+        }
         debug!("added plugin: {}", plugin.name());
         if plugin.is_unique() && self.main_mut().plugin_names.contains(plugin.name()) {
             Err(AppError::DuplicatePlugin {
@@ -572,6 +576,98 @@ impl App {
         T: Plugin,
     {
         self.main().is_plugin_added::<T>()
+    }
+
+    /// Prevents a plugin from being added to the app.
+    ///
+    /// ```
+    /// # use bevy_app::prelude::*;
+    ///
+    /// struct BadPlugin;
+    /// impl Plugin for BadPlugin {
+    ///    fn build(&self, app: &mut App) {
+    ///       panic!("This should be blocked");
+    ///    }
+    /// }
+    ///
+    /// # fn main() {
+    /// # let mut app = App::new();
+    /// app
+    /// .block_plugin::<BadPlugin>()
+    /// .add_plugins(BadPlugin);
+    /// # }
+    /// ```
+    ///
+    /// Panics if called AFTER the plugin is added.
+    ///
+    /// ```should_panic
+    /// # use bevy_app::prelude::*;
+    /// # struct NormalPlugin;
+    /// # impl Plugin for NormalPlugin {
+    /// #   fn build(&self, app: &mut App) {
+    /// #   }
+    /// # }
+    ///
+    /// # fn main() {
+    /// # let mut app = App::new();
+    /// app
+    /// .add_plugins(NormalPlugin)
+    /// .block_plugin::<NormalPlugin>();
+    /// # }
+    /// ````
+    ///
+    pub fn block_plugin<P: Plugin>(&mut self) -> &mut Self {
+        self.main_mut().block_plugin::<P>();
+        self
+    }
+
+    /// Prevents a plugin from being added to the app.
+    ///
+    /// ```
+    /// # use bevy_app::prelude::*;
+    ///
+    /// struct BadPlugin;
+    /// impl Plugin for BadPlugin {
+    ///    fn build(&self, app: &mut App) {
+    ///       panic!("This should be blocked")
+    ///    }
+    ///
+    ///    fn name(&self) -> &str {
+    ///       "BadPlugin"
+    ///    }
+    /// }
+    /// # fn main() {
+    /// # let mut app = App::new();
+    /// app
+    /// .block_plugin_by_name("BadPlugin")
+    /// .add_plugins(BadPlugin);
+    /// # }
+    /// ```
+    ///
+    /// Panics if called AFTER the plugin is added.
+    ///
+    /// ```should_panic
+    /// # use bevy_app::prelude::*;
+    ///
+    /// struct SomePlugin;
+    /// impl Plugin for SomePlugin {
+    ///    fn build(&self, app: &mut App) {
+    ///    }
+    ///
+    ///    fn name(&self) -> &str {
+    ///       "SomePlugin"
+    ///    }
+    /// }
+    /// # fn main() {
+    /// # let mut app = App::new();
+    /// app
+    /// .add_plugins(SomePlugin)
+    /// .block_plugin_by_name("SomePlugin");
+    /// # }
+    /// ```
+    pub fn block_plugin_by_name(&mut self, name: &str) -> &mut Self {
+        self.main_mut().block_plugin_by_name(name);
+        self
     }
 
     /// Returns a vector of references to all plugins of type `T` that have been added.
