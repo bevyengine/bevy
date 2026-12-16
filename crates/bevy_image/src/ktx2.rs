@@ -167,7 +167,7 @@ pub fn ktx2_buffer_to_image(
                                         level_data.len(),
                                     )));
                                 };
-                                for (i, rgb) in rgb_slice.chunks_exact(3).enumerate() {
+                                for (i, rgb) in rgb_slice.as_chunks::<3>().0.iter().enumerate() {
                                     rgba[i * 4] = rgb[0];
                                     rgba[i * 4 + 1] = rgb[1];
                                     rgba[i * 4 + 2] = rgb[2];
