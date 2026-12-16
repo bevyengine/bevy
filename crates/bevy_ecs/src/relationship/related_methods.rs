@@ -308,6 +308,7 @@ impl<'w> EntityWorldMut<'w> {
             // before it is finally removed.
             let sources = sources.iter().collect::<Vec<_>>();
             self.world_scope(|world| {
+                // Reversed to avoid left-shift overhead.
                 for entity in sources.into_iter().rev() {
                     if let Ok(entity_mut) = world.get_entity_mut(entity) {
                         entity_mut.despawn();
