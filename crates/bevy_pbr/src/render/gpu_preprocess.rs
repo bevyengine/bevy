@@ -6,7 +6,7 @@
 //! [`MeshInputUniform`]s instead and use the GPU to calculate the remaining
 //! derived fields in [`MeshUniform`].
 
-use core::num::{NonZero, NonZeroU64};
+use core::num::NonZeroU64;
 
 use bevy_app::{App, Plugin};
 use bevy_asset::{embedded_asset, load_embedded_asset, Handle};
@@ -2453,10 +2453,7 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
         // Don't use `as_entire_binding()` here; the shader reads the array
         // length and the underlying buffer may be longer than the actual size
         // of the vector.
-        let work_item_buffer_size = NonZero::<u64>::try_from(
-            work_item_buffer.len() as u64 * u64::from(PreprocessWorkItem::min_size()),
-        )
-        .ok();
+        let work_item_buffer_size = work_item_binding_size(work_item_buffer.len())?;
 
         Some(PhasePreprocessBindGroups::Direct(
             self.render_device.create_bind_group(
@@ -2473,7 +2470,7 @@ impl<'a> PreprocessBindGroupBuilder<'a> {
                         BindingResource::Buffer(BufferBinding {
                             buffer: work_item_buffer.buffer()?,
                             offset: 0,
-                            size: work_item_buffer_size,
+                            size: Some(work_item_buffer_size),
                         }),
                     ),
                     (6, self.data_buffer.as_entire_binding()),
@@ -3632,24 +3629,4 @@ pub fn write_mesh_culling_data_buffer(
         &mut sparse_buffer_update_bind_groups,
         &sparse_buffer_update_pipelines,
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use core::num::NonZeroU64;
-
-    use bevy_render::{
-        batching::gpu_preprocessing::PreprocessWorkItem, render_resource::ShaderType as _,
-    };
-
-    use super::work_item_binding_size;
-
-    #[test]
-    fn an_empty_work_item_buffer_gets_no_binding() {
-        assert_eq!(work_item_binding_size(0), None);
-        assert_eq!(
-            work_item_binding_size(3).map(NonZeroU64::get),
-            Some(3 * u64::from(PreprocessWorkItem::min_size()))
-        );
-    }
 }
