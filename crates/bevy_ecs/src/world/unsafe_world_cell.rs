@@ -715,6 +715,58 @@ impl<'w> UnsafeWorldCell<'w> {
         unsafe { get_component_and_ticks(self, component_id, storage_type, entity, location) }
     }
 
+    /// Gets the data and change ticks of the resource `R`.
+    ///
+    /// Unlike [`Self::get_resource_with_ticks`], this takes the storage type from `R` and so
+    /// does not read the resource's [`ComponentInfo`](crate::component::ComponentInfo).
+    ///
+    /// # Safety
+    /// It is the caller's responsibility to ensure that
+    /// - `component_id` is the [`ComponentId`] of `R`
+    /// - the [`UnsafeWorldCell`] has permission to access the resource
+    /// - no mutable reference to the resource exists at the same time, and no reference at all
+    ///   if the result is used for mutable access
+    #[inline]
+    pub(crate) unsafe fn get_typed_resource_with_ticks<R: Resource>(
+        self,
+        component_id: ComponentId,
+    ) -> Option<(Ptr<'w>, ComponentTickCells<'w>)> {
+        // SAFETY:
+        // - `component_id` is `R`'s, which was registered with `R::STORAGE_TYPE`
+        // - caller ensures that we have permission to access this resource and that the
+        //   aliasing rules are upheld
+        unsafe { self.get_resource_with_ticks_stored_as(component_id, R::STORAGE_TYPE) }
+    }
+
+    /// Gets the data and change ticks of the resource `component_id`, which is stored as
+    /// `storage_type`.
+    ///
+    /// This is neither generic nor inlined: the `Res` and `ResMut` parameters of every system
+    /// go through it, and they share one copy of it.
+    ///
+    /// # Safety
+    /// It is the caller's responsibility to ensure that
+    /// - `storage_type` is the storage type `component_id` was registered with
+    /// - the [`UnsafeWorldCell`] has permission to access the resource
+    /// - no mutable reference to the resource exists at the same time, and no reference at all
+    ///   if the result is used for mutable access
+    #[inline(never)]
+    unsafe fn get_resource_with_ticks_stored_as(
+        self,
+        component_id: ComponentId,
+        storage_type: StorageType,
+    ) -> Option<(Ptr<'w>, ComponentTickCells<'w>)> {
+        // SAFETY: We have permission to access the resource of `component_id`.
+        let entity = unsafe { self.resource_entities() }.get(component_id)?;
+        let location = self.get_entity(entity).ok()?.location();
+        // SAFETY:
+        // - caller ensures that we have permission to access this resource and that the
+        //   aliasing rules are upheld
+        // - caller ensures that `storage_type` is correct
+        // - location is valid
+        unsafe { get_component_and_ticks(self, component_id, storage_type, entity, location) }
+    }
+
     // Shorthand helper function for getting the data and change ticks for a resource.
     /// # Panics
     /// This function will panic if it isn't called from the same thread that the resource was inserted from.
