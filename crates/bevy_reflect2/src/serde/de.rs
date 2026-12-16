@@ -18,6 +18,7 @@ use bevy_ptr::PtrMut;
 use core::{
     any::TypeId,
     fmt::{self, Formatter},
+    marker::PhantomData,
     mem::{self, DropGuard},
     ptr::{self, NonNull},
 };
@@ -243,10 +244,28 @@ impl ValueSeed<'_> {
             }
             return Ok(value);
         }
-        self.reflect_deserialize
-            .expect("only processed values and values with `ReflectDeserialize` are boxed")
+        let reflect_deserialize = self
+            .reflect_deserialize
+            .expect("only processed values and values with `ReflectDeserialize` are boxed");
+        self.check_reflect_deserialize(reflect_deserialize)?;
+        reflect_deserialize
             .deserialize(deserializer)
             .map_err(|error| self.error(error))
+    }
+
+    /// Returns an error if `reflect_deserialize` was not created for this type. Type data can be
+    /// registered for the wrong type, so this must be checked before deserializing with it.
+    fn check_reflect_deserialize<E: ::serde::de::Error>(
+        &self,
+        reflect_deserialize: &ReflectDeserialize,
+    ) -> Result<(), E> {
+        if reflect_deserialize.type_id() == self.ty.type_id() {
+            return Ok(());
+        }
+        Err(self.error(format_args!(
+            "the `ReflectDeserialize` type data of `{}` was created for a different type",
+            self.ty.type_path().full()
+        )))
     }
 
     /// Deserializes a value of this type into `dst`.
@@ -287,8 +306,10 @@ impl ValueSeed<'_> {
                 }
                 _ => deserializer,
             };
-            // SAFETY: `reflect_deserialize` was created for this type, and the caller guarantees
-            // that `dst` is valid for writes of it
+            // Only checked here, since the fast path above doesn't use the type data
+            self.check_reflect_deserialize(reflect_deserialize)?;
+            // SAFETY: `reflect_deserialize` was checked to be created for this type, and the caller
+            // guarantees that `dst` is valid for writes of it
             return unsafe { reflect_deserialize.deserialize_into(deserializer, dst.as_ptr()) }
                 .map_err(|error| self.error(error));
         }
@@ -319,7 +340,9 @@ impl ValueSeed<'_> {
                         struct_field_names(ty, struct_type),
                         visitor,
                     ),
-                    (_, FieldKind::Unnamed) if len == 1 => {
+                    // Like serde, only structs with exactly one field (including ignored fields)
+                    // are newtypes
+                    (_, FieldKind::Unnamed) if len == 1 && !struct_type.has_ignored_fields() => {
                         deserializer.deserialize_newtype_struct(name, visitor)
                     }
                     (_, FieldKind::Unnamed) => {
@@ -327,18 +350,23 @@ impl ValueSeed<'_> {
                     }
                     (_, FieldKind::Unit) => deserializer.deserialize_unit_struct(name, visitor),
                 }
+                .map(Initialized::keep)
             }
             Kind::Enum(enum_type) if is_option(ty, enum_type) => {
                 // SAFETY: the caller guarantees that `dst` is valid for writes of this type, which
                 // is `enum_type`'s type
                 let visitor = unsafe { OptionVisitor::new(self, enum_type, dst) };
-                deserializer.deserialize_option(visitor)
+                deserializer
+                    .deserialize_option(visitor)
+                    .map(Initialized::keep)
             }
             Kind::Enum(enum_type) => {
                 // SAFETY: the caller guarantees that `dst` is valid for writes of this type, which
                 // is `enum_type`'s type
                 let visitor = unsafe { EnumVisitor::new(self, enum_type, dst) };
-                deserializer.deserialize_enum(name(), variant_names(ty, enum_type), visitor)
+                deserializer
+                    .deserialize_enum(name(), variant_names(ty, enum_type), visitor)
+                    .map(Initialized::keep)
             }
             Kind::List(list_type) => {
                 // SAFETY: the caller guarantees that `dst` is valid for writes of this type
@@ -377,7 +405,9 @@ impl ValueSeed<'_> {
                 // SAFETY: the caller guarantees that `dst` is valid for writes of this type, which
                 // is `array_type`'s type
                 let visitor = unsafe { ArrayVisitor::new(self, array_type, dst) };
-                deserializer.deserialize_tuple(array_type.len(), visitor)
+                deserializer
+                    .deserialize_tuple(array_type.len(), visitor)
+                    .map(Initialized::keep)
             }
             Kind::Pointer(pointer_type) => {
                 let pointee = match pointer_type.pointee() {
@@ -511,7 +541,7 @@ impl<'a> PlaceSeed<'a> {
 
 impl PlaceSeed<'_> {
     /// Moves `value`, which must be a value of the seed's type, to the destination.
-    fn write_box(self, value: Box<dyn Reflect>) {
+    fn write_box(self, value: Box<dyn Reflect>) -> Initialized {
         assert_eq!(
             value.ty().type_id(),
             self.seed.ty.type_id(),
@@ -520,15 +550,98 @@ impl PlaceSeed<'_> {
         // SAFETY: `PlaceSeed::new` guarantees that `dst` is valid for writes of the seed's type,
         // and `value` was checked to have that type
         unsafe { move_box_into(value, self.dst.as_ptr()) };
+        // SAFETY: `value` was moved to `dst`, which `PlaceSeed::new` guarantees is only used by
+        // this seed
+        unsafe { Initialized::new(self.seed.ty, self.dst) }
     }
 }
 
 impl<'de> DeserializeSeed<'de> for PlaceSeed<'_> {
-    type Value = ();
+    /// The value in the destination, which the caller keeps once it takes ownership of it. A
+    /// format can still fail after the seed returns (ex: while reading what follows an item), and
+    /// the value is dropped when it does.
+    type Value = Initialized;
 
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Initialized, D::Error> {
         // SAFETY: `PlaceSeed::new` guarantees that `dst` is valid for writes of the type
-        unsafe { self.seed.deserialize_into(deserializer, self.dst) }
+        unsafe { self.seed.deserialize_into(deserializer, self.dst) }?;
+        // SAFETY: the value was deserialized into `dst`, which `PlaceSeed::new` guarantees is only
+        // used by this seed
+        Ok(unsafe { Initialized::new(self.seed.ty, self.dst) })
+    }
+}
+
+/// Deserializes a field that is missing from a map, like serde's derived implementations: values
+/// that are deserialized as options (ex: [`Option`]) are `None`, and other values fail with a
+/// "missing field" error.
+struct MissingField<'a, E> {
+    /// The seed of the struct or variant that the field is missing from.
+    seed: ValueSeed<'a>,
+    name: &'static str,
+    error: PhantomData<fn() -> E>,
+}
+
+impl<'a, E> MissingField<'a, E> {
+    fn new(seed: ValueSeed<'a>, name: &'static str) -> Self {
+        Self {
+            seed,
+            name,
+            error: PhantomData,
+        }
+    }
+}
+
+impl<'de, E: ::serde::de::Error> Deserializer<'de> for MissingField<'_, E> {
+    type Error = E;
+
+    fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, E> {
+        Err(self
+            .seed
+            .error(format_args!("missing field `{}`", self.name)))
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, E> {
+        visitor.visit_none()
+    }
+
+    ::serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf unit
+        unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+/// A value that a visitor initialized in its destination, which is returned as the visitor's
+/// [`Visitor::Value`].
+///
+/// A deserializer can still fail after the visitor returns (ex: `serde_json` fails if a sequence has
+/// more items than the visitor read), and it drops the visitor's value when it does. So the value
+/// in the destination is dropped if this is dropped, and only kept by [`Initialized::keep`].
+#[must_use = "the value is dropped unless `Initialized::keep` is called"]
+struct Initialized {
+    ty: &'static Type,
+    dst: NonNull<u8>,
+}
+
+impl Initialized {
+    /// # Safety
+    ///
+    /// `dst` must hold a valid value of `ty`, which is owned by the returned [`Initialized`] (it is
+    /// not used again if it is dropped).
+    unsafe fn new(ty: &'static Type, dst: NonNull<u8>) -> Self {
+        Self { ty, dst }
+    }
+
+    /// Keeps the value in the destination.
+    fn keep(self) {
+        mem::forget(self);
+    }
+}
+
+impl Drop for Initialized {
+    fn drop(&mut self) {
+        // SAFETY: `Initialized::new` guarantees that `dst` holds a valid value of `ty`, which is
+        // owned by `self`
+        unsafe { ptr::drop_in_place(self.ty.as_reflect_ptr(self.dst.as_ptr()).cast_mut()) };
     }
 }
 
@@ -704,7 +817,7 @@ impl<'a> StructVisitor<'a> {
     fn initialize_in_order<E: ::serde::de::Error>(
         &self,
         mut func: impl FnMut(usize, PlaceSeed<'_>) -> Result<bool, E>,
-    ) -> Result<(), E> {
+    ) -> Result<Initialized, E> {
         let mut index = 0;
         let mut result = Ok(());
         let initialize_field = |field: &StructField, field_ptr: NonNull<u8>| {
@@ -742,22 +855,30 @@ impl<'a> StructVisitor<'a> {
                 .initialize_struct_raw(self.dst, false, initialize_field)
         };
         debug_assert_eq!(initialized, result.is_ok());
-        result
+        result?;
+        // SAFETY: the struct was initialized in `dst`, which `StructVisitor::new` guarantees is
+        // only used by this visitor
+        Ok(unsafe { Initialized::new(self.seed.ty, self.dst) })
     }
 }
 
 impl<'de> Visitor<'de> for StructVisitor<'_> {
-    type Value = ();
+    type Value = Initialized;
 
     fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.seed.expecting(f, "the fields of a struct")
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        self.initialize_in_order(|_, seed| Ok(seq.next_element_seed(seed)?.is_some()))
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Initialized, A::Error> {
+        self.initialize_in_order(|_, seed| {
+            Ok(seq
+                .next_element_seed(seed)?
+                .map(Initialized::keep)
+                .is_some())
+        })
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Initialized, A::Error> {
         let fields = self.struct_type.fields();
         if self.struct_type.uncovered_bytes() == UncoveredBytes::Zeroed {
             let size = self.seed.ty.layout().expect("the struct is sized").size();
@@ -791,24 +912,41 @@ impl<'de> Visitor<'de> for StructVisitor<'_> {
                     self.dst.byte_add(field.offset),
                 )
             };
-            map.next_value_seed(seed)?;
+            map.next_value_seed(seed)?.keep();
             partial.initialized.insert(index);
         }
-        if let Some(missing) = (0..fields.len()).find(|index| !partial.initialized.contains(*index))
-        {
-            return Err(self
-                .seed
-                .error(format_args!("missing field `{}`", fields[missing].name)));
+        for (index, field) in fields.iter().enumerate() {
+            if partial.initialized.contains(index) {
+                continue;
+            }
+            let path = self.seed.path.child(Segment::Field(field.name));
+            // SAFETY: `StructVisitor::new` guarantees that `dst` is valid for writes of the type,
+            // and `Struct::new` guarantees that `field.offset` is the offset of the field in it.
+            // The field isn't initialized, so it can be overwritten.
+            let seed = unsafe {
+                PlaceSeed::new(
+                    self.seed.child(field.ty, &path),
+                    self.dst.byte_add(field.offset),
+                )
+            };
+            seed.deserialize(MissingField::new(self.seed, field.name))?
+                .keep();
+            partial.initialized.insert(index);
         }
         // SAFETY: `StructVisitor::new` guarantees that `dst` is valid for writes of the type, and
         // that every ignored field has a default
         unsafe { initialize_ignored_fields(self.struct_type, self.dst) };
         // Every field and the uncovered bytes are initialized, so `dst` holds a valid value
-        mem::forget(partial);
-        Ok(())
+        partial.finish();
+        // SAFETY: the struct was initialized in `dst`, which `StructVisitor::new` guarantees is
+        // only used by this visitor
+        Ok(unsafe { Initialized::new(self.seed.ty, self.dst) })
     }
 
-    fn visit_newtype_struct<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+    fn visit_newtype_struct<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Initialized, D::Error> {
         if self.struct_type.fields().len() != 1 {
             return Err(D::Error::invalid_type(
                 ::serde::de::Unexpected::NewtypeStruct,
@@ -818,11 +956,14 @@ impl<'de> Visitor<'de> for StructVisitor<'_> {
         let mut deserializer = Some(deserializer);
         self.initialize_in_order(|_, seed| {
             let deserializer = deserializer.take().expect("newtype structs have one field");
-            seed.deserialize(deserializer).map(|()| true)
+            seed.deserialize(deserializer).map(|value| {
+                value.keep();
+                true
+            })
         })
     }
 
-    fn visit_unit<E: ::serde::de::Error>(self) -> Result<(), E> {
+    fn visit_unit<E: ::serde::de::Error>(self) -> Result<Initialized, E> {
         if !self.struct_type.fields().is_empty() {
             return Err(E::invalid_type(::serde::de::Unexpected::Unit, &self));
         }
@@ -839,6 +980,14 @@ struct PartialStruct {
     fields: &'static [StructField],
     dst: NonNull<u8>,
     initialized: FieldSet,
+}
+
+impl PartialStruct {
+    /// Keeps the initialized fields, which are now owned by the struct.
+    fn finish(mut self) {
+        // No fields are dropped, but the set of initialized fields is (it can be allocated)
+        self.fields = &[];
+    }
 }
 
 impl Drop for PartialStruct {
@@ -954,13 +1103,13 @@ impl<'a> EnumVisitor<'a> {
 }
 
 impl<'de> Visitor<'de> for EnumVisitor<'_> {
-    type Value = ();
+    type Value = Initialized;
 
     fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.seed.expecting(f, "an enum")
     }
 
-    fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<(), A::Error> {
+    fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Initialized, A::Error> {
         let (index, variant_access) = data.variant_seed(VariantNameSeed {
             seed: self.seed,
             enum_type: self.enum_type,
@@ -979,11 +1128,18 @@ impl<'de> Visitor<'de> for EnumVisitor<'_> {
                 variant_access.unit_variant()?;
                 visitor.initialize(|_, _| unreachable!("unit variants have no fields"))
             }
-            FieldKind::Unnamed if variant.fields.len() == 1 => {
+            // Like serde, only variants with exactly one field (including ignored fields) are
+            // newtypes
+            FieldKind::Unnamed
+                if variant.fields.len() == 1 && variant.ignored_fields.is_empty() =>
+            {
                 let mut variant_access = Some(variant_access);
                 visitor.initialize(|_, seed| {
                     let variant_access = variant_access.take().expect("the variant has one field");
-                    variant_access.newtype_variant_seed(seed).map(|()| true)
+                    variant_access.newtype_variant_seed(seed).map(|value| {
+                        value.keep();
+                        true
+                    })
                 })
             }
             FieldKind::Unnamed => variant_access.tuple_variant(variant.fields.len(), visitor),
@@ -1041,7 +1197,7 @@ impl<'a> VariantVisitor<'a> {
     fn initialize<E: ::serde::de::Error>(
         &self,
         mut func: impl FnMut(usize, PlaceSeed<'_>) -> Result<bool, E>,
-    ) -> Result<(), E> {
+    ) -> Result<Initialized, E> {
         let mut result = Ok(());
         let initialize_field = |index: usize, field_ptr: NonNull<u8>| {
             let field = &self.variant.fields[index];
@@ -1072,7 +1228,10 @@ impl<'a> VariantVisitor<'a> {
                 .initialize_variant_raw(self.dst, initialize_field)
         };
         debug_assert_eq!(initialized, result.is_ok());
-        result
+        result?;
+        // SAFETY: the enum was initialized in `dst`, which `VariantVisitor::new` guarantees is only
+        // used by this visitor
+        Ok(unsafe { Initialized::new(self.seed.ty, self.dst) })
     }
 
     fn field_name_seed(&self) -> FieldNameSeed<'a> {
@@ -1091,29 +1250,40 @@ impl<'a> VariantVisitor<'a> {
 }
 
 impl<'de> Visitor<'de> for VariantVisitor<'_> {
-    type Value = ();
+    type Value = Initialized;
 
     fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.seed.expecting(f, "the fields of an enum variant")
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        self.initialize(|_, seed| Ok(seq.next_element_seed(seed)?.is_some()))
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Initialized, A::Error> {
+        self.initialize(|_, seed| {
+            Ok(seq
+                .next_element_seed(seed)?
+                .map(Initialized::keep)
+                .is_some())
+        })
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Initialized, A::Error> {
         let fields = self.variant.fields;
         // Fields that appeared before they were needed, indexed by field. This is only allocated
         // if fields are out of order.
         let mut pending: Vec<Option<Box<dyn Reflect>>> = Vec::new();
-        self.initialize(|index, seed| {
+        // Whether the map has no more entries, so it is not read again
+        let mut exhausted = false;
+        let initialized = self.initialize(|index, seed| {
             if let Some(value) = pending.get_mut(index).and_then(Option::take) {
-                seed.write_box(value);
+                seed.write_box(value).keep();
                 return Ok(true);
             }
-            while let Some(key) = map.next_key_seed(self.field_name_seed())? {
+            while !exhausted {
+                let Some(key) = map.next_key_seed(self.field_name_seed())? else {
+                    exhausted = true;
+                    break;
+                };
                 if key == index {
-                    map.next_value_seed(seed)?;
+                    map.next_value_seed(seed)?.keep();
                     return Ok(true);
                 }
                 // Fields before `index` were already written
@@ -1127,23 +1297,18 @@ impl<'de> Visitor<'de> for VariantVisitor<'_> {
                 }
                 pending[key] = Some(value);
             }
-            Err(self
-                .seed
-                .error(format_args!("missing field `{}`", fields[index].name)))
+            seed.deserialize(MissingField::new(self.seed, fields[index].name))
+                .map(|value| {
+                    value.keep();
+                    true
+                })
         })?;
         // Every field was written, so any other entry is a duplicate. If there is one (or reading
-        // it fails or panics), the variant is dropped.
-        let ty = self.seed.ty;
-        let dst = self.dst;
-        // SAFETY: `dst` holds the initialized enum, which is not used again if this runs
-        let drop_value = DropGuard::new((), |()| unsafe {
-            ptr::drop_in_place(ty.as_reflect_ptr(dst.as_ptr()).cast_mut());
-        });
-        if let Some(key) = map.next_key_seed(self.field_name_seed())? {
+        // it fails or panics), `initialized` drops the variant.
+        if !exhausted && let Some(key) = map.next_key_seed(self.field_name_seed())? {
             return Err(self.duplicate_field(key));
         }
-        DropGuard::dismiss(drop_value);
-        Ok(())
+        Ok(initialized)
     }
 }
 
@@ -1221,7 +1386,7 @@ impl<'a> OptionVisitor<'a> {
         &self,
         name: &'static str,
         func: impl FnMut(usize, PlaceSeed<'_>) -> Result<bool, E>,
-    ) -> Result<(), E> {
+    ) -> Result<Initialized, E> {
         let variant = self
             .enum_type
             .variant_index(name)
@@ -1242,25 +1407,28 @@ impl<'a> OptionVisitor<'a> {
 }
 
 impl<'de> Visitor<'de> for OptionVisitor<'_> {
-    type Value = ();
+    type Value = Initialized;
 
     fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.seed.expecting(f, "an option")
     }
 
-    fn visit_none<E: ::serde::de::Error>(self) -> Result<(), E> {
+    fn visit_none<E: ::serde::de::Error>(self) -> Result<Initialized, E> {
         self.initialize("None", |_, _| unreachable!("`None` has no fields"))
     }
 
-    fn visit_unit<E: ::serde::de::Error>(self) -> Result<(), E> {
+    fn visit_unit<E: ::serde::de::Error>(self) -> Result<Initialized, E> {
         self.visit_none()
     }
 
-    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Initialized, D::Error> {
         let mut deserializer = Some(deserializer);
         self.initialize("Some", |_, seed| {
             let deserializer = deserializer.take().expect("`Some` has one field");
-            seed.deserialize(deserializer).map(|()| true)
+            seed.deserialize(deserializer).map(|value| {
+                value.keep();
+                true
+            })
         })
     }
 }
@@ -1306,7 +1474,9 @@ impl<'de> Visitor<'de> for ListVisitor<'_> {
                 // SAFETY: `push_with` passes a pointer that is valid for writes of the list's item
                 // type, which is the type of `item_seed`
                 let seed = unsafe { PlaceSeed::new(item_seed.at(&path), slot) };
-                result = seq.next_element_seed(seed).map(|item| item.is_some());
+                result = seq
+                    .next_element_seed(seed)
+                    .map(|item| item.map(Initialized::keep).is_some());
                 matches!(result, Ok(true))
             };
             // SAFETY: `push_item` only returns `true` if the `PlaceSeed` deserialized an item into
@@ -1406,7 +1576,7 @@ impl<'a> ArrayVisitor<'a> {
 }
 
 impl<'de> Visitor<'de> for ArrayVisitor<'_> {
-    type Value = ();
+    type Value = Initialized;
 
     fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.seed.expecting(
@@ -1424,7 +1594,10 @@ impl<'de> Visitor<'de> for ArrayVisitor<'_> {
             // writes of the item type
             let seed = unsafe { PlaceSeed::new(item_seed.at(&path), item_ptr) };
             match seq.next_element_seed(seed) {
-                Ok(Some(())) => true,
+                Ok(Some(item)) => {
+                    item.keep();
+                    true
+                }
                 Ok(None) => {
                     result = Err(A::Error::invalid_length(index, &self));
                     false
@@ -1443,6 +1616,9 @@ impl<'de> Visitor<'de> for ArrayVisitor<'_> {
         //    value.
         let initialized = unsafe { self.seed.ty.initialize_array_raw(self.dst, initialize_item) };
         debug_assert_eq!(initialized, result.is_ok());
-        result
+        result?;
+        // SAFETY: the array was initialized in `dst`, which `ArrayVisitor::new` guarantees is only
+        // used by this visitor
+        Ok(unsafe { Initialized::new(self.seed.ty, self.dst) })
     }
 }

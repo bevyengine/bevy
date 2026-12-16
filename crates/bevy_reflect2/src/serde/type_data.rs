@@ -3,6 +3,7 @@ use ::serde::{
     de::DeserializeOwned, de::Error as _, ser::Error as _, Deserializer, Serialize, Serializer,
 };
 use alloc::boxed::Box;
+use core::any::TypeId;
 
 /// Type data that results in this crate's serde serializer impls serializing a type with its
 /// [`Serialize`] implementation, instead of reflecting it. Registered with `#[reflect(Serialize)]`.
@@ -63,6 +64,8 @@ impl ReflectSerialize {
 /// except [primitives](crate::kind::Kind::Primitive), which require it.
 #[derive(Clone)]
 pub struct ReflectDeserialize {
+    /// The type this was created for.
+    type_id: TypeId,
     deserialize: for<'de> fn(
         &mut dyn erased_serde::Deserializer<'de>,
     ) -> Result<Box<dyn Reflect>, erased_serde::Error>,
@@ -78,6 +81,7 @@ pub struct ReflectDeserialize {
 impl<T: Reflect + DeserializeOwned> CreateTypeData<T> for ReflectDeserialize {
     fn create_type_data(_input: ()) -> Self {
         Self {
+            type_id: TypeId::of::<T>(),
             deserialize: |deserializer| Ok(Box::new(erased_serde::deserialize::<T>(deserializer)?)),
             deserialize_into: |deserializer, dst| {
                 let value = erased_serde::deserialize::<T>(deserializer)?;
@@ -90,6 +94,15 @@ impl<T: Reflect + DeserializeOwned> CreateTypeData<T> for ReflectDeserialize {
 }
 
 impl ReflectDeserialize {
+    /// Returns the [`TypeId`] of the type this was created for.
+    ///
+    /// Type data can be registered for a different type than the one it was created for (ex: with
+    /// [`TypeRegistration::register_type_data`](crate::type_registry::TypeRegistration::register_type_data)),
+    /// so this should be checked before using it to deserialize a value of a specific type.
+    pub fn type_id(&self) -> TypeId {
+        self.type_id
+    }
+
     /// Deserializes a value of the type this was created for, with its
     /// [`Deserialize`](::serde::Deserialize) implementation.
     pub fn deserialize<'de, D: Deserializer<'de>>(

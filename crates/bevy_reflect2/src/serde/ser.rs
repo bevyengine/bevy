@@ -230,7 +230,9 @@ impl Serialize for ValueSerializer<'_> {
                         }
                         state.end()
                     }
-                    (_, FieldKind::Unnamed) if len == 1 => {
+                    // Like serde, only structs with exactly one field (including ignored fields)
+                    // are newtypes
+                    (_, FieldKind::Unnamed) if len == 1 && !struct_type.has_ignored_fields() => {
                         let (field, value) = value.iter().next().expect("the struct has a field");
                         let path = self.path.child(Segment::Field(field.name));
                         serializer.serialize_newtype_struct(name, &self.child(value, &path))
@@ -268,7 +270,9 @@ impl Serialize for ValueSerializer<'_> {
                 let len = variant.fields.len();
                 match variant.field_kind {
                     FieldKind::Unit => serializer.serialize_unit_variant(name, index, variant.name),
-                    FieldKind::Unnamed if len == 1 => {
+                    // Like serde, only variants with exactly one field (including ignored
+                    // fields) are newtypes
+                    FieldKind::Unnamed if len == 1 && variant.ignored_fields.is_empty() => {
                         let (field, value) = value.iter().next().expect("the variant has a field");
                         let path = variant_path.child(Segment::Field(field.name));
                         serializer.serialize_newtype_variant(

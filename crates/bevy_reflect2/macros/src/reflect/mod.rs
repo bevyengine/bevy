@@ -12,8 +12,8 @@ use bevy_macro_utils::{fq_std::FQOption, BevyManifest};
 use proc_macro2::TokenStream;
 use quote::{quote, ToTokens};
 use syn::{
-    spanned::Spanned, Attribute, DeriveInput, Expr, ExprLit, Generics, Ident, Lit, LitStr,
-    MacroDelimiter, Meta, Path,
+    ext::IdentExt, spanned::Spanned, Attribute, DeriveInput, Expr, ExprLit, Generics, Ident, Lit,
+    LitStr, MacroDelimiter, Meta, Path,
 };
 
 use crate::reflect::{
@@ -145,7 +145,8 @@ fn reflect_impl(
     };
 
     let type_ident = &ast.ident;
-    let type_ident_str = type_ident.to_string();
+    // Raw identifiers are unprefixed, like in `core::any::type_name`
+    let type_ident_str = type_ident.unraw().to_string();
     let (impl_generics, type_generics, _) = &ast.generics.split_for_impl();
     let target = quote! {#type_ident #type_generics};
     let (generic_type_path_impl, full_type_path, short_type_path) = type_path_strings(
@@ -394,7 +395,8 @@ fn enum_kind(
         };
 
         let field_kind = variant.fields.field_kind(bevy_reflect);
-        let name = variant_ident.to_string();
+        // Raw identifiers are unprefixed (ex: `r#match` is named `match`), like in serde
+        let name = variant_ident.unraw().to_string();
         let metadata = variant.metadata.to_tokens(bevy_reflect);
         variants.push(quote! {
             #bevy_reflect::kind::Variant {
