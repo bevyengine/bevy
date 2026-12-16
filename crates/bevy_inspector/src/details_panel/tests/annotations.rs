@@ -319,3 +319,202 @@ fn precision_applies_to_collection_items() {
     assert_eq!(entry(&entries, "ratio").annotations.precision, Some(4));
     assert_eq!(entry(&entries, "samples[0]").annotations.precision, Some(1));
 }
+
+#[derive(Component, Reflect, Debug, Default)]
+#[reflect(Component, Default)]
+struct Aim {
+    #[reflect(
+        @DisplayName("Aim Point"),
+        @ValueRange(-1.0..=1.0),
+        @Step(0.01),
+        @Precision(3),
+        @Unit("m"),
+    )]
+    point: bevy_math::Vec3,
+    plain: bevy_math::Vec3,
+}
+
+#[derive(Reflect, Debug, Default)]
+struct Inheritance {
+    #[reflect(@Step(0.01))]
+    offset: Offset,
+    #[reflect(@Unit("rad"), @Step(0.1))]
+    look: Angles,
+    #[reflect(@ValueRange(0.0..=1.0), @Step(0.5))]
+    mixed: Mixed,
+    #[reflect(@Step(0.25))]
+    target: Option<bevy_math::Vec3>,
+    #[reflect(@Step(0.5))]
+    shape: Shape,
+}
+
+#[derive(Reflect, Debug, Default)]
+struct Offset {
+    #[reflect(@Step(0.5))]
+    coarse: f32,
+    fine: f32,
+}
+
+#[derive(Reflect, Debug, Default)]
+struct Angles {
+    yaw: Degrees,
+    pitch: Degrees,
+}
+
+#[derive(Reflect, Debug, Default)]
+#[reflect(@Unit("deg"))]
+struct Degrees(f32);
+
+#[derive(Reflect, Debug, Default)]
+struct Mixed {
+    weight: f32,
+    count: u32,
+    enabled: bool,
+}
+
+#[derive(Reflect, Debug)]
+enum Shape {
+    Circle { radius: f32 },
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self::Circle { radius: 1.0 }
+    }
+}
+
+fn inheritance() -> Inheritance {
+    Inheritance {
+        target: Some(bevy_math::Vec3::ZERO),
+        ..Default::default()
+    }
+}
+
+const AXES: [&str; 3] = ["x", "y", "z"];
+
+#[test]
+fn vector_fields_pass_their_annotations_to_each_axis() {
+    let mut app = test_app();
+    app.register_type::<Aim>();
+    let entity = inspect(&mut app, Aim::default());
+
+    for axis in AXES {
+        let path = format!("point.{axis}");
+        let input = field_widget(&mut app, &path);
+        let world = app.world();
+        assert_eq!(
+            world.get::<HardLimit>(input).map(|limit| limit.0.clone()),
+            Some(NumericRange::F32(-1.0..=1.0)),
+            "{axis}"
+        );
+        assert_eq!(
+            world.get::<NumberInputStep>(input).map(|step| step.0),
+            Some(0.01),
+            "{axis}"
+        );
+        assert!(
+            world.get::<NumberInputSnapToStep>(input).is_some(),
+            "{axis}"
+        );
+        assert!(has_text(world, input, "m"), "{axis}");
+        assert_eq!(precision_of(&mut app, &path), Some(3), "{axis}");
+    }
+
+    edit_component::<Aim>(&mut app, entity, "point.y", float(5.0));
+    assert_eq!(app.world().get::<Aim>(entity).unwrap().point.y, 1.0);
+}
+
+#[test]
+fn vector_axes_keep_their_own_labels() {
+    let entries = field_entries(&Aim::default(), &TypeRegistry::new());
+
+    assert_eq!(entry(&entries, "point").label, "Aim Point");
+    for axis in AXES {
+        assert_eq!(entry(&entries, &format!("point.{axis}")).label, axis);
+    }
+}
+
+#[test]
+fn nested_field_annotations_win_over_inherited_ones() {
+    let entries = field_entries(&inheritance(), &TypeRegistry::new());
+
+    assert_eq!(entry(&entries, "offset.coarse").annotations.step, Some(0.5));
+    assert_eq!(entry(&entries, "offset.fine").annotations.step, Some(0.01));
+}
+
+#[test]
+fn nested_type_annotations_win_over_inherited_ones() {
+    let entries = field_entries(&inheritance(), &TypeRegistry::new());
+
+    let yaw = entry(&entries, "look.yaw.0");
+    assert_eq!(yaw.annotations.unit, Some("deg"));
+    assert_eq!(yaw.annotations.step, Some(0.1));
+}
+
+#[test]
+fn fields_of_mixed_types_do_not_inherit_annotations() {
+    let entries = field_entries(&inheritance(), &TypeRegistry::new());
+
+    let weight = entry(&entries, "mixed.weight");
+    assert_eq!(weight.annotations, FieldAnnotations::default());
+    assert_eq!(weight.limit, None);
+    let count = entry(&entries, "mixed.count");
+    assert_eq!(count.annotations.step, None);
+    assert_eq!(
+        count.limit,
+        Some(NumericRange::I64(0..=i64::from(u32::MAX)))
+    );
+}
+
+#[derive(Component, Reflect, Debug, Default)]
+#[reflect(Component, Default, @Precision(2))]
+struct Gauge {
+    level: f32,
+    axis: bevy_math::Vec3,
+}
+
+#[test]
+fn component_type_annotations_do_not_reach_its_fields() {
+    let entries = field_entries(&Gauge::default(), &TypeRegistry::new());
+
+    assert_eq!(entry(&entries, "level").annotations.precision, None);
+    assert_eq!(entry(&entries, "axis.x").annotations.precision, None);
+}
+
+#[test]
+fn optional_vectors_pass_their_annotations_to_each_axis() {
+    let entries = field_entries(&inheritance(), &TypeRegistry::new());
+
+    for axis in AXES {
+        let axis = entry(&entries, &format!("target.0.{axis}"));
+        assert_eq!(axis.annotations.step, Some(0.25), "{}", axis.path);
+    }
+}
+
+#[test]
+fn enum_variant_fields_do_not_inherit_annotations() {
+    let entries = field_entries(&inheritance(), &TypeRegistry::new());
+
+    assert_eq!(entry(&entries, "shape.radius").annotations.step, None);
+}
+
+#[test]
+fn unannotated_vectors_have_no_constraints() {
+    let entries = field_entries(&Aim::default(), &TypeRegistry::new());
+    for axis in AXES {
+        let entry = entry(&entries, &format!("plain.{axis}"));
+        assert_eq!(entry.annotations, FieldAnnotations::default(), "{axis}");
+        assert_eq!(entry.limit, None, "{axis}");
+    }
+
+    let mut app = test_app();
+    app.register_type::<Aim>();
+    inspect(&mut app, Aim::default());
+    for axis in AXES {
+        let input = field_widget(&mut app, &format!("plain.{axis}"));
+        let world = app.world();
+        assert!(world.get::<HardLimit>(input).is_none(), "{axis}");
+        assert!(world.get::<NumberInputStep>(input).is_none(), "{axis}");
+        assert!(world.get::<NumberInputPrecision>(input).is_none(), "{axis}");
+    }
+}
