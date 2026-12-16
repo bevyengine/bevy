@@ -35,7 +35,7 @@ fn main() {
         .add_systems(
             PostUpdate,
             (
-                apply_diff::<LeaderboardSlot, Player, _, _>(player_row),
+                apply_diff::<LeaderboardSlot>().with_scene(player_row),
                 (sync_player_rows, inspect_diff),
             )
                 .chain()
