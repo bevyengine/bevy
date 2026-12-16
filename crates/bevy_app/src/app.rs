@@ -592,9 +592,8 @@ impl App {
     ///
     /// # fn main() {
     /// # let mut app = App::new();
-    /// app
-    /// .block_plugin::<BadPlugin>()
-    /// .add_plugins(BadPlugin);
+    /// app.block_plugin::<BadPlugin>()
+    ///    .add_plugins(BadPlugin);
     /// # }
     /// ```
     ///
@@ -610,9 +609,8 @@ impl App {
     ///
     /// # fn main() {
     /// # let mut app = App::new();
-    /// app
-    /// .add_plugins(NormalPlugin)
-    /// .block_plugin::<NormalPlugin>();
+    /// app.add_plugins(NormalPlugin)
+    ///    .block_plugin::<NormalPlugin>();
     /// # }
     /// ````
     ///

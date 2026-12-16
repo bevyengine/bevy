@@ -423,7 +423,7 @@ impl SubApp {
             .collect()
     }
 
-    /// See [`App::disable_plugin_by_name`]
+    /// See [`App::block_plugin_by_name`]
     pub fn block_plugin_by_name(&mut self, name: &str) -> &mut Self {
         if self.plugin_names.contains(name) {
             panic!(
@@ -435,7 +435,7 @@ impl SubApp {
         self
     }
 
-    /// See [`App::disable_plugin`]
+    /// See [`App::block_plugin`]
     pub fn block_plugin<P: Plugin>(&mut self) -> &mut Self {
         self.block_plugin_by_name(core::any::type_name::<P>());
         self
