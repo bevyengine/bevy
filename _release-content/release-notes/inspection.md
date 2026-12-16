@@ -1,7 +1,7 @@
 ---
 title: Entity inspection tools
 authors: ["@jbuehler23", "@alice-i-cecile", "@Nilirad", "@Zeophlite"]
-pull_requests: [25818, 25822, 25823, 25824, 25826, 25837, 25845, 25866, 25883, 25884, 25885, 25923, 26014, 26063, 26172, 26171, 26163, 26201, 26184, 26200, 26327, 26395, 26113, 26452, 26519, 26543, 26559, 26570, 26613, 26655, 26743, 26698, 26679, 26744]
+pull_requests: [25818, 25822, 25823, 25824, 25826, 25837, 25845, 25866, 25883, 25884, 25885, 25923, 26014, 26063, 26172, 26171, 26163, 26201, 26184, 26200, 26327, 26395, 26113, 26452, 26519, 26543, 26559, 26570, 26613, 26655, 26743, 26698, 26679, 26744, 27037]
 ---
 
 `bevy_dev_tools::inspection` is gaining a backend for inspecting worlds, entities, components, and resources.
@@ -38,3 +38,4 @@ This note will be completed once the rest of the series lands.
 - The `bevy_inspector` details panel has a collapsed Entity section above the components of a local selection, showing the entity's index and generation, archetype and table location, component count, spawn tick, spawn location (with the `track_location` feature) and whether it is disabled
 - The `bevy_inspector` details panel shows how long ago each expanded local component was added and changed, with its ticks, and marks the components and rows the app wrote with an accent bar, leaving out edits made in the panel
 - Added an Observers tab with a fuzzy filter beside the `bevy_inspector` Resources tab, listing the local world's observers and the events, components and entities they watch. Clicking a row selects the observer. System, event and component names and hiding the engine's observers need the `debug` cargo feature
+- In Edit mode on the local world, and while one of its text inputs has focus, the `bevy_inspector` overlay keeps `ButtonInput<KeyCode>` and `ButtonInput<Key>` from the app's systems from `Update` on, so typing in a filter or pressing keys while editing no longer drives the app. Systems reading `KeyboardInput` messages can use the `inspector_captures_keyboard` run condition, `PreUpdate` systems can run after `InspectorKeyboardSystems`, and apps with their own input layer can turn the hiding off with `InspectorKeyboard::hide_keys`. Hiding the overlay also takes focus away from its inputs

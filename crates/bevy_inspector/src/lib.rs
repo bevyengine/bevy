@@ -20,7 +20,9 @@
 //! [`Touches`](bevy_input::touch::Touches), so the app's systems from `Update` on do not see it.
 //! Hits come from the app's own picking backends. Meshes
 //! can be clicked without `MeshPickingPlugin`, and when it is added its settings and filters apply
-//! instead. In Edit mode the selected entity is also outlined with a gizmo box.
+//! instead. In Edit mode the selected entity is also outlined with a gizmo box. In Edit mode on the
+//! local world, and while an inspector text input has focus, the app's systems from `Update` on
+//! see no keys, see [`InspectorKeyboard`].
 //! [`InspectorMode::Preview`] leaves the pointer to the app and draws no outline.
 
 extern crate alloc;
@@ -30,6 +32,7 @@ pub mod column_split;
 pub mod connection_panel;
 pub mod details_panel;
 pub mod entity_tree;
+mod keyboard;
 pub mod observer_list;
 pub mod observers;
 mod outline;
@@ -81,6 +84,9 @@ use crate::entity_tree::{
     reveal_in_tree, sync_entity_tree, sync_entity_tree_filter_input, update_tree_guides,
     EntityTreeFilter, EntityTreeFilterState, EntityTreeSync, InspectorEntityRow,
     InspectorHeaderRow, InspectorTreeView, TreeReveal, TreeRowIndex,
+};
+pub use crate::keyboard::{
+    inspector_captures_keyboard, InspectorKeyboard, InspectorKeyboardSystems,
 };
 use crate::overlay::{InspectorOverlay, InspectorPanels};
 use crate::picking::pick_for_inspector;
@@ -221,8 +227,7 @@ pub struct InspectorSelection(pub Option<InspectableEntity>);
 #[reflect(Resource, Debug, Default, Clone, PartialEq)]
 pub enum InspectorMode {
     /// Clicks in the app select the entity under the cursor, or clear the selection when nothing
-    /// is under it. The app sees neither the clicks nor the hover. The selected entity is
-    /// outlined.
+    /// is under it. The app sees no clicks, hover or keys. The selected entity is outlined.
     #[default]
     Edit,
     /// The pointer reaches the app, nothing is picked and the selection is not outlined.
@@ -484,6 +489,7 @@ impl Plugin for InspectorPlugin {
         embedded_asset!(app, "assets/icons/filter.svg.meta");
 
         time_controls::add_time_controls(app);
+        keyboard::add_keyboard_capture(app);
         app.init_resource::<InspectorSources>()
             .init_resource::<InspectorPanels>()
             .init_resource::<InspectorSelection>()

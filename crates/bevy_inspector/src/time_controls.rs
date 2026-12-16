@@ -450,21 +450,34 @@ mod tests {
 
     fn keys_app(pause: Option<KeyCode>, step: Option<KeyCode>) -> (App, Entity) {
         let mut app = test_app(true);
-        app.init_resource::<ButtonInput<KeyCode>>()
+        app.add_plugins(bevy_input::InputPlugin)
             .insert_resource(TimeControlKeys { pause, step })
-            .add_systems(Update, time_control_keys);
+            .add_systems(
+                bevy_app::PreUpdate,
+                time_control_keys.after(bevy_input::InputSystems),
+            );
         let overlay = (InspectorOverlay, Visibility::Inherited);
         let overlay = app.world_mut().spawn(overlay).id();
         (app, overlay)
     }
 
-    fn press(app: &mut App, key: KeyCode) {
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.press(key);
+    fn press(app: &mut App, key_code: KeyCode) {
+        use bevy_input::{
+            keyboard::{Key, KeyboardInput, NativeKey},
+            ButtonState,
+        };
+
+        let input = |state| KeyboardInput {
+            key_code,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        app.world_mut().write_message(input(ButtonState::Pressed));
         app.update();
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.release(key);
-        keys.clear();
+        app.world_mut().write_message(input(ButtonState::Released));
     }
 
     #[test]
