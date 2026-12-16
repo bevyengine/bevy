@@ -1,4 +1,4 @@
-use crate::ImageLoader;
+use crate::{ImageLoader, TextureAtlasLayout};
 
 #[cfg(feature = "basis-universal")]
 use super::basis::*;
@@ -19,7 +19,7 @@ use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 use bevy_asset::{uuid_handle, Asset, AssetApp, Assets, Handle, RenderAssetUsages};
 use bevy_color::{Color, ColorToComponents, Gray, LinearRgba, Srgba, Xyza};
 use bevy_ecs::resource::Resource;
-use bevy_math::{ops, AspectRatio, UVec2, UVec3, Vec2};
+use bevy_math::{ops, AspectRatio, URect, UVec2, UVec3, Vec2};
 use core::hash::Hash;
 use derive_more::derive::From;
 use serde::{Deserialize, Serialize};
@@ -1455,16 +1455,7 @@ impl Image {
         &mut self,
         layers: u32,
     ) -> Result<(), TextureReinterpretationError> {
-        // Must be a stacked image, and the height must be divisible by layers.
-        if layers < 2 {
-            return Err(TextureReinterpretationError::NotEnoughLayers);
-        }
-        if self.texture_descriptor.dimension != TextureDimension::D2 {
-            return Err(TextureReinterpretationError::WrongDimension);
-        }
-        if self.texture_descriptor.size.depth_or_array_layers != 1 {
-            return Err(TextureReinterpretationError::InvalidLayerCount);
-        }
+        self.check_array_source(layers as usize)?;
         if !self.height().is_multiple_of(layers) {
             return Err(TextureReinterpretationError::HeightNotDivisibleByLayers {
                 height: self.height(),
@@ -1494,18 +1485,7 @@ impl Image {
         rows: u32,
         columns: u32,
     ) -> Result<Image, TextureReinterpretationError> {
-        // In a texture 2d array, there must be at least 2 textures or else a render validation
-        // error will be thrown.
-        if rows * columns < 2 {
-            return Err(TextureReinterpretationError::NotEnoughLayers);
-        }
-        // Must be a grid image, and the image height and width must be divisible by the rows and columns.
-        if self.texture_descriptor.dimension != TextureDimension::D2 {
-            return Err(TextureReinterpretationError::WrongDimension);
-        }
-        if self.texture_descriptor.size.depth_or_array_layers != 1 {
-            return Err(TextureReinterpretationError::InvalidLayerCount);
-        }
+        self.check_array_source(rows as usize * columns as usize)?;
         if !self.height().is_multiple_of(rows) {
             return Err(
                 TextureReinterpretationError::GridHeightNotDivisibleByTileHeight {
@@ -1523,54 +1503,113 @@ impl Image {
             );
         }
 
-        let tile_width = self.width() / columns;
-        let tile_height = self.height() / rows;
-        let tiles_x = columns as usize;
-        let tiles_y = rows as usize;
-        let image_width = self.width() as usize;
-        let total_tiles = tiles_x * tiles_y;
+        let tile_size = UVec2::new(self.width() / columns, self.height() / rows);
+        self.create_array_from_atlas(&TextureAtlasLayout::from_grid(
+            tile_size, columns, rows, None, None,
+        ))
+    }
 
-        let new_data = match &self.data {
+    /// Returns a new 2D array image with one layer per tile in `layout`.
+    /// A shader selects a tile by its layer index instead of by UV rect, and filtering stays
+    /// within the tile.
+    ///
+    /// This is primarily for tilesets with gaps or margins, laid out with
+    /// [`TextureAtlasLayout::from_grid`].
+    ///
+    /// # Errors
+    /// Returns [`TextureReinterpretationError`] if the texture is not 2D, has more than one layer,
+    /// or the layout has fewer than two tiles, tiles of different sizes or tiles outside the image.
+    pub fn create_array_from_atlas(
+        &self,
+        layout: &TextureAtlasLayout,
+    ) -> Result<Image, TextureReinterpretationError> {
+        self.check_array_source(layout.textures.len())?;
+        let tile_size = layout.textures[0].size();
+        if let Some(&rect) = layout.textures.iter().find(|rect| {
+            rect.size() != tile_size || rect.max.x > self.width() || rect.max.y > self.height()
+        }) {
+            return Err(TextureReinterpretationError::InvalidAtlasRect { rect });
+        }
+
+        let data = match &self.data {
             Some(pixels) => {
-                let mut new_data: Vec<u8> = Vec::with_capacity(pixels.len());
-
                 let pixel_size = self
                     .texture_descriptor
                     .format
                     .pixel_size()
                     .map_err(|_| TextureReinterpretationError::InvalidTextureFormat)?;
-
-                // Iterate tiles in row-major order (left-to-right, top-to-bottom).
-                let tile_height_usize = tile_height as usize;
-                let tile_width_usize = tile_width as usize;
-
-                for ty in 0..tiles_y {
-                    for tx in 0..tiles_x {
-                        for row in 0..tile_height_usize {
-                            let src_row = ty * tile_height_usize + row;
-                            let src_col = tx * tile_width_usize;
-                            let src_start = (src_row * image_width + src_col) * pixel_size;
-                            let src_end = src_start + tile_width_usize * pixel_size;
-                            new_data.extend_from_slice(&pixels[src_start..src_end]);
-                        }
+                let row_stride = self.width() as usize * pixel_size;
+                let row_len = tile_size.x as usize * pixel_size;
+                let mut data =
+                    Vec::with_capacity(layout.textures.len() * tile_size.y as usize * row_len);
+                for rect in &layout.textures {
+                    for y in rect.min.y..rect.max.y {
+                        let start = y as usize * row_stride + rect.min.x as usize * pixel_size;
+                        data.extend_from_slice(&pixels[start..start + row_len]);
                     }
                 }
-
-                Some(new_data)
+                Some(data)
             }
             None => None,
         };
 
-        // Transform the grid of tiles into a single vertical stack of tiles.
+        Ok(self.array_with(tile_size, layout.textures.len(), data))
+    }
 
-        let new_image = Image {
-            data: new_data,
-            data_order: self.data_order,
+    /// Returns a new 2D array image with one layer per image, using the first image's sampler.
+    ///
+    /// # Errors
+    /// Returns [`TextureReinterpretationError`] if there are fewer than two images, they are not
+    /// single-layer 2D images with the same size, format and mip count, or one has no data.
+    pub fn create_array_from_images<'a>(
+        images: impl IntoIterator<Item = &'a Image>,
+    ) -> Result<Image, TextureReinterpretationError> {
+        let images: Vec<&Image> = images.into_iter().collect();
+        let first = *images
+            .first()
+            .ok_or(TextureReinterpretationError::NotEnoughLayers)?;
+        first.check_array_source(images.len())?;
+        let descriptor = &first.texture_descriptor;
+        let key = |d: &TextureDescriptor<_, _>| (d.dimension, d.size, d.format, d.mip_level_count);
+        let mut data = Vec::new();
+        for image in &images {
+            if key(&image.texture_descriptor) != key(descriptor) {
+                return Err(TextureReinterpretationError::MismatchedImages);
+            }
+            // Each image is one layer with its own mips, so concatenating gives layer-major data.
+            let Some(pixels) = &image.data else {
+                return Err(TextureReinterpretationError::MissingData);
+            };
+            data.extend_from_slice(pixels);
+        }
+        Ok(first.array_with(first.size(), images.len(), Some(data)))
+    }
+
+    /// Checks that `self` can become a 2D array with `layers` layers.
+    fn check_array_source(&self, layers: usize) -> Result<(), TextureReinterpretationError> {
+        // A 2D array needs at least two layers to pass render validation.
+        if layers < 2 {
+            return Err(TextureReinterpretationError::NotEnoughLayers);
+        }
+        if self.texture_descriptor.dimension != TextureDimension::D2 {
+            return Err(TextureReinterpretationError::WrongDimension);
+        }
+        if self.texture_descriptor.size.depth_or_array_layers != 1 {
+            return Err(TextureReinterpretationError::InvalidLayerCount);
+        }
+        Ok(())
+    }
+
+    /// Returns a 2D array image like `self` with `layers` layers of `layer_size`.
+    fn array_with(&self, layer_size: UVec2, layers: usize, data: Option<Vec<u8>>) -> Image {
+        Image {
+            data,
+            data_order: TextureDataOrder::LayerMajor,
             texture_descriptor: TextureDescriptor {
                 size: Extent3d {
-                    width: tile_width,
-                    height: tile_height,
-                    depth_or_array_layers: total_tiles as u32,
+                    width: layer_size.x,
+                    height: layer_size.y,
+                    depth_or_array_layers: layers as u32,
                 },
                 ..self.texture_descriptor.clone()
             },
@@ -1578,9 +1617,7 @@ impl Image {
             texture_view_descriptor: self.texture_view_descriptor.clone(),
             asset_usage: self.asset_usage,
             copy_on_resize: self.copy_on_resize,
-        };
-
-        Ok(new_image)
+        }
     }
 
     /// Convert a texture from a format to another. Only a few formats are
@@ -2291,6 +2328,18 @@ pub enum TextureReinterpretationError {
     /// The texture format is not supported.
     #[error("Cannot process texture in its current format. Is it compressed?")]
     InvalidTextureFormat,
+    /// An atlas tile has a different size from the first or lies outside the image.
+    #[error("atlas tile {rect:?} has a different size or lies outside the image")]
+    InvalidAtlasRect {
+        /// The offending tile.
+        rect: URect,
+    },
+    /// The images were expected to have the same dimension, size, format and mip count.
+    #[error("images must have the same dimension, size, format and mip count")]
+    MismatchedImages,
+    /// An image was expected to have data.
+    #[error("image has no CPU data")]
+    MissingData,
 }
 
 /// An error that occurs when accessing specific pixels in a texture.
@@ -2952,6 +3001,58 @@ mod test {
                         .pixel_size()
                         .unwrap()
         );
+    }
+
+    fn r8_image(width: u32, height: u32, data: Vec<u8>) -> Image {
+        let size = Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        Image::new(
+            size,
+            TextureDimension::D2,
+            data,
+            TextureFormat::R8Unorm,
+            RenderAssetUsages::all(),
+        )
+    }
+
+    #[test]
+    fn array_from_padded_atlas() {
+        // Each pixel holds its own index in the 6x2 image.
+        let image = r8_image(6, 2, (0..12).collect());
+        // Two 2x1 tiles, one pixel apart, starting one pixel in from the top left.
+        let layout = TextureAtlasLayout::from_grid(
+            UVec2::new(2, 1),
+            2,
+            1,
+            Some(UVec2::ONE),
+            Some(UVec2::ONE),
+        );
+
+        let array = image.create_array_from_atlas(&layout).unwrap();
+
+        assert_eq!(array.texture_descriptor.size.depth_or_array_layers, 2);
+        assert_eq!(array.data.unwrap(), [7, 8, 10, 11]);
+    }
+
+    #[test]
+    fn array_from_images() {
+        let array =
+            Image::create_array_from_images([&r8_image(1, 1, vec![1]), &r8_image(1, 1, vec![2])])
+                .unwrap();
+        assert_eq!(array.texture_descriptor.size.depth_or_array_layers, 2);
+        assert_eq!(array.data.unwrap(), [1, 2]);
+
+        let mismatched = Image::create_array_from_images([
+            &r8_image(1, 1, vec![1]),
+            &r8_image(2, 1, vec![2, 3]),
+        ]);
+        assert!(matches!(
+            mismatched,
+            Err(TextureReinterpretationError::MismatchedImages)
+        ));
     }
 
     #[test]
