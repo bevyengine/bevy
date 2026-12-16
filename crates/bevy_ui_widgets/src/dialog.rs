@@ -1,30 +1,31 @@
 use accesskit::Role;
 use bevy_a11y::AccessibilityNode;
-use bevy_app::{App, Plugin, Update};
+use bevy_app::{App, Plugin, PostUpdate, Update};
 use bevy_ecs::{
+    change_detection::Mut,
     component::Component,
     entity::Entity,
     event::EntityEvent,
     hierarchy::{ChildOf, Children},
     lifecycle::{Add, Remove},
     observer::On,
-    query::{With, Without},
+    query::{Has, With, Without},
     reflect::{ReflectComponent, ReflectEvent},
     resource::Resource,
     schedule::{common_conditions::resource_changed, IntoScheduleConfigs},
-    system::{Commands, Query, Res, ResMut, Single},
+    system::{Commands, Query, Res, ResMut, SystemParam},
 };
 use bevy_input_focus::tab_navigation::TabGroup;
 use bevy_log::warn;
-use bevy_math::{IVec2, Vec2};
+use bevy_math::{IVec2, Rect, Vec2};
 use bevy_picking::{
     events::{PointerDrag, PointerDragEnd, PointerDragStart, PointerPress},
     pointer::PointerButton,
 };
 use bevy_reflect::Reflect;
 use bevy_ui::{
-    px, ComputedNode, GlobalZIndex, Node, NodeEdge, PositionType, UiScale, UiTransform, Val, Val2,
-    ZIndex,
+    px, ComputedNode, ComputedUiRenderTargetInfo, FixedNode, GlobalZIndex, Node, NodeEdge,
+    PositionType, UiGlobalTransform, UiScale, UiSystems, UiTransform, Val, Val2, ZIndex,
 };
 use bevy_window::{PrimaryWindow, Window};
 
@@ -73,6 +74,216 @@ pub struct DialogDragState {
     start_dialog_translation: Val2,
     /// The starting location of the drag (logical coordinates)
     start_pointer_location: Vec2,
+    start_rect: Option<Rect>,
+}
+
+/// Keeps a [`Dialog`] inside its parent node's padding box and the viewport, or the viewport
+/// alone for a root or [`FixedNode`] dialog, inset by [`margin`](Self::margin).
+///
+/// Drags and resizes stop there. When the area shrinks the dialog moves back in and, with
+/// [`DialogResize`], shrinks to its minimum size. A dialog placed by px `left` and `top` follows
+/// the viewport in the same frame; other changes apply a frame later.
+#[derive(Component, Debug, Reflect, Clone, Copy, PartialEq, Default)]
+#[reflect(Component)]
+pub struct DialogKeepInView {
+    /// The space kept between the dialog and the edges of the area, in logical pixels.
+    pub margin: f32,
+}
+
+#[derive(SystemParam)]
+struct DialogBounds<'w, 's> {
+    q_geometry: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform)>,
+    q_container: Query<
+        'w,
+        's,
+        (
+            &'static ComputedUiRenderTargetInfo,
+            Option<&'static ChildOf>,
+            Has<FixedNode>,
+        ),
+    >,
+}
+
+impl DialogBounds<'_, '_> {
+    fn rect(&self, dialog: Entity) -> Option<Rect> {
+        self.box_rect(dialog, ComputedNode::border_box)
+            .filter(|rect| rect.size().cmpgt(Vec2::ZERO).all())
+    }
+
+    fn bounds(&self, dialog: Entity, margin: f32) -> Option<Rect> {
+        self.area(dialog, margin).map(|(_, area)| area)
+    }
+
+    fn area(&self, dialog: Entity, margin: f32) -> Option<(Vec2, Rect)> {
+        let (target, parent, fixed) = self.q_container.get(dialog).ok()?;
+        let viewport = Rect::from_corners(Vec2::ZERO, target.logical_size());
+        let parent = parent.filter(|_| !fixed).map(ChildOf::parent);
+        let (origin, area) = match parent.and_then(|parent| self.container(parent)) {
+            Some((origin, area)) => (origin, area.intersect(viewport)),
+            None => (Vec2::ZERO, viewport),
+        };
+        let size = area.size();
+        if !(size.is_finite() && size.cmpgt(Vec2::ZERO).all()) {
+            return None;
+        }
+        let margin = if margin.is_finite() { margin } else { 0. };
+        let inset = Vec2::select(
+            size.cmpgt(Vec2::splat(2. * margin)),
+            Vec2::splat(margin),
+            Vec2::ZERO,
+        );
+        Some((
+            origin,
+            Rect {
+                min: area.min + inset,
+                max: area.max - inset,
+            },
+        ))
+    }
+
+    fn container(&self, parent: Entity) -> Option<(Vec2, Rect)> {
+        let (node, _) = self.q_geometry.get(parent).ok()?;
+        let area = self.box_rect(parent, ComputedNode::padding_box)?;
+        let scroll = node.scroll_position * node.inverse_scale_factor();
+        Some((area.min - scroll, area))
+    }
+
+    fn box_rect(&self, entity: Entity, area: fn(&ComputedNode) -> Rect) -> Option<Rect> {
+        let (node, transform) = self.q_geometry.get(entity).ok()?;
+        let area = area(node);
+        let scale = node.inverse_scale_factor();
+        Some(Rect {
+            min: (transform.translation + area.min) * scale,
+            max: (transform.translation + area.max) * scale,
+        })
+    }
+}
+
+fn placed_rect(node: &Node, transform: &UiTransform, computed: &ComputedNode) -> Option<Rect> {
+    if node.position_type != PositionType::Absolute
+        || node.right != Val::Auto
+        || node.bottom != Val::Auto
+    {
+        return None;
+    }
+    let (Val::Px(left), Val::Px(top), Val::Px(margin_left), Val::Px(margin_top)) =
+        (node.left, node.top, node.margin.left, node.margin.top)
+    else {
+        return None;
+    };
+    let (Val::Px(x), Val::Px(y)) = (transform.translation.x, transform.translation.y) else {
+        return None;
+    };
+    let laid_out = computed.size() * computed.inverse_scale_factor();
+    let length = |set: Val, laid_out: f32| match set {
+        Val::Px(set) => Some(set),
+        Val::Auto if laid_out > 0. => Some(laid_out),
+        _ => None,
+    };
+    let size = Vec2::new(
+        length(node.width, laid_out.x)?,
+        length(node.height, laid_out.y)?,
+    );
+    let min = Vec2::new(left + margin_left + x, top + margin_top + y);
+    Some(Rect {
+        min,
+        max: min + size,
+    })
+}
+
+fn fit(rect: Rect, bounds: Rect, min_size: Vec2) -> Rect {
+    let size = rect.size().min(bounds.size()).max(min_size);
+    let min = rect.min.min(bounds.max - size).max(bounds.min);
+    Rect {
+        min,
+        max: min + size,
+    }
+}
+
+const FIT_TOLERANCE: f32 = 0.01;
+
+fn fit_dialog(
+    rect: Rect,
+    area: Rect,
+    resize: Option<&DialogResize>,
+    mut node: Mut<Node>,
+    mut transform: Mut<UiTransform>,
+) {
+    let min_size = match resize {
+        Some(resize) => Vec2::new(
+            length_bounds(resize.min_size.x, node.min_width, node.max_width).0,
+            length_bounds(resize.min_size.y, node.min_height, node.max_height).0,
+        ),
+        None => rect.size(),
+    };
+    let fitted = fit(rect, area, min_size);
+    let shift = fitted.min - rect.min;
+    if shift.abs().max_element() > FIT_TOLERANCE
+        && let Ok(translation) = transform.translation.try_add(Val2::px(shift.x, shift.y))
+    {
+        transform.translation = translation;
+    }
+    let shrinks = |set: Val, fitted: f32, current: f32| {
+        fitted < current - FIT_TOLERANCE
+            && !matches!(set, Val::Px(set) if set <= fitted + FIT_TOLERANCE)
+    };
+    if shrinks(node.width, fitted.width(), rect.width()) {
+        node.width = px(fitted.width());
+    }
+    if shrinks(node.height, fitted.height(), rect.height()) {
+        node.height = px(fitted.height());
+    }
+}
+
+fn keep_placed_dialogs_in_view(
+    mut q_dialog: Query<
+        (
+            Entity,
+            &DialogKeepInView,
+            Option<&DialogResize>,
+            &ComputedNode,
+            &mut Node,
+            &mut UiTransform,
+        ),
+        With<Dialog>,
+    >,
+    bounds: DialogBounds,
+) {
+    for (dialog, keep, resize, computed, node, transform) in &mut q_dialog {
+        let Some((origin, area)) = bounds.area(dialog, keep.margin) else {
+            continue;
+        };
+        let Some(placed) = placed_rect(&node, &transform, computed) else {
+            continue;
+        };
+        let rect = Rect {
+            min: origin + placed.min,
+            max: origin + placed.max,
+        };
+        fit_dialog(rect, area, resize, node, transform);
+    }
+}
+
+fn keep_dialogs_in_view(
+    mut q_dialog: Query<
+        (
+            Entity,
+            &DialogKeepInView,
+            Option<&DialogResize>,
+            &mut Node,
+            &mut UiTransform,
+        ),
+        With<Dialog>,
+    >,
+    bounds: DialogBounds,
+) {
+    for (dialog, keep, resize, node, transform) in &mut q_dialog {
+        let (Some(area), Some(rect)) = (bounds.bounds(dialog, keep.margin), bounds.rect(dialog))
+        else {
+            continue;
+        };
+        fit_dialog(rect, area, resize, node, transform);
+    }
 }
 
 /// Open floating dialogs, ordered bottom-to-top; the front-most is last.
@@ -154,6 +365,7 @@ fn dialog_drag_start(
     q_transform: Query<&UiTransform>,
     mut q_state: Query<&mut DialogDragState>,
     ui_scale: Res<UiScale>,
+    bounds: DialogBounds,
 ) {
     if drag_start.button != PointerButton::Primary {
         return;
@@ -177,6 +389,7 @@ fn dialog_drag_start(
         state.start_dialog_translation = Val2::ZERO;
     }
     state.start_pointer_location = drag_start.pointer.position / ui_scale.0;
+    state.start_rect = bounds.rect(dialog);
 }
 
 /// Move a dialog by dragging its [`DialogDragHandle`], positioning it at the
@@ -187,9 +400,11 @@ fn dialog_drag(
     q_dialog: Query<(), With<Dialog>>,
     q_parent: Query<&ChildOf>,
     mut q_transform: Query<&mut UiTransform>,
+    q_keep: Query<&DialogKeepInView>,
+    bounds: DialogBounds,
     ui_scale: Res<UiScale>,
     // TODO: multiple windows? dragging between them, etc
-    primary_window: Single<&Window, With<PrimaryWindow>>,
+    primary_window: Query<&Window, With<PrimaryWindow>>,
 ) {
     if drag.button != PointerButton::Primary {
         return;
@@ -207,11 +422,24 @@ fn dialog_drag(
 
     // `distance` is in logical pixels; a `Val::Px` translation is scaled by
     // `UiScale`, so divide that out.
-    let clamped_offset = clamped_pointer_offset(
-        state.start_pointer_location,
-        drag.distance / ui_scale.0,
-        primary_window.size() / ui_scale.0,
-    );
+    let offset = drag.distance / ui_scale.0;
+    let area = q_keep
+        .get(dialog)
+        .ok()
+        .and_then(|keep| Some((state.start_rect?, bounds.bounds(dialog, keep.margin)?)));
+    let clamped_offset = match area {
+        Some((start, area)) => offset.min(area.max - start.max).max(area.min - start.min),
+        None => {
+            let Ok(window) = primary_window.single() else {
+                return;
+            };
+            clamped_pointer_offset(
+                state.start_pointer_location,
+                offset,
+                window.size() / ui_scale.0,
+            )
+        }
+    };
     if let Ok(mut transform) = q_transform.get_mut(dialog)
         && let Ok(translation) = state
             .start_dialog_translation
@@ -322,6 +550,7 @@ pub struct DialogResizeState {
     start_translation: Val2,
     start_size: Vec2,
     start_pointer_location: Vec2,
+    start_rect: Option<Rect>,
     active: bool,
 }
 
@@ -367,6 +596,7 @@ fn dialog_resize_start(
     mut q_handle: Query<(&ChildOf, &mut DialogResizeState), With<DialogResizeHandle>>,
     q_dialog: Query<(&UiTransform, &Node, &ComputedNode), (With<Dialog>, With<DialogResize>)>,
     ui_scale: Res<UiScale>,
+    bounds: DialogBounds,
 ) {
     let handle = drag_start.event_target();
     let Ok((parent, mut state)) = q_handle.get_mut(handle) else {
@@ -389,15 +619,25 @@ fn dialog_resize_start(
     state.start_translation = transform.translation;
     state.start_size = Vec2::new(size(node.width, laid_out.x), size(node.height, laid_out.y));
     state.start_pointer_location = drag_start.pointer.position / ui_scale.0;
+    state.start_rect = bounds.rect(parent.parent());
     state.active = true;
 }
 
 fn dialog_resize(
     mut drag: On<PointerDrag>,
     q_handle: Query<(&DialogResizeHandle, &ChildOf, &DialogResizeState)>,
-    mut q_dialog: Query<(&DialogResize, &mut Node, &mut UiTransform), With<Dialog>>,
+    mut q_dialog: Query<
+        (
+            &DialogResize,
+            &mut Node,
+            &mut UiTransform,
+            Option<&DialogKeepInView>,
+        ),
+        With<Dialog>,
+    >,
+    bounds: DialogBounds,
     ui_scale: Res<UiScale>,
-    primary_window: Single<&Window, With<PrimaryWindow>>,
+    primary_window: Query<&Window, With<PrimaryWindow>>,
 ) {
     let handle = drag.event_target();
     let Ok((DialogResizeHandle(edge), parent, state)) = q_handle.get(handle) else {
@@ -407,17 +647,35 @@ fn dialog_resize(
     if drag.button != PointerButton::Primary || !state.active {
         return;
     }
-    let Ok((resize, mut node, mut transform)) = q_dialog.get_mut(parent.parent()) else {
+    let dialog = parent.parent();
+    let Ok((resize, mut node, mut transform, keep)) = q_dialog.get_mut(dialog) else {
         return;
     };
-    let delta = clamped_pointer_offset(
-        state.start_pointer_location,
-        drag.distance / ui_scale.0,
-        primary_window.size() / ui_scale.0,
-    );
+    let area = keep.and_then(|keep| Some((state.start_rect?, bounds.bounds(dialog, keep.margin)?)));
+    let delta = match area {
+        Some(_) => drag.distance / ui_scale.0,
+        None => {
+            let Ok(window) = primary_window.single() else {
+                return;
+            };
+            clamped_pointer_offset(
+                state.start_pointer_location,
+                drag.distance / ui_scale.0,
+                window.size() / ui_scale.0,
+            )
+        }
+    };
     let IVec2 { x: sx, y: sy } = edge.direction();
-    let (min_x, max_x) = length_bounds(resize.min_size.x, node.min_width, node.max_width);
-    let (min_y, max_y) = length_bounds(resize.min_size.y, node.min_height, node.max_height);
+    let (min_x, mut max_x) = length_bounds(resize.min_size.x, node.min_width, node.max_width);
+    let (min_y, mut max_y) = length_bounds(resize.min_size.y, node.min_height, node.max_height);
+    if let Some((start, area)) = area {
+        max_x = max_x
+            .min(room(sx, start.min.x, start.max.x, area.min.x, area.max.x))
+            .max(min_x);
+        max_y = max_y
+            .min(room(sy, start.min.y, start.max.y, area.min.y, area.max.y))
+            .max(min_y);
+    }
     let (width, shift_x) = resized(sx, state.start_size.x, delta.x, min_x, max_x);
     let (height, shift_y) = resized(sy, state.start_size.y, delta.y, min_y, max_y);
     if sx < 0 || sy < 0 {
@@ -446,6 +704,14 @@ fn length_bounds(min_size: f32, min: Val, max: Val) -> (f32, f32) {
         _ => f32::INFINITY,
     };
     (lower, upper)
+}
+
+fn room(side: i32, start_min: f32, start_max: f32, area_min: f32, area_max: f32) -> f32 {
+    match side {
+        1 => area_max - start_min,
+        -1 => start_max - area_min,
+        _ => f32::INFINITY,
+    }
 }
 
 fn resized(side: i32, start: f32, delta: f32, min: f32, max: f32) -> (f32, f32) {
@@ -488,6 +754,15 @@ impl Plugin for DialogPlugin {
             .add_systems(
                 Update,
                 sync_dialog_z.run_if(resource_changed::<DialogStack>),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    keep_placed_dialogs_in_view
+                        .after(UiSystems::Propagate)
+                        .before(UiSystems::Layout),
+                    keep_dialogs_in_view.in_set(UiSystems::PostLayout),
+                ),
             );
     }
 }
@@ -500,6 +775,7 @@ mod tests {
     use bevy_camera::{
         Camera, ComputedCameraValues, NormalizedRenderTarget, RenderTarget, RenderTargetInfo,
     };
+    use bevy_ecs::change_detection::DetectChangesMut;
     use bevy_math::{Rect, UVec2};
     use bevy_picking::{
         backend::HitData,
@@ -518,6 +794,7 @@ mod tests {
     struct Fixture {
         app: App,
         window: Entity,
+        camera: Entity,
         root: Entity,
         dialog: Entity,
         title: Entity,
@@ -627,6 +904,7 @@ mod tests {
         Fixture {
             app,
             window,
+            camera,
             root,
             dialog,
             title,
@@ -1115,5 +1393,422 @@ mod tests {
         let before = rect(&f);
         let after = resize(&mut f, NodeEdge::Right, Vec2::new(30., 0.));
         assert_rect(after, before.min, before.size() + Vec2::new(30., 0.));
+    }
+
+    const MARGIN: f32 = 4.;
+
+    fn keep_in_view(f: &mut Fixture) {
+        let dialog = f.dialog;
+        f.app
+            .world_mut()
+            .entity_mut(dialog)
+            .insert(DialogKeepInView { margin: MARGIN });
+        f.app.update();
+    }
+
+    fn resize_root(f: &mut Fixture, size: Vec2) {
+        let mut node = f.app.world_mut().get_mut::<Node>(f.root).unwrap();
+        node.width = px(size.x);
+        node.height = px(size.y);
+        f.app.update();
+        f.app.update();
+    }
+
+    #[test]
+    fn dragging_past_each_edge_stops_at_the_margin() {
+        let far = 1000.;
+        let window = SIZE.as_vec2();
+        for (distance, min) in [
+            (Vec2::new(-far, 0.), Vec2::new(MARGIN, START.y)),
+            (
+                Vec2::new(far, 0.),
+                Vec2::new(window.x - MARGIN - DIALOG.x, START.y),
+            ),
+            (Vec2::new(0., -far), Vec2::new(START.x, MARGIN)),
+            (
+                Vec2::new(0., far),
+                Vec2::new(START.x, window.y - MARGIN - DIALOG.y),
+            ),
+        ] {
+            let mut f = fixture();
+            keep_in_view(&mut f);
+            let title = f.title;
+            drag_steps(&mut f, title, START + Vec2::new(10., 5.), &[distance]);
+            assert_rect(rect(&f), min, DIALOG);
+        }
+    }
+
+    #[test]
+    fn dragging_back_from_past_an_edge_follows_the_pointer() {
+        let mut f = fixture();
+        keep_in_view(&mut f);
+        let title = f.title;
+        drag_steps(
+            &mut f,
+            title,
+            START + Vec2::new(10., 5.),
+            &[Vec2::new(-1000., 0.), Vec2::new(-50., 0.)],
+        );
+        assert_rect(rect(&f), START - Vec2::new(50., 0.), DIALOG);
+    }
+
+    #[test]
+    fn resizing_past_an_edge_stops_at_the_margin_and_never_below_the_minimum() {
+        let far = 1000.;
+        let window = SIZE.as_vec2();
+        let cases = [
+            (
+                NodeEdge::Right,
+                Vec2::new(far, 0.),
+                START,
+                Vec2::new(window.x - MARGIN - START.x, DIALOG.y),
+            ),
+            (
+                NodeEdge::Left,
+                Vec2::new(-far, 0.),
+                Vec2::new(MARGIN, START.y),
+                Vec2::new(START.x + DIALOG.x - MARGIN, DIALOG.y),
+            ),
+            (
+                NodeEdge::Top,
+                Vec2::new(0., -far),
+                Vec2::new(START.x, MARGIN),
+                Vec2::new(DIALOG.x, START.y + DIALOG.y - MARGIN),
+            ),
+            (
+                NodeEdge::BottomRight,
+                Vec2::new(far, far),
+                START,
+                window - Vec2::splat(MARGIN) - START,
+            ),
+            (
+                NodeEdge::Right,
+                Vec2::new(-far, 0.),
+                START,
+                Vec2::new(MIN.x, DIALOG.y),
+            ),
+            (
+                NodeEdge::TopLeft,
+                Vec2::new(far, far),
+                START + DIALOG - MIN,
+                MIN,
+            ),
+        ];
+        for (edge, distance, min, size) in cases {
+            let mut f = fixture();
+            keep_in_view(&mut f);
+            assert_rect(resize(&mut f, edge, distance), min, size);
+        }
+    }
+
+    #[test]
+    fn shrinking_the_container_moves_the_dialog_in_then_shrinks_it_to_the_minimum() {
+        let mut f = fixture();
+        keep_in_view(&mut f);
+        let container = Vec2::new(200., 150.);
+        resize_root(&mut f, container);
+        assert_rect(rect(&f), container - Vec2::splat(MARGIN) - DIALOG, DIALOG);
+        let container = Vec2::new(100., 70.);
+        resize_root(&mut f, container);
+        assert_rect(
+            rect(&f),
+            Vec2::splat(MARGIN),
+            container - Vec2::splat(2. * MARGIN),
+        );
+        resize_root(&mut f, Vec2::new(40., 30.));
+        assert_rect(rect(&f), Vec2::splat(MARGIN), MIN);
+    }
+
+    fn placed(left: Val, top: Val) -> Node {
+        Node {
+            position_type: PositionType::Absolute,
+            left,
+            top,
+            width: px(DIALOG.x),
+            height: px(DIALOG.y),
+            ..Default::default()
+        }
+    }
+
+    fn spawn_kept(f: &mut Fixture, node: Node, parent: Option<Entity>) -> Entity {
+        let camera = f.camera;
+        let mut dialog = f.app.world_mut().spawn((
+            Dialog,
+            DialogKeepInView { margin: MARGIN },
+            UiTargetCamera(camera),
+            node,
+        ));
+        if let Some(parent) = parent {
+            dialog.insert(ChildOf(parent));
+        }
+        let dialog = dialog.id();
+        f.app.update();
+        f.app.update();
+        dialog
+    }
+
+    fn set_viewport(f: &mut Fixture, size: UVec2) {
+        let camera = f.camera;
+        f.app
+            .world_mut()
+            .get_mut::<Camera>(camera)
+            .unwrap()
+            .computed
+            .target_info = Some(RenderTargetInfo {
+            physical_size: size,
+            scale_factor: 1.0,
+        });
+        f.app.update();
+    }
+
+    fn drag_far(f: &mut Fixture, dialog: Entity, distance: Vec2) {
+        let title = f
+            .app
+            .world_mut()
+            .spawn((
+                DialogDragHandle,
+                Node {
+                    width: bevy_ui::percent(100),
+                    height: px(TITLE_HEIGHT),
+                    ..Default::default()
+                },
+                ChildOf(dialog),
+            ))
+            .id();
+        f.app.update();
+        let from = rect_of(f, dialog).min + Vec2::new(10., 5.);
+        drag_steps(f, title, from * f.scale, &[distance]);
+    }
+
+    #[test]
+    fn shrinking_the_viewport_moves_a_root_dialog_in_the_same_frame() {
+        let mut f = fixture();
+        let dialog = spawn_kept(&mut f, placed(px(START.x), px(START.y)), None);
+        assert_rect(rect_of(&f, dialog), START, DIALOG);
+        let small = UVec2::new(200, 150);
+        set_viewport(&mut f, small);
+        assert_rect(
+            rect_of(&f, dialog),
+            small.as_vec2() - Vec2::splat(MARGIN) - DIALOG,
+            DIALOG,
+        );
+    }
+
+    #[test]
+    fn shrinking_the_viewport_moves_a_dialog_in_a_full_size_parent_in_the_same_frame() {
+        let mut f = fixture();
+        let camera = f.camera;
+        let parent = f
+            .app
+            .world_mut()
+            .spawn((
+                UiTargetCamera(camera),
+                Node {
+                    width: bevy_ui::percent(100),
+                    height: bevy_ui::percent(100),
+                    ..Default::default()
+                },
+            ))
+            .id();
+        let dialog = spawn_kept(&mut f, placed(px(START.x), px(START.y)), Some(parent));
+        let small = UVec2::new(200, 150);
+        set_viewport(&mut f, small);
+        assert_rect(
+            rect_of(&f, dialog),
+            small.as_vec2() - Vec2::splat(MARGIN) - DIALOG,
+            DIALOG,
+        );
+    }
+
+    #[test]
+    fn a_dialog_anchored_by_right_or_a_percentage_follows_its_anchor_when_the_viewport_shrinks() {
+        let anchored_right = Node {
+            position_type: PositionType::Absolute,
+            right: px(20),
+            top: px(START.y),
+            width: px(DIALOG.x),
+            height: px(DIALOG.y),
+            ..Default::default()
+        };
+        let small = UVec2::new(300, 300);
+        for (node, left) in [
+            (anchored_right, small.x as f32 - 20. - DIALOG.x),
+            (
+                placed(bevy_ui::percent(50), px(START.y)),
+                small.x as f32 / 2.,
+            ),
+        ] {
+            let mut f = fixture();
+            let dialog = spawn_kept(&mut f, node, None);
+            set_viewport(&mut f, small);
+            assert_rect(rect_of(&f, dialog), Vec2::new(left, START.y), DIALOG);
+            f.app.update();
+            assert_rect(rect_of(&f, dialog), Vec2::new(left, START.y), DIALOG);
+        }
+    }
+
+    #[test]
+    fn an_empty_viewport_or_parent_leaves_the_dialog_alone() {
+        let mut f = fixture();
+        let dialog = spawn_kept(&mut f, placed(px(START.x), px(START.y)), None);
+        set_viewport(&mut f, UVec2::ZERO);
+        f.app.update();
+        set_viewport(&mut f, SIZE);
+        f.app.update();
+        assert_rect(rect_of(&f, dialog), START, DIALOG);
+
+        let mut f = fixture();
+        keep_in_view(&mut f);
+        resize_root(&mut f, Vec2::ZERO);
+        assert_rect(rect(&f), START, DIALOG);
+    }
+
+    #[test]
+    fn a_dialog_that_layout_cannot_shrink_is_not_rewritten_every_frame() {
+        let mut f = fixture_with(
+            1.,
+            Node {
+                min_width: Val::Vw(50.),
+                ..Default::default()
+            },
+        );
+        keep_in_view(&mut f);
+        resize_root(&mut f, Vec2::new(150., 150.));
+        f.app.update();
+        let ticks = |f: &Fixture| {
+            let entity = f.app.world().entity(f.dialog);
+            (
+                entity.get_change_ticks::<Node>().unwrap().changed,
+                entity.get_change_ticks::<UiTransform>().unwrap().changed,
+            )
+        };
+        let settled = ticks(&f);
+        f.app.update();
+        f.app.update();
+        assert_eq!(ticks(&f), settled);
+    }
+
+    #[test]
+    fn a_dialog_whose_node_is_written_every_frame_is_still_kept_in_view() {
+        let mut f = fixture();
+        f.app
+            .add_systems(Update, |mut q_node: Query<&mut Node, With<Dialog>>| {
+                for mut node in &mut q_node {
+                    node.set_changed();
+                }
+            });
+        keep_in_view(&mut f);
+        let container = Vec2::new(200., 150.);
+        resize_root(&mut f, container);
+        assert_rect(rect(&f), container - Vec2::splat(MARGIN) - DIALOG, DIALOG);
+    }
+
+    #[test]
+    fn a_non_finite_or_oversized_margin_falls_back_to_the_unpadded_area() {
+        for margin in [f32::NAN, f32::INFINITY, 300.] {
+            let mut f = fixture();
+            let dialog = f.dialog;
+            f.app
+                .world_mut()
+                .entity_mut(dialog)
+                .insert(DialogKeepInView { margin });
+            f.app.update();
+            let title = f.title;
+            drag_steps(
+                &mut f,
+                title,
+                START + Vec2::new(10., 5.),
+                &[Vec2::new(-1000., -1000.)],
+            );
+            assert_rect(rect(&f), Vec2::ZERO, DIALOG);
+        }
+    }
+
+    #[test]
+    fn a_fixed_dialog_is_kept_in_the_viewport_not_its_parent() {
+        let mut f = fixture();
+        let root = f.root;
+        let dialog = spawn_kept(&mut f, placed(px(START.x), px(START.y)), Some(root));
+        f.app.world_mut().entity_mut(dialog).insert(FixedNode);
+        resize_root(&mut f, Vec2::new(50., 50.));
+        assert_rect(rect_of(&f, dialog), START, DIALOG);
+        drag_far(&mut f, dialog, Vec2::new(1000., 0.));
+        assert_rect(
+            rect_of(&f, dialog),
+            Vec2::new(SIZE.x as f32 - MARGIN - DIALOG.x, START.y),
+            DIALOG,
+        );
+    }
+
+    #[test]
+    fn a_parent_border_bounds_the_dialog_and_its_padding_does_not() {
+        let mut f = fixture();
+        let camera = f.camera;
+        let border = 10.;
+        let parent = f
+            .app
+            .world_mut()
+            .spawn((
+                UiTargetCamera(camera),
+                Node {
+                    width: px(300),
+                    height: px(250),
+                    border: bevy_ui::UiRect::all(px(border)),
+                    padding: bevy_ui::UiRect::all(px(5)),
+                    ..Default::default()
+                },
+            ))
+            .id();
+        let dialog = spawn_kept(&mut f, placed(px(START.x), px(START.y)), Some(parent));
+        assert_rect(rect_of(&f, dialog), START + Vec2::splat(border), DIALOG);
+        drag_far(&mut f, dialog, Vec2::new(-1000., -1000.));
+        assert_rect(rect_of(&f, dialog), Vec2::splat(border + MARGIN), DIALOG);
+        drag_far(&mut f, dialog, Vec2::new(1000., 1000.));
+        assert_rect(
+            rect_of(&f, dialog),
+            Vec2::new(300., 250.) - Vec2::splat(border + MARGIN) - DIALOG,
+            DIALOG,
+        );
+    }
+
+    #[test]
+    fn dragging_and_resizing_under_a_ui_scale_stop_at_the_margin() {
+        let mut f = fixture_with(2., Node::default());
+        keep_in_view(&mut f);
+        let view = window_rect(&f).max;
+        let (title, scale) = (f.title, f.scale);
+        drag_steps(
+            &mut f,
+            title,
+            (START + Vec2::new(10., 5.)) * scale,
+            &[Vec2::splat(1000.)],
+        );
+        assert_rect(rect(&f), view - Vec2::splat(MARGIN) - DIALOG, DIALOG);
+        let resized = resize(&mut f, NodeEdge::TopLeft, Vec2::splat(-1000.));
+        assert_rect(
+            resized,
+            Vec2::splat(MARGIN),
+            view - Vec2::splat(2. * MARGIN),
+        );
+    }
+
+    #[test]
+    fn a_dialog_without_resize_that_is_too_big_keeps_its_size_at_the_top_left() {
+        let mut f = fixture();
+        let dialog = f.dialog;
+        f.app
+            .world_mut()
+            .entity_mut(dialog)
+            .remove::<DialogResize>();
+        keep_in_view(&mut f);
+        resize_root(&mut f, Vec2::new(100., 70.));
+        assert_rect(rect(&f), Vec2::splat(MARGIN), DIALOG);
+    }
+
+    #[test]
+    fn a_dialog_without_keep_in_view_stays_put_when_the_container_shrinks() {
+        let mut f = fixture();
+        resize_root(&mut f, Vec2::new(100., 70.));
+        assert_rect(rect(&f), START, DIALOG);
     }
 }
