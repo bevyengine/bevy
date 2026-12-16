@@ -2857,7 +2857,6 @@ mod tests {
         BindingNumber, BindlessBufferDescriptor, BindlessIndexTableDescriptor,
     };
     use bevy_asset::uuid::Uuid;
-    use core::marker::PhantomData;
 
     #[test]
     fn get_bindless_index_table() {
@@ -2923,8 +2922,8 @@ mod tests {
         };
         let mut slab = MaterialBindlessSlab::new(&descriptor);
 
-        let shader_buffer_a = Handle::<ShaderBuffer>::Uuid(Uuid::from_u128(1), PhantomData);
-        let shader_buffer_b = Handle::<ShaderBuffer>::Uuid(Uuid::from_u128(2), PhantomData);
+        let shader_buffer_a = Handle::<ShaderBuffer>::from(Uuid::from_u128(1));
+        let shader_buffer_b = Handle::<ShaderBuffer>::from(Uuid::from_u128(2));
 
         let make_builder = |fill: u8, shader_buffer: &Handle<ShaderBuffer>| {
             let mut builder = BindGroupBuilder::default();
@@ -2950,6 +2949,14 @@ mod tests {
             slab.try_update_data(slot, &mut updated_data),
             "unchanged ShaderBuffer binding should not fail gpu_resources_are_unchanged"
         );
+        let data_slot = slab
+            .get_bindless_index_table(BindlessIndex(0))
+            .unwrap()
+            .get_binding(slot, BindlessIndex(0))
+            .unwrap() as usize;
+        let data_buffer = &slab.data_buffers[&BindlessIndex(0)];
+        let start = data_slot * data_buffer.aligned_element_size as usize;
+        assert_eq!(&data_buffer.buffer.values()[start..start + 16], &[2; 16]);
 
         // Changing the ShaderBuffer must fail the fast path so the caller reallocates.
         let mut changed_buffer = make_builder(2, &shader_buffer_b);
