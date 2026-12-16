@@ -85,6 +85,13 @@ pub fn create_dark_theme() -> ThemeProps {
             (
                 SurfaceLevel::Higher,
                 HashMap::from([
+                    (semantic::FILL_SOLID_DEFAULT, palette::GRAY_3.lighter(0.05)),
+                    (semantic::FILL_SOLID_HOVER, palette::GRAY_3.lighter(0.1)),
+                    (semantic::FILL_SOLID_PRESSED, palette::GRAY_3.lighter(0.15)),
+                    (
+                        semantic::FILL_SOLID_DISABLED,
+                        palette::GRAY_3.lighter(0.05).with_alpha(0.7),
+                    ),
                     (semantic::FILL_FIELD_DEFAULT, palette::GRAY_3),
                     (semantic::FILL_ITEM_HOVER, palette::GRAY_2.lighter(0.02)), // Field hover is subtle
                     (semantic::FILL_ITEM_PRESSED, palette::GRAY_2.lighter(0.05)),
@@ -93,7 +100,13 @@ pub fn create_dark_theme() -> ThemeProps {
             (
                 SurfaceLevel::Floating,
                 HashMap::from([
-                    (semantic::FILL_SOLID_DEFAULT, palette::GRAY_3),
+                    (semantic::FILL_SOLID_DEFAULT, palette::GRAY_3.lighter(0.05)),
+                    (semantic::FILL_SOLID_HOVER, palette::GRAY_3.lighter(0.1)),
+                    (semantic::FILL_SOLID_PRESSED, palette::GRAY_3.lighter(0.15)),
+                    (
+                        semantic::FILL_SOLID_DISABLED,
+                        palette::GRAY_3.lighter(0.05).with_alpha(0.7),
+                    ),
                     (semantic::FILL_FIELD_DEFAULT, palette::GRAY_3),
                     (semantic::FILL_ITEM_HOVER, palette::GRAY_2.lighter(0.02)), // Field hover is subtle
                     (semantic::FILL_ITEM_PRESSED, palette::GRAY_2.lighter(0.05)),
@@ -395,5 +408,33 @@ pub fn create_dark_theme() -> ThemeProps {
             (tokens::DIALOG_TEXT, semantic::TEXT_DEFAULT),
             (tokens::DIALOG_HEADER_TEXT, semantic::TEXT_DEFAULT),
         ]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_input_label_bg_differs_from_field_bg_at_every_surface_level() {
+        let theme = create_dark_theme();
+        for level in [
+            SurfaceLevel::Base,
+            SurfaceLevel::Higher,
+            SurfaceLevel::Highest,
+            SurfaceLevel::Floating,
+        ] {
+            let label_bg = theme.context_color(&tokens::TEXT_INPUT_LABEL_BG, level);
+            let input_bg = theme.context_color(&tokens::TEXT_INPUT_BG, level);
+            let slider_bg = theme.context_color(&tokens::SLIDER_BG, level);
+            assert_ne!(
+                label_bg, input_bg,
+                "TEXT_INPUT_LABEL_BG must differ from TEXT_INPUT_BG at {level:?}"
+            );
+            assert_ne!(
+                label_bg, slider_bg,
+                "TEXT_INPUT_LABEL_BG must differ from SLIDER_BG at {level:?}"
+            );
+        }
     }
 }
