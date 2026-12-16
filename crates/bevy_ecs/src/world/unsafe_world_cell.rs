@@ -1175,28 +1175,35 @@ impl<'w> UnsafeEntityCell<'w> {
     /// relationship accessor of the `Relationship` kind.
     ///
     /// # Safety
-    /// - the [`UnsafeEntityCell`] must have permission to access the component
-    /// - no other mutable references to the component may exist at the same time
+    /// It is the caller's responsibility to ensure that
+    /// - the [`UnsafeEntityCell`] has permission to access the component
+    /// - no other mutable references to the component exist at the same time
     #[inline]
-    pub(crate) unsafe fn related_by_id(self, component_id: ComponentId) -> Option<Entity> {
+    pub unsafe fn related_by_id(self, component_id: ComponentId) -> Option<Entity> {
         let info = self.world.components().get_info(component_id)?;
         let entity_field_offset = info.maybe_relationship_accessor().entity_field_offset()?;
-        if entity_field_offset.checked_add(size_of::<Entity>())? > info.layout().size() {
-            return None;
-        }
-        // SAFETY: The caller upholds the access requirements of `get_by_id`.
-        let ptr = unsafe { self.get_by_id(component_id) }?;
+        // SAFETY:
+        // - entity_location is valid, component_id is valid as checked above
+        // - the caller ensures aliasing rules
+        let ptr = unsafe {
+            get_component(
+                self.world,
+                component_id,
+                info.storage_type(),
+                self.entity,
+                self.location,
+            )
+        }?;
         // SAFETY: `ptr` points to a value of the component described by `info`, and the offset was
         // read from the same `info`. The `# Safety` contracts of
         // `ComponentRelationshipAccessor::relationship` and `ComponentDescriptor::new_with_layout`
-        // require the offset to name a field that holds a valid `Entity` in every value of the
-        // component, and the check above keeps the read within the value. A component built from a
-        // layout with an alignment below that of `Entity` may hold the field unaligned.
+        // require the offset to name a field within the component's layout, aligned for `Entity`,
+        // that holds a valid `Entity` in every value of the component.
         Some(unsafe {
             ptr.as_ptr()
                 .add(entity_field_offset)
                 .cast::<Entity>()
-                .read_unaligned()
+                .read()
         })
     }
 
@@ -1208,17 +1215,28 @@ impl<'w> UnsafeEntityCell<'w> {
     /// relationship accessor of the `RelationshipTarget` kind.
     ///
     /// # Safety
-    /// - the [`UnsafeEntityCell`] must have permission to access the component
-    /// - no other mutable references to the component may exist while the iterator is alive
+    /// It is the caller's responsibility to ensure that
+    /// - the [`UnsafeEntityCell`] has permission to access the component
+    /// - no other mutable references to the component exist while the returned iterator is alive
     #[inline]
-    pub(crate) unsafe fn relationship_sources_by_id(
+    pub unsafe fn relationship_sources_by_id(
         self,
         component_id: ComponentId,
     ) -> Option<Box<dyn Iterator<Item = Entity> + 'w>> {
         let info = self.world.components().get_info(component_id)?;
         let iter = info.maybe_relationship_accessor().sources_iter()?;
-        // SAFETY: The caller upholds the access requirements of `get_by_id`.
-        let ptr = unsafe { self.get_by_id(component_id) }?;
+        // SAFETY:
+        // - entity_location is valid, component_id is valid as checked above
+        // - the caller ensures aliasing rules
+        let ptr = unsafe {
+            get_component(
+                self.world,
+                component_id,
+                info.storage_type(),
+                self.entity,
+                self.location,
+            )
+        }?;
         // SAFETY: `iter` requires a pointer to a value of the component its accessor was registered
         // to. `ptr` points to a value of the component described by `info`, and `iter` was read from
         // the same `info`. `ComponentRelationshipAccessor::relationship_target` builds `iter` for

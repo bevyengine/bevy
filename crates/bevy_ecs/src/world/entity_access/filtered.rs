@@ -737,7 +737,7 @@ impl<'w, 's> FilteredEntityMut<'w, 's> {
     pub fn relationship_sources_by_id(
         &self,
         component_id: ComponentId,
-    ) -> Option<impl Iterator<Item = Entity> + '_> {
+    ) -> Option<impl Iterator<Item = Entity> + use<'_>> {
         self.as_readonly().relationship_sources_by_id(component_id)
     }
 

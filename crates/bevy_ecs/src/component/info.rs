@@ -18,6 +18,7 @@ use crate::{
         Component, ComponentCloneBehavior, ComponentMutability, QueuedComponents,
         RequiredComponents, StorageType,
     },
+    entity::Entity,
     lifecycle::ComponentHooks,
     relationship::{
         MaybeRelationshipAccessor, RelationshipAccessor, RelationshipAccessorInitializer,
@@ -283,7 +284,10 @@ impl ComponentDescriptor {
             mutable: T::Mutability::MUTABLE,
             summary_tick,
             clone_behavior: T::clone_behavior(),
-            relationship_accessor: T::relationship_accessor().map(|v| v.initializer).into(),
+            relationship_accessor: T::relationship_accessor()
+                .map(|v| v.initializer)
+                .inspect(|v| debug_assert_relationship_field(Layout::new::<T>(), v))
+                .into(),
         }
     }
 
@@ -298,8 +302,10 @@ impl ComponentDescriptor {
     /// - the component type must be safe to access from any thread (Send + Sync in rust terms)
     /// - `relationship_accessor` must be valid for this component type if not `None`:
     ///   - for [`RelationshipAccessorInitializer::Relationship`], `entity_field_offset` plus the
-    ///     size of [`Entity`](crate::entity::Entity) must not exceed `layout.size()`, and every
-    ///     value of this component must hold a valid [`Entity`](crate::entity::Entity) at that offset
+    ///     size of [`Entity`](crate::entity::Entity) must not exceed `layout.size()`, both
+    ///     `entity_field_offset` and `layout.align()` must be multiples of the alignment of
+    ///     [`Entity`](crate::entity::Entity), and every value of this component must hold a valid
+    ///     [`Entity`](crate::entity::Entity) at that offset
     ///   - for [`RelationshipAccessorInitializer::RelationshipTarget`], `iter` must be safe to call
     ///     with a pointer to any value of this component
     pub unsafe fn new_with_layout(
@@ -321,6 +327,9 @@ impl ComponentDescriptor {
             !summary_tick || matches!(storage_type, StorageType::Table),
             "Summary ticks are only supported for table components"
         );
+        if let Some(accessor) = &relationship_accessor {
+            debug_assert_relationship_field(layout, accessor);
+        }
 
         Self {
             name: name.into().into(),
@@ -387,6 +396,26 @@ impl ComponentDescriptor {
 
     fn initialize(&mut self, id: ComponentId, components: &mut Components) {
         self.relationship_accessor.initialize(id, components);
+    }
+}
+
+fn debug_assert_relationship_field(layout: Layout, accessor: &RelationshipAccessorInitializer) {
+    if let RelationshipAccessorInitializer::Relationship {
+        entity_field_offset,
+        ..
+    } = *accessor
+    {
+        debug_assert!(
+            entity_field_offset
+                .checked_add(size_of::<Entity>())
+                .is_some_and(|end| end <= layout.size()),
+            "Relationship entity field must lie within the component's layout"
+        );
+        debug_assert!(
+            entity_field_offset.is_multiple_of(align_of::<Entity>())
+                && layout.align() >= align_of::<Entity>(),
+            "Relationship entity field must be aligned for `Entity`"
+        );
     }
 }
 

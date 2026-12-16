@@ -531,8 +531,8 @@ pub enum RelationshipAccessorInitializer {
     /// Describes a [`Relationship`] component.
     Relationship {
         /// Offset of the field containing [`Entity`] from the base of the component.
-        /// The field lies within the component's layout and holds a valid [`Entity`] in every value
-        /// of the component.
+        /// The field lies within the component's layout, is aligned for [`Entity`] and holds a valid
+        /// [`Entity`] in every value of the component.
         ///
         /// Dynamic equivalent of [`Relationship::get`].
         entity_field_offset: usize,
@@ -722,8 +722,8 @@ pub enum RelationshipAccessor {
     /// This component is a [`Relationship`].
     Relationship {
         /// Offset of the field containing [`Entity`] from the base of the component.
-        /// The field lies within the component's layout and holds a valid [`Entity`] in every value
-        /// of the component.
+        /// The field lies within the component's layout, is aligned for [`Entity`] and holds a valid
+        /// [`Entity`] in every value of the component.
         ///
         /// Dynamic equivalent of [`Relationship::get`].
         entity_field_offset: usize,
@@ -796,8 +796,8 @@ impl<C> ComponentRelationshipAccessor<C> {
     /// Create a new [`ComponentRelationshipAccessor`] for a [`Relationship`] component.
     /// # Safety
     /// `entity_field_offset` must be the offset from the base of this component of a field of type
-    /// [`Entity`]. The field must lie within the component's layout and hold a valid [`Entity`] in
-    /// every value of the component.
+    /// [`Entity`]. The field must lie within the component's layout, be aligned for [`Entity`] and
+    /// hold a valid [`Entity`] in every value of the component.
     /// This value can be obtained using the [`core::mem::offset_of`] macro.
     pub unsafe fn relationship(entity_field_offset: usize) -> Self
     where
@@ -1545,6 +1545,31 @@ mod tests {
             world.despawn(id);
         });
         child.related_by_id(child_of_id);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "aligned for `Entity`")]
+    fn descriptor_with_unaligned_relationship_field_panics() {
+        use crate::component::{ComponentCloneBehavior, ComponentDescriptor, StorageType};
+        use crate::relationship::ComponentRelationshipAccessor;
+        use core::alloc::Layout;
+
+        // SAFETY: The descriptor is never registered, so no value of it is ever accessed.
+        let accessor = unsafe { ComponentRelationshipAccessor::<ChildOf>::relationship(4) };
+        // SAFETY: The descriptor is never registered, so no value of it is ever accessed.
+        let _ = unsafe {
+            ComponentDescriptor::new_with_layout(
+                "Unaligned",
+                StorageType::Table,
+                Layout::from_size_align(16, 8).unwrap(),
+                None,
+                true,
+                false,
+                ComponentCloneBehavior::Default,
+                Some(accessor.initializer),
+            )
+        };
     }
 
     #[test]
