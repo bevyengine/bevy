@@ -60,9 +60,9 @@ use crate::{
     convert_coordinates::ConvertCoordinates as _,
     material::GltfMaterialKey,
     vertex_attributes::{convert_attribute, morph_targets, position_bounds},
-    Gltf, GltfAssetLabel, GltfExtras, GltfMaterial, GltfMaterialExtras, GltfMaterialName,
-    GltfMeshExtras, GltfMeshName, GltfNode, GltfSceneExtras, GltfSceneName, GltfSkin,
-    GltfSkinnedMeshBoundsPolicy,
+    Gltf, GltfAnimation, GltfAssetLabel, GltfExtras, GltfMaterial, GltfMaterialExtras,
+    GltfMaterialName, GltfMeshExtras, GltfMeshName, GltfNode, GltfSceneExtras, GltfSceneName,
+    GltfSkin, GltfSkinnedMeshBoundsPolicy,
 };
 
 use self::{
@@ -354,16 +354,20 @@ impl GltfLoader {
             .skinned_mesh_bounds_policy
             .unwrap_or(loader.default_skinned_mesh_bounds_policy);
 
+        let mut animations = vec![];
+        let mut named_animations = HashMap::default();
         #[cfg(feature = "bevy_animation")]
-        let (animations, named_animations, animation_roots) = if settings.load_animations {
+        let mut animation_roots = HashSet::default();
+
+        if settings.load_animations {
+            #[cfg(feature = "bevy_animation")]
             use gltf_ext::scene::collect_node_paths;
 
+            #[cfg(feature = "bevy_animation")]
             let paths = collect_node_paths(&gltf);
 
-            let mut animations = vec![];
-            let mut named_animations = <HashMap<_, _>>::default();
-            let mut animation_roots = <HashSet<_>>::default();
             for animation in gltf.animations() {
+                #[cfg(feature = "bevy_animation")]
                 let mut animation_clip = animation::load_animation(
                     &animation,
                     &buffer_data,
@@ -373,24 +377,36 @@ impl GltfLoader {
 
                 // let extensions handle extension data placed on animations before creating
                 // the `Handle`
+                #[cfg(feature = "bevy_animation")]
                 for extension in extensions.iter_mut() {
                     extension.on_animation(load_context, &animation, &mut animation_clip);
                 }
 
+                #[cfg(feature = "bevy_animation")]
                 let handle = load_context.add_labeled_asset(
                     GltfAssetLabel::Animation(animation.index()).to_string(),
                     animation_clip,
                 );
                 if let Some(name) = animation.name() {
-                    named_animations.insert(name.into(), handle.clone());
+                    named_animations.insert(name.into(), animation.index());
                 }
 
-                animations.push(handle);
+                animations.push(GltfAnimation {
+                    name: if let Some(name) = animation.name() {
+                        name.to_string()
+                    } else {
+                        format!("GltfAnimation{}", animation.index())
+                    },
+                    #[cfg(feature = "bevy_animation")]
+                    clip: handle,
+                    extras: animation.extras().as_deref().map(GltfExtras::from),
+                });
             }
 
             // let extensions process the collection of animation data
             // this only happens once for each GltfExtensionHandler because
             // it is a hook for Bevy's finalized representation of the animations
+            #[cfg(feature = "bevy_animation")]
             for extension in extensions.iter_mut() {
                 extension.on_animations_collected(
                     load_context,
@@ -399,11 +415,7 @@ impl GltfLoader {
                     &animation_roots,
                 );
             }
-
-            (animations, named_animations, animation_roots)
-        } else {
-            Default::default()
-        };
+        }
 
         let default_sampler = match settings.default_sampler.as_ref() {
             Some(sampler) => sampler,
@@ -945,9 +957,7 @@ impl GltfLoader {
             named_materials,
             nodes,
             named_nodes,
-            #[cfg(feature = "bevy_animation")]
             animations,
-            #[cfg(feature = "bevy_animation")]
             named_animations,
             source: if settings.include_source {
                 Some(gltf)
