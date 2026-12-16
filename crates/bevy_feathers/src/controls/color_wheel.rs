@@ -629,3 +629,57 @@ impl Plugin for ColorWheelPlugin {
             .add_observer(on_drag_cancel);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_math::Affine2;
+
+    #[test]
+    fn color_wheel_preserves_hue_at_zero_saturation_max_lightness() {
+        let white = ColorWheelValue::from_hsla(Hsla::hsl(120.0, 0.0, 1.0));
+        assert_eq!(white.hue, 120.0);
+        assert_eq!(white.whiteness, 1.0);
+        assert_eq!(white.blackness, 0.0);
+
+        let node = ComputedNode {
+            size: Vec2::splat(256.0),
+            inverse_scale_factor: 1.0,
+            ..Default::default()
+        };
+        let target = ComputedUiRenderTargetInfo::default();
+        let transform = UiGlobalTransform::from(Affine2::from_translation(Vec2::splat(128.0)));
+
+        // Dragging on the ring at +Y (90°) updates hue while keeping whiteness/blackness.
+        let (segment, ring_val) = get_segment_value(
+            &white,
+            &node,
+            &target,
+            &transform,
+            Vec2::new(128.0, 128.0 + 122.0),
+            1.0,
+            None,
+        )
+        .expect("ring hit");
+        assert_eq!(segment, ColorWheelSegment::Ring);
+        assert!((ring_val.hue - 90.0).abs() < 1e-4);
+        assert_eq!(ring_val.whiteness, 1.0);
+        assert_eq!(ring_val.blackness, 0.0);
+
+        // Dragging inside the triangle preserves hue while changing whiteness/blackness.
+        let (segment, tri_val) = get_segment_value(
+            &ring_val,
+            &node,
+            &target,
+            &transform,
+            Vec2::new(128.0, 128.0),
+            1.0,
+            None,
+        )
+        .expect("triangle hit");
+        assert_eq!(segment, ColorWheelSegment::Triangle);
+        assert!((tri_val.hue - 90.0).abs() < 1e-4);
+        assert!((tri_val.whiteness - 1.0 / 3.0).abs() < 1e-4);
+        assert!((tri_val.blackness - 1.0 / 3.0).abs() < 1e-4);
+    }
+}
