@@ -7,9 +7,12 @@
 //! 2. Build a producer pipeline using sourcing helpers ([`from_resource`], [`from_query`],
 //!    [`from_query_filtered`]) and ordinary Bevy systems composed with [`IntoSystem::pipe`],
 //!    ending in [`run_diff`] (or [`run_diff_feed`]).
-//! 3. Reconcile slots with [`apply_diff`] (which spawns rows from a [`Scene`] template on insert
-//!    and updates [`DiffData<T>`] in place so `Changed<DiffData<T>>` systems can update rows
-//!    without losing local state) or [`apply_diff_with`] for a custom [`DiffHandler`].
+//! 3. Reconcile slots with [`apply_diff`]:
+//!    - `.with_scene(template)` spawns rows from a [`Scene`] template on insert and updates
+//!      [`DiffData<T>`] in place so `Changed<DiffData<T>>` systems can update rows without losing
+//!      local state.
+//!    - `.with_handler(handler)` supplies a custom [`DiffHandler`].
+//!    - `.with_related::<R>()` targets a custom [`Relationship`] instead of [`ChildOf`].
 
 /// Diffing, batch-despawn, and anchor-splicing algorithms.
 pub mod algorithms;
@@ -25,7 +28,7 @@ use bevy_ecs::{
     lifecycle::HookContext,
     prelude::*,
     relationship::{OrderedRelationshipSourceCollection, Relationship, RelationshipTarget},
-    system::SystemState,
+    system::{SystemParamFunction, SystemParamItem, SystemState},
     world::DeferredWorld,
 };
 use bevy_log::error;
@@ -363,7 +366,7 @@ impl<R: Relationship> Clone for DiffSlot<R> {
 
 impl<R: Relationship> DiffSlot<R> {
     /// Returns an ordered slice of managed row entities.
-    /// The slice is valid until the next call to an `apply_diff*` system.
+    /// The slice is valid until the next call to an [`apply_diff`] system.
     pub fn rows(&self) -> &[Entity] {
         &self.rows
     }
@@ -487,63 +490,87 @@ where
     )
 }
 
-/// `apply_diff` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<ChildOf>`] entities marked with
-/// `M` using a scene template. Slots with a [`DiffSource`] read that feed; otherwise they read
-/// [`DefaultDiffFeed<T>`].
+/// Marker type used by [`ApplyDiff`] before a scene template or handler is configured.
+#[doc(hidden)]
+pub struct NoDiffHandler;
+
+/// Marker type for [`ApplyDiff`]'s [`SystemParamFunction`] implementation.
+#[doc(hidden)]
+pub struct ApplyDiffMarker;
+
+/// Builder and [`System`] producer returned by [`apply_diff`].
 ///
-/// The `template` closure is **only invoked on insert** (or full reset); content updates modify
-/// [`DiffData<T>`] in place so `Changed<DiffData<T>>` systems can update rows without clobbering
-/// local state. Implement a custom [`DiffHandler`] with [`apply_diff_with`] for custom update,
-/// move, or removal behavior.
-///
-/// Requires `ScenePlugin` and `AssetPlugin` (included in `DefaultPlugins`); use
-/// [`apply_diff_with`] for custom or scene-less spawning.
-pub fn apply_diff<M, T, S, F>(template: F) -> impl System<In = (), Out = ()>
-where
-    M: Component,
-    T: DiffItem,
-    S: Scene,
-    F: FnMut(&T) -> S + Send + Sync + 'static,
-{
-    apply_diff_related::<M, ChildOf, T, S, F>(template)
+/// Configure with [`with_scene`](Self::with_scene) or [`with_handler`](Self::with_handler), and
+/// optionally [`with_related`](Self::with_related) to reconcile a [`Relationship`] other than
+/// [`ChildOf`], then pass directly to `App::add_systems`, `World::register_system`, `.run_if(...)`,
+/// `.chain()`, etc.
+pub struct ApplyDiff<M, T = (), H = NoDiffHandler, R = ChildOf> {
+    handler: H,
+    _marker: PhantomData<fn() -> (M, T, R)>,
 }
 
-/// `apply_diff_related` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<R>`] entities marked
-/// with `M` using a scene template.
+/// Starts an [`ApplyDiff`] builder that watches [`DiffFeed<T>`] and reconciles [`DiffSlot`]
+/// entities marked with `M`.
 ///
-/// The `template` closure is **only invoked on insert** (or full reset); content updates modify
-/// [`DiffData<T>`] in place so `Changed<DiffData<T>>` systems can update rows without clobbering
-/// local state. Implement a custom [`DiffHandler`] with [`apply_diff_related_with`] for custom
-/// update, move, or removal behavior.
+/// Slots with a [`DiffSource`] read that feed; otherwise they read [`DefaultDiffFeed<T>`].
 ///
-/// Requires `ScenePlugin` and `AssetPlugin` (included in `DefaultPlugins`); use
-/// [`apply_diff_related_with`] for custom or scene-less spawning.
-pub fn apply_diff_related<M, R, T, S, F>(template: F) -> impl System<In = (), Out = ()>
-where
-    M: Component,
-    R: Relationship,
-    <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
-    T: DiffItem,
-    S: Scene,
-    F: FnMut(&T) -> S + Send + Sync + 'static,
-{
-    apply_diff_related_with::<M, R, T, _>(SceneDiffHandler::new(template))
+/// Chain [`ApplyDiff::with_scene`] or [`ApplyDiff::with_handler`] (and optionally
+/// [`ApplyDiff::with_related`] for relationships other than [`ChildOf`]):
+///
+/// ```ignore
+/// app.add_systems(PostUpdate, apply_diff::<MySlot>().with_scene(my_row));
+/// app.add_systems(PostUpdate, apply_diff::<MySlot>().with_related::<MemberOf>().with_scene(my_row));
+/// app.add_systems(PostUpdate, apply_diff::<MySlot>().with_handler(MyHandler));
+/// ```
+pub fn apply_diff<M: Component>() -> ApplyDiff<M> {
+    ApplyDiff {
+        handler: NoDiffHandler,
+        _marker: PhantomData,
+    }
 }
 
-/// `apply_diff_with` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<ChildOf>`] entities marked
-/// with `M` using [`DiffHandler`] `H`.
-pub fn apply_diff_with<M, T, H>(handler: H) -> impl System<In = (), Out = ()>
-where
-    M: Component,
-    T: DiffItem,
-    H: DiffHandler<T>,
-{
-    apply_diff_related_with::<M, ChildOf, T, H>(handler)
+impl<M: Component, T, H, R: Relationship> ApplyDiff<M, T, H, R> {
+    /// Targets [`DiffSlot<R2>`] anchors for a custom [`Relationship`] `R2` instead of [`ChildOf`].
+    pub fn with_related<R2: Relationship>(self) -> ApplyDiff<M, T, H, R2> {
+        ApplyDiff {
+            handler: self.handler,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Reconciles slots using a [`Scene`] template via [`SceneDiffHandler`].
+    ///
+    /// The `template` closure is **only invoked on insert** (or full reset); content updates
+    /// modify [`DiffData<T2>`] in place so `Changed<DiffData<T2>>` systems can update rows
+    /// without clobbering local state. Use [`with_handler`](Self::with_handler) for custom
+    /// update, move, or removal behavior, or for scene-less spawning.
+    ///
+    /// Requires `ScenePlugin` and `AssetPlugin` (included in `DefaultPlugins`).
+    pub fn with_scene<T2, S, F>(self, template: F) -> ApplyDiff<M, T2, SceneDiffHandler<F, S>, R>
+    where
+        T2: DiffItem,
+        S: Scene,
+        F: FnMut(&T2) -> S + Send + Sync + 'static,
+    {
+        ApplyDiff {
+            handler: SceneDiffHandler::new(template),
+            _marker: PhantomData,
+        }
+    }
+
+    /// Reconciles slots using a custom [`DiffHandler`].
+    pub fn with_handler<T2, H2>(self, handler: H2) -> ApplyDiff<M, T2, H2, R>
+    where
+        T2: DiffItem,
+    {
+        ApplyDiff {
+            handler,
+            _marker: PhantomData,
+        }
+    }
 }
 
-/// `apply_diff_related_with` watches [`DiffFeed<T>`] and reconciles [`DiffSlot<R>`] entities
-/// marked with `M` using [`DiffHandler`] `H`.
-pub fn apply_diff_related_with<M, R, T, H>(mut handler: H) -> impl System<In = (), Out = ()>
+impl<M, T, H, R> SystemParamFunction<ApplyDiffMarker> for ApplyDiff<M, T, H, R>
 where
     M: Component,
     R: Relationship,
@@ -551,59 +578,65 @@ where
     T: DiffItem,
     H: DiffHandler<T, R>,
 {
-    IntoSystem::into_system(
-        move |world: &mut World,
-              state: &mut SystemState<(
-            Query<Ref<DiffFeed<T>>>,
-            Option<Res<DefaultDiffFeed<T>>>,
+    type In = ();
+    type Out = ();
+    type Param = (
+        &'static mut World,
+        &'static mut SystemState<(
+            Query<'static, 'static, Ref<'static, DiffFeed<T>>>,
+            Option<Res<'static, DefaultDiffFeed<T>>>,
             Query<
+                'static,
+                'static,
                 (
                     Entity,
-                    Ref<DiffSlot<R>>,
-                    Option<Ref<DiffSource>>,
-                    Option<Ref<R>>,
+                    Ref<'static, DiffSlot<R>>,
+                    Option<Ref<'static, DiffSource>>,
+                    Option<Ref<'static, R>>,
                 ),
                 With<M>,
             >,
-        )>| {
-            let Ok((feeds_q, default_feed_res, all_slots_q)) = state.get_mut(world) else {
-                return;
+        )>,
+    );
+
+    fn run(&mut self, _input: (), (world, state): SystemParamItem<Self::Param>) {
+        let Ok((feeds_q, default_feed_res, all_slots_q)) = state.get_mut(world) else {
+            return;
+        };
+
+        let default_feed = default_feed_res.as_deref().map(DefaultDiffFeed::entity);
+        let mut anchors: Vec<(Entity, bool)> = Vec::new();
+        for (entity, slot, source, rel) in &all_slots_q {
+            let rel_changed = rel.as_ref().is_some_and(DetectChanges::is_changed);
+            let needs_work = if rel.is_none() {
+                slot.initialized || !slot.rows.is_empty() || slot.is_changed()
+            } else {
+                let feed_entity = source.as_deref().map(|s| s.0).or(default_feed);
+                let feed_needs_sync = feed_entity.is_some_and(|f| {
+                    feeds_q.get(f).is_ok_and(|feed| {
+                        feed.is_changed()
+                            || !slot.initialized
+                            || slot.feed_cursor != Some((f, feed.revision))
+                    })
+                });
+                slot.is_changed()
+                    || rel_changed
+                    || source.as_ref().is_some_and(DetectChanges::is_changed)
+                    || feed_needs_sync
             };
-
-            let default_feed = default_feed_res.as_deref().map(DefaultDiffFeed::entity);
-            let mut anchors: Vec<(Entity, bool)> = Vec::new();
-            for (entity, slot, source, rel) in &all_slots_q {
-                let rel_changed = rel.as_ref().is_some_and(DetectChanges::is_changed);
-                let needs_work = if rel.is_none() {
-                    slot.initialized || !slot.rows.is_empty() || slot.is_changed()
-                } else {
-                    let feed_entity = source.as_deref().map(|s| s.0).or(default_feed);
-                    let feed_needs_sync = feed_entity.is_some_and(|f| {
-                        feeds_q.get(f).is_ok_and(|feed| {
-                            feed.is_changed()
-                                || !slot.initialized
-                                || slot.feed_cursor != Some((f, feed.revision))
-                        })
-                    });
-                    slot.is_changed()
-                        || rel_changed
-                        || source.as_ref().is_some_and(DetectChanges::is_changed)
-                        || feed_needs_sync
-                };
-                if needs_work {
-                    anchors.push((entity, rel_changed));
-                }
+            if needs_work {
+                anchors.push((entity, rel_changed));
             }
+        }
 
-            if !anchors.is_empty() {
-                // Advance the world change tick past `state`'s `last_run` so any nested slots,
-                // feeds, or relationships spawned/mutated by handlers or observers during
-                // reconciliation are detected on the next frame.
-                world.increment_change_tick();
-                reconcile_anchors::<R, T>(world, &anchors, default_feed, &mut handler);
-            }
-        },
-    )
+        if !anchors.is_empty() {
+            // Advance the world change tick past `state`'s `last_run` so any nested slots,
+            // feeds, or relationships spawned/mutated by handlers or observers during
+            // reconciliation are detected on the next frame.
+            world.increment_change_tick();
+            reconcile_anchors::<R, T>(world, &anchors, default_feed, &mut self.handler);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -682,7 +715,7 @@ mod tests {
             Update,
             (
                 (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<Item>()),
-                apply_diff::<SlotA, Item, _, _>(item_scene),
+                apply_diff::<SlotA>().with_scene(item_scene),
             )
                 .chain(),
         );
@@ -765,7 +798,7 @@ mod tests {
             Update,
             (
                 (|items: Res<ItemsB>| items.0.clone()).pipe(run_diff_feed::<Item>(feed_b)),
-                apply_diff::<SlotB, Item, _, _>(item_scene),
+                apply_diff::<SlotB>().with_scene(item_scene),
             )
                 .chain(),
         );
@@ -951,7 +984,9 @@ mod tests {
             Update,
             (
                 (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<Item>()),
-                apply_diff_related::<CustomSlot, MemberOf, Item, _, _>(item_scene),
+                apply_diff::<CustomSlot>()
+                    .with_related::<MemberOf>()
+                    .with_scene(item_scene),
             )
                 .chain(),
         );
@@ -1107,7 +1142,7 @@ mod tests {
             Update,
             (
                 from_resource(|c: &Cards| c.0.clone()).pipe(run_diff::<Card>()),
-                apply_diff_with::<CardSlot, Card, _>(CardHandler),
+                apply_diff::<CardSlot>().with_handler(CardHandler),
             )
                 .chain(),
         );
@@ -1166,7 +1201,7 @@ mod tests {
             ScenePlugin,
         ))
         .init_resource::<ItemsA>()
-        .add_systems(PostUpdate, apply_diff::<SlotA, Item, _, _>(item_scene));
+        .add_systems(PostUpdate, apply_diff::<SlotA>().with_scene(item_scene));
 
         let container = app.world_mut().spawn_empty().id();
         let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
@@ -1231,7 +1266,7 @@ mod tests {
             ScenePlugin,
         ))
         .init_resource::<ItemsA>()
-        .add_systems(PostUpdate, apply_diff::<SlotA, Item, _, _>(item_scene));
+        .add_systems(PostUpdate, apply_diff::<SlotA>().with_scene(item_scene));
 
         let container = app.world_mut().spawn_empty().id();
         let slot = app.world_mut().spawn(SlotA).id();
@@ -1276,8 +1311,8 @@ mod tests {
         .add_systems(
             PostUpdate,
             (
-                apply_diff::<SlotA, Item, _, _>(item_scene),
-                apply_diff::<SlotB, Item, _, _>(alt_scene),
+                apply_diff::<SlotA>().with_scene(item_scene),
+                apply_diff::<SlotB>().with_scene(alt_scene),
             ),
         );
 
@@ -1313,7 +1348,7 @@ mod tests {
         ))
         .init_resource::<ItemsA>()
         .init_resource::<ItemsB>()
-        .add_systems(PostUpdate, apply_diff::<DiffSlot, Item, _, _>(item_scene));
+        .add_systems(PostUpdate, apply_diff::<DiffSlot>().with_scene(item_scene));
 
         // Dynamically spawn two feeds mid-execution with zero marker types
         let feed_a = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
@@ -1373,7 +1408,7 @@ mod tests {
             Update,
             (
                 from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
-                apply_diff::<SlotA, Item, _, _>(item_scene),
+                apply_diff::<SlotA>().with_scene(item_scene),
             )
                 .chain(),
         );
@@ -1481,7 +1516,7 @@ mod tests {
             Update,
             (
                 from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
-                apply_diff_with::<SlotA, Item, _>(DespawningInsertHandler {
+                apply_diff::<SlotA>().with_handler(DespawningInsertHandler {
                     inner: SceneDiffHandler::new(item_scene),
                     slot,
                     armed: true,
@@ -1602,7 +1637,8 @@ mod tests {
                 from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
                 from_resource(|items: &ItemsB| items.0.clone())
                     .pipe(run_diff_feed::<Item>(custom_feed)),
-                apply_diff::<SlotA, Item, _, _>(item_scene)
+                apply_diff::<SlotA>()
+                    .with_scene(item_scene)
                     .run_if(|enabled: Res<ApplyEnabled>| enabled.0),
             )
                 .chain(),
@@ -1679,8 +1715,8 @@ mod tests {
                     .pipe(run_diff_feed::<Item>(feed_alpha)),
                 from_resource(|items: &ItemsB| items.0.clone())
                     .pipe(run_diff_feed::<Item>(feed_beta)),
-                apply_diff::<SlotA, Item, _, _>(item_scene),
-                apply_diff::<SlotB, Item, _, _>(item_scene),
+                apply_diff::<SlotA>().with_scene(item_scene),
+                apply_diff::<SlotB>().with_scene(item_scene),
             )
                 .chain(),
         )
@@ -1743,7 +1779,7 @@ mod tests {
             (
                 (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<Item>()),
                 (|items: Res<ItemsB>| items.0.clone()).pipe(run_diff::<Item>()),
-                apply_diff::<SlotA, Item, _, _>(item_scene),
+                apply_diff::<SlotA>().with_scene(item_scene),
             )
                 .chain(),
         );
@@ -1827,7 +1863,7 @@ mod tests {
             Update,
             (
                 from_resource(|items: &ItemsA| items.0.clone()).pipe(run_diff::<Item>()),
-                apply_diff_with::<SlotA, Item, _>(SpawningNestedHandler {
+                apply_diff::<SlotA>().with_handler(SpawningNestedHandler {
                     inner: SceneDiffHandler::new(item_scene),
                     nested_container,
                     spawned: false,
