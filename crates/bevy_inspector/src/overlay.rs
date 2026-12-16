@@ -22,7 +22,7 @@ use bevy_ecs::{
     component::Component,
     entity::Entity,
     event::EntityEvent,
-    hierarchy::Children,
+    hierarchy::{ChildOf, Children},
     name::Name,
     observer::On,
     query::{Changed, Has, With},
@@ -41,7 +41,7 @@ use bevy_feathers::{
     tokens, FeathersPlugins,
 };
 use bevy_input::{keyboard::KeyCode, ButtonInput, InputSystems};
-use bevy_input_focus::tab_navigation::TabGroup;
+use bevy_input_focus::{tab_navigation::TabGroup, InputFocus};
 use bevy_log::warn;
 use bevy_picking::{cursor::EntityCursor, Pickable};
 use bevy_scene::prelude::*;
@@ -392,7 +392,9 @@ struct ModeToggle(InspectorMode);
 fn toggle_inspector_overlay(
     key: Res<InspectorOverlayKey>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
-    mut overlays: Query<&mut Visibility, With<InspectorOverlay>>,
+    mut overlays: Query<(Entity, &mut Visibility), With<InspectorOverlay>>,
+    parents: Query<&ChildOf>,
+    focus: Option<ResMut<InputFocus>>,
     mut theme: ResMut<UiTheme>,
     ui_camera: DefaultUiCamera,
     mut commands: Commands,
@@ -400,11 +402,19 @@ fn toggle_inspector_overlay(
     if !keys.is_some_and(|keys| keys.just_pressed(key.0)) {
         return;
     }
-    if let Ok(mut visibility) = overlays.single_mut() {
+    if let Ok((overlay, mut visibility)) = overlays.single_mut() {
         *visibility = match *visibility {
             Visibility::Hidden => Visibility::Inherited,
             _ => Visibility::Hidden,
         };
+        if *visibility == Visibility::Hidden
+            && let Some(mut focus) = focus
+            && focus.get().is_some_and(|focused| {
+                focused == overlay || parents.iter_ancestors(focused).any(|e| e == overlay)
+            })
+        {
+            focus.clear();
+        }
         return;
     }
     if theme.0.token_assignments.is_empty() {
@@ -849,6 +859,10 @@ mod tests {
         theme::UiTheme,
         FeathersSystems,
     };
+    use bevy_input::{
+        keyboard::{Key, KeyboardInput},
+        ButtonState,
+    };
     use bevy_ui::UiSystems;
     use bevy_ui_widgets::{
         DockChange, DockEdit, DockNodeId, DockPlugin, SelectedTreeItem, TabPlugin, ValueChange,
@@ -874,12 +888,19 @@ mod tests {
             FeathersDockPlugin,
             InspectorPlugin,
         ));
-        app.init_resource::<ButtonInput<KeyCode>>();
+        app.add_plugins(bevy_input::InputPlugin);
         app.insert_resource(InspectorOverlayKey(KeyCode::F12));
+        app.insert_resource(TimeControlKeys {
+            pause: Some(KeyCode::F9),
+            step: None,
+        });
         app.add_systems(
-            Update,
-            (toggle_inspector_overlay, sync_mode_toggles).chain(),
+            PreUpdate,
+            (toggle_inspector_overlay, time_control_keys)
+                .chain()
+                .after(InputSystems),
         );
+        app.add_systems(Update, sync_mode_toggles);
         app.add_systems(
             PostUpdate,
             add_registered_panels
@@ -896,12 +917,24 @@ mod tests {
     }
 
     fn press(app: &mut App) {
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.press(KeyCode::F12);
+        press_key(app, KeyCode::F12, Key::F12);
+    }
+
+    fn press_key(app: &mut App, key_code: KeyCode, logical_key: Key) {
+        let input = |state| KeyboardInput {
+            key_code,
+            logical_key: logical_key.clone(),
+            state,
+            text: match &logical_key {
+                Key::Character(text) => Some(text.clone()),
+                _ => None,
+            },
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        app.world_mut().write_message(input(ButtonState::Pressed));
         app.update();
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.release(KeyCode::F12);
-        keys.clear();
+        app.world_mut().write_message(input(ButtonState::Released));
     }
 
     fn overlays(app: &mut App) -> Vec<Entity> {
@@ -2332,5 +2365,88 @@ mod tests {
         let row = single::<With<InspectorObserverRow>>(&mut app);
         let shown = app.world().get::<InspectorObserverRow>(row).unwrap();
         assert_eq!(shown.observer, observer);
+    }
+
+    #[test]
+    fn overlay_and_time_control_keys_work_in_edit_mode() {
+        use bevy_time::{Time, Virtual};
+
+        let mut app = test_app();
+        press(&mut app);
+        assert_eq!(
+            *app.world().resource::<InspectorMode>(),
+            InspectorMode::Edit
+        );
+        assert!(shows(&mut app, ENTITIES));
+
+        press_key(&mut app, KeyCode::F9, Key::F9);
+        assert!(app.world().resource::<Time<Virtual>>().is_paused());
+        press_key(&mut app, KeyCode::F9, Key::F9);
+        assert!(!app.world().resource::<Time<Virtual>>().is_paused());
+
+        press(&mut app);
+        assert!(!shows(&mut app, ENTITIES));
+    }
+
+    #[test]
+    fn the_app_does_not_see_the_toggle_key_in_edit_mode() {
+        #[derive(Resource, Default)]
+        struct ToggleSeen(bool);
+
+        let mut app = test_app();
+        app.init_resource::<ToggleSeen>().add_systems(
+            Update,
+            |keys: Res<ButtonInput<KeyCode>>, mut seen: ResMut<ToggleSeen>| {
+                seen.0 |= keys.just_pressed(KeyCode::F12);
+            },
+        );
+        press(&mut app);
+        assert!(shows(&mut app, ENTITIES));
+        press(&mut app);
+        assert!(!shows(&mut app, ENTITIES));
+        app.update();
+        press(&mut app);
+        assert!(shows(&mut app, ENTITIES));
+        app.update();
+        assert!(!app.world().resource::<ToggleSeen>().0);
+    }
+
+    #[test]
+    fn hiding_the_overlay_keeps_later_typing_out_of_the_filter() {
+        use crate::entity_tree::EntityTreeFilterInput;
+        use bevy_input_focus::{FocusCause, InputDispatchPlugin};
+        use bevy_text::EditableText;
+
+        let mut app = test_app();
+        app.add_plugins((InputDispatchPlugin, bevy_ui_widgets::TextInputPlugin))
+            .add_message::<bevy_window::Ime>()
+            .add_message::<bevy_picking::events::PointerRelease>()
+            .init_resource::<bevy_picking::events::PointerState>()
+            .init_resource::<bevy_ui::UiScale>()
+            .init_resource::<bevy_input_focus::InputFocusVisible>();
+        app.world_mut()
+            .spawn((bevy_window::Window::default(), bevy_window::PrimaryWindow));
+        press(&mut app);
+        let filter = single::<With<EntityTreeFilterInput>>(&mut app);
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(filter, FocusCause::Navigated);
+        let queued = |app: &App| {
+            app.world()
+                .get::<EditableText>(filter)
+                .unwrap()
+                .pending_edits
+                .len()
+        };
+        let before = queued(&app);
+        press_key(&mut app, KeyCode::KeyA, Key::Character("a".into()));
+        assert_eq!(queued(&app), before + 1);
+
+        press(&mut app);
+        assert!(!shows(&mut app, ENTITIES));
+        assert_eq!(app.world().resource::<InputFocus>().get(), None);
+        press_key(&mut app, KeyCode::KeyB, Key::Character("b".into()));
+        app.update();
+        assert_eq!(queued(&app), before + 1);
     }
 }
