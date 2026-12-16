@@ -2344,7 +2344,7 @@ mod tests {
         use bevy_diagnostic::{Diagnostic, FrameTimeDiagnosticsPlugin, RegisterDiagnostic};
 
         let mut app = test_app();
-        app.add_plugins(InspectorDiagnosticsPlugin);
+        app.add_plugins(InspectorDiagnosticsPlugin::default());
         app.register_diagnostic(Diagnostic::new(FrameTimeDiagnosticsPlugin::FPS));
         press(&mut app);
         let (tabs, active) = group_tabs(&mut app, DETAILS);

@@ -10,8 +10,8 @@
 //! largest value, or from the smallest to the largest value when there are negative values. A
 //! disabled diagnostic reads dim and draws no graph.
 //!
-//! The panel adds no diagnostics. Plugins such as [`FrameTimeDiagnosticsPlugin`] add them, and a
-//! note names that plugin while FPS is not registered.
+//! The plugin also adds [`FrameTimeDiagnosticsPlugin`] and [`EntityCountDiagnosticsPlugin`] unless
+//! the app adds them itself or [`InspectorDiagnosticsPlugin::add_default_diagnostics`] is `false`.
 //!
 //! The list reads the local world only, and is refreshed only while it is shown.
 
@@ -23,7 +23,10 @@ use alloc::{
 
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_camera::visibility::VisibilitySystems;
-use bevy_diagnostic::{Diagnostic, DiagnosticPath, DiagnosticsStore, FrameTimeDiagnosticsPlugin};
+use bevy_diagnostic::{
+    Diagnostic, DiagnosticPath, DiagnosticsStore, EntityCountDiagnosticsPlugin,
+    FrameTimeDiagnosticsPlugin,
+};
 use bevy_ecs::{
     component::Component,
     entity::Entity,
@@ -53,20 +56,18 @@ use bevy_ui_widgets::DockSystems;
 
 use crate::{
     entity_tree::{row_label, rows_container},
-    observer_list::{find_with, show_text, status_text},
+    list_helpers::{find_with, show_text, status_text},
     overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels},
     panel_visible, sync_when_shown, InspectorPlugin, InspectorSelection, InspectorSource,
     InspectorSources, PanelSync,
 };
 
-/// The default maximum number of rows a diagnostic list shows. The count line says how many more
-/// there are.
+/// The default maximum number of rows the diagnostic list shows.
 pub const MAX_DIAGNOSTIC_ROWS: usize = 40;
 
 const GRAPH_BARS: usize = 24;
 const GRAPH_HEIGHT: f32 = 14.0;
 const LOCAL_ONLY_NOTE: &str = "Diagnostics are listed for the local world only";
-const FPS_HINT: &str = "FrameTimeDiagnosticsPlugin adds FPS and frame time";
 
 /// The tree view that holds the diagnostic list rows.
 #[derive(Component, Debug, Clone, Copy, Reflect)]
@@ -125,8 +126,25 @@ struct RowContent {
 
 /// Registers the diagnostic list panel and its synchronization systems. It adds
 /// [`InspectorPlugin`] if needed.
-#[derive(Default)]
-pub struct InspectorDiagnosticsPlugin;
+///
+/// By default it also adds [`FrameTimeDiagnosticsPlugin`] and [`EntityCountDiagnosticsPlugin`]
+/// when [`App::finish`] runs, so the panel has frame time, FPS, frame count and entity count to
+/// show. A plugin the app adds itself, before or after this one, is left as it is. To add
+/// neither, set [`add_default_diagnostics`](Self::add_default_diagnostics) to `false`, for example
+/// with `DefaultPlugins.set(InspectorDiagnosticsPlugin { add_default_diagnostics: false })`.
+pub struct InspectorDiagnosticsPlugin {
+    /// Whether [`FrameTimeDiagnosticsPlugin`] and [`EntityCountDiagnosticsPlugin`] are added when
+    /// the app has not added them.
+    pub add_default_diagnostics: bool,
+}
+
+impl Default for InspectorDiagnosticsPlugin {
+    fn default() -> Self {
+        Self {
+            add_default_diagnostics: true,
+        }
+    }
+}
 
 impl Plugin for InspectorDiagnosticsPlugin {
     fn build(&self, app: &mut App) {
@@ -148,12 +166,23 @@ impl Plugin for InspectorDiagnosticsPlugin {
                     sync_diagnostic_list.run_if(panel_visible::<InspectorDiagnosticList>),
                 )
                     .chain()
-                    .ambiguous_with_all()
                     .after(DockSystems::Panels)
                     .before(UiSystems::Prepare)
                     .before(UiSystems::Stack)
                     .before(VisibilitySystems::VisibilityPropagate),
             );
+    }
+
+    fn finish(&self, app: &mut App) {
+        if !self.add_default_diagnostics {
+            return;
+        }
+        if !app.is_plugin_added::<FrameTimeDiagnosticsPlugin>() {
+            app.add_plugins(FrameTimeDiagnosticsPlugin::default());
+        }
+        if !app.is_plugin_added::<EntityCountDiagnosticsPlugin>() {
+            app.add_plugins(EntityCountDiagnosticsPlugin::default());
+        }
     }
 }
 
@@ -212,8 +241,6 @@ fn sync_diagnostic_list(world: &mut World) {
             .as_ref()
             .is_some_and(|selection| selection.source != InspectorSource::Local);
     let store = world.get_resource::<DiagnosticsStore>();
-    let fps = FrameTimeDiagnosticsPlugin::FPS;
-    let fps = store.is_some_and(|store| store.get(&fps).is_some());
     let (rows, count) = match local {
         true => {
             let (rows, count) = plan_rows(store, max_rows);
@@ -224,15 +251,7 @@ fn sync_diagnostic_list(world: &mut World) {
 
     write_rows(world, list, &rows);
     show_text::<DiagnosticListCount>(world, list, count.as_deref());
-    show_text::<DiagnosticListNote>(world, list, note(remote, fps));
-}
-
-fn note(remote: bool, fps: bool) -> Option<&'static str> {
-    match (remote, fps) {
-        (true, _) => Some(LOCAL_ONLY_NOTE),
-        (false, false) => Some(FPS_HINT),
-        (false, true) => None,
-    }
+    show_text::<DiagnosticListNote>(world, list, remote.then_some(LOCAL_ONLY_NOTE));
 }
 
 fn plan_rows(store: Option<&DiagnosticsStore>, max_rows: usize) -> (Vec<RowContent>, String) {
@@ -266,7 +285,7 @@ fn row_content(diagnostic: &Diagnostic) -> RowContent {
     let suffix = &diagnostic.suffix;
     RowContent {
         path: diagnostic.path().clone(),
-        dim: value.is_none(),
+        dim: !enabled,
         value: format_value(value, suffix),
         smoothed: format!("smoothed {}", format_value(smoothed, suffix)),
         heights: graph_heights(&means),
@@ -561,7 +580,10 @@ mod tests {
 
     fn test_app() -> (App, Entity) {
         let mut app = crate::inspector_test_app();
-        app.add_plugins((bevy_time::TimePlugin, InspectorDiagnosticsPlugin));
+        let plugin = InspectorDiagnosticsPlugin {
+            add_default_diagnostics: false,
+        };
+        app.add_plugins((bevy_time::TimePlugin, plugin));
         app.world_mut().remove_resource::<DiagnosticsStore>();
         let body = app.world_mut().spawn(InspectorUi).id();
         let count = (DiagnosticListCount, Text::default(), Node::default());
@@ -762,21 +784,66 @@ mod tests {
     }
 
     #[test]
-    fn without_fps_the_note_names_the_plugin_that_adds_it() {
+    fn without_diagnostics_the_count_line_reads_zero() {
         let (mut app, list) = test_app();
         sync(&mut app);
         assert!(paths(&app, list).is_empty());
         assert_eq!(count(&app, list).as_deref(), Some("0 diagnostics"));
-        assert_eq!(note(&app, list).as_deref(), Some(FPS_HINT));
-
-        register(&mut app, FRAME_TIME, "ms", &[16.0]);
-        sync(&mut app);
-        assert_eq!(count(&app, list).as_deref(), Some("1 diagnostic"));
-        assert_eq!(note(&app, list).as_deref(), Some(FPS_HINT));
-
-        register(&mut app, FPS, "", &[60.0]);
-        sync(&mut app);
         assert_eq!(note(&app, list), None);
+    }
+
+    fn finished_app(plugins: impl FnOnce(&mut App)) -> App {
+        let mut app = crate::inspector_test_app();
+        app.add_plugins((bevy_time::TimePlugin, bevy_diagnostic::FrameCountPlugin));
+        plugins(&mut app);
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    #[test]
+    fn frame_time_and_entity_count_are_added_by_default() {
+        let mut app = finished_app(|app| {
+            app.add_plugins(InspectorDiagnosticsPlugin::default());
+        });
+        assert!(app.is_plugin_added::<FrameTimeDiagnosticsPlugin>());
+        assert!(app.is_plugin_added::<EntityCountDiagnosticsPlugin>());
+        app.update();
+        let store = app.world().resource::<DiagnosticsStore>();
+        for path in [
+            FrameTimeDiagnosticsPlugin::FRAME_COUNT,
+            EntityCountDiagnosticsPlugin::ENTITY_COUNT,
+        ] {
+            assert!(store.get_measurement(&path).is_some());
+        }
+    }
+
+    #[test]
+    fn no_diagnostics_are_added_when_turned_off() {
+        let app = finished_app(|app| {
+            app.add_plugins(InspectorDiagnosticsPlugin {
+                add_default_diagnostics: false,
+            });
+        });
+        assert!(!app.is_plugin_added::<FrameTimeDiagnosticsPlugin>());
+        assert!(!app.is_plugin_added::<EntityCountDiagnosticsPlugin>());
+    }
+
+    #[test]
+    fn diagnostics_plugins_the_app_adds_before_or_after_are_kept() {
+        let own = || FrameTimeDiagnosticsPlugin::new(7);
+        let before = finished_app(|app| {
+            app.add_plugins((own(), InspectorDiagnosticsPlugin::default()));
+        });
+        let after = finished_app(|app| {
+            app.add_plugins((InspectorDiagnosticsPlugin::default(), own()));
+        });
+        for app in [before, after] {
+            let added = app.get_added_plugins::<FrameTimeDiagnosticsPlugin>();
+            assert_eq!(added.len(), 1);
+            assert_eq!(added[0].max_history_length, 7);
+            assert!(app.is_plugin_added::<EntityCountDiagnosticsPlugin>());
+        }
     }
 
     #[test]
