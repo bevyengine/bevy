@@ -21,18 +21,19 @@ use bevy_ui_widgets::{popover::PopoverArrow, HideTooltip, ShowTooltip, Tooltip, 
 use crate::{controls::FeathersTooltip, display::caption};
 
 /// Rich content shown in place of the [`Tooltip`] text, which stays as the plain text version.
-///
-/// The function is called with the entity that has the tooltip each time the tooltip is shown, and
-/// again when this component or the [`Tooltip`] changes while it is shown.
 #[derive(Component, Clone)]
-pub struct FeathersTooltipContent(
-    pub Arc<dyn Fn(Entity, &World) -> Box<dyn SceneList> + Send + Sync>,
-);
+pub struct FeathersTooltipContent {
+    /// Called with the entity that has the tooltip each time the tooltip is shown, and again when
+    /// this component or the [`Tooltip`] changes while it is shown.
+    pub builder: Arc<dyn Fn(Entity, &World) -> Box<dyn SceneList> + Send + Sync>,
+}
 
 impl FeathersTooltipContent {
     /// Content built by calling `scene` with the tooltip's entity and the world.
     pub fn new<S: SceneList>(scene: impl Fn(Entity, &World) -> S + Send + Sync + 'static) -> Self {
-        Self(Arc::new(move |owner, world| Box::new(scene(owner, world))))
+        Self {
+            builder: Arc::new(move |owner, world| Box::new(scene(owner, world))),
+        }
     }
 }
 
@@ -45,7 +46,7 @@ struct FeathersTooltipOwner {
 fn caption_of(world: &World, owner: Entity) -> Option<Box<dyn SceneList>> {
     let tooltip = world.get::<Tooltip>(owner)?;
     if let Some(content) = world.get::<FeathersTooltipContent>(owner) {
-        return Some((content.0)(owner, world));
+        return Some((content.builder)(owner, world));
     }
     let text = match &tooltip.text {
         Some(text) => text.clone(),
@@ -118,11 +119,11 @@ fn rebuild_content(world: &mut World, popup: Entity, owner: Entity, built: Tick)
                 .collect()
         })
         .unwrap_or_default();
-    for child in old {
-        world.despawn(child);
-    }
     match world.spawn_scene_list(caption) {
         Ok(spawned) => {
+            for child in old {
+                world.despawn(child);
+            }
             if let Ok(mut popup) = world.get_entity_mut(popup) {
                 if let Some(mut owner) = popup.get_mut::<FeathersTooltipOwner>() {
                     owner.built = built;

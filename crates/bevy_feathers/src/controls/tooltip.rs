@@ -1,3 +1,5 @@
+use accesskit::Role;
+use bevy_a11y::AccessibilityNode;
 use bevy_app::Propagate;
 use bevy_ecs::{hierarchy::Children, reflect::ReflectComponent};
 use bevy_math::Rot2;
@@ -77,6 +79,7 @@ impl FeathersTooltip {
                 border_radius: {RoundedCorners::All.to_border_radius(CORNER_RADIUS)},
             }
             FeathersTooltip
+            AccessibilityNode(accesskit::Node::new(Role::Tooltip))
             TooltipPopup {
                 side: {props.side},
                 gap: {gap},
@@ -191,6 +194,10 @@ mod tests {
         let root = world.entity(tooltip);
         assert_eq!(root.get::<TooltipPopup>().unwrap().side, PopoverSide::Right);
         assert_eq!(root.get::<PopoverAnchor>(), Some(&PopoverAnchor::Parent));
+        assert_eq!(
+            root.get::<AccessibilityNode>().unwrap().role(),
+            Role::Tooltip
+        );
         assert_eq!(root.get::<Node>().unwrap().max_width, px(MAX_WIDTH));
         assert_eq!(
             background(&app, tooltip),
