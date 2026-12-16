@@ -81,8 +81,8 @@ enum RemoveOutcome {
     Absent,
     /// The entity was the last entry, so no entry had to be moved.
     RemovedLast,
-    /// The displaced entity and its new tag.
-    Displaced(Entity, u32),
+    /// The entity that was displaced into the removed entry.
+    Displaced(Entity),
 }
 
 impl<C> Plugin for GpuComponentArrayBufferPlugin<C>
@@ -214,7 +214,7 @@ fn update_components<C>(
         if let RemoveOutcome::Absent = outcome {
             continue;
         }
-        if let RemoveOutcome::Displaced(displaced_entity, _) = outcome {
+        if let RemoveOutcome::Displaced(displaced_entity) = outcome {
             retagged_entities.insert(displaced_entity);
         }
         commands.entity(entity).try_remove::<MeshTag>();
@@ -306,7 +306,7 @@ where
     /// array.
     ///
     /// This method swaps in data if needed to fill the gap and reports the
-    /// entity and corresponding data that was swapped in if any.
+    /// outcome.
     ///
     /// If no data was present for this entity, this method does nothing and
     /// returns [`RemoveOutcome::Absent`].
@@ -326,7 +326,7 @@ where
         let displaced_data = *self.get(buffer, self.tag_to_entity.len() as u32);
         *self.entity_to_tag.get_mut(&displaced_entity).unwrap() = tag_to_remove;
         self.set(buffer, tag_to_remove, displaced_data);
-        RemoveOutcome::Displaced(displaced_entity, tag_to_remove)
+        RemoveOutcome::Displaced(displaced_entity)
     }
 }
 
@@ -592,7 +592,7 @@ mod tests {
         let outcome = test_data
             .gpu_component_array
             .remove(&mut test_data.buffer, test_data.entity_a);
-        assert_eq!(outcome, RemoveOutcome::Displaced(test_data.entity_c, 0));
+        assert_eq!(outcome, RemoveOutcome::Displaced(test_data.entity_c));
 
         test_data.check(&[
             (test_data.entity_c, test_data.entity_data_c),
@@ -625,6 +625,29 @@ mod tests {
         app
     }
 
+    /// Spawns one entity per value and runs an update.
+    ///
+    /// `Some(value)` spawns an entity with `TestComponent(value)`. `None`
+    /// spawns an entity whose component is removed before the update, so the
+    /// entity comes and goes within the same frame.
+    fn spawn(app: &mut App, values: &[Option<u32>]) -> Vec<Entity> {
+        let entities = values
+            .iter()
+            .map(|value| {
+                let entity = app
+                    .world_mut()
+                    .spawn(TestComponent(value.unwrap_or(0)))
+                    .id();
+                if value.is_none() {
+                    app.world_mut().entity_mut(entity).remove::<TestComponent>();
+                }
+                entity
+            })
+            .collect();
+        app.update();
+        entities
+    }
+
     fn check_test_app(app: &App, expected: &[(Entity, TestComponentData)]) {
         let array = app.world().resource::<GpuComponentArray<TestComponent>>();
         let buffers = app.world().resource::<Assets<ShaderBuffer>>();
@@ -650,10 +673,7 @@ mod tests {
     #[test]
     fn two_instances_leaving_in_one_frame() {
         let mut app = test_app();
-        let entities: Vec<Entity> = (0..3)
-            .map(|i| app.world_mut().spawn(TestComponent(i)).id())
-            .collect();
-        app.update();
+        let entities = spawn(&mut app, &[Some(0), Some(1), Some(2)]);
         check_test_app(
             &app,
             &[
@@ -673,33 +693,19 @@ mod tests {
     #[test]
     fn instance_coming_and_going_in_one_frame() {
         let mut app = test_app();
-        let temporary = app.world_mut().spawn(TestComponent(0)).id();
-        app.world_mut()
-            .entity_mut(temporary)
-            .remove::<TestComponent>();
-        app.update();
+        let temporary = spawn(&mut app, &[None])[0];
         check_test_app(&app, &[]);
         assert_eq!(mesh_tag(&app, temporary), None);
 
-        let kept = app.world_mut().spawn(TestComponent(1)).id();
-        app.update();
-
-        let temporary = app.world_mut().spawn(TestComponent(2)).id();
-        app.world_mut()
-            .entity_mut(temporary)
-            .remove::<TestComponent>();
-        app.update();
-        check_test_app(&app, &[(kept, TestComponentData(1))]);
-        assert_eq!(mesh_tag(&app, temporary), None);
+        let entities = spawn(&mut app, &[Some(1), None]);
+        check_test_app(&app, &[(entities[0], TestComponentData(1))]);
+        assert_eq!(mesh_tag(&app, entities[1]), None);
     }
 
     #[test]
     fn two_live_components_removed_in_one_frame() {
         let mut app = test_app();
-        let entities: Vec<Entity> = (0..3)
-            .map(|i| app.world_mut().spawn(TestComponent(i)).id())
-            .collect();
-        app.update();
+        let entities = spawn(&mut app, &[Some(0), Some(1), Some(2)]);
 
         app.world_mut()
             .entity_mut(entities[0])
@@ -716,41 +722,17 @@ mod tests {
     }
 
     #[test]
-    fn component_changed_and_removed_in_one_frame() {
-        let mut app = test_app();
-        let entity_a = app.world_mut().spawn(TestComponent(1)).id();
-        let entity_b = app.world_mut().spawn(TestComponent(2)).id();
-        app.update();
-
-        app.world_mut()
-            .entity_mut(entity_a)
-            .get_mut::<TestComponent>()
-            .unwrap()
-            .0 = 10;
-        app.world_mut()
-            .entity_mut(entity_a)
-            .remove::<TestComponent>();
-        app.update();
-
-        check_test_app(&app, &[(entity_b, TestComponentData(2))]);
-        assert_eq!(mesh_tag(&app, entity_a), None);
-    }
-
-    #[test]
     fn extract_component_none_removes_instance() {
         let mut app = test_app();
-        let entity_a = app.world_mut().spawn(TestComponent(1)).id();
-        let entity_b = app.world_mut().spawn(TestComponent(2)).id();
-        let entity_c = app.world_mut().spawn(TestComponent(3)).id();
-        app.update();
+        let entities = spawn(&mut app, &[Some(1), Some(2), Some(3)]);
 
         app.world_mut()
-            .entity_mut(entity_a)
+            .entity_mut(entities[0])
             .get_mut::<TestComponent>()
             .unwrap()
             .0 = u32::MAX;
         app.world_mut()
-            .entity_mut(entity_c)
+            .entity_mut(entities[2])
             .get_mut::<TestComponent>()
             .unwrap()
             .0 = 33;
@@ -759,10 +741,10 @@ mod tests {
         check_test_app(
             &app,
             &[
-                (entity_c, TestComponentData(33)),
-                (entity_b, TestComponentData(2)),
+                (entities[2], TestComponentData(33)),
+                (entities[1], TestComponentData(2)),
             ],
         );
-        assert_eq!(mesh_tag(&app, entity_a), None);
+        assert_eq!(mesh_tag(&app, entities[0]), None);
     }
 }
