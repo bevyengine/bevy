@@ -1,5 +1,7 @@
 //! The reflection walk that flattens a component value into field entries.
 
+use core::any::TypeId;
+
 use alloc::{
     borrow::Cow,
     format,
@@ -94,7 +96,14 @@ pub(super) fn walk_entries(
             variant,
             &annotations,
         );
-        walk.children(value, &path, 0, editable, &annotations);
+        walk.children(
+            value,
+            &path,
+            0,
+            editable,
+            &annotations,
+            &FieldAnnotations::default(),
+        );
     } else if let Some(summary) = summary(value) {
         if !summary.is_empty() {
             walk.push(
@@ -105,7 +114,14 @@ pub(super) fn walk_entries(
                 &annotations,
             );
         }
-        walk.children(value, &path, 0, editable, &annotations);
+        walk.children(
+            value,
+            &path,
+            0,
+            editable,
+            &annotations,
+            &FieldAnnotations::default(),
+        );
     } else {
         walk.push(
             path,
@@ -201,15 +217,16 @@ impl Walk<'_> {
         });
     }
 
-    /// Adds the rows of `value`, rendering them read-only unless `editable`.
+    /// Adds the rows of `value`, whose own annotations are `annotations`, filled with those of its
+    /// type and then with `inherited`, which also holds whether the value is read-only.
     fn field(
         &mut self,
         value: &dyn PartialReflect,
         path: String,
         label: String,
         depth: usize,
-        editable: bool,
         annotations: FieldAnnotations,
+        inherited: FieldAnnotations,
     ) {
         let on_target = self.target.is_none_or(|target| {
             target
@@ -219,11 +236,14 @@ impl Walk<'_> {
         if !on_target {
             return;
         }
+        let flowing = annotations
+            .value_constraints()
+            .or(inherited.value_constraints());
         let annotations = annotations.or(FieldAnnotations::of_field_type(
             value.get_represented_type_info(),
         ));
-        let (value, path, mut annotations) = flatten_newtypes(value, path, annotations);
-        annotations.read_only |= !editable;
+        let (value, path, annotations) = flatten_newtypes(value, path, annotations);
+        let annotations = annotations.or(inherited);
         let editable = !annotations.read_only;
         let label = annotations
             .display_name
@@ -248,7 +268,7 @@ impl Walk<'_> {
 
         if let Some(variant) = variant_value(value, self.registry) {
             self.push_variant(path.clone(), label, depth, value, variant, &annotations);
-            self.children(value, &path, depth + 1, editable, &annotations);
+            self.children(value, &path, depth + 1, editable, &annotations, &flowing);
             return;
         }
 
@@ -260,10 +280,13 @@ impl Walk<'_> {
 
         let summary = FieldValue::Label(summary);
         self.push(path.clone(), label, depth, summary, &annotations);
-        self.children(value, &path, depth + 1, editable, &annotations);
+        self.children(value, &path, depth + 1, editable, &annotations, &flowing);
     }
 
     /// Adds the rows of the fields or items of `value`, whose own annotations are `annotations`.
+    ///
+    /// `flowing` holds the constraints of the fields `value` is nested in, which reach its fields
+    /// when all of them hold the same type of number.
     fn children(
         &mut self,
         value: &dyn PartialReflect,
@@ -271,8 +294,23 @@ impl Walk<'_> {
         depth: usize,
         editable: bool,
         annotations: &FieldAnnotations,
+        flowing: &FieldAnnotations,
     ) {
         let constraints = annotations.value_constraints();
+        let read_only = FieldAnnotations {
+            read_only: !editable,
+            ..FieldAnnotations::default()
+        };
+        let inherits = *flowing != FieldAnnotations::default()
+            && uniform_number(value.get_represented_type_info(), 0).is_some();
+        let inherited = if inherits {
+            FieldAnnotations {
+                read_only: !editable,
+                ..flowing.clone()
+            }
+        } else {
+            read_only.clone()
+        };
         match value.reflect_ref() {
             ReflectRef::Struct(value) => {
                 let info = value.get_represented_struct_info();
@@ -293,8 +331,8 @@ impl Walk<'_> {
                         join(prefix, &name),
                         name,
                         depth,
-                        editable,
                         annotations,
+                        inherited.clone(),
                     );
                 }
             }
@@ -311,8 +349,8 @@ impl Walk<'_> {
                         join(prefix, &name),
                         name,
                         depth,
-                        editable,
                         annotations,
+                        inherited.clone(),
                     );
                 }
             }
@@ -325,8 +363,8 @@ impl Walk<'_> {
                         join(prefix, &name),
                         name,
                         depth,
-                        editable,
                         annotations,
+                        inherited.clone(),
                     );
                 }
             }
@@ -334,29 +372,45 @@ impl Walk<'_> {
                 for (index, item) in value.iter().take(MAX_ITEMS).enumerate() {
                     let path = format!("{prefix}[{index}]");
                     let annotations = constraints.clone();
-                    self.field(item, path, index.to_string(), depth, editable, annotations);
+                    let inherited = read_only.clone();
+                    self.field(item, path, index.to_string(), depth, annotations, inherited);
                 }
             }
             ReflectRef::Array(value) => {
                 for (index, item) in value.iter().take(MAX_ITEMS).enumerate() {
                     let path = format!("{prefix}[{index}]");
                     let annotations = constraints.clone();
-                    self.field(item, path, index.to_string(), depth, editable, annotations);
+                    let inherited = read_only.clone();
+                    self.field(item, path, index.to_string(), depth, annotations, inherited);
                 }
             }
             ReflectRef::Map(value) => {
                 for (index, (key, item)) in value.iter().take(MAX_ITEMS).enumerate() {
                     let path = entry_path(prefix, key, index);
-                    let editable = editable && key_access(key).is_some();
+                    let inherited = FieldAnnotations {
+                        read_only: !editable || key_access(key).is_none(),
+                        ..FieldAnnotations::default()
+                    };
                     let annotations = constraints.clone();
-                    self.field(item, path, display_value(key), depth, editable, annotations);
+                    self.field(
+                        item,
+                        path,
+                        display_value(key),
+                        depth,
+                        annotations,
+                        inherited,
+                    );
                 }
             }
             ReflectRef::Set(value) => {
                 for (index, item) in value.iter().take(MAX_ITEMS).enumerate() {
                     let path = entry_path(prefix, item, index);
                     let annotations = constraints.clone();
-                    self.field(item, path, index.to_string(), depth, false, annotations);
+                    let inherited = FieldAnnotations {
+                        read_only: true,
+                        ..FieldAnnotations::default()
+                    };
+                    self.field(item, path, index.to_string(), depth, annotations, inherited);
                 }
             }
             ReflectRef::Enum(value) => {
@@ -391,8 +445,8 @@ impl Walk<'_> {
                         join(prefix, &name),
                         name,
                         depth,
-                        editable,
                         annotations,
+                        read_only.clone(),
                     );
                 }
             }
@@ -427,6 +481,51 @@ pub(crate) fn read_only(value: FieldValue) -> FieldValue {
             variants.get(selected).cloned().unwrap_or_default()
         }
     })
+}
+
+/// The number type shared by every leaf of a struct, tuple struct or tuple type, reached through
+/// the fields of nested structs, tuple structs and tuples, or `None` if the leaves differ.
+fn uniform_number(info: Option<&'static TypeInfo>, depth: usize) -> Option<TypeId> {
+    let info = info.filter(|_| depth <= MAX_DEPTH)?;
+    match info {
+        TypeInfo::Struct(info) => uniform_fields(info.iter().map(NamedField::type_info), depth),
+        TypeInfo::TupleStruct(info) => {
+            uniform_fields(info.iter().map(UnnamedField::type_info), depth)
+        }
+        TypeInfo::Tuple(info) => uniform_fields(info.iter().map(UnnamedField::type_info), depth),
+        TypeInfo::Opaque(info) if depth > 0 && is_number(info.type_id()) => Some(info.type_id()),
+        _ => None,
+    }
+}
+
+fn uniform_fields(
+    mut fields: impl Iterator<Item = Option<&'static TypeInfo>>,
+    depth: usize,
+) -> Option<TypeId> {
+    let first = uniform_number(fields.next()?, depth + 1)?;
+    fields
+        .all(|field| uniform_number(field, depth + 1) == Some(first))
+        .then_some(first)
+}
+
+fn is_number(id: TypeId) -> bool {
+    [
+        TypeId::of::<f32>(),
+        TypeId::of::<f64>(),
+        TypeId::of::<i8>(),
+        TypeId::of::<i16>(),
+        TypeId::of::<i32>(),
+        TypeId::of::<i64>(),
+        TypeId::of::<i128>(),
+        TypeId::of::<isize>(),
+        TypeId::of::<u8>(),
+        TypeId::of::<u16>(),
+        TypeId::of::<u32>(),
+        TypeId::of::<u64>(),
+        TypeId::of::<u128>(),
+        TypeId::of::<usize>(),
+    ]
+    .contains(&id)
 }
 
 /// Follows single-field tuple structs down to their inner value, returning it, its path, and

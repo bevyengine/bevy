@@ -1,7 +1,7 @@
 ---
 title: Entity inspection tools
 authors: ["@jbuehler23", "@alice-i-cecile", "@Nilirad", "@Zeophlite"]
-pull_requests: [25818, 25822, 25823, 25824, 25826, 25837, 25845, 25866, 25883, 25884, 25885, 25923, 26014, 26063, 26172, 26171, 26163, 26201, 26184, 26200, 26327, 26395, 26113, 26452, 26519, 26543, 26559, 26570, 26613, 26655, 26743, 26698, 26679, 26744]
+pull_requests: [25818, 25822, 25823, 25824, 25826, 25837, 25845, 25866, 25883, 25884, 25885, 25923, 26014, 26063, 26172, 26171, 26163, 26201, 26184, 26200, 26327, 26395, 26113, 26452, 26519, 26543, 26559, 26570, 26613, 26655, 26743, 26698, 26679, 26744, 27035]
 ---
 
 `bevy_dev_tools::inspection` is gaining a backend for inspecting worlds, entities, components, and resources.
@@ -28,7 +28,7 @@ This note will be completed once the rest of the series lands.
 - `registry.schema` now includes `bevy_annotations` (range, step, unit, read-only, tooltip and display name) on types, fields and enum variants
 - Added `SchemaRegistry` to `bevy_remote`, an index over `registry.schema` schemas that resolves field, item and map types, so local and remote inspectors can read type structure the same way
 - Added stepping controls to the `bevy_inspector` remote source
-- The `bevy_inspector` details panel now honors `bevy_annotations` on fields and component types: display names, read-only values, value ranges, steps, precisions and units. Ranges, steps, precisions and units also apply to the items of a collection and to the payload of an `Option`. Number inputs with a step snap to multiples of it when dragged, and number inputs with a precision round dragged values to it
+- The `bevy_inspector` details panel now honors `bevy_annotations` on fields and component types: display names, read-only values, value ranges, steps, precisions and units. Ranges, steps, precisions and units also apply to the items of a collection, to the payload of an `Option`, and to the components of a vector field such as a `Vec3`. Number inputs with a step snap to multiples of it when dragged, and number inputs with a precision round dragged values to it
 - Added main and render subapp compatibility via `InspectorSources`
 - The `bevy_inspector` entity tree shows an eye on each local row with a `Visibility`, which hides or shows the entity when clicked. Rows in feathers tree views now indent with a margin, so the row highlight starts at the row's own indent
 - Added a Resources tab beside the `bevy_inspector` entity tree, listing the local world's resources so they can be viewed and edited in the details panel
