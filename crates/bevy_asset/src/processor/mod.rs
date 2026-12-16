@@ -413,7 +413,9 @@ impl AssetProcessor {
                     pending_tasks -= 1;
                     if pending_tasks == 0 {
                         // clean up metadata in asset server
-                        self.server.write_infos().consume_handle_drop_events();
+                        self.server
+                            .write_infos()
+                            .consume_handle_drop_events(self.server.asset_event_sender());
                         self.data
                             .processing_state
                             .set_state(ProcessorState::Finished)

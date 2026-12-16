@@ -154,6 +154,10 @@ impl AssetServer {
         }
     }
 
+    pub(crate) fn asset_event_sender(&self) -> &Sender<InternalAssetEvent> {
+        &self.data.asset_event_sender
+    }
+
     pub(crate) fn read_infos(&self) -> RwLockReadGuard<'_, AssetInfos> {
         self.data
             .infos
