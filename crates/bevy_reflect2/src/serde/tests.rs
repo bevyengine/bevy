@@ -11,7 +11,10 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use core::any::TypeId;
+use core::{
+    any::TypeId,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 // These types derive both `Reflect` and serde's traits, without registering `ReflectSerialize` /
 // `ReflectDeserialize`. Reflection-driven (de)serialization must match serde's derives exactly.
@@ -740,4 +743,197 @@ fn in_place_enums() {
         Some(None)
     );
     assert!(option("1").is_err());
+}
+
+#[derive(Reflect, Debug)]
+#[repr(transparent)]
+struct Small(u32);
+
+/// Registers `Small` with the [`ReflectDeserialize`] of a different type.
+///
+/// `i32` has the same layout as `Small`, so these tests fail without undefined behavior. A larger
+/// type would overflow the destination.
+fn mismatched_registry() -> TypeRegistry {
+    let mut registry = TypeRegistry::new();
+    registry.register::<Small>();
+    registry
+        .get_mut(TypeId::of::<Small>())
+        .unwrap()
+        .register_type_data::<ReflectDeserialize, i32>();
+    registry
+}
+
+#[test]
+fn mismatched_type_data_is_rejected() {
+    let registry = mismatched_registry();
+    assert!(deserialize_json(TypedReflectDeserializer::of::<Small>(&registry), "1").is_err());
+}
+
+#[test]
+fn mismatched_type_data_is_rejected_in_place() {
+    let registry = mismatched_registry();
+    assert!(
+        deserialize_json(TypedReflectDeserializer::of::<[Small; 1]>(&registry), "[1]").is_err()
+    );
+}
+
+static TRACKED_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Reflect)]
+struct Tracked(u32);
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        TRACKED_DROPS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Reflect)]
+struct TrackedPair(Tracked, Tracked);
+
+#[derive(Reflect)]
+enum TrackedEnum {
+    Newtype(Tracked),
+    Tuple(Tracked, Tracked),
+}
+
+#[derive(Reflect)]
+struct TrackedStruct {
+    first: Tracked,
+    second: Tracked,
+}
+
+#[test]
+fn values_are_dropped_on_trailing_data() {
+    let mut registry = TypeRegistry::new();
+    registry.register::<u32>();
+
+    let drops = |ty, json: &str| {
+        TRACKED_DROPS.store(0, Ordering::Relaxed);
+        assert!(deserialize_json(TypedReflectDeserializer::new(ty, &registry), json).is_err());
+        TRACKED_DROPS.load(Ordering::Relaxed)
+    };
+
+    // Each format error is raised after the value was fully initialized
+    let actual = [
+        drops(TrackedPair::TYPE, "[1,2,3]"),
+        drops(<[Tracked; 2]>::TYPE, "[1,2,3]"),
+        drops(TrackedEnum::TYPE, r#"{"Newtype":1,"other":2}"#),
+        drops(<Vec<TrackedPair>>::TYPE, "[[1,2,3]]"),
+        drops(TrackedEnum::TYPE, r#"{"Tuple":[1,2,3]}"#),
+        drops(TrackedStruct::TYPE, "[1,2,3]"),
+    ];
+    assert_eq!(actual, [2, 2, 1, 2, 2, 2]);
+}
+
+#[derive(Reflect, Serialize, Deserialize, Debug, PartialEq)]
+struct OptionalField {
+    required: u32,
+    optional: Option<u32>,
+}
+
+#[derive(Reflect, Serialize, Deserialize, Debug, PartialEq)]
+enum OptionalVariantField {
+    Struct {
+        optional: Option<u32>,
+        required: u32,
+    },
+}
+
+#[test]
+fn missing_option_field_is_none() {
+    let mut registry = TypeRegistry::new();
+    registry.register::<u32>();
+    let json = r#"{"required":1}"#;
+    let value = deserialize_json(
+        TypedReflectDeserializer::of::<OptionalField>(&registry),
+        json,
+    )
+    .unwrap();
+    assert_eq!(
+        value.take::<OptionalField>().ok(),
+        Some(serde_json::from_str(json).unwrap())
+    );
+}
+
+#[test]
+fn missing_option_variant_field_is_none() {
+    let mut registry = TypeRegistry::new();
+    registry.register::<u32>();
+    let json = r#"{"Struct":{"required":1}}"#;
+    let value = deserialize_json(
+        TypedReflectDeserializer::of::<OptionalVariantField>(&registry),
+        json,
+    )
+    .unwrap();
+    assert_eq!(
+        value.take::<OptionalVariantField>().ok(),
+        Some(serde_json::from_str(json).unwrap())
+    );
+}
+
+/// Checks that reflection-driven (de)serialization of `value` matches serde's derives.
+fn assert_matches_serde<T>(value: T)
+where
+    T: Reflect + Typed + Serialize + ::serde::de::DeserializeOwned + PartialEq + core::fmt::Debug,
+{
+    let mut registry = TypeRegistry::new();
+    registry.register::<u32>();
+    let json = serde_json::to_string(&value).unwrap();
+    assert_eq!(
+        serde_json::to_string(&TypedReflectSerializer::new(&value, &registry)).unwrap(),
+        json
+    );
+    let deserialized =
+        deserialize_json(TypedReflectDeserializer::of::<T>(&registry), &json).unwrap();
+    assert_eq!(deserialized.take::<T>().ok(), Some(value));
+}
+
+#[derive(Reflect, Serialize, Deserialize, Debug, PartialEq)]
+struct SkippedField(
+    #[reflect(ignore, default)]
+    #[serde(skip)]
+    u8,
+    u32,
+);
+
+#[derive(Reflect, Serialize, Deserialize, Debug, PartialEq)]
+enum SkippedVariantField {
+    Tuple(
+        #[reflect(ignore, default)]
+        #[serde(skip)]
+        u8,
+        u32,
+    ),
+}
+
+#[test]
+fn newtype_with_ignored_field_matches_serde() {
+    assert_matches_serde(SkippedField(0, 5));
+}
+
+#[test]
+fn newtype_variant_with_ignored_field_matches_serde() {
+    assert_matches_serde(SkippedVariantField::Tuple(0, 5));
+}
+
+#[derive(Reflect, Serialize, Deserialize, Debug, PartialEq)]
+struct RawField {
+    r#type: u32,
+}
+
+#[derive(Reflect, Serialize, Deserialize, Debug, PartialEq)]
+#[expect(non_camel_case_types, reason = "Raw identifiers are usually keywords")]
+enum RawVariant {
+    r#match,
+}
+
+#[test]
+fn raw_field_name_matches_serde() {
+    assert_matches_serde(RawField { r#type: 1 });
+}
+
+#[test]
+fn raw_variant_name_matches_serde() {
+    assert_matches_serde(RawVariant::r#match);
 }
