@@ -303,6 +303,7 @@ impl<const N: usize> RelationshipSourceCollection for SmallVec<[Entity; N]> {
     }
 
     fn remove(&mut self, entity: Entity) -> bool {
+        // Enables O(N) deletion when a caller asks for entities from the back.
         if let Some(index) = <[Entity]>::iter(self).rposition(|e| *e == entity) {
             SmallVec::remove(self, index);
             return true;
