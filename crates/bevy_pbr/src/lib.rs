@@ -401,6 +401,7 @@ impl Plugin for PbrPlugin {
                 ),
             )
             .init_gpu_resource::<LightMeta>()
+            .init_gpu_resource::<DirectionalShadowMapCache>()
             .init_resource::<RenderShadowLodOrigin>();
 
         render_app
