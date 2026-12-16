@@ -414,7 +414,7 @@ impl HardLimit {
 /// - With this component, they are rounded to its precision.
 /// - Without it, the precision is inferred from the [`NumberInputStep`], if there is one.
 /// - A float input with no precision, step or [`SoftLimit`] rounds to the resolution of the drag,
-///   which is one decimal place finer while Shift is held.
+///   which becomes one decimal place finer for the rest of the drag once Shift is pressed.
 ///
 /// With [`NumberInputSnapToStep`], dragged values and the chevron buttons snap to the step first.
 /// The result is then rounded to remove floating point noise, and a precision too coarse to show
