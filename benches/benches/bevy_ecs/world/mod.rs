@@ -1,5 +1,6 @@
 mod commands;
 mod despawn;
+mod despawn_all_idle;
 mod despawn_recursive;
 mod entity_allocator;
 mod entity_fetch;
@@ -10,6 +11,7 @@ mod world_get;
 use commands::*;
 use criterion::criterion_group;
 use despawn::*;
+use despawn_all_idle::*;
 use despawn_recursive::*;
 use entity_allocator::*;
 use entity_fetch::*;
@@ -36,6 +38,7 @@ criterion_group!(
     world_spawn,
     world_spawn_batch,
     world_despawn,
+    despawn_all_idle,
     world_despawn_recursive,
     query_get,
     query_get_many::<2>,
