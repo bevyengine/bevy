@@ -18,16 +18,22 @@ import package::{
 import package::render::rgb9e5;
 
 @if(MORPH_TARGETS)
-// The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
-// See https://github.com/gfx-rs/naga/issues/2416
-fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> UncompressedVertex  {
+// The instance_index and vertex_index_in parameters must match vertex_no_morph fields.
+// This is a work around for a wgpu dx12 bug where reading vertex.index outside the
+// vertex entry point skips adding first_vertex.
+// See https://github.com/gfx-rs/naga/issues/2416 and https://github.com/gfx-rs/wgpu/issues/4564
+fn morph_vertex(
+    vertex_in: UncompressedVertex,
+    instance_index: u32,
+    vertex_index_in: u32,
+) -> UncompressedVertex {
     var vertex = vertex_in;
     let first_vertex = mesh[instance_index].first_vertex_index;
-    let vertex_index = vertex.index - first_vertex;
-    let morph_descriptor_index  = mesh[instance_index].morph_descriptor_index;
+    let vertex_index = vertex_index_in - first_vertex;
+    let morph_descriptor_index = mesh[instance_index].morph_descriptor_index;
 
     let weight_count = morph::layer_count(morph_descriptor_index);
-    for (var i: u32 = 0u; i < weight_count; i ++) {
+    for (var i: u32 = 0u; i < weight_count; i++) {
         let weight = morph::weight_at(i, morph_descriptor_index);
         if weight == 0.0 {
             continue;
@@ -47,15 +53,19 @@ fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Uncompres
 /// This function is used for motion vector calculation, and, as such, it doesn't
 /// bother morphing the normals and tangents.
 ///
-/// The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
-/// See https://github.com/gfx-rs/naga/issues/2416
-fn morph_prev_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> UncompressedVertex {
+/// The instance_index and vertex_index_in parameters must match vertex_no_morph fields.
+/// See https://github.com/gfx-rs/naga/issues/2416 and https://github.com/gfx-rs/wgpu/issues/4564
+fn morph_prev_vertex(
+    vertex_in: UncompressedVertex,
+    instance_index: u32,
+    vertex_index_in: u32,
+) -> UncompressedVertex {
     var vertex = vertex_in;
     let first_vertex = mesh[instance_index].first_vertex_index;
-    let vertex_index = vertex.index - first_vertex;
-    let morph_descriptor_index  = mesh[instance_index].morph_descriptor_index;
+    let vertex_index = vertex_index_in - first_vertex;
+    let morph_descriptor_index = mesh[instance_index].morph_descriptor_index;
     let weight_count = morph::layer_count(morph_descriptor_index);
-    for (var i: u32 = 0u; i < weight_count; i ++) {
+    for (var i: u32 = 0u; i < weight_count; i++) {
         let weight = morph::prev_weight_at(i, morph_descriptor_index);
         if weight == 0.0 {
             continue;
@@ -72,7 +82,11 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let uncompressed_vertex_no_morph = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
 @if(MORPH_TARGETS)
-    var vertex = morph_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index);
+    var vertex = morph_vertex(
+        uncompressed_vertex_no_morph,
+        vertex_no_morph.instance_index,
+        vertex_no_morph.index
+    );
 @else
     var vertex = uncompressed_vertex_no_morph;
 
@@ -132,7 +146,11 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 
     // Take morph targets into account.
 @if(MORPH_TARGETS && HAS_PREVIOUS_MORPH)
-    let prev_vertex = morph_prev_vertex(uncompressed_vertex_no_morph, vertex_no_morph.instance_index);
+    let prev_vertex = morph_prev_vertex(
+        uncompressed_vertex_no_morph,
+        vertex_no_morph.instance_index,
+        vertex_no_morph.index
+    );
 @elif(MORPH_TARGETS)
     let prev_vertex = uncompressed_vertex_no_morph;
 @else   // MORPH_TARGETS
@@ -198,7 +216,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 }
 
 @if(DEFERRED_PREPASS) {
-    // There isn't any material info available for this default prepass shader so we are just writing 
+    // There isn't any material info available for this default prepass shader so we are just writing
     // emissive magenta out to the deferred gbuffer to be rendered by the first deferred lighting pass layer.
     // This is here so if the default prepass fragment is used for deferred magenta will be rendered, and also
     // as an example to show that a user could write to the deferred gbuffer if they were to start from this shader.
