@@ -427,7 +427,7 @@ impl SubApp {
     pub fn block_plugin_by_name(&mut self, name: &str) -> &mut Self {
         if self.plugin_names.contains(name) {
             panic!(
-                "Plugin {} was disabled, but after it had already been added.",
+                "Tried to block the plugin {}, but it had already been added. You must call `.block_plugin` before the plugin is added.",
                 name
             )
         }

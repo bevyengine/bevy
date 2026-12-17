@@ -53,6 +53,8 @@ pub type InternedAppLabel = Interned<dyn AppLabel>;
 pub(crate) enum AppError {
     #[error("duplicate plugin {plugin_name:?}")]
     DuplicatePlugin { plugin_name: String },
+    #[error("plugin {plugin_name:?} is blocked")]
+    Blocked { plugin_name: String },
 }
 
 /// [`App`] is the primary API for writing user applications. It automates the setup of a
@@ -526,8 +528,9 @@ impl App {
         plugin: Box<dyn Plugin>,
     ) -> Result<&mut Self, AppError> {
         if self.main_mut().blocked_plugins.contains(plugin.name()) {
-            debug!("added plugin was blocked: {}", plugin.name());
-            return Ok(self);
+            return Err(AppError::Blocked {
+                plugin_name: plugin.name().to_string(),
+            });
         }
         debug!("added plugin: {}", plugin.name());
         if plugin.is_unique() && self.main_mut().plugin_names.contains(plugin.name()) {
@@ -578,7 +581,14 @@ impl App {
         self.main().is_plugin_added::<T>()
     }
 
-    /// Prevents a plugin from being added to the app.
+    /// Prevents a [`Plugin`] from being added to the app. In most circumstances, a better
+    /// approach is to just not add Plugins you don't want. If that plugin is part of a
+    /// [`crate::PluginGroup`], you can use [`crate::PluginGroupBuilder::disable`] to remove specific
+    /// plugins you don't want from that group when adding it.
+    ///
+    /// Sometimes a [`Plugin`] adds other plugins directly in their build method. In
+    /// this case, this function can used to prevent that plugin from actually being
+    /// added without panicking.
     ///
     /// ```
     /// # use bevy_app::prelude::*;
@@ -619,7 +629,14 @@ impl App {
         self
     }
 
-    /// Prevents a plugin from being added to the app.
+    /// Prevents a [`Plugin`] from being added to the app. In most circumstances, a better
+    /// approach is to just not add Plugins you don't want. If that plugin is part of a
+    /// [`crate::PluginGroup`], you can use [`crate::PluginGroupBuilder::disable`] to remove specific
+    /// plugins you don't want from that group when adding it.
+    ///
+    /// Sometimes a [`Plugin`] adds other plugins directly in their build method. In
+    /// this case, this function can used to prevent that plugin from actually being
+    /// added without panicking.
     ///
     /// ```
     /// # use bevy_app::prelude::*;

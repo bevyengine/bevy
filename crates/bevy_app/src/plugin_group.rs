@@ -570,14 +570,18 @@ impl PluginGroupBuilder {
                 && entry.enabled
             {
                 debug!("added plugin: {}", entry.plugin.name());
-                if let Err(AppError::DuplicatePlugin { plugin_name }) =
-                    app.add_boxed_plugin(entry.plugin)
-                {
-                    panic!(
+                match app.add_boxed_plugin(entry.plugin) {
+                    Err(AppError::DuplicatePlugin { plugin_name }) => panic!(
                         "Error adding plugin {} in group {}: plugin was already added in application",
                         plugin_name,
                         self.group_name
-                    );
+                    ),
+                    Err(AppError::Blocked { plugin_name }) => debug!(
+                        "Plugin {} in group {} was not added because it was blocked",
+                        plugin_name,
+                        self.group_name
+                    ),
+                    Ok(_) => {}
                 }
             }
         }
