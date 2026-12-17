@@ -2696,6 +2696,9 @@ impl World {
                 }
             }
         }
+
+        // Apply the commands queued by hooks and observers, such as relationship updates.
+        self.flush();
     }
 
     /// For a given batch of ([`Entity`], [`Bundle`]) pairs,
@@ -2856,6 +2859,9 @@ impl World {
                 }
             }
         }
+
+        // Apply the commands queued by hooks and observers, such as relationship updates.
+        self.flush();
 
         if invalid_entities.is_empty() {
             Ok(())
