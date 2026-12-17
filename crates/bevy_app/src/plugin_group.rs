@@ -37,10 +37,6 @@ use log::{debug, warn};
 /// # pub struct TickratePlugin;
 /// # impl Plugin for TickratePlugin { fn build(&self, _: &mut App) {} }
 /// #
-/// # #[derive(Default)]
-/// # pub struct LatePlugin;
-/// # impl Plugin for LatePlugin { fn build(&self, _: &mut App) {} }
-/// #
 /// # pub fn bullet_time_plugin(_: &mut App) {}
 /// #
 /// # mod features {
@@ -100,17 +96,14 @@ use log::{debug, warn};
 ///         #[custom(cfg(target_family = "wasm"))]
 ///         web:::WebCompatibilityPlugin,
 ///         // You can nest `PluginGroup`s within other `PluginGroup`s, you just need the
-///         // `#[plugin_group]` attribute. Its plugins are added at this position in the group.
+///         // `#[plugin_group]` attribute.
 ///         #[plugin_group]
 ///         audio:::AudioPlugins,
-///         // You can hide plugins from documentation.
+///         // You can hide plugins from documentation. You cannot hide full PluginGroups
 ///         #[doc(hidden)]
 ///         internal:::InternalPlugin,
-///         // Plugins, nested groups and hidden plugins can be listed in any order. They are
-///         // added to the group, and documented, in the order they are listed.
-///         :LatePlugin,
-///         // Can end with a "fn block" for plugin function members of the group. These are
-///         // always added after the other members.
+///         // Can end with a "fn block" for plugin function members of the group, though it is
+///         // always after the other members.
 ///         @fn {
 ///             :bullet_time_plugin,
 ///             #[cfg(feature = "external_forces")]
@@ -123,10 +116,6 @@ use log::{debug, warn};
 ///     /// the documented list of plugins.
 /// }
 /// ```
-///
-/// The attributes on each entry must come in this order: an optional `#[plugin_group]` or
-/// `#[doc(hidden)]`, then an optional `#[cfg(feature = "...")]`, then any number of
-/// `#[custom(...)]`.
 #[macro_export]
 macro_rules! plugin_group {
     {
@@ -191,28 +180,28 @@ macro_rules! plugin_group {
     };
 }
 
-/// Implementation detail of [`plugin_group!`]: adds a single entry to the group being built.
-///
-/// `$group` is passed in (rather than named here) so that it refers to the
-/// `PluginGroupBuilder` variable declared by [`plugin_group!`] despite macro hygiene.
-///
-/// Attributes in an unsupported order are rejected:
-///
-/// ```compile_fail
-/// # use bevy_app::*;
-/// # #[derive(Default)]
-/// # struct MyPlugins;
-/// # impl PluginGroup for MyPlugins {
-/// #     fn build(self) -> PluginGroupBuilder { PluginGroupBuilder::start::<Self>() }
-/// # }
-/// plugin_group! {
-///     struct Outer {
-///         #[cfg(feature = "foo")]
-///         #[plugin_group]
-///         :MyPlugins,
-///     }
-/// }
-/// ```
+// Implementation detail of [`plugin_group!`]: adds a single entry to the group being built.
+//
+// `$group` is passed in (rather than named here) so that it refers to the
+// `PluginGroupBuilder` variable declared by [`plugin_group!`] despite macro hygiene.
+//
+// Attributes in an unsupported order are rejected:
+//
+// ```compile_fail
+// # use bevy_app::*;
+// # #[derive(Default)]
+// # struct MyPlugins;
+// # impl PluginGroup for MyPlugins {
+// #     fn build(self) -> PluginGroupBuilder { PluginGroupBuilder::start::<Self>() }
+// # }
+// plugin_group! {
+//     struct Outer {
+//         #[cfg(feature = "foo")]
+//         #[plugin_group]
+//         :MyPlugins,
+//     }
+// }
+// ```
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __plugin_group_add {
@@ -305,8 +294,8 @@ macro_rules! __plugin_group_add {
     };
 }
 
-/// Implementation detail of [`plugin_group!`]: expands to the documentation line of a single
-/// entry, or to an empty string if the entry is hidden.
+// Implementation detail of [`plugin_group!`]: expands to the documentation line of a single
+// entry, or to an empty string if the entry is hidden.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __plugin_group_doc {
