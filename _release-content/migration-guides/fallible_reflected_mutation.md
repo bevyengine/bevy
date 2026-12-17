@@ -1,6 +1,6 @@
 ---
 title: Mutating components through reflection returns errors instead of panicking
-pull_requests: [TODO]
+pull_requests: [27060]
 ---
 
 Reflection methods no longer panic when attempting to modify immutable components (as all derived relations are), instead returning an error.
@@ -20,8 +20,9 @@ For the overwhelming majority of users, these changes will only require modifica
 
 These improvements carry through to BRP, which relies on reflection,
 and `world.mutate_components` no longer panics on immutable components.
+Editing immutable components (including relations) using this method now work,
+and edits to relationships no longer result in inconsistent or invalid hierarchies.
 
-As additional cleanup during this work:
+Edits are made on a copy, cloned through reflection, which then replaces the original, to avoid invalid state produced by a failed transaction.
 
-- `World::get_reflect_mut` has a new `GetComponentReflectError::ImmutableComponent` variant. Immutable components were previously misreported as `EntityDoesNotHaveComponent`.
-- With BRP, `world.mutate_components` path edits on immutable components and relationships now work, and edits to relationships (like `ChildOf`'s `.0`) reparent correctly. The edit is made on a copy, cloned through reflection, which then replaces the original, to avoid invalid state produced by a failed transaction.
+As additional cleanup during this work, `World::get_reflect_mut` has a new `GetComponentReflectError::ImmutableComponent` variant. Immutable components were previously misreported as `EntityDoesNotHaveComponent`.
