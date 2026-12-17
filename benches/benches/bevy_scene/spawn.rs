@@ -1,23 +1,26 @@
 use bevy_reflect::TypePath;
-use criterion::{criterion_group, Criterion};
+use criterion::{criterion_group, BenchmarkId, Criterion};
 use glam::Mat4;
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
-use bevy_app::App;
+use bevy_app::{App, PreUpdate, SpawnScene};
 use bevy_asset::{
     asset_value,
     io::{
         memory::{Dir, MemoryAssetReader},
         AssetSourceBuilder, AssetSourceId,
     },
-    Asset, AssetApp, AssetLoader, AssetServer, Assets, Handle,
+    Asset, AssetApp, AssetEvent, AssetLoader, AssetServer, Assets, Handle,
 };
 use bevy_ecs::prelude::*;
-use bevy_scene::{prelude::*, ScenePatch};
+use bevy_scene::{prelude::*, SceneListPatch, ScenePatch};
 use bevy_ui::prelude::*;
 use bevy_ui_widgets::Button;
 
-criterion_group!(benches, spawn);
+criterion_group!(benches, spawn, queued_scene_list);
 
 fn spawn(c: &mut Criterion) {
     let mut group = c.benchmark_group("spawn");
@@ -133,6 +136,104 @@ fn spawn(c: &mut Criterion) {
         });
     });
     group.finish();
+}
+
+fn queued_scene_list(c: &mut Criterion) {
+    let mut group = c.benchmark_group("queued_scene_list");
+    group.warm_up_time(Duration::from_millis(500));
+    group.measurement_time(Duration::from_secs(4));
+    for (name, delayed) in [("ready", false), ("delayed", true)] {
+        for count in [1, 100, 1_000] {
+            group.bench_with_input(BenchmarkId::new(name, count), &count, |b, &count| {
+                b.iter_custom(|iters| {
+                    (0..iters)
+                        .map(|_| measure_queued_lists(count, delayed))
+                        .sum()
+                });
+            });
+        }
+    }
+    group.finish();
+}
+
+fn measure_queued_lists(count: usize, delayed: bool) -> Duration {
+    let dir = Dir::default();
+    dir.insert_asset_text(Path::new("dependency.bsn"), "");
+    let mut app = bench_app(
+        |app| in_memory_asset_source(dir, app),
+        |app| {
+            app.preregister_asset_loader::<FakeSceneLoader>(&["bsn"]);
+        },
+    );
+    let register_loader = |app: &mut App| {
+        app.register_asset_loader(FakeSceneLoader::new(|| bsn! { Marker }));
+    };
+    // Initialize the schedules before timing either case.
+    app.update();
+    let asset_server = app.world().resource::<AssetServer>().clone();
+    let dependency = asset_server.load::<ScenePatch>("dependency.bsn");
+    if !delayed {
+        register_loader(&mut app);
+        run_app_until(&mut app, || asset_server.is_loaded(&dependency));
+    }
+    for _ in 0..count {
+        app.world_mut()
+            .queue_spawn_scene_list(bsn_list! { :"dependency.bsn" });
+    }
+
+    // Install each list patch before the queue is processed. The delayed case keeps its
+    // dependency behind the preregistered loader until the queue has run once.
+    app.world_mut().run_schedule(PreUpdate);
+    assert_eq!(
+        app.world().resource::<Assets<SceneListPatch>>().len(),
+        count
+    );
+    if !delayed {
+        wait_for_ready_lists(&mut app, count);
+    }
+
+    let mut markers = app.world_mut().query_filtered::<Entity, With<Marker>>();
+    let first = Instant::now();
+    app.world_mut().run_schedule(SpawnScene);
+    let mut elapsed = first.elapsed();
+    assert_eq!(
+        markers.iter(app.world()).count(),
+        if delayed { 0 } else { count }
+    );
+
+    if delayed {
+        register_loader(&mut app);
+        wait_for_ready_lists(&mut app, count);
+    }
+    let second = Instant::now();
+    app.world_mut().run_schedule(SpawnScene);
+    elapsed += second.elapsed();
+    assert_eq!(markers.iter(app.world()).count(), count);
+    elapsed
+}
+
+fn wait_for_ready_lists(app: &mut App, count: usize) {
+    // Pump asset I/O without running the scene schedule that is being timed.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let events = app
+            .world()
+            .resource::<Messages<AssetEvent<SceneListPatch>>>();
+        if events
+            .iter_current_update_messages()
+            .filter(|event| matches!(event, AssetEvent::LoadedWithDependencies { .. }))
+            .count()
+            == count
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "scene list dependencies did not load"
+        );
+        app.world_mut().run_schedule(PreUpdate);
+        std::thread::yield_now();
+    }
 }
 
 #[derive(Component, FromTemplate)]
