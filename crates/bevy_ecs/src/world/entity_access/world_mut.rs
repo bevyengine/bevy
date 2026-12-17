@@ -18,9 +18,10 @@ use crate::{
     system::EntityCommands,
     template::{SceneEntityReferences, Template, TemplateContext},
     world::{
-        error::EntityComponentError, unsafe_world_cell::UnsafeEntityCell, ComponentEntry,
-        DynamicComponentFetch, EntityMut, EntityRef, FilteredEntityMut, FilteredEntityRef, Mut,
-        OccupiedComponentEntry, Ref, VacantComponentEntry, World,
+        error::{EntityComponentError, ModifyComponentError},
+        unsafe_world_cell::UnsafeEntityCell,
+        ComponentEntry, DynamicComponentFetch, EntityMut, EntityRef, FilteredEntityMut,
+        FilteredEntityRef, Mut, OccupiedComponentEntry, Ref, VacantComponentEntry, World,
     },
 };
 
@@ -528,7 +529,7 @@ impl<'w> EntityWorldMut<'w> {
     }
 
     /// Temporarily removes a [`Component`] `T` from this [`Entity`] and runs the
-    /// provided closure on it, returning the result if `T` was available.
+    /// provided closure on it, returning its result.
     /// This will trigger the `Discard` and `Insert` component hooks without
     /// causing an archetype move, and without needing to clone the component out.
     ///
@@ -537,6 +538,12 @@ impl<'w> EntityWorldMut<'w> {
     ///
     /// If you do not need to ensure the above hooks are triggered, and your component
     /// is mutable, prefer using [`get_mut`](EntityWorldMut::get_mut).
+    ///
+    /// # Errors
+    ///
+    /// - [`ModifyComponentError::MissingComponent`] if the entity does not have the component.
+    ///
+    /// Never returns [`ModifyComponentError::EntityFetch`], as this entity exists.
     ///
     /// # Examples
     ///
@@ -558,30 +565,29 @@ impl<'w> EntityWorldMut<'w> {
     /// #
     /// entity.modify_component(|foo: &mut Foo| {
     ///     foo.0 = true;
-    /// });
+    /// })?;
     /// #
     /// # assert_eq!(entity.get::<Foo>(), Some(&Foo(true)));
+    /// # Ok::<(), BevyError>(())
     /// ```
     ///
     /// # Panics
     ///
     /// If the entity has been despawned while this `EntityWorldMut` is still alive.
     #[inline]
-    pub fn modify_component<T: Component, R>(&mut self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+    #[track_caller]
+    pub fn modify_component<T: Component, R>(
+        &mut self,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Result<R, ModifyComponentError> {
         self.assert_not_despawned();
-
-        let result = self
-            .world
-            .modify_component(self.entity, f)
-            .expect("entity access must be valid")?;
-
+        let result = self.world.modify_component(self.entity, f);
         self.update_location();
-
-        Some(result)
+        result
     }
 
     /// Temporarily removes a [`Component`] `T` from this [`Entity`] and runs the
-    /// provided closure on it, returning the result if `T` was available.
+    /// provided closure on it, returning its result.
     /// This will trigger the `Discard` and `Insert` component hooks without
     /// causing an archetype move, and without needing to clone the component out.
     ///
@@ -591,25 +597,28 @@ impl<'w> EntityWorldMut<'w> {
     /// If you do not need to ensure the above hooks are triggered, and your component
     /// is mutable, prefer using [`get_mut`](EntityWorldMut::get_mut).
     ///
+    /// # Errors
+    ///
+    /// - [`ModifyComponentError::MissingComponent`] if the entity does not have the component.
+    ///
+    /// Never returns [`ModifyComponentError::EntityFetch`], as this entity exists.
+    ///
     /// # Panics
     ///
     /// If the entity has been despawned while this `EntityWorldMut` is still alive.
     #[inline]
+    #[track_caller]
     pub fn modify_component_by_id<R>(
         &mut self,
         component_id: ComponentId,
         f: impl for<'a> FnOnce(MutUntyped<'a>) -> R,
-    ) -> Option<R> {
+    ) -> Result<R, ModifyComponentError> {
         self.assert_not_despawned();
-
         let result = self
             .world
-            .modify_component_by_id(self.entity, component_id, f)
-            .expect("entity access must be valid")?;
-
+            .modify_component_by_id(self.entity, component_id, f);
         self.update_location();
-
-        Some(result)
+        result
     }
 
     /// Gets mutable access to the component of type `T` for the current entity.

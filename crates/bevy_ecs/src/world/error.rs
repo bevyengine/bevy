@@ -61,6 +61,19 @@ pub enum EntityMutableFetchError {
     AliasedMutability(Entity),
 }
 
+/// An error returned when modifying a component in place, as
+/// [`World::modify_component`](crate::world::World::modify_component) and
+/// [`EntityWorldMut::modify_component`](crate::world::EntityWorldMut::modify_component) do.
+#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModifyComponentError {
+    /// The entity could not be fetched.
+    #[error(transparent)]
+    EntityFetch(#[from] EntityMutableFetchError),
+    /// The entity does not have the component.
+    #[error("The component with ID {0:?} does not exist on the entity.")]
+    MissingComponent(ComponentId),
+}
+
 /// An error that occurs when getting a resource of a given type in a world.
 #[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceFetchError {
