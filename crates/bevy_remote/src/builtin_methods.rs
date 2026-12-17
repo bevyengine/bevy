@@ -15,7 +15,10 @@ use bevy_ecs::{
     message::MessageCursor,
     name::Name,
     query::QueryBuilder,
-    reflect::{AppTypeRegistry, ReflectComponent, ReflectEvent, ReflectMessage, ReflectResource},
+    reflect::{
+        AppTypeRegistry, ReflectComponent, ReflectComponentError, ReflectEvent, ReflectMessage,
+        ReflectResource,
+    },
     resource::Resource,
     schedule::Schedules,
     system::{In, Local},
@@ -1387,9 +1390,7 @@ pub fn process_remote_mutate_components_request(
             BrpError::component_error(anyhow!("Component `{}` isn't registered", component))
         })?
         .reflect_mut(get_entity_mut(world, entity)?)
-        .ok_or_else(|| {
-            BrpError::component_error(anyhow!("Cannot reflect component `{}`", component))
-        })?;
+        .map_err(BrpError::component_error)?;
 
     // Get the type of the field in the component that is to be
     // mutated.
@@ -1445,7 +1446,12 @@ pub fn process_remote_mutate_resources_request(
     // Get the actual resource value from the world as a `dyn Reflect`.
     let mut reflected_component = reflect_component
         .reflect_mut(world.entity_mut(entity))
-        .ok_or(BrpError::resource_not_present(&resource_path))?;
+        .map_err(|error| match error {
+            ReflectComponentError::MissingComponent(_) => {
+                BrpError::resource_not_present(&resource_path)
+            }
+            error => BrpError::resource_error(error),
+        })?;
 
     // Get the type registration for the field with the given path.
     let value_registration = type_registry
