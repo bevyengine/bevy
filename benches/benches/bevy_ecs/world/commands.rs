@@ -304,6 +304,26 @@ pub fn despawn_commands(criterion: &mut Criterion) {
         };
 
         group.bench_function(
+            format!("despawn_with_many_archetypes_{entity_count}"),
+            |bencher| {
+                bencher.iter_batched(
+                    input_setup_2,
+                    |(mut world, mut command_queue, mut query)| {
+                        let mut commands = Commands::new(&mut command_queue, &world);
+                        for entity in query.iter(&world) {
+                            commands.entity(entity).despawn();
+                        }
+                        command_queue.apply(&mut world);
+
+                        // Return the world and stuff so we don't benchmark dropping it
+                        (world, command_queue, query)
+                    },
+                    criterion::BatchSize::LargeInput,
+                );
+            },
+        );
+
+        group.bench_function(
             format!("despawn_all_with_many_archetypes_{entity_count}"),
             |bencher| {
                 bencher.iter_batched(
