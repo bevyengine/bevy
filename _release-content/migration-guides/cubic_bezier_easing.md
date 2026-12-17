@@ -1,6 +1,6 @@
 ---
 title: "`CubicBezierEasing` replaces `CubicSegment::new_bezier_easing` and `CubicSegment::ease`"
-pull_requests: []
+pull_requests: [27057]
 ---
 
 `CubicSegment::new_bezier_easing` and `CubicSegment::ease` have been deprecated in favor of the new
@@ -16,7 +16,7 @@ implements `Curve<f32>` over `Interval::UNIT`.
 Additionally, `DollyZoom::animation_curve` and `LookTo::animation_curve` in
 `bevy_camera_controller` now store `CubicBezierEasing` instead of `CubicSegment<Vec2>`.
 
-### Migration
+## Migration
 
 Replace `CubicSegment::new_bezier_easing` with `CubicBezierEasing::new` (or a preset such as
 `CubicBezierEasing::EASE`):
