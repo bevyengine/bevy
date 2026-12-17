@@ -167,7 +167,14 @@ pub struct RenderLightmaps {
 
 /// Reference-counting slab/slot tracker for lightmaps, keyed per-asset.
 ///
-/// Extremely simple, just records the in-use slots and the number of users.
+/// The asset server already tracks whether assets are live, but relying on its
+/// tracking means that lightmaps don't get removed from the image slots until
+/// all strong handles are dropped. This leads to somewhat unintuitive behavior,
+/// such as causing lightmaps to stay alive in the render app longer than any
+/// entity that uses them in applications that keep handles around to reduce
+/// load times. Tracking usage here leads to more intuitive behavior, at the
+/// cost of potentially causing churn if entities using a given lightmap are
+/// constantly spawned and despawned.
 #[derive(Default)]
 struct LightmapImageSlots(HashMap<AssetId<Image>, LightmapImageSlot>);
 
