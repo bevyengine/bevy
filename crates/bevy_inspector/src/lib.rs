@@ -4,7 +4,8 @@
 //! widgets. This crate provides an entity tree panel, see [`entity_tree`], a list of the local
 //! world's resources, see [`resource_list`], a list of the local world's observers, see
 //! [`observer_list`], a list of the local world's entities with a set of components, see
-//! [`query_list`], and a details panel for the selected entity, see [`details_panel`].
+//! [`query_list`], a list of the local world's diagnostics with a graph of each, see
+//! [`diagnostic_list`], and a details panel for the selected entity, see [`details_panel`].
 //!
 //! With the `remote` feature the same panels can inspect a separate running app over the Bevy
 //! Remote Protocol, see the `remote` module.
@@ -30,6 +31,7 @@ pub mod column_split;
 #[cfg(feature = "remote")]
 pub mod connection_panel;
 pub mod details_panel;
+pub mod diagnostic_list;
 mod entity_query;
 pub mod entity_tree;
 mod list_helpers;
