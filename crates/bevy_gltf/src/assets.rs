@@ -39,11 +39,9 @@ pub struct Gltf {
     /// Default scene to be displayed.
     pub default_scene: Option<Handle<WorldAsset>>,
     /// All animations loaded from the glTF file.
-    #[cfg(feature = "bevy_animation")]
-    pub animations: Vec<Handle<AnimationClip>>,
-    /// Named animations loaded from the glTF file.
-    #[cfg(feature = "bevy_animation")]
-    pub named_animations: HashMap<Box<str>, Handle<AnimationClip>>,
+    pub animations: Vec<GltfAnimation>,
+    /// Maps the name of an animation to its index in [`Self::animations`].
+    pub named_animations: HashMap<Box<str>, usize>,
     /// The gltf root of the gltf asset, see <https://docs.rs/gltf/latest/gltf/struct.Gltf.html>. Only has a value when `GltfLoaderSettings::include_source` is true.
     pub source: Option<gltf::Gltf>,
 }
@@ -237,6 +235,20 @@ impl GltfSkin {
             extras,
         }
     }
+}
+
+/// A glTF animation and an optional [`GltfExtras`].
+///
+/// See [the relevant glTF specification section](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#reference-animation).
+#[derive(Debug, Clone)]
+pub struct GltfAnimation {
+    /// Computed name for the animation - either a user defined animation name from gLTF or a generated name from index
+    pub name: String,
+    /// The handle to the animation clip.
+    #[cfg(feature = "bevy_animation")]
+    pub clip: Handle<AnimationClip>,
+    /// Additional data.
+    pub extras: Option<GltfExtras>,
 }
 
 /// Additional untyped data that can be present on most glTF types at the primitive level.
