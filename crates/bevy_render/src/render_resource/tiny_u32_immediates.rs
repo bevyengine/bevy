@@ -41,11 +41,15 @@ impl TinyU32Immediates {
     /// Selects the parameter mode for this device. No GPU resources are allocated yet.
     pub fn new(device: &RenderDevice) -> Self {
         Self {
-            uniforms: (!Self::immediates_available(device)).then(|| UniformRecords {
-                stride: device.limits().min_uniform_buffer_offset_alignment.max(4),
-                capacity: 0,
-                bind_group: None,
-            }),
+            uniforms: if Self::immediates_available(device) {
+                None
+            } else {
+                Some(UniformRecords {
+                    stride: device.limits().min_uniform_buffer_offset_alignment.max(4),
+                    capacity: 0,
+                    bind_group: None,
+                })
+            },
         }
     }
 
