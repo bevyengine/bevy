@@ -1,4 +1,4 @@
-use bevy_math::{MismatchedUnitsError, StableInterpolate as _, TryStableInterpolate, Vec2};
+use bevy_math::{StableInterpolate as _, TryStableInterpolate, Vec2};
 use bevy_platform::{hash::FixedHasher, sync::RwLock};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_text::{EmSize, FontSize, RemSize, DEFAULT_REM_SIZE_PX};
@@ -330,6 +330,7 @@ impl Val {
             Self::VMax(v) => Ok((ValUnit::VMax, v)),
             Self::Em(v) => Ok((ValUnit::Em, v)),
             Self::Rem(v) => Ok((ValUnit::Rem, v)),
+            Self::Calc { .. } => Err(ValArithmeticError::Opaque),
             _ => Err(ValArithmeticError::NonEvaluable),
         }
     }
@@ -351,6 +352,27 @@ impl Val {
             Ok((_, value)) => Ok(value),
             Err(err) => Err(err),
         }
+    }
+
+    /// Returns true if this `Val` is a non-numeric keyword value.
+    pub const fn is_keyword(self) -> bool {
+        matches!(
+            self,
+            Val::Auto
+                | Val::MinContent
+                | Val::MaxContent
+                | Val::FitContent
+                | Val::Stretch
+                | Val::Content
+        )
+    }
+
+    /// If the `Val` is a numeric variant, apply the function `f` to its inner value.
+    pub fn map_value<F>(self, f: F) -> Result<Self, ValArithmeticError>
+    where
+        F: FnOnce(f32) -> f32,
+    {
+        self.unit_value().map(|(u, v)| u.with_value(f(v)))
     }
 
     /// Returns a [`UiRect`] with its `left` equal to this value,
@@ -491,7 +513,8 @@ impl Val {
 
     /// Try to add two `Val`s.
     ///
-    /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ or both are `Val::Auto`.
+    /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ, [`ValArithmeticError::NonEvaluable`] if
+    /// either `Val` is a keyword and [`ValArithmeticError::Opaque`] if either `Val` is `Calc`.
     ///
     /// ```
     /// # use bevy_ui::{Val, ValArithmeticError};
@@ -501,9 +524,15 @@ impl Val {
     ///     Err(ValArithmeticError::IncompatibleUnits)
     /// );
     /// ```
-    pub const fn try_add(self, val: Val) -> Result<Val, ValArithmeticError> {
+    pub const fn try_add(self, rhs: Val) -> Result<Val, ValArithmeticError> {
+        if self.is_keyword() || rhs.is_keyword() {
+            return Err(ValArithmeticError::NonEvaluable);
+        }
+        if matches!(self, Val::Calc { .. }) || matches!(rhs, Val::Calc { .. }) {
+            return Err(ValArithmeticError::Opaque);
+        }
         if let Ok((u, x)) = self.unit_value()
-            && let Ok((v, y)) = val.unit_value()
+            && let Ok((v, y)) = rhs.unit_value()
             && (u as u8) == (v as u8)
         {
             Ok(u.with_value(x + y))
@@ -514,7 +543,8 @@ impl Val {
 
     /// Try to subtract one `Val` from another.
     ///
-    /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ or both are `Val::Auto`.
+    /// Returns [`ValArithmeticError::IncompatibleUnits`] if the units differ, [`ValArithmeticError::NonEvaluable`] if
+    /// either `Val` is a keyword and [`ValArithmeticError::Opaque`] if either `Val` is `Calc`.
     ///
     /// ```
     /// # use bevy_ui::{Val, ValArithmeticError};
@@ -524,14 +554,64 @@ impl Val {
     ///     Err(ValArithmeticError::IncompatibleUnits)
     /// );
     /// ```
-    pub const fn try_sub(self, val: Val) -> Result<Val, ValArithmeticError> {
+    pub const fn try_sub(self, rhs: Val) -> Result<Val, ValArithmeticError> {
+        if self.is_keyword() || rhs.is_keyword() {
+            return Err(ValArithmeticError::NonEvaluable);
+        }
+        if matches!(self, Val::Calc { .. }) || matches!(rhs, Val::Calc { .. }) {
+            return Err(ValArithmeticError::Opaque);
+        }
         if let Ok((u, x)) = self.unit_value()
-            && let Ok((v, y)) = val.unit_value()
+            && let Ok((v, y)) = rhs.unit_value()
             && (u as u8) == (v as u8)
         {
             Ok(u.with_value(x - y))
         } else {
             Err(ValArithmeticError::IncompatibleUnits)
+        }
+    }
+
+    /// Try to multiply a `Val` by a scalar.
+    ///
+    /// Returns [`ValArithmeticError::NonEvaluable`] if the `Val` is a keyword.
+    ///
+    /// ```
+    /// # use bevy_ui::{Val, ValArithmeticError};
+    /// assert_eq!(Val::Px(3.).try_mul(2.), Ok(Val::Px(6.)));
+    /// assert_eq!(Val::Auto.try_mul(2.), Err(ValArithmeticError::NonEvaluable));
+    /// ```
+    pub fn try_mul(self, rhs: f32) -> Result<Val, ValArithmeticError> {
+        match self.unit_value() {
+            Ok((unit, value)) => Ok(unit.with_value(value * rhs)),
+            Err(_) => match self {
+                Self::Calc { calc, scalar } => Ok(Self::Calc {
+                    calc,
+                    scalar: scalar * rhs,
+                }),
+                _ => Err(ValArithmeticError::NonEvaluable),
+            },
+        }
+    }
+
+    /// Try to divide a `Val` by a scalar.
+    ///
+    /// Returns [`ValArithmeticError::NonEvaluable`] if the `Val` is a keyword.
+    ///
+    /// ```
+    /// # use bevy_ui::{Val, ValArithmeticError};
+    /// assert_eq!(Val::Px(6.).try_div(2.), Ok(Val::Px(3.)));
+    /// assert_eq!(Val::Auto.try_div(2.), Err(ValArithmeticError::NonEvaluable));
+    /// ```
+    pub fn try_div(self, rhs: f32) -> Result<Val, ValArithmeticError> {
+        match self.unit_value() {
+            Ok((unit, value)) => Ok(unit.with_value(value / rhs)),
+            Err(_) => match self {
+                Self::Calc { calc, scalar } => Ok(Self::Calc {
+                    calc,
+                    scalar: scalar / rhs,
+                }),
+                _ => Err(ValArithmeticError::NonEvaluable),
+            },
         }
     }
 }
@@ -606,19 +686,18 @@ impl Neg for Val {
     type Output = Val;
 
     fn neg(self) -> Self::Output {
-        match self.unit_value() {
-            Ok((unit, value)) => unit.with_value(-value),
-            Err(_) => self * -1.,
-        }
+        self * -1.
     }
 }
 
 #[derive(Debug, Eq, PartialEq, Clone, Copy, Error)]
 pub enum ValArithmeticError {
-    #[error("the given variant of Val is not evaluable (non-numeric)")]
+    #[error("the given variant of Val is not evaluable (a keyword)")]
     NonEvaluable,
     #[error("the given variants of Val have incompatible units")]
     IncompatibleUnits,
+    #[error("unable to do arithmetic on an opaque Calc")]
+    Opaque,
 }
 
 impl Val {
@@ -704,8 +783,15 @@ impl From<Val> for FontSize {
 }
 
 impl TryStableInterpolate for Val {
-    type Error = MismatchedUnitsError;
+    type Error = ValArithmeticError;
 
+    /// Try to interpolate between two `Val` endpoints.
+    ///
+    /// Fails with [`ValArithmeticError::NonEvaluable`] if either endpoint is a keyword, and with
+    /// [`ValArithmeticError::IncompatibleUnits`] if the endpoints have different units.
+    /// A [`Val::Calc`] can only be interpolated with an identical [`Val::Calc`], otherwise it fails with
+    /// [`ValArithmeticError::Opaque`].
+    ///
     /// # Example
     ///
     /// ```
@@ -713,16 +799,20 @@ impl TryStableInterpolate for Val {
     /// # use bevy_math::TryStableInterpolate;
     /// assert!(matches!(Val::Px(0.0).try_interpolate_stable(&Val::Px(10.0), 0.5), Ok(Val::Px(5.0))));
     /// ```
-    fn try_interpolate_stable(&self, other: &Self, t: f32) -> Result<Self, Self::Error> {
+    fn try_interpolate_stable(&self, other: &Self, t: f32) -> Result<Self, ValArithmeticError> {
         if let Ok((u, x)) = self.unit_value()
             && let Ok((v, y)) = other.unit_value()
             && u == v
         {
             Ok(u.with_value(x.interpolate_stable(&y, t)))
-        } else if self == other {
+        } else if self.is_keyword() || other.is_keyword() {
+            Err(ValArithmeticError::NonEvaluable)
+        } else if matches!(self, Val::Calc { .. }) && self == other {
             Ok(*self)
+        } else if matches!(self, Val::Calc { .. }) || matches!(other, Val::Calc { .. }) {
+            Err(ValArithmeticError::Opaque)
         } else {
-            Err(MismatchedUnitsError)
+            Err(ValArithmeticError::IncompatibleUnits)
         }
     }
 }
@@ -1082,16 +1172,24 @@ mod tests {
     #[test]
     fn val_try_add_incompatible_variants() {
         assert_eq!(
-            Val::Auto.try_add(Val::Auto),
-            Err(ValArithmeticError::IncompatibleUnits)
-        );
-        assert_eq!(
             Val::Px(1.).try_add(Val::Percent(2.)),
             Err(ValArithmeticError::IncompatibleUnits)
         );
+    }
+
+    #[test]
+    fn val_try_add_keyword_is_non_evaluable() {
+        assert_eq!(
+            Val::Auto.try_add(Val::Auto),
+            Err(ValArithmeticError::NonEvaluable)
+        );
         assert_eq!(
             Val::Auto.try_add(Val::Px(1.)),
-            Err(ValArithmeticError::IncompatibleUnits)
+            Err(ValArithmeticError::NonEvaluable)
+        );
+        assert_eq!(
+            Val::Px(1.).try_add(Val::MinContent),
+            Err(ValArithmeticError::NonEvaluable)
         );
     }
 
@@ -1111,16 +1209,135 @@ mod tests {
     #[test]
     fn val_try_sub_incompatible_variants() {
         assert_eq!(
-            Val::Auto.try_sub(Val::Auto),
-            Err(ValArithmeticError::IncompatibleUnits)
-        );
-        assert_eq!(
             Val::Px(1.).try_sub(Val::Percent(2.)),
             Err(ValArithmeticError::IncompatibleUnits)
         );
+    }
+
+    #[test]
+    fn val_try_sub_keyword_is_non_evaluable() {
+        assert_eq!(
+            Val::Auto.try_sub(Val::Auto),
+            Err(ValArithmeticError::NonEvaluable)
+        );
         assert_eq!(
             Val::Auto.try_sub(Val::Px(1.)),
+            Err(ValArithmeticError::NonEvaluable)
+        );
+        assert_eq!(
+            Val::Px(1.).try_sub(Val::MinContent),
+            Err(ValArithmeticError::NonEvaluable)
+        );
+    }
+
+    #[test]
+    fn val_try_mul() {
+        assert_eq!(Val::Px(3.).try_mul(2.), Ok(Val::Px(6.)));
+        assert_eq!(Val::Percent(3.).try_mul(2.), Ok(Val::Percent(6.)));
+        assert_eq!(Val::Rem(3.).try_mul(-1.), Ok(Val::Rem(-3.)));
+        assert_eq!(Val::Auto.try_mul(2.), Err(ValArithmeticError::NonEvaluable));
+        assert_eq!(
+            Val::Stretch.try_mul(2.),
+            Err(ValArithmeticError::NonEvaluable)
+        );
+    }
+
+    #[test]
+    fn val_try_div() {
+        assert_eq!(Val::Px(6.).try_div(2.), Ok(Val::Px(3.)));
+        assert_eq!(Val::Percent(6.).try_div(2.), Ok(Val::Percent(3.)));
+        assert_eq!(Val::Em(6.).try_div(-2.), Ok(Val::Em(-3.)));
+        assert_eq!(Val::Auto.try_div(2.), Err(ValArithmeticError::NonEvaluable));
+        assert_eq!(
+            Val::FitContent.try_div(2.),
+            Err(ValArithmeticError::NonEvaluable)
+        );
+    }
+
+    #[test]
+    fn val_is_keyword() {
+        for keyword in [
+            Val::Auto,
+            Val::MinContent,
+            Val::MaxContent,
+            Val::FitContent,
+            Val::Stretch,
+            Val::Content,
+        ] {
+            assert!(keyword.is_keyword());
+        }
+        for numeric in [
+            Val::Px(1.),
+            Val::Percent(1.),
+            Val::Vw(1.),
+            Val::Vh(1.),
+            Val::VMin(1.),
+            Val::VMax(1.),
+            Val::Em(1.),
+            Val::Rem(1.),
+        ] {
+            assert!(!numeric.is_keyword());
+        }
+    }
+
+    #[test]
+    fn val_numeric_operators() {
+        assert_eq!(Val::Px(3.) * 2., Val::Px(6.));
+        assert_eq!(Val::Px(6.) / 2., Val::Px(3.));
+        assert_eq!(-Val::Px(3.), Val::Px(-3.));
+        let mut val = Val::Percent(3.);
+        val *= 2.;
+        assert_eq!(val, Val::Percent(6.));
+        val /= 3.;
+        assert_eq!(val, Val::Percent(2.));
+    }
+
+    #[test]
+    fn val_mul_keyword_is_unchanged() {
+        assert_eq!(Val::Auto * 2., Val::Auto);
+    }
+
+    #[test]
+    fn val_mul_assign_keyword_is_unchanged() {
+        let mut val = Val::Auto;
+        val *= 2.;
+        assert_eq!(val, Val::Auto);
+    }
+
+    #[test]
+    fn val_div_keyword_is_unchanged() {
+        assert_eq!(Val::Auto / 2., Val::Auto);
+    }
+
+    #[test]
+    fn val_div_assign_keyword_is_unchanged() {
+        let mut val = Val::Auto;
+        val /= 2.;
+        assert_eq!(val, Val::Auto);
+    }
+
+    #[test]
+    fn val_neg_keyword_is_unchanged() {
+        assert_eq!(-Val::Auto, Val::Auto);
+    }
+
+    #[test]
+    fn val_try_interpolate_stable() {
+        assert_eq!(
+            Val::Px(0.).try_interpolate_stable(&Val::Px(10.), 0.5),
+            Ok(Val::Px(5.))
+        );
+        assert_eq!(
+            Val::Px(0.).try_interpolate_stable(&Val::Percent(10.), 0.5),
             Err(ValArithmeticError::IncompatibleUnits)
+        );
+        assert_eq!(
+            Val::Auto.try_interpolate_stable(&Val::Px(10.), 0.5),
+            Err(ValArithmeticError::NonEvaluable)
+        );
+        assert_eq!(
+            Val::Auto.try_interpolate_stable(&Val::Auto, 0.5),
+            Err(ValArithmeticError::NonEvaluable)
         );
     }
 
@@ -1250,14 +1467,8 @@ mod tests {
     #[test]
     fn calc_cannot_be_added() {
         let calc = Val::calc(|_| 10.);
-        assert_eq!(
-            calc.try_add(Val::Px(1.)),
-            Err(ValArithmeticError::IncompatibleUnits)
-        );
-        assert_eq!(
-            calc.try_sub(calc),
-            Err(ValArithmeticError::IncompatibleUnits)
-        );
+        assert_eq!(calc.try_add(Val::Px(1.)), Err(ValArithmeticError::Opaque));
+        assert_eq!(calc.try_sub(calc), Err(ValArithmeticError::Opaque));
     }
 
     #[test]

@@ -1050,10 +1050,14 @@ mod tests {
         let parent = world.spawn_empty().id();
         let child = world.spawn_empty().id();
         world.insert_batch([(child, ChildOf(parent))]);
-        world.flush();
 
         assert!(world.get::<ChildOf>(child).is_some());
         assert!(world.get::<Children>(parent).is_some());
+
+        let other = world.spawn_empty().id();
+        world.try_insert_batch([(other, ChildOf(parent))]).unwrap();
+
+        assert_eq!(world.get::<Children>(parent).unwrap().len(), 2);
     }
 
     #[test]

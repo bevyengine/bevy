@@ -37,11 +37,15 @@ thiserror = { version = "2", default-features = false }
 
 # The shortcut layout (Cmd vs Ctrl) depends on the HOST os, which on wasm is
 # only knowable at runtime -- see `mac_host` in text_input.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[target.'cfg(target_family = "wasm")'.dependencies]
 web-sys = { version = "0.3", features = ["Window", "Navigator"] }
 
 [dev-dependencies]
 ron = "0.12"
+bevy_asset = { path = "../bevy_asset", version = "0.20.0-dev" }
+bevy_image = { path = "../bevy_image", version = "0.20.0-dev" }
+bevy_mesh = { path = "../bevy_mesh", version = "0.20.0-dev" }
+bevy_transform = { path = "../bevy_transform", version = "0.20.0-dev" }
 
 [features]
 default = []
