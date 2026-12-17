@@ -230,6 +230,7 @@ pub fn despawn_commands(criterion: &mut Criterion) {
 
     for entity_count in [100, 1_000, 10_000] {
         group.throughput(criterion::Throughput::Elements(entity_count as u64));
+
         let input_setup = || {
             let mut world = WorldBuilder::new()
                 .with_max_expected_entities(entity_count)
@@ -258,6 +259,9 @@ pub fn despawn_commands(criterion: &mut Criterion) {
                         commands.entity(entity).despawn();
                     }
                     command_queue.apply(&mut world);
+
+                    // Return the world and stuff so we don't benchmark dropping it
+                    (world, command_queue, query)
                 },
                 criterion::BatchSize::LargeInput,
             );
@@ -266,10 +270,12 @@ pub fn despawn_commands(criterion: &mut Criterion) {
         group.bench_function(format!("despawn_all_{entity_count}"), |bencher| {
             bencher.iter_batched(
                 input_setup,
-                |(mut world, mut command_queue, _)| {
+                |(mut world, mut command_queue, query)| {
                     let mut commands = Commands::new(&mut command_queue, &world);
                     commands.despawn_all::<With<A>>();
                     command_queue.apply(&mut world);
+
+                    (world, command_queue, query)
                 },
                 criterion::BatchSize::LargeInput,
             );
@@ -306,6 +312,8 @@ pub fn despawn_commands(criterion: &mut Criterion) {
                         let mut commands = Commands::new(&mut command_queue, &world);
                         commands.despawn_all::<With<A>>();
                         command_queue.apply(&mut world);
+
+                        (world, command_queue, query)
                     },
                     criterion::BatchSize::LargeInput,
                 );
