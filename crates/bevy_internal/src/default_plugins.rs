@@ -100,6 +100,8 @@ plugin_group! {
         #[cfg(feature = "inspector")]
         bevy_inspector::observer_list:::InspectorObserversPlugin,
         #[cfg(feature = "inspector")]
+        bevy_inspector::query_list:::InspectorQueryPlugin,
+        #[cfg(feature = "inspector")]
         bevy_inspector::diagnostic_list:::InspectorDiagnosticsPlugin,
         #[plugin_group]
         #[cfg(feature = "bevy_ui_widgets")]
