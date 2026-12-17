@@ -4,6 +4,7 @@ use crate::{
 };
 #[cfg(feature = "alloc")]
 use alloc::{format, string::String};
+use bevy_curve::EaseVectorSpace;
 use bevy_math::{ops, Vec3, Vec4};
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::prelude::*;
@@ -436,6 +437,9 @@ impl From<Srgba> for wgpu_types::Color {
         }
     }
 }
+
+// Implementing EaseVectorSpace to add Ease trait, since all fields are just f32
+impl EaseVectorSpace for Srgba {}
 
 /// Error returned if a hex string could not be parsed as a color.
 #[derive(Debug, Error, PartialEq, Eq)]
