@@ -92,7 +92,7 @@ unsafe fn arc_set<T: ?Sized + ReflectPointee>(
 ///
 /// `dst` must be valid for writes of an `Arc<T>`.
 unsafe fn arc_wrap<T: ?Sized + ReflectPointee>(
-    _pointer: &'static Pointer,
+    _pointer: &Pointer,
     value: Box<dyn Reflect>,
     dst: *mut u8,
 ) -> Result<(), Box<dyn Reflect>> {
