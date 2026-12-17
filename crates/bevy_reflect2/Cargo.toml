@@ -57,6 +57,8 @@ serde = { version = "1", default-features = false, features = [
 inventory = { version = "0.3", optional = true }
 
 [dev-dependencies]
+# Enable the serde feature when testing, so the serde tests run without it being a default feature.
+bevy_reflect2 = { path = ".", default-features = false, features = ["serde"] }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
