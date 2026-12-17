@@ -2941,10 +2941,10 @@ pub struct ZIndex(pub i32);
 #[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 pub enum GlobalZ {
-    #[default]
     /// Use the inherited index but draw above the rest of the nodes in the same tree.
     ///
     /// On a root node, this is equivalent to `GlobalZ::Index(0)`
+    #[default]
     Lift,
     /// Draw above all UI nodes with a lower index and the same target camera.
     Index(i32),
