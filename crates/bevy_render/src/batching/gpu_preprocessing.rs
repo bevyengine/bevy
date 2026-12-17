@@ -16,7 +16,7 @@ use bevy_ecs::{
     query::{Has, With},
     resource::Resource,
     schedule::IntoScheduleConfigs as _,
-    system::{Query, Res, ResMut, StaticSystemParam},
+    system::{Local, Query, Res, ResMut, StaticSystemParam},
     world::{FromWorld, World},
 };
 use bevy_encase_derive::ShaderType;
@@ -2911,6 +2911,7 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
     bin_unpacking_buffers: ResMut<SceneUnpackingBuffers>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
+    mut work_list: Local<SceneUnpackingWorkList>,
 ) where
     BPI: BinnedPhaseItem,
     GFBD: GetFullBatchData,
@@ -2993,20 +2994,27 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
         };
 
         // Size each upload before writing any data into staging.
+        work_list.batch_sets.clear();
         let mut sizes = [0; 3];
-        for batch_set in view_binned_render_phase.multidrawable_meshes.values() {
+        for (batch_set_index, batch_set) in view_binned_render_phase
+            .multidrawable_meshes
+            .values()
+            .enumerate()
+        {
+            let Some(scene_unpacking_metadata) = metadata_for(batch_set) else {
+                continue;
+            };
             let (instances, bin_metadata, bin_indices) =
                 scene_unpacking_inputs(&batch_set.gpu_buffers);
-            if metadata_for(batch_set).is_none()
-                || instances.is_empty()
-                || bin_metadata.is_empty()
-                || bin_indices.is_empty()
-            {
+            if instances.is_empty() || bin_metadata.is_empty() || bin_indices.is_empty() {
                 continue;
             }
             append_scene_unpacking_data(&mut sizes[0], instances, alignment, None);
             append_scene_unpacking_data(&mut sizes[1], bin_metadata, alignment, None);
             append_scene_unpacking_data(&mut sizes[2], bin_indices, alignment, None);
+            work_list
+                .batch_sets
+                .push((batch_set_index, *scene_unpacking_metadata));
         }
         if sizes[0] == 0 {
             continue;
@@ -3038,20 +3046,16 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
         };
         let mut offsets = [0; 3];
 
-        // Now loop over all the batch sets in the phase. Look up the
-        // corresponding `BatchSetSceneUnpackingMetadata`, and use it to prepare
-        // the `GpuBinUnpackingMetadata` and the `SceneUnpackingJob`s, packing
-        // each batch set's input data into shared buffers.
-        for (batch_set_key, batch_set) in view_binned_render_phase.multidrawable_meshes.iter_mut() {
-            let Some(scene_unpacking_metadata) = metadata_for(batch_set) else {
-                continue;
-            };
+        // Pack each selected batch set's input data into aligned staging ranges
+        // and build the metadata and jobs for scene unpacking.
+        for (batch_set_index, scene_unpacking_metadata) in work_list.batch_sets.drain(..) {
+            let (batch_set_key, batch_set) = view_binned_render_phase
+                .multidrawable_meshes
+                .get_index_mut(batch_set_index)
+                .expect("selected batch set index is valid until staging is written");
 
             let (instances, bin_metadata, bin_indices) =
                 scene_unpacking_inputs(&batch_set.gpu_buffers);
-            if instances.is_empty() || bin_metadata.is_empty() || bin_indices.is_empty() {
-                continue;
-            }
 
             let binned_mesh_instance_count = instances.len() as u32;
             let instances_range = append_scene_unpacking_data(
@@ -3172,8 +3176,15 @@ pub fn clear_scene_unpacking_buffers(mut scene_unpacking_buffers: ResMut<SceneUn
     }
 }
 
+/// Reusable CPU scratch space for [`write_binned_instance_buffers`].
+#[derive(Default)]
+pub struct SceneUnpackingWorkList {
+    batch_sets: Vec<(usize, BatchSetSceneUnpackingMetadata)>,
+}
+
 /// CPU-side metadata needed to drive the uniform allocation and bin unpacking
 /// compute shaders for a single batch set.
+#[derive(Clone, Copy)]
 struct BatchSetSceneUnpackingMetadata {
     /// The index of the first [`PreprocessWorkItem`] that the compute shader
     /// dispatch is to write to.
