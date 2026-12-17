@@ -15,7 +15,12 @@ use bevy_camera::{
     },
     Camera, Camera3d, CameraUpdateSystems, RenderTarget, ShadowLodOrigin,
 };
-use bevy_ecs::{entity::EntityHashSet, prelude::*, system::QueryLens};
+use bevy_ecs::{
+    entity::EntityHashSet,
+    prelude::*,
+    system::{QueryLens, SystemBuffer, SystemMeta},
+    world::DeferredWorld,
+};
 #[cfg(feature = "bevy_gizmos")]
 use bevy_gizmos::frustum::FrustumGizmoSystems;
 use bevy_log::warn_once;
@@ -24,7 +29,7 @@ use bevy_mesh::Mesh3d;
 use bevy_reflect::prelude::*;
 use bevy_transform::{components::GlobalTransform, TransformSystems};
 use bevy_utils::Parallel;
-use core::{any::TypeId, mem, ops::DerefMut};
+use core::any::TypeId;
 use smallvec::{smallvec, SmallVec};
 
 pub mod cluster;
@@ -334,13 +339,67 @@ pub enum SimulationLightSystems {
     CheckLightVisibility,
 }
 
+/// Marks the shadow casters found by [`check_dir_light_mesh_visibility`] as visible after the
+/// system has run, instead of while it runs.
+///
+/// Both [`check_dir_light_mesh_visibility`] and [`check_point_light_mesh_visibility`] set
+/// [`ViewVisibility`] on shadow casters. If both took `&mut ViewVisibility` in a query, their
+/// access would conflict and the scheduler would run them one after the other. Instead, the
+/// directional light system only collects the entities it finds, and this buffer sets their
+/// [`ViewVisibility`] when the system's deferred buffers are applied, like [`Commands`]. That
+/// lets the two systems run in parallel.
+///
+/// The system holds this buffer in its [`Deferred`] parameter, which keeps it across runs, so
+/// it can also keep the [`QueryState`] used to set [`ViewVisibility`]. A query created on each
+/// apply would have to match every archetype holding [`ViewVisibility`], live or empty, which
+/// gets slow in apps that accumulate many of them. The kept one only matches archetypes created
+/// since its last use.
+pub struct DeferredViewVisibility {
+    /// Entities found by the system this run, collected per thread.
+    entities: Parallel<Vec<Entity>>,
+    /// Kept across runs so only archetypes created since the last apply need matching.
+    query: QueryState<&'static mut ViewVisibility>,
+}
+
+impl FromWorld for DeferredViewVisibility {
+    fn from_world(world: &mut World) -> Self {
+        Self {
+            entities: Parallel::default(),
+            query: world.query(),
+        }
+    }
+}
+
+impl SystemBuffer for DeferredViewVisibility {
+    fn apply(&mut self, _system_meta: &SystemMeta, world: &mut World) {
+        for entities in self.entities.iter_mut() {
+            let mut iter = self
+                .query
+                .iter_many_mut(world, entities.drain(..))
+                .matched();
+            while let Some(mut view_visibility) = iter.fetch_next() {
+                view_visibility.set_visible();
+            }
+        }
+    }
+
+    fn queue(&mut self, _system_meta: &SystemMeta, mut world: DeferredWorld) {
+        for entities in self.entities.iter_mut() {
+            for entity in entities.drain(..) {
+                if let Some(mut view_visibility) = world.get_mut::<ViewVisibility>(entity) {
+                    view_visibility.set_visible();
+                }
+            }
+        }
+    }
+}
+
 /// Updates the visibility for [`DirectionalLight`]s so that shadow map
 /// rendering can work.
 ///
 /// This only processes entities without [`NoCpuCulling`]. Entities with
 /// [`NoCpuCulling`] receive no view-specific processing in the main world.
 pub fn check_dir_light_mesh_visibility(
-    mut commands: Commands,
     mut directional_lights: Query<
         (
             &DirectionalLight,
@@ -369,10 +428,12 @@ pub fn check_dir_light_mesh_visibility(
         ),
     >,
     visible_entity_ranges: Option<Res<VisibleEntityRanges>>,
-    mut defer_visible_entities_queue: Local<Parallel<Vec<Entity>>>,
     mut view_visible_entities_queue: Local<Parallel<Vec<Vec<Entity>>>>,
+    // Sets `ViewVisibility` after the system runs; see `DeferredViewVisibility` for why
+    defer_visible_entities: Deferred<DeferredViewVisibility>,
 ) {
     let visible_entity_ranges = visible_entity_ranges.as_deref();
+    let defer_visible_entities_queue = &defer_visible_entities.entities;
 
     for (directional_light, frusta, mut visible_entities, maybe_view_mask, light_view_visibility) in
         &mut directional_lights
@@ -494,19 +555,6 @@ pub fn check_dir_light_mesh_visibility(
             }
         }
     }
-
-    // Defer marking view visibility so this system can run in parallel with check_point_light_mesh_visibility
-    // TODO: use resource to avoid unnecessary memory alloc
-    let mut defer_queue = mem::take(defer_visible_entities_queue.deref_mut());
-    commands.queue(move |world: &mut World| {
-        let mut query = world.query::<&mut ViewVisibility>();
-        for entities in defer_queue.iter_mut() {
-            let mut iter = query.iter_many_mut(world, entities.iter()).matched();
-            while let Some(mut view_visibility) = iter.fetch_next() {
-                view_visibility.set_visible();
-            }
-        }
-    });
 }
 
 /// Updates the visibility for [`PointLight`]s and [`SpotLight`]s so that shadow
