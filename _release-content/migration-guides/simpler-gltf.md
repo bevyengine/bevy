@@ -22,7 +22,8 @@ changes:
 - `GltfMesh`, `GltfMaterial`, `GltfNode`, and `GltfSkin` no longer store their index.
 - `GltfPrimitive::index` and `GltfPrimitive::parent_mesh_index` have been removed.
 - `Gltf::animations` now stores a `GltfAnimation` struct holding the clip handle (instead of
-  `Gltf::animations` holding the handles directly).
+  `Gltf::animations` holding the handles directly). Note: the clip handle is only held if the
+  `bevy_gltf/bevy_animation` feature is enabled.
 - `GltfExtensionHandler::on_material` now takes a `GltfMaterialKey` instead of a label and a handle.
 - `GltfExtensionHandler::on_spawn_mesh_and_material` now takes a `GltfMaterialKey` instead of a
   label.
