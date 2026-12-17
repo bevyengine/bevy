@@ -757,7 +757,11 @@ mod tabs {
         },
         input_focus::{AutoFocus, InputFocusVisible},
         prelude::*,
+        ui::InteractionDisabled,
+        ui_widgets::ControlOrientation,
     };
+
+    use super::ForceHovered;
 
     const LABEL_WIDTH: Val = Val::Px(100.0);
 
@@ -786,12 +790,22 @@ mod tabs {
             }
             ThemeBackgroundColor(tokens::WINDOW_BG)
             Children [
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(24),
+                }
+                Children [
                 @horizontal()
+                --
+                @vertical()
+                --
+                @focus_ring()
+                ]
             ]
         }
     }
 
-    /// A horizontal tab list with the middle tab selected.
+    /// A horizontal tab list showing every tab state.
     fn horizontal() -> impl Scene {
         bsn! {
             @labeled_row("Horizontal", bsn! {
@@ -799,12 +813,40 @@ mod tabs {
                     @selected: OptionTemplate::Some(#selected_tab),
                 }
                 Children [
-                    @tab("First")
+                    @tab("Default")
+                    --
+                    @tab("Hovered")
+                    ForceHovered
                     --
                     #selected_tab
-                    @tab("Second")
+                    @tab("Selected")
                     --
-                    @tab("Third")
+                    @tab("Disabled")
+                    InteractionDisabled
+                ]
+            })
+        }
+    }
+
+    /// A vertical tab list showing every tab state.
+    fn vertical() -> impl Scene {
+        bsn! {
+            @labeled_row("Vertical", bsn! {
+                @FeathersTabList {
+                    @orientation: ControlOrientation::Vertical,
+                    @selected: OptionTemplate::Some(#selected_tab),
+                }
+                Children [
+                    @tab("Default")
+                    --
+                    @tab("Hovered")
+                    ForceHovered
+                    --
+                    #selected_tab
+                    @tab("Selected")
+                    --
+                    @tab("Disabled")
+                    InteractionDisabled
                 ]
             })
         }
@@ -816,6 +858,19 @@ mod tabs {
             @FeathersTab {
                 @caption: bsn! { @caption(text) },
             }
+        }
+    }
+
+    /// A tab displaying its focus ring.
+    fn focus_ring() -> impl Scene {
+        bsn! {
+            @labeled_row("Focused", bsn! {
+                @FeathersTabList
+                Children [
+                    @tab("Focused")
+                    AutoFocus
+                ]
+            })
         }
     }
 
