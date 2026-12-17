@@ -299,7 +299,7 @@ pub fn debug_draw(
                         ..Default::default()
                     },
                     BackgroundColor(Color::BLACK.with_alpha(0.75)),
-                    GlobalZIndex(i32::MAX),
+                    GlobalZ::Index(i32::MAX),
                     Pickable::IGNORE,
                     UiTargetCamera(camera),
                     children![(Text::new(text.clone()), TextFont::from_font_size(12.0))],

@@ -14,7 +14,7 @@ use bevy_scene::{bsn, bsn_list, on, Scene, SceneComponent, SceneList};
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
     px, vh, vw, widget::Text, AlignItems, BorderRadius, BoxShadow, Display, FixedNode,
-    FlexDirection, GlobalZIndex, JustifyContent, Node, OverrideClip, PositionType, UiRect, Val,
+    FlexDirection, GlobalZ, JustifyContent, Node, OverrideClip, PositionType, UiRect, Val,
 };
 use bevy_ui_widgets::{
     Activate, Dialog, DialogDragHandle, DialogResizeHandle, ModalDialog, ModalDialogBarrier,
@@ -74,7 +74,7 @@ impl FeathersDialog {
             ModalDialogBarrier
             FixedNode
             OverrideClip
-            GlobalZIndex(99) // One less than menu layer
+            GlobalZ::Index(99) // One less than menu layer
             Children [
                 Node {
                     display: Display::Flex,

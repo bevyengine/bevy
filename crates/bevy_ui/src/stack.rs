@@ -1,6 +1,6 @@
 //! This module contains the systems that update the stored UI nodes stack
 
-use crate::{GhostNode, GlobalZIndex, ZIndex};
+use crate::{GhostNode, GlobalZ, ZIndex};
 use bevy_ecs::{entity::EntityHashSet, prelude::*};
 use bevy_platform::collections::HashMap;
 use bevy_reflect::std_traits::ReflectDefault;
@@ -84,7 +84,15 @@ pub(crate) struct StackRoot {
 
 /// Generates the render stack for UI nodes.
 pub fn ui_stack_system(
-    mut local_cache: Local<Vec<(Entity, i32, Option<&'static Children>, bool, Option<i32>)>>,
+    mut local_cache: Local<
+        Vec<(
+            Entity,
+            i32,
+            Option<&'static Children>,
+            bool,
+            Option<GlobalZ>,
+        )>,
+    >,
     mut stack_roots: Local<Vec<((Entity, Option<i32>), StackRoot, Range<usize>)>>,
     mut stack_lists: Local<Vec<(StackRoot, Range<usize>)>>,
     mut nodes: Local<Vec<Entity>>,
@@ -93,14 +101,14 @@ pub fn ui_stack_system(
     mut removed_global_zindices: Local<EntityHashSet>,
     mut changed_zindices: Local<Vec<i32>>,
     mut zindex_removals: RemovedComponents<ZIndex>,
-    mut global_zindex_removals: RemovedComponents<GlobalZIndex>,
+    mut global_zindex_removals: RemovedComponents<GlobalZ>,
     mut ui_stack: ResMut<UiStack>,
     ui_root_nodes: Query<Entity, (With<ComputedStackIndex>, Without<ChildOf>)>,
     ui_children: Query<
         (
             Option<&Children>,
             Has<GhostNode>,
-            Option<Ref<GlobalZIndex>>,
+            Option<Ref<GlobalZ>>,
             Option<Ref<ZIndex>>,
             Option<Ref<ChildOf>>,
         ),
@@ -125,7 +133,10 @@ pub fn ui_stack_system(
             continue;
         };
         let mut stack_root = StackRoot {
-            global_z: global_zindex.as_ref().map_or(0, |z| z.0),
+            global_z: match global_zindex.as_deref() {
+                Some(&GlobalZ::Index(z)) => z,
+                _ => 0,
+            },
             local_z: zindex.as_ref().map_or(0, |z| z.0),
             new_or_changed: false,
             previous_index: 0,
@@ -231,7 +242,7 @@ pub fn ui_stack_system(
 }
 
 fn update_uistack_recursive<'a>(
-    child_buffer: &mut Vec<(Entity, i32, Option<&'a Children>, bool, Option<i32>)>,
+    child_buffer: &mut Vec<(Entity, i32, Option<&'a Children>, bool, Option<GlobalZ>)>,
     children: &'a Children,
     stack_root: Option<StackRoot>,
     children_are_roots: bool,
@@ -240,7 +251,7 @@ fn update_uistack_recursive<'a>(
         (
             Option<&Children>,
             Has<GhostNode>,
-            Option<Ref<GlobalZIndex>>,
+            Option<Ref<GlobalZ>>,
             Option<Ref<ZIndex>>,
             Option<Ref<ChildOf>>,
         ),
@@ -294,7 +305,7 @@ fn update_uistack_recursive<'a>(
                 zindex.as_ref().map_or(0, |z| z.0),
                 children,
                 is_ghost,
-                global_zindex.as_ref().map(|z| z.0),
+                global_zindex.as_deref().copied(),
             ));
         }
     }
@@ -312,7 +323,9 @@ fn update_uistack_recursive<'a>(
             child_root.local_z = zindex;
         }
         if let Some(global_zindex) = global_zindex {
-            child_root.global_z = global_zindex;
+            if let GlobalZ::Index(global_zindex) = global_zindex {
+                child_root.global_z = global_zindex;
+            }
             child_root.partition = None;
             if !children_are_roots {
                 child_root.lift_pos = nodes.len();
@@ -368,7 +381,7 @@ mod tests {
         world::{CommandQueue, World},
     };
 
-    use crate::{ComputedUiTargetCamera, GhostNode, GlobalZIndex, Node, UiStack, ZIndex};
+    use crate::{ComputedUiTargetCamera, GhostNode, GlobalZ, Node, UiStack, ZIndex};
 
     use super::{ui_stack_system, ComputedStackIndex};
 
@@ -379,20 +392,17 @@ mod tests {
         name: &'static str,
         global_zindex: i32,
         local_zindex: i32,
-    ) -> (Label, Node, GlobalZIndex, ZIndex) {
+    ) -> (Label, Node, GlobalZ, ZIndex) {
         (
             Label(name),
             Node::default(),
-            GlobalZIndex(global_zindex),
+            GlobalZ::Index(global_zindex),
             ZIndex(local_zindex),
         )
     }
 
-    fn node_with_global_zindex(
-        name: &'static str,
-        global_zindex: i32,
-    ) -> (Label, Node, GlobalZIndex) {
-        (Label(name), Node::default(), GlobalZIndex(global_zindex))
+    fn node_with_global_zindex(name: &'static str, global_zindex: i32) -> (Label, Node, GlobalZ) {
+        (Label(name), Node::default(), GlobalZ::Index(global_zindex))
     }
 
     fn node_with_zindex(name: &'static str, zindex: i32) -> (Label, Node, ZIndex) {
@@ -470,9 +480,9 @@ mod tests {
             .map(|entity| query.get(&world, entity).unwrap().clone())
             .collect::<Vec<_>>();
         let expected_result = vec![
-            (Label("1-2-1")), // GlobalZIndex(-3)
-            (Label("3")),     // GlobalZIndex(-2)
-            (Label("1-2")),   // GlobalZIndex(-1)
+            (Label("1-2-1")), // GlobalZ::Index(-3)
+            (Label("3")),     // GlobalZ::Index(-2)
+            (Label("1-2")),   // GlobalZ::Index(-1)
             (Label("1-2-0")),
             (Label("1-2-2")),
             (Label("1-2-3")),
@@ -487,7 +497,7 @@ mod tests {
             (Label("1-0-1")),
             (Label("1-1")),
             (Label("1-3")),
-            (Label("0")), // GlobalZIndex(2)
+            (Label("0")), // GlobalZ::Index(2)
         ];
         assert_eq!(actual_result, expected_result);
 
@@ -579,7 +589,7 @@ mod tests {
 
         let root = world.spawn(Node::default()).id();
         let child = world
-            .spawn((Node::default(), ChildOf(root), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(root), GlobalZ::Index(1)))
             .id();
         let leaf = world.spawn((Node::default(), ChildOf(child))).id();
         let sibling = world.spawn((Node::default(), ChildOf(root))).id();
@@ -622,7 +632,7 @@ mod tests {
         schedule.add_systems(ui_stack_system);
 
         for _ in 0..10 {
-            world.spawn((Node::default(), GlobalZIndex(0)));
+            world.spawn((Node::default(), GlobalZ::Index(0)));
         }
 
         schedule.run(&mut world);
@@ -647,7 +657,7 @@ mod tests {
         schedule.add_systems(ui_stack_system);
 
         for _ in 0..3 {
-            world.spawn((Node::default(), ZIndex(0), GlobalZIndex(0)));
+            world.spawn((Node::default(), ZIndex(0), GlobalZ::Index(0)));
         }
 
         schedule.run(&mut world);
@@ -655,10 +665,10 @@ mod tests {
         let uinodes = world.resource::<UiStack>().iter().collect::<Vec<_>>();
 
         world.entity_mut(uinodes[2]).insert(ZIndex(0));
-        world.entity_mut(uinodes[1]).insert(GlobalZIndex(0));
+        world.entity_mut(uinodes[1]).insert(GlobalZ::Index(0));
         world
             .entity_mut(uinodes[0])
-            .insert((ZIndex(0), GlobalZIndex(0)));
+            .insert((ZIndex(0), GlobalZ::Index(0)));
 
         schedule.run(&mut world);
 
@@ -674,14 +684,14 @@ mod tests {
         schedule.add_systems(ui_stack_system);
 
         for _ in 0..10 {
-            world.spawn((Node::default(), GlobalZIndex(0)));
+            world.spawn((Node::default(), GlobalZ::Index(0)));
         }
 
         schedule.run(&mut world);
 
         let first = world.resource::<UiStack>().iter().next().unwrap();
 
-        world.entity_mut(first).insert(GlobalZIndex(0));
+        world.entity_mut(first).insert(GlobalZ::Index(0));
 
         schedule.run(&mut world);
 
@@ -714,7 +724,7 @@ mod tests {
 
         let parent = world.spawn(Node::default()).id();
         for _ in 0..10 {
-            world.spawn((Node::default(), GlobalZIndex(0), ChildOf(parent)));
+            world.spawn((Node::default(), GlobalZ::Index(0), ChildOf(parent)));
         }
 
         schedule.run(&mut world);
@@ -740,16 +750,16 @@ mod tests {
 
         let r = world.spawn(Node::default()).id();
         let a = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(1)))
             .id();
         let b = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(1)))
             .id();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([r, a, b]));
 
-        world.entity_mut(a).insert(GlobalZIndex(1));
+        world.entity_mut(a).insert(GlobalZ::Index(1));
 
         for _ in 0..2 {
             schedule.run(&mut world);
@@ -769,10 +779,10 @@ mod tests {
         let a = world.spawn((Node::default(), ChildOf(r))).id();
         let b = world.spawn((Node::default(), ChildOf(r), ZIndex(1))).id();
         let c = world
-            .spawn((Node::default(), ChildOf(a), GlobalZIndex(1), ZIndex(100)))
+            .spawn((Node::default(), ChildOf(a), GlobalZ::Index(1), ZIndex(100)))
             .id();
         let d = world
-            .spawn((Node::default(), ChildOf(b), GlobalZIndex(1), ZIndex(-100)))
+            .spawn((Node::default(), ChildOf(b), GlobalZ::Index(1), ZIndex(-100)))
             .id();
 
         schedule.run(&mut world);
@@ -793,10 +803,10 @@ mod tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(ui_stack_system);
 
-        let r = world.spawn((Node::default(), GlobalZIndex(0))).id();
+        let r = world.spawn((Node::default(), GlobalZ::Index(0))).id();
         let p = world.spawn((Node::default(), ChildOf(r))).id();
         let a = world
-            .spawn((Node::default(), ChildOf(p), GlobalZIndex(0), ZIndex(1)))
+            .spawn((Node::default(), ChildOf(p), GlobalZ::Index(0), ZIndex(1)))
             .id();
         let b = world.spawn((Node::default(), ChildOf(r))).id();
 
@@ -818,34 +828,34 @@ mod tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(ui_stack_system);
 
-        let x = world.spawn((Node::default(), GlobalZIndex(0))).id();
+        let x = world.spawn((Node::default(), GlobalZ::Index(0))).id();
         let x_p = world.spawn((Node::default(), ChildOf(x))).id();
         let x_a = world
-            .spawn((Node::default(), ChildOf(x_p), GlobalZIndex(0), ZIndex(2)))
+            .spawn((Node::default(), ChildOf(x_p), GlobalZ::Index(0), ZIndex(2)))
             .id();
         let x_b = world.spawn((Node::default(), ChildOf(x))).id();
         let y = world
-            .spawn((Node::default(), GlobalZIndex(0), ZIndex(1)))
+            .spawn((Node::default(), GlobalZ::Index(0), ZIndex(1)))
             .id();
 
         schedule.run(&mut world);
 
         assert!(world.resource::<UiStack>().iter().eq([x, x_p, x_b, x_a, y]));
 
-        let r = world.spawn((Node::default(), GlobalZIndex(0))).id();
+        let r = world.spawn((Node::default(), GlobalZ::Index(0))).id();
         let p = world.spawn((Node::default(), ChildOf(r))).id();
         let d = world.spawn((Node::default(), ChildOf(p))).id();
         let e = world
-            .spawn((Node::default(), ChildOf(d), GlobalZIndex(0), ZIndex(1)))
+            .spawn((Node::default(), ChildOf(d), GlobalZ::Index(0), ZIndex(1)))
             .id();
         let e2 = world
-            .spawn((Node::default(), ChildOf(e), GlobalZIndex(0)))
+            .spawn((Node::default(), ChildOf(e), GlobalZ::Index(0)))
             .id();
         let a = world
-            .spawn((Node::default(), ChildOf(p), GlobalZIndex(0), ZIndex(1)))
+            .spawn((Node::default(), ChildOf(p), GlobalZ::Index(0), ZIndex(1)))
             .id();
         let c = world
-            .spawn((Node::default(), ChildOf(a), GlobalZIndex(0)))
+            .spawn((Node::default(), ChildOf(a), GlobalZ::Index(0)))
             .id();
         let b = world.spawn((Node::default(), ChildOf(r))).id();
 
@@ -855,6 +865,34 @@ mod tests {
             .resource::<UiStack>()
             .iter()
             .eq([x, x_p, x_b, x_a, r, p, d, b, e, e2, a, c, y]));
+    }
+
+    #[test]
+    fn lift_is_equivalent_to_the_inherited_global_zindex() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let y = world.spawn((Node::default(), GlobalZ::Index(0))).id();
+        let x = world
+            .spawn((Node::default(), GlobalZ::Index(1), ZIndex(0)))
+            .id();
+        let p = world.spawn((Node::default(), ChildOf(x))).id();
+        let a = world
+            .spawn((Node::default(), ChildOf(p), GlobalZ::Lift, ZIndex(1)))
+            .id();
+        let b = world.spawn((Node::default(), ChildOf(x))).id();
+
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([y, x, p, b, a]));
+
+        world.entity_mut(a).insert(GlobalZ::Index(1));
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([y, x, p, b, a]));
     }
 
     #[test]
@@ -934,12 +972,12 @@ mod tests {
             Label("ghost_0"),
             children![(Node::default(), Label("g_Z_-1"), ZIndex(-1))],
         ));
-        world.spawn((Node::default(), Label("n_G_-1"), GlobalZIndex(-1)));
+        world.spawn((Node::default(), Label("n_G_-1"), GlobalZ::Index(-1)));
 
         world.spawn((
             GhostNode,
             Label("ghost_1"),
-            children![(Node::default(), Label("g_G_1"), GlobalZIndex(1))],
+            children![(Node::default(), Label("g_G_1"), GlobalZ::Index(1))],
         ));
 
         world.spawn((
@@ -1058,7 +1096,7 @@ mod tests {
         let root = world.spawn(Node::default()).id();
         let before = world.spawn((Node::default(), ChildOf(root))).id();
         let ghost = world
-            .spawn((GhostNode, ZIndex(10), GlobalZIndex(10), ChildOf(root)))
+            .spawn((GhostNode, ZIndex(10), GlobalZ::Index(10), ChildOf(root)))
             .id();
         let nested_ghost = world.spawn((GhostNode, ChildOf(ghost))).id();
         let child = world.spawn((Node::default(), ChildOf(nested_ghost))).id();
@@ -1066,7 +1104,7 @@ mod tests {
             .spawn((Node::default(), ZIndex(-1), ChildOf(child)))
             .id();
         let global = world
-            .spawn((Node::default(), GlobalZIndex(1), ChildOf(nested_ghost)))
+            .spawn((Node::default(), GlobalZ::Index(1), ChildOf(nested_ghost)))
             .id();
         let global_child = world.spawn((Node::default(), ChildOf(global))).id();
         let after = world.spawn((Node::default(), ChildOf(root))).id();
@@ -1121,22 +1159,22 @@ mod tests {
         schedule.add_systems(ui_stack_system);
 
         let r = world.spawn(Node::default()).id();
-        let g = world.spawn((GhostNode, ChildOf(r), GlobalZIndex(1))).id();
+        let g = world.spawn((GhostNode, ChildOf(r), GlobalZ::Index(1))).id();
         let a = world.spawn((Node::default(), ChildOf(g))).id();
         let h = world.spawn((GhostNode, ChildOf(g), ZIndex(1))).id();
         let b = world
-            .spawn((Node::default(), ChildOf(h), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(h), GlobalZ::Index(1)))
             .id();
         let c = world.spawn((Node::default(), ChildOf(g), ZIndex(2))).id();
         let d = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(1)))
             .id();
 
         schedule.run(&mut world);
 
         assert!(world.resource::<UiStack>().iter().eq([r, a, c, b, d]));
 
-        world.entity_mut(b).insert(GlobalZIndex(2));
+        world.entity_mut(b).insert(GlobalZ::Index(2));
         schedule.run(&mut world);
 
         assert!(world.resource::<UiStack>().iter().eq([r, a, c, d, b]));
@@ -1151,12 +1189,12 @@ mod tests {
         schedule.add_systems(ui_stack_system);
 
         let r = world.spawn(Node::default()).id();
-        let g = world.spawn((GhostNode, ChildOf(r), GlobalZIndex(1))).id();
+        let g = world.spawn((GhostNode, ChildOf(r), GlobalZ::Index(1))).id();
         let a = world.spawn((Node::default(), ChildOf(g))).id();
-        let h = world.spawn((GhostNode, ChildOf(g), GlobalZIndex(2))).id();
+        let h = world.spawn((GhostNode, ChildOf(g), GlobalZ::Index(2))).id();
         let b = world.spawn((Node::default(), ChildOf(h))).id();
         let c = world
-            .spawn((Node::default(), ChildOf(h), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(h), GlobalZ::Index(1)))
             .id();
         let d = world.spawn((Node::default(), ChildOf(g))).id();
 
@@ -1219,7 +1257,7 @@ mod tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(ui_stack_system);
 
-        let r = world.spawn((Node::default(), GlobalZIndex(1))).id();
+        let r = world.spawn((Node::default(), GlobalZ::Index(1))).id();
         let a = world.spawn((Node::default(), ChildOf(r))).id();
         let g = world.spawn((GhostNode, ChildOf(r))).id();
         let b = world.spawn((Node::default(), ChildOf(g))).id();
@@ -1227,7 +1265,7 @@ mod tests {
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([r, a, b]));
 
-        world.entity_mut(g).insert(GlobalZIndex(-1));
+        world.entity_mut(g).insert(GlobalZ::Index(-1));
         schedule.run(&mut world);
 
         assert!(world.resource::<UiStack>().iter().eq([b, r, a]));
@@ -1241,15 +1279,17 @@ mod tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(ui_stack_system);
 
-        let r = world.spawn((Node::default(), GlobalZIndex(1))).id();
+        let r = world.spawn((Node::default(), GlobalZ::Index(1))).id();
         let a = world.spawn((Node::default(), ChildOf(r))).id();
-        let g = world.spawn((GhostNode, ChildOf(r), GlobalZIndex(-1))).id();
+        let g = world
+            .spawn((GhostNode, ChildOf(r), GlobalZ::Index(-1)))
+            .id();
         let b = world.spawn((Node::default(), ChildOf(g))).id();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([b, r, a]));
 
-        world.entity_mut(g).remove::<GlobalZIndex>();
+        world.entity_mut(g).remove::<GlobalZ>();
         schedule.run(&mut world);
 
         assert!(world.resource::<UiStack>().iter().eq([r, a, b]));
@@ -1281,8 +1321,8 @@ mod tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(ui_stack_system);
 
-        let r = world.spawn((Node::default(), GlobalZIndex(1))).id();
-        let g = world.spawn((GhostNode, GlobalZIndex(2))).id();
+        let r = world.spawn((Node::default(), GlobalZ::Index(1))).id();
+        let g = world.spawn((GhostNode, GlobalZ::Index(2))).id();
         let a = world.spawn((Node::default(), ChildOf(g), ZIndex(10))).id();
         let b = world.spawn((Node::default(), ChildOf(g), ZIndex(-10))).id();
 
@@ -1303,10 +1343,10 @@ mod tests {
         let a = world.spawn((Node::default(), ChildOf(r))).id();
         let b = world.spawn((Node::default(), ChildOf(r))).id();
         let c = world
-            .spawn((Node::default(), ChildOf(a), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(a), GlobalZ::Index(1)))
             .id();
         let d = world
-            .spawn((Node::default(), ChildOf(b), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(b), GlobalZ::Index(1)))
             .id();
 
         schedule.run(&mut world);
@@ -1327,8 +1367,8 @@ mod tests {
         schedule.add_systems(ui_stack_system);
 
         let r = world.spawn(Node::default()).id();
-        let a = world.spawn((GhostNode, ChildOf(r), GlobalZIndex(1))).id();
-        let b = world.spawn((GhostNode, ChildOf(r), GlobalZIndex(1))).id();
+        let a = world.spawn((GhostNode, ChildOf(r), GlobalZ::Index(1))).id();
+        let b = world.spawn((GhostNode, ChildOf(r), GlobalZ::Index(1))).id();
         let c = world.spawn((Node::default(), ChildOf(a))).id();
         let d = world.spawn((Node::default(), ChildOf(b))).id();
 
@@ -1358,13 +1398,13 @@ mod tests {
         let r = world.spawn((Node::default(), ZIndex(0), camera_a)).id();
         let a = world.spawn((Node::default(), ChildOf(r), camera_a)).id();
         let b = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(2), camera_a))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(2), camera_a))
             .id();
         let g = world.spawn((GhostNode, ZIndex(1), camera_b)).id();
         let c = world.spawn((Node::default(), ChildOf(g), camera_b)).id();
         let d = world.spawn((Node::default(), ChildOf(c), camera_b)).id();
         let e = world
-            .spawn((Node::default(), ChildOf(g), GlobalZIndex(2), camera_b))
+            .spawn((Node::default(), ChildOf(g), GlobalZ::Index(2), camera_b))
             .id();
 
         schedule.run(&mut world);
@@ -1389,16 +1429,16 @@ mod tests {
 
         let r = world.spawn(Node::default()).id();
         let a = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(-1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(-1)))
             .id();
         let b = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(1)))
             .id();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([a, r, b]));
 
-        world.entity_mut(a).insert(GlobalZIndex(2));
+        world.entity_mut(a).insert(GlobalZ::Index(2));
         schedule.run(&mut world);
 
         assert!(world.resource::<UiStack>().iter().eq([r, b, a]));
@@ -1440,7 +1480,7 @@ mod tests {
         schedule.add_systems(ui_stack_system);
 
         let e = world.spawn_empty().id();
-        world.spawn((Node::default(), ChildOf(e), GlobalZIndex(0)));
+        world.spawn((Node::default(), ChildOf(e), GlobalZ::Index(0)));
 
         schedule.run(&mut world);
 
@@ -1461,17 +1501,17 @@ mod tests {
 
         let a = world.spawn(Node::default()).id();
         let c = world
-            .spawn((Node::default(), ChildOf(a), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(a), GlobalZ::Index(1)))
             .id();
 
         schedule.run(&mut world);
 
-        let b = world.spawn((Node::default(), GlobalZIndex(1))).id();
+        let b = world.spawn((Node::default(), GlobalZ::Index(1))).id();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([a, c, b]));
 
-        world.entity_mut(c).insert(GlobalZIndex(1));
+        world.entity_mut(c).insert(GlobalZ::Index(1));
 
         schedule.run(&mut world);
 
@@ -1653,7 +1693,7 @@ mod tests {
         let o1 = world.resource::<UiStack>().iter().collect::<Vec<_>>();
 
         for e in [a, b, c] {
-            world.entity_mut(e).insert(GlobalZIndex(0));
+            world.entity_mut(e).insert(GlobalZ::Index(0));
         }
 
         schedule.run(&mut world);
@@ -1661,7 +1701,7 @@ mod tests {
         assert!(world.resource::<UiStack>().iter().eq(o1.iter().copied()));
 
         for e in [b, c] {
-            world.entity_mut(e).insert(GlobalZIndex(0));
+            world.entity_mut(e).insert(GlobalZ::Index(0));
         }
 
         schedule.run(&mut world);
@@ -1703,7 +1743,7 @@ mod tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(ui_stack_system);
 
-        let a = world.spawn((Node::default(), GlobalZIndex(0))).id();
+        let a = world.spawn((Node::default(), GlobalZ::Index(0))).id();
 
         schedule.run(&mut world);
 
@@ -1712,7 +1752,7 @@ mod tests {
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([a, b]));
 
-        world.entity_mut(a).remove::<GlobalZIndex>();
+        world.entity_mut(a).remove::<GlobalZ>();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([b, a]));
@@ -1727,7 +1767,7 @@ mod tests {
         schedule.add_systems(ui_stack_system);
 
         let a = world
-            .spawn((Node::default(), GlobalZIndex(0), ZIndex(0)))
+            .spawn((Node::default(), GlobalZ::Index(0), ZIndex(0)))
             .id();
 
         schedule.run(&mut world);
@@ -1752,7 +1792,7 @@ mod tests {
         schedule.add_systems(ui_stack_system);
 
         let a = world
-            .spawn((Node::default(), GlobalZIndex(0), ZIndex(0)))
+            .spawn((Node::default(), GlobalZ::Index(0), ZIndex(0)))
             .id();
 
         schedule.run(&mut world);
@@ -1762,7 +1802,7 @@ mod tests {
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([a, b]));
 
-        world.entity_mut(a).remove::<GlobalZIndex>();
+        world.entity_mut(a).remove::<GlobalZ>();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([b, a]));
@@ -1776,7 +1816,7 @@ mod tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(ui_stack_system);
 
-        let a = world.spawn((Node::default(), GlobalZIndex(0))).id();
+        let a = world.spawn((Node::default(), GlobalZ::Index(0))).id();
 
         schedule.run(&mut world);
 
@@ -1808,7 +1848,7 @@ mod tests {
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([a, b]));
 
-        world.entity_mut(a).insert(GlobalZIndex(0));
+        world.entity_mut(a).insert(GlobalZ::Index(0));
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([b, a]));
@@ -1824,20 +1864,20 @@ mod tests {
 
         let r = world.spawn(Node::default()).id();
         let a = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(1)))
             .id();
         let b = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(1)))
             .id();
 
         schedule.run(&mut world);
 
-        let c = world.spawn((Node::default(), GlobalZIndex(1))).id();
+        let c = world.spawn((Node::default(), GlobalZ::Index(1))).id();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([r, a, b, c]));
 
-        world.entity_mut(a).insert(GlobalZIndex(1));
+        world.entity_mut(a).insert(GlobalZ::Index(1));
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([r, c, a, b]));
@@ -1997,17 +2037,17 @@ mod tests {
         schedule.add_systems(ui_stack_system);
 
         let r = world.spawn(Node::default()).id();
-        let g = world.spawn((GhostNode, ChildOf(r), GlobalZIndex(1))).id();
+        let g = world.spawn((GhostNode, ChildOf(r), GlobalZ::Index(1))).id();
         let a = world.spawn((Node::default(), ChildOf(g))).id();
 
         schedule.run(&mut world);
 
-        let c = world.spawn((Node::default(), GlobalZIndex(1))).id();
+        let c = world.spawn((Node::default(), GlobalZ::Index(1))).id();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([r, a, c]));
 
-        world.entity_mut(g).insert(GlobalZIndex(1));
+        world.entity_mut(g).insert(GlobalZ::Index(1));
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([r, c, a]));
@@ -2023,18 +2063,18 @@ mod tests {
 
         let r = world.spawn(Node::default()).id();
         let a = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(1)))
             .id();
 
         schedule.run(&mut world);
 
-        let c = world.spawn((Node::default(), GlobalZIndex(1))).id();
+        let c = world.spawn((Node::default(), GlobalZ::Index(1))).id();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([r, a, c]));
 
         let b = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(1)))
             .id();
 
         schedule.run(&mut world);
@@ -2051,14 +2091,14 @@ mod tests {
 
         let r = world.spawn(Node::default()).id();
         let a = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(1)))
             .id();
         let b = world.spawn((Node::default(), ChildOf(r))).id();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([r, b, a]));
 
-        world.entity_mut(a).remove::<GlobalZIndex>();
+        world.entity_mut(a).remove::<GlobalZ>();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([r, a, b]));
@@ -2074,7 +2114,7 @@ mod tests {
 
         let r = world.spawn(Node::default()).id();
         let a = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(1)))
             .id();
 
         schedule.run(&mut world);
@@ -2084,7 +2124,7 @@ mod tests {
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([r, d, a]));
 
-        world.entity_mut(a).remove::<GlobalZIndex>();
+        world.entity_mut(a).remove::<GlobalZ>();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([d, r, a]));
@@ -2100,7 +2140,7 @@ mod tests {
 
         let r = world.spawn(Node::default()).id();
         let a = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(1)))
             .id();
 
         schedule.run(&mut world);
@@ -2109,7 +2149,7 @@ mod tests {
 
         schedule.run(&mut world);
 
-        let c = world.spawn((Node::default(), GlobalZIndex(1))).id();
+        let c = world.spawn((Node::default(), GlobalZ::Index(1))).id();
 
         schedule.run(&mut world);
         assert!(world.resource::<UiStack>().iter().eq([r, d, a, c]));
@@ -2130,7 +2170,7 @@ mod tests {
 
         let r = world.spawn(Node::default()).id();
         let a = world
-            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .spawn((Node::default(), ChildOf(r), GlobalZ::Index(1)))
             .id();
 
         schedule.run(&mut world);

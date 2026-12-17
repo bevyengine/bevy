@@ -318,7 +318,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>, args: Res<Args>
                     top: px(1.5),
                     ..default()
                 },
-                GlobalZIndex(-1),
+                GlobalZ::Index(-1),
             ))
             .with_children(|parent| {
                 parent.spawn((Text::new(""), TextColor(Color::BLACK), FrameTimeText));
