@@ -3604,6 +3604,17 @@ category = "Stress Tests"
 wasm = true
 
 [[example]]
+name = "many_quads"
+path = "examples/stress_tests/many_quads.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.many_quads]
+name = "Many Quads"
+description = "Moves many quads every frame, drawn as one batch or as one sprite each. Used for performance testing."
+category = "Stress Tests"
+wasm = true
+
+[[example]]
 name = "many_animated_sprites"
 path = "examples/stress_tests/many_animated_sprites.rs"
 doc-scrape-examples = true
