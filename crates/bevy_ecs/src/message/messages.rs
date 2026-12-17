@@ -1,7 +1,8 @@
 use crate::{
-    change_detection::MaybeLocation,
+    change_detection::{DetectChangesMut, MaybeLocation},
     message::{Message, MessageCursor, MessageId, MessageInstance},
     resource::Resource,
+    system::ResMut,
 };
 use alloc::vec::Vec;
 use core::{
@@ -146,18 +147,51 @@ impl<M: Message> Messages<M> {
         message_id
     }
 
+    pub(crate) fn extend_with_callers(
+        &mut self,
+        iter: impl IntoIterator<Item = (M, MaybeLocation)>,
+    ) {
+        #[cfg(feature = "detailed_trace")]
+        let start = self.message_count;
+        let messages = iter.into_iter().map(|(message, caller)| {
+            let message_id = MessageId {
+                id: self.message_count,
+                caller,
+                _marker: PhantomData,
+            };
+            self.message_count += 1;
+            MessageInstance {
+                message_id,
+                message,
+            }
+        });
+
+        self.messages_b.extend(messages);
+
+        #[cfg(feature = "detailed_trace")]
+        if start != self.message_count {
+            tracing::trace!(
+                "Messages::extend() -> ids: ({}..{})",
+                start,
+                self.message_count
+            );
+        }
+    }
+
     /// Writes a list of `messages` all at once, which can later be read by [`MessageReader`](super::MessageReader)s.
     /// This is more efficient than writing each message individually.
     /// This method returns the [IDs](`MessageId`) of the written `messages`.
     #[track_caller]
     pub fn write_batch(&mut self, messages: impl IntoIterator<Item = M>) -> WriteBatchIds<M> {
         let last_count = self.message_count;
+        let caller = MaybeLocation::caller();
 
         self.extend(messages);
 
         WriteBatchIds {
             last_count,
             message_count: self.message_count,
+            caller,
             _marker: PhantomData,
         }
     }
@@ -296,33 +330,8 @@ impl<M: Message> Extend<M> for Messages<M> {
     where
         I: IntoIterator<Item = M>,
     {
-        let old_count = self.message_count;
-        let mut message_count = self.message_count;
-        let messages = iter.into_iter().map(|message| {
-            let message_id = MessageId {
-                id: message_count,
-                caller: MaybeLocation::caller(),
-                _marker: PhantomData,
-            };
-            message_count += 1;
-            MessageInstance {
-                message_id,
-                message,
-            }
-        });
-
-        self.messages_b.extend(messages);
-
-        if old_count != message_count {
-            #[cfg(feature = "detailed_trace")]
-            tracing::trace!(
-                "Messages::extend() -> ids: ({}..{})",
-                self.message_count,
-                message_count
-            );
-        }
-
-        self.message_count = message_count;
+        let caller = MaybeLocation::caller();
+        self.extend_with_callers(iter.into_iter().map(|message| (message, caller)));
     }
 }
 
@@ -357,10 +366,24 @@ impl<M: Message> DerefMut for MessageSequence<M> {
     }
 }
 
+/// Writes `messages`, flagging the resource as changed only if the batch is non-empty.
+#[track_caller]
+pub(super) fn write_batch_if_nonempty<M: Message>(
+    resource: &mut ResMut<Messages<M>>,
+    messages: impl IntoIterator<Item = M>,
+) -> WriteBatchIds<M> {
+    let ids = resource.bypass_change_detection().write_batch(messages);
+    if ids.len() > 0 {
+        resource.set_changed();
+    }
+    ids
+}
+
 /// [`Iterator`] over written [`MessageIds`](`MessageId`) from a batch.
 pub struct WriteBatchIds<M> {
     last_count: usize,
     message_count: usize,
+    caller: MaybeLocation,
     _marker: PhantomData<M>,
 }
 
@@ -374,7 +397,7 @@ impl<M: Message> Iterator for WriteBatchIds<M> {
 
         let result = Some(MessageId {
             id: self.last_count,
-            caller: MaybeLocation::caller(),
+            caller: self.caller,
             _marker: PhantomData,
         });
 
@@ -397,7 +420,14 @@ impl<M: Message> ExactSizeIterator for WriteBatchIds<M> {
 
 #[cfg(test)]
 mod tests {
-    use crate::message::{Message, Messages};
+    use crate::{
+        message::{
+            message_update_system, Message, MessageMutator, MessageRegistry, MessageWriter,
+            Messages,
+        },
+        system::RunSystemOnce,
+        world::World,
+    };
 
     #[test]
     fn iter_current_update_messages_iterates_over_current_messages() {
@@ -429,6 +459,42 @@ mod tests {
         // Writing zero messages
         assert_eq!(test_messages.len(), 2); // Messages are double-buffered, so we see 2 + 0 = 2
         assert_eq!(test_messages.iter_current_update_messages().count(), 0);
+    }
+
+    #[derive(Message)]
+    struct TestMessage;
+
+    #[test]
+    #[cfg(feature = "track_location")]
+    fn write_batch_ids_record_the_caller() {
+        let mut messages = Messages::<TestMessage>::default();
+        let id = messages.write_batch([TestMessage]).next().unwrap();
+        assert_eq!(id.caller, messages.get_message(id.id).unwrap().1.caller);
+    }
+
+    #[test]
+    fn registering_twice_updates_once() {
+        let mut world = World::new();
+        MessageRegistry::register_message::<TestMessage>(&mut world);
+        MessageRegistry::register_message::<TestMessage>(&mut world);
+        world.write_message(TestMessage);
+        world.run_system_once(message_update_system).unwrap();
+        assert_eq!(world.resource::<Messages<TestMessage>>().len(), 1);
+    }
+
+    #[test]
+    fn empty_write_batch_leaves_messages_unchanged() {
+        let mut world = World::new();
+        world.init_resource::<Messages<TestMessage>>();
+        world.clear_trackers();
+
+        let _ = world.run_system_once(|mut w: MessageWriter<TestMessage>| _ = w.write_batch([]));
+        let _ = world.run_system_once(|mut m: MessageMutator<TestMessage>| _ = m.write_batch([]));
+        assert!(!world.is_resource_changed::<Messages<TestMessage>>());
+
+        let _ = world
+            .run_system_once(|mut w: MessageWriter<TestMessage>| _ = w.write_batch([TestMessage]));
+        assert!(world.is_resource_changed::<Messages<TestMessage>>());
     }
 
     #[test]

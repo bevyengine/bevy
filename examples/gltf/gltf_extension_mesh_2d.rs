@@ -4,7 +4,7 @@ use bevy::{
     asset::LoadContext,
     gltf::{
         extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers},
-        GltfPlugin,
+        GltfMaterialKey, GltfPlugin,
     },
     mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef},
     pbr::PbrPlugin,
@@ -102,8 +102,8 @@ impl GltfExtensionHandler for GltfExtensionHandlerToMesh2d {
         _primitive: &gltf::Primitive,
         _mesh: &gltf::Mesh,
         _material: &gltf::Material,
+        _material_key: GltfMaterialKey,
         entity: &mut EntityWorldMut,
-        _material_label: &str,
     ) {
         if let Some(mesh3d) = entity.get::<Mesh3d>() {
             let material_handle =

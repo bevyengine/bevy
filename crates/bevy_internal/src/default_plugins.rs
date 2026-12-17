@@ -53,7 +53,7 @@ plugin_group! {
         #[cfg(feature = "bevy_light")]
         bevy_light:::LightPlugin,
         #[cfg(feature = "bevy_render")]
-        #[custom(cfg(all(not(target_arch = "wasm32"), feature = "multi_threaded")))]
+        #[custom(cfg(all(not(target_family = "wasm"), feature = "multi_threaded")))]
         bevy_render::pipelined_rendering:::PipelinedRenderingPlugin,
         #[cfg(feature = "bevy_core_pipeline")]
         bevy_core_pipeline:::CorePipelinePlugin,
@@ -97,6 +97,10 @@ plugin_group! {
         bevy_app::hotpatch:::HotPatchPlugin,
         #[cfg(feature = "inspector")]
         bevy_inspector::overlay:::InspectorOverlayPlugin,
+        #[cfg(feature = "inspector")]
+        bevy_inspector::observer_list:::InspectorObserversPlugin,
+        #[cfg(feature = "inspector")]
+        bevy_inspector::diagnostic_list:::InspectorDiagnosticsPlugin,
         #[plugin_group]
         #[cfg(feature = "bevy_ui_widgets")]
         bevy_ui_widgets:::UiWidgetsPlugins,

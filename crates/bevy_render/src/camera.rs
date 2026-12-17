@@ -35,10 +35,10 @@ use bevy_ecs::{
     component::Component,
     entity::{ContainsEntity, Entity, EntityHashMap, EntityHashSet},
     error::BevyError,
-    lifecycle::HookContext,
+    lifecycle::{HookContext, RemovedComponents},
     message::MessageReader,
     prelude::With,
-    query::{Has, QueryItem},
+    query::{Changed, Has, QueryItem},
     reflect::ReflectComponent,
     resource::Resource,
     schedule::{InternedScheduleLabel, IntoScheduleConfigs, ScheduleLabel, SystemSet},
@@ -91,8 +91,10 @@ impl Plugin for CameraPlugin {
                 .init_resource::<SortedCameras>()
                 .init_resource::<DirtySpecializations>()
                 .init_resource::<DirtyWireframeSpecializations>()
+                .init_resource::<DirtySortKeys>()
                 .allow_ambiguous_resource::<DirtySpecializations>()
                 .allow_ambiguous_resource::<DirtyWireframeSpecializations>()
+                .allow_ambiguous_resource::<DirtySortKeys>()
                 .configure_sets(
                     ExtractSchedule,
                     (
@@ -115,7 +117,13 @@ impl Plugin for CameraPlugin {
                         expire_wireframe_specializations_for_views.in_set(RenderSystems::Cleanup),
                     ),
                 )
-                .add_systems(Render, sort_cameras.in_set(RenderSystems::CreateViews));
+                .add_systems(
+                    Render,
+                    (
+                        sort_cameras.in_set(RenderSystems::CreateViews),
+                        clear_dirty_sort_keys.in_set(RenderSystems::Cleanup),
+                    ),
+                );
         }
     }
 }
@@ -511,6 +519,7 @@ pub fn extract_cameras(
             ),
         )>,
     >,
+    mut removed_cameras: Extract<RemovedComponents<Camera>>,
     primary_window: Extract<Query<Entity, With<PrimaryWindow>>>,
     manual_display_targets: Res<ManualDisplayTargets>,
     manual_texture_views: Res<ManualTextureViews>,
@@ -524,6 +533,22 @@ pub fn extract_cameras(
     extracted_swap_chains: Query<(MainEntity, &ExtractedWindow)>,
     mut active_cameras_per_target: Local<HashMap<NormalizedRenderTarget, usize>>,
 ) {
+    for entity in removed_cameras.read() {
+        if query.contains(entity) {
+            // Camera removed and re-added this frame, the main loop handles it.
+            continue;
+        }
+
+        let Ok(render_entity) = visibility_extraction_system_param.mapper.get(entity) else {
+            // Entity despawned.
+            continue;
+        };
+
+        commands
+            .entity(render_entity.entity())
+            .remove::<(ExtractedCameraComponents, RenderVisibleEntities)>();
+    }
+
     main_pass_formats.clear();
     let primary_window = primary_window.iter().next();
 
@@ -636,18 +661,13 @@ pub fn extract_cameras(
             // removed from it.
 
             let target = render_target.normalize(primary_window);
-            let output_texture_format = target
-                .as_ref()
-                .and_then(|target| {
-                    target
-                        .get_texture_view_format(
-                            &extracted_swap_chains,
-                            &images,
-                            &manual_texture_views,
-                        )
-                        .map(|format| normalize_bgra8(target, format))
-                })
-                .unwrap_or(TextureFormat::Rgba8UnormSrgb);
+            let target_texture_format = target.as_ref().and_then(|target| {
+                target
+                    .get_texture_view_format(&extracted_swap_chains, &images, &manual_texture_views)
+                    .map(|format| normalize_bgra8(target, format))
+            });
+            let output_texture_format =
+                target_texture_format.unwrap_or(TextureFormat::Rgba8UnormSrgb);
             // Last frame's negotiated color space, like the swap chain format
             // read above.
             let view_display_target = resolve_view_display_target(
@@ -670,9 +690,21 @@ pub fn extract_cameras(
                 target.as_ref(),
                 shares_target,
             );
+            let runs_tonemapping_pass = tonemapping_enabled && !in_shader;
+            if view_display_target.is_hdr()
+                && target_texture_format.is_some_and(|format| format.is_srgb())
+            {
+                warn_once!(
+                    "A render target in ManualDisplayTargets uses the HDR color space {:?}, \
+                    but its texture format {output_texture_format:?} is sRGB. The GPU applies \
+                    the sRGB curve on top of the HDR encoding, so colors come out wrong. Use \
+                    a format without sRGB, such as Rgba16Float.",
+                    view_display_target.color_space
+                );
+            }
             let target_format = main_texture_format(
                 hdr_output,
-                tonemapping_enabled && !in_shader,
+                runs_tonemapping_pass,
                 compositing_space.copied(),
                 output_texture_format,
             );
@@ -1155,6 +1187,25 @@ pub fn clear_dirty_wireframe_specializations(
     dirty_wireframe_specializations.changed_renderables.clear();
     dirty_wireframe_specializations.removed_renderables.clear();
     dirty_wireframe_specializations.views.clear();
+}
+
+/// Main-world entities whose retained sorted phase items must be re-sorted this
+/// frame.
+#[derive(Resource, Default, Deref, DerefMut)]
+pub struct DirtySortKeys(pub MainEntityHashSet);
+
+/// Adds every entity with a component whose [`GlobalTransform`] changed to the
+/// [`DirtySortKeys`].
+pub fn extract_dirty_sort_keys<C: Component>(
+    mut dirty_sort_keys: ResMut<DirtySortKeys>,
+    moved: Extract<Query<Entity, (With<C>, Changed<GlobalTransform>)>>,
+) {
+    dirty_sort_keys.extend(moved.iter().map(MainEntity::from));
+}
+
+/// Empties [`DirtySortKeys`] at the end of the frame.
+pub fn clear_dirty_sort_keys(mut dirty_sort_keys: ResMut<DirtySortKeys>) {
+    dirty_sort_keys.clear();
 }
 
 /// A system that removes views that don't exist any longer from

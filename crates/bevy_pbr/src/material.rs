@@ -63,8 +63,6 @@ use bevy_render::{
 };
 use bevy_render::{mesh::allocator::MeshAllocator, sync_world::MainEntityHashMap};
 use bevy_shader::{Shader, ShaderDefVal};
-use bevy_transform::prelude::{GlobalTransform, TransformSystems};
-use bevy_utils::Parallel;
 use core::{
     any::{Any, TypeId},
     hash::Hash,
@@ -453,9 +451,7 @@ where
                 PostUpdate,
                 (
                     mark_meshes_as_changed_if_their_materials_changed::<M>.ambiguous_with_all(),
-                    check_entities_needing_specialization::<M>
-                        .after(AssetEventSystems)
-                        .after(TransformSystems::Propagate), //needs to wait for transforms to  render
+                    check_entities_needing_specialization::<M>.after(AssetEventSystems),
                 )
                     .after(mark_3d_meshes_as_changed_if_their_assets_changed),
             );
@@ -743,9 +739,9 @@ fn mark_meshes_as_changed_if_their_materials_changed<M>(
 ) where
     M: Material,
 {
-    changed_meshes_query.par_iter_mut().for_each(|mut mesh| {
+    for mut mesh in &mut changed_meshes_query {
         mesh.set_changed();
-    });
+    }
 }
 
 /// Fills the [`RenderMaterialInstances`] resources from the meshes in the
@@ -810,29 +806,19 @@ fn early_sweep_material_instances<M>(
     }
 }
 
-/// Removes mesh materials from [`RenderMaterialInstances`] when their
-/// [`ViewVisibility`] components are removed.
+/// Bumps [`RenderMaterialInstances::current_change_tick`] in preparation for a
+/// new frame.
 ///
-/// This runs after all invocations of `early_sweep_material_instances` and is
-/// responsible for bumping [`RenderMaterialInstances::current_change_tick`] in
-/// preparation for a new frame.
-pub fn late_sweep_material_instances(
-    mut material_instances: ResMut<RenderMaterialInstances>,
-    mut removed_meshes_query: Extract<RemovedComponents<Mesh3d>>,
-) {
+/// This runs after all invocations of `early_sweep_material_instances`, which
+/// remove the entries of entities that lost their material, including despawned
+/// ones.
+///
+/// Removing [`Mesh3d`] deliberately leaves the entry in place: the entity is
+/// not drawn without a mesh, and `extract_mesh_materials` would not restore the
+/// entry if the [`Mesh3d`] were added again, because neither the material nor
+/// the [`ViewVisibility`] has to change for that.
+pub fn late_sweep_material_instances(mut material_instances: ResMut<RenderMaterialInstances>) {
     let last_change_tick = material_instances.current_change_tick;
-
-    for entity in removed_meshes_query.read() {
-        if let Entry::Occupied(occupied_entry) = material_instances.instances.entry(entity.into()) {
-            // Only sweep the entry if it wasn't updated this frame. It's
-            // possible that a `ViewVisibility` component was removed and
-            // re-added in the same frame.
-            if occupied_entry.get().last_change_tick != last_change_tick {
-                occupied_entry.remove();
-            }
-        }
-    }
-
     material_instances
         .current_change_tick
         .set(last_change_tick.get() + 1);
@@ -912,9 +898,6 @@ pub struct SpecializedMaterialViewPipelineCache {
 
 /// Finds 3D entities that have changed in such a way as to potentially require
 /// specialization and adds them to the [`EntitiesNeedingSpecialization`] list.
-///
-/// A [`GlobalTransform`] change does not alter the specialized pipeline. It is
-/// included in order to trigger updates to the retained cache
 pub fn check_entities_needing_specialization<M>(
     needs_specialization: Query<
         Entity,
@@ -924,12 +907,10 @@ pub fn check_entities_needing_specialization<M>(
                 AssetChanged<Mesh3d>,
                 Changed<MeshMaterial3d<M>>,
                 AssetChanged<MeshMaterial3d<M>>,
-                Changed<GlobalTransform>,
             )>,
             With<MeshMaterial3d<M>>,
         ),
     >,
-    mut par_local: Local<Parallel<Vec<Entity>>>,
     mut entities_needing_specialization: ResMut<EntitiesNeedingSpecialization<M>>,
     mut removed_mesh_3d_components: RemovedComponents<Mesh3d>,
     mut removed_mesh_material_3d_components: RemovedComponents<MeshMaterial3d<M>>,
@@ -940,10 +921,9 @@ pub fn check_entities_needing_specialization<M>(
     entities_needing_specialization.removed.clear();
 
     // Gather all entities that need their specializations regenerated.
-    needs_specialization
-        .par_iter()
-        .for_each(|entity| par_local.borrow_local_mut().push(entity));
-    par_local.drain_into(&mut entities_needing_specialization.changed);
+    entities_needing_specialization
+        .changed
+        .extend(needs_specialization.iter());
 
     // All entities that removed their `Mesh3d` or `MeshMaterial3d` components
     // need to have their specializations removed as well.
@@ -1858,94 +1838,133 @@ impl MaterialPropertiesExt for MaterialProperties {
 
 #[cfg(test)]
 mod tests {
-    use bevy_app::{App, PostUpdate, TaskPoolPlugin};
-    use bevy_asset::{AssetApp, AssetEventSystems, AssetPlugin};
-    use bevy_ecs::schedule::IntoScheduleConfigs;
-    use bevy_ecs::{entity::Entity, hierarchy::ChildOf};
-    use bevy_math::Vec3;
-    use bevy_mesh::{Mesh, Mesh3d};
-    use bevy_transform::{
-        components::{GlobalTransform, Transform},
-        TransformPlugin, TransformSystems,
-    };
+    /// Extraction of [`RenderMaterialInstances`] into a test sub-app, without a
+    /// GPU.
+    mod material_instances {
+        use bevy_app::{App, AppLabel, TaskPoolPlugin};
+        use bevy_camera::visibility::ViewVisibility;
+        use bevy_ecs::{
+            entity::Entity,
+            schedule::{IntoScheduleConfigs, Schedule, ScheduleLabel, SystemSet},
+        };
+        use bevy_extract::{ExtractPlugin, ExtractSchedule};
+        use bevy_mesh::Mesh3d;
+        use bevy_render::sync_world::MainEntity;
 
-    use super::check_entities_needing_specialization;
-    use crate::{EntitiesNeedingSpecialization, MeshMaterial3d, StandardMaterial};
+        use crate::material::{
+            early_sweep_material_instances, extract_mesh_materials, late_sweep_material_instances,
+            MaterialExtractionSystems, RenderMaterialInstances,
+        };
+        use crate::{MeshMaterial3d, StandardMaterial};
 
-    fn app() -> App {
-        let mut app = App::new();
-        app.add_plugins((
-            TaskPoolPlugin::default(),
-            AssetPlugin::default(),
-            TransformPlugin,
-        ))
-        .init_asset::<Mesh>()
-        .init_asset::<StandardMaterial>()
-        .init_resource::<EntitiesNeedingSpecialization<StandardMaterial>>()
-        .add_systems(
-            PostUpdate,
-            check_entities_needing_specialization::<StandardMaterial>
-                .after(AssetEventSystems)
-                .after(TransformSystems::Propagate),
-        );
-        app
-    }
+        #[derive(AppLabel, Debug, Hash, PartialEq, Eq, Clone, Default, Copy)]
+        struct TestRenderApp;
 
-    fn listed(app: &App) -> &[Entity] {
-        &app.world()
-            .resource::<EntitiesNeedingSpecialization<StandardMaterial>>()
-            .changed
-    }
+        #[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
+        struct TestRender;
 
-    fn settle(app: &mut App) {
-        app.update();
-        app.update();
-        assert!(
-            listed(app).is_empty(),
-            "spawn changes should be consumed before the transform change"
-        );
-    }
-
-    fn spawn_mesh(app: &mut App, parent: Option<Entity>) -> Entity {
-        let mut entity = app.world_mut().spawn((
-            Mesh3d::default(),
-            MeshMaterial3d::<StandardMaterial>::default(),
-        ));
-        if let Some(parent) = parent {
-            entity.insert(ChildOf(parent));
+        #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+        enum TestRenderSystems {
+            ExtractCommands,
+            Cleanup,
         }
-        entity.id()
-    }
 
-    #[test]
-    fn transform_change_requeues_affected_meshes() {
-        let mut app = app();
-        let direct = spawn_mesh(&mut app, None);
-        let parent = app.world_mut().spawn(Transform::default()).id();
-        let moved = spawn_mesh(&mut app, Some(parent));
-        let stationary_parent = app.world_mut().spawn(Transform::default()).id();
-        let stationary = spawn_mesh(&mut app, Some(stationary_parent));
-        settle(&mut app);
+        fn app() -> App {
+            let mut app = App::new();
+            app.add_plugins((
+                TaskPoolPlugin::default(),
+                ExtractPlugin::<TestRenderApp>::new(
+                    |_, _| {},
+                    || Schedule::new(TestRender),
+                    TestRender.intern(),
+                    TestRenderSystems::ExtractCommands.intern(),
+                    TestRenderSystems::Cleanup.intern(),
+                ),
+            ));
+            let sub_app = app.get_sub_app_mut(TestRenderApp).unwrap();
+            sub_app.update_schedule = Some(TestRender.intern());
+            sub_app
+                .init_resource::<RenderMaterialInstances>()
+                .add_systems(
+                    ExtractSchedule,
+                    (
+                        extract_mesh_materials::<StandardMaterial>
+                            .in_set(MaterialExtractionSystems),
+                        early_sweep_material_instances::<StandardMaterial>
+                            .after(MaterialExtractionSystems)
+                            .before(late_sweep_material_instances),
+                        late_sweep_material_instances,
+                    ),
+                );
+            app
+        }
 
-        *app.world_mut().get_mut::<GlobalTransform>(direct).unwrap() =
-            GlobalTransform::from_translation(Vec3::new(4.0, 5.0, 6.0));
-        app.world_mut()
-            .get_mut::<Transform>(parent)
-            .unwrap()
-            .translation = Vec3::new(1.0, 2.0, 3.0);
-        app.update();
+        fn has_material(app: &App, entity: Entity) -> bool {
+            app.get_sub_app(TestRenderApp)
+                .unwrap()
+                .world()
+                .resource::<RenderMaterialInstances>()
+                .instances
+                .contains_key(&MainEntity::from(entity))
+        }
 
-        let queued = listed(&app);
-        assert!(queued.contains(&direct));
-        assert!(queued.contains(&moved));
-        assert!(!queued.contains(&stationary));
-        assert!(app
-            .world()
-            .resource::<EntitiesNeedingSpecialization<StandardMaterial>>()
-            .removed
-            .is_empty());
+        /// Spawns a visible mesh and extracts it once.
+        fn spawn_mesh(app: &mut App) -> Entity {
+            let entity = app
+                .world_mut()
+                .spawn((
+                    Mesh3d::default(),
+                    MeshMaterial3d::<StandardMaterial>::default(),
+                    ViewVisibility::VISIBLE,
+                ))
+                .id();
+            app.update();
+            assert!(has_material(app, entity));
+            entity
+        }
 
-        app.update();
-        assert!(listed(&app).is_empty());
+        #[test]
+        fn mesh_added_again_on_a_later_frame_keeps_its_material() {
+            let mut app = app();
+            let entity = spawn_mesh(&mut app);
+
+            // Neither `ViewVisibility` nor the material changes here, so
+            // nothing would bring the entry back if it were removed.
+            app.world_mut().entity_mut(entity).remove::<Mesh3d>();
+            app.update();
+            assert!(has_material(&app, entity));
+
+            app.world_mut().entity_mut(entity).insert(Mesh3d::default());
+            app.update();
+            assert!(has_material(&app, entity));
+        }
+
+        #[test]
+        fn removed_material_and_despawned_mesh_lose_their_material() {
+            let mut app = app();
+            let stripped = spawn_mesh(&mut app);
+            let despawned = spawn_mesh(&mut app);
+
+            app.world_mut()
+                .entity_mut(stripped)
+                .remove::<MeshMaterial3d<StandardMaterial>>();
+            app.world_mut().despawn(despawned);
+            app.update();
+            assert!(!has_material(&app, stripped));
+            assert!(!has_material(&app, despawned));
+        }
+
+        #[test]
+        fn mesh_removed_and_added_in_one_frame_keeps_its_material() {
+            let mut app = app();
+            let entity = spawn_mesh(&mut app);
+
+            app.world_mut()
+                .entity_mut(entity)
+                .remove::<Mesh3d>()
+                .insert(Mesh3d::default());
+            app.update();
+            assert!(has_material(&app, entity));
+        }
     }
 }
