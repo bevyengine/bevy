@@ -78,7 +78,7 @@ pub(crate) struct StackRoot {
     new_or_changed: bool,
     previous_index: usize,
     partition: Option<Entity>,
-    lift_pos: usize,
+    lift_pos: u32,
     depth: u32,
 }
 
@@ -315,7 +315,7 @@ fn update_uistack_recursive<'a>(
             child_root.global_z = global_zindex;
             child_root.partition = None;
             if !children_are_roots {
-                child_root.lift_pos = nodes.len();
+                child_root.lift_pos = nodes.len() as u32;
                 child_root.depth += 1;
             }
         }
