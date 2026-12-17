@@ -12,7 +12,6 @@ use bevy::{
 };
 
 use helpers::Next;
-
 #[derive(FromArgs)]
 /// feathers testbed
 pub struct Args {
@@ -60,6 +59,8 @@ fn main() {
         (sliders::setup, sliders::scene.spawn()),
     )
     .add_systems(OnExit(Scene::Sliders), sliders::teardown)
+    .add_systems(OnEnter(Scene::Tabs), (tabs::setup, tabs::scene.spawn()))
+    .add_systems(OnExit(Scene::Tabs), tabs::teardown)
     // Picking updates `Hovered` in `PickingSystems::Hover`, and feathers restyles widgets in
     // `PickingSystems::Last`, so overriding it in between makes the override visible.
     .add_systems(PreUpdate, force_hovered.in_set(PickingSystems::PostHover))
@@ -89,6 +90,8 @@ enum Scene {
     Radios,
     /// Inputs & Value Entry
     Sliders,
+    /// Workspace & Navigation
+    Tabs,
 }
 
 impl Scene {
@@ -97,6 +100,7 @@ impl Scene {
         Scene::Checkboxes,
         Scene::Radios,
         Scene::Sliders,
+        Scene::Tabs
     ];
 }
 
@@ -736,6 +740,98 @@ mod sliders {
                 Children [ @label(name) ]
                 --
                 {slider}
+            ]
+        }
+    }
+}
+
+/// Regression test for [`FeathersTabList`] and [`FeathersTab`]
+mod tabs {
+    use bevy::{
+        ecs::template::OptionTemplate,
+        feathers::{
+            controls::{FeathersTab, FeathersTabList},
+            display::{caption, label},
+            theme::ThemeBackgroundColor,
+            tokens,
+        },
+        input_focus::{AutoFocus, InputFocusVisible},
+        prelude::*,
+    };
+
+    const LABEL_WIDTH: Val = Val::Px(100.0);
+
+    pub fn setup(mut focus_visible: ResMut<InputFocusVisible>) {
+        // Needed so that the `AutoFocus` tab displays its focus ring.
+        focus_visible.0 = true;
+    }
+
+    pub fn teardown(mut focus_visible: ResMut<InputFocusVisible>) {
+        focus_visible.0 = false;
+    }
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::Tabs})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::Tabs})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                @horizontal()
+            ]
+        }
+    }
+
+    /// A horizontal tab list with the middle tab selected.
+    fn horizontal() -> impl Scene {
+        bsn! {
+            @labeled_row("Horizontal", bsn! {
+                @FeathersTabList {
+                    @selected: OptionTemplate::Some(#selected_tab),
+                }
+                Children [
+                    @tab("First")
+                    --
+                    #selected_tab
+                    @tab("Second")
+                    --
+                    @tab("Third")
+                ]
+            })
+        }
+    }
+
+    /// A single tab with a text caption.
+    fn tab(text: &'static str) -> impl Scene {
+        bsn! {
+            @FeathersTab {
+                @caption: bsn! { @caption(text) },
+            }
+        }
+    }
+
+    /// A row with a fixed-width label and a tabs widget.
+    fn labeled_row(name: &'static str, tabs: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {tabs}
             ]
         }
     }
