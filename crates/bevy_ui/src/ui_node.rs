@@ -2914,7 +2914,7 @@ sure it's recognized as a markdown link."
 /// not siblings in a given UI hierarchy.
 ///
 /// Changing or re-inserting the `ZIndex` on a root node also reorders the node's hierarchy against other
-/// hierarchies on the same [`GlobalZIndex`] layer and adding, changing or removing it brings
+/// hierarchies with the same [`UiLayer`] and [`GlobalZIndex`] and adding, changing or removing it brings
 /// the hierarchy to the front of the hierarchies that share its `ZIndex`. See [`GlobalZIndex`]
 /// for details.
 ///
@@ -2938,9 +2938,61 @@ pub struct ZIndex(pub i32);
 /// Otherwise the order is stable between frames.
 ///
 /// For a non-root node, ties are decided by its root.
+///
+/// A `GlobalZIndex` only orders nodes within the same [`UiLayer`], and does not carry into a descendant that
+/// has its own `UiLayer`.
 #[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 pub struct GlobalZIndex(pub i32);
+
+/// Places a [`Node`] and its descendants on a layer drawn above every lower layer. Nodes default to layer `0`.
+///
+/// A [`GlobalZIndex`] only orders nodes within the same `UiLayer`. A node with a `UiLayer` starts a fresh
+/// `GlobalZIndex` space for its subtree: a `GlobalZIndex` from its ancestors does not carry over, but its own does.
+/// Unlike [`RenderLayers`](bevy_camera::visibility::RenderLayers), which decides which cameras see which
+/// entities, a `UiLayer` only sets stacking order. A popup spawned as a root rather than as a descendant is on
+/// layer `0` unless it is given a `UiLayer`.
+///
+/// A layer does not change clipping: a node is still clipped by its ancestors. A `UiLayer` on a
+/// [`GhostNode`] applies to the ghost's children.
+///
+/// The associated constants are names for common tiers. Any `i32` is a valid layer, and the gaps between
+/// the constants leave room for an app's own tiers.
+///
+/// ```
+/// # use bevy_ecs::{children, name::Name, prelude::*};
+/// # use bevy_ui::{GlobalZIndex, Node, UiLayer};
+/// # fn spawn(mut commands: Commands) {
+/// commands.spawn((
+///     Name::new("Hud"),
+///     Node::default(),
+///     UiLayer::DEFAULT,
+///     children![(Name::new("Damage numbers"), Node::default(), GlobalZIndex(1000))],
+/// ));
+/// commands.spawn((
+///     Name::new("Pause menu"),
+///     Node::default(),
+///     UiLayer::MENU,
+///     children![(Name::new("Dropdown"), Node::default(), GlobalZIndex(10))],
+/// ));
+/// # }
+/// ```
+#[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq, Clone)]
+pub struct UiLayer(pub i32);
+
+impl UiLayer {
+    /// UI with no layer, such as a HUD.
+    pub const DEFAULT: Self = Self(0);
+    /// Pause and settings menus over the HUD.
+    pub const MENU: Self = Self(100);
+    /// Dialogs that block what is under them.
+    pub const MODAL: Self = Self(200);
+    /// Screen fades and loading screens.
+    pub const TRANSITION: Self = Self(300);
+    /// The inspector and other development overlays.
+    pub const DEV_TOOLS: Self = Self(1000);
+}
 
 /// Sets a color to fill the regions outside the Node's border created when a border radius is set.
 ///
@@ -3613,7 +3665,7 @@ pub struct FixedNode;
 /// - During z-ordering a `GhostNode` without a `ZIndex` or `GlobalZIndex` is skipped: its children are stacked
 ///   as if they were children of the `GhostNode`'s parent.
 /// - A `GhostNode` with a `ZIndex` or `GlobalZIndex` stacks its descendants as a group. The group is ordered among
-///   the `GhostNode`'s siblings by its `ZIndex` and placed on its `GlobalZIndex`'s layer, while the descendants'
+///   the `GhostNode`'s siblings by its `ZIndex` and ordered globally by its `GlobalZIndex`, while the descendants'
 ///   own z-indices order them within the group.
 /// - For z-ordering, a root `GhostNode`'s children are treated as root nodes. See [`GlobalZIndex`].
 #[derive(Component, Debug, Copy, Clone, Reflect, Default)]

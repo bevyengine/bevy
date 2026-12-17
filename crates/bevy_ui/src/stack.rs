@@ -1,7 +1,10 @@
 //! This module contains the systems that update the stored UI nodes stack
 
-use crate::{GhostNode, GlobalZIndex, ZIndex};
-use bevy_ecs::{entity::EntityHashSet, prelude::*};
+use crate::{GhostNode, GlobalZIndex, UiLayer, ZIndex};
+use bevy_ecs::{
+    entity::{EntityHashMap, EntityHashSet},
+    prelude::*,
+};
 use bevy_platform::collections::HashMap;
 use bevy_reflect::std_traits::ReflectDefault;
 use bevy_reflect::Reflect;
@@ -73,6 +76,7 @@ impl UiStack {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StackRoot {
+    layer: i32,
     global_z: i32,
     local_z: i32,
     new_or_changed: bool,
@@ -82,7 +86,16 @@ pub(crate) struct StackRoot {
 
 /// Generates the render stack for UI nodes.
 pub fn ui_stack_system(
-    mut local_cache: Local<Vec<(Entity, i32, Option<&'static Children>, bool, Option<i32>)>>,
+    mut local_cache: Local<
+        Vec<(
+            Entity,
+            i32,
+            Option<&'static Children>,
+            bool,
+            Option<i32>,
+            Option<i32>,
+        )>,
+    >,
     mut stack_roots: Local<Vec<((Entity, Option<i32>), StackRoot, Range<usize>)>>,
     mut stack_lists: Local<Vec<(StackRoot, Range<usize>)>>,
     mut nodes: Local<Vec<Entity>>,
@@ -104,6 +117,12 @@ pub fn ui_stack_system(
         ),
         With<ComputedStackIndex>,
     >,
+    (mut layers, mut layered_roots, ui_layers, parents): (
+        Local<EntityHashMap<i32>>,
+        Local<EntityHashSet>,
+        Query<(Entity, &UiLayer), With<ComputedStackIndex>>,
+        Query<&ChildOf>,
+    ),
     mut update_query: Query<&mut ComputedStackIndex, Without<GhostNode>>,
     mut ghost_query: Query<&mut ComputedStackIndex, With<GhostNode>>,
 ) {
@@ -116,13 +135,23 @@ pub fn ui_stack_system(
     removed_zindices.extend(zindex_removals.read());
     removed_global_zindices.clear();
     removed_global_zindices.extend(global_zindex_removals.read());
+    layers.clear();
+    layered_roots.clear();
+    for (entity, layer) in &ui_layers {
+        layers.insert(entity, layer.0);
+        if parents.contains(entity) {
+            layered_roots.insert(parents.root_ancestor(entity));
+        }
+    }
 
     for root_entity in ui_root_nodes.iter() {
         let Ok((children, is_ghost, global_zindex, zindex, _)) = ui_children.get(root_entity)
         else {
             continue;
         };
+        let layered = layered_roots.contains(&root_entity);
         let mut stack_root = StackRoot {
+            layer: layers.get(&root_entity).copied().unwrap_or(0),
             global_z: global_zindex.as_ref().map_or(0, |z| z.0),
             local_z: zindex.as_ref().map_or(0, |z| z.0),
             new_or_changed: false,
@@ -141,13 +170,20 @@ pub fn ui_stack_system(
             || removed_global_zindices.contains(&root_entity);
         changed_zindices.clear();
         if let Some(children) = children {
-            changed |= update_uistack_recursive(
+            let update_children = if layered {
+                update_uistack_recursive::<true>
+            } else {
+                update_uistack_recursive::<false>
+            };
+            changed |= update_children(
                 &mut child_buffer,
                 children,
                 Some(stack_root),
+                None,
                 is_ghost,
                 is_ghost && global_zindex.is_none() && zindex.is_none(),
                 &ui_children,
+                &layers,
                 &mut stack_lists,
                 &mut nodes,
                 &removed_zindices,
@@ -194,6 +230,7 @@ pub fn ui_stack_system(
     }
     stack_lists.sort_unstable_by_key(|(root, range)| {
         (
+            root.layer,
             root.global_z,
             root.local_z,
             root.previous_index,
@@ -224,10 +261,18 @@ pub fn ui_stack_system(
     *local_cache = child_buffer.into_iter().map(|_| unreachable!()).collect();
 }
 
-fn update_uistack_recursive<'a>(
-    child_buffer: &mut Vec<(Entity, i32, Option<&'a Children>, bool, Option<i32>)>,
+fn update_uistack_recursive<'a, const LAYERS: bool>(
+    child_buffer: &mut Vec<(
+        Entity,
+        i32,
+        Option<&'a Children>,
+        bool,
+        Option<i32>,
+        Option<i32>,
+    )>,
     children: &'a Children,
     stack_root: Option<StackRoot>,
+    ghost_layer: Option<i32>,
     children_are_roots: bool,
     use_child_zindex: bool,
     ui_children: &'a Query<
@@ -240,6 +285,7 @@ fn update_uistack_recursive<'a>(
         ),
         With<ComputedStackIndex>,
     >,
+    layers: &EntityHashMap<i32>,
     stack_lists: &mut Vec<(StackRoot, Range<usize>)>,
     nodes: &mut Vec<Entity>,
     removed_zindices: &EntityHashSet,
@@ -254,6 +300,11 @@ fn update_uistack_recursive<'a>(
         else {
             continue;
         };
+        let child_layer = if LAYERS {
+            layers.get(&child_entity).copied().or(ghost_layer)
+        } else {
+            None
+        };
         let child_changed = global_zindex.as_ref().is_some_and(Ref::is_changed)
             || removed_global_zindices.contains(&child_entity)
             || (children_are_roots
@@ -263,13 +314,15 @@ fn update_uistack_recursive<'a>(
         if is_ghost && global_zindex.is_none() && zindex.is_none() {
             changed |= child_changed;
             if let Some(children) = children {
-                changed |= update_uistack_recursive(
+                changed |= update_uistack_recursive::<LAYERS>(
                     child_buffer,
                     children,
                     None,
+                    child_layer,
                     children_are_roots,
                     use_child_zindex,
                     ui_children,
+                    layers,
                     stack_lists,
                     nodes,
                     removed_zindices,
@@ -289,6 +342,7 @@ fn update_uistack_recursive<'a>(
                 children,
                 is_ghost,
                 global_zindex.as_ref().map(|z| z.0),
+                child_layer,
             ));
         }
     }
@@ -300,10 +354,19 @@ fn update_uistack_recursive<'a>(
     child_buffer[start..end].sort_by_key(|child| child.1);
 
     for index in start..end {
-        let (child_entity, zindex, maybe_children, is_ghost, global_zindex) = child_buffer[index];
+        let (child_entity, zindex, maybe_children, is_ghost, global_zindex, layer) =
+            child_buffer[index];
         let mut child_root = stack_root;
         if use_child_zindex {
             child_root.local_z = zindex;
+        }
+        if LAYERS
+            && let Some(layer) = layer
+            && (layer != child_root.layer || child_root.global_z != 0)
+        {
+            child_root.layer = layer;
+            child_root.global_z = 0;
+            child_root.partition = None;
         }
         if let Some(global_zindex) = global_zindex {
             child_root.global_z = global_zindex;
@@ -321,13 +384,15 @@ fn update_uistack_recursive<'a>(
             nodes.push(child_entity);
         }
         if let Some(children) = maybe_children
-            && update_uistack_recursive(
+            && update_uistack_recursive::<LAYERS>(
                 child_buffer,
                 children,
                 Some(child_root),
+                None,
                 false,
                 false,
                 ui_children,
+                layers,
                 stack_lists,
                 nodes,
                 removed_zindices,
@@ -352,13 +417,14 @@ mod tests {
     use bevy_ecs::{
         children,
         component::Component,
+        entity::Entity,
         hierarchy::ChildOf,
         schedule::Schedule,
         system::Commands,
         world::{CommandQueue, World},
     };
 
-    use crate::{ComputedUiTargetCamera, GhostNode, GlobalZIndex, Node, UiStack, ZIndex};
+    use crate::{ComputedUiTargetCamera, GhostNode, GlobalZIndex, Node, UiLayer, UiStack, ZIndex};
 
     use super::{ui_stack_system, ComputedStackIndex};
 
@@ -2188,5 +2254,752 @@ mod tests {
             world.resource::<UiStack>().iter().collect::<Vec<_>>(),
             vec![a, root, b]
         );
+    }
+
+    #[test]
+    fn higher_layer_is_above_max_global_zindex_on_lower_layer() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let high = world.spawn((Node::default(), UiLayer(1))).id();
+        let child = world.spawn((Node::default(), ChildOf(high))).id();
+        let low = world.spawn((Node::default(), GlobalZIndex(i32::MAX))).id();
+
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([low, high, child]));
+    }
+
+    #[test]
+    fn global_zindex_descendant_stays_in_its_ancestors_layer() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let high = world.spawn((Node::default(), UiLayer(1))).id();
+        let above = world
+            .spawn((Node::default(), ChildOf(high), GlobalZIndex(5)))
+            .id();
+        let below = world
+            .spawn((Node::default(), ChildOf(high), GlobalZIndex(-5)))
+            .id();
+        let plain = world.spawn((Node::default(), ChildOf(high))).id();
+        let low = world.spawn((Node::default(), GlobalZIndex(10))).id();
+
+        schedule.run(&mut world);
+
+        assert!(world
+            .resource::<UiStack>()
+            .iter()
+            .eq([low, below, high, plain, above]));
+    }
+
+    #[test]
+    fn entering_a_layer_drops_the_inherited_global_zindex() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let a = world.spawn((Node::default(), GlobalZIndex(5))).id();
+        let c = world.spawn((Node::default(), ChildOf(a), UiLayer(1))).id();
+        let b = world
+            .spawn((Node::default(), UiLayer(1), GlobalZIndex(1)))
+            .id();
+
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([a, c, b]));
+    }
+
+    #[test]
+    fn roots_order_by_layer_then_by_global_zindex() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let a = world
+            .spawn((Node::default(), UiLayer(1), GlobalZIndex(2)))
+            .id();
+        let b = world
+            .spawn((Node::default(), UiLayer(1), GlobalZIndex(-2)))
+            .id();
+        let c = world.spawn((Node::default(), GlobalZIndex(100))).id();
+        let d = world
+            .spawn((Node::default(), UiLayer(2), GlobalZIndex(-100)))
+            .id();
+
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([c, b, a, d]));
+    }
+
+    #[test]
+    fn negative_layers_are_below_layer_zero() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let zero = world.spawn((Node::default(), GlobalZIndex(i32::MIN))).id();
+        let negative = world
+            .spawn((Node::default(), UiLayer(-1), GlobalZIndex(i32::MAX)))
+            .id();
+
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([negative, zero]));
+    }
+
+    #[test]
+    fn ancestor_layer_changes_reorder_the_stack() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let r = world.spawn(Node::default()).id();
+        let c = world.spawn((Node::default(), ChildOf(r))).id();
+        let g = world
+            .spawn((Node::default(), ChildOf(c), GlobalZIndex(1)))
+            .id();
+        let o = world.spawn((Node::default(), GlobalZIndex(100))).id();
+
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([r, c, g, o]));
+
+        world.entity_mut(c).insert(UiLayer(1));
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([r, o, c, g]));
+
+        world.entity_mut(c).insert(UiLayer(-1));
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([c, g, r, o]));
+
+        world.entity_mut(c).remove::<UiLayer>();
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([r, c, g, o]));
+        assert_eq!(world.get::<ComputedStackIndex>(o).unwrap().0, 3);
+    }
+
+    #[test]
+    fn reparenting_a_subtree_moves_it_between_layers() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let low = world.spawn((Node::default(), GlobalZIndex(10))).id();
+        let high = world.spawn((Node::default(), UiLayer(1))).id();
+        let mid = world.spawn((Node::default(), GlobalZIndex(20))).id();
+        let s = world.spawn((Node::default(), ChildOf(low))).id();
+        let s_child = world.spawn((Node::default(), ChildOf(s))).id();
+
+        schedule.run(&mut world);
+        assert!(world
+            .resource::<UiStack>()
+            .iter()
+            .eq([low, s, s_child, mid, high]));
+
+        world.entity_mut(s).insert(ChildOf(high));
+        schedule.run(&mut world);
+        assert!(world
+            .resource::<UiStack>()
+            .iter()
+            .eq([low, mid, high, s, s_child]));
+
+        world.entity_mut(s).insert(ChildOf(low));
+        schedule.run(&mut world);
+        assert!(world
+            .resource::<UiStack>()
+            .iter()
+            .eq([low, s, s_child, mid, high]));
+    }
+
+    #[test]
+    fn ghost_layer_applies_to_its_flattened_children() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let r = world.spawn(Node::default()).id();
+        let g = world.spawn((GhostNode, ChildOf(r), UiLayer(1))).id();
+        let a = world.spawn((Node::default(), ChildOf(g))).id();
+        let b = world.spawn((Node::default(), ChildOf(r))).id();
+        let o = world.spawn((Node::default(), GlobalZIndex(5))).id();
+
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([r, b, o, a]));
+    }
+
+    #[test]
+    fn layers_do_not_mix_camera_partitions() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let camera_a = ComputedUiTargetCamera {
+            camera: Some(world.spawn_empty().id()),
+        };
+        let camera_b = ComputedUiTargetCamera {
+            camera: Some(world.spawn_empty().id()),
+        };
+        let a = world.spawn((Node::default(), UiLayer(1), camera_a)).id();
+        let a_child = world.spawn((Node::default(), ChildOf(a), camera_a)).id();
+        let b = world.spawn((Node::default(), camera_b)).id();
+        let b_child = world
+            .spawn((Node::default(), ChildOf(b), UiLayer(1), camera_b))
+            .id();
+        let b_leaf = world.spawn((Node::default(), ChildOf(b), camera_b)).id();
+
+        schedule.run(&mut world);
+
+        let ui_stack = world.resource::<UiStack>();
+        assert_eq!(ui_stack.iter().next(), Some(b));
+        assert_eq!(ui_stack.iter().nth(1), Some(b_leaf));
+        assert!(ui_stack
+            .iter()
+            .skip(2)
+            .all(|e| [a, a_child, b_child].contains(&e)));
+        for nodes in ui_stack.partitions() {
+            let camera = world.get::<ComputedUiTargetCamera>(nodes[0]).unwrap();
+            assert!(nodes
+                .iter()
+                .all(|entity| world.get::<ComputedUiTargetCamera>(*entity).unwrap() == camera));
+        }
+    }
+
+    #[test]
+    fn layer_changes_do_not_raise_roots_among_equal_roots() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let a = world.spawn(Node::default()).id();
+        let a_tip = world.spawn((Node::default(), ChildOf(a))).id();
+        schedule.run(&mut world);
+        let b = world.spawn(Node::default()).id();
+        let b_tip = world.spawn((Node::default(), ChildOf(b))).id();
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([a, a_tip, b, b_tip]));
+
+        world.entity_mut(a_tip).insert(UiLayer(0));
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([a, a_tip, b, b_tip]));
+
+        world.entity_mut(a_tip).insert(UiLayer(5));
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([a, b, b_tip, a_tip]));
+
+        world.entity_mut(a_tip).get_mut::<UiLayer>().unwrap().0 = 5;
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([a, b, b_tip, a_tip]));
+
+        world.entity_mut(a_tip).remove::<UiLayer>();
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([a, a_tip, b, b_tip]));
+
+        world.entity_mut(a).insert(UiLayer(0));
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([a, a_tip, b, b_tip]));
+    }
+
+    #[test]
+    fn nested_layer_equal_to_its_parents_resets_the_inherited_global_zindex() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let p = world.spawn((Node::default(), UiLayer(1))).id();
+        let c = world
+            .spawn((Node::default(), ChildOf(p), GlobalZIndex(5)))
+            .id();
+        let d = world.spawn((Node::default(), ChildOf(c), UiLayer(1))).id();
+        let e = world.spawn((Node::default(), ChildOf(d))).id();
+        let q = world
+            .spawn((Node::default(), UiLayer(1), GlobalZIndex(2)))
+            .id();
+
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([p, d, e, q, c]));
+    }
+
+    #[test]
+    fn nearest_ghost_layer_resets_the_inherited_global_zindex() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let p = world
+            .spawn((Node::default(), UiLayer(1), GlobalZIndex(5)))
+            .id();
+        let outer = world.spawn((GhostNode, ChildOf(p), UiLayer(2))).id();
+        let inner = world.spawn((GhostNode, ChildOf(outer), UiLayer(1))).id();
+        let a = world.spawn((Node::default(), ChildOf(inner))).id();
+        let o = world
+            .spawn((Node::default(), UiLayer(1), GlobalZIndex(3)))
+            .id();
+
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([a, o, p]));
+    }
+
+    #[test]
+    fn own_layer_inside_a_layered_ghost_resets_the_inherited_global_zindex() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let p = world.spawn((Node::default(), GlobalZIndex(5))).id();
+        let g = world.spawn((GhostNode, ChildOf(p), UiLayer(2))).id();
+        let a = world.spawn((Node::default(), ChildOf(g), UiLayer(0))).id();
+        let o = world.spawn((Node::default(), GlobalZIndex(3))).id();
+
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([a, o, p]));
+    }
+
+    #[test]
+    fn layer_on_a_non_ui_entity_changes_nothing() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let r = world.spawn(Node::default()).id();
+        let a = world
+            .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+            .id();
+        let b = world.spawn((Node::default(), ChildOf(r))).id();
+        world.spawn(UiLayer(3));
+
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([r, b, a]));
+    }
+
+    #[test]
+    fn changing_a_root_layer_keeps_its_place_among_equal_roots() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let a = world.spawn(Node::default()).id();
+        schedule.run(&mut world);
+        let b = world.spawn(Node::default()).id();
+        let b_child = world.spawn((Node::default(), ChildOf(b))).id();
+        schedule.run(&mut world);
+        let c = world.spawn(Node::default()).id();
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([a, b, b_child, c]));
+
+        world.entity_mut(b).insert(UiLayer(3));
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([a, c, b, b_child]));
+
+        world.entity_mut(b).insert(UiLayer(0));
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([a, b, b_child, c]));
+
+        world.entity_mut(b).insert(UiLayer(-2));
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([b, b_child, a, c]));
+
+        world.entity_mut(b).remove::<UiLayer>();
+        schedule.run(&mut world);
+        assert!(world.resource::<UiStack>().iter().eq([a, b, b_child, c]));
+    }
+
+    #[test]
+    fn root_with_only_its_own_layer_orders_its_subtree_like_an_unlayered_root() {
+        fn stack(layer: Option<UiLayer>) -> Vec<Entity> {
+            let mut world = World::default();
+            world.init_resource::<UiStack>();
+
+            let mut schedule = Schedule::default();
+            schedule.add_systems(ui_stack_system);
+
+            let r = world.spawn((Node::default(), GlobalZIndex(2))).id();
+            if let Some(layer) = layer {
+                world.entity_mut(r).insert(layer);
+            }
+            let a = world.spawn((Node::default(), ChildOf(r), ZIndex(2))).id();
+            world.spawn((Node::default(), ChildOf(a), GlobalZIndex(-3)));
+            world.spawn((Node::default(), ChildOf(a)));
+            let b = world
+                .spawn((Node::default(), ChildOf(r), GlobalZIndex(1)))
+                .id();
+            world.spawn((Node::default(), ChildOf(b), ZIndex(-1)));
+            let g = world.spawn((GhostNode, ChildOf(r))).id();
+            world.spawn((Node::default(), ChildOf(g), ZIndex(1)));
+            world.spawn((Node::default(), ChildOf(g), GlobalZIndex(2)));
+            world.spawn((Node::default(), ChildOf(r)));
+
+            schedule.run(&mut world);
+            world.resource::<UiStack>().iter().collect()
+        }
+
+        assert_eq!(stack(Some(UiLayer(4))), stack(None));
+    }
+
+    mod reference {
+        use std::collections::{HashMap, HashSet};
+
+        use bevy_ecs::prelude::*;
+
+        use crate::{ComputedStackIndex, GhostNode, GlobalZIndex, Node, UiLayer, UiStack, ZIndex};
+
+        use super::super::ui_stack_system;
+
+        struct Rng(u64);
+
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0
+            }
+
+            fn below(&mut self, n: usize) -> usize {
+                (self.next() % n as u64) as usize
+            }
+
+            fn chance(&mut self, percent: usize) -> bool {
+                self.below(100) < percent
+            }
+
+            fn small(&mut self) -> i32 {
+                self.below(5) as i32 - 2
+            }
+
+            fn maybe(&mut self, percent: usize) -> Option<i32> {
+                self.chance(percent).then(|| self.small())
+            }
+        }
+
+        type Key = (i32, i32, i32);
+
+        /// Expected (layer, global z, local z) and stacking root of each UI node, in tree order.
+        struct Model<'w> {
+            world: &'w World,
+            out: Vec<(Entity, Key, Entity)>,
+        }
+
+        impl Model<'_> {
+            fn is_ui(&self, entity: Entity) -> bool {
+                self.world.get::<ComputedStackIndex>(entity).is_some()
+            }
+
+            fn layer(&self, entity: Entity) -> Option<i32> {
+                self.world.get::<UiLayer>(entity).map(|layer| layer.0)
+            }
+
+            fn flattens(&self, entity: Entity) -> bool {
+                self.world.get::<GhostNode>(entity).is_some()
+                    && self.world.get::<ZIndex>(entity).is_none()
+                    && self.world.get::<GlobalZIndex>(entity).is_none()
+            }
+
+            fn collect(
+                &self,
+                parent: Entity,
+                ghost_layer: Option<i32>,
+                buf: &mut Vec<(Entity, Option<i32>)>,
+            ) {
+                let Some(children) = self.world.get::<Children>(parent) else {
+                    return;
+                };
+                for child in children.iter().filter(|child| self.is_ui(*child)) {
+                    let layer = self.layer(child).or(ghost_layer);
+                    if self.flattens(child) {
+                        self.collect(child, layer, buf);
+                    } else {
+                        buf.push((child, layer));
+                    }
+                }
+            }
+
+            fn children(
+                &mut self,
+                parent: Entity,
+                state: (i32, i32),
+                local_z: Option<i32>,
+                root: Entity,
+            ) {
+                let mut buf = Vec::new();
+                self.collect(parent, None, &mut buf);
+                buf.sort_by_key(|(child, _)| self.world.get::<ZIndex>(*child).map_or(0, |z| z.0));
+                for (child, layer) in buf {
+                    let child_z = self.world.get::<ZIndex>(child).map_or(0, |z| z.0);
+                    self.node(child, state, layer, local_z.unwrap_or(child_z), root);
+                }
+            }
+
+            fn node(
+                &mut self,
+                entity: Entity,
+                mut state: (i32, i32),
+                layer: Option<i32>,
+                local_z: i32,
+                root: Entity,
+            ) {
+                if let Some(layer) = layer {
+                    state = (layer, 0);
+                }
+                if let Some(global_z) = self.world.get::<GlobalZIndex>(entity) {
+                    state.1 = global_z.0;
+                }
+                if self.world.get::<GhostNode>(entity).is_none() {
+                    self.out.push((entity, (state.0, state.1, local_z), root));
+                }
+                self.children(entity, state, Some(local_z), root);
+            }
+
+            fn build(world: &mut World) -> Vec<(Entity, Key, Entity)> {
+                let roots = world
+                    .query_filtered::<Entity, (With<ComputedStackIndex>, Without<ChildOf>)>()
+                    .iter(world)
+                    .collect::<Vec<_>>();
+                let mut model = Model {
+                    world,
+                    out: Vec::new(),
+                };
+                for root in roots {
+                    let layer = model.layer(root).unwrap_or(0);
+                    if model.flattens(root) {
+                        model.children(root, (layer, 0), None, root);
+                    } else {
+                        let local_z = world.get::<ZIndex>(root).map_or(0, |z| z.0);
+                        model.node(root, (layer, 0), None, local_z, root);
+                    }
+                }
+                model.out
+            }
+        }
+
+        fn check(world: &mut World) -> Result<(), String> {
+            let expected = Model::build(world);
+            let stack = world.resource::<UiStack>().iter().collect::<Vec<_>>();
+            let partitions = world
+                .resource::<UiStack>()
+                .partitions()
+                .map(<[Entity]>::to_vec)
+                .collect::<Vec<_>>();
+            let info = expected
+                .iter()
+                .map(|(entity, key, root)| (*entity, (*key, *root)))
+                .collect::<HashMap<_, _>>();
+            if stack.len() != expected.len()
+                || stack.iter().collect::<HashSet<_>>().len() != stack.len()
+                || stack.iter().any(|entity| !info.contains_key(entity))
+            {
+                return Err(format!("node set differs: {stack:?} vs {expected:?}"));
+            }
+            if stack
+                .windows(2)
+                .any(|pair| info[&pair[0]].0 > info[&pair[1]].0)
+            {
+                return Err("stack is not sorted by layer, global z and local z".into());
+            }
+            let mut groups: HashMap<(Key, Entity), Vec<Entity>> = HashMap::new();
+            for (entity, key, root) in &expected {
+                groups.entry((*key, *root)).or_default().push(*entity);
+            }
+            for (group, nodes) in groups {
+                let actual = stack
+                    .iter()
+                    .copied()
+                    .filter(|entity| info[entity] == group)
+                    .collect::<Vec<_>>();
+                if actual != nodes {
+                    return Err(format!("tree order differs in {group:?}"));
+                }
+            }
+            if partitions.iter().any(|nodes| {
+                nodes
+                    .iter()
+                    .any(|entity| info[entity].1 != info[&nodes[0]].1)
+            }) {
+                return Err("a partition mixes stacking roots".into());
+            }
+            for (index, entity) in stack.iter().enumerate() {
+                if world.get::<ComputedStackIndex>(*entity).unwrap().get() != Some(index as u32) {
+                    return Err("stack index differs from stack position".into());
+                }
+            }
+            let mut ghosts = world.query_filtered::<&ComputedStackIndex, With<GhostNode>>();
+            if ghosts.iter(world).any(|index| index.get().is_some()) {
+                return Err("a ghost node has a stack index".into());
+            }
+            Ok(())
+        }
+
+        fn is_ancestor(world: &World, ancestor: Entity, mut entity: Entity) -> bool {
+            loop {
+                if entity == ancestor {
+                    return true;
+                }
+                match world.get::<ChildOf>(entity) {
+                    Some(child_of) => entity = child_of.parent(),
+                    None => return false,
+                }
+            }
+        }
+
+        fn step(rng: &mut Rng, world: &mut World, entities: &mut Vec<Entity>, layers: bool) {
+            entities.retain(|entity| world.get_entity(*entity).is_ok());
+            let pick = |rng: &mut Rng| entities[rng.below(entities.len())];
+            let layer = |rng: &mut Rng| [-1, 0, 1, 2][rng.below(4)];
+            match if entities.is_empty() {
+                0
+            } else {
+                rng.below(12)
+            } {
+                0..=2 => {
+                    let parent = (!entities.is_empty() && rng.chance(80)).then(|| pick(rng));
+                    let mut entity = if layers && rng.chance(3) {
+                        world.spawn_empty()
+                    } else {
+                        world.spawn(Node::default())
+                    };
+                    if let Some(parent) = parent {
+                        entity.insert(ChildOf(parent));
+                    }
+                    if rng.chance(20) {
+                        entity.insert(GhostNode);
+                    }
+                    if let Some(z) = rng.maybe(25) {
+                        entity.insert(ZIndex(z));
+                    }
+                    if let Some(z) = rng.maybe(15) {
+                        entity.insert(GlobalZIndex(z));
+                    }
+                    if layers && rng.chance(20) {
+                        entity.insert(UiLayer(layer(rng)));
+                    }
+                    entities.push(entity.id());
+                }
+                3 | 4 => {
+                    let entity = pick(rng);
+                    match rng.maybe(60) {
+                        Some(z) => world.entity_mut(entity).insert(ZIndex(z)),
+                        None => world.entity_mut(entity).remove::<ZIndex>(),
+                    };
+                }
+                5 | 6 => {
+                    let entity = pick(rng);
+                    match rng.maybe(60) {
+                        Some(z) => world.entity_mut(entity).insert(GlobalZIndex(z)),
+                        None => world.entity_mut(entity).remove::<GlobalZIndex>(),
+                    };
+                }
+                7 | 8 if layers => {
+                    let entity = pick(rng);
+                    if rng.chance(60) {
+                        world.entity_mut(entity).insert(UiLayer(layer(rng)));
+                    } else {
+                        world.entity_mut(entity).remove::<UiLayer>();
+                    }
+                }
+                9 | 10 => {
+                    let entity = pick(rng);
+                    let parent = rng.chance(80).then(|| pick(rng));
+                    match parent {
+                        Some(parent) if !is_ancestor(world, entity, parent) => {
+                            world.entity_mut(entity).insert(ChildOf(parent));
+                        }
+                        Some(_) => {}
+                        None => {
+                            world.entity_mut(entity).remove::<ChildOf>();
+                        }
+                    }
+                }
+                11 => {
+                    world.despawn(pick(rng));
+                }
+                _ => {}
+            }
+        }
+
+        fn run(seed: u64, layers: bool) {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let mut world = World::default();
+            world.init_resource::<UiStack>();
+            let mut schedule = Schedule::default();
+            schedule.add_systems(ui_stack_system);
+            let mut entities = Vec::new();
+            for frame in 0..12 {
+                let steps = if frame == 0 {
+                    5 + rng.below(20)
+                } else {
+                    rng.below(4)
+                };
+                for _ in 0..steps {
+                    step(&mut rng, &mut world, &mut entities, layers);
+                }
+                schedule.run(&mut world);
+                if let Err(error) = check(&mut world) {
+                    panic!("seed {seed}, frame {frame}: {error}");
+                }
+                let before = world.resource::<UiStack>().iter().collect::<Vec<_>>();
+                world.clear_trackers();
+                schedule.run(&mut world);
+                assert!(
+                    world.resource::<UiStack>().iter().eq(before),
+                    "seed {seed}, frame {frame}: the stack moved on an idle frame"
+                );
+                let mut changed = world.query_filtered::<(), Changed<ComputedStackIndex>>();
+                assert_eq!(
+                    changed.iter(&world).count(),
+                    0,
+                    "seed {seed}, frame {frame}: an idle frame changed a stack index"
+                );
+            }
+        }
+
+        #[test]
+        fn random_trees_without_layers_match_the_reference_order() {
+            for seed in 0..300 {
+                run(seed, false);
+            }
+        }
+
+        #[test]
+        fn random_layered_trees_match_the_reference_order() {
+            for seed in 0..300 {
+                run(seed, true);
+            }
+        }
     }
 }
