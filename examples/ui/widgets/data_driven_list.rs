@@ -5,8 +5,8 @@ use bevy::{
     prelude::*,
     ui::UiSystems,
     ui_widgets::diff::{
-        apply_diff, from_resource, run_diff, DefaultDiffFeed, DiffData, DiffFeed, DiffItem, DiffOp,
-        DiffPlan, DiffSlot,
+        apply_diff, from_resource, run_diff, DefaultDiffFeed, DiffFeed, DiffItem, DiffOp, DiffPlan,
+        DiffSlot,
     },
 };
 
@@ -36,7 +36,7 @@ fn main() {
             PostUpdate,
             (
                 apply_diff::<LeaderboardSlot>().with_scene(player_row),
-                (sync_player_rows, inspect_diff),
+                inspect_diff,
             )
                 .chain()
                 .before(UiSystems::Prepare),
@@ -219,9 +219,6 @@ fn update_status_text(lb: Res<Leaderboard>, mut text: Query<&mut Text, With<Stat
 #[derive(Component, Default, Clone)]
 struct DiffHudText;
 
-#[derive(Component)]
-struct Pinned;
-
 fn inspect_diff(
     default_feed: Option<Res<DefaultDiffFeed<Player>>>,
     feeds: Query<&DiffFeed<Player>, Changed<DiffFeed<Player>>>,
@@ -267,18 +264,6 @@ fn format_player(player: &Player) -> String {
     )
 }
 
-fn sync_player_rows(
-    mut rows: Query<
-        (&DiffData<Player>, &mut Text, &mut BackgroundColor),
-        Changed<DiffData<Player>>,
-    >,
-) {
-    for (player, mut text, mut bg) in &mut rows {
-        text.0 = format_player(player);
-        bg.0 = age_color(player.age);
-    }
-}
-
 fn player_row(player: &Player) -> impl Scene + use<> {
     bsn! {
         Node {
@@ -292,20 +277,6 @@ fn player_row(player: &Player) -> impl Scene + use<> {
         }
         BackgroundColor({age_color(player.age)})
         Text({format_player(player)})
-        on(
-            |click: On<PointerClick>,
-             mut commands: Commands,
-             pinned: Query<(), With<Pinned>>| {
-                let e = click.event_target();
-                if pinned.contains(e) {
-                    commands.entity(e).remove::<(Pinned, Outline)>();
-                } else {
-                    commands
-                        .entity(e)
-                        .insert((Pinned, Outline::new(px(2.), px(0.), Color::WHITE)));
-                }
-            },
-        )
     }
 }
 
@@ -380,7 +351,7 @@ fn showcase() -> impl SceneList {
             ]
             --
             DiffHudText
-            Text("Last diff: (initial) | click any row to pin")
+            Text("Last diff: (initial)")
             --
             Node {
                 width: px(640),
@@ -407,7 +378,7 @@ fn showcase() -> impl SceneList {
                     align_items: AlignItems::Center,
                 }
                 BackgroundColor(Color::srgb(0.10, 0.11, 0.15))
-                Text("Static footer — click any row above to pin")
+                Text("Static footer")
             ]
         ]
     }
