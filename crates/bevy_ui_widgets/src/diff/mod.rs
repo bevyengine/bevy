@@ -278,6 +278,28 @@ impl<T> DiffFeed<T> {
     }
 }
 
+impl<T: DiffItem> DiffFeed<T> {
+    /// Diffs `items` against the current snapshot and, if anything changed, stores them as the
+    /// next revision. Returns `true` if a new revision was published.
+    ///
+    /// [`run_diff`] and [`run_diff_feed`] call this for you. Call it directly to publish from code
+    /// that is not a pipeline, such as an exclusive system that only recomputes its items now and
+    /// then. Calling it through [`Mut`] marks the feed changed even when nothing was published;
+    /// that only costs [`apply_diff`] a revision check, but [`Mut::bypass_change_detection`]
+    /// followed by [`Mut::set_changed`] on `true` avoids it.
+    pub fn publish(&mut self, items: Vec<T>) -> bool {
+        let ops = calculate_diff(&self.items, &items);
+        if ops.is_empty() {
+            return false;
+        }
+        self.prev_len = self.items.len();
+        self.items = items;
+        self.plan = DiffPlan::Edit(ops);
+        self.revision += 1;
+        true
+    }
+}
+
 /// Resource holding the entity of the default [`DiffFeed<T>`] used by [`run_diff`] and
 /// [`apply_diff`] (for slots without an explicit [`DiffSource`]).
 ///
@@ -442,12 +464,8 @@ pub enum DiffPlan {
 }
 
 fn publish_into_feed<T: DiffItem>(feed: &mut Mut<DiffFeed<T>>, new_items: Vec<T>) {
-    let ops = calculate_diff(&feed.items, &new_items);
-    if !ops.is_empty() {
-        feed.prev_len = feed.items.len();
-        feed.items = new_items;
-        feed.plan = DiffPlan::Edit(ops);
-        feed.revision += 1;
+    if feed.bypass_change_detection().publish(new_items) {
+        feed.set_changed();
     }
 }
 
@@ -2084,5 +2102,43 @@ mod tests {
         assert!(app.world().get_entity(before[2]).is_err());
         assert_eq!(after[1], before[0]);
         assert_eq!(after[2], before[1]);
+    }
+
+    #[test]
+    fn publishing_into_a_feed_directly_drives_its_slots() {
+        let mut app = test_app();
+        let container = app.world_mut().spawn_empty().id();
+        let feed = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
+        app.world_mut()
+            .spawn((SlotA, DiffSource(feed), ChildOf(container)));
+
+        let publish = |app: &mut App, items: Vec<Item>| {
+            let mut feed = app.world_mut().get_mut::<DiffFeed<Item>>(feed).unwrap();
+            feed.publish(items)
+        };
+        assert!(publish(
+            &mut app,
+            vec![Item::new(1, "a"), Item::new(2, "b")]
+        ));
+        assert!(!publish(
+            &mut app,
+            vec![Item::new(1, "a"), Item::new(2, "b")]
+        ));
+        assert_eq!(
+            app.world().get::<DiffFeed<Item>>(feed).unwrap().revision(),
+            1
+        );
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "1:a", "2:b"]
+        );
+
+        assert!(publish(&mut app, vec![Item::new(2, "B")]));
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["slot", "2:B"]
+        );
     }
 }
