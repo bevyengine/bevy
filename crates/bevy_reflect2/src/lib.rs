@@ -432,7 +432,11 @@ mod tests {
         // Despite the fact `Foo` does not impl Default, we can still perform a "structural default"
         // by defaulting all its fields (recursively).
         assert_eq!(
-            Foo::TYPE.default().unwrap().take::<Foo>().unwrap(),
+            Foo::TYPE
+                .structural_default()
+                .unwrap()
+                .take::<Foo>()
+                .unwrap(),
             Foo {
                 a: WithDefault(10),
                 b: Nested {
