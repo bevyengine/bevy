@@ -176,8 +176,8 @@ impl Type {
     /// 1) `dst` must be valid for writes of this type. Any existing value in `dst` is overwritten
     ///    **without** being dropped.
     /// 2) This type's [`Self::layout`] must be [`Some`] (i.e., the type must be sized).
-    /// 3) [`Self::has_default`] must return `true`.
-    pub unsafe fn default_raw(&self, dst: NonNull<u8>) {
+    /// 3) [`Self::has_structural_default`] must return `true`.
+    pub unsafe fn structural_default_raw(&self, dst: NonNull<u8>) {
         if let Some(set_default) = self.vtable.set_default {
             // SAFETY: `dst` is valid for writes of this type.
             unsafe { (set_default)(dst.as_ptr()) }
@@ -192,8 +192,9 @@ impl Type {
                 // 3) By the safety precondition, `dst` is valid for writes of this type.
                 // 4) The function will initialize every pointer to a valid value of the field's
                 //    type, and returns true every time.
-                // 5) By the safety precondition, since `Self::has_default` is true (and set_default
-                //    is `None`), all the ignored fields of this type have a reflected default.
+                // 5) By the safety precondition, since `Self::has_structural_default` is true (and
+                //    set_default is `None`), all the ignored fields of this type have a reflected
+                //    default.
                 // 6) `uncovered_initialized` is false.
                 let initialized = unsafe {
                     self.initialize_struct_raw(
@@ -207,13 +208,13 @@ impl Type {
                             // 2) By the safety precondition, the outer type is sized. Therefore,
                             //    all the fields of the outer type must also be sized (otherwise
                             //    that would make the outer type unsized too).
-                            // 3) Since `Self::has_default` is true for the struct type and
-                            //    `set_default` is None, all the fields of this struct must also
-                            //    have `Self::has_default` return true. So this field must have
-                            //    `Self::has_default` return true.
+                            // 3) Since `Self::has_structural_default` is true for the struct type
+                            //    and `set_default` is None, all the fields of this struct must also
+                            //    have `Self::has_structural_default` return true. So this field
+                            //    must have `Self::has_structural_default` return true.
                             #[expect(unused_unsafe, reason = "separate safety requirements")]
                             unsafe {
-                                field.ty.get().default_raw(field_dst);
+                                field.ty.get().structural_default_raw(field_dst);
                             }
                             true
                         },
@@ -237,12 +238,12 @@ impl Type {
                         // 2) By the safety precondition, the outer type is sized. Therefore, the
                         //    element type must also be sized (otherwise that would make the array
                         //    unsized too).
-                        // 3) Since `Self::has_default` is true for the array type and `set_default`
-                        //    is None, the element type must also have `Self::has_default` return
-                        //    true.
+                        // 3) Since `Self::has_structural_default` is true for the array type and
+                        //    `set_default` is None, the element type must also have
+                        //    `Self::has_structural_default` return true.
                         #[expect(unused_unsafe, reason = "separate safety requirements")]
                         unsafe {
-                            element_ty.default_raw(element_dst);
+                            element_ty.structural_default_raw(element_dst);
                         }
                         true
                     })
@@ -252,19 +253,20 @@ impl Type {
                 assert!(initialized);
             }
             Kind::Enum(_) | Kind::Primitive(_) | Kind::List(_) | Kind::Map(_) | Kind::Set(_) => {
-                // SAFETY: By the safety precondition, `Self::has_default` returns `true`, but for
-                // these Kinds, we only return `true` if the type vtable has set_default. Therefore,
-                // this case is impossible.
+                // SAFETY: By the safety precondition, `Self::has_structuraL_default` returns
+                // `true`, but for these Kinds, we only return `true` if the type vtable has
+                // set_default. Therefore, this case is impossible.
                 unsafe { unreachable_unchecked() }
             }
         }
     }
 
-    /// Returns `true` if this type can be default-initialized.
+    /// Returns `true` if this type can be structurally default-initialized.
     ///
-    /// A type can be default-initialized either if it reflects a default implementation with
-    /// [`TypeVTable::set_default`], or if all its fields have [`Self::has_default`] return `true`.
-    pub fn has_default(&self) -> bool {
+    /// A type can be structurally default-initialized either if it reflects a default
+    /// implementation with [`TypeVTable::set_default`], or if all its fields have
+    /// [`Self::has_structural_default`] return `true`.
+    pub fn has_structural_default(&self) -> bool {
         // PERF: Should we use an atomic to cache this ~once per type?
         if self.vtable.set_default.is_some() {
             return true;
@@ -273,7 +275,7 @@ impl Type {
         match &self.kind {
             Kind::Struct(struct_ty) => {
                 for field in struct_ty.fields() {
-                    if !field.ty.get().has_default() {
+                    if !field.ty.get().has_structural_default() {
                         return false;
                     }
                 }
@@ -286,7 +288,7 @@ impl Type {
 
                 true
             }
-            Kind::Array(array_ty) => array_ty.item().get().has_default(),
+            Kind::Array(array_ty) => array_ty.item().get().has_structural_default(),
             // For enum, we don't know which variant to pick as the default, so we don't try to
             // default init it. For all others, if they don't give us a default, there's no way for
             // us to default anything.
@@ -296,10 +298,10 @@ impl Type {
         }
     }
 
-    /// Returns a default instance of this type. This is generally a [`Default`] implementation, provided
-    /// via `#[reflect(Default)]`.
-    pub fn default(&self) -> Option<Box<dyn Reflect>> {
-        if !self.has_default() {
+    /// Returns a default instance of this type, either using its reflected [`Default`]
+    /// implementation, or falling back to recursively default initializing each field.
+    pub fn structural_default(&self) -> Option<Box<dyn Reflect>> {
+        if !self.has_structural_default() {
             return None;
         }
         let ptr = self.alloc()?;
@@ -308,12 +310,23 @@ impl Type {
         // 1) We just allocated `ptr` with the layout of this type. So it is a valid pointer for the
         //    type, and won't be read from or written to until after this call.
         // 2) `Self::alloc` fails if there is no layout, therefore this type has a layout.
-        // 3) We've checked above that `self.has_default()` is true for this type.
+        // 3) We've checked above that `self.has_structural_default()` is true for this type.
         unsafe {
-            self.default_raw(ptr);
+            self.structural_default_raw(ptr);
         };
-        // SAFETY: `default_raw` guarantees `ptr` is a fully initialized value of this type, and we
-        // allocated this pointer through the global allocator.
+        // SAFETY: `structural_default_raw` guarantees `ptr` is a fully initialized value of this
+        // type, and we allocated this pointer through the global allocator.
+        Some(unsafe { self.box_from_raw(ptr) })
+    }
+
+    /// Returns a default instance of this type. This is generally a [`Default`] implementation, provided
+    /// via `#[reflect(Default)]`.
+    pub fn default(&self) -> Option<Box<dyn Reflect>> {
+        let set_default = self.vtable.set_default?;
+        let ptr = self.alloc()?;
+        // SAFETY: `ptr` is a new allocation using the reflected layout for this type
+        unsafe { (set_default)(ptr.as_ptr()) };
+        // SAFETY: `ptr` is a fully initialized allocation of this type
         Some(unsafe { self.box_from_raw(ptr) })
     }
 

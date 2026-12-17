@@ -444,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn has_default_returns_correct_value() {
+    fn has_structural_default_returns_correct_value() {
         #[derive(Reflect)]
         #[reflect(opaque)]
         struct NoDefault;
@@ -488,17 +488,17 @@ mod tests {
         }
 
         // NoDefault has no default because it's opaque and hasn't reflected default.
-        assert!(!NoDefault::TYPE.has_default());
+        assert!(!NoDefault::TYPE.has_structural_default());
         // ReflectsDefault has a default because we reflected it even though we can't perform a
         // structural default.
-        assert!(ReflectsDefault::TYPE.has_default());
+        assert!(ReflectsDefault::TYPE.has_structural_default());
         // StructuralDefault can perform a structural default because all its fields have default.
-        assert!(StructuralDefault::TYPE.has_default());
+        assert!(StructuralDefault::TYPE.has_structural_default());
         // NotStructuralDefault can't perform a structural default because NoDefault has no default.
-        assert!(!NotStructuralDefault::TYPE.has_default());
+        assert!(!NotStructuralDefault::TYPE.has_structural_default());
         // NotStructuralDefault can't perform a structural default because an ignored field has no
         // default.
-        assert!(!NotStructuralIgnored::TYPE.has_default());
+        assert!(!NotStructuralIgnored::TYPE.has_structural_default());
     }
 
     #[test]
