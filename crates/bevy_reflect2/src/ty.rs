@@ -252,6 +252,18 @@ impl Type {
                 // never fails.
                 assert!(initialized);
             }
+            Kind::Pointer(pointer) => {
+                // SAFETY: By the safety precondition, `Self::has_structural_default` returns
+                // `true`. For the Pointer kind, we only do that if the type of the pointee is
+                // known.
+                let pointee = unsafe { pointer.pointee().unwrap_unchecked() }.get();
+                let pointee_default = pointee.structural_default().unwrap();
+                // The error doesn't matter. We know it will have the correct type so it never
+                // fails.
+                // SAFETY: By the safety precondition, `dst` is valid for writes of this pointer
+                // type.
+                let _ = unsafe { pointer.wrap_into(pointee_default, dst.as_ptr()) };
+            }
             Kind::Enum(_) | Kind::Primitive(_) | Kind::List(_) | Kind::Map(_) | Kind::Set(_) => {
                 // SAFETY: By the safety precondition, `Self::has_structuraL_default` returns
                 // `true`, but for these Kinds, we only return `true` if the type vtable has
@@ -289,6 +301,12 @@ impl Type {
                 true
             }
             Kind::Array(array_ty) => array_ty.item().get().has_structural_default(),
+            Kind::Pointer(pointer_ty) => {
+                let Some(pointee) = pointer_ty.pointee().map(|r| r.get()) else {
+                    return false;
+                };
+                pointee.has_structural_default()
+            }
             // For enum, we don't know which variant to pick as the default, so we don't try to
             // default init it. For all others, if they don't give us a default, there's no way for
             // us to default anything.

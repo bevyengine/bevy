@@ -59,7 +59,7 @@ fn thin_box_pointee(pointer: &Pointer) -> &'static Type {
 /// # Safety
 ///
 /// See [`THIN_BOX_VTABLE`] and [`PointerVTable`].
-unsafe fn thin_box_cast_pointee(pointer: &'static Pointer, ptr: *const u8) -> *const dyn Reflect {
+unsafe fn thin_box_cast_pointee(pointer: &Pointer, ptr: *const u8) -> *const dyn Reflect {
     // SAFETY: the caller guarantees that `ptr` is a `Box<T>` of a sized `T`, which is represented
     // as a single pointer to the `T`. The pointer read from it can be written to whenever the box
     // is exclusively borrowed, since the box owns its value.
@@ -99,7 +99,7 @@ unsafe fn thin_box_set(
 ///
 /// See [`THIN_BOX_VTABLE`] and [`PointerVTable`].
 unsafe fn thin_box_wrap(
-    pointer: &'static Pointer,
+    pointer: &Pointer,
     value: Box<dyn Reflect>,
     dst: *mut u8,
 ) -> Result<(), Box<dyn Reflect>> {
@@ -173,7 +173,7 @@ unsafe fn box_set<T: ?Sized + ReflectPointee>(
 ///
 /// `dst` must be valid for writes of a `Box<T>`.
 unsafe fn box_wrap<T: ?Sized + ReflectPointee>(
-    _pointer: &'static Pointer,
+    _pointer: &Pointer,
     value: Box<dyn Reflect>,
     dst: *mut u8,
 ) -> Result<(), Box<dyn Reflect>> {

@@ -85,7 +85,7 @@ impl Pointer {
     /// existing value at `dst` is overwritten without being dropped.
     #[inline]
     pub unsafe fn wrap_into(
-        &'static self,
+        &self,
         value: Box<dyn Reflect>,
         dst: *mut u8,
     ) -> Result<(), Box<dyn Reflect>> {
@@ -123,8 +123,7 @@ pub struct PointerVTable {
     ///
     /// The pointer must be valid for writes of a value of [`Pointer::ty`], and aligned for it. Any
     /// existing value at the pointer is overwritten without being dropped.
-    pub wrap:
-        unsafe fn(&'static Pointer, Box<dyn Reflect>, *mut u8) -> Result<(), Box<dyn Reflect>>,
+    pub wrap: unsafe fn(&Pointer, Box<dyn Reflect>, *mut u8) -> Result<(), Box<dyn Reflect>>,
 }
 
 /// A type that can be reflected behind a pointer (ex: the `T` in `Box<T>`).
