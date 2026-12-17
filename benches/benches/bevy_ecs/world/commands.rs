@@ -97,12 +97,139 @@ pub fn nonempty_spawn_commands(criterion: &mut Criterion) {
     group.finish();
 }
 
+/// Initializes a world with many entity archetypes
+fn init_many_archetypes(mut world: World) -> World {
+    // Rust still doesn't have a stable way to concat idents so we have to do it manually
+    macro_rules! init_archetype_entity {
+        ($($component_name:ident,)*) => {
+            $(
+                #[derive(Component)]
+                struct $component_name;
+                world.spawn($component_name).despawn();
+                world.spawn((A, $component_name)).despawn();
+                world.spawn((B, $component_name)).despawn();
+                world.spawn((C, $component_name)).despawn();
+                world.spawn((A, B, $component_name)).despawn();
+                world.spawn((A, C, $component_name)).despawn();
+                world.spawn((B, C, $component_name)).despawn();
+                world.spawn((A, B, C, $component_name)).despawn();
+            )*
+        };
+    }
+
+    init_archetype_entity!(
+        Component0,
+        Component1,
+        Component2,
+        Component3,
+        Component4,
+        Component5,
+        Component6,
+        Component7,
+        Component8,
+        Component9,
+        Component10,
+        Component11,
+        Component12,
+        Component13,
+        Component14,
+        Component15,
+        Component16,
+        Component17,
+        Component18,
+        Component19,
+        Component20,
+        Component21,
+        Component22,
+        Component23,
+        Component24,
+        Component25,
+        Component26,
+        Component27,
+        Component28,
+        Component29,
+        Component30,
+        Component31,
+        Component32,
+        Component33,
+        Component34,
+        Component35,
+        Component36,
+        Component37,
+        Component38,
+        Component39,
+        Component40,
+        Component41,
+        Component42,
+        Component43,
+        Component44,
+        Component45,
+        Component46,
+        Component47,
+        Component48,
+        Component49,
+        Component50,
+        Component51,
+        Component52,
+        Component53,
+        Component54,
+        Component55,
+        Component56,
+        Component57,
+        Component58,
+        Component59,
+        Component60,
+        Component61,
+        Component62,
+        Component63,
+        Component64,
+        Component65,
+        Component66,
+        Component67,
+        Component68,
+        Component69,
+        Component70,
+        Component71,
+        Component72,
+        Component73,
+        Component74,
+        Component75,
+        Component76,
+        Component77,
+        Component78,
+        Component79,
+        Component80,
+        Component81,
+        Component82,
+        Component83,
+        Component84,
+        Component85,
+        Component86,
+        Component87,
+        Component88,
+        Component89,
+        Component90,
+        Component91,
+        Component92,
+        Component93,
+        Component94,
+        Component95,
+        Component96,
+        Component97,
+        Component98,
+        Component99,
+    );
+
+    world
+}
+
 pub fn despawn_commands(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("despawn_commands");
     group.warm_up_time(core::time::Duration::from_millis(500));
     group.measurement_time(core::time::Duration::from_secs(4));
 
     for entity_count in [100, 1_000, 10_000] {
+        group.throughput(criterion::Throughput::Elements(entity_count as u64));
         let input_setup = || {
             let mut world = WorldBuilder::new()
                 .with_max_expected_entities(entity_count)
@@ -110,6 +237,9 @@ pub fn despawn_commands(criterion: &mut Criterion) {
                 .build();
             let command_queue = CommandQueue::default();
             let query = world.query_filtered::<Entity, With<A>>();
+
+            // Warm up any caches `despawn_all` might create
+            world.despawn_all::<With<A>>();
 
             // we must iterate the iterator to force the spawn.
             world
@@ -144,6 +274,43 @@ pub fn despawn_commands(criterion: &mut Criterion) {
                 criterion::BatchSize::LargeInput,
             );
         });
+
+        let input_setup_2 = || {
+            let mut world = WorldBuilder::new()
+                .with_max_expected_entities(entity_count)
+                .warm_up_entity_allocator()
+                .build();
+            let command_queue = CommandQueue::default();
+            let query = world.query_filtered::<Entity, With<A>>();
+
+            let mut world = init_many_archetypes(world);
+
+            // Warm up any caches `despawn_all` might create
+            world.spawn(A).despawn();
+            world.despawn_all::<With<A>>();
+
+            // we must iterate the iterator to force the spawn.
+            world
+                .spawn_batch(core::iter::repeat_n(A, entity_count as usize))
+                .for_each(|_| {});
+
+            (world, command_queue, query)
+        };
+
+        group.bench_function(
+            format!("despawn_all_with_many_archetypes_{entity_count}"),
+            |bencher| {
+                bencher.iter_batched(
+                    input_setup_2,
+                    |(mut world, mut command_queue, query)| {
+                        let mut commands = Commands::new(&mut command_queue, &world);
+                        commands.despawn_all::<With<A>>();
+                        command_queue.apply(&mut world);
+                    },
+                    criterion::BatchSize::LargeInput,
+                );
+            },
+        );
     }
 }
 
