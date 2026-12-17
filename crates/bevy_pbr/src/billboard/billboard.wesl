@@ -19,8 +19,12 @@ import package::render::mesh_bindings::mesh;
 /// Must match `BILLBOARD_FLAGS_LOCK_Y_BIT` in `mod.rs`.
 const BILLBOARD_FLAGS_LOCK_Y_BIT: u32 = 1u;
 
+/// Must match `BILLBOARD_FLAGS_SCREEN_SCALE_BIT` in `mod.rs`.
+const BILLBOARD_FLAGS_SCREEN_SCALE_BIT: u32 = 2u;
+
 struct BillboardExtension {
     flags: u32,
+    screen_scale: vec2<f32>,
 }
 
 @if(BINDLESS) {
@@ -42,6 +46,16 @@ fn billboard_flags(instance_index: u32) -> u32 {
 }
 @else {
     return billboard_extension.flags;
+}
+}
+
+fn billboard_screen_scale(instance_index: u32) -> vec2<f32> {
+@if(BINDLESS) {
+    let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    return billboard_extension[billboard_extension_indices[slot].material].screen_scale;
+}
+@else {
+    return billboard_extension.screen_scale;
 }
 }
 
@@ -91,6 +105,15 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     let basis = view_facing_basis(mat4x4_to_mat3x3(view.world_from_view), flags);
     var world_from_local = billboard_transform(mesh_world_from_local, basis);
 
+    if (flags & BILLBOARD_FLAGS_SCREEN_SCALE_BIT) != 0u {
+        let screen_scale = billboard_screen_scale(vertex_no_morph.instance_index) / view.viewport.zw;
+        let projection_scale = vec2(view.clip_from_view[0][0], view.clip_from_view[1][1]);
+        let mesh_center_clip = position_world_to_clip(mesh_world_from_local[3].xyz);
+        let world_scale = (screen_scale / projection_scale) * mesh_center_clip.w * 2.0;
+        world_from_local[0] *= world_scale.x;
+        world_from_local[1] *= world_scale.y;
+    }
+
 @if(VERTEX_POSITIONS)
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
 @if(VERTEX_POSITIONS)
@@ -132,10 +155,17 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     );
     // Use vertex_no_morph.instance_index instead of prev_vertex.instance_index to work around a wgpu dx12 bug.
     // See https://github.com/gfx-rs/naga/issues/2416
-    let prev_model = billboard_transform(
-        mesh_functions::get_previous_world_from_local(vertex_no_morph.instance_index),
-        prev_basis,
-    );
+    let prev_world_from_local = mesh_functions::get_previous_world_from_local(vertex_no_morph.instance_index);
+    var prev_model = billboard_transform(prev_world_from_local, prev_basis);
+
+    if (flags & BILLBOARD_FLAGS_SCREEN_SCALE_BIT) != 0u {
+        let screen_scale = billboard_screen_scale(vertex_no_morph.instance_index) / view.viewport.zw;
+        let projection_scale = vec2(previous_view_uniforms.clip_from_view[0][0], previous_view_uniforms.clip_from_view[1][1]);
+        let prev_center_clip = previous_view_uniforms.clip_from_world * vec4(prev_world_from_local[3].xyz, 1.0);
+        let world_scale = (screen_scale / projection_scale) * prev_center_clip.w * 2.0;
+        prev_model[0] *= world_scale.x;
+        prev_model[1] *= world_scale.y;
+    }
 
     out.previous_world_position = mesh_functions::mesh_position_local_to_world(
         prev_model,

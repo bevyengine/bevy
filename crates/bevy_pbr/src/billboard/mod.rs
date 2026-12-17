@@ -5,13 +5,13 @@ use crate::{
     StandardMaterial,
 };
 use bevy_app::{App, Plugin, PostUpdate};
-use bevy_asset::{embedded_asset, embedded_path, Asset, Assets};
+use bevy_asset::{asset_changed::AssetChanged, embedded_asset, embedded_path, Asset, Assets};
 use bevy_camera::{
     primitives::{Aabb, MeshAabb},
     visibility::{calculate_bounds, NoAutoAabb, NoFrustumCulling, VisibilitySystems},
 };
 use bevy_ecs::prelude::*;
-use bevy_math::{Vec3, Vec3A};
+use bevy_math::{Vec2, Vec3, Vec3A};
 use bevy_mesh::{Mesh, Mesh3d};
 use bevy_reflect::Reflect;
 use bevy_render::render_resource::{AsBindGroup, ShaderType};
@@ -49,7 +49,9 @@ impl Plugin for BillboardPlugin {
 ///
 /// The [`Aabb`] of a billboard is replaced with one that encloses its mesh at
 /// every rotation, for frustum and occlusion culling to be correct. Add
-/// [`NoAutoAabb`] to provide your own instead.
+/// [`NoAutoAabb`] to provide your own instead. When `screen_scale` is `Some`,
+/// the [`Aabb`] provided is extremely large, as the true bounding box is
+/// difficult to calculate.
 ///
 /// A negative `Transform` scale does not mirror a billboard. Use
 /// [`StandardMaterial::flip`] on the base material instead. This only flips the
@@ -68,15 +70,21 @@ pub type BillboardMaterial = ExtendedMaterial<StandardMaterial, BillboardExtensi
 pub struct BillboardExtension {
     /// Keeps the billboard upright, rotating it only around the world Y axis.
     pub lock_y: bool,
+    /// Uses constant screen scale in physical pixels, instead of scaling by distance.
+    pub screen_scale: Option<Vec2>,
 }
 
 /// The [`BillboardExtensionUniform::flags`] bit for [`BillboardExtension::lock_y`].
 const BILLBOARD_FLAGS_LOCK_Y_BIT: u32 = 1 << 0;
 
+/// The [`BillboardExtensionUniform::flags`] bit for [`BillboardExtension::screen_scale`].
+const BILLBOARD_FLAGS_SCREEN_SCALE_BIT: u32 = 1 << 1;
+
 /// The GPU representation of a [`BillboardExtension`].
 #[derive(Clone, Default, ShaderType)]
 pub struct BillboardExtensionUniform {
     pub flags: u32,
+    pub screen_scale: Vec2,
 }
 
 impl From<&BillboardExtension> for BillboardExtensionUniform {
@@ -85,7 +93,14 @@ impl From<&BillboardExtension> for BillboardExtensionUniform {
         if extension.lock_y {
             flags |= BILLBOARD_FLAGS_LOCK_Y_BIT;
         }
-        Self { flags }
+        if extension.screen_scale.is_some() {
+            flags |= BILLBOARD_FLAGS_SCREEN_SCALE_BIT;
+        }
+        let screen_scale = extension.screen_scale.unwrap_or_default();
+        Self {
+            flags,
+            screen_scale,
+        }
     }
 }
 
@@ -113,31 +128,53 @@ impl MaterialExtension for BillboardExtension {
 
 /// Replaces the [`Aabb`] of billboards, which [`calculate_bounds`] fits to the
 /// unrotated mesh, with one that encloses the mesh at every rotation.
+/// When `screen_scale` is `Some`, the true AABB is difficult to calculate, so
+/// an extremely large AABB is used instead.
 fn update_billboard_bounds(
     meshes: Res<Assets<Mesh>>,
+    materials: Res<Assets<BillboardMaterial>>,
     mut billboards: Query<
-        (&Mesh3d, &GlobalTransform, &mut Aabb),
         (
-            With<MeshMaterial3d<BillboardMaterial>>,
+            &Mesh3d,
+            &MeshMaterial3d<BillboardMaterial>,
+            &GlobalTransform,
+            &mut Aabb,
+        ),
+        (
             Without<NoFrustumCulling>,
             Without<NoAutoAabb>,
             Or<(
                 Changed<Aabb>,
                 Changed<GlobalTransform>,
                 Changed<MeshMaterial3d<BillboardMaterial>>,
+                AssetChanged<MeshMaterial3d<BillboardMaterial>>,
             )>,
         ),
     >,
 ) {
     billboards
         .par_iter_mut()
-        .for_each(|(mesh, transform, mut aabb)| {
+        .for_each(|(mesh, material, transform, mut aabb)| {
             let matrix = transform.affine().matrix3;
             let scale = Vec3::new(
                 matrix.x_axis.length(),
                 matrix.y_axis.length(),
                 matrix.z_axis.length(),
             );
+            let min_scale = scale.min_element();
+
+            if min_scale > 0.0
+                && materials
+                    .get(material)
+                    .is_some_and(|material| material.extension.screen_scale.is_some())
+            {
+                aabb.set_if_neq(Aabb {
+                    center: Vec3A::ZERO,
+                    half_extents: Vec3A::splat(1e6 / min_scale),
+                });
+                return;
+            }
+
             if let Some(mesh_aabb) = meshes.get(mesh).and_then(MeshAabb::get_aabb)
                 && let Some(billboard_aabb) = billboard_aabb(&mesh_aabb, scale)
             {
