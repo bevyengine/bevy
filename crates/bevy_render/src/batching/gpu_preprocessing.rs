@@ -1420,9 +1420,9 @@ fn scene_unpacking_inputs(
     buffers: &RenderMultidrawableBatchSetGpuBuffers,
 ) -> (&[GpuRenderBinnedMeshInstance], &[GpuBinMetadata], &[u32]) {
     (
-        buffers.render_binned_mesh_instance_buffer.values(),
-        buffers.bin_metadata_buffer.values(),
-        buffers.bin_index_to_bin_metadata_index_buffer.values(),
+        &buffers.render_binned_mesh_instance_buffer,
+        &buffers.bin_metadata_buffer,
+        &buffers.bin_index_to_bin_metadata_index_buffer,
     )
 }
 
