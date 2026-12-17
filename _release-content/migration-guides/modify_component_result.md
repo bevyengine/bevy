@@ -1,6 +1,6 @@
 ---
 title: `modify_component` returns a `Result` instead of a nested `Option`
-pull_requests: [TODO]
+pull_requests: [27059]
 ---
 
 - `World::modify_component` and `modify_component_by_id` now return a `Result`, rather than a nested `Result<Option>`
