@@ -1,8 +1,5 @@
 //! Renders a lot of moving quads to allow performance testing.
 //!
-//! Every quad moves and rotates each frame, by 1/60 s, so each frame does the same work whatever
-//! the frame rate.
-//!
 //! `--mode sprite` (the default) spawns one [`Sprite`] per quad.
 //! `--mode batch` draws them all with one entity: a mesh of quads whose positions, sizes, rotations
 //! and colors live in a [`ShaderBuffer`] that its material binds.
@@ -89,6 +86,7 @@ fn main() {
     ))
     .insert_resource(WinitSettings::continuous());
 
+    // Intentionally don't run these with time.deltatime, each frame needs to do the same work to benche effectively
     match args.mode {
         Mode::Sprite => app
             .add_systems(Startup, setup_sprites)
