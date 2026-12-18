@@ -2300,7 +2300,7 @@ pub enum AssetLoadError {
 
 /// An error that can occur during asset loading.
 #[derive(Error, Debug, Clone)]
-#[error("Failed to load asset '{path}' with asset loader '{loader_name}': {error:#}")]
+#[error("Failed to load asset '{path}' with asset loader '{loader_name}': {error}")]
 pub struct AssetLoaderError {
     path: AssetPath<'static>,
     loader_name: &'static str,
