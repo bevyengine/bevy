@@ -49,9 +49,11 @@
 
 extern crate alloc;
 
+mod bezier_curve;
 mod button;
 mod checkbox;
 mod context_menu;
+pub mod curve;
 mod dialog;
 mod dock;
 mod drag_proxy;
@@ -72,9 +74,11 @@ mod tooltip;
 mod tree;
 
 use bevy_input_focus::pointer_focus::PointerFocusPlugin;
+pub use bezier_curve::*;
 pub use button::*;
 pub use checkbox::*;
 pub use context_menu::*;
+pub use curve::*;
 pub use dialog::*;
 pub use dock::*;
 pub use drag_proxy::*;
@@ -107,6 +111,7 @@ pub struct UiWidgetsPlugins;
 impl PluginGroup for UiWidgetsPlugins {
     fn build(self) -> PluginGroupBuilder {
         PluginGroupBuilder::start::<Self>()
+            .add(BezierCurvePlugin)
             .add(ButtonPlugin)
             .add(CheckboxPlugin)
             .add(ContextMenuPlugin)

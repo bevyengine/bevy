@@ -13,6 +13,9 @@ keywords = ["bevy"]
 bevy_app = { path = "../bevy_app", version = "0.20.0-dev" }
 bevy_a11y = { path = "../bevy_a11y", version = "0.20.0-dev" }
 bevy_camera = { path = "../bevy_camera", version = "0.20.0-dev" }
+bevy_curve = { path = "../bevy_curve", version = "0.20.0-dev", features = [
+  "bevy_reflect",
+] }
 bevy_ecs = { path = "../bevy_ecs", version = "0.20.0-dev" }
 bevy_input = { path = "../bevy_input", version = "0.20.0-dev" }
 bevy_input_focus = { path = "../bevy_input_focus", version = "0.20.0-dev", features = [
@@ -49,7 +52,7 @@ bevy_transform = { path = "../bevy_transform", version = "0.20.0-dev" }
 
 [features]
 default = []
-serialize = ["dep:serde"]
+serialize = ["dep:serde", "bevy_math/serialize", "bevy_curve/serialize"]
 
 [lints]
 workspace = true
