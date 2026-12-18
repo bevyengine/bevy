@@ -19,15 +19,15 @@ pub(super) enum ValuePath<'a> {
 /// A step from a value to a value that it contains.
 #[derive(Clone, Copy)]
 pub(super) enum Segment<'a> {
-    /// A field of a struct or enum variant (ex: `.name` or `.0`).
+    /// A field of a struct or enum variant. Partial path example: `.name` or `.0`. Full path example: `root.struct.name`.
     Field(&'static str),
-    /// The active variant of an enum (ex: `::Some`).
+    /// The active variant of an enum. Partial path example: `::Some`. Full path example: `root.option::Some`.
     Variant(&'static str),
-    /// An item of a list, array, or set (ex: `[2]`).
+    /// An item of a list, array, or set. Partial path example: `[2]`. Full path example: `root.array[2]`.
     Index(usize),
-    /// A key of a map, before it is known (`[<key>]`).
+    /// A key of a map, before it is known. Partial path example: `[<key>]`. Full path example: `root.map[<key>]`.
     MapKey,
-    /// The value of a map entry (ex: `["key"]`).
+    /// The value of a map entry. Partial path example:`["some key"]`. Full path example: `root.map["some key"]`.
     MapValue(&'a dyn Reflect),
 }
 
