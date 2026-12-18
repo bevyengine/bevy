@@ -1737,7 +1737,6 @@ impl World {
     }
 
     /// [`despawn_all_where`](Self::despawn_all_where) that takes a caller explicitly.
-    #[inline(never)]
     pub(crate) fn despawn_all_where_with_caller<
         D: QueryData + 'static,
         F: QueryFilter + 'static,
@@ -1768,11 +1767,8 @@ impl World {
             // We have to explicitly drop the query to release the world borrow.
             drop(query);
 
-            // This is the most performance sensitive part.
-            // Inlining it actually causes perf regressions.
-            //
-            // Additionally we make sure it's not generic to save on compile time.
-            #[inline(never)]
+            // This part of the closure does not need to be generic.
+            // Compiling it once saves a bit of compile time.
             fn despawn_entities(
                 world: &mut World,
                 mut entities_to_despawn: VecDeque<Entity>,
@@ -1794,12 +1790,12 @@ impl World {
 
                 world.entity_allocator.free_many(head);
                 world.entity_allocator.free_many(tail);
-
-                world.flush();
             }
 
             despawn_entities(world, entities_to_despawn, caller);
         });
+
+        self.flush();
     }
 
     /// Clears the internal component tracker state.
@@ -4132,9 +4128,12 @@ mod tests {
         },
         entity::EntityHashSet,
         entity_disabling::{DefaultQueryFilters, Disabled},
+        lifecycle::Despawn,
         prelude::{DetectChanges, Event, Mut, On, Res},
         ptr::OwningPtr,
+        query::With,
         resource::{IsResource, Resource},
+        system::Commands,
         world::{error::EntityMutableFetchError, DeferredWorld},
     };
     use alloc::{
@@ -5039,6 +5038,28 @@ mod tests {
 
         for entity in &spawned {
             assert!(world.get_entity(*entity).is_ok());
+        }
+    }
+
+    #[test]
+    fn despawn_all_recursive() {
+        use crate::entity::Entity;
+
+        #[derive(Component)]
+        struct Marker;
+
+        let mut world = World::new();
+
+        world.add_observer(|_: On<Despawn<Marker>>, mut commands: Commands| {
+            commands.despawn_all::<With<Marker>>();
+        });
+
+        let despawned: Vec<Entity> = (0..10).map(|_| world.spawn(Marker).id()).collect();
+
+        world.despawn_all::<With<Marker>>();
+
+        for entity in &despawned {
+            assert!(world.get_entity(*entity).is_err());
         }
     }
 
