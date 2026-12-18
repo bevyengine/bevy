@@ -2,6 +2,7 @@ use crate::{
     impl_componentwise_vector_space, impl_const_color_ops, ColorToComponents, Gray, Hsla, Hsva,
     Hwba, LinearRgba, Luminance, Oklaba, Srgba, StandardColor, Xyza,
 };
+use bevy_curve::EaseVectorSpace;
 use bevy_math::{ops, Vec3, Vec4};
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::prelude::*;
@@ -333,6 +334,8 @@ impl From<Laba> for Oklaba {
         Xyza::from(value).into()
     }
 }
+
+impl EaseVectorSpace for Laba {}
 
 #[cfg(test)]
 mod tests {

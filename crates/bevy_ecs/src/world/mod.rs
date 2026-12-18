@@ -1,7 +1,7 @@
 //! Defines the [`World`] and APIs for accessing it directly.
 
 pub(crate) mod command_queue;
-mod deferred_world;
+pub(crate) mod deferred_world;
 mod entity_access;
 mod entity_fetch;
 mod identifier;
@@ -59,7 +59,8 @@ use crate::{
     world::{
         command_queue::CommandQueueRunner,
         error::{
-            EntityDespawnError, EntityMutableFetchError, TryInsertBatchError, TryRunScheduleError,
+            EntityDespawnError, EntityMutableFetchError, ModifyComponentError, TryInsertBatchError,
+            TryRunScheduleError,
         },
     },
 };
@@ -1395,7 +1396,7 @@ impl World {
     }
 
     /// Temporarily removes a [`Component`] `T` from the provided [`Entity`] and
-    /// runs the provided closure on it, returning the result if `T` was available.
+    /// runs the provided closure on it, returning its result.
     /// This will trigger the `Discard` and `Insert` component hooks without
     /// causing an archetype move, and without needing to clone the component out.
     ///
@@ -1404,6 +1405,11 @@ impl World {
     ///
     /// If you do not need to ensure the above hooks are triggered, and your component
     /// is mutable, prefer using [`get_mut`](World::get_mut).
+    ///
+    /// # Errors
+    ///
+    /// - [`ModifyComponentError::EntityFetch`] if the entity cannot be fetched.
+    /// - [`ModifyComponentError::MissingComponent`] if the entity does not have the component.
     ///
     /// # Examples
     ///
@@ -1421,9 +1427,10 @@ impl World {
     /// #
     /// world.modify_component(entity, |foo: &mut Foo| {
     ///     foo.0 = true;
-    /// });
+    /// })?;
     /// #
     /// # assert_eq!(world.get::<Foo>(entity), Some(&Foo(true)));
+    /// # Ok::<(), BevyError>(())
     /// ```
     #[inline]
     #[track_caller]
@@ -1431,7 +1438,7 @@ impl World {
         &mut self,
         entity: Entity,
         f: impl FnOnce(&mut T) -> R,
-    ) -> Result<Option<R>, EntityMutableFetchError> {
+    ) -> Result<R, ModifyComponentError> {
         let mut world = DeferredWorld::from(&mut *self);
 
         let result = world.modify_component_with_relationship_hook_mode(
@@ -1441,7 +1448,7 @@ impl World {
         )?;
 
         self.flush();
-        Ok(result)
+        result.ok_or_else(|| ModifyComponentError::MissingComponent(self.register_component::<T>()))
     }
 
     /// Temporarily removes a [`Component`] identified by the provided
@@ -1456,6 +1463,10 @@ impl World {
     /// If you do not need to ensure the above hooks are triggered, and your component
     /// is mutable, prefer using [`get_mut_by_id`](World::get_mut_by_id).
     ///
+    /// # Errors
+    ///
+    /// Matches [`modify_component`](World::modify_component).
+    ///
     /// You should prefer the typed [`modify_component`](World::modify_component)
     /// whenever possible.
     #[inline]
@@ -1465,15 +1476,17 @@ impl World {
         entity: Entity,
         component_id: ComponentId,
         f: impl for<'a> FnOnce(MutUntyped<'a>) -> R,
-    ) -> Result<Option<R>, EntityMutableFetchError> {
+    ) -> Result<R, ModifyComponentError> {
         let mut world = DeferredWorld::from(&mut *self);
 
-        let result = world.modify_component_by_id_with_relationship_hook_mode(
-            entity,
-            component_id,
-            RelationshipHookMode::Run,
-            f,
-        )?;
+        let result = world
+            .modify_component_by_id_with_relationship_hook_mode(
+                entity,
+                component_id,
+                RelationshipHookMode::Run,
+                f,
+            )?
+            .ok_or(ModifyComponentError::MissingComponent(component_id))?;
 
         self.flush();
         Ok(result)
@@ -2696,6 +2709,9 @@ impl World {
                 }
             }
         }
+
+        // Apply the commands queued by hooks and observers, such as relationship updates.
+        self.flush();
     }
 
     /// For a given batch of ([`Entity`], [`Bundle`]) pairs,
@@ -2856,6 +2872,9 @@ impl World {
                 }
             }
         }
+
+        // Apply the commands queued by hooks and observers, such as relationship updates.
+        self.flush();
 
         if invalid_entities.is_empty() {
             Ok(())

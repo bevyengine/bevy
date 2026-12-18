@@ -62,6 +62,7 @@ gltf = { version = "1.4.0", default-features = false, features = [
 ] }
 async-lock = { version = "3.0", default-features = false }
 thiserror = { version = "2", default-features = false }
+derive_more = { version = "2", default-features = false, features = ["from"] }
 base64 = { version = "0.23.0", default-features = false, features = ["std"] }
 fixedbitset = "0.5"
 itertools = "0.15"

@@ -10,7 +10,7 @@ keywords = ["bevy"]
 
 [dependencies]
 # bevy
-bevy_anti_alias = { path = "../bevy_anti_alias", version = "0.20.0-dev" }
+bevy_anti_alias = { path = "../bevy_anti_alias", version = "0.20.0-dev", optional = true }
 bevy_app = { path = "../bevy_app", version = "0.20.0-dev" }
 bevy_asset = { path = "../bevy_asset", version = "0.20.0-dev" }
 bevy_camera = { path = "../bevy_camera", version = "0.20.0-dev" }
@@ -43,8 +43,8 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 wgpu = { version = "30", default-features = false }
 
 [features]
-dlss = ["bevy_anti_alias/dlss"]
-force_disable_dlss = ["bevy_anti_alias/force_disable_dlss"]
+dlss = ["dep:bevy_anti_alias", "bevy_anti_alias/dlss"]
+force_disable_dlss = ["bevy_anti_alias?/force_disable_dlss"]
 
 [lints]
 workspace = true

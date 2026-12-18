@@ -86,7 +86,7 @@ fn fragment(
 @if(STANDARD_MATERIAL_NORMAL_MAP) {
 
 // TODO: Transforming UVs mean we need to apply derivative chain rule for meshlet mesh material pass
-@if(STANDARD_MATERIAL_NORMAL_MAP_UV_B)
+@if(VERTEX_UVS_B && (STANDARD_MATERIAL_NORMAL_MAP_UV_B || !VERTEX_UVS_A))
         let uv = (uv_transform * vec3(in.uv_b, 1.0)).xy;
 @else
         let uv = (uv_transform * vec3(in.uv, 1.0)).xy;
@@ -157,5 +157,10 @@ fn fragment(
 @else
 @fragment
 fn fragment(in: prepass_io::VertexOutput) {
+    // If we're in the crossfade section of a visibility range, conditionally
+    // discard the fragment according to the visibility pattern.
+@if(VISIBILITY_RANGE_DITHER)
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+
     pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
 }

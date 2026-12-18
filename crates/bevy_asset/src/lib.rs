@@ -769,6 +769,7 @@ mod tests {
     use bevy_tasks::{block_on, futures::check_ready, AsyncComputeTaskPool};
     use core::{any::TypeId, assert_matches, mem::DropGuard, time::Duration};
     use crossbeam_channel::TryRecvError;
+    use derive_more::derive::From;
     use futures_lite::{future::yield_now, AsyncReadExt};
     use ron::ser::PrettyConfig;
     use serde::{Deserialize, Serialize};
@@ -837,14 +838,16 @@ mod tests {
     #[derive(Default, TypePath)]
     pub struct CoolTextLoader;
 
-    #[derive(Error, Debug)]
+    #[derive(Error, Debug, From)]
     pub enum CoolTextLoaderError {
         #[error("Could not load dependency: {dependency}")]
         CannotLoadDependency { dependency: AssetPath<'static> },
-        #[error("A RON error occurred during loading")]
-        RonSpannedError(#[from] ron::error::SpannedError),
-        #[error("An IO error occurred during loading")]
-        Io(#[from] std::io::Error),
+        #[error("A RON error occurred during loading: {0}")]
+        #[from(ron::error::SpannedError)]
+        RonSpannedError(ron::error::SpannedError),
+        #[error("An IO error occurred during loading: {0}")]
+        #[from(std::io::Error)]
+        Io(std::io::Error),
     }
 
     impl AssetLoader for CoolTextLoader {
@@ -1040,6 +1043,87 @@ mod tests {
             .get_measurement(&AssetServer::STARTED_LOAD_COUNT)
             .map(|measurement| measurement.value as _)
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn preregistered_loader_notifies_pending_loads() {
+        let (mut app, _) = create_app();
+        app.preregister_asset_loader::<CoolTextLoader>(&["cool.ron"]);
+        let server = app.world().resource::<AssetServer>().clone();
+        let (waiting_sender, waiting_receiver) = std::sync::mpsc::channel();
+        let (result_sender, result_receiver) = std::sync::mpsc::channel();
+        let mut tasks = Vec::new();
+
+        for _ in 0..2 {
+            let server = server.clone();
+            let waiting_sender = waiting_sender.clone();
+            let result_sender = result_sender.clone();
+            tasks.push(bevy_tasks::IoTaskPool::get().spawn(async move {
+                let mut loader =
+                    Box::pin(server.get_asset_loader_with_type_name(CoolTextLoader::type_path()));
+                // Poll first so registration cannot race ahead of the pending lookup.
+                assert!(check_ready(&mut loader).is_none());
+                waiting_sender.send(()).unwrap();
+                loader.await.unwrap();
+                result_sender.send(()).unwrap();
+            }));
+        }
+
+        for _ in 0..2 {
+            waiting_receiver
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        }
+        app.register_asset_loader(CoolTextLoader);
+        bevy_tasks::IoTaskPool::get().with_local_executor(|executor| while executor.try_tick() {});
+        for _ in 0..2 {
+            result_receiver
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        }
+        for task in tasks {
+            block_on(task);
+        }
+    }
+
+    #[test]
+    fn preregistered_loader_loads_dependencies() {
+        let (mut app, dir) = create_app();
+        app.init_asset::<CoolText>()
+            .init_asset::<SubText>()
+            .preregister_asset_loader::<CoolTextLoader>(&["cool.ron"]);
+        dir.insert_asset_text(
+            Path::new("parent.cool.ron"),
+            r#"(
+                text: "parent",
+                dependencies: ["child.cool.ron"],
+                embedded_dependencies: [],
+                sub_texts: [],
+            )"#,
+        );
+        dir.insert_asset_text(
+            Path::new("child.cool.ron"),
+            r#"(
+                text: "child",
+                dependencies: [],
+                embedded_dependencies: [],
+                sub_texts: [],
+            )"#,
+        );
+        let server = app.world().resource::<AssetServer>().clone();
+        let parent: Handle<CoolText> = server.load("parent.cool.ron");
+        assert!(!server.is_loaded(&parent));
+
+        app.register_asset_loader(CoolTextLoader);
+        run_app_until(&mut app, |_| {
+            server.is_loaded_with_dependencies(&parent).then_some(())
+        });
+        let assets = app.world().resource::<Assets<CoolText>>();
+        let parent = assets.get(&parent).unwrap();
+        assert_eq!(parent.text, "parent");
+        assert_eq!(parent.dependencies.len(), 1);
+        let child = assets.get(&parent.dependencies[0]).unwrap();
+        assert_eq!(child.text, "child");
     }
 
     #[derive(Resource, Default)]

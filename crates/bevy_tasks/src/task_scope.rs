@@ -236,7 +236,7 @@ impl<R: TaskRunner> TaskWorker<'_, R> {
                     local: &mut local,
                     runner: self.runner,
                 };
-                self.runner.run(task, scope)
+                self.runner.run(task, scope);
             }
         }
     }
@@ -324,6 +324,6 @@ pub fn task_scope<TS, TP, W, R>(
         worker_hook(TaskWorker {
             tasks: tasks.into_iter().collect(),
             runner: &runner,
-        })
+        });
     }
 }

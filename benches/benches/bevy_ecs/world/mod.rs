@@ -4,6 +4,8 @@ mod despawn_recursive;
 mod entity_allocator;
 mod entity_fetch;
 mod entity_hash;
+mod query_new;
+mod query_update_archetypes;
 mod spawn;
 mod world_get;
 
@@ -14,6 +16,8 @@ use despawn_recursive::*;
 use entity_allocator::*;
 use entity_fetch::*;
 use entity_hash::*;
+use query_new::*;
+use query_update_archetypes::*;
 use spawn::*;
 use world_get::*;
 
@@ -33,6 +37,7 @@ criterion_group!(
     world_query_get,
     world_query_iter,
     world_query_for_each,
+    world_query_new,
     world_spawn,
     world_spawn_batch,
     world_despawn,
@@ -45,6 +50,7 @@ criterion_group!(
     query_get_components_mut_5,
     query_get_components_mut_10,
     query_get_components_mut_32,
+    query_update_archetypes_up_to_date,
     entity_set_build_and_lookup,
     entity_set_contiguous,
     entity_allocator_benches,
