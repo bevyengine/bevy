@@ -1,8 +1,10 @@
 use crate::{Image, ImageSampler};
 use alloc::sync::Arc;
 use bevy_asset::{io::Reader, Asset, AssetLoader, LoadContext, RenderAssetUsages};
+use bevy_ecs::error::ErrorChain;
 use bevy_math::{Affine2, Mat2, UVec2, Vec2};
 use bevy_reflect::TypePath;
+use derive_more::derive::From;
 use resvg::{tiny_skia, usvg};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -383,11 +385,12 @@ pub enum SvgError {
 
 /// An error produced by [`SvgImageLoader`] or [`SvgDocumentLoader`].
 #[non_exhaustive]
-#[derive(Debug, Error)]
+#[derive(Debug, Error, From)]
 pub enum SvgLoaderError {
     /// The file could not be read.
-    #[error("failed to read SVG file: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("failed to read SVG file: {}", ErrorChain(.0))]
+    #[from(std::io::Error)]
+    Io(std::io::Error),
     /// The file could not be parsed or turned into an image.
     #[error("failed to load SVG file {path}: {error}")]
     Svg {
