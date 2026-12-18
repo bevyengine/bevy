@@ -100,7 +100,7 @@ impl Scene {
         Scene::Checkboxes,
         Scene::Radios,
         Scene::Sliders,
-        Scene::Tabs
+        Scene::Tabs,
     ];
 }
 
@@ -750,9 +750,13 @@ mod tabs {
     use bevy::{
         ecs::template::OptionTemplate,
         feathers::{
-            controls::{FeathersTab, FeathersTabList},
-            display::{caption, label},
-            theme::ThemeBackgroundColor,
+            constants::icons,
+            controls::{
+                ButtonVariant, FeathersTab, FeathersTabList, FeathersTabListEndAdornment,
+                FeathersTabListStartAdornment, FeathersToolButton, TabFillets,
+            },
+            display::{caption, icon, label},
+            theme::{ThemeBackgroundColor, ThemeBorderColor},
             tokens,
         },
         input_focus::{AutoFocus, InputFocusVisible},
@@ -800,6 +804,10 @@ mod tabs {
                 @vertical()
                 --
                 @focus_ring()
+                 --
+                @adornments()
+                --
+                @fillets()
                 ]
             ]
         }
@@ -849,6 +857,96 @@ mod tabs {
                     InteractionDisabled
                 ]
             })
+        }
+    }
+
+    /// A tab list with controls before and after its tabs.
+    fn adornments() -> impl Scene {
+        bsn! {
+            @labeled_row("Adornments", bsn! {
+                @FeathersTabList {
+                    @selected: OptionTemplate::Some(#selected_tab),
+                }
+                Children [
+                    @FeathersTabListStartAdornment
+                    Children [
+                        @FeathersToolButton {
+                            @variant: ButtonVariant::Plain,
+                            @caption: bsn! { @icon(icons::CHEVRON_DOWN) }
+                        }
+                    ]
+                    --
+                    #selected_tab
+                    @tab("First")
+                    --
+                    @tab("Second")
+                    --
+                    @FeathersTabListEndAdornment
+                    Children [
+                        @FeathersToolButton {
+                            @variant: ButtonVariant::Plain,
+                            @caption: bsn! { @icon(icons::X) }
+                        }
+                    ]
+                ]
+            })
+        }
+    }
+
+    /// Narrow tab lists that clip their captions, with the selected tab at the start or end of the list and the fillet on that side turned off.
+    fn fillets() -> impl Scene {
+        bsn! {
+            @labeled_row("Narrow", bsn_list! {
+                @strip_with_panel(bsn! {
+                    @FeathersTabList {
+                        @selected: OptionTemplate::Some(#first_tab),
+                        @fillets: TabFillets { start: false, end: true },
+                    }
+                    Children [
+                        #first_tab
+                        @tab("No start fillet")
+                        --
+                        @tab("Clipped caption")
+                    ]
+                })
+                --
+                @strip_with_panel(bsn! {
+                    @FeathersTabList {
+                        @selected: OptionTemplate::Some(#last_tab),
+                        @fillets: TabFillets { start: true, end: false },
+                    }
+                    Children [
+                        @tab("Clipped caption")
+                        --
+                        #last_tab
+                        @tab("No end fillet")
+                    ]
+                })
+            })
+        }
+    }
+
+    /// A narrow column with a tab list on top of a pane body, so that fillets are visible.
+    fn strip_with_panel(list: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                width: px(160),
+                flex_direction: FlexDirection::Column,
+            }
+            Children [
+                {list}
+                --
+                Node {
+                    height: px(24),
+                    border: UiRect {
+                        left: px(1),
+                        right: px(1),
+                        bottom: px(1),
+                    },
+                }
+                ThemeBackgroundColor(tokens::PANE_BODY_BG)
+                ThemeBorderColor(tokens::TAB_STRIP_BG)
+            ]
         }
     }
 
