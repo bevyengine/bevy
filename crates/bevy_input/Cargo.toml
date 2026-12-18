@@ -19,6 +19,7 @@ keyboard = []
 gamepad = []
 touch = []
 gestures = []
+unified = ["mouse", "keyboard", "gamepad", "touch", "gestures"]
 
 ## Adds runtime reflection support using `bevy_reflect`.
 bevy_reflect = [

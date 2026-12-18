@@ -2,6 +2,7 @@ use crate::{
     color_difference::EuclideanDistance, impl_componentwise_vector_space, impl_const_color_ops,
     ColorToComponents, ColorToPacked, Gray, Luminance, Mix, StandardColor,
 };
+use bevy_curve::EaseVectorSpace;
 use bevy_math::{ops, Vec3, Vec4};
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::prelude::*;
@@ -301,6 +302,10 @@ impl ColorToPacked for LinearRgba {
         Self::from_f32_array_no_alpha(color.map(|u| u as f32 / 255.0))
     }
 }
+
+// Implementing EaseVectorSpace trait, since LinearRgba is only composed of
+// f32 fields
+impl EaseVectorSpace for LinearRgba {}
 
 #[cfg(feature = "wgpu-types")]
 impl From<LinearRgba> for wgpu_types::Color {

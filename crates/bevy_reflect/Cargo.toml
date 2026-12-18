@@ -34,7 +34,7 @@ debug_stack = ["std"]
 annotations = ["dep:bevy_annotations"]
 
 ## Adds reflection support to `glam` types.
-glam = ["dep:glam"]
+glam = ["dep:glam", "dep:assert_type_match"]
 
 ## Adds reflection support to `hashbrown` types.
 hashbrown = ["dep:hashbrown"]
@@ -115,7 +115,7 @@ disqualified = { version = "1.0", default-features = false }
 thiserror = { version = "2", default-features = false }
 derive_more = { version = "2", default-features = false, features = ["from"] }
 serde = { version = "1", default-features = false, features = ["alloc"] }
-assert_type_match = "0.1.1"
+assert_type_match = { version = "0.1.1", optional = true }
 smallvec = { version = "1", default-features = false, optional = true }
 glam = { version = "0.34.2", default-features = false, features = [
   "serde",

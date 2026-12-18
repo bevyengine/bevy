@@ -80,6 +80,7 @@ bytemuck = { version = "1.5" }
 wgpu-types = { version = "30", default-features = false, features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = { version = "2", default-features = false }
+derive_more = { version = "2", default-features = false, features = ["from"] }
 futures-lite = "2.0.1"
 guillotiere = "0.7.0"
 rectangle-pack = "0.4"
