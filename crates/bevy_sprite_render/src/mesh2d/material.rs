@@ -1,7 +1,7 @@
 use crate::{
     extract_2d_meshes, init_mesh_2d_pipeline, load_mesh2d_bindings, DrawMesh2d, Mesh2d,
-    Mesh2dPipeline, Mesh2dPipelineKey, RenderMesh2dInstances, SetMesh2dBindGroup,
-    SetMesh2dViewBindGroup, ViewKeyCache,
+    Mesh2dPipeline, Mesh2dPipelineKey, RenderMesh2dInstance, RenderMesh2dInstances,
+    SetMesh2dBindGroup, SetMesh2dViewBindGroup, ViewKeyCache,
 };
 use alloc::sync::Arc;
 use bevy_app::{App, Plugin, PostUpdate};
@@ -17,7 +17,6 @@ use bevy_core_pipeline::{
     tonemapping::Tonemapping,
 };
 use bevy_derive::{Deref, DerefMut};
-use bevy_ecs::system::{SystemParam, SystemState};
 use bevy_ecs::{
     prelude::*,
     system::{
@@ -43,7 +42,7 @@ use bevy_render::material_bind_groups::{
 };
 use bevy_render::storage::GpuShaderBuffer;
 use bevy_render::sync_world::MainEntityHashSet;
-use bevy_render::view::{RenderVisibleEntities, RetainedViewEntity};
+use bevy_render::view::{RenderVisibleEntities, RenderVisibleEntitiesClass, RetainedViewEntity};
 use bevy_render::{
     mesh::RenderMesh,
     render_asset::{prepare_assets, RenderAssets},
@@ -303,6 +302,8 @@ impl Plugin for Materials2dPlugin {
             .add_render_command::<AlphaMask2d, DrawMaterial2d>()
             .add_render_command::<Transparent2d, DrawMaterial2d>()
             .init_resource::<RenderMaterial2dInstances>()
+            .init_resource::<Specialized2dInputs>()
+            .init_resource::<Mesh2dDirtySpecializations>()
             .allow_ambiguous_resource::<RenderMaterial2dInstances>()
             .add_systems(
                 RenderStartup,
@@ -311,6 +312,10 @@ impl Plugin for Materials2dPlugin {
             .add_systems(
                 Render,
                 (
+                    skip_unneeded_material2d_specializations
+                        .in_set(RenderSystems::Specialize)
+                        .after(prepare_assets::<RenderMesh>)
+                        .before(specialize_material2d_meshes),
                     specialize_material2d_meshes
                         .in_set(RenderSystems::Specialize)
                         .after(prepare_assets::<RenderMesh>)
@@ -779,208 +784,300 @@ pub fn prepare_pending_mesh_material2d_queues(
     pending_mesh_material2d_queues.expire_stale_views(&all_views);
 }
 
-/// The system parameter that [`specialize_material2d_meshes`] uses.
-///
-/// This has to be declared separately because [`specialize_material2d_meshes`]
-/// takes the [`World`] directly.
-#[derive(SystemParam)]
-pub struct SpecializeMaterial2dMeshesSystemParam<'w, 's> {
-    render_meshes: Res<'w, RenderAssets<RenderMesh>>,
-    render_materials: Res<'w, ErasedRenderAssets<PreparedMaterial2d>>,
-    render_mesh_instances: ResMut<'w, RenderMesh2dInstances>,
-    render_material_instances: Res<'w, RenderMaterial2dInstances>,
-    transparent_render_phases: Res<'w, ViewSortedRenderPhases<Transparent2d>>,
-    opaque_render_phases: Res<'w, ViewBinnedRenderPhases<Opaque2d>>,
-    alpha_mask_render_phases: Res<'w, ViewBinnedRenderPhases<AlphaMask2d>>,
-    views: Query<
-        'w,
-        's,
-        (
-            &'static MainEntity,
-            &'static ExtractedView,
-            &'static RenderVisibleEntities,
-        ),
-    >,
-    view_key_cache: Res<'w, ViewKeyCache>,
-    specialized_material2d_pipeline_cache: ResMut<'w, SpecializedMaterial2dPipelineCache>,
-    dirty_specializations: Res<'w, DirtySpecializations>,
-    pending_mesh_material2d_queues: ResMut<'w, PendingMeshMaterial2dQueues>,
-}
-
 /// Specializes and compiles pipelines for 2D materials that haven't been seen
 /// yet.
 pub fn specialize_material2d_meshes(
-    world: &mut World,
-    state: &mut SystemState<SpecializeMaterial2dMeshesSystemParam>,
-    mut work_items: Local<Vec<Specialization2dWorkItem>>,
+    render_meshes: Res<RenderAssets<RenderMesh>>,
+    render_materials: Res<ErasedRenderAssets<PreparedMaterial2d>>,
+    mut render_mesh_instances: ResMut<RenderMesh2dInstances>,
+    render_material_instances: Res<RenderMaterial2dInstances>,
+    (transparent_render_phases, opaque_render_phases, alpha_mask_render_phases): (
+        Res<ViewSortedRenderPhases<Transparent2d>>,
+        Res<ViewBinnedRenderPhases<Opaque2d>>,
+        Res<ViewBinnedRenderPhases<AlphaMask2d>>,
+    ),
+    views: Query<(&MainEntity, &ExtractedView, &RenderVisibleEntities)>,
+    view_key_cache: Res<ViewKeyCache>,
+    mut specialized_material2d_pipeline_cache: ResMut<SpecializedMaterial2dPipelineCache>,
+    dirty_specializations: Res<Mesh2dDirtySpecializations>,
+    mut pending_mesh_material2d_queues: ResMut<PendingMeshMaterial2dQueues>,
+    (material2d_pipeline, mut pipelines, pipeline_cache): (
+        Res<Material2dPipeline>,
+        ResMut<SpecializedMeshPipelines<Material2dPipelineSpecializer>>,
+        Res<PipelineCache>,
+    ),
+    mut specialized_inputs: ResMut<Specialized2dInputs>,
     mut all_views: Local<HashSet<RetainedViewEntity, FixedHasher>>,
 ) {
-    work_items.clear();
     all_views.clear();
 
-    {
-        let SpecializeMaterial2dMeshesSystemParam {
-            render_meshes,
-            render_materials,
-            mut render_mesh_instances,
-            render_material_instances,
-            transparent_render_phases,
-            opaque_render_phases,
-            alpha_mask_render_phases,
-            views,
-            view_key_cache,
-            mut specialized_material2d_pipeline_cache,
-            dirty_specializations,
-            mut pending_mesh_material2d_queues,
-        } = state.get_mut(world).unwrap();
-
-        if render_material_instances.is_empty() {
-            return;
-        }
-
-        for (view_entity, view, visible_entities) in &views {
-            all_views.insert(view.retained_view_entity);
-
-            if !transparent_render_phases.contains_key(&view.retained_view_entity)
-                && !opaque_render_phases.contains_key(&view.retained_view_entity)
-                && !alpha_mask_render_phases.contains_key(&view.retained_view_entity)
-            {
-                continue;
-            }
-
-            let Some(view_key) = view_key_cache.get(view_entity) else {
-                continue;
-            };
-
-            let view_specialized_material_pipeline_cache = specialized_material2d_pipeline_cache
-                .entry(view.retained_view_entity)
-                .or_default();
-
-            let Some(visible_entities) = visible_entities.get::<Mesh2d>() else {
-                continue;
-            };
-
-            // Remove cached pipeline IDs corresponding to entities that either
-            // have been removed or need to be re-specialized.
-            if dirty_specializations.must_wipe_specializations_for_view(view.retained_view_entity) {
-                view_specialized_material_pipeline_cache.clear();
-            } else {
-                for &renderable_entity in dirty_specializations.iter_to_despecialize() {
-                    view_specialized_material_pipeline_cache.remove(&renderable_entity);
-                }
-            }
-
-            let Some(view_pending_mesh_material2d_queues) =
-                pending_mesh_material2d_queues.get_mut(&view.retained_view_entity)
-            else {
-                continue;
-            };
-
-            // Now process all 2D meshes that need to be re-specialized.
-            for (render_entity, visible_entity) in dirty_specializations.iter_to_specialize(
-                view.retained_view_entity,
-                visible_entities,
-                &view_pending_mesh_material2d_queues.prev_frame,
-            ) {
-                if view_specialized_material_pipeline_cache.contains_key(visible_entity) {
-                    continue;
-                }
-
-                let Some(material_asset_id) = render_material_instances.get(visible_entity) else {
-                    // Entity doesn't have this material type. Skip it; the
-                    // correct material type's specialize system will handle it.
-                    continue;
-                };
-                let Some(mesh_instance) = render_mesh_instances.get_mut(visible_entity) else {
-                    // We couldn't fetch the mesh instance, probably because the
-                    // material hasn't been loaded yet. Add the entity to the
-                    // list of pending mesh materials and bail.
-                    view_pending_mesh_material2d_queues
-                        .current_frame
-                        .insert((*render_entity, *visible_entity));
-                    continue;
-                };
-                let Some(material_2d) = render_materials.get(*material_asset_id) else {
-                    // We couldn't fetch the material instance, probably because the
-                    // material hasn't been loaded yet. Add the entity to the list
-                    // of pending mesh materials and bail.
-                    view_pending_mesh_material2d_queues
-                        .current_frame
-                        .insert((*render_entity, *visible_entity));
-                    continue;
-                };
-                // The instance may have been extracted before the material was prepared,
-                // or the material may have been reallocated to a new binding.
-                mesh_instance.material_bindings_index = material_2d.binding;
-
-                let Some(mesh) = render_meshes.get(mesh_instance.mesh_asset_id) else {
-                    // Retry specialization once the mesh is ready.
-                    view_pending_mesh_material2d_queues
-                        .current_frame
-                        .insert((*render_entity, *visible_entity));
-                    continue;
-                };
-
-                let mut mesh_pipeline_key_bits: Mesh2dPipelineKey =
-                    material_2d.properties.mesh_pipeline_key_bits.downcast();
-                mesh_pipeline_key_bits.insert(alpha_mode_pipeline_key_2d(
-                    material_2d.properties.alpha_mode,
-                ));
-                let mesh_key = *view_key
-                    | Mesh2dPipelineKey::from_bits_retain(mesh.key_bits.bits())
-                    | mesh_pipeline_key_bits;
-
-                work_items.push(Specialization2dWorkItem {
-                    visible_entity: *visible_entity,
-                    retained_view_entity: view.retained_view_entity,
-                    mesh_key,
-                    layout: mesh.layout.clone(),
-                    properties: material_2d.properties.clone(),
-                    material_type_id: material_asset_id.type_id(),
-                });
-            }
-        }
+    if render_material_instances.is_empty() {
+        return;
     }
 
-    for item in work_items.drain(..) {
-        let key = ErasedMaterialPipelineKey {
-            type_id: item.material_type_id,
-            mesh_key: ErasedMeshPipelineKey::new(item.mesh_key),
-            material_key: item.properties.material_key.clone(),
+    // Built once and given each material's properties in turn.
+    let mut specializer: Option<Material2dPipelineSpecializer> = None;
+
+    for (view_entity, view, visible_entities) in &views {
+        all_views.insert(view.retained_view_entity);
+
+        if !transparent_render_phases.contains_key(&view.retained_view_entity)
+            && !opaque_render_phases.contains_key(&view.retained_view_entity)
+            && !alpha_mask_render_phases.contains_key(&view.retained_view_entity)
+        {
+            continue;
+        }
+
+        let Some(view_key) = view_key_cache.get(view_entity) else {
+            continue;
         };
 
-        let pipeline_id = base_specialize(world, key, &item.layout, &item.properties);
-
-        let pipeline_id = match pipeline_id {
-            Ok(id) => id,
-            Err(err) => {
-                error!("{}", err);
-                continue;
-            }
-        };
-
-        let mut specialized_material_pipeline_cache =
-            world.resource_mut::<SpecializedMaterial2dPipelineCache>();
-        let view_specialized_material_pipeline_cache = specialized_material_pipeline_cache
-            .entry(item.retained_view_entity)
+        let view_specialized_material_pipeline_cache = specialized_material2d_pipeline_cache
+            .entry(view.retained_view_entity)
             .or_default();
-        view_specialized_material_pipeline_cache.insert(item.visible_entity, pipeline_id);
+
+        let Some(visible_entities) = visible_entities.get::<Mesh2d>() else {
+            continue;
+        };
+
+        // Remove cached pipeline IDs corresponding to entities that either
+        // have been removed or need to be re-specialized.
+        if dirty_specializations.must_wipe_specializations_for_view(view.retained_view_entity) {
+            view_specialized_material_pipeline_cache.clear();
+        } else {
+            for &renderable_entity in dirty_specializations.iter_to_despecialize() {
+                view_specialized_material_pipeline_cache.remove(&renderable_entity);
+            }
+        }
+
+        let Some(view_pending_mesh_material2d_queues) =
+            pending_mesh_material2d_queues.get_mut(&view.retained_view_entity)
+        else {
+            continue;
+        };
+
+        // Now process all 2D meshes that need to be re-specialized.
+        for (render_entity, visible_entity) in dirty_specializations.iter_to_specialize(
+            view.retained_view_entity,
+            visible_entities,
+            &view_pending_mesh_material2d_queues.prev_frame,
+        ) {
+            if view_specialized_material_pipeline_cache.contains_key(visible_entity) {
+                continue;
+            }
+
+            let Some(material_asset_id) = render_material_instances.get(visible_entity) else {
+                // Entity doesn't have this material type. Skip it; the
+                // correct material type's specialize system will handle it.
+                continue;
+            };
+            let Some(mesh_instance) = render_mesh_instances.get_mut(visible_entity) else {
+                // We couldn't fetch the mesh instance, probably because the
+                // material hasn't been loaded yet. Add the entity to the
+                // list of pending mesh materials and bail.
+                view_pending_mesh_material2d_queues
+                    .current_frame
+                    .insert((*render_entity, *visible_entity));
+                continue;
+            };
+            let Some(material_2d) = render_materials.get(*material_asset_id) else {
+                // We couldn't fetch the material instance, probably because the
+                // material hasn't been loaded yet. Add the entity to the list
+                // of pending mesh materials and bail.
+                view_pending_mesh_material2d_queues
+                    .current_frame
+                    .insert((*render_entity, *visible_entity));
+                continue;
+            };
+            // The instance may have been extracted before the material was prepared,
+            // or the material may have been reallocated to a new binding.
+            mesh_instance.material_bindings_index = material_2d.binding;
+
+            let Some(mesh) = render_meshes.get(mesh_instance.mesh_asset_id) else {
+                // Retry specialization once the mesh is ready.
+                view_pending_mesh_material2d_queues
+                    .current_frame
+                    .insert((*render_entity, *visible_entity));
+                continue;
+            };
+            let input =
+                Specialized2dInput::new(*material_asset_id, material_2d, mesh_instance, mesh);
+
+            // Keep `Specialized2dInput::queues_like` in sync with the inputs to this key.
+            let mut mesh_pipeline_key_bits: Mesh2dPipelineKey =
+                material_2d.properties.mesh_pipeline_key_bits.downcast();
+            mesh_pipeline_key_bits.insert(alpha_mode_pipeline_key_2d(
+                material_2d.properties.alpha_mode,
+            ));
+            let mesh_key = *view_key
+                | Mesh2dPipelineKey::from_bits_retain(mesh.key_bits.bits())
+                | mesh_pipeline_key_bits;
+
+            let key = ErasedMaterialPipelineKey {
+                type_id: material_asset_id.type_id(),
+                mesh_key: ErasedMeshPipelineKey::new(mesh_key),
+                material_key: material_2d.properties.material_key.clone(),
+            };
+            let properties = material_2d.properties.clone();
+            let specializer = match &mut specializer {
+                Some(specializer) => {
+                    specializer.properties = properties;
+                    specializer
+                }
+                None => specializer.insert(Material2dPipelineSpecializer {
+                    pipeline: material2d_pipeline.clone(),
+                    properties,
+                }),
+            };
+            match pipelines.specialize(&pipeline_cache, specializer, key, &mesh.layout) {
+                Ok(pipeline_id) => {
+                    view_specialized_material_pipeline_cache.insert(*visible_entity, pipeline_id);
+                    specialized_inputs.insert(*visible_entity, input);
+                }
+                Err(err) => {
+                    specialized_inputs.remove(visible_entity);
+                    error!("{}", err);
+                }
+            }
+        }
     }
 
-    world
-        .resource_mut::<SpecializedMaterial2dPipelineCache>()
-        .retain(|view, _| all_views.contains(view));
+    specialized_material2d_pipeline_cache.retain(|view, _| all_views.contains(view));
 }
 
-/// An internal type that [`specialize_material2d_meshes`] uses to store
-/// specialization jobs.
-pub struct Specialization2dWorkItem {
-    visible_entity: MainEntity,
-    retained_view_entity: RetainedViewEntity,
-    mesh_key: Mesh2dPipelineKey,
-    layout: MeshVertexBufferLayoutRef,
+/// [`DirtySpecializations`] without the entities that
+/// [`skip_unneeded_material2d_specializations`] found need no re-specialization; read by the 2D
+/// material systems in its place, as the shared set is also read by other renderers.
+#[derive(Resource, Default, Deref)]
+pub struct Mesh2dDirtySpecializations(DirtySpecializations);
+
+/// The material and mesh each 2D mesh entity was last successfully specialized with.
+#[derive(Resource, Default, Deref, DerefMut)]
+pub struct Specialized2dInputs(MainEntityHashMap<Specialized2dInput>);
+
+/// See [`Specialized2dInputs`].
+pub struct Specialized2dInput {
+    material_type: TypeId,
     properties: Arc<MaterialProperties>,
-    material_type_id: TypeId,
+    binding: MaterialBindingId,
+    mesh: (
+        AssetId<bevy_mesh::Mesh>,
+        u64,
+        MeshVertexBufferLayoutRef,
+        bool,
+    ),
+    automatic_batching: bool,
+}
+
+impl Specialized2dInput {
+    fn new(
+        material_id: UntypedAssetId,
+        material: &PreparedMaterial2d,
+        mesh_instance: &RenderMesh2dInstance,
+        mesh: &RenderMesh,
+    ) -> Self {
+        Self {
+            material_type: material_id.type_id(),
+            properties: material.properties.clone(),
+            binding: material.binding,
+            mesh: (
+                mesh_instance.mesh_asset_id,
+                mesh.key_bits.bits(),
+                mesh.layout.clone(),
+                mesh.indexed(),
+            ),
+            automatic_batching: mesh_instance.automatic_batching,
+        }
+    }
+
+    /// Whether `other` gets the same pipeline and phase item: the same material type, key, alpha
+    /// mode and depth bias, the same mesh, and for the binned phases the same bind group and
+    /// automatic batching.
+    fn queues_like(&self, other: &Self) -> bool {
+        let (a, b) = (&self.properties, &other.properties);
+        let binned = matches!(a.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_));
+        self.material_type == other.material_type
+            && self.mesh == other.mesh
+            && a.material_key == b.material_key
+            && a.mesh_pipeline_key_bits == b.mesh_pipeline_key_bits
+            && a.alpha_mode == b.alpha_mode
+            && a.depth_bias == b.depth_bias
+            && (!binned
+                || (self.binding.group == other.binding.group
+                    && self.automatic_batching == other.automatic_batching))
+    }
+}
+
+/// Copies [`DirtySpecializations`] into [`Mesh2dDirtySpecializations`], leaving out entities
+/// whose material changed to one that specializes and queues identically and refreshing only
+/// their binding index.
+pub(crate) fn skip_unneeded_material2d_specializations(
+    dirty: Res<DirtySpecializations>,
+    mut mesh2d_dirty: ResMut<Mesh2dDirtySpecializations>,
+    mut specialized_inputs: ResMut<Specialized2dInputs>,
+    mut render_mesh_instances: ResMut<RenderMesh2dInstances>,
+    render_material_instances: Res<RenderMaterial2dInstances>,
+    render_materials: Res<ErasedRenderAssets<PreparedMaterial2d>>,
+    render_meshes: Res<RenderAssets<RenderMesh>>,
+    views: Query<&RenderVisibleEntities, With<ExtractedView>>,
+) {
+    // Through the inner sets: their `clone_from` reuses the allocation, the wrapper's doesn't.
+    let mesh2d_dirty = &mut mesh2d_dirty.0;
+    (*mesh2d_dirty.removed_renderables).clone_from(&dirty.removed_renderables);
+    mesh2d_dirty.views.clone_from(&dirty.views);
+    for entity in &dirty.removed_renderables {
+        specialized_inputs.remove(entity);
+    }
+    let changed = &mut mesh2d_dirty.changed_renderables;
+    if !dirty.views.is_empty() {
+        (**changed).clone_from(&dirty.changed_renderables);
+        return;
+    }
+    // Refreshes the binding and returns `Some` if the entity would specialize and queue as it did last time.
+    let mut skip = |entity: &MainEntity| {
+        let mesh_instance = render_mesh_instances.get_mut(entity)?;
+        let input = specialized_inputs.get_mut(entity)?;
+        let &material_id = render_material_instances.get(entity)?;
+        let material = render_materials.get(material_id)?;
+        let mesh = render_meshes.get(mesh_instance.mesh_asset_id)?;
+        // Compared against what was specialized, since either asset may have been edited in place.
+        let new = Specialized2dInput::new(material_id, material, mesh_instance, mesh);
+        if !input.queues_like(&new) {
+            return None;
+        }
+        mesh_instance.material_bindings_index = new.binding;
+        *input = new;
+        Some(())
+    };
+    // Only visible meshes are specialized, so walk whichever of the changed and visible sets is
+    // smaller: most changed meshes are off-screen when a camera sees a small part of the scene.
+    let visible_count: usize = views
+        .iter()
+        .filter_map(|entities| entities.get::<Mesh2d>())
+        .map(|entities| entities.entities_cpu_culling.len() + entities.entities_gpu_culling.len())
+        .sum();
+    if visible_count < dirty.changed_renderables.len() {
+        (**changed).clone_from(&dirty.changed_renderables);
+        let visible = views
+            .iter()
+            .filter_map(|entities| entities.get::<Mesh2d>())
+            .flat_map(RenderVisibleEntitiesClass::iter_visible);
+        for (_, entity) in visible {
+            // Checked against the copy, so an entity seen by several views is skipped once.
+            if changed.contains(entity) && skip(entity).is_some() {
+                changed.remove(entity);
+            }
+        }
+    } else {
+        changed.clear();
+        changed.extend(
+            dirty
+                .changed_renderables
+                .iter()
+                .filter(|entity| skip(entity).is_none())
+                .copied(),
+        );
+    }
 }
 
 /// Iterates over all 2D mesh instances that have changed, adding and removing
@@ -996,7 +1093,7 @@ pub fn queue_material2d_meshes(
     mut opaque_render_phases: ResMut<ViewBinnedRenderPhases<Opaque2d>>,
     mut alpha_mask_render_phases: ResMut<ViewBinnedRenderPhases<AlphaMask2d>>,
     views: Query<(&ExtractedView, &RenderVisibleEntities)>,
-    dirty_specializations: Res<DirtySpecializations>,
+    dirty_specializations: Res<Mesh2dDirtySpecializations>,
     mut pending_mesh_material2d_queues: ResMut<PendingMeshMaterial2dQueues>,
     specialized_material_pipeline_cache: ResMut<SpecializedMaterial2dPipelineCache>,
     mut mesh_instances_queued_this_iteration_scratch_space: Local<MainEntityHashSet>,
@@ -1114,6 +1211,7 @@ pub fn queue_material2d_meshes(
                 BinnedRenderPhaseType::UnbatchableMesh
             };
 
+            // Keep `Specialized2dInput::queues_like` in sync with the inputs to these phase items.
             match material_2d.properties.alpha_mode {
                 AlphaMode::Opaque => {
                     let Some(draw_function) = material_2d
@@ -1300,7 +1398,8 @@ where
                 alpha_mode: material.alpha_mode().into(),
                 material_layout: Some(material_layout),
                 bindless,
-                base_specialize: Some(base_specialize),
+                // 2D specializes inline in `specialize_material2d_meshes`.
+                base_specialize: None,
                 user_specialize: Some(user_specialize::<M>),
                 mesh_pipeline_key_bits,
                 render_method: OpaqueRendererMethod::Forward,
@@ -1325,29 +1424,6 @@ where
     ) {
         render_material_bindings.unload_material(source_asset, bind_group_allocators);
     }
-}
-
-/// Creates a [`Material2dPipelineSpecializer`] and uses it to specialize a
-/// single 2D material.
-pub fn base_specialize(
-    world: &mut World,
-    key: ErasedMaterialPipelineKey,
-    layout: &MeshVertexBufferLayoutRef,
-    properties: &Arc<MaterialProperties>,
-) -> Result<CachedRenderPipelineId, SpecializedMeshPipelineError> {
-    world.resource_scope(
-        |world, mut pipelines: Mut<SpecializedMeshPipelines<Material2dPipelineSpecializer>>| {
-            let mesh2d_pipeline = world.resource::<Mesh2dPipeline>().clone();
-            let pipeline_cache = world.resource::<PipelineCache>();
-
-            let specializer = Material2dPipelineSpecializer {
-                pipeline: Material2dPipeline { mesh2d_pipeline },
-                properties: properties.clone(),
-            };
-
-            pipelines.specialize(pipeline_cache, &specializer, key, layout)
-        },
-    )
 }
 
 /// Calls the [`Material2d::specialize`] function for a single material in order
@@ -1486,6 +1562,37 @@ pub fn mark_2d_meshes_as_changed_if_their_materials_changed<M>(
     for entity in removed_materials_query.read() {
         if let Ok(mut mesh) = all_meshes_query.get_mut(entity) {
             mesh.set_changed();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_asset::RenderAssetUsages;
+    use bevy_mesh::{Mesh, MeshVertexBufferLayouts, PrimitiveTopology};
+
+    #[test]
+    fn automatic_batching_change_requeues_binned_meshes_only() {
+        let layout = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .get_mesh_vertex_buffer_layout(&mut MeshVertexBufferLayouts::default());
+        let input = |alpha_mode, automatic_batching| Specialized2dInput {
+            material_type: TypeId::of::<()>(),
+            properties: Arc::new(MaterialProperties {
+                alpha_mode,
+                ..Default::default()
+            }),
+            binding: MaterialBindingId::default(),
+            mesh: (AssetId::default(), 0, layout.clone(), true),
+            automatic_batching,
+        };
+        assert!(input(AlphaMode::Opaque, true).queues_like(&input(AlphaMode::Opaque, true)));
+        for (a, b) in [(true, false), (false, true)] {
+            assert!(!input(AlphaMode::Opaque, a).queues_like(&input(AlphaMode::Opaque, b)));
+            assert!(input(AlphaMode::Blend, a).queues_like(&input(AlphaMode::Blend, b)));
         }
     }
 }
