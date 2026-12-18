@@ -185,7 +185,7 @@ pub enum ProcessError {
     #[error("The wrong meta type was passed into a processor. This is probably an internal implementation error.")]
     WrongMetaType,
     /// Encountered an error while saving the asset.
-    #[error("Encountered an error while saving the asset: {0:#}")]
+    #[error("Encountered an error while saving the asset: {0}")]
     #[from(ignore)]
     AssetSaveError(BevyError),
     /// Encountered an error while transforming the asset.

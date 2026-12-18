@@ -65,7 +65,7 @@ pub enum ScheduleBuildWarning {
     /// [`ScheduleBuildSettings::hierarchy_detection`]: crate::schedule::ScheduleBuildSettings::hierarchy_detection
     /// [`LogLevel::Ignore`]: crate::schedule::LogLevel::Ignore
     /// [`LogLevel::Error`]: crate::schedule::LogLevel::Error
-    #[error("The hierarchy of system sets contains redundant edges: {0}")]
+    #[error("The hierarchy of system sets contains redundant edges: {:?}", .0.0)]
     #[from(DagRedundancyError<NodeId>)]
     HierarchyRedundancy(DagRedundancyError<NodeId>),
     /// Systems with conflicting access have indeterminate run order.

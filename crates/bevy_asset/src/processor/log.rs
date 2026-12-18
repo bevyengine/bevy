@@ -250,7 +250,7 @@ pub enum ReadLogError {
 /// An error that occurs when writing to the [`ProcessorTransactionLog`] fails.
 #[derive(Error, Debug)]
 #[error(
-    "Failed to write {log_entry:?} to the asset processor log. This is not recoverable. {error:#}"
+    "Failed to write {log_entry:?} to the asset processor log. This is not recoverable. {error}"
 )]
 pub(crate) struct WriteLogError {
     pub(crate) log_entry: LogEntry,
@@ -264,7 +264,7 @@ pub enum ValidateLogError {
     #[error("Encountered an unrecoverable error. All assets will be reprocessed.")]
     UnrecoverableError,
     /// A [`ReadLogError`].
-    #[error("Failed to read log entries: {0:#}")]
+    #[error("Failed to read log entries: {0}")]
     ReadLogError(BevyError),
     /// Duplicated process asset transactions occurred.
     #[error("Encountered a duplicate process asset transaction: {0:?}")]

@@ -607,8 +607,8 @@ impl Display for BevyError {
     /// [`Error::source`] chain as a "Caused by:" list, numbered when there are several, then the
     /// backtrace if captured.
     ///
-    /// The alternate flag (`{:#}`) instead writes every message on one line, ie `a: b: c`,
-    /// for embedding in another message.
+    /// The alternate flag (`{:#}`) instead writes every message on one line without the backtrace,
+    /// ie `a: b: c`.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // a lone context message reads better inline with the error it describes
         let head_len = if self.inner.context.len() == 1 { 2 } else { 1 };
