@@ -1,3 +1,5 @@
+//! Demonstrates the curve editor widgets in `bevy_ui_widgets`.
+
 use bevy::{
     input_focus::{
         tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin},
