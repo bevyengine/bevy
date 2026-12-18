@@ -655,7 +655,7 @@ impl Debug for BevyError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // Formats the same as `Display` so unwrapping a `BevyError` reports every cause,
         // like std's `std::error::Report`.
-        Display::fmt(self, f)
+        write!(f, "{self}")
     }
 }
 
