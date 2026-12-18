@@ -61,6 +61,7 @@ fn main() {
     .add_systems(OnExit(Scene::Sliders), sliders::teardown)
     .add_systems(OnEnter(Scene::Tabs), (tabs::setup, tabs::scene.spawn()))
     .add_systems(OnExit(Scene::Tabs), tabs::teardown)
+    .add_systems(Update, tabs::stage_drag)
     // Picking updates `Hovered` in `PickingSystems::Hover`, and feathers restyles widgets in
     // `PickingSystems::Last`, so overriding it in between makes the override visible.
     .add_systems(PreUpdate, force_hovered.in_set(PickingSystems::PostHover))
@@ -760,9 +761,10 @@ mod tabs {
             tokens,
         },
         input_focus::{AutoFocus, InputFocusVisible},
+        picking::pointer::PointerId,
         prelude::*,
         ui::InteractionDisabled,
-        ui_widgets::ControlOrientation,
+        ui_widgets::{ControlOrientation, TabDragging, TabInsertionPoint, TabInsertionPreview},
     };
 
     use super::ForceHovered;
@@ -808,6 +810,8 @@ mod tabs {
                 @adornments()
                 --
                 @fillets()
+                --
+                @dragging()
                 ]
             ]
         }
@@ -947,6 +951,60 @@ mod tabs {
                 ThemeBackgroundColor(tokens::PANE_BODY_BG)
                 ThemeBorderColor(tokens::TAB_STRIP_BG)
             ]
+        }
+    }
+
+    /// A tab list in the middle of a drag: the first tab is being dragged, and the list
+    /// previews dropping it between the second and third tabs.
+    fn dragging() -> impl Scene {
+        bsn! {
+            @labeled_row("Dragging", bsn! {
+                @FeathersTabList {
+                    @selected: OptionTemplate::Some(#selected_tab),
+                }
+                StagedDrag
+                Children [
+                    @tab("Dragging")
+                    --
+                    #selected_tab
+                    @tab("Second")
+                    --
+                    @tab("Third")
+                ]
+            })
+        }
+    }
+
+    /// Marks a tab list whose first tab should appear mid-drag, without a real pointer.
+    #[derive(Component, Default, Clone)]
+    pub struct StagedDrag;
+
+    /// Puts each list marked with [`StagedDrag`] into a dragging state: its first tab gets [`TabDragging`], and the list gets a [`TabInsertionPreview`] for dropping that tab just before its third tab.
+    /// Runs every frame because the tab drag systems remove previews that no real drag owns when they first run, which is the first frame if this scene is shown first.
+    pub fn stage_drag(
+        lists: Query<(Entity, &Children), (With<StagedDrag>, Without<TabInsertionPreview>)>,
+        tabs: Query<(), With<FeathersTab>>,
+        mut commands: Commands,
+    ) {
+        for (list, children) in &lists {
+            let tabs: Vec<Entity> = children
+                .iter()
+                .filter(|child| tabs.contains(*child))
+                .collect();
+            if tabs.len() < 3 {
+                continue;
+            }
+            commands.entity(tabs[0]).insert(TabDragging {
+                pointer_id: PointerId::Mouse,
+            });
+            commands.entity(list).insert(TabInsertionPreview {
+                entries: vec![TabInsertionPoint {
+                    pointer_id: PointerId::Mouse,
+                    tab: tabs[0],
+                    index: 1,
+                    slot: 2,
+                }],
+            });
         }
     }
 
