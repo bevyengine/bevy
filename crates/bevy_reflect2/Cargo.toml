@@ -12,32 +12,40 @@ publish = false
 
 [features]
 default = ["std", "auto_register_inventory"]
+
 # Enables automatic reflect registration. Does nothing by itself,
 # must select `auto_register_inventory` or `auto_register_static` to make it work.
 auto_register = []
-## Enables automatic reflect registration using inventory. Not supported on all platforms.
+
+# Enables automatic reflect registration using inventory. Not supported on all platforms.
 auto_register_inventory = [
   "auto_register",
   "bevy_reflect2_macros/auto_register_inventory",
   "dep:inventory",
 ]
-## Enable automatic reflect registration without inventory. This feature has precedence over `auto_register_inventory`.
-## See `load_type_registrations` for more info.
+
+# Enable automatic reflect registration without inventory. This feature has precedence over `auto_register_inventory`.
+# See `load_type_registrations` for more info.
 auto_register_static = [
   "auto_register",
   "bevy_reflect2_macros/auto_register_static",
 ]
-## Adds `serde` serialization and deserialization of reflected values (the `serde` module, and
-## `ReflectSerialize` / `ReflectDeserialize` type data for built-in types).
-serde = ["dep:serde", "dep:erased-serde"]
-std = ["bevy_platform/std", "erased-serde?/std", "serde?/std"]
 
-## `critical-section` provides the building blocks for synchronization primitives
-## on all platforms, including `no_std`.
-critical-section = ["bevy_platform/critical-section"]
+# Allows access to the `std` crate. Enabling this feature will prevent compilation
+# on `no_std` targets, but provides access to certain additional features on
+# supported platforms.
+std = ["bevy_platform/std", "erased-serde?/std", "serde?/std"]
 
 ## Enables use of browser APIs when built for Wasm.
 web = ["bevy_platform/web"]
+
+# Adds `serde` serialization and deserialization of reflected values (the `serde` module, and
+# `ReflectSerialize` / `ReflectDeserialize` type data for built-in types).
+serde = ["dep:serde", "dep:erased-serde"]
+
+# `critical-section` provides the building blocks for synchronization primitives
+# on all platforms, including `no_std`.
+critical-section = ["bevy_platform/critical-section"]
 
 [dependencies]
 bevy_reflect2_macros = { path = "macros", version = "0.20.0-dev" }

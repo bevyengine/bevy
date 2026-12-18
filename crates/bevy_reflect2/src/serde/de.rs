@@ -1,7 +1,7 @@
 use super::{
     is_option,
     path::{PathMessage, Segment, ValuePath},
-    struct_field_names, variant_field_names, variant_names, ReflectDeserialize,
+    ReflectDeserialize,
 };
 use crate::{
     builtin::move_box_into, kind::Array, kind::Enum, kind::FieldKind, kind::Kind, kind::List,
@@ -14,6 +14,11 @@ use ::serde::de::{
     Visitor,
 };
 use alloc::{boxed::Box, string::String, vec::Vec};
+use bevy_platform::{
+    collections::HashMap,
+    hash::NoOpHash,
+    sync::{PoisonError, RwLock},
+};
 use bevy_ptr::PtrMut;
 use core::{
     any::TypeId,
@@ -1621,4 +1626,83 @@ impl<'de> Visitor<'de> for ArrayVisitor<'_> {
         // used by this visitor
         Ok(unsafe { Initialized::new(self.seed.ty, self.dst) })
     }
+}
+
+/// Leaked lists of names, for serde APIs that require `&'static [&'static str]` (ex: the field
+/// names of a struct). The reflected type information doesn't store these lists, so they are
+/// created (and leaked) once for each type the first time they are needed.
+///
+/// Each kind of list has its own map, so that they can be keyed by [`TypeId`] alone, which is
+/// already a hash ([`NoOpHash`]).
+type NamesMap<T> = RwLock<HashMap<TypeId, &'static T, NoOpHash>>;
+
+fn cached<T: ?Sized>(
+    map: &NamesMap<T>,
+    type_id: TypeId,
+    create: impl FnOnce() -> &'static T,
+) -> &'static T {
+    if let Some(names) = map
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&type_id)
+    {
+        return names;
+    }
+    map.write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(type_id)
+        .or_insert_with(create)
+}
+
+static STRUCT_FIELD_NAMES: NamesMap<[&'static str]> = RwLock::new(HashMap::with_hasher(NoOpHash));
+
+/// The names of the reflected fields of the struct `ty`.
+fn struct_field_names(ty: &Type, struct_type: &'static Struct) -> &'static [&'static str] {
+    cached(&STRUCT_FIELD_NAMES, ty.type_id(), || {
+        Box::leak(
+            struct_type
+                .fields()
+                .iter()
+                .map(|field| field.name)
+                .collect(),
+        )
+    })
+}
+
+static VARIANT_NAMES: NamesMap<[&'static str]> = RwLock::new(HashMap::with_hasher(NoOpHash));
+
+/// The names of the variants of the enum `ty`.
+fn variant_names(ty: &Type, enum_type: &'static Enum) -> &'static [&'static str] {
+    cached(&VARIANT_NAMES, ty.type_id(), || {
+        Box::leak(
+            enum_type
+                .variants()
+                .iter()
+                .map(|variant| variant.name)
+                .collect(),
+        )
+    })
+}
+
+static VARIANT_FIELD_NAMES: NamesMap<[&'static [&'static str]]> =
+    RwLock::new(HashMap::with_hasher(NoOpHash));
+
+/// The names of the reflected fields of the variant at `index` of the enum `ty`.
+fn variant_field_names(
+    ty: &Type,
+    enum_type: &'static Enum,
+    index: usize,
+) -> &'static [&'static str] {
+    let variants = cached(&VARIANT_FIELD_NAMES, ty.type_id(), || {
+        Box::leak(
+            enum_type
+                .variants()
+                .iter()
+                .map(|variant| -> &'static [&'static str] {
+                    Box::leak(variant.fields.iter().map(|field| field.name).collect())
+                })
+                .collect(),
+        )
+    });
+    variants[index]
 }
