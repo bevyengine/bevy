@@ -32,12 +32,14 @@ pub use source::*;
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use atomicow::CowArc;
+use bevy_ecs::error::ErrorChain;
 use bevy_tasks::{BoxedFuture, ConditionalSendFuture};
 use core::{
     mem::size_of,
     pin::Pin,
     task::{Context, Poll},
 };
+use derive_more::derive::From;
 use futures_io::{AsyncRead, AsyncSeek, AsyncWrite};
 use futures_lite::Stream;
 use std::{
@@ -54,7 +56,7 @@ pub enum AssetReaderError {
     NotFound(PathBuf),
 
     /// Encountered an I/O error while loading an asset.
-    #[error("Encountered an I/O error while loading asset: {0}")]
+    #[error("Encountered an I/O error while loading asset: {}", ErrorChain(.0))]
     Io(Arc<std::io::Error>),
 
     /// The HTTP request completed but returned an unhandled [HTTP response status code](https://developer.mozilla.org/en-US/docs/Web/HTTP/Status).
@@ -323,11 +325,12 @@ pub type Writer = dyn AsyncWrite + Unpin + Send + Sync;
 pub type PathStream = dyn Stream<Item = PathBuf> + Unpin + Send;
 
 /// Errors that occur while loading assets.
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum AssetWriterError {
     /// Encountered an I/O error while loading an asset.
-    #[error("encountered an io error while loading asset: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("encountered an io error while loading asset: {}", ErrorChain(.0))]
+    #[from(std::io::Error)]
+    Io(std::io::Error),
 }
 
 /// Performs write operations on an asset storage. [`AssetWriter`] exposes a "virtual filesystem"

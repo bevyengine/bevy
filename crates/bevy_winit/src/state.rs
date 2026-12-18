@@ -226,7 +226,13 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                     .unwrap();
 
                 let Some(window) = winit_windows.get_window_entity(window_id) else {
-                    warn!("Skipped event {event:?} for unknown winit Window Id {window_id:?}");
+                    // `despawn_windows` removes a window before dropping it, and dropping it is what
+                    // makes winit send `Destroyed`, so that event always arrives for an unknown window.
+                    if matches!(event, WindowEvent::Destroyed) {
+                        trace!("Window {window_id:?} destroyed after it was removed");
+                    } else {
+                        warn!("Skipped event {event:?} for unknown winit Window Id {window_id:?}");
+                    }
                     return;
                 };
 
