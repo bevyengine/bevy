@@ -25,7 +25,7 @@ use bevy_render::{
     camera::{ExtractedCamera, SortedCameras},
     diagnostic::{DiagnosticsRecorder, RecordDiagnostics},
     render_resource::{
-        CommandEncoderDescriptor, LoadOp, Operations, PollType, RenderPassColorAttachment,
+        CommandEncoderDescriptor, LoadOp, Operations, RenderPassColorAttachment,
         RenderPassDescriptor, StoreOp,
     },
     renderer::{CurrentView, PendingCommandBuffers, RenderDevice, RenderQueue},
@@ -269,13 +269,9 @@ impl Display for RootView {
 
 pub(crate) fn submit_pending_command_buffers(
     world: &mut World,
-    state: &mut SystemState<(
-        ResMut<PendingCommandBuffers>,
-        Res<RenderQueue>,
-        Res<RenderDevice>,
-    )>,
+    state: &mut SystemState<(ResMut<PendingCommandBuffers>, Res<RenderQueue>)>,
 ) {
-    let (mut pending, queue, device) = state.get_mut(world).unwrap();
+    let (mut pending, queue) = state.get_mut(world).unwrap();
     #[cfg(feature = "trace")]
     let buffer_count = pending.len();
     let mut buffers = pending.finish().peekable();
@@ -284,11 +280,6 @@ pub(crate) fn submit_pending_command_buffers(
         #[cfg(feature = "trace")]
         let _span = info_span!("queue_submit", count = buffer_count).entered();
         queue.submit(buffers);
-    } else {
-        // A submit polls the device. In a frame without one, poll it here, so that the callbacks
-        // of mapped buffers (GPU readbacks, screenshots) still run. `PollType::Poll` does not
-        // wait, so it has no error to report.
-        let _ = device.poll(PollType::Poll);
     }
 }
 

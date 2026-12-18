@@ -93,6 +93,10 @@ pub fn render_system(
 
     world.run_schedule(RenderGraph);
 
+    let submitted = world
+        .resource_mut::<PendingCommandBuffers>()
+        .take_finished_any();
+
     // Most frames have no screenshot or readback to copy, so skip the extra encoder and submit.
     if crate::view::screenshot::has_screenshot_targets(world)
         || crate::gpu_readback::has_requested_readbacks(world)
@@ -107,6 +111,11 @@ pub fn render_system(
         crate::gpu_readback::submit_readback_commands(world, &mut encoder);
 
         render_queue.submit([encoder.finish()]);
+    } else if !submitted {
+        // A submit also hands the buffer writes queued since the last one to the GPU and polls the
+        // device, which runs the callbacks of mapped buffers. A frame that submitted nothing else,
+        // such as a headless one without a camera, still needs both.
+        world.resource::<RenderQueue>().submit([]);
     }
 
     {
