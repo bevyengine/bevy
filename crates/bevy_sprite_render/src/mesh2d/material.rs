@@ -1,7 +1,7 @@
 use crate::{
     extract_2d_meshes, init_mesh_2d_pipeline, load_mesh2d_bindings, DrawMesh2d, Mesh2d,
-    Mesh2dPipeline, Mesh2dPipelineKey, RenderMesh2dInstances, SetMesh2dBindGroup,
-    SetMesh2dViewBindGroup, ViewKeyCache,
+    Mesh2dPipeline, Mesh2dPipelineKey, RenderMesh2dInstance, RenderMesh2dInstances,
+    SetMesh2dBindGroup, SetMesh2dViewBindGroup, ViewKeyCache,
 };
 use alloc::sync::Arc;
 use bevy_app::{App, Plugin, PostUpdate};
@@ -42,7 +42,7 @@ use bevy_render::material_bind_groups::{
 };
 use bevy_render::storage::GpuShaderBuffer;
 use bevy_render::sync_world::MainEntityHashSet;
-use bevy_render::view::{RenderVisibleEntities, RetainedViewEntity};
+use bevy_render::view::{RenderVisibleEntities, RenderVisibleEntitiesClass, RetainedViewEntity};
 use bevy_render::{
     mesh::RenderMesh,
     render_asset::{prepare_assets, RenderAssets},
@@ -302,6 +302,8 @@ impl Plugin for Materials2dPlugin {
             .add_render_command::<AlphaMask2d, DrawMaterial2d>()
             .add_render_command::<Transparent2d, DrawMaterial2d>()
             .init_resource::<RenderMaterial2dInstances>()
+            .init_resource::<Specialized2dInputs>()
+            .init_resource::<Mesh2dDirtySpecializations>()
             .allow_ambiguous_resource::<RenderMaterial2dInstances>()
             .add_systems(
                 RenderStartup,
@@ -310,6 +312,10 @@ impl Plugin for Materials2dPlugin {
             .add_systems(
                 Render,
                 (
+                    skip_unneeded_material2d_specializations
+                        .in_set(RenderSystems::Specialize)
+                        .after(prepare_assets::<RenderMesh>)
+                        .before(specialize_material2d_meshes),
                     specialize_material2d_meshes
                         .in_set(RenderSystems::Specialize)
                         .after(prepare_assets::<RenderMesh>)
@@ -793,13 +799,14 @@ pub fn specialize_material2d_meshes(
     views: Query<(&MainEntity, &ExtractedView, &RenderVisibleEntities)>,
     view_key_cache: Res<ViewKeyCache>,
     mut specialized_material2d_pipeline_cache: ResMut<SpecializedMaterial2dPipelineCache>,
-    dirty_specializations: Res<DirtySpecializations>,
+    dirty_specializations: Res<Mesh2dDirtySpecializations>,
     mut pending_mesh_material2d_queues: ResMut<PendingMeshMaterial2dQueues>,
     (material2d_pipeline, mut pipelines, pipeline_cache): (
         Res<Material2dPipeline>,
         ResMut<SpecializedMeshPipelines<Material2dPipelineSpecializer>>,
         Res<PipelineCache>,
     ),
+    mut specialized_inputs: ResMut<Specialized2dInputs>,
     mut all_views: Local<HashSet<RetainedViewEntity, FixedHasher>>,
 ) {
     all_views.clear();
@@ -893,7 +900,10 @@ pub fn specialize_material2d_meshes(
                     .insert((*render_entity, *visible_entity));
                 continue;
             };
+            let input =
+                Specialized2dInput::new(*material_asset_id, material_2d, mesh_instance, mesh);
 
+            // Keep `Specialized2dInput::queues_like` in sync with the inputs to this key.
             let mut mesh_pipeline_key_bits: Mesh2dPipelineKey =
                 material_2d.properties.mesh_pipeline_key_bits.downcast();
             mesh_pipeline_key_bits.insert(alpha_mode_pipeline_key_2d(
@@ -922,13 +932,152 @@ pub fn specialize_material2d_meshes(
             match pipelines.specialize(&pipeline_cache, specializer, key, &mesh.layout) {
                 Ok(pipeline_id) => {
                     view_specialized_material_pipeline_cache.insert(*visible_entity, pipeline_id);
+                    specialized_inputs.insert(*visible_entity, input);
                 }
-                Err(err) => error!("{}", err),
+                Err(err) => {
+                    specialized_inputs.remove(visible_entity);
+                    error!("{}", err);
+                }
             }
         }
     }
 
     specialized_material2d_pipeline_cache.retain(|view, _| all_views.contains(view));
+}
+
+/// [`DirtySpecializations`] without the entities that
+/// [`skip_unneeded_material2d_specializations`] found need no re-specialization; read by the 2D
+/// material systems in its place, as the shared set is also read by other renderers.
+#[derive(Resource, Default, Deref)]
+pub struct Mesh2dDirtySpecializations(DirtySpecializations);
+
+/// The material and mesh each 2D mesh entity was last successfully specialized with.
+#[derive(Resource, Default, Deref, DerefMut)]
+pub struct Specialized2dInputs(MainEntityHashMap<Specialized2dInput>);
+
+/// See [`Specialized2dInputs`].
+pub struct Specialized2dInput {
+    material_type: TypeId,
+    properties: Arc<MaterialProperties>,
+    binding: MaterialBindingId,
+    mesh: (
+        AssetId<bevy_mesh::Mesh>,
+        u64,
+        MeshVertexBufferLayoutRef,
+        bool,
+    ),
+    automatic_batching: bool,
+}
+
+impl Specialized2dInput {
+    fn new(
+        material_id: UntypedAssetId,
+        material: &PreparedMaterial2d,
+        mesh_instance: &RenderMesh2dInstance,
+        mesh: &RenderMesh,
+    ) -> Self {
+        Self {
+            material_type: material_id.type_id(),
+            properties: material.properties.clone(),
+            binding: material.binding,
+            mesh: (
+                mesh_instance.mesh_asset_id,
+                mesh.key_bits.bits(),
+                mesh.layout.clone(),
+                mesh.indexed(),
+            ),
+            automatic_batching: mesh_instance.automatic_batching,
+        }
+    }
+
+    /// Whether `other` gets the same pipeline and phase item: the same material type, key, alpha
+    /// mode and depth bias, the same mesh, and for the binned phases the same bind group and
+    /// automatic batching.
+    fn queues_like(&self, other: &Self) -> bool {
+        let (a, b) = (&self.properties, &other.properties);
+        let binned = matches!(a.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_));
+        self.material_type == other.material_type
+            && self.mesh == other.mesh
+            && a.material_key == b.material_key
+            && a.mesh_pipeline_key_bits == b.mesh_pipeline_key_bits
+            && a.alpha_mode == b.alpha_mode
+            && a.depth_bias == b.depth_bias
+            && (!binned
+                || (self.binding.group == other.binding.group
+                    && self.automatic_batching == other.automatic_batching))
+    }
+}
+
+/// Copies [`DirtySpecializations`] into [`Mesh2dDirtySpecializations`], leaving out entities
+/// whose material changed to one that specializes and queues identically and refreshing only
+/// their binding index.
+pub(crate) fn skip_unneeded_material2d_specializations(
+    dirty: Res<DirtySpecializations>,
+    mut mesh2d_dirty: ResMut<Mesh2dDirtySpecializations>,
+    mut specialized_inputs: ResMut<Specialized2dInputs>,
+    mut render_mesh_instances: ResMut<RenderMesh2dInstances>,
+    render_material_instances: Res<RenderMaterial2dInstances>,
+    render_materials: Res<ErasedRenderAssets<PreparedMaterial2d>>,
+    render_meshes: Res<RenderAssets<RenderMesh>>,
+    views: Query<&RenderVisibleEntities, With<ExtractedView>>,
+) {
+    // Through the inner sets: their `clone_from` reuses the allocation, the wrapper's doesn't.
+    let mesh2d_dirty = &mut mesh2d_dirty.0;
+    (*mesh2d_dirty.removed_renderables).clone_from(&dirty.removed_renderables);
+    mesh2d_dirty.views.clone_from(&dirty.views);
+    for entity in &dirty.removed_renderables {
+        specialized_inputs.remove(entity);
+    }
+    let changed = &mut mesh2d_dirty.changed_renderables;
+    if !dirty.views.is_empty() {
+        (**changed).clone_from(&dirty.changed_renderables);
+        return;
+    }
+    // Refreshes the binding and returns `Some` if the entity would specialize and queue as it did last time.
+    let mut skip = |entity: &MainEntity| {
+        let mesh_instance = render_mesh_instances.get_mut(entity)?;
+        let input = specialized_inputs.get_mut(entity)?;
+        let &material_id = render_material_instances.get(entity)?;
+        let material = render_materials.get(material_id)?;
+        let mesh = render_meshes.get(mesh_instance.mesh_asset_id)?;
+        // Compared against what was specialized, since either asset may have been edited in place.
+        let new = Specialized2dInput::new(material_id, material, mesh_instance, mesh);
+        if !input.queues_like(&new) {
+            return None;
+        }
+        mesh_instance.material_bindings_index = new.binding;
+        *input = new;
+        Some(())
+    };
+    // Only visible meshes are specialized, so walk whichever of the changed and visible sets is
+    // smaller: most changed meshes are off-screen when a camera sees a small part of the scene.
+    let visible_count: usize = views
+        .iter()
+        .filter_map(|entities| entities.get::<Mesh2d>())
+        .map(|entities| entities.entities_cpu_culling.len() + entities.entities_gpu_culling.len())
+        .sum();
+    if visible_count < dirty.changed_renderables.len() {
+        (**changed).clone_from(&dirty.changed_renderables);
+        let visible = views
+            .iter()
+            .filter_map(|entities| entities.get::<Mesh2d>())
+            .flat_map(RenderVisibleEntitiesClass::iter_visible);
+        for (_, entity) in visible {
+            // Checked against the copy, so an entity seen by several views is skipped once.
+            if changed.contains(entity) && skip(entity).is_some() {
+                changed.remove(entity);
+            }
+        }
+    } else {
+        changed.clear();
+        changed.extend(
+            dirty
+                .changed_renderables
+                .iter()
+                .filter(|entity| skip(entity).is_none())
+                .copied(),
+        );
+    }
 }
 
 /// Iterates over all 2D mesh instances that have changed, adding and removing
@@ -944,7 +1093,7 @@ pub fn queue_material2d_meshes(
     mut opaque_render_phases: ResMut<ViewBinnedRenderPhases<Opaque2d>>,
     mut alpha_mask_render_phases: ResMut<ViewBinnedRenderPhases<AlphaMask2d>>,
     views: Query<(&ExtractedView, &RenderVisibleEntities)>,
-    dirty_specializations: Res<DirtySpecializations>,
+    dirty_specializations: Res<Mesh2dDirtySpecializations>,
     mut pending_mesh_material2d_queues: ResMut<PendingMeshMaterial2dQueues>,
     specialized_material_pipeline_cache: ResMut<SpecializedMaterial2dPipelineCache>,
     mut mesh_instances_queued_this_iteration_scratch_space: Local<MainEntityHashSet>,
@@ -1062,6 +1211,7 @@ pub fn queue_material2d_meshes(
                 BinnedRenderPhaseType::UnbatchableMesh
             };
 
+            // Keep `Specialized2dInput::queues_like` in sync with the inputs to these phase items.
             match material_2d.properties.alpha_mode {
                 AlphaMode::Opaque => {
                     let Some(draw_function) = material_2d
@@ -1412,6 +1562,37 @@ pub fn mark_2d_meshes_as_changed_if_their_materials_changed<M>(
     for entity in removed_materials_query.read() {
         if let Ok(mut mesh) = all_meshes_query.get_mut(entity) {
             mesh.set_changed();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_asset::RenderAssetUsages;
+    use bevy_mesh::{Mesh, MeshVertexBufferLayouts, PrimitiveTopology};
+
+    #[test]
+    fn automatic_batching_change_requeues_binned_meshes_only() {
+        let layout = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .get_mesh_vertex_buffer_layout(&mut MeshVertexBufferLayouts::default());
+        let input = |alpha_mode, automatic_batching| Specialized2dInput {
+            material_type: TypeId::of::<()>(),
+            properties: Arc::new(MaterialProperties {
+                alpha_mode,
+                ..Default::default()
+            }),
+            binding: MaterialBindingId::default(),
+            mesh: (AssetId::default(), 0, layout.clone(), true),
+            automatic_batching,
+        };
+        assert!(input(AlphaMode::Opaque, true).queues_like(&input(AlphaMode::Opaque, true)));
+        for (a, b) in [(true, false), (false, true)] {
+            assert!(!input(AlphaMode::Opaque, a).queues_like(&input(AlphaMode::Opaque, b)));
+            assert!(input(AlphaMode::Blend, a).queues_like(&input(AlphaMode::Blend, b)));
         }
     }
 }
