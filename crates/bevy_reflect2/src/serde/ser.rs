@@ -333,9 +333,8 @@ impl Serialize for ValueSerializer<'_> {
                 let mut map = serializer.serialize_map(Some(value.len()))?;
                 let (mut keys, mut values) = (self.items(), self.items());
                 for (key, value) in value.iter() {
-                    let key_path = self.path.child(Segment::MapKey);
-                    map.serialize_key(&keys.get(key, &key_path))?;
                     let value_path = self.path.child(Segment::MapValue(key));
+                    map.serialize_key(&keys.get(key, &value_path))?;
                     map.serialize_value(&values.get(value, &value_path))?;
                 }
                 map.end()
