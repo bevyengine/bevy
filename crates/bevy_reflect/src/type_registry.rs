@@ -1254,6 +1254,50 @@ mod test {
     }
 
     #[test]
+    fn reflect_from_ptr_type_registrations() {
+        use alloc::{borrow::Cow, string::String, vec};
+
+        fn check<T: Reflect + GetTypeRegistration + PartialEq + Debug>(mut value: T, expected: T) {
+            let mut registry = TypeRegistry::empty();
+            registry.register::<T>();
+
+            let from_ptr = registry
+                .get_type_data::<ReflectFromPtr>(TypeId::of::<T>())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "ReflectFromPtr not registered for {}",
+                        core::any::type_name::<T>()
+                    )
+                });
+            assert_eq!(from_ptr.type_id(), TypeId::of::<T>());
+
+            let reflected = from_ptr.as_reflect(&value).unwrap();
+            assert_eq!(reflected.downcast_ref::<T>(), Some(&value));
+
+            let reflected_mut = from_ptr.as_reflect_mut(&mut value).unwrap();
+            reflected_mut.apply(&expected);
+            assert_eq!(value, expected);
+
+            let boxed = from_ptr.box_as_reflect(Box::new(value)).unwrap();
+            assert_eq!(boxed.take::<T>().ok(), Some(expected));
+        }
+
+        check((), ());
+        check(
+            (42usize, String::from("hello")),
+            (99usize, String::from("world")),
+        );
+        check(
+            (0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11),
+            (11u8, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
+        );
+        check::<[i32; 0]>([], []);
+        check([10, 20, 30], [10, 99, 30]);
+        check::<Cow<'static, [i32]>>(Cow::Borrowed(&[1, 2, 3]), Cow::Owned(vec![1, 2, 3, 4]));
+        check::<Cow<'static, [i32]>>(Cow::Owned(vec![10, 20]), Cow::Owned(vec![99, 20]));
+    }
+
+    #[test]
     fn type_data_iter() {
         #[derive(Reflect)]
         struct Foo;
