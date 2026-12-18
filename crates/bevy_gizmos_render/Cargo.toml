@@ -11,6 +11,7 @@ keywords = ["bevy"]
 [features]
 webgl = []
 webgpu = []
+bevy_pbr = ["dep:bevy_pbr"]
 
 [dependencies]
 # Bevy
