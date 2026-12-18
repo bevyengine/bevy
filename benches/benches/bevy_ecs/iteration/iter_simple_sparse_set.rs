@@ -1,4 +1,5 @@
 use bevy_ecs::prelude::*;
+use core::hint::black_box;
 use glam::*;
 
 #[derive(Component, Copy, Clone)]
@@ -40,5 +41,15 @@ impl<'w> Benchmark<'w> {
         for (velocity, mut position) in self.1.iter_mut(&mut self.0) {
             position.0 += velocity.0;
         }
+    }
+
+    #[inline(never)]
+    pub fn run_count(&mut self) -> usize {
+        self.1.iter(&self.0).count()
+    }
+
+    #[inline(never)]
+    pub fn run_nth(&mut self) -> bool {
+        self.1.iter(&self.0).nth(black_box(5_000)).is_some()
     }
 }

@@ -77,6 +77,44 @@ mod tests {
     }
 
     #[test]
+    fn nth_skips_matching_rows() {
+        fn check(iter: impl Iterator<Item = Entity> + Clone) {
+            let expected: Vec<_> = iter.clone().collect();
+            for n in (0..=expected.len()).chain([usize::MAX]) {
+                let mut actual = iter.clone();
+                assert_eq!(actual.nth(n), expected.get(n).copied());
+                // again, from partway through
+                assert_eq!(actual.nth(2), expected.get(n.saturating_add(3)).copied());
+                let rest = expected.iter().copied().skip(n.saturating_add(4));
+                assert!(actual.eq(rest));
+            }
+        }
+
+        let mut world = World::new();
+        for i in 0..8 {
+            let mut entity = world.spawn((A(i), Sparse(i)));
+            if i >= 4 {
+                entity.insert(B(i));
+            }
+        }
+        // an empty storage, then a third one
+        world.spawn((A(8), Sparse(8), C(8))).despawn();
+        for i in 9..12 {
+            world.spawn((A(i), Sparse(i), D(i)));
+        }
+        check(world.query_filtered::<Entity, With<A>>().iter(&world));
+        check(world.query_filtered::<Entity, With<Sparse>>().iter(&world));
+
+        world.clear_trackers();
+        for mut a in world.query::<&mut A>().iter_mut(&mut world) {
+            if a.0 % 2 == 0 {
+                a.0 += 1;
+            }
+        }
+        check(world.query_filtered::<Entity, Changed<A>>().iter(&world));
+    }
+
+    #[test]
     #[cfg_attr(miri, ignore = "This test takes ~170s on CI")]
     fn query_filtered_exactsizeiterator_len() {
         fn choose(n: usize, k: usize) -> usize {
@@ -211,6 +249,11 @@ mod tests {
             world.spawn((C(i), D(i)));
         }
         assert_all_sizes_equal::<Entity, (With<C>, With<D>)>(&mut world, 6);
+
+        // sparse sets iterate archetypes instead of tables
+        world.spawn_batch((0..7).map(Sparse));
+        world.spawn((A(20), Sparse(20)));
+        assert_all_sizes_equal::<Entity, With<Sparse>>(&mut world, 8);
     }
 
     // the order of the combinations is not guaranteed, but each unique combination is present
