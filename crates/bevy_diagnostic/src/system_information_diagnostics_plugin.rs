@@ -1,6 +1,11 @@
 use crate::DiagnosticPath;
 use bevy_app::prelude::*;
 use bevy_ecs::resource::Resource;
+
+// `smol_str` requires `alloc::sync`, which is unavailable on targets without atomic pointers.
+#[cfg(not(feature = "std"))]
+use alloc::string::String as SmolStr;
+#[cfg(feature = "std")]
 use smol_str::SmolStr;
 
 /// Adds a System Information Diagnostic, specifically `cpu_usage` (in %) and `mem_usage` (in %)
@@ -329,8 +334,8 @@ mod internal {
     feature = "std",
 )))]
 mod internal {
+    use super::SmolStr;
     use bevy_app::{App, Startup};
-    use smol_str::SmolStr;
 
     pub(super) fn setup_plugin(app: &mut App) {
         app.add_systems(Startup, setup_system);
@@ -342,13 +347,13 @@ mod internal {
 
     impl Default for super::SystemInfo {
         fn default() -> Self {
-            pub const UNKNOWN: SmolStr = SmolStr::new_static("Unknown");
+            let unknown = SmolStr::from("Unknown");
             Self {
-                os: UNKNOWN,
-                kernel: UNKNOWN,
-                cpu: UNKNOWN,
-                core_count: UNKNOWN,
-                memory: UNKNOWN,
+                os: unknown.clone(),
+                kernel: unknown.clone(),
+                cpu: unknown.clone(),
+                core_count: unknown.clone(),
+                memory: unknown,
             }
         }
     }
