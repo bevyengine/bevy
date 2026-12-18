@@ -2,6 +2,7 @@ use crate::{
     impl_componentwise_vector_space, impl_const_color_ops, ColorToComponents, Gray, LinearRgba,
     Luminance, StandardColor,
 };
+use bevy_curve::EaseVectorSpace;
 use bevy_math::{Vec3, Vec4};
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::prelude::*;
@@ -218,6 +219,8 @@ impl From<Xyza> for LinearRgba {
         LinearRgba::new(r, g, b, alpha)
     }
 }
+
+impl EaseVectorSpace for Xyza {}
 
 #[cfg(test)]
 mod tests {
