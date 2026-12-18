@@ -1,7 +1,7 @@
 use crate::DiagnosticPath;
-use alloc::string::String;
 use bevy_app::prelude::*;
 use bevy_ecs::resource::Resource;
+use smol_str::SmolStr;
 
 /// Adds a System Information Diagnostic, specifically `cpu_usage` (in %) and `mem_usage` (in %)
 ///
@@ -47,15 +47,15 @@ impl SystemInformationDiagnosticsPlugin {
 #[derive(Debug, Resource)]
 pub struct SystemInfo {
     /// OS name and version.
-    pub os: String,
+    pub os: SmolStr,
     /// System kernel version.
-    pub kernel: String,
+    pub kernel: SmolStr,
     /// CPU model name.
-    pub cpu: String,
+    pub cpu: SmolStr,
     /// Physical core count.
-    pub core_count: String,
+    pub core_count: SmolStr,
     /// System RAM.
-    pub memory: String,
+    pub memory: SmolStr,
 }
 
 // NOTE: sysinfo fails to compile when using bevy dynamic or on iOS and does nothing on Wasm
@@ -76,11 +76,7 @@ mod internal {
     };
     use std::sync::mpsc::{self, Receiver, Sender};
 
-    use alloc::{
-        format,
-        string::{String, ToString},
-        sync::Arc,
-    };
+    use alloc::sync::Arc;
     use atomic_waker::AtomicWaker;
     use bevy_app::{App, First, Startup, Update};
     use bevy_ecs::resource::Resource;
@@ -88,6 +84,7 @@ mod internal {
     use bevy_platform::{cell::SyncCell, time::Instant};
     use bevy_tasks::{AsyncComputeTaskPool, Task};
     use log::info;
+    use smol_str::{format_smolstr, SmolStr, ToSmolStr};
     use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
     use crate::{Diagnostic, Diagnostics, DiagnosticsStore};
@@ -255,10 +252,14 @@ mod internal {
 
     impl Default for SystemInfo {
         fn default() -> Self {
-            let os = System::long_os_version().unwrap_or_else(|_| String::from("not available"));
+            const NOT_AVAILABLE: SmolStr = SmolStr::new_static("not available");
+
+            let os = System::long_os_version()
+                .map(SmolStr::from)
+                .unwrap_or(NOT_AVAILABLE);
             let core_count = System::physical_core_count()
-                .map(|x| x.to_string())
-                .unwrap_or_else(|_| String::from("not available"));
+                .map(|x| x.to_smolstr())
+                .unwrap_or(NOT_AVAILABLE);
             let system_info = if let Ok(sys) = System::new_with_specifics(
                 RefreshKind::nothing()
                     .with_cpu(CpuRefreshKind::nothing())
@@ -267,23 +268,24 @@ mod internal {
                 SystemInfo {
                     os,
                     kernel: System::kernel_version()
-                        .unwrap_or_else(|_| String::from("not available")),
+                        .map(SmolStr::from)
+                        .unwrap_or(NOT_AVAILABLE),
                     cpu: sys
                         .cpus()
                         .first()
-                        .map(|cpu| cpu.brand().trim().to_string())
-                        .unwrap_or_else(|| String::from("not available")),
+                        .map(|cpu| SmolStr::new(cpu.brand().trim()))
+                        .unwrap_or(NOT_AVAILABLE),
                     core_count,
                     // Convert from Bytes to GibiBytes since it's probably what people expect most of the time
-                    memory: format!("{:.1} GiB", sys.total_memory() as f64 * BYTES_TO_GIB),
+                    memory: format_smolstr!("{:.1} GiB", sys.total_memory() as f64 * BYTES_TO_GIB),
                 }
             } else {
                 SystemInfo {
                     os,
-                    kernel: String::from("not available"),
-                    cpu: String::from("not available"),
+                    kernel: NOT_AVAILABLE,
+                    cpu: NOT_AVAILABLE,
                     core_count,
-                    memory: String::from("not available"),
+                    memory: NOT_AVAILABLE,
                 }
             };
 
@@ -327,8 +329,8 @@ mod internal {
     feature = "std",
 )))]
 mod internal {
-    use alloc::string::ToString;
     use bevy_app::{App, Startup};
+    use smol_str::SmolStr;
 
     pub(super) fn setup_plugin(app: &mut App) {
         app.add_systems(Startup, setup_system);
@@ -340,13 +342,13 @@ mod internal {
 
     impl Default for super::SystemInfo {
         fn default() -> Self {
-            let unknown = "Unknown".to_string();
+            pub const UNKNOWN: SmolStr = SmolStr::new_static("Unknown");
             Self {
-                os: unknown.clone(),
-                kernel: unknown.clone(),
-                cpu: unknown.clone(),
-                core_count: unknown.clone(),
-                memory: unknown.clone(),
+                os: UNKNOWN,
+                kernel: UNKNOWN,
+                cpu: UNKNOWN,
+                core_count: UNKNOWN,
+                memory: UNKNOWN,
             }
         }
     }

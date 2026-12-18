@@ -65,6 +65,7 @@ const-fnv1a-hash = "1.1.0"
 serde = { version = "1.0", default-features = false, features = [
   "alloc",
 ], optional = true }
+smol_str = { version = "0.2", default-features = false }
 log = { version = "0.4", default-features = false }
 
 # macOS
