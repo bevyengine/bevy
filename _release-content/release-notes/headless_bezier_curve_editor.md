@@ -1,7 +1,7 @@
 ---
 title: Curve editor widgets and shared curve plot primitives
 authors: ["@rossleonardy"]
-pull_requests: []
+pull_requests: [27080]
 ---
 
 `bevy_ui_widgets` now includes a shared curve plot view layer and a headless 0–1 cubic Bézier curve editor widget (`BezierCurve`), registered as part of `UiWidgetsPlugins`.
