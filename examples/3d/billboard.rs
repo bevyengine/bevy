@@ -38,9 +38,11 @@ mod theme;
 enum ExampleSetting {
     AutoOrbit(bool),
     LockY(bool),
+    ScreenScale(Option<Vec2>),
     AlphaBlend(bool),
     Unlit(bool),
     ReceiveShadows(bool),
+    ShowAabb(bool),
 }
 
 impl Default for ExampleSetting {
@@ -202,6 +204,15 @@ Zoom: Mouse wheel",
             )
             --
             @radio::feathers_option_buttons(
+                "Screen Scale",
+                &[
+                    (ExampleSetting::ScreenScale(Some(Vec2::splat(100.0))), "On"),
+                    (ExampleSetting::ScreenScale(None), "Off"),
+                ],
+                1,
+            )
+            --
+            @radio::feathers_option_buttons(
                 "Alpha",
                 &[
                     (ExampleSetting::AlphaBlend(false), "Mask"),
@@ -226,6 +237,15 @@ Zoom: Mouse wheel",
                     (ExampleSetting::ReceiveShadows(false), "Off"),
                 ],
                 0,
+            )
+            --
+            @radio::feathers_option_buttons(
+                "Show Bounding Boxes",
+                &[
+                    (ExampleSetting::ShowAabb(true), "On"),
+                    (ExampleSetting::ShowAabb(false), "Off"),
+                ],
+                1,
             )
         ]
     });
@@ -267,13 +287,29 @@ fn handle_setting_change(
         return;
     }
 
+    if let ExampleSetting::ShowAabb(show_aabb) = *setting {
+        for billboard in &billboards {
+            if show_aabb {
+                commands.entity(billboard).insert(ShowAabbGizmo::default());
+            } else {
+                commands.entity(billboard).remove::<ShowAabbGizmo>();
+            }
+        }
+        return;
+    }
+
     for (_, material) in materials.iter_mut() {
         match *setting {
             ExampleSetting::LockY(lock_y) => material.extension.lock_y = lock_y,
+            ExampleSetting::ScreenScale(screen_scale) => {
+                material.extension.screen_scale = screen_scale;
+            }
             ExampleSetting::AlphaBlend(true) => material.base.alpha_mode = AlphaMode::Blend,
             ExampleSetting::AlphaBlend(false) => material.base.alpha_mode = AlphaMode::Mask(0.5),
             ExampleSetting::Unlit(unlit) => material.base.unlit = unlit,
-            ExampleSetting::AutoOrbit(_) | ExampleSetting::ReceiveShadows(_) => {}
+            ExampleSetting::AutoOrbit(_)
+            | ExampleSetting::ReceiveShadows(_)
+            | ExampleSetting::ShowAabb(_) => {}
         }
     }
 }
