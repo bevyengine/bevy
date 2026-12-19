@@ -10,6 +10,7 @@ use bevy_camera::{
     Camera, Projection,
 };
 use bevy_core_pipeline::core_3d::TransparentSortingInfo3d;
+use bevy_core_pipeline::tonemapping::{color_grading_key_flags, TonemappingPipelineKeyFlags};
 use bevy_core_pipeline::{
     core_3d::{AlphaMask3d, Opaque3d, Transparent3d, CORE_3D_DEPTH_FORMAT},
     deferred::{AlphaMask3dDeferred, Opaque3dDeferred},
@@ -51,6 +52,7 @@ use bevy_render::mesh::morph::{
 };
 use bevy_render::mesh::MeshMetadataFallbackBuffer;
 use bevy_render::render_phase::ViewSortedRenderPhases;
+use bevy_render::view::ColorGrading;
 use bevy_render::{
     batching::{
         gpu_preprocessing::{
@@ -494,6 +496,7 @@ pub fn check_views_need_specialization(
         {
             view_key |= MeshPipelineKey::TONEMAP_IN_SHADER;
             view_key |= tonemapping_pipeline_key(*tonemapping);
+            view_key |= MeshPipelineKey::from_color_grading(&view.color_grading);
             if let Some(DebandDither::Enabled) = dither {
                 view_key |= MeshPipelineKey::DEBAND_DITHER;
             }
@@ -3135,7 +3138,10 @@ bitflags::bitflags! {
         const INVERT_CULLING                    = 1 << 22;
         const PREPASS_READS_MATERIAL            = 1 << 23;
         const CONTACT_SHADOWS                   = 1 << 24;
-        const LAST_FLAG                         = Self::CONTACT_SHADOWS.bits();
+        const HUE_ROTATE                        = 1 << 25;
+        const WHITE_BALANCE                     = 1 << 26;
+        const SECTIONAL_COLOR_GRADING           = 1 << 27;
+        const LAST_FLAG                         = Self::SECTIONAL_COLOR_GRADING.bits();
 
         const ALL_PREPASS_BITS                  = Self::DEPTH_PREPASS.bits()
                                                 | Self::NORMAL_PREPASS.bits()
@@ -3190,6 +3196,24 @@ bitflags::bitflags! {
 }
 
 impl MeshPipelineKey {
+    pub(crate) fn from_color_grading(color_grading: &ColorGrading) -> Self {
+        let flags = color_grading_key_flags(color_grading);
+        let mut key = Self::empty();
+        key.set(
+            Self::HUE_ROTATE,
+            flags.contains(TonemappingPipelineKeyFlags::HUE_ROTATE),
+        );
+        key.set(
+            Self::WHITE_BALANCE,
+            flags.contains(TonemappingPipelineKeyFlags::WHITE_BALANCE),
+        );
+        key.set(
+            Self::SECTIONAL_COLOR_GRADING,
+            flags.contains(TonemappingPipelineKeyFlags::SECTIONAL_COLOR_GRADING),
+        );
+        key
+    }
+
     const MSAA_MASK_BITS: u64 = 0b111;
     const MSAA_SHIFT_BITS: u64 = Self::LAST_FLAG.bits().trailing_zeros() as u64 + 1;
 
@@ -3637,6 +3661,15 @@ impl SpecializedMeshPipeline for MeshPipeline {
 
         if key.contains(MeshPipelineKey::TONEMAP_IN_SHADER) {
             shader_defs.push("TONEMAP_IN_SHADER".into());
+            if key.contains(MeshPipelineKey::HUE_ROTATE) {
+                shader_defs.push("HUE_ROTATE".into());
+            }
+            if key.contains(MeshPipelineKey::WHITE_BALANCE) {
+                shader_defs.push("WHITE_BALANCE".into());
+            }
+            if key.contains(MeshPipelineKey::SECTIONAL_COLOR_GRADING) {
+                shader_defs.push("SECTIONAL_COLOR_GRADING".into());
+            }
             shader_defs.push(ShaderDefVal::UInt(
                 "TONEMAPPING_LUT_TEXTURE_BINDING_INDEX".into(),
                 TONEMAPPING_LUT_TEXTURE_BINDING_INDEX,

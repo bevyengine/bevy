@@ -3,6 +3,7 @@ use core::ops::Range;
 use bevy_asset::{load_embedded_asset, AssetEvent, AssetId, AssetServer, Handle};
 use bevy_camera::CompositingSpace;
 use bevy_color::{ColorToComponents, LinearRgba};
+use bevy_core_pipeline::tonemapping::{color_grading_key_flags, TonemappingPipelineKeyFlags};
 use bevy_core_pipeline::{
     core_2d::{Transparent2d, CORE_2D_DEPTH_FORMAT},
     tonemapping::{
@@ -20,6 +21,7 @@ use bevy_image::Image;
 use bevy_math::{Affine3A, FloatOrd, Quat, Rect, Vec2, Vec4};
 use bevy_mesh::VertexBufferLayout;
 use bevy_platform::collections::HashMap;
+use bevy_render::view::ColorGrading;
 use bevy_render::{
     camera::ExtractedCamera,
     view::{RenderVisibleEntities, ResolvedCompositingSpace, RetainedViewEntity},
@@ -99,6 +101,9 @@ bitflags::bitflags! {
         const DEBAND_DITHER                     = 1 << 1;
         const SRGB_COMPOSITING                  = 1 << 2;
         const OKLAB_COMPOSITING                 = 1 << 3;
+        const HUE_ROTATE                        = 1 << 9;
+        const WHITE_BALANCE                     = 1 << 10;
+        const SECTIONAL_COLOR_GRADING           = 1 << 11;
         const COLOR_TARGET_FORMAT_RESERVED_BITS = Self::COLOR_TARGET_FORMAT_MASK_BITS << Self::COLOR_TARGET_FORMAT_SHIFT_BITS;
         const MSAA_RESERVED_BITS                = Self::MSAA_MASK_BITS << Self::MSAA_SHIFT_BITS;
         const TONEMAP_METHOD_RESERVED_BITS      = Self::TONEMAP_METHOD_MASK_BITS << Self::TONEMAP_METHOD_SHIFT_BITS;
@@ -116,6 +121,24 @@ bitflags::bitflags! {
 }
 
 impl SpritePipelineKey {
+    pub(crate) fn from_color_grading(color_grading: &ColorGrading) -> Self {
+        let flags = color_grading_key_flags(color_grading);
+        let mut key = Self::empty();
+        key.set(
+            Self::HUE_ROTATE,
+            flags.contains(TonemappingPipelineKeyFlags::HUE_ROTATE),
+        );
+        key.set(
+            Self::WHITE_BALANCE,
+            flags.contains(TonemappingPipelineKeyFlags::WHITE_BALANCE),
+        );
+        key.set(
+            Self::SECTIONAL_COLOR_GRADING,
+            flags.contains(TonemappingPipelineKeyFlags::SECTIONAL_COLOR_GRADING),
+        );
+        key
+    }
+
     const COLOR_TARGET_FORMAT_MASK_BITS: u32 = bevy_render::view::COLOR_TARGET_FORMAT_MASK_BITS;
     const COLOR_TARGET_FORMAT_SHIFT_BITS: u32 = 4;
     const MSAA_MASK_BITS: u32 = 0b111;
@@ -190,6 +213,15 @@ impl SpecializedRenderPipeline for SpritePipeline {
         let mut shader_defs = Vec::new();
         if key.contains(SpritePipelineKey::TONEMAP_IN_SHADER) {
             shader_defs.push("TONEMAP_IN_SHADER".into());
+            if key.contains(SpritePipelineKey::HUE_ROTATE) {
+                shader_defs.push("HUE_ROTATE".into());
+            }
+            if key.contains(SpritePipelineKey::WHITE_BALANCE) {
+                shader_defs.push("WHITE_BALANCE".into());
+            }
+            if key.contains(SpritePipelineKey::SECTIONAL_COLOR_GRADING) {
+                shader_defs.push("SECTIONAL_COLOR_GRADING".into());
+            }
             shader_defs.push(ShaderDefVal::UInt(
                 "TONEMAPPING_LUT_TEXTURE_BINDING_INDEX".into(),
                 1,
@@ -473,6 +505,7 @@ pub fn queue_sprites(
         {
             view_key |= SpritePipelineKey::TONEMAP_IN_SHADER;
             view_key |= SpritePipelineKey::from_tonemapping(*tonemapping);
+            view_key |= SpritePipelineKey::from_color_grading(&view.color_grading);
             if let Some(DebandDither::Enabled) = dither {
                 view_key |= SpritePipelineKey::DEBAND_DITHER;
             }
@@ -833,5 +866,27 @@ impl<P: PhaseItem> RenderCommand<P> for DrawSpriteBatch {
         );
         pass.draw_indexed(0..6, 0, batch.range.clone());
         RenderCommandResult::Success
+    }
+}
+
+#[cfg(test)]
+mod color_grading_key_tests {
+    use super::*;
+
+    #[test]
+    fn color_grading_bits_do_not_overlap_the_target_format_or_msaa() {
+        let mut color_grading = ColorGrading::default();
+        color_grading.global.hue = 1.0;
+        color_grading.global.tint = 1.0;
+        color_grading.shadows.saturation = 0.0;
+
+        let key = SpritePipelineKey::from_color_grading(&color_grading);
+        assert_eq!(key.iter().count(), 3);
+
+        let format = SpritePipelineKey::from_target_format(TextureFormat::Rgba16Float);
+        let msaa = SpritePipelineKey::from_msaa_samples(8);
+        assert!((key.bits() & (format.bits() | msaa.bits())) == 0);
+        assert_eq!((key | format).target_format(), TextureFormat::Rgba16Float);
+        assert_eq!((key | msaa).msaa_samples(), 8);
     }
 }

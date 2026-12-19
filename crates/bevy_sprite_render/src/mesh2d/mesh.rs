@@ -3,7 +3,9 @@ use core::mem;
 use bevy_app::Plugin;
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetId, AssetServer, Handle};
 use bevy_camera::{visibility::ViewVisibility, Camera2d, CompositingSpace};
+use bevy_core_pipeline::tonemapping::{color_grading_key_flags, TonemappingPipelineKeyFlags};
 use bevy_platform::collections::HashMap;
+use bevy_render::view::ColorGrading;
 use bevy_render::{
     camera::{
         extract_dirty_sort_keys, DirtySortKeys, DirtySpecializations,
@@ -174,6 +176,7 @@ pub fn check_views_need_specialization(
         {
             view_key |= Mesh2dPipelineKey::TONEMAP_IN_SHADER;
             view_key |= tonemapping_pipeline_key(*tonemapping);
+            view_key |= Mesh2dPipelineKey::from_color_grading(&view.color_grading);
             if let Some(DebandDither::Enabled) = dither {
                 view_key |= Mesh2dPipelineKey::DEBAND_DITHER;
             }
@@ -642,6 +645,9 @@ bitflags::bitflags! {
         const MAY_DISCARD                       = 1 << 3;
         const SRGB_COMPOSITING                  = 1 << 4;
         const OKLAB_COMPOSITING                 = 1 << 5;
+        const HUE_ROTATE                        = 1 << 11;
+        const WHITE_BALANCE                     = 1 << 12;
+        const SECTIONAL_COLOR_GRADING           = 1 << 13;
         const TONEMAP_METHOD_RESERVED_BITS      = Self::TONEMAP_METHOD_MASK_BITS << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_LINEAR             = 0 << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_REINHARD           = 1 << Self::TONEMAP_METHOD_SHIFT_BITS;
@@ -663,6 +669,24 @@ const_assert_eq!(
 );
 
 impl Mesh2dPipelineKey {
+    pub(crate) fn from_color_grading(color_grading: &ColorGrading) -> Self {
+        let flags = color_grading_key_flags(color_grading);
+        let mut key = Self::empty();
+        key.set(
+            Self::HUE_ROTATE,
+            flags.contains(TonemappingPipelineKeyFlags::HUE_ROTATE),
+        );
+        key.set(
+            Self::WHITE_BALANCE,
+            flags.contains(TonemappingPipelineKeyFlags::WHITE_BALANCE),
+        );
+        key.set(
+            Self::SECTIONAL_COLOR_GRADING,
+            flags.contains(TonemappingPipelineKeyFlags::SECTIONAL_COLOR_GRADING),
+        );
+        key
+    }
+
     const COLOR_TARGET_FORMAT_MASK_BITS: u64 =
         bevy_render::view::COLOR_TARGET_FORMAT_MASK_BITS as u64;
     const COLOR_TARGET_FORMAT_SHIFT_BITS: u32 = 6;
@@ -798,6 +822,15 @@ impl SpecializedMeshPipeline for Mesh2dPipeline {
 
         if key.contains(Mesh2dPipelineKey::TONEMAP_IN_SHADER) {
             shader_defs.push("TONEMAP_IN_SHADER".into());
+            if key.contains(Mesh2dPipelineKey::HUE_ROTATE) {
+                shader_defs.push("HUE_ROTATE".into());
+            }
+            if key.contains(Mesh2dPipelineKey::WHITE_BALANCE) {
+                shader_defs.push("WHITE_BALANCE".into());
+            }
+            if key.contains(Mesh2dPipelineKey::SECTIONAL_COLOR_GRADING) {
+                shader_defs.push("SECTIONAL_COLOR_GRADING".into());
+            }
             shader_defs.push(ShaderDefVal::UInt(
                 "TONEMAPPING_LUT_TEXTURE_BINDING_INDEX".into(),
                 2,
@@ -1184,5 +1217,27 @@ pub fn refresh_mesh2d_sort_keys(
         for item in items {
             item.sort_key = FloatOrd(mesh_z + material.properties.depth_bias);
         }
+    }
+}
+
+#[cfg(test)]
+mod color_grading_key_tests {
+    use super::*;
+
+    #[test]
+    fn color_grading_bits_do_not_overlap_the_target_format_or_msaa() {
+        let mut color_grading = ColorGrading::default();
+        color_grading.global.hue = 1.0;
+        color_grading.global.tint = 1.0;
+        color_grading.shadows.saturation = 0.0;
+
+        let key = Mesh2dPipelineKey::from_color_grading(&color_grading);
+        assert_eq!(key.iter().count(), 3);
+
+        let format = Mesh2dPipelineKey::from_target_format(TextureFormat::Rgba16Float);
+        let msaa = Mesh2dPipelineKey::from_msaa_samples(8);
+        assert!((key.bits() & (format.bits() | msaa.bits())) == 0);
+        assert_eq!((key | format).target_format(), TextureFormat::Rgba16Float);
+        assert_eq!((key | msaa).msaa_samples(), 8);
     }
 }
