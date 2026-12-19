@@ -95,7 +95,8 @@ pub mod prelude {
     pub use crate::debug_overlay::{GlobalUiDebugOptions, UiDebugOptions};
 
     pub use crate::{
-        ui_material::*, ui_material_pipeline::UiMaterialPlugin, BoxShadowSamples, UiAntiAlias,
+        composite::UiCompositeGroup, ui_material::*, ui_material_pipeline::UiMaterialPlugin,
+        BoxShadowSamples, UiAntiAlias,
     };
 }
 

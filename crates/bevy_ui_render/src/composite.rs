@@ -8,6 +8,7 @@ use bevy_ecs::{
     system::{lifetimeless::Read, SystemParamItem},
 };
 use bevy_math::{FloatOrd, Vec4};
+use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_render::{
     render_phase::{
         AddRenderCommand, DrawFunctions, PhaseItem, PhaseItemExtraIndex, RenderCommand,
@@ -28,10 +29,23 @@ use bevy_render::{
     Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems,
 };
 use bevy_shader::Shader;
-use bevy_ui::{ComputedStackIndex, ComputedUiTargetCamera, UiCompositeGroup, UiStack};
+use bevy_ui::{ComputedStackIndex, ComputedUiTargetCamera, Node, UiStack};
 use bevy_utils::default;
 
 pub struct UiCompositePlugin;
+
+#[derive(Component, Debug, Copy, Clone, Reflect)]
+#[reflect(Component, Default, Debug, Clone)]
+#[require(Node)]
+pub struct UiCompositeGroup {
+    pub opacity: f32,
+}
+
+impl Default for UiCompositeGroup {
+    fn default() -> Self {
+        Self { opacity: 1. }
+    }
+}
 
 impl Plugin for UiCompositePlugin {
     fn build(&self, app: &mut App) {

@@ -3594,19 +3594,6 @@ impl ComputedUiRenderTargetInfo {
 #[require(Node)]
 pub struct FixedNode;
 
-#[derive(Component, Debug, Copy, Clone, Reflect)]
-#[reflect(Component, Default, Debug, Clone)]
-#[require(Node)]
-pub struct UiCompositeGroup {
-    pub opacity: f32,
-}
-
-impl Default for UiCompositeGroup {
-    fn default() -> Self {
-        Self { opacity: 1. }
-    }
-}
-
 /// Marker component for `Node` entities that should be replaced by their children during UI layout.
 ///
 /// - A `GhostNode` is a UI node entity, it requires `Node` but all the field's on its `Node` component are ignored.
