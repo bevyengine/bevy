@@ -363,7 +363,7 @@ fn compute_specular_layer_values_for_point_light(
     V: vec3<f32>,
     light_to_frag: vec3<f32>,
     light_radius: f32,
-    distance: f32,
+    inverse_distance: f32,
 ) -> vec4<f32> {
     // Unpack.
     let R = (*input).layers[layer].R;
@@ -393,7 +393,7 @@ fn compute_specular_layer_values_for_point_light(
 
     // Karis 2013, page 14. The constant 2 (or 3) is hand tuned to fit reference.
     // https://cdn2.unrealengine.com/Resources/files/2013SiggraphPresentationsNotes-26915738.pdf
-    let a_prime = saturate(a + light_radius / (2.0 * distance));
+    let a_prime = saturate(a + light_radius * 0.5 * inverse_distance);
 
     let L: vec3<f32> = closestPoint * LspecLengthInverse; // normalize() equivalent?
     return vec4(L, a_prime);
@@ -510,13 +510,21 @@ fn Fd_Burley(
     input: ptr<function, LightingInput>,
     derived_input: ptr<function, DerivedLightingInput>,
 ) -> f32 {
+    let LdotH = (*derived_input).LdotH;
+    return Fd_Burley_LdotH_squared(input, (*derived_input).NdotL, LdotH * LdotH);
+}
+
+/// `Fd_Burley`, given N⋅L and (L⋅H)².
+fn Fd_Burley_LdotH_squared(
+    input: ptr<function, LightingInput>,
+    NdotL: f32,
+    LdotH_squared: f32,
+) -> f32 {
     // Unpack.
     let roughness = (*input).layers[LAYER_BASE].roughness;
     let NdotV = (*input).layers[LAYER_BASE].NdotV;
-    let NdotL = (*derived_input).NdotL;
-    let LdotH = (*derived_input).LdotH;
 
-    let f90 = 0.5 + 2.0 * roughness * LdotH * LdotH;
+    let f90 = 0.5 + 2.0 * roughness * LdotH_squared;
     let lightScatter = F_Schlick(1.0, f90, NdotL);
     let viewScatter = F_Schlick(1.0, f90, NdotV);
     return lightScatter * viewScatter * (1.0 / PI);
@@ -643,10 +651,12 @@ fn point_light(
 
     let light = &view_bindings::clustered_lights.data[light_id];
     let light_to_frag = (*light).position_radius.xyz - P;
-    let L = normalize(light_to_frag);
     let distance_square = dot(light_to_frag, light_to_frag);
-    let distance = sqrt(distance_square);
-    let rangeAttenuation = getDistanceAttenuation(distance_square, (*light).color_inverse_square_range.w);
+    let inverse_distance = inverseSqrt(distance_square);
+    let L = light_to_frag * inverse_distance;
+    // `getDistanceAttenuation`, with `1 / max(d², 0.0001)` as `min(1 / d², 10000)` to avoid a division.
+    let rangeAttenuation = getRangeFalloff(distance_square, (*light).color_inverse_square_range.w) *
+        min(inverse_distance * inverse_distance, 10000.0);
 
     // Base layer
 
@@ -657,7 +667,7 @@ fn point_light(
         V,
         light_to_frag,
         (*light).position_radius.w,
-        distance,
+        inverse_distance,
     );
     let L_spec = specular_L_a_prime.xyz;
     let a_prime = specular_L_a_prime.w;
@@ -676,7 +686,7 @@ fn point_light(
     // Sphere area light visibility (solid-angle attenuation)
     let light_radius = (*light).position_radius.w;
     if light_radius > 0.0 {
-        let solid_angle = light_radius * light_radius / (distance * distance);
+        let solid_angle = light_radius * light_radius * inverse_distance * inverse_distance;
         specular_light *= saturate(specular_derived_input.NdotL / max(specular_derived_input.NdotL + solid_angle, 1e-4));
     }
 
@@ -700,7 +710,7 @@ fn point_light(
         V,
         light_to_frag,
         (*light).position_radius.w,
-        distance,
+        inverse_distance,
     );
     @if(STANDARD_MATERIAL_CLEARCOAT)
     let L_clearcoat_spec = clearcoat_specular_L_a_prime.xyz;
@@ -736,16 +746,18 @@ fn point_light(
     // Sphere area light visibility (solid-angle attenuation) for clearcoat
     @if(STANDARD_MATERIAL_CLEARCOAT)
     if light_radius > 0.0 {
-        let solid_angle = light_radius * light_radius / (distance * distance);
+        let solid_angle = light_radius * light_radius * inverse_distance * inverse_distance;
         Frc *= saturate(clearcoat_specular_derived_input.NdotL / max(clearcoat_specular_derived_input.NdotL + solid_angle, 1e-4));
     }
 
     // Diffuse.
     // Comes after specular since its N⋅L is used in the lighting equation.
-    var derived_input = derive_lighting_input(N, V, L);
+    let NdotL = saturate(dot(N, L));
     var diffuse = vec3(0.0);
     if (enable_diffuse) {
-        diffuse = diffuse_color * Fd_Burley(input, &derived_input);
+        // (L⋅H)² = (1 + L⋅V) / 2 for unit L and V, without computing H.
+        let LdotH_squared = saturate(0.5 + 0.5 * dot(L, V));
+        diffuse = diffuse_color * Fd_Burley_LdotH_squared(input, NdotL, LdotH_squared);
     }
 
     // See https://google.github.io/filament/Filament.md.html#mjx-eqn-pointLightLuminanceEquation
@@ -766,9 +778,9 @@ fn point_light(
     // Account for the Fresnel term from the clearcoat darkening the main layer.
     //
     // <https://google.github.io/filament/Filament.md.html#materialsystem/clearcoatmodel/integrationinthesurfaceresponse>
-    color_times_NdotL = (diffuse * derived_input.NdotL + specular_light * specular_derived_input.NdotL * inv_Fc) * inv_Fc + Frc * clearcoat_specular_derived_input.NdotL;
+    color_times_NdotL = (diffuse * NdotL + specular_light * specular_derived_input.NdotL * inv_Fc) * inv_Fc + Frc * clearcoat_specular_derived_input.NdotL;
 @else   // STANDARD_MATERIAL_CLEARCOAT
-    color_times_NdotL = diffuse * derived_input.NdotL + specular_light * specular_derived_input.NdotL;
+    color_times_NdotL = diffuse * NdotL + specular_light * specular_derived_input.NdotL;
 
     var texture_sample = 1f;
 
