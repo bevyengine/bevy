@@ -564,10 +564,14 @@ fn start_animation(
     film_length.0 = gltf
         .animations
         .iter()
-        .filter_map(|h| clips.get(h).map(AnimationClip::duration))
+        .filter_map(|animation| clips.get(&animation.clip).map(AnimationClip::duration))
         .fold(0.0_f32, f32::max);
 
-    let (graph, nodes) = BlendGraph::from_clips(gltf.animations.iter().cloned());
+    let (graph, nodes) = BlendGraph::from_clips(
+        gltf.animations
+            .iter()
+            .map(|animation| animation.clip.clone()),
+    );
     let graph = graphs.add(graph);
     for entity in children.iter_descendants(scene_ready.entity) {
         if let Ok(mut player) = players.get_mut(entity) {
