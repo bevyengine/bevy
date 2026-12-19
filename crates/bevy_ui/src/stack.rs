@@ -44,6 +44,7 @@ pub struct UiStack {
     partition: Vec<Range<usize>>,
     /// List of UI nodes ordered from back-to-front
     uinodes: Vec<Entity>,
+    /// Number of non-lifted descendants for each UI node.
     descendant_counts: Vec<u32>,
 }
 
