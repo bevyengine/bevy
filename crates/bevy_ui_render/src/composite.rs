@@ -181,6 +181,7 @@ impl UiCompositeNode<UiColorFilterMaterial> {
         })
     }
 
+    /// Set the `UiColorFilterMaterial`'s opacity.
     pub fn with_opacity(mut self, opacity: f32) -> Self {
         self.get_mut()
             .expect("`with_opacity` called on a `UiCompositeNode` holding a handle")
@@ -188,6 +189,7 @@ impl UiCompositeNode<UiColorFilterMaterial> {
         self
     }
 
+    /// Set the `UiColorFilterMaterial`'s tint.
     pub fn with_tint(mut self, tint: impl Into<Color>) -> Self {
         self.get_mut()
             .expect("`with_tint` called on a `UiCompositeNode` holding a handle")
@@ -195,6 +197,7 @@ impl UiCompositeNode<UiColorFilterMaterial> {
         self
     }
 
+    /// Set the `UiColorFilterMaterial`'s brightness.
     pub fn with_brightness(mut self, brightness: f32) -> Self {
         self.get_mut()
             .expect("`with_brightness` called on a `UiCompositeNode` holding a handle")
@@ -202,6 +205,7 @@ impl UiCompositeNode<UiColorFilterMaterial> {
         self
     }
 
+    /// Set the `UiColorFilterMaterial`'s contrast.
     pub fn with_contrast(mut self, contrast: f32) -> Self {
         self.get_mut()
             .expect("`with_contrast` called on a `UiCompositeNode` holding a handle")
@@ -209,6 +213,7 @@ impl UiCompositeNode<UiColorFilterMaterial> {
         self
     }
 
+    /// Set the `UiColorFilterMaterial`'s saturation.
     pub fn with_saturation(mut self, saturation: f32) -> Self {
         self.get_mut()
             .expect("`with_saturation` called on a `UiCompositeNode` holding a handle")
@@ -216,6 +221,7 @@ impl UiCompositeNode<UiColorFilterMaterial> {
         self
     }
 
+    /// Set the `UiColorFilterMaterial`'s hue rotation.
     pub fn with_hue_rotation(mut self, hue_rotation: f32) -> Self {
         self.get_mut()
             .expect("`with_hue_rotation` called on a `UiCompositeNode` holding a handle")
@@ -234,11 +240,18 @@ impl From<UiColorFilterMaterial> for UiCompositeNode<UiColorFilterMaterial> {
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 #[uniform(0, UiColorFilterUniform)]
 pub struct UiColorFilterMaterial {
+    /// Adjust the opacity of the group.
+    /// `0.` is fully transparent, `1.` is fully opaque.
     pub opacity: f32,
+    /// Set a tint for the group.
     pub tint: Color,
+    /// Set a brightness for the group.
     pub brightness: f32,
+    /// Set the contrast for the group.
     pub contrast: f32,
+    /// Set the saturation for the group.
     pub saturation: f32,
+    /// Set the hue rotation for the group.
     pub hue_rotation: f32,
 }
 
