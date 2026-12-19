@@ -91,6 +91,14 @@ fn fragment(
 @if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 
+    // Premultiplied blend modes (`Premultiplied`, `Add`, `Multiply`) have already
+    // premultiplied `out.color.rgb` (or expect premultiplied color), so scale all
+    // channels by the depth fade factor to fade smoothly toward the destination.
+@if(FORWARD_DECAL && PREMULTIPLY_ALPHA)
+    out.color *= forward_decal_info.alpha;
+@elif(FORWARD_DECAL)
+    out.color.a = saturate(out.color.a) * forward_decal_info.alpha;
+
 @if(MATERIAL_OIT_ENABLED) {
     let alpha_mode = pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
     if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND {
@@ -107,8 +115,5 @@ fn fragment(
     }
 }
 
-@if(FORWARD_DECAL)
-        out.color.a = min(forward_decal_info.alpha, out.color.a);
-
-        return out;
+    return out;
 }
