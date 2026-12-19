@@ -32,7 +32,7 @@ use bevy_render::{
 use bevy_shader::Shader;
 use bevy_ui::{
     BoxShadow, ComputedNode, ComputedStackIndex, ComputedUiRenderTargetInfo,
-    ComputedUiTargetCamera, UiCompositeGroup, UiGlobalTransform, Val, ValContext,
+    ComputedUiTargetCamera, UiCompositeGroup, UiGlobalTransform, UiStack, Val, ValContext,
 };
 use bevy_utils::default;
 
@@ -99,16 +99,8 @@ fn extract_ui_composite_groups(
             &InheritedVisibility,
         )>,
     >,
-    children_query: Extract<Query<&Children>>,
-    node_query: Extract<
-        Query<(
-            &ComputedNode,
-            &UiGlobalTransform,
-            &ComputedStackIndex,
-            Option<&BoxShadow>,
-        )>,
-    >,
-    mut stack_indices: Local<Vec<u32>>,
+    ui_stack: Extract<Res<UiStack>>,
+    node_query: Extract<Query<(&ComputedNode, &UiGlobalTransform, Option<&BoxShadow>)>>,
 ) {
     for group in extracted_groups.0.drain(..) {
         commands.entity(group.begin_entity).despawn();
@@ -126,35 +118,17 @@ fn extract_ui_composite_groups(
             continue;
         };
 
-        // The group is the contiguous run of the stack starting at the group node that only
-        // contains its descendants. Descendants stacked elsewhere by a `GlobalZIndex` are not
-        // part of the group.
-        stack_indices.clear();
-        stack_indices.extend(
-            children_query
-                .iter_descendants(entity)
-                .filter_map(|descendant| node_query.get(descendant).ok()?.2.get()),
-        );
-        stack_indices.sort_unstable();
-        let mut end = start;
-        for &index in stack_indices.iter() {
-            if index == end + 1 {
-                end = index;
-            }
-        }
+        // The group's descendants directly follow it in the stack. Descendants stacked elsewhere
+        // by a `GlobalZIndex` are not part of the group.
+        let descendants = ui_stack.descendants(start as usize);
+        let end = start + descendants.len() as u32;
 
         // Find the bounds of the group's nodes.
         let mut bounds = Rect::EMPTY;
-        for (node, transform, stack_index, box_shadow) in core::iter::once(entity)
-            .chain(children_query.iter_descendants(entity))
+        for (node, transform, box_shadow) in core::iter::once(entity)
+            .chain(descendants.iter().copied())
             .filter_map(|node_entity| node_query.get(node_entity).ok())
         {
-            if !stack_index
-                .get()
-                .is_some_and(|index| (start..=end).contains(&index))
-            {
-                continue;
-            }
             let mut add_rect = |offset: Vec2, half_size: Vec2| {
                 for corner in [
                     Vec2::new(-1., -1.),
