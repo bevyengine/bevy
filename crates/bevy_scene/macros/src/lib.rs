@@ -133,7 +133,7 @@ use syn::{parse_macro_input, DeriveInput};
 ///     Children [                   // spawning multiple related entities using a RelationshipTarget component
 ///         #Child1 ComponentA       // whitespace doesn't have to be newlines
 ///         --                        // entities are separated by --
-///         Link(#SomeName)          // passing a entity reference to a component as `Entity`, component has to implement FromTemplate
+///         Link(#SomeName)          // passing an entity reference to a component as `Entity`, component has to implement FromTemplate
 ///         @MySceneComponent {      // components which derive SceneComponent have scenes and can be inherited from
 ///             @some_prop: 3,       // props, look like fields prefixed with @ but end up passed to the components scene as arguments
 ///             normal_field: 5      // while normal fields are the actual fields of the component
