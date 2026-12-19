@@ -2,17 +2,17 @@ use crate::{extract_layout::ExtractedUiLayout, TransparentUi, UiCameraMap, UiCam
 use bevy_app::{App, Plugin};
 use bevy_asset::{embedded_asset, Asset, AssetApp, AssetId, AssetServer, Handle};
 use bevy_camera::visibility::InheritedVisibility;
+use bevy_color::{Color, ColorToComponents};
 use bevy_core_pipeline::FullscreenShader;
-use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
     prelude::*,
     query::ROQueryItem,
     system::{
         lifetimeless::{Read, SRes},
-        SystemParamItem,
+        StaticSystemParam, SystemParamItem,
     },
 };
-use bevy_math::{FloatOrd, Rect, Vec2, Vec4};
+use bevy_math::{FloatOrd, Mat3, Mat4, Rect, Vec2, Vec3, Vec4};
 use bevy_reflect::{prelude::ReflectDefault, Reflect, TypePath};
 use bevy_render::{
     material_bind_groups::FallbackBuffer,
@@ -24,13 +24,13 @@ use bevy_render::{
     },
     render_resource::{
         binding_types::{sampler, texture_2d, uniform_buffer},
-        AsBindGroup, AsBindGroupError, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor,
-        BindGroupLayoutEntries, BindingResources, BlendState, CachedRenderPipelineId,
-        ColorTargetState, ColorWrites, FilterMode, FragmentState, PipelineCache,
-        RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-        ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor,
-        TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-        UniformBuffer,
+        AsBindGroup, AsBindGroupError, AsBindGroupShaderType, BindGroup, BindGroupEntries,
+        BindGroupLayoutDescriptor, BindGroupLayoutEntries, BindingResources, BlendState,
+        CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
+        PipelineCache, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+        ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines,
+        TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+        TextureView, UniformBuffer,
     },
     renderer::{RenderDevice, RenderQueue},
     storage::GpuShaderBuffer,
@@ -43,7 +43,6 @@ use bevy_shader::{load_shader_library, Shader, ShaderRef};
 use bevy_ui::{ComputedStackIndex, ComputedUiTargetCamera, Node, UiStack};
 use bevy_utils::{default, once};
 use core::marker::PhantomData;
-use derive_more::derive::From;
 use tracing::warn;
 
 pub struct UiCompositePlugin;
@@ -51,7 +50,7 @@ pub struct UiCompositePlugin;
 impl Plugin for UiCompositePlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "ui_composite_group.wesl");
-        embedded_asset!(app, "ui_opacity_material.wesl");
+        embedded_asset!(app, "ui_color_filter_material.wesl");
 
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
@@ -68,7 +67,7 @@ impl Plugin for UiCompositePlugin {
                 );
         }
 
-        app.add_plugins(UiCompositeMaterialPlugin::<UiOpacityMaterial>::default());
+        app.add_plugins(UiCompositeMaterialPlugin::<UiColorFilterMaterial>::default());
     }
 }
 
@@ -81,26 +80,130 @@ pub trait UiCompositeMaterial: AsBindGroup + Asset + Clone + Sized {
     fn fragment_shader() -> ShaderRef;
 }
 
-#[derive(Component, Clone, Debug, Deref, DerefMut, Reflect, PartialEq, Eq, From)]
-#[reflect(Component, Default)]
+#[derive(Component, Clone, Debug)]
 #[require(UiCompositeGroup)]
-pub struct UiCompositeMaterialNode<M: UiCompositeMaterial>(pub Handle<M>);
+pub struct UiCompositeNode<M: UiCompositeMaterial = UiColorFilterMaterial>(
+    UiCompositeNodeMaterial<M>,
+);
 
-impl<M: UiCompositeMaterial> Default for UiCompositeMaterialNode<M> {
-    fn default() -> Self {
-        Self(Handle::default())
+#[derive(Clone, Debug)]
+enum UiCompositeNodeMaterial<M: UiCompositeMaterial> {
+    Handle(Handle<M>),
+    Value(M),
+}
+
+impl<M: UiCompositeMaterial> UiCompositeNode<M> {
+    pub fn from_handle(handle: Handle<M>) -> Self {
+        Self(UiCompositeNodeMaterial::Handle(handle))
+    }
+
+    pub fn handle(&self) -> Option<&Handle<M>> {
+        match &self.0 {
+            UiCompositeNodeMaterial::Handle(handle) => Some(handle),
+            UiCompositeNodeMaterial::Value(_) => None,
+        }
+    }
+
+    pub fn get(&self) -> Option<&M> {
+        match &self.0 {
+            UiCompositeNodeMaterial::Handle(_) => None,
+            UiCompositeNodeMaterial::Value(material) => Some(material),
+        }
+    }
+
+    pub fn get_mut(&mut self) -> Option<&mut M> {
+        match &mut self.0 {
+            UiCompositeNodeMaterial::Handle(_) => None,
+            UiCompositeNodeMaterial::Value(material) => Some(material),
+        }
+    }
+}
+
+impl UiCompositeNode<UiColorFilterMaterial> {
+    pub fn opacity(opacity: f32) -> Self {
+        Self::from(UiColorFilterMaterial {
+            opacity,
+            ..default()
+        })
+    }
+
+    pub fn set_opacity(&mut self, opacity: f32) {
+        if let Some(color_filter) = self.get_mut() {
+            color_filter.opacity = opacity;
+        }
+    }
+}
+
+impl From<UiColorFilterMaterial> for UiCompositeNode<UiColorFilterMaterial> {
+    fn from(color_filter: UiColorFilterMaterial) -> Self {
+        Self(UiCompositeNodeMaterial::Value(color_filter))
     }
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-pub struct UiOpacityMaterial {
-    #[uniform(0)]
+#[uniform(0, UiColorFilterUniform)]
+pub struct UiColorFilterMaterial {
     pub opacity: f32,
+    pub tint: Color,
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub hue_rotation: f32,
 }
 
-impl UiCompositeMaterial for UiOpacityMaterial {
+impl Default for UiColorFilterMaterial {
+    fn default() -> Self {
+        Self {
+            opacity: 1.,
+            tint: Color::WHITE,
+            brightness: 1.,
+            contrast: 1.,
+            saturation: 1.,
+            hue_rotation: 0.,
+        }
+    }
+}
+
+#[derive(Clone, Default, ShaderType)]
+pub struct UiColorFilterUniform {
+    pub matrix: Mat4,
+    pub offset: Vec4,
+}
+
+impl AsBindGroupShaderType<UiColorFilterUniform> for UiColorFilterMaterial {
+    fn as_bind_group_shader_type(&self, _images: &RenderAssets<GpuImage>) -> UiColorFilterUniform {
+        // The filters are applied in the order: tint and brightness, contrast, saturation, hue
+        // rotation, opacity.
+        let tint = self.tint.to_linear().to_vec4();
+        let scale = Mat4::from_diagonal((tint.truncate() * self.brightness).extend(tint.w));
+
+        let contrast = Mat4::from_diagonal(Vec3::splat(self.contrast).extend(1.));
+        let contrast_offset = Vec3::splat(0.5 * (1. - self.contrast)).extend(0.);
+
+        let luminance = Vec3::new(0.2126, 0.7152, 0.0722) * (1. - self.saturation);
+        let saturation = Mat4::from_mat3(
+            Mat3::from_cols(
+                Vec3::splat(luminance.x),
+                Vec3::splat(luminance.y),
+                Vec3::splat(luminance.z),
+            ) + Mat3::from_diagonal(Vec3::splat(self.saturation)),
+        );
+
+        let hue_rotation = Mat4::from_axis_angle(Vec3::ONE.normalize(), self.hue_rotation);
+
+        let opacity = Mat4::from_diagonal(Vec4::new(1., 1., 1., self.opacity));
+
+        let after_contrast = opacity * hue_rotation * saturation;
+        UiColorFilterUniform {
+            matrix: after_contrast * contrast * scale,
+            offset: after_contrast * contrast_offset,
+        }
+    }
+}
+
+impl UiCompositeMaterial for UiColorFilterMaterial {
     fn fragment_shader() -> ShaderRef {
-        "embedded://bevy_ui_render/ui_opacity_material.wesl".into()
+        "embedded://bevy_ui_render/ui_color_filter_material.wesl".into()
     }
 }
 
@@ -360,12 +463,10 @@ impl<M: UiCompositeMaterial> Default for UiCompositeMaterialPlugin<M> {
 
 impl<M: UiCompositeMaterial> Plugin for UiCompositeMaterialPlugin<M> {
     fn build(&self, app: &mut App) {
-        app.init_asset::<M>()
-            .register_type::<UiCompositeMaterialNode<M>>()
-            .add_plugins(RenderAssetPlugin::<
-                PreparedUiCompositeMaterial<M>,
-                (GpuImage, GpuShaderBuffer),
-            >::default());
+        app.init_asset::<M>().add_plugins(RenderAssetPlugin::<
+            PreparedUiCompositeMaterial<M>,
+            (GpuImage, GpuShaderBuffer),
+        >::default());
 
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
@@ -491,8 +592,15 @@ impl<M: UiCompositeMaterial> RenderAsset for PreparedUiCompositeMaterial<M> {
     }
 }
 
+enum ExtractedUiCompositeMaterial<M: UiCompositeMaterial> {
+    Asset(AssetId<M>),
+    Value(M),
+}
+
 #[derive(Resource)]
-pub struct ExtractedUiCompositeMaterials<M: UiCompositeMaterial>(MainEntityHashMap<AssetId<M>>);
+pub struct ExtractedUiCompositeMaterials<M: UiCompositeMaterial>(
+    MainEntityHashMap<ExtractedUiCompositeMaterial<M>>,
+);
 
 impl<M: UiCompositeMaterial> Default for ExtractedUiCompositeMaterials<M> {
     fn default() -> Self {
@@ -502,18 +610,34 @@ impl<M: UiCompositeMaterial> Default for ExtractedUiCompositeMaterials<M> {
 
 fn extract_ui_composite_materials<M: UiCompositeMaterial>(
     mut extracted_materials: ResMut<ExtractedUiCompositeMaterials<M>>,
-    material_query: Extract<Query<(Entity, &UiCompositeMaterialNode<M>)>>,
+    material_query: Extract<Query<(Entity, &UiCompositeNode<M>)>>,
 ) {
     extracted_materials.0.clear();
-    extracted_materials.0.extend(
-        material_query
-            .iter()
-            .map(|(entity, material)| (MainEntity::from(entity), material.id())),
-    );
+    extracted_materials
+        .0
+        .extend(material_query.iter().map(|(entity, node)| {
+            (
+                MainEntity::from(entity),
+                match &node.0 {
+                    UiCompositeNodeMaterial::Handle(handle) => {
+                        ExtractedUiCompositeMaterial::Asset(handle.id())
+                    }
+                    UiCompositeNodeMaterial::Value(material) => {
+                        ExtractedUiCompositeMaterial::Value(material.clone())
+                    }
+                },
+            )
+        }));
 }
 
 #[derive(Component)]
-pub struct UiCompositeMaterialId<M: UiCompositeMaterial>(AssetId<M>);
+pub enum UiCompositeMaterialBindGroup<T: UiCompositeMaterial> {
+    Asset(AssetId<T>),
+    Value {
+        bindings: BindingResources,
+        bind_group: BindGroup,
+    },
+}
 
 fn queue_ui_composite_materials<M: UiCompositeMaterial>(
     mut commands: Commands,
@@ -523,14 +647,19 @@ fn queue_ui_composite_materials<M: UiCompositeMaterial>(
     material_pipeline: Res<UiCompositeMaterialPipeline<M>>,
     mut pipelines: ResMut<SpecializedRenderPipelines<UiCompositeMaterialPipeline<M>>>,
     pipeline_cache: Res<PipelineCache>,
+    render_device: Res<RenderDevice>,
+    fallback_buffer: Res<FallbackBuffer>,
+    shader_buffer_assets: Res<RenderAssets<GpuShaderBuffer>>,
+    material_param: StaticSystemParam<M::Param>,
     render_views: Query<&UiCameraView>,
     camera_views: Query<&ExtractedView>,
     draw_functions: Res<DrawFunctions<TransparentUi>>,
 ) {
     let draw_function = draw_functions.read().id::<DrawUiCompositeMaterial<M>>();
+    let mut material_param = material_param.into_inner();
 
     for group in &mut extracted_groups.0 {
-        let Some(&material) = extracted_materials.0.get(&group.main_entity) else {
+        let Some(material) = extracted_materials.0.get(&group.main_entity) else {
             continue;
         };
         if group.draw.is_some() {
@@ -539,9 +668,30 @@ fn queue_ui_composite_materials<M: UiCompositeMaterial>(
             ));
             continue;
         }
-        if render_materials.get(material).is_none() {
-            continue;
-        }
+        let bind_group = match material {
+            ExtractedUiCompositeMaterial::Asset(material) => {
+                if render_materials.get(*material).is_none() {
+                    continue;
+                }
+                UiCompositeMaterialBindGroup::Asset(*material)
+            }
+            ExtractedUiCompositeMaterial::Value(material) => {
+                let Ok(prepared) = material.as_bind_group(
+                    &material_pipeline.material_layout,
+                    &render_device,
+                    &pipeline_cache,
+                    &fallback_buffer,
+                    &shader_buffer_assets,
+                    &mut material_param,
+                ) else {
+                    continue;
+                };
+                UiCompositeMaterialBindGroup::Value {
+                    bindings: prepared.bindings,
+                    bind_group: prepared.bind_group,
+                }
+            }
+        };
         let Ok(view) = render_views
             .get(group.extracted_camera)
             .and_then(|ui_camera_view| camera_views.get(ui_camera_view.0))
@@ -553,9 +703,7 @@ fn queue_ui_composite_materials<M: UiCompositeMaterial>(
             draw_function,
             pipelines.specialize(&pipeline_cache, &material_pipeline, view.target_format),
         ));
-        commands
-            .entity(group.end_entity)
-            .insert(UiCompositeMaterialId(material));
+        commands.entity(group.end_entity).insert(bind_group);
     }
 }
 
@@ -567,7 +715,7 @@ impl<P: PhaseItem, M: UiCompositeMaterial> RenderCommand<P> for DrawUiCompositeG
     type ViewQuery = ();
     type ItemQuery = (
         Read<UiCompositeGroupBindGroup>,
-        Read<UiCompositeMaterialId<M>>,
+        Read<UiCompositeMaterialBindGroup<M>>,
     );
 
     #[inline]
@@ -581,11 +729,17 @@ impl<P: PhaseItem, M: UiCompositeMaterial> RenderCommand<P> for DrawUiCompositeG
         let Some((group_bind_group, material)) = group else {
             return RenderCommandResult::Skip;
         };
-        let Some(material) = materials.into_inner().get(material.0) else {
-            return RenderCommandResult::Skip;
+        let material_bind_group = match material {
+            UiCompositeMaterialBindGroup::Asset(material) => {
+                let Some(material) = materials.into_inner().get(*material) else {
+                    return RenderCommandResult::Skip;
+                };
+                &material.bind_group
+            }
+            UiCompositeMaterialBindGroup::Value { bind_group, .. } => bind_group,
         };
         pass.set_bind_group(0, &group_bind_group.0, &[]);
-        pass.set_bind_group(1, &material.bind_group, &[]);
+        pass.set_bind_group(1, material_bind_group, &[]);
         pass.draw(0..3, 0..1);
         RenderCommandResult::Success
     }

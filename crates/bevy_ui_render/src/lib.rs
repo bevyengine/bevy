@@ -96,8 +96,8 @@ pub mod prelude {
 
     pub use crate::{
         composite::{
-            UiCompositeGroup, UiCompositeMaterial, UiCompositeMaterialNode,
-            UiCompositeMaterialPlugin, UiOpacityMaterial,
+            UiColorFilterMaterial, UiCompositeGroup, UiCompositeMaterial,
+            UiCompositeMaterialPlugin, UiCompositeNode,
         },
         ui_material::*,
         ui_material_pipeline::UiMaterialPlugin,

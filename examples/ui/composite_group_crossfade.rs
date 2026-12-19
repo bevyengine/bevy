@@ -1,4 +1,4 @@
-//! Crossfades between overlapping pages using [`UiOpacityMaterial`].
+//! Crossfades between overlapping pages using [`UiCompositeNode`].
 
 use bevy::prelude::*;
 
@@ -31,7 +31,7 @@ fn main() {
 #[derive(Component)]
 struct Page(usize);
 
-fn page(index: usize, material: Handle<UiOpacityMaterial>) -> impl Bundle {
+fn page(index: usize) -> impl Bundle {
     let (title, background, accent) = PAGES[index];
     (
         Node {
@@ -44,7 +44,7 @@ fn page(index: usize, material: Handle<UiOpacityMaterial>) -> impl Bundle {
             ..default()
         },
         BackgroundColor(background),
-        UiCompositeMaterialNode(material),
+        UiCompositeNode::opacity(1.),
         ZIndex(0),
         Page(index),
         children![
@@ -77,11 +77,8 @@ fn page(index: usize, material: Handle<UiOpacityMaterial>) -> impl Bundle {
     )
 }
 
-fn setup(mut commands: Commands, mut materials: ResMut<Assets<UiOpacityMaterial>>) {
+fn setup(mut commands: Commands) {
     commands.spawn(Camera2d);
-
-    // Each page has its own material, so that each can have a different opacity.
-    let mut material = || materials.add(UiOpacityMaterial { opacity: 1. });
 
     commands.spawn((
         Node {
@@ -101,31 +98,21 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<UiOpacityMaterial>
                 ..default()
             },
             BorderColor::all(Color::BLACK),
-            children![
-                page(0, material()),
-                page(1, material()),
-                page(2, material())
-            ],
+            children![page(0), page(1), page(2)],
         )],
     ));
 }
 
 fn crossfade_pages(
     time: Res<Time>,
-    mut materials: ResMut<Assets<UiOpacityMaterial>>,
-    mut pages: Query<(
-        &Page,
-        &UiCompositeMaterialNode<UiOpacityMaterial>,
-        &mut ZIndex,
-        &mut Visibility,
-    )>,
+    mut pages: Query<(&Page, &mut UiCompositeNode, &mut ZIndex, &mut Visibility)>,
 ) {
     let t = time.elapsed_secs() / 2.;
     let current = t as usize % PAGES.len();
     let next = (current + 1) % PAGES.len();
     let fade = ((t.fract() - 0.5) * 2.).clamp(0., 1.);
 
-    for (page, material, mut z_index, mut visibility) in &mut pages {
+    for (page, mut group, mut z_index, mut visibility) in &mut pages {
         // The next page fades in on top of the current page. The current page stays opaque, so
         // the background behind the pages never shows through during the transition.
         let (opacity, z) = if page.0 == current {
@@ -135,9 +122,7 @@ fn crossfade_pages(
         } else {
             (0., 0)
         };
-        if let Some(mut material) = materials.get_mut(&material.0) {
-            material.opacity = opacity;
-        }
+        group.set_opacity(opacity);
         z_index.set_if_neq(ZIndex(z));
         visibility.set_if_neq(if opacity > 0. {
             Visibility::Inherited

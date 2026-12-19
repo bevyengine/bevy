@@ -1,4 +1,4 @@
-//! Slides and fades notifications in and out, each as a single image, using [`UiOpacityMaterial`].
+//! Slides and fades notifications in and out, each as a single image, using [`UiCompositeNode`].
 
 use bevy::prelude::*;
 
@@ -15,13 +15,7 @@ struct Toast {
     delay: f32,
 }
 
-fn toast(
-    title: &str,
-    message: &str,
-    color: Color,
-    delay: f32,
-    material: Handle<UiOpacityMaterial>,
-) -> impl Bundle {
+fn toast(title: &str, message: &str, color: Color, delay: f32) -> impl Bundle {
     (
         Node {
             width: px(380),
@@ -41,7 +35,7 @@ fn toast(
             spread_radius: px(0),
             blur_radius: px(16),
         }]),
-        UiCompositeMaterialNode(material),
+        UiCompositeNode::opacity(0.),
         UiTransform::default(),
         Toast { delay },
         children![
@@ -73,11 +67,8 @@ fn toast(
     )
 }
 
-fn setup(mut commands: Commands, mut materials: ResMut<Assets<UiOpacityMaterial>>) {
+fn setup(mut commands: Commands) {
     commands.spawn(Camera2d);
-
-    // Each notification has its own material, so that each can have a different opacity.
-    let mut material = || materials.add(UiOpacityMaterial { opacity: 0. });
 
     // A busy background, so it is easy to see what shows through the notifications.
     commands.spawn((
@@ -112,22 +103,19 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<UiOpacityMaterial>
                 "Download complete",
                 "bevy.zip was saved",
                 Color::srgb(0.2, 0.7, 0.3),
-                0.,
-                material(),
+                0.
             ),
             toast(
                 "Low battery",
                 "15% remaining",
                 Color::srgb(0.9, 0.6, 0.1),
-                0.4,
-                material(),
+                0.4
             ),
             toast(
                 "Connection lost",
                 "Trying to reconnect",
                 Color::srgb(0.8, 0.2, 0.2),
-                0.8,
-                material(),
+                0.8
             ),
         ],
     ));
@@ -135,14 +123,9 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<UiOpacityMaterial>
 
 fn animate_toasts(
     time: Res<Time>,
-    mut materials: ResMut<Assets<UiOpacityMaterial>>,
-    mut toasts: Query<(
-        &Toast,
-        &UiCompositeMaterialNode<UiOpacityMaterial>,
-        &mut UiTransform,
-    )>,
+    mut toasts: Query<(&Toast, &mut UiCompositeNode, &mut UiTransform)>,
 ) {
-    for (toast, material, mut transform) in &mut toasts {
+    for (toast, mut group, mut transform) in &mut toasts {
         // Each notification takes half a second to appear, stays for two seconds and takes half
         // a second to disappear.
         let t = (time.elapsed_secs() - toast.delay).rem_euclid(4.);
@@ -151,9 +134,7 @@ fn animate_toasts(
 
         // The opacity applies to the notification as a whole, the icon and text don't fade
         // separately from the background behind them.
-        if let Some(mut material) = materials.get_mut(&material.0) {
-            material.opacity = eased;
-        }
+        group.set_opacity(eased);
         transform.translation = Val2::px(120. * (1. - eased), 0.);
         transform.scale = Vec2::splat(0.9 + 0.1 * eased);
     }

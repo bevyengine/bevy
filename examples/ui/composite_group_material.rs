@@ -82,7 +82,7 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<CustomCompositeMat
             panel("No material"),
             (
                 panel("Composite material"),
-                UiCompositeMaterialNode(materials.add(CustomCompositeMaterial {
+                UiCompositeNode::from_handle(materials.add(CustomCompositeMaterial {
                     settings: Vec4::new(1., 0., 0., 0.),
                 })),
             ),
@@ -93,10 +93,13 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<CustomCompositeMat
 fn animate(
     time: Res<Time>,
     mut materials: ResMut<Assets<CustomCompositeMaterial>>,
-    material_nodes: Query<&UiCompositeMaterialNode<CustomCompositeMaterial>>,
+    material_nodes: Query<&UiCompositeNode<CustomCompositeMaterial>>,
 ) {
     for material_node in &material_nodes {
-        if let Some(mut material) = materials.get_mut(&material_node.0) {
+        if let Some(mut material) = material_node
+            .handle()
+            .and_then(|handle| materials.get_mut(handle))
+        {
             material.settings.y = time.elapsed_secs();
         }
     }
