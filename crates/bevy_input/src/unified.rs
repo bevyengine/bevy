@@ -129,48 +129,18 @@ pub enum Control {
     reflect(Serialize, Deserialize)
 )]
 pub enum ButtonControl {
-    /// The location of a physical key on a US QWERTY-styled keyboard ("J", or "Space").
-    ///
-    /// You should prefer this variant for keyboard input when you want to respond to the **physical keyboard key** being pressed, not the character that the key represents.
-    PhysicalKey(KeyCode),
-    /// A `char` type (Unicode scalar value), used in place of winit's `Key` type.
-    /// This represents the actual value that is produced when pressing a key on a keyboard (regardless of the keyboard's layout) as determined by the host computer's system language.
-    ///
-    /// You should prefer this variant for keyboard input when you want to respond to the **character** being pressed, not the physical key.
-    /// Keep in mind that capitalizations ("A" vs. "a") have different Unicode values, meaning they won't provide the same `CharacterKey` values.
-    CharacterKey(char),
+    /// A key on a keyboard being pressed, like "J", "Space", or "F5".
+    Keyboard {
+        /// The location of the physical key on a 101-key, QWERTY-styled keyboard.
+        code: KeyCode,
+        /// The actual value that is produced when pressing a key (regardless of the keyboard's layout), as determined by the host computer's system language.
+        value: Key,
+    },
     /// A button on a mouse, like "Mouse1" or "Mouse4".
     Mouse(MouseButton),
     /// A button on a gamepad ("North", "Start", "`DPadLeft`").
     Gamepad(GamepadButton),
-    /// A button used alongside another button to create a "shortcut" ("Ctrl", "Shift").
-    Modifier(ModifierKey),
     // Custom(InputId),
-}
-
-/// A specific key used alongside another keyboard key to create a "shortcut".
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
-#[cfg_attr(
-    feature = "bevy_reflect",
-    derive(Reflect),
-    reflect(Debug, PartialEq, Clone)
-)]
-#[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(
-    all(feature = "serialize", feature = "bevy_reflect"),
-    reflect(Serialize, Deserialize)
-)]
-pub enum ModifierKey {
-    /// The `Ctrl` key.
-    Ctrl,
-    /// The `Alt` key, equivalent to `Option` on macOS.
-    Alt,
-    /// The `Shift` key.
-    Shift,
-    /// The `Fn` key.
-    Fn,
-    /// An OS-specific modifier key (The `Windows` key on Windows, `Command` on macOS, and `Super` on Linux)
-    Os,
 }
 
 /// An input type that actuates between a value of `0.0` and `1.0`.
