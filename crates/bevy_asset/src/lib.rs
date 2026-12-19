@@ -3449,24 +3449,14 @@ mod tests {
         let asset_server = app.world().resource::<AssetServer>().clone();
 
         for path in ["", "no_path://#WithALabel"] {
-            // TODO: We have way too many "load" variants. We **need** to simplify this.
             assert_eq!(asset_server.load(path), Handle::<TestAsset>::default());
             assert_eq!(
-                asset_server.load_builder().with_guard(()).load(path),
+                asset_server.load_builder().override_unapproved().load(path),
                 Handle::<TestAsset>::default()
             );
             assert_eq!(
                 asset_server
                     .load_builder()
-                    .with_guard(())
-                    .override_unapproved()
-                    .load(path),
-                Handle::<TestAsset>::default()
-            );
-            assert_eq!(
-                asset_server
-                    .load_builder()
-                    .with_guard(())
                     .with_settings(boring_settings)
                     .load(path),
                 Handle::<TestAsset>::default()
