@@ -71,21 +71,27 @@ impl Plugin for UiCompositePlugin {
     }
 }
 
+/// Marker component. Sets the node as the root of a composite group.
 #[derive(Component, Debug, Copy, Clone, Default, Reflect)]
 #[reflect(Component, Default, Debug, Clone)]
 #[require(Node)]
 pub struct UiCompositeGroup;
 
 pub trait UiCompositeMaterial: AsBindGroup + Asset + Clone + Sized {
+    /// Returns this materials fragment shader.
+    ///
+    /// If [`ShaderRef::Default`] is returned, nothing is draw.
     fn fragment_shader() -> ShaderRef;
 }
 
+/// Component containing the shader for a composite group.
 #[derive(Component, Clone, Debug)]
 #[require(UiCompositeGroup)]
 pub struct UiCompositeNode<M: UiCompositeMaterial = UiColorFilterMaterial>(
     UiCompositeNodeMaterial<M>,
 );
 
+/// Wrapper that contains a handle to the composite group's shader or a builtin.
 #[derive(Clone, Debug)]
 enum UiCompositeNodeMaterial<M: UiCompositeMaterial> {
     Handle(Handle<M>),
@@ -140,6 +146,7 @@ impl From<UiColorFilterMaterial> for UiCompositeNode<UiColorFilterMaterial> {
     }
 }
 
+/// Data for the builtin shader.
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 #[uniform(0, UiColorFilterUniform)]
 pub struct UiColorFilterMaterial {
@@ -164,6 +171,7 @@ impl Default for UiColorFilterMaterial {
     }
 }
 
+/// Uniform for the builtin shader.
 #[derive(Clone, Default, ShaderType)]
 pub struct UiColorFilterUniform {
     pub matrix: Mat4,
