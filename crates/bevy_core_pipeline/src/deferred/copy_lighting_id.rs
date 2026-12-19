@@ -160,6 +160,7 @@ fn prepare_deferred_lighting_id_textures(
                 format: DEFERRED_LIGHTING_PASS_ID_DEPTH_FORMAT,
                 usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             };
             let texture = texture_cache.get(&render_device, texture_descriptor);
             commands
