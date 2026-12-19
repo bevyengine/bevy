@@ -126,6 +126,8 @@ impl<M: UiCompositeMaterial> UiCompositeNode<M> {
 }
 
 impl UiCompositeNode<UiColorFilterMaterial> {
+    /// Construct a composite node using the built-in `UiColorFilterMaterial` material with the
+    /// given opacity, where `0.` is fully transparent, and `1.` is fully opaque.
     pub fn opacity(opacity: f32) -> Self {
         Self::from(UiColorFilterMaterial {
             opacity,
@@ -134,10 +136,7 @@ impl UiCompositeNode<UiColorFilterMaterial> {
     }
 
     pub fn tint(tint: Color) -> Self {
-        Self::from(UiColorFilterMaterial {
-            tint,
-            ..default()
-        })
+        Self::from(UiColorFilterMaterial { tint, ..default() })
     }
 
     pub fn brightness(brightness: f32) -> Self {
