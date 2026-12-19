@@ -4229,67 +4229,67 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
-name = "composite_group"
-path = "examples/ui/composite_group.rs"
+name = "group_opacity"
+path = "examples/ui/compositing/group_opacity.rs"
 doc-scrape-examples = true
 
-[package.metadata.example.composite_group]
-name = "Composite Group"
+[package.metadata.example.group_opacity]
+name = "Group Opacity"
 description = "Compares fading a panel node by node with fading it as a composite group"
 category = "UI (User Interface)"
 wasm = true
 
 [[example]]
-name = "composite_group_crossfade"
-path = "examples/ui/composite_group_crossfade.rs"
+name = "page_crossfade"
+path = "examples/ui/compositing/page_crossfade.rs"
 doc-scrape-examples = true
 
-[package.metadata.example.composite_group_crossfade]
-name = "Composite Group Crossfade"
+[package.metadata.example.page_crossfade]
+name = "Page Crossfade"
 description = "Crossfades between overlapping pages using composite groups"
 category = "UI (User Interface)"
 wasm = true
 
 [[example]]
-name = "composite_group_filters"
-path = "examples/ui/composite_group_filters.rs"
+name = "ui_color_filters"
+path = "examples/ui/compositing/ui_color_filters.rs"
 doc-scrape-examples = true
 
-[package.metadata.example.composite_group_filters]
-name = "Composite Group Filters"
+[package.metadata.example.ui_color_filters]
+name = "UI Color Filters"
 description = "Shows the color filters that can be applied to a group of UI nodes"
 category = "UI (User Interface)"
 wasm = true
 
 [[example]]
-name = "composite_group_material"
-path = "examples/ui/composite_group_material.rs"
+name = "ui_composite_material"
+path = "examples/ui/compositing/ui_composite_material.rs"
 doc-scrape-examples = true
 
-[package.metadata.example.composite_group_material]
-name = "Composite Group Material"
+[package.metadata.example.ui_composite_material]
+name = "UI Composite Material"
 description = "Draws a group of UI nodes using a custom composite material"
 category = "UI (User Interface)"
 wasm = true
 
 [[example]]
-name = "composite_group_modal"
-path = "examples/ui/composite_group_modal.rs"
+name = "modal_backdrop"
+path = "examples/ui/compositing/modal_backdrop.rs"
 doc-scrape-examples = true
 
-[package.metadata.example.composite_group_modal]
-name = "Composite Group Modal"
+[package.metadata.example.modal_backdrop]
+name = "Modal Backdrop"
 description = "Dims a whole interface behind a dialog that fades in, using composite groups"
 category = "UI (User Interface)"
 wasm = true
 
 [[example]]
-name = "composite_group_transition"
-path = "examples/ui/composite_group_transition.rs"
+name = "toast_notifications"
+path = "examples/ui/compositing/toast_notifications.rs"
 doc-scrape-examples = true
 
-[package.metadata.example.composite_group_transition]
-name = "Composite Group Transition"
+[package.metadata.example.toast_notifications]
+name = "Toast Notifications"
 description = "Slides and fades notifications in and out as single images using composite groups"
 category = "UI (User Interface)"
 wasm = true

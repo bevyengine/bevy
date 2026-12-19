@@ -608,12 +608,6 @@ Example | Description
 [Borders](../examples/ui/styling/borders.rs) | Demonstrates how to create a node with a border
 [Box Shadow](../examples/ui/styling/box_shadow.rs) | Demonstrates how to create a node with a shadow
 [Button](../examples/ui/widgets/button.rs) | Illustrates creating and updating a button
-[Composite Group](../examples/ui/composite_group.rs) | Compares fading a panel node by node with fading it as a composite group
-[Composite Group Crossfade](../examples/ui/composite_group_crossfade.rs) | Crossfades between overlapping pages using composite groups
-[Composite Group Filters](../examples/ui/composite_group_filters.rs) | Shows the color filters that can be applied to a group of UI nodes
-[Composite Group Material](../examples/ui/composite_group_material.rs) | Draws a group of UI nodes using a custom composite material
-[Composite Group Modal](../examples/ui/composite_group_modal.rs) | Dims a whole interface behind a dialog that fades in, using composite groups
-[Composite Group Transition](../examples/ui/composite_group_transition.rs) | Slides and fades notifications in and out as single images using composite groups
 [CSS Grid](../examples/ui/layout/grid.rs) | An example for CSS Grid layout
 [Directional Navigation](../examples/ui/navigation/directional_navigation.rs) | Demonstration of automatic directional navigation based on UI element positions
 [Directional Navigation Overrides](../examples/ui/navigation/directional_navigation_overrides.rs) | Demonstration of automatic directional navigation between UI elements with manual overrides
@@ -636,6 +630,7 @@ Example | Description
 [Generic Font Families](../examples/ui/text/generic_font_families.rs) | Demonstrates how to use generic font families
 [Ghost Nodes](../examples/ui/layout/ghost_nodes.rs) | Demonstrates the use of Ghost Nodes to skip entities in the UI layout hierarchy
 [Gradients](../examples/ui/styling/gradients.rs) | An example demonstrating gradients
+[Group Opacity](../examples/ui/compositing/group_opacity.rs) | Compares fading a panel node by node with fading it as a composite group
 [Headless Split Pane](../examples/ui/widgets/headless_split_pane.rs) | Demonstrates nested headless split panes with draggable handles
 [Headless Tabs](../examples/ui/widgets/headless_tabs.rs) | Demonstrates controlled and self-updating headless tab lists
 [Headless Tree](../examples/ui/widgets/headless_tree.rs) | Demonstrates the headless tree view with lazy population and keyboard navigation
@@ -644,12 +639,14 @@ Example | Description
 [Image Node Resizing](../examples/ui/images/image_node_resizing.rs) | Demonstrates how to resize an image node
 [Inline Images](../examples/ui/text/inline_image.rs) | Demonstrates how to display images inline with text
 [Letter Spacing](../examples/ui/text/letter_spacing.rs) | Demonstrates the letter spacing feature
+[Modal Backdrop](../examples/ui/compositing/modal_backdrop.rs) | Dims a whole interface behind a dialog that fades in, using composite groups
 [Multiline Text Input](../examples/ui/text/multiline_text_input.rs) | Demonstrates a single multiline EditableText widget
 [Multiple Text Inputs](../examples/ui/text/multiple_text_inputs.rs) | Demonstrates multiple text inputs
 [Overflow](../examples/ui/scroll_and_overflow/overflow.rs) | Simple example demonstrating overflow behavior
 [Overflow Clip Margin](../examples/ui/scroll_and_overflow/overflow_clip_margin.rs) | Simple example demonstrating the OverflowClipMargin style property
 [Overflow Transform](../examples/ui/scroll_and_overflow/overflow_transform.rs) | Demonstrates nested transformed UI clipping
 [Overflow and Clipping Debug](../examples/ui/scroll_and_overflow/overflow_debug.rs) | An example to debug overflow and clipping behavior
+[Page Crossfade](../examples/ui/compositing/page_crossfade.rs) | Crossfades between overlapping pages using composite groups
 [Render UI to Texture](../examples/ui/render_ui_to_texture.rs) | An example of rendering UI as a part of a 3D world
 [Scroll](../examples/ui/scroll_and_overflow/scroll.rs) | Demonstrates scrolling UI containers
 [Scrollbars](../examples/ui/scroll_and_overflow/scrollbars.rs) | Demonstrates use of core scrollbar in Bevy UI
@@ -665,7 +662,10 @@ Example | Description
 [Text Debug](../examples/ui/text/text_debug.rs) | An example for debugging text layout
 [Text Input](../examples/ui/text/text_input.rs) | Demonstrates a simple, unstyled text input widget
 [Text Wrap Debug](../examples/ui/text/text_wrap_debug.rs) | Demonstrates text wrapping
+[Toast Notifications](../examples/ui/compositing/toast_notifications.rs) | Slides and fades notifications in and out as single images using composite groups
 [Transparency UI](../examples/ui/styling/transparency_ui.rs) | Demonstrates transparency for UI
+[UI Color Filters](../examples/ui/compositing/ui_color_filters.rs) | Shows the color filters that can be applied to a group of UI nodes
+[UI Composite Material](../examples/ui/compositing/ui_composite_material.rs) | Draws a group of UI nodes using a custom composite material
 [UI Drag and Drop](../examples/ui/ui_drag_and_drop.rs) | Demonstrates dragging and dropping UI nodes
 [UI Material](../examples/ui/ui_material.rs) | Demonstrates creating and using custom Ui materials
 [UI Scaling](../examples/ui/ui_scaling.rs) | Illustrates how to scale the UI
