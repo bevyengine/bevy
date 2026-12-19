@@ -229,6 +229,8 @@ pub fn update_directional_light_frusta(
     >,
 ) {
     for (cascades, directional_light, visibility, mut frusta) in &mut views {
+        frusta.frusta.clear();
+
         // The frustum is used for culling meshes to the light for shadow mapping
         // so if shadow mapping is disabled for this light, then the frustum is
         // not needed.
