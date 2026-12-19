@@ -386,7 +386,7 @@ impl<'w> EntityWorldMut<'w> {
         // Walk the collection rather than `entities` so that only related entities are despawned,
         // each exactly once, in collection order.
         let to_despawn: Vec<Entity> = sources.iter().filter(|e| requested.contains(e)).collect();
-        // Only move if we're despawnign more than one entity and less than all entities.
+        // Only move if we're despawning more than one entity and less than all entities.
         if to_despawn.len() > 1
             && to_despawn.len() < sources.len()
             && let Some(mut sources) = self.get_mut::<S>()
