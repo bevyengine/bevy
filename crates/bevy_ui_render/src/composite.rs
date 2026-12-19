@@ -138,8 +138,11 @@ impl UiCompositeNode<UiColorFilterMaterial> {
     /// Construct a composite node using the built-in `UiColorFilterMaterial` material with the
     /// given tint. The group's color is multiplied by the tint, [`Color::WHITE`] leaves it
     /// unchanged.
-    pub fn tint(tint: Color) -> Self {
-        Self::from(UiColorFilterMaterial { tint, ..default() })
+    pub fn tint(tint: impl Into<Color>) -> Self {
+        Self::from(UiColorFilterMaterial {
+            tint: tint.into(),
+            ..default()
+        })
     }
 
     /// Construct a composite node using the built-in `UiColorFilterMaterial` material with the
@@ -177,6 +180,48 @@ impl UiCompositeNode<UiColorFilterMaterial> {
             ..default()
         })
     }
+
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.get_mut()
+            .expect("`with_opacity` called on a `UiCompositeNode` holding a handle")
+            .opacity = opacity;
+        self
+    }
+
+    pub fn with_tint(mut self, tint: impl Into<Color>) -> Self {
+        self.get_mut()
+            .expect("`with_tint` called on a `UiCompositeNode` holding a handle")
+            .tint = tint.into();
+        self
+    }
+
+    pub fn with_brightness(mut self, brightness: f32) -> Self {
+        self.get_mut()
+            .expect("`with_brightness` called on a `UiCompositeNode` holding a handle")
+            .brightness = brightness;
+        self
+    }
+
+    pub fn with_contrast(mut self, contrast: f32) -> Self {
+        self.get_mut()
+            .expect("`with_contrast` called on a `UiCompositeNode` holding a handle")
+            .contrast = contrast;
+        self
+    }
+
+    pub fn with_saturation(mut self, saturation: f32) -> Self {
+        self.get_mut()
+            .expect("`with_saturation` called on a `UiCompositeNode` holding a handle")
+            .saturation = saturation;
+        self
+    }
+
+    pub fn with_hue_rotation(mut self, hue_rotation: f32) -> Self {
+        self.get_mut()
+            .expect("`with_hue_rotation` called on a `UiCompositeNode` holding a handle")
+            .hue_rotation = hue_rotation;
+        self
+    }
 }
 
 impl From<UiColorFilterMaterial> for UiCompositeNode<UiColorFilterMaterial> {
@@ -207,38 +252,6 @@ impl Default for UiColorFilterMaterial {
             saturation: 1.,
             hue_rotation: 0.,
         }
-    }
-}
-
-impl UiColorFilterMaterial {
-    pub const fn with_opacity(mut self, opacity: f32) -> Self {
-        self.opacity = opacity;
-        self
-    }
-
-    pub const fn with_tint(mut self, tint: Color) -> Self {
-        self.tint = tint;
-        self
-    }
-
-    pub const fn with_brightness(mut self, brightness: f32) -> Self {
-        self.brightness = brightness;
-        self
-    }
-
-    pub const fn with_contrast(mut self, contrast: f32) -> Self {
-        self.contrast = contrast;
-        self
-    }
-
-    pub const fn with_saturation(mut self, saturation: f32) -> Self {
-        self.saturation = saturation;
-        self
-    }
-
-    pub const fn with_hue_rotation(mut self, hue_rotation: f32) -> Self {
-        self.hue_rotation = hue_rotation;
-        self
     }
 }
 
