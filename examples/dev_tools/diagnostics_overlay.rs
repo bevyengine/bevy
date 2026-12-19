@@ -12,6 +12,7 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         // Make sure we have some diagnostics to display
         .add_plugins((
             FrameTimeDiagnosticsPlugin::default(),

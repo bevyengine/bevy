@@ -10,6 +10,7 @@ fn main() {
     App::new()
         .insert_resource(DirectionalLightShadowMap { size: 4096 })
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, animate_light_direction)
         .run();

@@ -23,6 +23,7 @@ fn main() {
             DefaultPanOrbitCameraPlugins, // Step 1: Add camera controller plugin
             CustomInputPlugin, // Step 1.5: Connect the camera controller to your inputs.
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .run();
 }

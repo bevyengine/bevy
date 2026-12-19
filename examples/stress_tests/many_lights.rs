@@ -32,6 +32,7 @@ fn main() {
             LogDiagnosticsPlugin::default(),
             LogVisibleLights,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(WinitSettings::continuous())
         .add_systems(Startup, setup)
         .add_systems(Update, (move_camera, print_light_count))

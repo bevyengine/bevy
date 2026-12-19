@@ -89,6 +89,7 @@ fn main() {
             }),
             ..default()
         }))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, create_material_variants)
         .add_systems(Update, animate_light)

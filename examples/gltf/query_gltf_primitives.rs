@@ -8,6 +8,7 @@ use bevy::{gltf::GltfMaterialName, mesh::VertexAttributeValues, prelude::*};
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, find_top_material_and_mesh)
         .run();

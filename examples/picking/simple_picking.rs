@@ -5,6 +5,7 @@ use bevy::prelude::*;
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, MeshPickingPlugin))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup_scene)
         .run();
 }

@@ -75,6 +75,7 @@ fn main() {
             #[cfg(feature = "free_camera")]
             FreeCameraPlugin,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .run();
 }

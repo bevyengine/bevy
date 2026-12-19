@@ -158,6 +158,7 @@ fn main() {
         FrameTimeDiagnosticsPlugin::default(),
         LogDiagnosticsPlugin::default(),
     ))
+    .init_resource::<GlobalAmbientLight>()
     .insert_resource(WinitSettings::continuous())
     .add_systems(Startup, setup)
     .add_systems(Update, print_mesh_count);

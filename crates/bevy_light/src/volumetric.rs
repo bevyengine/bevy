@@ -62,7 +62,6 @@ impl Default for VolumetricFog {
     fn default() -> Self {
         Self {
             step_count: 64,
-            // Matches `AmbientLight` defaults.
             ambient_color: Color::WHITE,
             ambient_intensity: 0.1,
             jitter: 0.0,

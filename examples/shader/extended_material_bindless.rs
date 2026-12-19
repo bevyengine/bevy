@@ -96,6 +96,7 @@ impl<'a> From<&'a ExampleBindlessExtension> for ExampleBindlessExtensionUniform 
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_plugins(MaterialPlugin::<
             ExtendedMaterial<StandardMaterial, ExampleBindlessExtension>,
         >::default())

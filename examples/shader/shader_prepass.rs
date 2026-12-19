@@ -29,6 +29,7 @@ fn main() {
             MaterialPlugin::<CustomMaterial>::default(),
             MaterialPlugin::<PrepassOutputMaterial>::default(),
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, (rotate, toggle_prepass_view))
         .run();

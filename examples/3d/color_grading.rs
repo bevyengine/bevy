@@ -81,6 +81,7 @@ impl Default for ColorGradingSetting {
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, FeathersPlugins))
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(UiTheme(get_example_theme()))
         .add_systems(Startup, setup)
         .add_observer(handle_value_change_number_input)

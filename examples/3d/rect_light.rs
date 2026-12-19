@@ -15,6 +15,7 @@ fn main() {
             }),
             FreeCameraPlugin,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, (toggle_gizmos, adjust_roughness))
         .run();

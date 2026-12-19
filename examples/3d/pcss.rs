@@ -121,6 +121,7 @@ fn main() {
             FreeCameraPlugin,
             FeathersPlugins,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_observer(handle_light_type_change)
         .add_observer(handle_shadow_filter_change)

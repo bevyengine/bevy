@@ -8,6 +8,7 @@ use bevy::{camera::visibility::RenderLayers, prelude::*, render::render_resource
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, (cube_rotator_system, rotator_system))
         .run();

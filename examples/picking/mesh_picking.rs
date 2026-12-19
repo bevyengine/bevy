@@ -27,6 +27,7 @@ fn main() {
     App::new()
         // MeshPickingPlugin is not a default plugin
         .add_plugins((DefaultPlugins, MeshPickingPlugin))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup_scene)
         .add_systems(Update, (draw_mesh_intersections, rotate))
         .run();
