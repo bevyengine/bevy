@@ -500,6 +500,7 @@ fn prepare_ui_composite_groups(
                 format: view.target_format,
                 usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
