@@ -4251,6 +4251,17 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "composite_group_filters"
+path = "examples/ui/composite_group_filters.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.composite_group_filters]
+name = "Composite Group Filters"
+description = "Shows the color filters that can be applied to a group of UI nodes"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
 name = "composite_group_material"
 path = "examples/ui/composite_group_material.rs"
 doc-scrape-examples = true

@@ -610,6 +610,7 @@ Example | Description
 [Button](../examples/ui/widgets/button.rs) | Illustrates creating and updating a button
 [Composite Group](../examples/ui/composite_group.rs) | Compares fading a panel node by node with fading it as a composite group
 [Composite Group Crossfade](../examples/ui/composite_group_crossfade.rs) | Crossfades between overlapping pages using composite groups
+[Composite Group Filters](../examples/ui/composite_group_filters.rs) | Shows the color filters that can be applied to a group of UI nodes
 [Composite Group Material](../examples/ui/composite_group_material.rs) | Draws a group of UI nodes using a custom composite material
 [Composite Group Modal](../examples/ui/composite_group_modal.rs) | Dims a whole interface behind a dialog that fades in, using composite groups
 [Composite Group Transition](../examples/ui/composite_group_transition.rs) | Slides and fades notifications in and out as single images using composite groups
