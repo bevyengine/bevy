@@ -66,7 +66,7 @@ pub mod prelude {
 use crate::{
     animation_curves::AnimationCurve,
     graph::{BlendGraph, BlendGraphAssetLoader, BlendNodeIndex},
-    transition::{advance_transitions, expire_completed_transitions},
+    transition::{expire_completed_transitions, handle_node_transition},
 };
 use alloc::sync::Arc;
 
@@ -1363,7 +1363,7 @@ impl Plugin for AnimationPlugin {
             .add_systems(
                 PreUpdate,
                 (
-                    advance_transitions.in_set(AnimationAdvanceSystems),
+                    handle_node_transition.in_set(AnimationAdvanceSystems),
                     advance_animations.in_set(AnimationAdvanceSystems),
                 )
                     .chain(),
