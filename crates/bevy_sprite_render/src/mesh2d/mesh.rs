@@ -5,10 +5,7 @@ use bevy_asset::{embedded_asset, load_embedded_asset, AssetId, AssetServer, Hand
 use bevy_camera::{visibility::ViewVisibility, Camera2d, CompositingSpace};
 use bevy_platform::collections::HashMap;
 use bevy_render::{
-    camera::{
-        extract_dirty_sort_keys, DirtySortKeys, DirtySpecializations,
-        DirtyWireframeSpecializations, ExtractedCamera,
-    },
+    camera::{DirtySortKeys, DirtySpecializations, DirtyWireframeSpecializations, ExtractedCamera},
     erased_render_asset::ErasedRenderAssets,
     material_bind_groups::{
         MaterialBindGroupIndex, MaterialBindGroupSlot, MaterialBindingId, RenderMaterialBindings,
@@ -111,10 +108,7 @@ impl Plugin for Mesh2dRenderPlugin {
                     ),
                 )
                 .allow_ambiguous_resource::<BatchedInstanceBuffer<Mesh2dUniform>>()
-                .add_systems(
-                    ExtractSchedule,
-                    (extract_2d_meshes, extract_dirty_sort_keys::<Mesh2d>),
-                )
+                .add_systems(ExtractSchedule, extract_2d_meshes)
                 .init_resource::<PendingMeshMaterial2dQueues>()
                 .add_systems(
                     Render,
@@ -340,6 +334,7 @@ pub fn extract_2d_meshes(
     ),
     mut reextract_entities: Local<MainEntityHashSet>,
     mut reextract_entities_temp: Local<MainEntityHashSet>,
+    mut dirty_sort_keys: ResMut<DirtySortKeys>,
 ) {
     mem::swap(&mut *reextract_entities, &mut *reextract_entities_temp);
 
@@ -369,6 +364,7 @@ pub fn extract_2d_meshes(
             &render_material_instances,
             &render_material_bindings,
             &mut reextract_entities,
+            &mut dirty_sort_keys,
         );
     }
 
@@ -387,6 +383,7 @@ pub fn extract_2d_meshes(
             &render_material_instances,
             &render_material_bindings,
             &mut reextract_entities,
+            &mut dirty_sort_keys,
         );
     }
 
@@ -421,6 +418,7 @@ fn extract_2d_mesh(
     render_material_instances: &RenderMaterial2dInstances,
     render_material_bindings: &RenderMaterialBindings,
     reextract_entities: &mut MainEntityHashSet,
+    dirty_sort_keys: &mut DirtySortKeys,
 ) {
     // If the mesh is invisible, we don't extract it. Remove it from the render
     // world too, if it's there.
@@ -446,7 +444,8 @@ fn extract_2d_mesh(
         .unwrap_or_default();
 
     // Go ahead and extract the mesh instance.
-    render_mesh_instances.insert(
+    let z = transform.translation().z;
+    let old = render_mesh_instances.insert(
         main_entity,
         RenderMesh2dInstance {
             transforms: Mesh2dTransforms {
@@ -459,6 +458,10 @@ fn extract_2d_mesh(
             tag: tag.map_or(0, |i| **i),
         },
     );
+    // A 2D sort key depends only on z, so moves in x/y don't need a refresh.
+    if old.is_some_and(|old| old.transforms.world_from_local.translation.z != z) {
+        dirty_sort_keys.insert(main_entity);
+    }
 }
 
 #[derive(Resource, Clone)]
