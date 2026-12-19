@@ -60,7 +60,8 @@ impl Tick {
         // so they never get older than `u32::MAX` (the difference would overflow).
         //
         // The clamp here ensures determinism (since scans could differ between app runs).
-        let ticks_since_insert = this_run.relative_to(self).tick.min(MAX_CHANGE_AGE);
+        // Clamping `ticks_since_insert` is not needed, since any value `>= MAX_CHANGE_AGE` results in `false`.
+        let ticks_since_insert = this_run.relative_to(self).tick;
         let ticks_since_system = this_run.relative_to(last_run).tick.min(MAX_CHANGE_AGE);
 
         ticks_since_system > ticks_since_insert

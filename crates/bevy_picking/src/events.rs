@@ -1021,7 +1021,7 @@ pub fn pointer_events(
                 // Note that `Enter` events send without propagation; we manually calculated
                 // which ancestors should receive one.
                 for enter_event in entities_to_send_enter.iter().map(|entity| PointerEnter {
-                    pointer: pointer.clone(),
+                    pointer: pointer.without_propagate(),
                     entity: *entity,
                     hit: hit.clone(),
                     is_in_bounds: is_directly_hovered(&hover_map.0, &pointer_id, entity),

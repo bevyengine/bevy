@@ -531,6 +531,8 @@ pub enum RelationshipAccessorInitializer {
     /// Describes a [`Relationship`] component.
     Relationship {
         /// Offset of the field containing [`Entity`] from the base of the component.
+        /// The field lies within the component's layout, is aligned for [`Entity`] and holds a valid
+        /// [`Entity`] in every value of the component.
         ///
         /// Dynamic equivalent of [`Relationship::get`].
         entity_field_offset: usize,
@@ -612,6 +614,46 @@ impl MaybeRelationshipAccessor {
         }
     }
 
+    /// Returns the offset of the [`Entity`] field of a [`Relationship`] component, whether or not
+    /// the accessor is initialized.
+    pub(crate) fn entity_field_offset(&self) -> Option<usize> {
+        match self {
+            MaybeRelationshipAccessor::Accessor(RelationshipAccessor::Relationship {
+                entity_field_offset,
+                ..
+            }) => Some(*entity_field_offset),
+            MaybeRelationshipAccessor::Initializer(initializer) => match **initializer {
+                RelationshipAccessorInitializer::Relationship {
+                    entity_field_offset,
+                    ..
+                } => Some(entity_field_offset),
+                RelationshipAccessorInitializer::RelationshipTarget { .. } => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Returns the source iterator function of a [`RelationshipTarget`] component, whether or not
+    /// the accessor is initialized.
+    ///
+    /// The returned function has the safety contract of the `iter` field of
+    /// [`RelationshipAccessor::RelationshipTarget`].
+    pub(crate) fn sources_iter(
+        &self,
+    ) -> Option<for<'a> unsafe fn(Ptr<'a>) -> Box<dyn Iterator<Item = Entity> + 'a>> {
+        match self {
+            MaybeRelationshipAccessor::Accessor(RelationshipAccessor::RelationshipTarget {
+                iter,
+                ..
+            }) => Some(*iter),
+            MaybeRelationshipAccessor::Initializer(initializer) => match **initializer {
+                RelationshipAccessorInitializer::RelationshipTarget { iter, .. } => Some(iter),
+                RelationshipAccessorInitializer::Relationship { .. } => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Initializes the relationship accessor if it isn't initialized already and the counterpart is registered.
     pub fn initialize(&mut self, id: ComponentId, components: &mut Components) {
         _ = (|| {
@@ -680,6 +722,8 @@ pub enum RelationshipAccessor {
     /// This component is a [`Relationship`].
     Relationship {
         /// Offset of the field containing [`Entity`] from the base of the component.
+        /// The field lies within the component's layout, is aligned for [`Entity`] and holds a valid
+        /// [`Entity`] in every value of the component.
         ///
         /// Dynamic equivalent of [`Relationship::get`].
         entity_field_offset: usize,
@@ -751,7 +795,9 @@ pub struct ComponentRelationshipAccessor<C: ?Sized> {
 impl<C> ComponentRelationshipAccessor<C> {
     /// Create a new [`ComponentRelationshipAccessor`] for a [`Relationship`] component.
     /// # Safety
-    /// `entity_field_offset` should be the offset from the base of this component and point to a field that stores value of type [`Entity`].
+    /// `entity_field_offset` must be the offset from the base of this component of a field of type
+    /// [`Entity`]. The field must lie within the component's layout, be aligned for [`Entity`] and
+    /// hold a valid [`Entity`] in every value of the component.
     /// This value can be obtained using the [`core::mem::offset_of`] macro.
     pub unsafe fn relationship(entity_field_offset: usize) -> Self
     where
@@ -797,10 +843,19 @@ mod tests {
     use core::marker::PhantomData;
     use core::sync::atomic::AtomicBool;
 
+    use crate::component::ComponentId;
     use crate::lifecycle::HookContext;
+    use crate::lifecycle::Insert;
+    use crate::observer::On;
     use crate::prelude::{ChildOf, Children};
-    use crate::relationship::{Relationship, RelationshipAccessor};
-    use crate::world::{DeferredWorld, World};
+    use crate::query::QueryBuilder;
+    use crate::relationship::{
+        Relationship, RelationshipAccessor, RelationshipHookMode, RelationshipTarget,
+    };
+    use crate::world::{
+        DeferredWorld, EntityMutExcept, EntityRefExcept, FilteredEntityMut, FilteredEntityRef,
+        World,
+    };
     use crate::{component::Component, entity::Entity};
     use alloc::vec::Vec;
 
@@ -1050,10 +1105,14 @@ mod tests {
         let parent = world.spawn_empty().id();
         let child = world.spawn_empty().id();
         world.insert_batch([(child, ChildOf(parent))]);
-        world.flush();
 
         assert!(world.get::<ChildOf>(child).is_some());
         assert!(world.get::<Children>(parent).is_some());
+
+        let other = world.spawn_empty().id();
+        world.try_insert_batch([(other, ChildOf(parent))]).unwrap();
+
+        assert_eq!(world.get::<Children>(parent).unwrap().len(), 2);
     }
 
     #[test]
@@ -1202,6 +1261,319 @@ mod tests {
             .unwrap();
         assert!(rel_target_accessor.linked_spawn());
         assert!(rel_target_accessor.allow_self_referential());
+    }
+
+    #[test]
+    fn related_entities_by_id() {
+        #[derive(Component)]
+        struct Marker;
+
+        let mut world = World::new();
+        let child_of_id = world.register_component::<ChildOf>();
+        let children_id = world.register_component::<Children>();
+        let marker_id = world.register_component::<Marker>();
+        let unknown_id = ComponentId::new(usize::MAX);
+
+        let parent = world.spawn(Marker).id();
+        let a = world.spawn(ChildOf(parent)).id();
+        let b = world.spawn(ChildOf(parent)).id();
+
+        let parent_ref = world.entity(parent);
+        let sources: Vec<_> = parent_ref
+            .relationship_sources_by_id(children_id)
+            .unwrap()
+            .collect();
+        assert_eq!(sources, alloc::vec![a, b]);
+        assert_eq!(parent_ref.related_by_id(child_of_id), None);
+        assert_eq!(parent_ref.related_by_id(children_id), None);
+        assert_eq!(parent_ref.related_by_id(marker_id), None);
+        assert_eq!(parent_ref.related_by_id(unknown_id), None);
+        assert!(parent_ref.relationship_sources_by_id(marker_id).is_none());
+        assert!(parent_ref.relationship_sources_by_id(unknown_id).is_none());
+
+        let child_ref = world.entity(a);
+        assert_eq!(child_ref.related_by_id(child_of_id), Some(parent));
+        assert!(child_ref.relationship_sources_by_id(child_of_id).is_none());
+        assert!(child_ref.relationship_sources_by_id(children_id).is_none());
+
+        let child_mut = world.entity_mut(b);
+        assert_eq!(child_mut.related_by_id(child_of_id), Some(parent));
+        assert_eq!(
+            child_mut.into_mutable().related_by_id(child_of_id),
+            Some(parent)
+        );
+        let parent_mut = world.entity_mut(parent);
+        assert_eq!(
+            parent_mut
+                .relationship_sources_by_id(children_id)
+                .unwrap()
+                .count(),
+            2
+        );
+        assert_eq!(
+            parent_mut
+                .into_mutable()
+                .relationship_sources_by_id(children_id)
+                .unwrap()
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn related_entities_by_id_custom_relationship() {
+        #[derive(Component)]
+        #[component(storage = "SparseSet")]
+        #[relationship(relationship_target = LikedBy)]
+        #[repr(C)]
+        struct Likes {
+            _weight: u64,
+            #[relationship]
+            e: Entity,
+            _b: (i8, u8),
+        }
+
+        #[derive(Component)]
+        #[relationship_target(relationship = Likes)]
+        struct LikedBy(Vec<Entity>);
+
+        assert_ne!(core::mem::offset_of!(Likes, e), 0);
+
+        let mut world = World::new();
+        let likes_id = world.register_component::<Likes>();
+        let liked_by_id = world.register_component::<LikedBy>();
+
+        let target = world.spawn_empty().id();
+        let source = world
+            .spawn(Likes {
+                _weight: 7,
+                e: target,
+                _b: (-1, 1),
+            })
+            .id();
+
+        assert_eq!(world.entity(source).related_by_id(likes_id), Some(target));
+        let sources: Vec<_> = world
+            .entity(target)
+            .relationship_sources_by_id(liked_by_id)
+            .unwrap()
+            .collect();
+        assert_eq!(sources, alloc::vec![source]);
+    }
+
+    #[test]
+    fn related_entities_by_id_respects_filtered_access() {
+        let mut world = World::new();
+        let child_of_id = world.register_component::<ChildOf>();
+        let children_id = world.register_component::<Children>();
+
+        let root = world.spawn_empty().id();
+        let middle = world.spawn(ChildOf(root)).id();
+        let leaf = world.spawn(ChildOf(middle)).id();
+
+        let mut query = QueryBuilder::<FilteredEntityRef>::new(&mut world)
+            .data::<&ChildOf>()
+            .build();
+        let entity = query.get(&world, middle).unwrap();
+        assert_eq!(entity.related_by_id(child_of_id), Some(root));
+        assert!(entity.relationship_sources_by_id(children_id).is_none());
+
+        let mut query = QueryBuilder::<FilteredEntityMut>::new(&mut world)
+            .data::<&Children>()
+            .build();
+        let entity = query.get_mut(&mut world, middle).unwrap();
+        assert_eq!(entity.related_by_id(child_of_id), None);
+        let sources: Vec<_> = entity
+            .relationship_sources_by_id(children_id)
+            .unwrap()
+            .collect();
+        assert_eq!(sources, alloc::vec![leaf]);
+    }
+
+    #[test]
+    fn related_entities_by_id_respects_excluded_components() {
+        let mut world = World::new();
+        let child_of_id = world.register_component::<ChildOf>();
+        let children_id = world.register_component::<Children>();
+
+        let root = world.spawn_empty().id();
+        let middle = world.spawn(ChildOf(root)).id();
+        let leaf = world.spawn(ChildOf(middle)).id();
+
+        let mut query = world.query::<EntityRefExcept<ChildOf>>();
+        let entity = query.get(&world, middle).unwrap();
+        assert_eq!(entity.related_by_id(child_of_id), None);
+        let sources: Vec<_> = entity
+            .relationship_sources_by_id(children_id)
+            .unwrap()
+            .collect();
+        assert_eq!(sources, alloc::vec![leaf]);
+
+        let mut query = world.query::<EntityMutExcept<Children>>();
+        let entity = query.get_mut(&mut world, middle).unwrap();
+        assert_eq!(entity.related_by_id(child_of_id), Some(root));
+        assert!(entity.relationship_sources_by_id(children_id).is_none());
+    }
+
+    #[test]
+    fn related_entities_by_id_before_counterpart_is_registered() {
+        #[derive(Component)]
+        #[relationship(relationship_target = LikedBy)]
+        struct Likes(Entity);
+
+        #[derive(Component)]
+        #[relationship_target(relationship = Likes)]
+        struct LikedBy(Vec<Entity>);
+
+        let mut world = World::new();
+        let likes_id = world.register_component::<Likes>();
+        let target = world.spawn_empty().id();
+        let mut source = world.spawn_empty();
+        source.insert_with_relationship_hook_mode(Likes(target), RelationshipHookMode::Skip);
+        let source = source.id();
+        let likes_info = world.components().get_info(likes_id).unwrap();
+        assert!(likes_info.relationship_accessor().is_none());
+        assert_eq!(world.entity(source).related_by_id(likes_id), Some(target));
+
+        let mut world = World::new();
+        let liked_by_id = world.register_component::<LikedBy>();
+        let source = world.spawn_empty().id();
+        let mut target = world.spawn_empty();
+        target.insert_with_relationship_hook_mode(
+            LikedBy(alloc::vec![source]),
+            RelationshipHookMode::Skip,
+        );
+        let target = target.id();
+        let liked_by_info = world.components().get_info(liked_by_id).unwrap();
+        assert!(liked_by_info.relationship_accessor().is_none());
+        let sources: Vec<_> = world
+            .entity(target)
+            .relationship_sources_by_id(liked_by_id)
+            .unwrap()
+            .collect();
+        assert_eq!(sources, alloc::vec![source]);
+    }
+
+    #[test]
+    fn related_entities_by_id_in_first_insert_observer() {
+        static OBSERVED: AtomicBool = AtomicBool::new(false);
+
+        #[derive(Component)]
+        #[relationship(relationship_target = LikedBy)]
+        struct Likes(Entity);
+
+        #[derive(Component)]
+        #[relationship_target(relationship = Likes)]
+        struct LikedBy(Vec<Entity>);
+
+        let mut world = World::new();
+        let likes_id = world.register_component::<Likes>();
+        let target = world.spawn_empty().id();
+        world.add_observer(move |event: On<Insert<Likes>>, world: DeferredWorld| {
+            let entity = world.entity(event.entity);
+            assert_eq!(entity.get::<Likes>().map(Relationship::get), Some(target));
+            assert_eq!(entity.related_by_id(likes_id), Some(target));
+            OBSERVED.store(true, core::sync::atomic::Ordering::Relaxed);
+        });
+        world.spawn(Likes(target));
+        assert!(OBSERVED.load(core::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn related_entities_by_id_without_accessor() {
+        #[derive(Component)]
+        struct Follows(Entity);
+
+        #[derive(Component)]
+        struct FollowedBy(Vec<Entity>);
+
+        impl Relationship for Follows {
+            type RelationshipTarget = FollowedBy;
+
+            fn get(&self) -> Entity {
+                self.0
+            }
+
+            fn from(entity: Entity) -> Self {
+                Self(entity)
+            }
+
+            fn set_risky(&mut self, entity: Entity) {
+                self.0 = entity;
+            }
+        }
+
+        impl RelationshipTarget for FollowedBy {
+            const LINKED_SPAWN: bool = false;
+            type Relationship = Follows;
+            type Collection = Vec<Entity>;
+
+            fn collection(&self) -> &Vec<Entity> {
+                &self.0
+            }
+
+            fn collection_mut_risky(&mut self) -> &mut Vec<Entity> {
+                &mut self.0
+            }
+
+            fn from_collection_risky(collection: Vec<Entity>) -> Self {
+                Self(collection)
+            }
+        }
+
+        let mut world = World::new();
+        let follows_id = world.register_component::<Follows>();
+        let followed_by_id = world.register_component::<FollowedBy>();
+        let target = world.spawn_empty().id();
+        let source = world.spawn(Follows(target)).id();
+        world
+            .entity_mut(target)
+            .insert(FollowedBy(alloc::vec![source]));
+
+        assert_eq!(world.entity(source).related_by_id(follows_id), None);
+        assert!(world
+            .entity(target)
+            .relationship_sources_by_id(followed_by_id)
+            .is_none());
+    }
+
+    #[test]
+    #[should_panic]
+    fn related_by_id_on_despawned_entity_world_mut_panics() {
+        let mut world = World::new();
+        let child_of_id = world.register_component::<ChildOf>();
+        let parent = world.spawn_empty().id();
+        let mut child = world.spawn(ChildOf(parent));
+        let id = child.id();
+        child.world_scope(|world| {
+            world.despawn(id);
+        });
+        child.related_by_id(child_of_id);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "aligned for `Entity`")]
+    fn descriptor_with_unaligned_relationship_field_panics() {
+        use crate::component::{ComponentCloneBehavior, ComponentDescriptor, StorageType};
+        use crate::relationship::ComponentRelationshipAccessor;
+        use core::alloc::Layout;
+
+        // SAFETY: The descriptor is never registered, so no value of it is ever accessed.
+        let accessor = unsafe { ComponentRelationshipAccessor::<ChildOf>::relationship(4) };
+        // SAFETY: The descriptor is never registered, so no value of it is ever accessed.
+        let _ = unsafe {
+            ComponentDescriptor::new_with_layout(
+                "Unaligned",
+                StorageType::Table,
+                Layout::from_size_align(16, 8).unwrap(),
+                None,
+                true,
+                false,
+                ComponentCloneBehavior::Default,
+                Some(accessor.initializer),
+            )
+        };
     }
 
     #[test]

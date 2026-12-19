@@ -54,6 +54,7 @@ use crate::{
 // use bevy_remote::http::DEFAULT_PORT;
 
 mod annotations;
+mod copy;
 mod edit;
 mod entity_section;
 mod rows;
@@ -289,6 +290,7 @@ fn untimed_app() -> App {
     ));
     app.init_resource::<InputFocus>();
     app.init_asset::<bevy_image::Image>();
+    app.init_asset::<bevy_image::Svg>();
     app.init_asset::<bevy_text::Font>();
     app.register_type::<Subject>();
     app

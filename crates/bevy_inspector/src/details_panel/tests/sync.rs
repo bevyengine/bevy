@@ -1052,3 +1052,195 @@ fn a_shown_component_stays_collapsed_when_its_rows_drop_below_the_limit() {
     assert!(index.widget(listing_path, "first").is_none());
     assert_eq!(index.group(listing_path), group);
 }
+
+fn keyboard_app() -> (App, Entity) {
+    let mut app = test_app();
+    app.add_plugins((
+        bevy_text::TextPlugin,
+        bevy_input::InputPlugin,
+        bevy_input_focus::InputFocusPlugin,
+        bevy_input_focus::InputDispatchPlugin,
+        bevy_ui_widgets::CheckboxPlugin,
+        bevy_ui_widgets::ListBoxPlugin,
+        bevy_feathers::controls::SelectPlugin,
+    ));
+    let window = app
+        .world_mut()
+        .spawn((bevy_window::Window::default(), bevy_window::PrimaryWindow))
+        .id();
+    (app, window)
+}
+
+fn focus_with_keyboard(app: &mut App, entity: Entity) {
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(entity, bevy_input_focus::FocusCause::Navigated);
+    app.world_mut()
+        .resource_mut::<bevy_input_focus::InputFocusVisible>()
+        .0 = true;
+    app.update();
+}
+
+fn press_key(app: &mut App, window: Entity, key_code: bevy_input::keyboard::KeyCode) {
+    use bevy_input::{
+        keyboard::{Key, KeyCode, KeyboardInput, NativeKey},
+        ButtonState,
+    };
+    let logical_key = match key_code {
+        KeyCode::ArrowDown => Key::ArrowDown,
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Space => Key::Space,
+        _ => Key::Unidentified(NativeKey::Unidentified),
+    };
+    app.world_mut().write_message(KeyboardInput {
+        key_code,
+        logical_key,
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window,
+    });
+    app.update();
+}
+
+fn focused(app: &App) -> Option<Entity> {
+    app.world().resource::<InputFocus>().get()
+}
+
+fn focus_visible(app: &App) -> bool {
+    app.world()
+        .resource::<bevy_input_focus::InputFocusVisible>()
+        .0
+}
+
+fn card_toggle(app: &App, component: &str) -> Entity {
+    let group = app
+        .world()
+        .resource::<DetailsIndex>()
+        .group(component)
+        .unwrap();
+    descendant_with::<bevy_feathers::controls::FeathersDisclosureToggle>(app.world(), group)
+        .unwrap()
+}
+
+#[test]
+fn a_component_header_keeps_keyboard_focus_when_toggled_with_the_keyboard() {
+    use bevy_input::keyboard::KeyCode;
+    let (mut app, window) = keyboard_app();
+    inspect(&mut app, Subject::default());
+    let subject = Subject::type_path();
+    let state = |app: &App| {
+        app.world()
+            .resource::<DetailsCollapsed>()
+            .state(&subject.into(), 0)
+    };
+    let toggle = card_toggle(&app, subject);
+    focus_with_keyboard(&mut app, toggle);
+
+    press_key(&mut app, window, KeyCode::Space);
+    app.update();
+    assert_eq!(state(&app), CollapseState::Collapsed);
+    assert_eq!(focused(&app), Some(card_toggle(&app, subject)));
+    assert!(focus_visible(&app));
+
+    press_key(&mut app, window, KeyCode::Enter);
+    app.update();
+    assert_eq!(state(&app), CollapseState::Expanded);
+    assert_eq!(focused(&app), Some(card_toggle(&app, subject)));
+    assert!(focus_visible(&app));
+}
+
+#[test]
+fn a_select_keeps_keyboard_focus_when_its_choice_changes_the_variant_fields() {
+    use bevy_feathers::controls::{FeathersMenuButton, FeathersMenuPopup};
+    use bevy_input::keyboard::KeyCode;
+    let (mut app, window) = keyboard_app();
+    app.register_type::<Changing>();
+    let entity = inspect(&mut app, Changing::default());
+    let select = field_widget(&mut app, "payload");
+    let popup = descendant_with::<FeathersMenuPopup>(app.world(), select).unwrap();
+    let listbox = descendant_with::<bevy_ui_widgets::ListBox>(app.world(), select).unwrap();
+    app.world_mut()
+        .entity_mut(popup)
+        .insert(bevy_camera::visibility::Visibility::Visible);
+    focus_with_keyboard(&mut app, listbox);
+
+    press_key(&mut app, window, KeyCode::ArrowDown);
+    press_key(&mut app, window, KeyCode::Enter);
+    app.update();
+    assert!(matches!(
+        app.world().get::<Changing>(entity).unwrap().payload,
+        Payload::Text(_)
+    ));
+    assert_ne!(field_widget(&mut app, "payload"), select);
+    let select = field_widget(&mut app, "payload");
+    let button = descendant_with::<FeathersMenuButton>(app.world(), select).unwrap();
+    assert_eq!(focused(&app), Some(button));
+    assert!(focus_visible(&app));
+}
+
+#[derive(Resource, Reflect, Debug, Default)]
+#[reflect(Resource, Default)]
+struct Tuning {
+    first: Vec<u32>,
+    second: Vec<u32>,
+}
+
+fn select_resource(app: &mut App, tuning: Tuning) {
+    app.register_type::<Tuning>();
+    app.world_mut().spawn((InspectorUi, InspectorDetailsBody));
+    app.insert_resource(tuning);
+    let id = app.world().component_id::<Tuning>().unwrap();
+    let entity = app.world().resource_entities().get(id).unwrap();
+    select(
+        app,
+        Some(InspectableEntity::new(entity, InspectorSource::Local)),
+    );
+}
+
+#[test]
+fn a_selected_resource_starts_expanded_when_components_start_collapsed() {
+    let mut app = test_app();
+    app.world_mut()
+        .resource_mut::<DetailsCollapsed>()
+        .by_default = CollapseState::Collapsed;
+    select_resource(&mut app, Tuning::default());
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.widget(Tuning::type_path(), "first").is_some());
+    let section = super::super::entity_section::SECTION_KEY;
+    assert!(index.group(section).is_some());
+    assert!(index.fields.keys().all(|(key, _)| &*key.0 != section));
+}
+
+#[test]
+fn a_selected_resource_with_more_rows_than_the_limit_starts_expanded() {
+    let mut app = test_app();
+    select_resource(
+        &mut app,
+        Tuning {
+            first: (0..15).collect(),
+            second: (0..15).collect(),
+        },
+    );
+
+    assert!(app
+        .world()
+        .resource::<DetailsIndex>()
+        .widget(Tuning::type_path(), "first")
+        .is_some());
+}
+
+#[test]
+fn a_collapsed_choice_holds_for_a_selected_resource() {
+    let mut app = test_app();
+    app.world_mut()
+        .resource_mut::<DetailsCollapsed>()
+        .chosen
+        .insert(Tuning::type_path().into(), CollapseState::Collapsed);
+    select_resource(&mut app, Tuning::default());
+
+    let index = app.world().resource::<DetailsIndex>();
+    assert!(index.group(Tuning::type_path()).is_some());
+    assert!(index.widget(Tuning::type_path(), "first").is_none());
+}

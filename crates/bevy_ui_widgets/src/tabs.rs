@@ -37,7 +37,7 @@ use bevy_ui::{
     ComputedNode, InteractionDisabled, Selectable, Selected, UiGlobalTransform, UiScale, UiSystems,
 };
 
-use crate::ControlOrientation;
+use crate::{ControlOrientation, MenuFocusSystem, ValueChange};
 
 /// Determines whether moving keyboard focus also requests tab selection.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
@@ -73,7 +73,7 @@ pub enum TabDragMode {
 /// Headless tab-strip behavior and policy.
 ///
 /// Selection is stored separately in [`SelectedTab`]. User interaction emits
-/// [`crate::ValueChange<Option<Entity>>`] from this entity and does not update that state unless
+/// [`ValueChange<Option<Entity>>`] from this entity and does not update that state unless
 /// [`tablist_self_update`] is attached as an observer. Activating the already-selected tab does
 /// not re-emit.
 ///
@@ -281,7 +281,8 @@ pub struct TabPlugin;
 
 impl Plugin for TabPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<TabDragGestures>()
+        app.register_type::<ValueChange<Option<Entity>>>()
+            .init_resource::<TabDragGestures>()
             .init_resource::<HoverMap>()
             .init_resource::<UiScale>()
             .add_observer(tablist_on_click)
@@ -299,7 +300,7 @@ impl Plugin for TabPlugin {
                     update_tablist_derived_state,
                 )
                     .chain()
-                    .after(crate::MenuFocusSystem)
+                    .after(MenuFocusSystem)
                     .before(InputFocusSystems::FocusChangeEvents)
                     .before(UiSystems::Content),
             );
@@ -308,7 +309,7 @@ impl Plugin for TabPlugin {
 
 /// Observer that applies tab selection requests to [`SelectedTab`].
 pub fn tablist_self_update(
-    change: On<crate::ValueChange<Option<Entity>>>,
+    change: On<ValueChange<Option<Entity>>>,
     tablists: Query<(), With<TabList>>,
     mut commands: Commands,
 ) {
@@ -361,7 +362,7 @@ fn tablist_on_click(
         .position(click.pointer.id, tab)
         .is_some_and(|index| gestures.0[index].state != TabDragState::Pending);
     if !dragged && selection.0 != Some(tab) {
-        commands.trigger(crate::ValueChange::<Option<Entity>> {
+        commands.trigger(ValueChange::<Option<Entity>> {
             source: click.entity,
             value: Some(tab),
             is_final: true,
@@ -431,7 +432,7 @@ fn tab_on_key_input(
         }
         input.propagate(false);
         if selection.0 != Some(input.focused_entity) {
-            commands.trigger(crate::ValueChange::<Option<Entity>> {
+            commands.trigger(ValueChange::<Option<Entity>> {
                 source: parent.parent(),
                 value: Some(input.focused_entity),
                 is_final: true,
@@ -473,7 +474,7 @@ fn tab_on_key_input(
     }
     focus_visible.0 = true;
     if tablist.activation == TabActivation::Automatic && selection.0 != Some(next) {
-        commands.trigger(crate::ValueChange::<Option<Entity>> {
+        commands.trigger(ValueChange::<Option<Entity>> {
             source: parent.parent(),
             value: Some(next),
             is_final: true,
@@ -899,8 +900,7 @@ mod tests {
         .init_resource::<TabMoveLog>()
         .init_resource::<DragLifecycleLog>()
         .add_observer(
-            |change: On<crate::ValueChange<Option<Entity>>>,
-             mut requests: ResMut<SelectionRequests>| {
+            |change: On<ValueChange<Option<Entity>>>, mut requests: ResMut<SelectionRequests>| {
                 requests.0.push((change.source, change.value));
             },
         )
