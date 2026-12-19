@@ -44,6 +44,7 @@ pub struct UiStack {
     partition: Vec<Range<usize>>,
     /// List of UI nodes ordered from back-to-front
     uinodes: Vec<Entity>,
+    descendant_counts: Vec<u32>,
 }
 
 impl UiStack {
@@ -58,6 +59,10 @@ impl UiStack {
         self.partition
             .iter()
             .map(|range| &self.uinodes[range.clone()])
+    }
+
+    pub fn descendants(&self, index: usize) -> &[Entity] {
+        &self.uinodes[index + 1..=index + self.descendant_counts[index] as usize]
     }
 
     /// The number of UI nodes in the stack.
@@ -90,6 +95,7 @@ pub fn ui_stack_system(
     mut removed_zindices: Local<EntityHashSet>,
     mut removed_global_zindices: Local<EntityHashSet>,
     mut changed_zindices: Local<Vec<i32>>,
+    mut subtree_buffers: Local<(Vec<usize>, Vec<usize>, Vec<usize>)>,
     mut zindex_removals: RemovedComponents<ZIndex>,
     mut global_zindex_removals: RemovedComponents<GlobalZIndex>,
     mut ui_stack: ResMut<UiStack>,
@@ -112,6 +118,9 @@ pub fn ui_stack_system(
         .map(|_| unreachable!())
         .collect();
 
+    // `subtree_ends[i]` is the end of the range of `nodes` containing `nodes[i]` and its descendants.
+    let (subtree_ends, unsorted_indices, open_ancestors) = &mut *subtree_buffers;
+
     removed_zindices.clear();
     removed_zindices.extend(zindex_removals.read());
     removed_global_zindices.clear();
@@ -130,10 +139,12 @@ pub fn ui_stack_system(
             partition: None,
         };
         let lists_start = stack_lists.len();
+        let unsorted_index = nodes.len();
         if !is_ghost {
             stack_root.partition = Some(root_entity);
             stack_lists.push((stack_root, nodes.len()..nodes.len() + 1));
             nodes.push(root_entity);
+            subtree_ends.push(0);
         }
         let mut changed = global_zindex.as_ref().is_some_and(Ref::is_changed)
             || zindex.as_ref().is_some_and(Ref::is_changed)
@@ -150,10 +161,14 @@ pub fn ui_stack_system(
                 &ui_children,
                 &mut stack_lists,
                 &mut nodes,
+                subtree_ends,
                 &removed_zindices,
                 &removed_global_zindices,
                 &mut changed_zindices,
             );
+        }
+        if !is_ghost {
+            subtree_ends[unsorted_index] = nodes.len();
         }
         changed_zindices.sort_unstable();
         let mut start = lists_start;
@@ -205,11 +220,35 @@ pub fn ui_stack_system(
     ui_stack.uinodes.clear();
     for (_, range) in stack_lists.drain(..) {
         let start = ui_stack.uinodes.len();
-        ui_stack.uinodes.extend_from_slice(&nodes[range]);
+        ui_stack.uinodes.extend_from_slice(&nodes[range.clone()]);
+        unsorted_indices.extend(range);
         let end = ui_stack.uinodes.len();
         ui_stack.partition.push(start..end);
     }
     nodes.clear();
+
+    // A node's descendants are the nodes directly following it in the stack that were also inside
+    // its subtree's range before the stack was sorted.
+    ui_stack.descendant_counts.clear();
+    ui_stack.descendant_counts.resize(unsorted_indices.len(), 0);
+    for (index, &unsorted_index) in unsorted_indices.iter().enumerate() {
+        while let Some(&ancestor) = open_ancestors.last() {
+            let ancestor_unsorted_index = unsorted_indices[ancestor];
+            if (ancestor_unsorted_index..subtree_ends[ancestor_unsorted_index])
+                .contains(&unsorted_index)
+            {
+                break;
+            }
+            ui_stack.descendant_counts[ancestor] = (index - ancestor - 1) as u32;
+            open_ancestors.pop();
+        }
+        open_ancestors.push(index);
+    }
+    for ancestor in open_ancestors.drain(..) {
+        ui_stack.descendant_counts[ancestor] = (unsorted_indices.len() - ancestor - 1) as u32;
+    }
+    subtree_ends.clear();
+    unsorted_indices.clear();
 
     for (i, entity) in ui_stack.iter().enumerate() {
         if let Ok(mut stack_index) = update_query.get_mut(entity) {
@@ -242,6 +281,7 @@ fn update_uistack_recursive<'a>(
     >,
     stack_lists: &mut Vec<(StackRoot, Range<usize>)>,
     nodes: &mut Vec<Entity>,
+    subtree_ends: &mut Vec<usize>,
     removed_zindices: &EntityHashSet,
     removed_global_zindices: &EntityHashSet,
     changed_zindices: &mut Vec<i32>,
@@ -272,6 +312,7 @@ fn update_uistack_recursive<'a>(
                     ui_children,
                     stack_lists,
                     nodes,
+                    subtree_ends,
                     removed_zindices,
                     removed_global_zindices,
                     changed_zindices,
@@ -309,6 +350,7 @@ fn update_uistack_recursive<'a>(
             child_root.global_z = global_zindex;
             child_root.partition = None;
         }
+        let unsorted_index = nodes.len();
         if !is_ghost {
             child_root.partition.get_or_insert(child_entity);
             if let Some((root, range)) = stack_lists.last_mut()
@@ -319,6 +361,7 @@ fn update_uistack_recursive<'a>(
                 stack_lists.push((child_root, nodes.len()..nodes.len() + 1));
             }
             nodes.push(child_entity);
+            subtree_ends.push(0);
         }
         if let Some(children) = maybe_children
             && update_uistack_recursive(
@@ -330,6 +373,7 @@ fn update_uistack_recursive<'a>(
                 ui_children,
                 stack_lists,
                 nodes,
+                subtree_ends,
                 removed_zindices,
                 removed_global_zindices,
                 changed_zindices,
@@ -340,6 +384,9 @@ fn update_uistack_recursive<'a>(
             } else {
                 changed = true;
             }
+        }
+        if !is_ghost {
+            subtree_ends[unsorted_index] = nodes.len();
         }
     }
 
@@ -2230,6 +2277,49 @@ mod tests {
                     lifted_child
                 ]
             );
+            let ui_stack = world.resource::<UiStack>();
+            assert_eq!(
+                (0..ui_stack.len())
+                    .map(|index| ui_stack.descendants(index).len())
+                    .collect::<Vec<_>>(),
+                vec![9, 0, 4, 0, 0, 1, 0, 0, 1, 0]
+            );
+            assert_eq!(ui_stack.descendants(2), [a, same_layer, b, b_child]);
         }
+    }
+
+    #[test]
+    fn descendants_include_nodes_returning_to_an_ancestor_layer() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let r = world.spawn(Node::default()).id();
+        let parent = world.spawn((Node::default(), ChildOf(r))).id();
+        let a = world.spawn((Node::default(), ChildOf(parent))).id();
+        let lifted = world
+            .spawn((Node::default(), ChildOf(parent), GlobalZIndex(1)))
+            .id();
+        let returned = world
+            .spawn((Node::default(), ChildOf(lifted), GlobalZIndex(0)))
+            .id();
+        let ghost = world.spawn((GhostNode, ChildOf(parent))).id();
+        let b = world.spawn((Node::default(), ChildOf(ghost))).id();
+        let after = world.spawn((Node::default(), ChildOf(r))).id();
+
+        schedule.run(&mut world);
+        let ui_stack = world.resource::<UiStack>();
+        assert_eq!(
+            ui_stack.iter().collect::<Vec<_>>(),
+            vec![r, parent, a, returned, b, after, lifted]
+        );
+        assert_eq!(
+            (0..ui_stack.len())
+                .map(|index| ui_stack.descendants(index).len())
+                .collect::<Vec<_>>(),
+            vec![6, 3, 0, 0, 0, 0, 0]
+        );
     }
 }
