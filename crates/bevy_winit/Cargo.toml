@@ -69,7 +69,7 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 accesskit_winit = { version = "0.34", default-features = false, features = [
   "rwh_06",
 ] }
-approx = { version = "0.5", default-features = false }
+approx = { version = "0.7", default-features = false }
 accesskit = "0.25"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
