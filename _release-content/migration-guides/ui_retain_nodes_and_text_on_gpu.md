@@ -1,5 +1,5 @@
 ---
-title: Retained UI vertices
+title: Retained UI nodes, text, debug overlays on GPU
 pull_requests: [25191]
 ---
 

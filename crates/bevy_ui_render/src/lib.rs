@@ -816,7 +816,7 @@ impl_atomic_pod!(UiQuad, UiQuadBlob);
 pub struct UiMeta {
     pub(crate) vertices: AtomicSparseBufferVec<UiQuad>,
     pub(crate) indices: RawBufferVec<u32>,
-    /// The view bind group, with the view uniform buffer id it was created for
+    /// The view bind group and the buffer id it was created for
     view_bind_group: Option<(BufferId, BindGroup)>,
     texture_changes: Vec<(Range<u32>, AssetId<Image>)>,
     batches: Vec<UiBatch>,
@@ -983,17 +983,18 @@ pub(crate) fn push_polygon_quads<T: Copy>(
     let last = polygon.len() - 1;
     let mut i = 1;
     while i < last {
-        quads.push(UiQuad([0, i, i + 1, (i + 2).min(last)].map(|j| {
+        let vertices = [0, i, i + 1, (i + 2).min(last)].map(|j| {
             let (position, attributes) = polygon[j];
             vertex(position, attributes)
-        })));
+        });
+        quads.push(UiQuad(vertices));
         i += 2;
     }
 }
 
 fn place_item(
     arena: &mut UiVertexArena,
-    vertices: &mut AtomicSparseBufferVec<UiQuad>,
+    ui_meta: &mut UiMeta,
     scratch: &ItemScratch,
     key: (MainEntity, UiItemKind),
     render_entity: Entity,
@@ -1037,9 +1038,12 @@ fn place_item(
         (quad_start, capacity_quads) = arena.alloc(quads);
     }
 
-    vertices.grow(arena.top);
+    // Grow arena (amortized)
+    ui_meta.vertices.grow(arena.top);
     for (i, quad) in scratch.quads.iter().enumerate() {
-        vertices.set_if_changed(quad_start + i as u32, *quad);
+        ui_meta
+            .vertices
+            .set_if_changed(quad_start + i as u32, *quad);
     }
 
     let slot = arena
@@ -1394,7 +1398,7 @@ fn prepare_uinodes(
                 &gpu_images,
             ) {
                 Some(render_entity) => {
-                    place_item(arena, &mut ui_meta.vertices, scratch, key, render_entity);
+                    place_item(arena, ui_meta, scratch, key, render_entity);
                 }
                 None => arena.free(key),
             }
@@ -1414,6 +1418,7 @@ fn prepare_uinodes(
             || overlays.values().any(|(render_entity, main_entity)| {
                 arena.items.get(&(*main_entity, UiItemKind::DebugOverlay)) != Some(render_entity)
             });
+        // Free the arena slots of overlays whose camera is gone since last frame
         for main_entity in previous_overlays.iter() {
             if !overlays.values().any(|(_, overlay)| overlay == main_entity) {
                 arena.free((*main_entity, UiItemKind::DebugOverlay));
@@ -1440,7 +1445,7 @@ fn prepare_uinodes(
                 }
                 place_item(
                     arena,
-                    &mut ui_meta.vertices,
+                    ui_meta,
                     scratch,
                     (*main_entity, UiItemKind::DebugOverlay),
                     *render_entity,
@@ -1449,7 +1454,7 @@ fn prepare_uinodes(
         }
     }
 
-    // Recreate the view bind group only when the view uniform buffer was reallocated or removed
+    // Recreate the view bind group only when the view uniform buffer has changed
     let view_uniforms = &view_uniforms.uniforms;
     let view_buffer_id = view_uniforms.buffer().map(Buffer::id);
     let cached_buffer_id = ui_meta.view_bind_group.as_ref().map(|(id, _)| *id);
@@ -1496,12 +1501,14 @@ fn prepare_uinodes(
                 continue;
             };
 
+            // Create missing bind groups for textures
             let mut textures_ready = true;
             for (_, image) in &slot.texture_changes {
                 if image_bind_groups.values.contains_key(image) {
                     continue;
                 }
                 let Some(gpu_image) = gpu_images.get(*image) else {
+                    // Skip the item if one isn't loaded
                     textures_ready = false;
                     break;
                 };
@@ -1548,16 +1555,17 @@ fn prepare_uinodes(
                 if range_start == range_end {
                     continue;
                 }
-                // Only ranges of the current batch can be extended.
-                match ui_meta.texture_changes[batch_texture_changes_start as usize..].last_mut() {
-                    // Untextured quads (default image) and quads with the same texture extend the open range.
-                    Some((range, texture)) if *image == AssetId::default() || texture == image => {
-                        range.end = range_end;
-                    }
-                    // Otherwise start a new range that binds this texture.
-                    _ => ui_meta
+                if let Some((range, texture)) =
+                    ui_meta.texture_changes[batch_texture_changes_start as usize..].last_mut()
+                    && (*image == AssetId::default() || texture == image)
+                {
+                    // Extend the texture range if textures match
+                    range.end = range_end;
+                } else {
+                    // Start a new range that binds this texture
+                    ui_meta
                         .texture_changes
-                        .push((range_start..range_end, *image)),
+                        .push((range_start..range_end, *image));
                 }
             }
             ui_meta.batches[batch_index].texture_changes.end = ui_meta.texture_changes.len() as u32;
