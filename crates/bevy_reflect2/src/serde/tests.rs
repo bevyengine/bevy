@@ -260,7 +260,7 @@ fn error_locations() {
         r#"{"players": [{"name": "a", "score": 1}, {"score": 2}], "state": {"Playing": {"round": 3}}}"#,
     );
     assert!(
-        error.contains("missing field `name` (at `Scene.players[1]`)"),
+        error.contains("missing field `name` (at `Scene.players[1].name`)"),
         "{error}"
     );
 

@@ -607,13 +607,12 @@ impl PlaceSeed<'_> {
         unsafe { Initialized::new(self.seed.ty, self.dst) }
     }
 
-    /// Initializes a field that is missing from the struct or variant at `parent`. This writes
+    /// Initializes a field (named `name`) that is missing from its struct or variant. This writes
     /// `field_default` (the field's `#[reflect(default)]` override) if there is one, or else the
     /// default of the field's type if missing fields are filled in with defaults. Otherwise, this
     /// behaves like serde's derives (see [`MissingField`]).
     fn missing<E: ::serde::de::Error>(
         self,
-        parent: ValueSeed<'_>,
         name: &'static str,
         field_default: Option<unsafe fn(*mut u8)>,
     ) -> Result<Initialized, E> {
@@ -633,7 +632,11 @@ impl PlaceSeed<'_> {
             // used by this seed
             return Ok(unsafe { Initialized::new(self.seed.ty, self.dst) });
         }
-        self.deserialize(MissingField::new(parent, name))
+        // Errors from values deserialized by a processor or `ReflectDeserialize` are already
+        // annotated with the field's path
+        let path = (self.seed.reflect_deserialize.is_none() && !self.seed.is_processed())
+            .then_some(self.seed.path);
+        self.deserialize(MissingField::new(path, name))
     }
 }
 
@@ -657,16 +660,17 @@ impl<'de> DeserializeSeed<'de> for PlaceSeed<'_> {
 /// "missing field" error. Used when a missing field has no default to fill it in with (see
 /// [`PlaceSeed::missing`]).
 struct MissingField<'a, E> {
-    /// The seed of the struct or variant that the field is missing from.
-    seed: ValueSeed<'a>,
+    /// The path of the field, which the error is annotated with (or `None` if the caller annotates
+    /// it).
+    path: Option<&'a ValuePath<'a>>,
     name: &'static str,
     error: PhantomData<fn() -> E>,
 }
 
 impl<'a, E> MissingField<'a, E> {
-    fn new(seed: ValueSeed<'a>, name: &'static str) -> Self {
+    fn new(path: Option<&'a ValuePath<'a>>, name: &'static str) -> Self {
         Self {
-            seed,
+            path,
             name,
             error: PhantomData,
         }
@@ -677,9 +681,11 @@ impl<'de, E: ::serde::de::Error> Deserializer<'de> for MissingField<'_, E> {
     type Error = E;
 
     fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, E> {
-        Err(self
-            .seed
-            .error(format_args!("missing field `{}`", self.name)))
+        let message = format_args!("missing field `{}`", self.name);
+        Err(match self.path {
+            Some(path) => E::custom(PathMessage::new(path, message)),
+            None => E::custom(message),
+        })
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, E> {
@@ -1017,7 +1023,7 @@ impl<'de> Visitor<'de> for StructVisitor<'_> {
                     self.dst.byte_add(field.offset),
                 )
             };
-            seed.missing(self.seed, field.name, field.default)?.keep();
+            seed.missing(field.name, field.default)?.keep();
             partial.initialized.insert(index);
         }
         // SAFETY: `StructVisitor::new` guarantees that `dst` is valid for writes of the type, and
@@ -1385,11 +1391,10 @@ impl<'de> Visitor<'de> for VariantVisitor<'_> {
                 pending[key] = Some(value);
             }
             let field = &fields[index];
-            seed.missing(self.seed, field.name, field.default)
-                .map(|value| {
-                    value.keep();
-                    true
-                })
+            seed.missing(field.name, field.default).map(|value| {
+                value.keep();
+                true
+            })
         })?;
         // Every field was written, so any other entry is a duplicate. If there is one (or reading
         // it fails or panics), `initialized` drops the variant.
