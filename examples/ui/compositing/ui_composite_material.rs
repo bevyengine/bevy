@@ -2,7 +2,6 @@
 
 use bevy::{prelude::*, reflect::TypePath, render::render_resource::*, shader::ShaderRef};
 
-/// This example uses a shader source file from the assets subdirectory
 const SHADER_ASSET_PATH: &str = "shaders/custom_ui_composite_material.wesl";
 
 fn main() {
