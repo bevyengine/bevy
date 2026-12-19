@@ -33,21 +33,28 @@ use graph::BlendNodeType;
 use prelude::AnimationCurveEvaluator;
 
 use crate::{
-    graph::{BlendGraphHandle, ThreadedBlendGraphs},
+    graph::{BlendGraphHandle, ThreadedBlendGraphs, ThreadedBlendSubgraph},
     prelude::{BlendableProperty, EvaluatorId},
 };
 
 use bevy_app::{App, MainScheduleOrder, Plugin, PostUpdate, PreUpdate};
-use bevy_asset::{Asset, AssetApp, Assets};
-use bevy_ecs::{prelude::*, resource::IsResource, schedule::ScheduleLabel, world::EntityMutExcept};
+use bevy_asset::{Asset, AssetApp, AssetId, Assets};
+use bevy_ecs::{
+    entity::EntityHashMap, prelude::*, resource::IsResource, schedule::ScheduleLabel,
+    world::EntityMutExcept,
+};
 use bevy_math::FloatOrd;
-use bevy_platform::{collections::HashMap, hash::NoOpHash};
+use bevy_platform::{
+    collections::{HashMap, HashSet},
+    hash::NoOpHash,
+};
 use bevy_reflect::{prelude::ReflectDefault, Reflect, TypePath};
 use bevy_time::Time;
 use bevy_utils::{PreHashMap, PreHashMapExt, TypeIdHashMap};
+use petgraph::Direction;
 use serde::{Deserialize, Serialize};
 use thread_local::ThreadLocal;
-use tracing::{trace, warn};
+use tracing::{enabled, trace, warn, Level};
 use uuid::Uuid;
 
 /// The animation prelude.
@@ -1084,20 +1091,500 @@ pub fn advance_animations(
                 ..
             } = *player;
 
-            for node_index in blend_graph.graph.node_indices() {
-                let node = &blend_graph[node_index];
-
-                if let Some(active_animation) = active_animations.get_mut(&node_index) {
-                    // Tick the animation if necessary.
-                    if !active_animation.paused
-                        && let BlendNodeType::Clip(ref clip_handle) = node.node_type
-                        && let Some(clip) = animation_clips.get(clip_handle)
-                    {
-                        active_animation.update(delta_seconds, clip.duration);
-                    }
+            for (&node_index, active_animation) in active_animations.iter_mut() {
+                // Tick the animation if necessary.
+                if !active_animation.paused
+                    && let Some(node) = blend_graph.get(node_index)
+                    && let BlendNodeType::Clip(ref clip_handle) = node.node_type
+                    && let Some(clip) = animation_clips.get(clip_handle)
+                {
+                    active_animation.update(delta_seconds, clip.duration);
                 }
             }
         });
+}
+
+/// Cached per-player active blend graph data maintained by the [`animate_targets`] system.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ActivePlayersCache {
+    /// Per-player evaluation mode and sparse active graph cache, keyed by player entity.
+    players: EntityHashMap<PlayerCacheEntry>,
+    /// Reusable buffer of active clip nodes for the player currently being prepared.
+    active_clips: Vec<BlendNodeIndex>,
+    /// Reusable upward-walk stack sized to active ancestors (`O(A * D)`).
+    work_stack: Vec<BlendNodeIndex>,
+    /// Reusable set of nodes reachable upward from active clips (`O(A * D)`).
+    reachable_upward: HashSet<BlendNodeIndex>,
+    /// Reusable flat list of active `(parent, child)` edges (`O(A * D)`).
+    parent_child_edges: Vec<(BlendNodeIndex, BlendNodeIndex)>,
+    /// Reusable iterative postorder DFS stack (`O(A * D)`).
+    dfs_stack: Vec<DfsAction>,
+    /// Monotonically increasing frame stamp used to prune idle and despawned players.
+    generation: u64,
+}
+
+#[derive(Default)]
+struct PlayerCacheEntry {
+    generation: u64,
+    blend_graph_id: AssetId<BlendGraph>,
+    has_active_blend_override: bool,
+    mode: PlayerEvalMode,
+}
+
+#[derive(Default)]
+enum PlayerEvalMode {
+    #[default]
+    Dense,
+    Sparse(SparsePlayerGraph),
+}
+
+#[derive(Default)]
+struct SparsePlayerGraph {
+    /// Postorder traversal containing only active nodes reachable from `BlendGraph::root`.
+    nodes: Vec<ActiveGraphNode>,
+    /// Flattened sorted active child edges for active `Blend` and `Add` nodes.
+    edges: Vec<BlendNodeIndex>,
+    /// Active clip payloads indexed by `ActiveGraphNodeKind::Clip { clip_entry }`.
+    clips: Vec<ActiveClipData>,
+    /// Active node indices reachable from root (`O(A * D)` entries) for target-subgraph filtering.
+    active_nodes: HashSet<BlendNodeIndex>,
+}
+
+struct ActiveClipData {
+    clip_id: AssetId<AnimationClip>,
+    active_animation: ActiveAnimation,
+}
+
+struct ActiveGraphNode {
+    node_index: BlendNodeIndex,
+    node_weight: f32,
+    computed_mask: u64,
+    kind: ActiveGraphNodeKind,
+}
+
+#[derive(Clone, Copy)]
+enum ActiveGraphNodeKind {
+    Blend { edge_start: u32, edge_end: u32 },
+    Add { edge_start: u32, edge_end: u32 },
+    Clip { clip_entry: u32 },
+}
+
+enum DfsAction {
+    Enter {
+        node_index: BlendNodeIndex,
+        parent_mask: u64,
+    },
+    Exit(ActiveGraphNode),
+}
+
+impl SparsePlayerGraph {
+    fn clear(&mut self) {
+        self.nodes.clear();
+        self.edges.clear();
+        self.clips.clear();
+        self.active_nodes.clear();
+    }
+}
+
+impl ActivePlayersCache {
+    /// Refreshes per-player active graphs for the current frame and prunes idle/despawned players.
+    ///
+    /// Returns `true` if at least one player has an active clip to evaluate.
+    fn update<'a>(
+        &mut self,
+        players: impl IntoIterator<Item = (Entity, &'a AnimationPlayer, &'a BlendGraphHandle)>,
+        clips: &Assets<AnimationClip>,
+        graphs: &Assets<BlendGraph>,
+        threaded_blend_graphs: &ThreadedBlendGraphs,
+    ) -> bool {
+        self.generation = self.generation.wrapping_add(1);
+        let current_generation = self.generation;
+        let mut visited_players = 0usize;
+
+        for (player_entity, animation_player, blend_graph_handle) in players {
+            if animation_player.active_animations.is_empty() {
+                continue;
+            }
+
+            let blend_graph_id = blend_graph_handle.id();
+            let Some(blend_graph) = graphs.get(blend_graph_id) else {
+                continue;
+            };
+            if !threaded_blend_graphs
+                .threaded_graphs
+                .contains_key(&blend_graph_id)
+            {
+                continue;
+            }
+
+            self.active_clips.clear();
+            let mut has_active_blend_override = false;
+            for (&node_index, active_animation) in &animation_player.active_animations {
+                let Some(node) = blend_graph.get(node_index) else {
+                    continue;
+                };
+                match &node.node_type {
+                    BlendNodeType::Clip(clip_handle) => {
+                        if active_animation.weight != 0.0 && clips.get(clip_handle).is_some() {
+                            self.active_clips.push(node_index);
+                        }
+                    }
+                    BlendNodeType::Blend | BlendNodeType::Add => {
+                        has_active_blend_override = true;
+                    }
+                }
+            }
+
+            if self.active_clips.is_empty() {
+                continue;
+            }
+
+            let node_count = blend_graph.graph.node_count();
+            let is_dense = node_count <= 4 || self.active_clips.len() * 2 >= node_count;
+            if !is_dense {
+                // Sparse path: walk upward from only the active clips to the root (`O(A * D)`).
+                self.work_stack.clear();
+                self.reachable_upward.clear();
+                self.parent_child_edges.clear();
+
+                for &clip_node in &self.active_clips {
+                    if self.reachable_upward.insert(clip_node) {
+                        self.work_stack.push(clip_node);
+                    }
+                }
+
+                while let Some(child) = self.work_stack.pop() {
+                    if child == blend_graph.root {
+                        continue;
+                    }
+                    for parent in blend_graph
+                        .graph
+                        .neighbors_directed(child, Direction::Incoming)
+                    {
+                        if !matches!(
+                            blend_graph.get(parent).map(|node| &node.node_type),
+                            Some(BlendNodeType::Blend | BlendNodeType::Add)
+                        ) {
+                            continue;
+                        }
+                        self.parent_child_edges.push((parent, child));
+                        if self.reachable_upward.insert(parent) {
+                            self.work_stack.push(parent);
+                        }
+                    }
+                }
+
+                if !self.reachable_upward.contains(&blend_graph.root) {
+                    continue;
+                }
+
+                self.parent_child_edges.sort_unstable();
+            }
+
+            let entry = self.players.entry(player_entity).or_default();
+            entry.generation = current_generation;
+            entry.blend_graph_id = blend_graph_id;
+            entry.has_active_blend_override = has_active_blend_override;
+            if is_dense {
+                entry.mode = PlayerEvalMode::Dense;
+            } else {
+                let sparse = match &mut entry.mode {
+                    PlayerEvalMode::Sparse(sparse) => sparse,
+                    mode => {
+                        *mode = PlayerEvalMode::Sparse(SparsePlayerGraph::default());
+                        let PlayerEvalMode::Sparse(sparse) = mode else {
+                            unreachable!()
+                        };
+                        sparse
+                    }
+                };
+                Self::populate_sparse_graph(
+                    sparse,
+                    blend_graph,
+                    animation_player,
+                    has_active_blend_override,
+                    &self.parent_child_edges,
+                    &mut self.dfs_stack,
+                );
+            }
+            visited_players += 1;
+        }
+
+        if self.players.len() > visited_players {
+            self.players
+                .retain(|_, entry| entry.generation == current_generation);
+        }
+
+        !self.players.is_empty()
+    }
+
+    fn populate_sparse_graph(
+        sparse: &mut SparsePlayerGraph,
+        blend_graph: &BlendGraph,
+        animation_player: &AnimationPlayer,
+        has_active_blend_override: bool,
+        parent_child_edges: &[(BlendNodeIndex, BlendNodeIndex)],
+        dfs_stack: &mut Vec<DfsAction>,
+    ) {
+        sparse.clear();
+        dfs_stack.clear();
+        dfs_stack.push(DfsAction::Enter {
+            node_index: blend_graph.root,
+            parent_mask: 0,
+        });
+
+        while let Some(action) = dfs_stack.pop() {
+            match action {
+                DfsAction::Enter {
+                    node_index,
+                    parent_mask,
+                } => {
+                    let Some(blend_graph_node) = blend_graph.get(node_index) else {
+                        continue;
+                    };
+                    let computed_mask = parent_mask | blend_graph_node.mask;
+                    match &blend_graph_node.node_type {
+                        BlendNodeType::Clip(clip_handle) => {
+                            if let Some(&active_animation) = animation_player.animation(node_index)
+                                && active_animation.weight != 0.0
+                            {
+                                let clip_entry = sparse.clips.len() as u32;
+                                sparse.clips.push(ActiveClipData {
+                                    clip_id: clip_handle.id(),
+                                    active_animation,
+                                });
+                                sparse.nodes.push(ActiveGraphNode {
+                                    node_index,
+                                    node_weight: blend_graph_node
+                                        .active_weight(Some(&active_animation)),
+                                    computed_mask,
+                                    kind: ActiveGraphNodeKind::Clip { clip_entry },
+                                });
+                                sparse.active_nodes.insert(node_index);
+                            }
+                        }
+                        BlendNodeType::Blend | BlendNodeType::Add => {
+                            let first = parent_child_edges
+                                .partition_point(|&(parent, _)| parent < node_index);
+                            let rest = &parent_child_edges[first..];
+                            let count = rest.partition_point(|&(parent, _)| parent == node_index);
+                            let kids = &rest[..count];
+                            if kids.is_empty() {
+                                continue;
+                            }
+                            let edge_start = sparse.edges.len() as u32;
+                            sparse.edges.extend(kids.iter().map(|&(_, child)| child));
+                            let edge_end = sparse.edges.len() as u32;
+                            let active_animation = has_active_blend_override
+                                .then(|| animation_player.animation(node_index))
+                                .flatten();
+                            let kind = match &blend_graph_node.node_type {
+                                BlendNodeType::Blend => ActiveGraphNodeKind::Blend {
+                                    edge_start,
+                                    edge_end,
+                                },
+                                BlendNodeType::Add => ActiveGraphNodeKind::Add {
+                                    edge_start,
+                                    edge_end,
+                                },
+                                BlendNodeType::Clip(_) => unreachable!(),
+                            };
+                            dfs_stack.push(DfsAction::Exit(ActiveGraphNode {
+                                node_index,
+                                node_weight: blend_graph_node.active_weight(active_animation),
+                                computed_mask,
+                                kind,
+                            }));
+                            // Push children in ascending order so LIFO pop visits them descending,
+                            // matching `ThreadedBlendGraph::build_from`.
+                            for &(_, child) in kids {
+                                dfs_stack.push(DfsAction::Enter {
+                                    node_index: child,
+                                    parent_mask: computed_mask,
+                                });
+                            }
+                        }
+                    }
+                }
+                DfsAction::Exit(active_node) => {
+                    sparse.active_nodes.insert(active_node.node_index);
+                    sparse.nodes.push(active_node);
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn evaluate_combine_node(
+    evaluation_state: &mut AnimationEvaluationState,
+    edges: impl Iterator<Item = BlendNodeIndex>,
+    additive: bool,
+    node_weight: f32,
+    node_index: BlendNodeIndex,
+) {
+    for edge in edges {
+        let result = if additive {
+            evaluation_state.add_all(edge)
+        } else {
+            evaluation_state.blend_all(edge)
+        };
+        if let Err(err) = result {
+            warn!("Failed to blend animation: {:?}", err);
+        }
+    }
+
+    if let Err(err) = evaluation_state.push_blend_register_all(node_weight, node_index) {
+        warn!("Animation blending failed: {:?}", err);
+    }
+}
+
+#[inline]
+fn evaluate_active_clip(
+    par_commands: &ParallelCommands,
+    entity: Entity,
+    target_id: AnimationTargetId,
+    clip: &AnimationClip,
+    active_animation: &ActiveAnimation,
+    node_weight: f32,
+    blend_graph_node_index: BlendNodeIndex,
+    evaluation_state: &mut AnimationEvaluationState,
+) {
+    if !active_animation.paused {
+        // Trigger all animation events that occurred this tick, if any.
+        if let Some(triggered_events) = TriggeredEvents::from_animation(
+            AnimationEventTarget::Node(target_id),
+            clip,
+            active_animation,
+        ) && !triggered_events.is_empty()
+        {
+            let active_weight = active_animation.weight;
+            par_commands.command_scope(move |mut commands| {
+                for TimedAnimationEvent { time, event } in triggered_events.iter() {
+                    event.trigger(&mut commands, entity, *time, active_weight);
+                }
+            });
+        }
+    }
+
+    let Some(curves) = clip.curves_for_target(target_id) else {
+        return;
+    };
+
+    let seek_time = active_animation.seek_time;
+
+    for curve in curves {
+        // Fetch the curve evaluator. Curve evaluator types
+        // are unique to each property, but shared among all
+        // curve types. For example, given two curve types A
+        // and B, `RotationCurve<A>` and `RotationCurve<B>`
+        // will both yield a `RotationCurveEvaluator` and
+        // therefore will share the same evaluator in this
+        // table.
+        let curve_evaluator_id = (*curve.0).evaluator_id();
+        let curve_evaluator = evaluation_state
+            .evaluators
+            .get_or_insert_with(curve_evaluator_id.clone(), || curve.0.create_evaluator());
+
+        evaluation_state
+            .current_evaluators
+            .insert(curve_evaluator_id);
+
+        if let Err(err) = AnimationCurve::apply(
+            &*curve.0,
+            curve_evaluator,
+            seek_time,
+            node_weight,
+            blend_graph_node_index,
+        ) {
+            warn!("Animation application failed: {:?}", err);
+        }
+    }
+}
+
+fn evaluate_target_subgraph(
+    par_commands: &ParallelCommands,
+    entity: Entity,
+    target_id: AnimationTargetId,
+    clips: &Assets<AnimationClip>,
+    blend_graph: &BlendGraph,
+    threaded_blend_subgraph: &ThreadedBlendSubgraph,
+    animation_player: &AnimationPlayer,
+    active_filter: Option<&HashSet<BlendNodeIndex>>,
+    has_active_blend_override: bool,
+    evaluation_state: &mut AnimationEvaluationState,
+) {
+    for (sorted_node_index, &blend_graph_node_index) in
+        threaded_blend_subgraph.threaded_graph.iter().enumerate()
+    {
+        if active_filter.is_some_and(|active| !active.contains(&blend_graph_node_index)) {
+            continue;
+        }
+
+        let Some(blend_graph_node) = blend_graph.get(blend_graph_node_index) else {
+            continue;
+        };
+
+        let sorted_edge_range_start =
+            threaded_blend_subgraph.sorted_edge_list_offsets[sorted_node_index];
+        let sorted_edge_range_end = threaded_blend_subgraph
+            .sorted_edge_list_offsets
+            .get(sorted_node_index + 1)
+            .copied()
+            .unwrap_or(threaded_blend_subgraph.sorted_edges.len() as u32);
+
+        match &blend_graph_node.node_type {
+            BlendNodeType::Blend | BlendNodeType::Add => {
+                let active_animation = has_active_blend_override
+                    .then(|| animation_player.animation(blend_graph_node_index))
+                    .flatten();
+                let node_weight = blend_graph_node.active_weight(active_animation);
+                let edges = threaded_blend_subgraph.sorted_edges
+                    [sorted_edge_range_start as usize..sorted_edge_range_end as usize]
+                    .iter()
+                    .copied()
+                    .filter(|edge| active_filter.is_none_or(|active| active.contains(edge)));
+
+                evaluate_combine_node(
+                    evaluation_state,
+                    edges,
+                    matches!(blend_graph_node.node_type, BlendNodeType::Add),
+                    node_weight,
+                    blend_graph_node_index,
+                );
+            }
+
+            BlendNodeType::Clip(animation_clip_handle) => {
+                let Some(active_animation) = animation_player.animation(blend_graph_node_index)
+                else {
+                    continue;
+                };
+
+                // If the weight is zero, stop here.
+                if active_animation.weight == 0.0 {
+                    continue;
+                }
+
+                let Some(clip) = clips.get(animation_clip_handle) else {
+                    continue;
+                };
+
+                let node_weight = blend_graph_node.active_weight(Some(active_animation));
+
+                evaluate_active_clip(
+                    par_commands,
+                    entity,
+                    target_id,
+                    clip,
+                    active_animation,
+                    node_weight,
+                    blend_graph_node_index,
+                    evaluation_state,
+                );
+            }
+        }
+    }
 }
 
 /// A type alias for [`EntityMutExcept`] as used in animation.
@@ -1119,21 +1606,29 @@ pub fn animate_targets(
     clips: Res<Assets<AnimationClip>>,
     graphs: Res<Assets<BlendGraph>>,
     threaded_blend_graphs: Res<ThreadedBlendGraphs>,
-    players: Query<(&AnimationPlayer, &BlendGraphHandle)>,
+    players: Query<(Entity, &AnimationPlayer, &BlendGraphHandle)>,
     mut targets: Query<
         (Entity, &AnimationTargetId, &AnimatedBy, AnimationEntityMut),
         Without<IsResource>,
     >,
     animation_evaluation_state: Local<ThreadLocal<RefCell<AnimationEvaluationState>>>,
+    mut active_players_cache: Local<ActivePlayersCache>,
 ) {
+    let any_active_player =
+        active_players_cache.update(players.iter(), &clips, &graphs, &threaded_blend_graphs);
+
+    if !any_active_player && !enabled!(Level::TRACE) {
+        return;
+    }
+
+    let active_players = &active_players_cache.players;
+
     // Evaluate all animation targets in parallel.
     targets
         .par_iter_mut()
         .for_each(|(entity, &target_id, &AnimatedBy(player_id), entity_mut)| {
-            let (animation_player, blend_graph_id) =
-                if let Ok((player, graph_handle)) = players.get(player_id) {
-                    (player, graph_handle.id())
-                } else {
+            let Some(player_cache) = active_players.get(&player_id) else {
+                if enabled!(Level::TRACE) && players.get(player_id).is_err() {
                     trace!(
                         "Either an animation player {} or a graph was missing for the target \
                          entity {} ({:?}); no animations will play this frame",
@@ -1141,8 +1636,11 @@ pub fn animate_targets(
                         entity_mut.id(),
                         entity_mut.get::<Name>(),
                     );
-                    return;
-                };
+                }
+                return;
+            };
+
+            let blend_graph_id = player_cache.blend_graph_id;
 
             // The graph might not have loaded yet. Safely bail.
             let Some(blend_graph) = graphs.get(blend_graph_id) else {
@@ -1169,134 +1667,84 @@ pub fn animate_targets(
             let mut evaluation_state = animation_evaluation_state.get_or_default().borrow_mut();
             let evaluation_state = &mut *evaluation_state;
 
-            // Evaluate the graph.
-            for (sorted_node_index, &blend_graph_node_index) in
-                threaded_blend_subgraph.threaded_graph.iter().enumerate()
-            {
-                let Some(blend_graph_node) = blend_graph.get(blend_graph_node_index) else {
-                    continue;
-                };
+            match &player_cache.mode {
+                PlayerEvalMode::Sparse(sparse)
+                    if sparse.nodes.len() * 2 <= threaded_blend_subgraph.threaded_graph.len() =>
+                {
+                    let target_mask = if blend_graph.mask_groups.is_empty() {
+                        0
+                    } else {
+                        blend_graph
+                            .mask_groups
+                            .get(&target_id)
+                            .copied()
+                            .unwrap_or_default()
+                    };
 
-                let sorted_edge_range_start =
-                    threaded_blend_subgraph.sorted_edge_list_offsets[sorted_node_index];
-                let sorted_edge_range_end = threaded_blend_subgraph
-                    .sorted_edge_list_offsets
-                    .get(sorted_node_index + 1)
-                    .copied()
-                    .unwrap_or(threaded_blend_subgraph.sorted_edges.len() as u32);
+                    // Evaluate the player's pre-pruned active graph directly.
+                    for active_node in &sparse.nodes {
+                        if target_mask & active_node.computed_mask != 0 {
+                            continue;
+                        }
 
-                let active_animation = animation_player.animation(blend_graph_node_index);
-                let node_weight = blend_graph_node.active_weight(active_animation);
-
-                match blend_graph_node.node_type {
-                    BlendNodeType::Blend => {
-                        // This is a blend node.
-                        for edge_index in sorted_edge_range_start..sorted_edge_range_end {
-                            if let Err(err) = evaluation_state.blend_all(
-                                threaded_blend_subgraph.sorted_edges[edge_index as usize],
-                            ) {
-                                warn!("Failed to blend animation: {:?}", err);
+                        match active_node.kind {
+                            ActiveGraphNodeKind::Blend {
+                                edge_start,
+                                edge_end,
                             }
-                        }
-
-                        if let Err(err) = evaluation_state
-                            .push_blend_register_all(node_weight, blend_graph_node_index)
-                        {
-                            warn!("Animation blending failed: {:?}", err);
-                        }
-                    }
-
-                    BlendNodeType::Add => {
-                        // This is an additive blend node.
-                        for edge_index in sorted_edge_range_start..sorted_edge_range_end {
-                            if let Err(err) = evaluation_state
-                                .add_all(threaded_blend_subgraph.sorted_edges[edge_index as usize])
-                            {
-                                warn!("Failed to blend animation: {:?}", err);
+                            | ActiveGraphNodeKind::Add {
+                                edge_start,
+                                edge_end,
+                            } => {
+                                evaluate_combine_node(
+                                    evaluation_state,
+                                    sparse.edges[edge_start as usize..edge_end as usize]
+                                        .iter()
+                                        .copied(),
+                                    matches!(active_node.kind, ActiveGraphNodeKind::Add { .. }),
+                                    active_node.node_weight,
+                                    active_node.node_index,
+                                );
                             }
-                        }
 
-                        if let Err(err) = evaluation_state
-                            .push_blend_register_all(node_weight, blend_graph_node_index)
-                        {
-                            warn!("Animation blending failed: {:?}", err);
-                        }
-                    }
-
-                    BlendNodeType::Clip(ref animation_clip_handle) => {
-                        // This is a clip node.
-                        let Some(active_animation) = active_animation else {
-                            continue;
-                        };
-
-                        // If the weight is zero, stop here.
-                        if active_animation.weight == 0.0 {
-                            continue;
-                        }
-
-                        let Some(clip) = clips.get(animation_clip_handle) else {
-                            continue;
-                        };
-
-                        if !active_animation.paused {
-                            // Trigger all animation events that occurred this tick, if any.
-                            if let Some(triggered_events) = TriggeredEvents::from_animation(
-                                AnimationEventTarget::Node(target_id),
-                                clip,
-                                active_animation,
-                            ) && !triggered_events.is_empty()
-                            {
-                                par_commands.command_scope(move |mut commands| {
-                                    for TimedAnimationEvent { time, event } in
-                                        triggered_events.iter()
-                                    {
-                                        event.trigger(
-                                            &mut commands,
-                                            entity,
-                                            *time,
-                                            active_animation.weight,
-                                        );
-                                    }
-                                });
-                            }
-                        }
-
-                        let Some(curves) = clip.curves_for_target(target_id) else {
-                            continue;
-                        };
-
-                        let seek_time = active_animation.seek_time;
-
-                        for curve in curves {
-                            // Fetch the curve evaluator. Curve evaluator types
-                            // are unique to each property, but shared among all
-                            // curve types. For example, given two curve types A
-                            // and B, `RotationCurve<A>` and `RotationCurve<B>`
-                            // will both yield a `RotationCurveEvaluator` and
-                            // therefore will share the same evaluator in this
-                            // table.
-                            let curve_evaluator_id = (*curve.0).evaluator_id();
-                            let curve_evaluator = evaluation_state
-                                .evaluators
-                                .get_or_insert_with(curve_evaluator_id.clone(), || {
-                                    curve.0.create_evaluator()
-                                });
-
-                            evaluation_state
-                                .current_evaluators
-                                .insert(curve_evaluator_id);
-
-                            if let Err(err) = AnimationCurve::apply(
-                                &*curve.0,
-                                curve_evaluator,
-                                seek_time,
-                                node_weight,
-                                blend_graph_node_index,
-                            ) {
-                                warn!("Animation application failed: {:?}", err);
+                            ActiveGraphNodeKind::Clip { clip_entry } => {
+                                let clip_data = &sparse.clips[clip_entry as usize];
+                                if let Some(clip) = clips.get(clip_data.clip_id) {
+                                    evaluate_active_clip(
+                                        &par_commands,
+                                        entity,
+                                        target_id,
+                                        clip,
+                                        &clip_data.active_animation,
+                                        active_node.node_weight,
+                                        active_node.node_index,
+                                        evaluation_state,
+                                    );
+                                }
                             }
                         }
                     }
+                }
+                mode => {
+                    let Ok((_, animation_player, _)) = players.get(player_id) else {
+                        return;
+                    };
+                    let active_filter = match mode {
+                        PlayerEvalMode::Sparse(sparse) => Some(&sparse.active_nodes),
+                        PlayerEvalMode::Dense => None,
+                    };
+                    evaluate_target_subgraph(
+                        &par_commands,
+                        entity,
+                        target_id,
+                        &clips,
+                        blend_graph,
+                        threaded_blend_subgraph,
+                        animation_player,
+                        active_filter,
+                        player_cache.has_active_blend_override,
+                        evaluation_state,
+                    );
                 }
             }
 
@@ -1646,12 +2094,14 @@ mod tests {
         prelude::{BlendableCurve, BlendableKeyframeCurve},
     };
     use bevy_app::TaskPoolPlugin;
-    use bevy_asset::AssetPlugin;
+    use bevy_asset::{AssetPlugin, Handle};
     use bevy_curve::{ConstantCurve, Interval};
+    use bevy_ecs::system::RunSystemOnce;
     use bevy_math::Vec3;
     use bevy_reflect::map::{DynamicMap, Map};
-    use bevy_time::TimePlugin;
+    use bevy_time::{TimePlugin, TimeUpdateStrategy};
     use bevy_transform::components::Transform;
+    use core::time::Duration;
 
     use super::*;
 
@@ -2075,6 +2525,498 @@ mod tests {
                     "expected {expected}, got {translation}"
                 );
             }
+        }
+    }
+
+    fn animation_test_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            TimePlugin,
+            AssetPlugin::default(),
+            AnimationPlugin,
+        ));
+        app
+    }
+
+    fn add_constant_translation_clip(
+        app: &mut App,
+        targets: &[(AnimationTargetId, Vec3)],
+    ) -> Handle<AnimationClip> {
+        let mut clip = AnimationClip::default();
+        for &(target_id, translation) in targets {
+            clip.add_curve_to_target(
+                target_id,
+                BlendableCurve::new(
+                    animated_field!(Transform::translation),
+                    ConstantCurve::new(Interval::EVERYWHERE, translation),
+                ),
+            );
+        }
+        app.world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(clip)
+    }
+
+    fn add_inactive_clips(
+        app: &mut App,
+        graph: &mut BlendGraph,
+        targets: &[AnimationTargetId],
+        count: usize,
+    ) {
+        let entries: Vec<_> = targets.iter().map(|&id| (id, Vec3::splat(50.0))).collect();
+        let clip = add_constant_translation_clip(app, &entries);
+        for _ in 0..count {
+            graph.add_clip(clip.clone(), 1.0, graph.root);
+        }
+    }
+
+    #[track_caller]
+    fn assert_translation(app: &App, entity: Entity, expected: Vec3) {
+        let actual = app.world().get::<Transform>(entity).unwrap().translation;
+        assert!(
+            actual.abs_diff_eq(expected, 1e-5),
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn test_sparse_graph_matches_nested_blend_and_add_results() {
+        let mut app = animation_test_app();
+        let target_id = AnimationTargetId::from_name(&Name::new("bone"));
+
+        let clip_a =
+            add_constant_translation_clip(&mut app, &[(target_id, Vec3::new(2.0, 0.0, 0.0))]);
+        let clip_b =
+            add_constant_translation_clip(&mut app, &[(target_id, Vec3::new(4.0, 0.0, 0.0))]);
+        let clip_add =
+            add_constant_translation_clip(&mut app, &[(target_id, Vec3::new(0.0, 10.0, 0.0))]);
+
+        let mut graph = BlendGraph::new();
+        let root = graph.root;
+        // Inactive nested subtree + many inactive sibling clips to force sparse evaluation.
+        let inactive_branch = graph.add_blend(1.0, root);
+        let inactive_clip =
+            add_constant_translation_clip(&mut app, &[(target_id, Vec3::splat(99.0))]);
+        graph.add_clip(inactive_clip.clone(), 1.0, inactive_branch);
+        add_inactive_clips(&mut app, &mut graph, &[target_id], 40);
+
+        let active_add = graph.add_additive_blend(1.0, root);
+        let base_blend = graph.add_blend(1.0, active_add);
+        let node_a = graph.add_clip(clip_a, 1.0, base_blend);
+        let node_b = graph.add_clip(clip_b, 1.0, base_blend);
+        graph.add_clip(inactive_clip, 1.0, base_blend);
+        let node_add = graph.add_clip(clip_add, 1.0, active_add);
+
+        let graph_handle = app
+            .world_mut()
+            .resource_mut::<Assets<BlendGraph>>()
+            .add(graph);
+
+        let mut player = AnimationPlayer::default();
+        player.play(node_a);
+        player.play(node_b);
+        player.play(node_add).set_weight(0.5);
+        let player_entity = app
+            .world_mut()
+            .spawn((player, BlendGraphHandle(graph_handle)))
+            .id();
+        let target_entity = app
+            .world_mut()
+            .spawn((target_id, AnimatedBy(player_entity), Transform::default()))
+            .id();
+
+        app.update();
+        app.update();
+        assert_translation(&app, target_entity, Vec3::new(3.0, 5.0, 0.0));
+
+        // Override the nested blend node's weight on the player.
+        app.world_mut()
+            .get_mut::<AnimationPlayer>(player_entity)
+            .unwrap()
+            .play(base_blend)
+            .set_weight(2.0);
+        app.update();
+        assert_translation(&app, target_entity, Vec3::new(6.0, 5.0, 0.0));
+    }
+
+    #[test]
+    fn test_sparse_shared_dag_masks() {
+        let mut app = animation_test_app();
+        let masked_id = AnimationTargetId::from_name(&Name::new("masked"));
+        let unmasked_id = AnimationTargetId::from_name(&Name::new("unmasked"));
+
+        let clip_a = add_constant_translation_clip(
+            &mut app,
+            &[
+                (masked_id, Vec3::new(2.0, 4.0, 6.0)),
+                (unmasked_id, Vec3::new(2.0, 4.0, 6.0)),
+            ],
+        );
+        let clip_b = add_constant_translation_clip(
+            &mut app,
+            &[
+                (masked_id, Vec3::new(6.0, 8.0, 10.0)),
+                (unmasked_id, Vec3::new(6.0, 8.0, 10.0)),
+            ],
+        );
+        let zero_clip = add_constant_translation_clip(
+            &mut app,
+            &[(masked_id, Vec3::ZERO), (unmasked_id, Vec3::ZERO)],
+        );
+
+        let mut graph = BlendGraph::new();
+        let root = graph.root;
+        graph.add_target_to_mask_group(masked_id, 0);
+        let masked_branch = graph.add_blend_with_mask(1, 2.0, root);
+        let unmasked_branch = graph.add_blend(1.0, root);
+        let shared_blend = graph.add_blend(1.0, masked_branch);
+        graph.add_edge(unmasked_branch, shared_blend);
+        let node_a = graph.add_clip(clip_a, 1.0, shared_blend);
+        let node_b = graph.add_clip(clip_b, 1.0, shared_blend);
+        let zero = graph.add_clip(zero_clip, 1.0, root);
+        add_inactive_clips(&mut app, &mut graph, &[masked_id, unmasked_id], 20);
+
+        let graph_handle = app
+            .world_mut()
+            .resource_mut::<Assets<BlendGraph>>()
+            .add(graph);
+        let mut player = AnimationPlayer::default();
+        player.play(node_a);
+        player.play(node_b);
+        player.play(zero);
+        let player_entity = app
+            .world_mut()
+            .spawn((player, BlendGraphHandle(graph_handle)))
+            .id();
+        let [masked_entity, unmasked_entity] = [masked_id, unmasked_id].map(|id| {
+            app.world_mut()
+                .spawn((id, AnimatedBy(player_entity), Transform::default()))
+                .id()
+        });
+
+        app.update();
+        app.update();
+
+        // `shared_blend` = (4, 6, 8); masked sees unmasked(w=1) + zero(w=1) => (2, 3, 4);
+        // unmasked sees masked(w=2) + unmasked(w=1) + zero(w=1) => (3, 4.5, 6).
+        assert_translation(&app, masked_entity, Vec3::new(2.0, 3.0, 4.0));
+        assert_translation(&app, unmasked_entity, Vec3::new(3.0, 4.5, 6.0));
+    }
+
+    #[test]
+    fn test_sparse_clip_switching_idle_unloaded_and_graph_swap() {
+        let mut app = animation_test_app();
+        let target_id = AnimationTargetId::from_name(&Name::new("target"));
+
+        let mut large = BlendGraph::new();
+        let unloaded = large.add_clip(Handle::default(), 1.0, large.root);
+        let nodes: Vec<BlendNodeIndex> = (0..30)
+            .map(|i| {
+                let clip =
+                    add_constant_translation_clip(&mut app, &[(target_id, Vec3::X * i as f32)]);
+                large.add_clip(clip, 1.0, large.root)
+            })
+            .collect();
+        let large_handle = app
+            .world_mut()
+            .resource_mut::<Assets<BlendGraph>>()
+            .add(large);
+
+        let mut small = BlendGraph::new();
+        let small_clip =
+            add_constant_translation_clip(&mut app, &[(target_id, Vec3::new(7.0, 8.0, 9.0))]);
+        let small_node = small.add_clip(small_clip, 1.0, small.root);
+        let small_handle = app
+            .world_mut()
+            .resource_mut::<Assets<BlendGraph>>()
+            .add(small);
+
+        let mut player = AnimationPlayer::default();
+        player.play(unloaded);
+        let player_entity = app
+            .world_mut()
+            .spawn((player, BlendGraphHandle(large_handle.clone())))
+            .id();
+        let initial = Vec3::new(2.0, 3.0, 4.0);
+        let target_entity = app
+            .world_mut()
+            .spawn((
+                target_id,
+                AnimatedBy(player_entity),
+                Transform::from_translation(initial),
+            ))
+            .id();
+
+        // Unloaded clip leaves target untouched.
+        app.update();
+        app.update();
+        assert_translation(&app, target_entity, initial);
+
+        // Switching clips leaves no stale contribution.
+        {
+            let mut p = app
+                .world_mut()
+                .get_mut::<AnimationPlayer>(player_entity)
+                .unwrap();
+            p.play(nodes[2]);
+        }
+        app.update();
+        assert_translation(&app, target_entity, Vec3::X * 2.0);
+
+        {
+            let mut p = app
+                .world_mut()
+                .get_mut::<AnimationPlayer>(player_entity)
+                .unwrap();
+            p.stop(nodes[2]);
+            p.play(nodes[25]);
+        }
+        app.update();
+        assert_translation(&app, target_entity, Vec3::X * 25.0);
+
+        // Swapping to a smaller graph with an out-of-bounds node still active works cleanly.
+        app.world_mut()
+            .get_mut::<BlendGraphHandle>(player_entity)
+            .unwrap()
+            .0 = small_handle;
+        app.world_mut()
+            .get_mut::<AnimationPlayer>(player_entity)
+            .unwrap()
+            .play(small_node);
+        app.update();
+        assert_translation(&app, target_entity, Vec3::new(7.0, 8.0, 9.0));
+
+        // Stopping all animations leaves manual transform edits untouched; resuming works.
+        app.world_mut()
+            .get_mut::<BlendGraphHandle>(player_entity)
+            .unwrap()
+            .0 = large_handle;
+        app.world_mut()
+            .get_mut::<AnimationPlayer>(player_entity)
+            .unwrap()
+            .stop_all();
+        let manual = Vec3::new(1.0, 2.0, 3.0);
+        app.world_mut()
+            .get_mut::<Transform>(target_entity)
+            .unwrap()
+            .translation = manual;
+        app.update();
+        assert_translation(&app, target_entity, manual);
+
+        app.world_mut()
+            .get_mut::<AnimationPlayer>(player_entity)
+            .unwrap()
+            .play(nodes[10]);
+        app.update();
+        assert_translation(&app, target_entity, Vec3::X * 10.0);
+    }
+
+    #[test]
+    fn test_zero_weight_and_paused_clips() {
+        #[derive(AnimationEvent, Clone)]
+        struct MarkerEvent(u32);
+
+        #[derive(Resource, Default)]
+        struct ObservedEvents(Vec<u32>);
+
+        let mut app = animation_test_app();
+        app.init_resource::<ObservedEvents>();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        app.add_observer(
+            |event: On<MarkerEvent>, mut observed: ResMut<ObservedEvents>| {
+                observed.0.push(event.0);
+            },
+        );
+
+        let target_id = AnimationTargetId::from_name(&Name::new("target"));
+        let make_clip = |app: &mut App, x0: f32, x1: f32, id: u32| {
+            let mut clip = AnimationClip::default();
+            clip.set_duration(1.0);
+            clip.add_curve_to_target(
+                target_id,
+                BlendableCurve::new(
+                    animated_field!(Transform::translation),
+                    BlendableKeyframeCurve::new([(0.0, Vec3::X * x0), (1.0, Vec3::X * x1)])
+                        .unwrap(),
+                ),
+            );
+            clip.add_event_to_target(target_id, 0.1, MarkerEvent(id));
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(clip)
+        };
+
+        let zero_clip = make_clip(&mut app, 99.0, 99.0, 1);
+        let child_clip = make_clip(&mut app, 50.0, 50.0, 2);
+        let paused_clip = make_clip(&mut app, 0.0, 10.0, 3);
+
+        let mut graph = BlendGraph::new();
+        let zero_node = graph.add_clip(zero_clip, 1.0, graph.root);
+        let zero_blend = graph.add_blend(1.0, graph.root);
+        let child_node = graph.add_clip(child_clip, 1.0, zero_blend);
+        let paused_node = graph.add_clip(paused_clip, 1.0, graph.root);
+        add_inactive_clips(&mut app, &mut graph, &[target_id], 15);
+        let graph_handle = app
+            .world_mut()
+            .resource_mut::<Assets<BlendGraph>>()
+            .add(graph);
+
+        let mut player = AnimationPlayer::default();
+        player.play(zero_node).set_weight(0.0);
+        player.play(zero_blend).set_weight(0.0);
+        player.play(child_node);
+        player.play(paused_node).seek_to(0.5).pause();
+        let player_entity = app
+            .world_mut()
+            .spawn((player, BlendGraphHandle(graph_handle)))
+            .id();
+        let target_entity = app
+            .world_mut()
+            .spawn((target_id, AnimatedBy(player_entity), Transform::default()))
+            .id();
+
+        app.update();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            200,
+        )));
+        app.update();
+
+        // Paused clip supplies pose at t=0.5 without advancing or firing event 3;
+        // zero_node is silent (no event 1); child under weight-0 blend contributes 0 pose but fires event 2.
+        assert_translation(&app, target_entity, Vec3::X * 5.0);
+        assert_eq!(app.world().resource::<ObservedEvents>().0, vec![2]);
+        assert_eq!(
+            app.world()
+                .get::<AnimationPlayer>(player_entity)
+                .unwrap()
+                .animation(paused_node)
+                .unwrap()
+                .seek_time(),
+            0.5
+        );
+
+        // Resuming paused clip from 0.0 advances by 0.2s and fires event 3.
+        app.world_mut()
+            .get_mut::<AnimationPlayer>(player_entity)
+            .unwrap()
+            .animation_mut(paused_node)
+            .unwrap()
+            .set_seek_time(0.0)
+            .resume();
+        app.update();
+        assert_translation(&app, target_entity, Vec3::X * 2.0);
+        assert_eq!(app.world().resource::<ObservedEvents>().0, vec![2, 3]);
+    }
+
+    #[test]
+    fn test_target_sparse_branch_skips_inactive_nodes() {
+        let mut app = animation_test_app();
+        let target_ids: Vec<AnimationTargetId> = (0..20)
+            .map(|i| AnimationTargetId::from_name(&Name::new(format!("bone_{i}"))))
+            .collect();
+
+        let mut graph = BlendGraph::new();
+        let root = graph.root;
+        let bone0_blend = graph.add_blend(1.0, root);
+        let bone0_a = graph.add_clip(
+            add_constant_translation_clip(&mut app, &[(target_ids[0], Vec3::X * 10.0)]),
+            1.0,
+            bone0_blend,
+        );
+        graph.add_clip(
+            add_constant_translation_clip(&mut app, &[(target_ids[0], Vec3::X * 999.0)]),
+            1.0,
+            bone0_blend,
+        );
+        let bone0_b = graph.add_clip(
+            add_constant_translation_clip(&mut app, &[(target_ids[0], Vec3::X)]),
+            1.0,
+            root,
+        );
+
+        let mut other_nodes = Vec::new();
+        for (i, &id) in target_ids.iter().enumerate().skip(1) {
+            let clip = add_constant_translation_clip(&mut app, &[(id, Vec3::Y * i as f32)]);
+            other_nodes.push(graph.add_clip(clip, 1.0, root));
+        }
+        add_inactive_clips(&mut app, &mut graph, &target_ids[1..], 30);
+
+        let graph_handle = app
+            .world_mut()
+            .resource_mut::<Assets<BlendGraph>>()
+            .add(graph);
+        let mut player = AnimationPlayer::default();
+        player.play(bone0_blend).set_weight(2.0);
+        player.play(bone0_a);
+        player.play(bone0_b);
+        for node in other_nodes {
+            player.play(node);
+        }
+        let player_entity = app
+            .world_mut()
+            .spawn((player, BlendGraphHandle(graph_handle)))
+            .id();
+        let entities: Vec<Entity> = target_ids
+            .iter()
+            .map(|&id| {
+                app.world_mut()
+                    .spawn((id, AnimatedBy(player_entity), Transform::default()))
+                    .id()
+            })
+            .collect();
+
+        app.update();
+        app.update();
+
+        assert_translation(&app, entities[0], Vec3::X * 7.0);
+        for (i, &entity) in entities.iter().enumerate().skip(1) {
+            assert_translation(&app, entity, Vec3::Y * i as f32);
+        }
+    }
+
+    #[test]
+    fn test_advance_animations_only_advances_playing_loaded_clips() {
+        let mut app = App::new();
+        app.add_plugins(TaskPoolPlugin::default());
+
+        let mut clips = Assets::<AnimationClip>::default();
+        let mut clip = AnimationClip::default();
+        clip.set_duration(2.0);
+        let clip_handle = clips.add(clip);
+
+        let mut graph = BlendGraph::new();
+        let blend_node = graph.add_blend(1.0, graph.root);
+        let playing_node = graph.add_clip(clip_handle.clone(), 1.0, blend_node);
+        let paused_node = graph.add_clip(clip_handle, 1.0, blend_node);
+        let unloaded_node = graph.add_clip(Handle::default(), 1.0, graph.root);
+        let stale_node = BlendNodeIndex::new(999);
+
+        let mut graphs = Assets::<BlendGraph>::default();
+        let graph_handle = graphs.add(graph);
+        let mut time = Time::<()>::default();
+        time.advance_by(Duration::from_secs_f32(0.25));
+
+        let mut player = AnimationPlayer::default();
+        player.play(playing_node);
+        player.play(paused_node).pause();
+        player.play(unloaded_node);
+        player.play(blend_node);
+        player.play(stale_node);
+
+        let world = app.world_mut();
+        world.insert_resource(time);
+        world.insert_resource(clips);
+        world.insert_resource(graphs);
+        let player_entity = world.spawn((player, BlendGraphHandle(graph_handle))).id();
+        world.run_system_once(advance_animations).unwrap();
+
+        let player = world.get::<AnimationPlayer>(player_entity).unwrap();
+        assert!((player.animation(playing_node).unwrap().seek_time() - 0.25).abs() < 1e-6);
+        for unchanged in [paused_node, unloaded_node, blend_node, stale_node] {
+            let anim = player.animation(unchanged).unwrap();
+            assert_eq!(anim.seek_time(), 0.0);
+            assert_eq!(anim.last_seek_time(), None);
         }
     }
 }
