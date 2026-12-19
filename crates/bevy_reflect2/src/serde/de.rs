@@ -65,6 +65,7 @@ pub trait ReflectDeserializerProcessor {
 pub struct ReflectDeserializer<'a> {
     registry: &'a TypeRegistry,
     processor: Option<&'a dyn ReflectDeserializerProcessor>,
+    missing_field_defaults: bool,
 }
 
 impl<'a> ReflectDeserializer<'a> {
@@ -74,6 +75,7 @@ impl<'a> ReflectDeserializer<'a> {
         Self {
             registry,
             processor: None,
+            missing_field_defaults: false,
         }
     }
 
@@ -86,7 +88,19 @@ impl<'a> ReflectDeserializer<'a> {
         Self {
             registry,
             processor: Some(processor),
+            missing_field_defaults: false,
         }
+    }
+
+    /// Fills in fields that are missing from a struct or enum variant with the `#[reflect(Default)]` of the
+    /// field's type (if it has one), when the field itself has no `#[reflect(default)]` override (see the
+    /// [module documentation](super#missing-fields)).
+    ///
+    /// Note that enabling this could violate invariants of a type (and intentions of the types' author),
+    /// as it provides default values the types' author did not explicitly opt into.
+    pub fn with_missing_field_defaults(mut self) -> Self {
+        self.missing_field_defaults = true;
+        self
     }
 }
 
@@ -97,6 +111,7 @@ impl<'de> DeserializeSeed<'de> for ReflectDeserializer<'_> {
         deserializer.deserialize_map(UntypedVisitor {
             registry: self.registry,
             processor: self.processor,
+            missing_field_defaults: self.missing_field_defaults,
         })
     }
 }
@@ -114,6 +129,7 @@ pub struct TypedReflectDeserializer<'a> {
     ty: &'static Type,
     registry: &'a TypeRegistry,
     processor: Option<&'a dyn ReflectDeserializerProcessor>,
+    missing_field_defaults: bool,
 }
 
 impl<'a> TypedReflectDeserializer<'a> {
@@ -124,6 +140,7 @@ impl<'a> TypedReflectDeserializer<'a> {
             ty,
             registry,
             processor: None,
+            missing_field_defaults: false,
         }
     }
 
@@ -143,7 +160,19 @@ impl<'a> TypedReflectDeserializer<'a> {
             ty,
             registry,
             processor: Some(processor),
+            missing_field_defaults: false,
         }
+    }
+
+    /// Fills in fields that are missing from a struct or enum variant with the default of the
+    /// field's type (if it has one), when the field has no `#[reflect(default)]` override (see the
+    /// [module documentation](super#missing-fields)).
+    ///
+    /// Note that enabling this could violate invariants of a type (and intentions of the types' author),
+    /// as it provides default values the types' author did not explicitly opt into.
+    pub fn with_missing_field_defaults(mut self) -> Self {
+        self.missing_field_defaults = true;
+        self
     }
 }
 
@@ -152,7 +181,14 @@ impl<'de> DeserializeSeed<'de> for TypedReflectDeserializer<'_> {
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         let path = ValuePath::Root(self.ty);
-        ValueSeed::new(self.ty, self.registry, self.processor, &path).deserialize(deserializer)
+        ValueSeed::new(
+            self.ty,
+            self.registry,
+            self.processor,
+            self.missing_field_defaults,
+            &path,
+        )
+        .deserialize(deserializer)
     }
 }
 
@@ -165,6 +201,8 @@ struct ValueSeed<'a> {
     reflect_deserialize: Option<&'a ReflectDeserialize>,
     registry: &'a TypeRegistry,
     processor: Option<&'a dyn ReflectDeserializerProcessor>,
+    /// Whether missing fields are filled in with their defaults (see [`MissingField`]).
+    missing_field_defaults: bool,
     path: &'a ValuePath<'a>,
 }
 
@@ -174,6 +212,7 @@ impl<'a> ValueSeed<'a> {
         ty: &'static Type,
         registry: &'a TypeRegistry,
         processor: Option<&'a dyn ReflectDeserializerProcessor>,
+        missing_field_defaults: bool,
         path: &'a ValuePath<'a>,
     ) -> Self {
         Self {
@@ -181,6 +220,7 @@ impl<'a> ValueSeed<'a> {
             reflect_deserialize: registry.get_type_data::<ReflectDeserialize>(ty.type_id()),
             registry,
             processor,
+            missing_field_defaults,
             path,
         }
     }
@@ -191,7 +231,13 @@ impl<'a> ValueSeed<'a> {
     where
         'a: 'b,
     {
-        ValueSeed::new(ty.get(), self.registry, self.processor, path)
+        ValueSeed::new(
+            ty.get(),
+            self.registry,
+            self.processor,
+            self.missing_field_defaults,
+            path,
+        )
     }
 
     /// Returns this seed for a value of the same type at `path`. Collections use this to create a
@@ -422,6 +468,7 @@ impl ValueSeed<'_> {
                     None => deserializer.deserialize_map(UntypedVisitor {
                         registry: self.registry,
                         processor: self.processor,
+                        missing_field_defaults: self.missing_field_defaults,
                     })?,
                 };
                 // SAFETY: the caller guarantees that `dst` is valid for writes of this type, which
@@ -559,6 +606,35 @@ impl PlaceSeed<'_> {
         // this seed
         unsafe { Initialized::new(self.seed.ty, self.dst) }
     }
+
+    /// Initializes a field that is missing from the struct or variant at `parent`. This writes
+    /// `field_default` (the field's `#[reflect(default)]` override) if there is one, or else the
+    /// default of the field's type if missing fields are filled in with defaults. Otherwise, this
+    /// behaves like serde's derives (see [`MissingField`]).
+    fn missing<E: ::serde::de::Error>(
+        self,
+        parent: ValueSeed<'_>,
+        name: &'static str,
+        field_default: Option<unsafe fn(*mut u8)>,
+    ) -> Result<Initialized, E> {
+        let set_default = field_default.or_else(|| {
+            self.seed
+                .missing_field_defaults
+                .then_some(self.seed.ty.vtable().set_default)
+                .flatten()
+        });
+        if let Some(set_default) = set_default {
+            // SAFETY: `PlaceSeed::new` guarantees that `dst` is valid for writes of the seed's
+            // type, and `set_default` is the `default` of a field of that type (which
+            // `Struct::new` / `Enum::new` guarantee writes values of the field's type) or the
+            // `set_default` of the type
+            unsafe { set_default(self.dst.as_ptr()) };
+            // SAFETY: the default was written to `dst`, which `PlaceSeed::new` guarantees is only
+            // used by this seed
+            return Ok(unsafe { Initialized::new(self.seed.ty, self.dst) });
+        }
+        self.deserialize(MissingField::new(parent, name))
+    }
 }
 
 impl<'de> DeserializeSeed<'de> for PlaceSeed<'_> {
@@ -578,7 +654,8 @@ impl<'de> DeserializeSeed<'de> for PlaceSeed<'_> {
 
 /// Deserializes a field that is missing from a map, like serde's derived implementations: values
 /// that are deserialized as options (ex: [`Option`]) are `None`, and other values fail with a
-/// "missing field" error.
+/// "missing field" error. Used when a missing field has no default to fill it in with (see
+/// [`PlaceSeed::missing`]).
 struct MissingField<'a, E> {
     /// The seed of the struct or variant that the field is missing from.
     seed: ValueSeed<'a>,
@@ -705,6 +782,7 @@ impl Drop for DefaultCollection {
 struct UntypedVisitor<'a> {
     registry: &'a TypeRegistry,
     processor: Option<&'a dyn ReflectDeserializerProcessor>,
+    missing_field_defaults: bool,
 }
 
 impl<'de> Visitor<'de> for UntypedVisitor<'_> {
@@ -721,8 +799,13 @@ impl<'de> Visitor<'de> for UntypedVisitor<'_> {
             })?
             .ok_or_else(|| A::Error::invalid_length(0, &self))?;
         let path = ValuePath::Root(ty);
-        let value =
-            map.next_value_seed(ValueSeed::new(ty, self.registry, self.processor, &path))?;
+        let value = map.next_value_seed(ValueSeed::new(
+            ty,
+            self.registry,
+            self.processor,
+            self.missing_field_defaults,
+            &path,
+        ))?;
         if map.next_key::<::serde::de::IgnoredAny>()?.is_some() {
             return Err(A::Error::invalid_length(2, &self));
         }
@@ -934,8 +1017,7 @@ impl<'de> Visitor<'de> for StructVisitor<'_> {
                     self.dst.byte_add(field.offset),
                 )
             };
-            seed.deserialize(MissingField::new(self.seed, field.name))?
-                .keep();
+            seed.missing(self.seed, field.name, field.default)?.keep();
             partial.initialized.insert(index);
         }
         // SAFETY: `StructVisitor::new` guarantees that `dst` is valid for writes of the type, and
@@ -1302,7 +1384,8 @@ impl<'de> Visitor<'de> for VariantVisitor<'_> {
                 }
                 pending[key] = Some(value);
             }
-            seed.deserialize(MissingField::new(self.seed, fields[index].name))
+            let field = &fields[index];
+            seed.missing(self.seed, field.name, field.default)
                 .map(|value| {
                     value.keep();
                     true

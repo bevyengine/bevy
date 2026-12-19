@@ -257,19 +257,21 @@ fn struct_kind(struct_fields: &ReflectFields, bevy_reflect: &Path) -> TokenStrea
             });
         } else {
             let field_ty = &field.field.ty;
+            let default = field.attributes.default_fn(field.field, bevy_reflect);
             let metadata = field.attributes.metadata.to_tokens(bevy_reflect);
             fields.push(quote! {
                 #bevy_reflect::kind::StructField {
                     name: #name,
                     offset: ::core::mem::offset_of!(Self, #member),
                     ty: #bevy_reflect::TypeRef(#bevy_reflect::Type::of::<#field_ty>),
+                    default: #default,
                     metadata: #metadata,
                 }
             });
         }
     }
-    // The field arrays are declared outside of the `unsafe` block, so that the custom functions in
-    // ignored field vtables are not unintentionally allowed to perform unsafe operations.
+    // The field arrays are declared outside of the `unsafe` block, so that the custom default and
+    // clone functions of fields are not unintentionally allowed to perform unsafe operations.
     //
     // SAFETY: `fields` and `ignored_fields` contain every field of `Self`, with offsets, types, and
     // vtables generated from its definition, so every other byte is padding.
@@ -335,11 +337,13 @@ fn enum_kind(
                 }
             } else {
                 let field_ty = &field.field.ty;
+                let default = field.attributes.default_fn(field.field, bevy_reflect);
                 let metadata = field.attributes.metadata.to_tokens(bevy_reflect);
                 fields.push(quote! {
                     #bevy_reflect::kind::EnumField {
                         name: #name,
                         ty: #bevy_reflect::TypeRef(#bevy_reflect::Type::of::<#field_ty>),
+                        default: #default,
                         metadata: #metadata,
                     }
                 });
@@ -410,7 +414,7 @@ fn enum_kind(
         });
     }
     // The variants and constructor are declared outside of the `unsafe` block, so that custom
-    // default functions of ignored fields are not unintentionally allowed to perform unsafe
+    // default functions of fields are not unintentionally allowed to perform unsafe
     // operations.
     //
     // SAFETY: `variants` is generated from the definition of `Self` in declaration order, with every

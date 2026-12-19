@@ -61,6 +61,7 @@ macro_rules! impl_reflect_tuple {
                         name: stringify!($index),
                         offset: offset_of!(Self, $index),
                         ty: TypeRef(Type::of::<$T>),
+                        default: None,
                         metadata: Metadata::EMPTY,
                     }
                 ),+];

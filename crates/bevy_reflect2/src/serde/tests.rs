@@ -872,6 +872,142 @@ fn missing_option_variant_field_is_none() {
     );
 }
 
+/// A type without a reflected `Default`.
+#[derive(Reflect, Debug, PartialEq, Default)]
+struct NoReflectDefault(u32);
+
+#[derive(Reflect, Debug, PartialEq)]
+struct FieldDefaults {
+    /// Uses the default of `u32`
+    type_default: u32,
+    #[reflect(default(|| 7))]
+    custom: u32,
+    /// `NoReflectDefault` doesn't reflect `Default`, but the field registers its `Default` impl
+    #[reflect(default)]
+    overridden: NoReflectDefault,
+    #[reflect(default(|| Some(3)))]
+    optional: Option<u32>,
+}
+
+#[derive(Reflect, Debug, PartialEq)]
+enum VariantFieldDefaults {
+    Struct {
+        type_default: u32,
+        #[reflect(default(|| 7))]
+        custom: u32,
+    },
+}
+
+#[test]
+fn missing_field_defaults() {
+    let registry = TypeRegistry::new();
+    let value = deserialize_json(
+        TypedReflectDeserializer::of::<FieldDefaults>(&registry).with_missing_field_defaults(),
+        r#"{"custom":1}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        value.take::<FieldDefaults>().ok(),
+        Some(FieldDefaults {
+            type_default: 0,
+            custom: 1,
+            overridden: NoReflectDefault(0),
+            optional: Some(3),
+        })
+    );
+
+    let value = deserialize_json(
+        TypedReflectDeserializer::of::<VariantFieldDefaults>(&registry)
+            .with_missing_field_defaults(),
+        r#"{"Struct":{}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        value.take::<VariantFieldDefaults>().ok(),
+        Some(VariantFieldDefaults::Struct {
+            type_default: 0,
+            custom: 7,
+        })
+    );
+
+    // Untyped deserializers pass the option to the value
+    let mut registry = TypeRegistry::new();
+    registry.register::<FieldDefaults>();
+    let json = format!(r#"{{"{}":{{}}}}"#, FieldDefaults::TYPE.type_path().full());
+    let value = deserialize_json(
+        ReflectDeserializer::new(&registry).with_missing_field_defaults(),
+        &json,
+    )
+    .unwrap();
+    assert_eq!(
+        value.take::<FieldDefaults>().ok(),
+        Some(FieldDefaults {
+            type_default: 0,
+            custom: 7,
+            overridden: NoReflectDefault(0),
+            optional: Some(3),
+        })
+    );
+}
+
+#[test]
+fn missing_field_type_defaults_are_opt_in() {
+    let registry = TypeRegistry::new();
+    let error = deserialize_json(
+        TypedReflectDeserializer::of::<FieldDefaults>(&registry),
+        r#"{"custom":1,"overridden":2}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("missing field `type_default`"), "{error}");
+
+    // `#[reflect(default)]` overrides are used without opting in (including on options)
+    let value = deserialize_json(
+        TypedReflectDeserializer::of::<FieldDefaults>(&registry),
+        r#"{"type_default":1}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        value.take::<FieldDefaults>().ok(),
+        Some(FieldDefaults {
+            type_default: 1,
+            custom: 7,
+            overridden: NoReflectDefault(0),
+            optional: Some(3),
+        })
+    );
+
+    let value = deserialize_json(
+        TypedReflectDeserializer::of::<VariantFieldDefaults>(&registry),
+        r#"{"Struct":{"type_default":1}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        value.take::<VariantFieldDefaults>().ok(),
+        Some(VariantFieldDefaults::Struct {
+            type_default: 1,
+            custom: 7,
+        })
+    );
+}
+
+#[test]
+fn missing_field_without_default_fails() {
+    #[derive(Reflect, Debug)]
+    struct Holder {
+        value: NoReflectDefault,
+    }
+
+    let registry = TypeRegistry::new();
+    let error = deserialize_json(
+        TypedReflectDeserializer::of::<Holder>(&registry).with_missing_field_defaults(),
+        "{}",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("missing field `value`"), "{error}");
+}
+
 /// Checks that reflection-driven (de)serialization of `value` matches serde's derives.
 fn assert_matches_serde<T>(value: T)
 where
