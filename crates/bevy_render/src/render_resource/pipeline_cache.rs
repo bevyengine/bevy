@@ -262,11 +262,13 @@ impl PipelineCache {
         // SAFETY: `data` is `None`, so the `data` provenance requirement of
         // `wgpu::Device::create_pipeline_cache` is satisfied trivially.
         let cache = unsafe {
-            device.wgpu_device().create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-                label: Some("bevy_render"),
-                data: None,
-                fallback: true,
-            })
+            device
+                .wgpu_device()
+                .create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                    label: Some("bevy_render"),
+                    data: None,
+                    fallback: true,
+                })
         };
 
         let available_storage_buffer_bindings =
