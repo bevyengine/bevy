@@ -2,10 +2,7 @@
 //! This asset source exists in addition to the default asset source.
 
 use bevy::{
-    asset::{
-        io::{AssetSourceBuilder, AssetSourceId},
-        AssetPath,
-    },
+    asset::{io::AssetSourceBuilder, AssetPath, CowArc},
     prelude::*,
 };
 use std::path::Path;
@@ -35,8 +32,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
     // The actual file path relative to workspace root is
     // "examples/asset/files/bevy_pixel_light.png".
     let path = Path::new("bevy_pixel_light.png");
-    let source = AssetSourceId::from("example_files");
-    let asset_path = AssetPath::from_path(path).with_source(source);
+    let asset_path = AssetPath::from_path(path).with_source(CowArc::from("example_files"));
 
     // You could also parse this URL-like string representation for the asset
     // path.

@@ -1,4 +1,4 @@
-use crate::io::AssetSourceId;
+use crate::io::DEFAULT_ASSET_SOURCE_NAME;
 use alloc::{
     borrow::ToOwned,
     string::{String, ToString},
@@ -20,7 +20,7 @@ pub use atomicow::CowArc;
 ///
 /// Asset paths consist of three main parts:
 /// * [`AssetPath::source`]: The name of the [`AssetSource`](crate::io::AssetSource) to load the asset from.
-///   This is optional. If one is not set the default source will be used (which is the `assets` folder by default).
+///   If the asset source is missing, this becomes the `default` source.
 /// * [`AssetPath::path`]: The "virtual filesystem path" pointing to an asset source file.
 /// * [`AssetPath::label`]: An optional "named sub asset". When assets are loaded, they are
 ///   allowed to load "sub assets" of any type, which are identified by a named "label".
@@ -58,7 +58,10 @@ pub use atomicow::CowArc;
 #[reflect(Debug, PartialEq, Hash, Clone, Serialize, Deserialize)]
 #[reflect(@bevy_reflect::annotations::SerializedAs::STRING)]
 pub struct AssetPath<'a> {
-    source: AssetSourceId<'a>,
+    // TODO: Consider replacing the CowArc with Interned<str>. There are likely to be very few
+    // sources per binary, and they are **very** likely to be correct. We can avoid allocating these
+    // in almost all cases by just looking them up.
+    source: CowArc<'a, str>,
     path: CowArc<'a, Path>,
     label: Option<CowArc<'a, str>>,
 }
@@ -71,10 +74,7 @@ impl<'a> Debug for AssetPath<'a> {
 
 impl<'a> Display for AssetPath<'a> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        if let AssetSourceId::Name(name) = self.source() {
-            write!(f, "{name}://")?;
-        }
-        write!(f, "{}", self.path.display())?;
+        write!(f, "{}://{}", self.source, self.path.display())?;
         if let Some(label) = &self.label {
             write!(f, "#{label}")?;
         }
@@ -129,8 +129,8 @@ impl<'a> AssetPath<'a> {
         let (source, path, label) = Self::parse_internal(asset_path)?;
         Ok(Self {
             source: match source {
-                Some(source) => AssetSourceId::Name(CowArc::Borrowed(source)),
-                None => AssetSourceId::Default,
+                Some(source) => CowArc::Borrowed(source),
+                None => CowArc::Static(DEFAULT_ASSET_SOURCE_NAME),
             },
             path: CowArc::Borrowed(path),
             label: label.map(CowArc::Borrowed),
@@ -231,7 +231,7 @@ impl<'a> AssetPath<'a> {
     pub fn from_path_buf(path_buf: PathBuf) -> AssetPath<'a> {
         AssetPath {
             path: CowArc::Owned(path_buf.into()),
-            source: AssetSourceId::Default,
+            source: DEFAULT_ASSET_SOURCE_NAME.into(),
             label: None,
         }
     }
@@ -241,15 +241,14 @@ impl<'a> AssetPath<'a> {
     pub fn from_path(path: &'a Path) -> AssetPath<'a> {
         AssetPath {
             path: CowArc::Borrowed(path),
-            source: AssetSourceId::Default,
+            source: DEFAULT_ASSET_SOURCE_NAME.into(),
             label: None,
         }
     }
 
-    /// Gets the "asset source", if one was defined. If none was defined, the default source
-    /// will be used.
+    /// Gets the "asset source" of this path.
     #[inline]
-    pub fn source(&self) -> &AssetSourceId<'_> {
+    pub fn source(&self) -> &CowArc<'a, str> {
         &self.source
     }
 
@@ -313,7 +312,7 @@ impl<'a> AssetPath<'a> {
     /// Returns this asset path with the given asset source. This will replace the previous asset
     /// source if it exists.
     #[inline]
-    pub fn with_source(self, source: impl Into<AssetSourceId<'a>>) -> AssetPath<'a> {
+    pub fn with_source(self, source: impl Into<CowArc<'a, str>>) -> AssetPath<'a> {
         AssetPath {
             source: source.into(),
             path: self.path,
@@ -358,46 +357,34 @@ impl<'a> AssetPath<'a> {
         self.clone().into_owned()
     }
 
-    /// Resolves an [`AssetPath`] relative to `self`.
+    /// Resolves the path of an asset relative to `self`.
+    ///
+    /// Importantly, `path` is **not** the same as an [`AssetPath`]. An [`AssetPath`] always
+    /// corresponds to a fully-qualified path. `path` on the other hand is relative.
     ///
     /// Semantics:
-    /// - If `path` is label-only (default source, empty path, label set), replace `self`'s label.
+    /// - If `path` is label-only (no source, empty path, label set), replace `self`'s label.
     /// - If `path` begins with `/`, treat it as rooted at the asset-source root (not the filesystem).
-    /// - If `path` has an explicit source (`name://...`), it replaces the base source.
+    /// - If `path` has an explicit source (`name://...`), `path` is returned in its entirety (treated as an "absolute" path).
     /// - Relative segments are concatenated and normalized (`.`/`..` removal), preserving extra `..` if the base underflows.
     ///
     /// ```
     /// # use bevy_asset::AssetPath;
     /// let base = AssetPath::parse("a/b");
-    /// assert_eq!(base.resolve(&AssetPath::parse("c")), AssetPath::parse("a/b/c"));
-    /// assert_eq!(base.resolve(&AssetPath::parse("./c")), AssetPath::parse("a/b/c"));
-    /// assert_eq!(base.resolve(&AssetPath::parse("../c")), AssetPath::parse("a/c"));
-    /// assert_eq!(base.resolve(&AssetPath::parse("c.png")), AssetPath::parse("a/b/c.png"));
-    /// assert_eq!(base.resolve(&AssetPath::parse("/c")), AssetPath::parse("c"));
-    /// assert_eq!(AssetPath::parse("a/b.png").resolve(&AssetPath::parse("#c")), AssetPath::parse("a/b.png#c"));
-    /// assert_eq!(AssetPath::parse("a/b.png#c").resolve(&AssetPath::parse("#d")), AssetPath::parse("a/b.png#d"));
+    /// assert_eq!(base.resolve("c").unwrap(), AssetPath::parse("a/b/c"));
+    /// assert_eq!(base.resolve("./c").unwrap(), AssetPath::parse("a/b/c"));
+    /// assert_eq!(base.resolve("../c").unwrap(), AssetPath::parse("a/c"));
+    /// assert_eq!(base.resolve("c.png").unwrap(), AssetPath::parse("a/b/c.png"));
+    /// assert_eq!(base.resolve("/c").unwrap(), AssetPath::parse("c"));
+    /// assert_eq!(AssetPath::parse("a/b.png").resolve("#c").unwrap(), AssetPath::parse("a/b.png#c"));
+    /// assert_eq!(AssetPath::parse("a/b.png#c").resolve("#d").unwrap(), AssetPath::parse("a/b.png#d"));
+    /// assert_eq!(base.resolve("other_source://this/is/a/path.txt").unwrap(), AssetPath::parse("other_source://this/is/a/path.txt"));
     /// ```
-    ///
-    /// See also [`AssetPath::resolve_str`].
-    pub fn resolve(&self, path: &AssetPath<'_>) -> AssetPath<'static> {
-        let is_label_only = matches!(path.source(), AssetSourceId::Default)
-            && path.path().as_os_str().is_empty()
-            && path.label().is_some();
-
-        if is_label_only {
-            self.clone_owned()
-                .with_label(path.label().unwrap().to_owned())
-        } else {
-            let explicit_source = match path.source() {
-                AssetSourceId::Default => None,
-                AssetSourceId::Name(name) => Some(name.as_ref()),
-            };
-
-            self.resolve_from_parts(false, explicit_source, path.path(), path.label())
-        }
+    pub fn resolve(&self, path: &str) -> Result<AssetPath<'static>, ParseAssetPathError> {
+        self.resolve_internal(path, false)
     }
 
-    /// Resolves an [`AssetPath`] relative to `self` using embedded (RFC 1808) semantics.
+    /// Resolves the path of an asset relative to `self` using embedded (RFC 1808) semantics.
     ///
     /// Semantics:
     /// - Remove the "file portion" of the base before concatenation (unless the base ends with `/`).
@@ -406,50 +393,15 @@ impl<'a> AssetPath<'a> {
     /// ```
     /// # use bevy_asset::AssetPath;
     /// let base = AssetPath::parse("a/b");
-    /// assert_eq!(base.resolve_embed(&AssetPath::parse("c")), AssetPath::parse("a/c"));
-    /// assert_eq!(base.resolve_embed(&AssetPath::parse("./c")), AssetPath::parse("a/c"));
-    /// assert_eq!(base.resolve_embed(&AssetPath::parse("../c")), AssetPath::parse("c"));
-    /// assert_eq!(base.resolve_embed(&AssetPath::parse("c.png")), AssetPath::parse("a/c.png"));
-    /// assert_eq!(base.resolve_embed(&AssetPath::parse("/c")), AssetPath::parse("c"));
-    /// assert_eq!(AssetPath::parse("a/b.png").resolve_embed(&AssetPath::parse("#c")), AssetPath::parse("a/b.png#c"));
-    /// assert_eq!(AssetPath::parse("a/b.png#c").resolve_embed(&AssetPath::parse("#d")), AssetPath::parse("a/b.png#d"));
+    /// assert_eq!(base.resolve_embed("c").unwrap(), AssetPath::parse("a/c"));
+    /// assert_eq!(base.resolve_embed("./c").unwrap(), AssetPath::parse("a/c"));
+    /// assert_eq!(base.resolve_embed("../c").unwrap(), AssetPath::parse("c"));
+    /// assert_eq!(base.resolve_embed("c.png").unwrap(), AssetPath::parse("a/c.png"));
+    /// assert_eq!(base.resolve_embed("/c").unwrap(), AssetPath::parse("c"));
+    /// assert_eq!(AssetPath::parse("a/b.png").resolve_embed("#c").unwrap(), AssetPath::parse("a/b.png#c"));
+    /// assert_eq!(AssetPath::parse("a/b.png#c").resolve_embed("#d").unwrap(), AssetPath::parse("a/b.png#d"));
     /// ```
-    ///
-    /// See also [`AssetPath::resolve_embed_str`].
-    pub fn resolve_embed(&self, path: &AssetPath<'_>) -> AssetPath<'static> {
-        let is_label_only = matches!(path.source(), AssetSourceId::Default)
-            && path.path().as_os_str().is_empty()
-            && path.label().is_some();
-
-        if is_label_only {
-            self.clone_owned()
-                .with_label(path.label().unwrap().to_owned())
-        } else {
-            let explicit_source = match path.source() {
-                AssetSourceId::Default => None,
-                AssetSourceId::Name(name) => Some(name.as_ref()),
-            };
-
-            self.resolve_from_parts(true, explicit_source, path.path(), path.label())
-        }
-    }
-
-    /// Parses `path` as an [`AssetPath`], then resolves it relative to `self`.
-    ///
-    /// Returns an error if parsing fails.
-    ///
-    /// For more details, see [`AssetPath::resolve`].
-    pub fn resolve_str(&self, path: &str) -> Result<AssetPath<'static>, ParseAssetPathError> {
-        self.resolve_internal(path, false)
-    }
-
-    /// Parses `path` as an [`AssetPath`], then resolves it relative to `self` using embedded
-    /// (RFC 1808) semantics.
-    ///
-    /// Returns an error if parsing fails.
-    ///
-    /// For more details, see [`AssetPath::resolve_embed`].
-    pub fn resolve_embed_str(&self, path: &str) -> Result<AssetPath<'static>, ParseAssetPathError> {
+    pub fn resolve_embed(&self, path: &str) -> Result<AssetPath<'static>, ParseAssetPathError> {
         self.resolve_internal(path, true)
     }
 
@@ -486,7 +438,7 @@ impl<'a> AssetPath<'a> {
 
         AssetPath {
             source: match source {
-                Some(source) => AssetSourceId::Name(CowArc::Owned(source.into())),
+                Some(source) => source.to_owned().into(),
                 None => self.source.clone_owned(),
             },
             path: CowArc::Owned(result_path.into()),
@@ -602,7 +554,10 @@ impl From<&'static str> for AssetPath<'static> {
     fn from(asset_path: &'static str) -> Self {
         let (source, path, label) = Self::parse_internal(asset_path).unwrap();
         AssetPath {
-            source: source.into(),
+            source: match source {
+                Some(source) => source.into(),
+                None => DEFAULT_ASSET_SOURCE_NAME.into(),
+            },
             path: CowArc::Static(path),
             label: label.map(CowArc::Static),
         }
@@ -627,7 +582,7 @@ impl From<&'static Path> for AssetPath<'static> {
     #[inline]
     fn from(path: &'static Path) -> Self {
         Self {
-            source: AssetSourceId::Default,
+            source: DEFAULT_ASSET_SOURCE_NAME.into(),
             path: CowArc::Static(path),
             label: None,
         }
@@ -638,7 +593,7 @@ impl From<PathBuf> for AssetPath<'static> {
     #[inline]
     fn from(path: PathBuf) -> Self {
         Self {
-            source: AssetSourceId::Default,
+            source: DEFAULT_ASSET_SOURCE_NAME.into(),
             path: path.into(),
             label: None,
         }
@@ -817,35 +772,19 @@ mod tests {
         // A "full" path should ignore the base path.
         let base = AssetPath::from("alice/bob#carol");
         assert_eq!(
-            base.resolve_str("/joe/next").unwrap(),
+            base.resolve("/joe/next").unwrap(),
             AssetPath::from("joe/next")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("/joe/next")),
+            base.resolve_embed("/joe/next").unwrap(),
             AssetPath::from("joe/next")
         );
         assert_eq!(
-            base.resolve_embed_str("/joe/next").unwrap(),
-            AssetPath::from("joe/next")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("/joe/next")),
-            AssetPath::from("joe/next")
-        );
-        assert_eq!(
-            base.resolve_str("/joe/next#dave").unwrap(),
+            base.resolve("/joe/next#dave").unwrap(),
             AssetPath::from("joe/next#dave")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("/joe/next#dave")),
-            AssetPath::from("joe/next#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("/joe/next#dave").unwrap(),
-            AssetPath::from("joe/next#dave")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("/joe/next#dave")),
+            base.resolve_embed("/joe/next#dave").unwrap(),
             AssetPath::from("joe/next#dave")
         );
     }
@@ -855,35 +794,19 @@ mod tests {
         // A path with no initial directory separator should be considered relative.
         let base = AssetPath::from("alice/bob#carol");
         assert_eq!(
-            base.resolve_str("joe/next").unwrap(),
+            base.resolve("joe/next").unwrap(),
             AssetPath::from("alice/bob/joe/next")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("joe/next")),
-            AssetPath::from("alice/bob/joe/next")
-        );
-        assert_eq!(
-            base.resolve_embed_str("joe/next").unwrap(),
+            base.resolve_embed("joe/next").unwrap(),
             AssetPath::from("alice/joe/next")
         );
         assert_eq!(
-            base.resolve_embed(&AssetPath::parse("joe/next")),
-            AssetPath::from("alice/joe/next")
-        );
-        assert_eq!(
-            base.resolve_str("joe/next#dave").unwrap(),
+            base.resolve("joe/next#dave").unwrap(),
             AssetPath::from("alice/bob/joe/next#dave")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("joe/next#dave")),
-            AssetPath::from("alice/bob/joe/next#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("joe/next#dave").unwrap(),
-            AssetPath::from("alice/joe/next#dave")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("joe/next#dave")),
+            base.resolve_embed("joe/next#dave").unwrap(),
             AssetPath::from("alice/joe/next#dave")
         );
     }
@@ -893,35 +816,19 @@ mod tests {
         // A path which begins with "./" or "../" is treated as relative
         let base = AssetPath::from("alice/bob#carol");
         assert_eq!(
-            base.resolve_str("./martin#dave").unwrap(),
+            base.resolve("./martin#dave").unwrap(),
             AssetPath::from("alice/bob/martin#dave")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("./martin#dave")),
-            AssetPath::from("alice/bob/martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("./martin#dave").unwrap(),
+            base.resolve_embed("./martin#dave").unwrap(),
             AssetPath::from("alice/martin#dave")
         );
         assert_eq!(
-            base.resolve_embed(&AssetPath::parse("./martin#dave")),
+            base.resolve("../martin#dave").unwrap(),
             AssetPath::from("alice/martin#dave")
         );
         assert_eq!(
-            base.resolve_str("../martin#dave").unwrap(),
-            AssetPath::from("alice/martin#dave")
-        );
-        assert_eq!(
-            base.resolve(&AssetPath::parse("../martin#dave")),
-            AssetPath::from("alice/martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("../martin#dave").unwrap(),
-            AssetPath::from("martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("../martin#dave")),
+            base.resolve_embed("../martin#dave").unwrap(),
             AssetPath::from("martin#dave")
         );
     }
@@ -931,35 +838,19 @@ mod tests {
         // A path which begins with "./" or "../" is treated as relative
         let base = AssetPath::from("alice/bob/");
         assert_eq!(
-            base.resolve_str("./martin#dave").unwrap(),
+            base.resolve("./martin#dave").unwrap(),
             AssetPath::from("alice/bob/martin#dave")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("./martin#dave")),
+            base.resolve_embed("./martin#dave").unwrap(),
             AssetPath::from("alice/bob/martin#dave")
         );
         assert_eq!(
-            base.resolve_embed_str("./martin#dave").unwrap(),
-            AssetPath::from("alice/bob/martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("./martin#dave")),
-            AssetPath::from("alice/bob/martin#dave")
-        );
-        assert_eq!(
-            base.resolve_str("../martin#dave").unwrap(),
+            base.resolve("../martin#dave").unwrap(),
             AssetPath::from("alice/martin#dave")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("../martin#dave")),
-            AssetPath::from("alice/martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("../martin#dave").unwrap(),
-            AssetPath::from("alice/martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("../martin#dave")),
+            base.resolve_embed("../martin#dave").unwrap(),
             AssetPath::from("alice/martin#dave")
         );
     }
@@ -969,51 +860,27 @@ mod tests {
         // Test that ".." and "." are removed after concatenation.
         let base = AssetPath::from("alice/bob#carol");
         assert_eq!(
-            base.resolve_str("./martin/stephan/..#dave").unwrap(),
+            base.resolve("./martin/stephan/..#dave").unwrap(),
             AssetPath::from("alice/bob/martin#dave")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("./martin/stephan/..#dave")),
-            AssetPath::from("alice/bob/martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("./martin/stephan/..#dave").unwrap(),
+            base.resolve_embed("./martin/stephan/..#dave").unwrap(),
             AssetPath::from("alice/martin#dave")
         );
         assert_eq!(
-            base.resolve_embed(&AssetPath::parse("./martin/stephan/..#dave")),
+            base.resolve("../martin/.#dave").unwrap(),
             AssetPath::from("alice/martin#dave")
         );
         assert_eq!(
-            base.resolve_str("../martin/.#dave").unwrap(),
-            AssetPath::from("alice/martin#dave")
-        );
-        assert_eq!(
-            base.resolve(&AssetPath::parse("../martin/.#dave")),
-            AssetPath::from("alice/martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("../martin/.#dave").unwrap(),
+            base.resolve_embed("../martin/.#dave").unwrap(),
             AssetPath::from("martin#dave")
         );
         assert_eq!(
-            base.resolve_embed(&AssetPath::parse("../martin/.#dave")),
+            base.resolve("/martin/stephan/..#dave").unwrap(),
             AssetPath::from("martin#dave")
         );
         assert_eq!(
-            base.resolve_str("/martin/stephan/..#dave").unwrap(),
-            AssetPath::from("martin#dave")
-        );
-        assert_eq!(
-            base.resolve(&AssetPath::parse("/martin/stephan/..#dave")),
-            AssetPath::from("martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("/martin/stephan/..#dave").unwrap(),
-            AssetPath::from("martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("/martin/stephan/..#dave")),
+            base.resolve_embed("/martin/stephan/..#dave").unwrap(),
             AssetPath::from("martin#dave")
         );
     }
@@ -1023,51 +890,27 @@ mod tests {
         // Test that ".." and "." are removed after concatenation even from the base path.
         let base = AssetPath::from("alice/../bob#carol");
         assert_eq!(
-            base.resolve_str("./martin/stephan/..#dave").unwrap(),
+            base.resolve("./martin/stephan/..#dave").unwrap(),
             AssetPath::from("bob/martin#dave")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("./martin/stephan/..#dave")),
-            AssetPath::from("bob/martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("./martin/stephan/..#dave").unwrap(),
+            base.resolve_embed("./martin/stephan/..#dave").unwrap(),
             AssetPath::from("martin#dave")
         );
         assert_eq!(
-            base.resolve_embed(&AssetPath::parse("./martin/stephan/..#dave")),
+            base.resolve("../martin/.#dave").unwrap(),
             AssetPath::from("martin#dave")
         );
         assert_eq!(
-            base.resolve_str("../martin/.#dave").unwrap(),
-            AssetPath::from("martin#dave")
-        );
-        assert_eq!(
-            base.resolve(&AssetPath::parse("../martin/.#dave")),
-            AssetPath::from("martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("../martin/.#dave").unwrap(),
+            base.resolve_embed("../martin/.#dave").unwrap(),
             AssetPath::from("../martin#dave")
         );
         assert_eq!(
-            base.resolve_embed(&AssetPath::parse("../martin/.#dave")),
-            AssetPath::from("../martin#dave")
-        );
-        assert_eq!(
-            base.resolve_str("/martin/stephan/..#dave").unwrap(),
+            base.resolve("/martin/stephan/..#dave").unwrap(),
             AssetPath::from("martin#dave")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("/martin/stephan/..#dave")),
-            AssetPath::from("martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("/martin/stephan/..#dave").unwrap(),
-            AssetPath::from("martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("/martin/stephan/..#dave")),
+            base.resolve_embed("/martin/stephan/..#dave").unwrap(),
             AssetPath::from("martin#dave")
         );
     }
@@ -1077,51 +920,27 @@ mod tests {
         // Test that ".." and "." are removed after concatenation.
         let base = AssetPath::from("source://alice/bob#carol");
         assert_eq!(
-            base.resolve_str("./martin/stephan/..#dave").unwrap(),
+            base.resolve("./martin/stephan/..#dave").unwrap(),
             AssetPath::from("source://alice/bob/martin#dave")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("./martin/stephan/..#dave")),
-            AssetPath::from("source://alice/bob/martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("./martin/stephan/..#dave").unwrap(),
+            base.resolve_embed("./martin/stephan/..#dave").unwrap(),
             AssetPath::from("source://alice/martin#dave")
         );
         assert_eq!(
-            base.resolve_embed(&AssetPath::parse("./martin/stephan/..#dave")),
+            base.resolve("../martin/.#dave").unwrap(),
             AssetPath::from("source://alice/martin#dave")
         );
         assert_eq!(
-            base.resolve_str("../martin/.#dave").unwrap(),
-            AssetPath::from("source://alice/martin#dave")
-        );
-        assert_eq!(
-            base.resolve(&AssetPath::parse("../martin/.#dave")),
-            AssetPath::from("source://alice/martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("../martin/.#dave").unwrap(),
+            base.resolve_embed("../martin/.#dave").unwrap(),
             AssetPath::from("source://martin#dave")
         );
         assert_eq!(
-            base.resolve_embed(&AssetPath::parse("../martin/.#dave")),
+            base.resolve("/martin/stephan/..#dave").unwrap(),
             AssetPath::from("source://martin#dave")
         );
         assert_eq!(
-            base.resolve_str("/martin/stephan/..#dave").unwrap(),
-            AssetPath::from("source://martin#dave")
-        );
-        assert_eq!(
-            base.resolve(&AssetPath::parse("/martin/stephan/..#dave")),
-            AssetPath::from("source://martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("/martin/stephan/..#dave").unwrap(),
-            AssetPath::from("source://martin#dave")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("/martin/stephan/..#dave")),
+            base.resolve_embed("/martin/stephan/..#dave").unwrap(),
             AssetPath::from("source://martin#dave")
         );
     }
@@ -1131,35 +950,19 @@ mod tests {
         // Paths beginning with '/' replace the base path
         let base = AssetPath::from("alice/bob#carol");
         assert_eq!(
-            base.resolve_str("/martin/stephan").unwrap(),
+            base.resolve("/martin/stephan").unwrap(),
             AssetPath::from("martin/stephan")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("/martin/stephan")),
+            base.resolve_embed("/martin/stephan").unwrap(),
             AssetPath::from("martin/stephan")
         );
         assert_eq!(
-            base.resolve_embed_str("/martin/stephan").unwrap(),
-            AssetPath::from("martin/stephan")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("/martin/stephan")),
-            AssetPath::from("martin/stephan")
-        );
-        assert_eq!(
-            base.resolve_str("/martin/stephan#dave").unwrap(),
+            base.resolve("/martin/stephan#dave").unwrap(),
             AssetPath::from("martin/stephan/#dave")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("/martin/stephan#dave")),
-            AssetPath::from("martin/stephan/#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("/martin/stephan#dave").unwrap(),
-            AssetPath::from("martin/stephan/#dave")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("/martin/stephan#dave")),
+            base.resolve_embed("/martin/stephan#dave").unwrap(),
             AssetPath::from("martin/stephan/#dave")
         );
     }
@@ -1169,36 +972,19 @@ mod tests {
         // Paths beginning with 'source://' replace the base path
         let base = AssetPath::from("alice/bob#carol");
         assert_eq!(
-            base.resolve_str("source://martin/stephan").unwrap(),
+            base.resolve("source://martin/stephan").unwrap(),
             AssetPath::from("source://martin/stephan")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("source://martin/stephan")),
+            base.resolve_embed("source://martin/stephan").unwrap(),
             AssetPath::from("source://martin/stephan")
         );
         assert_eq!(
-            base.resolve_embed_str("source://martin/stephan").unwrap(),
-            AssetPath::from("source://martin/stephan")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("source://martin/stephan")),
-            AssetPath::from("source://martin/stephan")
-        );
-        assert_eq!(
-            base.resolve_str("source://martin/stephan#dave").unwrap(),
+            base.resolve("source://martin/stephan#dave").unwrap(),
             AssetPath::from("source://martin/stephan/#dave")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("source://martin/stephan#dave")),
-            AssetPath::from("source://martin/stephan/#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("source://martin/stephan#dave")
-                .unwrap(),
-            AssetPath::from("source://martin/stephan/#dave")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("source://martin/stephan#dave")),
+            base.resolve_embed("source://martin/stephan#dave").unwrap(),
             AssetPath::from("source://martin/stephan/#dave")
         );
     }
@@ -1208,19 +994,11 @@ mod tests {
         // A relative path with only a label should replace the label portion
         let base = AssetPath::from("alice/bob#carol");
         assert_eq!(
-            base.resolve_str("#dave").unwrap(),
+            base.resolve("#dave").unwrap(),
             AssetPath::from("alice/bob#dave")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("#dave")),
-            AssetPath::from("alice/bob#dave")
-        );
-        assert_eq!(
-            base.resolve_embed_str("#dave").unwrap(),
-            AssetPath::from("alice/bob#dave")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("#dave")),
+            base.resolve_embed("#dave").unwrap(),
             AssetPath::from("alice/bob#dave")
         );
     }
@@ -1230,19 +1008,11 @@ mod tests {
         // Ensure that ".." segments are preserved if there are insufficient elements to remove them.
         let base = AssetPath::from("alice/bob#carol");
         assert_eq!(
-            base.resolve_str("../../joe/next").unwrap(),
+            base.resolve("../../joe/next").unwrap(),
             AssetPath::from("joe/next")
         );
         assert_eq!(
-            base.resolve(&AssetPath::parse("../../joe/next")),
-            AssetPath::from("joe/next")
-        );
-        assert_eq!(
-            base.resolve_embed_str("../../joe/next").unwrap(),
-            AssetPath::from("../joe/next")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("../../joe/next")),
+            base.resolve_embed("../../joe/next").unwrap(),
             AssetPath::from("../joe/next")
         );
     }
@@ -1251,11 +1021,7 @@ mod tests {
     fn resolve_embed_relative_to_external_path() {
         let base = AssetPath::from("../../a/b.gltf");
         assert_eq!(
-            base.resolve_embed_str("c.bin").unwrap(),
-            AssetPath::from("../../a/c.bin")
-        );
-        assert_eq!(
-            base.resolve_embed(&AssetPath::parse("c.bin")),
+            base.resolve_embed("c.bin").unwrap(),
             AssetPath::from("../../a/c.bin")
         );
     }
@@ -1264,11 +1030,7 @@ mod tests {
     fn resolve_relative_to_external_path() {
         let base = AssetPath::from("../../a/b.gltf");
         assert_eq!(
-            base.resolve_str("c.bin").unwrap(),
-            AssetPath::from("../../a/b.gltf/c.bin")
-        );
-        assert_eq!(
-            base.resolve(&AssetPath::parse("c.bin")),
+            base.resolve("c.bin").unwrap(),
             AssetPath::from("../../a/b.gltf/c.bin")
         );
     }
