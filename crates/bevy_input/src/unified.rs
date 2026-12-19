@@ -14,7 +14,7 @@ use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 
 use crate::{
     gamepad::{GamepadAxis, GamepadButton},
-    keyboard::KeyCode,
+    keyboard::{Key, KeyCode},
     mouse::MouseButton,
     timestamp::InputTimestamp,
 };
