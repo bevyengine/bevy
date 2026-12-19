@@ -147,7 +147,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                         ..default()
                     },
                     BackgroundColor(Color::BLACK),
-                    GlobalZIndex(1),
+                    GlobalZ::Index(1),
                     children![
                         (
                             Button,
@@ -286,7 +286,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                         ..default()
                     },
                     BackgroundColor(Color::BLACK),
-                    GlobalZIndex(1),
+                    GlobalZ::Index(1),
                     children![
                         (
                             Button,
