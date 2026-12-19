@@ -2189,4 +2189,47 @@ mod tests {
             vec![a, root, b]
         );
     }
+
+    #[test]
+    fn descendants_without_a_different_global_zindex_stay_contiguous() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let r = world.spawn(Node::default()).id();
+        let before = world.spawn((Node::default(), ChildOf(r))).id();
+        let parent = world.spawn((Node::default(), ChildOf(r))).id();
+        let a = world.spawn((Node::default(), ChildOf(parent))).id();
+        let same_layer = world
+            .spawn((Node::default(), ChildOf(parent), GlobalZIndex(0)))
+            .id();
+        let lifted = world
+            .spawn((Node::default(), ChildOf(parent), GlobalZIndex(1)))
+            .id();
+        let lifted_child = world.spawn((Node::default(), ChildOf(lifted))).id();
+        let b = world.spawn((Node::default(), ChildOf(parent))).id();
+        let b_child = world.spawn((Node::default(), ChildOf(b))).id();
+        let after = world.spawn((Node::default(), ChildOf(r))).id();
+
+        for _ in 0..2 {
+            schedule.run(&mut world);
+            assert_eq!(
+                world.resource::<UiStack>().iter().collect::<Vec<_>>(),
+                vec![
+                    r,
+                    before,
+                    parent,
+                    a,
+                    same_layer,
+                    b,
+                    b_child,
+                    after,
+                    lifted,
+                    lifted_child
+                ]
+            );
+        }
+    }
 }

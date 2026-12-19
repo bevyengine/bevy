@@ -10,6 +10,7 @@
 mod blur;
 pub mod box_shadow;
 pub mod clipping;
+pub mod composite;
 mod gradient;
 mod image;
 pub use image::ImageNodeAssetChangedSystems;
@@ -297,6 +298,7 @@ impl Plugin for UiRenderPlugin {
         app.add_plugins(UiTextureSlicerPlugin);
         app.add_plugins(GradientPlugin);
         app.add_plugins(BoxShadowPlugin);
+        app.add_plugins(composite::UiCompositePlugin);
         app.add_plugins(BlurShaderPlugin::<DEFAULT_MAX_BLUR_REGIONS_COUNT>);
     }
 }

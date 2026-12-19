@@ -4229,6 +4229,50 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "composite_group"
+path = "examples/ui/composite_group.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.composite_group]
+name = "Composite Group"
+description = "Compares fading a panel node by node with fading it as a composite group"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "composite_group_crossfade"
+path = "examples/ui/composite_group_crossfade.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.composite_group_crossfade]
+name = "Composite Group Crossfade"
+description = "Crossfades between overlapping pages using composite groups"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "composite_group_modal"
+path = "examples/ui/composite_group_modal.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.composite_group_modal]
+name = "Composite Group Modal"
+description = "Dims a whole interface behind a dialog that fades in, using composite groups"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "composite_group_transition"
+path = "examples/ui/composite_group_transition.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.composite_group_transition]
+name = "Composite Group Transition"
+description = "Slides and fades notifications in and out as single images using composite groups"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
 name = "ghost_nodes"
 path = "examples/ui/layout/ghost_nodes.rs"
 doc-scrape-examples = true

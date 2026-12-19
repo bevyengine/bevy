@@ -608,6 +608,10 @@ Example | Description
 [Borders](../examples/ui/styling/borders.rs) | Demonstrates how to create a node with a border
 [Box Shadow](../examples/ui/styling/box_shadow.rs) | Demonstrates how to create a node with a shadow
 [Button](../examples/ui/widgets/button.rs) | Illustrates creating and updating a button
+[Composite Group](../examples/ui/composite_group.rs) | Compares fading a panel node by node with fading it as a composite group
+[Composite Group Crossfade](../examples/ui/composite_group_crossfade.rs) | Crossfades between overlapping pages using composite groups
+[Composite Group Modal](../examples/ui/composite_group_modal.rs) | Dims a whole interface behind a dialog that fades in, using composite groups
+[Composite Group Transition](../examples/ui/composite_group_transition.rs) | Slides and fades notifications in and out as single images using composite groups
 [CSS Grid](../examples/ui/layout/grid.rs) | An example for CSS Grid layout
 [Directional Navigation](../examples/ui/navigation/directional_navigation.rs) | Demonstration of automatic directional navigation based on UI element positions
 [Directional Navigation Overrides](../examples/ui/navigation/directional_navigation_overrides.rs) | Demonstration of automatic directional navigation between UI elements with manual overrides
