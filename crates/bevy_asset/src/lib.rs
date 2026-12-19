@@ -1855,10 +1855,10 @@ mod tests {
     #[derive(Asset, TypePath)]
     struct BlockedDependencyAsset;
 
+    /// A loader that signals it started and then never finishes, so its asset stays loading.
     #[derive(TypePath)]
     struct BlockedDependencyLoader {
         entered: Sender<()>,
-        release: Receiver<()>,
     }
 
     impl AssetLoader for BlockedDependencyLoader {
@@ -1873,7 +1873,7 @@ mod tests {
             _load_context: &mut LoadContext<'_>,
         ) -> Result<Self::Asset, Self::Error> {
             self.entered.send_blocking(()).unwrap();
-            self.release.recv().await.unwrap();
+            core::future::pending::<()>().await;
             Ok(BlockedDependencyAsset)
         }
 
@@ -1916,48 +1916,34 @@ mod tests {
     }
 
     fn create_unused_dependency_app(
-        dir: Dir,
         handle: Arc<Mutex<Option<Handle<BlockedDependencyAsset>>>>,
         parent_release: Option<Receiver<()>>,
         dep_entered: Sender<()>,
-        dep_release: Receiver<()>,
-    ) -> (App, GateOpener) {
-        let (mut app, gate_opener) = create_app_with_gate(dir);
+    ) -> App {
+        let (mut app, dir) = create_app();
+        dir.insert_asset_text(Path::new("dep.blocked_dep"), "");
+        dir.insert_asset_text(Path::new("parent.unused_dep"), "");
         app.init_asset::<BlockedDependencyAsset>()
             .init_asset::<UnusedDependencyAsset>()
             .register_asset_loader(BlockedDependencyLoader {
                 entered: dep_entered,
-                release: dep_release,
             })
             .register_asset_loader(UnusedDependencyLoader {
                 handle,
                 release: parent_release,
             });
-        (app, gate_opener)
+        app
     }
 
     #[test]
     fn dropping_dependency_handle_during_load_releases_parent() {
-        let dir = Dir::default();
-        dir.insert_asset_text(Path::new("dep.blocked_dep"), "");
-        dir.insert_asset_text(Path::new("parent.unused_dep"), "");
         let handle_slot = Arc::new(Mutex::new(None));
         let (entered_sender, entered_receiver) = async_channel::unbounded();
-        let (_dep_release_sender, dep_release_receiver) = async_channel::unbounded();
-        let (mut app, gate_opener) = create_unused_dependency_app(
-            dir,
-            handle_slot.clone(),
-            None,
-            entered_sender,
-            dep_release_receiver,
-        );
+        let mut app = create_unused_dependency_app(handle_slot.clone(), None, entered_sender);
         let asset_server = app.world().resource::<AssetServer>().clone();
         let parent_handle = asset_server.load::<UnusedDependencyAsset>("parent.unused_dep");
         let parent_id = parent_handle.id();
 
-        app.update();
-        gate_opener.open("parent.unused_dep");
-        gate_opener.open("dep.blocked_dep");
         run_app_until(&mut app, |_| {
             asset_server.load_state(parent_id).is_loaded().then_some(())
         });
@@ -1997,32 +1983,23 @@ mod tests {
 
     #[test]
     fn dropping_dependency_handle_before_parent_finishes_load_releases_parent() {
-        let dir = Dir::default();
-        dir.insert_asset_text(Path::new("dep.blocked_dep"), "");
-        dir.insert_asset_text(Path::new("parent.unused_dep"), "");
         let handle_slot = Arc::new(Mutex::new(None));
         let (parent_release_sender, parent_release_receiver) = async_channel::unbounded();
         let (entered_sender, entered_receiver) = async_channel::unbounded();
-        let (_dep_release_sender, dep_release_receiver) = async_channel::unbounded();
-        let (mut app, gate_opener) = create_unused_dependency_app(
-            dir,
+        let mut app = create_unused_dependency_app(
             handle_slot.clone(),
             Some(parent_release_receiver),
             entered_sender,
-            dep_release_receiver,
         );
         let asset_server = app.world().resource::<AssetServer>().clone();
         let parent_handle = asset_server.load::<UnusedDependencyAsset>("parent.unused_dep");
         let parent_id = parent_handle.id();
 
-        app.update();
-        gate_opener.open("parent.unused_dep");
+        // Wait until the parent holds the dependency handle and the dependency's loader has started.
+        let mut dep_entered = false;
         run_app_until(&mut app, |_| {
-            handle_slot.lock().unwrap().is_some().then_some(())
-        });
-        gate_opener.open("dep.blocked_dep");
-        run_app_until(&mut app, |_| {
-            entered_receiver.try_recv().is_ok().then_some(())
+            dep_entered |= entered_receiver.try_recv().is_ok();
+            (dep_entered && handle_slot.lock().unwrap().is_some()).then_some(())
         });
         let dep_handle = handle_slot.lock().unwrap().take().unwrap();
         let dep_id = dep_handle.id();
