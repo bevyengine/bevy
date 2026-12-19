@@ -22,7 +22,7 @@ use bevy_render::{
 };
 use bevy_utils::{default, once};
 use tracing::{info_span, warn};
-use wgpu::{BufferTransition, BufferUses};
+use wgpu::{AccelerationStructureInstanceFlags, BufferTransition, BufferUses};
 
 /// Compute pipeline that writes per-slot transforms and BLAS addresses into TLAS descriptors.
 #[derive(Resource)]
@@ -506,7 +506,14 @@ fn build_tlas_through_wgpu_core(
             let Some(blas) = blas_manager.get(&blas_key) else {
                 continue;
             };
-            tlas[slot as usize] = Some(TlasInstance::new(blas, transform, slot, 0xFF));
+            tlas[slot as usize] = Some(TlasInstance::new(
+                blas,
+                transform,
+                slot,
+                0xFF,
+                0,
+                AccelerationStructureInstanceFlags::empty(),
+            ));
         }
     }
 

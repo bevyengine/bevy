@@ -72,6 +72,7 @@ impl SerializedTextureViewDescriptor {
             mip_level_count: self.mip_level_count,
             base_array_layer: self.base_array_layer,
             array_layer_count: self.array_layer_count,
+            swizzle: Default::default(),
         }
     }
 }
@@ -113,6 +114,9 @@ impl SerializedImage {
                 format: image.texture_descriptor.format,
                 usage: image.texture_descriptor.usage,
                 view_formats: (),
+                texture_binding_view_dimension: image
+                    .texture_descriptor
+                    .texture_binding_view_dimension,
             },
             sampler: image.sampler,
             texture_view_descriptor: image.texture_view_descriptor.map(|descriptor| {
@@ -137,6 +141,9 @@ impl SerializedImage {
                 usage: self.texture_descriptor.usage,
                 // Not used for asset-based images
                 view_formats: &[],
+                texture_binding_view_dimension: self
+                    .texture_descriptor
+                    .texture_binding_view_dimension,
             },
             sampler: self.sampler,
             texture_view_descriptor: self

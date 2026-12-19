@@ -139,7 +139,7 @@ use bevy_extract::ExtractPlugin;
 use bevy_platform::time::Instant;
 use bevy_shader::{load_shader_library, Shader, ShaderLoader};
 use bevy_time::TimeSender;
-use bevy_window::{DisplayHandleResource, PrimaryWindow, RawHandleWrapperHolder};
+use bevy_window::{DisplayHandleResource, PrimaryWindow, RawHandleWrapperHolder, Window};
 use bitflags::bitflags;
 use globals::GlobalsPlugin;
 use occlusion_culling::OcclusionCullingPlugin;
@@ -551,6 +551,11 @@ fn insert_future_resources(render_creation: &RenderCreation, main_world: &mut Wo
         .ok()
         .cloned();
 
+    let primary_window_transparent = main_world
+        .query_filtered::<&Window, With<PrimaryWindow>>()
+        .single(main_world)
+        .is_ok_and(|window| window.transparent);
+
     #[cfg(feature = "raw_vulkan_init")]
     let raw_vulkan_init_settings = main_world
         .get_resource::<renderer::raw_vulkan_init::RawVulkanInitSettings>()
@@ -561,6 +566,7 @@ fn insert_future_resources(render_creation: &RenderCreation, main_world: &mut Wo
     let success = render_creation.create_render(
         future_resources.clone(),
         primary_window,
+        primary_window_transparent,
         display,
         #[cfg(feature = "raw_vulkan_init")]
         raw_vulkan_init_settings,
