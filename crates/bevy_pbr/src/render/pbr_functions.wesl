@@ -88,11 +88,26 @@ fn visibility_range_dither(frag_coord: vec4<f32>, dither: i32) {
     }
 
     // Otherwise, check the dither pattern.
-    let coords = vec2<u32>(floor(frag_coord.xy)) % 4u;
-    let threshold = i32((DITHER_THRESHOLD_MAP[coords.y] >> (coords.x * 8)) & 0xff);
+    let threshold = i32(dither_threshold(vec2<u32>(floor(frag_coord.xy))));
     if ((dither >= 0 && dither + threshold >= 16) || (dither < 0 && 1 + dither + threshold <= 0)) {
         discard;
     }
+}
+
+/// Returns the threshold in [0, 15] of the 4x4 ordered dithering pattern at
+/// pixel `coords`.
+fn dither_threshold(coords: vec2<u32>) -> u32 {
+    let c = coords % 4u;
+    return (DITHER_THRESHOLD_MAP[c.y] >> (c.x * 8u)) & 0xffu;
+}
+
+/// Returns the alpha cutoff of the fragment at `frag_coord` for `AlphaMode::Dither`.
+///
+/// `seed` offsets the pattern, so that overlapping objects don't discard the same fragments.
+fn dither_alpha_cutoff(frag_coord: vec2<f32>, seed: u32) -> f32 {
+    let offset = vec2(seed & 3u, (seed >> 2u) & 3u);
+    let threshold = dither_threshold(vec2<u32>(floor(frag_coord)) + offset);
+    return (f32(threshold) + 0.5) / 16.0;
 }
 
 fn alpha_discard(material_flags: u32, alpha_cutoff: f32, output_color: vec4<f32>) -> vec4<f32> {
@@ -109,7 +124,8 @@ fn alpha_discard(material_flags: u32, alpha_cutoff: f32, output_color: vec4<f32>
         // alpha mask.
         @if(MAY_DISCARD)
         if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MASK ||
-                alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ALPHA_TO_COVERAGE {
+                alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ALPHA_TO_COVERAGE ||
+                alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_DITHER {
             if color.a >= alpha_cutoff {
                 // NOTE: If rendering as masked alpha and >= the cutoff, render as fully opaque
                 color.a = 1.0;
