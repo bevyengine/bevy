@@ -91,7 +91,7 @@ pub struct UiCompositeNode<M: UiCompositeMaterial = UiColorFilterMaterial>(
     UiCompositeNodeMaterial<M>,
 );
 
-/// Wrapper that contains a handle to the composite group's shader or a builtin.
+/// Wrapper that contains a handle to the composite group's shader or a builtin material.
 #[derive(Clone, Debug)]
 enum UiCompositeNodeMaterial<M: UiCompositeMaterial> {
     Handle(Handle<M>),
@@ -133,10 +133,39 @@ impl UiCompositeNode<UiColorFilterMaterial> {
         })
     }
 
-    pub fn set_opacity(&mut self, opacity: f32) {
-        if let Some(color_filter) = self.get_mut() {
-            color_filter.opacity = opacity;
-        }
+    pub fn tint(tint: Color) -> Self {
+        Self::from(UiColorFilterMaterial {
+            tint,
+            ..default()
+        })
+    }
+
+    pub fn brightness(brightness: f32) -> Self {
+        Self::from(UiColorFilterMaterial {
+            brightness,
+            ..default()
+        })
+    }
+
+    pub fn contrast(contrast: f32) -> Self {
+        Self::from(UiColorFilterMaterial {
+            contrast,
+            ..default()
+        })
+    }
+
+    pub fn saturation(saturation: f32) -> Self {
+        Self::from(UiColorFilterMaterial {
+            saturation,
+            ..default()
+        })
+    }
+
+    pub fn hue_rotation(hue_rotation: f32) -> Self {
+        Self::from(UiColorFilterMaterial {
+            hue_rotation,
+            ..default()
+        })
     }
 }
 
@@ -168,6 +197,38 @@ impl Default for UiColorFilterMaterial {
             saturation: 1.,
             hue_rotation: 0.,
         }
+    }
+}
+
+impl UiColorFilterMaterial {
+    pub const fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    pub const fn with_tint(mut self, tint: Color) -> Self {
+        self.tint = tint;
+        self
+    }
+
+    pub const fn with_brightness(mut self, brightness: f32) -> Self {
+        self.brightness = brightness;
+        self
+    }
+
+    pub const fn with_contrast(mut self, contrast: f32) -> Self {
+        self.contrast = contrast;
+        self
+    }
+
+    pub const fn with_saturation(mut self, saturation: f32) -> Self {
+        self.saturation = saturation;
+        self
+    }
+
+    pub const fn with_hue_rotation(mut self, hue_rotation: f32) -> Self {
+        self.hue_rotation = hue_rotation;
+        self
     }
 }
 

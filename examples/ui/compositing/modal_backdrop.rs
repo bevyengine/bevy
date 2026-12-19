@@ -160,7 +160,9 @@ fn animate_dialog(
     }
 
     let (mut group, mut transform, mut visibility) = dialog.into_inner();
-    group.set_opacity(eased);
+    if let Some(color_filter) = group.get_mut() {
+        color_filter.opacity = eased;
+    }
     transform.scale = Vec2::splat(0.85 + 0.15 * eased);
     visibility.set_if_neq(if eased > 0. {
         Visibility::Inherited

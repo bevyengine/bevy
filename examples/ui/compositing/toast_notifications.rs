@@ -134,7 +134,9 @@ fn animate_toasts(
 
         // The opacity applies to the notification as a whole, the icon and text don't fade
         // separately from the background behind them.
-        group.set_opacity(eased);
+        if let Some(color_filter) = group.get_mut() {
+            color_filter.opacity = eased;
+        }
         transform.translation = Val2::px(120. * (1. - eased), 0.);
         transform.scale = Vec2::splat(0.9 + 0.1 * eased);
     }

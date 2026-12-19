@@ -122,7 +122,9 @@ fn crossfade_pages(
         } else {
             (0., 0)
         };
-        group.set_opacity(opacity);
+        if let Some(color_filter) = group.get_mut() {
+            color_filter.opacity = opacity;
+        }
         z_index.set_if_neq(ZIndex(z));
         visibility.set_if_neq(if opacity > 0. {
             Visibility::Inherited
