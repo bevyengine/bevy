@@ -74,7 +74,7 @@ pub mod prelude {
     #[doc(hidden)]
     #[cfg(feature = "unified")]
     pub use crate::unified::{
-        AxisControl, ButtonControl, Control, DeltaControl, DualAxisControl, ModifierKey,
+        AxisControl, ButtonControl, Control, DeltaControl, DualAxisControl, GamepadStick,
         ThrottleControl,
     };
 }
