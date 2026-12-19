@@ -172,13 +172,10 @@ pub fn ktx2_buffer_to_image(
                 TranscodeFormat::Uastc(data_format) => {
                     let (transcode_block_format, texture_format) =
                         get_transcoded_formats(supported_compressed_formats, data_format, is_srgb);
-                    let texture_format_info = texture_format;
-                    let (block_width_pixels, block_height_pixels) = (
-                        texture_format_info.block_dimensions().0,
-                        texture_format_info.block_dimensions().1,
-                    );
-                    // Texture is not a depth or stencil format, it is possible to pass `None` and unwrap
-                    let block_bytes = texture_format_info.block_copy_size(None).unwrap();
+                    // UASTC source data always uses 4x4 texel blocks of 16 bytes,
+                    // regardless of the target GPU texture format.
+                    let (block_width_pixels, block_height_pixels) = (4, 4);
+                    let block_bytes = 16;
 
                     let transcoder = LowLevelUastcTranscoder::new();
                     for (level, level_data) in levels.iter().enumerate() {
@@ -1584,5 +1581,109 @@ mod tests {
         let supported_compressed_formats = CompressedImageFormats::empty();
         let result = ktx2_buffer_to_image(&buffer, supported_compressed_formats, true);
         assert!(result.is_ok());
+    }
+
+    #[cfg(feature = "basis-universal")]
+    fn build_uastc_ktx2(width: u32, height: u32, mip_levels: u32, channel_type: u8) -> Vec<u8> {
+        // Valid 16-byte UASTC Mode 8 (solid-color void-extent) block:
+        // bits 0..5 = mode 8 (0x17), R = 0x80, G = 0x80, B = 0x80, A = 0xFF.
+        const UASTC_SOLID_BLOCK: [u8; 16] = [
+            0x17, 0x10, 0x10, 0xf0, 0x1f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00,
+        ];
+
+        let level_sizes: Vec<u64> = (0..mip_levels)
+            .map(|level| {
+                let lw = (width >> level).max(1);
+                let lh = (height >> level).max(1);
+                let blocks_x = lw.div_ceil(4) as u64;
+                let blocks_y = lh.div_ceil(4) as u64;
+                blocks_x * blocks_y * 16
+            })
+            .collect();
+
+        let dfd_offset = 80 + 24 * mip_levels;
+        let dfd_length = 44u32;
+        let data_start = (dfd_offset + dfd_length).next_multiple_of(16) as u64;
+
+        let mut offsets = vec![0u64; mip_levels as usize];
+        let mut cursor = data_start;
+        for level in (0..mip_levels as usize).rev() {
+            offsets[level] = cursor;
+            cursor += level_sizes[level];
+        }
+
+        let mut out = Vec::with_capacity(cursor as usize);
+        out.extend_from_slice(&[
+            0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a,
+        ]);
+        for field in [
+            0u32, 1, width, height, 0, 0, 1, mip_levels, 0, dfd_offset, dfd_length, 0, 0,
+        ] {
+            out.extend_from_slice(&field.to_le_bytes());
+        }
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+
+        for level in 0..mip_levels as usize {
+            out.extend_from_slice(&offsets[level].to_le_bytes());
+            out.extend_from_slice(&level_sizes[level].to_le_bytes());
+            out.extend_from_slice(&level_sizes[level].to_le_bytes());
+        }
+
+        out.extend_from_slice(&dfd_length.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&40u16.to_le_bytes());
+        out.extend_from_slice(&[166, 1, 1, 0, 3, 3, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.push(127);
+        out.push(channel_type);
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+
+        out.resize(data_start as usize, 0);
+
+        for level in (0..mip_levels as usize).rev() {
+            let num_blocks = (level_sizes[level] / 16) as usize;
+            for _ in 0..num_blocks {
+                out.extend_from_slice(&UASTC_SOLID_BLOCK);
+            }
+        }
+
+        out
+    }
+
+    #[cfg(feature = "basis-universal")]
+    #[test]
+    fn test_uastc_single_channel_transcoding() {
+        use wgpu_types::TextureFormat;
+
+        // Single-channel (Rrr = 4), power-of-two with full mip chain
+        let r8_64 = build_uastc_ktx2(64, 64, 7, 4);
+        let bc4 = ktx2_buffer_to_image(&r8_64, CompressedImageFormats::BC, false)
+            .expect("R8 UASTC 64x64 should transcode to BC4");
+        assert_eq!(bc4.texture_descriptor.format, TextureFormat::Bc4RUnorm);
+        assert_eq!(bc4.texture_descriptor.mip_level_count, 7);
+
+        let etc2 = ktx2_buffer_to_image(&r8_64, CompressedImageFormats::ETC2, false)
+            .expect("R8 UASTC 64x64 should transcode to EacR11Unorm");
+        assert_eq!(etc2.texture_descriptor.format, TextureFormat::EacR11Unorm);
+        assert_eq!(etc2.texture_descriptor.mip_level_count, 7);
+
+        // Single-channel (Rrr = 4), non-power-of-two dimensions
+        let r8_60x36 = build_uastc_ktx2(60, 36, 6, 4);
+        let bc4_npot = ktx2_buffer_to_image(&r8_60x36, CompressedImageFormats::BC, false)
+            .expect("R8 UASTC 60x36 should transcode to BC4");
+        assert_eq!(bc4_npot.texture_descriptor.format, TextureFormat::Bc4RUnorm);
+        assert_eq!(bc4_npot.texture_descriptor.mip_level_count, 6);
+
+        // Regression check: RGBA (3) still transcodes to BC7
+        let rgba_64 = build_uastc_ktx2(64, 64, 7, 3);
+        let bc7 = ktx2_buffer_to_image(&rgba_64, CompressedImageFormats::BC, false)
+            .expect("RGBA UASTC 64x64 should transcode to BC7");
+        assert_eq!(bc7.texture_descriptor.format, TextureFormat::Bc7RgbaUnorm);
     }
 }
