@@ -1,4 +1,4 @@
-//! Compares fading a panel node by node with fading it as a [`UiCompositeNode`].
+//! Opaque panels demo.
 
 use bevy::prelude::*;
 

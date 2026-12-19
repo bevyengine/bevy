@@ -27,45 +27,6 @@ impl UiCompositeMaterial for CustomCompositeMaterial {
     }
 }
 
-fn panel(title: &str) -> impl Bundle {
-    (
-        Node {
-            width: px(420),
-            padding: px(20).all(),
-            flex_direction: FlexDirection::Column,
-            row_gap: px(16),
-            border: px(4).all(),
-            border_radius: BorderRadius::all(px(16)),
-            ..default()
-        },
-        BackgroundColor(Color::srgb(0.1, 0.15, 0.4)),
-        BorderColor::all(Color::WHITE),
-        children![
-            (Text::new(title), TextFont::from_font_size(30.)),
-            (
-                Node {
-                    column_gap: px(12),
-                    ..default()
-                },
-                Children::spawn(SpawnIter((0..5).map(|i| {
-                    (
-                        Node {
-                            width: px(64),
-                            height: px(64),
-                            border_radius: BorderRadius::all(px(8)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::hsl(i as f32 * 72., 0.9, 0.55)),
-                    )
-                }))),
-            ),
-            Text::new(
-                "The whole panel is drawn to a texture, which is then drawn by the material."
-            ),
-        ],
-    )
-}
-
 fn setup(mut commands: Commands, mut materials: ResMut<Assets<CustomCompositeMaterial>>) {
     commands.spawn(Camera2d);
 
@@ -78,15 +39,48 @@ fn setup(mut commands: Commands, mut materials: ResMut<Assets<CustomCompositeMat
             ..default()
         },
         BackgroundColor(Color::srgb(0.6, 0.6, 0.6)),
-        children![
-            panel("No material"),
-            (
-                panel("Composite material"),
-                UiCompositeNode::from_handle(materials.add(CustomCompositeMaterial {
-                    settings: Vec4::new(1., 0., 0., 0.),
-                })),
-            ),
-        ],
+        children![(
+            UiCompositeNode::from_handle(materials.add(CustomCompositeMaterial {
+                settings: Vec4::new(1., 0., 0., 0.),
+            })),
+            Node {
+                width: px(420),
+                padding: px(20).all(),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(16),
+                border: px(4).all(),
+                border_radius: BorderRadius::all(px(16)),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.1, 0.15, 0.4)),
+            BorderColor::all(Color::WHITE),
+            children![
+                (
+                    Text::new("Custom Composite Material"),
+                    TextFont::from_font_size(30.)
+                ),
+                (
+                    Node {
+                        column_gap: px(12),
+                        ..default()
+                    },
+                    Children::spawn(SpawnIter((0..5).map(|i| {
+                        (
+                            Node {
+                                width: px(64),
+                                height: px(64),
+                                border_radius: BorderRadius::all(px(8)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::hsl(i as f32 * 72., 0.9, 0.55)),
+                        )
+                    }))),
+                ),
+                Text::new(
+                    "This panel is drawn to a texture, which is then drawn using the material."
+                ),
+            ],
+        )],
     ));
 }
 

@@ -1,4 +1,4 @@
-//! Dims a whole interface behind a dialog that fades in, using two [`UiCompositeNode`]s.
+//! Dims an interface behind a dialog that fades in.
 
 use bevy::prelude::*;
 

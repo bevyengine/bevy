@@ -1,4 +1,4 @@
-//! Slides and fades notifications in and out, each as a single image, using [`UiCompositeNode`].
+//! Slides and fades notifications in and out.
 
 use bevy::prelude::*;
 

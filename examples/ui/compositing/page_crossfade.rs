@@ -1,4 +1,4 @@
-//! Crossfades between overlapping pages using [`UiCompositeNode`].
+//! Crossfades between overlapping pages.
 
 use bevy::prelude::*;
 

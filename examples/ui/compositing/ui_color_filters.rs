@@ -1,4 +1,4 @@
-//! Shows the color filters that a [`UiCompositeNode`] can apply to a group of UI nodes.
+//! Demonstrates the builtin color filter effects.
 
 use bevy::prelude::*;
 
