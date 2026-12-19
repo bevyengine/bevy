@@ -83,6 +83,7 @@ pub struct TransparentUi {
     pub batch_range: Range<u32>,
     pub extra_index: PhaseItemExtraIndex,
     pub indexed: bool,
+    /// Index of the UI batch drawn by this item
     pub batch_index: Option<u32>,
 }
 
@@ -170,7 +171,12 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetUiViewBindGroup<I> {
         ui_meta: SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
-        let Some(view_bind_group) = ui_meta.into_inner().view_bind_group.as_ref() else {
+        let Some(view_bind_group) = ui_meta
+            .into_inner()
+            .view_bind_group
+            .as_ref()
+            .map(|(_, bind_group)| bind_group)
+        else {
             return RenderCommandResult::Failure("view_bind_group not available");
         };
         pass.set_bind_group(I, view_bind_group, &[view_uniform.offset]);

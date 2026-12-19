@@ -7,3 +7,4 @@ pull_requests: [25191]
 - `UiBatch` is no longer a `Component`.
 - The system `bevy_ui_render::clear_batches` was removed.
 - `DrawUiNode` now implements `RenderCommand<TransparentUi>` instead of `RenderCommand<P>` for any `P: PhaseItem`.
+- `bevy_ui_render::debug_overlay::push_debug_overlay_vertices` is no longer public.

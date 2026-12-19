@@ -816,7 +816,8 @@ impl_atomic_pod!(UiQuad, UiQuadBlob);
 pub struct UiMeta {
     pub(crate) vertices: AtomicSparseBufferVec<UiQuad>,
     pub(crate) indices: RawBufferVec<u32>,
-    view_bind_group: Option<BindGroup>,
+    /// The view bind group, with the view uniform buffer id it was created for
+    view_bind_group: Option<(BufferId, BindGroup)>,
     texture_changes: Vec<(Range<u32>, AssetId<Image>)>,
     batches: Vec<UiBatch>,
 }
@@ -849,20 +850,36 @@ pub(crate) enum UiItemKind {
 }
 
 pub(crate) struct ArenaSlot {
+    main_entity: MainEntity,
     quad_start: u32,
     capacity_quads: u32,
-    render_entity: Entity,
     texture_changes: SmallVec<[(Range<u32>, AssetId<Image>); 1]>,
     images: SmallVec<[AssetId<Image>; 2]>,
 }
 
+impl ArenaSlot {
+    fn new(main_entity: MainEntity) -> Self {
+        Self {
+            main_entity,
+            quad_start: 0,
+            capacity_quads: 0,
+            texture_changes: SmallVec::new(),
+            images: SmallVec::new(),
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct UiVertexArena {
-    slots: HashMap<(MainEntity, UiItemKind), ArenaSlot>,
+    /// Slots keyed by the render entity of the phase items
+    slots: EntityHashMap<ArenaSlot>,
+    /// The render entity currently holding the slot of each UI item
+    items: HashMap<(MainEntity, UiItemKind), Entity>,
     free_lists: HashMap<u32, Vec<u32>>,
     top: u32,
     dead_quads: u32,
-    pending: HashSet<(MainEntity, UiItemKind)>,
+    /// Render entities of slots drawn with images that aren't loaded yet
+    pending: EntityHashSet,
 }
 
 impl UiVertexArena {
@@ -896,8 +913,11 @@ impl UiVertexArena {
     }
 
     fn free(&mut self, key: (MainEntity, UiItemKind)) {
-        self.pending.remove(&key);
-        if let Some(slot) = self.slots.remove(&key) {
+        let Some(render_entity) = self.items.remove(&key) else {
+            return;
+        };
+        self.pending.remove(&render_entity);
+        if let Some(slot) = self.slots.remove(&render_entity) {
             self.release(slot.quad_start, slot.capacity_quads);
         }
     }
@@ -908,6 +928,7 @@ impl UiVertexArena {
 
     fn reset(&mut self) {
         self.slots.clear();
+        self.items.clear();
         self.free_lists.clear();
         self.top = 0;
         self.dead_quads = 0;
@@ -915,6 +936,8 @@ impl UiVertexArena {
     }
 }
 
+/// Vertices and textures generated for a single UI item
+/// before they're placed in the vertex arena.
 #[derive(Default)]
 pub(crate) struct ItemScratch {
     pub(crate) quads: Vec<UiQuad>,
@@ -935,13 +958,17 @@ impl ItemScratch {
         self.quads.len() as u32
     }
 
-    fn add_image(&mut self, image: AssetId<Image>, gpu_images: &RenderAssets<GpuImage>) {
+    fn add_image<'a>(
+        &mut self,
+        image: AssetId<Image>,
+        gpu_images: &'a RenderAssets<GpuImage>,
+    ) -> Option<&'a GpuImage> {
         if !self.images.contains(&image) {
             self.images.push(image);
         }
-        if gpu_images.get(image).is_none() {
-            self.missing_image = true;
-        }
+        let gpu_image = gpu_images.get(image);
+        self.missing_image |= gpu_image.is_none();
+        gpu_image
     }
 }
 
@@ -971,55 +998,62 @@ fn place_item(
     key: (MainEntity, UiItemKind),
     render_entity: Entity,
 ) {
-    if scratch.missing_image {
-        arena.pending.insert(key);
-    } else {
-        arena.pending.remove(&key);
+    // If the item's render entity changed, move its slot to the new render entity
+    let previous = match arena.items.entry(key) {
+        Entry::Occupied(mut entry) => {
+            if *entry.get() == render_entity {
+                None
+            } else {
+                Some(entry.insert(render_entity))
+            }
+        }
+        Entry::Vacant(entry) => {
+            entry.insert(render_entity);
+            None
+        }
+    };
+    if let Some(previous) = previous {
+        arena.pending.remove(&previous);
+        if let Some(slot) = arena.slots.remove(&previous) {
+            // Move slot to the new render entity
+            arena.slots.insert(render_entity, slot);
+        }
     }
 
-    let quads = scratch.quad_count();
-    let existing = arena
-        .slots
-        .get(&key)
-        .map(|slot| (slot.quad_start, slot.capacity_quads));
-    let (quad_start, capacity_quads) = match existing {
-        Some((quad_start, capacity_quads)) if quads <= capacity_quads => {
-            (quad_start, capacity_quads)
-        }
-        Some((quad_start, capacity_quads)) => {
-            arena.release(quad_start, capacity_quads);
-            arena.alloc(quads)
-        }
-        None => arena.alloc(quads),
-    };
+    if scratch.missing_image {
+        arena.pending.insert(render_entity);
+    } else {
+        arena.pending.remove(&render_entity);
+    }
 
-    vertices.grow(quad_start + capacity_quads);
+    // Reallocate when the quads don't fit, or when they shrank too much
+    let quads = scratch.quad_count();
+    let (mut quad_start, mut capacity_quads) = arena
+        .slots
+        .get(&render_entity)
+        .map_or((0, 0), |slot| (slot.quad_start, slot.capacity_quads));
+    if quads > capacity_quads || quads < capacity_quads / 4 {
+        arena.release(quad_start, capacity_quads);
+        (quad_start, capacity_quads) = arena.alloc(quads);
+    }
+
+    vertices.grow(arena.top);
     for (i, quad) in scratch.quads.iter().enumerate() {
         vertices.set_if_changed(quad_start + i as u32, *quad);
     }
 
-    match arena.slots.entry(key) {
-        Entry::Occupied(mut entry) => {
-            let slot = entry.get_mut();
-            slot.quad_start = quad_start;
-            slot.capacity_quads = capacity_quads;
-            slot.render_entity = render_entity;
-            slot.texture_changes.clear();
-            slot.texture_changes
-                .extend(scratch.texture_changes.iter().cloned());
-            slot.images.clear();
-            slot.images.extend(scratch.images.iter().copied());
-        }
-        Entry::Vacant(entry) => {
-            entry.insert(ArenaSlot {
-                quad_start,
-                capacity_quads,
-                render_entity,
-                texture_changes: scratch.texture_changes.iter().cloned().collect(),
-                images: scratch.images.clone(),
-            });
-        }
-    }
+    let slot = arena
+        .slots
+        .entry(render_entity)
+        .or_insert_with(|| ArenaSlot::new(key.0));
+    slot.quad_start = quad_start;
+    slot.capacity_quads = capacity_quads;
+
+    slot.texture_changes.clear();
+    slot.texture_changes
+        .extend(scratch.texture_changes.iter().cloned());
+    slot.images.clear();
+    slot.images.extend(scratch.images.iter().copied());
 }
 
 fn generate_item_vertices(
@@ -1039,16 +1073,23 @@ fn generate_item_vertices(
     match kind {
         UiItemKind::Node => {
             let (render_entity, style) = extracted_styles.uinodes.get(&main_entity)?;
-            if let Some(image) = style.image {
-                scratch.add_image(image, gpu_images);
-            }
-            let image = style
-                .image
-                .filter(|image| gpu_images.get(*image).is_some())
-                .unwrap_or_default();
-            let Some(gpu_image) = gpu_images.get(image) else {
-                scratch.add_image(image, gpu_images);
-                return Some(*render_entity);
+            // Track the image so the item is regenerated when it loads or changes
+            let loaded_image = style.image.and_then(|image| {
+                scratch
+                    .add_image(image, gpu_images)
+                    .map(|gpu_image| (image, gpu_image))
+            });
+            let (image, gpu_image) = match loaded_image {
+                Some(loaded_image) => loaded_image,
+                None => {
+                    // Without a loaded image only the untextured parts (background, border, outline)
+                    // are drawn, bound to the default image
+                    let image = AssetId::default();
+                    let Some(gpu_image) = scratch.add_image(image, gpu_images) else {
+                        return Some(*render_entity);
+                    };
+                    (image, gpu_image)
+                }
             };
             push_uinode_vertices(scratch, layout, style, image, gpu_image);
             let quads = scratch.quad_count();
@@ -1060,28 +1101,36 @@ fn generate_item_vertices(
         UiItemKind::Text => {
             let (render_entity, glyph_layout) =
                 extracted_glyph_layouts.uinodes.get(&main_entity)?;
+            // Track every image the text uses so the item is regenerated when one loads or changes
+            let mut initial_image = None;
+            for section in &glyph_layout.sections {
+                if scratch
+                    .add_image(section.atlas_texture, gpu_images)
+                    .is_some()
+                {
+                    initial_image.get_or_insert(section.atlas_texture);
+                }
+            }
             for image in glyph_layout
-                .sections
+                .placeholder_sections
                 .iter()
-                .chain(glyph_layout.placeholder_sections.iter())
                 .map(|section| section.atlas_texture)
                 .chain(glyph_layout.inline_images.iter().map(|image| image.image))
             {
                 scratch.add_image(image, gpu_images);
             }
-            let image = glyph_layout
-                .sections
-                .iter()
-                .find_map(|section| {
-                    gpu_images
-                        .get(section.atlas_texture)
-                        .map(|_| section.atlas_texture)
-                })
-                .unwrap_or_default();
-            if gpu_images.get(image).is_none() {
-                scratch.add_image(image, gpu_images);
-                return Some(*render_entity);
-            }
+            let image = match initial_image {
+                Some(image) => image,
+                None => {
+                    // Without a loaded section atlas no section glyphs are drawn and the leading
+                    // untextured parts (selections, backgrounds) are bound to the default image
+                    let image = AssetId::default();
+                    if scratch.add_image(image, gpu_images).is_none() {
+                        return Some(*render_entity);
+                    }
+                    image
+                }
+            };
             push_text_vertices(scratch, layout, glyph_layout, gpu_images, image);
             Some(*render_entity)
         }
@@ -1235,6 +1284,7 @@ pub(crate) struct UiPrepareParams<'w> {
     sparse_buffer_update_jobs: ResMut<'w, SparseBufferUpdateJobs>,
     sparse_buffer_update_bind_groups: ResMut<'w, SparseBufferUpdateBindGroups>,
     sparse_buffer_update_pipelines: Res<'w, SparseBufferUpdatePipelines>,
+    draw_functions: Res<'w, DrawFunctions<TransparentUi>>,
 }
 
 // draws ui nodes, text layouts and debug outlines
@@ -1267,7 +1317,9 @@ fn prepare_uinodes(
         mut sparse_buffer_update_jobs,
         mut sparse_buffer_update_bind_groups,
         sparse_buffer_update_pipelines,
+        draw_functions,
     } = params;
+    let draw_ui = draw_functions.read().id::<DrawUi>();
     let ui_meta = &mut *ui_meta;
     let arena = &mut *arena;
     let (scratch, dirty, changed_images) = &mut *locals;
@@ -1303,25 +1355,27 @@ fn prepare_uinodes(
         dirty.extend(extracted_styles.changed_this_frame.iter().copied());
         dirty.extend(extracted_glyph_layouts.changed.iter().copied());
         if !changed_images.is_empty() {
-            for ((main_entity, _), slot) in &arena.slots {
+            for slot in arena.slots.values() {
                 if slot
                     .images
                     .iter()
                     .any(|image| changed_images.contains(image))
                 {
-                    dirty.insert(*main_entity);
+                    dirty.insert(slot.main_entity);
                 }
             }
         }
         let slots = &arena.slots;
-        arena.pending.retain(|key| {
-            let ready = slots.get(key).is_none_or(|slot| {
-                slot.images
-                    .iter()
-                    .all(|image| gpu_images.get(*image).is_some())
-            });
+        arena.pending.retain(|render_entity| {
+            let Some(slot) = slots.get(render_entity) else {
+                return false;
+            };
+            let ready = slot
+                .images
+                .iter()
+                .all(|image| gpu_images.get(*image).is_some());
             if ready {
-                dirty.insert(key.0);
+                dirty.insert(slot.main_entity);
             }
             !ready
         });
@@ -1356,7 +1410,10 @@ fn prepare_uinodes(
             || !extracted_layout.changed.is_empty()
             || !extracted_ui_debug_overlay.changed_this_frame.is_empty()
             || *previous_options != Some(extracted_ui_debug_overlay.default_outline)
-            || previous_overlays.len() != overlays.len();
+            // A new overlay, or a camera whose overlay render entity changed
+            || overlays.values().any(|(render_entity, main_entity)| {
+                arena.items.get(&(*main_entity, UiItemKind::DebugOverlay)) != Some(render_entity)
+            });
         for main_entity in previous_overlays.iter() {
             if !overlays.values().any(|(_, overlay)| overlay == main_entity) {
                 arena.free((*main_entity, UiItemKind::DebugOverlay));
@@ -1392,12 +1449,20 @@ fn prepare_uinodes(
         }
     }
 
-    if let Some(view_binding) = view_uniforms.uniforms.binding() {
-        ui_meta.view_bind_group = Some(render_device.create_bind_group(
-            "ui_view_bind_group",
-            &pipeline_cache.get_bind_group_layout(&ui_pipeline.view_layout),
-            &BindGroupEntries::single(view_binding),
-        ));
+    // Recreate the view bind group only when the view uniform buffer was reallocated or removed
+    let view_uniforms = &view_uniforms.uniforms;
+    let view_buffer_id = view_uniforms.buffer().map(Buffer::id);
+    let cached_buffer_id = ui_meta.view_bind_group.as_ref().map(|(id, _)| *id);
+    if cached_buffer_id != view_buffer_id {
+        ui_meta.view_bind_group = None;
+        if let (Some(id), Some(binding)) = (view_buffer_id, view_uniforms.binding()) {
+            let bind_group = render_device.create_bind_group(
+                "ui_view_bind_group",
+                &pipeline_cache.get_bind_group_layout(&ui_pipeline.view_layout),
+                &BindGroupEntries::single(binding),
+            );
+            ui_meta.view_bind_group = Some((id, bind_group));
+        }
     }
 
     ui_meta.indices.clear();
@@ -1415,32 +1480,21 @@ fn prepare_uinodes(
 
         for phase_item_index in 0..ui_phase.items.len() {
             let item = &mut ui_phase.items[phase_item_index];
-            item.batch_index = None;
-            let main_entity = item.main_entity();
-            let entity = item.entity();
 
-            // Phase items don't record their `UiItemKind`,
-            // so the slot is found by matching render entity
-            let Some(slot) = [
-                UiItemKind::Node,
-                UiItemKind::Text,
-                #[cfg(feature = "bevy_ui_debug")]
-                UiItemKind::DebugOverlay,
-            ]
-            .into_iter()
-            .find_map(|kind| {
-                arena
-                    .slots
-                    .get(&(main_entity, kind))
-                    .filter(|slot| slot.render_entity == entity)
-            }) else {
-                // Items from other UI pipelines without a slot end the batch
+            // Items from other UI pipelines end the batch
+            if item.draw_function != draw_ui {
+                open_batch = None;
+                continue;
+            }
+
+            // Items are retained, so clear the previous frame's batch
+            item.batch_index = None;
+            item.batch_range = phase_item_index as u32..phase_item_index as u32;
+
+            let Some(slot) = arena.slots.get(&item.entity()) else {
                 open_batch = None;
                 continue;
             };
-
-            // Item from this UI pipeline
-            item.batch_range = phase_item_index as u32..phase_item_index as u32;
 
             let mut textures_ready = true;
             for (_, image) in &slot.texture_changes {
@@ -1511,7 +1565,6 @@ fn prepare_uinodes(
         }
     }
 
-    ui_meta.vertices.grow(arena.top);
     ui_meta
         .vertices
         .write_buffers(&render_device, &render_queue);
