@@ -1,8 +1,8 @@
 use crate::{
     clipping::clip_polygon,
     extract_layout::{ExtractedUiLayout, ExtractedUiNodeLayout},
-    shader_flags, stack_z_offsets, DrawUi, TransparentUi, UiAntiAlias, UiCameraView, UiMeta,
-    UiPipeline, UiPipelineKey, UiVertex, QUAD_VERTEX_POSITIONS,
+    push_polygon_quads, shader_flags, stack_z_offsets, DrawUi, ItemScratch, TransparentUi,
+    UiAntiAlias, UiCameraView, UiPipeline, UiPipelineKey, UiVertex, QUAD_VERTEX_POSITIONS,
 };
 use bevy_asset::AssetId;
 use bevy_color::{Alpha, ColorToComponents, LinearRgba};
@@ -655,6 +655,7 @@ pub fn queue_text(
             batch_range: 0..0,
             extra_index: PhaseItemExtraIndex::None,
             indexed: true,
+            batch_index: None,
         });
 
         queued_text.insert(main_entity, (*render_entity, retained_view_entity));
@@ -662,12 +663,11 @@ pub fn queue_text(
 }
 
 pub(crate) fn push_text_vertices(
-    ui_meta: &mut UiMeta,
+    scratch: &mut ItemScratch,
     node_layout: &ExtractedUiNodeLayout,
     glyph_layout: &ExtractedGlyphLayout,
     gpu_images: &RenderAssets<GpuImage>,
     initial_texture: AssetId<Image>,
-    texture_changes_start: usize,
 ) {
     let shadow_offset = glyph_layout.shadow_offset / node_layout.uinode.inverse_scale_factor();
     let transform = node_layout.transform
@@ -684,20 +684,12 @@ pub(crate) fn push_text_vertices(
     } else {
         node_layout.clip.as_ref()
     };
-    let (mut texture_range_start, mut current_texture) =
-        if texture_changes_start < ui_meta.texture_changes.len() {
-            ui_meta
-                .texture_changes
-                .pop()
-                .map(|(range, texture)| (range.start, texture))
-                .unwrap()
-        } else {
-            (ui_meta.indices.len() as u32, initial_texture)
-        };
+    let mut texture_range_start = 0;
+    let mut current_texture = initial_texture;
 
     for (rect, radius) in &glyph_layout.selections {
         push_untextured_vertices(
-            ui_meta,
+            scratch,
             transform,
             clip,
             *rect,
@@ -707,7 +699,7 @@ pub(crate) fn push_text_vertices(
     }
     for (rect, color) in &glyph_layout.backgrounds {
         push_untextured_vertices(
-            ui_meta,
+            scratch,
             transform,
             clip,
             *rect,
@@ -721,10 +713,10 @@ pub(crate) fn push_text_vertices(
             let Some(gpu_image) = gpu_images.get(section.atlas_texture) else {
                 continue;
             };
-            let range_end = ui_meta.indices.len() as u32;
+            let range_end = scratch.quad_count();
             if current_texture != section.atlas_texture {
                 if texture_range_start < range_end {
-                    ui_meta
+                    scratch
                         .texture_changes
                         .push((texture_range_start..range_end, current_texture));
                 }
@@ -736,7 +728,7 @@ pub(crate) fn push_text_vertices(
                 &glyph_layout.glyphs[section.range.start as usize..section.range.end as usize]
             {
                 push_glyph_vertices(
-                    ui_meta,
+                    scratch,
                     transform,
                     clip,
                     Rect::from_center_size(glyph.translation + shadow_offset, glyph.rect.size()),
@@ -752,7 +744,7 @@ pub(crate) fn push_text_vertices(
             .chain(glyph_layout.underline.iter())
         {
             push_untextured_vertices(
-                ui_meta,
+                scratch,
                 transform,
                 clip,
                 Rect::from_center_size(rect.center() + shadow_offset, rect.size()),
@@ -770,10 +762,10 @@ pub(crate) fn push_text_vertices(
         let Some(gpu_image) = gpu_images.get(section.atlas_texture) else {
             continue;
         };
-        let range_end = ui_meta.indices.len() as u32;
+        let range_end = scratch.quad_count();
         if current_texture != section.atlas_texture {
             if texture_range_start < range_end {
-                ui_meta
+                scratch
                     .texture_changes
                     .push((texture_range_start..range_end, current_texture));
             }
@@ -784,7 +776,7 @@ pub(crate) fn push_text_vertices(
         for glyph in &glyph_layout.glyphs[section.range.start as usize..section.range.end as usize]
         {
             push_glyph_vertices(
-                ui_meta,
+                scratch,
                 transform,
                 clip,
                 Rect::from_center_size(glyph.translation, glyph.rect.size()),
@@ -800,7 +792,7 @@ pub(crate) fn push_text_vertices(
         .chain(glyph_layout.underline.iter())
     {
         push_untextured_vertices(
-            ui_meta,
+            scratch,
             transform,
             clip,
             *rect,
@@ -810,7 +802,7 @@ pub(crate) fn push_text_vertices(
     }
     if let Some(cursor) = glyph_layout.cursor {
         push_untextured_vertices(
-            ui_meta,
+            scratch,
             transform,
             clip,
             cursor,
@@ -826,10 +818,10 @@ pub(crate) fn push_text_vertices(
             if gpu_images.get(inline_image.image).is_none() {
                 continue;
             }
-            let range_end = ui_meta.indices.len() as u32;
+            let range_end = scratch.quad_count();
             if current_texture != inline_image.image {
                 if texture_range_start < range_end {
-                    ui_meta
+                    scratch
                         .texture_changes
                         .push((texture_range_start..range_end, current_texture));
                 }
@@ -844,7 +836,7 @@ pub(crate) fn push_text_vertices(
                 core::mem::swap(&mut uv_rect.min.y, &mut uv_rect.max.y);
             }
             push_glyph_vertices(
-                ui_meta,
+                scratch,
                 transform,
                 node_layout.clip.as_ref(),
                 inline_image.rect,
@@ -855,16 +847,16 @@ pub(crate) fn push_text_vertices(
         }
     }
 
-    let range_end = ui_meta.indices.len() as u32;
+    let range_end = scratch.quad_count();
     if texture_range_start < range_end {
-        ui_meta
+        scratch
             .texture_changes
             .push((texture_range_start..range_end, current_texture));
     }
 }
 
 fn push_untextured_vertices(
-    ui_meta: &mut UiMeta,
+    scratch: &mut ItemScratch,
     transform: Affine2,
     clip: Option<&CalculatedClip>,
     rect: Rect,
@@ -890,10 +882,9 @@ fn push_untextured_vertices(
         return;
     }
 
-    let vertex_start = ui_meta.vertices.len() as u32;
     let color = color.to_f32_array();
-    for &(position, (uv, point)) in &vertices {
-        ui_meta.vertices.push(UiVertex {
+    push_polygon_quads(&mut scratch.quads, &vertices, |position, (uv, point)| {
+        UiVertex {
             position: position.extend(0.).into(),
             uv: uv.into(),
             color,
@@ -902,17 +893,12 @@ fn push_untextured_vertices(
             border: [0.; 4],
             size: rect_size.into(),
             point: point.into(),
-        });
-    }
-    for i in 1..vertices.len() as u32 - 1 {
-        ui_meta.indices.push(vertex_start);
-        ui_meta.indices.push(vertex_start + i);
-        ui_meta.indices.push(vertex_start + i + 1);
-    }
+        }
+    });
 }
 
 fn push_glyph_vertices(
-    ui_meta: &mut UiMeta,
+    scratch: &mut ItemScratch,
     transform: Affine2,
     clip: Option<&CalculatedClip>,
     rect: Rect,
@@ -945,10 +931,9 @@ fn push_glyph_vertices(
         return;
     }
 
-    let vertex_start = ui_meta.vertices.len() as u32;
     let color = color.to_f32_array();
-    for &(position, (uv, point)) in &vertices {
-        ui_meta.vertices.push(UiVertex {
+    push_polygon_quads(&mut scratch.quads, &vertices, |position, (uv, point)| {
+        UiVertex {
             position: position.extend(0.).into(),
             uv: uv.into(),
             color,
@@ -957,11 +942,6 @@ fn push_glyph_vertices(
             border: [0.; 4],
             size: rect_size.into(),
             point: point.into(),
-        });
-    }
-    for i in 1..vertices.len() as u32 - 1 {
-        ui_meta.indices.push(vertex_start);
-        ui_meta.indices.push(vertex_start + i);
-        ui_meta.indices.push(vertex_start + i + 1);
-    }
+        }
+    });
 }
