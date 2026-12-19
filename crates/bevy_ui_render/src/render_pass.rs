@@ -70,14 +70,14 @@ pub fn ui_pass(
         } else if let Some(begin) = open_groups.pop()
             && let Ok(target) = composite_targets.get(item.entity.0)
         {
-            groups.push((begin, index, item.entity.0, target));
+            groups.push((begin, index, target));
         }
     }
     let mut group_ranges: Vec<Range<usize>> =
-        groups.iter().map(|&(begin, end, ..)| begin..end).collect();
+        groups.iter().map(|&(begin, end, _)| begin..end).collect();
     group_ranges.sort_by_key(|range| range.start);
 
-    for &(begin, end, group_view_entity, composite_target) in &groups {
+    for &(begin, end, composite_target) in &groups {
         let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some("ui_composite_group"),
             color_attachments: &[Some(RenderPassColorAttachment {
@@ -95,11 +95,15 @@ pub fn ui_pass(
             multiview_mask: None,
         });
 
+        if let Some(viewport) = camera.viewport.as_ref() {
+            render_pass.set_camera_viewport(viewport);
+        }
+
         if let Err(err) = render_range_excluding_groups(
             transparent_phase,
             &mut render_pass,
             world,
-            group_view_entity,
+            ui_view_entity,
             &group_ranges,
             begin + 1..end,
         ) {

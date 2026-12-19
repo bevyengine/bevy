@@ -1,15 +1,13 @@
-use crate::{
-    init_ui_pipeline, SetUiViewBindGroup, TransparentUi, UiCameraMap, UiCameraView, UiPipeline,
-    UI_CAMERA_FAR,
-};
+use crate::{TransparentUi, UiCameraMap, UiCameraView};
 use bevy_app::{App, Plugin};
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Handle};
 use bevy_camera::visibility::InheritedVisibility;
+use bevy_core_pipeline::FullscreenShader;
 use bevy_ecs::{
     prelude::*,
     system::{lifetimeless::Read, SystemParamItem},
 };
-use bevy_math::{proj, FloatOrd, Rect, UVec4, Vec2, Vec4};
+use bevy_math::{FloatOrd, Vec4};
 use bevy_render::{
     render_phase::{
         AddRenderCommand, DrawFunctions, PhaseItem, PhaseItemExtraIndex, RenderCommand,
@@ -18,22 +16,19 @@ use bevy_render::{
     render_resource::{
         binding_types::{texture_2d, uniform_buffer},
         BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendState,
-        ColorTargetState, ColorWrites, Extent3d, FragmentState, PipelineCache, PrimitiveState,
-        PrimitiveTopology, RenderPipelineDescriptor, ShaderStages, ShaderType,
-        SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor, TextureDimension,
-        TextureFormat, TextureSampleType, TextureUsages, TextureView, UniformBuffer, VertexState,
+        ColorTargetState, ColorWrites, FragmentState, PipelineCache, RenderPipelineDescriptor,
+        ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor,
+        TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+        UniformBuffer,
     },
     renderer::{RenderDevice, RenderQueue},
     sync_world::MainEntity,
     texture::TextureCache,
-    view::{ExtractedView, RetainedViewEntity},
+    view::{ExtractedView, ViewTarget},
     Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems,
 };
 use bevy_shader::Shader;
-use bevy_ui::{
-    BoxShadow, ComputedNode, ComputedStackIndex, ComputedUiRenderTargetInfo,
-    ComputedUiTargetCamera, UiCompositeGroup, UiGlobalTransform, UiStack, Val, ValContext,
-};
+use bevy_ui::{ComputedStackIndex, ComputedUiTargetCamera, UiCompositeGroup, UiStack};
 use bevy_utils::default;
 
 pub struct UiCompositePlugin;
@@ -50,10 +45,7 @@ impl Plugin for UiCompositePlugin {
             .init_resource::<ExtractedUiCompositeGroups>()
             .init_resource::<SpecializedRenderPipelines<UiCompositePipeline>>()
             .add_render_command::<TransparentUi, DrawUiComposite>()
-            .add_systems(
-                RenderStartup,
-                init_ui_composite_pipeline.after(init_ui_pipeline),
-            )
+            .add_systems(RenderStartup, init_ui_composite_pipeline)
             .add_systems(ExtractSchedule, extract_ui_composite_groups)
             .add_systems(
                 Render,
@@ -72,7 +64,6 @@ pub struct ExtractedUiCompositeGroup {
     extracted_camera: Entity,
     start: u32,
     end: u32,
-    bounds: Rect,
     opacity: f32,
 }
 
@@ -95,12 +86,10 @@ fn extract_ui_composite_groups(
             &UiCompositeGroup,
             &ComputedStackIndex,
             &ComputedUiTargetCamera,
-            &ComputedUiRenderTargetInfo,
             &InheritedVisibility,
         )>,
     >,
     ui_stack: Extract<Res<UiStack>>,
-    node_query: Extract<Query<(&ComputedNode, &UiGlobalTransform, Option<&BoxShadow>)>>,
 ) {
     for group in extracted_groups.0.drain(..) {
         commands.entity(group.begin_entity).despawn();
@@ -109,7 +98,7 @@ fn extract_ui_composite_groups(
 
     let mut camera_mapper = camera_map.get_mapper();
 
-    for (entity, group, stack_index, target, target_info, visibility) in &group_query {
+    for (entity, group, stack_index, target, visibility) in &group_query {
         let (Some(start), Some(extracted_camera), true) = (
             stack_index.get(),
             camera_mapper.map(target),
@@ -120,58 +109,7 @@ fn extract_ui_composite_groups(
 
         // The group's descendants directly follow it in the stack. Descendants stacked elsewhere
         // by a `GlobalZIndex` are not part of the group.
-        let descendants = ui_stack.descendants(start as usize);
-        let end = start + descendants.len() as u32;
-
-        // Find the bounds of the group's nodes.
-        let mut bounds = Rect::EMPTY;
-        for (node, transform, box_shadow) in core::iter::once(entity)
-            .chain(descendants.iter().copied())
-            .filter_map(|node_entity| node_query.get(node_entity).ok())
-        {
-            let mut add_rect = |offset: Vec2, half_size: Vec2| {
-                for corner in [
-                    Vec2::new(-1., -1.),
-                    Vec2::new(1., -1.),
-                    Vec2::new(1., 1.),
-                    Vec2::new(-1., 1.),
-                ] {
-                    bounds = bounds.union_point(*transform * (offset + corner * half_size));
-                }
-            };
-            add_rect(Vec2::ZERO, 0.5 * node.outlined_node_size());
-
-            // Shadows are drawn outside of the node's rect, this should match the geometry in `box_shadow`.
-            if node.is_empty() {
-                continue;
-            }
-            let context = ValContext {
-                scale_factor: target_info.scale_factor(),
-                physical_size: target_info.physical_size().as_vec2(),
-                em_size: node.em_size.0,
-                rem_size: node.rem_size.0,
-            };
-            let resolve_val = |val: Val, base| val.resolve(&context, base).unwrap_or(0.);
-            for shadow in box_shadow.iter().flat_map(|box_shadow| box_shadow.iter()) {
-                let spread_x = resolve_val(shadow.spread_radius, node.size.x);
-                let spread = Vec2::new(spread_x, node.size.y * spread_x / node.size.x);
-                let blur_radius = resolve_val(shadow.blur_radius, node.size.x);
-                let offset = Vec2::new(
-                    resolve_val(shadow.x_offset, node.size.x),
-                    resolve_val(shadow.y_offset, node.size.y),
-                );
-                add_rect(offset, 0.5 * (node.size + spread) + 3. * blur_radius);
-            }
-        }
-        let bounds = bounds.intersect(Rect::from_corners(
-            Vec2::ZERO,
-            target_info.physical_size().as_vec2(),
-        ));
-        let min = bounds.min.floor();
-        let bounds = Rect {
-            min,
-            max: bounds.max.ceil().max(min + 1.),
-        };
+        let end = start + ui_stack.descendants(start as usize).len() as u32;
 
         extracted_groups.0.push(ExtractedUiCompositeGroup {
             begin_entity: commands.spawn_empty().id(),
@@ -180,7 +118,6 @@ fn extract_ui_composite_groups(
             extracted_camera,
             start,
             end,
-            bounds,
             opacity: group.opacity,
         });
     }
@@ -194,34 +131,28 @@ fn extract_ui_composite_groups(
 
 #[derive(Resource)]
 pub struct UiCompositePipeline {
-    view_layout: BindGroupLayoutDescriptor,
     layout: BindGroupLayoutDescriptor,
+    fullscreen_shader: FullscreenShader,
     shader: Handle<Shader>,
-}
-
-#[derive(ShaderType)]
-struct UiCompositeGroupUniform {
-    bounds: Vec4,
-    opacity: f32,
 }
 
 fn init_ui_composite_pipeline(
     mut commands: Commands,
-    ui_pipeline: Res<UiPipeline>,
+    fullscreen_shader: Res<FullscreenShader>,
     asset_server: Res<AssetServer>,
 ) {
     commands.insert_resource(UiCompositePipeline {
-        view_layout: ui_pipeline.view_layout.clone(),
         layout: BindGroupLayoutDescriptor::new(
             "ui_composite_layout",
             &BindGroupLayoutEntries::sequential(
-                ShaderStages::VERTEX_FRAGMENT,
+                ShaderStages::FRAGMENT,
                 (
                     texture_2d(TextureSampleType::Float { filterable: true }),
-                    uniform_buffer::<UiCompositeGroupUniform>(false),
+                    uniform_buffer::<Vec4>(false),
                 ),
             ),
         ),
+        fullscreen_shader: fullscreen_shader.clone(),
         shader: load_embedded_asset!(asset_server.as_ref(), "ui_composite.wesl"),
     });
 }
@@ -232,15 +163,8 @@ impl SpecializedRenderPipeline for UiCompositePipeline {
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some("ui_composite_pipeline".into()),
-            layout: vec![self.view_layout.clone(), self.layout.clone()],
-            vertex: VertexState {
-                shader: self.shader.clone(),
-                ..default()
-            },
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleStrip,
-                ..default()
-            },
+            layout: vec![self.layout.clone()],
+            vertex: self.fullscreen_shader.to_vertex_state(),
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
                 targets: vec![Some(ColorTargetState {
@@ -257,7 +181,6 @@ impl SpecializedRenderPipeline for UiCompositePipeline {
 }
 
 fn queue_ui_composite_groups(
-    mut commands: Commands,
     extracted_groups: Res<ExtractedUiCompositeGroups>,
     composite_pipeline: Res<UiCompositePipeline>,
     mut pipelines: ResMut<SpecializedRenderPipelines<UiCompositePipeline>>,
@@ -281,30 +204,6 @@ fn queue_ui_composite_groups(
         };
         let pipeline =
             pipelines.specialize(&pipeline_cache, &composite_pipeline, view.target_format);
-
-        // The group's items are drawn to its texture using a view of the group's bounds.
-        commands.entity(group.end_entity).insert(ExtractedView {
-            retained_view_entity: RetainedViewEntity::new(group.main_entity, None, 0),
-            clip_from_view: proj::orthographic(
-                group.bounds.min.x,
-                group.bounds.max.x,
-                group.bounds.max.y,
-                group.bounds.min.y,
-                0.0,
-                UI_CAMERA_FAR,
-            ),
-            world_from_view: view.world_from_view,
-            clip_from_world: None,
-            target_format: view.target_format,
-            viewport: UVec4::new(
-                0,
-                0,
-                group.bounds.width() as u32,
-                group.bounds.height() as u32,
-            ),
-            color_grading: view.color_grading.clone(),
-            invert_culling: false,
-        });
 
         // Marks the start of the group's phase items. Its batch range is empty so it is never drawn.
         phase.add_transient(TransparentUi {
@@ -337,11 +236,11 @@ fn prepare_ui_composite_groups(
     composite_pipeline: Res<UiCompositePipeline>,
     mut texture_cache: ResMut<TextureCache>,
     extracted_groups: Res<ExtractedUiCompositeGroups>,
-    render_views: Query<&UiCameraView>,
+    render_views: Query<(&UiCameraView, &ViewTarget)>,
     camera_views: Query<&ExtractedView>,
 ) {
     for group in &extracted_groups.0 {
-        let Ok(ui_camera_view) = render_views.get(group.extracted_camera) else {
+        let Ok((ui_camera_view, view_target)) = render_views.get(group.extracted_camera) else {
             continue;
         };
         let Ok(view) = camera_views.get(ui_camera_view.0) else {
@@ -352,11 +251,7 @@ fn prepare_ui_composite_groups(
             &render_device,
             TextureDescriptor {
                 label: Some("ui_composite_group_texture"),
-                size: Extent3d {
-                    width: group.bounds.width() as u32,
-                    height: group.bounds.height() as u32,
-                    depth_or_array_layers: 1,
-                },
+                size: view_target.main_texture().size(),
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
@@ -366,16 +261,13 @@ fn prepare_ui_composite_groups(
             },
         );
 
-        let mut uniform = UniformBuffer::from(UiCompositeGroupUniform {
-            bounds: Vec4::from((group.bounds.min, group.bounds.max)),
-            opacity: group.opacity,
-        });
-        uniform.write_buffer(&render_device, &render_queue);
+        let mut opacity = UniformBuffer::from(Vec4::splat(group.opacity));
+        opacity.write_buffer(&render_device, &render_queue);
 
         let bind_group = render_device.create_bind_group(
             "ui_composite_bind_group",
             &pipeline_cache.get_bind_group_layout(&composite_pipeline.layout),
-            &BindGroupEntries::sequential((&texture.default_view, &uniform)),
+            &BindGroupEntries::sequential((&texture.default_view, &opacity)),
         );
 
         commands.entity(group.end_entity).insert(UiCompositeTarget {
@@ -385,7 +277,7 @@ fn prepare_ui_composite_groups(
     }
 }
 
-pub type DrawUiComposite = (SetItemPipeline, SetUiViewBindGroup<0>, DrawUiCompositeGroup);
+pub type DrawUiComposite = (SetItemPipeline, DrawUiCompositeGroup);
 
 pub struct DrawUiCompositeGroup;
 impl<P: PhaseItem> RenderCommand<P> for DrawUiCompositeGroup {
@@ -404,8 +296,8 @@ impl<P: PhaseItem> RenderCommand<P> for DrawUiCompositeGroup {
         let Some(target) = target else {
             return RenderCommandResult::Skip;
         };
-        pass.set_bind_group(1, &target.bind_group, &[]);
-        pass.draw(0..4, 0..1);
+        pass.set_bind_group(0, &target.bind_group, &[]);
+        pass.draw(0..3, 0..1);
         RenderCommandResult::Success
     }
 }
