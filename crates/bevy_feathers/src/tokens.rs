@@ -366,6 +366,15 @@ pub const SWITCH_SLIDE_BORDER_CHECKED_DISABLED: ThemeToken =
 /// Color plane frame background
 pub const COLOR_PLANE_BG: ThemeToken = ThemeToken::new_static("feathers.colorplane.bg");
 
+// Tooltips
+
+/// Tooltip background
+pub const TOOLTIP_BG: ThemeToken = ThemeToken::new_static("feathers.tooltip.bg");
+/// Tooltip border and arrow outline
+pub const TOOLTIP_BORDER: ThemeToken = ThemeToken::new_static("feathers.tooltip.border");
+/// Tooltip text
+pub const TOOLTIP_TEXT: ThemeToken = ThemeToken::new_static("feathers.tooltip.text");
+
 // Menus
 
 /// Menu background
