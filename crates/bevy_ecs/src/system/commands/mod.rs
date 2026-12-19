@@ -2190,6 +2190,42 @@ impl<'a> EntityCommands<'a> {
         self.clone_and_spawn_with_opt_out(|_| {})
     }
 
+    /// Spawns a clone of this entity with the specified components and
+    /// returns the [`EntityCommands`] of the clone.
+    ///
+    /// The clone will receive the components in `B` of the original that
+    /// implement [`Clone`] or [`Reflect`](bevy_reflect::Reflect).
+    ///
+    /// # Note
+    ///
+    /// If the original entity does not exist when this command is applied,
+    /// the returned entity will have no components.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use bevy_ecs::prelude::*;
+    /// #[derive(Component, Clone)]
+    /// struct ComponentA(u32);
+    /// #[derive(Component, Clone)]
+    /// struct ComponentB(u32);
+    /// #[derive(Component, Clone)]
+    /// struct ComponentC(u32);
+    ///
+    /// fn example_system(mut commands: Commands) {
+    ///     // Create a new entity and store its EntityCommands.
+    ///     let mut entity = commands.spawn((ComponentA(10), ComponentB(20), ComponentC(30)));
+    ///
+    ///     // Create a clone of the entity with only ComponentA and ComponentB.
+    ///     let mut entity_clone = entity.clone_bundle_and_spawn::<(ComponentA, ComponentB)>();
+    /// }
+    /// # bevy_ecs::system::assert_is_system(example_system);
+    pub fn clone_bundle_and_spawn<B: Bundle>(&mut self) -> EntityCommands<'_> {
+        self.clone_and_spawn_with_opt_in(|builder| {
+            builder.allow::<B>();
+        })
+    }
+
     /// Spawns a clone of this entity and allows configuring cloning behavior
     /// using [`EntityClonerBuilder`], returning the [`EntityCommands`] of the clone.
     ///
@@ -2288,8 +2324,20 @@ impl<'a> EntityCommands<'a> {
     /// # Panics
     ///
     /// The command will panic when applied if the target entity does not exist.
-    pub fn clone_components<B: Bundle>(&mut self, target: Entity) -> &mut Self {
-        self.queue(entity_command::clone_components::<B>(target))
+    pub fn clone_bundle<B: Bundle>(&mut self, target: Entity) -> &mut Self {
+        self.queue(entity_command::clone_bundle::<B>(target))
+    }
+
+    /// Clones all components of this entity and inserts them into another entity.
+    ///
+    /// Components can only be cloned if they implement
+    /// [`Clone`] or [`Reflect`](bevy_reflect::Reflect).
+    ///
+    /// # Panics
+    ///
+    /// The command will panic when applied if the target entity does not exist.
+    pub fn clone_components(&mut self, target: Entity) -> &mut Self {
+        self.queue(entity_command::clone_components(target))
     }
 
     /// Moves the specified components of this entity into another entity.

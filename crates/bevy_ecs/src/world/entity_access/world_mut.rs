@@ -2161,6 +2161,21 @@ impl<'w> EntityWorldMut<'w> {
         self.clone_and_spawn_with_opt_out(|_| {})
     }
 
+    /// Spawns a clone of this entity with the subset of components in `B` that are present
+    /// and returns the [`Entity`] of the clone.
+    ///
+    /// The clone will receive the [`Bundle`] components of the original that implement
+    /// [`Clone`] or [`Reflect`](bevy_reflect::Reflect).
+    ///
+    /// # Panics
+    ///
+    /// If this entity has been despawned while this `EntityWorldMut` is still alive.
+    pub fn clone_bundle_and_spawn<B: Bundle>(&mut self) -> Entity {
+        self.clone_and_spawn_with_opt_in(|builder| {
+            builder.allow::<B>();
+        })
+    }
+
     /// Spawns a clone of this entity and allows configuring cloning behavior
     /// using [`EntityClonerBuilder`], returning the [`Entity`] of the clone.
     ///
@@ -2262,12 +2277,31 @@ impl<'w> EntityWorldMut<'w> {
     ///
     /// - If this entity has been despawned while this `EntityWorldMut` is still alive.
     /// - If the target entity does not exist.
-    pub fn clone_components<B: Bundle>(&mut self, target: Entity) -> &mut Self {
+    pub fn clone_bundle<B: Bundle>(&mut self, target: Entity) -> &mut Self {
         self.assert_not_despawned();
 
         EntityCloner::build_opt_in(self.world)
             .allow::<B>()
             .clone_entity(self.entity, target);
+
+        self.world.flush();
+        self.update_location();
+        self
+    }
+
+    /// Clones all components of this entity and inserts them into another entity.
+    ///
+    /// Components can only be cloned if they implement
+    /// [`Clone`] or [`Reflect`](bevy_reflect::Reflect).
+    ///
+    /// # Panics
+    ///
+    /// - If this entity has been despawned while this `EntityWorldMut` is still alive.
+    /// - If the target entity does not exist.
+    pub fn clone_components(&mut self, target: Entity) -> &mut Self {
+        self.assert_not_despawned();
+
+        EntityCloner::build_opt_out(self.world).clone_entity(self.entity, target);
 
         self.world.flush();
         self.update_location();
