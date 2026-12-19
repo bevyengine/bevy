@@ -1,4 +1,4 @@
-//! Compares fading a panel node by node with fading it as a [`UiCompositeGroup`].
+//! Compares fading a panel node by node with fading it as a group using [`UiOpacityMaterial`].
 
 use bevy::prelude::*;
 
@@ -48,8 +48,10 @@ fn panel(label: &str, alpha: f32) -> impl Bundle {
     )
 }
 
-fn setup(mut commands: Commands) {
+fn setup(mut commands: Commands, mut materials: ResMut<Assets<UiOpacityMaterial>>) {
     commands.spawn(Camera2d);
+
+    let half_opacity = materials.add(UiOpacityMaterial { opacity: 0.5 });
 
     commands.spawn((
         Node {
@@ -85,19 +87,19 @@ fn setup(mut commands: Commands) {
             panel("per node alpha 0.5", 0.5),
             (
                 panel("group opacity 0.5", 1.),
-                UiCompositeGroup { opacity: 0.5 }
+                UiCompositeMaterialNode(half_opacity.clone())
             ),
             (
                 Node::default(),
-                UiCompositeGroup { opacity: 0.5 },
+                UiCompositeMaterialNode(half_opacity.clone()),
                 children![(
                     panel("nested groups 0.5 x 0.5", 1.),
-                    UiCompositeGroup { opacity: 0.5 }
+                    UiCompositeMaterialNode(half_opacity.clone())
                 )],
             ),
             (
                 Node::default(),
-                UiCompositeGroup { opacity: 0.5 },
+                UiCompositeMaterialNode(half_opacity.clone()),
                 UiTransform::from_rotation(Rot2::degrees(20.)),
                 children![
                     (

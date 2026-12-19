@@ -1,7 +1,7 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import package::ui_composite_group::group_texture;
 
-@group(0) @binding(0) var group_texture: texture_2d<f32>;
-@group(0) @binding(1) var<uniform> opacity: vec4<f32>;
+@group(1) @binding(0) var<uniform> opacity: f32;
 
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {

@@ -4251,6 +4251,17 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "composite_group_material"
+path = "examples/ui/composite_group_material.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.composite_group_material]
+name = "Composite Group Material"
+description = "Draws a group of UI nodes using a custom composite material"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
 name = "composite_group_modal"
 path = "examples/ui/composite_group_modal.rs"
 doc-scrape-examples = true

@@ -2,7 +2,7 @@ use core::ops::Range;
 
 use super::{ImageNodeBindGroups, UiBatch, UiMeta, UiViewTarget};
 
-use crate::composite::{DrawUiComposite, UiCompositeTarget};
+use crate::composite::{DrawUiCompositeBegin, UiCompositeTarget};
 use crate::UiCameraView;
 use bevy_ecs::{
     entity::EntityHash,
@@ -58,18 +58,18 @@ pub fn ui_pass(
 
     // Find the ranges of phase items belonging to each composite group. Groups are found in order
     // of their end items, so inner groups come before the groups that contain them.
-    let composite_draw_function = draw_functions.read().id::<DrawUiComposite>();
-    let mut open_groups = Vec::new();
+    let begin_draw_function = draw_functions.read().id::<DrawUiCompositeBegin>();
+    let mut open_groups: Vec<(usize, &UiCompositeTarget)> = Vec::new();
     let mut groups = Vec::new();
     for (index, item) in transparent_phase.items.values().enumerate() {
-        if item.draw_function != composite_draw_function {
-            continue;
-        }
-        if item.batch_range.is_empty() {
-            open_groups.push(index);
-        } else if let Some(begin) = open_groups.pop()
-            && let Ok(target) = composite_targets.get(item.entity.0)
+        if item.draw_function == begin_draw_function {
+            if let Ok(target) = composite_targets.get(item.entity.0) {
+                open_groups.push((index, target));
+            }
+        } else if let Some(&(begin, target)) = open_groups.last()
+            && item.entity.0 == target.end_entity
         {
+            open_groups.pop();
             groups.push((begin, index, target));
         }
     }

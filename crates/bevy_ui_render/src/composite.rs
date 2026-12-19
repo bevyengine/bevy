@@ -1,73 +1,106 @@
-use crate::{TransparentUi, UiCameraMap, UiCameraView};
+use crate::{extract_layout::ExtractedUiLayout, TransparentUi, UiCameraMap, UiCameraView};
 use bevy_app::{App, Plugin};
-use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Handle};
+use bevy_asset::{embedded_asset, Asset, AssetApp, AssetId, AssetServer, Handle};
 use bevy_camera::visibility::InheritedVisibility;
 use bevy_core_pipeline::FullscreenShader;
+use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
     prelude::*,
-    system::{lifetimeless::Read, SystemParamItem},
+    query::ROQueryItem,
+    system::{
+        lifetimeless::{Read, SRes},
+        SystemParamItem,
+    },
 };
-use bevy_math::{FloatOrd, Vec4};
-use bevy_reflect::{prelude::ReflectDefault, Reflect};
+use bevy_math::{FloatOrd, Rect, Vec2, Vec4};
+use bevy_reflect::{prelude::ReflectDefault, Reflect, TypePath};
 use bevy_render::{
+    material_bind_groups::FallbackBuffer,
+    render_asset::{PrepareAssetError, RenderAsset, RenderAssetPlugin, RenderAssets},
     render_phase::{
-        AddRenderCommand, DrawFunctions, PhaseItem, PhaseItemExtraIndex, RenderCommand,
-        RenderCommandResult, SetItemPipeline, TrackedRenderPass, ViewSortedRenderPhases,
+        AddRenderCommand, DrawFunctionId, DrawFunctions, PhaseItem, PhaseItemExtraIndex,
+        RenderCommand, RenderCommandResult, SetItemPipeline, TrackedRenderPass,
+        ViewSortedRenderPhases,
     },
     render_resource::{
-        binding_types::{texture_2d, uniform_buffer},
-        BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendState,
-        ColorTargetState, ColorWrites, FragmentState, PipelineCache, RenderPipelineDescriptor,
-        ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor,
+        binding_types::{sampler, texture_2d, uniform_buffer},
+        AsBindGroup, AsBindGroupError, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor,
+        BindGroupLayoutEntries, BindingResources, BlendState, CachedRenderPipelineId,
+        ColorTargetState, ColorWrites, FilterMode, FragmentState, PipelineCache,
+        RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
+        ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor,
         TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
         UniformBuffer,
     },
     renderer::{RenderDevice, RenderQueue},
-    sync_world::MainEntity,
-    texture::TextureCache,
+    storage::GpuShaderBuffer,
+    sync_world::{MainEntity, MainEntityHashMap},
+    texture::{GpuImage, TextureCache},
     view::{ExtractedView, ViewTarget},
     Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems,
 };
-use bevy_shader::Shader;
+use bevy_shader::{load_shader_library, Shader, ShaderRef};
 use bevy_ui::{ComputedStackIndex, ComputedUiTargetCamera, Node, UiStack};
-use bevy_utils::default;
+use bevy_utils::{default, once};
+use core::marker::PhantomData;
+use derive_more::derive::From;
+use tracing::warn;
 
 pub struct UiCompositePlugin;
 
-#[derive(Component, Debug, Copy, Clone, Reflect)]
-#[reflect(Component, Default, Debug, Clone)]
-#[require(Node)]
-pub struct UiCompositeGroup {
-    pub opacity: f32,
-}
+impl Plugin for UiCompositePlugin {
+    fn build(&self, app: &mut App) {
+        load_shader_library!(app, "ui_composite_group.wesl");
+        embedded_asset!(app, "ui_opacity_material.wesl");
 
-impl Default for UiCompositeGroup {
-    fn default() -> Self {
-        Self { opacity: 1. }
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app
+                .init_resource::<ExtractedUiCompositeGroups>()
+                .add_render_command::<TransparentUi, DrawUiCompositeBegin>()
+                .add_systems(RenderStartup, init_ui_composite_group_layout)
+                .add_systems(ExtractSchedule, extract_ui_composite_groups)
+                .add_systems(
+                    Render,
+                    (
+                        queue_ui_composite_groups.in_set(RenderSystems::Queue),
+                        prepare_ui_composite_groups.in_set(RenderSystems::PrepareBindGroups),
+                    ),
+                );
+        }
+
+        app.add_plugins(UiCompositeMaterialPlugin::<UiOpacityMaterial>::default());
     }
 }
 
-impl Plugin for UiCompositePlugin {
-    fn build(&self, app: &mut App) {
-        embedded_asset!(app, "ui_composite.wesl");
+#[derive(Component, Debug, Copy, Clone, Default, Reflect)]
+#[reflect(Component, Default, Debug, Clone)]
+#[require(Node)]
+pub struct UiCompositeGroup;
 
-        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
-            return;
-        };
+pub trait UiCompositeMaterial: AsBindGroup + Asset + Clone + Sized {
+    fn fragment_shader() -> ShaderRef;
+}
 
-        render_app
-            .init_resource::<ExtractedUiCompositeGroups>()
-            .init_resource::<SpecializedRenderPipelines<UiCompositePipeline>>()
-            .add_render_command::<TransparentUi, DrawUiComposite>()
-            .add_systems(RenderStartup, init_ui_composite_pipeline)
-            .add_systems(ExtractSchedule, extract_ui_composite_groups)
-            .add_systems(
-                Render,
-                (
-                    queue_ui_composite_groups.in_set(RenderSystems::Queue),
-                    prepare_ui_composite_groups.in_set(RenderSystems::PrepareBindGroups),
-                ),
-            );
+#[derive(Component, Clone, Debug, Deref, DerefMut, Reflect, PartialEq, Eq, From)]
+#[reflect(Component, Default)]
+#[require(UiCompositeGroup)]
+pub struct UiCompositeMaterialNode<M: UiCompositeMaterial>(pub Handle<M>);
+
+impl<M: UiCompositeMaterial> Default for UiCompositeMaterialNode<M> {
+    fn default() -> Self {
+        Self(Handle::default())
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct UiOpacityMaterial {
+    #[uniform(0)]
+    pub opacity: f32,
+}
+
+impl UiCompositeMaterial for UiOpacityMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://bevy_ui_render/ui_opacity_material.wesl".into()
     }
 }
 
@@ -78,7 +111,7 @@ pub struct ExtractedUiCompositeGroup {
     extracted_camera: Entity,
     start: u32,
     end: u32,
-    opacity: f32,
+    draw: Option<(DrawFunctionId, CachedRenderPipelineId)>,
 }
 
 #[derive(Resource, Default)]
@@ -87,21 +120,26 @@ pub struct ExtractedUiCompositeGroups(Vec<ExtractedUiCompositeGroup>);
 #[derive(Component)]
 pub struct UiCompositeTarget {
     pub view: TextureView,
-    bind_group: BindGroup,
+    pub end_entity: Entity,
 }
+
+#[derive(Component)]
+pub struct UiCompositeGroupBindGroup(BindGroup);
 
 fn extract_ui_composite_groups(
     mut commands: Commands,
     mut extracted_groups: ResMut<ExtractedUiCompositeGroups>,
     camera_map: Extract<UiCameraMap>,
     group_query: Extract<
-        Query<(
-            Entity,
-            &UiCompositeGroup,
-            &ComputedStackIndex,
-            &ComputedUiTargetCamera,
-            &InheritedVisibility,
-        )>,
+        Query<
+            (
+                Entity,
+                &ComputedStackIndex,
+                &ComputedUiTargetCamera,
+                &InheritedVisibility,
+            ),
+            With<UiCompositeGroup>,
+        >,
     >,
     ui_stack: Extract<Res<UiStack>>,
 ) {
@@ -112,7 +150,7 @@ fn extract_ui_composite_groups(
 
     let mut camera_mapper = camera_map.get_mapper();
 
-    for (entity, group, stack_index, target, visibility) in &group_query {
+    for (entity, stack_index, target, visibility) in &group_query {
         let (Some(start), Some(extracted_camera), true) = (
             stack_index.get(),
             camera_mapper.map(target),
@@ -132,7 +170,7 @@ fn extract_ui_composite_groups(
             extracted_camera,
             start,
             end,
-            opacity: group.opacity,
+            draw: None,
         });
     }
 
@@ -144,69 +182,51 @@ fn extract_ui_composite_groups(
 }
 
 #[derive(Resource)]
-pub struct UiCompositePipeline {
+pub struct UiCompositeGroupLayout {
     layout: BindGroupLayoutDescriptor,
-    fullscreen_shader: FullscreenShader,
-    shader: Handle<Shader>,
+    sampler: Sampler,
 }
 
-fn init_ui_composite_pipeline(
-    mut commands: Commands,
-    fullscreen_shader: Res<FullscreenShader>,
-    asset_server: Res<AssetServer>,
-) {
-    commands.insert_resource(UiCompositePipeline {
+#[derive(ShaderType)]
+struct UiCompositeGroupUniform {
+    node_rect: Vec4,
+}
+
+fn init_ui_composite_group_layout(mut commands: Commands, render_device: Res<RenderDevice>) {
+    commands.insert_resource(UiCompositeGroupLayout {
         layout: BindGroupLayoutDescriptor::new(
-            "ui_composite_layout",
+            "ui_composite_group_layout",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::FRAGMENT,
                 (
                     texture_2d(TextureSampleType::Float { filterable: true }),
-                    uniform_buffer::<Vec4>(false),
+                    sampler(SamplerBindingType::Filtering),
+                    uniform_buffer::<UiCompositeGroupUniform>(false),
                 ),
             ),
         ),
-        fullscreen_shader: fullscreen_shader.clone(),
-        shader: load_embedded_asset!(asset_server.as_ref(), "ui_composite.wesl"),
-    });
-}
-
-impl SpecializedRenderPipeline for UiCompositePipeline {
-    type Key = TextureFormat;
-
-    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        RenderPipelineDescriptor {
-            label: Some("ui_composite_pipeline".into()),
-            layout: vec![self.layout.clone()],
-            vertex: self.fullscreen_shader.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: self.shader.clone(),
-                targets: vec![Some(ColorTargetState {
-                    format: key,
-                    // The group's texture holds premultiplied color.
-                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: ColorWrites::ALL,
-                })],
-                ..default()
-            }),
+        sampler: render_device.create_sampler(&SamplerDescriptor {
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
             ..default()
-        }
-    }
+        }),
+    });
 }
 
 fn queue_ui_composite_groups(
     extracted_groups: Res<ExtractedUiCompositeGroups>,
-    composite_pipeline: Res<UiCompositePipeline>,
-    mut pipelines: ResMut<SpecializedRenderPipelines<UiCompositePipeline>>,
-    pipeline_cache: Res<PipelineCache>,
     mut transparent_render_phases: ResMut<ViewSortedRenderPhases<TransparentUi>>,
     render_views: Query<&UiCameraView>,
     camera_views: Query<&ExtractedView>,
     draw_functions: Res<DrawFunctions<TransparentUi>>,
 ) {
-    let draw_function = draw_functions.read().id::<DrawUiComposite>();
+    let begin_draw_function = draw_functions.read().id::<DrawUiCompositeBegin>();
 
     for group in &extracted_groups.0 {
+        // Groups without a material are drawn normally.
+        let Some((draw_function, pipeline)) = group.draw else {
+            continue;
+        };
         let Ok(view) = render_views
             .get(group.extracted_camera)
             .and_then(|ui_camera_view| camera_views.get(ui_camera_view.0))
@@ -216,12 +236,10 @@ fn queue_ui_composite_groups(
         let Some(phase) = transparent_render_phases.get_mut(&view.retained_view_entity) else {
             continue;
         };
-        let pipeline =
-            pipelines.specialize(&pipeline_cache, &composite_pipeline, view.target_format);
 
         // Marks the start of the group's phase items. Its batch range is empty so it is never drawn.
         phase.add_transient(TransparentUi {
-            draw_function,
+            draw_function: begin_draw_function,
             pipeline,
             entity: (group.begin_entity, group.main_entity),
             sort_key: FloatOrd(group.start as f32 - 0.3),
@@ -247,13 +265,17 @@ fn prepare_ui_composite_groups(
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     pipeline_cache: Res<PipelineCache>,
-    composite_pipeline: Res<UiCompositePipeline>,
+    group_layout: Res<UiCompositeGroupLayout>,
     mut texture_cache: ResMut<TextureCache>,
     extracted_groups: Res<ExtractedUiCompositeGroups>,
+    extracted_layout: Res<ExtractedUiLayout>,
     render_views: Query<(&UiCameraView, &ViewTarget)>,
     camera_views: Query<&ExtractedView>,
 ) {
     for group in &extracted_groups.0 {
+        if group.draw.is_none() {
+            continue;
+        }
         let Ok((ui_camera_view, view_target)) = render_views.get(group.extracted_camera) else {
             continue;
         };
@@ -275,42 +297,295 @@ fn prepare_ui_composite_groups(
             },
         );
 
-        let mut opacity = UniformBuffer::from(Vec4::splat(group.opacity));
-        opacity.write_buffer(&render_device, &render_queue);
+        let mut node_rect = Rect::EMPTY;
+        if let Some(layout) = extracted_layout.layout.get(&group.main_entity) {
+            let half_size = 0.5 * layout.uinode.size;
+            for corner in [
+                Vec2::new(-1., -1.),
+                Vec2::new(1., -1.),
+                Vec2::new(1., 1.),
+                Vec2::new(-1., 1.),
+            ] {
+                node_rect =
+                    node_rect.union_point(layout.transform.transform_point2(corner * half_size));
+            }
+        }
+        let mut uniform = UniformBuffer::from(UiCompositeGroupUniform {
+            node_rect: Vec4::from((node_rect.min, node_rect.max)),
+        });
+        uniform.write_buffer(&render_device, &render_queue);
 
         let bind_group = render_device.create_bind_group(
-            "ui_composite_bind_group",
-            &pipeline_cache.get_bind_group_layout(&composite_pipeline.layout),
-            &BindGroupEntries::sequential((&texture.default_view, &opacity)),
+            "ui_composite_group_bind_group",
+            &pipeline_cache.get_bind_group_layout(&group_layout.layout),
+            &BindGroupEntries::sequential((&texture.default_view, &group_layout.sampler, &uniform)),
         );
 
-        commands.entity(group.end_entity).insert(UiCompositeTarget {
-            view: texture.default_view,
-            bind_group,
-        });
+        commands
+            .entity(group.begin_entity)
+            .insert(UiCompositeTarget {
+                view: texture.default_view,
+                end_entity: group.end_entity,
+            });
+        commands
+            .entity(group.end_entity)
+            .insert(UiCompositeGroupBindGroup(bind_group));
     }
 }
 
-pub type DrawUiComposite = (SetItemPipeline, DrawUiCompositeGroup);
-
-pub struct DrawUiCompositeGroup;
-impl<P: PhaseItem> RenderCommand<P> for DrawUiCompositeGroup {
+pub struct DrawUiCompositeBegin;
+impl<P: PhaseItem> RenderCommand<P> for DrawUiCompositeBegin {
     type Param = ();
     type ViewQuery = ();
-    type ItemQuery = Read<UiCompositeTarget>;
+    type ItemQuery = ();
+
+    fn render<'w>(
+        _item: &P,
+        _view: (),
+        _entity: Option<()>,
+        _param: SystemParamItem<'w, '_, Self::Param>,
+        _pass: &mut TrackedRenderPass<'w>,
+    ) -> RenderCommandResult {
+        RenderCommandResult::Skip
+    }
+}
+
+pub struct UiCompositeMaterialPlugin<M: UiCompositeMaterial>(PhantomData<M>);
+
+impl<M: UiCompositeMaterial> Default for UiCompositeMaterialPlugin<M> {
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+
+impl<M: UiCompositeMaterial> Plugin for UiCompositeMaterialPlugin<M> {
+    fn build(&self, app: &mut App) {
+        app.init_asset::<M>()
+            .register_type::<UiCompositeMaterialNode<M>>()
+            .add_plugins(RenderAssetPlugin::<
+                PreparedUiCompositeMaterial<M>,
+                (GpuImage, GpuShaderBuffer),
+            >::default());
+
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app
+                .add_render_command::<TransparentUi, DrawUiCompositeMaterial<M>>()
+                .init_resource::<ExtractedUiCompositeMaterials<M>>()
+                .init_resource::<SpecializedRenderPipelines<UiCompositeMaterialPipeline<M>>>()
+                .add_systems(
+                    RenderStartup,
+                    init_ui_composite_material_pipeline::<M>.after(init_ui_composite_group_layout),
+                )
+                .add_systems(ExtractSchedule, extract_ui_composite_materials::<M>)
+                .add_systems(
+                    Render,
+                    queue_ui_composite_materials::<M>
+                        .in_set(RenderSystems::Queue)
+                        .before(queue_ui_composite_groups),
+                );
+        }
+    }
+}
+
+#[derive(Resource)]
+pub struct UiCompositeMaterialPipeline<M: UiCompositeMaterial> {
+    group_layout: BindGroupLayoutDescriptor,
+    material_layout: BindGroupLayoutDescriptor,
+    fullscreen_shader: FullscreenShader,
+    fragment_shader: Handle<Shader>,
+    marker: PhantomData<M>,
+}
+
+fn init_ui_composite_material_pipeline<M: UiCompositeMaterial>(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    render_device: Res<RenderDevice>,
+    group_layout: Res<UiCompositeGroupLayout>,
+    fullscreen_shader: Res<FullscreenShader>,
+) {
+    commands.insert_resource(UiCompositeMaterialPipeline::<M> {
+        group_layout: group_layout.layout.clone(),
+        material_layout: M::bind_group_layout_descriptor(&render_device),
+        fullscreen_shader: fullscreen_shader.clone(),
+        fragment_shader: match M::fragment_shader() {
+            ShaderRef::Default => Handle::default(),
+            ShaderRef::Handle(handle) => handle,
+            ShaderRef::Path(path) => asset_server.load(path),
+        },
+        marker: PhantomData,
+    });
+}
+
+impl<M: UiCompositeMaterial> SpecializedRenderPipeline for UiCompositeMaterialPipeline<M> {
+    type Key = TextureFormat;
+
+    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
+        RenderPipelineDescriptor {
+            label: Some("ui_composite_material_pipeline".into()),
+            layout: vec![self.group_layout.clone(), self.material_layout.clone()],
+            vertex: self.fullscreen_shader.to_vertex_state(),
+            fragment: Some(FragmentState {
+                shader: self.fragment_shader.clone(),
+                targets: vec![Some(ColorTargetState {
+                    format: key,
+                    // The group's texture holds premultiplied color.
+                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+                ..default()
+            }),
+            ..default()
+        }
+    }
+}
+
+pub struct PreparedUiCompositeMaterial<M: UiCompositeMaterial> {
+    pub bindings: BindingResources,
+    pub bind_group: BindGroup,
+    marker: PhantomData<M>,
+}
+
+impl<M: UiCompositeMaterial> RenderAsset for PreparedUiCompositeMaterial<M> {
+    type SourceAsset = M;
+
+    type Param = (
+        SRes<RenderDevice>,
+        SRes<PipelineCache>,
+        SRes<FallbackBuffer>,
+        SRes<RenderAssets<GpuShaderBuffer>>,
+        SRes<UiCompositeMaterialPipeline<M>>,
+        M::Param,
+    );
+
+    fn prepare_asset(
+        material: Self::SourceAsset,
+        _: AssetId<Self::SourceAsset>,
+        (
+            render_device,
+            pipeline_cache,
+            fallback_buffer,
+            shader_buffer_assets,
+            pipeline,
+            material_param,
+        ): &mut SystemParamItem<Self::Param>,
+        _: Option<&Self>,
+    ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
+        match material.as_bind_group(
+            &pipeline.material_layout.clone(),
+            render_device,
+            pipeline_cache,
+            fallback_buffer,
+            shader_buffer_assets,
+            material_param,
+        ) {
+            Ok(prepared) => Ok(PreparedUiCompositeMaterial {
+                bindings: prepared.bindings,
+                bind_group: prepared.bind_group,
+                marker: PhantomData,
+            }),
+            Err(AsBindGroupError::RetryNextUpdate) => {
+                Err(PrepareAssetError::RetryNextUpdate(material))
+            }
+            Err(other) => Err(PrepareAssetError::AsBindGroupError(other)),
+        }
+    }
+}
+
+#[derive(Resource)]
+pub struct ExtractedUiCompositeMaterials<M: UiCompositeMaterial>(MainEntityHashMap<AssetId<M>>);
+
+impl<M: UiCompositeMaterial> Default for ExtractedUiCompositeMaterials<M> {
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+
+fn extract_ui_composite_materials<M: UiCompositeMaterial>(
+    mut extracted_materials: ResMut<ExtractedUiCompositeMaterials<M>>,
+    material_query: Extract<Query<(Entity, &UiCompositeMaterialNode<M>)>>,
+) {
+    extracted_materials.0.clear();
+    extracted_materials.0.extend(
+        material_query
+            .iter()
+            .map(|(entity, material)| (MainEntity::from(entity), material.id())),
+    );
+}
+
+#[derive(Component)]
+pub struct UiCompositeMaterialId<M: UiCompositeMaterial>(AssetId<M>);
+
+fn queue_ui_composite_materials<M: UiCompositeMaterial>(
+    mut commands: Commands,
+    mut extracted_groups: ResMut<ExtractedUiCompositeGroups>,
+    extracted_materials: Res<ExtractedUiCompositeMaterials<M>>,
+    render_materials: Res<RenderAssets<PreparedUiCompositeMaterial<M>>>,
+    material_pipeline: Res<UiCompositeMaterialPipeline<M>>,
+    mut pipelines: ResMut<SpecializedRenderPipelines<UiCompositeMaterialPipeline<M>>>,
+    pipeline_cache: Res<PipelineCache>,
+    render_views: Query<&UiCameraView>,
+    camera_views: Query<&ExtractedView>,
+    draw_functions: Res<DrawFunctions<TransparentUi>>,
+) {
+    let draw_function = draw_functions.read().id::<DrawUiCompositeMaterial<M>>();
+
+    for group in &mut extracted_groups.0 {
+        let Some(&material) = extracted_materials.0.get(&group.main_entity) else {
+            continue;
+        };
+        if group.draw.is_some() {
+            once!(warn!(
+                "A UI node has more than one composite material, only one of them will be used."
+            ));
+            continue;
+        }
+        if render_materials.get(material).is_none() {
+            continue;
+        }
+        let Ok(view) = render_views
+            .get(group.extracted_camera)
+            .and_then(|ui_camera_view| camera_views.get(ui_camera_view.0))
+        else {
+            continue;
+        };
+
+        group.draw = Some((
+            draw_function,
+            pipelines.specialize(&pipeline_cache, &material_pipeline, view.target_format),
+        ));
+        commands
+            .entity(group.end_entity)
+            .insert(UiCompositeMaterialId(material));
+    }
+}
+
+pub type DrawUiCompositeMaterial<M> = (SetItemPipeline, DrawUiCompositeGroup<M>);
+
+pub struct DrawUiCompositeGroup<M: UiCompositeMaterial>(PhantomData<M>);
+impl<P: PhaseItem, M: UiCompositeMaterial> RenderCommand<P> for DrawUiCompositeGroup<M> {
+    type Param = SRes<RenderAssets<PreparedUiCompositeMaterial<M>>>;
+    type ViewQuery = ();
+    type ItemQuery = (
+        Read<UiCompositeGroupBindGroup>,
+        Read<UiCompositeMaterialId<M>>,
+    );
 
     #[inline]
     fn render<'w>(
         _item: &P,
         _view: (),
-        target: Option<&'w UiCompositeTarget>,
-        _param: SystemParamItem<'w, '_, Self::Param>,
+        group: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
+        materials: SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
-        let Some(target) = target else {
+        let Some((group_bind_group, material)) = group else {
             return RenderCommandResult::Skip;
         };
-        pass.set_bind_group(0, &target.bind_group, &[]);
+        let Some(material) = materials.into_inner().get(material.0) else {
+            return RenderCommandResult::Skip;
+        };
+        pass.set_bind_group(0, &group_bind_group.0, &[]);
+        pass.set_bind_group(1, &material.bind_group, &[]);
         pass.draw(0..3, 0..1);
         RenderCommandResult::Success
     }

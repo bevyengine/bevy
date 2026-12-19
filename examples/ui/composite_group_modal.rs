@@ -1,4 +1,4 @@
-//! Dims a whole interface behind a dialog that fades in, using two [`UiCompositeGroup`]s.
+//! Dims a whole interface behind a dialog that fades in, using two groups with a [`UiOpacityMaterial`].
 
 use bevy::prelude::*;
 
@@ -26,7 +26,7 @@ fn shadow() -> BoxShadow {
     }])
 }
 
-fn interface() -> impl Bundle {
+fn interface(material: Handle<UiOpacityMaterial>) -> impl Bundle {
     (
         Node {
             width: percent(100),
@@ -34,7 +34,7 @@ fn interface() -> impl Bundle {
             ..default()
         },
         BackgroundColor(Color::srgb(0.85, 0.87, 0.9)),
-        UiCompositeGroup::default(),
+        UiCompositeMaterialNode(material),
         Interface,
         children![
             (
@@ -86,7 +86,7 @@ fn interface() -> impl Bundle {
     )
 }
 
-fn dialog() -> impl Bundle {
+fn dialog(material: Handle<UiOpacityMaterial>) -> impl Bundle {
     (
         Node {
             position_type: PositionType::Absolute,
@@ -109,7 +109,7 @@ fn dialog() -> impl Bundle {
             BackgroundColor(Color::WHITE),
             BorderColor::all(Color::srgb(0.15, 0.2, 0.35)),
             shadow(),
-            UiCompositeGroup { opacity: 0. },
+            UiCompositeMaterialNode(material),
             UiTransform::default(),
             Dialog,
             children![
@@ -137,16 +137,24 @@ fn dialog() -> impl Bundle {
     )
 }
 
-fn setup(mut commands: Commands) {
+fn setup(mut commands: Commands, mut materials: ResMut<Assets<UiOpacityMaterial>>) {
     commands.spawn(Camera2d);
-    commands.spawn(interface());
-    commands.spawn(dialog());
+    commands.spawn(interface(materials.add(UiOpacityMaterial { opacity: 1. })));
+    commands.spawn(dialog(materials.add(UiOpacityMaterial { opacity: 0. })));
 }
 
 fn animate_dialog(
     time: Res<Time>,
-    mut interface: Single<&mut UiCompositeGroup, (With<Interface>, Without<Dialog>)>,
-    dialog: Single<(&mut UiCompositeGroup, &mut UiTransform, &mut Visibility), With<Dialog>>,
+    mut materials: ResMut<Assets<UiOpacityMaterial>>,
+    interface: Single<&UiCompositeMaterialNode<UiOpacityMaterial>, With<Interface>>,
+    dialog: Single<
+        (
+            &UiCompositeMaterialNode<UiOpacityMaterial>,
+            &mut UiTransform,
+            &mut Visibility,
+        ),
+        With<Dialog>,
+    >,
 ) {
     // The dialog opens and closes every four seconds.
     let t = time.elapsed_secs().rem_euclid(4.);
@@ -154,10 +162,14 @@ fn animate_dialog(
     let eased = open * open * (3. - 2. * open);
 
     // The whole interface fades towards the clear color as one image.
-    interface.opacity = 1. - 0.7 * eased;
+    if let Some(mut material) = materials.get_mut(&interface.0) {
+        material.opacity = 1. - 0.7 * eased;
+    }
 
-    let (mut group, mut transform, mut visibility) = dialog.into_inner();
-    group.opacity = eased;
+    let (material, mut transform, mut visibility) = dialog.into_inner();
+    if let Some(mut material) = materials.get_mut(&material.0) {
+        material.opacity = eased;
+    }
     transform.scale = Vec2::splat(0.85 + 0.15 * eased);
     visibility.set_if_neq(if eased > 0. {
         Visibility::Inherited
