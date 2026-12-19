@@ -462,43 +462,68 @@ pub(crate) fn changed_windows(
                 );
             }
 
-            if let Some(monitor_link) = monitor_relationship {
-                if let Some(winit_monitor) = winit_window.current_monitor() {
-                    if let Some(linked_monitor) = monitors.find_entity(monitor_link.0) &&
-                        winit_monitor != linked_monitor &&
-                        let Some((_, winit_monitor_entity)) = monitors.monitors.iter().find(|(h, _)| h == &winit_monitor) {
-                        commands.entity(entity).insert(OnMonitor(winit_monitor_entity.to_owned()));
+            // `winit_window.current_monitor()` can be expensive (notably on macOS), so only
+            // query it when the relationship is missing or the window's geometry/mode changed.
+            if monitor_relationship.is_none()
+                || window.position != cache.position
+                || window.mode != cache.mode
+                || window.resolution != cache.resolution
+            {
+                if let Some(monitor_link) = monitor_relationship {
+                    if let Some(winit_monitor) = winit_window.current_monitor() {
+                        if let Some(linked_monitor) = monitors.find_entity(monitor_link.0)
+                            && winit_monitor != linked_monitor
+                            && let Some((_, winit_monitor_entity)) =
+                                monitors.monitors.iter().find(|(h, _)| h == &winit_monitor)
+                        {
+                            commands
+                                .entity(entity)
+                                .insert(OnMonitor(winit_monitor_entity.to_owned()));
+                        }
+                    } else {
+                        commands.entity(entity).remove::<OnMonitor>();
                     }
-                } else {
-                    commands.entity(entity).remove::<OnMonitor>();
-                }
-            } else {
-                if let Some(winit_monitor) = winit_window.current_monitor()
-                    && let Some((_, winit_monitor_entity)) = monitors.monitors.iter()
-                    .find(|(h, _)| h == &winit_monitor) {
-                    commands.entity(entity).insert(OnMonitor(winit_monitor_entity.to_owned()));
+                } else if let Some(winit_monitor) = winit_window.current_monitor()
+                    && let Some((_, winit_monitor_entity)) =
+                        monitors.monitors.iter().find(|(h, _)| h == &winit_monitor)
+                {
+                    commands
+                        .entity(entity)
+                        .insert(OnMonitor(winit_monitor_entity.to_owned()));
                 }
             }
 
-            if let Some(maximized) = window.internal.take_maximize_request() {
+            if let Some(maximized) = window
+                .bypass_change_detection()
+                .internal
+                .take_maximize_request()
+            {
                 winit_window.set_maximized(maximized);
             }
 
-            if let Some(minimized) = window.internal.take_minimize_request() {
+            if let Some(minimized) = window
+                .bypass_change_detection()
+                .internal
+                .take_minimize_request()
+            {
                 winit_window.set_minimized(minimized);
             }
 
-            if window.internal.take_move_request()
-                && let Err(e) = winit_window.drag_window() {
-                    warn!("Winit returned an error while attempting to drag the window: {e}");
-                }
+            if window.bypass_change_detection().internal.take_move_request()
+                && let Err(e) = winit_window.drag_window()
+            {
+                warn!("Winit returned an error while attempting to drag the window: {e}");
+            }
 
-            if let Some(resize_direction) = window.internal.take_resize_request()
+            if let Some(resize_direction) = window
+                .bypass_change_detection()
+                .internal
+                .take_resize_request()
                 && let Err(e) =
                     winit_window.drag_resize_window(convert_resize_direction(resize_direction))
-                {
-                    warn!("Winit returned an error while attempting to drag resize the window: {e}");
-                }
+            {
+                warn!("Winit returned an error while attempting to drag resize the window: {e}");
+            }
 
             if window.focused != cache.focused && window.focused {
                 winit_window.focus_window();
