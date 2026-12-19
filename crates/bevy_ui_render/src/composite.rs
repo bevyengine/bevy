@@ -135,10 +135,15 @@ impl UiCompositeNode<UiColorFilterMaterial> {
         })
     }
 
+    /// Construct a composite node using the built-in `UiColorFilterMaterial` material with the
+    /// given tint. The group's color is multiplied by the tint, [`Color::WHITE`] leaves it
+    /// unchanged.
     pub fn tint(tint: Color) -> Self {
         Self::from(UiColorFilterMaterial { tint, ..default() })
     }
 
+    /// Construct a composite node using the built-in `UiColorFilterMaterial` material with the
+    /// given brightness, where `0.` is black, and `1.` is unchanged.
     pub fn brightness(brightness: f32) -> Self {
         Self::from(UiColorFilterMaterial {
             brightness,
@@ -146,6 +151,8 @@ impl UiCompositeNode<UiColorFilterMaterial> {
         })
     }
 
+    /// Construct a composite node using the built-in `UiColorFilterMaterial` material with the
+    /// given contrast, where `0.` is uniform gray, and `1.` is unchanged.
     pub fn contrast(contrast: f32) -> Self {
         Self::from(UiColorFilterMaterial {
             contrast,
@@ -153,6 +160,8 @@ impl UiCompositeNode<UiColorFilterMaterial> {
         })
     }
 
+    /// Construct a composite node using the built-in `UiColorFilterMaterial` material with the
+    /// given saturation, where `0.` is grayscale, and `1.` is unchanged.
     pub fn saturation(saturation: f32) -> Self {
         Self::from(UiColorFilterMaterial {
             saturation,
@@ -160,6 +169,8 @@ impl UiCompositeNode<UiColorFilterMaterial> {
         })
     }
 
+    /// Construct a composite node using the built-in `UiColorFilterMaterial` material with the
+    /// given hue rotation in radians, where `0.` is unchanged.
     pub fn hue_rotation(hue_rotation: f32) -> Self {
         Self::from(UiColorFilterMaterial {
             hue_rotation,
