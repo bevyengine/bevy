@@ -42,6 +42,7 @@ enum ExampleSetting {
     AlphaBlend(bool),
     Unlit(bool),
     ReceiveShadows(bool),
+    ShowAabb(bool),
 }
 
 impl Default for ExampleSetting {
@@ -237,6 +238,15 @@ Zoom: Mouse wheel",
                 ],
                 0,
             )
+            --
+            @radio::feathers_option_buttons(
+                "Show Bounding Boxes",
+                &[
+                    (ExampleSetting::ShowAabb(true), "On"),
+                    (ExampleSetting::ShowAabb(false), "Off"),
+                ],
+                1,
+            )
         ]
     });
 }
@@ -277,6 +287,17 @@ fn handle_setting_change(
         return;
     }
 
+    if let ExampleSetting::ShowAabb(show_aabb) = *setting {
+        for billboard in &billboards {
+            if show_aabb {
+                commands.entity(billboard).insert(ShowAabbGizmo::default());
+            } else {
+                commands.entity(billboard).remove::<ShowAabbGizmo>();
+            }
+        }
+        return;
+    }
+
     for (_, material) in materials.iter_mut() {
         match *setting {
             ExampleSetting::LockY(lock_y) => material.extension.lock_y = lock_y,
@@ -286,7 +307,9 @@ fn handle_setting_change(
             ExampleSetting::AlphaBlend(true) => material.base.alpha_mode = AlphaMode::Blend,
             ExampleSetting::AlphaBlend(false) => material.base.alpha_mode = AlphaMode::Mask(0.5),
             ExampleSetting::Unlit(unlit) => material.base.unlit = unlit,
-            ExampleSetting::AutoOrbit(_) | ExampleSetting::ReceiveShadows(_) => {}
+            ExampleSetting::AutoOrbit(_)
+            | ExampleSetting::ReceiveShadows(_)
+            | ExampleSetting::ShowAabb(_) => {}
         }
     }
 }

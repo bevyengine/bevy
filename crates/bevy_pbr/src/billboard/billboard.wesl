@@ -93,6 +93,14 @@ fn view_facing_basis(view_axes: mat3x3<f32>, flags: u32) -> mat3x3<f32> {
     return mat3x3<f32>(right, up, back);
 }
 
+/// Returns world scale of screen scaled billboards.
+fn scale_screen_to_world(screen_scale: vec2<f32>, clip_from_view: mat4x4<f32>, center_clip_w: f32) -> vec2<f32> {
+    let projection_scale = vec2(clip_from_view[0][0], clip_from_view[1][1]);
+    let pixels_per_unit = projection_scale * view.viewport.zw / 2.0;
+    let world_scale = (screen_scale / pixels_per_unit) * center_clip_w;
+    return world_scale;
+}
+
 @vertex
 fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var out: VertexOutput;
@@ -106,10 +114,9 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var world_from_local = billboard_transform(mesh_world_from_local, basis);
 
     if (flags & BILLBOARD_FLAGS_SCREEN_SCALE_BIT) != 0u {
-        let screen_scale = billboard_screen_scale(vertex_no_morph.instance_index) / view.viewport.zw;
-        let projection_scale = vec2(view.clip_from_view[0][0], view.clip_from_view[1][1]);
+        let screen_scale = billboard_screen_scale(vertex_no_morph.instance_index);
         let mesh_center_clip = position_world_to_clip(mesh_world_from_local[3].xyz);
-        let world_scale = (screen_scale / projection_scale) * mesh_center_clip.w * 2.0;
+        let world_scale = scale_screen_to_world(screen_scale, view.clip_from_view, mesh_center_clip.w);
         world_from_local[0] *= world_scale.x;
         world_from_local[1] *= world_scale.y;
     }
@@ -159,10 +166,9 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var prev_model = billboard_transform(prev_world_from_local, prev_basis);
 
     if (flags & BILLBOARD_FLAGS_SCREEN_SCALE_BIT) != 0u {
-        let screen_scale = billboard_screen_scale(vertex_no_morph.instance_index) / view.viewport.zw;
-        let projection_scale = vec2(previous_view_uniforms.clip_from_view[0][0], previous_view_uniforms.clip_from_view[1][1]);
+        let screen_scale = billboard_screen_scale(vertex_no_morph.instance_index);
         let prev_center_clip = previous_view_uniforms.clip_from_world * vec4(prev_world_from_local[3].xyz, 1.0);
-        let world_scale = (screen_scale / projection_scale) * prev_center_clip.w * 2.0;
+        let world_scale = scale_screen_to_world(screen_scale, previous_view_uniforms.clip_from_view, prev_center_clip.w);
         prev_model[0] *= world_scale.x;
         prev_model[1] *= world_scale.y;
     }
