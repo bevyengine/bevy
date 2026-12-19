@@ -92,7 +92,7 @@ pub enum InputValue {
 /// This type unifies all supported input kinds across Bevy, for storage in cross-device data structures such as [`InputMessage`].
 ///
 /// Each variant represents a different shape of input, corresponding to a variant on [`InputValue`].
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -117,7 +117,7 @@ pub enum Control {
 }
 
 /// A kind of buttonlike input, which can be pressed or released.
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -144,7 +144,7 @@ pub enum ButtonControl {
 }
 
 /// An input type that actuates between a value of `0.0` and `1.0`.
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -162,7 +162,7 @@ pub enum ThrottleControl {
 }
 
 /// An input type that actuates between a value of `-1.0` and `1.0`.
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -180,7 +180,7 @@ pub enum AxisControl {
 }
 
 /// A two dimensional input type that actuates between `(-1.0, -1.0)` and `(1.0, 1.0)`.
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -198,7 +198,7 @@ pub enum DualAxisControl {
 }
 
 /// The Left or Right joystick from a [`Gamepad`](crate::gamepad::Gamepad) device.
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
@@ -217,7 +217,7 @@ pub enum GamepadStick {
 }
 
 /// An accumulated input type that tracks the distance moved from the last measurement.
-#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone)]
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
