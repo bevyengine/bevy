@@ -387,7 +387,7 @@ fn update_color_grading_settings(
 
     if keys.just_pressed(KeyCode::Enter) && current_scene.0 == 1 {
         for (mapper, grading) in per_method_settings.settings.iter_mut() {
-            *grading = PerMethodSettings::basic_scene_recommendation(*mapper);
+            *grading = PerMethodSettings::basic_scene_recommendation(mapper);
         }
     }
 }
@@ -414,7 +414,7 @@ fn update_ui(
     }
 
     let (tonemapping, color_grading) = *settings;
-    let tonemapping = *tonemapping;
+    let tonemapping = tonemapping.clone();
 
     let mut text = String::with_capacity(text_query.len());
 
@@ -553,7 +553,7 @@ struct PerMethodSettings {
 }
 
 impl PerMethodSettings {
-    fn basic_scene_recommendation(method: Tonemapping) -> ColorGrading {
+    fn basic_scene_recommendation(method: &Tonemapping) -> ColorGrading {
         match method {
             Tonemapping::Reinhard | Tonemapping::ReinhardLuminance => ColorGrading {
                 global: ColorGradingGlobal {
@@ -600,10 +600,8 @@ impl Default for PerMethodSettings {
             Tonemapping::BlenderFilmic,
             Tonemapping::KhronosPbrNeutral,
         ] {
-            settings.insert(
-                method,
-                PerMethodSettings::basic_scene_recommendation(method),
-            );
+            let grading = PerMethodSettings::basic_scene_recommendation(&method);
+            settings.insert(method, grading);
         }
 
         Self { settings }
