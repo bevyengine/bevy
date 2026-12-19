@@ -61,6 +61,14 @@ fn main() {
     )
     .add_systems(OnExit(Scene::ToggleSwitches), toggle_switches::teardown)
     .add_systems(
+        OnEnter(Scene::DisclosureToggles),
+        (disclosure_toggles::setup, disclosure_toggles::scene.spawn()),
+    )
+    .add_systems(
+        OnExit(Scene::DisclosureToggles),
+        disclosure_toggles::teardown,
+    )
+    .add_systems(
         OnEnter(Scene::Sliders),
         (sliders::setup, sliders::scene.spawn()),
     )
@@ -93,6 +101,7 @@ enum Scene {
     Checkboxes,
     Radios,
     ToggleSwitches,
+    DisclosureToggles,
     /// Inputs & Value Entry
     Sliders,
 }
@@ -103,6 +112,7 @@ impl Scene {
         Scene::Checkboxes,
         Scene::Radios,
         Scene::ToggleSwitches,
+        Scene::DisclosureToggles,
         Scene::Sliders,
     ];
 }
@@ -709,6 +719,129 @@ mod toggle_switches {
                 Children [ @label(name) ]
                 --
                 {toggle_switches}
+            ]
+        }
+    }
+}
+
+/// Regression test for [`FeathersDisclosureToggle`]
+mod disclosure_toggles {
+    use bevy::{
+        feathers::{
+            controls::FeathersDisclosureToggle, display::label, theme::ThemeBackgroundColor, tokens,
+        },
+        input_focus::{AutoFocus, InputFocusVisible},
+        prelude::*,
+        ui::{Checked, InteractionDisabled, Pressed},
+    };
+
+    use super::ForceHovered;
+
+    const LABEL_WIDTH: Val = Val::Px(100.0);
+
+    pub fn setup(mut focus_visible: ResMut<InputFocusVisible>) {
+        // Needed so that the `AutoFocus` disclosure toggle displays its focus ring.
+        focus_visible.0 = true;
+    }
+
+    pub fn teardown(mut focus_visible: ResMut<InputFocusVisible>) {
+        focus_visible.0 = false;
+    }
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::DisclosureToggles})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::DisclosureToggles})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                @interaction_states()
+                --
+                @focus_ring()
+            ]
+        }
+    }
+
+    /// Every interaction state for both checked and unchecked disclosure toggles.
+    ///
+    /// The disclosure toggle has no hover or pressed styling, so those rows are expected to look
+    /// the same as the default row.
+    fn interaction_states() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @labeled_row("Default", bsn_list! {
+                    @FeathersDisclosureToggle
+                    --
+                    @FeathersDisclosureToggle
+                    Checked
+                })
+                --
+                @labeled_row("Hovered", bsn_list! {
+                    @FeathersDisclosureToggle
+                    ForceHovered
+                    --
+                    @FeathersDisclosureToggle
+                    Checked
+                    ForceHovered
+                })
+                --
+                @labeled_row("Pressed", bsn_list! {
+                    @FeathersDisclosureToggle
+                    Pressed
+                    --
+                    @FeathersDisclosureToggle
+                    Checked
+                    Pressed
+                })
+                --
+                @labeled_row("Disabled", bsn_list! {
+                    @FeathersDisclosureToggle
+                    InteractionDisabled
+                    --
+                    @FeathersDisclosureToggle
+                    Checked
+                    InteractionDisabled
+                })
+            ]
+        }
+    }
+
+    /// A disclosure toggle displaying its focus ring.
+    fn focus_ring() -> impl Scene {
+        bsn! {
+            @labeled_row("Focused", bsn! {
+                @FeathersDisclosureToggle
+                AutoFocus
+            })
+        }
+    }
+
+    /// A row with a fixed-width label and a disclosure toggle widget.
+    fn labeled_row(name: &'static str, disclosure_toggles: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {disclosure_toggles}
             ]
         }
     }
