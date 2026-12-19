@@ -224,6 +224,15 @@ impl SpecializedRenderPipeline for DeferredLightingLayout {
 
         if key.contains(MeshPipelineKey::TONEMAP_IN_SHADER) {
             shader_defs.push("TONEMAP_IN_SHADER".into());
+            if key.contains(MeshPipelineKey::HUE_ROTATE) {
+                shader_defs.push("HUE_ROTATE".into());
+            }
+            if key.contains(MeshPipelineKey::WHITE_BALANCE) {
+                shader_defs.push("WHITE_BALANCE".into());
+            }
+            if key.contains(MeshPipelineKey::SECTIONAL_COLOR_GRADING) {
+                shader_defs.push("SECTIONAL_COLOR_GRADING".into());
+            }
             shader_defs.push(ShaderDefVal::UInt(
                 "TONEMAPPING_LUT_TEXTURE_BINDING_INDEX".into(),
                 TONEMAPPING_LUT_TEXTURE_BINDING_INDEX,
