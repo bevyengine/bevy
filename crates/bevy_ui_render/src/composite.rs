@@ -42,7 +42,7 @@ use bevy_render::{
 use bevy_shader::{load_shader_library, Shader, ShaderRef};
 use bevy_ui::{ComputedStackIndex, ComputedUiTargetCamera, Node, UiStack};
 use bevy_utils::{default, once};
-use core::marker::PhantomData;
+use core::{marker::PhantomData, ops::RangeInclusive};
 use tracing::warn;
 
 pub struct UiCompositePlugin;
@@ -208,12 +208,11 @@ impl UiCompositeMaterial for UiColorFilterMaterial {
 }
 
 pub struct ExtractedUiCompositeGroup {
-    begin_entity: Entity,
-    end_entity: Entity,
+    start: Entity,
+    end: Entity,
     main_entity: MainEntity,
     extracted_camera: Entity,
-    start: u32,
-    end: u32,
+    stack_range: RangeInclusive<u32>,
     draw: Option<(DrawFunctionId, CachedRenderPipelineId)>,
 }
 
@@ -247,8 +246,8 @@ fn extract_ui_composite_groups(
     ui_stack: Extract<Res<UiStack>>,
 ) {
     for group in extracted_groups.0.drain(..) {
-        commands.entity(group.begin_entity).despawn();
-        commands.entity(group.end_entity).despawn();
+        commands.entity(group.start).despawn();
+        commands.entity(group.end).despawn();
     }
 
     let mut camera_mapper = camera_map.get_mapper();
@@ -267,12 +266,11 @@ fn extract_ui_composite_groups(
         let end = start + ui_stack.descendants(start as usize).len() as u32;
 
         extracted_groups.0.push(ExtractedUiCompositeGroup {
-            begin_entity: commands.spawn_empty().id(),
-            end_entity: commands.spawn_empty().id(),
+            start: commands.spawn_empty().id(),
+            end: commands.spawn_empty().id(),
             main_entity: entity.into(),
             extracted_camera,
-            start,
-            end,
+            stack_range: start..=end,
             draw: None,
         });
     }
@@ -281,7 +279,7 @@ fn extract_ui_composite_groups(
     // before the end item of an outer group that ends at the same stack index.
     extracted_groups
         .0
-        .sort_by_key(|group| core::cmp::Reverse(group.start));
+        .sort_by_key(|group| core::cmp::Reverse(*group.stack_range.start()));
 }
 
 #[derive(Resource)]
@@ -344,8 +342,8 @@ fn queue_ui_composite_groups(
         phase.add_transient(TransparentUi {
             draw_function: begin_draw_function,
             pipeline,
-            entity: (group.begin_entity, group.main_entity),
-            sort_key: FloatOrd(group.start as f32 - 0.3),
+            entity: (group.start, group.main_entity),
+            sort_key: FloatOrd(*group.stack_range.start() as f32 - 0.3),
             batch_range: 0..0,
             extra_index: PhaseItemExtraIndex::None,
             indexed: false,
@@ -354,8 +352,8 @@ fn queue_ui_composite_groups(
         phase.add_transient(TransparentUi {
             draw_function,
             pipeline,
-            entity: (group.end_entity, group.main_entity),
-            sort_key: FloatOrd(group.end as f32 + 0.3),
+            entity: (group.end, group.main_entity),
+            sort_key: FloatOrd(*group.stack_range.end() as f32 + 0.3),
             batch_range: 0..1,
             extra_index: PhaseItemExtraIndex::None,
             indexed: false,
@@ -424,14 +422,12 @@ fn prepare_ui_composite_groups(
             &BindGroupEntries::sequential((&texture.default_view, &group_layout.sampler, &uniform)),
         );
 
+        commands.entity(group.start).insert(UiCompositeTarget {
+            view: texture.default_view,
+            end_entity: group.end,
+        });
         commands
-            .entity(group.begin_entity)
-            .insert(UiCompositeTarget {
-                view: texture.default_view,
-                end_entity: group.end_entity,
-            });
-        commands
-            .entity(group.end_entity)
+            .entity(group.end)
             .insert(UiCompositeGroupBindGroup(bind_group));
     }
 }
@@ -703,7 +699,7 @@ fn queue_ui_composite_materials<M: UiCompositeMaterial>(
             draw_function,
             pipelines.specialize(&pipeline_cache, &material_pipeline, view.target_format),
         ));
-        commands.entity(group.end_entity).insert(bind_group);
+        commands.entity(group.end).insert(bind_group);
     }
 }
 
