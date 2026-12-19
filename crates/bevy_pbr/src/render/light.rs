@@ -1035,6 +1035,17 @@ pub enum LightEntity {
     },
 }
 
+fn cascade_data_for_view<'a>(
+    cascades: &'a EntityHashMap<Vec<Cascade>>,
+    frusta: &'a EntityHashMap<Vec<Frustum>>,
+    view_entity: Entity,
+) -> Option<(&'a [Cascade], &'a [Frustum])> {
+    Some((
+        cascades.get(&view_entity)?.as_slice(),
+        frusta.get(&view_entity)?.as_slice(),
+    ))
+}
+
 pub fn prepare_lights(
     mut commands: Commands,
     mut texture_cache: ResMut<TextureCache>,
@@ -1791,8 +1802,12 @@ pub fn prepare_lights(
                     .len()
                     .min(MAX_CASCADES_PER_LIGHT);
 
-                if num_directional_cascades_enabled_for_this_view + cascades
-                    <= max_texture_array_layers
+                // A camera can become active after cascades were built this frame.
+                // If it has no cascade data yet, don't enable shadows for it: the
+                // cascades buffer would otherwise keep default matrices for this view.
+                if cascade_data_for_view(&light.cascades, &light.frusta, entity).is_some()
+                    && num_directional_cascades_enabled_for_this_view + cascades
+                        <= max_texture_array_layers
                 {
                     flags |= DirectionalLightFlags::SHADOW_MAPS_ENABLED;
                     num_cascades += cascades;
@@ -1912,18 +1927,15 @@ pub fn prepare_lights(
                 continue;
             }
 
-            let cascades = light
-                .cascades
-                .get(&entity)
-                .unwrap()
-                .iter()
-                .take(MAX_CASCADES_PER_LIGHT);
-            let frusta = light
-                .frusta
-                .get(&entity)
-                .unwrap()
-                .iter()
-                .take(MAX_CASCADES_PER_LIGHT);
+            // The camera can become active after cascades were built this frame.
+            // In that case its cascade data will be available on the next frame.
+            let Some((cascades, frusta)) =
+                cascade_data_for_view(&light.cascades, &light.frusta, entity)
+            else {
+                continue;
+            };
+            let cascades = cascades.iter().take(MAX_CASCADES_PER_LIGHT);
+            let frusta = frusta.iter().take(MAX_CASCADES_PER_LIGHT);
 
             let iter = cascades
                 .zip(frusta)
@@ -3164,7 +3176,7 @@ pub fn extract_shadow_lod_origin(
 mod tests {
     use super::*;
     use bevy_ecs::system::RunSystemOnce;
-    use bevy_render::MainWorld;
+    use bevy_render::{test_utils::create_dummy_device, MainWorld};
 
     fn hiding_light_despawns_shadow_views(light: impl Bundle) {
         let mut render_world = World::new();
@@ -3188,6 +3200,119 @@ mod tests {
     #[test]
     fn hiding_point_light_despawns_shadow_views() {
         hiding_light_despawns_shadow_views(PointLight::default());
+    }
+
+    #[test]
+    fn missing_directional_light_cascade_data_is_skipped() {
+        let view_entity = Entity::from_raw_u32(0).unwrap();
+
+        let cascades = EntityHashMap::default();
+        let frusta = EntityHashMap::default();
+        assert!(cascade_data_for_view(&cascades, &frusta, view_entity).is_none());
+
+        // Cascades and frusta must both be available, or shadows are skipped.
+        let mut cascades = EntityHashMap::default();
+        cascades.insert(view_entity, Vec::new());
+        assert!(cascade_data_for_view(&cascades, &frusta, view_entity).is_none());
+
+        let mut frusta = EntityHashMap::default();
+        frusta.insert(view_entity, Vec::new());
+        assert!(cascade_data_for_view(&cascades, &frusta, view_entity).is_some());
+    }
+
+    #[test]
+    fn directional_shadow_view_without_cascade_data_is_skipped() {
+        let (render_device, render_queue) = create_dummy_device();
+
+        let mut world = World::new();
+        world.insert_resource(TextureCache::default());
+        world.insert_resource(render_device);
+        world.insert_resource(render_queue);
+        world.insert_resource(GlobalClusterableObjectMeta::new(BufferBindingType::Uniform));
+        world.insert_resource(LightMeta::default());
+        world.insert_resource(GlobalAmbientLight::default());
+        world.insert_resource(PointLightShadowMap::default());
+        world.insert_resource(DirectionalLightShadowMap::default());
+        world.insert_resource(ViewBinnedRenderPhases::<Shadow>::default());
+        world.insert_resource(GpuPreprocessingSupport {
+            max_supported_mode: GpuPreprocessingMode::None,
+        });
+        world.insert_resource(LightKeyCache::default());
+        world.insert_resource(SpecializedShadowMaterialPipelineCache::default());
+
+        let main_world_view = Entity::from_raw_u32(0).unwrap();
+        let main_world_light = Entity::from_raw_u32(1).unwrap();
+
+        let view_entity = world
+            .spawn((
+                Camera3d::default(),
+                MainEntity::from(main_world_view),
+                ExtractedView {
+                    retained_view_entity: RetainedViewEntity::new(
+                        MainEntity::from(main_world_view),
+                        None,
+                        0,
+                    ),
+                    clip_from_view: Mat4::IDENTITY,
+                    world_from_view: GlobalTransform::IDENTITY,
+                    clip_from_world: None,
+                    target_format: TextureFormat::Rgba8UnormSrgb,
+                    viewport: UVec4::new(0, 0, 1280, 720),
+                    color_grading: bevy_render::view::ColorGrading::default(),
+                    invert_culling: false,
+                },
+                ExtractedClusterConfig {
+                    near: 0.1,
+                    far: 1000.0,
+                    dimensions: bevy_math::UVec3::new(1, 1, 1),
+                },
+            ))
+            .id();
+
+        world.insert_resource(SortedCameras(vec![bevy_render::camera::SortedCamera {
+            entity: view_entity,
+            order: 0,
+            target: None,
+            output_mode: bevy_camera::CameraOutputMode::default(),
+        }]));
+
+        let light_entity = world
+            .spawn((
+                MainEntity::from(main_world_light),
+                ExtractedDirectionalLight {
+                    color: LinearRgba::WHITE,
+                    illuminance: 1.0,
+                    transform: GlobalTransform::IDENTITY,
+                    shadow_maps_enabled: true,
+                    contact_shadows_enabled: false,
+                    volumetric: false,
+                    affects_lightmapped_mesh_diffuse: false,
+                    shadow_depth_bias: 0.0,
+                    shadow_normal_bias: 0.0,
+                    cascade_shadow_config: CascadeShadowConfig {
+                        bounds: vec![10.0],
+                        overlap_proportion: 0.2,
+                        minimum_distance: 0.0,
+                    },
+                    // The view was activated after cascades were built this frame.
+                    cascades: EntityHashMap::default(),
+                    frusta: EntityHashMap::default(),
+                    soft_shadow_size: None,
+                    occlusion_culling: false,
+                    sun_disk_angular_size: 0.0,
+                    sun_disk_intensity: 0.0,
+                },
+                RenderLayers::default(),
+            ))
+            .id();
+
+        world.run_system_once(prepare_lights).unwrap();
+
+        let light_view_entities = world.get::<DirectionalLightViewEntities>(light_entity);
+        assert!(
+            light_view_entities.is_none_or(|entities| entities.is_empty()),
+            "no shadow views should be created without cascade data"
+        );
     }
 
     #[test]
