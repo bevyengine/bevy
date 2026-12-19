@@ -394,6 +394,7 @@ pub(super) fn prepare_atmosphere_textures(
                 format: TextureFormat::Rgba16Float,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -408,6 +409,7 @@ pub(super) fn prepare_atmosphere_textures(
                 format: TextureFormat::Rgba16Float,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -422,6 +424,7 @@ pub(super) fn prepare_atmosphere_textures(
                 format: TextureFormat::Rgba16Float,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -436,6 +439,7 @@ pub(super) fn prepare_atmosphere_textures(
                 format: TextureFormat::Rgba16Float,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 

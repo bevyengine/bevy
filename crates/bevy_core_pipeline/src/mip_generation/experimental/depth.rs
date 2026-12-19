@@ -560,6 +560,7 @@ pub fn create_depth_pyramid_dummy_texture(
             format: TextureFormat::R32Float,
             usage: TextureUsages::STORAGE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&TextureViewDescriptor {
             label: Some(texture_view_label),
@@ -571,6 +572,7 @@ pub fn create_depth_pyramid_dummy_texture(
             mip_level_count: Some(1),
             base_array_layer: 0,
             array_layer_count: Some(1),
+            swizzle: Default::default(),
         })
 }
 
@@ -627,6 +629,7 @@ impl ViewDepthPyramid {
                 format: TextureFormat::R32Float,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -643,6 +646,7 @@ impl ViewDepthPyramid {
                     mip_level_count: Some(1),
                     base_array_layer: 0,
                     array_layer_count: Some(1),
+                    swizzle: Default::default(),
                 })
             } else {
                 (*depth_pyramid_dummy_texture).clone()
