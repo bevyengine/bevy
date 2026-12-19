@@ -1,5 +1,5 @@
 ---
-title: `modify_component` returns a `Result` instead of a nested `Option`
+title: modify_component returns a Result instead of a nested Option
 pull_requests: [27059]
 ---
 
