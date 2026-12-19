@@ -346,7 +346,8 @@ fn queue_ui_composite_groups(
             continue;
         };
 
-        // Marks the start of the group's phase items. Its batch range is empty so it is never drawn.
+        // Dummy item used to indicate the start of the group's phase items, and ensure that no items in the
+        // group are merged into the previous batch. Its batch range is empty so it is never drawn.
         phase.add_transient(TransparentUi {
             draw_function: begin_draw_function,
             pipeline,
@@ -440,7 +441,9 @@ fn prepare_ui_composite_groups(
     }
 }
 
+/// Dummy draw function used to identify the start of a composite group.
 pub struct DrawUiCompositeBegin;
+
 impl<P: PhaseItem> RenderCommand<P> for DrawUiCompositeBegin {
     type Param = ();
     type ViewQuery = ();
