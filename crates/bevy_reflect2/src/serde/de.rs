@@ -58,8 +58,9 @@ pub trait ReflectDeserializerProcessor {
 ///
 /// The value is constructed as its concrete type (ex: `value.take::<MyType>()` succeeds). Only the
 /// type itself, and types without a structural representation (ex: [primitives] with
-/// [`ReflectDeserialize`]), need to be registered. See the [module documentation](super) for how
-/// values are deserialized.
+/// [`ReflectDeserialize`]), need to be registered. Built-in primitives (ex: `f32` or `String`)
+/// don't need to be registered. See the [module documentation](super) for how values are
+/// deserialized.
 ///
 /// [primitives]: crate::kind::Kind::Primitive
 pub struct ReflectDeserializer<'a> {
@@ -121,8 +122,9 @@ impl<'de> DeserializeSeed<'de> for ReflectDeserializer<'_> {
 ///
 /// The value is constructed as its concrete type (ex: `value.take::<MyType>()` succeeds). Types
 /// without a structural representation (ex: [primitives] with [`ReflectDeserialize`]) need to be
-/// registered in the [`TypeRegistry`], but other types (including this type) don't. See the
-/// [module documentation](super) for how values are deserialized.
+/// registered in the [`TypeRegistry`], but other types (including this type and built-in
+/// primitives, like `f32` or `String`) don't. See the [module documentation](super) for how values
+/// are deserialized.
 ///
 /// [primitives]: crate::kind::Kind::Primitive
 pub struct TypedReflectDeserializer<'a> {
@@ -342,21 +344,22 @@ impl ValueSeed<'_> {
             unsafe { move_box_into(value, dst.as_ptr()) };
             return Ok(());
         }
-        if let Some(reflect_deserialize) = self.reflect_deserialize {
-            // `ReflectDeserialize` always uses the type's `Deserialize` implementation, so
-            // built-in primitives can call it directly, without type erasure
-            let deserializer = match ty.kind() {
-                Kind::Primitive(primitive) => {
-                    // SAFETY: the caller guarantees that `dst` is valid for writes of this type
-                    let result =
-                        unsafe { deserialize_builtin_primitive(ty, primitive, deserializer, dst) };
-                    match result {
-                        Ok(result) => return result.map_err(|error| self.error(error)),
-                        Err(deserializer) => deserializer,
-                    }
+        // Built-in primitives always use their `Deserialize` implementation (like their
+        // `ReflectDeserialize` type data would), so they call it directly, without type erasure.
+        // This doesn't require them to be registered, like serializing them.
+        let deserializer = match ty.kind() {
+            Kind::Primitive(primitive) => {
+                // SAFETY: the caller guarantees that `dst` is valid for writes of this type
+                let result =
+                    unsafe { deserialize_builtin_primitive(ty, primitive, deserializer, dst) };
+                match result {
+                    Ok(result) => return result.map_err(|error| self.error(error)),
+                    Err(deserializer) => deserializer,
                 }
-                _ => deserializer,
-            };
+            }
+            _ => deserializer,
+        };
+        if let Some(reflect_deserialize) = self.reflect_deserialize {
             // Only checked here, since the fast path above doesn't use the type data
             self.check_reflect_deserialize(reflect_deserialize)?;
             // SAFETY: `reflect_deserialize` was checked to be created for this type, and the caller
@@ -523,8 +526,10 @@ impl<'de> DeserializeSeed<'de> for ValueSeed<'_> {
 /// implementation, if `ty` is one of the built-in [`Primitive`] types (ex: `f32` or `String`).
 /// Otherwise, returns the deserializer in an `Err`.
 ///
-/// This is equivalent to deserializing it with its [`ReflectDeserialize`] type data (which always
-/// uses the `Deserialize` implementation), but avoids its type erasure.
+/// Built-in primitives always use their `Deserialize` implementations, even if they don't have
+/// [`ReflectDeserialize`] type data in the registry. This is equivalent to deserializing them with
+/// their type data (which always uses the `Deserialize` implementation), but avoids its type
+/// erasure.
 ///
 /// # Safety
 ///
