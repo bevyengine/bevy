@@ -240,18 +240,17 @@ impl From<UiColorFilterMaterial> for UiCompositeNode<UiColorFilterMaterial> {
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 #[uniform(0, UiColorFilterUniform)]
 pub struct UiColorFilterMaterial {
-    /// Adjust the opacity of the group.
-    /// `0.` is fully transparent, `1.` is fully opaque.
+    /// Opacity applied to the group, where `0.` is fully transparent, and `1.` is fully opaque.
     pub opacity: f32,
-    /// Set a tint for the group.
+    /// Tint color applied to the group, where [`Color::WHITE`] is unchanged.
     pub tint: Color,
-    /// Set a brightness for the group.
+    /// Brightness applied to the group, where `0.` is black, and `1.` is unchanged.
     pub brightness: f32,
-    /// Set the contrast for the group.
+    /// Contrast applied to the group, where `0.` is uniform gray, and `1.` is unchanged.
     pub contrast: f32,
-    /// Set the saturation for the group.
+    /// Saturation applied to the group, where `0.` is grayscale, and `1.` is unchanged.
     pub saturation: f32,
-    /// Set the hue rotation for the group.
+    /// Hue rotation in radians applied to the group, where `0.` is unchanged.
     pub hue_rotation: f32,
 }
 
