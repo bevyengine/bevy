@@ -122,7 +122,6 @@ impl<'ctx, 'builder> NestedLoadBuilder<'ctx, 'builder> {
                 .load_unknown_type_with_meta_transform(
                     path,
                     self.meta_transform,
-                    (),
                     self.override_unapproved,
                 )
         } else {
@@ -210,7 +209,6 @@ impl<'ctx, 'builder> NestedLoadBuilder<'ctx, 'builder> {
                 type_id,
                 type_name,
                 self.meta_transform,
-                (),
                 self.override_unapproved,
             )
         } else {
