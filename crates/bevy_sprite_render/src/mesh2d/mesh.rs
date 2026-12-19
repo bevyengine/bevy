@@ -1,4 +1,4 @@
-use core::mem;
+use core::{cell::Cell, mem};
 
 use bevy_app::Plugin;
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetId, AssetServer, Handle};
@@ -34,9 +34,10 @@ use bevy_core_pipeline::{
 };
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
+    change_detection::Tick,
     prelude::*,
     query::ROQueryItem,
-    system::{lifetimeless::*, SystemParamItem},
+    system::{lifetimeless::*, SystemChangeTick, SystemParamItem},
 };
 use bevy_math::{Affine3, Affine3Ext, FloatOrd, Vec4};
 use bevy_mesh::{
@@ -514,23 +515,62 @@ pub fn init_mesh_2d_pipeline(
     });
 }
 
+/// Caches the last mesh's metadata index while batching, since consecutive items usually share a mesh.
+#[derive(Default)]
+pub struct LastMeshMetadata(Cell<Option<((Tick, u64), u32)>>);
+
+impl LastMeshMetadata {
+    fn metadata_index(
+        &self,
+        allocator: &MeshAllocator,
+        run: Tick,
+        mesh: &AssetId<Mesh>,
+    ) -> Option<u32> {
+        let lookup = || {
+            allocator
+                .mesh_metadata_slice(mesh)
+                .map(|slice| slice.range.start)
+        };
+        // `Uuid` ids are rare for 2D meshes and have no cheap key.
+        let AssetId::Index { index, .. } = mesh else {
+            return lookup();
+        };
+        let key = (run, index.to_bits());
+        if let Some((cached, metadata_index)) = self.0.get()
+            && cached == key
+        {
+            return Some(metadata_index);
+        }
+        let metadata_index = lookup()?;
+        self.0.set(Some((key, metadata_index)));
+        Some(metadata_index)
+    }
+}
+
 impl GetBatchData for Mesh2dPipeline {
-    type Param = (SRes<RenderMesh2dInstances>, SRes<MeshAllocator>);
+    type Param = (
+        SRes<RenderMesh2dInstances>,
+        SRes<MeshAllocator>,
+        SystemChangeTick,
+        Local<'static, LastMeshMetadata>,
+    );
     type BatchSetCompareData = AssetId<Mesh>;
     type BatchCompareData = MaterialBindGroupIndex;
     type BufferData = Mesh2dUniform;
 
     fn get_batch_data(
-        (mesh_instances, mesh_allocator): &SystemParamItem<Self::Param>,
+        (mesh_instances, mesh_allocator, tick, last): &SystemParamItem<Self::Param>,
         (_entity, main_entity): (Entity, MainEntity),
     ) -> Option<(
         Self::BufferData,
         Option<(Self::BatchSetCompareData, Self::BatchCompareData)>,
     )> {
         let mesh_instance = mesh_instances.get(&main_entity)?;
-        let metadata_index = mesh_allocator
-            .mesh_metadata_slice(&mesh_instance.mesh_asset_id)
-            .map(|mesh_metadata_slice| mesh_metadata_slice.range.start);
+        let metadata_index = last.metadata_index(
+            mesh_allocator,
+            tick.this_run(),
+            &mesh_instance.mesh_asset_id,
+        );
         let material_bind_group_index = mesh_instance.material_bindings_index;
 
         Some((
@@ -551,13 +591,15 @@ impl GetFullBatchData for Mesh2dPipeline {
     type BufferInputData = ();
 
     fn get_binned_batch_data(
-        (mesh_instances, mesh_allocator): &SystemParamItem<Self::Param>,
+        (mesh_instances, mesh_allocator, tick, last): &SystemParamItem<Self::Param>,
         main_entity: MainEntity,
     ) -> Option<Self::BufferData> {
         let mesh_instance = mesh_instances.get(&main_entity)?;
-        let metadata_index = mesh_allocator
-            .mesh_metadata_slice(&mesh_instance.mesh_asset_id)
-            .map(|mesh_metadata_slice| mesh_metadata_slice.range.start);
+        let metadata_index = last.metadata_index(
+            mesh_allocator,
+            tick.this_run(),
+            &mesh_instance.mesh_asset_id,
+        );
         let material_bind_group_index = mesh_instance.material_bindings_index;
 
         Some(Mesh2dUniform::from_components(
