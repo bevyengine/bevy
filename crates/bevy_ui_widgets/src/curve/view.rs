@@ -94,8 +94,8 @@ pub struct CurvePath(pub Vec<Vec2>);
 /// Coordinate transform between graph space (2D `(x, y)` domain–value coordinates, `+x` right,
 /// `+y` up) and plot-local logical pixel space (`+x` right, `+y` down, origin at the top-left of
 /// the plot node).
-#[derive(Debug, Clone, Copy, PartialEq, Reflect)]
-#[reflect(Debug, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Reflect)]
+#[reflect(Debug, Default, Clone, PartialEq)]
 pub struct CurveView {
     /// Logical size of the plot node in pixels (`computed.size() * computed.inverse_scale_factor()`).
     pub size: Vec2,
@@ -225,16 +225,15 @@ impl CurveView {
 /// If `out` is empty (or its last point differs from `p0`), `p0` is pushed first; adjacent segments
 /// sharing a join point therefore do not emit duplicate vertices.
 pub fn flatten_bezier(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, tolerance: f32, out: &mut Vec<Vec2>) {
-    if out.len() >= MAX_PATH_POINTS {
+    let needs_start = out.last().is_none_or(|&last| last != p0);
+    let required = 1 + usize::from(needs_start);
+    if out.len().saturating_add(required) > MAX_PATH_POINTS {
         return;
     }
-    if out.last().is_none_or(|&last| last != p0) {
+    if needs_start {
         out.push(p0);
     }
-    let budget = MAX_PATH_POINTS.saturating_sub(out.len());
-    if budget == 0 {
-        return;
-    }
+    let budget = MAX_PATH_POINTS - out.len();
     let tol = tolerance.max(0.0);
     subdivide(p0, p1, p2, p3, 0, tol * tol, budget, out);
 }
@@ -466,5 +465,33 @@ mod tests {
             &mut pts,
         );
         assert_eq!(pts, vec![vec2(0.0, 0.0), vec2(30.0, 0.0), vec2(60.0, 0.0)]);
+    }
+
+    #[test]
+    fn flatten_does_not_push_orphaned_start_at_budget_boundary() {
+        let mut pts = vec![vec2(0.0, 0.0); MAX_PATH_POINTS - 1];
+        // Disconnected start needs 2 vertices (p0 and p3), so with 1 slot left it must not
+        // push an orphaned start vertex.
+        flatten_bezier(
+            vec2(10.0, 0.0),
+            vec2(20.0, 10.0),
+            vec2(30.0, 10.0),
+            vec2(40.0, 0.0),
+            FLATNESS,
+            &mut pts,
+        );
+        assert_eq!(pts.len(), MAX_PATH_POINTS - 1);
+
+        // Connected start (matching last vertex) needs only 1 slot for p3.
+        flatten_bezier(
+            vec2(0.0, 0.0),
+            vec2(20.0, 10.0),
+            vec2(30.0, 10.0),
+            vec2(40.0, 0.0),
+            FLATNESS,
+            &mut pts,
+        );
+        assert_eq!(pts.len(), MAX_PATH_POINTS);
+        assert_eq!(pts.last().copied(), Some(vec2(40.0, 0.0)));
     }
 }

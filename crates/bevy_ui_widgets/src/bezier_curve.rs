@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use alloc::{format, vec::Vec};
 use core::ops::Deref;
 
 use accesskit::Role;
@@ -9,9 +9,9 @@ use bevy_ecs::{
     change_detection::DetectChangesMut,
     component::Component,
     entity::Entity,
-    lifecycle::{Add, Remove},
+    lifecycle::{Add, Insert, Remove},
     observer::On,
-    query::{Added, Changed, Has, Or, With},
+    query::{Added, Changed, Has, Or, With, Without},
     reflect::ReflectComponent,
     schedule::{IntoScheduleConfigs, SystemSet},
     system::{Commands, Local, Query, Res, ResMut},
@@ -20,7 +20,7 @@ use bevy_input::{
     keyboard::{KeyCode, KeyboardInput},
     ButtonInput, ButtonState,
 };
-use bevy_input_focus::{Focusable, FocusedInput};
+use bevy_input_focus::{FocusLost, Focusable, FocusedInput};
 use bevy_math::Vec2;
 use bevy_picking::{
     backend::HitData,
@@ -38,7 +38,7 @@ use bevy_ui::{
 
 use crate::{
     curve::{flatten_bezier, CurvePath, CurvePlot, CurveView, CurveViewport, FLATNESS},
-    ValueChange,
+    ScrollbarThumb, ValueChange,
 };
 
 /// Default hit-test radius around each handle center.
@@ -195,22 +195,32 @@ impl Default for BezierCurve {
 
 impl BezierCurve {
     /// Returns the handle closest to `local_pixel` within [`Self::hit_radius`], if any.
+    ///
+    /// When both handles are equidistant, `preferred` wins if provided; otherwise [`BezierHandle::P1`] wins.
     pub fn hit_test(
         &self,
         view: &CurveView,
         value: &BezierCurveValue,
         local_pixel: Vec2,
+        preferred: Option<BezierHandle>,
     ) -> Option<BezierHandle> {
         let radius = self.hit_radius.max(0.0);
         let r_sq = radius * radius;
         let d1 = view.to_pixels(value.p1()).distance_squared(local_pixel);
         let d2 = view.to_pixels(value.p2()).distance_squared(local_pixel);
         match (d1 <= r_sq, d2 <= r_sq) {
-            (true, true) => Some(if d1 <= d2 {
-                BezierHandle::P1
-            } else {
-                BezierHandle::P2
-            }),
+            (true, true) => {
+                if (d1 - d2).abs() <= 1e-4
+                    && let Some(preferred) = preferred
+                {
+                    return Some(preferred);
+                }
+                Some(if d1 <= d2 {
+                    BezierHandle::P1
+                } else {
+                    BezierHandle::P2
+                })
+            }
             (true, false) => Some(BezierHandle::P1),
             (false, true) => Some(BezierHandle::P2),
             (false, false) => None,
@@ -272,6 +282,7 @@ fn clamp_handle_to_viewport(pos: Vec2, viewport: CurveViewport) -> Vec2 {
 
 fn pointer_local_pixel(
     hit: &HitData,
+    use_hit_position: bool,
     pointer_position: Vec2,
     computed: &ComputedNode,
     transform: Option<&UiGlobalTransform>,
@@ -279,7 +290,7 @@ fn pointer_local_pixel(
     ui_scale: f32,
 ) -> Option<Vec2> {
     let logical_size = computed.size() * computed.inverse_scale_factor();
-    let normalized = if let Some(pos) = hit.position {
+    let normalized = if use_hit_position && let Some(pos) = hit.position {
         pos.truncate()
     } else {
         let scale_factor = target_info.map_or(1.0, ComputedUiRenderTargetInfo::scale_factor);
@@ -331,6 +342,7 @@ fn bezier_curve_on_pointer_press(
     let scale = ui_scale.map_or(1.0, |s| s.0).max(f32::EPSILON);
     let Some(local_pixel) = pointer_local_pixel(
         &press.hit,
+        press.original_event_target() == press.entity,
         press.pointer.position,
         computed,
         transform,
@@ -340,7 +352,7 @@ fn bezier_curve_on_pointer_press(
         return;
     };
     let view = CurveView::from_computed(computed, plot, *viewport);
-    if let Some(handle) = curve.hit_test(&view, value, local_pixel) {
+    if let Some(handle) = curve.hit_test(&view, value, local_pixel, focus.0) {
         press.propagate(false);
         focus.set_if_neq(BezierCurveFocus(Some(handle)));
     }
@@ -388,6 +400,7 @@ fn bezier_curve_on_drag_start(
     let scale = ui_scale.map_or(1.0, |s| s.0).max(f32::EPSILON);
     let Some(local_pixel) = pointer_local_pixel(
         &drag_start.hit,
+        drag_start.original_event_target() == drag_start.entity,
         drag_start.pointer.position,
         computed,
         transform,
@@ -397,7 +410,7 @@ fn bezier_curve_on_drag_start(
         return;
     };
     let view = CurveView::from_computed(computed, plot, *viewport);
-    let Some(handle) = curve.hit_test(&view, value, local_pixel) else {
+    let Some(handle) = curve.hit_test(&view, value, local_pixel, focus.0) else {
         return;
     };
 
@@ -629,7 +642,7 @@ fn bezier_curve_on_key_input(
         }
     };
 
-    let step = curve.step * if shift { SHIFT_NUDGE_MULTIPLIER } else { 1.0 };
+    let step = curve.step.max(0.0) * if shift { SHIFT_NUDGE_MULTIPLIER } else { 1.0 };
     let target = value.handle(handle) + dir * step;
     let clamped = clamp_handle_to_viewport(target, *viewport);
     let proposed = value.with_handle(handle, clamped);
@@ -642,6 +655,29 @@ fn bezier_curve_on_key_input(
             is_final: true,
         });
     }
+}
+
+fn bezier_curve_on_focus_lost(
+    focus_lost: On<FocusLost>,
+    mut q_curve: Query<&mut BezierCurveFocus, With<BezierCurve>>,
+) {
+    if let Ok(mut focus) = q_curve.get_mut(focus_lost.entity) {
+        focus.set_if_neq(BezierCurveFocus(None));
+    }
+}
+
+fn bezier_curve_on_insert_value(
+    insert: On<Insert<BezierCurveValue>>,
+    mut q_curve: Query<(&BezierCurveValue, &mut AccessibilityNode), With<BezierCurve>>,
+) {
+    let Ok((value, mut accessibility)) = q_curve.get_mut(insert.entity) else {
+        return;
+    };
+    let (p1, p2) = (value.p1(), value.p2());
+    accessibility.set_value(format!(
+        "cubic-bezier({:.2}, {:.2}, {:.2}, {:.2})",
+        p1.x, p1.y, p2.x, p2.y
+    ));
 }
 
 #[expect(
@@ -659,6 +695,7 @@ fn flatten_bezier_paths(
         ),
         (
             With<BezierCurve>,
+            Without<ScrollbarThumb>,
             Or<(
                 Changed<BezierCurveValue>,
                 Changed<CurvePlot>,
@@ -706,10 +743,13 @@ impl Plugin for BezierCurvePlugin {
             .add_observer(bezier_curve_on_disable)
             .add_observer(bezier_curve_on_remove_drag)
             .add_observer(bezier_curve_on_key_input)
+            .add_observer(bezier_curve_on_focus_lost)
+            .add_observer(bezier_curve_on_insert_value)
             .add_systems(
                 PostUpdate,
                 flatten_bezier_paths
                     .in_set(BezierCurveSystems::FlattenPath)
+                    .in_set(UiSystems::PostLayout)
                     .after(UiSystems::Layout),
             );
     }
@@ -1344,5 +1384,191 @@ mod tests {
         app.update();
         let path = app.world().entity(curve).get::<CurvePath>().unwrap();
         assert_eq!(path.0, vec![vec2(10.0, 110.0), vec2(210.0, 10.0)]);
+    }
+
+    #[test]
+    fn bubbled_press_from_pickable_child_uses_plot_coordinates() {
+        let (mut app, window, camera) = bezier_app();
+        let size = vec2(200.0, 200.0);
+        let initial = BezierCurveValue::new(vec2(0.2, 0.2), vec2(0.8, 0.8));
+        let curve = spawn_curve(&mut app, window, initial, size, 0.0, CurveViewport::UNIT);
+        // Place the plot centered at (300, 250) in window coordinates (top-left at (200, 150)).
+        let center = vec2(300.0, 250.0);
+        app.world_mut()
+            .entity_mut(curve)
+            .insert(UiGlobalTransform::from(
+                bevy_math::Affine2::from_translation(center),
+            ));
+        let child = app.world_mut().spawn(ChildOf(curve)).id();
+        app.update();
+
+        let view = CurveView::new(size, 0.0, CurveViewport::UNIT);
+        let p2_local = view.to_pixels(initial.p2());
+        let p2_window = (center - size * 0.5) + p2_local;
+
+        // `hit.position` is (0, 0) in child-local normalized coordinates (the center of the child),
+        // which would map to the center of the plot (and miss P2) if mistakenly treated as
+        // plot-local.
+        let child_hit = HitData {
+            camera,
+            depth: 0.0,
+            position: Some(bevy_math::Vec3::ZERO),
+            normal: None,
+            extra: None,
+        };
+        trigger_event(
+            &mut app,
+            PointerPress {
+                entity: child,
+                pointer: pointer_at(p2_window),
+                button: PointerButton::Primary,
+                count: 1,
+                hit: child_hit,
+            },
+        );
+
+        assert_eq!(
+            app.world()
+                .entity(curve)
+                .get::<BezierCurveFocus>()
+                .unwrap()
+                .0,
+            Some(BezierHandle::P2)
+        );
+    }
+
+    #[test]
+    fn focus_lost_resets_handle_focus_for_subsequent_tab() {
+        let (mut app, window, _camera) = bezier_app();
+        let other = app
+            .world_mut()
+            .spawn((Focusable, TabIndex(0), ChildOf(window)))
+            .id();
+        let curve = spawn_curve(
+            &mut app,
+            window,
+            BezierCurveValue(CubicBezierEasing::EASE),
+            vec2(200.0, 200.0),
+            0.0,
+            CurveViewport::UNIT,
+        );
+        app.world_mut().entity_mut(curve).insert(TabIndex(1));
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(curve, FocusCause::Pressed);
+        app.world_mut()
+            .entity_mut(curve)
+            .insert(BezierCurveFocus(Some(BezierHandle::P2)));
+        app.update();
+
+        // Moving focus away fires `FocusLost` and clears `BezierCurveFocus`.
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(other, FocusCause::Pressed);
+        app.update();
+        assert_eq!(
+            app.world()
+                .entity(curve)
+                .get::<BezierCurveFocus>()
+                .unwrap()
+                .0,
+            None
+        );
+
+        // Returning focus to `curve` and pressing `Tab` starts cleanly at P1 rather than exiting.
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(curve, FocusCause::Navigated);
+        app.update();
+        press_key(&mut app, KeyCode::Tab, Key::Tab, window);
+        assert_eq!(
+            app.world()
+                .entity(curve)
+                .get::<BezierCurveFocus>()
+                .unwrap()
+                .0,
+            Some(BezierHandle::P1)
+        );
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(curve));
+    }
+
+    #[test]
+    fn coincident_handles_prefer_focused_handle() {
+        let curve = BezierCurve::default();
+        let view = CurveView::new(vec2(200.0, 200.0), 0.0, CurveViewport::UNIT);
+        let value = BezierCurveValue::new(vec2(0.5, 0.5), vec2(0.5, 0.5));
+        let pt = view.to_pixels(vec2(0.5, 0.5));
+
+        assert_eq!(
+            curve.hit_test(&view, &value, pt, None),
+            Some(BezierHandle::P1)
+        );
+        assert_eq!(
+            curve.hit_test(&view, &value, pt, Some(BezierHandle::P1)),
+            Some(BezierHandle::P1)
+        );
+        assert_eq!(
+            curve.hit_test(&view, &value, pt, Some(BezierHandle::P2)),
+            Some(BezierHandle::P2)
+        );
+    }
+
+    #[test]
+    fn accessibility_value_updates_on_insert_and_nudge() {
+        let (mut app, window, _camera) = bezier_app();
+        let initial = BezierCurveValue::new(vec2(0.25, 0.10), vec2(0.25, 1.00));
+        let curve = spawn_curve(
+            &mut app,
+            window,
+            initial,
+            vec2(200.0, 200.0),
+            0.0,
+            CurveViewport::UNIT,
+        );
+
+        let a11y = app
+            .world()
+            .entity(curve)
+            .get::<AccessibilityNode>()
+            .unwrap();
+        assert_eq!(a11y.value(), Some("cubic-bezier(0.25, 0.10, 0.25, 1.00)"));
+
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(curve, FocusCause::Navigated);
+        app.update();
+        press_key(&mut app, KeyCode::ArrowRight, Key::ArrowRight, window);
+
+        let a11y = app
+            .world()
+            .entity(curve)
+            .get::<AccessibilityNode>()
+            .unwrap();
+        assert_eq!(a11y.value(), Some("cubic-bezier(0.26, 0.10, 0.25, 1.00)"));
+    }
+
+    #[test]
+    fn negative_step_clamps_to_zero() {
+        let (mut app, window, _camera) = bezier_app();
+        let initial = BezierCurveValue::new(vec2(0.5, 0.5), vec2(0.8, 0.8));
+        let curve = spawn_curve(
+            &mut app,
+            window,
+            initial,
+            vec2(200.0, 200.0),
+            0.0,
+            CurveViewport::UNIT,
+        );
+        app.world_mut().entity_mut(curve).insert(BezierCurve {
+            step: -0.1,
+            ..BezierCurve::default()
+        });
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(curve, FocusCause::Navigated);
+        app.update();
+
+        press_key(&mut app, KeyCode::ArrowRight, Key::ArrowRight, window);
+        assert_eq!(curve_value(&app, curve), initial);
     }
 }
