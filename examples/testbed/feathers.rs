@@ -65,6 +65,14 @@ fn main() {
         (sliders::setup, sliders::scene.spawn()),
     )
     .add_systems(OnExit(Scene::Sliders), sliders::teardown)
+    .add_systems(
+        OnEnter(Scene::NumberInputs),
+        (
+            number_inputs::scene.spawn(),
+            number_inputs::mark_hovered_inputs,
+        )
+            .chain(),
+    )
     // Picking updates `Hovered` in `PickingSystems::Hover`, and feathers restyles widgets in
     // `PickingSystems::Last`, so overriding it in between makes the override visible.
     .add_systems(PreUpdate, force_hovered.in_set(PickingSystems::PostHover))
@@ -95,6 +103,7 @@ enum Scene {
     ToggleSwitches,
     /// Inputs & Value Entry
     Sliders,
+    NumberInputs,
 }
 
 impl Scene {
@@ -104,6 +113,7 @@ impl Scene {
         Scene::Radios,
         Scene::ToggleSwitches,
         Scene::Sliders,
+        Scene::NumberInputs,
     ];
 }
 
@@ -863,6 +873,181 @@ mod sliders {
                 Children [ @label(name) ]
                 --
                 {slider}
+            ]
+        }
+    }
+}
+
+/// Regression test for [`FeathersNumberInput`].
+mod number_inputs {
+    use bevy::{
+        feathers::{
+            controls::{
+                FeathersNumberInput, FeathersTextInput, HardLimit, LengthMeters,
+                NumberInputPrecision, NumberInputUnits, SoftLimit,
+            },
+            display::label,
+            theme::ThemeBackgroundColor,
+            tokens,
+        },
+        prelude::*,
+        ui::InteractionDisabled,
+        ui_widgets::NumericValue,
+    };
+
+    use super::ForceHovered;
+
+    const LABEL_WIDTH: Val = Val::Px(100.0);
+    const INPUT_WIDTH: Val = Val::Px(140.0);
+
+    // Number inputs observe hover on the editable child, not the container.
+    pub fn mark_hovered_inputs(
+        inputs: Query<(), (With<FeathersNumberInput>, With<ForceHovered>)>,
+        text_inputs: Query<(Entity, &ChildOf), With<FeathersTextInput>>,
+        mut commands: Commands,
+    ) {
+        for (entity, parent) in &text_inputs {
+            if inputs.contains(parent.parent()) {
+                commands.entity(entity).insert(ForceHovered);
+            }
+        }
+    }
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::NumberInputs})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::NumberInputs})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                @interaction_states()
+                --
+                @values_and_limits()
+            ]
+        }
+    }
+
+    /// Compare default, hovered, and disabled inputs in the same row.
+    fn interaction_states() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @interaction_row("Default", || bsn! {})
+                --
+                @interaction_row("Hovered", || bsn! { ForceHovered })
+                --
+                @interaction_row("Disabled", || bsn! { InteractionDisabled })
+            ]
+        }
+    }
+
+    /// Compare plain, axis-labeled, and internally labeled inputs in the same state.
+    fn interaction_row<S: Scene>(name: &'static str, state: impl Fn() -> S) -> impl Scene {
+        labeled_row(
+            name,
+            bsn_list! {
+                @FeathersNumberInput
+                @field(50.0)
+                @{state()}
+                --
+                @FeathersNumberInput {
+                    @sigil_color: tokens::TEXT_INPUT_X_AXIS,
+                    @label_text: "X",
+                }
+                @field(50.0)
+                @{state()}
+                --
+                @FeathersNumberInput {
+                    @interior_label_text: "Size",
+                }
+                @field(50.0)
+                @{state()}
+            },
+        )
+    }
+
+    /// Compare precision, units, negative values, and limits.
+    fn values_and_limits() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @labeled_row("Precision", bsn! {
+                    @FeathersNumberInput
+                    @field(12.3456)
+                    NumberInputPrecision(4)
+                })
+                --
+                @labeled_row("Units", bsn! {
+                    @FeathersNumberInput
+                    @field(2.5)
+                    NumberInputUnits::new(&LengthMeters)
+                })
+                --
+                @labeled_row("Negative", bsn! {
+                    @FeathersNumberInput
+                    @field(-25.0)
+                })
+                --
+                @labeled_row("Soft limit", bsn! {
+                    @FeathersNumberInput
+                    @field(40.0)
+                    SoftLimit::f32(0.0..=100.0)
+                })
+                --
+                // Hover at each hard limit to show only the available chevron.
+                @labeled_row("Hard min", bsn! {
+                    @FeathersNumberInput
+                    @field(0.0)
+                    HardLimit::f32(0.0..=100.0)
+                    ForceHovered
+                })
+                --
+                @labeled_row("Hard max", bsn! {
+                    @FeathersNumberInput
+                    @field(100.0)
+                    HardLimit::f32(0.0..=100.0)
+                    ForceHovered
+                })
+            ]
+        }
+    }
+
+    /// A number input with a fixed width and a given value.
+    fn field(value: f32) -> impl Scene {
+        bsn! {
+            Node { width: {INPUT_WIDTH}, flex_grow: 0.0 }
+            NumericValue::F32(value)
+        }
+    }
+
+    /// A row with a fixed-width label and a number input widget.
+    fn labeled_row(name: &'static str, number_inputs: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {number_inputs}
             ]
         }
     }
