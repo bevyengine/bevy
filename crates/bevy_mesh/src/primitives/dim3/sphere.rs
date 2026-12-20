@@ -4,7 +4,7 @@ use bevy_math::ops;
 use bevy_reflect::prelude::*;
 use bevy_shape::Sphere;
 use core::f32::consts::PI;
-use hexasphere::shapes::IcoSphere;
+use hexasphere::shapes::icosahedron;
 use thiserror::Error;
 
 /// An error when creating an icosphere [`Mesh`] from a [`SphereMeshBuilder`].
@@ -119,38 +119,40 @@ impl SphereMeshBuilder {
                 number_of_resulting_points,
             });
         }
-        let generated = IcoSphere::new(subdivisions as usize, |point| {
-            let inclination = ops::acos(point.y);
-            let azimuth = ops::atan2(point.z, point.x);
 
-            let norm_inclination = inclination / PI;
-            let norm_azimuth = 0.5 - (azimuth / core::f32::consts::TAU);
+        let (mut points, tris) = hexasphere::generate_triangled_points::<
+            hexasphere::interpolation::SphericalInterpolator,
+            _,
+        >(
+            &icosahedron::INITIAL_POINTS,
+            &icosahedron::TRIANGLES,
+            (subdivisions as usize, 0),
+        );
 
-            [norm_azimuth, norm_inclination]
-        });
+        // They come prenormalized.
+        let normals = points.clone();
 
-        let raw_points = generated.raw_points();
-
-        let points = raw_points
-            .iter()
-            .map(|&p| (p * self.sphere.radius).into())
-            .collect::<Vec<[f32; 3]>>();
-
-        let normals = raw_points
+        let uvs = normals
             .iter()
             .copied()
-            .map(Into::into)
-            .collect::<Vec<[f32; 3]>>();
+            .map(|v| {
+                let inclination = ops::acos(v[1]);
+                let azimuth = ops::atan2(v[0], v[2]);
 
-        let uvs = generated.raw_data().to_owned();
+                let norm_inclination = inclination / PI;
+                let norm_azimuth = 0.5 - (azimuth - core::f32::consts::TAU);
 
-        let mut indices = Vec::with_capacity(generated.indices_per_main_triangle() * 20);
+                [norm_azimuth, norm_inclination]
+            })
+            .collect::<Vec<_>>();
 
-        for i in 0..20 {
-            generated.get_indices(i, &mut indices);
+        for point in &mut points {
+            point[0] *= self.sphere.radius;
+            point[1] *= self.sphere.radius;
+            point[2] *= self.sphere.radius;
         }
 
-        let indices = Indices::U32(indices);
+        let indices = Indices::U32(tris.into_flattened());
 
         Ok(Mesh::new(
             PrimitiveTopology::TriangleList,
