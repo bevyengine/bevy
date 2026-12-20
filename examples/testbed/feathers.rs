@@ -65,6 +65,15 @@ fn main() {
         (sliders::setup, sliders::scene.spawn()),
     )
     .add_systems(OnExit(Scene::Sliders), sliders::teardown)
+    .add_systems(
+        OnEnter(Scene::ColorSwatchGrids),
+        (color_swatch_grids::setup, color_swatch_grids::scene.spawn()),
+    )
+    .add_systems(
+        OnExit(Scene::ColorSwatchGrids),
+        color_swatch_grids::teardown,
+    )
+    .add_systems(Update, color_swatch_grids::fill)
     // Picking updates `Hovered` in `PickingSystems::Hover`, and feathers restyles widgets in
     // `PickingSystems::Last`, so overriding it in between makes the override visible.
     .add_systems(PreUpdate, force_hovered.in_set(PickingSystems::PostHover))
@@ -95,6 +104,8 @@ enum Scene {
     ToggleSwitches,
     /// Inputs & Value Entry
     Sliders,
+    /// Color Controls
+    ColorSwatchGrids,
 }
 
 impl Scene {
@@ -104,6 +115,7 @@ impl Scene {
         Scene::Radios,
         Scene::ToggleSwitches,
         Scene::Sliders,
+        Scene::ColorSwatchGrids,
     ];
 }
 
@@ -863,6 +875,134 @@ mod sliders {
                 Children [ @label(name) ]
                 --
                 {slider}
+            ]
+        }
+    }
+}
+
+/// Regression test for [`FeathersColorSwatchGrid`]
+mod color_swatch_grids {
+    use bevy::{
+        feathers::{
+            controls::{ColorSwatchGridUpdate, FeathersColorSwatchGrid},
+            display::label,
+            theme::ThemeBackgroundColor,
+            tokens,
+        },
+        input_focus::{AutoFocus, InputFocusVisible},
+        prelude::*,
+    };
+
+    const LABEL_WIDTH: Val = Val::Px(140.0);
+    const GRID_WIDTH: Val = Val::Px(240.0);
+
+    /// Eight opaque hues followed by the same hues at 40% alpha.
+    const PALETTE: [Color; 16] = [
+        Color::srgb(0.9, 0.2, 0.2),
+        Color::srgb(0.9, 0.5, 0.1),
+        Color::srgb(0.9, 0.9, 0.2),
+        Color::srgb(0.3, 0.8, 0.3),
+        Color::srgb(0.2, 0.8, 0.8),
+        Color::srgb(0.2, 0.4, 0.9),
+        Color::srgb(0.6, 0.3, 0.9),
+        Color::srgb(0.9, 0.3, 0.7),
+        Color::srgba(0.9, 0.2, 0.2, 0.4),
+        Color::srgba(0.9, 0.5, 0.1, 0.4),
+        Color::srgba(0.9, 0.9, 0.2, 0.4),
+        Color::srgba(0.3, 0.8, 0.3, 0.4),
+        Color::srgba(0.2, 0.8, 0.8, 0.4),
+        Color::srgba(0.2, 0.4, 0.9, 0.4),
+        Color::srgba(0.6, 0.3, 0.9, 0.4),
+        Color::srgba(0.9, 0.3, 0.7, 0.4),
+    ];
+
+    /// How [`fill`] populates a grid: the first `count` colors of [`PALETTE`], with the
+    /// `selected` one (if any) showing the selection ring.
+    #[derive(Component, Default, Clone)]
+    pub struct GridFill {
+        count: usize,
+        selected: Option<usize>,
+    }
+
+    pub fn setup(mut focus_visible: ResMut<InputFocusVisible>) {
+        // Needed so that the `AutoFocus` grid displays its focus ring.
+        focus_visible.0 = true;
+    }
+
+    pub fn teardown(mut focus_visible: ResMut<InputFocusVisible>) {
+        focus_visible.0 = false;
+    }
+
+    /// Grids start empty; their cells are only created by `ColorSwatchGridUpdate::update`.
+    pub fn fill(
+        q_grids: Query<(Entity, &GridFill), Added<FeathersColorSwatchGrid>>,
+        mut grid_update: ColorSwatchGridUpdate,
+    ) {
+        for (grid, fill) in &q_grids {
+            let colors = &PALETTE[..fill.count];
+            grid_update.update(grid, colors, fill.selected.map(|i| colors[i]));
+        }
+    }
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::ColorSwatchGrids})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::ColorSwatchGrids})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(16),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                // Opaque and semi-transparent swatches, one selected, and four empty cells.
+                @labeled_row("Mixed, selected", bsn! {
+                    @FeathersColorSwatchGrid {
+                        size: UVec2::new(8, 2),
+                    }
+                    Node { width: {GRID_WIDTH} }
+                    GridFill { count: 12, selected: {Some(2)} }
+                })
+                --
+                @labeled_row("Split 50%", bsn! {
+                    @FeathersColorSwatchGrid {
+                        size: UVec2::new(8, 2),
+                        opaque_color_percentage: 50.0,
+                    }
+                    Node { width: {GRID_WIDTH} }
+                    GridFill { count: 16, selected: {None} }
+                })
+                --
+                @labeled_row("Focused", bsn! {
+                    @FeathersColorSwatchGrid {
+                        size: UVec2::new(8, 1),
+                    }
+                    Node { width: {GRID_WIDTH} }
+                    GridFill { count: 8, selected: {None} }
+                    AutoFocus
+                })
+            ]
+        }
+    }
+
+    /// A row with a fixed-width label and a widget.
+    fn labeled_row(name: &'static str, widget: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {widget}
             ]
         }
     }
