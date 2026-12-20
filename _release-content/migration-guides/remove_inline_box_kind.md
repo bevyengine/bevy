@@ -1,6 +1,6 @@
 ---
 title: Removed `InlineBoxKind`
-pull_requests: []
+pull_requests: [27115]
 ---
 
 `InlineBoxKind` and the `InlineBox::kind` field have been removed, and `TextLayoutInfo::inline_boxes` has changed from `Vec<(Entity, InlineBoxKind, Rect)>` to `Vec<(Entity, Rect)>`.
