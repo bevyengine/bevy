@@ -430,6 +430,7 @@ pub fn prepare_generated_environment_map_intermediate_textures(
                     | TextureUsages::STORAGE_BINDING
                     | TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -719,6 +720,7 @@ fn create_storage_view(texture: &Texture, mip: u32, _render_device: &RenderDevic
         base_array_layer: 0,
         array_layer_count: Some(texture.depth_or_array_layers()),
         usage: Some(TextureUsages::STORAGE_BINDING),
+        swizzle: Default::default(),
     })
 }
 
@@ -738,6 +740,7 @@ fn create_placeholder_storage_view(render_device: &RenderDevice) -> TextureView 
         format: TextureFormat::Rgba16Float,
         usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
 
     tex.create_view(&TextureViewDescriptor::default())

@@ -607,6 +607,7 @@ pub fn prepare_meshlet_per_frame_resources(
                 format: TextureFormat::R8Uint,
                 usage: TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -625,6 +626,7 @@ pub fn prepare_meshlet_per_frame_resources(
                 },
                 usage: TextureUsages::STORAGE_ATOMIC | TextureUsages::STORAGE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -764,6 +766,7 @@ pub fn prepare_meshlet_per_frame_resources(
             format: TextureFormat::Depth16Unorm,
             usage: TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
 
         commands.entity(view_entity).insert(MeshletViewResources {

@@ -194,7 +194,7 @@ impl Plugin for EasyScreenRecordPlugin {
             enum RecordCommand {
                 Start(std::path::PathBuf, Preset, Tune),
                 Stop,
-                Frame(Image),
+                Frame(Box<Image>),
             }
 
             let (tx, rx) = channel::<RecordCommand>();
@@ -325,7 +325,7 @@ impl Plugin for EasyScreenRecordPlugin {
                                       mut virtual_time: ResMut<Time<bevy_time::Virtual>>,
                                       mut time: ResMut<Time<()>>| {
                                     let img = screenshot_captured.image.clone();
-                                    tx.send(RecordCommand::Frame(img)).unwrap();
+                                    tx.send(RecordCommand::Frame(Box::new(img))).unwrap();
                                     virtual_time.advance_by(frame_time);
                                     *time = virtual_time.as_generic();
                                 },
