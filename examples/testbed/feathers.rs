@@ -65,6 +65,8 @@ fn main() {
         (sliders::setup, sliders::scene.spawn()),
     )
     .add_systems(OnExit(Scene::Sliders), sliders::teardown)
+    .add_systems(OnEnter(Scene::ColorPlanes), color_planes::scene.spawn())
+    .add_systems(OnEnter(Scene::ColorWheels), color_wheels::scene.spawn())
     // Picking updates `Hovered` in `PickingSystems::Hover`, and feathers restyles widgets in
     // `PickingSystems::Last`, so overriding it in between makes the override visible.
     .add_systems(PreUpdate, force_hovered.in_set(PickingSystems::PostHover))
@@ -95,6 +97,9 @@ enum Scene {
     ToggleSwitches,
     /// Inputs & Value Entry
     Sliders,
+    /// Color Controls
+    ColorPlanes,
+    ColorWheels,
 }
 
 impl Scene {
@@ -104,6 +109,8 @@ impl Scene {
         Scene::Radios,
         Scene::ToggleSwitches,
         Scene::Sliders,
+        Scene::ColorPlanes,
+        Scene::ColorWheels,
     ];
 }
 
@@ -863,6 +870,145 @@ mod sliders {
                 Children [ @label(name) ]
                 --
                 {slider}
+            ]
+        }
+    }
+}
+
+/// Regression test for [`FeathersColorPlane`]
+mod color_planes {
+    use bevy::{
+        feathers::{
+            controls::{ColorPlaneValue, FeathersColorPlane},
+            display::label,
+            theme::ThemeBackgroundColor,
+            tokens,
+        },
+        prelude::*,
+    };
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::ColorPlanes})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::ColorPlanes})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                justify_content: JustifyContent::Center,
+                align_content: AlignContent::Center,
+                column_gap: px(16),
+                row_gap: px(16),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                // Off-center thumbs, and a non-default fixed `z` channel so the gradient isn't flat.
+                @labeled_plane("RedGreen", bsn! {
+                    @FeathersColorPlane::RedGreen
+                    Node { height: px(160) }
+                    ColorPlaneValue({Vec3::new(0.25, 0.75, 0.5)})
+                })
+                --
+                @labeled_plane("HueSaturation", bsn! {
+                    @FeathersColorPlane::HueSaturation
+                    Node { height: px(160) }
+                    ColorPlaneValue({Vec3::new(0.6, 0.8, 0.4)})
+                })
+                --
+                @labeled_plane("HueLightness", bsn! {
+                    @FeathersColorPlane::HueLightness
+                    Node { height: px(160) }
+                    ColorPlaneValue({Vec3::new(0.1, 0.3, 0.8)})
+                })
+                --
+                @labeled_plane("OkhslHueSaturation", bsn! {
+                    @FeathersColorPlane::OkhslHueSaturation
+                    Node { height: px(160) }
+                    ColorPlaneValue({Vec3::new(0.75, 0.5, 0.7)})
+                })
+                --
+                @labeled_plane("OkhslHueLightness", bsn! {
+                    @FeathersColorPlane::OkhslHueLightness
+                    Node { height: px(160) }
+                    ColorPlaneValue({Vec3::new(0.4, 0.6, 0.9)})
+                })
+            ]
+        }
+    }
+
+    /// A label above a color plane.
+    fn labeled_plane(name: &'static str, plane: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(4),
+                width: px(220),
+            }
+            Children [
+                @label(name)
+                --
+                {plane}
+            ]
+        }
+    }
+}
+
+/// Regression test for [`FeathersColorWheel`]
+mod color_wheels {
+    use bevy::{
+        feathers::{
+            controls::{ColorWheelValue, FeathersColorWheel},
+            display::label,
+            theme::ThemeBackgroundColor,
+            tokens,
+        },
+        prelude::*,
+    };
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::ColorWheels})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::ColorWheels})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                column_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                // Different hues move the ring thumb; whiteness/blackness move the triangle thumb.
+                @labeled_wheel("Pure red", 0.0, 0.0, 0.0)
+                --
+                @labeled_wheel("Green, muted", 120.0, 0.3, 0.2)
+                --
+                @labeled_wheel("Blue, whitish", 240.0, 0.6, 0.1)
+                --
+                @labeled_wheel("Magenta, dark", 300.0, 0.1, 0.7)
+            ]
+        }
+    }
+
+    /// A label above a color wheel with the given value.
+    fn labeled_wheel(name: &'static str, hue: f32, whiteness: f32, blackness: f32) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(4),
+            }
+            Children [
+                @label(name)
+                --
+                @FeathersColorWheel
+                Node { height: px(200) }
+                ColorWheelValue { hue: hue, whiteness: whiteness, blackness: blackness }
             ]
         }
     }
