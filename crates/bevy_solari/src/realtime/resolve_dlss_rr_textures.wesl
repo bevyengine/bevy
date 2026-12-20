@@ -1,10 +1,9 @@
-import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::deferred::types::unpack_24bit_normal;
-import bevy_pbr::render::pbr_functions::{calculate_diffuse_color, calculate_F0, calculate_F0_dielectric};
+import bevy_pbr::render::pbr_functions::{calculate_diffuse_color, calculate_F0};
 import bevy_render::utils::octahedral_decode;
 import package::realtime::gbuffer_utils::gpixel_resolve;
 import package::realtime::bindings::{gbuffer, depth_buffer, load_motion_vector, motion_vectors, previous_view, view, diffuse_albedo, specular_albedo, normal_roughness, dlss_rr_depth, specular_motion_vectors};
-import package::scene::brdf::{evaluate_specular_brdf, F_AB, lobe_reflectances};
+import package::scene::brdf::{evaluate_mirror_brdf, F_AB, lobe_reflectances, specular_fraction};
 import package::scene::bindings::{MIRROR_ROUGHNESS_THRESHOLD, resolve_previous_frame_world_position, ResolvedMaterial, ResolvedRayHitFull};
 
 enable wgpu_ray_query;
@@ -172,8 +171,8 @@ fn replace_primary_surface(
     textureStore(normal_roughness, pixel_id, vec4(virtual_normal, ray_hit.material.perceptual_roughness));
 }
 
-fn primary_surface_glossy(material: ResolvedMaterial) -> bool {
-    return material.roughness > MIRROR_ROUGHNESS_THRESHOLD;
+fn has_delta_specular_lobe(material: ResolvedMaterial) -> bool {
+    return material.roughness <= MIRROR_ROUGHNESS_THRESHOLD;
 }
 
 fn is_delta_mirror(material: ResolvedMaterial) -> bool {
@@ -181,18 +180,11 @@ fn is_delta_mirror(material: ResolvedMaterial) -> bool {
         && specular_fraction(material, F_AB(material.perceptual_roughness, 1.0)) >= FULL_REPLACEMENT_FRACTION;
 }
 
-/// Share of a surface's total reflectance that leaves through the specular lobe, in 0..1.
-fn specular_fraction(material: ResolvedMaterial, F_ab: vec2<f32>) -> f32 {
-    let rho = lobe_reflectances(material.base_color, calculate_F0_dielectric(vec3(material.reflectance)), material, F_ab);
-    let specular_luminance = luminance(rho.specular);
-    return specular_luminance / max(specular_luminance + luminance(rho.diffuse), 0.0001);
-}
-
 fn psr_bounce_reflectance(wo: vec3<f32>, wi: vec3<f32>, normal: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>, delta: bool) -> vec3<f32> {
     if delta {
-        return evaluate_specular_brdf(wo, wi, normal, material, F_ab);
+        return evaluate_mirror_brdf(wo, wi, normal, material);
     }
-    return lobe_reflectances(material.base_color, calculate_F0_dielectric(vec3(material.reflectance)), material, F_ab).specular;
+    return lobe_reflectances(material, F_ab).specular;
 }
 
 /// Angle, in radians, that the shading normal changes over one pixel in screen space.

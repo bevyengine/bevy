@@ -1,17 +1,18 @@
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
-import bevy_pbr::render::utils::{rand_f, rand_range_u};
+import bevy_pbr::render::utils::rand_f;
 import bevy_render::maths::PI;
 import bevy_render::utils::octahedral_encode;
-import package::scene::brdf::{brdf_pdf, evaluate_and_sample_brdf, evaluate_brdf, EvaluateAndSampleBrdfResult, F_AB};
-import package::realtime::light_candidates::{candidate_light_sample, generate_directional_light_candidate, generate_local_light_candidate, light_candidate_split, LightCandidate};
-import package::realtime::bindings::{empty_reservoir, Reservoir, constants, view};
-import package::scene::sampling::{area_to_solid_angle_pdf, calculate_resolved_light_contribution, emissive_light_area_pdf, isinf, local_light_count, LightSample, NULL_LIGHT_ID, power_heuristic, trace_visibility, sample_environment_map_light};
+import package::scene::brdf::{brdf_eval_context, brdf_pdf, evaluate_and_sample_brdf, evaluate_brdf, EvaluateAndSampleBrdfResult, F_AB};
+import package::realtime::light_candidates::sample_light_ris;
+import package::realtime::bindings::{empty_reservoir, Reservoir, constants, depth_buffer, gbuffer, view};
+import package::realtime::gbuffer_utils::{gpixel_resolve, ResolvedGPixel};
+import package::scene::sampling::{area_to_solid_angle_pdf, emissive_light_area_pdf, isinf, local_light_count, LightSample, NULL_LIGHT_ID, power_heuristic, trace_visibility, sample_environment_map_light};
 import package::scene::bindings::{MIRROR_ROUGHNESS_THRESHOLD, RAY_T_MAX, RAY_T_MIN, resolve_ray_hit_full, ResolvedMaterial, ResolvedRayHitFull, trace_ray};
 import package::realtime::world_cache_query::{get_cell_size, query_world_cache, WORLD_CACHE_CELL_LIFETIME};
 import package::scene::ray_cone::{RayCone, ray_cone_apply_curvature, ray_cone_apply_roughness, ray_cone_from_camera, ray_cone_propagate};
 
 @if(DLSS_RR_GUIDE_BUFFERS)
-import package::realtime::resolve_dlss_rr_textures::{is_delta_mirror, primary_surface_glossy, psr_bounce_reflectance, psr_chain_mirror, psr_environment_miss, psr_init, replace_primary_surface};
+import package::realtime::resolve_dlss_rr_textures::{has_delta_specular_lobe, is_delta_mirror, psr_bounce_reflectance, psr_chain_mirror, psr_environment_miss, psr_init, replace_primary_surface};
 
 enable wgpu_ray_query;
 
@@ -79,6 +80,12 @@ fn new_path_state(world_position: vec3<f32>, world_normal: vec3<f32>, wo: vec3<f
     return path;
 }
 
+/// Reload x1 from the G-buffer, so that it isn't kept live through the path loop.
+fn reload_x1(pixel_id: vec2<u32>) -> ResolvedGPixel {
+    let depth = textureLoad(depth_buffer, pixel_id, 0);
+    return gpixel_resolve(textureLoad(gbuffer, pixel_id, 0), depth, pixel_id, view.main_pass_viewport.zw, view.world_from_clip, view.world_position);
+}
+
 fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, material: ResolvedMaterial, workgroup_id: vec2<u32>, pixel_id: vec2<u32>, rng: ptr<function, u32>) -> InitialSamplingResult {
     let wo = normalize(view.world_position - world_position);
     let primary_NdotV = max(dot(world_normal, wo), 0.0001);
@@ -92,6 +99,10 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
 
     @if(DLSS_RR_GUIDE_BUFFERS)
     var psr = psr_init(world_normal, material);
+    // The mirror chain needs this at every bounce. The rest of x1 is reloaded from the G-buffer
+    // when needed, so that it isn't kept live through the loop.
+    @if(DLSS_RR_GUIDE_BUFFERS)
+    let primary_surface_has_delta_specular = has_delta_specular_lobe(material);
 
     for (var bounce = 0u; bounce < constants.max_bounces; bounce++) {
         let NdotV = max(dot(path.normal, path.wo), 0.0001);
@@ -105,19 +116,31 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
         let next_bounce = evaluate_and_sample_brdf(path.wo, path.normal, path.material, F_ab, rng);
         if next_bounce.pdf == 0.0 { break; }
         let ray_cone = ray_cone_apply_roughness(path.ray_cone, path.material.roughness, next_bounce.diffuse_selected, bounce == 0u);
+
+        // Do everything that needs the current path vertex before tracing, so it doesn't have to be
+        // kept in registers during traversal
+        let p_nee = nee_probability(path.material);
+        @if(DLSS_RR_GUIDE_BUFFERS)
+        if !psr.finished && !next_bounce.diffuse_selected {
+            psr.throughput *= psr_bounce_reflectance(path.wo, next_bounce.wi, path.normal, path.material, F_ab, isinf(next_bounce.pdf));
+        }
+        // Without ReSTIR, the throughput can be applied before tracing
+        @if(!RESTIR)
+        path.throughput_past_first_hit *= next_bounce.throughput;
+
         let ray = trace_ray(path.ray_origin, next_bounce.wi, RAY_T_MIN, RAY_T_MAX, RAY_FLAG_NONE);
 
         if ray.kind == RAY_QUERY_INTERSECTION_NONE {
             @if(DLSS_RR_GUIDE_BUFFERS)
             if !psr.finished && !next_bounce.diffuse_selected {
-                psr_environment_miss(pixel_id, wo);
+                psr_environment_miss(pixel_id, normalize(view.world_position - reload_x1(pixel_id).world_position));
             }
 
             let environment_map_light_radiance = sample_environment_map_light(next_bounce.wi);
             @if(RESTIR) {
                 generate_environment_map_light_candidate(&path, next_bounce, environment_map_light_radiance, primary_F_ab, bounce, rng);
             } @else {
-                path.radiance += path.throughput_past_first_hit * next_bounce.throughput * environment_map_light_radiance;
+                path.radiance += path.throughput_past_first_hit * environment_map_light_radiance;
             }
 
             break;
@@ -133,38 +156,35 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
                 // Took the non-specular lobe, so not a mirror reflection. Keep the guide-buffer defaults.
                 psr.finished = true;
             } else {
-                psr.throughput *= psr_bounce_reflectance(path.wo, next_bounce.wi, path.normal, path.material, F_ab, isinf(p_brdf));
                 psr.reflection_length += ray.t;
 
-                if !primary_surface_glossy(material) && is_delta_mirror(ray_hit.material) {
+                if primary_surface_has_delta_specular && is_delta_mirror(ray_hit.material) {
                     // Still in the mirror chain, fold this mirror's reflection into the chain.
                     psr = psr_chain_mirror(psr, ray_hit.world_normal);
                 } else {
                     psr.finished = true;
-                    replace_primary_surface(pixel_id, psr, ray_hit, material, world_position, world_normal, wo, primary_F_ab);
+                    let x1 = reload_x1(pixel_id);
+                    let x1_wo = normalize(view.world_position - x1.world_position);
+                    let x1_F_ab = F_AB(x1.material.perceptual_roughness, max(dot(x1.world_normal, x1_wo), 0.0001));
+                    replace_primary_surface(pixel_id, psr, ray_hit, x1.material, x1.world_position, x1.world_normal, x1_wo, x1_F_ab);
                 }
             }
         }
 
         // Capture x2, the first BRDF-sampled hit
+        @if(RESTIR)
         if bounce == 0u {
-            @if(RESTIR) {
-                path.x2_position = ray_hit.world_position;
-                path.x2_normal = ray_hit.world_normal;
+            path.x2_position = ray_hit.world_position;
+            path.x2_normal = ray_hit.world_normal;
 
-                path.x1_brdf = evaluate_brdf(wo, next_bounce.wi, world_normal, material, primary_F_ab);
+            path.x1_brdf = evaluate_brdf(wo, next_bounce.wi, world_normal, material, primary_F_ab);
 
-                path.x2_reusable = reconnection_reusable(ray.t, p_brdf, next_bounce.wi, next_bounce.diffuse_selected, ray_hit, world_position, material.perceptual_roughness, primary_NdotV);
+            path.x2_reusable = reconnection_reusable(ray.t, p_brdf, next_bounce.wi, next_bounce.diffuse_selected, ray_hit, world_position, material.perceptual_roughness, primary_NdotV);
 
-                // The primary brdf*cos is applied at shade time, so divide it out of next_bounce.throughput
-                // to leave 1/pdf (or 1/specular_weight for mirrors, avoiding the 1/INF = 0 that would kill
-                // mirror GI).
-                path.throughput_past_first_hit *= next_bounce.throughput / max(path.x1_brdf, vec3(0.0001));
-            } @else {
-                // Nothing is reused, so there is no shade-time reconnection to factor the primary
-                // brdf*cos out for.
-                path.throughput_past_first_hit *= next_bounce.throughput;
-            }
+            // The primary brdf*cos is applied at shade time, so divide it out of next_bounce.throughput
+            // to leave 1/pdf (or 1/specular_weight for mirrors, avoiding the 1/INF = 0 that would kill
+            // mirror GI).
+            path.throughput_past_first_hit *= next_bounce.throughput / max(path.x1_brdf, vec3(0.0001));
         } else {
             // Later bounces keep the full brdf*cos/pdf for L_at_reconnection.
             path.throughput_past_first_hit *= next_bounce.throughput;
@@ -172,7 +192,7 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
 
         // Resample emissive hits
         if any(ray_hit.material.emissive > vec3(0.0)) && dot(ray_hit.world_normal, -next_bounce.wi) > 0.0 {
-            generate_emissive_candidate(&path, ray_hit, next_bounce.wi, p_brdf, ray.t, di_samples, bounce, rng);
+            generate_emissive_candidate(&path, ray_hit, next_bounce.wi, p_brdf, p_nee, ray.t, di_samples, bounce, rng);
         }
 
         // Try terminating into the world cache
@@ -233,7 +253,8 @@ fn generate_nee_candidate(
     let p_nee = nee_probability((*path).material);
     if p_nee == 0.0 { return; }
 
-    var di = sample_light_ris((*path).ray_origin, (*path).normal, (*path).wo, (*path).material, F_ab, di_samples, workgroup_id, bounce, rng);
+    let brdf_ctx = brdf_eval_context((*path).wo, (*path).normal, (*path).material, F_ab);
+    var di = sample_light_ris((*path).ray_origin, brdf_ctx, di_samples, workgroup_id, bounce, rng);
     let di_target_function = luminance(di.brdf_radiance);
     if di_target_function <= 0.0 { return; }
 
@@ -283,80 +304,12 @@ fn generate_nee_candidate(
     }
 }
 
-struct DiSample {
-    unbiased_contribution_weight: f32,
-    light_sample: LightSample,
-    world_position: vec4<f32>,
-    wi: vec3<f32>,
-    brdf_radiance: vec3<f32>,
-    inverse_solid_angle_pdf: f32,
-    brdf_rays_can_hit: bool,
-}
-
-/// RIS over the directional and local light candidates, see `LightCandidateSplit`.
-fn sample_light_ris(ray_origin: vec3<f32>, normal: vec3<f32>, wo: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>, di_samples: u32, workgroup_id: vec2<u32>, bounce: u32, rng: ptr<function, u32>) -> DiSample {
-    let split = light_candidate_split(di_samples);
-    var workgroup_rng = (workgroup_id.x * 5782582u) + workgroup_id.y + bounce;
-    let light_tile_start = rand_range_u(128u, &workgroup_rng) * 1024u;
-
-    var ris: LightRisState;
-    ris.selected_light_sample = LightSample(NULL_LIGHT_ID, 0u);
-    for (var i = 0u; i < split.directional; i++) {
-        add_light_ris_candidate(&ris, generate_directional_light_candidate(split, rng), ray_origin, normal, wo, material, F_ab, rng);
-    }
-    for (var i = 0u; i < split.local; i++) {
-        add_light_ris_candidate(&ris, generate_local_light_candidate(split, light_tile_start, rng), ray_origin, normal, wo, material, F_ab, rng);
-    }
-
-    var unbiased_contribution_weight = 0.0;
-    if ris.selected_target_function > 0.0 {
-        unbiased_contribution_weight = ris.weight_sum / ris.selected_target_function;
-        ris.selected_light_sample = candidate_light_sample(ris.selected_light_sample, ris.selected_light_tile_slot);
-    }
-
-    return DiSample(unbiased_contribution_weight, ris.selected_light_sample, ris.selected_world_position, ris.selected_wi, ris.selected_brdf_radiance, ris.selected_inverse_solid_angle_pdf, ris.selected_brdf_rays_can_hit);
-}
-
-struct LightRisState {
-    weight_sum: f32,
-    selected_target_function: f32,
-    selected_light_sample: LightSample,
-    selected_light_tile_slot: u32,
-    selected_world_position: vec4<f32>,
-    selected_wi: vec3<f32>,
-    selected_brdf_radiance: vec3<f32>,
-    selected_inverse_solid_angle_pdf: f32,
-    selected_brdf_rays_can_hit: bool,
-}
-
-fn add_light_ris_candidate(ris: ptr<function, LightRisState>, candidate: LightCandidate, ray_origin: vec3<f32>, normal: vec3<f32>, wo: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>, rng: ptr<function, u32>) {
-    let resolved_light_sample = candidate.resolved_light_sample;
-    let light_contribution = calculate_resolved_light_contribution(resolved_light_sample, ray_origin, normal);
-    let brdf_current = evaluate_brdf(wo, light_contribution.wi, normal, material, F_ab);
-    let brdf_radiance = brdf_current * light_contribution.radiance;
-
-    let target_function = luminance(brdf_radiance);
-    let resampling_weight = target_function * light_contribution.inverse_pdf;
-
-    (*ris).weight_sum += resampling_weight;
-
-    if rand_f(rng) * (*ris).weight_sum < resampling_weight {
-        (*ris).selected_target_function = target_function;
-        (*ris).selected_light_sample = candidate.light_sample;
-        (*ris).selected_light_tile_slot = candidate.light_tile_slot;
-        (*ris).selected_world_position = resolved_light_sample.world_position;
-        (*ris).selected_wi = light_contribution.wi;
-        (*ris).selected_inverse_solid_angle_pdf = light_contribution.inverse_solid_angle_pdf;
-        (*ris).selected_brdf_rays_can_hit = light_contribution.brdf_rays_can_hit;
-        (*ris).selected_brdf_radiance = brdf_radiance;
-    }
-}
-
 fn generate_emissive_candidate(
     path: ptr<function, PathState>,
     ray_hit: ResolvedRayHitFull,
     wi: vec3<f32>,
     p_brdf: f32,
+    p_nee: f32,
     ray_t: f32,
     di_samples: u32,
     bounce: u32,
@@ -365,7 +318,6 @@ fn generate_emissive_candidate(
     let NdotV_hit = max(dot(ray_hit.world_normal, -wi), 0.0001);
     let area_pdf = emissive_light_area_pdf(ray_hit, local_light_count());
     let p_light = area_to_solid_angle_pdf(area_pdf, ray_t, NdotV_hit);
-    let p_nee = nee_probability((*path).material);
     let emissive_mis_weight = power_heuristic(p_brdf, p_light * p_nee * f32(di_samples));
 
     @if(RESTIR) {
