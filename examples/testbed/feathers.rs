@@ -74,7 +74,10 @@ fn main() {
         OnExit(Scene::ColorSwatchGrids),
         color_swatch_grids::teardown,
     )
-    .add_systems(Update, color_swatch_grids::fill)
+    .add_systems(
+        Update,
+        color_swatch_grids::fill.run_if(in_state(Scene::ColorSwatchGrids)),
+    )
     .add_systems(
         OnEnter(Scene::ColorSliders),
         (color_sliders::setup, color_sliders::scene.spawn()),
@@ -102,7 +105,11 @@ fn main() {
         OnExit(Scene::ColorInputPopupRgb),
         color_input_popup::teardown,
     )
-    .add_systems(Update, color_input_popup::open)
+    .add_systems(
+        Update,
+        color_input_popup::open
+            .run_if(in_state(Scene::ColorInputPopup).or_else(in_state(Scene::ColorInputPopupRgb))),
+    )
     // Picking updates `Hovered` in `PickingSystems::Hover`, and feathers restyles widgets in
     // `PickingSystems::Last`, so overriding it in between makes the override visible.
     .add_systems(PreUpdate, force_hovered.in_set(PickingSystems::PostHover))
