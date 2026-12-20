@@ -4252,3 +4252,267 @@ fn flattened_node_should_move_when_sibling_is_resized() {
 
     assert!(x1 != x2);
 }
+
+#[test]
+fn grid_lanes_column_packing() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let item0 = world
+        .spawn(Node {
+            height: px(100.),
+            ..default()
+        })
+        .id();
+    let item1 = world
+        .spawn(Node {
+            height: px(40.),
+            ..default()
+        })
+        .id();
+    let item2 = world
+        .spawn(Node {
+            height: px(50.),
+            ..default()
+        })
+        .id();
+
+    let container = world
+        .spawn(Node {
+            display: Display::GridLanes,
+            grid_template_columns: RepeatedGridTrack::px(2, 100.),
+            fit_tolerance: FitTolerance::ZERO,
+            ..default()
+        })
+        .add_children(&[item0, item1, item2])
+        .id();
+
+    app.update();
+
+    let layout_of = |e| {
+        let layout = app
+            .world()
+            .get::<ComputedLayout>(e)
+            .unwrap()
+            .get_layout(true)
+            .unwrap()
+            .0;
+        (
+            layout.location.x,
+            layout.location.y,
+            layout.size.width,
+            layout.size.height,
+        )
+    };
+
+    assert_eq!(layout_of(container), (0., 0., 200., 100.));
+    assert_eq!(layout_of(item0), (0., 0., 100., 100.));
+    assert_eq!(layout_of(item1), (100., 0., 100., 40.));
+    // item2 packs into the shorter second column below item1
+    assert_eq!(layout_of(item2), (100., 40., 100., 50.));
+}
+
+#[test]
+fn grid_lanes_row_packing_and_direction() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let item0 = world
+        .spawn(Node {
+            width: px(100.),
+            ..default()
+        })
+        .id();
+    let item1 = world
+        .spawn(Node {
+            width: px(40.),
+            ..default()
+        })
+        .id();
+    let item2 = world
+        .spawn(Node {
+            width: px(50.),
+            ..default()
+        })
+        .id();
+
+    // GridLanesDirection::Normal selects row tracks when only grid_template_rows is specified
+    let container = world
+        .spawn(Node {
+            display: Display::GridLanes,
+            grid_template_rows: RepeatedGridTrack::px(2, 100.),
+            fit_tolerance: FitTolerance::ZERO,
+            ..default()
+        })
+        .add_children(&[item0, item1, item2])
+        .id();
+
+    app.update();
+
+    let pos = |app: &App, e| {
+        let layout = app
+            .world()
+            .get::<ComputedLayout>(e)
+            .unwrap()
+            .get_layout(true)
+            .unwrap()
+            .0;
+        (layout.location.x, layout.location.y)
+    };
+
+    assert_eq!(pos(&app, item0), (0., 0.));
+    assert_eq!(pos(&app, item1), (0., 100.));
+    // item2 packs into the shorter second row after item1
+    assert_eq!(pos(&app, item2), (40., 100.));
+
+    // With both templates set, Normal prefers columns; Row explicitly forces row tracks
+    {
+        let mut container_node = app.world_mut().get_mut::<Node>(container).unwrap();
+        container_node.grid_template_columns = RepeatedGridTrack::px(2, 100.);
+        container_node.grid_lanes_direction = GridLanesDirection::Row;
+    }
+    app.update();
+
+    assert_eq!(pos(&app, item0), (0., 0.));
+    assert_eq!(pos(&app, item1), (0., 100.));
+    assert_eq!(pos(&app, item2), (40., 100.));
+
+    // Switching to Column places items into the two column tracks instead
+    app.world_mut()
+        .get_mut::<Node>(container)
+        .unwrap()
+        .grid_lanes_direction = GridLanesDirection::Column;
+    app.update();
+
+    assert_eq!(pos(&app, item0), (0., 0.));
+    assert_eq!(pos(&app, item1), (100., 0.));
+}
+
+#[test]
+fn grid_lanes_fit_tolerance_tie_breaking() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let item0 = world
+        .spawn(Node {
+            height: px(55.),
+            ..default()
+        })
+        .id();
+    let item1 = world
+        .spawn(Node {
+            height: px(50.),
+            ..default()
+        })
+        .id();
+    let item2 = world
+        .spawn(Node {
+            height: px(30.),
+            ..default()
+        })
+        .id();
+
+    let container = world
+        .spawn(Node {
+            display: Display::GridLanes,
+            grid_template_columns: RepeatedGridTrack::px(2, 100.),
+            fit_tolerance: FitTolerance::ZERO,
+            ..default()
+        })
+        .add_children(&[item0, item1, item2])
+        .id();
+
+    app.update();
+
+    let pos_item2 = |app: &App| {
+        let layout = app
+            .world()
+            .get::<ComputedLayout>(item2)
+            .unwrap()
+            .get_layout(true)
+            .unwrap()
+            .0;
+        (layout.location.x, layout.location.y)
+    };
+
+    // With ZERO tolerance, column 1 (50px) is strictly shorter than column 0 (55px)
+    assert_eq!(pos_item2(&app), (100., 50.));
+
+    // With 10px tolerance, column 0 (55px) is within 10px of shortest (50px), so cursor picks column 0
+    app.world_mut()
+        .get_mut::<Node>(container)
+        .unwrap()
+        .fit_tolerance = FitTolerance::Val(px(10.));
+    app.update();
+    assert_eq!(pos_item2(&app), (0., 55.));
+
+    // With FitTolerance::Normal (1em = DEFAULT_REM_SIZE_PX > 5px), column 0 is also within tolerance
+    app.world_mut()
+        .get_mut::<Node>(container)
+        .unwrap()
+        .fit_tolerance = FitTolerance::Normal;
+    app.update();
+    assert_eq!(pos_item2(&app), (0., 55.));
+
+    // With FitTolerance::Infinite, items are always placed strictly in cursor order even for large height differences
+    app.world_mut().get_mut::<Node>(item0).unwrap().height = px(200.);
+    app.world_mut()
+        .get_mut::<Node>(container)
+        .unwrap()
+        .fit_tolerance = FitTolerance::Infinite;
+    app.update();
+    assert_eq!(pos_item2(&app), (0., 200.));
+}
+
+#[test]
+fn grid_lanes_spanning_and_gaps() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let item0 = world
+        .spawn(Node {
+            height: px(60.),
+            ..default()
+        })
+        .id();
+    let item1 = world
+        .spawn(Node {
+            height: px(40.),
+            ..default()
+        })
+        .id();
+    let spanning = world
+        .spawn(Node {
+            height: px(30.),
+            grid_column: GridPlacement::span(2),
+            ..default()
+        })
+        .id();
+
+    world
+        .spawn(Node {
+            display: Display::GridLanes,
+            grid_template_columns: RepeatedGridTrack::px(2, 100.),
+            column_gap: px(10.),
+            row_gap: px(10.),
+            fit_tolerance: FitTolerance::ZERO,
+            ..default()
+        })
+        .add_children(&[item0, item1, spanning]);
+
+    app.update();
+
+    let layout = app
+        .world()
+        .get::<ComputedLayout>(spanning)
+        .unwrap()
+        .get_layout(true)
+        .unwrap()
+        .0;
+    assert_eq!(layout.location.x, 0.);
+    // Spanning item must clear the taller column (60px) plus the 10px row gap
+    assert_eq!(layout.location.y, 70.);
+    // Spans both 100px columns plus the 10px column gap
+    assert_eq!(layout.size.width, 210.);
+    assert_eq!(layout.size.height, 30.);
+}
