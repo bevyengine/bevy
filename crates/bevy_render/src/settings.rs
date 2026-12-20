@@ -123,6 +123,13 @@ impl Default for WgpuSettings {
             limits
         };
 
+        // `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` is native only
+        let features = if cfg!(all(feature = "webgpu", target_family = "wasm")) {
+            WgpuFeatures::empty()
+        } else {
+            WgpuFeatures::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+        };
+
         let dx12_shader_compiler =
             Dx12Compiler::from_env().unwrap_or(if cfg!(feature = "statically-linked-dxc") {
                 Dx12Compiler::StaticDxc
@@ -169,7 +176,7 @@ impl Default for WgpuSettings {
             backends,
             power_preference,
             priority,
-            features: wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES,
+            features,
             disabled_features: None,
             limits,
             constrained_limits: None,
