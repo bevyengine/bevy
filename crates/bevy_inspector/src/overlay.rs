@@ -883,6 +883,7 @@ mod tests {
             InspectorPlugin,
         ));
         app.init_resource::<ButtonInput<KeyCode>>();
+        app.init_resource::<Time<Real>>();
         app.insert_resource(InspectorOverlayKey(KeyCode::F12));
         app.add_systems(
             Update,

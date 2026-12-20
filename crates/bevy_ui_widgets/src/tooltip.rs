@@ -820,6 +820,7 @@ mod tests {
             .init_resource::<InputFocusVisible>()
             .init_resource::<PointerMap>()
             .init_resource::<Log>()
+            .init_resource::<Time<Real>>()
             .add_message::<PointerInput>()
             .add_message::<PointerHits>()
             .add_message::<KeyboardInput>()
