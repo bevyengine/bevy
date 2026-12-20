@@ -1057,7 +1057,7 @@ pub fn pointer_events(
         pointer_id,
         location,
         action,
-        timestamp,
+        timestamp: _
     } in input_events.read().cloned()
     {
         let pointer = Pointer::new(pointer_id, location.clone());

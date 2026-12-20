@@ -394,8 +394,6 @@ impl Plugin for ColumnSplitPlugin {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use bevy_app::PreUpdate;
     use bevy_camera::NormalizedRenderTarget;
