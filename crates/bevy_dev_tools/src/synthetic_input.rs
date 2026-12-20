@@ -487,6 +487,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<InputQueue>();
         world.init_resource::<Messages<WindowEvent>>();
+        world.init_resource::<Time<Real>>();
         world.insert_resource(FrameCount(10));
         let window = world.spawn((Window::default(), PrimaryWindow)).id();
         (world, window)
