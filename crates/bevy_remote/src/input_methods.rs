@@ -271,8 +271,8 @@ mod tests {
     use super::*;
     use async_channel::Receiver;
     use bevy_diagnostic::FrameCount;
+    use bevy_time::{Real, Time};
     use bevy_ui::{ComputedUiTargetCamera, UiGlobalTransform};
-    use bevy_time::{Time, Real};
     use bevy_window::{PrimaryWindow, Window};
     use serde_json::json;
 
