@@ -12,7 +12,7 @@ import package::realtime::world_cache_query::{get_cell_size, query_world_cache, 
 import package::scene::ray_cone::{RayCone, ray_cone_apply_curvature, ray_cone_apply_roughness, ray_cone_from_camera, ray_cone_propagate};
 
 @if(DLSS_RR_GUIDE_BUFFERS)
-import package::realtime::resolve_dlss_rr_textures::{has_delta_specular_lobe, is_delta_mirror, psr_bounce_reflectance, psr_chain_mirror, psr_environment_miss, psr_init, replace_primary_surface};
+import package::realtime::resolve_dlss_rr_textures::{has_delta_specular_lobe, is_delta_mirror, psr_bounce_reflectance, psr_chain_mirror, psr_chain_throughput, psr_record_environment_miss, psr_init, psr_record_hit};
 
 enable wgpu_ray_query;
 
@@ -110,30 +110,36 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
 
         // Sample lights via NEE
         let di_samples = select(constants.secondary_local_light_samples, constants.primary_local_light_samples, bounce == 0u);
-        generate_nee_candidate(&path, F_ab, di_samples, workgroup_id, bounce, rng);
+        let nee = shade_nee(&path, F_ab, di_samples, workgroup_id, bounce, rng);
 
         // Sample the BRDF and trace the next ray
         let next_bounce = evaluate_and_sample_brdf(path.wo, path.normal, path.material, F_ab, rng);
-        if next_bounce.pdf == 0.0 { break; }
+        let path_continues = next_bounce.pdf != 0.0;
         let ray_cone = ray_cone_apply_roughness(path.ray_cone, path.material.roughness, next_bounce.diffuse_selected, bounce == 0u);
 
         // Do everything that needs the current path vertex before tracing, so it doesn't have to be
         // kept in registers during traversal
         let p_nee = nee_probability(path.material);
         @if(DLSS_RR_GUIDE_BUFFERS)
-        if !psr.finished && !next_bounce.diffuse_selected {
-            psr.throughput *= psr_bounce_reflectance(path.wo, next_bounce.wi, path.normal, path.material, F_ab, isinf(next_bounce.pdf));
+        if path_continues && !psr.finished && !next_bounce.diffuse_selected && psr.chained {
+            psr_chain_throughput(pixel_id, psr_bounce_reflectance(path.wo, next_bounce.wi, path.normal, path.material, F_ab, isinf(next_bounce.pdf)));
         }
         // Without ReSTIR, the throughput can be applied before tracing
         @if(!RESTIR)
         path.throughput_past_first_hit *= next_bounce.throughput;
+
+        // Everything at this vertex is shaded, so the material, normal and wo are dead before any ray query
+        if any(nee.contribution > vec3(0.0)) {
+            path.radiance += nee.contribution * trace_visibility(path.ray_origin, nee.light_point, RAY_FLAG_NONE);
+        }
+        if !path_continues { break; }
 
         let ray = trace_ray(path.ray_origin, next_bounce.wi, RAY_T_MIN, RAY_T_MAX, RAY_FLAG_NONE);
 
         if ray.kind == RAY_QUERY_INTERSECTION_NONE {
             @if(DLSS_RR_GUIDE_BUFFERS)
             if !psr.finished && !next_bounce.diffuse_selected {
-                psr_environment_miss(pixel_id, normalize(view.world_position - reload_x1(pixel_id).world_position));
+                psr_record_environment_miss(pixel_id);
             }
 
             let environment_map_light_radiance = sample_environment_map_light(next_bounce.wi);
@@ -160,13 +166,10 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
 
                 if primary_surface_has_delta_specular && is_delta_mirror(ray_hit.material) {
                     // Still in the mirror chain, fold this mirror's reflection into the chain.
-                    psr = psr_chain_mirror(psr, ray_hit.world_normal);
+                    psr = psr_chain_mirror(pixel_id, psr, ray_hit.world_normal);
                 } else {
                     psr.finished = true;
-                    let x1 = reload_x1(pixel_id);
-                    let x1_wo = normalize(view.world_position - x1.world_position);
-                    let x1_F_ab = F_AB(x1.material.perceptual_roughness, max(dot(x1.world_normal, x1_wo), 0.0001));
-                    replace_primary_surface(pixel_id, psr, ray_hit, x1.material, x1.world_position, x1.world_normal, x1_wo, x1_F_ab);
+                    psr_record_hit(pixel_id, psr, ray.instance_custom_data, ray.primitive_index, ray.barycentrics, ray_hit.world_normal, ray_hit.material);
                 }
             }
         }
@@ -240,6 +243,51 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
 fn nee_probability(material: ResolvedMaterial) -> f32 {
     if material.roughness <= MIRROR_ROUGHNESS_THRESHOLD && material.metallic > 0.9999 { return 0.0; }
     return mix(1.0, material.perceptual_roughness, material.metallic);
+}
+
+/// NEE at the current vertex with everything but visibility applied. Without ReSTIR the caller traces
+/// visibility after the vertex is fully shaded. With ReSTIR the candidate is resampled here as before.
+struct NeeShade {
+    contribution: vec3<f32>,
+    light_point: vec4<f32>,
+}
+
+fn shade_nee(
+    path: ptr<function, PathState>,
+    F_ab: vec2<f32>,
+    di_samples: u32,
+    workgroup_id: vec2<u32>,
+    bounce: u32,
+    rng: ptr<function, u32>,
+) -> NeeShade {
+    var out: NeeShade;
+    out.contribution = vec3(0.0);
+    out.light_point = vec4(0.0);
+    @if(RESTIR) {
+        generate_nee_candidate(path, F_ab, di_samples, workgroup_id, bounce, rng);
+    } @else {
+        let p_nee = nee_probability((*path).material);
+        if p_nee == 0.0 { return out; }
+
+        let brdf_ctx = brdf_eval_context((*path).wo, (*path).normal, (*path).material, F_ab);
+        let di = sample_light_ris((*path).ray_origin, brdf_ctx, di_samples, workgroup_id, bounce, rng);
+        if luminance(di.brdf_radiance) <= 0.0 { return out; }
+
+        let p_keep = select(1.0, p_nee, di.brdf_rays_can_hit);
+        if rand_f(rng) >= p_keep { return out; }
+        if di.unbiased_contribution_weight <= 0.0 { return out; }
+
+        var nee_mis_weight = 1.0;
+        if di.brdf_rays_can_hit && di.inverse_solid_angle_pdf > 0.0 {
+            let p_nee_strategy = (1.0 / di.inverse_solid_angle_pdf) * p_nee;
+            let p_brdf_at_nee = brdf_pdf((*path).wo, di.wi, (*path).normal, (*path).material, F_ab);
+            nee_mis_weight = power_heuristic(p_nee_strategy, p_brdf_at_nee);
+        }
+
+        out.contribution = (*path).throughput_past_first_hit * di.brdf_radiance * di.unbiased_contribution_weight * nee_mis_weight / p_keep;
+        out.light_point = di.world_position;
+    }
+    return out;
 }
 
 fn generate_nee_candidate(

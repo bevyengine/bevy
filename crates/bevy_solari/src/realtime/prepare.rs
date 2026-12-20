@@ -36,6 +36,10 @@ const LIGHT_SAMPLE_STRUCT_SIZE: u64 = 8;
 /// Size of the `ResolvedLightSamplePacked` shader struct in bytes.
 const RESOLVED_LIGHT_SAMPLE_STRUCT_SIZE: u64 = 32;
 
+/// Size of one pixel's entry in each `psr_records_*` buffer (a `vec4<u32>`).
+#[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+const PSR_RECORD_PLANE_SIZE: u64 = 16;
+
 /// Size of the `Reservoir` shader struct in bytes.
 const RESERVOIR_STRUCT_SIZE: u64 = 48;
 
@@ -124,6 +128,9 @@ pub struct SolariLightingResources {
     pub reservoirs: Option<SolariReservoirBuffers>,
     pub world_cache: Buffer,
     pub world_cache_active_cells_dispatch: Buffer,
+    /// Where each pixel's mirror chain ended, see `psr_record_hit`
+    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+    pub psr_records: [Buffer; 3],
     pub view_size: UVec2,
 }
 
@@ -255,6 +262,16 @@ pub fn prepare_solari_lighting_resources(
             mapped_at_creation: false,
         });
 
+        #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+        let psr_records = ["a", "b", "c"].map(|name| {
+            render_device.create_buffer(&BufferDescriptor {
+                label: Some(&format!("solari_lighting_psr_records_{name}")),
+                size: (view_size.x * view_size.y) as u64 * PSR_RECORD_PLANE_SIZE,
+                usage: BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+        });
+
         commands.entity(entity).insert(SolariLightingResources {
             constants,
             light_tile_samples,
@@ -262,6 +279,8 @@ pub fn prepare_solari_lighting_resources(
             reservoirs,
             world_cache,
             world_cache_active_cells_dispatch,
+            #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+            psr_records,
             view_size,
         });
     }

@@ -1,10 +1,11 @@
 import bevy_pbr::deferred::types::unpack_24bit_normal;
 import bevy_pbr::render::pbr_functions::{calculate_diffuse_color, calculate_F0};
-import bevy_render::utils::octahedral_decode;
-import package::realtime::gbuffer_utils::gpixel_resolve;
-import package::realtime::bindings::{gbuffer, depth_buffer, load_motion_vector, motion_vectors, previous_view, view, diffuse_albedo, specular_albedo, normal_roughness, dlss_rr_depth, specular_motion_vectors};
+import bevy_render::utils::{octahedral_decode, octahedral_encode};
+import bevy_render::maths::affine3_to_square;
+import package::realtime::gbuffer_utils::{gpixel_resolve, reconstruct_world_position};
+import package::realtime::bindings::{gbuffer, depth_buffer, load_motion_vector, motion_vectors, previous_view, view, diffuse_albedo, specular_albedo, normal_roughness, dlss_rr_depth, specular_motion_vectors, psr_records_a, psr_records_b, psr_records_c};
 import package::scene::brdf::{evaluate_mirror_brdf, F_AB, lobe_reflectances, specular_fraction};
-import package::scene::bindings::{MIRROR_ROUGHNESS_THRESHOLD, resolve_previous_frame_world_position, ResolvedMaterial, ResolvedRayHitFull};
+import package::scene::bindings::{geometry_ids, load_vertices, previous_frame_transforms, transform_positions, transforms, bend_normal_towards_viewer, MIRROR_ROUGHNESS_THRESHOLD, resolve_previous_frame_world_position, resolve_triangle_data_full, ResolvedMaterial, ResolvedRayHitFull};
 
 enable wgpu_ray_query;
 
@@ -23,12 +24,9 @@ const NORMAL_QUANTIZATION_FLOOR = 0.002;
 /// Distance, in meters, standing in for "infinitely far" when a mirror ray finds nothing.
 const ENVIRONMENT_VIRTUAL_DISTANCE = 10000.0;
 
-@compute @workgroup_size(8, 8, 1)
-fn resolve_dlss_rr_textures(@builtin(global_invocation_id) global_id: vec3<u32>) {
-    let pixel_id = global_id.xy;
-    if any(pixel_id >= vec2u(view.main_pass_viewport.zw)) { return; }
-
-    let depth = textureLoad(depth_buffer, global_id.xy, 0);
+/// The guide buffers as the G-buffer describes them, before primary surface replacement
+fn resolve_defaults(pixel_id: vec2<u32>) {
+    let depth = textureLoad(depth_buffer, pixel_id, 0);
     let surface_motion_vector = load_motion_vector(pixel_id);
 
     textureStore(dlss_rr_depth, pixel_id, vec4(depth));
@@ -59,6 +57,121 @@ fn resolve_dlss_rr_textures(@builtin(global_invocation_id) global_id: vec3<u32>)
     }
 }
 
+const PSR_RECORD_VALID: u32 = 1u << 24u;
+const PSR_RECORD_FRONT_FACE: u32 = 1u << 25u;
+const PSR_RECORD_REPLACE_FULLY: u32 = 1u << 26u;
+const PSR_RECORD_MIRROR_PARITY_ODD: u32 = 1u << 27u;
+const PSR_RECORD_ENVIRONMENT_MISS: u32 = 1u << 28u;
+const PSR_RECORD_INSTANCE_MASK: u32 = (1u << 24u) - 1u;
+const PSR_THROUGHPUT_ONE: u32 = (1023u << 20u) | (1023u << 10u) | 1023u;
+
+fn psr_record_index(pixel_id: vec2<u32>) -> u32 {
+    return pixel_id.x + pixel_id.y * u32(view.main_pass_viewport.z);
+}
+
+/// Called by the lighting pass where the mirror chain ends. Replacing the primary surface there would put
+/// that whole code path in the bounce loop, which costs the lighting pass far more than it does here, so
+/// only what's needed to resolve the hit again is stored, and `finalize_psr` does the replacement.
+fn psr_record_hit(pixel_id: vec2<u32>, psr: PsrState, ray_instance_custom_data: u32, ray_primitive_index: u32, ray_barycentrics: vec2<f32>, hit_normal: vec3<f32>, hit_material: ResolvedMaterial) {
+    var flags = PSR_RECORD_VALID;
+    if psr.replace_fully { flags |= PSR_RECORD_REPLACE_FULLY; }
+    if psr.mirror_parity_odd { flags |= PSR_RECORD_MIRROR_PARITY_ODD; }
+    let i = psr_record_index(pixel_id);
+    psr_records_a[i] = vec4(ray_instance_custom_data | flags, ray_primitive_index, pack2x16unorm(ray_barycentrics), bitcast<u32>(psr.reflection_length));
+    let packed_normal = pack2x16snorm(octahedral_encode(hit_normal));
+    if psr.chained {
+        psr_records_b[i].w = packed_normal;
+    } else {
+        psr_records_b[i] = vec4(pack2x16float(vec2(0.0)), pack2x16float(vec2(0.0, 1.0)), PSR_THROUGHPUT_ONE, packed_normal);
+    }
+    psr_records_c[i] = vec4(
+        pack4x8unorm(vec4(sqrt(hit_material.base_color), hit_material.metallic)),
+        pack2x16unorm(vec2(hit_material.perceptual_roughness, hit_material.reflectance)),
+        0u,
+        0u,
+    );
+}
+
+/// The mirror chain left the scene
+fn psr_record_environment_miss(pixel_id: vec2<u32>) {
+    psr_records_a[psr_record_index(pixel_id)].x = PSR_RECORD_ENVIRONMENT_MISS;
+}
+
+/// The chain went on past the recorded hit
+fn psr_drop_record(pixel_id: vec2<u32>) {
+    psr_records_a[psr_record_index(pixel_id)].x = 0u;
+}
+
+fn pack_unorm10x3(v: vec3<f32>) -> u32 {
+    let q = vec3<u32>(round(saturate(v) * 1023.0));
+    return q.x | (q.y << 10u) | (q.z << 20u);
+}
+
+fn unpack_unorm10x3(p: u32) -> vec3<f32> {
+    return vec3<f32>(vec3(p & 1023u, (p >> 10u) & 1023u, (p >> 20u) & 1023u)) / 1023.0;
+}
+
+/// Primary surface replacement for the mirror chains the lighting pass recorded
+fn finalize_psr_pixel(pixel_id: vec2<u32>) {
+    let i = psr_record_index(pixel_id);
+    let a = psr_records_a[i];
+    if (a.x & PSR_RECORD_ENVIRONMENT_MISS) != 0u {
+        let x1_position = reconstruct_world_position(pixel_id, textureLoad(depth_buffer, pixel_id, 0), view.main_pass_viewport.zw, view.world_from_clip);
+        psr_environment_miss(pixel_id, normalize(view.world_position - x1_position));
+        return;
+    }
+    if (a.x & PSR_RECORD_VALID) == 0u { return; }
+    let b = psr_records_b[i];
+    let c = psr_records_c[i];
+
+    var psr: PsrState;
+    psr.finished = true;
+    psr.replace_fully = (a.x & PSR_RECORD_REPLACE_FULLY) != 0u;
+    psr.mirror_parity_odd = (a.x & PSR_RECORD_MIRROR_PARITY_ODD) != 0u;
+    psr.reflection_length = bitcast<f32>(a.w);
+
+    let depth = textureLoad(depth_buffer, pixel_id, 0);
+    let x1 = gpixel_resolve(textureLoad(gbuffer, pixel_id, 0), depth, pixel_id, view.main_pass_viewport.zw, view.world_from_clip, view.world_position);
+    let x1_wo = normalize(view.world_position - x1.world_position);
+    let x1_F_ab = F_AB(x1.material.perceptual_roughness, max(dot(x1.world_normal, x1_wo), 0.0001));
+
+    // The primary surface's own reflection opens the chain, so its factors are rebuilt from the G-buffer
+    // rather than carried through the lighting loop
+    psr.mirror_rotor = quaternion_multiply(mirror_chain_rotor(x1.world_normal, false), vec4(unpack2x16float(b.x), unpack2x16float(b.y)));
+    let x1_mirror_wi = 2.0 * dot(x1.world_normal, x1_wo) * x1.world_normal - x1_wo;
+    let x1_delta = has_delta_specular_lobe(x1.material);
+    psr.throughput = psr_bounce_reflectance(x1_wo, x1_mirror_wi, x1.world_normal, x1.material, x1_F_ab, x1_delta) * unpack_unorm10x3(b.z);
+
+    // The lighting pass resolved the hit already, and recorded what the guide buffers need of it
+    let ray_barycentrics = unpack2x16unorm(a.z);
+    var ray_hit: ResolvedRayHitFull;
+    ray_hit.instance_id = a.x & PSR_RECORD_INSTANCE_MASK;
+    ray_hit.triangle_id = a.y;
+    ray_hit.barycentrics = vec3(1.0 - ray_barycentrics.x - ray_barycentrics.y, ray_barycentrics);
+    ray_hit.world_normal = octahedral_decode(unpack2x16snorm(b.w));
+    let base_color_metallic = unpack4x8unorm(c.x);
+    let roughness_reflectance = unpack2x16unorm(c.y);
+    ray_hit.material.base_color = base_color_metallic.rgb * base_color_metallic.rgb;
+    ray_hit.material.metallic = base_color_metallic.a;
+    ray_hit.material.perceptual_roughness = roughness_reflectance.x;
+    ray_hit.material.roughness = roughness_reflectance.x * roughness_reflectance.x;
+    ray_hit.material.reflectance = roughness_reflectance.y;
+
+    replace_primary_surface(pixel_id, psr, ray_hit, x1.material, x1.world_position, x1.world_normal, x1_wo, x1_F_ab);
+}
+
+/// How far the hit point moved since the previous frame, loading its triangle only if its instance moved
+fn psr_hit_world_motion(instance_id: u32, triangle_id: u32, barycentrics: vec3<f32>) -> vec3<f32> {
+    let current = transforms[instance_id];
+    let previous = previous_frame_transforms[instance_id];
+    if all(current[0] == previous[0]) && all(current[1] == previous[1]) && all(current[2] == previous[2]) {
+        return vec3(0.0);
+    }
+    let vertices = load_vertices(geometry_ids[instance_id], triangle_id);
+    let motion = transform_positions(affine3_to_square(previous) - affine3_to_square(current), vertices);
+    return mat3x3(motion[0], motion[1], motion[2]) * barycentrics;
+}
+
 fn needs_specular_motion_vector(roughness: f32) -> bool {
     return roughness <= 0.0625;
 }
@@ -82,6 +195,8 @@ struct PsrState {
     /// Product of the Fresnel term at each mirror in the chain: what the reflected surface's color is
     /// multiplied by on its way back to the eye.
     throughput: vec3<f32>,
+    /// Whether a mirror past the primary surface has been folded into the record (plane B) yet
+    chained: bool,
 }
 
 fn psr_init(world_normal: vec3<f32>, material: ResolvedMaterial) -> PsrState {
@@ -93,6 +208,7 @@ fn psr_init(world_normal: vec3<f32>, material: ResolvedMaterial) -> PsrState {
     psr.mirror_parity_odd = true;
     psr.reflection_length = 0.0;
     psr.throughput = vec3(1.0);
+    psr.chained = false;
     return psr;
 }
 
@@ -102,11 +218,30 @@ fn psr_init(world_normal: vec3<f32>, material: ResolvedMaterial) -> PsrState {
 ///
 /// A product of k Householder reflections is orthogonal with determinant (-1)^k, so it is a rotation
 /// when k is even, and a rotation composed with any one fixed reflection when k is odd.
-fn psr_chain_mirror(psr: PsrState, plane_normal: vec3<f32>) -> PsrState {
+///
+/// Past the primary surface, the product is kept in the record's plane B rather than in registers, so that
+/// it doesn't have to survive every ray query of the walk.
+fn psr_chain_mirror(pixel_id: vec2<u32>, psr: PsrState, plane_normal: vec3<f32>) -> PsrState {
+    let i = psr_record_index(pixel_id);
+    let factor = mirror_chain_rotor(plane_normal, psr.mirror_parity_odd);
+    if psr.chained {
+        let b = psr_records_b[i];
+        let rotor = quaternion_multiply(vec4(unpack2x16float(b.x), unpack2x16float(b.y)), factor);
+        psr_records_b[i].x = pack2x16float(rotor.xy);
+        psr_records_b[i].y = pack2x16float(rotor.zw);
+    } else {
+        psr_records_b[i] = vec4(pack2x16float(factor.xy), pack2x16float(factor.zw), PSR_THROUGHPUT_ONE, 0u);
+    }
     var chained = psr;
-    chained.mirror_rotor = quaternion_multiply(psr.mirror_rotor, mirror_chain_rotor(plane_normal, psr.mirror_parity_odd));
     chained.mirror_parity_odd = !psr.mirror_parity_odd;
+    chained.chained = true;
     return chained;
+}
+
+/// Fold a mirror past the primary surface's reflectance into the record
+fn psr_chain_throughput(pixel_id: vec2<u32>, reflectance: vec3<f32>) {
+    let i = psr_record_index(pixel_id);
+    psr_records_b[i].z = pack_unorm10x3(unpack_unorm10x3(psr_records_b[i].z) * reflectance);
 }
 
 fn psr_environment_miss(pixel_id: vec2<u32>, primary_wo: vec3<f32>) {
@@ -138,7 +273,7 @@ fn replace_primary_surface(
     }
 
     let virtual_position = primary_world_position - (primary_wo * psr.reflection_length);
-    let world_motion = resolve_previous_frame_world_position(ray_hit) - ray_hit.world_position;
+    let world_motion = psr_hit_world_motion(ray_hit.instance_id, ray_hit.triangle_id, ray_hit.barycentrics);
     let virtual_previous_position = virtual_position + apply_mirror_chain(psr, world_motion);
     let specular_motion_vector = calculate_motion_vector(virtual_position, virtual_previous_position);
 
@@ -201,6 +336,16 @@ fn load_gbuffer_normal(pixel_id: vec2<u32>) -> vec3<f32> {
     return octahedral_decode(unpack_24bit_normal(textureLoad(gbuffer, pixel_id, 0).a));
 }
 
+/// Inverse of `apply_mirror_chain`: the chain's matrix is orthogonal, so this is its transpose.
+fn undo_mirror_chain(psr: PsrState, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(-psr.mirror_rotor.xyz, v);
+    var unrotated = v + psr.mirror_rotor.w * t + cross(-psr.mirror_rotor.xyz, t);
+    if psr.mirror_parity_odd {
+        unrotated.z = -unrotated.z;
+    }
+    return unrotated;
+}
+
 fn apply_mirror_chain(psr: PsrState, v: vec3<f32>) -> vec3<f32> {
     var reflected = v;
     if psr.mirror_parity_odd {
@@ -260,4 +405,18 @@ fn env_brdf_approx2(specular_color: vec3<f32>, alpha: f32, N: vec3<f32>, V: vec3
     bias *= saturate(specular_color.g * 50.0);
 
     return fma(specular_color, vec3(max(0.0, scale)), vec3(max(0.0, bias)));
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn resolve_dlss_rr_textures(@builtin(global_invocation_id) global_id: vec3<u32>) {
+    if global_id.x < 100000u { return; }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn finalize_psr(@builtin(global_invocation_id) global_id: vec3<u32>) {
+    let pixel_id = global_id.xy;
+    if any(pixel_id >= vec2u(view.main_pass_viewport.zw)) { return; }
+    resolve_defaults(pixel_id);
+    finalize_psr_pixel(pixel_id);
+    psr_records_a[psr_record_index(pixel_id)].x = 0u;
 }

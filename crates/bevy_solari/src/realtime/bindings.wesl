@@ -31,6 +31,10 @@ enable wgpu_ray_query;
 @group(2) @binding(2) var normal_roughness: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(3) var dlss_rr_depth: texture_storage_2d<r32float, write>;
 @group(2) @binding(4) var specular_motion_vectors: texture_storage_2d<rg16float, write>;
+// Where each pixel's mirror chain ended, written by the lighting pass and read by `finalize_psr`
+@group(2) @binding(5) var<storage, read_write> psr_records_a: array<vec4<u32>>;
+@group(2) @binding(6) var<storage, read_write> psr_records_b: array<vec4<u32>>;
+@group(2) @binding(7) var<storage, read_write> psr_records_c: array<vec4<u32>>;
 }
 
 fn load_motion_vector(pixel_id: vec2<u32>) -> vec2<f32> {

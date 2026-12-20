@@ -53,6 +53,8 @@ pub struct SolariLightingPipelines {
     no_restir: NoRestirPipelines,
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
     resolve_dlss_rr_textures_pipeline: CachedComputePipelineId,
+    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+    finalize_psr_pipeline: CachedComputePipelineId,
 }
 
 struct RestirPipelines {
@@ -233,6 +235,12 @@ pub fn solari_lighting(
     else {
         return;
     };
+    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+    let Some(finalize_psr_pipeline) =
+        pipeline_cache.get_compute_pipeline(pipelines.finalize_psr_pipeline)
+    else {
+        return;
+    };
 
     // Past every bail-out, so this view's reservoirs will be brought up to this frame's light ids
     if restir.is_some() {
@@ -308,6 +316,9 @@ pub fn solari_lighting(
                 &d.normal_roughness.default_view,
                 &d.depth.default_view,
                 &d.specular_motion_vectors.default_view,
+                s.psr_records[0].as_entire_binding(),
+                s.psr_records[1].as_entire_binding(),
+                s.psr_records[2].as_entire_binding(),
             )),
         )
     });
@@ -350,9 +361,11 @@ pub fn solari_lighting(
 
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
     if let Some(bind_group_resolve_dlss_rr_textures) = &bind_group_resolve_dlss_rr_textures {
+        let d = diagnostics.time_span(&mut pass, "solari_lighting/resolve_early");
         pass.set_bind_group(2, bind_group_resolve_dlss_rr_textures, &[]);
         pass.set_pipeline(resolve_dlss_rr_textures_pipeline);
         pass.dispatch_workgroups(dx, dy, 1);
+        d.end(&mut pass);
     }
 
     let d = diagnostics.time_span(&mut pass, "solari_lighting/presample_light_tiles");
@@ -415,7 +428,31 @@ pub fn solari_lighting(
         pass.dispatch_workgroups(dx, dy, 1);
     }
 
+    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+    if let Some(bind_group_resolve_dlss_rr_textures) = &bind_group_resolve_dlss_rr_textures {
+        if bind_group_restir.is_some() {
+            pass.set_bind_group(
+                1,
+                &bind_group,
+                &[
+                    view_uniform_offset.offset,
+                    previous_view_uniform_offset.offset,
+                    atmosphere.offset,
+                ],
+            );
+        }
+        pass.set_bind_group(2, bind_group_resolve_dlss_rr_textures, &[]);
+    }
+
     d.end(&mut pass);
+
+    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+    if bind_group_resolve_dlss_rr_textures.is_some() {
+        let d = diagnostics.time_span(&mut pass, "solari_lighting/resolve_late");
+        pass.set_pipeline(finalize_psr_pipeline);
+        pass.dispatch_workgroups(dx, dy, 1);
+        d.end(&mut pass);
+    }
 
     drop(pass);
 
@@ -512,6 +549,9 @@ pub fn init_solari_lighting_pipelines(
                 texture_storage_2d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
                 texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
                 texture_storage_2d(TextureFormat::Rg16Float, StorageTextureAccess::WriteOnly),
+                storage_buffer_sized(false, None),
+                storage_buffer_sized(false, None),
+                storage_buffer_sized(false, None),
             ),
         ),
     );
@@ -696,6 +736,15 @@ pub fn init_solari_lighting_pipelines(
         resolve_dlss_rr_textures_pipeline: create_pipeline(
             "solari_lighting_resolve_dlss_rr_textures_pipeline",
             "resolve_dlss_rr_textures",
+            load_embedded_asset!(asset_server.as_ref(), "resolve_dlss_rr_textures.wesl"),
+            false,
+            ExtraBindGroup::DlssRrGuideBuffers,
+            vec![],
+        ),
+        #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+        finalize_psr_pipeline: create_pipeline(
+            "solari_lighting_finalize_psr_pipeline",
+            "finalize_psr",
             load_embedded_asset!(asset_server.as_ref(), "resolve_dlss_rr_textures.wesl"),
             false,
             ExtraBindGroup::DlssRrGuideBuffers,
