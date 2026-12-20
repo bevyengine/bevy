@@ -41,7 +41,7 @@ pub struct SolariLightingPipelines {
     bind_group_layout_restir: BindGroupLayoutDescriptor,
     bind_group_layout_world_cache_active_cells_dispatch: BindGroupLayoutDescriptor,
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    bind_group_layout_resolve_dlss_rr_textures: BindGroupLayoutDescriptor,
+    bind_group_layout_resolve_denoiser_guides: BindGroupLayoutDescriptor,
     decay_world_cache_pipeline: CachedComputePipelineId,
     compact_world_cache_single_block_pipeline: CachedComputePipelineId,
     compact_world_cache_blocks_pipeline: CachedComputePipelineId,
@@ -52,9 +52,7 @@ pub struct SolariLightingPipelines {
     restir: RestirPipelines,
     no_restir: NoRestirPipelines,
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    resolve_dlss_rr_textures_pipeline: CachedComputePipelineId,
-    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    finalize_psr_pipeline: CachedComputePipelineId,
+    resolve_denoiser_guides_pipeline: CachedComputePipelineId,
 }
 
 struct RestirPipelines {
@@ -230,14 +228,8 @@ pub fn solari_lighting(
     };
 
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    let Some(resolve_dlss_rr_textures_pipeline) =
-        pipeline_cache.get_compute_pipeline(pipelines.resolve_dlss_rr_textures_pipeline)
-    else {
-        return;
-    };
-    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    let Some(finalize_psr_pipeline) =
-        pipeline_cache.get_compute_pipeline(pipelines.finalize_psr_pipeline)
+    let Some(resolve_denoiser_guides_pipeline) =
+        pipeline_cache.get_compute_pipeline(pipelines.resolve_denoiser_guides_pipeline)
     else {
         return;
     };
@@ -305,11 +297,11 @@ pub fn solari_lighting(
     );
 
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    let bind_group_resolve_dlss_rr_textures = view_dlss_rr_textures.map(|d| {
+    let bind_group_resolve_denoiser_guides = view_dlss_rr_textures.map(|d| {
         render_device.create_bind_group(
-            "solari_lighting_bind_group_resolve_dlss_rr_textures",
+            "solari_lighting_bind_group_resolve_denoiser_guides",
             &pipeline_cache
-                .get_bind_group_layout(&pipelines.bind_group_layout_resolve_dlss_rr_textures),
+                .get_bind_group_layout(&pipelines.bind_group_layout_resolve_denoiser_guides),
             &BindGroupEntries::sequential((
                 &d.diffuse_albedo.default_view,
                 &d.specular_albedo.default_view,
@@ -359,15 +351,6 @@ pub fn solari_lighting(
         ],
     );
 
-    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    if let Some(bind_group_resolve_dlss_rr_textures) = &bind_group_resolve_dlss_rr_textures {
-        let d = diagnostics.time_span(&mut pass, "solari_lighting/resolve_early");
-        pass.set_bind_group(2, bind_group_resolve_dlss_rr_textures, &[]);
-        pass.set_pipeline(resolve_dlss_rr_textures_pipeline);
-        pass.dispatch_workgroups(dx, dy, 1);
-        d.end(&mut pass);
-    }
-
     let d = diagnostics.time_span(&mut pass, "solari_lighting/presample_light_tiles");
     pass.set_pipeline(presample_light_tiles_pipeline);
     pass.dispatch_workgroups(LIGHT_TILE_BLOCKS as u32, 1, 1);
@@ -414,8 +397,8 @@ pub fn solari_lighting(
     }
 
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    if let Some(bind_group_resolve_dlss_rr_textures) = &bind_group_resolve_dlss_rr_textures {
-        pass.set_bind_group(2, bind_group_resolve_dlss_rr_textures, &[]);
+    if let Some(bind_group_resolve_denoiser_guides) = &bind_group_resolve_denoiser_guides {
+        pass.set_bind_group(2, bind_group_resolve_denoiser_guides, &[]);
     }
     pass.set_pipeline(initial_pipeline);
     pass.dispatch_workgroups(dx, dy, 1);
@@ -428,8 +411,11 @@ pub fn solari_lighting(
         pass.dispatch_workgroups(dx, dy, 1);
     }
 
+    d.end(&mut pass);
+
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    if let Some(bind_group_resolve_dlss_rr_textures) = &bind_group_resolve_dlss_rr_textures {
+    if bind_group_resolve_denoiser_guides.is_some() {
+        let d = diagnostics.time_span(&mut pass, "solari_lighting/resolve_denoiser_guides");
         if bind_group_restir.is_some() {
             pass.set_bind_group(
                 1,
@@ -441,15 +427,7 @@ pub fn solari_lighting(
                 ],
             );
         }
-        pass.set_bind_group(2, bind_group_resolve_dlss_rr_textures, &[]);
-    }
-
-    d.end(&mut pass);
-
-    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    if bind_group_resolve_dlss_rr_textures.is_some() {
-        let d = diagnostics.time_span(&mut pass, "solari_lighting/resolve_late");
-        pass.set_pipeline(finalize_psr_pipeline);
+        pass.set_pipeline(resolve_denoiser_guides_pipeline);
         pass.dispatch_workgroups(dx, dy, 1);
         d.end(&mut pass);
     }
@@ -539,8 +517,8 @@ pub fn init_solari_lighting_pipelines(
     );
 
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    let bind_group_layout_resolve_dlss_rr_textures = BindGroupLayoutDescriptor::new(
-        "solari_lighting_bind_group_layout_resolve_dlss_rr_textures",
+    let bind_group_layout_resolve_denoiser_guides = BindGroupLayoutDescriptor::new(
+        "solari_lighting_bind_group_layout_resolve_denoiser_guides",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::COMPUTE,
             (
@@ -574,8 +552,8 @@ pub fn init_solari_lighting_pipelines(
                 layout.push(bind_group_layout_world_cache_active_cells_dispatch.clone());
             }
             #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-            ExtraBindGroup::DlssRrGuideBuffers => {
-                layout.push(bind_group_layout_resolve_dlss_rr_textures.clone());
+            ExtraBindGroup::DenoiserGuideBuffers => {
+                layout.push(bind_group_layout_resolve_denoiser_guides.clone());
             }
         }
 
@@ -595,8 +573,8 @@ pub fn init_solari_lighting_pipelines(
                 shader_defs.push("WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER".into());
             }
             #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-            ExtraBindGroup::DlssRrGuideBuffers => {
-                shader_defs.push("DLSS_RR_GUIDE_BUFFERS".into());
+            ExtraBindGroup::DenoiserGuideBuffers => {
+                shader_defs.push("DENOISER_GUIDE_BUFFERS".into());
             }
         }
         shader_defs.extend_from_slice(&extra_shader_defs);
@@ -617,7 +595,7 @@ pub fn init_solari_lighting_pipelines(
         bind_group_layout_world_cache_active_cells_dispatch:
             bind_group_layout_world_cache_active_cells_dispatch.clone(),
         #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-        bind_group_layout_resolve_dlss_rr_textures: bind_group_layout_resolve_dlss_rr_textures
+        bind_group_layout_resolve_denoiser_guides: bind_group_layout_resolve_denoiser_guides
             .clone(),
         decay_world_cache_pipeline: create_pipeline(
             "solari_lighting_decay_world_cache_pipeline",
@@ -682,7 +660,7 @@ pub fn init_solari_lighting_pipelines(
             initial: create_pipeline(
                 "solari_lighting_restir_initial_pipeline",
                 "initial",
-                load_embedded_asset!(asset_server.as_ref(), "restir.wesl"),
+                load_embedded_asset!(asset_server.as_ref(), "restir_entry.wesl"),
                 true,
                 ExtraBindGroup::None,
                 vec![],
@@ -691,15 +669,15 @@ pub fn init_solari_lighting_pipelines(
             initial_with_psr: create_pipeline(
                 "solari_lighting_restir_initial_with_psr_pipeline",
                 "initial",
-                load_embedded_asset!(asset_server.as_ref(), "restir.wesl"),
+                load_embedded_asset!(asset_server.as_ref(), "restir_entry.wesl"),
                 true,
-                ExtraBindGroup::DlssRrGuideBuffers,
+                ExtraBindGroup::DenoiserGuideBuffers,
                 vec![],
             ),
             temporal: create_pipeline(
                 "solari_lighting_restir_temporal_pipeline",
                 "temporal",
-                load_embedded_asset!(asset_server.as_ref(), "restir.wesl"),
+                load_embedded_asset!(asset_server.as_ref(), "restir_entry.wesl"),
                 true,
                 ExtraBindGroup::None,
                 vec![],
@@ -707,7 +685,7 @@ pub fn init_solari_lighting_pipelines(
             spatial_and_shade: create_pipeline(
                 "solari_lighting_restir_spatial_and_shade_pipeline",
                 "spatial_and_shade",
-                load_embedded_asset!(asset_server.as_ref(), "restir.wesl"),
+                load_embedded_asset!(asset_server.as_ref(), "restir_entry.wesl"),
                 true,
                 ExtraBindGroup::None,
                 vec!["SPATIAL_MERGE".into()],
@@ -717,7 +695,7 @@ pub fn init_solari_lighting_pipelines(
             initial_and_shade: create_pipeline(
                 "solari_lighting_initial_and_shade_pipeline",
                 "initial_and_shade",
-                load_embedded_asset!(asset_server.as_ref(), "no_restir.wesl"),
+                load_embedded_asset!(asset_server.as_ref(), "no_restir_entry.wesl"),
                 false,
                 ExtraBindGroup::None,
                 vec![],
@@ -726,28 +704,19 @@ pub fn init_solari_lighting_pipelines(
             initial_and_shade_with_psr: create_pipeline(
                 "solari_lighting_initial_and_shade_with_psr_pipeline",
                 "initial_and_shade",
-                load_embedded_asset!(asset_server.as_ref(), "no_restir.wesl"),
+                load_embedded_asset!(asset_server.as_ref(), "no_restir_entry.wesl"),
                 false,
-                ExtraBindGroup::DlssRrGuideBuffers,
+                ExtraBindGroup::DenoiserGuideBuffers,
                 vec![],
             ),
         },
         #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-        resolve_dlss_rr_textures_pipeline: create_pipeline(
-            "solari_lighting_resolve_dlss_rr_textures_pipeline",
-            "resolve_dlss_rr_textures",
-            load_embedded_asset!(asset_server.as_ref(), "resolve_dlss_rr_textures.wesl"),
+        resolve_denoiser_guides_pipeline: create_pipeline(
+            "solari_lighting_resolve_denoiser_guides_pipeline",
+            "resolve_denoiser_guides",
+            load_embedded_asset!(asset_server.as_ref(), "resolve_denoiser_guides.wesl"),
             false,
-            ExtraBindGroup::DlssRrGuideBuffers,
-            vec![],
-        ),
-        #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-        finalize_psr_pipeline: create_pipeline(
-            "solari_lighting_finalize_psr_pipeline",
-            "finalize_psr",
-            load_embedded_asset!(asset_server.as_ref(), "resolve_dlss_rr_textures.wesl"),
-            false,
-            ExtraBindGroup::DlssRrGuideBuffers,
+            ExtraBindGroup::DenoiserGuideBuffers,
             vec![],
         ),
     });
@@ -757,5 +726,5 @@ enum ExtraBindGroup {
     None,
     WorldCacheDispatch,
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    DlssRrGuideBuffers,
+    DenoiserGuideBuffers,
 }

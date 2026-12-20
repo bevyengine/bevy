@@ -1,6 +1,7 @@
 import bevy_render::view::View;
 import bevy_pbr::prepass::bindings::PreviousViewUniforms;
 import package::scene::sampling::{LightSample, NULL_LIGHT_ID};
+import constants::WORLD_CACHE_SIZE;
 
 enable wgpu_ray_query;
 
@@ -11,7 +12,7 @@ enable wgpu_ray_query;
 @group(1) @binding(4) var depth_buffer: texture_depth_2d;
 @if(MOTION_VECTORS_READ_WRITE)
 @group(1) @binding(5) var motion_vectors: texture_storage_2d<rg16float, read_write>;
-@if(!MOTION_VECTORS_READ_WRITE)
+@else
 @group(1) @binding(5) var motion_vectors: texture_2d<f32>;
 @group(1) @binding(6) var<uniform> view: View;
 @group(1) @binding(7) var<uniform> previous_view: PreviousViewUniforms;
@@ -25,22 +26,50 @@ enable wgpu_ray_query;
 @group(1) @binding(16) var<storage, read_write> reservoirs_b: array<Reservoir>;
 }
 
-@if(DLSS_RR_GUIDE_BUFFERS) {
+@if(DENOISER_GUIDE_BUFFERS) {
 @group(2) @binding(0) var diffuse_albedo: texture_storage_2d<rgba8unorm, write>;
 @group(2) @binding(1) var specular_albedo: texture_storage_2d<rgba8unorm, write>;
 @group(2) @binding(2) var normal_roughness: texture_storage_2d<rgba16float, write>;
-@group(2) @binding(3) var dlss_rr_depth: texture_storage_2d<r32float, write>;
+@group(2) @binding(3) var denoiser_depth: texture_storage_2d<r32float, write>;
 @group(2) @binding(4) var specular_motion_vectors: texture_storage_2d<rg16float, write>;
-// Where each pixel's mirror chain ended, written by the lighting pass and read by `finalize_psr`
-@group(2) @binding(5) var<storage, read_write> psr_records_a: array<vec4<u32>>;
-@group(2) @binding(6) var<storage, read_write> psr_records_b: array<vec4<u32>>;
-@group(2) @binding(7) var<storage, read_write> psr_records_c: array<vec4<u32>>;
+@group(2) @binding(5) var<storage, read_write> psr_records_a: array<PsrRecordA>;
+@group(2) @binding(6) var<storage, read_write> psr_records_b: array<PsrRecordB>;
+@group(2) @binding(7) var<storage, read_write> psr_records_c: array<PsrRecordC>;
+
+/// Where a mirror chain ended
+struct PsrRecordA {
+    /// Instance ID in bits 0-23, `PSR_RECORD_*` flags in bits 24+. 0 if the pixel has no record.
+    instance_id_and_flags: u32,
+    triangle_id: u32,
+    /// 2x unorm16
+    barycentrics: u32,
+    reflection_length: f32,
+}
+
+/// Mirror chain past the primary surface
+struct PsrRecordB {
+    /// Mirror chain rotor, 4x f16
+    mirror_rotor_xy: u32,
+    mirror_rotor_zw: u32,
+    /// RGB unorm10x3
+    throughput: u32,
+    /// Hit world normal, octahedral 2x unorm16
+    hit_normal: u32,
+}
+
+/// Material at the hit
+struct PsrRecordC {
+    /// sqrt(base_color) and metallic, 4x unorm8
+    base_color_metallic: u32,
+    /// perceptual_roughness and reflectance, 2x unorm16
+    roughness_reflectance: u32,
+}
 }
 
 fn load_motion_vector(pixel_id: vec2<u32>) -> vec2<f32> {
     @if(MOTION_VECTORS_READ_WRITE)
     return textureLoad(motion_vectors, pixel_id).xy;
-    @if(!MOTION_VECTORS_READ_WRITE)
+    @else
     return textureLoad(motion_vectors, pixel_id, 0).xy;
 }
 
@@ -97,17 +126,17 @@ struct WorldCacheGeometryData {
 
 /// Keep in sync with the packed world-cache layout constants in `prepare.rs`.
 struct WorldCache {
-    checksums: array<atomic<u32>, constants::WORLD_CACHE_SIZE>,
+    checksums: array<atomic<u32>, WORLD_CACHE_SIZE>,
     @if(WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER)
-    life: array<u32, constants::WORLD_CACHE_SIZE>,
-    @if(!WORLD_CACHE_NON_ATOMIC_LIFE_BUFFER)
-    life: array<atomic<u32>, constants::WORLD_CACHE_SIZE>,
-    radiance: array<vec4<f32>, constants::WORLD_CACHE_SIZE>,
-    geometry_data: array<WorldCacheGeometryData, constants::WORLD_CACHE_SIZE>,
-    luminance_deltas: array<f32, constants::WORLD_CACHE_SIZE>,
-    a: array<u32, constants::WORLD_CACHE_SIZE>,
-    b: array<u32, constants::WORLD_CACHE_SIZE / 1024u>,
-    active_cell_indices: array<u32, constants::WORLD_CACHE_SIZE>,
+    life: array<u32, WORLD_CACHE_SIZE>,
+    @else
+    life: array<atomic<u32>, WORLD_CACHE_SIZE>,
+    radiance: array<vec4<f32>, WORLD_CACHE_SIZE>,
+    geometry_data: array<WorldCacheGeometryData, WORLD_CACHE_SIZE>,
+    luminance_deltas: array<f32, WORLD_CACHE_SIZE>,
+    a: array<u32, WORLD_CACHE_SIZE>,
+    b: array<u32, WORLD_CACHE_SIZE / 1024u>,
+    active_cell_indices: array<u32, WORLD_CACHE_SIZE>,
     active_cells_count: u32,
     update_window_start: u32,
 }

@@ -12,7 +12,7 @@ enable wgpu_ray_query;
 
 @if(WORLD_CACHE_FORCE_OPAQUE)
 const WORLD_CACHE_RAY_FLAG = RAY_FLAG_FORCE_OPAQUE;
-@if(!WORLD_CACHE_FORCE_OPAQUE)
+@else
 const WORLD_CACHE_RAY_FLAG = RAY_FLAG_NONE;
 
 @compute @workgroup_size(64, 1, 1)

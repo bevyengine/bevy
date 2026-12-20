@@ -36,9 +36,9 @@ const LIGHT_SAMPLE_STRUCT_SIZE: u64 = 8;
 /// Size of the `ResolvedLightSamplePacked` shader struct in bytes.
 const RESOLVED_LIGHT_SAMPLE_STRUCT_SIZE: u64 = 32;
 
-/// Size of one pixel's entry in each `psr_records_*` buffer (a `vec4<u32>`).
+/// (Label suffix, bytes per pixel) of `PsrRecordA`, `PsrRecordB` and `PsrRecordC`
 #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-const PSR_RECORD_PLANE_SIZE: u64 = 16;
+const PSR_RECORD_PLANES: [(&str, u64); 3] = [("a", 16), ("b", 16), ("c", 8)];
 
 /// Size of the `Reservoir` shader struct in bytes.
 const RESERVOIR_STRUCT_SIZE: u64 = 48;
@@ -128,7 +128,6 @@ pub struct SolariLightingResources {
     pub reservoirs: Option<SolariReservoirBuffers>,
     pub world_cache: Buffer,
     pub world_cache_active_cells_dispatch: Buffer,
-    /// Where each pixel's mirror chain ended, see `psr_record_hit`
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
     pub psr_records: [Buffer; 3],
     pub view_size: UVec2,
@@ -263,10 +262,10 @@ pub fn prepare_solari_lighting_resources(
         });
 
         #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-        let psr_records = ["a", "b", "c"].map(|name| {
+        let psr_records = PSR_RECORD_PLANES.map(|(name, entry_size)| {
             render_device.create_buffer(&BufferDescriptor {
                 label: Some(&format!("solari_lighting_psr_records_{name}")),
-                size: (view_size.x * view_size.y) as u64 * PSR_RECORD_PLANE_SIZE,
+                size: (view_size.x * view_size.y) as u64 * entry_size,
                 usage: BufferUsages::STORAGE,
                 mapped_at_creation: false,
             })
@@ -317,7 +316,7 @@ fn create_dlss_rr_textures(
             "solari_lighting_normal_roughness",
             TextureFormat::Rgba16Float,
         ),
-        depth: texture("solari_lighting_dlss_rr_depth", TextureFormat::R32Float),
+        depth: texture("solari_lighting_denoiser_depth", TextureFormat::R32Float),
         specular_motion_vectors: texture(
             "solari_lighting_specular_motion_vectors",
             TextureFormat::Rg16Float,
