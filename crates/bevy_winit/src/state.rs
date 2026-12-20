@@ -327,6 +327,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                             button: converters::convert_mouse_button(button),
                             state: converters::convert_element_state(state),
                             window,
+                            timestamp,
                         });
                     }
                     WindowEvent::PinchGesture { delta, .. } => {
@@ -354,6 +355,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                                     y,
                                     window,
                                     phase,
+                                    timestamp,
                                 });
                             }
                             event::MouseScrollDelta::PixelDelta(p) => {
@@ -363,6 +365,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                                     y: p.y as f32,
                                     window,
                                     phase,
+                                    timestamp,
                                 });
                             }
                         }
@@ -464,11 +467,14 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
         _device_id: DeviceId,
         event: DeviceEvent,
     ) {
+        let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+
         self.device_event_received = true;
 
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event {
             let delta = Vec2::new(x as f32, y as f32);
-            self.bevy_window_events.send(MouseMotion { delta });
+            self.bevy_window_events
+                .send(MouseMotion { delta, timestamp });
         }
     }
 

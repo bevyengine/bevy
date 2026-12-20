@@ -941,9 +941,14 @@ mod tests {
     }
 
     fn pointer(app: &mut App, action: PointerAction) {
+        let timestamp = app.world().resource::<Time<Real>>().elapsed();
         let location = location(no_target(), Vec2::new(40.0, 30.0));
-        app.world_mut()
-            .write_message(PointerInput::new(PointerId::Mouse, location, action));
+        app.world_mut().write_message(PointerInput::new(
+            PointerId::Mouse,
+            location,
+            action,
+            timestamp,
+        ));
     }
 
     fn press(app: &mut App) {

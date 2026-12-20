@@ -856,6 +856,7 @@ mod tests {
         theme::UiTheme,
         FeathersSystems,
     };
+    use bevy_time::{Real, Time};
     use bevy_ui::UiSystems;
     use bevy_ui_widgets::{
         DockChange, DockEdit, DockNodeId, DockPlugin, SelectedTreeItem, TabPlugin, ValueChange,
@@ -1569,6 +1570,7 @@ mod tests {
             .spawn((Name::new("Subject"), ChildOf(root)))
             .id();
         let camera = app.world_mut().spawn_empty().id();
+        let timestamp = app.world().resource::<Time<Real>>().elapsed();
         for action in [
             PointerAction::Press(PointerButton::Primary),
             PointerAction::Release(PointerButton::Primary),
@@ -1588,6 +1590,7 @@ mod tests {
                     position: bevy_math::Vec2::ZERO,
                 },
                 action,
+                timestamp,
             ));
             app.update();
         }

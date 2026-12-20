@@ -452,6 +452,7 @@ pub fn write_due_input(
                 button,
                 state,
                 window,
+                timestamp: time.elapsed(),
             }),
             QueuedInput::Key {
                 window,
