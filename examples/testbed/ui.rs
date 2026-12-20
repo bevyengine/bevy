@@ -43,6 +43,7 @@ fn main() {
     .add_systems(OnEnter(Scene::FontLists), font_lists::setup)
     .add_systems(OnEnter(Scene::TextMeasurement), text_measurement::setup)
     .add_systems(OnEnter(Scene::Grid), grid::setup)
+    .add_systems(OnEnter(Scene::GridLanes), grid_lanes::setup)
     .add_systems(OnEnter(Scene::Borders), borders::setup)
     .add_systems(
         OnEnter(Scene::EllipticalBorderRadius),
@@ -118,6 +119,7 @@ enum Scene {
     FontLists,
     TextMeasurement,
     Grid,
+    GridLanes,
     Borders,
     EllipticalBorderRadius,
     BoxShadow,
@@ -155,6 +157,7 @@ impl Scene {
         Scene::FontLists,
         Scene::TextMeasurement,
         Scene::Grid,
+        Scene::GridLanes,
         Scene::Borders,
         Scene::EllipticalBorderRadius,
         Scene::BoxShadow,
@@ -1211,6 +1214,266 @@ mod grid {
                 ),
                 // Right side bar (auto placed in row 2, column 2)
                 (Node::DEFAULT, BackgroundColor(BLACK.into())),
+            ],
+        ));
+    }
+}
+
+mod grid_lanes {
+    use bevy::{color::palettes::css::*, prelude::*};
+
+    pub fn setup(mut commands: Commands) {
+        commands.spawn((Camera2d, DespawnOnExit(super::Scene::GridLanes)));
+
+        commands.spawn((
+            Node {
+                display: Display::Grid,
+                width: percent(100),
+                height: percent(100),
+                grid_template_columns: RepeatedGridTrack::flex(2, 1.0),
+                grid_template_rows: RepeatedGridTrack::flex(2, 1.0),
+                padding: UiRect::all(px(16)),
+                row_gap: px(16),
+                column_gap: px(16),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.12, 0.12, 0.14)),
+            DespawnOnExit(super::Scene::GridLanes),
+            children![
+                // Left panel: Column lanes with varied heights and a spanning item
+                (
+                    Node {
+                        display: Display::GridLanes,
+                        grid_row: GridPlacement::span(2),
+                        grid_template_columns: RepeatedGridTrack::flex(3, 1.0),
+                        fit_tolerance: FitTolerance::ZERO,
+                        padding: UiRect::all(px(12)),
+                        row_gap: px(10),
+                        column_gap: px(10),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.22, 0.22, 0.25)),
+                    children![
+                        (
+                            Node {
+                                height: px(140),
+                                ..default()
+                            },
+                            BackgroundColor(ORANGE.into()),
+                        ),
+                        (
+                            Node {
+                                height: px(60),
+                                ..default()
+                            },
+                            BackgroundColor(BISQUE.into()),
+                        ),
+                        (
+                            Node {
+                                height: px(100),
+                                ..default()
+                            },
+                            BackgroundColor(BLUE.into()),
+                        ),
+                        (
+                            Node {
+                                height: px(70),
+                                ..default()
+                            },
+                            BackgroundColor(CRIMSON.into()),
+                        ),
+                        (
+                            Node {
+                                height: px(110),
+                                ..default()
+                            },
+                            BackgroundColor(AQUA.into()),
+                        ),
+                        (
+                            Node {
+                                height: px(60),
+                                grid_column: GridPlacement::span(2),
+                                ..default()
+                            },
+                            BackgroundColor(YELLOW_GREEN.into()),
+                        ),
+                        (
+                            Node {
+                                height: px(80),
+                                ..default()
+                            },
+                            BackgroundColor(DEEP_PINK.into()),
+                        ),
+                        (
+                            Node {
+                                height: px(90),
+                                ..default()
+                            },
+                            BackgroundColor(TEAL.into()),
+                        ),
+                    ],
+                ),
+                // Top-right panel: Row lanes with varied widths and a spanning item
+                (
+                    Node {
+                        display: Display::GridLanes,
+                        grid_lanes_direction: GridLanesDirection::Row,
+                        grid_template_rows: RepeatedGridTrack::flex(3, 1.0),
+                        fit_tolerance: FitTolerance::ZERO,
+                        padding: UiRect::all(px(12)),
+                        row_gap: px(10),
+                        column_gap: px(10),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.22, 0.22, 0.25)),
+                    children![
+                        (
+                            Node {
+                                width: px(150),
+                                ..default()
+                            },
+                            BackgroundColor(ORANGE.into()),
+                        ),
+                        (
+                            Node {
+                                width: px(70),
+                                ..default()
+                            },
+                            BackgroundColor(BISQUE.into()),
+                        ),
+                        (
+                            Node {
+                                width: px(110),
+                                ..default()
+                            },
+                            BackgroundColor(BLUE.into()),
+                        ),
+                        (
+                            Node {
+                                width: px(80),
+                                ..default()
+                            },
+                            BackgroundColor(CRIMSON.into()),
+                        ),
+                        (
+                            Node {
+                                width: px(60),
+                                grid_row: GridPlacement::span(2),
+                                ..default()
+                            },
+                            BackgroundColor(YELLOW_GREEN.into()),
+                        ),
+                        (
+                            Node {
+                                width: px(90),
+                                ..default()
+                            },
+                            BackgroundColor(AQUA.into()),
+                        ),
+                        (
+                            Node {
+                                width: px(100),
+                                ..default()
+                            },
+                            BackgroundColor(DEEP_PINK.into()),
+                        ),
+                    ],
+                ),
+                // Bottom-right panel: FitTolerance::ZERO (left) vs FitTolerance::Infinite (right)
+                (
+                    Node {
+                        display: Display::Grid,
+                        grid_template_columns: RepeatedGridTrack::flex(2, 1.0),
+                        column_gap: px(12),
+                        ..default()
+                    },
+                    children![
+                        (
+                            Node {
+                                display: Display::GridLanes,
+                                grid_template_columns: RepeatedGridTrack::flex(2, 1.0),
+                                fit_tolerance: FitTolerance::ZERO,
+                                padding: UiRect::all(px(12)),
+                                row_gap: px(10),
+                                column_gap: px(10),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.22, 0.22, 0.25)),
+                            children![
+                                (
+                                    Node {
+                                        height: px(110),
+                                        ..default()
+                                    },
+                                    BackgroundColor(SALMON.into()),
+                                ),
+                                (
+                                    Node {
+                                        height: px(40),
+                                        ..default()
+                                    },
+                                    BackgroundColor(GOLD.into()),
+                                ),
+                                (
+                                    Node {
+                                        height: px(50),
+                                        ..default()
+                                    },
+                                    BackgroundColor(MEDIUM_PURPLE.into()),
+                                ),
+                                (
+                                    Node {
+                                        height: px(50),
+                                        ..default()
+                                    },
+                                    BackgroundColor(LIGHT_SEA_GREEN.into()),
+                                ),
+                            ],
+                        ),
+                        (
+                            Node {
+                                display: Display::GridLanes,
+                                grid_template_columns: RepeatedGridTrack::flex(2, 1.0),
+                                fit_tolerance: FitTolerance::Infinite,
+                                padding: UiRect::all(px(12)),
+                                row_gap: px(10),
+                                column_gap: px(10),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.22, 0.22, 0.25)),
+                            children![
+                                (
+                                    Node {
+                                        height: px(110),
+                                        ..default()
+                                    },
+                                    BackgroundColor(SALMON.into()),
+                                ),
+                                (
+                                    Node {
+                                        height: px(40),
+                                        ..default()
+                                    },
+                                    BackgroundColor(GOLD.into()),
+                                ),
+                                (
+                                    Node {
+                                        height: px(50),
+                                        ..default()
+                                    },
+                                    BackgroundColor(MEDIUM_PURPLE.into()),
+                                ),
+                                (
+                                    Node {
+                                        height: px(50),
+                                        ..default()
+                                    },
+                                    BackgroundColor(LIGHT_SEA_GREEN.into()),
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
             ],
         ));
     }
