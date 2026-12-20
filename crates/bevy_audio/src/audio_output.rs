@@ -286,6 +286,8 @@ fn connect_player(mixer: &rodio::mixer::Mixer, append: impl FnOnce(&Player)) -> 
     append(&player);
     // Add the queue after appending: the mixer reads the queue's sample rate and channel
     // count when it is added, and an empty queue reports 48 kHz mono.
+    // TODO: go back to `Player::connect_new` once https://github.com/RustAudio/rodio/pull/915
+    // is released; it fixes this in rodio, for `SpatialPlayer` too.
     mixer.add(queue);
     player
 }
