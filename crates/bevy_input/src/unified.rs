@@ -1,6 +1,11 @@
 //! A unified interface for interacting with all input devices.
 
-use bevy_ecs::{entity::Entity, message::Message};
+use core::time::Duration;
+
+use bevy_ecs::{
+    entity::Entity,
+    message::{Message, MessageReader, MessageWriter},
+};
 use bevy_math::Vec2;
 
 #[cfg(feature = "bevy_reflect")]
@@ -13,10 +18,15 @@ use bevy_ecs::prelude::ReflectMessage;
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 
 use crate::{
-    gamepad::{GamepadAxis, GamepadButton},
-    keyboard::{Key, KeyCode},
-    mouse::MouseButton,
+    gamepad::{
+        GamepadAxis, GamepadAxisChangedEvent, GamepadButton, GamepadButtonChangedEvent,
+        GamepadButtonStateChangedEvent,
+    },
+    keyboard::{Key, KeyCode, KeyboardInput},
+    mouse::{MouseButton, MouseButtonInput, MouseMotion, MouseWheel},
     timestamp::InputTimestamp,
+    touch::TouchInput,
+    unified::ButtonControl::Gamepad,
 };
 
 /// A unified input message, composited from all connected input devices.
@@ -46,7 +56,7 @@ pub struct InputMessage {
     /// Whether this input is being held and repeated, or whether the input is a new activation.
     pub repeated: bool,
     /// The input device that created this message.
-    pub device: Entity,
+    pub device: Option<Entity>,
     /// The window that the input device is focused on.
     pub window: Option<Entity>,
     /// The time that this message was created.
@@ -238,4 +248,242 @@ pub enum DeltaControl {
     /// The `u64` value corresponds to the finger ID.
     Touchpad(u64),
     // Custom(InputId)
+}
+
+/// Creates an [`InputMessage`] for each [`KeyboardInput`] message.
+pub fn keyboard_input(
+    mut keyboard_input_reader: MessageReader<KeyboardInput>,
+    mut unified_input: MessageWriter<InputMessage>,
+) {
+    unified_input.write_batch(
+        keyboard_input_reader
+            .read()
+            .map(|key| InputMessage::from(key)),
+    );
+}
+
+impl From<&KeyboardInput> for InputMessage {
+    fn from(value: &KeyboardInput) -> Self {
+        InputMessage {
+            control: Control::Button(ButtonControl::Keyboard {
+                code: value.key_code.clone(),
+                value: value.logical_key.clone(),
+            }),
+            value: InputValue::Button(match value.state {
+                crate::ButtonState::Pressed => true,
+                crate::ButtonState::Released => false,
+            }),
+            repeated: value.repeat,
+            device: None,
+            window: Some(value.window),
+            timestamp: InputTimestamp {
+                time_since_startup: Duration::default(),
+                source: crate::timestamp::TimestampSource::Device,
+            },
+        }
+    }
+}
+
+/// Creates a new [`InputMessage`] for every [`MouseButtonInput`], [`MouseMotion`], and [`MouseScroll`] message.
+pub fn mouse_input(
+    mut mouse_button: MessageReader<MouseButtonInput>,
+    mut mouse_movement: MessageReader<MouseMotion>,
+    mut mouse_scroll: MessageReader<MouseWheel>,
+    mut unified_input: MessageWriter<InputMessage>,
+) {
+    unified_input.write_batch(mouse_button.read().map(|button| InputMessage::from(button)));
+    unified_input.write_batch(
+        mouse_movement
+            .read()
+            .map(|movement| InputMessage::from(movement)),
+    );
+    unified_input.write_batch(mouse_scroll.read().map(|scroll| InputMessage::from(scroll)));
+}
+
+impl From<&MouseButtonInput> for InputMessage {
+    fn from(value: &MouseButtonInput) -> Self {
+        InputMessage {
+            control: Control::Button(ButtonControl::Mouse(value.button.clone())),
+            value: InputValue::Button(value.state.is_pressed()),
+            repeated: false,
+            device: None,
+            window: Some(value.window),
+            timestamp: InputTimestamp {
+                time_since_startup: Duration::default(),
+                source: crate::timestamp::TimestampSource::Device,
+            },
+        }
+    }
+}
+impl From<&MouseMotion> for InputMessage {
+    fn from(value: &MouseMotion) -> Self {
+        InputMessage {
+            control: Control::Delta(DeltaControl::MouseMovement),
+            value: InputValue::Delta(value.delta),
+            repeated: false,
+            device: None,
+            window: None,
+            timestamp: InputTimestamp {
+                time_since_startup: Duration::default(),
+                source: crate::timestamp::TimestampSource::Device,
+            },
+        }
+    }
+}
+impl From<&MouseWheel> for InputMessage {
+    fn from(value: &MouseWheel) -> Self {
+        InputMessage {
+            control: Control::Delta(DeltaControl::MouseScroll),
+            value: InputValue::Delta(Vec2::new(value.x, value.y)),
+            repeated: false,
+            device: None,
+            window: Some(value.window),
+            timestamp: InputTimestamp {
+                time_since_startup: Duration::default(),
+                source: crate::timestamp::TimestampSource::Device,
+            },
+        }
+    }
+}
+
+/// Creates a new [`InputMessage`] for every [`GamepadAxisChangedEvent`], [`GamepadButtonChangedEvent`], and [`GamepadButtonStateChangedEvent`] message.
+pub fn gamepad_input(
+    mut axis: MessageReader<GamepadAxisChangedEvent>,
+    mut analog_button: MessageReader<GamepadButtonChangedEvent>,
+    mut digital_button: MessageReader<GamepadButtonStateChangedEvent>,
+    mut unified_input: MessageWriter<InputMessage>,
+) {
+    unified_input.write_batch(axis.read().map(|axis| InputMessage::from(axis)));
+    unified_input.write_batch(
+        analog_button
+            .read()
+            .map(|analog| InputMessage::from(analog)),
+    );
+    unified_input.write_batch(
+        digital_button
+            .read()
+            .map(|digital| InputMessage::from(digital)),
+    );
+}
+
+impl From<&GamepadAxisChangedEvent> for InputMessage {
+    fn from(value: &GamepadAxisChangedEvent) -> Self {
+        let (stick, data) = match value.axis {
+            GamepadAxis::LeftStickX => (
+                Control::DualAxis(DualAxisControl::Joystick(GamepadStick::Left)),
+                InputValue::Axis(value.value),
+            ),
+            GamepadAxis::LeftStickY => (
+                Control::DualAxis(DualAxisControl::Joystick(GamepadStick::Left)),
+                InputValue::Axis(value.value),
+            ),
+            GamepadAxis::RightStickX => (
+                Control::DualAxis(DualAxisControl::Joystick(GamepadStick::Right)),
+                InputValue::Axis(value.value),
+            ),
+            GamepadAxis::RightStickY => (
+                Control::DualAxis(DualAxisControl::Joystick(GamepadStick::Right)),
+                InputValue::Axis(value.value),
+            ),
+            GamepadAxis::LeftZ => (
+                Control::Throttle(ThrottleControl::Gamepad(GamepadButton::Z)),
+                InputValue::Throttle(value.value),
+            ),
+            GamepadAxis::RightZ => (
+                Control::Throttle(ThrottleControl::Gamepad(GamepadButton::Z)),
+                InputValue::Throttle(value.value),
+            ),
+            GamepadAxis::Other(custom) => (
+                Control::Throttle(ThrottleControl::Gamepad(GamepadButton::Other(custom))),
+                InputValue::Throttle(value.value),
+            ),
+        };
+        InputMessage {
+            control: stick,
+            value: data,
+            repeated: false,
+            device: Some(value.entity),
+            window: None,
+            timestamp: InputTimestamp {
+                time_since_startup: Duration::default(),
+                source: crate::timestamp::TimestampSource::Device,
+            },
+        }
+    }
+}
+impl From<&GamepadButtonChangedEvent> for InputMessage {
+    fn from(value: &GamepadButtonChangedEvent) -> Self {
+        let (button, data) = match value.button {
+            GamepadButton::LeftTrigger => (
+                Control::Throttle(ThrottleControl::Gamepad(value.button)),
+                InputValue::Throttle(value.value),
+            ),
+            GamepadButton::LeftTrigger2 => (
+                Control::Throttle(ThrottleControl::Gamepad(value.button)),
+                InputValue::Throttle(value.value),
+            ),
+            GamepadButton::RightTrigger => (
+                Control::Throttle(ThrottleControl::Gamepad(value.button)),
+                InputValue::Throttle(value.value),
+            ),
+            GamepadButton::RightTrigger2 => (
+                Control::Throttle(ThrottleControl::Gamepad(value.button)),
+                InputValue::Throttle(value.value),
+            ),
+            _ => (
+                Control::Button(Gamepad(value.button)),
+                InputValue::Button(value.state.is_pressed()),
+            ),
+        };
+        InputMessage {
+            control: button,
+            value: data,
+            repeated: false,
+            device: Some(value.entity),
+            window: None,
+            timestamp: InputTimestamp {
+                time_since_startup: Duration::default(),
+                source: crate::timestamp::TimestampSource::Device,
+            },
+        }
+    }
+}
+impl From<&GamepadButtonStateChangedEvent> for InputMessage {
+    fn from(value: &GamepadButtonStateChangedEvent) -> Self {
+        InputMessage {
+            control: Control::Button(Gamepad(value.button)),
+            value: InputValue::Button(value.state.is_pressed()),
+            repeated: false,
+            device: Some(value.entity),
+            window: None,
+            timestamp: InputTimestamp {
+                time_since_startup: Duration::default(),
+                source: crate::timestamp::TimestampSource::Device,
+            },
+        }
+    }
+}
+
+/// Creates an [`InputMessage`] for each [`TouchInput`] message.
+pub fn touch_input(
+    mut touch_input: MessageReader<TouchInput>,
+    mut unified_input: MessageWriter<InputMessage>,
+) {
+    unified_input.write_batch(touch_input.read().map(|touch| InputMessage::from(touch)));
+}
+
+impl From<&TouchInput> for InputMessage {
+    fn from(value: &TouchInput) -> Self {
+        InputMessage {
+            control: Control::Delta(DeltaControl::Touchpad(value.id)),
+            value: InputValue::Delta(value.position),
+            repeated: false,
+            device: None,
+            window: Some(value.window),
+            timestamp: InputTimestamp {
+                time_since_startup: Duration::default(),
+                source: crate::timestamp::TimestampSource::Device,
+            },
+        }
+    }
 }

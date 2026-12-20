@@ -182,7 +182,16 @@ impl Plugin for InputPlugin {
             .add_systems(PreUpdate, touch_screen_input_system.in_set(InputSystems));
 
         #[cfg(feature = "unified")]
-        app.add_message::<InputMessage>();
+        app.add_message::<InputMessage>().add_systems(
+            PreUpdate,
+            (
+                unified::keyboard_input,
+                unified::mouse_input,
+                unified::gamepad_input,
+                unified::touch_input,
+            )
+                .in_set(InputSystems),
+        );
     }
 }
 
