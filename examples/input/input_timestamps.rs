@@ -24,7 +24,7 @@ fn print_keyboard_timestamps(mut keyboard_reader: MessageReader<KeyboardInput>) 
         println!(
             "Keyboard Input {:?}, Recorded at {:?}",
             message.key_code, message.timestamp
-        )
+        );
     }
 }
 
@@ -37,18 +37,18 @@ fn print_mouse_timestamps(
         println!(
             "MouseButton {:?}, Recorded at {:?}",
             button.button, button.timestamp
-        )
+        );
     }
     for motion in mouse_motion_reader.read() {
         println!(
             "Mouse Motion Value: {:?}, Recorded at {:?}",
             motion.delta, motion.timestamp
-        )
+        );
     }
     for scroll in mouse_scroll_reader.read() {
         println!(
             "Mouse Scroll Value: {:?}, Recorded at {:?}",
             scroll.x, scroll.timestamp
-        )
+        );
     }
 }

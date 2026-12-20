@@ -387,7 +387,7 @@ mod tests {
             pointer: pointer.clone(),
             button,
             hit: stub_hit(window),
-            duration: core::time::Duration::from_millis(10),
+            duration: Duration::from_millis(10),
             count: 1,
         });
         app.update();

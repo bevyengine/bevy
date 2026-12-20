@@ -436,7 +436,7 @@ mod tests {
             pointer: Pointer::new(PointerId::Mouse, window_location(window)),
             button: PointerButton::Primary,
             hit: HitData::new(window, 0.0, None, None),
-            duration: core::time::Duration::from_millis(10),
+            duration: Duration::from_millis(10),
             count: 1,
         });
         app.update();
