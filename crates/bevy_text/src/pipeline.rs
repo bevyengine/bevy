@@ -20,7 +20,7 @@ use crate::{
     GlyphCacheKey, Justify, LetterSpacing, LineBreak, LineHeight, PositionedGlyph, TextBounds,
     TextEntity, TextFont, TextLayout,
 };
-use crate::{InlineBoxKind, RemSize, TextBrush};
+use crate::{RemSize, TextBrush};
 
 // Special character used to indicate embedded objects.
 const OBJECT_REPLACEMENT_CHARACTER: char = '\u{FFFC}';
@@ -189,10 +189,8 @@ impl TextPipeline {
                     TextElement::Text { text, .. } => {
                         self.text_buffer.push_str(text);
                     }
-                    TextElement::Box(inline_box) => {
-                        if inline_box.kind == InlineBoxKind::InFlow {
-                            self.text_buffer.push(OBJECT_REPLACEMENT_CHARACTER);
-                        }
+                    TextElement::Box(_) => {
+                        self.text_buffer.push(OBJECT_REPLACEMENT_CHARACTER);
                     }
                 }
             }
@@ -289,16 +287,13 @@ impl TextPipeline {
                         let size = inline_box.size * scale_factor;
                         builder.push_inline_box(parley::InlineBox {
                             id: section.entity.to_bits(),
-                            kind: inline_box.kind.into(),
                             index: start,
                             width: size.x,
                             height: size.y,
                             baseline: None,
                             vertical_align: Default::default(),
                         });
-                        if inline_box.kind == InlineBoxKind::InFlow {
-                            start += OBJECT_REPLACEMENT_CHARACTER.len_utf8();
-                        }
+                        start += OBJECT_REPLACEMENT_CHARACTER.len_utf8();
                     }
                 };
             }
@@ -475,7 +470,6 @@ impl TextPipeline {
                         let min = Vec2::new(inline_box.x, inline_box.y);
                         layout_info.inline_boxes.push((
                             Entity::from_bits(inline_box.id),
-                            inline_box.kind.into(),
                             Rect {
                                 min,
                                 max: min + Vec2::new(inline_box.width, inline_box.height),
@@ -522,7 +516,7 @@ pub struct TextLayoutInfo {
     /// like [`glyphs`](Self::glyphs). Empty unless the placeholder is shown.
     pub placeholder_glyphs: Vec<PositionedGlyph>,
     /// inline boxes
-    pub inline_boxes: Vec<(Entity, InlineBoxKind, Rect)>,
+    pub inline_boxes: Vec<(Entity, Rect)>,
 }
 
 impl TextLayoutInfo {
