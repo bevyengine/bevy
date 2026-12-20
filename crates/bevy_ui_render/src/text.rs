@@ -277,12 +277,11 @@ pub fn extract_text(
             .as_ref()
             .is_some_and(|input_focus| input_focus.get() == Some(entity));
 
-        let selection_color =
-            if focused && rwmode.is_some_and(|rwmode| *rwmode == TextReadWriteMode::Editable) {
-                cursor_style.selection_color
-            } else {
-                cursor_style.unfocused_selection_color
-            };
+        let selection_color = if focused {
+            cursor_style.selection_color
+        } else {
+            cursor_style.unfocused_selection_color
+        };
         let mut selections = vec![];
         if has_cursor_style
             && !text_layout_info.selection_rects.is_empty()
@@ -963,5 +962,63 @@ fn push_glyph_vertices(
         ui_meta.indices.push(vertex_start);
         ui_meta.indices.push(vertex_start + i);
         ui_meta.indices.push(vertex_start + i + 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_color::Color;
+    use bevy_ecs::system::RunSystemOnce;
+    use bevy_render::MainWorld;
+
+    #[test]
+    fn extracts_selection_for_focused_read_only_and_editable_text() {
+        for (mode, focused, visible) in [
+            (TextReadWriteMode::ReadOnly, true, true),
+            (TextReadWriteMode::ReadOnly, false, false),
+            (TextReadWriteMode::Editable, true, true),
+            (TextReadWriteMode::Editable, false, false),
+            (TextReadWriteMode::Static, true, false),
+        ] {
+            let mut main_world = MainWorld::default();
+            let text = main_world
+                .spawn((
+                    Text::default(),
+                    EditableText::new("Selected text"),
+                    mode,
+                    TextCursorStyle {
+                        selection_color: Color::WHITE,
+                        unfocused_selection_color: Color::NONE,
+                        ..Default::default()
+                    },
+                ))
+                .id();
+            main_world
+                .get_mut::<TextLayoutInfo>(text)
+                .unwrap()
+                .selection_rects = vec![Rect::from_corners(Vec2::ZERO, Vec2::ONE)];
+            if focused {
+                main_world.insert_resource(InputFocus::from_entity(text));
+            }
+
+            let mut render_world = World::new();
+            render_world.insert_resource(main_world);
+            render_world.init_resource::<ExtractedGlyphLayouts>();
+            render_world.run_system_once(extract_text).unwrap();
+
+            let layouts = render_world.resource::<ExtractedGlyphLayouts>();
+            let selection = layouts.uinodes.get(&MainEntity::from(text));
+            if visible {
+                let (_, layout) = selection.expect("focused selectable text should render");
+                assert_eq!(layout.selections.len(), 1);
+                assert_eq!(layout.selection_color, Color::WHITE.to_linear());
+            } else {
+                assert!(
+                    selection.is_none(),
+                    "unexpected selection for {mode:?}, focused={focused}"
+                );
+            }
+        }
     }
 }
