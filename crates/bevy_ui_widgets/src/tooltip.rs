@@ -970,6 +970,7 @@ mod tests {
             text: None,
             repeat: false,
             window: Entity::PLACEHOLDER,
+            timestamp: Duration::default(),
         });
     }
 

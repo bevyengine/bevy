@@ -1,4 +1,6 @@
 //! Helpers for mapping between winit and bevy types
+use std::time::Duration;
+
 use bevy_ecs::entity::Entity;
 use bevy_input::{
     keyboard::{KeyCode, KeyboardInput, NativeKeyCode},
@@ -7,6 +9,7 @@ use bevy_input::{
     ButtonState,
 };
 use bevy_math::{CompassOctant, Vec2};
+use bevy_time::{Real, Time};
 use bevy_window::SystemCursorIcon;
 use bevy_window::{EnabledButtons, WindowLevel, WindowTheme};
 use winit::keyboard::{Key, NamedKey, NativeKey};
@@ -18,6 +21,7 @@ use bevy_window::ScreenEdge;
 pub fn convert_keyboard_input(
     keyboard_input: &winit::event::KeyEvent,
     window: Entity,
+    timestamp: Duration,
 ) -> KeyboardInput {
     KeyboardInput {
         state: convert_element_state(keyboard_input.state),
@@ -26,6 +30,7 @@ pub fn convert_keyboard_input(
         text: keyboard_input.text.clone(),
         repeat: keyboard_input.repeat,
         window,
+        timestamp,
     }
 }
 

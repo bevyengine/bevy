@@ -18,6 +18,7 @@ use bevy_math::{ivec2, DVec2, Vec2};
 use bevy_platform::time::Instant;
 #[cfg(not(target_family = "wasm"))]
 use bevy_tasks::tick_global_task_pools_on_main_thread;
+use bevy_time::{Real, Time};
 #[cfg(target_family = "wasm")]
 use winit::platform::web::EventLoopExtWebSys;
 use winit::{
@@ -220,6 +221,8 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
 
         WINIT_WINDOWS.with_borrow(|winit_windows| {
             ACCESS_KIT_ADAPTERS.with_borrow_mut(|access_kit_adapters| {
+                let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+
                 let mut windows = self
                     .windows_system_state
                     .get_mut(self.app.world_mut())
@@ -283,7 +286,8 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                         is_synthetic: false,
                         ..
                     } => {
-                        let keyboard_input = converters::convert_keyboard_input(event, window);
+                        let keyboard_input =
+                            converters::convert_keyboard_input(event, window, timestamp);
                         if event.state.is_pressed() {
                             pressed_keys.0.insert(
                                 keyboard_input.key_code,
@@ -807,6 +811,8 @@ impl WinitAppRunnerState {
     /// already been applied to `WinitWindowPressedKeys`, so ordinary
     /// modifier presses and releases synthesize nothing.
     fn reconcile_pending_modifiers(&mut self) {
+        let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+
         if self.pending_modifiers.is_empty() {
             return;
         }
@@ -881,6 +887,7 @@ impl WinitAppRunnerState {
                             repeat: false,
                             window,
                             text: None,
+                            timestamp,
                         });
                     } else if recorded && known_released {
                         // this side is provably up but we never saw its keyup
@@ -896,6 +903,7 @@ impl WinitAppRunnerState {
                             repeat: false,
                             window,
                             text: None,
+                            timestamp,
                         });
                     }
                 }

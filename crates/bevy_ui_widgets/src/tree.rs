@@ -707,6 +707,8 @@ fn update_tree_view_derived_state(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use bevy_ecs::{resource::Resource, system::ResMut};
     use bevy_input::{keyboard::Key, InputPlugin};
@@ -781,6 +783,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
     }

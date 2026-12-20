@@ -304,6 +304,8 @@ pub fn checkbox_self_update(value_change: On<ValueChange<bool>>, mut commands: C
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use bevy_ecs::hierarchy::ChildOf;
     use bevy_input::keyboard::Key;
@@ -470,6 +472,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
 
@@ -500,6 +503,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
 

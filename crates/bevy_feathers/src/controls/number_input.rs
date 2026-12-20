@@ -2717,6 +2717,8 @@ impl Plugin for NumberInputPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use bevy_app::App;
     use bevy_ecs::world::World;
@@ -3820,6 +3822,7 @@ mod tests {
                 text: None,
                 repeat: false,
                 window,
+                timestamp: Duration::default(),
             },
             window,
         ));

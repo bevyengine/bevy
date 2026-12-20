@@ -384,6 +384,8 @@ pub fn radio_self_update(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use bevy_app::App;
     use bevy_input::keyboard::Key;
@@ -484,6 +486,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
 

@@ -620,6 +620,8 @@ impl IsFocused for World {
 
 #[cfg(test)]
 mod tests {
+    use core::time::Duration;
+
     use super::*;
 
     use alloc::string::String;
@@ -652,6 +654,7 @@ mod tests {
             text: Some("A".into()),
             repeat: false,
             window,
+            timestamp: Duration::default(),
         }
     }
 
