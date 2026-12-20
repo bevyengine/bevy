@@ -53,6 +53,7 @@ pub struct MouseButtonInput {
     pub state: ButtonState,
     /// Window that received the input.
     pub window: Entity,
+    // Timestamps should be obtained directly from winit instead of being taken from within Bevy, however such functionality does not currently exist within winit.
     /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
     pub timestamp: Duration,
 }
@@ -116,6 +117,7 @@ pub enum MouseButton {
 pub struct MouseMotion {
     /// The change in the position of the pointing device since the last event was sent.
     pub delta: Vec2,
+    // Timestamps should be obtained directly from winit instead of being taken from within Bevy, however such functionality does not currently exist within winit.
     /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
     pub timestamp: Duration,
 }
@@ -231,6 +233,7 @@ pub struct MouseWheel {
     ///
     /// When using a mouse, this will always be [`TouchPhase::Moved`].
     pub phase: TouchPhase,
+    // Timestamps should be obtained directly from winit instead of being taken from within Bevy, however such functionality does not currently exist within winit.
     /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
     pub timestamp: Duration,
 }
