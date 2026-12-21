@@ -351,9 +351,9 @@ pub fn clone_with_opt_in(
 
 /// An [`EntityCommand`] that clones the specified components of an entity
 /// and inserts them into another entity.
-pub fn clone_bundle<B: Bundle>(target: Entity) -> impl EntityCommand {
+pub fn clone_only<B: Bundle>(target: Entity) -> impl EntityCommand {
     move |mut entity: EntityWorldMut| {
-        entity.clone_bundle::<B>(target);
+        entity.clone_only::<B>(target);
     }
 }
 

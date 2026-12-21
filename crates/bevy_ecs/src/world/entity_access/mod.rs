@@ -1380,7 +1380,7 @@ mod tests {
         let entity_b = world.spawn((A, C(4))).id();
         let entity_c = world.spawn_empty().id();
 
-        world.entity_mut(entity_a).clone_bundle::<B>(entity_b);
+        world.entity_mut(entity_a).clone_only::<B>(entity_b);
         assert_eq!(world.entity(entity_a).get::<B>(), Some(&B));
         assert_eq!(world.entity(entity_b).get::<B>(), Some(&B));
 

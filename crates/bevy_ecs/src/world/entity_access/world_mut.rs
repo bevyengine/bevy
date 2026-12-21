@@ -2170,7 +2170,7 @@ impl<'w> EntityWorldMut<'w> {
     /// # Panics
     ///
     /// If this entity has been despawned while this `EntityWorldMut` is still alive.
-    pub fn clone_bundle_and_spawn<B: Bundle>(&mut self) -> Entity {
+    pub fn clone_only_and_spawn<B: Bundle>(&mut self) -> Entity {
         self.clone_and_spawn_with_opt_in(|builder| {
             builder.allow::<B>();
         })
@@ -2277,7 +2277,7 @@ impl<'w> EntityWorldMut<'w> {
     ///
     /// - If this entity has been despawned while this `EntityWorldMut` is still alive.
     /// - If the target entity does not exist.
-    pub fn clone_bundle<B: Bundle>(&mut self, target: Entity) -> &mut Self {
+    pub fn clone_only<B: Bundle>(&mut self, target: Entity) -> &mut Self {
         self.assert_not_despawned();
 
         EntityCloner::build_opt_in(self.world)

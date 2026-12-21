@@ -2217,10 +2217,10 @@ impl<'a> EntityCommands<'a> {
     ///     let mut entity = commands.spawn((ComponentA(10), ComponentB(20), ComponentC(30)));
     ///
     ///     // Create a clone of the entity with only ComponentA and ComponentB.
-    ///     let mut entity_clone = entity.clone_bundle_and_spawn::<(ComponentA, ComponentB)>();
+    ///     let mut entity_clone = entity.clone_only_and_spawn::<(ComponentA, ComponentB)>();
     /// }
     /// # bevy_ecs::system::assert_is_system(example_system);
-    pub fn clone_bundle_and_spawn<B: Bundle>(&mut self) -> EntityCommands<'_> {
+    pub fn clone_only_and_spawn<B: Bundle>(&mut self) -> EntityCommands<'_> {
         self.clone_and_spawn_with_opt_in(|builder| {
             builder.allow::<B>();
         })
@@ -2324,8 +2324,8 @@ impl<'a> EntityCommands<'a> {
     /// # Panics
     ///
     /// The command will panic when applied if the target entity does not exist.
-    pub fn clone_bundle<B: Bundle>(&mut self, target: Entity) -> &mut Self {
-        self.queue(entity_command::clone_bundle::<B>(target))
+    pub fn clone_only<B: Bundle>(&mut self, target: Entity) -> &mut Self {
+        self.queue(entity_command::clone_only::<B>(target))
     }
 
     /// Clones all components of this entity and inserts them into another entity.
