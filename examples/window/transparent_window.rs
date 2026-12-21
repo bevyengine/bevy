@@ -16,9 +16,7 @@ fn main() {
                 transparent: true,
                 // Disabling window decorations to make it feel more like a widget than a window
                 decorations: false,
-                #[cfg(target_os = "macos")]
-                composite_alpha_mode: CompositeAlphaMode::PostMultiplied,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 composite_alpha_mode: CompositeAlphaMode::PreMultiplied,
                 ..default()
             }),

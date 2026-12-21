@@ -21,6 +21,7 @@ mod axis;
 mod button_input;
 /// Common run conditions
 pub mod common_conditions;
+mod timestamp;
 
 #[cfg(feature = "gamepad")]
 pub mod gamepad;
@@ -38,6 +39,9 @@ pub mod mouse;
 #[cfg(any(feature = "touch", feature = "mouse"))]
 pub mod touch;
 
+#[cfg(feature = "unified")]
+pub mod unified;
+
 pub use axis::*;
 pub use button_input::*;
 
@@ -47,6 +51,9 @@ pub use button_input::*;
 pub mod prelude {
     #[doc(hidden)]
     pub use crate::{Axis, ButtonInput};
+
+    #[doc(hidden)]
+    pub use crate::timestamp::{InputTimestamp, TimestampSource};
 
     #[doc(hidden)]
     #[cfg(feature = "gamepad")]
@@ -63,6 +70,13 @@ pub mod prelude {
     #[doc(hidden)]
     #[cfg(feature = "touch")]
     pub use crate::touch::{TouchInput, Touches};
+
+    #[doc(hidden)]
+    #[cfg(feature = "unified")]
+    pub use crate::unified::{
+        AxisControl, ButtonControl, Control, DeltaControl, DualAxisControl, GamepadStick,
+        ThrottleControl,
+    };
 }
 
 use bevy_app::prelude::*;
@@ -93,6 +107,9 @@ use gamepad::{
     GamepadEvent, GamepadRumbleRequest, RawGamepadAxisChangedEvent, RawGamepadButtonChangedEvent,
     RawGamepadEvent,
 };
+
+#[cfg(feature = "unified")]
+use unified::InputMessage;
 
 #[cfg(all(feature = "serialize", feature = "bevy_reflect"))]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
@@ -163,6 +180,9 @@ impl Plugin for InputPlugin {
         app.add_message::<TouchInput>()
             .init_resource::<Touches>()
             .add_systems(PreUpdate, touch_screen_input_system.in_set(InputSystems));
+
+        #[cfg(feature = "unified")]
+        app.add_message::<InputMessage>();
     }
 }
 

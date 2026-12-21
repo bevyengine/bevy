@@ -1,11 +1,13 @@
 //! Handle user specified rumble request events.
 use crate::{Gilrs, GilrsGamepads};
+use bevy_ecs::error::ErrorChain;
 use bevy_ecs::prelude::{MessageReader, Res, ResMut, Resource};
 use bevy_input::gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest};
 use bevy_platform::cell::SyncCell;
 use bevy_platform::collections::HashMap;
 use bevy_time::{Real, Time};
 use core::time::Duration;
+use derive_more::derive::From;
 use gilrs::{
     ff::{self, BaseEffect, BaseEffectType, Repeat, Replay},
     GamepadId,
@@ -27,12 +29,13 @@ struct RunningRumble {
     effect: SyncCell<ff::Effect>,
 }
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 enum RumbleError {
     #[error("gamepad not found")]
     GamepadNotFound,
-    #[error("gilrs error while rumbling gamepad: {0}")]
-    GilrsError(#[from] ff::Error),
+    #[error("gilrs error while rumbling gamepad: {}", ErrorChain(.0))]
+    #[from(ff::Error)]
+    GilrsError(ff::Error),
 }
 
 /// Contains the gilrs rumble effects that are currently running for each gamepad

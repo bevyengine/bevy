@@ -26,6 +26,14 @@ pub struct StructField {
     pub offset: usize,
     /// A reference to the [`Type`](crate::Type) of the field.
     pub ty: TypeRef,
+    /// Writes the default value of the field to the given (possibly uninitialized) pointer, without
+    /// dropping the previous value (see [`set_default`](crate::type_vtable::set_default)).
+    /// Registered with `#[reflect(default)]` or `#[reflect(default(custom_fn))]`.
+    ///
+    /// This is used to fill in the field when it is missing when deserializing, and takes
+    /// precedence over the default of the field's type (its
+    /// [`TypeVTable::set_default`](crate::type_vtable::TypeVTable::set_default)).
+    pub default: Option<unsafe fn(*mut u8)>,
     /// The metadata of the field (registered with `#[reflect(@expr)]`).
     pub metadata: Metadata,
 }
@@ -86,7 +94,8 @@ impl Struct {
     ///
     /// Together, `fields` and `ignored_fields` must contain every field of the struct being described
     /// exactly once, each with the correct offset and type (see [`IgnoredField`] for the requirements
-    /// of ignored fields).
+    /// of ignored fields). The [`default`](StructField::default) function of each reflected field
+    /// must write valid values of the field's type.
     ///
     /// Bytes of the struct that are not covered by a field must be padding if `uncovered_bytes` is
     /// [`UncoveredBytes::Padding`], or valid when they are zeroed if it is

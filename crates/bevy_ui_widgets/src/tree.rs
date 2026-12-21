@@ -1,3 +1,4 @@
+use crate::{MenuFocusSystem, ValueChange};
 use accesskit::Role;
 use bevy_a11y::AccessibilityNode;
 use bevy_app::{App, Plugin, PostUpdate};
@@ -87,13 +88,14 @@ pub struct TreeItem {
 pub struct TreeItemChildren;
 
 /// Marker for a disclosure control inside a [`TreeItem`]. Clicking it requests expansion or
-/// collapse of the enclosing row instead of selecting it.
+/// collapse of the enclosing row instead of selecting it. Double-clicking an expandable row does
+/// the same.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
 #[reflect(Component, Default, Clone)]
 pub struct TreeItemToggle;
 
-/// Notification sent by a [`TreeView`] when the user commits a row by clicking it or by pressing
-/// Enter or Space. Sent even when the row was already selected.
+/// Sent by a [`TreeView`] when the user commits a row with a click, Enter or Space, even if it is
+/// already selected. On an expandable row, the second click of a double click toggles it instead.
 #[derive(Copy, Clone, Debug, PartialEq, EntityEvent, Reflect)]
 #[reflect(Event)]
 pub struct TreeItemActivate {
@@ -104,7 +106,8 @@ pub struct TreeItemActivate {
     pub item: Entity,
 }
 
-/// Notification sent by a [`TreeView`] when the user requests that a row be expanded or collapsed.
+/// Notification sent by a [`TreeView`] when the user requests that a row be expanded or collapsed,
+/// by clicking its [`TreeItemToggle`], double-clicking it, or pressing the arrow keys.
 #[derive(Copy, Clone, Debug, PartialEq, EntityEvent, Reflect)]
 #[reflect(Event)]
 pub struct TreeItemExpandChange {
@@ -122,7 +125,8 @@ pub struct TreePlugin;
 
 impl Plugin for TreePlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(tree_view_on_click)
+        app.register_type::<ValueChange<Option<Entity>>>()
+            .add_observer(tree_view_on_click)
             .add_observer(tree_item_on_key_input)
             .add_systems(
                 PostUpdate,
@@ -132,7 +136,7 @@ impl Plugin for TreePlugin {
                     update_tree_view_derived_state,
                 )
                     .chain()
-                    .after(crate::MenuFocusSystem)
+                    .after(MenuFocusSystem)
                     .before(InputFocusSystems::FocusChangeEvents)
                     .before(UiSystems::Content),
             );
@@ -141,7 +145,7 @@ impl Plugin for TreePlugin {
 
 /// Observer that applies row selection requests to [`SelectedTreeItem`].
 pub fn tree_view_self_update(
-    change: On<crate::ValueChange<Option<Entity>>>,
+    change: On<ValueChange<Option<Entity>>>,
     trees: Query<(), With<TreeView>>,
     mut commands: Commands,
 ) {
@@ -304,7 +308,7 @@ fn request_selection(
     commands: &mut Commands,
 ) {
     if view.selection == TreeSelectionMode::Single && selection.0 != Some(item) {
-        commands.trigger(crate::ValueChange::<Option<Entity>> {
+        commands.trigger(ValueChange::<Option<Entity>> {
             source: tree,
             value: Some(item),
             is_final: true,
@@ -352,7 +356,8 @@ fn tree_view_on_click(
     }
 
     click.propagate(false);
-    if toggle {
+    let double_click = click.count.is_multiple_of(2) && item.expandable;
+    if toggle || double_click {
         if item.expandable {
             commands.trigger(TreeItemExpandChange {
                 tree: click.entity,
@@ -735,8 +740,7 @@ mod tests {
         .init_resource::<ExpandRequests>()
         .init_resource::<Activations>()
         .add_observer(
-            |change: On<crate::ValueChange<Option<Entity>>>,
-             mut requests: ResMut<SelectionRequests>| {
+            |change: On<ValueChange<Option<Entity>>>, mut requests: ResMut<SelectionRequests>| {
                 requests.0.push((change.source, change.value));
             },
         )
@@ -782,10 +786,16 @@ mod tests {
     }
 
     fn click(app: &mut App, target: Entity, window: Entity) {
-        click_with_button(app, target, window, PointerButton::Primary);
+        click_with_button(app, target, window, PointerButton::Primary, 1);
     }
 
-    fn click_with_button(app: &mut App, target: Entity, window: Entity, button: PointerButton) {
+    fn click_with_button(
+        app: &mut App,
+        target: Entity,
+        window: Entity,
+        button: PointerButton,
+        count: u8,
+    ) {
         let location = Location {
             target: bevy_camera::NormalizedRenderTarget::Window(
                 WindowRef::Entity(window).normalize(Some(window)).unwrap(),
@@ -798,7 +808,7 @@ mod tests {
             button,
             hit: HitData::new(window, 0.0, None, None),
             duration: core::time::Duration::from_millis(10),
-            count: 1,
+            count,
         });
         app.update();
     }
@@ -960,6 +970,39 @@ mod tests {
             [(fixture.tree, fixture.parent, true)]
         );
         assert!(app.world().resource::<SelectionRequests>().0.is_empty());
+    }
+
+    #[test]
+    fn double_clicking_an_expandable_row_requests_expansion() {
+        let (mut app, window) = tree_app();
+        let fixture = spawn_tree(&mut app, window, false);
+
+        click(&mut app, fixture.parent, window);
+        click_with_button(&mut app, fixture.parent, window, PointerButton::Primary, 2);
+
+        assert_eq!(
+            app.world().resource::<ExpandRequests>().0,
+            [(fixture.tree, fixture.parent, true)]
+        );
+        assert_eq!(
+            app.world().resource::<SelectionRequests>().0,
+            [(fixture.tree, Some(fixture.parent))]
+        );
+    }
+
+    #[test]
+    fn double_clicking_a_leaf_row_activates_it_again() {
+        let (mut app, window) = tree_app();
+        let fixture = spawn_tree(&mut app, window, false);
+
+        click(&mut app, fixture.first, window);
+        click_with_button(&mut app, fixture.first, window, PointerButton::Primary, 2);
+
+        assert!(app.world().resource::<ExpandRequests>().0.is_empty());
+        assert_eq!(
+            app.world().resource::<Activations>().0,
+            [(fixture.tree, fixture.first), (fixture.tree, fixture.first)]
+        );
     }
 
     #[test]
@@ -1170,8 +1213,8 @@ mod tests {
         let (mut app, window) = tree_app();
         let fixture = spawn_tree(&mut app, window, true);
 
-        click_with_button(&mut app, fixture.first, window, PointerButton::Secondary);
-        click_with_button(&mut app, fixture.first, window, PointerButton::Middle);
+        click_with_button(&mut app, fixture.first, window, PointerButton::Secondary, 1);
+        click_with_button(&mut app, fixture.first, window, PointerButton::Middle, 1);
 
         assert!(app.world().resource::<SelectionRequests>().0.is_empty());
     }

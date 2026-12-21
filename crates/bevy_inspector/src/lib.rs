@@ -3,7 +3,9 @@
 //! The inspector presents the data gathered by [`bevy_dev_tools::inspection`] as interactive
 //! widgets. This crate provides an entity tree panel, see [`entity_tree`], a list of the local
 //! world's resources, see [`resource_list`], a list of the local world's observers, see
-//! [`observer_list`], and a details panel for the selected entity, see [`details_panel`].
+//! [`observer_list`], a list of the local world's entities with a set of components, see
+//! [`query_list`], a list of the local world's diagnostics with a graph of each, see
+//! [`diagnostic_list`], and a details panel for the selected entity, see [`details_panel`].
 //!
 //! With the `remote` feature the same panels can inspect a separate running app over the Bevy
 //! Remote Protocol, see the `remote` module.
@@ -29,12 +31,16 @@ pub mod column_split;
 #[cfg(feature = "remote")]
 pub mod connection_panel;
 pub mod details_panel;
+pub mod diagnostic_list;
+mod entity_query;
 pub mod entity_tree;
+mod list_helpers;
 pub mod observer_list;
 pub mod observers;
 mod outline;
 pub mod overlay;
 mod picking;
+pub mod query_list;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod resource_list;
@@ -476,9 +482,12 @@ impl Plugin for InspectorPlugin {
             app.add_plugins(ColumnSplitPlugin);
         }
 
-        embedded_asset!(app, "assets/icons/eye.png");
-        embedded_asset!(app, "assets/icons/eye-closed.png");
-        embedded_asset!(app, "assets/icons/filter.png");
+        embedded_asset!(app, "assets/icons/eye.svg");
+        embedded_asset!(app, "assets/icons/eye.svg.meta");
+        embedded_asset!(app, "assets/icons/eye-closed.svg");
+        embedded_asset!(app, "assets/icons/eye-closed.svg.meta");
+        embedded_asset!(app, "assets/icons/filter.svg");
+        embedded_asset!(app, "assets/icons/filter.svg.meta");
 
         time_controls::add_time_controls(app);
         app.init_resource::<InspectorSources>()
@@ -615,6 +624,7 @@ pub(crate) fn inspector_test_app() -> App {
         bevy_scene::ScenePlugin,
     ))
     .init_asset::<bevy_image::Image>()
+    .init_asset::<bevy_image::Svg>()
     .init_asset::<bevy_text::Font>()
     .init_resource::<UiTheme>()
     .init_resource::<bevy_input_focus::InputFocus>();

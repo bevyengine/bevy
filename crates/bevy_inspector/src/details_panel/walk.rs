@@ -12,6 +12,7 @@ use bevy_color::{
     Xyza,
 };
 use bevy_ecs::{entity::Entity, name::Name};
+use bevy_feathers::controls::format_number;
 use bevy_reflect::{
     enums::{VariantInfo, VariantType},
     NamedField, PartialReflect, ReflectFromReflect, ReflectRef, TypeInfo, TypeRegistry,
@@ -419,10 +420,7 @@ const OPTION_PREFIX: &str = "core::option::Option<";
 pub(crate) fn read_only(value: FieldValue) -> FieldValue {
     FieldValue::Label(match value {
         FieldValue::Bool(value) => value.to_string(),
-        FieldValue::Number(NumericValue::F32(value)) => value.to_string(),
-        FieldValue::Number(NumericValue::F64(value)) => value.to_string(),
-        FieldValue::Number(NumericValue::I32(value)) => value.to_string(),
-        FieldValue::Number(NumericValue::I64(value)) => value.to_string(),
+        FieldValue::Number(number) => format_number(number),
         FieldValue::Text(text) | FieldValue::Label(text) => text,
         FieldValue::Color(color) => color_to_hex(color),
         FieldValue::Variant { variants, selected } => {

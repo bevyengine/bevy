@@ -1473,6 +1473,24 @@ pub fn prepare_lights(
     } else {
         point_light_shadow_map.size as u32
     };
+
+    // NOTE: iOS Simulator is missing CubeArray support so we use Cube instead.
+    // See https://github.com/bevyengine/bevy/pull/12052 - remove if support is added.
+    #[cfg(all(
+        not(target_abi = "sim"),
+        any(
+            not(feature = "webgl"),
+            not(target_family = "wasm"),
+            feature = "webgpu"
+        )
+    ))]
+    let point_light_view_dimension = TextureViewDimension::CubeArray;
+    #[cfg(any(
+        target_abi = "sim",
+        all(feature = "webgl", target_family = "wasm", not(feature = "webgpu"))
+    ))]
+    let point_light_view_dimension = TextureViewDimension::Cube;
+
     let point_light_depth_texture = texture_cache.get(
         &render_device,
         TextureDescriptor {
@@ -1488,6 +1506,7 @@ pub fn prepare_lights(
             label: Some("point_light_shadow_map_texture"),
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: Some(point_light_view_dimension),
         },
     );
 
@@ -1497,28 +1516,14 @@ pub fn prepare_lights(
             .create_view(&TextureViewDescriptor {
                 label: Some("point_light_shadow_map_array_texture_view"),
                 format: None,
-                // NOTE: iOS Simulator is missing CubeArray support so we use Cube instead.
-                // See https://github.com/bevyengine/bevy/pull/12052 - remove if support is added.
-                #[cfg(all(
-                    not(target_abi = "sim"),
-                    any(
-                        not(feature = "webgl"),
-                        not(target_family = "wasm"),
-                        feature = "webgpu"
-                    )
-                ))]
-                dimension: Some(TextureViewDimension::CubeArray),
-                #[cfg(any(
-                    target_abi = "sim",
-                    all(feature = "webgl", target_family = "wasm", not(feature = "webgpu"))
-                ))]
-                dimension: Some(TextureViewDimension::Cube),
+                dimension: Some(point_light_view_dimension),
                 usage: None,
                 aspect: TextureAspect::DepthOnly,
                 base_mip_level: 0,
                 mip_level_count: None,
                 base_array_layer: 0,
                 array_layer_count: None,
+                swizzle: Default::default(),
             });
 
     let directional_and_spot_count =
@@ -1529,6 +1534,15 @@ pub fn prepare_lights(
         (directional_light_shadow_map.size as u32)
             .min(render_device.limits().max_texture_dimension_2d)
     };
+    #[cfg(any(
+        not(feature = "webgl"),
+        not(target_family = "wasm"),
+        feature = "webgpu"
+    ))]
+    let directional_light_view_dimension = TextureViewDimension::D2Array;
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
+    let directional_light_view_dimension = TextureViewDimension::D2;
+
     let directional_light_depth_texture = texture_cache.get(
         &render_device,
         TextureDescriptor {
@@ -1544,6 +1558,7 @@ pub fn prepare_lights(
             label: Some("directional_light_shadow_map_texture"),
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: Some(directional_light_view_dimension),
         },
     );
 
@@ -1553,20 +1568,14 @@ pub fn prepare_lights(
             .create_view(&TextureViewDescriptor {
                 label: Some("directional_light_shadow_map_array_texture_view"),
                 format: None,
-                #[cfg(any(
-                    not(feature = "webgl"),
-                    not(target_family = "wasm"),
-                    feature = "webgpu"
-                ))]
-                dimension: Some(TextureViewDimension::D2Array),
-                #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
-                dimension: Some(TextureViewDimension::D2),
+                dimension: Some(directional_light_view_dimension),
                 usage: None,
                 aspect: TextureAspect::DepthOnly,
                 base_mip_level: 0,
                 mip_level_count: None,
                 base_array_layer: 0,
                 array_layer_count: None,
+                swizzle: Default::default(),
             });
 
     let mut live_views = EntityHashSet::with_capacity(views_count);
@@ -1963,6 +1972,7 @@ pub fn prepare_lights(
                             mip_level_count: None,
                             base_array_layer: directional_depth_texture_array_index,
                             array_layer_count: Some(1u32),
+                            swizzle: Default::default(),
                         });
 
                 // NOTE: For point and spotlights, we reuse the same depth attachment for all views.
@@ -2182,6 +2192,7 @@ fn create_point_shadow_maps(
                             mip_level_count: None,
                             base_array_layer,
                             array_layer_count: Some(1u32),
+                            swizzle: Default::default(),
                         });
 
                 DepthStencilViewAttachment::new(
@@ -2284,6 +2295,7 @@ fn create_spot_shadow_map(
                         mip_level_count: None,
                         base_array_layer,
                         array_layer_count: Some(1u32),
+                        swizzle: Default::default(),
                     });
 
             DepthStencilViewAttachment::new(

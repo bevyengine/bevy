@@ -93,6 +93,7 @@ pub mod sync_world {
 #[cfg(test)]
 pub(crate) mod test_utils;
 pub mod texture;
+pub mod transfer_functions;
 pub mod uniform;
 pub mod view;
 
@@ -138,7 +139,7 @@ use bevy_extract::ExtractPlugin;
 use bevy_platform::time::Instant;
 use bevy_shader::{load_shader_library, Shader, ShaderLoader};
 use bevy_time::TimeSender;
-use bevy_window::{DisplayHandleResource, PrimaryWindow, RawHandleWrapperHolder};
+use bevy_window::{DisplayHandleResource, PrimaryWindow, RawHandleWrapperHolder, Window};
 use bitflags::bitflags;
 use globals::GlobalsPlugin;
 use occlusion_culling::OcclusionCullingPlugin;
@@ -389,6 +390,7 @@ impl Plugin for RenderPlugin {
         load_shader_library!(app, "view.wesl");
         load_shader_library!(app, "maths.wesl");
         load_shader_library!(app, "color_operations.wesl");
+        load_shader_library!(app, "transfer_functions.wesl");
         load_shader_library!(app, "bindless.wesl");
 
         if insert_future_resources(&self.render_creation, app.world_mut()) {
@@ -549,6 +551,11 @@ fn insert_future_resources(render_creation: &RenderCreation, main_world: &mut Wo
         .ok()
         .cloned();
 
+    let primary_window_transparent = main_world
+        .query_filtered::<&Window, With<PrimaryWindow>>()
+        .single(main_world)
+        .is_ok_and(|window| window.transparent);
+
     #[cfg(feature = "raw_vulkan_init")]
     let raw_vulkan_init_settings = main_world
         .get_resource::<renderer::raw_vulkan_init::RawVulkanInitSettings>()
@@ -559,6 +566,7 @@ fn insert_future_resources(render_creation: &RenderCreation, main_world: &mut Wo
     let success = render_creation.create_render(
         future_resources.clone(),
         primary_window,
+        primary_window_transparent,
         display,
         #[cfg(feature = "raw_vulkan_init")]
         raw_vulkan_init_settings,

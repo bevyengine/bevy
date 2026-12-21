@@ -1,6 +1,7 @@
-use crate::{Reflect, TypeRef};
+use crate::{builtin::move_box_into, Reflect, Type, TypeRef};
 use alloc::boxed::Box;
 use bevy_ptr::{Ptr, PtrMut};
+use core::ptr::NonNull;
 
 /// Describes a grow-able, ordered sequence of items (ex: `Vec<T>`).
 ///
@@ -65,13 +66,16 @@ impl List {
 ///
 /// # Safety
 ///
-/// Every value returned by [`ListAccess::get`] / [`ListAccess::get_mut`] (and every value removed
-/// from the list) must have the type described by [`List::item`].
+/// [`ListAccess::item`] must return [`List::item`], and every value returned by
+/// [`ListAccess::get`] / [`ListAccess::get_mut`] (and every value removed from the list) must have
+/// that type.
 #[expect(
     clippy::len_without_is_empty,
     reason = "`is_empty` is provided by `impl dyn ListAccess`"
 )]
 pub unsafe trait ListAccess: 'static {
+    /// Returns the type of each item in the list ([`List::item`]).
+    fn item(&self) -> &'static Type;
     /// Returns the number of items in the list.
     fn len(&self) -> usize;
     /// Returns a reference to the value in the list at the `index`, if it exists. Otherwise returns [`None`].
@@ -85,8 +89,20 @@ pub unsafe trait ListAccess: 'static {
     ///
     /// Panics if `index > len`.
     fn insert(&mut self, index: usize, value: Box<dyn Reflect>) -> Result<(), Box<dyn Reflect>>;
-    /// Appends `value` to the _back_ of the list. Returns `value` if it does not match [`List::item`].
-    fn push(&mut self, value: Box<dyn Reflect>) -> Result<(), Box<dyn Reflect>>;
+    /// Appends an item to the _back_ of the list, which `func` initializes in place. `func` is
+    /// given a pointer that is valid for writes of a value of [`List::item`], and returns whether
+    /// it initialized it. If it returns `false` (or panics), the list is unchanged.
+    ///
+    /// Returns the result of `func`.
+    ///
+    /// # Safety
+    ///
+    /// `func` must only return `true` if it wrote a valid value of [`List::item`] to the pointer.
+    /// It must not read or drop the previous value at the pointer, which may be uninitialized.
+    unsafe fn push_with(&mut self, func: &mut dyn FnMut(NonNull<u8>) -> bool) -> bool;
+    /// Reserves capacity for at least `additional` more items, if the list supports it. This is
+    /// only a hint, so it may do nothing.
+    fn reserve(&mut self, additional: usize);
     /// Removes and returns the item at `index`, shifting all items after it. Returns `None` if
     /// `index` is out of bounds.
     fn remove(&mut self, index: usize) -> Option<Box<dyn Reflect>>;
@@ -113,6 +129,26 @@ impl dyn ListAccess {
     /// Returns an iterator over references to all items in the list.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &dyn Reflect> {
         (0..self.len()).map(|index| self.get(index).expect("index is less than len"))
+    }
+
+    /// Appends `value` to the _back_ of the list. Returns `value` if it does not match [`List::item`].
+    ///
+    /// This is implemented on top of [`ListAccess::push_with`].
+    pub fn push(&mut self, value: Box<dyn Reflect>) -> Result<(), Box<dyn Reflect>> {
+        if value.ty().type_id() != self.item().type_id() {
+            return Err(value);
+        }
+        let mut value = Some(value);
+        // SAFETY: `value` has the list's item type, so moving it into the slot initializes it with
+        // a valid item. The slot does not overlap `value`'s box.
+        unsafe {
+            self.push_with(&mut |slot| {
+                let value = value.take().expect("`push_with` calls `func` at most once");
+                move_box_into(value, slot.as_ptr());
+                true
+            });
+        }
+        Ok(())
     }
 
     /// Removes the _back_ element from the list and returns it, or [`None`] if it is empty.

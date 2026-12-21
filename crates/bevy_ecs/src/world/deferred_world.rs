@@ -1,5 +1,6 @@
 use core::ops::Deref;
 
+use alloc::vec::Vec;
 use bevy_utils::prelude::DebugName;
 
 use crate::{
@@ -8,7 +9,10 @@ use crate::{
     component::{ComponentId, Mutable},
     entity::Entity,
     event::{EntityComponentsTrigger, Event, EventKey, EventTriggerState, Trigger},
-    lifecycle::{DiscardEvent, HookContext, InsertEvent, DISCARD, INSERT},
+    lifecycle::{
+        AddEvent, DespawnEvent, DiscardEvent, HookContext, InsertEvent, RemoveEvent, ADD, DESPAWN,
+        DISCARD, INSERT, REMOVE,
+    },
     message::{Message, MessageId, Messages, WriteBatchIds},
     observer::TriggerContext,
     prelude::Component,
@@ -90,8 +94,8 @@ impl<'w> DeferredWorld<'w> {
 
     /// Temporarily removes a [`Component`] `T` from the provided [`Entity`] and
     /// runs the provided closure on it, returning the result if `T` was available.
-    /// This will trigger the `Remove` and `Discard` component hooks without
-    /// causing an archetype move.
+    /// This will trigger the `Discard` and `Insert` component hooks without
+    /// causing an archetype move, and without needing to clone the component out.
     ///
     /// This is most useful with immutable components, where removal and reinsertion
     /// is the only way to modify a value.
@@ -127,8 +131,8 @@ impl<'w> DeferredWorld<'w> {
     /// Temporarily removes a [`Component`] identified by the provided
     /// [`ComponentId`] from the provided [`Entity`] and runs the provided
     /// closure on it, returning the result if the component was available.
-    /// This will trigger the `Remove` and `Discard` component hooks without
-    /// causing an archetype move.
+    /// This will trigger the `Discard` and `Insert` component hooks without
+    /// causing an archetype move, and without needing to clone the component out.
     ///
     /// This is most useful with immutable components, where removal and reinsertion
     /// is the only way to modify a value.
@@ -159,29 +163,16 @@ impl<'w> DeferredWorld<'w> {
         // - DeferredWorld ensures archetype pointer will remain valid as no
         //   relocations will occur.
         // - component_id exists on this world and this entity
-        // - DISCARD is able to accept ZST events
         unsafe {
             let archetype = &*archetype;
             self.trigger_on_discard(
                 archetype,
+                Some(archetype),
                 entity,
-                [component_id].into_iter(),
+                &mut CachedIterator::from_factory(|| [component_id].into_iter()),
                 MaybeLocation::caller(),
                 relationship_hook_mode,
             );
-            if archetype.has_discard_observer() {
-                // SAFETY: the DISCARD event_key corresponds to the Discard event's type
-                self.trigger_raw(
-                    DISCARD,
-                    &mut DiscardEvent { entity },
-                    &mut EntityComponentsTrigger {
-                        components: &[component_id],
-                        old_archetype: Some(archetype),
-                        new_archetype: Some(archetype),
-                    },
-                    MaybeLocation::caller(),
-                );
-            }
         }
 
         let mut entity_cell = self
@@ -204,29 +195,16 @@ impl<'w> DeferredWorld<'w> {
         // - DeferredWorld ensures archetype pointer will remain valid as no
         //   relocations will occur.
         // - component_id exists on this world and this entity
-        // - DISCARD is able to accept ZST events
         unsafe {
             let archetype = &*archetype;
             self.trigger_on_insert(
+                Some(archetype),
                 archetype,
                 entity,
-                [component_id].into_iter(),
+                &[component_id],
                 MaybeLocation::caller(),
                 relationship_hook_mode,
             );
-            if archetype.has_insert_observer() {
-                // SAFETY: the INSERT event_key corresponds to the Insert event's type
-                self.trigger_raw(
-                    INSERT,
-                    &mut InsertEvent { entity },
-                    &mut EntityComponentsTrigger {
-                        components: &[component_id],
-                        old_archetype: Some(archetype),
-                        new_archetype: Some(archetype),
-                    },
-                    MaybeLocation::caller(),
-                );
-            }
         }
 
         Ok(Some(result))
@@ -589,13 +567,14 @@ impl<'w> DeferredWorld<'w> {
     #[inline]
     pub(crate) unsafe fn trigger_on_add(
         &mut self,
-        archetype: &Archetype,
+        old_archetype: Option<&Archetype>,
+        new_archetype: &Archetype,
         entity: Entity,
-        targets: impl Iterator<Item = ComponentId>,
+        targets: &[ComponentId],
         caller: MaybeLocation,
     ) {
-        if archetype.has_add_hook() {
-            for component_id in targets {
+        if new_archetype.has_add_hook() {
+            for &component_id in targets.iter() {
                 // SAFETY: Caller ensures that these components exist
                 let hooks = unsafe { self.components().get_info_unchecked(component_id) }.hooks();
                 if let Some(hook) = hooks.on_add {
@@ -611,6 +590,21 @@ impl<'w> DeferredWorld<'w> {
                 }
             }
         }
+        if new_archetype.has_add_observer() {
+            // SAFETY: the ADD event_key corresponds to the Add event's type
+            unsafe {
+                self.trigger_raw(
+                    ADD,
+                    &mut AddEvent { entity },
+                    &mut EntityComponentsTrigger {
+                        components: targets,
+                        old_archetype,
+                        new_archetype: Some(new_archetype),
+                    },
+                    caller,
+                );
+            }
+        }
     }
 
     /// Triggers all `on_insert` hooks for [`ComponentId`] in target.
@@ -620,14 +614,15 @@ impl<'w> DeferredWorld<'w> {
     #[inline]
     pub(crate) unsafe fn trigger_on_insert(
         &mut self,
-        archetype: &Archetype,
+        old_archetype: Option<&Archetype>,
+        new_archetype: &Archetype,
         entity: Entity,
-        targets: impl Iterator<Item = ComponentId>,
+        targets: &[ComponentId],
         caller: MaybeLocation,
         relationship_hook_mode: RelationshipHookMode,
     ) {
-        if archetype.has_insert_hook() {
-            for component_id in targets {
+        if new_archetype.has_insert_hook() {
+            for &component_id in targets.iter() {
                 // SAFETY: Caller ensures that these components exist
                 let hooks = unsafe { self.components().get_info_unchecked(component_id) }.hooks();
                 if let Some(hook) = hooks.on_insert {
@@ -643,6 +638,21 @@ impl<'w> DeferredWorld<'w> {
                 }
             }
         }
+        if new_archetype.has_insert_observer() {
+            // SAFETY: the INSERT event_key corresponds to the Insert event's type
+            unsafe {
+                self.trigger_raw(
+                    INSERT,
+                    &mut InsertEvent { entity },
+                    &mut EntityComponentsTrigger {
+                        components: targets,
+                        old_archetype,
+                        new_archetype: Some(new_archetype),
+                    },
+                    caller,
+                );
+            }
+        }
     }
 
     /// Triggers all `on_discard` hooks for [`ComponentId`] in target.
@@ -652,14 +662,31 @@ impl<'w> DeferredWorld<'w> {
     #[inline]
     pub(crate) unsafe fn trigger_on_discard(
         &mut self,
-        archetype: &Archetype,
+        old_archetype: &Archetype,
+        new_archetype: Option<&Archetype>,
         entity: Entity,
-        targets: impl Iterator<Item = ComponentId>,
+        targets: &mut impl AsSliceOrIterator<ComponentId>,
         caller: MaybeLocation,
         relationship_hook_mode: RelationshipHookMode,
     ) {
-        if archetype.has_discard_hook() {
-            for component_id in targets {
+        if old_archetype.has_discard_observer() {
+            let targets = targets.make_slice();
+            // SAFETY: the DISCARD event_key corresponds to the Discard event's type
+            unsafe {
+                self.trigger_raw(
+                    DISCARD,
+                    &mut DiscardEvent { entity },
+                    &mut EntityComponentsTrigger {
+                        components: targets,
+                        old_archetype: Some(old_archetype),
+                        new_archetype,
+                    },
+                    caller,
+                );
+            }
+        }
+        if old_archetype.has_discard_hook() {
+            for component_id in targets.iter() {
                 // SAFETY: Caller ensures that these components exist
                 let hooks = unsafe { self.components().get_info_unchecked(component_id) }.hooks();
                 if let Some(hook) = hooks.on_discard {
@@ -684,13 +711,30 @@ impl<'w> DeferredWorld<'w> {
     #[inline]
     pub(crate) unsafe fn trigger_on_remove(
         &mut self,
-        archetype: &Archetype,
+        old_archetype: &Archetype,
+        new_archetype: Option<&Archetype>,
         entity: Entity,
-        targets: impl Iterator<Item = ComponentId>,
+        targets: &mut impl AsSliceOrIterator<ComponentId>,
         caller: MaybeLocation,
     ) {
-        if archetype.has_remove_hook() {
-            for component_id in targets {
+        if old_archetype.has_remove_observer() {
+            let components = targets.make_slice();
+            // SAFETY: the REMOVE event_key corresponds to the Remove event's type
+            unsafe {
+                self.trigger_raw(
+                    REMOVE,
+                    &mut RemoveEvent { entity },
+                    &mut EntityComponentsTrigger {
+                        components,
+                        old_archetype: Some(old_archetype),
+                        new_archetype,
+                    },
+                    caller,
+                );
+            }
+        }
+        if old_archetype.has_remove_hook() {
+            for component_id in targets.iter() {
                 // SAFETY: Caller ensures that these components exist
                 let hooks = unsafe { self.components().get_info_unchecked(component_id) }.hooks();
                 if let Some(hook) = hooks.on_remove {
@@ -717,11 +761,25 @@ impl<'w> DeferredWorld<'w> {
         &mut self,
         archetype: &Archetype,
         entity: Entity,
-        targets: impl Iterator<Item = ComponentId>,
         caller: MaybeLocation,
     ) {
+        if archetype.has_despawn_observer() {
+            // SAFETY: the DESPAWN event_key corresponds to the Despawn event's type
+            unsafe {
+                self.trigger_raw(
+                    DESPAWN,
+                    &mut DespawnEvent { entity },
+                    &mut EntityComponentsTrigger {
+                        components: archetype.components(),
+                        old_archetype: Some(archetype),
+                        new_archetype: None,
+                    },
+                    caller,
+                );
+            }
+        }
         if archetype.has_despawn_hook() {
-            for component_id in targets {
+            for &component_id in archetype.components() {
                 // SAFETY: Caller ensures that these components exist
                 let hooks = unsafe { self.components().get_info_unchecked(component_id) }.hooks();
                 if let Some(hook) = hooks.on_despawn {
@@ -807,5 +865,72 @@ impl<'w> DeferredWorld<'w> {
     #[inline]
     pub fn change_tick(&mut self) -> Tick {
         self.world.change_tick()
+    }
+}
+
+pub(crate) trait AsSliceOrIterator<I> {
+    fn make_slice(&mut self) -> &[I];
+
+    fn iter(&mut self) -> impl Iterator<Item = I>;
+}
+
+impl<I: Copy> AsSliceOrIterator<I> for &[I] {
+    fn make_slice(&mut self) -> &[I] {
+        self
+    }
+
+    fn iter(&mut self) -> impl Iterator<Item = I> {
+        (*self).iter().copied()
+    }
+}
+
+pub(crate) enum CachedIterator<F, I> {
+    Factory(F),
+    Cached(Vec<I>),
+}
+
+impl<I: Copy, F: FnMut() -> IT, IT: Iterator<Item = I>> CachedIterator<F, I> {
+    pub(crate) fn from_factory(factory: F) -> Self {
+        Self::Factory(factory)
+    }
+}
+
+impl<I: Copy, F: FnMut() -> IT, IT: Iterator<Item = I>> AsSliceOrIterator<I>
+    for CachedIterator<F, I>
+{
+    fn make_slice(&mut self) -> &[I] {
+        match self {
+            Self::Factory(func) => {
+                *self = CachedIterator::Cached((func)().collect());
+                match self {
+                    Self::Cached(cached) => cached,
+                    Self::Factory(_) => unreachable!(),
+                }
+            }
+            Self::Cached(cached) => cached,
+        }
+    }
+
+    fn iter(&mut self) -> impl Iterator<Item = I> {
+        enum Iter<A, B> {
+            A(A),
+            B(B),
+        }
+
+        impl<A: Iterator<Item = I>, B: Iterator<Item = I>, I: Copy> Iterator for Iter<A, B> {
+            type Item = I;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                match self {
+                    Self::A(iter) => iter.next(),
+                    Self::B(iter) => iter.next(),
+                }
+            }
+        }
+
+        match self {
+            Self::Factory(func) => Iter::A((func)()),
+            Self::Cached(cached) => Iter::B(cached.iter().copied()),
+        }
     }
 }
