@@ -1553,7 +1553,10 @@ impl Image {
             None => None,
         };
 
-        Ok(self.array_with(tile_size, layout.textures.len(), data))
+        let mut array = self.array_with(tile_size, layout.textures.len(), data);
+        // Only the first mip level is copied.
+        array.texture_descriptor.mip_level_count = 1;
+        Ok(array)
     }
 
     /// Returns a new 2D array image with one layer per image, using the first image's sampler.
@@ -3021,7 +3024,8 @@ mod test {
     #[test]
     fn array_from_padded_atlas() {
         // Each pixel holds its own index in the 6x2 image.
-        let image = r8_image(6, 2, (0..12).collect());
+        let mut image = r8_image(6, 2, (0..12).collect());
+        image.texture_descriptor.mip_level_count = 2;
         // Two 2x1 tiles, one pixel apart, starting one pixel in from the top left.
         let layout = TextureAtlasLayout::from_grid(
             UVec2::new(2, 1),
@@ -3034,6 +3038,7 @@ mod test {
         let array = image.create_array_from_atlas(&layout).unwrap();
 
         assert_eq!(array.texture_descriptor.size.depth_or_array_layers, 2);
+        assert_eq!(array.texture_descriptor.mip_level_count, 1);
         assert_eq!(array.data.unwrap(), [7, 8, 10, 11]);
     }
 
