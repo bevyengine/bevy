@@ -23,7 +23,7 @@ const PREMULTIPLIED_ALPHA_CUTOFF = 0.05;
 fn prepass_alpha_discard(material_flags: u32, alpha_cutoff: f32, output_color: vec4<f32>) {
     let alpha_mode = material_flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
     if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_MASK ||
-            alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_DITHER {
+            alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_SCREEN_SPACE_DITHER {
         if output_color.a < alpha_cutoff {
             discard;
         }
@@ -90,11 +90,8 @@ fn prepass_sample_color_and_alpha_discard(in: VertexOutput) {
     // Use the dithering pattern as a per-fragment alpha cutoff.
     var cutoff = alpha_cutoff;
     if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) ==
-            pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_DITHER {
-        cutoff = pbr_functions::dither_alpha_cutoff(
-            in.position.xy,
-            mesh[in.instance_index].instance_seed,
-        );
+            pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_SCREEN_SPACE_DITHER {
+        cutoff = pbr_functions::dither_alpha_cutoff(in.position.xy);
     }
 
     prepass_alpha_discard(flags, cutoff, output_color);

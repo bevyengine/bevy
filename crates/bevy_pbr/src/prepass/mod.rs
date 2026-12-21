@@ -1155,7 +1155,7 @@ pub(crate) fn specialize_prepass_material_meshes(
                     AlphaMode::Opaque
                     | AlphaMode::AlphaToCoverage
                     | AlphaMode::Mask(_)
-                    | AlphaMode::Dither => {
+                    | AlphaMode::ScreenSpaceDither => {
                         mesh_key |= alpha_mode_pipeline_key(alpha_mode, msaa);
                     }
                     AlphaMode::Blend

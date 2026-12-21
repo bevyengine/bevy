@@ -233,11 +233,8 @@ pbr_input.material.uv_transform = uv_transform;
 
 @if(MAY_DISCARD) {
     let alpha_mode = flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
-    if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_DITHER {
-        pbr_input.material.alpha_cutoff = pbr_functions::dither_alpha_cutoff(
-            in.position.xy,
-            mesh[in.instance_index].instance_seed,
-        );
+    if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_SCREEN_SPACE_DITHER {
+        pbr_input.material.alpha_cutoff = pbr_functions::dither_alpha_cutoff(in.position.xy);
     }
 }
 

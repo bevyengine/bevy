@@ -1023,7 +1023,7 @@ bitflags::bitflags! {
         const ALPHA_MODE_ADD             = 4 << Self::ALPHA_MODE_SHIFT_BITS;
         const ALPHA_MODE_MULTIPLY        = 5 << Self::ALPHA_MODE_SHIFT_BITS;
         const ALPHA_MODE_ALPHA_TO_COVERAGE = 6 << Self::ALPHA_MODE_SHIFT_BITS;
-        const ALPHA_MODE_DITHER          = 7 << Self::ALPHA_MODE_SHIFT_BITS;
+        const ALPHA_MODE_SCREEN_SPACE_DITHER = 7 << Self::ALPHA_MODE_SHIFT_BITS;
         const NONE                       = 0;
         const UNINITIALIZED              = 0xFFFF;
     }
@@ -1215,7 +1215,9 @@ impl AsBindGroupShaderType<StandardMaterialUniform> for StandardMaterial {
             AlphaMode::AlphaToCoverage => {
                 flags |= StandardMaterialFlags::ALPHA_MODE_ALPHA_TO_COVERAGE;
             }
-            AlphaMode::Dither => flags |= StandardMaterialFlags::ALPHA_MODE_DITHER,
+            AlphaMode::ScreenSpaceDither => {
+                flags |= StandardMaterialFlags::ALPHA_MODE_SCREEN_SPACE_DITHER
+            }
         };
 
         if self.attenuation_distance.is_finite() {

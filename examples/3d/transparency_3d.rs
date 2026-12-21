@@ -74,13 +74,13 @@ fn setup(
         Transform::from_xyz(-1.5, 0.5, 0.0),
     ));
 
-    // Textured transparent cube, uses `alpha_mode: Dither`
+    // Textured transparent cube, uses `alpha_mode: ScreenSpaceDither`
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::default())),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgba(1.0, 1.0, 1.0, 0.0),
             base_color_texture: Some(asset_server.load("textures/slice_square.png")),
-            alpha_mode: AlphaMode::Dither,
+            alpha_mode: AlphaMode::ScreenSpaceDither,
             ..default()
         })),
         Transform::from_xyz(1.5, 0.5, 0.0),
@@ -120,8 +120,8 @@ fn setup(
 ///   samples in use. For example, assuming 8xMSAA, the object will be
 ///   completely opaque, then will be 7/8 opaque (1/8 transparent), then will be
 ///   6/8 opaque, then 5/8, etc.
-/// - [`Dither`](AlphaMode::Dither): Object fades in and out in 16 steps, by
-///   discarding a growing fraction of its pixels in a 4x4 dithering pattern.
+/// - [`ScreenSpaceDither`](AlphaMode::ScreenSpaceDither): Object fades in and
+///   out in 16 steps by discarding more and more of its pixels.
 pub fn fade_transparency(time: Res<Time>, mut materials: ResMut<Assets<StandardMaterial>>) {
     let alpha = (ops::sin(time.elapsed_secs()) / 2.0) + 0.5;
     for (_, material) in materials.iter_mut() {

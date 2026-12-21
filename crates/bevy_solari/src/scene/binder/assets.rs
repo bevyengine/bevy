@@ -208,7 +208,7 @@ impl AssetState {
             AlphaMode::Mask(cutoff) => cutoff,
             // Without MSAA alpha to coverage is treated as a mask with a cutoff of 0.5,
             // and dithering is approximated the same way.
-            AlphaMode::AlphaToCoverage | AlphaMode::Dither => 0.5,
+            AlphaMode::AlphaToCoverage | AlphaMode::ScreenSpaceDither => 0.5,
             AlphaMode::Opaque
             | AlphaMode::Blend
             | AlphaMode::Premultiplied
@@ -217,7 +217,7 @@ impl AssetState {
         };
         let is_opaque = match material.alpha_mode {
             AlphaMode::Opaque => true,
-            AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage | AlphaMode::Dither => false,
+            AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage | AlphaMode::ScreenSpaceDither => false,
             // TODO: Solari doesn't support transparency yet, so these are traced as opaque for now
             #[expect(clippy::match_same_arms, reason = "Transparency not yet supported")]
             AlphaMode::Blend | AlphaMode::Premultiplied | AlphaMode::Add | AlphaMode::Multiply => {
