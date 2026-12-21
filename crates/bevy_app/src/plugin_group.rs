@@ -121,127 +121,319 @@ macro_rules! plugin_group {
     {
         $(#[$group_meta:meta])*
         $vis:vis struct $group:ident {
-            $(
-                $(#[cfg(feature = $plugin_feature:literal)])?
-                $(#[custom($plugin_meta:meta)])*
-                $($plugin_path:ident::)* : $plugin_name:ident
-            ),*
-            $(
-                $(,)?$(
-                    #[plugin_group]
-                    $(#[cfg(feature = $plugin_group_feature:literal)])?
-                    $(#[custom($plugin_group_meta:meta)])*
-                    $($plugin_group_path:ident::)* : $plugin_group_name:ident
-                ),+
-            )?
-            $(
-                $(,)?$(
-                    #[doc(hidden)]
-                    $(#[cfg(feature = $hidden_plugin_feature:literal)])?
-                    $(#[custom($hidden_plugin_meta:meta)])*
-                    $($hidden_plugin_path:ident::)* : $hidden_plugin_name:ident
-                ),+
-            )?
-            $(
-                $(,)? @fn {
-                    $(
-                        $(#[cfg(feature = $fn_plugin_feature:literal)])?
-                        $(#[custom($fn_plugin_meta:meta)])*
-                        $($fn_plugin_path:ident::)* : $fn_plugin_name:ident
-                    ),*
-                    $(
-                        $(,)?$(
-                            #[doc(hidden)]
-                            $(#[cfg(feature = $fn_hidden_plugin_feature:literal)])?
-                            $(#[custom($fn_hidden_plugin_meta:meta)])*
-                            $($fn_hidden_plugin_path:ident::)* : $fn_hidden_plugin_name:ident
-                        ),+
-                    )?
-                    $(,)?
-                }
-            )?
-
-            $(,)?
+            $($($plugin_list:tt)+)?
         }
         $($(#[doc = $post_doc:literal])+)?
     } => {
-        $(#[$group_meta])*
-        ///
-        $(#[doc = ::core::concat!(
-            " - [`", ::core::stringify!($plugin_name), "`](" $(, ::core::stringify!($plugin_path), "::")*, ::core::stringify!($plugin_name), ")"
-            $(, " - with feature `", $plugin_feature, "`")?
-        )])*
-       $($(#[doc = ::core::concat!(
-            " - [`", ::core::stringify!($plugin_group_name), "`](" $(, ::core::stringify!($plugin_group_path), "::")*, ::core::stringify!($plugin_group_name), ")"
-            $(, " - with feature `", $plugin_group_feature, "`")?
-        )])+)?
-        $($(#[doc = ::core::concat!(
-            " - [`", ::core::stringify!($fn_plugin_name), "`](" $(, ::core::stringify!($fn_plugin_path), "::")*, ::core::stringify!($fn_plugin_name), ")"
-            $(, " - with feature `", $fn_plugin_feature, "`")?
-        )])*)?
+        $crate::plugin_group_tt_muncher! {
+            meta: [$(#[$group_meta])*],
+            vis: $vis,
+            ident: $group,
+            builder: group,
+            plugins: [$($($plugin_list)+)?],
+            accumulated_docs: [],
+            accumulated_adds: [],
+            post_doc: [$($(#[doc = $post_doc])+)?]
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! plugin_group_tt_muncher {
+    (
+        meta: [$(#[$plugin_group_meta:meta])*],
+        vis: $plugin_group_vis:vis,
+        ident: $plugin_group_ident:ident,
+        builder: $plugin_group_builder:ident,
+        plugins: [],
+        accumulated_docs: [$($(#[doc = $plugin_group_entries_docs:expr])+)?],
+        accumulated_adds: [$($($plugin_group_entries_adds:tt)+)?],
+        post_doc: [$($(#[doc = $plugin_group_post_doc:literal])+)?]
+        $(,)?
+    ) => {
+        $(#[$plugin_group_meta])*
         $(
             ///
-            $(#[doc = $post_doc])+
+            $(#[doc = $plugin_group_entries_docs])*
         )?
-        $vis struct $group;
+        $(
+            ///
+            $(#[doc = $plugin_group_post_doc])+
+        )?
+        $plugin_group_vis struct $plugin_group_ident;
 
-        impl $crate::PluginGroup for $group {
+        impl $crate::PluginGroup for $plugin_group_ident {
             fn build(self) -> $crate::PluginGroupBuilder {
-                let mut group = $crate::PluginGroupBuilder::start::<Self>();
+                let mut $plugin_group_builder = $crate::PluginGroupBuilder::start::<Self>();
 
-                $(
-                    $(#[cfg(feature = $plugin_feature)])?
-                    $(#[$plugin_meta])*
-                    {
-                        const _: () = {
-                            const fn check_default<T: ::core::default::Default>() {}
-                            check_default::<$($plugin_path::)*$plugin_name>();
-                        };
+                $($($plugin_group_entries_adds)+)?
 
-                        group = group.add(<$($plugin_path::)*$plugin_name>::default());
-                    }
-                )*
-                $($(
-                    $(#[cfg(feature = $plugin_group_feature)])?
-                    $(#[$plugin_group_meta])*
-                    {
-                        const _: () = {
-                            const fn check_default<T: ::core::default::Default>() {}
-                            check_default::<$($plugin_group_path::)*$plugin_group_name>();
-                        };
-
-                        group = group.add_group(<$($plugin_group_path::)*$plugin_group_name>::default());
-                    }
-                )+)?
-                $($(
-                    $(#[cfg(feature = $hidden_plugin_feature)])?
-                    $(#[$hidden_plugin_meta])*
-                    {
-                        const _: () = {
-                            const fn check_default<T: ::core::default::Default>() {}
-                            check_default::<$($hidden_plugin_path::)*$hidden_plugin_name>();
-                        };
-
-                        group = group.add(<$($hidden_plugin_path::)*$hidden_plugin_name>::default());
-                    }
-                )+)?
-                $($(
-                    $(#[cfg(feature = $fn_plugin_feature)])?
-                    $(#[$fn_plugin_meta])*
-                    {
-                        group = group.add($($fn_plugin_path::)*$fn_plugin_name);
-                    }
-                )*)?
-                $($($(
-                    $(#[cfg(feature = $fn_hidden_plugin_feature)])?
-                    $(#[$fn_hidden_plugin_meta])*
-                    {
-                        group = group.add($($fn_hidden_plugin_path::)*$fn_hidden_plugin_name);
-                    }
-                )+)?)?
-
-                group
+                $plugin_group_builder
             }
+        }
+    };
+    (
+        meta: [$(#[$plugin_group_meta:meta])*],
+        vis: $plugin_group_vis:vis,
+        ident: $plugin_group_ident:ident,
+        builder: $plugin_group_builder:ident,
+        plugins: [
+            $(#[cfg(feature = $plugin_feature:literal)])?
+            $(#[custom($plugin_meta:meta)])*
+            $($plugin_path:ident::)* : $plugin_name:ident
+            $(, $($plugin_group_plugins:tt)*)?
+        ],
+        accumulated_docs: [$($(#[doc = $plugin_group_entries_docs:expr])+)?],
+        accumulated_adds: [$($($plugin_group_entries_adds:tt)+)?],
+        post_doc: [$($(#[doc = $plugin_group_post_doc:literal])+)?]
+        $(,)?
+    ) => {
+        $crate::plugin_group_tt_muncher! {
+            meta: [$(#[$plugin_group_meta])*],
+            vis: $plugin_group_vis,
+            ident: $plugin_group_ident,
+            builder: $plugin_group_builder,
+            plugins: [$($($plugin_group_plugins)*)?],
+            accumulated_docs: [
+                $($(#[doc = $plugin_group_entries_docs])+)?
+                #[doc = ::core::concat!(
+                    " - [`", ::core::stringify!($plugin_name), "`](" $(, ::core::stringify!($plugin_path), "::")*, ::core::stringify!($plugin_name), ")"
+                    $(, " - with feature `", $plugin_feature, "`")?
+                )]
+            ],
+            accumulated_adds: [
+                $($($plugin_group_entries_adds)+)?
+                $(#[cfg(feature = $plugin_feature)])?
+                $(#[$plugin_meta])*
+                {
+                    const _: () = {
+                        const fn check_default<T: ::core::default::Default>() {}
+                        check_default::<$($plugin_path::)*$plugin_name>();
+                    };
+
+                    $plugin_group_builder = $plugin_group_builder.add(<$($plugin_path::)*$plugin_name>::default());
+                }
+            ],
+            post_doc: [$($(#[doc = $plugin_group_post_doc])+)?]
+        }
+    };
+    (
+        meta: [$(#[$plugin_group_meta:meta])*],
+        vis: $plugin_group_vis:vis,
+        ident: $plugin_group_ident:ident,
+        builder: $plugin_group_builder:ident,
+        plugins: [
+            #[plugin_group]
+            $(#[cfg(feature = $plugin_group_feature:literal)])?
+            $(#[custom($plugin_group_entry_meta:meta)])*
+            $($plugin_group_path:ident::)* : $plugin_group_name:ident
+            $(, $($plugin_group_plugins:tt)*)?
+        ],
+        accumulated_docs: [$($(#[doc = $plugin_group_entries_docs:expr])+)?],
+        accumulated_adds: [$($($plugin_group_entries_adds:tt)+)?],
+        post_doc: [$($(#[doc = $plugin_group_post_doc:literal])+)?]
+        $(,)?
+    ) => {
+        $crate::plugin_group_tt_muncher! {
+            meta: [$(#[$plugin_group_meta])*],
+            vis: $plugin_group_vis,
+            ident: $plugin_group_ident,
+            builder: $plugin_group_builder,
+            plugins: [$($($plugin_group_plugins)*)?],
+            accumulated_docs: [
+                $($(#[doc = $plugin_group_entries_docs])+)?
+                #[doc = ::core::concat!(
+                    " - [`", ::core::stringify!($plugin_group_name), "`](" $(, ::core::stringify!($plugin_group_path), "::")*, ::core::stringify!($plugin_group_name), ")"
+                    $(, " - with feature `", $plugin_group_feature, "`")?
+                )]
+            ],
+            accumulated_adds: [
+                $($($plugin_group_entries_adds)+)?
+                $(#[cfg(feature = $plugin_group_feature)])?
+                $(#[$plugin_group_entry_meta])*
+                {
+                    const _: () = {
+                        const fn check_default<T: ::core::default::Default>() {}
+                        check_default::<$($plugin_group_path::)*$plugin_group_name>();
+                    };
+
+                    $plugin_group_builder = $plugin_group_builder.add_group(<$($plugin_group_path::)*$plugin_group_name>::default());
+                }
+            ],
+            post_doc: [$($(#[doc = $plugin_group_post_doc])+)?]
+        }
+    };
+    (
+        meta: [$(#[$plugin_group_meta:meta])*],
+        vis: $plugin_group_vis:vis,
+        ident: $plugin_group_ident:ident,
+        builder: $plugin_group_builder:ident,
+        plugins: [
+            #[doc(hidden)]
+            $(#[cfg(feature = $hidden_plugin_feature:literal)])?
+            $(#[custom($hidden_plugin_meta:meta)])*
+            $($hidden_plugin_path:ident::)* : $hidden_plugin_name:ident
+            $(, $($plugin_group_plugins:tt)*)?
+        ],
+        accumulated_docs: [$($(#[doc = $plugin_group_entries_docs:expr])+)?],
+        accumulated_adds: [$($($plugin_group_entries_adds:tt)+)?],
+        post_doc: [$($(#[doc = $plugin_group_post_doc:literal])+)?]
+        $(,)?
+    ) => {
+        $crate::plugin_group_tt_muncher! {
+            meta: [$(#[$plugin_group_meta])*],
+            vis: $plugin_group_vis,
+            ident: $plugin_group_ident,
+            builder: $plugin_group_builder,
+            plugins: [$($($plugin_group_plugins)*)?],
+            accumulated_docs: [
+                $($(#[doc = $plugin_group_entries_docs])+)?
+            ],
+            accumulated_adds: [
+                $($($plugin_group_entries_adds)+)?
+                $(#[cfg(feature = $hidden_plugin_feature)])?
+                $(#[$hidden_plugin_meta])*
+                {
+                    const _: () = {
+                        const fn check_default<T: ::core::default::Default>() {}
+                        check_default::<$($hidden_plugin_path::)*$hidden_plugin_name>();
+                    };
+
+                    $plugin_group_builder = $plugin_group_builder.add(<$($hidden_plugin_path::)*$hidden_plugin_name>::default());
+                }
+            ],
+            post_doc: [$($(#[doc = $plugin_group_post_doc])+)?]
+        }
+    };
+    (
+        meta: [$(#[$plugin_group_meta:meta])*],
+        vis: $plugin_group_vis:vis,
+        ident: $plugin_group_ident:ident,
+        builder: $plugin_group_builder:ident,
+        plugins: [
+            @fn { $($fn_entries:tt)* }
+            $(, $($plugin_group_plugins:tt)*)?
+        ],
+        accumulated_docs: [$($(#[doc = $plugin_group_entries_docs:expr])+)?],
+        accumulated_adds: [$($($plugin_group_entries_adds:tt)+)?],
+        post_doc: [$($(#[doc = $plugin_group_post_doc:literal])+)?]
+        $(,)?
+    ) => {
+        $crate::plugin_group_tt_muncher! {
+            meta: [$(#[$plugin_group_meta])*],
+            vis: $plugin_group_vis,
+            ident: $plugin_group_ident,
+            builder: $plugin_group_builder,
+            plugins: [
+                $($($plugin_group_plugins)*)?
+            ],
+            fn_plugins: [$($fn_entries)*],
+            accumulated_docs: [$($(#[doc = $plugin_group_entries_docs])+)?],
+            accumulated_adds: [$($($plugin_group_entries_adds)+)?],
+            post_doc: [$($(#[doc = $plugin_group_post_doc])+)?]
+        }
+    };
+    (
+        meta: [$(#[$plugin_group_meta:meta])*],
+        vis: $plugin_group_vis:vis,
+        ident: $plugin_group_ident:ident,
+        builder: $plugin_group_builder:ident,
+        plugins: [$($plugin_group_plugins:tt)*],
+        fn_plugins: [],
+        accumulated_docs: [$($(#[doc = $plugin_group_entries_docs:expr])+)?],
+        accumulated_adds: [$($($plugin_group_entries_adds:tt)+)?],
+        post_doc: [$($(#[doc = $plugin_group_post_doc:literal])+)?]
+        $(,)?
+    ) => {
+        $crate::plugin_group_tt_muncher! {
+            meta: [$(#[$plugin_group_meta])*],
+            vis: $plugin_group_vis,
+            ident: $plugin_group_ident,
+            builder: $plugin_group_builder,
+            plugins: [$($plugin_group_plugins)*],
+            accumulated_docs: [$($(#[doc = $plugin_group_entries_docs])+)?],
+            accumulated_adds: [$($($plugin_group_entries_adds)+)?],
+            post_doc: [$($(#[doc = $plugin_group_post_doc])+)?]
+        }
+    };
+    (
+        meta: [$(#[$plugin_group_meta:meta])*],
+        vis: $plugin_group_vis:vis,
+        ident: $plugin_group_ident:ident,
+        builder: $plugin_group_builder:ident,
+        plugins: [$($plugin_group_plugins:tt)*],
+        fn_plugins: [
+            $(#[cfg(feature = $fn_plugin_feature:literal)])?
+            $(#[custom($fn_plugin_meta:meta)])*
+            $($fn_plugin_path:ident::)* : $fn_plugin_name:ident
+            $(, $($fn_entries:tt)*)?
+        ],
+        accumulated_docs: [$($(#[doc = $plugin_group_entries_docs:expr])+)?],
+        accumulated_adds: [$($($plugin_group_entries_adds:tt)+)?],
+        post_doc: [$($(#[doc = $plugin_group_post_doc:literal])+)?]
+        $(,)?
+    ) => {
+        $crate::plugin_group_tt_muncher! {
+            meta: [$(#[$plugin_group_meta])*],
+            vis: $plugin_group_vis,
+            ident: $plugin_group_ident,
+            builder: $plugin_group_builder,
+            plugins: [$($plugin_group_plugins)*],
+            fn_plugins: [$($($fn_entries)*)?],
+            accumulated_docs: [
+                $($(#[doc = $plugin_group_entries_docs])+)?
+                #[doc = ::core::concat!(
+                    " - [`", ::core::stringify!($fn_plugin_name), "`](" $(, ::core::stringify!($fn_plugin_path), "::")*, ::core::stringify!($fn_plugin_name), ")"
+                    $(, " - with feature `", $fn_plugin_feature, "`")?
+                )]
+            ],
+            accumulated_adds: [
+                $($($plugin_group_entries_adds)+)?
+                $(#[cfg(feature = $fn_plugin_feature)])?
+                $(#[$fn_plugin_meta])*
+                {
+                    $plugin_group_builder = $plugin_group_builder.add($($fn_plugin_path::)*$fn_plugin_name);
+                }
+            ],
+            post_doc: [$($(#[doc = $plugin_group_post_doc])+)?]
+        }
+    };
+    (
+        meta: [$(#[$plugin_group_meta:meta])*],
+        vis: $plugin_group_vis:vis,
+        ident: $plugin_group_ident:ident,
+        builder: $plugin_group_builder:ident,
+        plugins: [$($plugin_group_plugins:tt)*],
+        fn_plugins: [
+            #[doc(hidden)]
+            $(#[cfg(feature = $fn_hidden_plugin_feature:literal)])?
+            $(#[custom($fn_hidden_plugin_meta:meta)])*
+            $($fn_hidden_plugin_path:ident::)* : $fn_hidden_plugin_name:ident
+            $(, $($fn_entries:tt)*)?
+        ],
+        accumulated_docs: [$($(#[doc = $plugin_group_entries_docs:expr])+)?],
+        accumulated_adds: [$($($plugin_group_entries_adds:tt)+)?],
+        post_doc: [$($(#[doc = $plugin_group_post_doc:literal])+)?]
+        $(,)?
+    ) => {
+        $crate::plugin_group_tt_muncher! {
+            meta: [$(#[$plugin_group_meta])*],
+            vis: $plugin_group_vis,
+            ident: $plugin_group_ident,
+            builder: $plugin_group_builder,
+            plugins: [$($plugin_group_plugins)*],
+            fn_plugins: [$($($fn_entries)*)?],
+            accumulated_docs: [$($(#[doc = $plugin_group_entries_docs])+)?],
+            accumulated_adds: [
+                $($($plugin_group_entries_adds)+)?
+                $(#[cfg(feature = $fn_hidden_plugin_feature)])?
+                $(#[$fn_hidden_plugin_meta])*
+                {
+                    $plugin_group_builder = $plugin_group_builder.add($($fn_hidden_plugin_path::)*$fn_hidden_plugin_name);
+                }
+            ],
+            post_doc: [$($(#[doc = $plugin_group_post_doc])+)?]
         }
     };
 }
@@ -941,7 +1133,7 @@ mod tests {
     }
     plugin_group! {
         struct PluginGroupC {
-            :PluginC
+            :PluginC,
             #[plugin_group]
             :PluginGroupA,
             #[plugin_group]
@@ -955,7 +1147,7 @@ mod tests {
     plugin_group! {
         #[derive(Default)]
         struct PluginGroupD {
-            :PluginA
+            :PluginA,
             @fn {
                 #[doc(hidden)]
                 :plugin_d
@@ -972,7 +1164,7 @@ mod tests {
     }
     plugin_group! {
         struct PluginGroupF {
-            :PluginB
+            :PluginB,
             #[plugin_group]
             :PluginGroupD,
             #[plugin_group]
