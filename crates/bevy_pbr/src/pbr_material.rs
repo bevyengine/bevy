@@ -1216,7 +1216,7 @@ impl AsBindGroupShaderType<StandardMaterialUniform> for StandardMaterial {
                 flags |= StandardMaterialFlags::ALPHA_MODE_ALPHA_TO_COVERAGE;
             }
             AlphaMode::ScreenSpaceDither => {
-                flags |= StandardMaterialFlags::ALPHA_MODE_SCREEN_SPACE_DITHER
+                flags |= StandardMaterialFlags::ALPHA_MODE_SCREEN_SPACE_DITHER;
             }
         };
 
