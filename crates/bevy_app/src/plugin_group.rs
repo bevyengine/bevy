@@ -1189,4 +1189,99 @@ mod tests {
             ]
         );
     }
+    plugin_group! {
+        struct PluginGroupVarA {
+            :PluginA,
+            #[doc(hidden)]
+            :PluginB,
+            #[plugin_group]
+            :PluginGroupA,
+            @fn {
+                :plugin_d
+            }
+        }
+    }
+    plugin_group! {
+        struct PluginGroupVarB {
+            :PluginA,
+            #[doc(hidden)]
+            :PluginB,
+            @fn {
+                :plugin_d
+            },
+            #[plugin_group]
+            :PluginGroupA
+        }
+    }
+    plugin_group! {
+        struct PluginGroupVarC {
+            :PluginA,
+            #[plugin_group]
+            :PluginGroupA,
+            #[doc(hidden)]
+            :PluginB,
+            @fn {
+                :plugin_d
+            },
+        }
+    }
+    plugin_group! {
+        struct PluginGroupVarD {
+            :PluginA,
+            #[plugin_group]
+            :PluginGroupA,
+            @fn {
+                :plugin_d
+            },
+            #[doc(hidden)]
+            :PluginB,
+        }
+    }
+    plugin_group! {
+        struct PluginGroupVarE {
+            :PluginA,
+            @fn {
+                :plugin_d
+            },
+            #[plugin_group]
+            :PluginGroupA,
+            #[doc(hidden)]
+            :PluginB,
+        }
+    }
+    plugin_group! {
+        struct PluginGroupVarF {
+            :PluginA,
+            @fn {
+                :plugin_d
+            },
+            #[doc(hidden)]
+            :PluginB,
+            #[plugin_group]
+            :PluginGroupA,
+        }
+    }
+    plugin_group! {
+        struct PluginGroupVarG {
+            @fn {
+                :plugin_d
+            },
+            #[plugin_group]
+            :PluginGroupA,
+            #[doc(hidden)]
+            :PluginB,
+            :PluginA,
+        }
+    }
+    #[test]
+    fn plugin_groups_with_entries_in_any_order() {
+        // Small sample of the 24 possible permutations
+        PluginGroupVarA {}.build();
+        PluginGroupVarB {}.build();
+        PluginGroupVarC {}.build();
+        PluginGroupVarD {}.build();
+        PluginGroupVarE {}.build();
+        PluginGroupVarF {}.build();
+        PluginGroupVarG {}.build();
+    }
 }
