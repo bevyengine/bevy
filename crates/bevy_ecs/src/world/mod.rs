@@ -59,7 +59,8 @@ use crate::{
     world::{
         command_queue::CommandQueueRunner,
         error::{
-            EntityDespawnError, EntityMutableFetchError, TryInsertBatchError, TryRunScheduleError,
+            EntityDespawnError, EntityMutableFetchError, ModifyComponentError, TryInsertBatchError,
+            TryRunScheduleError,
         },
     },
 };
@@ -1395,7 +1396,7 @@ impl World {
     }
 
     /// Temporarily removes a [`Component`] `T` from the provided [`Entity`] and
-    /// runs the provided closure on it, returning the result if `T` was available.
+    /// runs the provided closure on it, returning its result.
     /// This will trigger the `Discard` and `Insert` component hooks without
     /// causing an archetype move, and without needing to clone the component out.
     ///
@@ -1404,6 +1405,11 @@ impl World {
     ///
     /// If you do not need to ensure the above hooks are triggered, and your component
     /// is mutable, prefer using [`get_mut`](World::get_mut).
+    ///
+    /// # Errors
+    ///
+    /// - [`ModifyComponentError::EntityFetch`] if the entity cannot be fetched.
+    /// - [`ModifyComponentError::MissingComponent`] if the entity does not have the component.
     ///
     /// # Examples
     ///
@@ -1421,9 +1427,10 @@ impl World {
     /// #
     /// world.modify_component(entity, |foo: &mut Foo| {
     ///     foo.0 = true;
-    /// });
+    /// })?;
     /// #
     /// # assert_eq!(world.get::<Foo>(entity), Some(&Foo(true)));
+    /// # Ok::<(), BevyError>(())
     /// ```
     #[inline]
     #[track_caller]
@@ -1431,7 +1438,7 @@ impl World {
         &mut self,
         entity: Entity,
         f: impl FnOnce(&mut T) -> R,
-    ) -> Result<Option<R>, EntityMutableFetchError> {
+    ) -> Result<R, ModifyComponentError> {
         let mut world = DeferredWorld::from(&mut *self);
 
         let result = world.modify_component_with_relationship_hook_mode(
@@ -1441,7 +1448,7 @@ impl World {
         )?;
 
         self.flush();
-        Ok(result)
+        result.ok_or_else(|| ModifyComponentError::MissingComponent(self.register_component::<T>()))
     }
 
     /// Temporarily removes a [`Component`] identified by the provided
@@ -1456,6 +1463,10 @@ impl World {
     /// If you do not need to ensure the above hooks are triggered, and your component
     /// is mutable, prefer using [`get_mut_by_id`](World::get_mut_by_id).
     ///
+    /// # Errors
+    ///
+    /// Matches [`modify_component`](World::modify_component).
+    ///
     /// You should prefer the typed [`modify_component`](World::modify_component)
     /// whenever possible.
     #[inline]
@@ -1465,15 +1476,17 @@ impl World {
         entity: Entity,
         component_id: ComponentId,
         f: impl for<'a> FnOnce(MutUntyped<'a>) -> R,
-    ) -> Result<Option<R>, EntityMutableFetchError> {
+    ) -> Result<R, ModifyComponentError> {
         let mut world = DeferredWorld::from(&mut *self);
 
-        let result = world.modify_component_by_id_with_relationship_hook_mode(
-            entity,
-            component_id,
-            RelationshipHookMode::Run,
-            f,
-        )?;
+        let result = world
+            .modify_component_by_id_with_relationship_hook_mode(
+                entity,
+                component_id,
+                RelationshipHookMode::Run,
+                f,
+            )?
+            .ok_or(ModifyComponentError::MissingComponent(component_id))?;
 
         self.flush();
         Ok(result)
@@ -1713,14 +1726,14 @@ impl World {
     /// [`Despawns`](Self::despawn) all entities matching the [`QueryFilter`].
     #[track_caller]
     #[inline]
-    pub fn despawn_all<F: QueryFilter>(&mut self) {
+    pub fn despawn_all<F: QueryFilter + 'static>(&mut self) {
         self.despawn_all_with_caller::<F>(MaybeLocation::caller());
     }
 
     /// [`Despawns`](Self::despawn) all entities matching a specific [`QueryFilter`] and condition.
     #[track_caller]
     #[inline]
-    pub fn despawn_all_where<D: QueryData, F: QueryFilter>(
+    pub fn despawn_all_where<D: QueryData + 'static, F: QueryFilter + 'static>(
         &mut self,
         cond: impl FnMut(D::Item<'_, '_>) -> bool,
     ) {
@@ -1729,58 +1742,73 @@ impl World {
 
     /// [`despawn_all`](Self::despawn_all) that takes a caller explicitly.
     #[inline]
-    pub(crate) fn despawn_all_with_caller<F: QueryFilter>(&mut self, caller: MaybeLocation) {
+    pub(crate) fn despawn_all_with_caller<F: QueryFilter + 'static>(
+        &mut self,
+        caller: MaybeLocation,
+    ) {
         self.despawn_all_where_with_caller::<(), F>(|_| true, caller);
     }
 
     /// [`despawn_all_where`](Self::despawn_all_where) that takes a caller explicitly.
-    pub(crate) fn despawn_all_where_with_caller<D: QueryData, F: QueryFilter>(
+    pub(crate) fn despawn_all_where_with_caller<
+        D: QueryData + 'static,
+        F: QueryFilter + 'static,
+    >(
         &mut self,
         mut cond: impl FnMut(D::Item<'_, '_>) -> bool,
         caller: MaybeLocation,
     ) {
-        let mut query = self.query_filtered::<(Entity, D), F>();
-        let mut query = query.iter_mut(self);
+        /// A cached query state resource so we're not constantly
+        /// recreating it.
+        #[derive(Resource, FromWorld)]
+        struct DespawnAllQueryCache<D: QueryData, F: QueryFilter>(QueryState<(Entity, D), F>);
 
-        let mut entities_to_despawn = VecDeque::new();
+        self.init_resource::<DespawnAllQueryCache<D, F>>();
 
-        while let Some((entity, data)) = query.fetch_next() {
-            if cond(data) {
-                // We want to despawn the entities backwards since we're
-                // less likely to leave holes.
-                entities_to_despawn.push_front(entity);
+        self.resource_scope::<DespawnAllQueryCache<D, F>, _>(|world, mut state| {
+            let mut query = state.0.iter_mut(world);
+
+            let mut entities_to_despawn = VecDeque::new();
+
+            while let Some((entity, data)) = query.fetch_next() {
+                if cond(data) {
+                    // We want to despawn the entities backwards since we're
+                    // less likely to leave holes.
+                    entities_to_despawn.push_front(entity);
+                }
             }
-        }
-        // We have to explicitly drop the query to release the world borrow.
-        drop(query);
+            // We have to explicitly drop the query to release the world borrow.
+            drop(query);
 
-        // This part of the closure does not need to be generic.
-        // Compiling it once saves a bit of compile time.
-        fn despawn_entities(
-            world: &mut World,
-            mut entities_to_despawn: VecDeque<Entity>,
-            caller: MaybeLocation,
-        ) {
-            entities_to_despawn.retain_mut(|entity| {
-                let Ok(freed) = world.despawn_no_free_no_flush_with_caller(*entity, caller) else {
-                    return false;
-                };
+            // This part of the closure does not need to be generic.
+            // Compiling it once saves a bit of compile time.
+            fn despawn_entities(
+                world: &mut World,
+                mut entities_to_despawn: VecDeque<Entity>,
+                caller: MaybeLocation,
+            ) {
+                entities_to_despawn.retain_mut(|entity| {
+                    let Ok(freed) = world.despawn_no_free_no_flush_with_caller(*entity, caller)
+                    else {
+                        return false;
+                    };
 
-                *entity = freed;
+                    *entity = freed;
 
-                // Check if the entity wasn't already freed or reconstructed.
-                matches!(world.entities.get(*entity), Ok(None))
-            });
+                    // Check if the entity wasn't already freed or reconstructed.
+                    matches!(world.entities.get(freed), Ok(None))
+                });
 
-            let (head, tail) = entities_to_despawn.as_slices();
+                let (head, tail) = entities_to_despawn.as_slices();
 
-            world.entity_allocator.free_many(head);
-            world.entity_allocator.free_many(tail);
+                world.entity_allocator.free_many(head);
+                world.entity_allocator.free_many(tail);
+            }
 
-            world.flush();
-        }
+            despawn_entities(world, entities_to_despawn, caller);
+        });
 
-        despawn_entities(self, entities_to_despawn, caller);
+        self.flush();
     }
 
     /// Clears the internal component tracker state.
@@ -4119,9 +4147,12 @@ mod tests {
         },
         entity::EntityHashSet,
         entity_disabling::{DefaultQueryFilters, Disabled},
+        lifecycle::Despawn,
         prelude::{DetectChanges, Event, Mut, On, Res},
         ptr::OwningPtr,
+        query::With,
         resource::{IsResource, Resource},
+        system::Commands,
         world::{error::EntityMutableFetchError, DeferredWorld},
     };
     use alloc::{
@@ -5005,6 +5036,50 @@ mod tests {
             assert!(!despawned.contains(entity));
         }
         assert!(world.get_entity(kept).is_ok());
+    }
+
+    #[test]
+    fn despawn_all_where_filters_properly() {
+        use crate::entity::Entity;
+
+        #[derive(Component)]
+        struct Marker(u32);
+
+        let mut world = World::new();
+        let despawned: Vec<Entity> = (0..10).map(|i| world.spawn(Marker(i)).id()).collect();
+        let spawned: Vec<Entity> = (10..20).map(|i| world.spawn(Marker(i)).id()).collect();
+
+        world.despawn_all_where::<&Marker, ()>(|Marker(i)| *i < 10);
+
+        for entity in &despawned {
+            assert!(world.get_entity(*entity).is_err());
+        }
+
+        for entity in &spawned {
+            assert!(world.get_entity(*entity).is_ok());
+        }
+    }
+
+    #[test]
+    fn despawn_all_recursive() {
+        use crate::entity::Entity;
+
+        #[derive(Component)]
+        struct Marker;
+
+        let mut world = World::new();
+
+        world.add_observer(|_: On<Despawn<Marker>>, mut commands: Commands| {
+            commands.despawn_all::<With<Marker>>();
+        });
+
+        let despawned: Vec<Entity> = (0..10).map(|_| world.spawn(Marker).id()).collect();
+
+        world.despawn_all::<With<Marker>>();
+
+        for entity in &despawned {
+            assert!(world.get_entity(*entity).is_err());
+        }
     }
 
     #[test]

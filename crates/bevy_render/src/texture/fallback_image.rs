@@ -1,6 +1,6 @@
 use crate::{
     render_resource::*,
-    renderer::{RenderDevice, RenderQueue},
+    renderer::{RenderAdapter, RenderDevice, RenderQueue},
     texture::{DefaultImageSampler, GpuImage},
 };
 use bevy_asset::RenderAssetUsages;
@@ -66,6 +66,7 @@ pub struct FallbackImageCubemap(GpuImage);
 
 fn fallback_image_new(
     render_device: &RenderDevice,
+    render_adapter: &RenderAdapter,
     render_queue: &RenderQueue,
     default_sampler: &DefaultImageSampler,
     format: TextureFormat,
@@ -105,6 +106,15 @@ fn fallback_image_new(
         image
     };
     image.texture_descriptor.sample_count = samples;
+
+    let cube_arrays_supported = render_adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(DownlevelFlags::CUBE_ARRAY_TEXTURES);
+    if dimension != TextureViewDimension::CubeArray || cube_arrays_supported {
+        image.texture_descriptor.texture_binding_view_dimension = Some(dimension);
+    }
+
     if image_dimension == TextureDimension::D2 {
         image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
     }
@@ -144,11 +154,13 @@ fn fallback_image_new(
 impl FromWorld for FallbackImage {
     fn from_world(world: &mut bevy_ecs::prelude::World) -> Self {
         let render_device = world.resource::<RenderDevice>();
+        let render_adapter = world.resource::<RenderAdapter>();
         let render_queue = world.resource::<RenderQueue>();
         let default_sampler = world.resource::<DefaultImageSampler>();
         Self {
             d1: fallback_image_new(
                 render_device,
+                render_adapter,
                 render_queue,
                 default_sampler,
                 TextureFormat::Rgba8UnormSrgb,
@@ -158,6 +170,7 @@ impl FromWorld for FallbackImage {
             ),
             d2: fallback_image_new(
                 render_device,
+                render_adapter,
                 render_queue,
                 default_sampler,
                 TextureFormat::Rgba8UnormSrgb,
@@ -167,6 +180,7 @@ impl FromWorld for FallbackImage {
             ),
             d2_array: fallback_image_new(
                 render_device,
+                render_adapter,
                 render_queue,
                 default_sampler,
                 TextureFormat::Rgba8UnormSrgb,
@@ -176,6 +190,7 @@ impl FromWorld for FallbackImage {
             ),
             cube: fallback_image_new(
                 render_device,
+                render_adapter,
                 render_queue,
                 default_sampler,
                 TextureFormat::Rgba8UnormSrgb,
@@ -185,6 +200,7 @@ impl FromWorld for FallbackImage {
             ),
             cube_array: fallback_image_new(
                 render_device,
+                render_adapter,
                 render_queue,
                 default_sampler,
                 TextureFormat::Rgba8UnormSrgb,
@@ -194,6 +210,7 @@ impl FromWorld for FallbackImage {
             ),
             d3: fallback_image_new(
                 render_device,
+                render_adapter,
                 render_queue,
                 default_sampler,
                 TextureFormat::Rgba8UnormSrgb,
@@ -208,10 +225,12 @@ impl FromWorld for FallbackImage {
 impl FromWorld for FallbackImageZero {
     fn from_world(world: &mut bevy_ecs::prelude::World) -> Self {
         let render_device = world.resource::<RenderDevice>();
+        let render_adapter = world.resource::<RenderAdapter>();
         let render_queue = world.resource::<RenderQueue>();
         let default_sampler = world.resource::<DefaultImageSampler>();
         Self(fallback_image_new(
             render_device,
+            render_adapter,
             render_queue,
             default_sampler,
             TextureFormat::Rgba8UnormSrgb,
@@ -225,10 +244,12 @@ impl FromWorld for FallbackImageZero {
 impl FromWorld for FallbackImageCubemap {
     fn from_world(world: &mut bevy_ecs::prelude::World) -> Self {
         let render_device = world.resource::<RenderDevice>();
+        let render_adapter = world.resource::<RenderAdapter>();
         let render_queue = world.resource::<RenderQueue>();
         let default_sampler = world.resource::<DefaultImageSampler>();
         Self(fallback_image_new(
             render_device,
+            render_adapter,
             render_queue,
             default_sampler,
             TextureFormat::Rgba8UnormSrgb,
@@ -251,6 +272,7 @@ pub struct FallbackImageFormatMsaaCache(HashMap<(u32, TextureFormat), GpuImage>)
 pub struct FallbackImageMsaa<'w> {
     cache: ResMut<'w, FallbackImageFormatMsaaCache>,
     render_device: Res<'w, RenderDevice>,
+    render_adapter: Res<'w, RenderAdapter>,
     render_queue: Res<'w, RenderQueue>,
     default_sampler: Res<'w, DefaultImageSampler>,
 }
@@ -260,6 +282,7 @@ impl<'w> FallbackImageMsaa<'w> {
         self.cache.entry((sample_count, format)).or_insert_with(|| {
             fallback_image_new(
                 &self.render_device,
+                &self.render_adapter,
                 &self.render_queue,
                 &self.default_sampler,
                 format,
