@@ -691,11 +691,6 @@ pub fn prepare_volumetric_fog_uniforms(
                 .transform_vector3a(Vec3A::splat(0.5))
                 .length();
 
-            // Calculate the distance from the camera to the farthest point
-            // on the fog volume's bounding sphere. Including the radius helps
-            // order nested volumes when center distance alone is insufficient.
-            let farthest_point_distance = view_from_local.translation.length() + bounding_radius;
-
             // Write out our uniform.
             let uniform_buffer_offset = writer.write(&VolumetricFogUniform {
                 clip_from_local: hull_clip_from_local,
@@ -722,7 +717,7 @@ pub fn prepare_volumetric_fog_uniforms(
                     exterior: !interior,
                     density_texture: fog_volume.density_texture.as_ref().map(Handle::id),
                 },
-                farthest_point_distance,
+                view_from_local.translation.length(),
             ));
         }
 
