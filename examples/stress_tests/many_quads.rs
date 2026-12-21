@@ -86,7 +86,7 @@ fn main() {
     ))
     .insert_resource(WinitSettings::continuous());
 
-    // Intentionally don't run these with time.deltatime, each frame needs to do the same work to benche effectively
+    // Intentionally don't run these with time.deltatime, each frame needs to do the same work to bench effectively
     match args.mode {
         Mode::Sprite => app
             .add_systems(Startup, setup_sprites)
