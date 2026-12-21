@@ -201,16 +201,21 @@ impl TabNavigation<'_, '_> {
         }
 
         // Start by identifying which tab group we are in. Mainly what we want to know is if
-        // we're in a modal group.
+        // we're in a modal group, which may be further up than the nearest group.
         let tabgroup = focus.get().and_then(|focus_ent| {
-            self.parent_query
-                .iter_ancestors(focus_ent)
-                .find_map(|entity| {
-                    self.tabgroup_query
-                        .get(entity)
-                        .ok()
-                        .map(|(_, tg, _)| (entity, tg))
-                })
+            let ancestor_groups = || {
+                self.parent_query
+                    .iter_ancestors(focus_ent)
+                    .filter_map(|entity| {
+                        self.tabgroup_query
+                            .get(entity)
+                            .ok()
+                            .map(|(_, tg, _)| (entity, tg))
+                    })
+            };
+            ancestor_groups()
+                .find(|(_, tg)| tg.modal)
+                .or_else(|| ancestor_groups().next())
         });
 
         self.navigate_internal(focus.get(), action, tabgroup)
@@ -566,6 +571,36 @@ mod tests {
         let prev_entity_from_start_of_group =
             tab_navigation.navigate(&InputFocus::from_entity(tab_entity_3), NavAction::Previous);
         assert_eq!(prev_entity_from_start_of_group, Ok(tab_entity_2));
+    }
+
+    #[test]
+    fn tab_navigation_stays_in_modal_group_from_nested_group() {
+        let mut world = World::new();
+        let outside_group = world.spawn(TabGroup::new(0)).id();
+        let outside = world.spawn((TabIndex(0), ChildOf(outside_group))).id();
+        let modal = world.spawn(TabGroup::modal()).id();
+        let in_modal = world.spawn((TabIndex(0), ChildOf(modal))).id();
+        let nested = world.spawn((TabGroup::new(0), ChildOf(modal))).id();
+        let in_nested = world.spawn((TabIndex(0), ChildOf(nested))).id();
+
+        let mut system_state: SystemState<TabNavigation> = SystemState::new(&mut world);
+        let nav = system_state.get(&world).unwrap();
+        assert_eq!(
+            nav.navigate(&InputFocus::from_entity(in_modal), NavAction::Next),
+            Ok(in_nested)
+        );
+        assert_eq!(
+            nav.navigate(&InputFocus::from_entity(in_nested), NavAction::Next),
+            Ok(in_modal)
+        );
+        assert_eq!(
+            nav.navigate(&InputFocus::from_entity(in_nested), NavAction::Previous),
+            Ok(in_modal)
+        );
+        assert_ne!(
+            nav.navigate(&InputFocus::from_entity(in_nested), NavAction::Last),
+            Ok(outside)
+        );
     }
 
     /// Sets up an app with a primary window and both the input-focus and tab-navigation plugins.
