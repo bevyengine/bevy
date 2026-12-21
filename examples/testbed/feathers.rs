@@ -66,7 +66,7 @@ fn main() {
     .add_systems(OnExit(Scene::Sliders), sliders::teardown)
     .add_systems(OnEnter(Scene::Tabs), (tabs::setup, tabs::scene.spawn()))
     .add_systems(OnExit(Scene::Tabs), tabs::teardown)
-    .add_systems(Update, tabs::stage_drag)
+    .add_systems(Update, tabs::stage_drag.run_if(in_state(Scene::Tabs)))
     // Picking updates `Hovered` in `PickingSystems::Hover`, and feathers restyles widgets in
     // `PickingSystems::Last`, so overriding it in between makes the override visible.
     .add_systems(PreUpdate, force_hovered.in_set(PickingSystems::PostHover))
@@ -928,17 +928,17 @@ mod tabs {
                     row_gap: px(24),
                 }
                 Children [
-                @horizontal()
-                --
-                @vertical()
-                --
-                @focus_ring()
-                 --
-                @adornments()
-                --
-                @fillets()
-                --
-                @dragging()
+                    @horizontal()
+                    --
+                    @vertical()
+                    --
+                    @focus_ring()
+                    --
+                    @adornments()
+                    --
+                    @fillets()
+                    --
+                    @dragging()
                 ]
             ]
         }
