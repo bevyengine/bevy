@@ -12,8 +12,8 @@ use bevy_macro_utils::{fq_std::FQOption, BevyManifest};
 use proc_macro2::TokenStream;
 use quote::{quote, ToTokens};
 use syn::{
-    spanned::Spanned, Attribute, DeriveInput, Expr, ExprLit, Generics, Ident, Lit, LitStr,
-    MacroDelimiter, Meta, Path,
+    ext::IdentExt, spanned::Spanned, Attribute, DeriveInput, Expr, ExprLit, Generics, Ident, Lit,
+    LitStr, MacroDelimiter, Meta, Path,
 };
 
 use crate::reflect::{
@@ -145,7 +145,8 @@ fn reflect_impl(
     };
 
     let type_ident = &ast.ident;
-    let type_ident_str = type_ident.to_string();
+    // Raw identifiers are unprefixed, like in `core::any::type_name`
+    let type_ident_str = type_ident.unraw().to_string();
     let (impl_generics, type_generics, _) = &ast.generics.split_for_impl();
     let target = quote! {#type_ident #type_generics};
     let (generic_type_path_impl, full_type_path, short_type_path) = type_path_strings(
@@ -162,7 +163,8 @@ fn reflect_impl(
         &module_path,
         &full_type_path,
         &short_type_path,
-        type_ident_str.len(),
+        &type_ident_str,
+        &generic_type_path_impl,
     );
 
     let vtable = container_attributes.vtable(&bevy_reflect);
@@ -255,19 +257,21 @@ fn struct_kind(struct_fields: &ReflectFields, bevy_reflect: &Path) -> TokenStrea
             });
         } else {
             let field_ty = &field.field.ty;
+            let default = field.attributes.default_fn(field.field, bevy_reflect);
             let metadata = field.attributes.metadata.to_tokens(bevy_reflect);
             fields.push(quote! {
                 #bevy_reflect::kind::StructField {
                     name: #name,
                     offset: ::core::mem::offset_of!(Self, #member),
                     ty: #bevy_reflect::TypeRef(#bevy_reflect::Type::of::<#field_ty>),
+                    default: #default,
                     metadata: #metadata,
                 }
             });
         }
     }
-    // The field arrays are declared outside of the `unsafe` block, so that the custom functions in
-    // ignored field vtables are not unintentionally allowed to perform unsafe operations.
+    // The field arrays are declared outside of the `unsafe` block, so that the custom default and
+    // clone functions of fields are not unintentionally allowed to perform unsafe operations.
     //
     // SAFETY: `fields` and `ignored_fields` contain every field of `Self`, with offsets, types, and
     // vtables generated from its definition, so every other byte is padding.
@@ -333,11 +337,13 @@ fn enum_kind(
                 }
             } else {
                 let field_ty = &field.field.ty;
+                let default = field.attributes.default_fn(field.field, bevy_reflect);
                 let metadata = field.attributes.metadata.to_tokens(bevy_reflect);
                 fields.push(quote! {
                     #bevy_reflect::kind::EnumField {
                         name: #name,
                         ty: #bevy_reflect::TypeRef(#bevy_reflect::Type::of::<#field_ty>),
+                        default: #default,
                         metadata: #metadata,
                     }
                 });
@@ -393,7 +399,8 @@ fn enum_kind(
         };
 
         let field_kind = variant.fields.field_kind(bevy_reflect);
-        let name = variant_ident.to_string();
+        // Raw identifiers are unprefixed (ex: `r#match` is named `match`), like in serde
+        let name = variant_ident.unraw().to_string();
         let metadata = variant.metadata.to_tokens(bevy_reflect);
         variants.push(quote! {
             #bevy_reflect::kind::Variant {
@@ -407,7 +414,7 @@ fn enum_kind(
         });
     }
     // The variants and constructor are declared outside of the `unsafe` block, so that custom
-    // default functions of ignored fields are not unintentionally allowed to perform unsafe
+    // default functions of fields are not unintentionally allowed to perform unsafe
     // operations.
     //
     // SAFETY: `variants` is generated from the definition of `Self` in declaration order, with every
