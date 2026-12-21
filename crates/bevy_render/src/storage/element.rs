@@ -16,6 +16,9 @@ impl ShaderBuffer {
         elements: Vec<T>,
         asset_usage: bevy_asset::RenderAssetUsages,
     ) -> Self {
+        const {
+            assert!(size_of::<T>() != 0);
+        }
         Self {
             element_type: Some(TypeId::of::<T>()),
             ..Self::new(elements, asset_usage)
@@ -23,16 +26,20 @@ impl ShaderBuffer {
     }
 
     /// A typed view of the records, or `None` if the buffer wasn't created with
-    /// [`Self::from_elements`] of `T`, or its CPU data is absent or not whole records.
+    /// [`Self::from_elements`] of `T`, or its CPU data is absent, under-aligned for `T`,
+    /// or not whole records.
     pub fn view<T: NoUninit + AnyBitPattern>(&mut self) -> Option<ShaderBufferView<'_, T>> {
         let ShaderBufferData::Initialized { data, buffer_size } = &self.data else {
             return None;
         };
-        (self.element_type == Some(TypeId::of::<T>()) && data.len() as u64 == *buffer_size)
-            .then_some(ShaderBufferView {
-                buffer: self,
-                marker: PhantomData,
-            })
+        (self.element_type == Some(TypeId::of::<T>())
+            && data.len() as u64 == *buffer_size
+            && data.len().is_multiple_of(size_of::<T>())
+            && align_of::<T>() <= data.alignment())
+        .then_some(ShaderBufferView {
+            buffer: self,
+            marker: PhantomData,
+        })
     }
 }
 
@@ -124,6 +131,15 @@ mod tests {
         assert!(ShaderBuffer::new(vec![1.0f32; 4], RenderAssetUsages::all())
             .view::<f32>()
             .is_none());
+    }
+
+    #[test]
+    fn view_rejects_data_that_would_not_cast() {
+        let mut buffer = ShaderBuffer::from_elements(vec![1.0f32], RenderAssetUsages::all());
+        buffer.extend_from_slice(&[0u8]);
+        assert!(buffer.view::<f32>().is_none());
+        buffer.data = ShaderBuffer::new(vec![0u8; 4], RenderAssetUsages::all()).data;
+        assert!(buffer.view::<f32>().is_none());
     }
 
     #[test]
