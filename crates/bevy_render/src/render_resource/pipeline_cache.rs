@@ -92,6 +92,9 @@ type LayoutCacheKey = (
 );
 
 wgpu_wrapper! {
+    #[derive(Clone)]
+    struct WgpuPipelineCache(wgpu::PipelineCache);
+
     struct WgpuPipelineLayout(PipelineLayout);
 
     struct WgpuShaderModule(ShaderModule);
@@ -230,8 +233,8 @@ pub struct PipelineCache {
     pub(crate) synchronous_pipeline_compilation: bool,
     /// If `true`, the shader cache needs to be repopulated from the main world's `Assets<Shader>`.
     needs_shader_reload: bool,
-    /// Shared GPU pipeline cache for every pipeline created by this cache.
-    cache: wgpu::PipelineCache,
+    /// GPU pipeline cache shared by all pipelines when supported by the device.
+    cache: Option<WgpuPipelineCache>,
 }
 
 impl PipelineCache {
@@ -259,17 +262,21 @@ impl PipelineCache {
             global_shader_defs.push("NO_CUBE_ARRAY_TEXTURES_SUPPORT".into());
         }
 
-        // SAFETY: `data` is `None`, so the `data` provenance requirement of
-        // `wgpu::Device::create_pipeline_cache` is satisfied trivially.
-        let cache = unsafe {
-            device
-                .wgpu_device()
-                .create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-                    label: Some("bevy_render"),
-                    data: None,
-                    fallback: true,
+        let cache = device
+            .features()
+            .contains(WgpuFeatures::PIPELINE_CACHE)
+            .then(|| {
+                // SAFETY: No previously serialized cache data is supplied.
+                WgpuPipelineCache::new(unsafe {
+                    device
+                        .wgpu_device()
+                        .create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                            label: Some("bevy_render"),
+                            data: None,
+                            fallback: true,
+                        })
                 })
-        };
+            });
 
         let available_storage_buffer_bindings =
             device.limits().max_storage_buffers_per_shader_stage;
@@ -660,7 +667,7 @@ impl PipelineCache {
                             },
                         },
                     ),
-                    cache: Some(&cache),
+                    cache: cache.as_deref(),
                 };
 
                 Ok(Pipeline::RenderPipeline(
@@ -723,7 +730,7 @@ impl PipelineCache {
                         zero_initialize_workgroup_memory: descriptor
                             .zero_initialize_workgroup_memory,
                     },
-                    cache: Some(&cache),
+                    cache: cache.as_deref(),
                 };
 
                 Ok(Pipeline::ComputePipeline(
@@ -862,7 +869,7 @@ impl PipelineCache {
                             },
                         },
                     ),
-                    cache: Some(&cache),
+                    cache: cache.as_deref(),
                 };
 
                 Ok(Pipeline::MeshPipeline(
