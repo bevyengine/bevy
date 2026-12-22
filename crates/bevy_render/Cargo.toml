@@ -166,6 +166,7 @@ rustdoc-args = [
   "--generate-macro-expansion",
 ]
 all-features = true
+features = ["bevy_reflect/auto_register_static"]
 
 [package.metadata.wgsl-analyzer]
 edition = "2026_pre"
