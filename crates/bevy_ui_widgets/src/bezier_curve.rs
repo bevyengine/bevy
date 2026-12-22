@@ -8,7 +8,6 @@ use bevy_curve::CubicBezierEasing;
 use bevy_ecs::{
     change_detection::DetectChangesMut,
     component::Component,
-    entity::Entity,
     lifecycle::{Add, Insert, Remove},
     observer::On,
     query::{Added, Changed, Has, Or, With, Without},
@@ -557,13 +556,12 @@ fn bezier_curve_on_remove_drag(
 
 fn bezier_curve_on_key_input(
     mut focused_input: On<FocusedInput<KeyboardInput>>,
-    q_dragging: Query<(Entity, &BezierCurveDrag), With<BezierCurve>>,
     mut q_curve: Query<(
         &BezierCurve,
         &BezierCurveValue,
         &CurveViewport,
         &mut BezierCurveFocus,
-        Has<BezierCurveDrag>,
+        Option<&BezierCurveDrag>,
         Has<InteractionDisabled>,
     )>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
@@ -574,26 +572,28 @@ fn bezier_curve_on_key_input(
         return;
     }
 
-    if input.key_code == KeyCode::Escape && !input.repeat && !q_dragging.is_empty() {
-        focused_input.propagate(false);
-        for (entity, drag_state) in &q_dragging {
-            let initial_value = drag_state.initial_value;
-            commands.entity(entity).remove::<BezierCurveDrag>();
-            commands.trigger(ValueChange {
-                source: entity,
-                value: initial_value,
-                is_final: true,
-            });
-        }
-        return;
-    }
-
     let entity = focused_input.focused_entity;
-    let Ok((curve, value, viewport, mut focus, is_dragging, disabled)) = q_curve.get_mut(entity)
+    let Ok((curve, value, viewport, mut focus, drag_state, disabled)) = q_curve.get_mut(entity)
     else {
         return;
     };
-    if disabled || is_dragging {
+
+    if input.key_code == KeyCode::Escape
+        && !input.repeat
+        && let Some(drag_state) = drag_state
+    {
+        focused_input.propagate(false);
+        let initial_value = drag_state.initial_value;
+        commands.entity(entity).remove::<BezierCurveDrag>();
+        commands.trigger(ValueChange {
+            source: entity,
+            value: initial_value,
+            is_final: true,
+        });
+        return;
+    }
+
+    if disabled || drag_state.is_some() {
         return;
     }
 
@@ -744,7 +744,7 @@ mod tests {
     use super::*;
     use bevy_camera::NormalizedRenderTarget;
     use bevy_curve::{Curve, Interval};
-    use bevy_ecs::{hierarchy::ChildOf, resource::Resource};
+    use bevy_ecs::{entity::Entity, hierarchy::ChildOf, resource::Resource};
     use bevy_input::{keyboard::Key, InputPlugin};
     use bevy_input_focus::{
         tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin},
