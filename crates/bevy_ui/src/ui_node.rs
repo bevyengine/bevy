@@ -2628,7 +2628,7 @@ impl GridTemplateAreas {
 
         let mut expected_cols: Option<usize> = None;
         // Track (min_row, max_row, min_col, max_col, cell_count) per area name.
-        let mut bounds: IndexMap<String, (usize, usize, usize, usize, usize)> = IndexMap::new();
+        let mut bounds: IndexMap<&str, (usize, usize, usize, usize, usize)> = IndexMap::new();
 
         for (row_idx, row) in rows.iter().enumerate() {
             let tokens: Vec<&str> = row.as_ref().split_whitespace().collect();
@@ -2654,7 +2654,7 @@ impl GridTemplateAreas {
                 }
 
                 bounds
-                    .entry(token.to_owned())
+                    .entry(token)
                     .and_modify(|(min_r, max_r, min_c, max_c, count)| {
                         *min_r = (*min_r).min(row_idx);
                         *max_r = (*max_r).max(row_idx);
@@ -2676,6 +2676,7 @@ impl GridTemplateAreas {
         let mut areas = Vec::with_capacity(bounds.len());
         for (name, (min_r, max_r, min_c, max_c, count)) in bounds {
             let expected_cells = (max_r - min_r + 1) * (max_c - min_c + 1);
+            let name = name.to_owned();
             if count != expected_cells {
                 return Err(GridTemplateAreasError::NonRectangularArea { name });
             }

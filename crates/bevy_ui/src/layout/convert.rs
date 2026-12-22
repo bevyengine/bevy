@@ -836,7 +836,7 @@ impl RepeatedGridTrack {
 
             let expected_len = taffy_tracks.len() + 1;
             if !line_names.is_empty() && line_names.len() != expected_len {
-                warn!(
+                warn_once!(
                     "RepeatedGridTrack has {} tracks but {} line name sets (expected 0 or {}); normalizing to avoid layout panic",
                     taffy_tracks.len(),
                     line_names.len(),
