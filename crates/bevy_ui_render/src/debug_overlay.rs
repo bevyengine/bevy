@@ -163,12 +163,8 @@ pub fn extract_debug_overlay(
     }
 
     for main_entity in removed_debug_options.read().map(MainEntity::from) {
-        if extracted_debug_layer
-            .changed_this_frame
-            .contains(&main_entity)
-        {
-            continue;
-        // if `changed_this_frame` already contains `main_entity`, the debug outline must have been reinserted after removal
+        // if `changed_this_frame` already contains `main_entity`, the debug outline must have been
+        // reinserted after removal
         if !extracted_debug_layer.changed_this_frame.insert(main_entity) {
             continue;
         }

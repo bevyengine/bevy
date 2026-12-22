@@ -228,7 +228,7 @@ impl RenderCommand<TransparentUi> for DrawUiNode {
             let Some(bind_group) = image_bind_groups.values.get(image) else {
                 return RenderCommandResult::Failure("missing image bind group");
             };
-            pass.set_bind_group(1, bind_group, &[]);        
+            pass.set_bind_group(1, bind_group, &[]);
             pass.draw_indexed(texture_range.clone(), 0, 0..1);
         }
         RenderCommandResult::Success
