@@ -1,6 +1,7 @@
 mod commands;
 mod despawn;
 mod despawn_recursive;
+mod despawn_related;
 mod entity_allocator;
 mod entity_fetch;
 mod entity_hash;
@@ -13,6 +14,7 @@ use commands::*;
 use criterion::criterion_group;
 use despawn::*;
 use despawn_recursive::*;
+use despawn_related::*;
 use entity_allocator::*;
 use entity_fetch::*;
 use entity_hash::*;
@@ -42,6 +44,7 @@ criterion_group!(
     world_spawn_batch,
     world_despawn,
     world_despawn_recursive,
+    world_despawn_related_entities,
     query_get,
     query_get_many::<2>,
     query_get_many::<5>,

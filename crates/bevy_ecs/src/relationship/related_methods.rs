@@ -1,6 +1,6 @@
 use crate::{
     bundle::Bundle,
-    entity::{Entity, EntityIndexSet},
+    entity::{Entity, EntityHashSet, EntityIndexSet},
     prelude::Children,
     relationship::{
         Relationship, RelationshipHookMode, RelationshipSourceCollection, RelationshipTarget,
@@ -328,6 +328,81 @@ impl<'w> EntityWorldMut<'w> {
         self
     }
 
+    /// Despawns the given `entities` that relate to this one via the given [`RelationshipTarget`].
+    /// This entity will not be despawned.
+    ///
+    /// Entities in `entities` that are not related to this entity are ignored, as are duplicates.
+    /// Related entities that are not in `entities` are kept, and keep their relative order.
+    ///
+    /// This behaves like despawning each entity individually (including despawning their own
+    /// related entities when [`RelationshipTarget::LINKED_SPAWN`] is set), but is much faster when
+    /// despawning many entities from a large ordered collection such as [`Children`]: the cost is
+    /// `O(N + K)` rather than `O(N * K)` for `N` related entities and `K` despawned ones.
+    ///
+    /// # Despawn order
+    ///
+    /// Before despawning, the entities are moved to the back of the [`RelationshipTarget`]
+    /// collection (see [`RelationshipSourceCollection::move_to_back`]) and then despawned from
+    /// the back, so each removal is `O(1)`. Hooks and observers that run during this method can
+    /// observe that reordering. Entities are despawned in the reverse of their order in the
+    /// collection.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use bevy_ecs::prelude::*;
+    ///
+    /// let mut world = World::new();
+    /// let parent = world.spawn_empty().id();
+    /// let a = world.spawn(ChildOf(parent)).id();
+    /// let b = world.spawn(ChildOf(parent)).id();
+    /// let c = world.spawn(ChildOf(parent)).id();
+    /// let d = world.spawn(ChildOf(parent)).id();
+    ///
+    /// world
+    ///     .entity_mut(parent)
+    ///     .despawn_related_entities::<Children>(&[c, a]);
+    ///
+    /// assert_eq!(world.get::<Children>(parent).unwrap().collection(), &[b, d]);
+    /// assert!(world.get_entity(a).is_err());
+    /// assert!(world.get_entity(c).is_err());
+    /// ```
+    pub fn despawn_related_entities<S: RelationshipTarget>(
+        &mut self,
+        entities: &[Entity],
+    ) -> &mut Self {
+        let Some(sources) = self.get::<S>() else {
+            return self;
+        };
+        // Build a set of the requested entities to despawn, excluding self.
+        let requested: EntityHashSet = {
+            let mut requested: EntityHashSet = entities.iter().copied().collect();
+            requested.remove(self.id());
+            requested
+        };
+        if requested.is_empty() {
+            return self;
+        }
+        // Walk the collection rather than `entities` so that only related entities are despawned,
+        // each exactly once, in collection order.
+        let to_despawn: Vec<Entity> = sources.iter().filter(|e| requested.contains(e)).collect();
+        // Only move if we're despawning more than one entity and less than all entities.
+        if to_despawn.len() > 1
+            && to_despawn.len() < sources.len()
+            && let Some(mut sources) = self.get_mut::<S>()
+        {
+            sources.collection_mut_risky().move_to_back(&requested);
+        }
+        self.world_scope(|world| {
+            for entity in to_despawn.into_iter().rev() {
+                if let Ok(entity_mut) = world.get_entity_mut(entity) {
+                    entity_mut.despawn();
+                }
+            }
+        });
+        self
+    }
+
     /// Inserts a component or bundle of components into the entity and all related entities,
     /// traversing the relationship tracked in `S` in a breadth-first manner.
     ///
@@ -537,6 +612,21 @@ impl<'a> EntityCommands<'a> {
         self.despawn_related::<Children>()
     }
 
+    /// Despawns the given `entities` that relate to this one via the given [`RelationshipTarget`].
+    /// This entity will not be despawned.
+    ///
+    /// See [`EntityWorldMut::despawn_related_entities`] for details.
+    pub fn despawn_related_entities<S: RelationshipTarget>(
+        &mut self,
+        entities: &[Entity],
+    ) -> &mut Self {
+        let entities: Box<[Entity]> = entities.into();
+
+        self.queue(move |mut entity: EntityWorldMut| {
+            entity.despawn_related_entities::<S>(&entities);
+        })
+    }
+
     /// Inserts a component or bundle of components into the entity and all related entities,
     /// traversing the relationship tracked in `S` in a breadth-first manner.
     ///
@@ -674,6 +764,7 @@ impl<'w, R: Relationship> RelatedSpawnerCommands<'w, R> {
 mod tests {
     use super::*;
     use crate::prelude::{ChildOf, Children, Component};
+    use alloc::vec;
 
     #[derive(Component, Clone, Copy)]
     struct TestComponent;
@@ -938,5 +1029,236 @@ mod tests {
         world.entity_mut(parent).despawn_related::<Children>();
 
         assert!(world.get::<ObserverResult>(result_entity).unwrap().success);
+    }
+
+    fn spawn_children(world: &mut World, parent: Entity, count: usize) -> Vec<Entity> {
+        (0..count)
+            .map(|_| world.spawn(ChildOf(parent)).id())
+            .collect()
+    }
+
+    #[test]
+    fn despawn_related_entities_keeps_remaining_order() {
+        let mut world = World::new();
+        let parent = world.spawn_empty().id();
+        let children = spawn_children(&mut world, parent, 10);
+        let unrelated = world.spawn_empty().id();
+
+        // Out of order, with a duplicate, an unrelated entity, and the parent itself.
+        world
+            .entity_mut(parent)
+            .despawn_related_entities::<Children>(&[
+                children[7],
+                children[1],
+                children[3],
+                children[1],
+                unrelated,
+                parent,
+            ]);
+
+        let expected: Vec<Entity> = children
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| ![1, 3, 7].contains(i))
+            .map(|(_, e)| e)
+            .collect();
+        assert_eq!(
+            world.get::<Children>(parent).unwrap().collection(),
+            &expected
+        );
+        for i in [1, 3, 7] {
+            assert!(world.get_entity(children[i]).is_err());
+        }
+        assert!(world.get_entity(unrelated).is_ok());
+        assert!(world.get_entity(parent).is_ok());
+    }
+
+    #[test]
+    fn despawn_related_entities_removes_target_only_when_empty() {
+        use crate::{lifecycle::Remove, observer::On, prelude::Resource, system::ResMut};
+
+        #[derive(Resource, Default)]
+        struct ChildrenRemoved(usize);
+
+        let mut world = World::new();
+        world.init_resource::<ChildrenRemoved>();
+        world.add_observer(
+            |_: On<Remove<Children>>, mut removed: ResMut<ChildrenRemoved>| {
+                removed.0 += 1;
+            },
+        );
+
+        let parent = world.spawn_empty().id();
+        let children = spawn_children(&mut world, parent, 6);
+
+        world
+            .entity_mut(parent)
+            .despawn_related_entities::<Children>(&children[..4]);
+        assert_eq!(world.resource::<ChildrenRemoved>().0, 0);
+        assert_eq!(
+            world.get::<Children>(parent).unwrap().collection(),
+            &children[4..]
+        );
+
+        world
+            .entity_mut(parent)
+            .despawn_related_entities::<Children>(&children[4..]);
+        assert_eq!(world.resource::<ChildrenRemoved>().0, 1);
+        assert!(world.get::<Children>(parent).is_none());
+    }
+
+    #[test]
+    fn despawn_related_entities_observers_see_all_kept_siblings() {
+        use crate::{
+            lifecycle::Despawn,
+            observer::On,
+            prelude::Resource,
+            system::{Query, ResMut},
+        };
+
+        #[derive(Component)]
+        struct Doomed;
+
+        #[derive(Resource)]
+        struct Check {
+            parent: Entity,
+            kept: Vec<Entity>,
+            calls: usize,
+        }
+
+        let mut world = World::new();
+        let parent = world.spawn_empty().id();
+        let mut kept = Vec::new();
+        let mut doomed = Vec::new();
+        for i in 0..8 {
+            if i % 3 == 0 {
+                doomed.push(world.spawn((Doomed, ChildOf(parent))).id());
+            } else {
+                kept.push(world.spawn(ChildOf(parent)).id());
+            }
+        }
+        world.insert_resource(Check {
+            parent,
+            kept: kept.clone(),
+            calls: 0,
+        });
+        world.add_observer(
+            |despawn: On<Despawn<Doomed>>, children: Query<&Children>, mut check: ResMut<Check>| {
+                let children = children.get(check.parent).unwrap();
+                assert!(children.contains(&despawn.entity));
+                assert!(check.kept.iter().all(|kept| children.contains(&kept)));
+                check.calls += 1;
+            },
+        );
+
+        world
+            .entity_mut(parent)
+            .despawn_related_entities::<Children>(&doomed);
+
+        assert_eq!(world.resource::<Check>().calls, doomed.len());
+        assert_eq!(world.get::<Children>(parent).unwrap().collection(), &kept);
+    }
+
+    #[test]
+    fn despawn_related_entities_keeps_children_added_during_despawn() {
+        use crate::{
+            lifecycle::Despawn,
+            observer::On,
+            system::{Commands, Query},
+        };
+
+        #[derive(Component)]
+        struct Doomed;
+
+        #[derive(Component)]
+        struct Replacement;
+
+        let mut world = World::new();
+        world.add_observer(
+            |despawn: On<Despawn<Doomed>>, child_of: Query<&ChildOf>, mut commands: Commands| {
+                let parent = child_of.get(despawn.entity).unwrap().parent();
+                commands.spawn((Replacement, ChildOf(parent)));
+            },
+        );
+
+        let parent = world.spawn_empty().id();
+        let kept = world.spawn(ChildOf(parent)).id();
+        let doomed = [
+            world.spawn((Doomed, ChildOf(parent))).id(),
+            world.spawn((Doomed, ChildOf(parent))).id(),
+            world.spawn((Doomed, ChildOf(parent))).id(),
+        ];
+
+        world
+            .entity_mut(parent)
+            .despawn_related_entities::<Children>(&doomed);
+
+        let children = world.get::<Children>(parent).unwrap();
+        assert_eq!(children.len(), 4);
+        assert_eq!(children[0], kept);
+        assert!(children[1..]
+            .iter()
+            .all(|&e| world.entity(e).contains::<Replacement>()));
+    }
+
+    #[test]
+    fn despawn_related_entities_for_every_collection() {
+        use crate::entity::EntityHash;
+        use alloc::collections::{BTreeSet, VecDeque};
+        use indexmap::IndexSet;
+        use smallvec::SmallVec;
+
+        fn check<R: Relationship>(ordered: bool) {
+            let mut world = World::new();
+            let parent = world.spawn_empty().id();
+            let sources: Vec<Entity> = (0..8).map(|_| world.spawn(R::from(parent)).id()).collect();
+            let doomed = [sources[6], sources[0], sources[3], sources[5]];
+            let mut expected = vec![sources[1], sources[2], sources[4], sources[7]];
+
+            world
+                .entity_mut(parent)
+                .despawn_related_entities::<R::RelationshipTarget>(&doomed);
+
+            let mut remaining: Vec<Entity> = world
+                .get::<R::RelationshipTarget>(parent)
+                .unwrap()
+                .iter()
+                .collect();
+            if !ordered {
+                remaining.sort();
+                expected.sort();
+            }
+            assert_eq!(remaining, expected, "{}", core::any::type_name::<R>());
+            for entity in doomed {
+                assert!(world.get_entity(entity).is_err());
+            }
+        }
+
+        macro_rules! relationship {
+            ($rel:ident, $target:ident, $collection:ty) => {
+                #[derive(Component)]
+                #[relationship(relationship_target = $target)]
+                struct $rel(Entity);
+
+                #[derive(Component)]
+                #[relationship_target(relationship = $rel)]
+                struct $target($collection);
+            };
+        }
+
+        relationship!(SmallRel, SmallTarget, SmallVec<[Entity; 4]>);
+        relationship!(DequeRel, DequeTarget, VecDeque<Entity>);
+        relationship!(EntityIndexRel, EntityIndexTarget, EntityIndexSet);
+        relationship!(IndexRel, IndexTarget, IndexSet<Entity, EntityHash>);
+        relationship!(HashRel, HashTarget, EntityHashSet);
+        relationship!(BTreeRel, BTreeTarget, BTreeSet<Entity>);
+
+        check::<ChildOf>(true);
+        check::<SmallRel>(true);
+        check::<DequeRel>(true);
+        check::<EntityIndexRel>(true);
+        check::<IndexRel>(true);
+        check::<HashRel>(false);
+        check::<BTreeRel>(false);
     }
 }
