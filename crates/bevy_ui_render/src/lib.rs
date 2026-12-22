@@ -822,13 +822,16 @@ pub struct UiMeta {
     batches: Vec<UiBatch>,
 }
 
-impl Default for UiMeta {
-    fn default() -> Self {
+impl FromWorld for UiMeta {
+    fn from_world(world: &mut World) -> Self {
+        // Sparse buffer updates requires STORAGE
+        let render_device = world.resource::<RenderDevice>();
+        let mut vertex_buffer_usages = BufferUsages::VERTEX;
+        if SparseBufferUpdatePipelines::is_supported(render_device) {
+            vertex_buffer_usages |= BufferUsages::STORAGE;
+        }
         Self {
-            vertices: AtomicSparseBufferVec::new(
-                BufferUsages::VERTEX | BufferUsages::STORAGE,
-                "ui_vertices".into(),
-            ),
+            vertices: AtomicSparseBufferVec::new(vertex_buffer_usages, "ui_vertices".into()),
             indices: RawBufferVec::new(BufferUsages::INDEX),
             view_bind_group: None,
             texture_changes: Vec::default(),
