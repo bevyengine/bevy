@@ -588,8 +588,15 @@ fn apply_settings_to_world(
         if let Some(res_entity) = res_entity {
             // Resource already exists, so apply toml properties to it.
             let res_entity_mut = world.entity_mut(res_entity);
-            let Some(mut reflect) = reflect_component.reflect_mut(res_entity_mut) else {
-                continue;
+            let mut reflect = match reflect_component.reflect_mut(res_entity_mut) {
+                Ok(reflect) => reflect,
+                Err(error) => {
+                    warn!(
+                        "Cannot apply settings to `{}`: {error}",
+                        ty.type_info().type_path()
+                    );
+                    continue;
+                }
             };
 
             if let Some(toml) = toml

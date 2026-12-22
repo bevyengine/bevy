@@ -166,6 +166,18 @@ impl World {
         // already be mutably borrowed by `self.get_mut_by_id()`, and I didn't find a way around it.
         let component_name = self.components().get_name(component_id).clone();
 
+        if self
+            .components()
+            .get_info(component_id)
+            .is_some_and(|info| !info.mutable())
+        {
+            return Err(GetComponentReflectError::ImmutableComponent {
+                type_id,
+                component_id,
+                component_name,
+            });
+        }
+
         let Some(comp_mut_untyped) = self.get_mut_by_id(entity, component_id) else {
             return Err(GetComponentReflectError::EntityDoesNotHaveComponent {
                 entity,
@@ -226,6 +238,18 @@ pub enum GetComponentReflectError {
     EntityDoesNotHaveComponent {
         /// The given [`Entity`].
         entity: Entity,
+        /// The given [`TypeId`].
+        type_id: TypeId,
+        /// The [`ComponentId`] corresponding to the given [`TypeId`].
+        component_id: ComponentId,
+        /// The name corresponding to the [`Component`] with the given [`TypeId`], or `None`
+        /// if not available.
+        component_name: Option<DebugName>,
+    },
+
+    /// The [`Component`] corresponding to the given [`TypeId`] is immutable, so it cannot be accessed mutably.
+    #[error("The `{component_name:?}` component ({component_id:?}, which corresponds to {type_id:?}) is immutable, so it cannot be accessed mutably")]
+    ImmutableComponent {
         /// The given [`TypeId`].
         type_id: TypeId,
         /// The [`ComponentId`] corresponding to the given [`TypeId`].
