@@ -2,8 +2,9 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{GenericParam, Generics, Ident, Path};
 
-/// Returns the `GenericTypePath` impl (only generated for generic types), followed by the full and short
-/// `TypePathStr` used in `Typed::TYPE`.
+/// Returns the `GenericTypePath` impl, which is only generated (and non-empty) for generic types,
+/// followed by the full and short paths of non-generic types as `&'static str` expressions (empty
+/// for generic types, whose paths are computed by the `GenericTypePath` impl).
 pub(crate) fn type_path_strings(
     target: &TokenStream,
     generics: &Generics,
@@ -44,8 +45,8 @@ pub(crate) fn type_path_strings(
         // Non-generic paths are known at compile time, so they are stored directly in `Typed::TYPE`.
         return (
             quote! {},
-            quote! {#bevy_reflect::type_path::TypePathStr::Static(#bevy_reflect::type_path::const_concat!(#module_path, "::", #type_ident_str))},
-            quote! {#bevy_reflect::type_path::TypePathStr::Static(#type_ident_str)},
+            quote! {#bevy_reflect::type_path::const_concat!(#module_path, "::", #type_ident_str)},
+            quote! {#type_ident_str},
         );
     }
 
@@ -71,22 +72,28 @@ pub(crate) fn type_path_strings(
             }
         }
     };
-    (
-        generic_type_path_impl,
-        quote! {#bevy_reflect::type_path::TypePathStr::Lazy(<Self as #bevy_reflect::type_path::GenericTypePath>::type_path)},
-        quote! {#bevy_reflect::type_path::TypePathStr::Lazy(<Self as #bevy_reflect::type_path::GenericTypePath>::short_type_path)},
-    )
+    (generic_type_path_impl, quote! {}, quote! {})
 }
 
-/// Returns a `TypePath` expression for a type named `type_ident_len` bytes long, defined in the
-/// module at `module_path` (a `&'static str` expression).
+/// Returns a `TypePath` expression for a type named `type_ident_str`, defined in the module at
+/// `module_path` (a `&'static str` expression). `generic_type_path_impl` is the `GenericTypePath`
+/// impl returned by [`type_path_strings`], which is empty for non-generic types.
 pub(crate) fn type_path(
     bevy_reflect: &Path,
     module_path: &TokenStream,
     full_type_path: &TokenStream,
     short_type_path: &TokenStream,
-    type_ident_len: usize,
+    type_ident_str: &str,
+    generic_type_path_impl: &TokenStream,
 ) -> TokenStream {
+    // Generic paths are built at runtime, but their module path and type ident are known at
+    // compile time
+    if !generic_type_path_impl.is_empty() {
+        return quote! {
+            #bevy_reflect::type_path::TypePath::generic::<Self>(#module_path, #type_ident_str)
+        };
+    }
+    let type_ident_len = type_ident_str.len();
     quote! {{
         let module_path: &'static str = #module_path;
         let module_len = module_path.len();
@@ -94,7 +101,9 @@ pub(crate) fn type_path(
             Some(value) => value,
             None => module_len,
         };
-        #bevy_reflect::type_path::TypePath::new(
+        // The module path and crate name are taken from the full path, so their bytes are not
+        // stored twice
+        #bevy_reflect::type_path::TypePath::new_static(
             #full_type_path,
             #short_type_path,
             0..#type_ident_len,
