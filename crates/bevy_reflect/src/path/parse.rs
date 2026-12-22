@@ -4,6 +4,7 @@ use core::{
     num::ParseIntError,
     str::from_utf8_unchecked,
 };
+use derive_more::derive::From;
 use thiserror::Error;
 
 use super::{Access, ReflectPathError};
@@ -14,7 +15,7 @@ use super::{Access, ReflectPathError};
 pub struct ParseError<'a>(Error<'a>);
 
 /// A parse error for a path string.
-#[derive(Debug, PartialEq, Eq, Error)]
+#[derive(Debug, PartialEq, Eq, Error, From)]
 enum Error<'a> {
     #[error("expected an identifier, but reached end of path string")]
     NoIdent,
@@ -22,8 +23,9 @@ enum Error<'a> {
     #[error("expected an identifier, got '{0}' instead")]
     ExpectedIdent(Token<'a>),
 
-    #[error("failed to parse index as integer")]
-    InvalidIndex(#[from] ParseIntError),
+    #[error("failed to parse index as integer: {0}")]
+    #[from(ParseIntError)]
+    InvalidIndex(ParseIntError),
 
     #[error("a '[' wasn't closed, reached end of path string before finding a ']'")]
     Unclosed,

@@ -1406,8 +1406,40 @@ impl PreprocessPipelines {
                     && self.early_phase.is_loaded(pipeline_cache)
                     && self.late_phase.is_loaded(pipeline_cache)
                     && self.main_phase.is_loaded(pipeline_cache)
+                    // Without these, `unpack_bins` and `allocate_uniforms`
+                    // skip their dispatches, and mesh preprocessing reads
+                    // stale work items and `MeshUniform` allocations.
+                    && self.bin_unpacking.is_loaded(pipeline_cache)
+                    && self.uniform_allocation.is_loaded(pipeline_cache)
             }
         }
+    }
+}
+
+impl BinUnpackingPipeline {
+    /// Returns true if the bin unpacking pipeline has been loaded into the
+    /// pipeline cache or false otherwise.
+    fn is_loaded(&self, pipeline_cache: &PipelineCache) -> bool {
+        self.pipeline_id
+            .is_some_and(|pipeline_id| pipeline_cache.get_compute_pipeline(pipeline_id).is_some())
+    }
+}
+
+impl UniformAllocationPipelines {
+    /// Returns true if all three uniform allocation pipelines have been
+    /// loaded into the pipeline cache or false otherwise.
+    fn is_loaded(&self, pipeline_cache: &PipelineCache) -> bool {
+        [
+            self.local_scan.pipeline_id_local_scan,
+            self.global_scan.pipeline_id_global_scan,
+            self.fan.pipeline_id_fan,
+        ]
+        .into_iter()
+        .all(|pipeline_id| {
+            pipeline_id.is_some_and(|pipeline_id| {
+                pipeline_cache.get_compute_pipeline(pipeline_id).is_some()
+            })
+        })
     }
 }
 
@@ -2203,6 +2235,10 @@ pub fn prepare_preprocess_bind_groups(
     mut bin_unpacking_bind_groups: ResMut<BinUnpackingBindGroups>,
     mut uniform_allocation_bind_groups: ResMut<UniformAllocationBindGroups>,
 ) {
+    // Clear out old bind groups, since they may refer to stale metadata.
+    bin_unpacking_bind_groups.clear();
+    uniform_allocation_bind_groups.clear();
+
     // Grab the `BatchedInstanceBuffers`.
     let BatchedInstanceBuffers {
         current_input_buffer: current_input_buffer_vec,
@@ -3335,13 +3371,21 @@ fn create_bin_unpacking_bind_groups(
         else {
             continue;
         };
-        let Some(view_phase_bin_unpacking_buffers) = scene_unpacking_buffers
-            .view_phase_buffers
-            .get(&SceneUnpackingBuffersKey {
-                phase: *phase_type_id,
-                view: *view_entity,
-            })
+        let key = SceneUnpackingBuffersKey {
+            phase: *phase_type_id,
+            view: *view_entity,
+        };
+        let Some(view_phase_bin_unpacking_buffers) =
+            scene_unpacking_buffers.view_phase_buffers.get(&key)
         else {
+            continue;
+        };
+
+        let (Some(instances_buffer), Some(bin_metadata_buffer), Some(bin_indices_buffer)) = (
+            view_phase_bin_unpacking_buffers.instances.buffer(),
+            view_phase_bin_unpacking_buffers.bin_metadata.buffer(),
+            view_phase_bin_unpacking_buffers.bin_indices.buffer(),
+        ) else {
             continue;
         };
 
@@ -3359,10 +3403,7 @@ fn create_bin_unpacking_bind_groups(
 
         // Create the actual bind groups.
         bin_unpacking_bind_groups.insert(
-            SceneUnpackingBuffersKey {
-                phase: *phase_type_id,
-                view: *view_entity,
-            },
+            key,
             ViewPhaseBinUnpackingBindGroups {
                 indexed: match maybe_indexed_work_item_buffer {
                     Some(indexed_work_item_buffer) => view_phase_bin_unpacking_buffers
@@ -3375,6 +3416,9 @@ fn create_bin_unpacking_bind_groups(
                                 pipeline_cache,
                                 job,
                                 bin_unpacking_metadata_buffer,
+                                instances_buffer,
+                                bin_metadata_buffer,
+                                bin_indices_buffer,
                                 indexed_work_item_buffer,
                                 true,
                             )
@@ -3393,6 +3437,9 @@ fn create_bin_unpacking_bind_groups(
                                 pipeline_cache,
                                 job,
                                 bin_unpacking_metadata_buffer,
+                                instances_buffer,
+                                bin_metadata_buffer,
+                                bin_indices_buffer,
                                 non_indexed_work_item_buffer,
                                 false,
                             )
@@ -3413,6 +3460,9 @@ fn create_bin_unpacking_bind_group(
     pipeline_cache: &PipelineCache,
     job: &SceneUnpackingJob,
     bin_unpacking_metadata_buffer: &Buffer,
+    instances_buffer: &Buffer,
+    bin_metadata_buffer: &Buffer,
+    bin_indices_buffer: &Buffer,
     work_item_buffer: &Buffer,
     indexed: bool,
 ) -> ViewPhaseBinUnpackingBindGroup {
@@ -3436,18 +3486,29 @@ fn create_bin_unpacking_bind_group(
             // @group(0) @binding(1) var<storage>
             // binned_mesh_instances:
             // array<BinnedMeshInstance>;
-            job.render_binned_mesh_instance_buffer.as_entire_binding(),
+            BindingResource::Buffer(BufferBinding {
+                buffer: instances_buffer,
+                offset: job.instances_range.start,
+                size: NonZeroU64::new(job.instances_range.end - job.instances_range.start),
+            }),
             // @group(0) @binding(2) var<storage,
             // read_write> preprocess_work_items:
             // array<PreprocessWorkItem>;
             work_item_buffer.as_entire_binding(),
             // @group(0) @binding(3) var<storage> bin_metadata:
             // array<BinMetadata>;
-            job.bin_metadata_buffer.as_entire_binding(),
+            BindingResource::Buffer(BufferBinding {
+                buffer: bin_metadata_buffer,
+                offset: job.bin_metadata_range.start,
+                size: NonZeroU64::new(job.bin_metadata_range.end - job.bin_metadata_range.start),
+            }),
             // @group(0) @binding(4) var<storage>
             // bin_index_to_bin_metadata_index: array<u32>;
-            job.bin_index_to_bin_metadata_index_buffer
-                .as_entire_binding(),
+            BindingResource::Buffer(BufferBinding {
+                buffer: bin_indices_buffer,
+                offset: job.bin_indices_range.start,
+                size: NonZeroU64::new(job.bin_indices_range.end - job.bin_indices_range.start),
+            }),
         )),
     );
     ViewPhaseBinUnpackingBindGroup {
@@ -3475,22 +3536,23 @@ fn create_uniform_allocation_bind_groups(
     };
 
     for (phase_type_id, phase_indirect_parameters_buffers) in indirect_parameters_buffers.iter() {
-        let Some(view_phase_bin_unpacking_buffers) = scene_unpacking_buffers
-            .view_phase_buffers
-            .get(&SceneUnpackingBuffersKey {
-                phase: *phase_type_id,
-                view: *view_entity,
-            })
+        let key = SceneUnpackingBuffersKey {
+            phase: *phase_type_id,
+            view: *view_entity,
+        };
+        let Some(view_phase_bin_unpacking_buffers) =
+            scene_unpacking_buffers.view_phase_buffers.get(&key)
+        else {
+            continue;
+        };
+        let Some(bin_metadata_buffer) = view_phase_bin_unpacking_buffers.bin_metadata.buffer()
         else {
             continue;
         };
 
         // Create the actual bind groups.
         uniform_allocation_bind_groups.insert(
-            SceneUnpackingBuffersKey {
-                phase: *phase_type_id,
-                view: *view_entity,
-            },
+            key,
             ViewPhaseUniformAllocationBindGroups {
                 indexed: match phase_indirect_parameters_buffers.indexed.metadata_buffer() {
                     None => vec![],
@@ -3505,6 +3567,7 @@ fn create_uniform_allocation_bind_groups(
                                     pipeline_cache,
                                     job,
                                     uniform_allocation_metadata_buffer,
+                                    bin_metadata_buffer,
                                     indexed_indirect_parameters_metadata_buffer,
                                     true,
                                 )
@@ -3528,6 +3591,7 @@ fn create_uniform_allocation_bind_groups(
                                     pipeline_cache,
                                     job,
                                     uniform_allocation_metadata_buffer,
+                                    bin_metadata_buffer,
                                     non_indexed_indirect_parameters_metadata_buffer,
                                     false,
                                 )
@@ -3548,6 +3612,7 @@ fn create_uniform_allocation_bind_group(
     pipeline_cache: &PipelineCache,
     job: &SceneUnpackingJob,
     uniform_allocation_metadata_buffer: &Buffer,
+    bin_metadata_buffer: &Buffer,
     indirect_parameters_metadata_buffer: &Buffer,
     indexed: bool,
 ) -> ViewPhaseUniformAllocationBindGroup {
@@ -3574,7 +3639,11 @@ fn create_uniform_allocation_bind_group(
             }),
             // @group(0) @binding(1) var<storage> bin_metadata:
             // array<BinMetadata>;
-            job.bin_metadata_buffer.as_entire_binding(),
+            BindingResource::Buffer(BufferBinding {
+                buffer: bin_metadata_buffer,
+                offset: job.bin_metadata_range.start,
+                size: NonZeroU64::new(job.bin_metadata_range.end - job.bin_metadata_range.start),
+            }),
             // @group(0) @binding(2) var<storage, read_write>
             // indirect_parameters_metadata: array<IndirectParametersMetadata>;
             indirect_parameters_metadata_buffer.as_entire_binding(),

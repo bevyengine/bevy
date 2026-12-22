@@ -16,9 +16,9 @@ use bevy_input::{
 use bevy_log::{trace, warn};
 use bevy_math::{ivec2, DVec2, Vec2};
 use bevy_platform::time::Instant;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 use bevy_tasks::tick_global_task_pools_on_main_thread;
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 use winit::platform::web::EventLoopExtWebSys;
 use winit::{
     application::ApplicationHandler,
@@ -154,7 +154,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
 
         if self.app.plugins_state() != PluginsState::Cleaned {
             if self.app.plugins_state() != PluginsState::Ready {
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(target_family = "wasm"))]
                 tick_global_task_pools_on_main_thread();
             } else {
                 self.app.finish();
@@ -226,7 +226,13 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                     .unwrap();
 
                 let Some(window) = winit_windows.get_window_entity(window_id) else {
-                    warn!("Skipped event {event:?} for unknown winit Window Id {window_id:?}");
+                    // `despawn_windows` removes a window before dropping it, and dropping it is what
+                    // makes winit send `Destroyed`, so that event always arrives for an unknown window.
+                    if matches!(event, WindowEvent::Destroyed) {
+                        trace!("Window {window_id:?} destroyed after it was removed");
+                    } else {
+                        warn!("Skipped event {event:?} for unknown winit Window Id {window_id:?}");
+                    }
                     return;
                 };
 
@@ -681,7 +687,7 @@ impl WinitAppRunnerState {
                 // so we cannot discern whether to beneficially use `Poll` or not?
                 cfg_select! {
                     not(any(
-                        target_arch = "wasm32",
+                        target_family = "wasm",
                         target_os = "android",
                         target_os = "ios",
                         all(target_os = "linux", any(feature = "x11", feature = "wayland"))
@@ -942,7 +948,7 @@ pub fn winit_runner(mut app: App, event_loop: EventLoop<WinitUserEvent>) -> AppE
     // The winit docs mention using `spawn` instead of `run` on Wasm.
     // https://docs.rs/winit/latest/winit/platform/web/trait.EventLoopExtWebSys.html#tymethod.spawn_app
     cfg_select! {
-        target_arch = "wasm32" => {
+        target_family = "wasm" => {
             event_loop.spawn_app(runner_state);
             AppExit::Success
         }

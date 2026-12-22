@@ -1,9 +1,9 @@
-use alloc::{borrow::Cow, boxed::Box};
+use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
 use bevy_platform::cell::SyncCell;
 use core::{
     any::Any,
     error::Error,
-    fmt::{Debug, Display},
+    fmt::{Debug, Display, Write},
 };
 
 /// The built in "universal" Bevy error type. This has a blanket [`From`] impl for any type that implements Rust's [`Error`],
@@ -117,7 +117,7 @@ impl BevyError {
             inner: Box::new(InnerBevyError {
                 error: error.into(),
                 severity,
-                context: alloc::vec![],
+                context: Vec::new(),
                 panic_payload: None,
                 #[cfg(feature = "backtrace")]
                 backtrace,
@@ -205,7 +205,57 @@ impl BevyError {
         self.inner.error.downcast_ref::<E>()
     }
 
-    fn format_backtrace(&self, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    /// Returns the wrapped error, without any context messages or backtrace.
+    pub fn inner(&self) -> &(dyn Error + Send + Sync + 'static) {
+        &*self.inner.error
+    }
+
+    /// Consumes this error, returning the wrapped error.
+    ///
+    /// Any context messages, backtrace and panic payload are discarded.
+    pub fn into_inner(self) -> Box<dyn Error + Send + Sync + 'static> {
+        self.inner.error
+    }
+
+    /// Iterates over the wrapped error and its chain of [`Error::source`] causes,
+    /// starting with the wrapped error itself.
+    ///
+    /// Context messages are not included, see [`ContextExt`].
+    ///
+    /// This is useful for custom error handlers that want to report every cause.
+    /// See [`FallbackErrorHandler`](crate::error::FallbackErrorHandler).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use bevy_ecs::error::{BevyError, ErrorContext};
+    /// fn report_causes(error: BevyError, _ctx: ErrorContext) {
+    ///     for cause in error.chain() {
+    ///         println!("caused by: {cause}");
+    ///     }
+    /// }
+    ///
+    /// let error = BevyError::from("disk on fire");
+    /// let messages: Vec<String> = error.chain().map(ToString::to_string).collect();
+    /// assert_eq!(messages, ["disk on fire"]);
+    /// ```
+    pub fn chain(&self) -> impl Iterator<Item = &(dyn Error + 'static)> {
+        let inner: &(dyn Error + 'static) = self.inner();
+        core::iter::successors(Some(inner), |&error| error.source())
+    }
+
+    /// Context messages, most recent first, followed by [`Self::chain`].
+    fn messages(&self) -> impl Iterator<Item = Message<'_>> {
+        // context is stored oldest first
+        self.inner
+            .context
+            .iter()
+            .rev()
+            .map(|message| Message::Context(message.trim()))
+            .chain(self.chain().map(Message::Error))
+    }
+
+    fn format_backtrace(&self, _f: &mut impl Write) -> core::fmt::Result {
         #[cfg(feature = "backtrace")]
         {
             let f = _f;
@@ -270,7 +320,7 @@ impl BevyError {
 /// of the current impl is nice.
 struct InnerBevyError {
     error: Box<dyn Error + Send + Sync + 'static>,
-    context: alloc::vec::Vec<Cow<'static, str>>,
+    context: Vec<Cow<'static, str>>,
     severity: Severity,
     // The panic payload from `catch_unwind` is a `Box<dyn Any + Send>`. We need `BevyError` to be `Sync` so we store that
     // in a `SyncCell`. We store it in an `Option` because we ownership of the payload to do things with it.
@@ -543,7 +593,7 @@ where
             inner: Box::new(InnerBevyError {
                 error: error.into(),
                 severity: Severity::Panic,
-                context: alloc::vec![],
+                context: Vec::new(),
                 panic_payload: None,
                 #[cfg(feature = "backtrace")]
                 backtrace: std::backtrace::Backtrace::capture(),
@@ -553,38 +603,92 @@ where
 }
 
 impl Display for BevyError {
+    /// Writes the most recent context message, then any older context and the wrapped error's
+    /// [`Error::source`] chain as a "Caused by:" list, numbered when there are several, then the
+    /// backtrace if captured.
+    ///
+    /// The alternate flag (`{:#}`) instead writes every message on one line without the backtrace,
+    /// ie `a: b: c`.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match &self.inner.context {
-            context if context.is_empty() => writeln!(f, "{}", self.inner.error)?,
-            context if context.len() == 1 => {
-                writeln!(f, "{}: {}", context[0].trim(), self.inner.error)?;
+        // a lone context message reads better inline with the error it describes
+        let head_len = if self.inner.context.len() == 1 { 2 } else { 1 };
+        for (index, message) in self.messages().take(head_len).enumerate() {
+            if index > 0 {
+                f.write_str(": ")?;
             }
-            context => {
-                // The most recent message is the last one in the `Vec`
-                // so we need to reverse the iterator
-                let mut reversed = context.iter().rev();
-                let first = reversed.next().unwrap().trim();
-
-                writeln!(f, "{first}\n\nCaused by:")?;
-                for message in reversed {
-                    let message = message.trim();
-                    writeln!(f, "\t{message}")?;
-                }
-                writeln!(f, "\t{}", self.inner.error)?;
-            }
+            write!(f, "{message}")?;
         }
-        self.format_backtrace(f)?;
+        if f.alternate() {
+            for message in self.messages().skip(head_len) {
+                write!(f, ": {message}")?;
+            }
+            return Ok(());
+        }
+
+        // number several causes so a multi-line cause can't be mistaken for two, like anyhow
+        let cause_count = self.messages().skip(head_len).count();
+        if cause_count > 0 {
+            f.write_str("\n\nCaused by:")?;
+        }
+        for (index, cause) in self.messages().skip(head_len).enumerate() {
+            let indent = if cause_count > 1 {
+                write!(f, "\n{index:>5}: ")?;
+                "       "
+            } else {
+                f.write_str("\n    ")?;
+                "    "
+            };
+            write!(Indented { inner: f, indent }, "{cause}")?;
+        }
+
+        // empty if the `backtrace` feature is disabled or no backtrace was captured
+        let mut backtrace = String::new();
+        self.format_backtrace(&mut backtrace)?;
+        if !backtrace.is_empty() {
+            write!(f, "\n\n{}", backtrace.trim_end())?;
+        }
         Ok(())
     }
 }
 
 impl Debug for BevyError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        writeln!(f, "{:?}", self.inner.error)?;
-        if !self.inner.context.is_empty() {
-            writeln!(f, "context: {:?}", self.inner.context)?;
+        // Formats the same as `Display` so unwrapping a `BevyError` reports every cause,
+        // like std's `std::error::Report`.
+        write!(f, "{self}")
+    }
+}
+
+/// A context message or an error in a [`BevyError`]'s chain.
+enum Message<'a> {
+    Context(&'a str),
+    Error(&'a (dyn Error + 'static)),
+}
+
+impl Display for Message<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Context(message) => f.write_str(message),
+            Self::Error(error) => Display::fmt(error, f),
         }
-        self.format_backtrace(f)?;
+    }
+}
+
+/// Indents every line after the first to align with its "Caused by:" entry.
+struct Indented<'a, W> {
+    inner: &'a mut W,
+    indent: &'static str,
+}
+
+impl<W: Write> Write for Indented<'_, W> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        for (index, line) in text.split('\n').enumerate() {
+            if index > 0 {
+                self.inner.write_char('\n')?;
+                self.inner.write_str(self.indent)?;
+            }
+            self.inner.write_str(line)?;
+        }
         Ok(())
     }
 }
@@ -712,11 +816,15 @@ macro_rules! ensure {
 mod tests {
     use crate::error::BevyError;
     use crate::error::ContextExt;
-    use alloc::string::ToString;
+    use alloc::{string::ToString, vec::Vec};
 
     #[test]
     #[cfg(not(miri))] // miri backtraces are weird
     #[cfg(not(windows))] // the windows backtrace in this context is ... unhelpful and not worth testing
+    #[cfg_attr(
+        not(feature = "debug"),
+        ignore = "test only works with the `debug` feature enabled"
+    )]
     fn filtered_backtrace_test() {
         fn i_fail() -> crate::error::Result {
             let _: usize = "I am not a number".parse()?;
@@ -732,10 +840,8 @@ mod tests {
         let error = i_fail().err().unwrap();
         let debug_message = alloc::format!("{error:?}");
         let mut lines = debug_message.lines().peekable();
-        assert_eq!(
-            "ParseIntError { kind: InvalidDigit }",
-            lines.next().unwrap()
-        );
+        assert_eq!("invalid digit found in string", lines.next().unwrap());
+        assert_eq!("", lines.next().unwrap());
 
         // On mac backtraces can start with Backtrace::create
         // Rust 1.95 changed the format to use angle brackets: <std::backtrace::Backtrace>::create
@@ -750,7 +856,7 @@ mod tests {
 
         let expected_lines = alloc::vec![
             "<bevy_ecs::error::bevy_error::BevyError as core::convert::From<core::num::error::ParseIntError>>::from",
-            "<core::result::Result<(), bevy_ecs::error::bevy_error::BevyError> as core::ops::try_trait::FromResidual<core::result::Result<core::convert::Infallible, core::num::error::ParseIntError>>>::from_residual",
+            "<core::result::Result<(), bevy_ecs::error::bevy_error::BevyError> as core::ops::try_trait::FromResidual<core::result::Result<!, core::num::error::ParseIntError>>>::from_residual",
             "bevy_ecs::error::bevy_error::tests::filtered_backtrace_test::i_fail",
             "bevy_ecs::error::bevy_error::tests::filtered_backtrace_test",
             "bevy_ecs::error::bevy_error::tests::filtered_backtrace_test::{closure#0}",
@@ -898,7 +1004,7 @@ mod tests {
         assert!(as_result
             .unwrap_err()
             .to_string()
-            .starts_with("Didn't have anything!\n"));
+            .starts_with("Didn't have anything!"));
 
         let err: Result<i32, BevyError> =
             Err(BevyError::new(crate::error::Severity::Debug, "Oh no!"));
@@ -908,16 +1014,15 @@ mod tests {
             .as_ref()
             .unwrap_err()
             .to_string()
-            .starts_with("Failed: Oh no!\n"));
+            .starts_with("Failed: Oh no!"));
 
         with_context = with_context.context("Something went wrong");
         assert!(with_context.unwrap_err().to_string().starts_with(
             "Something went wrong
 
 Caused by:
-\tFailed
-\tOh no!
-"
+    0: Failed
+    1: Oh no!"
         ));
     }
 
@@ -949,5 +1054,125 @@ Caused by:
             new_new_error.as_ref().unwrap_err().downcast_ref::<Fun>(),
             Some(&Fun(1))
         );
+    }
+
+    /// A terse error whose detail lives in its [`Error::source`](core::error::Error::source).
+    #[derive(Debug)]
+    struct DispatchFailure {
+        source: ConnectorError,
+    }
+
+    impl core::fmt::Display for DispatchFailure {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("dispatch failure")
+        }
+    }
+
+    impl core::error::Error for DispatchFailure {
+        fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+            Some(&self.source)
+        }
+    }
+
+    #[derive(Debug)]
+    struct ConnectorError(&'static str);
+
+    impl core::fmt::Display for ConnectorError {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl core::error::Error for ConnectorError {}
+
+    fn dispatch_failure() -> BevyError {
+        dispatch_failure_with("no credentials provided")
+    }
+
+    fn dispatch_failure_with(reason: &'static str) -> BevyError {
+        BevyError::from(DispatchFailure {
+            source: ConnectorError(reason),
+        })
+    }
+
+    #[test]
+    fn inner() {
+        let error = dispatch_failure();
+        assert!(error.inner().is::<DispatchFailure>());
+        assert!(error.into_inner().downcast::<DispatchFailure>().is_ok());
+    }
+
+    #[test]
+    fn chain() {
+        let messages: Vec<_> = dispatch_failure()
+            .chain()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(messages, ["dispatch failure", "no credentials provided"]);
+    }
+
+    #[test]
+    fn display_source_chain() {
+        assert!(dispatch_failure().to_string().starts_with(
+            "dispatch failure
+
+Caused by:
+    no credentials provided"
+        ));
+
+        let with_context = Err::<(), _>(dispatch_failure())
+            .context("failed to upload")
+            .unwrap_err();
+        assert!(with_context.to_string().starts_with(
+            "failed to upload: dispatch failure
+
+Caused by:
+    no credentials provided"
+        ));
+
+        let without_source = Err::<(), _>(core::fmt::Error)
+            .context("failed to upload")
+            .unwrap_err();
+        assert!(without_source
+            .to_string()
+            .starts_with("failed to upload: an error occurred when formatting an argument"));
+    }
+
+    #[test]
+    fn display_alternate_is_inline() {
+        let error = Err::<(), _>(dispatch_failure())
+            .context("failed to upload")
+            .unwrap_err();
+        assert_eq!(
+            alloc::format!("{error:#}"),
+            "failed to upload: dispatch failure: no credentials provided"
+        );
+    }
+
+    #[test]
+    fn display_multiline_cause() {
+        assert!(
+            dispatch_failure_with("no credentials provided\ncheck your profile")
+                .to_string()
+                .starts_with(
+                    "dispatch failure
+
+Caused by:
+    no credentials provided
+    check your profile"
+                )
+        );
+    }
+
+    #[test]
+    fn bevy_errors_print_their_own_causes() {
+        let mut world = crate::world::World::new();
+        let entity = world.spawn_empty().id();
+        world.despawn(entity);
+        let error = BevyError::from(world.try_despawn(entity).unwrap_err());
+
+        let message = error.to_string();
+        assert!(message.starts_with("Could not despawn entity: Entity despawned"));
+        assert!(!message.contains("Caused by:"));
     }
 }

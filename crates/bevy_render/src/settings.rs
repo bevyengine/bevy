@@ -7,12 +7,12 @@ use crate::{
 use alloc::borrow::Cow;
 use bevy_ecs::world::World;
 use bevy_image::{CompressedImageFormatSupport, CompressedImageFormats};
-use bevy_window::RawHandleWrapperHolder;
+use bevy_window::{DisplayHandleResource, RawHandleWrapperHolder};
 
 use wgpu::MemoryBudgetThresholds;
 pub use wgpu::{
     Backends, Dx12Compiler, Features as WgpuFeatures, Gles3MinorVersion, InstanceFlags,
-    Limits as WgpuLimits, MemoryHints, PowerPreference,
+    Limits as WgpuLimits, MemoryHints, PowerPreference, VulkanSwapchainKind,
 };
 
 /// Configures the priority used when automatically configuring the features/limits of `wgpu`.
@@ -52,6 +52,19 @@ pub struct WgpuSettings {
     pub constrained_limits: Option<WgpuLimits>,
     /// The shader compiler to use for the DX12 backend.
     pub dx12_shader_compiler: Dx12Compiler,
+    /// The kind of swapchain the Vulkan backend presents with. On Windows, the DXGI kinds can
+    /// give better frame pacing and latency than the native Vulkan swapchain. Other platforms
+    /// only support [`VulkanSwapchainKind::Native`].
+    ///
+    /// [`VulkanSwapchainKind::DxgiFromHwnd`] does not support transparent windows, so it is
+    /// replaced with [`VulkanSwapchainKind::DxgiFromVisual`] if the primary window has
+    /// [`Window::transparent`](bevy_window::Window::transparent) set. If non-primary windows are
+    /// transparent, set [`VulkanSwapchainKind::DxgiFromVisual`] here.
+    ///
+    /// Defaults to the `WGPU_VULKAN_SWAPCHAIN_KIND` environment variable (`native`, `dxgi-hwnd`
+    /// or `dxgi-visual`). If it is unset, defaults to [`VulkanSwapchainKind::DxgiFromHwnd`] on
+    /// Windows and [`VulkanSwapchainKind::Native`] elsewhere.
+    pub vulkan_swapchain_kind: VulkanSwapchainKind,
     /// Allows you to choose which minor version of GLES3 to use (3.0, 3.1, 3.2, or automatic)
     /// This only applies when using ANGLE and the GL backend.
     pub gles3_minor_version: Gles3MinorVersion,
@@ -71,11 +84,11 @@ impl Default for WgpuSettings {
     fn default() -> Self {
         let default_backends = if cfg!(all(
             feature = "webgl",
-            target_arch = "wasm32",
+            target_family = "wasm",
             not(feature = "webgpu")
         )) {
             Backends::GL
-        } else if cfg!(all(feature = "webgpu", target_arch = "wasm32")) {
+        } else if cfg!(all(feature = "webgpu", target_family = "wasm")) {
             Backends::BROWSER_WEBGPU
         } else {
             Backends::all()
@@ -90,7 +103,7 @@ impl Default for WgpuSettings {
 
         let limits = if cfg!(all(
             feature = "webgl",
-            target_arch = "wasm32",
+            target_family = "wasm",
             not(feature = "webgpu")
         )) || matches!(priority, WgpuSettingsPriority::WebGL2)
         {
@@ -127,6 +140,14 @@ impl Default for WgpuSettings {
 
         let gles3_minor_version = Gles3MinorVersion::from_env().unwrap_or_default();
 
+        let vulkan_swapchain_kind = VulkanSwapchainKind::from_env().unwrap_or({
+            if cfg!(target_os = "windows") {
+                VulkanSwapchainKind::DxgiFromHwnd
+            } else {
+                VulkanSwapchainKind::Native
+            }
+        });
+
         let mut instance_flags = InstanceFlags::default();
         #[cfg(not(debug_assertions))]
         {
@@ -153,6 +174,7 @@ impl Default for WgpuSettings {
             limits,
             constrained_limits: None,
             dx12_shader_compiler,
+            vulkan_swapchain_kind,
             gles3_minor_version,
             instance_flags,
             memory_hints: MemoryHints::default(),
@@ -259,6 +281,8 @@ impl RenderCreation {
         &self,
         future_resources: FutureRenderResources,
         primary_window: Option<RawHandleWrapperHolder>,
+        primary_window_transparent: bool,
+        display: Option<DisplayHandleResource>,
         #[cfg(feature = "raw_vulkan_init")]
         raw_vulkan_init_settings: renderer::raw_vulkan_init::RawVulkanInitSettings,
     ) -> bool {
@@ -270,12 +294,19 @@ impl RenderCreation {
                 let Some(backends) = render_creation.backends else {
                     return false;
                 };
-                let settings = render_creation.clone();
+                let mut settings = render_creation.clone();
+                // `DxgiFromHwnd` does not support transparent windows, but `DxgiFromVisual` does.
+                if primary_window_transparent
+                    && settings.vulkan_swapchain_kind == VulkanSwapchainKind::DxgiFromHwnd
+                {
+                    settings.vulkan_swapchain_kind = VulkanSwapchainKind::DxgiFromVisual;
+                }
 
                 let async_renderer = async move {
                     let render_resources = renderer::initialize_renderer(
                         backends,
                         primary_window,
+                        display,
                         &settings,
                         #[cfg(feature = "raw_vulkan_init")]
                         raw_vulkan_init_settings,
@@ -286,12 +317,12 @@ impl RenderCreation {
                 };
 
                 // In wasm, spawn a task and detach it for execution
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(target_family = "wasm")]
                 bevy_tasks::IoTaskPool::get()
                     .spawn_local(async_renderer)
                     .detach();
                 // Otherwise, just block for it to complete
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(target_family = "wasm"))]
                 bevy_tasks::block_on(async_renderer);
             }
         }

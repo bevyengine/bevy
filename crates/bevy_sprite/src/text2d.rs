@@ -1,10 +1,8 @@
 use crate::{Anchor, Sprite};
 use bevy_asset::Assets;
 use bevy_camera::primitives::Aabb;
-use bevy_camera::visibility::{
-    self, NoFrustumCulling, RenderLayers, Visibility, VisibilityClass, VisibleEntities,
-};
-use bevy_camera::Camera;
+use bevy_camera::visibility::{self, NoFrustumCulling, RenderLayers, Visibility, VisibilityClass};
+use bevy_camera::{Camera, Camera3d};
 use bevy_color::Color;
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::entity::EntityHashSet;
@@ -28,7 +26,6 @@ use bevy_text::{
 };
 use bevy_transform::components::Transform;
 use bevy_window::{PrimaryWindow, Window};
-use core::any::TypeId;
 
 /// The top-level 2D text component.
 ///
@@ -167,12 +164,14 @@ impl Default for Text2dShadow {
 pub fn update_text2d_layout(
     mut last_logical_viewport_size: Local<Vec2>,
     mut target_scale_factors: Local<Vec<(f32, RenderLayers)>>,
-    // Text2d entities from the previous frame which need to be reprocessed, usually because the font hadn't loaded yet.
+    // Text2d entities from previous frames which need to be reprocessed, e.g. because the font hadn't loaded yet
+    // or no active camera target was available when the text changed.
     mut reprocess_queue: Local<EntityHashSet>,
     mut textures: ResMut<Assets<Image>>,
     fonts: Res<Assets<Font>>,
     default_font_source: Res<DefaultFontSource>,
-    camera_query: Query<(&Camera, &VisibleEntities, Option<&RenderLayers>)>,
+    // Exclude 3D cameras while supporting `Camera2d` and custom 2D render graph cameras.
+    camera_query: Query<(&Camera, Option<&RenderLayers>), Without<Camera3d>>,
     mut font_atlas_set: ResMut<FontAtlasSet>,
     mut text_pipeline: ResMut<TextPipeline>,
     mut text_query: Query<(
@@ -204,18 +203,15 @@ pub fn update_text2d_layout(
     target_scale_factors.extend(
         camera_query
             .iter()
-            .filter(|(_, visible_entities, _)| {
-                !visible_entities.get(TypeId::of::<Sprite>()).is_empty()
-            })
-            .filter_map(|(camera, _, maybe_camera_mask)| {
+            .filter(|(camera, _)| camera.is_active)
+            .filter_map(|(camera, maybe_camera_mask)| {
                 camera.target_scaling_factor().map(|scale_factor| {
                     (scale_factor, maybe_camera_mask.cloned().unwrap_or_default())
                 })
             }),
     );
 
-    let mut previous_scale_factor = 0.;
-    let mut previous_mask = &RenderLayers::none();
+    let mut previous_scale_factor: Option<(&RenderLayers, Option<f32>)> = None;
 
     for (
         entity,
@@ -230,27 +226,34 @@ pub fn update_text2d_layout(
     {
         let entity_mask = maybe_entity_mask.unwrap_or_default();
 
-        let scale_factor = if entity_mask == previous_mask && 0. < previous_scale_factor {
-            previous_scale_factor
-        } else {
-            // `Text2d` only supports generating a single text layout per Text2d entity. If a `Text2d` entity has multiple
-            // render targets with different scale factors, then we use the maximum of the scale factors.
-            let Some((scale_factor, mask)) = target_scale_factors
-                .iter()
-                .filter(|(_, camera_mask)| camera_mask.intersects(entity_mask))
-                .max_by_key(|(scale_factor, _)| FloatOrd(*scale_factor))
-            else {
-                continue;
-            };
-            previous_scale_factor = *scale_factor;
-            previous_mask = mask;
-            *scale_factor
+        let scale_factor = match previous_scale_factor {
+            Some((previous_mask, scale_factor)) if entity_mask == previous_mask => scale_factor,
+            _ => {
+                // `Text2d` only supports generating a single text layout per Text2d entity. If a `Text2d` entity has multiple
+                // render targets with different scale factors, then we use the maximum of the scale factors.
+                let scale_factor = target_scale_factors
+                    .iter()
+                    .filter(|(_, camera_mask)| camera_mask.intersects(entity_mask))
+                    .map(|(scale_factor, _)| *scale_factor)
+                    .max_by_key(|&scale_factor| FloatOrd(scale_factor));
+                previous_scale_factor = Some((entity_mask, scale_factor));
+                scale_factor
+            }
         };
 
-        let text_changed = scale_factor != text_layout_info.scale_factor
-            || text2d.is_changed()
+        let text_changed = text2d.is_changed()
             || block.is_changed()
-            || computed.needs_rerender(viewport_size_changed, rem_size.is_changed())
+            || computed.needs_rerender(viewport_size_changed, rem_size.is_changed());
+
+        let Some(scale_factor) = scale_factor else {
+            if text_changed || bounds.is_changed() || hinting.is_changed() {
+                reprocess_queue.insert(entity);
+            }
+            continue;
+        };
+
+        let text_changed = text_changed
+            || scale_factor != text_layout_info.scale_factor
             || (!reprocess_queue.is_empty() && reprocess_queue.remove(&entity));
 
         if !(text_changed || bounds.is_changed() || hinting.is_changed()) {
@@ -297,7 +300,6 @@ pub fn update_text2d_layout(
                 }
                 Err(
                     e @ (TextError::FailedToAddGlyph(_)
-                    | TextError::MissingAtlasLayout
                     | TextError::MissingAtlasTexture
                     | TextError::InconsistentAtlasState),
                 ) => {
@@ -326,7 +328,6 @@ pub fn update_text2d_layout(
             Err(
                 e @ (TextError::FailedToAddGlyph(_)
                 | TextError::FailedToGetGlyphImage(_)
-                | TextError::MissingAtlasLayout
                 | TextError::MissingAtlasTexture
                 | TextError::InconsistentAtlasState
                 | TextError::DegenerateScaleFactor),
@@ -335,6 +336,10 @@ pub fn update_text2d_layout(
             }
             Ok(()) => {}
         }
+    }
+
+    if !reprocess_queue.is_empty() {
+        reprocess_queue.retain(|&entity| text_query.contains(entity));
     }
 }
 
@@ -383,16 +388,24 @@ pub fn calculate_bounds_text2d(
 #[cfg(test)]
 mod tests {
 
-    use bevy_app::{App, Update};
-    use bevy_asset::{load_internal_binary_asset, Handle};
-    use bevy_camera::{ComputedCameraValues, RenderTargetInfo};
-    use bevy_ecs::schedule::IntoScheduleConfigs;
-    use bevy_ecs::{hierarchy::ChildOf, system::RunSystemOnce, world::World};
+    use bevy_app::{App, PostUpdate};
+    use bevy_asset::{load_internal_binary_asset, AssetEventSystems, Handle};
+    use bevy_camera::{
+        visibility::{ViewVisibility, VisibilityPlugin, VisibilitySystems, VisibleEntities},
+        Camera2d, CameraProjection, ComputedCameraValues, OrthographicProjection, Projection,
+        RenderTargetInfo,
+    };
+    use bevy_ecs::{
+        bundle::Bundle, hierarchy::ChildOf, schedule::IntoScheduleConfigs, system::RunSystemOnce,
+        world::World,
+    };
     use bevy_math::UVec2;
     use bevy_text::{
         detect_text_needs_rerender, InlineBox, InlineBoxKind, TextElement, TextIterScratch,
         TextSpan,
     };
+    use bevy_transform::{components::GlobalTransform, TransformPlugin};
+    use core::any::TypeId;
 
     use super::*;
 
@@ -439,15 +452,13 @@ mod tests {
     const FIRST_TEXT: &str = "Sample text.";
     const SECOND_TEXT: &str = "Another, longer sample text.";
 
-    fn setup() -> (App, Entity) {
-        setup_with_scale_factor(1.)
-    }
-
-    fn setup_with_scale_factor(scale_factor: f32) -> (App, Entity) {
+    fn setup(scale_factor: f32, text_bundle: impl Bundle) -> (App, Entity, Entity) {
         let mut app = App::new();
-        app.init_resource::<Assets<Font>>()
+        app.add_plugins((TransformPlugin, VisibilityPlugin))
+            .init_resource::<Assets<bevy_mesh::Mesh>>()
+            .init_resource::<Assets<bevy_mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .init_resource::<Assets<Font>>()
             .init_resource::<Assets<Image>>()
-            .init_resource::<Assets<TextureAtlasLayout>>()
             .init_resource::<FontAtlasSet>()
             .init_resource::<TextPipeline>()
             .init_resource::<FontCx>()
@@ -457,31 +468,18 @@ mod tests {
             .init_resource::<RemSize>()
             .init_resource::<DefaultFontSource>()
             .add_systems(
-                Update,
-                (
-                    detect_text_needs_rerender,
-                    update_text2d_layout,
-                    calculate_bounds_text2d,
-                )
-                    .chain(),
+                PostUpdate,
+                (detect_text_needs_rerender, update_text2d_layout)
+                    .chain()
+                    .before(AssetEventSystems)
+                    .before(VisibilitySystems::CalculateBounds),
+            )
+            .add_systems(
+                PostUpdate,
+                calculate_bounds_text2d
+                    .in_set(VisibilitySystems::CalculateBounds)
+                    .after(update_text2d_layout),
             );
-
-        let mut visible_entities = VisibleEntities::default();
-        visible_entities.push(Entity::PLACEHOLDER, TypeId::of::<Sprite>());
-
-        app.world_mut().spawn((
-            Camera {
-                computed: ComputedCameraValues {
-                    target_info: Some(RenderTargetInfo {
-                        physical_size: UVec2::splat(1000),
-                        scale_factor,
-                    }),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            visible_entities,
-        ));
 
         // A font is needed to ensure the text is laid out with an actual size.
         load_internal_binary_asset!(
@@ -492,26 +490,45 @@ mod tests {
         );
 
         let world = app.world_mut();
-
         let mut fonts = world.resource_mut::<Assets<Font>>();
-
         let mut font = fonts.get_mut(bevy_asset::AssetId::default()).unwrap();
         font.alias = "Fira Mono".into();
         let data = font.into_inner().data.clone();
-
         world
             .resource_mut::<FontCx>()
             .collection
             .register_fonts(data, None);
 
-        let entity = app.world_mut().spawn(Text2d::new(FIRST_TEXT)).id();
+        let mut projection = OrthographicProjection::default_2d();
+        projection.update(1000.0 / scale_factor, 1000.0 / scale_factor);
+        let frustum = projection.compute_frustum(&GlobalTransform::default());
 
-        (app, entity)
+        let camera = world
+            .spawn((
+                Camera2d,
+                Camera {
+                    computed: ComputedCameraValues {
+                        target_info: Some(RenderTargetInfo {
+                            physical_size: UVec2::splat(1000),
+                            scale_factor,
+                        }),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                Projection::Orthographic(projection),
+                frustum,
+            ))
+            .id();
+
+        let text_entity = world.spawn(text_bundle).id();
+
+        (app, camera, text_entity)
     }
 
     #[test]
     fn calculate_bounds_text2d_create_aabb() {
-        let (mut app, entity) = setup();
+        let (mut app, _, entity) = setup(1.0, Text2d::new(FIRST_TEXT));
 
         assert!(!app
             .world()
@@ -539,7 +556,7 @@ mod tests {
 
     #[test]
     fn calculate_bounds_text2d_update_aabb() {
-        let (mut app, entity) = setup();
+        let (mut app, _, entity) = setup(1.0, Text2d::new(FIRST_TEXT));
 
         // Creates the initial AABB after text layouting.
         app.update();
@@ -577,7 +594,7 @@ mod tests {
 
     #[test]
     fn calculate_bounds_text2d_uses_logical_size() {
-        let (mut app, entity) = setup_with_scale_factor(2.);
+        let (mut app, _, entity) = setup(2.0, Text2d::new(FIRST_TEXT));
 
         app.update();
 
@@ -598,5 +615,325 @@ mod tests {
             aabb.half_extents.y * 2.,
             layout_info.size.y / layout_info.scale_factor
         );
+    }
+
+    // Regression test for https://github.com/bevyengine/bevy/issues/26968
+    #[test]
+    fn text2d_updates_while_off_screen() {
+        let (mut app, camera, entity) = setup(1.0, Text2d::new(FIRST_TEXT));
+
+        // 1. Initial on-screen update.
+        app.update();
+
+        assert!(app.world().get::<ViewVisibility>(entity).unwrap().get());
+        assert!(!app
+            .world()
+            .get::<VisibleEntities>(camera)
+            .unwrap()
+            .get(TypeId::of::<Sprite>())
+            .is_empty());
+        let first_layout = app.world().get::<TextLayoutInfo>(entity).unwrap();
+        let first_size = first_layout.size;
+        let first_glyph_count = first_layout.glyphs.len();
+        let first_glyph_rect = first_layout.glyphs[0].atlas_info.rect;
+        let first_aabb = *app.world().get::<Aabb>(entity).unwrap();
+        assert!(first_size.x > 0.0);
+        assert!(first_glyph_count > 0);
+
+        // 2. Move Text2d off screen so it is no longer visible.
+        app.world_mut()
+            .get_mut::<Transform>(entity)
+            .unwrap()
+            .translation
+            .x = 10_000.0;
+        app.update();
+
+        assert!(!app.world().get::<ViewVisibility>(entity).unwrap().get());
+        assert!(app
+            .world()
+            .get::<VisibleEntities>(camera)
+            .unwrap()
+            .get(TypeId::of::<Sprite>())
+            .is_empty());
+
+        // 3. Change its text while off screen and verify glyphs, size, and AABB update immediately.
+        *app.world_mut().get_mut::<Text2d>(entity).unwrap() = Text2d::new(SECOND_TEXT);
+        app.update();
+
+        assert!(!app.world().get::<ViewVisibility>(entity).unwrap().get());
+        let second_layout = app.world().get::<TextLayoutInfo>(entity).unwrap();
+        let second_size = second_layout.size;
+        let second_glyph_count = second_layout.glyphs.len();
+        let second_glyph_rect = second_layout.glyphs[0].atlas_info.rect;
+        let second_aabb = *app.world().get::<Aabb>(entity).unwrap();
+        assert!(first_glyph_count < second_glyph_count);
+        assert_ne!(first_glyph_rect, second_glyph_rect);
+        assert!(first_size.x < second_size.x);
+        assert!(first_aabb.half_extents.x < second_aabb.half_extents.x);
+
+        // Advance an extra frame while off screen so change detection clears.
+        app.update();
+        assert!(!app.world().get::<ViewVisibility>(entity).unwrap().get());
+
+        // 4. Move the text back on screen and verify ViewVisibility flips back to true.
+        app.world_mut()
+            .get_mut::<Transform>(entity)
+            .unwrap()
+            .translation
+            .x = 0.0;
+        app.update();
+
+        assert!(app.world().get::<ViewVisibility>(entity).unwrap().get());
+        assert_eq!(
+            app.world().get::<TextLayoutInfo>(entity).unwrap().size,
+            second_size
+        );
+        assert_eq!(*app.world().get::<Aabb>(entity).unwrap(), second_aabb);
+    }
+
+    #[test]
+    fn text2d_updates_child_span_while_hidden() {
+        let (mut app, camera, entity) = setup(1.0, (Text2d::new("Score: "), Visibility::Hidden));
+        let span = app
+            .world_mut()
+            .spawn((TextSpan::new("aaa"), ChildOf(entity)))
+            .id();
+
+        app.update();
+        assert!(!app.world().get::<ViewVisibility>(entity).unwrap().get());
+        assert!(app
+            .world()
+            .get::<VisibleEntities>(camera)
+            .unwrap()
+            .get(TypeId::of::<Sprite>())
+            .is_empty());
+
+        let initial_layout = app.world().get::<TextLayoutInfo>(entity).unwrap();
+        let initial_size = initial_layout.size;
+        let initial_glyph_count = initial_layout.glyphs.len();
+        let initial_last_glyph_rect = initial_layout.glyphs.last().unwrap().atlas_info.rect;
+        let initial_aabb = *app.world().get::<Aabb>(entity).unwrap();
+        assert!(initial_size.x > 0.0);
+
+        // Same-length monospace child TextSpan mutation updates glyphs immediately while hidden.
+        *app.world_mut().get_mut::<TextSpan>(span).unwrap() = TextSpan::new("zzz");
+        app.update();
+
+        let same_len_layout = app.world().get::<TextLayoutInfo>(entity).unwrap();
+        assert_eq!(same_len_layout.glyphs.len(), initial_glyph_count);
+        assert_ne!(
+            same_len_layout.glyphs.last().unwrap().atlas_info.rect,
+            initial_last_glyph_rect
+        );
+
+        // Longer child TextSpan mutation updates glyphs, size, and AABB while hidden.
+        *app.world_mut().get_mut::<TextSpan>(span).unwrap() = TextSpan::new("zzzzzz");
+        app.update();
+        app.update();
+
+        assert!(!app.world().get::<ViewVisibility>(entity).unwrap().get());
+        let updated_layout = app.world().get::<TextLayoutInfo>(entity).unwrap();
+        let updated_aabb = *app.world().get::<Aabb>(entity).unwrap();
+        assert!(initial_glyph_count < updated_layout.glyphs.len());
+        assert!(initial_size.x < updated_layout.size.x);
+        assert!(initial_aabb.half_extents.x < updated_aabb.half_extents.x);
+
+        // Unhiding makes the entity visible with the updated layout.
+        *app.world_mut().get_mut::<Visibility>(entity).unwrap() = Visibility::Visible;
+        app.update();
+
+        assert!(app.world().get::<ViewVisibility>(entity).unwrap().get());
+    }
+
+    #[test]
+    fn off_screen_text2d_growth_becomes_visible() {
+        // Camera frustum spans [-500, 500] on X. Place a 1-character left-anchored text at x = -550.
+        let (mut app, camera, entity) = setup(
+            1.0,
+            (
+                Text2d::new("A"),
+                Anchor::CENTER_LEFT,
+                Transform::from_xyz(-550.0, 0.0, 0.0),
+            ),
+        );
+
+        app.update();
+        assert!(!app.world().get::<ViewVisibility>(entity).unwrap().get());
+        assert!(app
+            .world()
+            .get::<VisibleEntities>(camera)
+            .unwrap()
+            .get(TypeId::of::<Sprite>())
+            .is_empty());
+
+        // Grow the text without moving it so its new AABB extends past -500 into the frustum.
+        *app.world_mut().get_mut::<Text2d>(entity).unwrap() =
+            Text2d::new("A very long line of text that extends well into the camera frustum");
+        app.update();
+
+        assert!(app.world().get::<ViewVisibility>(entity).unwrap().get());
+    }
+
+    #[test]
+    fn text2d_updates_when_changed_while_camera_inactive() {
+        let (mut app, camera, entity) = setup(1.0, Text2d::new(FIRST_TEXT));
+        app.update();
+
+        let first_size = app.world().get::<TextLayoutInfo>(entity).unwrap().size;
+
+        // Deactivate camera.
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = false;
+        app.update();
+
+        // Mutate text while no active camera is available, then run an extra frame so `Changed<Text2d>` expires.
+        *app.world_mut().get_mut::<Text2d>(entity).unwrap() = Text2d::new(SECOND_TEXT);
+        app.update();
+        app.update();
+
+        // Reactivate camera and verify the queued text change is processed.
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = true;
+        app.update();
+
+        let second_size = app.world().get::<TextLayoutInfo>(entity).unwrap().size;
+        assert!(first_size.x < second_size.x);
+    }
+
+    #[test]
+    fn multi_layer_scale_factor_cache_uses_entity_mask() {
+        let (mut app, camera, first_entity) =
+            setup(2.0, (Text2d::new(FIRST_TEXT), RenderLayers::layer(0)));
+
+        // Give the existing scale=2.0 camera layers [0, 1], and spawn a scale=3.0 camera on layer [1].
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(RenderLayers::from_layers(&[0, 1]));
+
+        app.world_mut().spawn((
+            Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::splat(1000),
+                        scale_factor: 3.0,
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            RenderLayers::layer(1),
+        ));
+
+        let second_entity = app
+            .world_mut()
+            .spawn((Text2d::new(FIRST_TEXT), RenderLayers::from_layers(&[0, 1])))
+            .id();
+
+        app.update();
+
+        assert_eq!(
+            app.world()
+                .get::<TextLayoutInfo>(first_entity)
+                .unwrap()
+                .scale_factor,
+            2.0
+        );
+        assert_eq!(
+            app.world()
+                .get::<TextLayoutInfo>(second_entity)
+                .unwrap()
+                .scale_factor,
+            3.0
+        );
+    }
+
+    #[test]
+    fn text2d_ignores_camera3d_scale_factor() {
+        let (mut app, camera_2d, entity) = setup(2.0, Text2d::new(FIRST_TEXT));
+
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::splat(1000),
+                        scale_factor: 4.0,
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ));
+
+        app.update();
+
+        let first_layout = app.world().get::<TextLayoutInfo>(entity).unwrap();
+        let first_size = first_layout.size;
+        assert_eq!(first_layout.scale_factor, 2.0);
+
+        // Deactivate the 2D camera so only the active Camera3d remains.
+        app.world_mut()
+            .get_mut::<Camera>(camera_2d)
+            .unwrap()
+            .is_active = false;
+        *app.world_mut().get_mut::<Text2d>(entity).unwrap() = Text2d::new(SECOND_TEXT);
+        app.update();
+        app.update();
+
+        let inactive_layout = app.world().get::<TextLayoutInfo>(entity).unwrap();
+        assert_eq!(inactive_layout.scale_factor, 2.0);
+        assert_eq!(inactive_layout.size, first_size);
+
+        // Reactivating the 2D camera processes the queued text change at the 2D scale factor.
+        app.world_mut()
+            .get_mut::<Camera>(camera_2d)
+            .unwrap()
+            .is_active = true;
+        app.update();
+
+        let updated_layout = app.world().get::<TextLayoutInfo>(entity).unwrap();
+        assert_eq!(updated_layout.scale_factor, 2.0);
+        assert!(first_size.x < updated_layout.size.x);
+    }
+
+    #[test]
+    fn text2d_reprocess_queue_prunes_despawned_entities() {
+        let (mut app, camera, surviving_entity) = setup(1.0, Text2d::new(FIRST_TEXT));
+        let despawned_entity = app.world_mut().spawn(Text2d::new(FIRST_TEXT)).id();
+        app.update();
+
+        let first_size = app
+            .world()
+            .get::<TextLayoutInfo>(surviving_entity)
+            .unwrap()
+            .size;
+
+        // Deactivate camera and mutate both Text2d entities so both enter `reprocess_queue`.
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = false;
+        *app.world_mut().get_mut::<Text2d>(surviving_entity).unwrap() = Text2d::new(SECOND_TEXT);
+        *app.world_mut().get_mut::<Text2d>(despawned_entity).unwrap() = Text2d::new(SECOND_TEXT);
+        app.update();
+
+        // Despawn one queued entity and advance frames while the camera remains inactive.
+        app.world_mut().despawn(despawned_entity);
+        app.update();
+        app.update();
+
+        // Reactivate camera and verify the surviving entity updates cleanly.
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = true;
+        app.update();
+
+        assert!(app.world().get_entity(despawned_entity).is_err());
+        let second_size = app
+            .world()
+            .get::<TextLayoutInfo>(surviving_entity)
+            .unwrap()
+            .size;
+        assert!(first_size.x < second_size.x);
+
+        // Stationary subsequent frames must not re-run layout on the surviving entity.
+        app.update();
+        let mut changed_query = app
+            .world_mut()
+            .query_filtered::<Entity, Changed<TextLayoutInfo>>();
+        assert!(changed_query.iter(app.world()).next().is_none());
     }
 }

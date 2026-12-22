@@ -105,7 +105,7 @@ pub struct ReflectComponentFns {
     /// Function pointer implementing [`ReflectComponent::insert()`].
     pub insert: fn(&mut EntityWorldMut, &dyn PartialReflect, &TypeRegistry),
     /// Function pointer implementing [`ReflectComponent::apply()`].
-    pub apply: fn(EntityMut, &dyn PartialReflect),
+    pub apply: fn(EntityMut, &dyn PartialReflect) -> Result<(), ReflectComponentError>,
     /// Function pointer implementing [`ReflectComponent::apply_or_insert_mapped()`].
     pub apply_or_insert_mapped: fn(
         &mut EntityWorldMut,
@@ -123,18 +123,32 @@ pub struct ReflectComponentFns {
     /// Function pointer implementing [`ReflectComponent::reflect()`].
     pub reflect: for<'w> fn(FilteredEntityRef<'w, '_>) -> Option<&'w dyn Reflect>,
     /// Function pointer implementing [`ReflectComponent::reflect_mut()`].
-    pub reflect_mut: for<'w> fn(FilteredEntityMut<'w, '_>) -> Option<Mut<'w, dyn Reflect>>,
+    pub reflect_mut: for<'w> fn(
+        FilteredEntityMut<'w, '_>,
+    ) -> Result<Mut<'w, dyn Reflect>, ReflectComponentError>,
     /// Function pointer implementing [`ReflectComponent::map_entities()`].
     pub map_entities: fn(&mut dyn Reflect, &mut dyn EntityMapper),
     /// Function pointer implementing [`ReflectComponent::reflect_unchecked_mut()`].
     ///
     /// # Safety
     /// The function may only be called with an [`UnsafeEntityCell`] that can be used to mutably access the relevant component on the given entity.
-    pub reflect_unchecked_mut: unsafe fn(UnsafeEntityCell<'_>) -> Option<Mut<'_, dyn Reflect>>,
+    pub reflect_unchecked_mut:
+        unsafe fn(UnsafeEntityCell<'_>) -> Result<Mut<'_, dyn Reflect>, ReflectComponentError>,
     /// Function pointer implementing [`ReflectComponent::copy()`].
     pub copy: fn(&World, &mut World, Entity, Entity, &TypeRegistry),
     /// Function pointer implementing [`ReflectComponent::register_component()`].
     pub register_component: fn(&mut World) -> ComponentId,
+}
+
+/// An error returned when mutating a component through [`ReflectComponent`].
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+pub enum ReflectComponentError {
+    /// The entity does not have the component, or it cannot be accessed mutably.
+    #[error("The entity does not have the component `{0}`, or it cannot be accessed mutably")]
+    MissingComponent(DebugName),
+    /// The component is immutable, so it cannot be mutated in place: insert a new value instead.
+    #[error("The component `{0}` is immutable, so it cannot be mutated in place: insert a new value instead")]
+    Immutable(DebugName),
 }
 
 impl ReflectComponentFns {
@@ -143,7 +157,7 @@ impl ReflectComponentFns {
     ///
     /// This is useful if you want to start with the default implementation before overriding some
     /// of the functions to create a custom implementation.
-    pub fn new<T: Component + FromReflect + TypePath>() -> Self {
+    pub fn new<T: Component + Reflect + FromReflect + TypePath>() -> Self {
         <ReflectComponent as CreateTypeData<T>>::create_type_data(()).0
     }
 }
@@ -161,13 +175,17 @@ impl ReflectComponent {
 
     /// Uses reflection to set the value of this [`Component`] type in the entity to the given value.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if there is no [`Component`] of the given type.
-    ///
-    /// Will also panic if [`Component`] is immutable.
-    pub fn apply<'a>(&self, entity: impl Into<EntityMut<'a>>, component: &dyn PartialReflect) {
-        (self.0.apply)(entity.into(), component);
+    /// - [`ReflectComponentError::MissingComponent`] if the entity does not have the component.
+    /// - [`ReflectComponentError::Immutable`] if the component is immutable, as
+    ///   [`Relationship`](crate::relationship::Relationship)s are: [insert](Self::insert) a new value instead.
+    pub fn apply<'a>(
+        &self,
+        entity: impl Into<EntityMut<'a>>,
+        component: &dyn PartialReflect,
+    ) -> Result<(), ReflectComponentError> {
+        (self.0.apply)(entity.into(), component)
     }
 
     /// Uses reflection to set the value of this [`Component`] type in the entity to the given value or insert a new one if it does not exist.
@@ -211,13 +229,16 @@ impl ReflectComponent {
 
     /// Gets the value of this [`Component`] type from the entity as a mutable reflected reference.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if [`Component`] is immutable.
+    /// - [`ReflectComponentError::MissingComponent`] if the entity does not have the component, or `entity`
+    ///   cannot access it mutably.
+    /// - [`ReflectComponentError::Immutable`] if the component is immutable, as
+    ///   [`Relationship`](crate::relationship::Relationship)s are: [insert](Self::insert) a new value instead.
     pub fn reflect_mut<'w, 's>(
         &self,
         entity: impl Into<FilteredEntityMut<'w, 's>>,
-    ) -> Option<Mut<'w, dyn Reflect>> {
+    ) -> Result<Mut<'w, dyn Reflect>, ReflectComponentError> {
         (self.0.reflect_mut)(entity.into())
     }
 
@@ -227,13 +248,13 @@ impl ReflectComponent {
     /// * Only call this method with a [`UnsafeEntityCell`] that may be used to mutably access the component on the entity `entity`
     /// * Don't call this method more than once in the same scope for a given [`Component`].
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if [`Component`] is immutable.
+    /// As for [`reflect_mut`](Self::reflect_mut).
     pub unsafe fn reflect_unchecked_mut<'a>(
         &self,
         entity: UnsafeEntityCell<'a>,
-    ) -> Option<Mut<'a, dyn Reflect>> {
+    ) -> Result<Mut<'a, dyn Reflect>, ReflectComponentError> {
         // SAFETY: safety requirements deferred to caller
         unsafe { (self.0.reflect_unchecked_mut)(entity) }
     }
@@ -308,8 +329,6 @@ impl ReflectComponent {
 
 impl<C: Component + Reflect + TypePath> CreateTypeData<C> for ReflectComponent {
     fn create_type_data(_input: ()) -> Self {
-        // TODO: Currently we panic if a component is immutable and you use
-        // reflection to mutate it. Perhaps the mutation methods should be fallible?
         ReflectComponent(ReflectComponentFns {
             insert: |entity, reflected_component, registry| {
                 let component = entity.world_scope(|world| {
@@ -319,14 +338,15 @@ impl<C: Component + Reflect + TypePath> CreateTypeData<C> for ReflectComponent {
             },
             apply: |mut entity, reflected_component| {
                 if !C::Mutability::MUTABLE {
-                    let name = DebugName::type_name::<C>();
-                    let name = name.shortname();
-                    panic!("Cannot call `ReflectComponent::apply` on component {name}. It is immutable, and cannot modified through reflection");
+                    return Err(ReflectComponentError::Immutable(DebugName::type_name::<C>()));
                 }
-
                 // SAFETY: guard ensures `C` is a mutable component
-                let mut component = unsafe { entity.get_mut_assume_mutable::<C>() }.unwrap();
+                let mut component =
+                    unsafe { entity.get_mut_assume_mutable::<C>() }.ok_or_else(|| {
+                        ReflectComponentError::MissingComponent(DebugName::type_name::<C>())
+                    })?;
                 component.apply(reflected_component);
+                Ok(())
             },
             apply_or_insert_mapped: |entity,
                                      reflected_component,
@@ -374,30 +394,27 @@ impl<C: Component + Reflect + TypePath> CreateTypeData<C> for ReflectComponent {
             reflect: |entity| entity.get::<C>().map(|c| c as &dyn Reflect),
             reflect_mut: |entity| {
                 if !C::Mutability::MUTABLE {
-                    let name = DebugName::type_name::<C>();
-                    let name = name.shortname();
-                    panic!("Cannot call `ReflectComponent::reflect_mut` on component {name}. It is immutable, and cannot modified through reflection");
+                    return Err(ReflectComponentError::Immutable(DebugName::type_name::<C>()));
                 }
-
                 // SAFETY: guard ensures `C` is a mutable component
-                unsafe {
-                    entity
-                        .into_mut_assume_mutable::<C>()
-                        .map(|c| c.map_unchanged(|value| value as &mut dyn Reflect))
-                }
+                unsafe { entity.into_mut_assume_mutable::<C>() }
+                    .map(|c| c.map_unchanged(|value| value as &mut dyn Reflect))
+                    .ok_or_else(|| {
+                        ReflectComponentError::MissingComponent(DebugName::type_name::<C>())
+                    })
             },
             reflect_unchecked_mut: |entity| {
                 if !C::Mutability::MUTABLE {
-                    let name = DebugName::type_name::<C>();
-                    let name = name.shortname();
-                    panic!("Cannot call `ReflectComponent::reflect_unchecked_mut` on component {name}. It is immutable, and cannot modified through reflection");
+                    return Err(ReflectComponentError::Immutable(DebugName::type_name::<C>()));
                 }
-
                 // SAFETY: reflect_unchecked_mut is an unsafe function pointer used by
                 // `reflect_unchecked_mut` which must be called with an UnsafeEntityCell with access to the component `C` on the `entity`
                 // guard ensures `C` is a mutable component
-                let c = unsafe { entity.get_mut_assume_mutable::<C>() };
-                c.map(|c| c.map_unchanged(|value| value as &mut dyn Reflect))
+                unsafe { entity.get_mut_assume_mutable::<C>() }
+                    .map(|c| c.map_unchanged(|value| value as &mut dyn Reflect))
+                    .ok_or_else(|| {
+                        ReflectComponentError::MissingComponent(DebugName::type_name::<C>())
+                    })
             },
             register_component: |world: &mut World| -> ComponentId {
                 world.register_component::<C>()
@@ -407,5 +424,51 @@ impl<C: Component + Reflect + TypePath> CreateTypeData<C> for ReflectComponent {
                 Component::map_entities(component, &mut mapper);
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReflectComponentError;
+    use crate::{component::Component, prelude::ReflectComponent, world::World};
+    use bevy_reflect::{Reflect, TypeRegistry};
+    use bevy_utils::prelude::DebugName;
+
+    #[test]
+    fn reflected_mutation_errors() {
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        #[component(immutable)]
+        struct Fixed(u32);
+
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        struct Free(u32);
+
+        let mut registry = TypeRegistry::default();
+        registry.register::<Fixed>();
+        registry.register::<Free>();
+        let reflect = |id| registry.get_type_data::<ReflectComponent>(id).unwrap();
+        let fixed = reflect(core::any::TypeId::of::<Fixed>());
+        let free = reflect(core::any::TypeId::of::<Free>());
+
+        let mut world = World::new();
+        let entity = world.spawn(Fixed(1)).id();
+        let immutable = ReflectComponentError::Immutable(DebugName::type_name::<Fixed>());
+        assert_eq!(
+            fixed.reflect_mut(world.entity_mut(entity)).err(),
+            Some(immutable.clone())
+        );
+        assert_eq!(
+            fixed.apply(world.entity_mut(entity), &Fixed(2)),
+            Err(immutable)
+        );
+        assert_eq!(
+            free.apply(world.entity_mut(entity), &Free(2)),
+            Err(ReflectComponentError::MissingComponent(
+                DebugName::type_name::<Free>()
+            ))
+        );
+        assert_eq!(world.get::<Fixed>(entity).unwrap().0, 1);
     }
 }

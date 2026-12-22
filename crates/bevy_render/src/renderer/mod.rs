@@ -23,7 +23,7 @@ use bevy_ecs::{prelude::*, system::SystemState};
 use bevy_log::info_span;
 use bevy_log::{debug, info, warn};
 use bevy_render::camera::ExtractedCamera;
-use bevy_window::RawHandleWrapperHolder;
+use bevy_window::{DisplayHandleResource, RawHandleWrapperHolder};
 use wgpu::{
     Adapter, AdapterInfo, Backends, DeviceType, ForceShaderModelToken, Instance, Queue,
     RequestAdapterOptions, Trace,
@@ -93,6 +93,13 @@ pub fn render_system(
 
     world.run_schedule(RenderGraph);
 
+    let submitted = world
+        .resource_mut::<PendingCommandBuffers>()
+        .take_finished_any();
+
+    // Most frames have no screenshot or readback to copy, so skip the extra encoder and submit.
+    if crate::view::screenshot::has_screenshot_targets(world)
+        || crate::gpu_readback::has_requested_readbacks(world)
     {
         let render_device = world.resource::<RenderDevice>();
         let render_queue = world.resource::<RenderQueue>();
@@ -104,6 +111,11 @@ pub fn render_system(
         crate::gpu_readback::submit_readback_commands(world, &mut encoder);
 
         render_queue.submit([encoder.finish()]);
+    } else if !submitted {
+        // A submit also hands the buffer writes queued since the last one to the GPU and polls the
+        // device, which runs the callbacks of mapped buffers. A frame that submitted nothing else,
+        // such as a headless one without a camera, still needs both.
+        world.resource::<RenderQueue>().submit([]);
     }
 
     {
@@ -199,6 +211,7 @@ async fn find_adapter_by_name(
 pub async fn initialize_renderer(
     backends: Backends,
     primary_window: Option<RawHandleWrapperHolder>,
+    display: Option<DisplayHandleResource>,
     options: &WgpuSettings,
     #[cfg(feature = "raw_vulkan_init")]
     raw_vulkan_init_settings: raw_vulkan_init::RawVulkanInitSettings,
@@ -207,7 +220,7 @@ pub async fn initialize_renderer(
         backends,
         flags: options.instance_flags,
         memory_budget_thresholds: options.instance_memory_budget_thresholds,
-        display: None,
+        display: display.map(|handle| Box::new(handle) as _),
         backend_options: wgpu::BackendOptions {
             gl: wgpu::GlBackendOptions {
                 gles_minor_version: options.gles3_minor_version,
@@ -220,6 +233,10 @@ pub async fn initialize_renderer(
                 latency_waitable_object: wgpu::wgt::Dx12UseFrameLatencyWaitableObject::from_env()
                     .unwrap_or_default(),
                 force_shader_model: ForceShaderModelToken::default(),
+                agility_sdk: None,
+            },
+            vulkan: wgpu::VulkanBackendOptions {
+                swapchain_kind: options.vulkan_swapchain_kind,
                 agility_sdk: None,
             },
             noop: wgpu::NoopBackendOptions {
@@ -353,6 +370,7 @@ pub async fn initialize_renderer(
         label: options.device_label.as_ref().map(AsRef::as_ref),
         required_features: features,
         required_limits: limits,
+        default_queue: wgpu::QueueDescriptor { label: None },
         // SAFETY: TODO, see https://github.com/bevyengine/bevy/issues/22082
         experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
         memory_hints: options.memory_hints.clone(),

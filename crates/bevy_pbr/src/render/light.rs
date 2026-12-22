@@ -226,33 +226,28 @@ pub struct GpuLights {
 
 // NOTE: When running bevy on Adreno GPU chipsets in WebGL, any value above 1 will result in a crash
 // when loading "pbr_functions.wesl" in the function apply_fog.
-#[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+#[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
 pub const MAX_DIRECTIONAL_LIGHTS: usize = 1;
 #[cfg(any(
     not(feature = "webgl"),
-    not(target_arch = "wasm32"),
+    not(target_family = "wasm"),
     feature = "webgpu"
 ))]
 pub const MAX_DIRECTIONAL_LIGHTS: usize = 10;
 #[cfg(any(
     not(feature = "webgl"),
-    not(target_arch = "wasm32"),
+    not(target_family = "wasm"),
     feature = "webgpu"
 ))]
 pub const MAX_CASCADES_PER_LIGHT: usize = 4;
-#[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+#[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
 pub const MAX_CASCADES_PER_LIGHT: usize = 1;
 
 pub const MAX_RECT_LIGHTS: usize = 8;
 
 #[derive(Resource, Clone)]
 pub struct ShadowSamplers {
-    pub point_light_comparison_sampler: Sampler,
-    #[cfg(feature = "experimental_pbr_pcss")]
-    pub point_light_linear_sampler: Sampler,
-    pub directional_light_comparison_sampler: Sampler,
-    #[cfg(feature = "experimental_pbr_pcss")]
-    pub directional_light_linear_sampler: Sampler,
+    pub shadow_comparison_sampler: Sampler,
 }
 
 pub fn init_shadow_samplers(mut commands: Commands, render_device: Res<RenderDevice>) {
@@ -267,18 +262,10 @@ pub fn init_shadow_samplers(mut commands: Commands, render_device: Res<RenderDev
     };
 
     commands.insert_resource(ShadowSamplers {
-        point_light_comparison_sampler: render_device.create_sampler(&SamplerDescriptor {
+        shadow_comparison_sampler: render_device.create_sampler(&SamplerDescriptor {
             compare: Some(CompareFunction::GreaterEqual),
             ..base_sampler_descriptor
         }),
-        #[cfg(feature = "experimental_pbr_pcss")]
-        point_light_linear_sampler: render_device.create_sampler(&base_sampler_descriptor),
-        directional_light_comparison_sampler: render_device.create_sampler(&SamplerDescriptor {
-            compare: Some(CompareFunction::GreaterEqual),
-            ..base_sampler_descriptor
-        }),
-        #[cfg(feature = "experimental_pbr_pcss")]
-        directional_light_linear_sampler: render_device.create_sampler(&base_sampler_descriptor),
     });
 }
 
@@ -481,7 +468,7 @@ pub fn extract_lights(
     {
         if !view_visibility.get() {
             if let Ok(mut entity_commands) = commands.get_entity(render_entity) {
-                entity_commands.remove::<ExtractedPointLight>();
+                entity_commands.remove::<(ExtractedPointLight, PointAndSpotLightViewEntities)>();
             }
             continue;
         }
@@ -613,7 +600,7 @@ pub fn extract_lights(
     {
         if !view_visibility.get() {
             if let Ok(mut entity_commands) = commands.get_entity(render_entity) {
-                entity_commands.remove::<ExtractedPointLight>();
+                entity_commands.remove::<(ExtractedPointLight, PointAndSpotLightViewEntities)>();
             }
             continue;
         }
@@ -1158,19 +1145,19 @@ pub fn prepare_lights(
 
     #[cfg(any(
         not(feature = "webgl"),
-        not(target_arch = "wasm32"),
+        not(target_family = "wasm"),
         feature = "webgpu"
     ))]
     let max_texture_array_layers = render_device.limits().max_texture_array_layers as usize;
     #[cfg(any(
         not(feature = "webgl"),
-        not(target_arch = "wasm32"),
+        not(target_family = "wasm"),
         feature = "webgpu"
     ))]
     let max_texture_cubes = max_texture_array_layers / 6;
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     let max_texture_array_layers = 1;
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     let max_texture_cubes = 1;
 
     // When storage buffers are available, rect lights are clustered.
@@ -1486,6 +1473,24 @@ pub fn prepare_lights(
     } else {
         point_light_shadow_map.size as u32
     };
+
+    // NOTE: iOS Simulator is missing CubeArray support so we use Cube instead.
+    // See https://github.com/bevyengine/bevy/pull/12052 - remove if support is added.
+    #[cfg(all(
+        not(target_abi = "sim"),
+        any(
+            not(feature = "webgl"),
+            not(target_family = "wasm"),
+            feature = "webgpu"
+        )
+    ))]
+    let point_light_view_dimension = TextureViewDimension::CubeArray;
+    #[cfg(any(
+        target_abi = "sim",
+        all(feature = "webgl", target_family = "wasm", not(feature = "webgpu"))
+    ))]
+    let point_light_view_dimension = TextureViewDimension::Cube;
+
     let point_light_depth_texture = texture_cache.get(
         &render_device,
         TextureDescriptor {
@@ -1501,6 +1506,7 @@ pub fn prepare_lights(
             label: Some("point_light_shadow_map_texture"),
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: Some(point_light_view_dimension),
         },
     );
 
@@ -1510,28 +1516,14 @@ pub fn prepare_lights(
             .create_view(&TextureViewDescriptor {
                 label: Some("point_light_shadow_map_array_texture_view"),
                 format: None,
-                // NOTE: iOS Simulator is missing CubeArray support so we use Cube instead.
-                // See https://github.com/bevyengine/bevy/pull/12052 - remove if support is added.
-                #[cfg(all(
-                    not(target_abi = "sim"),
-                    any(
-                        not(feature = "webgl"),
-                        not(target_arch = "wasm32"),
-                        feature = "webgpu"
-                    )
-                ))]
-                dimension: Some(TextureViewDimension::CubeArray),
-                #[cfg(any(
-                    target_abi = "sim",
-                    all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu"))
-                ))]
-                dimension: Some(TextureViewDimension::Cube),
+                dimension: Some(point_light_view_dimension),
                 usage: None,
                 aspect: TextureAspect::DepthOnly,
                 base_mip_level: 0,
                 mip_level_count: None,
                 base_array_layer: 0,
                 array_layer_count: None,
+                swizzle: Default::default(),
             });
 
     let directional_and_spot_count =
@@ -1542,6 +1534,15 @@ pub fn prepare_lights(
         (directional_light_shadow_map.size as u32)
             .min(render_device.limits().max_texture_dimension_2d)
     };
+    #[cfg(any(
+        not(feature = "webgl"),
+        not(target_family = "wasm"),
+        feature = "webgpu"
+    ))]
+    let directional_light_view_dimension = TextureViewDimension::D2Array;
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
+    let directional_light_view_dimension = TextureViewDimension::D2;
+
     let directional_light_depth_texture = texture_cache.get(
         &render_device,
         TextureDescriptor {
@@ -1557,6 +1558,7 @@ pub fn prepare_lights(
             label: Some("directional_light_shadow_map_texture"),
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: Some(directional_light_view_dimension),
         },
     );
 
@@ -1566,20 +1568,14 @@ pub fn prepare_lights(
             .create_view(&TextureViewDescriptor {
                 label: Some("directional_light_shadow_map_array_texture_view"),
                 format: None,
-                #[cfg(any(
-                    not(feature = "webgl"),
-                    not(target_arch = "wasm32"),
-                    feature = "webgpu"
-                ))]
-                dimension: Some(TextureViewDimension::D2Array),
-                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
-                dimension: Some(TextureViewDimension::D2),
+                dimension: Some(directional_light_view_dimension),
                 usage: None,
                 aspect: TextureAspect::DepthOnly,
                 base_mip_level: 0,
                 mip_level_count: None,
                 base_array_layer: 0,
                 array_layer_count: None,
+                swizzle: Default::default(),
             });
 
     let mut live_views = EntityHashSet::with_capacity(views_count);
@@ -1976,6 +1972,7 @@ pub fn prepare_lights(
                             mip_level_count: None,
                             base_array_layer: directional_depth_texture_array_index,
                             array_layer_count: Some(1u32),
+                            swizzle: Default::default(),
                         });
 
                 // NOTE: For point and spotlights, we reuse the same depth attachment for all views.
@@ -2045,10 +2042,7 @@ pub fn prepare_lights(
                 if light.occlusion_culling {
                     commands.entity(view_light_entity).insert((
                         OcclusionCulling,
-                        OcclusionCullingSubview {
-                            depth_texture_view,
-                            depth_texture_size: directional_light_shadow_map.size as u32,
-                        },
+                        OcclusionCullingSubview { depth_texture_view },
                     ));
                     view_occlusion_culling_lights.push(view_light_entity);
                 }
@@ -2198,6 +2192,7 @@ fn create_point_shadow_maps(
                             mip_level_count: None,
                             base_array_layer,
                             array_layer_count: Some(1u32),
+                            swizzle: Default::default(),
                         });
 
                 DepthStencilViewAttachment::new(
@@ -2300,6 +2295,7 @@ fn create_spot_shadow_map(
                         mip_level_count: None,
                         base_array_layer,
                         array_layer_count: Some(1u32),
+                        swizzle: Default::default(),
                     });
 
             DepthStencilViewAttachment::new(
@@ -3173,5 +3169,41 @@ pub fn extract_shadow_lod_origin(
             render_shadow_lod_origin.0 = global_transform.translation();
         }
         None => render_shadow_lod_origin.0 = Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::system::RunSystemOnce;
+    use bevy_render::MainWorld;
+
+    fn hiding_light_despawns_shadow_views(light: impl Bundle) {
+        let mut render_world = World::new();
+        render_world.add_observer(remove_point_and_spot_light_view_entities);
+        let views: Vec<_> = (0..6).map(|_| render_world.spawn_empty().id()).collect();
+        let render_entity = render_world
+            .spawn(PointAndSpotLightViewEntities(views.clone()))
+            .id();
+
+        let mut main_world = MainWorld::default();
+        main_world.init_resource::<PointLightShadowMap>();
+        main_world.init_resource::<DirectionalLightShadowMap>();
+        main_world.spawn((light, RenderEntity::from(render_entity)));
+        render_world.insert_resource(main_world);
+
+        render_world.run_system_once(extract_lights).unwrap();
+
+        assert!(views.iter().all(|&e| render_world.get_entity(e).is_err()));
+    }
+
+    #[test]
+    fn hiding_point_light_despawns_shadow_views() {
+        hiding_light_despawns_shadow_views(PointLight::default());
+    }
+
+    #[test]
+    fn hiding_spot_light_despawns_shadow_views() {
+        hiding_light_despawns_shadow_views(SpotLight::default());
     }
 }

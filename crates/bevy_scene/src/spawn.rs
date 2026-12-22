@@ -603,7 +603,9 @@ pub fn resolve_scene_patches(
                             let mut patch = patches.get_mut(id).unwrap();
                             patch.resolved = Some(Arc::new(resolved));
                         }
-                        Err(err) => error!("Failed to resolve scene {id}: {err}"),
+                        Err(err) => {
+                            error!("Failed to resolve scene {id}: {err}");
+                        }
                     }
                 }
             }
@@ -733,7 +735,7 @@ pub fn spawn_queued(
                                     });
 
                                     if let Err(err) = result {
-                                        error!("Failed to spawn scene list (id: {}): {}", id, err);
+                                        error!("Failed to spawn scene list (id: {id}): {err}");
                                     }
                                 }
                             }
@@ -743,7 +745,7 @@ pub fn spawn_queued(
                                 for _ in 0..waiting_list_spawns {
                                     let result = list_patch.spawn(world);
                                     if let Err(err) = result {
-                                        error!("Failed to spawn scene list (id: {}): {}", id, err);
+                                        error!("Failed to spawn scene list (id: {id}): {err}");
                                     }
                                 }
                             }
@@ -815,10 +817,9 @@ impl QueuedScenes {
 
                 if let Err(err) = result {
                     error!(
-                        "Failed to spawn scene list (id: {}, path: {:?}): {}",
+                        "Failed to spawn scene list (id: {}, path: {:?}): {err}",
                         handle.id(),
-                        handle.path(),
-                        err
+                        handle.path()
                     );
                 }
             } else {
@@ -835,10 +836,9 @@ impl QueuedScenes {
                 let result = list_patch.spawn(world);
                 if let Err(err) = result {
                     error!(
-                        "Failed to spawn scene list (id: {}, path: {:?}): {}",
+                        "Failed to spawn scene list (id: {}, path: {:?}): {err}",
                         handle.id(),
-                        handle.path(),
-                        err
+                        handle.path()
                     );
                 }
             } else {

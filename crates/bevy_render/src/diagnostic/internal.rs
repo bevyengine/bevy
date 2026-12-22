@@ -407,7 +407,9 @@ impl FrameData {
             .rfind(|(_, v)| v.thread_id == thread_id)
             .unwrap();
 
-        let span = self.open_spans.swap_remove(index);
+        // Use `remove` instead of `swap_remove` so remaining spans preserve their relative order;
+        // `rfind` relies on each thread's open spans staying in LIFO order.
+        let span = self.open_spans.remove(index);
         self.closed_spans.push(span);
         self.closed_spans.last_mut().unwrap()
     }

@@ -1,5 +1,6 @@
-use alloc::collections::{btree_set, BTreeSet};
+use alloc::collections::{btree_set, vec_deque, BTreeSet, VecDeque};
 use core::{
+    convert,
     hash::BuildHasher,
     ops::{Deref, DerefMut},
 };
@@ -79,6 +80,40 @@ pub trait RelationshipSourceCollection {
     ///
     /// May be faster than repeatedly calling [`Self::add`].
     fn extend_from_iter(&mut self, entities: impl IntoIterator<Item = Entity>);
+
+    /// Moves every entity in `entities` to the back of the collection, preserving the relative
+    /// order of both the moved entities and the remaining ones. Entities in `entities` that are
+    /// not in the collection are ignored.
+    ///
+    /// This is used to make removing many entities one at a time cheap: once they are at the back,
+    /// each [`remove`](Self::remove) from the back is `O(1)` for position-based collections,
+    /// turning `O(N * K)` batch removal into `O(N + K)`.
+    ///
+    /// The default implementation does nothing, which is correct for collections where the cost of
+    /// [`remove`](Self::remove) does not depend on position (such as hash sets).
+    fn move_to_back(&mut self, entities: &EntityHashSet) {
+        let _ = entities;
+    }
+}
+
+/// Stable-partitions `slice` so the entities in `to_move` end up at the back, preserving relative
+/// order within both groups.
+fn move_to_back_in_slice(slice: &mut [Entity], to_move: &EntityHashSet) {
+    let Some(first) = slice.iter().position(|e| to_move.contains(e)) else {
+        return;
+    };
+    let mut moved = Vec::new();
+    let mut write = first;
+    for read in first..slice.len() {
+        let entity = slice[read];
+        if to_move.contains(&entity) {
+            moved.push(entity);
+        } else {
+            slice[write] = entity;
+            write += 1;
+        }
+    }
+    slice[write..].copy_from_slice(&moved);
 }
 
 /// This trait signals that a [`RelationshipSourceCollection`] is ordered.
@@ -183,6 +218,10 @@ impl RelationshipSourceCollection for Vec<Entity> {
 
     fn extend_from_iter(&mut self, entities: impl IntoIterator<Item = Entity>) {
         self.extend(entities);
+    }
+
+    fn move_to_back(&mut self, entities: &EntityHashSet) {
+        move_to_back_in_slice(self, entities);
     }
 }
 
@@ -302,7 +341,8 @@ impl<const N: usize> RelationshipSourceCollection for SmallVec<[Entity; N]> {
     }
 
     fn remove(&mut self, entity: Entity) -> bool {
-        if let Some(index) = <[Entity]>::iter(self).position(|e| *e == entity) {
+        // Enables O(N) deletion when a caller asks for entities from the back.
+        if let Some(index) = <[Entity]>::iter(self).rposition(|e| *e == entity) {
             SmallVec::remove(self, index);
             return true;
         }
@@ -328,6 +368,10 @@ impl<const N: usize> RelationshipSourceCollection for SmallVec<[Entity; N]> {
 
     fn extend_from_iter(&mut self, entities: impl IntoIterator<Item = Entity>) {
         self.extend(entities);
+    }
+
+    fn move_to_back(&mut self, entities: &EntityHashSet) {
+        move_to_back_in_slice(self, entities);
     }
 }
 
@@ -455,6 +499,18 @@ impl<S: BuildHasher + Default> RelationshipSourceCollection for IndexSet<Entity,
         IndexSet::default()
     }
 
+    fn move_to_back(&mut self, entities: &EntityHashSet) {
+        let moved: Vec<Entity> = self
+            .iter()
+            .copied()
+            .filter(|e| entities.contains(e))
+            .collect();
+        if !moved.is_empty() {
+            self.retain(|e| !entities.contains(e));
+            self.extend(moved);
+        }
+    }
+
     fn reserve(&mut self, additional: usize) {
         self.reserve(additional);
     }
@@ -497,6 +553,18 @@ impl RelationshipSourceCollection for EntityIndexSet {
 
     fn new() -> Self {
         EntityIndexSet::new()
+    }
+
+    fn move_to_back(&mut self, entities: &EntityHashSet) {
+        let moved: Vec<Entity> = self
+            .iter()
+            .copied()
+            .filter(|e| entities.contains(e))
+            .collect();
+        if !moved.is_empty() {
+            self.retain(|e| !entities.contains(e));
+            self.extend(moved);
+        }
     }
 
     fn reserve(&mut self, additional: usize) {
@@ -581,12 +649,182 @@ impl RelationshipSourceCollection for BTreeSet<Entity> {
     }
 }
 
+impl RelationshipSourceCollection for VecDeque<Entity> {
+    type SourceIter<'a>
+        = core::iter::Copied<vec_deque::Iter<'a, Entity>>
+    where
+        Self: 'a;
+
+    fn new() -> Self {
+        VecDeque::default()
+    }
+
+    fn move_to_back(&mut self, entities: &EntityHashSet) {
+        move_to_back_in_slice(self.make_contiguous(), entities);
+    }
+
+    fn with_capacity(capacity: usize) -> Self {
+        VecDeque::with_capacity(capacity)
+    }
+
+    fn reserve(&mut self, additional: usize) {
+        self.reserve(additional);
+    }
+
+    fn add(&mut self, entity: Entity) -> bool {
+        self.push_back(entity);
+        true
+    }
+
+    /// Rmoves the given entity. If the entity is on the back or the front, it uses the respective pop implementation.
+    fn remove(&mut self, entity: Entity) -> bool {
+        if Some(&entity) == self.back() {
+            self.pop_back();
+        } else if Some(&entity) == self.front() {
+            self.pop_front();
+        } else {
+            let Some(i) = self.iter().position(|e| *e == entity) else {
+                return false;
+            };
+            self.remove(i);
+        }
+
+        true
+    }
+
+    fn iter(&self) -> Self::SourceIter<'_> {
+        self.iter().copied()
+    }
+
+    fn len(&self) -> usize {
+        self.len()
+    }
+
+    fn clear(&mut self) {
+        self.clear();
+    }
+
+    fn shrink_to_fit(&mut self) {
+        self.shrink_to_fit();
+    }
+
+    fn extend_from_iter(&mut self, entities: impl IntoIterator<Item = Entity>) {
+        self.extend(entities);
+    }
+}
+
+impl OrderedRelationshipSourceCollection for VecDeque<Entity> {
+    fn insert(&mut self, index: usize, entity: Entity) {
+        if index == 0 {
+            self.push_front(entity);
+        } else {
+            self.push_back(entity);
+            if index < self.len() {
+                self.swap(index, self.len());
+            }
+        }
+    }
+
+    fn remove_at(&mut self, index: usize) -> Option<Entity> {
+        if index == 0 {
+            self.pop_front()
+        } else if index == self.len() {
+            self.pop_back()
+        } else {
+            self.swap_remove_back(index)
+        }
+    }
+
+    fn insert_stable(&mut self, index: usize, entity: Entity) {
+        if index == 0 {
+            self.push_front(entity);
+        } else if index >= self.len() {
+            self.push_back(entity);
+        } else {
+            self.insert(index, entity);
+        }
+    }
+
+    fn remove_at_stable(&mut self, index: usize) -> Option<Entity> {
+        if index == 0 {
+            self.pop_front()
+        } else if index == self.len() {
+            self.pop_back()
+        } else {
+            self.remove(index)
+        }
+    }
+
+    fn sort(&mut self) {
+        self.make_contiguous().sort();
+    }
+
+    fn insert_sorted(&mut self, entity: Entity) {
+        let index = self
+            .binary_search(&entity)
+            .unwrap_or_else(convert::identity);
+        self.insert_stable(index, entity);
+    }
+
+    fn place_most_recent(&mut self, index: usize) {
+        let entity = self.pop_back();
+        if let Some(entity) = entity {
+            OrderedRelationshipSourceCollection::insert(self, index, entity);
+        }
+    }
+
+    fn place(&mut self, entity: Entity, index: usize) {
+        if RelationshipSourceCollection::remove(self, entity) {
+            OrderedRelationshipSourceCollection::insert(self, index, entity);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::prelude::{Component, World};
     use crate::relationship::RelationshipTarget;
     use alloc::vec;
+
+    fn entities(count: usize) -> Vec<Entity> {
+        let mut world = World::new();
+        (0..count).map(|_| world.spawn_empty().id()).collect()
+    }
+
+    fn set(entities: &[Entity]) -> EntityHashSet {
+        entities.iter().copied().collect()
+    }
+
+    #[test]
+    fn move_to_back_ordered_collections() {
+        let e = entities(7);
+        let to_move = set(&[e[4], e[1], e[5]]);
+        let expected = vec![e[0], e[2], e[3], e[6], e[1], e[4], e[5]];
+
+        let mut v = e.clone();
+        v.move_to_back(&to_move);
+        assert_eq!(v, expected);
+
+        let mut small: SmallVec<[Entity; 4]> = e.clone().into_iter().collect();
+        small.move_to_back(&to_move);
+        assert_eq!(small.as_slice(), expected.as_slice());
+
+        let mut index_set: EntityIndexSet = e.clone().into_iter().collect();
+        index_set.move_to_back(&to_move);
+        assert_eq!(index_set.iter().copied().collect::<Vec<_>>(), expected);
+
+        // Build a deque whose storage wraps around, so `make_contiguous` actually has to move data.
+        let mut deque = VecDeque::with_capacity(e.len());
+        for &entity in e[3..].iter() {
+            deque.push_back(entity);
+        }
+        for &entity in e[..3].iter().rev() {
+            deque.push_front(entity);
+        }
+        RelationshipSourceCollection::move_to_back(&mut deque, &to_move);
+        assert_eq!(deque.iter().copied().collect::<Vec<_>>(), expected);
+    }
 
     #[test]
     fn vec_relationship_source_collection() {

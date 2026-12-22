@@ -5,9 +5,11 @@
 
 use core::array;
 
+use super::Depth2MipsFallback;
 use crate::mip_generation::DownsampleShaders;
 
 use bevy_asset::Handle;
+use bevy_camera::MainPassResolutionOverride;
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
     component::Component,
@@ -18,7 +20,7 @@ use bevy_ecs::{
     system::{Commands, Local, Query, Res, ResMut},
 };
 use bevy_log::debug;
-use bevy_math::{uvec2, UVec2, Vec4Swizzles as _};
+use bevy_math::{uvec2, URect, UVec2, Vec4Swizzles as _};
 use bevy_render::{
     batching::gpu_preprocessing::GpuPreprocessingSupport,
     diagnostic::RecordDiagnostics,
@@ -26,14 +28,16 @@ use bevy_render::{
         OcclusionCulling, OcclusionCullingSubview, OcclusionCullingSubviewEntities,
     },
     render_resource::{
-        binding_types::{sampler, texture_2d, texture_2d_multisampled, texture_storage_2d},
+        binding_types::{
+            sampler, texture_2d, texture_2d_multisampled, texture_storage_2d, uniform_buffer_sized,
+        },
         BindGroup, BindGroupEntries, BindGroupLayout, BindGroupLayoutDescriptor,
-        BindGroupLayoutEntries, CachedComputePipelineId, ComputePassDescriptor, ComputePipeline,
-        ComputePipelineDescriptor, Extent3d, IntoBinding, PipelineCache, Sampler,
-        SamplerBindingType, SamplerDescriptor, ShaderStages, SpecializedComputePipeline,
-        SpecializedComputePipelines, StorageTextureAccess, TextureAspect, TextureDescriptor,
-        TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-        TextureViewDescriptor, TextureViewDimension,
+        BindGroupLayoutEntries, BufferInitDescriptor, BufferSize, BufferUsages,
+        CachedComputePipelineId, ComputePassDescriptor, ComputePipeline, ComputePipelineDescriptor,
+        Extent3d, IntoBinding, PipelineCache, Sampler, SamplerBindingType, SamplerDescriptor,
+        ShaderStages, SpecializedComputePipeline, SpecializedComputePipelines,
+        StorageTextureAccess, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
+        TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
     },
     renderer::{RenderContext, RenderDevice, ViewQuery},
     texture::TextureCache,
@@ -42,12 +46,39 @@ use bevy_render::{
 use bevy_shader::Shader;
 use bevy_utils::default;
 use bitflags::bitflags;
+use bytemuck::{Pod, Zeroable};
 
 /// The maximum number of mip levels that we can produce.
 ///
 /// 2^12 is 4096, so that's the maximum size of the depth buffer that we
 /// support.
 pub const DEPTH_PYRAMID_MIP_COUNT: usize = 12;
+
+/// The size of the immediates that `downsample_depth.wesl` takes.
+pub const DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE: u32 = size_of::<DownsampleDepthConstants>() as u32;
+
+/// Matches `Constants` in `downsample_depth.wesl`.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct DownsampleDepthConstants {
+    source_origin: UVec2,
+    source_size: UVec2,
+    max_mip_level: u32,
+    _padding: u32,
+}
+
+pub(super) fn downsample_depth_constants_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
+        "downsample depth constants layout",
+        &BindGroupLayoutEntries::single(
+            ShaderStages::COMPUTE,
+            uniform_buffer_sized(
+                false,
+                BufferSize::new(u64::from(DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE)),
+            ),
+        ),
+    )
+}
 
 /// Produces a hierarchical Z-buffer (depth pyramid) for occlusion culling.
 ///
@@ -68,11 +99,10 @@ pub fn early_downsample_depth(
         &ViewDepthStencilTexture,
         Option<&OcclusionCullingSubviewEntities>,
     )>,
-    shadow_view_query: Query<(
-        &ViewDepthPyramid,
-        &ViewDownsampleDepthBindGroup,
-        &OcclusionCullingSubview,
-    )>,
+    shadow_view_query: Query<
+        (&ViewDepthPyramid, &ViewDownsampleDepthBindGroup),
+        With<OcclusionCullingSubview>,
+    >,
     downsample_depth_pipelines: Option<Res<DownsampleDepthPipelines>>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
@@ -103,17 +133,13 @@ pub fn early_downsample_depth(
         &pipeline_cache,
         view_depth_pyramid,
         view_downsample_depth_bind_group,
-        uvec2(
-            view_depth_texture.texture().width(),
-            view_depth_texture.texture().height(),
-        ),
         view_depth_texture.texture().sample_count(),
     );
 
     // Downsample depth for shadow maps that have occlusion culling enabled.
     if let Some(view_light_entities) = maybe_view_light_entities {
         for &view_light_entity in &view_light_entities.0 {
-            let Ok((view_depth_pyramid, view_downsample_depth_bind_group, occlusion_culling)) =
+            let Ok((view_depth_pyramid, view_downsample_depth_bind_group)) =
                 shadow_view_query.get(view_light_entity)
             else {
                 continue;
@@ -125,7 +151,6 @@ pub fn early_downsample_depth(
                 &pipeline_cache,
                 view_depth_pyramid,
                 view_downsample_depth_bind_group,
-                UVec2::splat(occlusion_culling.depth_texture_size),
                 1,
             );
         }
@@ -151,11 +176,10 @@ pub fn late_downsample_depth(
         &ViewDepthStencilTexture,
         Option<&OcclusionCullingSubviewEntities>,
     )>,
-    shadow_view_query: Query<(
-        &ViewDepthPyramid,
-        &ViewDownsampleDepthBindGroup,
-        &OcclusionCullingSubview,
-    )>,
+    shadow_view_query: Query<
+        (&ViewDepthPyramid, &ViewDownsampleDepthBindGroup),
+        With<OcclusionCullingSubview>,
+    >,
     downsample_depth_pipelines: Option<Res<DownsampleDepthPipelines>>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
@@ -179,17 +203,13 @@ pub fn late_downsample_depth(
         &pipeline_cache,
         view_depth_pyramid,
         view_downsample_depth_bind_group,
-        uvec2(
-            view_depth_texture.texture().width(),
-            view_depth_texture.texture().height(),
-        ),
         view_depth_texture.texture().sample_count(),
     );
 
     // Downsample depth for shadow maps that have occlusion culling enabled.
     if let Some(view_light_entities) = maybe_view_light_entities {
         for &view_light_entity in &view_light_entities.0 {
-            let Ok((view_depth_pyramid, view_downsample_depth_bind_group, occlusion_culling)) =
+            let Ok((view_depth_pyramid, view_downsample_depth_bind_group)) =
                 shadow_view_query.get(view_light_entity)
             else {
                 continue;
@@ -201,7 +221,6 @@ pub fn late_downsample_depth(
                 &pipeline_cache,
                 view_depth_pyramid,
                 view_downsample_depth_bind_group,
-                UVec2::splat(occlusion_culling.depth_texture_size),
                 1,
             );
         }
@@ -217,9 +236,20 @@ fn downsample_depth(
     pipeline_cache: &PipelineCache,
     view_depth_pyramid: &ViewDepthPyramid,
     view_downsample_depth_bind_group: &ViewDownsampleDepthBindGroup,
-    view_size: UVec2,
     sample_count: u32,
 ) {
+    if let Some(fallback) = &downsample_depth_pipelines.fallback {
+        fallback.downsample(
+            label,
+            ctx,
+            pipeline_cache,
+            view_depth_pyramid,
+            view_downsample_depth_bind_group,
+            sample_count > 1,
+        );
+        return;
+    }
+
     // Despite the name "single-pass downsampling", we actually need two
     // passes because of the lack of `coherent` buffers in WGPU/WGSL.
     // Between each pass, there's an implicit synchronization barrier.
@@ -254,7 +284,6 @@ fn downsample_depth(
     view_depth_pyramid.downsample_depth_with_ctx(
         label,
         ctx,
-        view_size,
         view_downsample_depth_bind_group,
         first_downsample_depth_pipeline,
         second_downsample_depth_pipeline,
@@ -306,6 +335,7 @@ pub struct DownsampleDepthPipelines {
     /// The sampler that the depth downsampling shader uses to sample the depth
     /// buffer.
     pub sampler: Sampler,
+    fallback: Option<Depth2MipsFallback>,
 }
 
 /// Creates the [`DownsampleDepthPipelines`] if downsampling is supported on the
@@ -345,7 +375,6 @@ pub fn create_downsample_depth_pipelines(
         label: Some("depth pyramid sampler"),
         ..SamplerDescriptor::default()
     });
-
     // Initialize the pipelines.
     let mut downsample_depth_pipelines = DownsampleDepthPipelines {
         first: DownsampleDepthPipeline::new(
@@ -365,7 +394,17 @@ pub fn create_downsample_depth_pipelines(
             downsample_depth_shader.depth.clone(),
         ),
         sampler,
+        fallback: Depth2MipsFallback::new(
+            &render_device,
+            &pipeline_cache,
+            downsample_depth_shader.depth_2mips_fallback.clone(),
+        ),
     };
+
+    if downsample_depth_pipelines.fallback.is_some() {
+        commands.insert_resource(downsample_depth_pipelines);
+        return;
+    }
 
     // Specialize each pipeline with the appropriate
     // `DownsampleDepthPipelineKey`.
@@ -476,7 +515,7 @@ impl SpecializedComputePipeline for DownsampleDepthPipeline {
         ComputePipelineDescriptor {
             label: Some(label),
             layout: vec![self.bind_group_layout.clone()],
-            immediate_size: 4,
+            immediate_size: DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE,
             shader: self.shader.clone(),
             shader_defs,
             entry_point: Some(if key.contains(DownsampleDepthPipelineKey::SECOND_PHASE) {
@@ -524,6 +563,7 @@ pub fn create_depth_pyramid_dummy_texture(
                 format: TextureFormat::R32Float,
                 usage: TextureUsages::STORAGE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&TextureViewDescriptor {
                 label: Some(texture_view_label),
@@ -535,6 +575,7 @@ pub fn create_depth_pyramid_dummy_texture(
                 mip_level_count: Some(1),
                 base_array_layer: 0,
                 array_layer_count: Some(1),
+                swizzle: Default::default(),
             })
     })
 }
@@ -551,23 +592,26 @@ pub struct ViewDepthPyramid {
     pub mips: [TextureView; DEPTH_PYRAMID_MIP_COUNT],
     /// The total number of mipmap levels.
     ///
-    /// This is the base-2 logarithm of the greatest dimension of the depth
-    /// buffer, rounded up.
+    /// This is the base-2 logarithm of the greatest dimension of the pyramid,
+    /// rounded up.
     pub mip_count: u32,
+    /// The region of the depth buffer that the pyramid covers.
+    source_rect: URect,
 }
 
 impl ViewDepthPyramid {
-    /// Allocates a new depth pyramid for a depth buffer with the given size.
+    /// Allocates a new depth pyramid covering the given region of a depth buffer.
     pub fn new(
         render_device: &RenderDevice,
         texture_cache: &mut TextureCache,
         depth_pyramid_dummy_texture: &[TextureView; DEPTH_PYRAMID_MIP_COUNT],
-        size: UVec2,
+        source_rect: URect,
         texture_label: &'static str,
         texture_view_label: &'static str,
     ) -> ViewDepthPyramid {
         // Calculate the size of the depth pyramid. This is the size of the
-        // depth buffer rounded down to the previous power of two.
+        // source region rounded down to the previous power of two.
+        let size = source_rect.size();
         let depth_pyramid_size = Extent3d {
             width: previous_power_of_two(size.x),
             height: previous_power_of_two(size.y),
@@ -589,6 +633,7 @@ impl ViewDepthPyramid {
                 format: TextureFormat::R32Float,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -605,6 +650,7 @@ impl ViewDepthPyramid {
                     mip_level_count: Some(1),
                     base_array_layer: 0,
                     array_layer_count: Some(1),
+                    swizzle: Default::default(),
                 })
             } else {
                 depth_pyramid_dummy_texture[i].clone()
@@ -618,6 +664,7 @@ impl ViewDepthPyramid {
             all_mips: depth_pyramid_all_mips,
             mips: depth_pyramid_mips,
             mip_count: depth_pyramid_mip_count,
+            source_rect,
         }
     }
 
@@ -656,11 +703,19 @@ impl ViewDepthPyramid {
         )
     }
 
+    fn constants(&self) -> DownsampleDepthConstants {
+        DownsampleDepthConstants {
+            source_origin: self.source_rect.min,
+            source_size: self.source_rect.size(),
+            max_mip_level: self.mip_count,
+            _padding: 0,
+        }
+    }
+
     pub fn downsample_depth_with_ctx(
         &self,
         label: &str,
         ctx: &mut RenderContext,
-        view_size: UVec2,
         downsample_depth_bind_group: &BindGroup,
         downsample_depth_first_pipeline: &ComputePipeline,
         downsample_depth_second_pipeline: &ComputePipeline,
@@ -676,9 +731,10 @@ impl ViewDepthPyramid {
         // `downsample_depth` shader's `load_mip_0` function returns the value
         // that sampling such a depth buffer would yield, without actually
         // having to construct such a scaled depth buffer.
+        let source_size = self.source_rect.size();
         let virtual_view_size = uvec2(
-            (view_size.x + 1).next_power_of_two(),
-            (view_size.y + 1).next_power_of_two(),
+            (source_size.x + 1).next_power_of_two(),
+            (source_size.y + 1).next_power_of_two(),
         );
 
         let command_encoder = ctx.command_encoder();
@@ -687,8 +743,7 @@ impl ViewDepthPyramid {
             timestamp_writes: None,
         });
         downsample_pass.set_pipeline(downsample_depth_first_pipeline);
-        // Pass the mip count as an immediate, for simplicity.
-        downsample_pass.set_immediates(0, &self.mip_count.to_le_bytes());
+        downsample_pass.set_immediates(0, bytemuck::bytes_of(&self.constants()));
         downsample_pass.set_bind_group(0, downsample_depth_bind_group, &[]);
         downsample_pass.dispatch_workgroups(
             virtual_view_size.x.div_ceil(64),
@@ -709,7 +764,10 @@ pub fn prepare_view_depth_pyramids(
     render_device: Res<RenderDevice>,
     mut texture_cache: ResMut<TextureCache>,
     depth_pyramid_dummy_texture: Res<DepthPyramidDummyTexture>,
-    views: Query<(Entity, &ExtractedView), (With<OcclusionCulling>, Without<NoIndirectDrawing>)>,
+    views: Query<
+        (Entity, &ExtractedView, Option<&MainPassResolutionOverride>),
+        (With<OcclusionCulling>, Without<NoIndirectDrawing>),
+    >,
     stale_views: Query<Entity, (With<ViewDepthPyramid>, Without<OcclusionCulling>)>,
 ) {
     // Remove old resources when occlusion culling gets disabled
@@ -719,12 +777,14 @@ pub fn prepare_view_depth_pyramids(
             .remove::<(ViewDepthPyramid, ViewDownsampleDepthBindGroup)>();
     }
 
-    for (view_entity, view) in &views {
+    for (view_entity, view, resolution_override) in &views {
+        // The pyramid covers only the region the main pass renders to.
+        let viewport = view.main_pass_viewport(resolution_override);
         commands.entity(view_entity).insert(ViewDepthPyramid::new(
             &render_device,
             &mut texture_cache,
             &depth_pyramid_dummy_texture,
-            view.viewport.zw(),
+            URect::from_corners(viewport.xy(), viewport.xy() + viewport.zw()),
             "view depth pyramid texture",
             "view depth pyramid texture view",
         ));
@@ -736,7 +796,12 @@ pub fn prepare_view_depth_pyramids(
 ///
 /// This will only be present for a view if occlusion culling is enabled.
 #[derive(Component, Deref, DerefMut)]
-pub struct ViewDownsampleDepthBindGroup(BindGroup);
+pub struct ViewDownsampleDepthBindGroup {
+    #[deref]
+    pub(super) source: BindGroup,
+    pub(super) mip_chain: Vec<BindGroup>,
+    pub(super) constants: Option<BindGroup>,
+}
 
 /// Creates the [`ViewDownsampleDepthBindGroup`]s for all views with occlusion
 /// culling enabled.
@@ -774,9 +839,16 @@ pub fn prepare_downsample_depth_view_bind_groups(
         };
         let is_multisampled = view_depth_texture
             .is_some_and(|view_depth_texture| view_depth_texture.texture().sample_count() > 1);
-        commands
-            .entity(view_entity)
-            .insert(ViewDownsampleDepthBindGroup(
+        let fallback = downsample_depth_pipelines.fallback.as_ref();
+        let (source, mip_chain) = if let Some(fallback) = fallback {
+            fallback.create_bind_groups(
+                &render_device,
+                view_depth_pyramid,
+                source_image,
+                is_multisampled,
+            )
+        } else {
+            (
                 view_depth_pyramid.create_bind_group(
                     &render_device,
                     if is_multisampled {
@@ -794,7 +866,30 @@ pub fn prepare_downsample_depth_view_bind_groups(
                     source_image,
                     &downsample_depth_pipelines.sampler,
                 ),
-            ));
+                Vec::new(),
+            )
+        };
+
+        let constants = fallback.map(|_| {
+            let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
+                label: Some("downsample depth constants"),
+                contents: bytemuck::bytes_of(&view_depth_pyramid.constants()),
+                usage: BufferUsages::UNIFORM,
+            });
+            render_device.create_bind_group(
+                "downsample depth constants bind group",
+                &pipeline_cache.get_bind_group_layout(&downsample_depth_constants_layout()),
+                &BindGroupEntries::single(buffer.as_entire_binding()),
+            )
+        });
+
+        commands
+            .entity(view_entity)
+            .insert(ViewDownsampleDepthBindGroup {
+                source,
+                mip_chain,
+                constants,
+            });
     }
 }
 

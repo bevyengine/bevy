@@ -5,6 +5,7 @@
 use crate::io::{AssetReader, AssetReaderError, AssetSourceBuilder, PathStream, Reader};
 use crate::{AssetApp, AssetPlugin};
 use alloc::boxed::Box;
+use atomicow::CowArc;
 use bevy_app::{App, Plugin};
 use bevy_tasks::ConditionalSendFuture;
 use std::path::{Path, PathBuf};
@@ -114,7 +115,7 @@ impl WebAssetReader {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 async fn get<'a>(path: PathBuf) -> Result<Box<dyn Reader>, AssetReaderError> {
     use crate::io::wasm::HttpWasmAssetReader;
 
@@ -124,7 +125,7 @@ async fn get<'a>(path: PathBuf) -> Result<Box<dyn Reader>, AssetReaderError> {
         .map(|r| Box::new(r) as Box<dyn Reader>)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 async fn get(path: PathBuf) -> Result<Box<dyn Reader>, AssetReaderError> {
     use crate::io::VecReader;
     use alloc::{borrow::ToOwned, boxed::Box, vec::Vec};
@@ -141,7 +142,7 @@ async fn get(path: PathBuf) -> Result<Box<dyn Reader>, AssetReaderError> {
     #[cfg(target_os = "windows")]
     let str_path = &str_path.replace(std::path::MAIN_SEPARATOR, "/");
 
-    #[cfg(all(not(target_arch = "wasm32"), feature = "web_asset_cache"))]
+    #[cfg(all(not(target_family = "wasm"), feature = "web_asset_cache"))]
     if let Some(data) = web_asset_cache::try_load_from_cache(str_path).await? {
         return Ok(Box::new(VecReader::new(data)));
     }
@@ -171,7 +172,7 @@ async fn get(path: PathBuf) -> Result<Box<dyn Reader>, AssetReaderError> {
             let mut buffer = Vec::new();
             reader.read_to_end(&mut buffer)?;
 
-            #[cfg(all(not(target_arch = "wasm32"), feature = "web_asset_cache"))]
+            #[cfg(all(not(target_family = "wasm"), feature = "web_asset_cache"))]
             web_asset_cache::save_to_cache(str_path, &buffer).await?;
 
             Ok(Box::new(VecReader::new(buffer)))
@@ -198,13 +199,16 @@ async fn get(path: PathBuf) -> Result<Box<dyn Reader>, AssetReaderError> {
 impl AssetReader for WebAssetReader {
     fn read<'a>(
         &'a self,
-        path: &'a Path,
+        path: CowArc<'a, Path>,
     ) -> impl ConditionalSendFuture<Output = Result<Box<dyn Reader>, AssetReaderError>> {
-        get(self.make_uri(path))
+        get(self.make_uri(&path))
     }
 
-    async fn read_meta<'a>(&'a self, path: &'a Path) -> Result<Box<dyn Reader>, AssetReaderError> {
-        let uri = self.make_meta_uri(path);
+    async fn read_meta<'a>(
+        &'a self,
+        path: CowArc<'a, Path>,
+    ) -> Result<Box<dyn Reader>, AssetReaderError> {
+        let uri = self.make_meta_uri(&path);
         get(uri).await
     }
 
@@ -223,7 +227,7 @@ impl AssetReader for WebAssetReader {
 /// A naive implementation of a cache for assets downloaded from the web that never invalidates.
 /// `ureq` currently does not support caching, so this is a simple workaround.
 /// It should eventually be replaced by `http-cache` or similar, see [tracking issue](https://github.com/06chaynes/http-cache/issues/91)
-#[cfg(all(not(target_arch = "wasm32"), feature = "web_asset_cache"))]
+#[cfg(all(not(target_family = "wasm"), feature = "web_asset_cache"))]
 mod web_asset_cache {
     use alloc::string::String;
     use alloc::vec::Vec;

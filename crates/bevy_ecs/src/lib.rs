@@ -41,7 +41,6 @@ pub mod label;
 pub mod lifecycle;
 pub mod message;
 pub mod name;
-pub mod never;
 pub mod observer;
 pub mod query;
 #[cfg(feature = "bevy_reflect")]
@@ -105,7 +104,7 @@ pub mod prelude {
 
     #[doc(hidden)]
     #[cfg(feature = "std")]
-    pub use crate::system::ParallelCommands;
+    pub use crate::{message::ParallelMessageWriter, system::ParallelCommands};
 
     #[doc(hidden)]
     #[cfg(feature = "bevy_reflect")]
@@ -127,7 +126,6 @@ pub mod __macro_exports {
     // Cannot directly use `alloc::vec::Vec` in macros, as a crate may not have
     // included `extern crate alloc;`. This re-export ensures we have access
     // to `Vec` in `no_std` and `std` contexts.
-    pub use crate::query::DebugCheckedUnwrap;
     pub use alloc::format;
     pub use alloc::vec::Vec;
 }
@@ -391,8 +389,10 @@ mod tests {
         world.spawn_at(e3, (TableStored("def"), A(456))).unwrap();
 
         assert_eq!(world.entities.count_spawned(), start + 2);
+        assert_eq!(world.entity_count(), start + 2);
         assert!(world.despawn(e1));
         assert_eq!(world.entities.count_spawned(), start + 1);
+        assert_eq!(world.entity_count(), start + 1);
         assert!(world.get::<TableStored>(e1).is_none());
         assert!(world.get::<A>(e1).is_none());
         assert_eq!(world.get::<TableStored>(e3).unwrap().0, "def");

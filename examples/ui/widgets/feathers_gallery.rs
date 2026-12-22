@@ -1,7 +1,7 @@
 //! This example shows off the various Bevy Feathers widgets.
 
 use bevy::{
-    color::palettes,
+    color::{palettes, Luminance},
     ecs::template::OptionTemplate,
     feathers::{
         constants::{fonts, icons},
@@ -12,22 +12,22 @@ use bevy::{
         font_styles::InheritableFont,
         palette,
         rounded_corners::RoundedCorners,
-        theme::{ThemeBackgroundColor, ThemeBorderColor, UiTheme},
+        theme::{ThemeBackgroundColor, ThemeBorderColor, ThemeProps, UiTheme},
         tokens, FeathersPlugins,
     },
     input_focus::{tab_navigation::TabGroup, AutoFocus, InputFocus},
     picking::cursor::{EntityCursor, OverrideCursor},
     prelude::*,
-    text::{EditableText, TextEdit, TextEditChange},
+    text::{EditableText, FontSourceTemplate, TextEdit, TextEditChange},
     ui::{Checked, Expanded, InteractionDisabled, Selected},
     ui_widgets::{
         checkbox_self_update, listbox_update_selection,
         popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
         radio_self_update, slider_self_update, split_pane_self_update, tablist_self_update,
         tree_view_expand_self_update, tree_view_self_update, Activate, ActivateOnPress,
-        ControlOrientation, DragOverlayRoot, NumericRange, NumericValue, RadioGroup, RequestClose,
-        SelectedTab, SliderPrecision, SliderStep, SliderValue, Tab, TabDragMode, TabLocked,
-        TabMoved, TreeItemExpandChange, ValueChange,
+        ControlOrientation, DialogResize, DragOverlayRoot, NumericRange, NumericValue, RadioGroup,
+        RequestClose, SelectedTab, SliderPrecision, SliderStep, SliderValue, Tab, TabDragMode,
+        TabLocked, TabMoved, TreeItemExpandChange, ValueChange,
     },
     window::SystemCursorIcon,
 };
@@ -319,6 +319,19 @@ fn demo_column_1() -> impl Scene {
                         on(|_: On<Activate>| {
                             info!("Menu item 3 clicked!");
                         })
+                        --
+                        @FeathersMenuDivider
+                        --
+                        @FeathersMenuItemCheckbox {
+                            @caption: bsn! { @caption("Show Grid") }
+                        }
+                        Checked
+                        on(checkbox_self_update)
+                        --
+                        @FeathersMenuItemCheckbox {
+                            @caption: bsn! { @caption("Snap to Grid") }
+                        }
+                        on(checkbox_self_update)
                     ]
                 ]
                 --
@@ -450,7 +463,7 @@ fn demo_column_1() -> impl Scene {
                 })
                 --
                 @FeathersButton {
-                    @caption: bsn! { @caption("Quit\u{2026}") },
+                    @caption: bsn! { @caption("Quit\u{2026} \u{2318}Q") },
                 }
                 Node {
                     flex_grow: 1.0,
@@ -471,6 +484,30 @@ fn demo_column_1() -> impl Scene {
                 @FeathersToggleSwitch
                 DemoDialogToggle
                 on(toggle_demo_dialog)
+            ]
+            --
+            Node {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Start,
+                column_gap: px(8),
+            }
+            Children [
+                @label("Dark mode:")
+                --
+                @FeathersToggleSwitch
+                DemoDialogToggle
+                Checked
+                on(|change: On<ValueChange<bool>>, mut commands: Commands| {
+                    if change.value {
+                        commands.entity(change.source).insert(Checked);
+                        commands.insert_resource(UiTheme(create_dark_theme()));
+                    } else {
+                        commands.entity(change.source).remove::<Checked>();
+                        commands.insert_resource(UiTheme(create_light_theme()));
+                    }
+                })
             ]
             --
             @FeathersCheckbox {
@@ -615,7 +652,7 @@ fn demo_column_1() -> impl Scene {
                         @max_characters: 9usize,
                     }
                     InheritableFont {
-                        font: fonts::MONO
+                        font: FontSourceTemplate::Handle(fonts::MONO)
                     }
                     HexColorInput
                     on(handle_hex_color_change)
@@ -1238,6 +1275,10 @@ fn demo_column_3() -> impl Scene {
                     on(populate_demo_branch)
                 ]
             ]
+            --
+            ImageNode {
+                image: "branding/bevy_logo_dark.svg"
+            }
         ]
     }
 }
@@ -1328,7 +1369,7 @@ fn populate_demo_branch(
         commands
             .spawn_scene(bsn! {
                 @FeathersTreeItem {
-                    @label: bsn_list! { @caption({name}) },
+                    @label: bsn_list! { @caption(name) },
                 }
             })
             .insert(ChildOf(container));
@@ -1496,7 +1537,7 @@ fn handle_hex_color_change(
     mut colors: ResMut<DemoWidgetStates>,
 ) {
     let editable_text = *q_text_input;
-    if let Ok(color) = Srgba::hex(editable_text.value().to_string())
+    if let Ok(color) = Srgba::hex(editable_text.value())
         && color != colors.rgb_color
     {
         colors.rgb_color = color;
@@ -1564,6 +1605,7 @@ fn toggle_demo_dialog(
                     @caption("Close this dialog to unset the toggle.")
                 }
             }
+            DialogResize
             // The dialog despawns itself on close; this just clears the toggle.
             on(|_close: On<RequestClose>, mut commands: Commands, toggles: Query<Entity, With<DemoDialogToggle>>| {
                 for toggle in toggles.iter() {
@@ -1577,4 +1619,19 @@ fn toggle_demo_dialog(
             commands.entity(dialog).despawn();
         }
     }
+}
+
+fn create_light_theme() -> ThemeProps {
+    let mut theme = create_dark_theme();
+    for v in theme.semantic_base.values_mut() {
+        let lum = 1. - v.luminance();
+        *v = v.with_luminance(lum);
+    }
+    for map in theme.semantic_overrides.values_mut() {
+        for v in map.values_mut() {
+            let lum = 1. - v.luminance();
+            *v = v.with_luminance(lum);
+        }
+    }
+    theme
 }

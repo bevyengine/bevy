@@ -7,7 +7,7 @@ homepage = "https://bevy.org"
 repository = "https://github.com/bevyengine/bevy"
 license = "MIT OR Apache-2.0"
 keywords = ["bevy", "input", "camera", "control"]
-rust-version = "1.85.0"
+rust-version = "1.100.0"
 
 [dependencies]
 bevy_app = { path = "../bevy_app", version = "0.20.0-dev", default-features = false }
@@ -21,12 +21,12 @@ bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev", default-featu
 bevy_time = { path = "../bevy_time", version = "0.20.0-dev", default-features = false }
 bevy_transform = { path = "../bevy_transform", version = "0.20.0-dev", default-features = false }
 bevy_window = { path = "../bevy_window", version = "0.20.0-dev", default-features = false }
-bevy_picking = { path = "../bevy_picking", version = "0.20.0-dev", default-features = false }
+bevy_picking = { path = "../bevy_picking", version = "0.20.0-dev", default-features = false, optional = true }
 
 bevy_derive = { path = "../bevy_derive", version = "0.20.0-dev" }
 bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev" }
 bevy_image = { path = "../bevy_image", version = "0.20.0-dev" }
-bevy_render = { path = "../bevy_render", version = "0.20.0-dev" }
+bevy_render = { path = "../bevy_render", version = "0.20.0-dev", optional = true }
 bevy_color = { path = "../bevy_color", version = "0.20.0-dev" }
 
 bevy_asset = { path = "../bevy_asset", version = "0.20.0-dev", optional = true }
@@ -41,8 +41,8 @@ libm = ["bevy_math/libm"]
 
 # Camera controllers
 free_camera = []
-pan_camera = []
-pan_orbit_camera = []
+pan_camera = ["dep:bevy_picking"]
+pan_orbit_camera = ["dep:bevy_picking"]
 
 # PanOrbitCamera's extensions
 
@@ -51,6 +51,7 @@ extension_independent_skybox = [
   "pan_orbit_camera",
   "bevy_asset",
   "bevy_core_pipeline",
+  "dep:bevy_render",
 ]
 
 [lints]

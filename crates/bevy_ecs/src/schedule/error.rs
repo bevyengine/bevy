@@ -1,24 +1,24 @@
 use alloc::{format, string::String, vec::Vec};
 use core::fmt::Write as _;
 
+use derive_more::derive::From;
 use thiserror::Error;
 
 use crate::{
-    component::Components,
     schedule::{
         graph::{
             DagCrossDependencyError, DagOverlappingGroupError, DagRedundancyError,
             DiGraphToposortError, GraphNodeId,
         },
-        AmbiguousSystemConflictsWarning, ConflictingSystems, NodeId, ScheduleGraph, SystemKey,
-        SystemSetKey, SystemTypeSetAmbiguityError,
+        AmbiguousSystemConflictsWarning, NodeId, ScheduleGraph, SystemKey, SystemSetKey,
+        SystemTypeSetAmbiguityError,
     },
     world::World,
 };
 
 /// Category of errors encountered during [`Schedule::initialize`](crate::schedule::Schedule::initialize).
 #[non_exhaustive]
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum ScheduleBuildError {
     /// Tried to topologically sort the hierarchy of system sets.
     #[error("Failed to topologically sort the hierarchy of system sets: {0}")]
@@ -30,11 +30,17 @@ pub enum ScheduleBuildError {
     #[error("Failed to topologically sort the flattened dependency graph: {0}")]
     FlatDependencySort(DiGraphToposortError<SystemKey>),
     /// Tried to order a system (set) relative to a system set it belongs to.
-    #[error("`{:?}` and `{:?}` have both `in_set` and `before`-`after` relationships (these might be transitive). This combination is unsolvable as a system cannot run before or after a set it belongs to.", .0.0, .0.1)]
-    CrossDependency(#[from] DagCrossDependencyError<NodeId>),
+    #[error(
+        "{0}. This combination is unsolvable as a system cannot run before or after a set it belongs to"
+    )]
+    #[from(DagCrossDependencyError<NodeId>)]
+    CrossDependency(DagCrossDependencyError<NodeId>),
     /// Tried to order system sets that share systems.
-    #[error("`{:?}` and `{:?}` have a `before`-`after` relationship (which may be transitive) but share systems.", .0.0, .0.1)]
-    SetsHaveOrderButIntersect(#[from] DagOverlappingGroupError<SystemSetKey>),
+    #[error(
+        "{0}. System sets with a `before`-`after` relationship (which may be transitive) cannot share systems"
+    )]
+    #[from(DagOverlappingGroupError<SystemSetKey>)]
+    SetsHaveOrderButIntersect(DagOverlappingGroupError<SystemSetKey>),
     /// Tried to order a system (set) relative to all instances of some system function.
     #[error(transparent)]
     SystemTypeSetAmbiguity(#[from] SystemTypeSetAmbiguityError),
@@ -48,7 +54,7 @@ pub enum ScheduleBuildError {
 
 /// Category of warnings encountered during [`Schedule::initialize`](crate::schedule::Schedule::initialize).
 #[non_exhaustive]
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum ScheduleBuildWarning {
     /// The hierarchy of system sets contains redundant edges.
     ///
@@ -59,8 +65,9 @@ pub enum ScheduleBuildWarning {
     /// [`ScheduleBuildSettings::hierarchy_detection`]: crate::schedule::ScheduleBuildSettings::hierarchy_detection
     /// [`LogLevel::Ignore`]: crate::schedule::LogLevel::Ignore
     /// [`LogLevel::Error`]: crate::schedule::LogLevel::Error
-    #[error("The hierarchy of system sets contains redundant edges: {0:?}")]
-    HierarchyRedundancy(#[from] DagRedundancyError<NodeId>),
+    #[error("The hierarchy of system sets contains redundant edges: {:?}", .0.0)]
+    #[from(DagRedundancyError<NodeId>)]
+    HierarchyRedundancy(DagRedundancyError<NodeId>),
     /// Systems with conflicting access have indeterminate run order.
     ///
     /// This warning is **disabled** by default, but can be enabled by setting
@@ -234,31 +241,6 @@ impl ScheduleBuildError {
         )
     }
 
-    pub(crate) fn ambiguity_to_string(
-        ambiguities: &ConflictingSystems,
-        graph: &ScheduleGraph,
-        components: &Components,
-    ) -> String {
-        let n_ambiguities = ambiguities.len();
-        let mut message = format!(
-            "{n_ambiguities} pairs of systems with conflicting data access have indeterminate execution order. \
-            Consider adding `before`, `after`, or `ambiguous_with` relationships between these:\n",
-        );
-        let ambiguities = ambiguities.to_string(graph, components);
-        for (name_a, name_b, conflicts) in ambiguities {
-            writeln!(message, " -- {name_a} and {name_b}").unwrap();
-
-            if !conflicts.is_empty() {
-                writeln!(message, "    conflict on: {conflicts:?}").unwrap();
-            } else {
-                // one or both systems must be exclusive
-                let world = core::any::type_name::<World>();
-                writeln!(message, "    conflict on: {world}").unwrap();
-            }
-        }
-        message
-    }
-
     fn uninitialized_to_string() -> String {
         String::from("tried to run a schedule before all of its systems have been initialized")
     }
@@ -273,7 +255,7 @@ impl ScheduleBuildWarning {
                 ScheduleBuildError::hierarchy_redundancy_to_string(transitive_edges, graph)
             }
             ScheduleBuildWarning::Ambiguity(AmbiguousSystemConflictsWarning(ambiguities)) => {
-                ScheduleBuildError::ambiguity_to_string(ambiguities, graph, world.components())
+                ambiguities.to_string(graph, world.components())
             }
         }
     }
@@ -292,7 +274,7 @@ pub enum ScheduleError {
     #[error("Schedule not found.")]
     ScheduleNotFound,
     /// Error initializing schedule
-    #[error("{0}")]
+    #[error(transparent)]
     ScheduleBuildError(ScheduleBuildError),
 }
 

@@ -28,87 +28,6 @@ pub use par_iter::*;
 pub use state::*;
 pub use world_query::*;
 
-/// A debug checked version of [`Option::unwrap_unchecked`]. Will panic in
-/// debug modes if unwrapping a `None` or `Err` value in debug mode, but is
-/// equivalent to `Option::unwrap_unchecked` or `Result::unwrap_unchecked`
-/// in release mode.
-#[doc(hidden)]
-pub trait DebugCheckedUnwrap {
-    type Item;
-    /// # Panics
-    /// Panics if the value is `None` or `Err`, only in debug mode.
-    ///
-    /// # Safety
-    /// This must never be called on a `None` or `Err` value. This can
-    /// only be called on `Some` or `Ok` values.
-    unsafe fn debug_checked_unwrap(self) -> Self::Item;
-}
-
-// These two impls are explicitly split to ensure that the unreachable! macro
-// does not cause inlining to fail when compiling in release mode.
-#[cfg(debug_assertions)]
-impl<T> DebugCheckedUnwrap for Option<T> {
-    type Item = T;
-
-    #[inline(always)]
-    #[track_caller]
-    unsafe fn debug_checked_unwrap(self) -> Self::Item {
-        if let Some(inner) = self {
-            inner
-        } else {
-            unreachable!()
-        }
-    }
-}
-
-// These two impls are explicitly split to ensure that the unreachable! macro
-// does not cause inlining to fail when compiling in release mode.
-#[cfg(debug_assertions)]
-impl<T, U> DebugCheckedUnwrap for Result<T, U> {
-    type Item = T;
-
-    #[inline(always)]
-    #[track_caller]
-    unsafe fn debug_checked_unwrap(self) -> Self::Item {
-        if let Ok(inner) = self {
-            inner
-        } else {
-            unreachable!()
-        }
-    }
-}
-
-// These two impls are explicitly split to ensure that the unreachable! macro
-// does not cause inlining to fail when compiling in release mode.
-#[cfg(not(debug_assertions))]
-impl<T, U> DebugCheckedUnwrap for Result<T, U> {
-    type Item = T;
-
-    #[inline(always)]
-    #[track_caller]
-    unsafe fn debug_checked_unwrap(self) -> Self::Item {
-        if let Ok(inner) = self {
-            inner
-        } else {
-            core::hint::unreachable_unchecked()
-        }
-    }
-}
-
-#[cfg(not(debug_assertions))]
-impl<T> DebugCheckedUnwrap for Option<T> {
-    type Item = T;
-
-    #[inline(always)]
-    unsafe fn debug_checked_unwrap(self) -> Self::Item {
-        if let Some(inner) = self {
-            inner
-        } else {
-            core::hint::unreachable_unchecked()
-        }
-    }
-}
-
 #[cfg(test)]
 #[expect(clippy::print_stdout, reason = "Allowed in tests.")]
 mod tests {
@@ -155,6 +74,44 @@ mod tests {
         }
         let values = world.query::<&B>().iter(&world).collect::<Vec<&B>>();
         assert_eq!(values, vec![&B(3)]);
+    }
+
+    #[test]
+    fn nth_skips_matching_rows() {
+        fn check(iter: impl Iterator<Item = Entity> + Clone) {
+            let expected: Vec<_> = iter.clone().collect();
+            for n in (0..=expected.len()).chain([usize::MAX]) {
+                let mut actual = iter.clone();
+                assert_eq!(actual.nth(n), expected.get(n).copied());
+                // again, from partway through
+                assert_eq!(actual.nth(2), expected.get(n.saturating_add(3)).copied());
+                let rest = expected.iter().copied().skip(n.saturating_add(4));
+                assert!(actual.eq(rest));
+            }
+        }
+
+        let mut world = World::new();
+        for i in 0..8 {
+            let mut entity = world.spawn((A(i), Sparse(i)));
+            if i >= 4 {
+                entity.insert(B(i));
+            }
+        }
+        // an empty storage, then a third one
+        world.spawn((A(8), Sparse(8), C(8))).despawn();
+        for i in 9..12 {
+            world.spawn((A(i), Sparse(i), D(i)));
+        }
+        check(world.query_filtered::<Entity, With<A>>().iter(&world));
+        check(world.query_filtered::<Entity, With<Sparse>>().iter(&world));
+
+        world.clear_trackers();
+        for mut a in world.query::<&mut A>().iter_mut(&mut world) {
+            if a.0 % 2 == 0 {
+                a.0 += 1;
+            }
+        }
+        check(world.query_filtered::<Entity, Changed<A>>().iter(&world));
     }
 
     #[test]
@@ -292,6 +249,11 @@ mod tests {
             world.spawn((C(i), D(i)));
         }
         assert_all_sizes_equal::<Entity, (With<C>, With<D>)>(&mut world, 6);
+
+        // sparse sets iterate archetypes instead of tables
+        world.spawn_batch((0..7).map(Sparse));
+        world.spawn((A(20), Sparse(20)));
+        assert_all_sizes_equal::<Entity, With<Sparse>>(&mut world, 8);
     }
 
     // the order of the combinations is not guaranteed, but each unique combination is present
@@ -818,6 +780,42 @@ mod tests {
         assert_eq!(values, vec![&B(2)]);
     }
 
+    #[test]
+    fn par_iter_many_unique_visits_each_listed_entity_once() {
+        use crate::entity::UniqueEntityVec;
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        bevy_tasks::ComputeTaskPool::get_or_init(bevy_tasks::TaskPool::new);
+
+        let mut world = World::new();
+        let entities: Vec<Entity> = world.spawn_batch((0..1000).map(|i| (A(i), B(0)))).collect();
+        // Every other entity.
+        let subset: UniqueEntityVec = entities.iter().copied().step_by(2).collect();
+
+        let mut state = SystemState::<Query<(&A, &mut B)>>::new(&mut world);
+        let mut query = state.get_mut(&mut world).unwrap();
+        query.par_iter_many_unique_mut(&subset).for_each(|item| {
+            let (a, mut b) = item.unwrap();
+            b.0 = a.0 + 1;
+        });
+
+        let sum = AtomicUsize::new(0);
+        query.par_iter_many_unique(&subset).for_each(|item| {
+            let (_, b) = item.unwrap();
+            sum.fetch_add(b.0, Ordering::Relaxed);
+        });
+        // Listed entities hold A(i) + 1 for i = 0, 2, ..., 998.
+        assert_eq!(
+            sum.into_inner(),
+            (0..1000).step_by(2).map(|i| i + 1).sum::<usize>()
+        );
+
+        for (i, &entity) in entities.iter().enumerate() {
+            let expected = if i % 2 == 0 { i + 1 } else { 0 };
+            assert_eq!(world.get::<B>(entity).unwrap().0, expected);
+        }
+    }
+
     // regression test for https://github.com/bevyengine/bevy/pull/23352
     #[test]
     // presence/lack of trailing commas are significant in this test, so skip rustfmt
@@ -862,7 +860,7 @@ mod tests {
         let mut query = world.query::<Ref<A>>();
         let item = query.contiguous_iter(&world).unwrap().next().unwrap();
         let (_, ticks) = ContiguousRef::split(item);
-        assert!(ticks.summary_tick_is_changed().is_none());
+        assert!(ticks.summary_tick_may_have_changed().is_none());
     }
 
     /// Tests that summary ticks are enabled for components when the
@@ -879,7 +877,7 @@ mod tests {
         let mut query = world.query::<Ref<SA>>();
         let item = query.contiguous_iter(&world).unwrap().next().unwrap();
         let (_, ticks) = ContiguousRef::split(item);
-        assert_eq!(ticks.summary_tick_is_changed(), Some(true));
+        assert_eq!(ticks.summary_tick_may_have_changed(), Some(true));
     }
 
     /// Ensure that, when an entity changes archetype on account of a component
@@ -900,8 +898,8 @@ mod tests {
         let (item_sa, item_sb) = query.contiguous_iter(&world).unwrap().next().unwrap();
         let (_, ticks_sa) = ContiguousRef::split(item_sa);
         let (_, ticks_sb) = ContiguousRef::split(item_sb);
-        assert_eq!(ticks_sa.summary_tick_is_changed(), Some(true));
-        assert_eq!(ticks_sb.summary_tick_is_changed(), Some(true));
+        assert_eq!(ticks_sa.summary_tick_may_have_changed(), Some(true));
+        assert_eq!(ticks_sb.summary_tick_may_have_changed(), Some(true));
     }
 
     /// Ensure that, when an entity changes archetype due to the removal of a
@@ -917,7 +915,7 @@ mod tests {
         let mut query = world.query::<Ref<SA>>();
         let item_sa = query.contiguous_iter(&world).unwrap().next().unwrap();
         let (_, ticks_sa) = ContiguousRef::split(item_sa);
-        assert_eq!(ticks_sa.summary_tick_is_changed(), Some(true));
+        assert_eq!(ticks_sa.summary_tick_may_have_changed(), Some(true));
     }
 
     /// Ensure that, when multiple instances of a component in a single table
@@ -954,7 +952,7 @@ mod tests {
         ) -> Option<bool> {
             let item = q_sb.contiguous_iter(world).unwrap().next().unwrap();
             let (_, ticks) = ContiguousRef::split(item);
-            ticks.summary_tick_is_changed()
+            ticks.summary_tick_may_have_changed()
         }
     }
 
@@ -975,7 +973,7 @@ mod tests {
         let (values, ticks) = ContiguousRef::split(item);
         assert_eq!(values.len(), 2);
         // One entity has changed, so the summary tick is changed.
-        assert_eq!(ticks.summary_tick_is_changed(), Some(true));
+        assert_eq!(ticks.summary_tick_may_have_changed(), Some(true));
     }
 
     // regression test for https://github.com/bevyengine/bevy/pull/23394
@@ -1060,5 +1058,336 @@ mod tests {
         #[derive(QueryData)]
         #[query_data(mutable, contiguous(all))]
         struct QueryDataP();
+    }
+
+    mod summary_tick {
+        use super::{Sparse, A, SA, SB};
+        use crate::{
+            change_detection::{ContiguousRef, Tick, CHECK_TICK_THRESHOLD, MAX_CHANGE_AGE},
+            lifecycle::Add,
+            observer::On,
+            prelude::Changed,
+            query::{Added, Or},
+            resource::Resource,
+            system::{Query, ResMut},
+            world::{Ref, World},
+        };
+
+        /// Asserts that summary ticks do not hide changes across different query iteration paths.
+        #[track_caller]
+        fn assert_no_hidden_changes(world: &mut World, expected_changed: usize) {
+            // Verify summary ticks against per-row change ticks using contiguous iteration.
+            let mut query = world.query::<Ref<SB>>();
+            let mut changed_rows = 0;
+
+            for item in query.contiguous_iter(world).unwrap() {
+                let (_, ticks) = ContiguousRef::split(item);
+                let changed = ticks.is_changed_iter().filter(|changed| *changed).count();
+
+                if changed > 0 {
+                    assert_eq!(
+                        ticks.summary_tick_may_have_changed(),
+                        Some(true),
+                        "summary tick hides {changed} changed row(s)"
+                    );
+                }
+
+                changed_rows += changed;
+            }
+
+            assert_eq!(changed_rows, expected_changed);
+
+            // Verify dense query iteration.
+            let mut query = world.query_filtered::<(), Changed<SB>>();
+
+            assert!(query.is_dense);
+            assert_eq!(
+                query.iter(world).count(),
+                expected_changed,
+                "dense Changed<SB> missed changes"
+            );
+
+            // Verify non-dense query iteration via the specialized fold path.
+            let mut query = world.query_filtered::<Option<&Sparse>, Changed<SB>>();
+
+            assert!(!query.is_dense);
+            assert_eq!(
+                query.iter(world).count(),
+                expected_changed,
+                "non-dense Changed<SB> fold missed changes"
+            );
+
+            // Verify non-dense query iteration via repeated next() calls.
+            let mut iter = query.iter(world);
+            let mut count = 0;
+
+            while iter.next().is_some() {
+                count += 1;
+            }
+
+            assert_eq!(
+                count, expected_changed,
+                "non-dense Changed<SB> next missed changes"
+            );
+        }
+
+        /// Advances the world tick past the check threshold and runs a check.
+        fn advance_and_check(world: &mut World) {
+            let tick = world.change_tick.get_mut();
+
+            *tick = tick.wrapping_add(CHECK_TICK_THRESHOLD);
+
+            assert!(world.check_change_ticks().is_some());
+        }
+
+        /// A newly created table must detect changes even when the world tick is far from zero.
+        #[test]
+        fn new_table_far_from_initial_summary() {
+            for start in [
+                1,
+                1 << 30,
+                (1 << 31) - 1,
+                1 << 31,
+                (1 << 31) + 1,
+                (1 << 31) + 1000,
+                3 << 30,
+                u32::MAX - 10,
+            ] {
+                let mut world = World::new();
+
+                *world.change_tick.get_mut() = start;
+                world.last_check_tick = Tick::new(start);
+                world.last_change_tick = world.change_tick();
+                world.increment_change_tick();
+                world.spawn(SB(0));
+
+                assert_no_hidden_changes(&mut world, 1);
+                // `last_change_tick` is unchanged, so the spawn must still be
+                // observable after the periodic check.
+                advance_and_check(&mut world);
+                assert_no_hidden_changes(&mut world, 1);
+            }
+        }
+
+        /// A changed row moved into a newly created table while the world tick
+        /// is at least half the tick range away from the initial summary tick.
+        #[test]
+        fn moved_row_into_new_table_far_from_initial_summary() {
+            let mut world = World::new();
+            // Create the source table while the world tick is small.
+            let entity = world.spawn(SB(0)).id();
+
+            *world.change_tick.get_mut() = (1 << 31) + 1000;
+
+            assert!(world.check_change_ticks().is_some());
+
+            world.last_change_tick = world.change_tick();
+            world.increment_change_tick();
+            world.get_mut::<SB>(entity).unwrap().0 = 1;
+            // Moves `SB` into a new `(SA, SB)` table.
+            world.entity_mut(entity).insert(SA(0));
+
+            assert_no_hidden_changes(&mut world, 1);
+            advance_and_check(&mut world);
+            assert_no_hidden_changes(&mut world, 1);
+        }
+
+        /// A row whose change tick is older than half of the tick range (but
+        /// still within `MAX_CHANGE_AGE`) moved into a table whose summary tick
+        /// is recent must not discard the recent summary tick.
+        #[test]
+        fn moved_row_older_than_half_range() {
+            let mut world = World::new();
+            let changed = world.spawn((SA(0), SB(0))).id();
+            let old = world.spawn(SB(0)).id();
+
+            // Row ticks are now older than half the range, but not clamped.
+            *world.change_tick.get_mut() = (1 << 31) + 1000;
+
+            assert!(world.check_change_ticks().is_some());
+
+            world.last_change_tick = world.change_tick();
+            world.increment_change_tick();
+            world.get_mut::<SB>(changed).unwrap().0 = 1;
+            // Moves the old `SB` row into the `(SA, SB)` table.
+            world.entity_mut(old).insert(SA(0));
+
+            assert_no_hidden_changes(&mut world, 1);
+            advance_and_check(&mut world);
+            assert_no_hidden_changes(&mut world, 1);
+        }
+
+        /// A table that was emptied and is repopulated after the world tick
+        /// has moved far from its last summary tick.
+        #[test]
+        fn repopulated_table_far_from_previous_summary() {
+            let mut world = World::new();
+            let entity = world.spawn(SB(0)).id();
+
+            world.despawn(entity);
+
+            let initial_tick = world.change_tick();
+
+            // Advance the world beyond the maximum change age while performing
+            // periodic change tick checks.
+            while world.change_tick().relative_to(initial_tick).get() <= MAX_CHANGE_AGE {
+                advance_and_check(&mut world);
+            }
+
+            world.last_change_tick = world.change_tick();
+            world.increment_change_tick();
+            world.spawn(SB(1));
+
+            assert_no_hidden_changes(&mut world, 1);
+            advance_and_check(&mut world);
+            assert_no_hidden_changes(&mut world, 1);
+        }
+
+        /// An older change must not overwrite a newer summary tick in a shared table.
+        #[test]
+        fn out_of_order_updates() {
+            let mut world = World::new();
+
+            *world.change_tick.get_mut() = 10;
+
+            let first = world.spawn((SB(0), Sparse(0))).id();
+            let second = world.spawn(SB(0)).id();
+
+            *world.change_tick.get_mut() = 30;
+            world.get_mut::<SB>(first).unwrap().0 = 1;
+
+            *world.change_tick.get_mut() = 20;
+            world.get_mut::<SB>(second).unwrap().0 = 1;
+
+            *world.change_tick.get_mut() = 40;
+            world.last_change_tick = Tick::new(25);
+
+            assert_no_hidden_changes(&mut world, 1);
+        }
+
+        /// A summary tick newer than the reader's current tick must not hide changes.
+        #[test]
+        fn summary_newer_than_this_run() {
+            let mut world = World::new();
+
+            *world.change_tick.get_mut() = 10;
+
+            let first = world.spawn((SB(0), Sparse(0))).id();
+            let second = world.spawn(SB(0)).id();
+
+            *world.change_tick.get_mut() = 30;
+            world.get_mut::<SB>(first).unwrap().0 = 1;
+
+            *world.change_tick.get_mut() = 50;
+            world.get_mut::<SB>(second).unwrap().0 = 1;
+
+            *world.change_tick.get_mut() = 40;
+            world.last_change_tick = Tick::new(20);
+
+            assert_no_hidden_changes(&mut world, 1);
+        }
+
+        /// An unchanged summary component must not hide changes to another component
+        /// in a non-dense `Or` filter.
+        #[test]
+        fn non_dense_or_filter() {
+            let mut world = World::new();
+            let entity = world.spawn((SB(0), A(0), Sparse(0))).id();
+
+            world.spawn((SB(0), A(0)));
+            world.clear_trackers();
+            world.get_mut::<A>(entity).unwrap().0 = 1;
+
+            let mut query =
+                world.query_filtered::<Option<&Sparse>, Or<(Changed<SB>, Changed<A>)>>();
+
+            assert!(!query.is_dense);
+            assert_eq!(query.iter(&world).count(), 1);
+
+            let mut iter = query.iter(&world);
+
+            assert!(iter.next().is_some());
+            assert!(iter.next().is_none());
+        }
+
+        /// A component added during table migration must be detected by non-dense queries.
+        #[test]
+        fn non_dense_added_after_migration() {
+            let mut world = World::new();
+
+            world.spawn((SB(0), A(0), Sparse(0)));
+
+            let entity = world.spawn(A(0)).id();
+
+            world.clear_trackers();
+            world.entity_mut(entity).insert(SB(1));
+
+            let mut query = world.query_filtered::<Option<&Sparse>, Added<SB>>();
+
+            assert!(!query.is_dense);
+            assert_eq!(query.iter(&world).count(), 1);
+
+            let mut iter = query.iter(&world);
+
+            assert!(iter.next().is_some());
+            assert!(iter.next().is_none());
+
+            world.clear_trackers();
+
+            assert_eq!(query.iter(&world).count(), 0);
+            assert!(query.iter(&world).next().is_none());
+        }
+
+        /// Changes must remain detectable after a long period of inactivity.
+        #[test]
+        fn change_after_long_idle() {
+            let mut world = World::new();
+            let entity = world.spawn((SB(0), Sparse(0))).id();
+            let initial_tick = world.change_tick();
+
+            // Advance the world beyond the maximum change age.
+            while world.change_tick().relative_to(initial_tick).get() <= MAX_CHANGE_AGE {
+                advance_and_check(&mut world);
+            }
+
+            world.clear_trackers();
+
+            assert_no_hidden_changes(&mut world, 0);
+
+            world.get_mut::<SB>(entity).unwrap().0 = 1;
+
+            assert_no_hidden_changes(&mut world, 1);
+        }
+
+        /// A row initialized with the batch's change tick must not discard a newer
+        /// summary tick written by an observer that ran earlier in the same batch.
+        #[test]
+        fn observer_during_spawn_batch() {
+            #[derive(Resource, Default)]
+            struct Runs(usize);
+
+            // Each observer run advances the world tick. Only the second run,
+            // which happens before the second row is initialized, changes `SB`
+            // with a tick newer than the batch's change tick.
+            fn observer(_: On<Add<SB>>, mut runs: ResMut<Runs>, mut query: Query<&mut SB>) {
+                runs.0 += 1;
+
+                if runs.0 == 2 {
+                    query.iter_mut().for_each(|mut value| value.0 = 1);
+                }
+            }
+
+            let mut world = World::new();
+
+            world.init_resource::<Runs>();
+            world.spawn((SB(0), Sparse(0)));
+            world.add_observer(observer);
+            world.add_observer(observer);
+            world.last_change_tick = world.change_tick();
+            world.spawn_batch([SB(0), SB(0)]).for_each(drop);
+
+            // The existing row and the first spawned row were changed by the observer.
+            assert_no_hidden_changes(&mut world, 2);
+        }
     }
 }

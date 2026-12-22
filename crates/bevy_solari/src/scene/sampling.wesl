@@ -1,7 +1,9 @@
+import bevy_pbr::atmosphere::functions::directional_light_transmittance;
 import bevy_pbr::render::pbr_lighting::D_GGX;
 import bevy_pbr::render::utils::{rand_vec2f, rand_u, rand_range_u, sample_uniform_sphere};
 import bevy_render::maths::{PI_2, orthonormalize};
-import package::scene::bindings::{trace_ray, trace_ray_previous_frame, RAY_T_MIN, RAY_T_MAX, light_sources, directional_lights, point_lights, rect_lights, environment_map, environment_map_sampler, environment_map_light, LightSource, light_source_kind, emissive_mesh_triangle_count, LIGHT_SOURCE_KIND_EMISSIVE_MESH, LIGHT_SOURCE_KIND_DIRECTIONAL, LIGHT_SOURCE_KIND_POINT, LIGHT_SOURCE_KIND_RECT, resolve_triangle_data_full, ResolvedRayHitFull, MIRROR_ROUGHNESS_THRESHOLD};
+import package::scene::atmosphere::{atmosphere, atmosphere_transmittance_lut, atmosphere_transmittance_sampler};
+import package::scene::bindings::{trace_ray, trace_ray_previous_frame, RAY_T_MIN, RAY_T_MAX, light_sources, directional_light_count, directional_lights, point_lights, rect_lights, environment_map, environment_map_sampler, environment_map_light, LightSource, light_source_kind, emissive_mesh_triangle_count, LIGHT_SOURCE_KIND_EMISSIVE_MESH, LIGHT_SOURCE_KIND_DIRECTIONAL, LIGHT_SOURCE_KIND_POINT, LIGHT_SOURCE_KIND_RECT, resolve_triangle_data_full, ResolvedRayHitFull, MIRROR_ROUGHNESS_THRESHOLD};
 
 enable wgpu_ray_query;
 
@@ -121,6 +123,8 @@ struct ResolvedLightSample {
     /// Whether rays can hit this light, needed for MIS between NEE and BRDF sampling.
     /// Only emissive meshes can be hit. Analytic lights (directional, point, spot, rect) can only be found via NEE.
     brdf_rays_can_hit: bool,
+    /// Whether this is a sample of a directional light.
+    is_directional_light: bool,
 }
 
 struct LightContribution {
@@ -143,14 +147,16 @@ struct GenerateRandomLightSampleResult {
 fn sample_random_light(ray_origin: vec3<f32>, origin_world_normal: vec3<f32>, rng: ptr<function, u32>) -> LightContribution {
     let sample = generate_random_light_sample(rng);
     var light_contribution = calculate_resolved_light_contribution(sample.resolved_light_sample, ray_origin, origin_world_normal);
-    light_contribution.radiance *= trace_visibility(ray_origin, sample.resolved_light_sample.world_position);
+    light_contribution.radiance *= trace_visibility(ray_origin, sample.resolved_light_sample.world_position, RAY_FLAG_NONE);
     return light_contribution;
 }
 
-fn random_emissive_light_pdf(hit: ResolvedRayHitFull, ray_distance: f32, NdotV: f32) -> f32 {
-    let light_count = arrayLength(&light_sources);
-    let area_pdf = 1.0 / (f32(light_count) * f32(hit.triangle_count) * hit.triangle_area);
-    return area_pdf * (ray_distance * ray_distance) / NdotV;
+fn emissive_light_area_pdf(hit: ResolvedRayHitFull, light_count: u32) -> f32 {
+    return 1.0 / (f32(light_count) * f32(hit.triangle_count) * hit.triangle_area);
+}
+
+fn area_to_solid_angle_pdf(area_pdf: f32, light_distance: f32, cos_theta_light: f32) -> f32 {
+    return area_pdf * (light_distance * light_distance) / cos_theta_light;
 }
 
 fn sample_environment_map_light(world_direction: vec3<f32>) -> vec3<f32> {
@@ -163,10 +169,33 @@ fn sample_environment_map_light(world_direction: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(environment_map, environment_map_sampler, sample_direction, 0.0).rgb * environment_map_light.intensity;
 }
 
+/// The number of local (point, spot, rect, and emissive mesh) lights in the scene.
+fn local_light_count() -> u32 {
+    return arrayLength(&light_sources) - directional_light_count;
+}
+
+fn generate_directional_light_sample(light_id: u32, rng: ptr<function, u32>) -> GenerateRandomLightSampleResult {
+    let light_source = light_sources[light_id];
+    let light_sample = LightSample(light_id << 16u, rand_u(rng));
+    return GenerateRandomLightSampleResult(light_sample, resolve_directional_light_sample(light_sample, light_source));
+}
+
 fn generate_random_light_sample(rng: ptr<function, u32>) -> GenerateRandomLightSampleResult {
     let light_count = arrayLength(&light_sources);
     let light_id = rand_range_u(light_count, rng);
 
+    var sample = generate_light_sample(light_id, rng);
+    sample.resolved_light_sample.inverse_pdf *= f32(light_count);
+    return sample;
+}
+
+fn generate_random_local_light_sample(rng: ptr<function, u32>) -> GenerateRandomLightSampleResult {
+    let light_id = directional_light_count + rand_range_u(local_light_count(), rng);
+    return generate_light_sample(light_id, rng);
+}
+
+/// Picks a random point on a light
+fn generate_light_sample(light_id: u32, rng: ptr<function, u32>) -> GenerateRandomLightSampleResult {
     let light_source = light_sources[light_id];
 
     var triangle_id = 0u;
@@ -177,47 +206,49 @@ fn generate_random_light_sample(rng: ptr<function, u32>) -> GenerateRandomLightS
     let seed = rand_u(rng);
     let light_sample = LightSample((light_id << 16u) | triangle_id, seed);
 
-    var resolved_light_sample = resolve_light_sample(light_sample, light_source);
-    resolved_light_sample.inverse_pdf *= f32(light_count);
+    return GenerateRandomLightSampleResult(light_sample, resolve_light_sample(light_sample, light_source));
+}
 
-    return GenerateRandomLightSampleResult(light_sample, resolved_light_sample);
+fn resolve_directional_light_sample(light_sample: LightSample, light_source: LightSource) -> ResolvedLightSample {
+    let directional_light = directional_lights[light_source.id];
+
+    var direction_to_light: vec3<f32>;
+@if(!NO_DIRECTIONAL_LIGHT_SOFT_SHADOWS) {
+    // Sample a random direction within a cone whose base is the sun approximated as a disk
+    // https://www.realtimerendering.com/raytracinggems/unofficial_RayTracingGems_v1.9.pdf#0004286901.INDD%3ASec30%3A305
+    var rng = light_sample.seed;
+    let random = rand_vec2f(&rng);
+    let cos_theta = (1.0 - random.x) + random.x * directional_light.cos_theta_max;
+    let sin_theta = sqrt(1.0 - cos_theta * cos_theta);
+    let phi = random.y * PI_2;
+    let x = cos(phi) * sin_theta;
+    let y = sin(phi) * sin_theta;
+    direction_to_light = vec3(x, y, cos_theta);
+
+    // Rotate the ray so that the cone it was sampled from is aligned with the light direction
+    direction_to_light = orthonormalize(directional_light.direction_to_light) * direction_to_light;
+} @else {
+    direction_to_light = directional_light.direction_to_light;
+}
+
+    return ResolvedLightSample(
+        vec4(direction_to_light, 0.0),
+        -direction_to_light,
+        directional_light.luminance,
+        directional_light.inverse_pdf,
+        -direction_to_light,
+        NO_EMISSION_CONE,
+        NO_EMISSION_CONE,
+        1.0,
+        false,
+        true,
+    );
 }
 
 fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) -> ResolvedLightSample {
     let kind = light_source_kind(light_source);
     if kind == LIGHT_SOURCE_KIND_DIRECTIONAL {
-        let directional_light = directional_lights[light_source.id];
-
-        var direction_to_light: vec3<f32>;
-@if(!NO_DIRECTIONAL_LIGHT_SOFT_SHADOWS) {
-        // Sample a random direction within a cone whose base is the sun approximated as a disk
-        // https://www.realtimerendering.com/raytracinggems/unofficial_RayTracingGems_v1.9.pdf#0004286901.INDD%3ASec30%3A305
-        var rng = light_sample.seed;
-        let random = rand_vec2f(&rng);
-        let cos_theta = (1.0 - random.x) + random.x * directional_light.cos_theta_max;
-        let sin_theta = sqrt(1.0 - cos_theta * cos_theta);
-        let phi = random.y * PI_2;
-        let x = cos(phi) * sin_theta;
-        let y = sin(phi) * sin_theta;
-        direction_to_light = vec3(x, y, cos_theta);
-
-        // Rotate the ray so that the cone it was sampled from is aligned with the light direction
-        direction_to_light = orthonormalize(directional_light.direction_to_light) * direction_to_light;
-} @else {
-        direction_to_light = directional_light.direction_to_light;
-}
-
-        return ResolvedLightSample(
-            vec4(direction_to_light, 0.0),
-            -direction_to_light,
-            directional_light.luminance,
-            directional_light.inverse_pdf,
-            -direction_to_light,
-            NO_EMISSION_CONE,
-            NO_EMISSION_CONE,
-            1.0,
-            false,
-        );
+        return resolve_directional_light_sample(light_sample, light_source);
     } else if kind == LIGHT_SOURCE_KIND_POINT {
         let point_light = point_lights[light_source.id];
 
@@ -231,6 +262,7 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
                 point_light.cos_inner,
                 point_light.cos_outer,
                 0.0,
+                false,
                 false,
             );
         }
@@ -246,6 +278,7 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
             point_light.cos_inner,
             point_light.cos_outer,
             1.0,
+            false,
             false,
         );
     } else if kind == LIGHT_SOURCE_KIND_RECT {
@@ -265,23 +298,25 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
             NO_EMISSION_CONE,
             1.0,
             false,
+            false,
         );
     } else {
         let triangle_count = emissive_mesh_triangle_count(light_source);
         let triangle_id = light_sample.light_id & 0xFFFFu;
         let barycentrics = triangle_barycentrics(light_sample.seed);
-        let triangle_data = resolve_triangle_data_full(light_source.id, triangle_id, barycentrics);
+        let triangle_data = resolve_triangle_data_full(light_source.id, triangle_id, barycentrics, vec3(0.0), 0.0);
 
         return ResolvedLightSample(
             vec4(triangle_data.world_position, 1.0),
             triangle_data.world_normal,
-            triangle_data.material.emissive.rgb,
+            select(triangle_data.material.emissive, vec3(0.0), triangle_data.material.alpha_masked_out),
             f32(triangle_count) * triangle_data.triangle_area,
             triangle_data.world_normal,
             NO_EMISSION_CONE,
             NO_EMISSION_CONE,
             1.0,
             true,
+            false,
         );
     }
 }
@@ -300,7 +335,16 @@ fn calculate_resolved_light_contribution(resolved_light_sample: ResolvedLightSam
     var emission = select(1.0, cos_theta_light, resolved_light_sample.emission_cosine_exponent == 1.0);
     emission *= emission_cone_attenuation(dot(-wi, resolved_light_sample.emission_axis), resolved_light_sample.cone_cos_inner, resolved_light_sample.cone_cos_outer);
 
-    let radiance = resolved_light_sample.radiance * (emission / light_distance_squared);
+    var radiance = resolved_light_sample.radiance * (emission / light_distance_squared);
+
+    // Attenuate directional lights by the view's atmosphere, if it has one.
+    // Skips lights behind the surface being shaded, where the BRDF is zero.
+    if resolved_light_sample.is_directional_light && atmosphere.outer_radius > 0.0 && dot(wi, origin_world_normal) > 0.0 {
+        // Light samples are already spread across the sun, so they average to how much of it is above the horizon.
+        // We pass the sun's size as 0 here, since passing its real size would count that twice.
+        radiance *= directional_light_transmittance(atmosphere, atmosphere_transmittance_lut, atmosphere_transmittance_sampler, ray_origin, wi, 0.0);
+    }
+
     let inverse_solid_angle_pdf = resolved_light_sample.inverse_pdf * (cos_theta_light / light_distance_squared);
 
     return LightContribution(radiance, resolved_light_sample.inverse_pdf, inverse_solid_angle_pdf, wi, resolved_light_sample.brdf_rays_can_hit);
@@ -316,7 +360,7 @@ fn emission_cone_attenuation(cos_theta: f32, cos_inner: f32, cos_outer: f32) -> 
     return attenuation * attenuation;
 }
 
-fn trace_visibility(ray_origin: vec3<f32>, point: vec4<f32>) -> f32 {
+fn trace_visibility(ray_origin: vec3<f32>, point: vec4<f32>, ray_flag: u32) -> f32 {
     var ray_direction = point.xyz;
     var ray_t_max = RAY_T_MAX;
 
@@ -329,7 +373,7 @@ fn trace_visibility(ray_origin: vec3<f32>, point: vec4<f32>) -> f32 {
 
     if ray_t_max < RAY_T_MIN { return 0.0; }
 
-    let ray_hit = trace_ray(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, RAY_FLAG_TERMINATE_ON_FIRST_HIT);
+    let ray_hit = trace_ray(ray_origin, ray_direction, RAY_T_MIN, ray_t_max, ray_flag | RAY_FLAG_TERMINATE_ON_FIRST_HIT);
     return f32(ray_hit.kind == RAY_QUERY_INTERSECTION_NONE);
 }
 

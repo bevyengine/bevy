@@ -10,6 +10,7 @@ use crate::{
     PrepassFragmentShader, PrepassOpaqueDepthOnlyDrawFunction, PrepassOpaqueDrawFunction,
     PrepassVertexShader, RenderLightmaps, RenderMaterialInstances, RenderMeshInstanceFlags,
     RenderMeshInstances, SetMaterialBindGroup, SetMeshBindGroup, ShadowView,
+    VISIBILITY_RANGES_BINDING_INDEX,
 };
 use bevy_app::{App, Plugin, PreUpdate};
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Handle};
@@ -296,7 +297,7 @@ pub fn init_prepass_pipeline(
                 (2, uniform_buffer::<PreviousViewData>(true)),
                 // VisibilityRanges
                 (
-                    14,
+                    VISIBILITY_RANGES_BINDING_INDEX,
                     buffer_layout(
                         visibility_ranges_buffer_binding_type,
                         false,
@@ -321,7 +322,7 @@ pub fn init_prepass_pipeline(
                 (1, uniform_buffer::<GlobalsUniform>(false)),
                 // VisibilityRanges
                 (
-                    14,
+                    VISIBILITY_RANGES_BINDING_INDEX,
                     buffer_layout(
                         visibility_ranges_buffer_binding_type,
                         false,
@@ -448,7 +449,7 @@ impl PrepassPipeline {
                     .clone(),
             );
         }
-        #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+        #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
         shader_defs.push("WEBGL2".into());
         shader_defs.push("VERTEX_OUTPUT_INSTANCE_INDEX".into());
         let view_projection = mesh_key.intersection(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS);
@@ -619,11 +620,13 @@ impl PrepassPipeline {
             targets.clear();
         }
 
-        // The fragment shader is only used when the normal prepass or motion vectors prepass
-        // is enabled, the material uses alpha cutoff values and doesn't rely on the standard
-        // prepass shader, or we are emulating unclipped depth in the fragment shader.
+        // The fragment shader is only used when the normal, motion vector, or deferred prepass
+        // is enabled, visibility range dithering is enabled, the material uses alpha cutoff
+        // values and doesn't rely on the standard prepass shader, or we are emulating unclipped
+        // depth in the fragment shader.
         let fragment_required = !targets.is_empty()
             || emulate_unclipped_depth
+            || mesh_key.contains(MeshPipelineKey::VISIBILITY_RANGE_DITHER)
             || (mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
                 && material_properties
                     .get_shader(PrepassFragmentShader)
@@ -878,7 +881,10 @@ pub fn prepare_prepass_view_bind_group(
             &BindGroupEntries::with_indices((
                 (0, view_binding.clone()),
                 (1, globals_binding.clone()),
-                (14, visibility_ranges_buffer.as_entire_binding()),
+                (
+                    VISIBILITY_RANGES_BINDING_INDEX,
+                    visibility_ranges_buffer.as_entire_binding(),
+                ),
             )),
         ));
 
@@ -890,7 +896,10 @@ pub fn prepare_prepass_view_bind_group(
                     (0, view_binding),
                     (1, globals_binding),
                     (2, previous_view_uniforms_binding),
-                    (14, visibility_ranges_buffer.as_entire_binding()),
+                    (
+                        VISIBILITY_RANGES_BINDING_INDEX,
+                        visibility_ranges_buffer.as_entire_binding(),
+                    ),
                 )),
             ));
         }

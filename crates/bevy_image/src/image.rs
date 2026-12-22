@@ -6,6 +6,8 @@ use super::basis::*;
 use super::dds::*;
 #[cfg(feature = "ktx2")]
 use super::ktx2::*;
+#[cfg(feature = "svg")]
+use crate::Svg;
 use bevy_app::{App, Plugin};
 #[cfg(not(feature = "bevy_reflect"))]
 use bevy_reflect::TypePath;
@@ -17,8 +19,9 @@ use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 use bevy_asset::{uuid_handle, Asset, AssetApp, Assets, Handle, RenderAssetUsages};
 use bevy_color::{Color, ColorToComponents, Gray, LinearRgba, Srgba, Xyza};
 use bevy_ecs::resource::Resource;
-use bevy_math::{AspectRatio, UVec2, UVec3, Vec2};
+use bevy_math::{ops, AspectRatio, UVec2, UVec3, Vec2};
 use core::hash::Hash;
+use derive_more::derive::From;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use wgpu_types::{
@@ -218,6 +221,13 @@ impl Plugin for ImagePlugin {
 
         #[cfg(feature = "hdr")]
         app.init_asset_loader::<crate::HdrTextureLoader>();
+
+        #[cfg(feature = "svg")]
+        app.init_asset_loader::<crate::SvgDocumentLoader>();
+        #[cfg(feature = "svg")]
+        app.init_asset_loader::<crate::SvgImageLoader>();
+        #[cfg(feature = "svg")]
+        app.init_asset::<Svg>();
 
         app.init_asset::<Image>();
         #[cfg(feature = "bevy_reflect")]
@@ -643,6 +653,10 @@ pub struct Image {
     /// If the image is being used as a storage texture which doesn't need to be initialized by the
     /// CPU, then this should be `None`.
     /// Otherwise, it should always be `Some`.
+    ///
+    /// Holds every mip level and array layer of [`Self::texture_descriptor`], tightly packed
+    /// in [`Self::data_order`]. All of them are uploaded whenever the image changes, so
+    /// editing one mip level doesn't update the others.
     pub data: Option<Vec<u8>>,
     /// For texture data with layers and mips, this field controls how wgpu interprets the buffer layout.
     ///
@@ -1121,6 +1135,21 @@ impl Default for Image {
     }
 }
 
+/// Quantizes a normalized channel to the nearest `u8`, matching [`ColorToPacked::to_u8_array`](bevy_color::ColorToPacked::to_u8_array).
+fn unorm_u8(value: f32) -> u8 {
+    ops::round(value.clamp(0.0, 1.0) * u8::MAX as f32) as u8
+}
+
+/// Quantizes a normalized channel to the nearest `u16`.
+fn unorm_u16(value: f32) -> u16 {
+    ops::round(value.clamp(0.0, 1.0) * u16::MAX as f32) as u16
+}
+
+/// Quantizes a normalized channel to the nearest `u32`, going via `f64` for precision.
+fn unorm_u32(value: f32) -> u32 {
+    (f64::from(value.clamp(0.0, 1.0)) * f64::from(u32::MAX)).round() as u32
+}
+
 impl Image {
     /// Creates a new image from raw binary data and the corresponding metadata.
     ///
@@ -1167,6 +1196,7 @@ impl Image {
                     | TextureUsages::COPY_DST
                     | TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             sampler: ImageSampler::Default,
             texture_view_descriptor: None,
@@ -1255,8 +1285,8 @@ impl Image {
     /// so that it is accessible from the CPU and GPU.
     /// You can customize this by changing the [`asset_usage`](Image::asset_usage) field.
     ///
-    /// [`Camera`]: https://docs.rs/bevy/latest/bevy/render/camera/struct.Camera.html
-    /// [`RenderTarget::Image`]: https://docs.rs/bevy/latest/bevy/render/camera/enum.RenderTarget.html#variant.Image
+    /// [`Camera`]: https://docs.rs/bevy/latest/bevy/camera/struct.Camera.html
+    /// [`RenderTarget::Image`]: https://docs.rs/bevy/latest/bevy/camera/enum.RenderTarget.html#variant.Image
     pub fn new_target_texture(
         width: u32,
         height: u32,
@@ -1295,6 +1325,7 @@ impl Image {
                     Some(_) => format.srgb_view_formats(),
                     None => &[],
                 },
+                texture_binding_view_dimension: None,
             },
             sampler: ImageSampler::Default,
             texture_view_descriptor: view_format.map(|f| TextureViewDescriptor {
@@ -2047,31 +2078,31 @@ impl Image {
         match format {
             TextureFormat::Rgba8UnormSrgb => {
                 let [r, g, b, a] = Srgba::from(color).to_f32_array();
-                bytes[0] = (r * u8::MAX as f32) as u8;
-                bytes[1] = (g * u8::MAX as f32) as u8;
-                bytes[2] = (b * u8::MAX as f32) as u8;
-                bytes[3] = (a * u8::MAX as f32) as u8;
+                bytes[0] = unorm_u8(r);
+                bytes[1] = unorm_u8(g);
+                bytes[2] = unorm_u8(b);
+                bytes[3] = unorm_u8(a);
             }
             TextureFormat::Rgba8Unorm | TextureFormat::Rgba8Uint => {
                 let [r, g, b, a] = LinearRgba::from(color).to_f32_array();
-                bytes[0] = (r * u8::MAX as f32) as u8;
-                bytes[1] = (g * u8::MAX as f32) as u8;
-                bytes[2] = (b * u8::MAX as f32) as u8;
-                bytes[3] = (a * u8::MAX as f32) as u8;
+                bytes[0] = unorm_u8(r);
+                bytes[1] = unorm_u8(g);
+                bytes[2] = unorm_u8(b);
+                bytes[3] = unorm_u8(a);
             }
             TextureFormat::Bgra8UnormSrgb => {
                 let [r, g, b, a] = Srgba::from(color).to_f32_array();
-                bytes[0] = (b * u8::MAX as f32) as u8;
-                bytes[1] = (g * u8::MAX as f32) as u8;
-                bytes[2] = (r * u8::MAX as f32) as u8;
-                bytes[3] = (a * u8::MAX as f32) as u8;
+                bytes[0] = unorm_u8(b);
+                bytes[1] = unorm_u8(g);
+                bytes[2] = unorm_u8(r);
+                bytes[3] = unorm_u8(a);
             }
             TextureFormat::Bgra8Unorm => {
                 let [r, g, b, a] = LinearRgba::from(color).to_f32_array();
-                bytes[0] = (b * u8::MAX as f32) as u8;
-                bytes[1] = (g * u8::MAX as f32) as u8;
-                bytes[2] = (r * u8::MAX as f32) as u8;
-                bytes[3] = (a * u8::MAX as f32) as u8;
+                bytes[0] = unorm_u8(b);
+                bytes[1] = unorm_u8(g);
+                bytes[2] = unorm_u8(r);
+                bytes[3] = unorm_u8(a);
             }
             TextureFormat::Rgba16Float => {
                 let [r, g, b, a] = LinearRgba::from(color).to_f32_array();
@@ -2089,12 +2120,7 @@ impl Image {
             }
             TextureFormat::Rgba16Unorm | TextureFormat::Rgba16Uint => {
                 let [r, g, b, a] = LinearRgba::from(color).to_f32_array();
-                let [r, g, b, a] = [
-                    (r * u16::MAX as f32) as u16,
-                    (g * u16::MAX as f32) as u16,
-                    (b * u16::MAX as f32) as u16,
-                    (a * u16::MAX as f32) as u16,
-                ];
+                let [r, g, b, a] = [unorm_u16(r), unorm_u16(g), unorm_u16(b), unorm_u16(a)];
                 bytes[0..2].copy_from_slice(&u16::to_le_bytes(r));
                 bytes[2..4].copy_from_slice(&u16::to_le_bytes(g));
                 bytes[4..6].copy_from_slice(&u16::to_le_bytes(b));
@@ -2102,12 +2128,7 @@ impl Image {
             }
             TextureFormat::Rgba32Uint => {
                 let [r, g, b, a] = LinearRgba::from(color).to_f32_array();
-                let [r, g, b, a] = [
-                    (r * u32::MAX as f32) as u32,
-                    (g * u32::MAX as f32) as u32,
-                    (b * u32::MAX as f32) as u32,
-                    (a * u32::MAX as f32) as u32,
-                ];
+                let [r, g, b, a] = [unorm_u32(r), unorm_u32(g), unorm_u32(b), unorm_u32(a)];
                 bytes[0..4].copy_from_slice(&u32::to_le_bytes(r));
                 bytes[4..8].copy_from_slice(&u32::to_le_bytes(g));
                 bytes[8..12].copy_from_slice(&u32::to_le_bytes(b));
@@ -2118,14 +2139,14 @@ impl Image {
                 let linear = LinearRgba::from(color);
                 let luminance = Xyza::from(linear).y;
                 let [r, _, _, _] = LinearRgba::gray(luminance).to_f32_array();
-                bytes[0] = (r * u8::MAX as f32) as u8;
+                bytes[0] = unorm_u8(r);
             }
             TextureFormat::R16Unorm | TextureFormat::R16Uint => {
                 // Convert to grayscale with minimal loss if color is already gray
                 let linear = LinearRgba::from(color);
                 let luminance = Xyza::from(linear).y;
                 let [r, _, _, _] = LinearRgba::gray(luminance).to_f32_array();
-                let r = (r * u16::MAX as f32) as u16;
+                let r = unorm_u16(r);
                 bytes[0..2].copy_from_slice(&u16::to_le_bytes(r));
             }
             TextureFormat::R32Uint => {
@@ -2133,8 +2154,7 @@ impl Image {
                 let linear = LinearRgba::from(color);
                 let luminance = Xyza::from(linear).y;
                 let [r, _, _, _] = LinearRgba::gray(luminance).to_f32_array();
-                // go via f64 to avoid imprecision
-                let r = (r as f64 * u32::MAX as f64) as u32;
+                let r = unorm_u32(r);
                 bytes[0..4].copy_from_slice(&u32::to_le_bytes(r));
             }
             TextureFormat::R16Float => {
@@ -2154,21 +2174,20 @@ impl Image {
             }
             TextureFormat::Rg8Unorm | TextureFormat::Rg8Uint => {
                 let [r, g, _, _] = LinearRgba::from(color).to_f32_array();
-                bytes[0] = (r * u8::MAX as f32) as u8;
-                bytes[1] = (g * u8::MAX as f32) as u8;
+                bytes[0] = unorm_u8(r);
+                bytes[1] = unorm_u8(g);
             }
             TextureFormat::Rg16Unorm | TextureFormat::Rg16Uint => {
                 let [r, g, _, _] = LinearRgba::from(color).to_f32_array();
-                let r = (r * u16::MAX as f32) as u16;
-                let g = (g * u16::MAX as f32) as u16;
+                let r = unorm_u16(r);
+                let g = unorm_u16(g);
                 bytes[0..2].copy_from_slice(&u16::to_le_bytes(r));
                 bytes[2..4].copy_from_slice(&u16::to_le_bytes(g));
             }
             TextureFormat::Rg32Uint => {
                 let [r, g, _, _] = LinearRgba::from(color).to_f32_array();
-                // go via f64 to avoid imprecision
-                let r = (r as f64 * u32::MAX as f64) as u32;
-                let g = (g as f64 * u32::MAX as f64) as u32;
+                let r = unorm_u32(r);
+                let g = unorm_u32(g);
                 bytes[0..4].copy_from_slice(&u32::to_le_bytes(r));
                 bytes[4..8].copy_from_slice(&u32::to_le_bytes(g));
             }
@@ -2305,7 +2324,7 @@ pub enum TextureAccessError {
 }
 
 /// An error that occurs when loading a texture.
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum TextureError {
     /// Image MIME type is invalid.
     #[error("invalid image mime type: {0}")]
@@ -2315,7 +2334,8 @@ pub enum TextureError {
     InvalidImageExtension(String),
     /// Failed to load an image.
     #[error("failed to load an image: {0}")]
-    ImageError(#[from] image::ImageError),
+    #[from(image::ImageError)]
+    ImageError(image::ImageError),
     /// Texture format isn't supported.
     #[error("unsupported texture format: {0}")]
     UnsupportedTextureFormat(String),
@@ -2602,6 +2622,51 @@ mod test {
                 TextureFormat::Bc1RgbaUnorm
             ))
         ));
+    }
+
+    #[test]
+    fn set_color_at_rounds_normalized_channels() {
+        let size = Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let mut image = Image::new_fill(
+            size,
+            TextureDimension::D2,
+            &[0, 0, 0, 0],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::MAIN_WORLD,
+        );
+        image
+            .set_color_at(0, 0, Color::LinearRgba(LinearRgba::WHITE))
+            .unwrap();
+        assert_eq!(image.data.as_deref(), Some(&[255, 255, 255, 255][..]));
+        image
+            .set_color_at(0, 0, Color::srgba(0.5, 0.5, 0.5, 0.5))
+            .unwrap();
+        assert_eq!(image.data.as_deref(), Some(&[128, 128, 128, 128][..]));
+
+        let mut image = Image::new_fill(
+            size,
+            TextureDimension::D2,
+            &[0; 8],
+            TextureFormat::Rgba16Unorm,
+            RenderAssetUsages::MAIN_WORLD,
+        );
+        image
+            .set_color_at(0, 0, Color::linear_rgba(0.5, 0.5, 0.5, 1.0))
+            .unwrap();
+        let channels: Vec<u16> = image
+            .data
+            .as_deref()
+            .unwrap()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect();
+        assert_eq!(channels, [32768, 32768, 32768, 65535]);
     }
 
     #[test]

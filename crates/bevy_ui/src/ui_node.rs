@@ -1,12 +1,13 @@
 use crate::{
+    layout::{layout_tree::ComputedLayout, TaffyStyle, UiTreeDirty},
     ui_transform::{UiGlobalTransform, UiTransform},
-    ComputedStackIndex, ContentSize, CornerRadius, FocusPolicy, UiRect, Val,
+    CalcContext, CalcId, ComputedStackIndex, ContentSize, CornerRadius, UiRect, Val, ValContext,
 };
 use bevy_camera::{visibility::Visibility, Camera, RenderTarget};
-use bevy_color::{Alpha, Color};
+use bevy_color::{Alpha, Color, LinearRgba};
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{prelude::*, system::SystemParam};
-use bevy_math::{Affine2, BVec2, Rect, UVec2, Vec2, Vec4, Vec4Swizzles};
+use bevy_math::{Affine2, BVec2, Rect, UVec2, Vec2};
 use bevy_reflect::prelude::*;
 use bevy_sprite::BorderRect;
 use bevy_text::{EmSize, RemSize, DEFAULT_REM_SIZE_PX};
@@ -20,8 +21,7 @@ use tracing::warn;
 
 /// Provides the computed size and layout properties of a UI [`Node`].
 ///
-/// All of the fields are automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`)
-/// during `PostUpdate` in the [`UiSystems::Layout`](super::UiSystems) set.
+/// All of the fields are automatically calculated during `PostUpdate` in the [`UiSystems::Layout`](super::UiSystems) set.
 ///
 /// The fields are measured in physical pixels.
 /// You can multiply by the `inverse_scale_factor` field to convert back to logical pixels.
@@ -73,7 +73,7 @@ pub struct ComputedNode {
 impl ComputedNode {
     /// The calculated node size as width and height in physical pixels.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn size(&self) -> Vec2 {
         self.size
@@ -81,7 +81,7 @@ impl ComputedNode {
 
     /// The calculated node content size as width and height in physical pixels.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn content_size(&self) -> Vec2 {
         self.content_size
@@ -96,7 +96,7 @@ impl ComputedNode {
 
     /// The calculated node size as width and height in physical pixels before rounding.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn unrounded_size(&self) -> Vec2 {
         self.unrounded_size
@@ -105,7 +105,7 @@ impl ComputedNode {
     /// Returns the thickness of the UI node's outline in physical pixels.
     /// If this value is negative or zero then no outline will be rendered.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn outline_width(&self) -> f32 {
         self.outline_width
@@ -113,7 +113,7 @@ impl ComputedNode {
 
     /// Returns the amount of space between the outline and the edge of the node in physical pixels.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn outline_offset(&self) -> f32 {
         self.outline_offset
@@ -121,7 +121,7 @@ impl ComputedNode {
 
     /// Returns the size of the node when including its outline.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn outlined_node_size(&self) -> Vec2 {
         let offset = 2. * (self.outline_offset + self.outline_width);
@@ -132,7 +132,7 @@ impl ComputedNode {
     /// An outline's border radius is derived from the node's border-radius
     /// so that the outline wraps the border equally at all points.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn outline_radius(&self) -> ResolvedBorderRadius {
         let outer_distance = self.outline_width + self.outline_offset;
@@ -153,7 +153,7 @@ impl ComputedNode {
 
     /// Returns the thickness of the node's border on each edge in physical pixels.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn border(&self) -> BorderRect {
         self.border
@@ -161,7 +161,7 @@ impl ComputedNode {
 
     /// Returns the border radius for each of the node's corners in physical pixels.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_border_radius`](`super::layout::update_border_radius`).
     #[inline]
     pub const fn border_radius(&self) -> ResolvedBorderRadius {
         self.border_radius
@@ -169,22 +169,22 @@ impl ComputedNode {
 
     /// Returns the inner border radius for each of the node's corners in physical pixels.
     pub fn inner_radius(&self) -> ResolvedBorderRadius {
-        fn clamp_corner(r: Vec2, size: Vec2, offset: Vec2) -> Vec2 {
-            r.min(0.5 * size + offset)
-        }
-        let b = Vec4::from((self.border.min_inset, self.border.max_inset));
-        let s = self.size() - b.xy() - b.zw();
+        let radius = self.border_radius;
+        let inset = self.border;
+        let max = 0.5 * self.padding_box().size();
         ResolvedBorderRadius {
-            top_left: clamp_corner(self.border_radius.top_left, s, b.xy()),
-            top_right: clamp_corner(self.border_radius.top_right, s, b.zy()),
-            bottom_right: clamp_corner(self.border_radius.bottom_right, s, b.xw()),
-            bottom_left: clamp_corner(self.border_radius.bottom_left, s, b.zw()),
+            top_left: (radius.top_left - inset.min_inset).clamp(Vec2::ZERO, max),
+            top_right: (radius.top_right - Vec2::new(inset.max_inset.x, inset.min_inset.y))
+                .clamp(Vec2::ZERO, max),
+            bottom_right: (radius.bottom_right - inset.max_inset).clamp(Vec2::ZERO, max),
+            bottom_left: (radius.bottom_left - Vec2::new(inset.min_inset.x, inset.max_inset.y))
+                .clamp(Vec2::ZERO, max),
         }
     }
 
     /// Returns the thickness of the node's padding on each edge in physical pixels.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn padding(&self) -> BorderRect {
         self.padding
@@ -454,26 +454,23 @@ impl From<BVec2> for IgnoreScroll {
 /// - [MDN: Basic Concepts of Grid Layout](https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_Grid_Layout/Basic_Concepts_of_Grid_Layout)
 /// - [A Complete Guide To CSS Grid](https://css-tricks.com/snippets/css/complete-guide-grid/) by CSS Tricks. This is detailed guide with illustrations and comprehensive written explanation of the different CSS Grid properties and how they work.
 /// - [CSS Grid Garden](https://cssgridgarden.com/). An interactive tutorial/game that teaches the essential parts of CSS Grid in a fun engaging way.
-///
-/// # See also
-///
-/// - [`RelativeCursorPosition`](crate::RelativeCursorPosition) to obtain the cursor position relative to this node
 
 #[derive(Component, Clone, PartialEq, Debug, Reflect)]
 #[require(
+    TaffyStyle,
     ComputedNode,
     ComputedStackIndex,
+    ComputedLayout,
     ContentSize,
     ComputedUiTargetCamera,
     ComputedUiRenderTargetInfo,
     UiTransform,
     BackgroundColor,
     BorderColor,
-    FocusPolicy,
     ScrollPosition,
     Visibility,
-    ZIndex,
-    EmSize
+    EmSize,
+    UiTreeDirty
 )]
 #[reflect(Component, Default, PartialEq, Debug, Clone)]
 #[cfg_attr(
@@ -692,12 +689,13 @@ pub struct Node {
     pub border: UiRect,
 
     /// Used to add rounded corners to a UI node. You can set a UI node to have uniformly
-    /// rounded corners or specify different radii for each corner. If a given radius exceeds half
-    /// the length of the smallest dimension between the node's height or width, the radius will
-    /// calculated as half the smallest dimension.
+    /// rounded corners, ellptical corners or specify different radii for each corner.
     ///
-    /// Elliptical nodes are not supported yet. Percentage values are based on the node's smallest
-    /// dimension, either width or height.
+    /// For circular corners, percentages are based on the node's smallest dimension and
+    /// the radius is clamped to half the node's smallest dimension.
+    ///
+    /// For elliptical corners, horizontal and vertical percentages are based on the node's
+    /// width or height respectively, and clamped to half the width or height.
     ///
     /// # Example
     /// ```rust
@@ -822,12 +820,12 @@ impl Node {
         bottom: Val::Auto,
         flex_direction: FlexDirection::DEFAULT,
         flex_wrap: FlexWrap::DEFAULT,
-        align_items: AlignItems::DEFAULT,
-        justify_items: JustifyItems::DEFAULT,
+        align_items: AlignItems::Normal,
+        justify_items: JustifyItems::Normal,
         align_self: AlignSelf::DEFAULT,
         justify_self: JustifySelf::DEFAULT,
-        align_content: AlignContent::DEFAULT,
-        justify_content: JustifyContent::DEFAULT,
+        align_content: AlignContent::Normal,
+        justify_content: JustifyContent::Normal,
         direction: InlineDirection::Ltr,
         margin: UiRect::DEFAULT,
         padding: UiRect::DEFAULT,
@@ -890,7 +888,7 @@ pub enum InlineDirection {
 /// the start of the content stays visible.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/align-items>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -899,7 +897,8 @@ pub enum InlineDirection {
 )]
 pub enum AlignItems {
     /// The items are packed in their default position as if no alignment was applied.
-    Default,
+    #[default]
+    Normal,
     /// The items are packed towards the start of the axis.
     Start,
     /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
@@ -929,7 +928,8 @@ pub enum AlignItems {
 }
 
 impl AlignItems {
-    pub const DEFAULT: Self = Self::Default;
+    #[deprecated]
+    pub const NORMAL: Self = Self::Normal;
 
     /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
     pub const fn is_safe(&self) -> bool {
@@ -940,7 +940,7 @@ impl AlignItems {
             | AlignItems::FlexStartSafe
             | AlignItems::FlexEndSafe => true,
             // Explicitly enumerate variants so we don't forget to extend this when changing them.
-            AlignItems::Default
+            AlignItems::Normal
             | AlignItems::Start
             | AlignItems::Center
             | AlignItems::End
@@ -960,7 +960,7 @@ impl AlignItems {
             AlignItems::End => AlignItems::EndSafe,
             AlignItems::FlexStart => AlignItems::FlexStartSafe,
             AlignItems::FlexEnd => AlignItems::FlexEndSafe,
-            AlignItems::Default
+            AlignItems::Normal
             | AlignItems::StartSafe
             | AlignItems::EndSafe
             | AlignItems::CenterSafe
@@ -969,12 +969,6 @@ impl AlignItems {
             | AlignItems::Baseline
             | AlignItems::Stretch => self,
         }
-    }
-}
-
-impl Default for AlignItems {
-    fn default() -> Self {
-        Self::DEFAULT
     }
 }
 
@@ -988,7 +982,7 @@ impl Default for AlignItems {
 /// the start of the content stays visible.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/justify-items>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -997,7 +991,8 @@ impl Default for AlignItems {
 )]
 pub enum JustifyItems {
     /// The items are packed in their default position as if no alignment was applied.
-    Default,
+    #[default]
+    Normal,
     /// The items are packed towards the start of the axis.
     Start,
     /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
@@ -1017,14 +1012,15 @@ pub enum JustifyItems {
 }
 
 impl JustifyItems {
-    pub const DEFAULT: Self = Self::Default;
+    #[deprecated]
+    pub const NORMAL: Self = Self::Normal;
 
     /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
     pub const fn is_safe(&self) -> bool {
         match self {
             JustifyItems::StartSafe | JustifyItems::CenterSafe | JustifyItems::EndSafe => true,
             // Explicitly enumerate variants so we don't forget to extend this when changing them.
-            JustifyItems::Default
+            JustifyItems::Normal
             | JustifyItems::Start
             | JustifyItems::Center
             | JustifyItems::End
@@ -1040,19 +1036,13 @@ impl JustifyItems {
             JustifyItems::Start => JustifyItems::StartSafe,
             JustifyItems::Center => JustifyItems::CenterSafe,
             JustifyItems::End => JustifyItems::EndSafe,
-            JustifyItems::Default
+            JustifyItems::Normal
             | JustifyItems::StartSafe
             | JustifyItems::EndSafe
             | JustifyItems::CenterSafe
             | JustifyItems::Baseline
             | JustifyItems::Stretch => self,
         }
-    }
-}
-
-impl Default for JustifyItems {
-    fn default() -> Self {
-        Self::DEFAULT
     }
 }
 
@@ -1242,7 +1232,7 @@ impl Default for JustifySelf {
 /// the start of the content stays visible.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/align-content>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -1251,7 +1241,8 @@ impl Default for JustifySelf {
 )]
 pub enum AlignContent {
     /// The items are packed in their default position as if no alignment was applied.
-    Default,
+    #[default]
+    Normal,
     /// The items are packed towards the start of the axis.
     Start,
     /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
@@ -1285,7 +1276,8 @@ pub enum AlignContent {
 }
 
 impl AlignContent {
-    pub const DEFAULT: Self = Self::Default;
+    #[deprecated]
+    pub const NORMAL: Self = Self::Normal;
 
     /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
     pub const fn is_safe(&self) -> bool {
@@ -1296,7 +1288,7 @@ impl AlignContent {
             | AlignContent::FlexStartSafe
             | AlignContent::FlexEndSafe => true,
             // Explicitly enumerate variants so we don't forget to extend this when changing them.
-            AlignContent::Default
+            AlignContent::Normal
             | AlignContent::Start
             | AlignContent::Center
             | AlignContent::End
@@ -1318,7 +1310,7 @@ impl AlignContent {
             AlignContent::End => AlignContent::EndSafe,
             AlignContent::FlexStart => AlignContent::FlexStartSafe,
             AlignContent::FlexEnd => AlignContent::FlexEndSafe,
-            AlignContent::Default
+            AlignContent::Normal
             | AlignContent::StartSafe
             | AlignContent::EndSafe
             | AlignContent::CenterSafe
@@ -1332,12 +1324,6 @@ impl AlignContent {
     }
 }
 
-impl Default for AlignContent {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
 /// Used to control how items are distributed.
 /// - For Flexbox containers, controls alignment of items in the main axis.
 /// - For CSS Grid containers, controls alignment of grid columns.
@@ -1348,7 +1334,7 @@ impl Default for AlignContent {
 /// the start of the content stays visible.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/justify-content>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -1357,7 +1343,8 @@ impl Default for AlignContent {
 )]
 pub enum JustifyContent {
     /// The items are packed in their default position as if no alignment was applied.
-    Default,
+    #[default]
+    Normal,
     /// The items are packed towards the start of the axis.
     Start,
     /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
@@ -1391,7 +1378,8 @@ pub enum JustifyContent {
 }
 
 impl JustifyContent {
-    pub const DEFAULT: Self = Self::Default;
+    #[deprecated]
+    pub const NORMAL: Self = Self::Normal;
 
     /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
     pub const fn is_safe(&self) -> bool {
@@ -1402,7 +1390,7 @@ impl JustifyContent {
             | JustifyContent::FlexStartSafe
             | JustifyContent::FlexEndSafe => true,
             // Explicitly enumerate variants so we don't forget to extend this when changing them.
-            JustifyContent::Default
+            JustifyContent::Normal
             | JustifyContent::Start
             | JustifyContent::Center
             | JustifyContent::End
@@ -1424,7 +1412,7 @@ impl JustifyContent {
             JustifyContent::End => JustifyContent::EndSafe,
             JustifyContent::FlexStart => JustifyContent::FlexStartSafe,
             JustifyContent::FlexEnd => JustifyContent::FlexEndSafe,
-            JustifyContent::Default
+            JustifyContent::Normal
             | JustifyContent::StartSafe
             | JustifyContent::EndSafe
             | JustifyContent::CenterSafe
@@ -1435,12 +1423,6 @@ impl JustifyContent {
             | JustifyContent::SpaceEvenly
             | JustifyContent::SpaceAround => self,
         }
-    }
-}
-
-impl Default for JustifyContent {
-    fn default() -> Self {
-        Self::DEFAULT
     }
 }
 
@@ -1871,6 +1853,23 @@ pub enum MinTrackSizingFunction {
     Vh(f32),
     /// Track minimum size should be a percent of the viewport's width dimension.
     Vw(f32),
+    /// Track minimum size should be calculated by a function, see [`Val::calc`].
+    Calc(CalcId),
+}
+
+impl MinTrackSizingFunction {
+    /// Creates a `MinTrackSizingFunction` from a function.
+    ///
+    /// The function cannot capture its environment, and is lost if it is serialized.
+    ///
+    /// ```
+    /// # use bevy_ui::MinTrackSizingFunction;
+    /// // Scale the track's minimum size with the font size, but never below 120px.
+    /// let min = MinTrackSizingFunction::calc(|ctx| ctx.em(10.).max(120.));
+    /// ```
+    pub fn calc(f: fn(&CalcContext) -> f32) -> Self {
+        Self::Calc(CalcId::new(f))
+    }
 }
 
 #[derive(Default, Copy, Clone, PartialEq, Debug, Reflect)]
@@ -1907,12 +1906,29 @@ pub enum MaxTrackSizingFunction {
     Fraction(f32),
     /// Track maximum size should be a percent of the viewport's smaller dimension.
     VMin(f32),
-    /// Track maximum size should be a percent of the viewport's smaller dimension.
+    /// Track maximum size should be a percent of the viewport's larger dimension.
     VMax(f32),
     /// Track maximum size should be a percent of the viewport's height dimension.
     Vh(f32),
     /// Track maximum size should be a percent of the viewport's width dimension.
     Vw(f32),
+    /// Track maximum size should be calculated by a function, see [`Val::calc`].
+    Calc(CalcId),
+}
+
+impl MaxTrackSizingFunction {
+    /// Creates a `MaxTrackSizingFunction` from a function.
+    ///
+    /// The function cannot capture its environment, and is lost if it is serialized.
+    ///
+    /// ```
+    /// # use bevy_ui::MaxTrackSizingFunction;
+    /// // Limit the track to half of the grid's size, minus 16px for a gap.
+    /// let max = MaxTrackSizingFunction::calc(|ctx| ctx.percent(50.) - 16.);
+    /// ```
+    pub fn calc(f: fn(&CalcContext) -> f32) -> Self {
+        Self::Calc(CalcId::new(f))
+    }
 }
 
 /// A [`GridTrack`] is a Row or Column of a CSS Grid. This struct specifies what size the track should be.
@@ -2083,6 +2099,16 @@ impl GridTrack {
         Self {
             min_sizing_function: MinTrackSizingFunction::Vw(value),
             max_sizing_function: MaxTrackSizingFunction::Vw(value),
+        }
+        .into()
+    }
+
+    /// Create a grid track with a size calculated by a function, see [`Val::calc`].
+    pub fn calc<T: From<Self>>(f: fn(&CalcContext) -> f32) -> T {
+        let calc = CalcId::new(f);
+        Self {
+            min_sizing_function: MinTrackSizingFunction::Calc(calc),
+            max_sizing_function: MaxTrackSizingFunction::Calc(calc),
         }
         .into()
     }
@@ -2308,6 +2334,18 @@ impl RepeatedGridTrack {
         Self {
             repetition: repetition.into(),
             tracks: SmallVec::from_buf([GridTrack::vw(value)]),
+        }
+        .into()
+    }
+
+    /// Create a repeating set of grid tracks with a size calculated by a function, see [`Val::calc`].
+    pub fn calc<T: From<Self>>(
+        repetition: impl Into<GridTrackRepetition>,
+        f: fn(&CalcContext) -> f32,
+    ) -> T {
+        Self {
+            repetition: repetition.into(),
+            tracks: SmallVec::from_buf([GridTrack::calc(f)]),
         }
         .into()
     }
@@ -2659,6 +2697,17 @@ impl Default for BorderColor {
     }
 }
 
+impl From<BorderColor> for [LinearRgba; 4] {
+    fn from(value: BorderColor) -> Self {
+        [
+            value.left.to_linear(),
+            value.top.to_linear(),
+            value.right.to_linear(),
+            value.bottom.to_linear(),
+        ]
+    }
+}
+
 #[derive(Component, Copy, Clone, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 #[cfg_attr(
@@ -2863,6 +2912,13 @@ sure it's recognized as a markdown link."
 ///
 /// Use [`GlobalZIndex`] if you need to order separate UI hierarchies or nodes that are
 /// not siblings in a given UI hierarchy.
+///
+/// Changing or re-inserting the `ZIndex` on a root node also reorders the node's hierarchy against other
+/// hierarchies on the same [`GlobalZIndex`] layer and adding, changing or removing it brings
+/// the hierarchy to the front of the hierarchies that share its `ZIndex`. See [`GlobalZIndex`]
+/// for details.
+///
+/// Children of a [`GhostNode`] with a `ZIndex` are stacked as a group.
 #[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 pub struct ZIndex(pub i32);
@@ -2872,15 +2928,16 @@ pub struct ZIndex(pub i32);
 /// Root UI nodes without a `GlobalZIndex` component receive an implicit global z-index of `0`.
 /// Nodes with a `GlobalZIndex` of greater than 0 will be drawn on top of nodes without a `GlobalZIndex` or nodes with a lower `GlobalZIndex`.
 /// Nodes with a `GlobalZIndex` of less than 0 will be drawn below nodes without a `GlobalZIndex` or nodes with a greater `GlobalZIndex`.
-/// The order of nodes with the same `GlobalZIndex` is stable between frames.
 ///
-/// If two Nodes have the same `GlobalZIndex`, ties are decided in order by:
+/// If two root Nodes have the same `GlobalZIndex`, ties are decided in order by:
 ///
 /// * The node with the higher `ZIndex`.
 /// * The node that was newly added this frame.
 /// * The node with a changed `GlobalZIndex` or `ZIndex`.
 ///
-/// Otherwise the order is preserved from the previous frame.
+/// Otherwise the order is stable between frames.
+///
+/// For a non-root node, ties are decided by its root.
 #[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 pub struct GlobalZIndex(pub i32);
@@ -3119,8 +3176,8 @@ impl BorderRadius {
     }
 
     /// Sets the radii for the top left and top right corners.
-    #[inline]
     /// Remaining corners will be right-angled.
+    #[inline]
     pub fn top(radius: impl Into<CornerRadius>) -> Self {
         let radius = radius.into();
         Self {
@@ -3130,9 +3187,9 @@ impl BorderRadius {
         }
     }
 
-    #[inline]
     /// Sets the radii for the bottom left and bottom right corners.
     /// Remaining corners will be right-angled.
+    #[inline]
     pub fn bottom(radius: impl Into<CornerRadius>) -> Self {
         let radius = radius.into();
         Self {
@@ -3208,43 +3265,12 @@ impl BorderRadius {
 
     /// Resolve the border radii for the corners from the given context values.
     /// Returns the radii of the each corner in physical pixels.
-    pub fn resolve(
-        &self,
-        scale_factor: f32,
-        node_size: Vec2,
-        viewport_size: Vec2,
-        em_size: EmSize,
-        rem_size: RemSize,
-    ) -> ResolvedBorderRadius {
+    pub fn resolve(&self, context: &ValContext, node_size: Vec2) -> ResolvedBorderRadius {
         ResolvedBorderRadius {
-            top_left: self.top_left.resolve(
-                scale_factor,
-                node_size,
-                viewport_size,
-                em_size,
-                rem_size,
-            ),
-            top_right: self.top_right.resolve(
-                scale_factor,
-                node_size,
-                viewport_size,
-                em_size,
-                rem_size,
-            ),
-            bottom_left: self.bottom_left.resolve(
-                scale_factor,
-                node_size,
-                viewport_size,
-                em_size,
-                rem_size,
-            ),
-            bottom_right: self.bottom_right.resolve(
-                scale_factor,
-                node_size,
-                viewport_size,
-                em_size,
-                rem_size,
-            ),
+            top_left: self.top_left.resolve(context, node_size),
+            top_right: self.top_right.resolve(context, node_size),
+            bottom_left: self.bottom_left.resolve(context, node_size),
+            bottom_right: self.bottom_right.resolve(context, node_size),
         }
     }
 }
@@ -3560,10 +3586,40 @@ impl ComputedUiRenderTargetInfo {
 /// A `FixedNode` UI entity is positioned relative to the target camera's viewport rather that its parent element.
 ///
 /// `FixedNode`s don't inherit their parent's layout, clipping or transform context.
-#[derive(Component, Clone, Default, Reflect)]
+/// `FixedNode` is ignored on a `GhostNode`.
+/// `FixedNode` on a parentless node is redundant.
+/// All of a `FixedNode`'s ancestors must be `Node` entities.
+#[derive(Component, Debug, Copy, Clone, Default, Reflect)]
 #[reflect(Component, Default, Clone)]
 #[require(Node)]
 pub struct FixedNode;
+
+/// Marker component for `Node` entities that should be replaced by their children during UI layout.
+///
+/// - A `GhostNode` is a UI node entity, it requires `Node` but all the field's on its `Node` component are ignored.
+/// - A `GhostNode` is given zero size during layout.
+/// - Its position is the same as its parent (before `UiTransform`, is present, is applied).
+/// - Its `UiTransform` will be resolved and applied normally, except that instead of its own size, percentage
+///   values are based on the size of the `GhostNode`'s parent.
+/// - Events pass through normally.
+/// - `FixedNode` is ignored on a `GhostNode`.
+/// - `OverrideClip` is not ignored on a `GhostNode`.
+/// - Clipping propagates through `GhostNode`'s but their `Node::overflow` setting is ignored.
+/// - A `GhostNode`'s children's `Val::Percent` coords are resolved based on the the size of their nearest non-ghost ancestor,
+///   skipping any intermediate ghosts, or the size of the viewport if they have no non-ghost ancestors.
+/// - A root `GhostNode`'s children are UI root nodes each with their own implicit viewport node.
+/// - A `GhostNode` is never added to the [`UiStack`](crate::UiStack) and its `ComputedStackIndex` is
+///   [`ComputedStackIndex::ABSENT`](crate::ComputedStackIndex::ABSENT).
+/// - During z-ordering a `GhostNode` without a `ZIndex` or `GlobalZIndex` is skipped: its children are stacked
+///   as if they were children of the `GhostNode`'s parent.
+/// - A `GhostNode` with a `ZIndex` or `GlobalZIndex` stacks its descendants as a group. The group is ordered among
+///   the `GhostNode`'s siblings by its `ZIndex` and placed on its `GlobalZIndex`'s layer, while the descendants'
+///   own z-indices order them within the group.
+/// - For z-ordering, a root `GhostNode`'s children are treated as root nodes. See [`GlobalZIndex`].
+#[derive(Component, Debug, Copy, Clone, Reflect, Default)]
+#[reflect(Component, Debug, Clone)]
+#[require(Node)]
+pub struct GhostNode;
 
 #[cfg(test)]
 mod tests {
@@ -3571,6 +3627,7 @@ mod tests {
     use crate::GridPlacement;
     use crate::Overflow;
     use crate::OverflowClipMargin;
+    use crate::ResolvedBorderRadius;
     use crate::VisualBox;
     use bevy_math::{Rect, Vec2};
     use bevy_sprite::BorderRect;
@@ -3741,6 +3798,34 @@ mod tests {
 
         assert_eq!(content_box.min, Vec2::new(-40.0 + 4.0, -20.0 + 2.0));
         assert_eq!(content_box.max, Vec2::new(40.0 - 6.0, 20.0 - 8.0));
+    }
+
+    #[test]
+    fn inner_radius_subtracts_border_widths() {
+        let node = ComputedNode {
+            size: Vec2::new(200.0, 100.0),
+            border: BorderRect {
+                min_inset: Vec2::new(5.0, 3.0),
+                max_inset: Vec2::new(7.0, 9.0),
+            },
+            border_radius: ResolvedBorderRadius {
+                top_left: Vec2::new(20.0, 20.0),
+                top_right: Vec2::new(21.0, 22.0),
+                bottom_right: Vec2::new(23.0, 24.0),
+                bottom_left: Vec2::new(25.0, 26.0),
+            },
+            ..Default::default()
+        };
+
+        assert_eq!(
+            node.inner_radius(),
+            ResolvedBorderRadius {
+                top_left: Vec2::new(20.0 - 5.0, 20.0 - 3.0),
+                top_right: Vec2::new(21.0 - 7.0, 22.0 - 3.0),
+                bottom_right: Vec2::new(23.0 - 7.0, 24.0 - 9.0),
+                bottom_left: Vec2::new(25.0 - 5.0, 26.0 - 9.0),
+            }
+        );
     }
 
     fn abs_diff_eq_rect(s: Rect, t: Rect) -> bool {

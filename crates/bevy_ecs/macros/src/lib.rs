@@ -166,8 +166,6 @@ pub fn derive_bundle(input: TokenStream) -> TokenStream {
                 ptr: #ecs_path::ptr::MovingPtr<'_, Self>,
                 func: &mut impl ::core::ops::FnMut(#ecs_path::component::StorageType, #ecs_path::ptr::OwningPtr<'_>)
             ) {
-                use #ecs_path::__macro_exports::DebugCheckedUnwrap;
-
                 #ecs_path::ptr::deconstruct_moving_ptr!({
                     let #struct_name { #(#active_field_members: #active_field_locals,)* #(#inactive_field_members: _,)* } = ptr;
                 });
@@ -500,6 +498,7 @@ fn derive_system_param_impl(
             {
                 type State = #state_struct_name<#punctuated_generic_idents>;
                 type Item<'w, 's> = #struct_name #ty_generics;
+                const EXCLUSIVITY: #path::system::SystemParamExclusivity = <#fields_alias::<'static, 'static, #punctuated_generic_idents> as #path::system::SystemParam>::EXCLUSIVITY;
 
                 fn init_state(world: &mut #path::world::World) -> Self::State {
                     #state_struct_name {

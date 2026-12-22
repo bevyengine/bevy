@@ -15,7 +15,7 @@ use bevy_platform::{
     collections::{HashMap, HashSet},
     hash::FixedHasher,
 };
-use bevy_utils::default;
+use bevy_utils::{default, prelude::DebugName};
 use core::{
     any::TypeId,
     fmt::{Debug, Write},
@@ -1832,9 +1832,28 @@ impl ScheduleGraph {
                 if set.is_anonymous() {
                     self.anonymous_set_name(id)
                 } else {
-                    format!("{set:?}")
+                    self.named_set_name(set)
                 }
             }
+        }
+    }
+
+    /// Returns the name of a non-anonymous system set.
+    ///
+    /// The derived [`Debug`] output of an enum only contains the variant name (e.g. `Variant`),
+    /// so the type name is prepended for sets whose [`Debug`] output doesn't include it
+    /// (e.g. `MySet::Variant`). Structs keep their [`Debug`] output as is.
+    ///
+    /// Without the `debug` feature, type names are not available, so only the [`Debug`] output is used.
+    fn named_set_name(&self, set: &dyn SystemSet) -> String {
+        if !DebugName::ENABLED || set.debug_includes_type_name() {
+            return format!("{set:?}");
+        }
+        let set_type_name = set.set_type_name();
+        if self.settings.use_shortnames {
+            format!("{}::{set:?}", set_type_name.shortname())
+        } else {
+            format!("{set_type_name}::{set:?}")
         }
     }
 
@@ -2982,6 +3001,31 @@ mod tests {
         assert!(result.is_ok());
         let conflicts = schedule.graph().conflicting_systems();
         assert!(conflicts.is_empty());
+    }
+
+    #[test]
+    fn a_removed_set_can_be_used_again() {
+        #[derive(SystemSet, Hash, PartialEq, Eq, Clone, Debug)]
+        struct B;
+
+        fn system() {}
+
+        let mut schedule = Schedule::default();
+        let mut world = World::new();
+        schedule.add_systems(system.in_set(B));
+        schedule.run(&mut world);
+
+        let removed = schedule.remove_systems_in_set(
+            B,
+            &mut world,
+            ScheduleCleanupPolicy::RemoveSetAndSystems,
+        );
+        assert_eq!(removed.unwrap(), 1);
+
+        // `SystemSets::remove` keeps `B` in `ids`, so `B` maps to its removed key
+        schedule.add_systems(system.in_set(B));
+        schedule.run(&mut world);
+        assert_eq!(schedule.graph().systems.len(), 1);
     }
 
     #[test]

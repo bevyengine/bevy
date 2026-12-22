@@ -3,7 +3,7 @@
 //! These are implemented for a variety of backends.
 //! See the submodules for details on those.
 
-#[cfg(all(feature = "file_watcher", target_arch = "wasm32"))]
+#[cfg(all(feature = "file_watcher", target_family = "wasm"))]
 compile_error!(
     "The \"file_watcher\" feature for hot reloading does not work \
     on Wasm.\nDisable \"file_watcher\" \
@@ -13,11 +13,11 @@ compile_error!(
 #[cfg(target_os = "android")]
 pub mod android;
 pub mod embedded;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 pub mod file;
 pub mod memory;
 pub mod processor_gated;
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 pub mod wasm;
 #[cfg(any(feature = "http", feature = "https"))]
 pub mod web;
@@ -31,12 +31,15 @@ pub use futures_lite::AsyncWriteExt;
 pub use source::*;
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use atomicow::CowArc;
+use bevy_ecs::error::ErrorChain;
 use bevy_tasks::{BoxedFuture, ConditionalSendFuture};
 use core::{
     mem::size_of,
     pin::Pin,
     task::{Context, Poll},
 };
+use derive_more::derive::From;
 use futures_io::{AsyncRead, AsyncSeek, AsyncWrite};
 use futures_lite::Stream;
 use std::{
@@ -53,7 +56,7 @@ pub enum AssetReaderError {
     NotFound(PathBuf),
 
     /// Encountered an I/O error while loading an asset.
-    #[error("Encountered an I/O error while loading asset: {0}")]
+    #[error("Encountered an I/O error while loading asset: {}", ErrorChain(.0))]
     Io(Arc<std::io::Error>),
 
     /// The HTTP request completed but returned an unhandled [HTTP response status code](https://developer.mozilla.org/en-US/docs/Web/HTTP/Status).
@@ -200,23 +203,26 @@ pub trait AssetReader: Send + Sync + 'static {
     ///
     /// ```no_run
     /// # use std::path::Path;
-    /// # use bevy_asset::{prelude::*, io::{AssetReader, PathStream, Reader, AssetReaderError}};
+    /// # use bevy_asset::{prelude::*, CowArc, io::{AssetReader, PathStream, Reader, AssetReaderError}};
     /// # struct MyReader;
     /// impl AssetReader for MyReader {
-    ///     async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+    ///     async fn read<'a>(&'a self, path: CowArc<'a, Path>) -> Result<impl Reader + 'a, AssetReaderError> {
     ///         // ...
     ///         # let val: Box<dyn Reader> = unimplemented!(); Ok(val)
     ///     }
-    ///     # async fn read_meta<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+    ///     # async fn read_meta<'a>(&'a self, path: CowArc<'a, Path>) -> Result<impl Reader + 'a, AssetReaderError> {
     ///     #     let val: Box<dyn Reader> = unimplemented!(); Ok(val) }
     ///     # async fn read_directory<'a>(&'a self, path: &'a Path) -> Result<Box<PathStream>, AssetReaderError> { unimplemented!() }
     ///     # async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> { unimplemented!() }
     ///     # async fn read_meta_bytes<'a>(&'a self, path: &'a Path) -> Result<Vec<u8>, AssetReaderError> { unimplemented!() }
     /// }
     /// ```
-    fn read<'a>(&'a self, path: &'a Path) -> impl AssetReaderFuture<Value: Reader + 'a>;
+    fn read<'a>(&'a self, path: CowArc<'a, Path>) -> impl AssetReaderFuture<Value: Reader + 'a>;
     /// Returns a future to load the full file data at the provided path.
-    fn read_meta<'a>(&'a self, path: &'a Path) -> impl AssetReaderFuture<Value: Reader + 'a>;
+    fn read_meta<'a>(
+        &'a self,
+        path: CowArc<'a, Path>,
+    ) -> impl AssetReaderFuture<Value: Reader + 'a>;
     /// Returns an iterator of directory entry names at the provided path.
     fn read_directory<'a>(
         &'a self,
@@ -234,7 +240,7 @@ pub trait AssetReader: Send + Sync + 'static {
         path: &'a Path,
     ) -> impl ConditionalSendFuture<Output = Result<Vec<u8>, AssetReaderError>> {
         async {
-            let mut meta_reader = self.read_meta(path).await?;
+            let mut meta_reader = self.read_meta(CowArc::Borrowed(path)).await?;
             let mut meta_bytes = Vec::new();
             meta_reader.read_to_end(&mut meta_bytes).await?;
             Ok(meta_bytes)
@@ -248,12 +254,12 @@ pub trait ErasedAssetReader: Send + Sync + 'static {
     /// Returns a future to load the full file data at the provided path.
     fn read<'a>(
         &'a self,
-        path: &'a Path,
+        path: CowArc<'a, Path>,
     ) -> BoxedFuture<'a, Result<Box<dyn Reader + 'a>, AssetReaderError>>;
     /// Returns a future to load the full file data at the provided path.
     fn read_meta<'a>(
         &'a self,
-        path: &'a Path,
+        path: CowArc<'a, Path>,
     ) -> BoxedFuture<'a, Result<Box<dyn Reader + 'a>, AssetReaderError>>;
     /// Returns an iterator of directory entry names at the provided path.
     fn read_directory<'a>(
@@ -276,7 +282,7 @@ pub trait ErasedAssetReader: Send + Sync + 'static {
 impl<T: AssetReader> ErasedAssetReader for T {
     fn read<'a>(
         &'a self,
-        path: &'a Path,
+        path: CowArc<'a, Path>,
     ) -> BoxedFuture<'a, Result<Box<dyn Reader + 'a>, AssetReaderError>> {
         Box::pin(async move {
             let reader = Self::read(self, path).await?;
@@ -285,7 +291,7 @@ impl<T: AssetReader> ErasedAssetReader for T {
     }
     fn read_meta<'a>(
         &'a self,
-        path: &'a Path,
+        path: CowArc<'a, Path>,
     ) -> BoxedFuture<'a, Result<Box<dyn Reader + 'a>, AssetReaderError>> {
         Box::pin(async {
             let reader = Self::read_meta(self, path).await?;
@@ -319,11 +325,12 @@ pub type Writer = dyn AsyncWrite + Unpin + Send + Sync;
 pub type PathStream = dyn Stream<Item = PathBuf> + Unpin + Send;
 
 /// Errors that occur while loading assets.
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum AssetWriterError {
     /// Encountered an I/O error while loading an asset.
-    #[error("encountered an io error while loading asset: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("encountered an io error while loading asset: {}", ErrorChain(.0))]
+    #[from(std::io::Error)]
+    Io(std::io::Error),
 }
 
 /// Performs write operations on an asset storage. [`AssetWriter`] exposes a "virtual filesystem"
@@ -785,11 +792,11 @@ pub(crate) fn get_meta_path(path: &Path) -> PathBuf {
     meta_path
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 /// A [`PathBuf`] [`Stream`] implementation that immediately returns nothing.
 struct EmptyPathStream;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 impl Stream for EmptyPathStream {
     type Item = PathBuf;
 

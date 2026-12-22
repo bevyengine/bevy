@@ -18,8 +18,8 @@ use crate::{
         Component, ComponentCloneBehavior, ComponentMutability, QueuedComponents,
         RequiredComponents, StorageType,
     },
+    entity::Entity,
     lifecycle::ComponentHooks,
-    query::DebugCheckedUnwrap as _,
     relationship::{
         MaybeRelationshipAccessor, RelationshipAccessor, RelationshipAccessorInitializer,
     },
@@ -77,13 +77,13 @@ impl ComponentInfo {
         self.descriptor.layout
     }
 
-    #[inline]
     /// Get the function which should be called to clean up values of
     /// the underlying component type. This maps to the
     /// [`Drop`] implementation for 'normal' Rust components
     ///
     /// Returns `None` if values of the underlying component type don't
     /// need to be dropped, e.g. as reported by [`needs_drop`].
+    #[inline]
     pub fn drop(&self) -> Option<unsafe fn(OwningPtr<'_>)> {
         self.descriptor.drop
     }
@@ -147,6 +147,11 @@ impl ComponentInfo {
     /// This will also return `None` if the relationship isn't fully initialized yet, which requires both components to be registered and won't work for components queued for registration.
     pub fn relationship_accessor(&self) -> Option<&RelationshipAccessor> {
         self.descriptor.relationship_accessor.accessor()
+    }
+
+    /// Returns the relationship accessor of this component in its initialized or uninitialized state.
+    pub(crate) fn maybe_relationship_accessor(&self) -> &MaybeRelationshipAccessor {
+        &self.descriptor.relationship_accessor
     }
 }
 
@@ -279,7 +284,10 @@ impl ComponentDescriptor {
             mutable: T::Mutability::MUTABLE,
             summary_tick,
             clone_behavior: T::clone_behavior(),
-            relationship_accessor: T::relationship_accessor().map(|v| v.initializer).into(),
+            relationship_accessor: T::relationship_accessor()
+                .map(|v| v.initializer)
+                .inspect(|v| debug_assert_relationship_field(Layout::new::<T>(), v))
+                .into(),
         }
     }
 
@@ -292,7 +300,14 @@ impl ComponentDescriptor {
     /// # Safety
     /// - the `drop` fn must be usable on a pointer with a value of the layout `layout`
     /// - the component type must be safe to access from any thread (Send + Sync in rust terms)
-    /// - `relationship_accessor` must be valid for this component type if not `None`
+    /// - `relationship_accessor` must be valid for this component type if not `None`:
+    ///   - for [`RelationshipAccessorInitializer::Relationship`], `entity_field_offset` plus the
+    ///     size of [`Entity`] must not exceed `layout.size()`, both
+    ///     `entity_field_offset` and `layout.align()` must be multiples of the alignment of
+    ///     [`Entity`], and every value of this component must hold a valid
+    ///     [`Entity`] at that offset
+    ///   - for [`RelationshipAccessorInitializer::RelationshipTarget`], `iter` must be safe to call
+    ///     with a pointer to any value of this component
     pub unsafe fn new_with_layout(
         name: impl Into<Cow<'static, str>>,
         storage_type: StorageType,
@@ -312,6 +327,9 @@ impl ComponentDescriptor {
             !summary_tick || matches!(storage_type, StorageType::Table),
             "Summary ticks are only supported for table components"
         );
+        if let Some(accessor) = &relationship_accessor {
+            debug_assert_relationship_field(layout, accessor);
+        }
 
         Self {
             name: name.into().into(),
@@ -381,6 +399,26 @@ impl ComponentDescriptor {
     }
 }
 
+fn debug_assert_relationship_field(layout: Layout, accessor: &RelationshipAccessorInitializer) {
+    if let RelationshipAccessorInitializer::Relationship {
+        entity_field_offset,
+        ..
+    } = *accessor
+    {
+        debug_assert!(
+            entity_field_offset
+                .checked_add(size_of::<Entity>())
+                .is_some_and(|end| end <= layout.size()),
+            "Relationship entity field must lie within the component's layout"
+        );
+        debug_assert!(
+            entity_field_offset.is_multiple_of(align_of::<Entity>())
+                && layout.align() >= align_of::<Entity>(),
+            "Relationship entity field must be aligned for `Entity`"
+        );
+    }
+}
+
 /// Stores metadata associated with each kind of [`Component`] in a given [`World`](crate::world::World).
 #[derive(Debug, Default)]
 pub struct Components {
@@ -409,7 +447,7 @@ impl Components {
             self.components.resize_with(least_len, || None);
         }
         // SAFETY: We just extended the vec to make this index valid.
-        let slot = unsafe { self.components.get_mut(id.0).debug_checked_unwrap() };
+        let slot = unsafe { self.components.get_mut(id.0).unwrap_unchecked() };
         // Caller ensures id is unique
         debug_assert!(slot.is_none());
         *slot = Some(info);
@@ -531,9 +569,9 @@ impl Components {
         unsafe {
             self.components
                 .get(id.0)
-                .debug_checked_unwrap()
+                .unwrap_unchecked()
                 .as_ref()
-                .debug_checked_unwrap()
+                .unwrap_unchecked()
         }
     }
 

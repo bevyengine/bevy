@@ -103,7 +103,7 @@ impl CascadeShadowConfigBuilder {
         );
         assert!(
             self.minimum_distance >= 0.0,
-            "maximum_distance must be non-negative, but was {}",
+            "minimum_distance must be non-negative, but was {}",
             self.minimum_distance
         );
         assert!(
@@ -143,7 +143,7 @@ impl Default for CascadeShadowConfigBuilder {
             // Currently only support one cascade in WebGL 2.
             num_cascades: if cfg!(all(
                 feature = "webgl",
-                target_arch = "wasm32",
+                target_family = "wasm",
                 not(feature = "webgpu")
             )) {
                 1

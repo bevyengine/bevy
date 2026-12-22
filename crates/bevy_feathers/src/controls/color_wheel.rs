@@ -29,12 +29,12 @@ use bevy_shader::ShaderRef;
 use bevy_ui::{
     percent, px, AlignSelf, BorderColor, BorderRadius, ComputedNode, ComputedUiRenderTargetInfo,
     Display, InteractionDisabled, Node, Outline, PositionType, UiGlobalTransform, UiRect, UiScale,
-    UiSystems, UiTransform, Val2,
+    UiTransform, Val2,
 };
 use bevy_ui_render::{prelude::UiMaterial, ui_material::MaterialNode, UiMaterialPlugin};
 use bevy_ui_widgets::ValueChange;
 
-use crate::{palette, theme::ThemeBackgroundColor, tokens};
+use crate::{palette, theme::ThemeBackgroundColor, tokens, FeathersSystems};
 
 // Constants must be the same as in `color_wheel.wesl`
 const RING_WIDTH: f32 = 12.0;
@@ -157,7 +157,7 @@ struct ColorWheelMaterial {
     #[uniform(0)]
     scale: f32,
 
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     #[uniform(0)]
     _webgl2_padding_8b: Vec2,
 }
@@ -279,7 +279,7 @@ fn update_wheel_color(
             let material = r_materials.add(ColorWheelMaterial {
                 hue: wheel_value.hue,
                 scale,
-                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
                 _webgl2_padding_8b: Default::default(),
             });
             commands.entity(*inner_ent).insert(MaterialNode(material));
@@ -618,13 +618,68 @@ pub struct ColorWheelPlugin;
 
 impl Plugin for ColorWheelPlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        app.register_type::<ValueChange<ColorWheelValue>>();
         app.add_plugins(UiMaterialPlugin::<ColorWheelMaterial>::default());
         // Ensure thumbs stay inside ring/triangle on next frame when scale and/or layout change
-        app.add_systems(PostUpdate, update_wheel_color.in_set(UiSystems::Content));
+        app.add_systems(PostUpdate, update_wheel_color.in_set(FeathersSystems));
         app.add_observer(on_pointer_press)
             .add_observer(on_drag_start)
             .add_observer(on_drag)
             .add_observer(on_drag_end)
             .add_observer(on_drag_cancel);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_math::Affine2;
+
+    #[test]
+    fn color_wheel_preserves_hue_at_zero_saturation_max_lightness() {
+        let white = ColorWheelValue::from_hsla(Hsla::hsl(120.0, 0.0, 1.0));
+        assert_eq!(white.hue, 120.0);
+        assert_eq!(white.whiteness, 1.0);
+        assert_eq!(white.blackness, 0.0);
+
+        let node = ComputedNode {
+            size: Vec2::splat(256.0),
+            inverse_scale_factor: 1.0,
+            ..Default::default()
+        };
+        let target = ComputedUiRenderTargetInfo::default();
+        let transform = UiGlobalTransform::from(Affine2::from_translation(Vec2::splat(128.0)));
+
+        // Dragging on the ring at +Y (90°) updates hue while keeping whiteness/blackness.
+        let (segment, ring_val) = get_segment_value(
+            &white,
+            &node,
+            &target,
+            &transform,
+            Vec2::new(128.0, 128.0 + 122.0),
+            1.0,
+            None,
+        )
+        .expect("ring hit");
+        assert_eq!(segment, ColorWheelSegment::Ring);
+        assert!((ring_val.hue - 90.0).abs() < 1e-4);
+        assert_eq!(ring_val.whiteness, 1.0);
+        assert_eq!(ring_val.blackness, 0.0);
+
+        // Dragging inside the triangle preserves hue while changing whiteness/blackness.
+        let (segment, tri_val) = get_segment_value(
+            &ring_val,
+            &node,
+            &target,
+            &transform,
+            Vec2::new(128.0, 128.0),
+            1.0,
+            None,
+        )
+        .expect("triangle hit");
+        assert_eq!(segment, ColorWheelSegment::Triangle);
+        assert!((tri_val.hue - 90.0).abs() < 1e-4);
+        assert!((tri_val.whiteness - 1.0 / 3.0).abs() < 1e-4);
+        assert!((tri_val.blackness - 1.0 / 3.0).abs() < 1e-4);
     }
 }

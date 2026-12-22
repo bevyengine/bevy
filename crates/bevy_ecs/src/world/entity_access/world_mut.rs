@@ -6,12 +6,11 @@ use crate::{
     change_detection::{ComponentTicks, MaybeLocation, MutUntyped, Tick},
     component::{Component, ComponentId, Components, Mutable, StorageType},
     entity::{Entity, EntityCloner, EntityClonerBuilder, EntityLocation, OptIn, OptOut},
-    event::{EntityComponentsTrigger, EntityEvent, EventTriggerState},
-    lifecycle::{DespawnEvent, DiscardEvent, RemoveEvent, DESPAWN, DISCARD, REMOVE},
+    event::{EntityEvent, EventTriggerState},
     observer::IntoEntityObserver,
     query::{
-        has_conflicts, DebugCheckedUnwrap, QueryAccessError, ReadOnlyQueryData,
-        ReleaseStateQueryData, SingleEntityQueryData,
+        has_conflicts, QueryAccessError, ReadOnlyQueryData, ReleaseStateQueryData,
+        SingleEntityQueryData,
     },
     relationship::RelationshipHookMode,
     resource::{Resource, ResourceEntities},
@@ -19,15 +18,20 @@ use crate::{
     system::EntityCommands,
     template::{SceneEntityReferences, Template, TemplateContext},
     world::{
-        error::EntityComponentError, unsafe_world_cell::UnsafeEntityCell, ComponentEntry,
-        DynamicComponentFetch, EntityMut, EntityRef, FilteredEntityMut, FilteredEntityRef, Mut,
-        OccupiedComponentEntry, Ref, VacantComponentEntry, World,
+        error::{EntityComponentError, ModifyComponentError},
+        unsafe_world_cell::UnsafeEntityCell,
+        ComponentEntry, DynamicComponentFetch, EntityMut, EntityRef, FilteredEntityMut,
+        FilteredEntityRef, Mut, OccupiedComponentEntry, Ref, VacantComponentEntry, World,
     },
 };
 
 use alloc::vec::Vec;
 use bevy_ptr::{move_as_ptr, MovingPtr, OwningPtr};
-use core::{any::TypeId, marker::PhantomData, mem::MaybeUninit};
+use core::{
+    any::TypeId,
+    marker::PhantomData,
+    mem::{DropGuard, MaybeUninit},
+};
 
 /// A mutable reference to a particular [`Entity`], and the entire world.
 ///
@@ -525,15 +529,21 @@ impl<'w> EntityWorldMut<'w> {
     }
 
     /// Temporarily removes a [`Component`] `T` from this [`Entity`] and runs the
-    /// provided closure on it, returning the result if `T` was available.
-    /// This will trigger the `Remove` and `Discard` component hooks without
-    /// causing an archetype move.
+    /// provided closure on it, returning its result.
+    /// This will trigger the `Discard` and `Insert` component hooks without
+    /// causing an archetype move, and without needing to clone the component out.
     ///
     /// This is most useful with immutable components, where removal and reinsertion
     /// is the only way to modify a value.
     ///
     /// If you do not need to ensure the above hooks are triggered, and your component
     /// is mutable, prefer using [`get_mut`](EntityWorldMut::get_mut).
+    ///
+    /// # Errors
+    ///
+    /// - [`ModifyComponentError::MissingComponent`] if the entity does not have the component.
+    ///
+    /// Never returns [`ModifyComponentError::EntityFetch`], as this entity exists.
     ///
     /// # Examples
     ///
@@ -555,32 +565,31 @@ impl<'w> EntityWorldMut<'w> {
     /// #
     /// entity.modify_component(|foo: &mut Foo| {
     ///     foo.0 = true;
-    /// });
+    /// })?;
     /// #
     /// # assert_eq!(entity.get::<Foo>(), Some(&Foo(true)));
+    /// # Ok::<(), BevyError>(())
     /// ```
     ///
     /// # Panics
     ///
     /// If the entity has been despawned while this `EntityWorldMut` is still alive.
     #[inline]
-    pub fn modify_component<T: Component, R>(&mut self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+    #[track_caller]
+    pub fn modify_component<T: Component, R>(
+        &mut self,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Result<R, ModifyComponentError> {
         self.assert_not_despawned();
-
-        let result = self
-            .world
-            .modify_component(self.entity, f)
-            .expect("entity access must be valid")?;
-
+        let result = self.world.modify_component(self.entity, f);
         self.update_location();
-
-        Some(result)
+        result
     }
 
     /// Temporarily removes a [`Component`] `T` from this [`Entity`] and runs the
-    /// provided closure on it, returning the result if `T` was available.
-    /// This will trigger the `Remove` and `Discard` component hooks without
-    /// causing an archetype move.
+    /// provided closure on it, returning its result.
+    /// This will trigger the `Discard` and `Insert` component hooks without
+    /// causing an archetype move, and without needing to clone the component out.
     ///
     /// This is most useful with immutable components, where removal and reinsertion
     /// is the only way to modify a value.
@@ -588,25 +597,28 @@ impl<'w> EntityWorldMut<'w> {
     /// If you do not need to ensure the above hooks are triggered, and your component
     /// is mutable, prefer using [`get_mut`](EntityWorldMut::get_mut).
     ///
+    /// # Errors
+    ///
+    /// - [`ModifyComponentError::MissingComponent`] if the entity does not have the component.
+    ///
+    /// Never returns [`ModifyComponentError::EntityFetch`], as this entity exists.
+    ///
     /// # Panics
     ///
     /// If the entity has been despawned while this `EntityWorldMut` is still alive.
     #[inline]
+    #[track_caller]
     pub fn modify_component_by_id<R>(
         &mut self,
         component_id: ComponentId,
         f: impl for<'a> FnOnce(MutUntyped<'a>) -> R,
-    ) -> Option<R> {
+    ) -> Result<R, ModifyComponentError> {
         self.assert_not_despawned();
-
         let result = self
             .world
-            .modify_component_by_id(self.entity, component_id, f)
-            .expect("entity access must be valid")?;
-
+            .modify_component_by_id(self.entity, component_id, f);
         self.update_location();
-
-        Some(result)
+        result
     }
 
     /// Gets mutable access to the component of type `T` for the current entity.
@@ -816,6 +828,37 @@ impl<'w> EntityWorldMut<'w> {
         component_ids: F,
     ) -> Result<F::Ref<'_>, EntityComponentError> {
         self.as_readonly().get_by_id(component_ids)
+    }
+
+    /// Returns the target entity of the [`Relationship`](crate::relationship::Relationship)
+    /// component with the given [`ComponentId`].
+    ///
+    /// See [`EntityRef::related_by_id`] for the cases that return `None` and for examples.
+    ///
+    /// # Panics
+    ///
+    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
+    #[inline]
+    pub fn related_by_id(&self, component_id: ComponentId) -> Option<Entity> {
+        self.as_readonly().related_by_id(component_id)
+    }
+
+    /// Returns an iterator over the source entities of the
+    /// [`RelationshipTarget`](crate::relationship::RelationshipTarget) component with the given
+    /// [`ComponentId`].
+    ///
+    /// See [`EntityRef::relationship_sources_by_id`] for the cases that return `None`, the
+    /// iterator and examples.
+    ///
+    /// # Panics
+    ///
+    /// If the entity has been despawned while this `EntityWorldMut` is still alive.
+    #[inline]
+    pub fn relationship_sources_by_id(
+        &self,
+        component_id: ComponentId,
+    ) -> Option<impl Iterator<Item = Entity> + use<'_>> {
+        self.as_readonly().relationship_sources_by_id(component_id)
     }
 
     /// Consumes `self` and returns untyped read-only reference(s) to
@@ -1305,15 +1348,13 @@ impl<'w> EntityWorldMut<'w> {
                                     table
                                         .as_mut()
                                         // SAFETY: The table must be valid if the component is in it.
-                                        .debug_checked_unwrap()
+                                        .unwrap_unchecked()
                                         // SAFETY: The remover is cleaning this up.
                                         .take_component(component_id, location.table_row)
                                 }
-                                StorageType::SparseSet => sets
-                                    .get_mut(component_id)
-                                    .unwrap()
-                                    .remove_and_forget(entity)
-                                    .unwrap(),
+                                StorageType::SparseSet => {
+                                    sets.get_mut(component_id).unwrap().take(entity).unwrap()
+                                }
                             }
                         }),
                     )
@@ -1719,68 +1760,20 @@ impl<'w> EntityWorldMut<'w> {
 
         // SAFETY: All components in the archetype exist in world
         unsafe {
-            if archetype.has_despawn_observer() {
-                // SAFETY: the DESPAWN event_key corresponds to the Despawn event's type
-                deferred_world.trigger_raw(
-                    DESPAWN,
-                    &mut DespawnEvent {
-                        entity: self.entity,
-                    },
-                    &mut EntityComponentsTrigger {
-                        components: archetype.components(),
-                        old_archetype: Some(archetype),
-                        new_archetype: None,
-                    },
-                    caller,
-                );
-            }
-            deferred_world.trigger_on_despawn(
-                archetype,
-                self.entity,
-                archetype.iter_components(),
-                caller,
-            );
-            if archetype.has_discard_observer() {
-                // SAFETY: the DISCARD event_key corresponds to the Discard event's type
-                deferred_world.trigger_raw(
-                    DISCARD,
-                    &mut DiscardEvent {
-                        entity: self.entity,
-                    },
-                    &mut EntityComponentsTrigger {
-                        components: archetype.components(),
-                        old_archetype: Some(archetype),
-                        new_archetype: None,
-                    },
-                    caller,
-                );
-            }
+            deferred_world.trigger_on_despawn(archetype, self.entity, caller);
             deferred_world.trigger_on_discard(
                 archetype,
+                None,
                 self.entity,
-                archetype.iter_components(),
+                &mut archetype.components(),
                 caller,
                 RelationshipHookMode::Run,
             );
-            if archetype.has_remove_observer() {
-                // SAFETY: the REMOVE event_key corresponds to the Remove event's type
-                deferred_world.trigger_raw(
-                    REMOVE,
-                    &mut RemoveEvent {
-                        entity: self.entity,
-                    },
-                    &mut EntityComponentsTrigger {
-                        components: archetype.components(),
-                        old_archetype: Some(archetype),
-                        new_archetype: None,
-                    },
-                    caller,
-                );
-            }
             deferred_world.trigger_on_remove(
                 archetype,
+                None,
                 self.entity,
-                archetype.iter_components(),
+                &mut archetype.components(),
                 caller,
             );
         }
@@ -1948,22 +1941,11 @@ impl<'w> EntityWorldMut<'w> {
     /// # assert_eq!(new_r.0, 1);
     /// ```
     pub fn world_scope<U>(&mut self, f: impl FnOnce(&mut World) -> U) -> U {
-        struct Guard<'w, 'a> {
-            entity_mut: &'a mut EntityWorldMut<'w>,
-        }
-
-        impl Drop for Guard<'_, '_> {
-            #[inline]
-            fn drop(&mut self) {
-                self.entity_mut.update_location();
-            }
-        }
-
         // When `guard` is dropped at the end of this scope,
         // it will update the cached `EntityLocation` for this instance.
         // This will run even in case the closure `f` unwinds.
-        let guard = Guard { entity_mut: self };
-        f(guard.entity_mut.world)
+        let mut guard = DropGuard::new(self, EntityWorldMut::update_location);
+        f(guard.world)
     }
 
     /// Creates a new [`EntityCommands`] instance that writes commands

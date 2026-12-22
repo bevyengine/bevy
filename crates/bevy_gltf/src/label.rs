@@ -33,10 +33,6 @@ use bevy_asset::AssetPath;
 pub enum GltfAssetLabel {
     /// `Scene{}`: glTF Scene as a Bevy [`WorldAsset`](bevy_world_serialization::WorldAsset)
     Scene(usize),
-    /// `Node{}`: glTF Node as a [`GltfNode`](crate::GltfNode)
-    Node(usize),
-    /// `Mesh{}`: glTF Mesh as a [`GltfMesh`](crate::GltfMesh)
-    Mesh(usize),
     /// `Mesh{}/Primitive{}`: glTF Primitive as a Bevy [`Mesh`](bevy_mesh::Mesh)
     Primitive {
         /// Index of the mesh for this primitive
@@ -46,20 +42,8 @@ pub enum GltfAssetLabel {
     },
     /// `Texture{}`: glTF Texture as a Bevy [`Image`](bevy_image::prelude::Image)
     Texture(usize),
-    /// `Material{}`: glTF Material as Bevy [`GltfMaterial`](crate::GltfMaterial)
-    Material {
-        /// Index of this material
-        index: usize,
-        /// Used to set the [`Face`](wgpu_types::Face) of the material,
-        /// useful if it is used with negative scale
-        is_scale_inverted: bool,
-    },
-    /// `DefaultMaterial`: glTF's default Material
-    DefaultMaterial,
     /// `Animation{}`: glTF Animation as Bevy [`AnimationClip`](bevy_animation::AnimationClip)
     Animation(usize),
-    /// `Skin{}`: glTF mesh skin as [`GltfSkin`](crate::GltfSkin)
-    Skin(usize),
     /// `Skin{}/InverseBindMatrices`: glTF mesh skin matrices as Bevy
     /// [`SkinnedMeshInverseBindposes`](bevy_mesh::skinning::SkinnedMeshInverseBindposes)
     InverseBindMatrices(usize),
@@ -69,26 +53,11 @@ impl core::fmt::Display for GltfAssetLabel {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             GltfAssetLabel::Scene(index) => f.write_str(&format!("Scene{index}")),
-            GltfAssetLabel::Node(index) => f.write_str(&format!("Node{index}")),
-            GltfAssetLabel::Mesh(index) => f.write_str(&format!("Mesh{index}")),
             GltfAssetLabel::Primitive { mesh, primitive } => {
                 f.write_str(&format!("Mesh{mesh}/Primitive{primitive}"))
             }
             GltfAssetLabel::Texture(index) => f.write_str(&format!("Texture{index}")),
-            GltfAssetLabel::Material {
-                index,
-                is_scale_inverted,
-            } => f.write_str(&format!(
-                "Material{index}{}",
-                if *is_scale_inverted {
-                    " (inverted)"
-                } else {
-                    ""
-                }
-            )),
-            GltfAssetLabel::DefaultMaterial => f.write_str("DefaultMaterial"),
             GltfAssetLabel::Animation(index) => f.write_str(&format!("Animation{index}")),
-            GltfAssetLabel::Skin(index) => f.write_str(&format!("Skin{index}")),
             GltfAssetLabel::InverseBindMatrices(index) => {
                 f.write_str(&format!("Skin{index}/InverseBindMatrices"))
             }

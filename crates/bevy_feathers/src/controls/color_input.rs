@@ -2,7 +2,7 @@ use alloc::sync::Arc;
 
 use bevy_app::{Plugin, PostUpdate};
 use bevy_camera::visibility::Visibility;
-use bevy_color::{Alpha, Color, Hsla, Srgba};
+use bevy_color::{Color, Hsla, Srgba};
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut},
     component::Component,
@@ -12,7 +12,7 @@ use bevy_ecs::{
     lifecycle::Despawn,
     observer::On,
     query::{Changed, With},
-    reflect::ReflectComponent,
+    reflect::{ReflectComponent, ReflectResource},
     relationship::Relationship,
     resource::Resource,
     schedule::IntoScheduleConfigs,
@@ -28,14 +28,19 @@ use bevy_log::warn;
 use bevy_math::{UVec2, Vec2, Vec3};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{prelude::*, Ready};
-use bevy_text::{EditableText, FontSize, Justify, LineHeight, TextEdit, TextLayout};
+#[cfg(feature = "bevy_settings")]
+use bevy_settings::{ReflectSettingsGroup, SettingsGroup};
+use bevy_text::{
+    EditableText, FontSize, FontSourceTemplate, Justify, LineHeight, TextEdit, TextLayout,
+};
 use bevy_ui::{
     prelude::AccessibleLabel, px, AlignItems, AlignSelf, Display, FlexDirection, GridPlacement,
-    GridTrack, JustifySelf, Node, RepeatedGridTrack,
+    GridTrack, JustifySelf, Node, RepeatedGridTrack, UiSystems,
 };
 use bevy_ui_widgets::{
     popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
-    Activate, ActivateOnPress, NumericRange, NumericValue, SliderValue, ValueChange,
+    Activate, ActivateOnPress, MenuFocusSystem, NumericRange, NumericValue, SliderValue,
+    ValueChange,
 };
 
 use crate::{
@@ -84,8 +89,15 @@ pub enum ColorInputMode {
 /// the picker will be in that mode. The assumption is that artists have a preferred mode and will
 /// generally stick with it. (Also, we have no way to store the user's preference on a
 /// per-attribute basis.)
-#[derive(Resource, Default)]
-// #[derive(SettingsGroup)] // TODO
+///
+/// To save color input preferences between app runs, enable the `bevy_settings` feature,
+/// add `FeathersPlugins` before `SettingsPlugin` to your app, and trigger a save. See the
+/// [settings example](https://github.com/bevyengine/bevy/blob/latest/examples/app/settings.rs)
+/// for a complete demonstration.
+#[derive(Resource, Reflect, Default, Clone, PartialEq)]
+#[reflect(Resource, Default)]
+#[cfg_attr(feature = "bevy_settings", derive(SettingsGroup))]
+#[cfg_attr(feature = "bevy_settings", reflect(SettingsGroup))]
 pub struct ColorInputSettings {
     /// Which color space we're editing
     pub mode: ColorInputMode,
@@ -116,9 +128,9 @@ impl ColorInputSettings {
 /// This is spawnable by inheriting it as a "scene component" with optional
 /// [`FeathersColorInputProps`].
 ///
-/// The picker contains a number of user preferences which are sticky, and which
-/// are stored on the [`ColorInputSettings`] resource. If the bevy settings plugin in installed,
-/// these user preferences will be saved along with the user's settings.
+/// The picker has a number of sticky user preferences, stored on the
+/// [`ColorInputSettings`] resource. See its documentation for details on
+/// saving these preferences between app runs.
 #[derive(SceneComponent, Default, Clone, Reflect)]
 #[reflect(Component, Clone, Default)]
 #[scene(FeathersColorInputProps)]
@@ -133,9 +145,9 @@ pub struct FeathersColorInputProps {
     pub opaque_color_percentage: f32,
 }
 
-/// Component which stores references to the button swatch entity.
-#[derive(Component, Clone, FromTemplate, Debug)]
-struct ButtonEntityRefs(Entity);
+/// Marks the color swatch inside the button (as opposed to the one inside the popup).
+#[derive(Component, Default, Clone)]
+struct ButtonSwatch;
 
 /// Component which stores references to all the various internal widgets so that we don't have
 /// to trawl the hierarchy looking for them.
@@ -215,26 +227,7 @@ impl ColorInputState {
         if next_source != self.source {
             match self.source {
                 SourceColorSpace::Rgb => {
-                    let hsl = Hsla::from(self.rgb);
-
-                    // Copy `hsl` into `self.hsl`, but leave indeterminate channels unchanged from
-                    // the previous value. We only adopt a channel when the channels it depends on
-                    // are well-defined; otherwise we keep the old values.
-                    const EPSILON: f32 = 1e-6;
-
-                    // Lightness and alpha are always well-defined.
-                    self.hsl.lightness = hsl.lightness;
-                    self.hsl.alpha = hsl.alpha;
-
-                    // Saturation is indeterminate for pure black and pure white.
-                    if hsl.lightness > EPSILON && hsl.lightness < 1.0 - EPSILON {
-                        self.hsl.saturation = hsl.saturation;
-
-                        // Hue is indeterminate for grays (zero saturation).
-                        if hsl.saturation > EPSILON {
-                            self.hsl.hue = hsl.hue;
-                        }
-                    }
+                    self.set_hsl_preserving_indeterminate(Hsla::from(self.rgb));
                 }
 
                 SourceColorSpace::Hsl => {
@@ -243,6 +236,54 @@ impl ColorInputState {
                 }
             }
             self.source = next_source;
+        }
+    }
+
+    /// Update `self.hsl` from `color`, leaving indeterminate channels unchanged from the previous
+    /// value when converting from color spaces where they cannot be calculated.
+    fn set_hsl_from_color(&mut self, color: Color) {
+        const EPSILON: f32 = 1e-6;
+
+        match color {
+            Color::Hsla(hsla) => {
+                // All HSL channels are explicitly defined.
+                self.hsl = hsla;
+            }
+            Color::Hsva(_) | Color::Hwba(_) => {
+                // Hue is explicitly defined in HSV/HWB, while HSL saturation is indeterminate
+                // for pure black and pure white.
+                let hsl = Hsla::from(color);
+                self.hsl.hue = hsl.hue;
+                self.hsl.lightness = hsl.lightness;
+                self.hsl.alpha = hsl.alpha;
+                if hsl.lightness > EPSILON && hsl.lightness < 1.0 - EPSILON {
+                    self.hsl.saturation = hsl.saturation;
+                }
+            }
+            _ => {
+                self.set_hsl_preserving_indeterminate(Hsla::from(color));
+            }
+        }
+    }
+
+    /// Copy `hsl` into `self.hsl`, leaving indeterminate channels unchanged from the previous
+    /// value. We only adopt a channel when the channels it depends on are well-defined; otherwise
+    /// we keep the old values.
+    fn set_hsl_preserving_indeterminate(&mut self, hsl: Hsla) {
+        const EPSILON: f32 = 1e-6;
+
+        // Lightness and alpha are always well-defined.
+        self.hsl.lightness = hsl.lightness;
+        self.hsl.alpha = hsl.alpha;
+
+        // Saturation is indeterminate for pure black and pure white.
+        if hsl.lightness > EPSILON && hsl.lightness < 1.0 - EPSILON {
+            self.hsl.saturation = hsl.saturation;
+
+            // Hue is indeterminate for grays (zero saturation).
+            if hsl.saturation > EPSILON {
+                self.hsl.hue = hsl.hue;
+            }
         }
     }
 
@@ -313,16 +354,15 @@ impl FeathersColorInput {
         let popup: Arc<dyn Fn() -> Box<dyn Scene> + Sync + Send> = Arc::new(color_input_popup);
         bsn! {
             @FeathersLazyMenu { popup }
-            ButtonEntityRefs(#swatch)
             ColorInputState
             Children [
                 @FeathersMenuToolButton {
                     @caption: bsn! {
-                        #swatch
                         @FeathersColorSwatch {
                             @opaque_color_percentage: {props.opaque_color_percentage},
                             @corners: RoundedCorners::None,
                         }
+                        ButtonSwatch
                         Node {
                             width: px(18),
                             min_width: px(18),
@@ -437,7 +477,7 @@ fn color_input_popup() -> Box<dyn Scene> {
                     @corners: RoundedCorners::Left,
                 }
                 InheritableFont {
-                    font: "embedded://bevy_feathers/assets/fonts/NotoSansSymbols2-U+1F7D5.ttf",
+                    font: FontSourceTemplate::Handle("embedded://bevy_feathers/assets/fonts/NotoSansSymbols2-U+1F7D5.ttf"),
                     font_size: FontSize::Px(17.0),
                 }
                 Node {
@@ -704,7 +744,7 @@ fn color_input_popup() -> Box<dyn Scene> {
                         justify: Justify::Center,
                     }
                     InheritableFont {
-                        font: fonts::MONO
+                        font: FontSourceTemplate::Handle(fonts::MONO)
                     }
                     LineHeight::Px(24.0) // TODO: Make const for this
                     on(hex_input_on_enter_key)
@@ -740,7 +780,7 @@ fn color_wheel_value_change(
 ) {
     if let Some((root_id, mut state)) = color_input_state(&q_parent, &mut q_state, change.source) {
         let alpha = state.hsl.alpha;
-        state.hsl = change.value.to_hsla().with_alpha(alpha);
+        state.set_hsl_from_color(Color::Hwba(change.value.to_hwba().with_alpha(alpha)));
         let value: Color = state.hsl.into();
         commands.trigger(ValueChange {
             source: root_id,
@@ -877,7 +917,7 @@ fn hex_input_value_change(
     editable_text: &EditableText,
     commands: &mut Commands,
 ) {
-    if let Ok(new_rgb_color) = Srgba::hex(editable_text.value().to_string())
+    if let Ok(new_rgb_color) = Srgba::hex(editable_text.value())
         && state.rgb != new_rgb_color
     {
         state.rgb = new_rgb_color;
@@ -893,14 +933,11 @@ fn hex_input_value_change(
 
 fn color_input_value_change(
     mut q_input: Query<
-        (
-            &ColorInputValue,
-            &mut ColorInputState,
-            &ButtonEntityRefs,
-            &Children,
-        ),
+        (Entity, &ColorInputValue, &mut ColorInputState, &Children),
         Changed<ColorInputValue>,
     >,
+    q_children: Query<&Children>,
+    q_button_swatch: Query<(), With<ButtonSwatch>>,
     q_popup: Query<&PopupEntityRefs, With<FeathersMenuPopup>>,
     mut q_color_wheel: Query<&mut ColorWheelValue>,
     mut q_color_plane: Query<&mut ColorPlaneValue>,
@@ -909,13 +946,18 @@ fn color_input_value_change(
     settings: Res<ColorInputSettings>,
     mut commands: Commands,
 ) {
-    for (&ColorInputValue(value), mut state, refs, children) in q_input.iter_mut() {
-        commands.entity(refs.0).insert(ColorSwatchValue(value));
+    for (input_id, &ColorInputValue(value), mut state, children) in q_input.iter_mut() {
+        if let Some(swatch_id) = q_children
+            .iter_descendants(input_id)
+            .find(|id| q_button_swatch.contains(*id))
+        {
+            commands.entity(swatch_id).insert(ColorSwatchValue(value));
+        }
 
         // Update either the RGB or HSL value depending on what mode we are in.
         match state.source {
             SourceColorSpace::Rgb => state.rgb = value.into(),
-            SourceColorSpace::Hsl => state.hsl = value.into(),
+            SourceColorSpace::Hsl => state.set_hsl_from_color(value),
         }
 
         if let Some(refs) = children
@@ -1170,7 +1212,7 @@ fn popup_ready(
     match settings.mode {
         ColorInputMode::Wheel | ColorInputMode::HSPlane => {
             state.source = SourceColorSpace::Hsl;
-            state.hsl = (*value).into();
+            state.set_hsl_from_color(*value);
         }
         ColorInputMode::RGPlane => {
             state.source = SourceColorSpace::Rgb;
@@ -1342,10 +1384,18 @@ pub struct ColorInputPlugin;
 
 impl Plugin for ColorInputPlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        app.register_type::<ValueChange<Color>>();
         app.init_resource::<ColorInputSettings>();
+
+        #[cfg(feature = "bevy_settings")]
+        app.register_type::<ColorInputSettings>();
+
         app.add_systems(
             PostUpdate,
-            (update_mode_selector, color_input_value_change).chain(),
+            (update_mode_selector, color_input_value_change)
+                .chain()
+                .in_set(UiSystems::Prepare)
+                .before(MenuFocusSystem),
         );
     }
 }
@@ -1355,4 +1405,250 @@ pub fn color_input_self_update(value_change: On<ValueChange<Color>>, mut command
     commands
         .entity(value_change.source)
         .insert(ColorInputValue(value_change.value));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_app::{App, TaskPoolPlugin};
+    use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_color::{Hwba, LinearRgba};
+    use bevy_ecs::observer::IntoEntityObserver;
+    use bevy_scene::ScenePlugin;
+    use bevy_text::Font;
+
+    fn color_input_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+            ColorInputPlugin,
+        ));
+        app.init_asset::<Font>();
+        app.init_asset::<bevy_image::Svg>();
+        app.init_resource::<InputFocus>();
+        app.init_resource::<crate::theme::UiTheme>();
+        app.init_resource::<crate::controls::UnitsRegistry>();
+        app
+    }
+
+    fn spawn_color_input_with_popup<M>(
+        app: &mut App,
+        initial: Color,
+        observer: impl IntoEntityObserver<M>,
+    ) -> (Entity, PopupEntityRefs) {
+        let root = app
+            .world_mut()
+            .spawn_scene(bsn! {
+                @FeathersColorInput
+                ColorInputValue(initial)
+            })
+            .unwrap()
+            .observe(observer)
+            .id();
+
+        let popup = app
+            .world_mut()
+            .spawn_scene(color_input_popup())
+            .unwrap()
+            .insert(ChildOf(root))
+            .id();
+
+        app.world_mut().trigger(Ready { entity: popup });
+        app.update();
+
+        let refs = app.world().get::<PopupEntityRefs>(popup).unwrap().clone();
+        (root, refs)
+    }
+
+    #[test]
+    fn set_hsl_from_color_preserves_indeterminate_channels() {
+        let mut state = ColorInputState {
+            source: SourceColorSpace::Hsl,
+            rgb: Srgba::WHITE,
+            hsl: Hsla::new(180.0, 0.75, 0.5, 1.0),
+        };
+
+        // Pure white (S = 0, L = 1) from RGB has indeterminate hue and saturation.
+        state.set_hsl_from_color(Color::Srgba(Srgba::new(1.0, 1.0, 1.0, 0.5)));
+        assert_eq!(state.hsl.hue, 180.0);
+        assert_eq!(state.hsl.saturation, 0.75);
+        assert_eq!(state.hsl.lightness, 1.0);
+        assert_eq!(state.hsl.alpha, 0.5);
+
+        // Pure white from LinearRgba also preserves hue and saturation.
+        state.set_hsl_from_color(Color::LinearRgba(LinearRgba::WHITE));
+        assert_eq!(state.hsl.hue, 180.0);
+        assert_eq!(state.hsl.saturation, 0.75);
+        assert!((state.hsl.lightness - 1.0).abs() < 1e-6);
+        assert_eq!(state.hsl.alpha, 1.0);
+
+        // Pure black from RGB preserves hue and saturation.
+        state.set_hsl_from_color(Color::Srgba(Srgba::BLACK));
+        assert_eq!(state.hsl.hue, 180.0);
+        assert_eq!(state.hsl.saturation, 0.75);
+        assert_eq!(state.hsl.lightness, 0.0);
+
+        // Neutral gray updates saturation to 0 while preserving hue.
+        state.set_hsl_from_color(Color::Srgba(Srgba::rgb(0.5, 0.5, 0.5)));
+        assert_eq!(state.hsl.hue, 180.0);
+        assert_eq!(state.hsl.saturation, 0.0);
+        assert!((state.hsl.lightness - 0.5).abs() < 1e-5);
+
+        // Explicit Hsla updates all channels, including hue = 0.0 at white.
+        state.set_hsl_from_color(Color::Hsla(Hsla::new(0.0, 0.0, 1.0, 1.0)));
+        assert_eq!(state.hsl, Hsla::new(0.0, 0.0, 1.0, 1.0));
+
+        // Hwba explicitly carries hue, while preserving saturation at white.
+        state.hsl.saturation = 0.6;
+        state.set_hsl_from_color(Color::Hwba(Hwba::hwb(240.0, 1.0, 0.0)));
+        assert_eq!(state.hsl.hue, 240.0);
+        assert_eq!(state.hsl.saturation, 0.6);
+        assert_eq!(state.hsl.lightness, 1.0);
+
+        // Saturated RGB color updates all channels including hue = 0.0.
+        state.set_hsl_from_color(Color::Srgba(Srgba::RED));
+        assert_eq!(state.hsl.hue, 0.0);
+        assert_eq!(state.hsl.saturation, 1.0);
+        assert_eq!(state.hsl.lightness, 0.5);
+    }
+
+    #[test]
+    fn color_wheel_hue_drag_not_locked_at_white_with_srgba_backing() {
+        let mut app = color_input_app();
+        let (root, refs) = spawn_color_input_with_popup(
+            &mut app,
+            Color::Srgba(Srgba::WHITE),
+            |change: On<ValueChange<Color>>, mut commands: Commands| {
+                // Convert to Srgba as apps storing RGB colors do.
+                let srgba = Srgba::from(change.value);
+                commands
+                    .entity(change.source)
+                    .insert(ColorInputValue(Color::Srgba(srgba)));
+            },
+        );
+
+        // Initial state is pure white (saturation = 0, lightness = 1).
+        let wheel = app.world().get::<ColorWheelValue>(refs.wheel).unwrap();
+        assert_eq!(wheel.whiteness, 1.0);
+        assert_eq!(wheel.blackness, 0.0);
+
+        // Dragging the wheel ring to 120° must not snap back to 0°.
+        app.world_mut().trigger(ValueChange {
+            source: refs.wheel,
+            value: ColorWheelValue {
+                hue: 120.0,
+                whiteness: 1.0,
+                blackness: 0.0,
+            },
+            is_final: false,
+        });
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ColorWheelValue>(refs.wheel).unwrap().hue,
+            120.0
+        );
+        assert_eq!(
+            app.world().get::<SliderValue>(refs.h_slider).unwrap().0,
+            120.0
+        );
+        assert_eq!(
+            app.world().get::<ColorInputState>(root).unwrap().hsl.hue,
+            120.0
+        );
+
+        // Dragging further to 240° and then back to 0° must both work.
+        for hue in [240.0, 0.0] {
+            app.world_mut().trigger(ValueChange {
+                source: refs.wheel,
+                value: ColorWheelValue {
+                    hue,
+                    whiteness: 1.0,
+                    blackness: 0.0,
+                },
+                is_final: false,
+            });
+            app.update();
+
+            assert_eq!(
+                app.world().get::<ColorWheelValue>(refs.wheel).unwrap().hue,
+                hue
+            );
+        }
+    }
+
+    #[test]
+    fn color_wheel_hue_drag_not_locked_at_black_or_gray_with_srgba_backing() {
+        let mut app = color_input_app();
+        let (_root, refs) = spawn_color_input_with_popup(
+            &mut app,
+            Color::Srgba(Srgba::BLACK),
+            |change: On<ValueChange<Color>>, mut commands: Commands| {
+                let srgba = Srgba::from(change.value);
+                commands
+                    .entity(change.source)
+                    .insert(ColorInputValue(Color::Srgba(srgba)));
+            },
+        );
+
+        // Drag ring at pure black.
+        app.world_mut().trigger(ValueChange {
+            source: refs.wheel,
+            value: ColorWheelValue {
+                hue: 200.0,
+                whiteness: 0.0,
+                blackness: 1.0,
+            },
+            is_final: false,
+        });
+        app.update();
+        assert_eq!(
+            app.world().get::<ColorWheelValue>(refs.wheel).unwrap().hue,
+            200.0
+        );
+
+        // Drag ring at neutral gray (S = 0, L = 0.5).
+        app.world_mut().trigger(ValueChange {
+            source: refs.wheel,
+            value: ColorWheelValue {
+                hue: 310.0,
+                whiteness: 0.5,
+                blackness: 0.5,
+            },
+            is_final: false,
+        });
+        app.update();
+        assert_eq!(
+            app.world().get::<ColorWheelValue>(refs.wheel).unwrap().hue,
+            310.0
+        );
+    }
+
+    #[test]
+    fn color_wheel_hue_drag_preserves_saturation_at_max_lightness() {
+        let mut app = color_input_app();
+        let (root, refs) = spawn_color_input_with_popup(
+            &mut app,
+            Color::Hsla(Hsla::new(30.0, 0.8, 1.0, 1.0)),
+            color_input_self_update,
+        );
+
+        app.world_mut().trigger(ValueChange {
+            source: refs.wheel,
+            value: ColorWheelValue {
+                hue: 150.0,
+                whiteness: 1.0,
+                blackness: 0.0,
+            },
+            is_final: false,
+        });
+        app.update();
+
+        let hsl = app.world().get::<ColorInputState>(root).unwrap().hsl;
+        assert_eq!(hsl.hue, 150.0);
+        assert_eq!(hsl.saturation, 0.8);
+        assert_eq!(hsl.lightness, 1.0);
+    }
 }

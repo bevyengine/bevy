@@ -1,8 +1,11 @@
-use super::prepare::{
-    SolariLightingResources, LIGHT_TILE_BLOCKS, WORLD_CACHE_ACTIVE_CELLS_COUNT_OFFSET,
-    WORLD_CACHE_SIZE,
+use super::{
+    prepare::{
+        SolariLightingResources, LIGHT_TILE_BLOCKS, WORLD_CACHE_ACTIVE_CELLS_COUNT_OFFSET,
+        WORLD_CACHE_SIZE,
+    },
+    SolariLighting,
 };
-use crate::scene::RaytracingSceneBindings;
+use crate::scene::{AtmosphereBindings, RaytracingSceneBindings};
 #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
 use bevy_anti_alias::dlss::ViewDlssRayReconstructionTextures;
 use bevy_asset::{load_embedded_asset, AssetServer, Handle};
@@ -11,19 +14,21 @@ use bevy_core_pipeline::prepass::{
     MOTION_VECTOR_PREPASS_FORMAT,
 };
 use bevy_ecs::{prelude::*, resource::Resource, system::Commands};
+use bevy_pbr::resources::{AtmosphereTextures, GpuAtmosphere};
 use bevy_render::{
     diagnostic::RecordDiagnostics as _,
     render_resource::{
         binding_types::{
-            storage_buffer_sized, texture_2d, texture_depth_2d, texture_storage_2d, uniform_buffer,
-            uniform_buffer_sized,
+            sampler, storage_buffer_sized, texture_2d, texture_depth_2d, texture_storage_2d,
+            uniform_buffer, uniform_buffer_sized,
         },
         BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
         CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, LoadOp,
-        PipelineCache, RenderPassDescriptor, ShaderStages, StorageTextureAccess, TextureFormat,
-        TextureFormatFeatureFlags, TextureSampleType,
+        PipelineCache, RenderPassDescriptor, SamplerBindingType, ShaderStages,
+        StorageTextureAccess, TextureFormat, TextureFormatFeatureFlags, TextureSampleType,
     },
     renderer::{RenderAdapter, RenderContext, RenderDevice, ViewQuery},
+    uniform::DynamicUniformIndex,
     view::{ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms},
 };
 use bevy_shader::{Shader, ShaderDefVal};
@@ -41,9 +46,8 @@ pub struct SolariLightingPipelines {
     compact_world_cache_single_block_pipeline: CachedComputePipelineId,
     compact_world_cache_blocks_pipeline: CachedComputePipelineId,
     compact_world_cache_write_active_cells_pipeline: CachedComputePipelineId,
-    sample_di_for_world_cache_pipeline: CachedComputePipelineId,
-    sample_gi_for_world_cache_pipeline: CachedComputePipelineId,
-    blend_new_world_cache_samples_pipeline: CachedComputePipelineId,
+    update_world_cache_pipeline: CachedComputePipelineId,
+    update_world_cache_force_opaque_pipeline: CachedComputePipelineId,
     presample_light_tiles_pipeline: CachedComputePipelineId,
     restir: RestirPipelines,
     no_restir: NoRestirPipelines,
@@ -52,9 +56,10 @@ pub struct SolariLightingPipelines {
 }
 
 struct RestirPipelines {
-    initial_and_temporal: CachedComputePipelineId,
+    initial: CachedComputePipelineId,
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    initial_and_temporal_with_psr: CachedComputePipelineId,
+    initial_with_psr: CachedComputePipelineId,
+    temporal: CachedComputePipelineId,
     spatial_and_shade: CachedComputePipelineId,
 }
 
@@ -66,20 +71,26 @@ struct NoRestirPipelines {
 
 #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
 type SolariLightingViewQuery = (
+    &'static SolariLighting,
     &'static SolariLightingResources,
     &'static ViewTarget,
     &'static ViewPrepassTextures,
     &'static ViewUniformOffset,
     &'static PreviousViewUniformOffset,
+    Option<&'static AtmosphereTextures>,
+    Option<&'static DynamicUniformIndex<GpuAtmosphere>>,
 );
 
 #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
 type SolariLightingViewQuery = (
+    &'static SolariLighting,
     &'static SolariLightingResources,
     &'static ViewTarget,
     &'static ViewPrepassTextures,
     &'static ViewUniformOffset,
     &'static PreviousViewUniformOffset,
+    Option<&'static AtmosphereTextures>,
+    Option<&'static DynamicUniformIndex<GpuAtmosphere>>,
     Option<&'static ViewDlssRayReconstructionTextures>,
 );
 
@@ -90,30 +101,43 @@ pub fn solari_lighting(
     scene_bindings: Res<RaytracingSceneBindings>,
     view_uniforms: Res<ViewUniforms>,
     previous_view_uniforms: Res<PreviousViewUniforms>,
+    atmosphere_bindings: AtmosphereBindings,
     render_device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
     #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
     let (
+        solari_lighting,
         solari_lighting_resources,
         view_target,
         view_prepass_textures,
         view_uniform_offset,
         previous_view_uniform_offset,
+        atmosphere_textures,
+        atmosphere_uniform_index,
     ) = view.into_inner();
 
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
     let (
+        solari_lighting,
         solari_lighting_resources,
         view_target,
         view_prepass_textures,
         view_uniform_offset,
         previous_view_uniform_offset,
+        atmosphere_textures,
+        atmosphere_uniform_index,
         view_dlss_rr_textures,
     ) = view.into_inner();
 
     let Some(pipelines) = solari_pipelines else {
         return;
+    };
+
+    let update_world_cache_pipeline_id = if solari_lighting.world_cache_force_opaque {
+        pipelines.update_world_cache_force_opaque_pipeline
+    } else {
+        pipelines.update_world_cache_pipeline
     };
 
     let restir = solari_lighting_resources.reservoirs.as_ref().zip(
@@ -123,25 +147,34 @@ pub fn solari_lighting(
     );
 
     #[cfg(any(not(feature = "dlss"), feature = "force_disable_dlss"))]
-    let (initial_pipeline_id, spatial_pipeline_id) = if restir.is_some() {
+    let (initial_pipeline_id, reuse_pipeline_ids) = if restir.is_some() {
         (
-            pipelines.restir.initial_and_temporal,
-            Some(pipelines.restir.spatial_and_shade),
+            pipelines.restir.initial,
+            Some((
+                pipelines.restir.temporal,
+                pipelines.restir.spatial_and_shade,
+            )),
         )
     } else {
         (pipelines.no_restir.initial_and_shade, None)
     };
 
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    let (initial_pipeline_id, spatial_pipeline_id) =
+    let (initial_pipeline_id, reuse_pipeline_ids) =
         match (restir.is_some(), view_dlss_rr_textures.is_some()) {
             (true, true) => (
-                pipelines.restir.initial_and_temporal_with_psr,
-                Some(pipelines.restir.spatial_and_shade),
+                pipelines.restir.initial_with_psr,
+                Some((
+                    pipelines.restir.temporal,
+                    pipelines.restir.spatial_and_shade,
+                )),
             ),
             (true, false) => (
-                pipelines.restir.initial_and_temporal,
-                Some(pipelines.restir.spatial_and_shade),
+                pipelines.restir.initial,
+                Some((
+                    pipelines.restir.temporal,
+                    pipelines.restir.spatial_and_shade,
+                )),
             ),
             (false, true) => (pipelines.no_restir.initial_and_shade_with_psr, None),
             (false, false) => (pipelines.no_restir.initial_and_shade, None),
@@ -152,9 +185,7 @@ pub fn solari_lighting(
         Some(compact_world_cache_single_block_pipeline),
         Some(compact_world_cache_blocks_pipeline),
         Some(compact_world_cache_write_active_cells_pipeline),
-        Some(sample_di_for_world_cache_pipeline),
-        Some(sample_gi_for_world_cache_pipeline),
-        Some(blend_new_world_cache_samples_pipeline),
+        Some(update_world_cache_pipeline),
         Some(presample_light_tiles_pipeline),
         Some(initial_pipeline),
         Some(scene_bind_group),
@@ -169,9 +200,7 @@ pub fn solari_lighting(
         pipeline_cache.get_compute_pipeline(pipelines.compact_world_cache_blocks_pipeline),
         pipeline_cache
             .get_compute_pipeline(pipelines.compact_world_cache_write_active_cells_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.sample_di_for_world_cache_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.sample_gi_for_world_cache_pipeline),
-        pipeline_cache.get_compute_pipeline(pipelines.blend_new_world_cache_samples_pipeline),
+        pipeline_cache.get_compute_pipeline(update_world_cache_pipeline_id),
         pipeline_cache.get_compute_pipeline(pipelines.presample_light_tiles_pipeline),
         pipeline_cache.get_compute_pipeline(initial_pipeline_id),
         &scene_bindings.bind_group,
@@ -185,10 +214,15 @@ pub fn solari_lighting(
         return;
     };
 
-    let spatial_and_shade_pipeline = match spatial_pipeline_id {
-        Some(id) => match pipeline_cache.get_compute_pipeline(id) {
-            None => return,
-            pipeline => pipeline,
+    let atmosphere = atmosphere_bindings.view(atmosphere_textures, atmosphere_uniform_index);
+
+    let reuse_pipelines = match reuse_pipeline_ids {
+        Some((temporal_id, spatial_and_shade_id)) => match (
+            pipeline_cache.get_compute_pipeline(temporal_id),
+            pipeline_cache.get_compute_pipeline(spatial_and_shade_id),
+        ) {
+            (Some(temporal), Some(spatial_and_shade)) => Some((temporal, spatial_and_shade)),
+            _ => return,
         },
         None => None,
     };
@@ -222,6 +256,9 @@ pub fn solari_lighting(
             previous_view_uniforms_binding.clone(),
             s.world_cache.as_entire_binding(),
             s.constants.as_entire_binding(),
+            atmosphere.transmittance_lut,
+            atmosphere.sampler,
+            atmosphere.uniform.clone(),
         )),
     );
 
@@ -241,6 +278,9 @@ pub fn solari_lighting(
                     previous_view_uniforms_binding,
                     s.world_cache.as_entire_binding(),
                     s.constants.as_entire_binding(),
+                    atmosphere.transmittance_lut,
+                    atmosphere.sampler,
+                    atmosphere.uniform,
                     previous_gbuffer,
                     previous_depth_buffer,
                     reservoirs.a.as_entire_binding(),
@@ -304,6 +344,7 @@ pub fn solari_lighting(
         &[
             view_uniform_offset.offset,
             previous_view_uniform_offset.offset,
+            atmosphere.offset,
         ],
     );
 
@@ -337,19 +378,7 @@ pub fn solari_lighting(
 
     pass.set_bind_group(2, None, &[]);
 
-    pass.set_pipeline(sample_di_for_world_cache_pipeline);
-    pass.dispatch_workgroups_indirect(
-        &solari_lighting_resources.world_cache_active_cells_dispatch,
-        0,
-    );
-
-    pass.set_pipeline(sample_gi_for_world_cache_pipeline);
-    pass.dispatch_workgroups_indirect(
-        &solari_lighting_resources.world_cache_active_cells_dispatch,
-        0,
-    );
-
-    pass.set_pipeline(blend_new_world_cache_samples_pipeline);
+    pass.set_pipeline(update_world_cache_pipeline);
     pass.dispatch_workgroups_indirect(
         &solari_lighting_resources.world_cache_active_cells_dispatch,
         0,
@@ -366,6 +395,7 @@ pub fn solari_lighting(
             &[
                 view_uniform_offset.offset,
                 previous_view_uniform_offset.offset,
+                atmosphere.offset,
             ],
         );
     }
@@ -377,7 +407,10 @@ pub fn solari_lighting(
     pass.set_pipeline(initial_pipeline);
     pass.dispatch_workgroups(dx, dy, 1);
 
-    if let Some(spatial_and_shade_pipeline) = spatial_and_shade_pipeline {
+    if let Some((temporal_pipeline, spatial_and_shade_pipeline)) = reuse_pipelines {
+        pass.set_pipeline(temporal_pipeline);
+        pass.dispatch_workgroups(dx, dy, 1);
+
         pass.set_pipeline(spatial_and_shade_pipeline);
         pass.dispatch_workgroups(dx, dy, 1);
     }
@@ -430,6 +463,9 @@ pub fn init_solari_lighting_pipelines(
                 uniform_buffer::<PreviousViewData>(true),
                 storage_buffer_sized(false, None),
                 uniform_buffer_sized(false, None),
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+                uniform_buffer::<GpuAtmosphere>(true),
             ),
         ),
     );
@@ -449,6 +485,9 @@ pub fn init_solari_lighting_pipelines(
                 uniform_buffer::<PreviousViewData>(true),
                 storage_buffer_sized(false, None),
                 uniform_buffer_sized(false, None),
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+                uniform_buffer::<GpuAtmosphere>(true),
                 texture_2d(TextureSampleType::Uint),
                 texture_depth_2d(),
                 storage_buffer_sized(false, None),
@@ -572,29 +611,24 @@ pub fn init_solari_lighting_pipelines(
             ExtraBindGroup::WorldCacheDispatch,
             vec![],
         ),
-        sample_di_for_world_cache_pipeline: create_pipeline(
-            "solari_lighting_sample_di_for_world_cache_pipeline",
-            "sample_di",
-            load_embedded_asset!(asset_server.as_ref(), "world_cache_update.wesl"),
-            false,
-            ExtraBindGroup::None,
-            vec![],
-        ),
-        sample_gi_for_world_cache_pipeline: create_pipeline(
-            "solari_lighting_sample_gi_for_world_cache_pipeline",
-            "sample_gi",
+        update_world_cache_pipeline: create_pipeline(
+            "solari_lighting_update_world_cache_pipeline",
+            "update_world_cache",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_update.wesl"),
             false,
             ExtraBindGroup::None,
             vec!["WORLD_CACHE_QUERY_ATOMIC_MAX_LIFETIME".into()],
         ),
-        blend_new_world_cache_samples_pipeline: create_pipeline(
-            "solari_lighting_blend_new_world_cache_samples_pipeline",
-            "blend_new_samples",
+        update_world_cache_force_opaque_pipeline: create_pipeline(
+            "solari_lighting_update_world_cache_force_opaque_pipeline",
+            "update_world_cache",
             load_embedded_asset!(asset_server.as_ref(), "world_cache_update.wesl"),
             false,
             ExtraBindGroup::None,
-            vec![],
+            vec![
+                "WORLD_CACHE_QUERY_ATOMIC_MAX_LIFETIME".into(),
+                "WORLD_CACHE_FORCE_OPAQUE".into(),
+            ],
         ),
         presample_light_tiles_pipeline: create_pipeline(
             "solari_lighting_presample_light_tiles_pipeline",
@@ -605,25 +639,33 @@ pub fn init_solari_lighting_pipelines(
             vec![],
         ),
         restir: RestirPipelines {
-            initial_and_temporal: create_pipeline(
-                "solari_lighting_initial_and_temporal_pipeline",
-                "initial_and_temporal",
+            initial: create_pipeline(
+                "solari_lighting_restir_initial_pipeline",
+                "initial",
                 load_embedded_asset!(asset_server.as_ref(), "restir.wesl"),
                 true,
                 ExtraBindGroup::None,
                 vec![],
             ),
             #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-            initial_and_temporal_with_psr: create_pipeline(
-                "solari_lighting_initial_and_temporal_with_psr_pipeline",
-                "initial_and_temporal",
+            initial_with_psr: create_pipeline(
+                "solari_lighting_restir_initial_with_psr_pipeline",
+                "initial",
                 load_embedded_asset!(asset_server.as_ref(), "restir.wesl"),
                 true,
                 ExtraBindGroup::DlssRrGuideBuffers,
                 vec![],
             ),
+            temporal: create_pipeline(
+                "solari_lighting_restir_temporal_pipeline",
+                "temporal",
+                load_embedded_asset!(asset_server.as_ref(), "restir.wesl"),
+                true,
+                ExtraBindGroup::None,
+                vec![],
+            ),
             spatial_and_shade: create_pipeline(
-                "solari_lighting_spatial_and_shade_pipeline",
+                "solari_lighting_restir_spatial_and_shade_pipeline",
                 "spatial_and_shade",
                 load_embedded_asset!(asset_server.as_ref(), "restir.wesl"),
                 true,

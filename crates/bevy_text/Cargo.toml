@@ -35,14 +35,17 @@ bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev", default-fea
 ] }
 
 # other
-wgpu-types = { version = "30", default-features = false }
+wgpu-types = { version = "31", default-features = false }
 thiserror = { version = "2", default-features = false }
 serde = { version = "1", features = ["derive"] }
 smallvec = { version = "1", default-features = false }
 smol_str = { version = "0.2", default-features = false }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
-parley = { version = "0.11.0", default-features = false, features = ["std"] }
+parley = { version = "0.13.0", default-features = false, features = ["std"] }
 swash = { version = "0.2.6" }
+
+[dev-dependencies]
+bevy_scene = { path = "../bevy_scene", version = "0.20.0-dev" }
 
 [lints]
 workspace = true
