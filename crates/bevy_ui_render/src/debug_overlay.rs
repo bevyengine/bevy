@@ -168,6 +168,9 @@ pub fn extract_debug_overlay(
             .contains(&main_entity)
         {
             continue;
+        // if `changed_this_frame` already contains `main_entity`, the debug outline must have been reinserted after removal
+        if !extracted_debug_layer.changed_this_frame.insert(main_entity) {
+            continue;
         }
         extracted_debug_layer.per_node_outline.remove(&main_entity);
     }
