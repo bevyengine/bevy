@@ -1,3 +1,5 @@
+#[cfg(feature = "serde")]
+use crate::serde::{ReflectDeserialize, ReflectSerialize};
 use crate::{
     self as bevy_reflect2, impl_reflect, kind::Kind, type_path::TypePath, type_path::TypePathStr,
     type_registry::GetTypeRegistration, type_registry::TypeRegistration, type_vtable::TypeVTable,
@@ -6,77 +8,253 @@ use crate::{
 use core::{alloc::Layout, any::TypeId};
 
 impl_reflect!(
-    #[reflect(primitive = Bool, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Bool,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     bool
 );
 impl_reflect!(
-    #[reflect(primitive = Char, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Char,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     char
 );
 impl_reflect!(
-    #[reflect(primitive = Int, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Int,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     u8
 );
 impl_reflect!(
-    #[reflect(primitive = Int, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Int,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     u16
 );
 impl_reflect!(
-    #[reflect(primitive = Int, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Int,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     u32
 );
 impl_reflect!(
-    #[reflect(primitive = Int, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Int,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     u64
 );
 impl_reflect!(
-    #[reflect(primitive = Int, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Int,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     u128
 );
 impl_reflect!(
-    #[reflect(primitive = Int, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Int,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     usize
 );
 impl_reflect!(
-    #[reflect(primitive = Int, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Int,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     i8
 );
 impl_reflect!(
-    #[reflect(primitive = Int, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Int,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     i16
 );
 impl_reflect!(
-    #[reflect(primitive = Int, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Int,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     i32
 );
 impl_reflect!(
-    #[reflect(primitive = Int, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Int,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     i64
 );
 impl_reflect!(
-    #[reflect(primitive = Int, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Int,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     i128
 );
 impl_reflect!(
-    #[reflect(primitive = Int, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Int,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     isize
 );
 impl_reflect!(
-    #[reflect(primitive = Float, Clone, Debug, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Float,
+        Clone,
+        Debug,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     f32
 );
 impl_reflect!(
-    #[reflect(primitive = Float, Clone, Debug, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Float,
+        Clone,
+        Debug,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     f64
 );
 impl_reflect!(
-    #[reflect(primitive = Unit, Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        primitive = Unit,
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+        #[cfg(feature = "serde")] Deserialize,
+    )]
     #[full_type_path = "()"]
     ()
 );
 
 impl_reflect!(
-    #[reflect(Clone, Debug, Hash, PartialEq, PartialOrd, Default)]
+    #[reflect(
+        Clone,
+        Debug,
+        Hash,
+        PartialEq,
+        PartialOrd,
+        Default,
+        #[cfg(feature = "serde")] Serialize,
+    )]
     #[full_type_path = "&str"]
     &'static str
 );
@@ -98,7 +276,7 @@ unsafe impl<T: Typed, const N: usize> Typed for [T; N] {
             TypePath::new(
                 TypePathStr::Lazy(<Self as crate::type_path::GenericTypePath>::type_path),
                 TypePathStr::Lazy(<Self as crate::type_path::GenericTypePath>::short_type_path),
-                0..0,
+                "",
                 None,
                 None,
             ),

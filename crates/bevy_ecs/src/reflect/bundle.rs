@@ -17,7 +17,7 @@ use crate::{
 };
 use bevy_reflect::{CreateTypeData, PartialReflect, Reflect, ReflectRef, TypePath, TypeRegistry};
 
-use super::{from_reflect_with_fallback, ReflectComponent};
+use super::{from_reflect_with_fallback, ReflectComponent, ReflectComponentError};
 
 /// A struct used to operate on reflected [`Bundle`] trait of a type.
 ///
@@ -34,7 +34,8 @@ pub struct ReflectBundleFns {
     /// Function pointer implementing [`ReflectBundle::insert`].
     pub insert: fn(&mut EntityWorldMut, &dyn PartialReflect, &TypeRegistry),
     /// Function pointer implementing [`ReflectBundle::apply`].
-    pub apply: fn(EntityMut, &dyn PartialReflect, &TypeRegistry),
+    pub apply:
+        fn(EntityMut, &dyn PartialReflect, &TypeRegistry) -> Result<(), ReflectComponentError>,
     /// Function pointer implementing [`ReflectBundle::apply_or_insert_mapped`].
     pub apply_or_insert_mapped: fn(
         &mut EntityWorldMut,
@@ -73,16 +74,22 @@ impl ReflectBundle {
 
     /// Uses reflection to set the value of this [`Bundle`] type in the entity to the given value.
     ///
+    /// # Errors
+    ///
+    /// Returns the first [`ReflectComponentError`] from applying a component, as
+    /// [`ReflectComponent::apply`] does. Components applied before it keep their new values.
+    ///
     /// # Panics
     ///
-    /// Panics if there is no [`Bundle`] of the given type.
+    /// Panics if the bundle is not a struct or tuple, or if one of its fields is neither a registered
+    /// [`ReflectComponent`] nor a registered [`ReflectBundle`].
     pub fn apply<'a>(
         &self,
         entity: impl Into<EntityMut<'a>>,
         bundle: &dyn PartialReflect,
         registry: &TypeRegistry,
-    ) {
-        (self.0.apply)(entity.into(), bundle, registry);
+    ) -> Result<(), ReflectComponentError> {
+        (self.0.apply)(entity.into(), bundle, registry)
     }
 
     /// Uses reflection to set the value of this [`Bundle`] type in the entity to the given value or insert a new one if it does not exist.
@@ -159,15 +166,15 @@ impl<B: Bundle + Reflect + TypePath + BundleFromComponents> CreateTypeData<B> fo
                 if let Some(reflect_component) =
                     registry.get_type_data::<ReflectComponent>(TypeId::of::<B>())
                 {
-                    reflect_component.apply(entity, reflected_bundle);
+                    reflect_component.apply(entity, reflected_bundle)
                 } else {
                     match reflected_bundle.reflect_ref() {
                         ReflectRef::Struct(bundle) => bundle
                             .iter_fields()
-                            .for_each(|(_, field)| apply_field(&mut entity, field, registry)),
+                            .try_for_each(|(_, field)| apply_field(&mut entity, field, registry)),
                         ReflectRef::Tuple(bundle) => bundle
                             .iter_fields()
-                            .for_each(|field| apply_field(&mut entity, field, registry)),
+                            .try_for_each(|field| apply_field(&mut entity, field, registry)),
                         _ => panic!(
                             "expected bundle `{}` to be named struct or tuple",
                             // FIXME: once we have unique reflect, use `TypePath`.
@@ -233,7 +240,11 @@ impl<B: Bundle + Reflect + TypePath + BundleFromComponents> CreateTypeData<B> fo
     }
 }
 
-fn apply_field(entity: &mut EntityMut, field: &dyn PartialReflect, registry: &TypeRegistry) {
+fn apply_field(
+    entity: &mut EntityMut,
+    field: &dyn PartialReflect,
+    registry: &TypeRegistry,
+) -> Result<(), ReflectComponentError> {
     let Some(type_id) = field.try_as_reflect().map(Any::type_id) else {
         panic!(
             "`{}` did not implement `Reflect`",
@@ -241,9 +252,9 @@ fn apply_field(entity: &mut EntityMut, field: &dyn PartialReflect, registry: &Ty
         );
     };
     if let Some(reflect_component) = registry.get_type_data::<ReflectComponent>(type_id) {
-        reflect_component.apply(entity.reborrow(), field);
+        reflect_component.apply(entity.reborrow(), field)
     } else if let Some(reflect_bundle) = registry.get_type_data::<ReflectBundle>(type_id) {
-        reflect_bundle.apply(entity.reborrow(), field, registry);
+        reflect_bundle.apply(entity.reborrow(), field, registry)
     } else {
         panic!(
             "no `ReflectComponent` nor `ReflectBundle` registration found for `{}`",

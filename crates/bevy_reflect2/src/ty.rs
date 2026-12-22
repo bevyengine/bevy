@@ -722,7 +722,7 @@ impl Debug for TypeRef {
 ///
 /// `ptr` must be valid for writes of the `struct_type`, and all ignored fields of `struct_type`
 /// must have a default impl reflected.
-unsafe fn initialize_ignored_fields(struct_type: &Struct, ptr: NonNull<u8>) {
+pub(crate) unsafe fn initialize_ignored_fields(struct_type: &Struct, ptr: NonNull<u8>) {
     // TODO: Ignored fields are leaked if any of their default impls panic. We should store a drop
     // impl for ignored fields.
     for field in struct_type.ignored_fields() {
