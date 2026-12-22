@@ -302,7 +302,7 @@ impl Plugin for Materials2dPlugin {
             .add_render_command::<AlphaMask2d, DrawMaterial2d>()
             .add_render_command::<Transparent2d, DrawMaterial2d>()
             .init_resource::<RenderMaterial2dInstances>()
-            .init_resource::<Specialized2dInputs>()
+            .init_gpu_resource::<Specialized2dInputs>()
             .init_resource::<Mesh2dDirtySpecializations>()
             .allow_ambiguous_resource::<RenderMaterial2dInstances>()
             .add_systems(
@@ -946,12 +946,15 @@ pub fn specialize_material2d_meshes(
 }
 
 /// [`DirtySpecializations`] without the entities that
-/// [`skip_unneeded_material2d_specializations`] found need no re-specialization; read by the 2D
+/// `skip_unneeded_material2d_specializations` found need no re-specialization; read by the 2D
 /// material systems in its place, as the shared set is also read by other renderers.
 #[derive(Resource, Default, Deref)]
 pub struct Mesh2dDirtySpecializations(DirtySpecializations);
 
 /// The material and mesh each 2D mesh entity was last successfully specialized with.
+///
+/// An entry can outlive its cached pipeline, such as when the entity changes while off-screen.
+/// The entity is then specialized again when it becomes visible, as it has no cached pipeline.
 #[derive(Resource, Default, Deref, DerefMut)]
 pub struct Specialized2dInputs(MainEntityHashMap<Specialized2dInput>);
 
