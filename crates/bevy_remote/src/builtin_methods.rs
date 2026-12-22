@@ -15,7 +15,10 @@ use bevy_ecs::{
     message::MessageCursor,
     name::Name,
     query::QueryBuilder,
-    reflect::{AppTypeRegistry, ReflectComponent, ReflectEvent, ReflectMessage, ReflectResource},
+    reflect::{
+        AppTypeRegistry, ReflectComponent, ReflectComponentError, ReflectEvent, ReflectFromWorld,
+        ReflectMessage, ReflectResource,
+    },
     resource::Resource,
     schedule::Schedules,
     system::{In, Local},
@@ -25,8 +28,9 @@ use bevy_log::warn_once;
 use bevy_platform::collections::HashMap;
 use bevy_reflect::{
     serde::{ReflectSerializer, TypedReflectDeserializer},
+    std_traits::ReflectDefault,
     structs::DynamicStruct,
-    GetPath, PartialReflect, Reflect, TypeRegistration, TypeRegistry,
+    GetPath, PartialReflect, Reflect, ReflectFromReflect, TypeRegistration, TypeRegistry,
 };
 use serde::{de::DeserializeSeed as _, de::IntoDeserializer, Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1380,41 +1384,82 @@ pub fn process_remote_mutate_components_request(
             BrpError::component_error(anyhow!("Unknown component type: `{}`", component))
         })?;
 
-    // Get the reflected representation of the component.
-    let mut reflected = component_type
-        .data::<ReflectComponent>()
-        .ok_or_else(|| {
-            BrpError::component_error(anyhow!("Component `{}` isn't registered", component))
-        })?
+    let reflect_component = component_type.data::<ReflectComponent>().ok_or_else(|| {
+        BrpError::component_error(anyhow!("Component `{}` isn't registered", component))
+    })?;
+
+    // Deserializes `value` as the type of the field at `path` in `reflected`.
+    let deserialize_field = |reflected: &dyn Reflect| {
+        let value_type: &TypeRegistration = type_registry
+            .get_with_type_path(
+                reflected
+                    .reflect_path(path.as_str())
+                    .map_err(BrpError::component_error)?
+                    .reflect_type_path(),
+            )
+            .ok_or_else(|| {
+                BrpError::component_error(anyhow!("Unknown component field type: `{}`", component))
+            })?;
+        TypedReflectDeserializer::new(value_type, &type_registry)
+            .deserialize(&value)
+            .map_err(BrpError::component_error)
+    };
+
+    // Immutable components, as all derived relationships are, cannot be mutated in place, so they are replaced
+    // with an edited copy: their hooks and observers run, and relationship targets stay in sync.
+    let replace = world
+        .components()
+        .get_id(component_type.type_id())
+        .and_then(|id| world.components().get_info(id))
+        .is_some_and(|info| !info.mutable());
+    if replace {
+        // `insert` builds the value with `FromReflect`, falling back to `Default` or `FromWorld`.
+        if component_type.data::<ReflectFromReflect>().is_none()
+            && component_type.data::<ReflectDefault>().is_none()
+            && component_type.data::<ReflectFromWorld>().is_none()
+        {
+            return Err(BrpError::component_error(anyhow!(
+                "Component `{}` is immutable, so it is mutated by replacing it, which needs `FromReflect`, `Default` or `FromWorld` to be reflected",
+                component
+            )));
+        }
+        let entity_ref = world
+            .get_entity(entity)
+            .map_err(|_| BrpError::entity_not_found(entity))?;
+        let mut copy = reflect_component
+            .reflect(entity_ref)
+            .ok_or_else(|| {
+                BrpError::component_error(anyhow!("Component `{}` is not on the entity", component))
+            })?
+            .reflect_clone()
+            .map_err(|error| {
+                BrpError::component_error(anyhow!(
+                    "Component `{}` is immutable, so it is mutated by replacing it with an edited copy, but it cannot be copied through reflection: {}",
+                    component,
+                    error
+                ))
+            })?;
+        let field = deserialize_field(&*copy)?;
+        copy.reflect_path_mut(path.as_str())
+            .map_err(BrpError::component_error)?
+            .try_apply(field.as_ref())
+            .map_err(BrpError::component_error)?;
+        reflect_component.insert(
+            &mut get_entity_mut(world, entity)?,
+            copy.as_partial_reflect(),
+            &type_registry,
+        );
+        return Ok(Value::Null);
+    }
+
+    let mut reflected = reflect_component
         .reflect_mut(get_entity_mut(world, entity)?)
-        .ok_or_else(|| {
-            BrpError::component_error(anyhow!("Cannot reflect component `{}`", component))
-        })?;
-
-    // Get the type of the field in the component that is to be
-    // mutated.
-    let value_type: &TypeRegistration = type_registry
-        .get_with_type_path(
-            reflected
-                .reflect_path(path.as_str())
-                .map_err(BrpError::component_error)?
-                .reflect_type_path(),
-        )
-        .ok_or_else(|| {
-            BrpError::component_error(anyhow!("Unknown component field type: `{}`", component))
-        })?;
-
-    // Get the reflected representation of the value to be inserted
-    // into the component.
-    let value: Box<dyn PartialReflect> = TypedReflectDeserializer::new(value_type, &type_registry)
-        .deserialize(&value)
         .map_err(BrpError::component_error)?;
-
-    // Apply the mutation.
+    let field = deserialize_field(&*reflected)?;
     reflected
         .reflect_path_mut(path.as_str())
         .map_err(BrpError::component_error)?
-        .try_apply(value.as_ref())
+        .try_apply(field.as_ref())
         .map_err(BrpError::component_error)?;
 
     Ok(Value::Null)
@@ -1445,7 +1490,12 @@ pub fn process_remote_mutate_resources_request(
     // Get the actual resource value from the world as a `dyn Reflect`.
     let mut reflected_component = reflect_component
         .reflect_mut(world.entity_mut(entity))
-        .ok_or(BrpError::resource_not_present(&resource_path))?;
+        .map_err(|error| match error {
+            ReflectComponentError::MissingComponent(_) => {
+                BrpError::resource_not_present(&resource_path)
+            }
+            error => BrpError::resource_error(error),
+        })?;
 
     // Get the type registration for the field with the given path.
     let value_registration = type_registry
@@ -2355,6 +2405,58 @@ mod tests {
     };
     use bevy_reflect::Reflect;
     use serde_json::Value::Null;
+
+    #[test]
+    fn mutate_relationship_keeps_both_sides_in_sync() {
+        let atr = AppTypeRegistry::default();
+        {
+            let mut registry = atr.write();
+            registry.register::<ChildOf>();
+            registry.register::<Entity>();
+        }
+        let mut world = World::new();
+        world.insert_resource(atr);
+        let a = world.spawn_empty().id();
+        let b = world.spawn_empty().id();
+        let child = world.spawn(ChildOf(a)).id();
+
+        let params = serde_json::json!({
+            "entity": child,
+            "component": "bevy_ecs::hierarchy::ChildOf",
+            "path": ".0",
+            "value": b,
+        });
+        process_remote_mutate_components_request(In(Some(params)), &mut world).unwrap();
+
+        assert_eq!(world.get::<ChildOf>(child), Some(&ChildOf(b)));
+        assert!(world.get::<Children>(a).is_none());
+        assert_eq!(&**world.get::<Children>(b).unwrap(), &[child]);
+    }
+
+    #[test]
+    fn mutate_immutable_component_by_replacing_it() {
+        #[derive(Component, Reflect)]
+        #[reflect(Component)]
+        #[component(immutable)]
+        struct Fixed {
+            value: u32,
+        }
+
+        let atr = AppTypeRegistry::default();
+        atr.write().register::<Fixed>();
+        let mut world = World::new();
+        world.insert_resource(atr);
+        let entity = world.spawn(Fixed { value: 1 }).id();
+
+        let params = serde_json::json!({
+            "entity": entity,
+            "component": <Fixed as bevy_reflect::TypePath>::type_path(),
+            "path": ".value",
+            "value": 2,
+        });
+        process_remote_mutate_components_request(In(Some(params)), &mut world).unwrap();
+        assert_eq!(world.get::<Fixed>(entity).unwrap().value, 2);
+    }
 
     #[test]
     fn insert_reflect_only_component() {
