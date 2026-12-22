@@ -160,8 +160,11 @@ pub fn solari_lighting(
     };
 
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+    let denoiser_guides = view_dlss_rr_textures.zip(solari_lighting_resources.psr_records.as_ref());
+
+    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
     let (initial_pipeline_id, reuse_pipeline_ids) =
-        match (restir.is_some(), view_dlss_rr_textures.is_some()) {
+        match (restir.is_some(), denoiser_guides.is_some()) {
             (true, true) => (
                 pipelines.restir.initial_with_psr,
                 Some((
@@ -297,7 +300,7 @@ pub fn solari_lighting(
     );
 
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    let bind_group_resolve_denoiser_guides = view_dlss_rr_textures.map(|d| {
+    let bind_group_resolve_denoiser_guides = denoiser_guides.map(|(d, psr_records)| {
         render_device.create_bind_group(
             "solari_lighting_bind_group_resolve_denoiser_guides",
             &pipeline_cache
@@ -308,9 +311,9 @@ pub fn solari_lighting(
                 &d.normal_roughness.default_view,
                 &d.depth.default_view,
                 &d.specular_motion_vectors.default_view,
-                s.psr_records[0].as_entire_binding(),
-                s.psr_records[1].as_entire_binding(),
-                s.psr_records[2].as_entire_binding(),
+                psr_records[0].as_entire_binding(),
+                psr_records[1].as_entire_binding(),
+                psr_records[2].as_entire_binding(),
             )),
         )
     });

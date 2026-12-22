@@ -129,7 +129,7 @@ pub struct SolariLightingResources {
     pub world_cache: Buffer,
     pub world_cache_active_cells_dispatch: Buffer,
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-    pub psr_records: [Buffer; 3],
+    pub psr_records: Option<[Buffer; 3]>,
     pub view_size: UVec2,
 }
 
@@ -195,6 +195,10 @@ pub fn prepare_solari_lighting_resources(
         }
 
         let reusable = solari_lighting_resources.filter(|r| {
+            #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+            if r.psr_records.is_some() != has_dlss_rr {
+                return false;
+            }
             r.view_size == view_size && r.reservoirs.is_some() == solari_lighting.restir
         });
         let uniforms =
@@ -262,12 +266,14 @@ pub fn prepare_solari_lighting_resources(
         });
 
         #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
-        let psr_records = PSR_RECORD_PLANES.map(|(name, entry_size)| {
-            render_device.create_buffer(&BufferDescriptor {
-                label: Some(&format!("solari_lighting_psr_records_{name}")),
-                size: (view_size.x * view_size.y) as u64 * entry_size,
-                usage: BufferUsages::STORAGE,
-                mapped_at_creation: false,
+        let psr_records = has_dlss_rr.then(|| {
+            PSR_RECORD_PLANES.map(|(name, entry_size)| {
+                render_device.create_buffer(&BufferDescriptor {
+                    label: Some(&format!("solari_lighting_psr_records_{name}")),
+                    size: (view_size.x * view_size.y) as u64 * entry_size,
+                    usage: BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
             })
         });
 
