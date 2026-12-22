@@ -3672,4 +3672,99 @@ mod tests {
         let loaded_handle = asset_server.load::<TestAsset>("this_is_a_file_path");
         assert_eq!(handle, loaded_handle);
     }
+
+    #[test]
+    fn reload_subasset_without_root_handle() {
+        let (mut app, dir) = create_app();
+
+        #[derive(Asset, TypePath)]
+        struct MyAsset {
+            value: u8,
+            subasset: Handle<U8Asset>,
+        }
+
+        #[derive(TypePath)]
+        struct MySettingsLoader;
+
+        #[derive(Default, Serialize, Deserialize)]
+        struct MySettings(u8);
+
+        impl AssetLoader for MySettingsLoader {
+            type Asset = MyAsset;
+            type Settings = MySettings;
+            type Error = BevyError;
+
+            async fn load(
+                &self,
+                _reader: &mut dyn Reader,
+                settings: &Self::Settings,
+                load_context: &mut LoadContext<'_>,
+            ) -> Result<Self::Asset, Self::Error> {
+                let subasset = load_context.add_labeled_asset("Blah", U8Asset(settings.0));
+                Ok(MyAsset {
+                    value: settings.0,
+                    subasset,
+                })
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["world"]
+            }
+        }
+
+        app.init_asset::<MyAsset>()
+            .init_asset::<U8Asset>()
+            .register_asset_loader(MySettingsLoader);
+
+        dir.insert_asset_text(Path::new("hello.world"), "");
+
+        let asset_server = app.world().resource::<AssetServer>().clone();
+        let root_handle = asset_server
+            .load_builder()
+            .with_settings(|settings: &mut MySettings| {
+                settings.0 = 10;
+            })
+            .load::<MyAsset>("hello.world");
+        run_app_until(&mut app, |_| {
+            asset_server.is_loaded(&root_handle).then_some(())
+        });
+
+        let root_asset = app
+            .world()
+            .resource::<Assets<MyAsset>>()
+            .get(&root_handle)
+            .unwrap();
+        assert_eq!(root_asset.value, 10);
+        let subasset_handle = root_asset.subasset.clone();
+        let subasset = app
+            .world()
+            .resource::<Assets<U8Asset>>()
+            .get(&subasset_handle)
+            .unwrap();
+        assert_eq!(subasset.0, 10);
+
+        // Stop keeping the root asset alive while keeping the subasset handle.
+        drop(root_handle);
+
+        // Clear existing messages so we only observe events from the reload.
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<U8Asset>>>()
+            .clear();
+
+        asset_server.reload("hello.world");
+        run_app_until(&mut app, |world| {
+            world
+                .resource::<Messages<AssetEvent<U8Asset>>>()
+                .iter_current_update_messages()
+                .any(|message| matches!(message, AssetEvent::Modified { .. }))
+                .then_some(())
+        });
+
+        let subasset = app
+            .world()
+            .resource::<Assets<U8Asset>>()
+            .get(&subasset_handle)
+            .unwrap();
+        assert_eq!(subasset.0, 0);
+    }
 }

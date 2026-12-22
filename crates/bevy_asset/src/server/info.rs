@@ -421,10 +421,24 @@ impl AssetInfos {
             return true;
         }
 
-        if let Some(living) = self.living_labeled_assets.get(path) {
-            !living.is_empty()
+        if self.watching_for_changes {
+            if let Some(living) = self.living_labeled_assets.get(path) {
+                !living.is_empty()
+            } else {
+                false
+            }
         } else {
-            false
+            // `living_labeled_assets` is only populated when `watching_for_changes` is enabled,
+            // so fall back to checking whether any live labeled asset shares this base path.
+            path.label().is_none()
+                && self.infos.values().any(|info| {
+                    info.weak_handle.strong_count() > 0
+                        && info.path.as_ref().is_some_and(|asset_path| {
+                            asset_path.label().is_some()
+                                && asset_path.source().as_str() == path.source().as_str()
+                                && asset_path.path() == path.path()
+                        })
+                })
         }
     }
 
