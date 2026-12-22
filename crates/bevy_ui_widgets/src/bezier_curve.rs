@@ -260,24 +260,10 @@ pub fn bezier_curve_self_update(
 }
 
 #[inline]
-fn clamp_unit_x(x: f32) -> f32 {
-    if x.is_nan() {
-        0.0
-    } else {
-        x.clamp(0.0, 1.0)
-    }
-}
-
-#[inline]
 fn clamp_handle_to_viewport(pos: Vec2, viewport: CurveViewport) -> Vec2 {
-    let min_y = viewport.min.y.min(viewport.max.y);
-    let max_y = viewport.min.y.max(viewport.max.y);
-    let y = if pos.y.is_nan() {
-        min_y
-    } else {
-        pos.y.clamp(min_y, max_y)
-    };
-    Vec2::new(clamp_unit_x(pos.x), y)
+    let min = Vec2::new(0.0, viewport.min.y.min(viewport.max.y));
+    let max = Vec2::new(1.0, viewport.min.y.max(viewport.max.y));
+    pos.clamp(min, max)
 }
 
 fn pointer_local_pixel(
@@ -715,10 +701,8 @@ fn flatten_bezier_paths(
             }
             continue;
         }
-        let p0 = view.to_pixels(Vec2::ZERO);
-        let p1 = view.to_pixels(value.p1());
-        let p2 = view.to_pixels(value.p2());
-        let p3 = view.to_pixels(Vec2::ONE);
+        let [p0, p1, p2, p3] =
+            [Vec2::ZERO, value.p1(), value.p2(), Vec2::ONE].map(|p| view.to_pixels(p));
 
         scratch.clear();
         flatten_bezier(p0, p1, p2, p3, FLATNESS, &mut scratch);

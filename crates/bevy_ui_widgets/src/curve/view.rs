@@ -137,9 +137,7 @@ impl CurveView {
     /// Logical size of the inset drawing region inside the plot node.
     #[inline]
     pub fn inner_size(&self) -> Vec2 {
-        let size = self.size.max(Vec2::ZERO);
-        let pad = self.clamped_pad();
-        (size - pad * 2.0).max(Vec2::ZERO)
+        self.inner_rect().size()
     }
 
     /// Logical rectangle of the inset drawing region in plot-local pixel coordinates.
@@ -154,9 +152,8 @@ impl CurveView {
     /// (`+x` right, `+y` down, origin at top-left).
     #[inline]
     pub fn to_pixels(&self, point: Vec2) -> Vec2 {
-        let size = self.size.max(Vec2::ZERO);
-        let pad = self.clamped_pad();
-        let inner = (size - pad * 2.0).max(Vec2::ZERO);
+        let rect = self.inner_rect();
+        let inner = rect.size();
         let span = self.viewport.span();
         let u = if span.x.abs() > f32::EPSILON {
             (point.x - self.viewport.min.x) / span.x
@@ -168,24 +165,23 @@ impl CurveView {
         } else {
             0.0
         };
-        Vec2::new(pad.x + u * inner.x, (size.y - pad.y) - v * inner.y)
+        Vec2::new(rect.min.x + u * inner.x, rect.max.y - v * inner.y)
     }
 
     /// Converts a point in plot-local logical pixels (`+x` right, `+y` down) to graph space
     /// (`+x` right, `+y` up).
     #[inline]
     pub fn to_graph(&self, pixel: Vec2) -> Vec2 {
-        let size = self.size.max(Vec2::ZERO);
-        let pad = self.clamped_pad();
-        let inner = (size - pad * 2.0).max(Vec2::ZERO);
+        let rect = self.inner_rect();
+        let inner = rect.size();
         let span = self.viewport.span();
         let u = if inner.x > 0.0 {
-            (pixel.x - pad.x) / inner.x
+            (pixel.x - rect.min.x) / inner.x
         } else {
             0.0
         };
         let v = if inner.y > 0.0 {
-            ((size.y - pad.y) - pixel.y) / inner.y
+            (rect.max.y - pixel.y) / inner.y
         } else {
             0.0
         };

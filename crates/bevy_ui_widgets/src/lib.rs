@@ -78,7 +78,7 @@ pub use bezier_curve::*;
 pub use button::*;
 pub use checkbox::*;
 pub use context_menu::*;
-pub use curve::*;
+pub use curve::{CurvePath, CurvePlot, CurveView, CurveViewport};
 pub use dialog::*;
 pub use dock::*;
 pub use drag_proxy::*;
