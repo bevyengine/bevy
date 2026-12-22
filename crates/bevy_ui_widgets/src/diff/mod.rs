@@ -13,7 +13,7 @@
 //!    - `.with_handler(handler)` supplies a custom [`DiffHandler`].
 //!    - `.with_related::<R>()` targets a custom [`Relationship`] instead of [`ChildOf`].
 
-/// Diffing, batch-despawn, and anchor-splicing algorithms.
+/// Diffing and anchor-splicing algorithms.
 pub mod algorithms;
 /// Sourcing operators for building diff pipelines.
 pub mod operators;
@@ -73,9 +73,27 @@ pub trait DiffHandler<T: DiffItem, R: Relationship = ChildOf>: Send + Sync + 'st
     fn apply(&mut self, world: &mut World, ctx: &mut DiffContext<'_, T>);
 
     /// Called when `anchor` loses its relationship `R` (detached from its container).
-    /// Defaults to batch-removing and despawning all `rows`.
+    /// Defaults to batch-despawning all `rows`.
     fn detach(&mut self, world: &mut World, target: Option<Entity>, rows: &mut Vec<Entity>) {
-        batch_despawn_related::<R>(world, target, rows);
+        despawn_slot_rows::<R>(world, target, rows);
+    }
+}
+
+fn despawn_slot_rows<R: Relationship>(
+    world: &mut World,
+    target: Option<Entity>,
+    rows: &mut Vec<Entity>,
+) {
+    if rows.len() > 1
+        && let Some(target) = target
+        && let Ok(mut target_ent) = world.get_entity_mut(target)
+    {
+        target_ent.despawn_related_entities::<R::RelationshipTarget>(rows);
+    }
+    for entity in rows.drain(..) {
+        if let Ok(ent) = world.get_entity_mut(entity) {
+            ent.despawn();
+        }
     }
 }
 
@@ -137,7 +155,7 @@ where
                 .iter()
                 .find_map(|&row| world.get::<R>(row).map(Relationship::get))
                 .or(Some(ctx.target));
-            batch_despawn_related::<R>(world, old_target, ctx.rows);
+            despawn_slot_rows::<R>(world, old_target, ctx.rows);
             ctx.rows.reserve(ctx.items.len());
             for item in ctx.items {
                 let entity =
@@ -196,7 +214,7 @@ where
             .iter()
             .find_map(|&row| world.get::<R>(row).map(Relationship::get))
             .or(Some(ctx.target));
-        batch_despawn_related::<R>(world, despawn_target, &mut to_despawn);
+        despawn_slot_rows::<R>(world, despawn_target, &mut to_despawn);
 
         // 5. Spawn inserted and updated rows from the template.
         for (index, entry) in next.iter_mut().enumerate() {
@@ -420,7 +438,7 @@ fn cleanup_diff_slot<R: Relationship>(mut world: DeferredWorld, context: HookCon
         .map(Relationship::get)
         .or(slot.last_target);
     world.commands().queue(move |world: &mut World| {
-        batch_despawn_related::<R>(world, target, &mut rows);
+        despawn_slot_rows::<R>(world, target, &mut rows);
     });
 }
 
@@ -1074,7 +1092,10 @@ mod tests {
         impl DiffHandler<Card> for CardHandler {
             fn apply(&mut self, world: &mut World, ctx: &mut DiffContext<'_, Card>) {
                 let Some(ops) = ctx.ops else {
-                    batch_despawn_related::<ChildOf>(world, Some(ctx.target), ctx.rows);
+                    world
+                        .entity_mut(ctx.target)
+                        .despawn_related_entities::<Children>(ctx.rows);
+                    ctx.rows.clear();
                     for card in ctx.items {
                         let name = format!("card-{}-{}", card.id, card.value);
                         let e = world
@@ -1125,7 +1146,9 @@ mod tests {
                         DiffOp::Update { .. } => {}
                     }
                 }
-                batch_despawn_related::<ChildOf>(world, Some(ctx.target), &mut to_remove);
+                world
+                    .entity_mut(ctx.target)
+                    .despawn_related_entities::<Children>(&to_remove);
 
                 let mut unmoved = old.into_iter().flatten();
                 for entry in &mut next {
