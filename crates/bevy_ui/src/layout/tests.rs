@@ -4336,7 +4336,7 @@ fn grid_lanes_row_packing_and_direction() {
         })
         .id();
 
-    // GridLanesDirection::Normal selects row tracks when only grid_template_rows is specified
+    // Row tracks are selected when grid_template_columns is empty and grid_template_rows is non-empty
     let container = world
         .spawn(Node {
             display: Display::GridLanes,
@@ -4365,23 +4365,11 @@ fn grid_lanes_row_packing_and_direction() {
     // item2 packs into the shorter second row after item1
     assert_eq!(pos(&app, item2), (40., 100.));
 
-    // With both templates set, Normal prefers columns; Row explicitly forces row tracks
-    {
-        let mut container_node = app.world_mut().get_mut::<Node>(container).unwrap();
-        container_node.grid_template_columns = RepeatedGridTrack::px(2, 100.);
-        container_node.grid_lanes_direction = GridLanesDirection::Row;
-    }
-    app.update();
-
-    assert_eq!(pos(&app, item0), (0., 0.));
-    assert_eq!(pos(&app, item1), (0., 100.));
-    assert_eq!(pos(&app, item2), (40., 100.));
-
-    // Switching to Column places items into the two column tracks instead
+    // Once grid_template_columns is set, column tracks are used instead
     app.world_mut()
         .get_mut::<Node>(container)
         .unwrap()
-        .grid_lanes_direction = GridLanesDirection::Column;
+        .grid_template_columns = RepeatedGridTrack::px(2, 100.);
     app.update();
 
     assert_eq!(pos(&app, item0), (0., 0.));

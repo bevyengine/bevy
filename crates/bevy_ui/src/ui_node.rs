@@ -777,13 +777,6 @@ pub struct Node {
     /// <https://developer.mozilla.org/en-US/docs/Web/CSS/grid-auto-flow>
     pub grid_auto_flow: GridAutoFlow,
 
-    /// Controls which axis of a [`Display::GridLanes`] container has grid tracks.
-    /// Items are stacked along the other ("stacking") axis.
-    /// Only affects Grid Lanes layouts.
-    ///
-    /// <https://drafts.csswg.org/css-grid-3/#grid-lanes-orientation>
-    pub grid_lanes_direction: GridLanesDirection,
-
     /// The tie threshold for [`Display::GridLanes`] auto-placement (`fit-tolerance`).
     ///
     /// Tracks whose running position is within this threshold of the shortest track are considered tied,
@@ -866,7 +859,6 @@ impl Node {
         row_gap: Val::ZERO,
         column_gap: Val::ZERO,
         grid_auto_flow: GridAutoFlow::DEFAULT,
-        grid_lanes_direction: GridLanesDirection::DEFAULT,
         fit_tolerance: FitTolerance::DEFAULT,
         grid_template_rows: Vec::new(),
         grid_template_columns: Vec::new(),
@@ -1845,39 +1837,6 @@ impl GridAutoFlow {
 }
 
 impl Default for GridAutoFlow {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// Controls which axis of a [`Display::GridLanes`] container has grid tracks.
-/// Items are stacked along the other ("stacking") axis.
-///
-/// Defaults to [`GridLanesDirection::Normal`].
-///
-/// <https://drafts.csswg.org/css-grid-3/#grid-lanes-orientation>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
-#[reflect(Default, PartialEq, Clone)]
-#[cfg_attr(
-    feature = "serialize",
-    derive(serde::Serialize, serde::Deserialize),
-    reflect(Serialize, Deserialize)
-)]
-pub enum GridLanesDirection {
-    /// Row tracks if `grid_template_columns` is empty and `grid_template_rows` is not, otherwise column tracks.
-    Normal,
-    /// Row tracks (from `grid_template_rows`); items stack along the inline axis.
-    Row,
-    /// Column tracks (from `grid_template_columns`); items stack along the block axis.
-    Column,
-}
-
-impl GridLanesDirection {
-    /// The default [`GridLanesDirection`] value ([`GridLanesDirection::Normal`]).
-    pub const DEFAULT: Self = Self::Normal;
-}
-
-impl Default for GridLanesDirection {
     fn default() -> Self {
         Self::DEFAULT
     }

@@ -16,7 +16,6 @@ Set `display: Display::GridLanes` on a `Node` alongside your grid template track
 Node {
     display: Display::GridLanes,
     grid_template_columns: RepeatedGridTrack::fr(3, 1.0),
-    grid_lanes_direction: GridLanesDirection::Normal,
     fit_tolerance: FitTolerance::Normal,
     row_gap: px(12.0),
     column_gap: px(12.0),
@@ -24,7 +23,6 @@ Node {
 }
 ```
 
-Two new properties on `Node` configure Grid Lanes behavior:
+Use `grid_template_columns` for vertical (column) lanes, or set only `grid_template_rows` for horizontal (row) lanes.
 
-- `grid_lanes_direction: GridLanesDirection`: Controls which axis holds tracks (`Normal`, `Row`, or `Column`). `Normal` uses row tracks when `grid_template_columns` is empty and `grid_template_rows` is non-empty, and column tracks otherwise.
 - `fit_tolerance: FitTolerance`: Controls the tie-breaking threshold for auto-placement (`Normal` for `1em`, `Infinite` for strict cursor order, or `Val(...)` for an explicit length/percentage).

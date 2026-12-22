@@ -1318,7 +1318,6 @@ mod grid_lanes {
                 // Top-right panel: Row lanes with varied widths and a spanning item
                 Node {
                     display: Display::GridLanes,
-                    grid_lanes_direction: GridLanesDirection::Row,
                     grid_template_rows: vec![RepeatedGridTrack::flex(3, 1.0)],
                     fit_tolerance: FitTolerance::ZERO,
                     padding: {UiRect::all(px(12))},

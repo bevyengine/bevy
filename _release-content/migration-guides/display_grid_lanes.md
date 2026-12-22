@@ -1,5 +1,5 @@
 ---
-title: "New `Display::GridLanes` variant and `Node` fields for Grid Lanes layout"
+title: "New `Display::GridLanes` variant and `Node::fit_tolerance` field for Grid Lanes layout"
 pull_requests: [27114]
 ---
 
@@ -8,7 +8,7 @@ pull_requests: [27114]
 This adds:
 
 - A new `Display::GridLanes` variant.
-- Two new fields on `Node`: `grid_lanes_direction: GridLanesDirection` and `fit_tolerance: FitTolerance`.
+- A new field on `Node`: `fit_tolerance: FitTolerance`.
 
 ## Migration
 
@@ -24,4 +24,4 @@ match node.display {
 }
 ```
 
-If you construct `Node` without `..default()`, include `grid_lanes_direction` and `fit_tolerance` (or add `..default()`).
+If you construct `Node` without `..default()`, include `fit_tolerance` (or add `..default()`).

@@ -5,8 +5,8 @@ use taffy::style_helpers;
 
 use crate::{
     resolve_calc, AlignContent, AlignItems, AlignSelf, BoxSizing, CalcContext, Display,
-    FitTolerance, FlexDirection, FlexWrap, GridAutoFlow, GridLanesDirection, GridPlacement,
-    GridTrack, GridTrackRepetition, InlineDirection, JustifyContent, JustifyItems, JustifySelf,
+    FitTolerance, FlexDirection, FlexWrap, GridAutoFlow, GridPlacement, GridTrack,
+    GridTrackRepetition, InlineDirection, JustifyContent, JustifyItems, JustifySelf,
     MaxTrackSizingFunction, MinTrackSizingFunction, Node, OverflowAxis, PositionType,
     RepeatedGridTrack, UiRect, Val, ValContext,
 };
@@ -353,7 +353,7 @@ pub fn update_taffy_style_from_node(
         height: node.row_gap.into_length_percentage(context, calcs),
     };
     style.grid_auto_flow = node.grid_auto_flow.into();
-    style.grid_lanes_direction = node.grid_lanes_direction.into();
+    style.grid_lanes_direction = taffy::GridLanesDirection::Normal;
     style.fit_tolerance = node.fit_tolerance.into_taffy(context, calcs);
     style.grid_template_rows.clear();
     style.grid_template_rows.extend(
@@ -581,16 +581,6 @@ impl From<GridAutoFlow> for taffy::style::GridAutoFlow {
     }
 }
 
-impl From<GridLanesDirection> for taffy::style::GridLanesDirection {
-    fn from(value: GridLanesDirection) -> Self {
-        match value {
-            GridLanesDirection::Normal => taffy::style::GridLanesDirection::Normal,
-            GridLanesDirection::Row => taffy::style::GridLanesDirection::Row,
-            GridLanesDirection::Column => taffy::style::GridLanesDirection::Column,
-        }
-    }
-}
-
 impl FitTolerance {
     pub(super) fn into_taffy(
         self,
@@ -598,12 +588,25 @@ impl FitTolerance {
         calcs: &mut StyleCalcs,
     ) -> taffy::style::FitTolerance {
         match self {
-            FitTolerance::Normal => {
-                taffy::style::FitTolerance::length(context.scale_factor * context.em_size)
-            }
+            FitTolerance::Normal => taffy::style::FitTolerance::length(
+                (context.scale_factor * context.em_size).max(0.0),
+            ),
             FitTolerance::Infinite => taffy::style::FitTolerance::INFINITE,
             FitTolerance::Val(val) => {
-                taffy::style::FitTolerance(val.into_length_percentage(context, calcs))
+                let length = val.into_length_percentage(context, calcs);
+                let raw = length.into_raw();
+                if matches!(
+                    raw.tag(),
+                    taffy::style::CompactLength::LENGTH_TAG
+                        | taffy::style::CompactLength::PERCENT_TAG
+                ) && raw.value() < 0.0
+                {
+                    bevy_log::warn_once!(
+                        "Negative `FitTolerance` values are not supported and will be treated as zero."
+                    );
+                    return taffy::style::FitTolerance::ZERO;
+                }
+                taffy::style::FitTolerance(length)
             }
         }
     }
@@ -874,7 +877,6 @@ mod tests {
             column_gap: Val::ZERO,
             row_gap: Val::ZERO,
             grid_auto_flow: GridAutoFlow::ColumnDense,
-            grid_lanes_direction: GridLanesDirection::Row,
             fit_tolerance: FitTolerance::Val(Val::Px(15.0)),
             grid_template_rows: vec![
                 GridTrack::px(10.0),
@@ -1039,7 +1041,7 @@ mod tests {
         );
         assert_eq!(
             taffy_style.grid_lanes_direction,
-            taffy::style::GridLanesDirection::Row
+            taffy::style::GridLanesDirection::Normal
         );
         assert_eq!(
             taffy_style.fit_tolerance,
@@ -1111,18 +1113,6 @@ mod tests {
             taffy::style::Display::from(Display::GridLanes),
             taffy::style::Display::GridLanes
         );
-        assert_eq!(
-            taffy::style::GridLanesDirection::from(GridLanesDirection::Normal),
-            taffy::style::GridLanesDirection::Normal
-        );
-        assert_eq!(
-            taffy::style::GridLanesDirection::from(GridLanesDirection::Row),
-            taffy::style::GridLanesDirection::Row
-        );
-        assert_eq!(
-            taffy::style::GridLanesDirection::from(GridLanesDirection::Column),
-            taffy::style::GridLanesDirection::Column
-        );
 
         assert_eq!(
             FitTolerance::Normal.into_taffy(&context, &mut calcs),
@@ -1139,6 +1129,19 @@ mod tests {
         assert_eq!(
             FitTolerance::from(Val::Percent(25.0)).into_taffy(&context, &mut calcs),
             taffy::style::FitTolerance::percent(0.25)
+        );
+        // Negative values are clamped to zero
+        assert_eq!(
+            FitTolerance::from(Val::Px(-10.0)).into_taffy(&context, &mut calcs),
+            taffy::style::FitTolerance::ZERO
+        );
+        assert_eq!(
+            FitTolerance::from(Val::Percent(-5.0)).into_taffy(&context, &mut calcs),
+            taffy::style::FitTolerance::ZERO
+        );
+        assert_eq!(
+            FitTolerance::Val(Val::calc(|ctx| -ctx.em(1.0))).into_taffy(&context, &mut calcs),
+            taffy::style::FitTolerance::ZERO
         );
         let calc_tolerance = FitTolerance::Val(Val::calc(|ctx| ctx.percent(10.0) + ctx.em(0.5)))
             .into_taffy(&context, &mut calcs);
