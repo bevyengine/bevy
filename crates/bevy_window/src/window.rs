@@ -219,10 +219,8 @@ pub struct Window {
     ///
     /// ## Platform-specific
     /// - iOS / Android / Web: Unsupported.
-    /// - macOS: Not working as expected.
-    ///
-    /// macOS transparent works with winit out of the box, so this issue might be related to: <https://github.com/gfx-rs/wgpu/issues/687>.
-    /// You should also set the window `composite_alpha_mode` to `CompositeAlphaMode::PostMultiplied`.
+    /// - macOS / Linux (Wayland): Requires [`Window::composite_alpha_mode`] to be set to
+    ///   [`CompositeAlphaMode::PreMultiplied`]. The default, `Auto`, is opaque.
     pub transparent: bool,
     /// Get/set whether the window is focused.
     ///

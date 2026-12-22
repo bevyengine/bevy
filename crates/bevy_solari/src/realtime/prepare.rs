@@ -282,6 +282,7 @@ fn create_dlss_rr_textures(
             format,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let default_view = texture.create_view(&TextureViewDescriptor::default());
         CachedTexture {

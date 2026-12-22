@@ -7,7 +7,7 @@ use bevy_app::prelude::*;
 use bevy_curve::prelude::*;
 use bevy_ecs::prelude::*;
 use bevy_ecs::resource::IsResource;
-use bevy_math::{prelude::*, DAffine3, DQuat, DVec3};
+use bevy_math::{DAffine3, DQuat, DVec3};
 use bevy_platform::collections::HashMap;
 use bevy_time::{Real, Time, Timer, TimerMode};
 use bevy_transform::components::Transform;
@@ -158,7 +158,7 @@ pub struct LookTo {
     pub animation_duration: Duration,
     /// The cubic curve used to animate the camera during a "look to".
     #[cfg_attr(feature = "bevy_reflect", reflect(ignore))]
-    pub animation_curve: CubicSegment<Vec2>,
+    pub animation_curve: CubicBezierEasing,
     #[cfg_attr(feature = "bevy_reflect", reflect(ignore))]
     map: HashMap<Entity, LookToEntry>,
 }
@@ -167,7 +167,7 @@ impl Default for LookTo {
     fn default() -> Self {
         Self {
             animation_duration: Duration::from_millis(400),
-            animation_curve: CubicSegment::new_bezier_easing((0.25, 0.0), (0.25, 1.0)),
+            animation_curve: CubicBezierEasing::new((0.25, 0.0), (0.25, 1.0)),
             map: Default::default(),
         }
     }
