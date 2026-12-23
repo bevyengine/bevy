@@ -19,7 +19,7 @@ use bevy::{
             *,
         },
         renderer::{RenderContext, RenderDevice, ViewQuery},
-        view::ViewTarget,
+        view::{PostProcessBindGroupCache, PostProcessBindGroupCacheBuilder, ViewTarget},
         Render, RenderApp, RenderStartup, RenderSystems,
     },
 };
@@ -76,11 +76,11 @@ impl Plugin for PostProcessPlugin {
 ///
 /// We can't know ahead of time which one is the source or destination so we create a bind group
 /// for both
+///
+/// The bind groups also hold the settings buffer, which is replaced when it grows,
+/// so its id is the cache key
 #[derive(Component)]
-struct PostProcessBindGroups {
-    a: (TextureViewId, BindGroup),
-    b: (TextureViewId, BindGroup),
-}
+struct PostProcessBindGroups(PostProcessBindGroupCache<BufferId>);
 
 /// Create the bind groups for both main textures
 ///
@@ -96,11 +96,14 @@ fn prepare_bind_groups(
     let Some(post_process_pipeline) = post_process_pipeline else {
         return;
     };
-    let Some(settings_binding) = settings_uniforms.uniforms().binding() else {
+    let (Some(settings_binding), Some(settings_buffer)) = (
+        settings_uniforms.uniforms().binding(),
+        settings_uniforms.uniforms().buffer().map(Buffer::id),
+    ) else {
         return;
     };
 
-    let create_bind_group = |texture: &TextureView| {
+    let builder = PostProcessBindGroupCacheBuilder::new(|texture: &TextureView| {
         (
             texture.id(),
             render_device.create_bind_group(
@@ -113,26 +116,17 @@ fn prepare_bind_groups(
                 )),
             ),
         )
-    };
+    });
 
-    for (entity, view_target, mut maybe_bind_groups) in &mut views {
-        let main_texture_view = view_target.main_texture_view();
-        let main_texture_other_view = view_target.main_texture_other_view();
-
-        // Only update the cached bind groups if the main texture has changed
-        if let Some(bind_groups) = &mut maybe_bind_groups {
-            if bind_groups.a.0 != main_texture_view.id() {
-                bind_groups.a = create_bind_group(main_texture_view);
-            }
-            if bind_groups.b.0 != main_texture_other_view.id() {
-                bind_groups.b = create_bind_group(main_texture_other_view);
-            }
+    for (entity, view_target, maybe_bind_groups) in &mut views {
+        if let Some(mut bind_groups) = maybe_bind_groups {
+            // This only recreates the bind groups if the settings buffer or the main textures changed
+            bind_groups.0.update(view_target, settings_buffer, builder);
         } else {
             // Create the bind groups and add them to the view
-            commands.entity(entity).insert(PostProcessBindGroups {
-                a: create_bind_group(main_texture_view),
-                b: create_bind_group(main_texture_other_view),
-            });
+            commands.entity(entity).insert(PostProcessBindGroups(
+                builder.generate_bind_groups(view_target, settings_buffer),
+            ));
         }
     }
 }
@@ -169,11 +163,7 @@ fn post_process_system(
 
     // We prepared the bind group ahead of time but now we need to make sure
     // we pick the bind group associated with the source texture
-    let (_, bind_group) = if bind_groups.a.0 == post_process.source.id() {
-        &bind_groups.a
-    } else {
-        &bind_groups.b
-    };
+    let bind_group = bind_groups.0.get_current_bind_group(post_process.source);
 
     let mut render_pass = ctx
         .command_encoder()
