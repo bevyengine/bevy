@@ -108,6 +108,27 @@ impl PointerCaptureMap {
     }
 }
 
+/// The pointer capture state at the start of the current frame, before button releases or
+/// cancellations automatically clear captures in [`generate_hovermap`].
+///
+/// This allows [`pointer_events`](crate::events::pointer_events) to know whether a pointer was
+/// captured when a [`PointerAction::Release`] occurred so [`PointerClick`](crate::events::PointerClick)
+/// can be dispatched to the capturing entity.
+#[derive(Debug, Default, Resource)]
+pub struct PreviousPointerCaptureMap(pub HashMap<PointerId, (Entity, HitData)>);
+
+impl PreviousPointerCaptureMap {
+    /// Return the previously captured `(Entity, &HitData)` for `pointer`, or `None` if not captured.
+    pub fn get(&self, pointer: &PointerId) -> Option<(Entity, &HitData)> {
+        self.0.get(pointer).map(|(e, h)| (*e, h))
+    }
+
+    /// Returns `true` if `pointer` was captured before releases/cancellations were processed.
+    pub fn is_captured(&self, pointer: &PointerId) -> bool {
+        self.0.contains_key(pointer)
+    }
+}
+
 /// Gets the hovered entities for a `pointer_id` from a provided `HoverMap` inner map
 pub(crate) fn get_hovered_entities(
     hover_map: &HashMap<PointerId, EntityHashMap<HitData>>,
@@ -145,6 +166,7 @@ pub fn generate_hovermap(
     mut pointer_hits_reader: MessageReader<backend::PointerHits>,
     mut pointer_input_reader: MessageReader<PointerInput>,
     mut capture_map: ResMut<PointerCaptureMap>,
+    mut previous_capture_map: Option<ResMut<PreviousPointerCaptureMap>>,
     // Local
     mut over_map: Local<OverMap>,
     // Output
@@ -158,6 +180,9 @@ pub fn generate_hovermap(
         &mut capture_map,
         &pointers,
     );
+    if let Some(previous_capture_map) = previous_capture_map.as_deref_mut() {
+        previous_capture_map.0.clone_from(&capture_map.0);
+    }
     // Read all pointer input events once so both the capture release and hit-testing logic below
     // can inspect them.
     let pointer_inputs: Vec<PointerInput> = pointer_input_reader.read().cloned().collect();

@@ -1635,4 +1635,105 @@ mod tests {
 
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(child_b));
     }
+
+    #[test]
+    fn pointer_drift_respects_tree_item_header_boundaries() {
+        use bevy_ecs::entity::EntityHashMap;
+        use bevy_picking::{
+            events::pointer_events,
+            hover::{HoverMap, PreviousHoverMap},
+            pointer::{PointerAction, PointerInput, PointerLocation},
+            InteractionPlugin, PickingPlugin,
+        };
+
+        let (mut app, window) = tree_app();
+        app.add_plugins((PickingPlugin, InteractionPlugin));
+
+        let location = Location {
+            target: bevy_camera::NormalizedRenderTarget::Window(
+                WindowRef::Entity(window).normalize(Some(window)).unwrap(),
+            ),
+            position: Vec2::ZERO,
+        };
+        app.world_mut()
+            .spawn((PointerId::Mouse, PointerLocation::new(location.clone())));
+
+        let fixture = spawn_tree(&mut app, window, true);
+        let parent_header = header_of(&app, fixture.parent);
+        let child_a_header = header_of(&app, fixture.child_a);
+        let child_b_header = header_of(&app, fixture.child_b);
+        let toggle = app
+            .world_mut()
+            .spawn((TreeItemToggle, ChildOf(parent_header)))
+            .id();
+        let label = app.world_mut().spawn(ChildOf(parent_header)).id();
+        app.update();
+
+        let set_hover = |app: &mut App, entity: Entity| {
+            let mut next = EntityHashMap::default();
+            next.insert(entity, HitData::new(window, 0.0, None, None));
+            let mut hover_map = HoverMap::default();
+            hover_map.insert(PointerId::Mouse, next);
+            let prev = app.world().resource::<HoverMap>().0.clone();
+            app.world_mut().insert_resource(PreviousHoverMap(prev));
+            app.world_mut().insert_resource(hover_map);
+        };
+
+        let drift_click = |app: &mut App, from: Entity, to: Entity| {
+            set_hover(app, from);
+            app.world_mut().write_message(PointerInput::new(
+                PointerId::Mouse,
+                location.clone(),
+                PointerAction::Press(PointerButton::Primary),
+            ));
+            assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+            set_hover(app, to);
+            assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+            set_hover(app, to);
+            app.world_mut().write_message(PointerInput::new(
+                PointerId::Mouse,
+                location.clone(),
+                PointerAction::Release(PointerButton::Primary),
+            ));
+            assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+        };
+
+        // 1. Sibling row -> sibling row (once and twice within multi-click interval):
+        // LCA is `TreeItemChildren`, which never passes through a `TreeItemHeader`.
+        drift_click(&mut app, child_a_header, child_b_header);
+        drift_click(&mut app, child_a_header, child_b_header);
+        assert!(app.world().resource::<SelectionRequests>().0.is_empty());
+        assert!(app.world().resource::<Activations>().0.is_empty());
+        assert!(app.world().resource::<ExpandRequests>().0.is_empty());
+
+        // 2. Child row <-> parent's header:
+        // LCA is `parent` (`TreeItem`), above `parent_header`, so neither direction activates.
+        drift_click(&mut app, child_a_header, parent_header);
+        drift_click(&mut app, parent_header, child_a_header);
+        assert!(app.world().resource::<SelectionRequests>().0.is_empty());
+        assert!(app.world().resource::<Activations>().0.is_empty());
+        assert!(app.world().resource::<ExpandRequests>().0.is_empty());
+
+        // 3. Label -> toggle within one header (fresh click sequence, outside the previous
+        // gesture's multi-click interval):
+        // LCA is `parent_header` (`TreeItemHeader`), selecting and activating `parent` without
+        // toggling expansion.
+        app.world_mut()
+            .resource_mut::<bevy_picking::events::PointerState>()
+            .get_mut(PointerId::Mouse, PointerButton::Primary)
+            .clicking
+            .clear();
+        drift_click(&mut app, label, toggle);
+        assert_eq!(
+            app.world().resource::<SelectionRequests>().0,
+            vec![(fixture.tree, Some(fixture.parent))]
+        );
+        assert_eq!(
+            app.world().resource::<Activations>().0,
+            vec![(fixture.tree, fixture.parent)]
+        );
+        assert!(app.world().resource::<ExpandRequests>().0.is_empty());
+    }
 }

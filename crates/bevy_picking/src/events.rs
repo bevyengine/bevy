@@ -61,7 +61,10 @@ use tracing::debug;
 
 use crate::{
     backend::{prelude::PointerLocation, HitData},
-    hover::{get_hovered_entities, is_directly_hovered, HoverMap, PreviousHoverMap},
+    hover::{
+        get_hovered_entities, is_directly_hovered, HoverMap, PointerCaptureMap, PreviousHoverMap,
+        PreviousPointerCaptureMap,
+    },
     pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput, PointerMap},
     PickingSettings,
 };
@@ -345,8 +348,17 @@ pub struct PointerRelease {
 
 impl_pointer_event!(PointerRelease);
 
-/// Fires when a pointer sends a pointer pressed event followed by a pointer released event, with the same
-/// [target entity](EntityEvent::event_target) for both events.
+/// Fires when a pointer sends a pointer pressed event followed by a pointer released event over the
+/// same entity or over two entities that share a common ancestor in the [`ChildOf`] hierarchy.
+///
+/// Target selection follows the [W3C Pointer Events specification](https://www.w3.org/TR/pointerevents/#event-dispatch)
+/// for `click` targeting:
+/// - If the pointer was captured via [`PointerCaptureMap`] when released, this event targets the
+///   capturing entity.
+/// - When the pressed and released entities are the same, this event targets that
+///   entity.
+/// - If the pressend and released entities share a lowest common ancestor, this event targets that ancestor.
+/// - If they share no common ancestor, no [`PointerClick`] event is emitted.
 #[derive(EntityEvent, Message, Clone, PartialEq, Debug, Reflect)]
 #[entity_event(propagate = PointerTraversal, auto_propagate)]
 #[reflect(Clone, PartialEq)]
@@ -802,10 +814,11 @@ pub struct PickingMessageWriters<'w> {
 /// the case of [`PointerEnter`] → [`PointerLeave`], shared parent entities will not receive [`PointerEnter`]
 /// or [`PointerLeave`].
 ///
-/// Both [`PointerClick`] and [`PointerRelease`] target the entity hovered in the *previous frame*,
-/// rather than the current frame. This is because touch pointers hover nothing
-/// on the frame they are released. The end effect is that these two events can
-/// be received sequentially after an [`PointerOut`] event (but always on the same frame
+/// [`PointerRelease`] targets the entity hovered in the *previous frame*, rather than the current
+/// frame, and [`PointerClick`] targets the lowest common inclusive ancestor of
+/// the pressed entity and the entity hovered in the *previous frame*. This is because
+/// touch pointers hover nothing on the frame they are released. The end effect is that these two
+/// events can be received sequentially after a [`PointerOut`] event (but always on the same frame
 /// as the [`PointerOut`] event).
 ///
 /// Note: Though it is common for the [`PointerInput`] stream may contain
@@ -822,6 +835,8 @@ pub fn pointer_events(
     pointer_map: Res<PointerMap>,
     hover_map: Res<HoverMap>,
     previous_hover_map: Res<PreviousHoverMap>,
+    capture_map: Option<Res<PointerCaptureMap>>,
+    previous_capture_map: Option<Res<PreviousPointerCaptureMap>>,
     picking_settings: Res<PickingSettings>,
     mut pointer_state: ResMut<PointerState>,
     mut hovered_entity_ancestors: Local<HoveredEntityAncestors>,
@@ -1099,39 +1114,35 @@ pub fn pointer_events(
                     now - *last_click <= picking_settings.multi_click_interval
                 });
 
-                // Emit Click and Release events on all the previously hovered entities.
-                for (hovered_entity, hit) in previous_hover_map
-                    .get(&pointer_id)
-                    .iter()
-                    .flat_map(|h| h.iter().map(|(entity, data)| (*entity, data.clone())))
-                {
-                    // If this pointer previously pressed the hovered entity, emit a Click event
-                    if let Some((_, press_instant, _)) = state.pressing.get(&hovered_entity) {
-                        let count = state
-                            .clicking
-                            .get(&hovered_entity)
-                            .map_or(1, |(_, count)| *count);
-                        state.clicking.insert(hovered_entity, (now, count));
-                        let click_event = PointerClick {
+                let captured = previous_capture_map
+                    .as_deref()
+                    .and_then(|map| map.get(&pointer_id))
+                    .or_else(|| capture_map.as_deref().and_then(|map| map.get(&pointer_id)));
+
+                dispatch_release_clicks(
+                    state,
+                    &pointer,
+                    button,
+                    now,
+                    previous_hover_map.get(&pointer_id),
+                    captured,
+                    &ancestors_query,
+                    &mut commands,
+                    &mut message_writers.click_events,
+                );
+
+                // Always send Release events on all previously hovered entities.
+                if let Some(hovered_entities) = previous_hover_map.get(&pointer_id) {
+                    for (&hovered_entity, hit) in hovered_entities {
+                        let released_event = PointerRelease {
                             pointer: pointer.clone(),
-                            entity: hovered_entity,
                             button,
                             hit: hit.clone(),
-                            duration: now - *press_instant,
-                            count,
+                            entity: hovered_entity,
                         };
-                        commands.trigger(click_event.clone());
-                        message_writers.click_events.write(click_event);
+                        commands.trigger(released_event.clone());
+                        message_writers.released_events.write(released_event);
                     }
-                    // Always send the Release event
-                    let released_event = PointerRelease {
-                        pointer: pointer.clone(),
-                        button,
-                        hit: hit.clone(),
-                        entity: hovered_entity,
-                    };
-                    commands.trigger(released_event.clone());
-                    message_writers.released_events.write(released_event);
                 }
 
                 // Then emit the drop events.
@@ -1324,6 +1335,216 @@ pub fn pointer_events(
     }
 }
 
+/// Dispatches [`PointerClick`] events for a [`PointerAction::Release`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper borrowing state from `pointer_events`"
+)]
+fn dispatch_release_clicks(
+    state: &mut PointerButtonState,
+    pointer: &Pointer,
+    button: PointerButton,
+    now: Instant,
+    hovered_entities: Option<&EntityHashMap<HitData>>,
+    captured: Option<(Entity, &HitData)>,
+    ancestors_query: &Query<&ChildOf>,
+    commands: &mut Commands,
+    click_events: &mut MessageWriter<PointerClick>,
+) {
+    if state.pressing.is_empty() {
+        return;
+    }
+
+    // Per the W3C Pointer Events specification, if the pointer was captured when released,
+    // dispatch the click directly to the capturing entity rather than computing an LCA.
+    if let Some((captured_entity, captured_hit)) = captured {
+        let press_instant = state
+            .pressing
+            .get(&captured_entity)
+            .map(|(_, instant, _)| *instant)
+            .unwrap_or_else(|| {
+                state
+                    .pressing
+                    .values()
+                    .map(|(_, instant, _)| *instant)
+                    .max()
+                    .unwrap_or(now)
+            });
+        emit_pointer_click(
+            state,
+            pointer,
+            button,
+            captured_entity,
+            None,
+            None,
+            captured_hit,
+            now,
+            press_instant,
+            commands,
+            click_events,
+        );
+        return;
+    }
+
+    let Some(hovered_entities) = hovered_entities else {
+        return;
+    };
+
+    let mut unmatched_hovered = Vec::new();
+
+    // Exact-match fast path: if a previously hovered entity was directly pressed, target it.
+    for (&hovered_entity, hit) in hovered_entities {
+        if let Some(press_instant) = state
+            .pressing
+            .get(&hovered_entity)
+            .map(|(_, press_instant, _)| *press_instant)
+        {
+            emit_pointer_click(
+                state,
+                pointer,
+                button,
+                hovered_entity,
+                Some(hovered_entity),
+                Some(hovered_entity),
+                hit,
+                now,
+                press_instant,
+                commands,
+                click_events,
+            );
+        } else {
+            unmatched_hovered.push((hovered_entity, hit));
+        }
+    }
+
+    if unmatched_hovered.is_empty() {
+        return;
+    }
+
+    // LCA fallback for hovered entities that were not directly pressed.
+    let pressed_ancestors =
+        collect_pressed_ancestors(&state.pressing, hovered_entities, ancestors_query);
+    if pressed_ancestors.is_empty() {
+        return;
+    }
+
+    let mut emitted_lca_clicks = EntityHashSet::new();
+    for (hovered_entity, hit) in unmatched_hovered {
+        if let Some((lca, pressed_entity, press_instant)) =
+            find_lowest_common_ancestor(hovered_entity, &pressed_ancestors, ancestors_query)
+            && !(hovered_entities.contains_key(&lca) && state.pressing.contains_key(&lca))
+            && emitted_lca_clicks.insert(lca)
+        {
+            let click_hit = hovered_entities.get(&lca).unwrap_or(hit);
+            emit_pointer_click(
+                state,
+                pointer,
+                button,
+                lca,
+                Some(pressed_entity),
+                Some(hovered_entity),
+                click_hit,
+                now,
+                press_instant,
+                commands,
+                click_events,
+            );
+        }
+    }
+}
+
+/// Collects the inclusive [`ChildOf`] ancestors of all pressed entities that did not already have an
+/// exact match in `hovered_entities`, mapping each ancestor to `(pressed_entity, press_instant)`.
+fn collect_pressed_ancestors(
+    pressing: &EntityHashMap<(Location, Instant, HitData)>,
+    hovered_entities: &EntityHashMap<HitData>,
+    ancestors_query: &Query<&ChildOf>,
+) -> EntityHashMap<(Entity, Instant)> {
+    let mut pressed_ancestors = EntityHashMap::<(Entity, Instant)>::new();
+    for (&pressed_entity, (_, press_instant, _)) in pressing {
+        if hovered_entities.contains_key(&pressed_entity) {
+            continue;
+        }
+        for ancestor in
+            core::iter::once(pressed_entity).chain(ancestors_query.iter_ancestors(pressed_entity))
+        {
+            pressed_ancestors
+                .entry(ancestor)
+                .and_modify(|existing| {
+                    if *press_instant > existing.1 {
+                        *existing = (pressed_entity, *press_instant);
+                    }
+                })
+                .or_insert((pressed_entity, *press_instant));
+        }
+    }
+    pressed_ancestors
+}
+
+/// Walks up the inclusive [`ChildOf`] ancestry of `hovered_entity` and returns the lowest ancestor
+/// present in `pressed_ancestors`, along with its `(pressed_entity, press_instant)`.
+fn find_lowest_common_ancestor(
+    hovered_entity: Entity,
+    pressed_ancestors: &EntityHashMap<(Entity, Instant)>,
+    ancestors_query: &Query<&ChildOf>,
+) -> Option<(Entity, Entity, Instant)> {
+    core::iter::once(hovered_entity)
+        .chain(ancestors_query.iter_ancestors(hovered_entity))
+        .find_map(|ancestor| {
+            pressed_ancestors
+                .get(&ancestor)
+                .map(|&(pressed_entity, press_instant)| (ancestor, pressed_entity, press_instant))
+        })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper emitting a single `PointerClick`"
+)]
+fn emit_pointer_click(
+    state: &mut PointerButtonState,
+    pointer: &Pointer,
+    button: PointerButton,
+    target: Entity,
+    pressed_entity: Option<Entity>,
+    released_entity: Option<Entity>,
+    hit: &HitData,
+    now: Instant,
+    press_instant: Instant,
+    commands: &mut Commands,
+    click_events: &mut MessageWriter<PointerClick>,
+) {
+    let entity_count = |entity: Entity| {
+        if state.pressing.contains_key(&entity) {
+            state.clicking.get(&entity).map_or(1, |(_, count)| *count)
+        } else {
+            state
+                .clicking
+                .get(&entity)
+                .map_or(1, |(_, count)| count.saturating_add(1))
+        }
+    };
+    let target_count = entity_count(target);
+    let pressed_count = pressed_entity.map_or(1, entity_count);
+    let released_count = released_entity.map_or(1, entity_count);
+    let count = target_count.max(pressed_count).max(released_count);
+    state.clicking.insert(target, (now, count));
+    if let Some(released_entity) = released_entity {
+        state.clicking.insert(released_entity, (now, count));
+    }
+
+    let click_event = PointerClick {
+        pointer: pointer.clone(),
+        entity: target,
+        button,
+        hit: hit.clone(),
+        duration: now - press_instant,
+        count,
+    };
+    commands.trigger(click_event.clone());
+    click_events.write(click_event);
+}
+
 #[cfg(test)]
 mod tests {
     use bevy_app::App;
@@ -1362,6 +1583,9 @@ mod tests {
             .add_message::<PointerLeave>()
             .add_message::<PointerEnter>()
             .add_message::<PointerRelease>();
+
+        // Register `Window` so `PointerTraversal` can query `Option<&Window>` when bubbling events.
+        app.world_mut().register_component::<Window>();
 
         // Initialize the pointer map resource manually with a stub location for the mouse
         app.world_mut()
@@ -1621,5 +1845,595 @@ mod tests {
         assert_eq!(counts.out, 1);
         assert_eq!(counts.leave, 1);
         assert_eq!(app.world().resource::<Messages<PointerLeave>>().len(), 1);
+    }
+
+    fn send_pointer_action(app: &mut App, action: PointerAction) {
+        app.world_mut()
+            .resource_mut::<Messages<PointerInput>>()
+            .write(PointerInput::new(POINTER_ID, STUB_LOCATION, action));
+    }
+
+    fn clear_click_and_release_messages(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<Messages<PointerClick>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<Messages<PointerRelease>>()
+            .clear();
+    }
+
+    #[test]
+    fn click_dispatches_on_same_entity_and_bubbles() {
+        #[derive(Resource, Default)]
+        struct ClickLog(Vec<(Entity, Entity, u8)>);
+
+        fn log_click(click: On<PointerClick>, mut log: ResMut<ClickLog>) {
+            log.0
+                .push((click.entity, click.original_event_target(), click.count));
+        }
+
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+        app.init_resource::<ClickLog>();
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let child = app.world_mut().spawn_empty().observe(log_click).id();
+        let parent = app
+            .world_mut()
+            .spawn_empty()
+            .add_child(child)
+            .observe(log_click)
+            .id();
+
+        // Hover and press on `child`.
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        // Release while `child` was hovered in the previous frame.
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        let log = &app.world().resource::<ClickLog>().0;
+        assert_eq!(log, &[(child, child, 1), (parent, child, 1)]);
+
+        let click_messages = app.world().resource::<Messages<PointerClick>>();
+        assert_eq!(click_messages.len(), 1);
+        let release_messages = app.world().resource::<Messages<PointerRelease>>();
+        assert_eq!(release_messages.len(), 1);
+    }
+
+    #[test]
+    fn click_dispatches_on_lca_when_drifting_between_siblings() {
+        #[derive(Resource, Default)]
+        struct ClickLog(Vec<(Entity, Entity)>);
+
+        #[derive(Resource, Default)]
+        struct ReleaseLog(Vec<Entity>);
+
+        fn log_click(click: On<PointerClick>, mut log: ResMut<ClickLog>) {
+            log.0.push((click.entity, click.original_event_target()));
+        }
+
+        fn log_release(release: On<PointerRelease>, mut log: ResMut<ReleaseLog>) {
+            log.0.push(release.entity);
+        }
+
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+        app.init_resource::<ClickLog>()
+            .init_resource::<ReleaseLog>();
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let text_span = app
+            .world_mut()
+            .spawn_empty()
+            .observe(log_click)
+            .observe(log_release)
+            .id();
+        let chevron = app
+            .world_mut()
+            .spawn_empty()
+            .observe(log_click)
+            .observe(log_release)
+            .id();
+        let row = app
+            .world_mut()
+            .spawn_empty()
+            .add_children(&[text_span, chevron])
+            .observe(log_click)
+            .id();
+        let tree = app
+            .world_mut()
+            .spawn_empty()
+            .add_child(row)
+            .observe(log_click)
+            .id();
+
+        // Press on `text_span`.
+        update_hover_map_with_hovered_entities(&mut app, camera, &[text_span]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        // Drift onto `chevron`.
+        update_hover_map_with_hovered_entities(&mut app, camera, &[chevron]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        // Release while `chevron` is hovered (now in `previous_hover_map`).
+        update_hover_map_with_hovered_entities(&mut app, camera, &[chevron]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        // Neither leaf receives `PointerClick`; `row` is targeted and bubbles to `tree`.
+        let log = &app.world().resource::<ClickLog>().0;
+        assert_eq!(log, &[(row, row), (tree, row)]);
+
+        // `PointerRelease` still targets `chevron`.
+        assert_eq!(app.world().resource::<ReleaseLog>().0, &[chevron]);
+        assert_eq!(app.world().resource::<Messages<PointerClick>>().len(), 1);
+    }
+
+    #[test]
+    fn click_dispatches_on_lca_between_parent_and_child() {
+        #[derive(Resource, Default)]
+        struct ClickLog(Vec<(Entity, Entity, u8)>);
+
+        fn log_click(click: On<PointerClick>, mut log: ResMut<ClickLog>) {
+            log.0
+                .push((click.entity, click.original_event_target(), click.count));
+        }
+
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+        app.init_resource::<ClickLog>();
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let child = app.world_mut().spawn_empty().observe(log_click).id();
+        let parent = app
+            .world_mut()
+            .spawn_empty()
+            .add_child(child)
+            .observe(log_click)
+            .id();
+
+        // 1. Press on `child`, release on `parent` -> LCA is `parent` (count 1).
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[parent]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[parent]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(app.world().resource::<ClickLog>().0, &[(parent, parent, 1)]);
+
+        // 2. Press on `parent`, release on `child` -> LCA is `parent` (count 2, not double-incremented).
+        app.world_mut().resource_mut::<ClickLog>().0.clear();
+        clear_click_and_release_messages(&mut app);
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[parent]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(app.world().resource::<ClickLog>().0, &[(parent, parent, 2)]);
+        assert_eq!(app.world().resource::<Messages<PointerClick>>().len(), 1);
+    }
+
+    #[test]
+    fn click_emits_nothing_for_unrelated_entities() {
+        #[derive(Resource, Default)]
+        struct ClickCount(usize);
+
+        fn count_click(_: On<PointerClick>, mut count: ResMut<ClickCount>) {
+            count.0 += 1;
+        }
+
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+        app.init_resource::<ClickCount>();
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let child_a = app.world_mut().spawn_empty().observe(count_click).id();
+        let _root_a = app
+            .world_mut()
+            .spawn_empty()
+            .add_child(child_a)
+            .observe(count_click)
+            .id();
+        let child_b = app.world_mut().spawn_empty().observe(count_click).id();
+        let _root_b = app
+            .world_mut()
+            .spawn_empty()
+            .add_child(child_b)
+            .observe(count_click)
+            .id();
+
+        // Press on `child_a`, drift to `child_b`, release.
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_a]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_b]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_b]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(app.world().resource::<ClickCount>().0, 0);
+        assert_eq!(app.world().resource::<Messages<PointerClick>>().len(), 0);
+        assert_eq!(app.world().resource::<Messages<PointerRelease>>().len(), 1);
+    }
+
+    #[test]
+    fn click_lca_multi_click_count_increments() {
+        #[derive(Resource, Default)]
+        struct ClickCounts(Vec<u8>);
+
+        fn record_count(click: On<PointerClick>, mut counts: ResMut<ClickCounts>) {
+            counts.0.push(click.count);
+        }
+
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+        app.init_resource::<ClickCounts>();
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let child_a = app.world_mut().spawn_empty().id();
+        let child_b = app.world_mut().spawn_empty().id();
+        let _parent = app
+            .world_mut()
+            .spawn_empty()
+            .add_children(&[child_a, child_b])
+            .observe(record_count)
+            .id();
+
+        // First drifted click: `child_a` -> `child_b` (LCA = `parent`).
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_a]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_b]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_b]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        // Second drifted click within `multi_click_interval`: `child_b` -> `child_a` (LCA = `parent`).
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_b]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_a]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_a]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(app.world().resource::<ClickCounts>().0, &[1, 2]);
+    }
+
+    #[test]
+    fn click_lca_deduplicates_multi_hovered_entities() {
+        #[derive(Resource, Default)]
+        struct ClickTargets(Vec<(Entity, Entity)>);
+
+        fn record_target(click: On<PointerClick>, mut targets: ResMut<ClickTargets>) {
+            targets
+                .0
+                .push((click.entity, click.original_event_target()));
+        }
+
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+        app.init_resource::<ClickTargets>();
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let child_a = app.world_mut().spawn_empty().observe(record_target).id();
+        let child_b = app.world_mut().spawn_empty().observe(record_target).id();
+        let parent = app
+            .world_mut()
+            .spawn_empty()
+            .add_children(&[child_a, child_b])
+            .observe(record_target)
+            .id();
+
+        // Case 1: Press on `[child_a, parent]` (non-blocking child), release on `[child_b, parent]`.
+        // `parent` must receive only a single `PointerClick`.
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_a, parent]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_b, parent]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_b, parent]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(
+            app.world().resource::<ClickTargets>().0,
+            &[(parent, parent)]
+        );
+        assert_eq!(app.world().resource::<Messages<PointerClick>>().len(), 1);
+
+        // Case 2: Press on `[child_a]`, release on `[child_a, parent]`.
+        // `child_a` gets the exact-match click (bubbling once to `parent`); no second click on `parent`.
+        app.world_mut().resource_mut::<ClickTargets>().0.clear();
+        clear_click_and_release_messages(&mut app);
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_a]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_a, parent]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_a, parent]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(
+            app.world().resource::<ClickTargets>().0,
+            &[(child_a, child_a), (parent, child_a)]
+        );
+        assert_eq!(app.world().resource::<Messages<PointerClick>>().len(), 1);
+    }
+
+    #[test]
+    fn click_lca_handles_despawned_pressed_entity() {
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let child_a = app.world_mut().spawn_empty().id();
+        let child_b = app.world_mut().spawn_empty().id();
+        let _parent = app
+            .world_mut()
+            .spawn_empty()
+            .add_children(&[child_a, child_b])
+            .id();
+
+        // Press on `child_a`.
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_a]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        // Despawn `child_a` before releasing on `child_b`.
+        app.world_mut().despawn(child_a);
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_b]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_b]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(app.world().resource::<Messages<PointerClick>>().len(), 0);
+        assert_eq!(app.world().resource::<Messages<PointerRelease>>().len(), 1);
+    }
+
+    #[test]
+    fn click_clean_then_drifted_counts_as_double_click() {
+        #[derive(Resource, Default)]
+        struct ClickCounts(Vec<u8>);
+
+        fn record_count(click: On<PointerClick>, mut counts: ResMut<ClickCounts>) {
+            counts.0.push(click.count);
+        }
+
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+        app.init_resource::<ClickCounts>();
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let text_span = app.world_mut().spawn_empty().id();
+        let chevron = app.world_mut().spawn_empty().id();
+        let _row = app
+            .world_mut()
+            .spawn_empty()
+            .add_children(&[text_span, chevron])
+            .observe(record_count)
+            .id();
+
+        // First click: clean click on `text_span` (bubbles to `row` with count 1).
+        update_hover_map_with_hovered_entities(&mut app, camera, &[text_span]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[text_span]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        // Second click within `multi_click_interval`: press `text_span`, drift onto `chevron`
+        // (LCA is `row`, which should observe count 2).
+        update_hover_map_with_hovered_entities(&mut app, camera, &[text_span]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[chevron]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[chevron]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(app.world().resource::<ClickCounts>().0, &[1, 2]);
+    }
+
+    #[test]
+    fn click_drifted_then_clean_on_released_leaf_counts_as_double_click() {
+        #[derive(Resource, Default)]
+        struct ClickCounts(Vec<u8>);
+
+        fn record_count(click: On<PointerClick>, mut counts: ResMut<ClickCounts>) {
+            counts.0.push(click.count);
+        }
+
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+        app.init_resource::<ClickCounts>();
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let label = app.world_mut().spawn_empty().id();
+        let icon = app.world_mut().spawn_empty().id();
+        let _header = app
+            .world_mut()
+            .spawn_empty()
+            .add_children(&[label, icon])
+            .observe(record_count)
+            .id();
+
+        // First click: press `label`, drift onto `icon` (LCA is `header`, count 1).
+        update_hover_map_with_hovered_entities(&mut app, camera, &[label]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[icon]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[icon]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        // Second click within `multi_click_interval`: clean click on `icon` (bubbles to `header`
+        // with count 2).
+        update_hover_map_with_hovered_entities(&mut app, camera, &[icon]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[icon]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(app.world().resource::<ClickCounts>().0, &[1, 2]);
+
+        // Also verify the reverse: clean click on `icon`, then drifted click `label` -> `icon`.
+        app.world_mut().resource_mut::<ClickCounts>().0.clear();
+        app.world_mut()
+            .resource_mut::<PointerState>()
+            .get_mut(POINTER_ID, PointerButton::Primary)
+            .clicking
+            .clear();
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[icon]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[icon]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[label]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[icon]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        update_hover_map_with_hovered_entities(&mut app, camera, &[icon]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(app.world().resource::<ClickCounts>().0, &[1, 2]);
+    }
+
+    #[test]
+    fn click_captured_pointer_dispatches_to_capturing_entity() {
+        use crate::{backend::PointerHits, hover::generate_hovermap};
+
+        #[derive(Resource, Default)]
+        struct ClickLog(Vec<(Entity, Entity)>);
+
+        fn log_click(click: On<PointerClick>, mut log: ResMut<ClickLog>) {
+            log.0.push((click.entity, click.original_event_target()));
+        }
+
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+        app.init_resource::<PointerCaptureMap>()
+            .init_resource::<PreviousPointerCaptureMap>()
+            .init_resource::<ClickLog>()
+            .add_message::<PointerHits>();
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        // Two completely unrelated root entities (no common `ChildOf` ancestor).
+        let pressed_entity = app.world_mut().spawn_empty().observe(log_click).id();
+        let capturing_entity = app.world_mut().spawn_empty().observe(log_click).id();
+        let other_entity = app.world_mut().spawn_empty().observe(log_click).id();
+
+        let make_hit = |depth| HitData {
+            depth,
+            camera,
+            position: None,
+            normal: None,
+            extra: None,
+        };
+
+        // Frame 1: pointer hits `pressed_entity` and presses.
+        app.world_mut()
+            .resource_mut::<Messages<PointerHits>>()
+            .write(PointerHits::new(
+                POINTER_ID,
+                vec![(pressed_entity, make_hit(0.0))],
+                0.0,
+            ));
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        // Unrelated `capturing_entity` captures the pointer.
+        app.world_mut().resource_mut::<PointerCaptureMap>().capture(
+            POINTER_ID,
+            capturing_entity,
+            make_hit(1.0),
+        );
+
+        // Frame 2: pointer physically moves over `other_entity`, but capture locks hover to
+        // `capturing_entity`.
+        app.world_mut()
+            .resource_mut::<Messages<PointerHits>>()
+            .write(PointerHits::new(
+                POINTER_ID,
+                vec![(other_entity, make_hit(0.0))],
+                0.0,
+            ));
+        assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        // Frame 3: pointer releases while still physically over `other_entity`.
+        app.world_mut()
+            .resource_mut::<Messages<PointerHits>>()
+            .write(PointerHits::new(
+                POINTER_ID,
+                vec![(other_entity, make_hit(0.0))],
+                0.0,
+            ));
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        // Capture was released, and `PointerClick` targeted `capturing_entity` directly.
+        assert!(!app
+            .world()
+            .resource::<PointerCaptureMap>()
+            .is_captured(&POINTER_ID));
+        assert_eq!(
+            app.world().resource::<ClickLog>().0,
+            &[(capturing_entity, capturing_entity)]
+        );
+        assert_eq!(app.world().resource::<Messages<PointerClick>>().len(), 1);
     }
 }
