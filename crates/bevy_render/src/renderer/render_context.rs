@@ -79,16 +79,15 @@ impl PendingCommandBuffers {
         let _finish_command_buffers_span = info_span!("finish_command_buffers").entered();
 
         self.0.finished_any |= !self.0.commands.is_empty();
-        let commands = self.0.commands.drain(..);
 
         #[cfg(target_family = "wasm")]
         {
-            finish_sequential(commands)
+            finish_sequential(self.0.commands.drain(..))
         }
 
         #[cfg(not(target_family = "wasm"))]
         {
-            finish_parallel(commands)
+            finish_parallel(&mut self.0.commands)
         }
     }
 
@@ -107,6 +106,21 @@ impl PendingCommandBuffers {
     }
 }
 
+fn finish_command(command: PendingCommandBuffer) -> CommandBuffer {
+    match command {
+        PendingCommandBuffer::Buffer(command_buffer) => command_buffer,
+        PendingCommandBuffer::Encoder {
+            encoder,
+            #[cfg(feature = "trace")]
+            name,
+        } => {
+            #[cfg(feature = "trace")]
+            let _span = info_span!("finish_command_buffer", system = name.as_ref()).entered();
+            encoder.finish()
+        }
+    }
+}
+
 /// Finishes pending command buffers sequentially, preserving their order.
 ///
 /// Used on wasm, where wgpu command encoders and buffers are `!Send` and so
@@ -115,43 +129,50 @@ impl PendingCommandBuffers {
 fn finish_sequential(
     commands: impl Iterator<Item = PendingCommandBuffer>,
 ) -> impl Iterator<Item = CommandBuffer> {
-    commands.into_iter().map(|command| match command {
-        PendingCommandBuffer::Buffer(command_buffer) => command_buffer,
-        PendingCommandBuffer::Encoder { encoder, .. } => encoder.finish(),
-    })
+    commands.into_iter().map(finish_command)
 }
 
 /// Finishes pending command encoders in parallel on the [`ComputeTaskPool`],
 /// then reassembles the command buffers in their original order.
 #[cfg(not(target_family = "wasm"))]
 fn finish_parallel(
-    commands: impl Iterator<Item = PendingCommandBuffer>,
+    commands: &mut Vec<PendingCommandBuffer>,
 ) -> impl Iterator<Item = CommandBuffer> {
-    let mut command_buffers = Vec::with_capacity(commands.size_hint().0);
-    let mut finished_encoders = ComputeTaskPool::get().scope(|scope| {
-        for (index, command) in commands.into_iter().enumerate() {
-            match command {
-                PendingCommandBuffer::Buffer(command_buffer) => {
-                    command_buffers.push((index, command_buffer));
-                }
-                PendingCommandBuffer::Encoder {
-                    encoder,
-                    #[cfg(feature = "trace")]
-                    name,
-                } => {
-                    scope.spawn(async move {
+    let has_multiple_encoders = commands
+        .iter()
+        .filter(|c| matches!(c, PendingCommandBuffer::Encoder { .. }))
+        .nth(1)
+        .is_some();
+    let mut command_buffers = Vec::with_capacity(commands.len());
+    if has_multiple_encoders {
+        let mut finished_encoders = ComputeTaskPool::get().scope(|scope| {
+            for (index, command) in commands.drain(..).enumerate() {
+                match command {
+                    PendingCommandBuffer::Buffer(command_buffer) => {
+                        command_buffers.push((index, command_buffer));
+                    }
+                    PendingCommandBuffer::Encoder {
+                        encoder,
                         #[cfg(feature = "trace")]
-                        let _span =
-                            info_span!("finish_command_buffer", system = name.as_ref()).entered();
-                        (index, encoder.finish())
-                    });
+                        name,
+                    } => {
+                        scope.spawn(async move {
+                            #[cfg(feature = "trace")]
+                            let _span = info_span!("finish_command_buffer", system = name.as_ref())
+                                .entered();
+                            (index, encoder.finish())
+                        });
+                    }
                 }
             }
-        }
-    });
+        });
 
-    command_buffers.append(&mut finished_encoders);
-    command_buffers.sort_unstable_by_key(|(index, _)| *index);
+        command_buffers.append(&mut finished_encoders);
+        command_buffers.sort_unstable_by_key(|(index, _)| *index);
+    } else {
+        command_buffers.extend(commands.drain(..).map(|cmd| (0, finish_command(cmd))));
+    }
+
     command_buffers
         .into_iter()
         .map(|(_, command_buffer)| command_buffer)
