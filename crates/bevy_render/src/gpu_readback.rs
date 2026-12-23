@@ -268,8 +268,8 @@ struct GpuReadback {
     pub entity: Entity,
     pub src: ReadbackSource,
     pub buffer: Buffer,
-    pub rx: Receiver<Option<Vec<u8>>>,
-    pub tx: Sender<Option<Vec<u8>>>,
+    pub rx: Receiver<(Entity, Buffer, Option<Vec<u8>>)>,
+    pub tx: Sender<(Entity, Buffer, Option<Vec<u8>>)>,
 }
 
 fn sync_readbacks(
@@ -279,14 +279,11 @@ fn sync_readbacks(
     max_unused_frames: Res<GpuReadbackMaxUnusedFrames>,
 ) {
     readbacks.mapped.retain(|readback| {
-        if let Ok(result) = readback.rx.try_recv() {
+        if let Ok((entity, buffer, result)) = readback.rx.try_recv() {
             if let Some(data) = result {
-                main_world.trigger(ReadbackComplete {
-                    data,
-                    entity: readback.entity,
-                });
+                main_world.trigger(ReadbackComplete { data, entity });
             }
-            buffer_pool.return_buffer(&readback.buffer);
+            buffer_pool.return_buffer(&buffer);
             false
         } else {
             true
@@ -412,6 +409,7 @@ fn map_buffers(mut readbacks: ResMut<GpuReadbacks>) {
     let requested = readbacks.requested.drain(..).collect::<Vec<GpuReadback>>();
     for readback in requested {
         let slice = readback.buffer.slice(..);
+        let entity = readback.entity;
         let buffer = readback.buffer.clone();
         let tx = readback.tx.clone();
         slice.map_async(wgpu::MapMode::Read, move |res| {
@@ -429,7 +427,7 @@ fn map_buffers(mut readbacks: ResMut<GpuReadbacks>) {
                 }
             };
             buffer.unmap();
-            if let Err(e) = tx.try_send(result) {
+            if let Err(e) = tx.try_send((entity, buffer, result)) {
                 debug!("Failed to send readback result: {}", e);
             }
         });
