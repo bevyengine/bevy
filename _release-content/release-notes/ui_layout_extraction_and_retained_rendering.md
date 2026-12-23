@@ -12,7 +12,7 @@ Node and text vertices are retained on the GPU between frames, and only changed 
 `many_buttons` stress test
 
 | build | args | 0.20.1 frame time (ms) | 0.21 frame time (ms) | change |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | debug | `(none)` | 411.21 | 58.96 | -85.7% |
 | debug | `--text` | 1033.92 | 199.03 | -80.7% |
 | debug | `--overflow-clip` | 415.93 | 59.39 | -85.7% |
