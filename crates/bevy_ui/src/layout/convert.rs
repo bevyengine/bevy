@@ -3,8 +3,8 @@ use core::num::NonZero;
 use std::sync::LazyLock;
 
 use bevy_ecs::component::Component;
+use bevy_log::warn_once;
 use taffy::style_helpers;
-use tracing::warn;
 
 use crate::{
     resolve_calc, AlignContent, AlignItems, AlignSelf, BoxSizing, CalcContext, Display,
