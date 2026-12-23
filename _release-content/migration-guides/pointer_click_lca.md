@@ -1,6 +1,6 @@
 ---
 title: "`PointerClick` now targets the lowest common ancestor when press and release targets differ"
-pull_requests: []
+pull_requests: [27144]
 ---
 
 Getting closer to the [W3C Pointer Events specification](https://www.w3.org/TR/pointerevents/#event-dispatch):
