@@ -4,29 +4,14 @@
 use crate::{
     io::Reader,
     meta::{loader_settings_meta_transform, MetaTransform, Settings},
-    validate_path, Asset, AssetPath, ErasedAssetIndex, ErasedAssetLoader, ErasedLoadedAsset,
-    Handle, LoadContext, LoadDirectError, LoadedAsset, LoadedUntypedAsset,
-    RequestedHandleTypeMismatchError, UntypedHandle,
+    Asset, AssetPath, ErasedAssetIndex, ErasedAssetLoader, ErasedLoadedAsset, Handle, LoadContext,
+    LoadDirectError, LoadedAsset, LoadedUntypedAsset, RequestedHandleTypeMismatchError,
+    UntypedHandle,
 };
-use alloc::{borrow::ToOwned, boxed::Box, sync::Arc};
+use alloc::{boxed::Box, sync::Arc};
 use core::any::{type_name, TypeId};
 use std::path::Path;
 use tracing::error;
-
-// Utility type for handling the sources of reader references
-enum ReaderRef<'a> {
-    Borrowed(&'a mut dyn Reader),
-    Boxed(Box<dyn Reader + 'a>),
-}
-
-impl ReaderRef<'_> {
-    pub fn as_mut(&mut self) -> &mut dyn Reader {
-        match self {
-            ReaderRef::Borrowed(r) => &mut **r,
-            ReaderRef::Boxed(b) => &mut **b,
-        }
-    }
-}
 
 /// A builder for loading nested assets inside a [`LoadContext`].
 pub struct NestedLoadBuilder<'ctx, 'builder> {
@@ -111,24 +96,16 @@ impl<'ctx, 'builder> NestedLoadBuilder<'ctx, 'builder> {
     /// This is a "deferred" load, meaning the caller will not have access to the loaded data; to
     /// access the loaded data, use [`Self::load_erased_value`].
     pub fn load_untyped<'a>(self, path: impl Into<AssetPath<'a>>) -> Handle<LoadedUntypedAsset> {
-        let path = path.into().to_owned();
+        let path = path.into().into_owned();
         if path.path() == Path::new("") {
             error!("Attempted to load an asset with an empty path \"{path}\"!");
             return Handle::default();
         }
-        let handle = if self.load_context.should_load_dependencies {
-            self.load_context
-                .asset_server
-                .load_unknown_type_with_meta_transform(
-                    path,
-                    self.meta_transform,
-                    self.override_unapproved,
-                )
-        } else {
-            self.load_context
-                .asset_server
-                .get_or_create_path_handle(path, self.meta_transform)
-        };
+        let handle = self.load_context.backend.load_deferred_untyped(
+            path,
+            self.meta_transform,
+            self.override_unapproved,
+        );
         // `load_unknown_type_with_meta_transform` returns a default `Uuid` handle when it refuses
         // to start the load, for example because the path is unapproved. There is no load to
         // track as a dependency in that case, and the reason has already been logged.
@@ -156,7 +133,7 @@ impl<'ctx, 'builder> NestedLoadBuilder<'ctx, 'builder> {
         self,
         path: impl Into<AssetPath<'a>>,
     ) -> Result<ErasedLoadedAsset, LoadDirectError> {
-        self.load_value_internal(&path.into().into_owned(), None)
+        self.load_value_internal(path.into().into_owned(), None)
             .await
             .map(|(_, asset)| asset)
     }
@@ -185,7 +162,7 @@ impl<'ctx, 'builder> NestedLoadBuilder<'ctx, 'builder> {
         path: impl Into<AssetPath<'a>>,
         reader: &'builder mut dyn Reader,
     ) -> Result<ErasedLoadedAsset, LoadDirectError> {
-        self.load_value_internal(&path.into().into_owned(), Some(reader))
+        self.load_value_internal(path.into().into_owned(), Some(reader))
             .await
             .map(|(_, asset)| asset)
     }
@@ -198,25 +175,19 @@ impl<'ctx, 'builder> NestedLoadBuilder<'ctx, 'builder> {
         type_name: Option<&str>,
         path: AssetPath<'a>,
     ) -> UntypedHandle {
-        let path = path.to_owned();
+        let path = path.into_owned();
         if path.path() == Path::new("") {
             error!("Attempted to load an asset with an empty path \"{path}\"!");
             return UntypedHandle::default_for_type(type_id);
         }
-        let handle = if self.load_context.should_load_dependencies {
-            self.load_context.asset_server.load_with_meta_transform(
-                path,
-                type_id,
-                type_name,
-                self.meta_transform,
-                self.override_unapproved,
-            )
-        } else {
-            self.load_context
-                .asset_server
-                .get_or_create_path_handle_erased(path, type_id, type_name, self.meta_transform)
-        };
-        // `load_with_meta_transform` returns a default `Uuid` handle when it refuses to start the
+        let handle = self.load_context.backend.load_deferred_typed(
+            path,
+            type_id,
+            type_name,
+            self.meta_transform,
+            self.override_unapproved,
+        );
+        // `load_deferred_typed` returns a default `Uuid` handle when it refuses to start the
         // load, for example because the path is unapproved. There is no load to track as a
         // dependency in that case, and the reason has already been logged.
         if let Ok(index) = ErasedAssetIndex::try_from(&handle) {
@@ -232,67 +203,17 @@ impl<'ctx, 'builder> NestedLoadBuilder<'ctx, 'builder> {
     /// `path`.
     async fn load_value_internal(
         self,
-        path: &AssetPath<'static>,
+        path: AssetPath<'static>,
         reader: Option<&'builder mut dyn Reader>,
     ) -> Result<(Arc<dyn ErasedAssetLoader>, ErasedLoadedAsset), LoadDirectError> {
-        validate_path(
-            path,
-            self.override_unapproved,
-            self.load_context.asset_server.data.unapproved_path_mode,
-        )
-        .map_err(|err| LoadDirectError::LoadError {
-            dependency: path.clone(),
-            error: Box::new(err),
-        })?;
-
         if path.label().is_some() {
             return Err(LoadDirectError::RequestedSubasset(path.clone()));
         }
+
         self.load_context
-            .asset_server
-            .write_infos()
-            .stats
-            .started_load_tasks += 1;
-        let (mut meta, loader, mut reader) = if let Some(reader) = reader {
-            let loader = self
-                .load_context
-                .asset_server
-                .get_asset_loader_with_path(path)
-                .await
-                .map_err(|error| LoadDirectError::LoadError {
-                    dependency: path.clone(),
-                    error: Box::new(error.into()),
-                })?;
-            let meta = loader.default_meta();
-            (meta, loader, ReaderRef::Borrowed(reader))
-        } else {
-            let (meta, loader, reader) = self
-                .load_context
-                .asset_server
-                .get_meta_loader_and_reader(path)
-                .await
-                .map_err(|error| LoadDirectError::LoadError {
-                    dependency: path.clone(),
-                    error: Box::new(error),
-                })?;
-            (meta, loader, ReaderRef::Boxed(reader))
-        };
-
-        if let Some(meta_transform) = self.meta_transform {
-            meta_transform(&mut *meta);
-        }
-
-        let asset = self
-            .load_context
-            .load_direct_internal(
-                path.clone(),
-                meta.loader_settings().expect("meta corresponds to a load"),
-                &*loader,
-                reader.as_mut(),
-                meta.processed_info().as_ref(),
-            )
-            .await?;
-        Ok((loader, asset))
+            .backend
+            .load_immediate(path, reader, self.meta_transform, self.override_unapproved)
+            .await
     }
 
     /// Same as [`Self::load_value_internal`], but with a generic to ensure the returned handle type
@@ -302,7 +223,7 @@ impl<'ctx, 'builder> NestedLoadBuilder<'ctx, 'builder> {
         path: AssetPath<'static>,
         reader: Option<&'builder mut dyn Reader>,
     ) -> Result<LoadedAsset<A>, LoadDirectError> {
-        self.load_value_internal(&path, reader)
+        self.load_value_internal(path.clone(), reader)
             .await
             .and_then(move |(loader, untyped_asset)| {
                 untyped_asset

@@ -1324,21 +1324,6 @@ impl AssetServer {
         .typed()
     }
 
-    /// Retrieve a handle for the given path. This will create a handle (and [`AssetInfo`]) if it does not exist
-    pub(crate) fn get_or_create_path_handle<'a, A: Asset>(
-        &self,
-        path: impl Into<AssetPath<'a>>,
-        meta_transform: Option<MetaTransform>,
-    ) -> Handle<A> {
-        self.get_or_create_path_handle_erased(
-            path.into().into_owned(),
-            TypeId::of::<A>(),
-            Some(type_name::<A>()),
-            meta_transform,
-        )
-        .typed_unchecked()
-    }
-
     /// Retrieve a handle for the given path, where the asset type ID and name
     /// are not known statically.
     ///
