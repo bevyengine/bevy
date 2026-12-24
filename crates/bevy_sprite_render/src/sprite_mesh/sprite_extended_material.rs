@@ -68,7 +68,11 @@ where
             )
             .add_systems(
                 PostUpdate,
-                update_changed_material_extensions::<M>.after(AssetEventSystems),
+                (
+                    update_changed_material_extensions::<M>,
+                    super::mark_materials_as_changed_if_their_images_changed::<SpriteExt<M>>,
+                )
+                    .after(AssetEventSystems),
             );
     }
 }
@@ -619,11 +623,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn modified_image_marks_material_as_changed() {
+        let mut app = test_app();
+        let handle = app.world_mut().add_asset::<TestMaterial>(TestMaterial {});
+
+        crate::sprite_mesh::tests::assert_modified_image_marks_material_as_changed::<
+            SpriteExt<TestMaterial>,
+        >(&mut app, SpriteMaterial(handle));
+    }
+
     fn test_app() -> App {
         let mut app = App::new();
 
         app.add_plugins(bevy_asset::AssetPlugin::default())
             .init_asset::<bevy_shader::Shader>()
+            .init_asset::<bevy_image::Image>()
             .add_plugins((
                 bevy_app::TaskPoolPlugin::default(),
                 bevy_mesh::MeshPlugin,

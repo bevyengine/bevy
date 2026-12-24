@@ -1,11 +1,12 @@
 use alloc::sync::{Arc, Weak};
 
 use bevy_app::{Plugin, PostUpdate};
-use bevy_asset::{Asset, AssetEventSystems, AssetId, Assets, Handle, StrongHandle};
+use bevy_asset::{Asset, AssetEvent, AssetEventSystems, AssetId, Assets, Handle, StrongHandle};
 use bevy_color::ColorToComponents;
 use bevy_ecs::{
     change_detection::DetectChangesMut,
     entity::Entity,
+    message::MessageReader,
     query::{Added, Changed, Or},
     schedule::IntoScheduleConfigs,
     system::{Commands, Local, Query, Res, ResMut},
@@ -19,7 +20,7 @@ use bevy_mesh::{
 };
 use bevy_shape::Rectangle;
 
-use bevy_platform::collections::HashMap;
+use bevy_platform::collections::{HashMap, HashSet};
 use bevy_shader::load_shader_library;
 use bevy_sprite::{prelude::Sprite, Anchor, SpriteAlphaMode};
 
@@ -31,7 +32,7 @@ pub use sprite_mesh_material::*;
 
 use crate::{
     check_entities_needing_specialization, mark_2d_meshes_as_changed_if_their_materials_changed,
-    MeshMaterial2d,
+    Material2d, MeshMaterial2d,
 };
 
 /// Plugin used to render a Sprite using a [`Mesh2d`] and a [`SpriteMaterial`]
@@ -53,6 +54,11 @@ impl Plugin for SpriteMeshPlugin {
                 .before(mark_2d_meshes_as_changed_if_their_materials_changed::<SpriteMeshMaterial>)
                 .before(mark_2d_meshes_as_changed_if_their_assets_changed)
                 .before(AssetEventSystems),
+        )
+        .add_systems(
+            PostUpdate,
+            mark_materials_as_changed_if_their_images_changed::<SpriteMeshMaterial>
+                .after(AssetEventSystems),
         );
     }
 }
@@ -239,9 +245,97 @@ fn make_sprite_mesh_material(
     material
 }
 
+fn mark_materials_as_changed_if_their_images_changed<M: Material2d>(
+    mut image_events: MessageReader<AssetEvent<Image>>,
+    sprites: Query<(&Sprite, &MeshMaterial2d<M>)>,
+    mut materials: ResMut<Assets<M>>,
+) {
+    let modified_images: HashSet<AssetId<Image>> = image_events
+        .read()
+        .filter_map(|event| match event {
+            AssetEvent::Modified { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    if modified_images.is_empty() {
+        return;
+    }
+
+    let modified_materials: HashSet<AssetId<M>> = sprites
+        .iter()
+        .filter(|(sprite, _)| modified_images.contains(&sprite.image.id()))
+        .map(|(_, material)| material.id())
+        .collect();
+    for material in modified_materials {
+        let _ = materials.get_mut(material).as_deref_mut();
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use bevy_app::App;
+    use bevy_asset::{AssetApp, DirectAssetAccessExt};
+    use bevy_ecs::{bundle::Bundle, message::Messages};
+
     use super::*;
+
+    pub(super) fn assert_modified_image_marks_material_as_changed<M: Material2d>(
+        app: &mut App,
+        components: impl Bundle + Clone,
+    ) {
+        let image = app.world_mut().add_asset(Image::default());
+        let other_image = app.world_mut().add_asset(Image::default());
+        let sprite = app
+            .world_mut()
+            .spawn((Sprite::from_image(image.clone()), components.clone()))
+            .id();
+        app.world_mut()
+            .spawn((Sprite::from_image(other_image), components));
+
+        app.update();
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<M>>>()
+            .clear();
+
+        *app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .get_mut(&image)
+            .unwrap() = Image::default();
+
+        let mut modified_materials = Vec::new();
+        for _ in 0..2 {
+            app.update();
+            modified_materials.extend(
+                app.world_mut()
+                    .resource_mut::<Messages<AssetEvent<M>>>()
+                    .drain()
+                    .filter_map(|event| match event {
+                        AssetEvent::Modified { id } => Some(id),
+                        _ => None,
+                    }),
+            );
+        }
+
+        let material = app.world().entity(sprite).get::<MeshMaterial2d<M>>();
+        assert_eq!(modified_materials, [material.unwrap().id()]);
+    }
+
+    #[test]
+    fn modified_image_marks_material_as_changed() {
+        let mut app = App::new();
+        app.add_plugins(bevy_asset::AssetPlugin::default())
+            .init_asset::<bevy_shader::Shader>()
+            .init_asset::<Image>()
+            .add_plugins((
+                bevy_app::TaskPoolPlugin::default(),
+                bevy_mesh::MeshPlugin,
+                bevy_image::TextureAtlasPlugin,
+                SpriteMeshPlugin,
+            ));
+
+        assert_modified_image_marks_material_as_changed::<SpriteMeshMaterial>(&mut app, ());
+    }
 
     #[derive(Default)]
     struct Fixture {
