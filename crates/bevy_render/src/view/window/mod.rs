@@ -13,12 +13,13 @@ use bevy_app::{App, Plugin};
 use bevy_ecs::prelude::*;
 use bevy_ecs::system::RunSystemOnce;
 use bevy_log::{debug, info, info_once, warn, warn_once};
+use bevy_platform::time::Instant;
 use bevy_utils::default;
 use bevy_window::{
     CompositeAlphaMode, DisplayTarget, PresentMode, PrimaryWindow, RawHandleWrapper,
     SurfaceColorSpace, SurfaceColorSpaces, Window, WindowClosing, WindowSurfaceColorSpaces,
 };
-use core::num::NonZero;
+use core::{num::NonZero, time::Duration};
 use wgpu::{
     SurfaceConfiguration, SurfaceTargetUnsafe, TextureFormat, TextureUsages, TextureViewDescriptor,
 };
@@ -428,13 +429,22 @@ fn color_space_lost(
 ///   [`Backends::GL`](crate::settings::Backends::GL) with the `gles` feature enabled if your
 ///   GPU/drivers support `OpenGL 4.3` / `OpenGL ES 3.0` or later.
 pub fn prepare_windows(
-    mut windows: Query<(MainEntity, &mut ExtractedWindow, Option<&mut SurfaceData>)>,
+    mut commands: Commands,
+    mut windows: Query<(
+        Entity,
+        MainEntity,
+        &mut ExtractedWindow,
+        Option<&mut SurfaceData>,
+        Has<SurfaceRetry>,
+    )>,
     render_device: Res<RenderDevice>,
     render_adapter: Res<RenderAdapter>,
     sorted_cameras: Res<crate::camera::SortedCameras>,
     #[cfg(target_os = "linux")] render_instance: Res<RenderInstance>,
 ) {
-    for (main_entity, mut window, maybe_surface_data) in &mut windows {
+    for (entity, main_entity, mut window, maybe_surface_data, waiting_for_capabilities) in
+        &mut windows
+    {
         // Skip acquiring a swap-chain texture for windows that no camera
         // targets. This avoids a wasted clear pass in
         // `handle_uncovered_swap_chains` that triggers a DMA-fence fd leak on
@@ -453,6 +463,11 @@ pub fn prepare_windows(
         let Some(mut surface_data) = maybe_surface_data else {
             continue;
         };
+
+        // `create_surfaces` retries the configuration once the surface reports capabilities.
+        if waiting_for_capabilities {
+            continue;
+        }
 
         // We didn't present the previous frame, so we can keep using our existing swapchain texture.
         if window.has_swapchain_texture()
@@ -505,6 +520,16 @@ pub fn prepare_windows(
                 // wgpu reports `Outdated` when the underlying surface changed, which
                 // includes its color spaces.
                 let caps = surface_data.surface.get_capabilities(&render_adapter);
+                // Configuring a surface without capabilities fails wgpu validation, which
+                // quits the app by default. Retry later instead.
+                if capabilities_missing(&caps) {
+                    warn_once!(
+                        "The surface of window {entity} is outdated and reports no capabilities. \
+                        Retrying until the driver reports them."
+                    );
+                    commands.entity(entity).insert(SurfaceRetry::later());
+                    continue;
+                }
                 if surface_data.renegotiate(&caps, &window.display_target, false) {
                     window.resolved_color_space = Some(surface_data.resolved_color_space);
                 }
@@ -533,8 +558,50 @@ pub fn prepare_windows(
     }
 }
 
-pub fn need_surface_configuration(windows: Query<(&ExtractedWindow, Has<SurfaceData>)>) -> bool {
-    for (window, has_surface_data) in &windows {
+/// Marks a window whose surface could not be (re)configured because the surface reported no
+/// capabilities.
+///
+/// Some drivers fail to query surface capabilities while the display is asleep or the session
+/// is locked (observed with Vulkan on Windows), and wgpu reports that as empty lists. Instead of
+/// panicking, the window is skipped: [`prepare_windows`] does not acquire a swapchain texture for
+/// it, and [`create_surfaces`] retries the (re)configuration with the window's current size once
+/// `not_before` has passed.
+#[derive(Component, Debug)]
+pub struct SurfaceRetry {
+    not_before: Instant,
+}
+
+/// Pause between two attempts. wgpu logs an error for every failed capability query, so retrying
+/// every frame would flood the log while the driver has not recovered.
+const SURFACE_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+
+impl SurfaceRetry {
+    fn later() -> Self {
+        Self {
+            not_before: Instant::now() + SURFACE_RETRY_INTERVAL,
+        }
+    }
+
+    fn is_due(&self) -> bool {
+        Instant::now() >= self.not_before
+    }
+}
+
+/// Whether the surface reported nothing to configure it with.
+fn capabilities_missing(caps: &wgpu::SurfaceCapabilities) -> bool {
+    caps.present_modes.is_empty() || caps.formats.is_empty()
+}
+
+pub fn need_surface_configuration(
+    windows: Query<(&ExtractedWindow, Has<SurfaceData>, Option<&SurfaceRetry>)>,
+) -> bool {
+    for (window, has_surface_data, retry) in &windows {
+        if let Some(retry) = retry {
+            if retry.is_due() {
+                return true;
+            }
+            continue;
+        }
         if !has_surface_data
             || window.size_changed
             || window.present_mode_changed
@@ -795,12 +862,20 @@ pub fn create_surfaces(
         &mut ExtractedWindow,
         &RawHandleWrapper,
         Option<&mut SurfaceData>,
+        Option<&SurfaceRetry>,
     )>,
     render_instance: Res<RenderInstance>,
     render_adapter: Res<RenderAdapter>,
     render_device: Res<RenderDevice>,
 ) {
-    for (entity, mut window, handle, mut maybe_surface_data) in &mut windows {
+    for (entity, mut window, handle, mut maybe_surface_data, retry) in &mut windows {
+        // A window waiting for surface capabilities is retried with its current size once the
+        // pause has passed. Size, present mode or color space changes in between are applied then.
+        let retry_due = match retry {
+            Some(retry) if !retry.is_due() => continue,
+            Some(_) => true,
+            None => false,
+        };
         let Some(data) = maybe_surface_data.as_mut() else {
             let surface_target = SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(handle.get_display_handle()),
@@ -815,6 +890,16 @@ pub fn create_surfaces(
                     .expect("Failed to create wgpu surface")
             };
             let caps = surface.get_capabilities(&render_adapter);
+            if capabilities_missing(&caps) {
+                warn_once!(
+                    "The surface of window {entity} reports no capabilities (present modes: {:?}, \
+                    formats: {:?}). Retrying until the driver reports them.",
+                    caps.present_modes,
+                    caps.formats
+                );
+                commands.entity(entity).insert(SurfaceRetry::later());
+                continue;
+            }
             if window.transparent && caps.alpha_modes == [wgpu::CompositeAlphaMode::Opaque] {
                 warn!(
                     "Window {entity} has `transparent: true`, but its surface only supports \
@@ -853,17 +938,23 @@ pub fn create_surfaces(
             // `SurfaceData` is inserted through commands, so systems later this
             // frame read the color space from the window.
             window.resolved_color_space = Some(negotiated.resolved);
-            commands.entity(entity).insert(SurfaceData {
-                surface: WgpuSurface::new(surface),
-                configuration,
-                texture_view_format,
-                resolved_color_space: negotiated.resolved,
-                supported_color_spaces,
-            });
+            commands
+                .entity(entity)
+                .insert(SurfaceData {
+                    surface: WgpuSurface::new(surface),
+                    configuration,
+                    texture_view_format,
+                    resolved_color_space: negotiated.resolved,
+                    supported_color_spaces,
+                })
+                .remove::<SurfaceRetry>();
             continue;
         };
 
-        if window.size_changed || window.present_mode_changed || window.color_space_request_changed
+        if window.size_changed
+            || window.present_mode_changed
+            || window.color_space_request_changed
+            || retry_due
         {
             // normally this is dropped on present but we double check here to be safe as failure to
             // drop it will cause validation errors in wgpu
@@ -877,13 +968,25 @@ pub fn create_surfaces(
             data.configuration.width = window.physical_width;
             data.configuration.height = window.physical_height;
             let caps = data.surface.get_capabilities(&render_adapter);
+            if capabilities_missing(&caps) {
+                // Keep the new size: `size_changed` only lasts one frame, the retry applies it.
+                warn_once!(
+                    "The surface of window {entity} reports no capabilities while reconfiguring. \
+                    Retrying until the driver reports them."
+                );
+                commands.entity(entity).insert(SurfaceRetry::later());
+                continue;
+            }
             data.configuration.present_mode = present_mode(&window, &caps);
             data.renegotiate(
                 &caps,
                 &window.display_target,
-                window.color_space_request_changed,
+                window.color_space_request_changed || retry_due,
             );
             render_device.configure_surface(&data.surface, &data.configuration);
+            if retry.is_some() {
+                commands.entity(entity).remove::<SurfaceRetry>();
+            }
         }
 
         window.resolved_color_space = Some(data.resolved_color_space);
@@ -1225,5 +1328,29 @@ mod tests {
             negotiate_override(&scrgb_only(), SurfaceColorSpace::Pq),
             sdr(TextureFormat::Bgra8UnormSrgb)
         );
+    }
+
+    #[test]
+    fn capabilities_missing_when_driver_reports_nothing() {
+        // What wgpu returns when the driver fails the capability query.
+        assert!(capabilities_missing(&wgpu::SurfaceCapabilities::default()));
+        // A present mode without formats cannot be configured either.
+        assert!(capabilities_missing(&wgpu::SurfaceCapabilities {
+            present_modes: vec![wgpu::PresentMode::Fifo],
+            ..Default::default()
+        }));
+        let mut usable = metal_like();
+        usable.present_modes = vec![wgpu::PresentMode::Fifo];
+        assert!(!capabilities_missing(&usable));
+    }
+
+    #[test]
+    fn surface_retry_waits_for_its_interval() {
+        let retry = SurfaceRetry::later();
+        assert!(!retry.is_due());
+        let elapsed = SurfaceRetry {
+            not_before: Instant::now(),
+        };
+        assert!(elapsed.is_due());
     }
 }
