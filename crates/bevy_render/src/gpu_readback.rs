@@ -268,8 +268,8 @@ struct GpuReadback {
     pub entity: Entity,
     pub src: ReadbackSource,
     pub buffer: Buffer,
-    pub rx: Receiver<(Entity, Buffer, Vec<u8>)>,
-    pub tx: Sender<(Entity, Buffer, Vec<u8>)>,
+    pub rx: Receiver<(Entity, Buffer, Option<Vec<u8>>)>,
+    pub tx: Sender<(Entity, Buffer, Option<Vec<u8>>)>,
 }
 
 fn sync_readbacks(
@@ -279,8 +279,10 @@ fn sync_readbacks(
     max_unused_frames: Res<GpuReadbackMaxUnusedFrames>,
 ) {
     readbacks.mapped.retain(|readback| {
-        if let Ok((entity, buffer, data)) = readback.rx.try_recv() {
-            main_world.trigger(ReadbackComplete { data, entity });
+        if let Ok((entity, buffer, result)) = readback.rx.try_recv() {
+            if let Some(data) = result {
+                main_world.trigger(ReadbackComplete { data, entity });
+            }
             buffer_pool.return_buffer(&buffer);
             false
         } else {
@@ -411,11 +413,19 @@ fn map_buffers(mut readbacks: ResMut<GpuReadbacks>) {
         let buffer = readback.buffer.clone();
         let tx = readback.tx.clone();
         slice.map_async(wgpu::MapMode::Read, move |res| {
-            res.expect("Failed to map buffer");
-            let buffer_slice = buffer.slice(..);
-            let data = buffer_slice.get_mapped_range().unwrap();
-            let result = Vec::from(&*data);
-            drop(data);
+            let result = match res {
+                Ok(()) => match buffer.slice(..).get_mapped_range() {
+                    Ok(view) => Some(view.to_vec()),
+                    Err(error) => {
+                        warn!("Failed to read mapped buffer: {error}");
+                        None
+                    }
+                },
+                Err(error) => {
+                    warn!("Failed to map readback buffer: {error}");
+                    None
+                }
+            };
             buffer.unmap();
             if let Err(e) = tx.try_send((entity, buffer, result)) {
                 debug!("Failed to send readback result: {}", e);
@@ -464,5 +474,63 @@ pub(crate) fn layout_data(extent: Extent3d, format: TextureFormat) -> TexelCopyB
             None
         },
         offset: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::create_dummy_device;
+    use bevy_ecs::{observer::On, system::RunSystemOnce};
+
+    #[test]
+    fn cancelled_mapping_releases_buffer_without_triggering_readback() {
+        let (device, _queue) = create_dummy_device();
+        let mut main_world = MainWorld::default();
+        let entity = main_world.spawn_empty().id();
+        let (events, received) = async_channel::unbounded();
+        main_world.add_observer(move |event: On<ReadbackComplete>| {
+            events.try_send((event.entity, event.data.clone())).unwrap();
+        });
+
+        let mut world = World::new();
+        world.insert_resource(main_world);
+        world.init_resource::<GpuReadbackBufferPool>();
+        world.init_resource::<GpuReadbacks>();
+        world.insert_resource(GpuReadbackMaxUnusedFrames(2));
+
+        let mut read = |cancel: bool| {
+            let buffer = world
+                .resource_mut::<GpuReadbackBufferPool>()
+                .get(&device, 4);
+            let (tx, rx) = async_channel::bounded(1);
+            world
+                .resource_mut::<GpuReadbacks>()
+                .requested
+                .push(GpuReadback {
+                    entity,
+                    src: ReadbackSource::Buffer {
+                        buffer: buffer.clone(),
+                        start_offset_and_size: None,
+                    },
+                    buffer: buffer.clone(),
+                    rx,
+                    tx,
+                });
+            world.run_system_once(map_buffers).unwrap();
+            if cancel {
+                buffer.unmap();
+            }
+            device.poll(wgpu::PollType::Poll).unwrap();
+            world.run_system_once(sync_readbacks).unwrap();
+            assert!(world.resource::<GpuReadbacks>().mapped.is_empty());
+            buffer.id()
+        };
+
+        let cancelled = read(true);
+        assert!(received.is_empty());
+        assert_eq!(read(false), cancelled);
+        assert_eq!(received.try_recv().unwrap(), (entity, vec![0; 4]));
+        assert!(received.is_empty());
     }
 }
