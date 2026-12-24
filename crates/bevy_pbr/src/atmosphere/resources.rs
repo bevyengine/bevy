@@ -1,9 +1,10 @@
 use crate::{
-    ExtractedAtmosphere, GpuLights, GpuScatteringMedium, LightMeta, LinearSampler,
-    ScatteringMediumSampler,
+    ExtractedAtmosphere, ExtractedDirectionalLight, GpuLights, GpuScatteringMedium, LightMeta,
+    LinearSampler, ScatteringMediumSampler,
 };
 use bevy_asset::{load_embedded_asset, AssetId, Handle};
 use bevy_camera::{Camera, Camera3d};
+use bevy_color::ColorToComponents;
 use bevy_core_pipeline::FullscreenShader;
 use bevy_ecs::{
     component::Component,
@@ -17,6 +18,7 @@ use bevy_ecs::{
 use bevy_image::ToExtents;
 use bevy_light::atmosphere::ScatteringMedium;
 use bevy_math::{Affine3A, Mat4, Vec3, Vec3A};
+use bevy_platform::hash::FixedHasher;
 use bevy_render::{
     extract_component::ComponentUniforms,
     render_asset::RenderAssets,
@@ -27,6 +29,7 @@ use bevy_render::{
 };
 use bevy_shader::Shader;
 use bevy_utils::default;
+use core::hash::{BuildHasher, Hash, Hasher};
 
 use super::GpuAtmosphereSettings;
 
@@ -369,6 +372,7 @@ pub(super) fn queue_render_sky_pipelines(
 }
 
 #[derive(Component)]
+#[require(AtmosphereLutCache)]
 pub struct AtmosphereTextures {
     pub transmittance_lut: CachedTexture,
     pub multiscattering_lut: CachedTexture,
@@ -376,13 +380,118 @@ pub struct AtmosphereTextures {
     pub aerial_view_lut: CachedTexture,
 }
 
+/// Hashes the inputs of the sky-view and aerial-view LUTs, one hash per LUT.
+///
+/// The inputs shared by both LUTs are hashed once, then each LUT adds its own.
+pub(crate) fn atmosphere_lut_keys(
+    atmosphere: &ExtractedAtmosphere,
+    settings: &GpuAtmosphereSettings,
+    view: &ExtractedView,
+    medium: Option<(TextureViewId, TextureViewId)>,
+    lights: &[DirectionalLightKey],
+    sky_view_lut: TextureId,
+    aerial_view_lut: TextureId,
+) -> (u64, u64) {
+    let mut hasher = FixedHasher.build_hasher();
+
+    // Inputs shared by both LUTs. They also cover the contents of the
+    // transmittance and multiscattering LUTs, which are recomputed every frame.
+    atmosphere.inner_radius.to_bits().hash(&mut hasher);
+    atmosphere.outer_radius.to_bits().hash(&mut hasher);
+    vec3_bits(atmosphere.ground_albedo).hash(&mut hasher);
+    mat4_bits(atmosphere.world_to_atmosphere).hash(&mut hasher);
+    settings.transmittance_lut_size.hash(&mut hasher);
+    settings.transmittance_lut_samples.hash(&mut hasher);
+    settings.multiscattering_lut_size.hash(&mut hasher);
+    settings.multiscattering_lut_dirs.hash(&mut hasher);
+    settings.multiscattering_lut_samples.hash(&mut hasher);
+    vec3_bits(view.world_from_view.translation()).hash(&mut hasher);
+    medium.hash(&mut hasher);
+    lights.hash(&mut hasher);
+
+    // The aerial-view LUT is in view space, so it also depends on the view
+    // matrices. The subpixel shift from `TemporalJitter` is left out on
+    // purpose: it is far below the LUT resolution.
+    let mut aerial_hasher = hasher.clone();
+    settings.aerial_view_lut_size.hash(&mut aerial_hasher);
+    settings.aerial_view_lut_samples.hash(&mut aerial_hasher);
+    settings
+        .aerial_view_lut_max_distance
+        .to_bits()
+        .hash(&mut aerial_hasher);
+    mat4_bits(view.world_from_view.to_matrix()).hash(&mut aerial_hasher);
+    mat4_bits(view.clip_from_view).hash(&mut aerial_hasher);
+    aerial_view_lut.hash(&mut aerial_hasher);
+
+    settings.sky_view_lut_size.hash(&mut hasher);
+    settings.sky_view_lut_samples.hash(&mut hasher);
+    sky_view_lut.hash(&mut hasher);
+
+    (hasher.finish(), aerial_hasher.finish())
+}
+
+/// The values of a directional light that the LUT shaders read.
+#[derive(Clone, Copy, Hash)]
+pub(crate) struct DirectionalLightKey {
+    direction: [u32; 3],
+    color: [u32; 4],
+    illuminance: u32,
+}
+
+impl DirectionalLightKey {
+    pub fn new(light: &ExtractedDirectionalLight) -> Self {
+        Self {
+            direction: vec3_bits(*light.transform.back()),
+            color: light.color.to_f32_array().map(f32::to_bits),
+            illuminance: light.illuminance.to_bits(),
+        }
+    }
+}
+
+/// The hashes of the inputs the sky-view and aerial-view LUTs were last
+/// computed with.
+#[derive(Component, Default)]
+pub(crate) struct AtmosphereLutCache {
+    sky_view: Option<u64>,
+    aerial_view: Option<u64>,
+}
+
+impl AtmosphereLutCache {
+    pub fn sky_view_needs_update(&self, key: u64) -> bool {
+        self.sky_view != Some(key)
+    }
+
+    pub fn aerial_view_needs_update(&self, key: u64) -> bool {
+        self.aerial_view != Some(key)
+    }
+
+    pub fn set_sky_view(&mut self, key: u64) {
+        self.sky_view = Some(key);
+    }
+
+    pub fn set_aerial_view(&mut self, key: u64) {
+        self.aerial_view = Some(key);
+    }
+}
+
+fn vec3_bits(value: Vec3) -> [u32; 3] {
+    value.to_array().map(f32::to_bits)
+}
+
+fn mat4_bits(value: Mat4) -> [u32; 16] {
+    value.to_cols_array().map(f32::to_bits)
+}
+
 pub(super) fn prepare_atmosphere_textures(
-    views: Query<(Entity, &GpuAtmosphereSettings), With<ExtractedAtmosphere>>,
+    views: Query<
+        (Entity, &GpuAtmosphereSettings, Option<&AtmosphereTextures>),
+        With<ExtractedAtmosphere>,
+    >,
     render_device: Res<RenderDevice>,
     mut texture_cache: ResMut<TextureCache>,
     mut commands: Commands,
 ) {
-    for (entity, lut_settings) in &views {
+    for (entity, lut_settings, textures) in &views {
         let transmittance_lut = texture_cache.get(
             &render_device,
             TextureDescriptor {
@@ -413,44 +522,63 @@ pub(super) fn prepare_atmosphere_textures(
             },
         );
 
-        let sky_view_lut = texture_cache.get(
+        // The sky-view and aerial-view LUTs are cached between frames, so they
+        // cannot come from the transient `TextureCache` pool: it can hand the
+        // same texture to another view.
+        let sky_view_lut = persistent_lut(
             &render_device,
-            TextureDescriptor {
-                label: Some("sky_view_lut"),
-                size: lut_settings.sky_view_lut_size.to_extents(),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba16Float,
-                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
+            textures.map(|textures| &textures.sky_view_lut),
+            "sky_view_lut",
+            lut_settings.sky_view_lut_size.to_extents(),
+            TextureDimension::D2,
         );
 
-        let aerial_view_lut = texture_cache.get(
+        let aerial_view_lut = persistent_lut(
             &render_device,
-            TextureDescriptor {
-                label: Some("aerial_view_lut"),
-                size: lut_settings.aerial_view_lut_size.to_extents(),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D3,
-                format: TextureFormat::Rgba16Float,
-                usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
+            textures.map(|textures| &textures.aerial_view_lut),
+            "aerial_view_lut",
+            lut_settings.aerial_view_lut_size.to_extents(),
+            TextureDimension::D3,
         );
 
-        commands.entity(entity).insert({
-            AtmosphereTextures {
-                transmittance_lut,
-                multiscattering_lut,
-                sky_view_lut,
-                aerial_view_lut,
-            }
+        commands.entity(entity).insert(AtmosphereTextures {
+            transmittance_lut,
+            multiscattering_lut,
+            sky_view_lut,
+            aerial_view_lut,
         });
+    }
+}
+
+/// Reuses `existing` if it has `size`, otherwise creates the texture.
+fn persistent_lut(
+    render_device: &RenderDevice,
+    existing: Option<&CachedTexture>,
+    label: &'static str,
+    size: Extent3d,
+    dimension: TextureDimension,
+) -> CachedTexture {
+    if let Some(existing) = existing
+        && existing.texture.size() == size
+    {
+        return existing.clone();
+    }
+
+    let texture = render_device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension,
+        format: TextureFormat::Rgba16Float,
+        usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let default_view = texture.create_view(&TextureViewDescriptor::default());
+    CachedTexture {
+        texture,
+        default_view,
     }
 }
 
@@ -828,5 +956,194 @@ pub(crate) fn prepare_atmosphere_buffers(
             buffer.write_buffer(&device, &queue);
             commands.entity(entity).insert(AtmosphereBuffer { buffer });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_math::{Quat, UVec4};
+    use bevy_render::{
+        sync_world::MainEntity,
+        view::{ColorGrading, RetainedViewEntity},
+    };
+    use bevy_transform::components::{GlobalTransform, Transform};
+
+    struct TestInputs {
+        atmosphere: ExtractedAtmosphere,
+        settings: GpuAtmosphereSettings,
+        view: ExtractedView,
+        medium: Option<(TextureViewId, TextureViewId)>,
+        lights: Vec<DirectionalLightKey>,
+        sky_view_lut: TextureId,
+        aerial_view_lut: TextureId,
+    }
+
+    impl TestInputs {
+        fn new() -> Self {
+            Self {
+                atmosphere: ExtractedAtmosphere {
+                    inner_radius: 6_360_000.0,
+                    outer_radius: 6_460_000.0,
+                    ground_albedo: Vec3::splat(0.3),
+                    medium: AssetId::default(),
+                    world_to_atmosphere: Mat4::from_translation(Vec3::new(0.0, -6_360_000.0, 0.0)),
+                },
+                settings: GpuAtmosphereSettings::default(),
+                view: ExtractedView {
+                    retained_view_entity: RetainedViewEntity::new(
+                        MainEntity::from(Entity::PLACEHOLDER),
+                        None,
+                        0,
+                    ),
+                    clip_from_view: Mat4::IDENTITY,
+                    world_from_view: GlobalTransform::from_translation(Vec3::new(
+                        10.0, 100.0, -5.0,
+                    )),
+                    clip_from_world: None,
+                    target_format: TextureFormat::Rgba16Float,
+                    viewport: UVec4::new(0, 0, 320, 180),
+                    color_grading: ColorGrading::default(),
+                    invert_culling: false,
+                },
+                medium: Some((TextureViewId::new(), TextureViewId::new())),
+                lights: vec![DirectionalLightKey {
+                    direction: [0, 0, 0],
+                    color: [1, 1, 1, 1],
+                    illuminance: 2,
+                }],
+                sky_view_lut: TextureId::new(),
+                aerial_view_lut: TextureId::new(),
+            }
+        }
+
+        fn keys(&self) -> (u64, u64) {
+            atmosphere_lut_keys(
+                &self.atmosphere,
+                &self.settings,
+                &self.view,
+                self.medium,
+                &self.lights,
+                self.sky_view_lut,
+                self.aerial_view_lut,
+            )
+        }
+
+        fn with(&self, edit: impl FnOnce(&mut Self)) -> (u64, u64) {
+            let mut copy = Self {
+                atmosphere: self.atmosphere.clone(),
+                settings: self.settings.clone(),
+                view: ExtractedView {
+                    retained_view_entity: self.view.retained_view_entity,
+                    clip_from_view: self.view.clip_from_view,
+                    world_from_view: self.view.world_from_view,
+                    clip_from_world: self.view.clip_from_world,
+                    target_format: self.view.target_format,
+                    viewport: self.view.viewport,
+                    color_grading: self.view.color_grading.clone(),
+                    invert_culling: self.view.invert_culling,
+                },
+                medium: self.medium,
+                lights: self.lights.clone(),
+                sky_view_lut: self.sky_view_lut,
+                aerial_view_lut: self.aerial_view_lut,
+            };
+            edit(&mut copy);
+            copy.keys()
+        }
+    }
+
+    #[test]
+    fn lut_keys_change_only_with_their_inputs() {
+        let inputs = TestInputs::new();
+        let base = inputs.keys();
+        assert_eq!(
+            base,
+            inputs.keys(),
+            "identical inputs must give identical keys"
+        );
+
+        // Turning the camera changes the aerial-view key only.
+        let turned = inputs.with(|i| {
+            i.view.world_from_view = GlobalTransform::from(
+                Transform::from_rotation(Quat::from_rotation_y(0.5))
+                    .with_translation(i.view.world_from_view.translation()),
+            );
+        });
+        assert_eq!(turned.0, base.0);
+        assert_ne!(turned.1, base.1);
+
+        // Changing the projection changes the aerial-view key only.
+        let projected = inputs.with(|i| {
+            i.view.clip_from_view = Mat4::from_scale(Vec3::splat(2.0));
+        });
+        assert_eq!(projected.0, base.0);
+        assert_ne!(projected.1, base.1);
+
+        // Moving the camera changes both keys.
+        let moved = inputs.with(|i| {
+            i.view.world_from_view =
+                GlobalTransform::from_translation(Vec3::new(11.0, 100.0, -5.0));
+        });
+        assert_ne!(moved.0, base.0);
+        assert_ne!(moved.1, base.1);
+
+        // Changing a light changes both keys.
+        let lit = inputs.with(|i| i.lights[0].direction = [1, 0, 0]);
+        assert_ne!(lit.0, base.0);
+        assert_ne!(lit.1, base.1);
+
+        // A sky-view setting changes the sky-view key only.
+        let sky_setting = inputs.with(|i| i.settings.sky_view_lut_samples += 1);
+        assert_ne!(sky_setting.0, base.0);
+        assert_eq!(sky_setting.1, base.1);
+
+        // An aerial-view setting changes the aerial-view key only.
+        let aerial_setting = inputs.with(|i| i.settings.aerial_view_lut_samples += 1);
+        assert_eq!(aerial_setting.0, base.0);
+        assert_ne!(aerial_setting.1, base.1);
+
+        // A shared setting changes both keys.
+        let shared_setting = inputs.with(|i| i.settings.transmittance_lut_samples += 1);
+        assert_ne!(shared_setting.0, base.0);
+        assert_ne!(shared_setting.1, base.1);
+
+        // Changing the sky-view LUT texture changes the sky-view key only.
+        let sky_tex = inputs.with(|i| i.sky_view_lut = TextureId::new());
+        assert_ne!(sky_tex.0, base.0);
+        assert_eq!(sky_tex.1, base.1);
+
+        // Changing the aerial-view LUT texture changes the aerial-view key only.
+        let aerial_tex = inputs.with(|i| i.aerial_view_lut = TextureId::new());
+        assert_eq!(aerial_tex.0, base.0);
+        assert_ne!(aerial_tex.1, base.1);
+
+        // Changing the medium changes both keys.
+        let medium = inputs.with(|i| i.medium = Some((TextureViewId::new(), TextureViewId::new())));
+        assert_ne!(medium.0, base.0);
+        assert_ne!(medium.1, base.1);
+    }
+
+    #[test]
+    fn lut_cache_skips_unchanged_keys() {
+        let inputs = TestInputs::new();
+        let (sky_view, aerial_view) = inputs.keys();
+
+        let mut cache = AtmosphereLutCache::default();
+        assert!(cache.sky_view_needs_update(sky_view));
+        assert!(cache.aerial_view_needs_update(aerial_view));
+
+        cache.set_sky_view(sky_view);
+        cache.set_aerial_view(aerial_view);
+        assert!(!cache.sky_view_needs_update(sky_view));
+        assert!(!cache.aerial_view_needs_update(aerial_view));
+
+        // A changed input is not skipped.
+        let (other_sky_view, other_aerial_view) = inputs.with(|i| {
+            i.sky_view_lut = TextureId::new();
+            i.aerial_view_lut = TextureId::new();
+        });
+        assert!(cache.sky_view_needs_update(other_sky_view));
+        assert!(cache.aerial_view_needs_update(other_aerial_view));
     }
 }
