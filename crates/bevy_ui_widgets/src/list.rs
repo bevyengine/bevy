@@ -317,14 +317,11 @@ fn sync_listbox_active_descendant(
     }
 
     let curr_listbox = focus.get().and_then(|focused| {
-        q_listbox
-            .contains(focused)
-            .then_some(focused)
-            .or_else(|| {
-                q_parents
-                    .iter_ancestors(focused)
-                    .find(|&ancestor| q_listbox.contains(ancestor))
-            })
+        q_listbox.contains(focused).then_some(focused).or_else(|| {
+            q_parents
+                .iter_ancestors(focused)
+                .find(|&ancestor| q_listbox.contains(ancestor))
+        })
     });
 
     if *prev_listbox != curr_listbox {
