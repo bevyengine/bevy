@@ -1,7 +1,7 @@
 ---
 title: Reset resources and components on state transitions
-authors: []
-pull_requests: []
+authors: ["@tetrationgames"]
+pull_requests: [27178]
 ---
 
 State scoping covers entities and messages, but resetting values still took a hand-written system for each one.
