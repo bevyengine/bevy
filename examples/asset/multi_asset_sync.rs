@@ -1,17 +1,9 @@
 //! This example illustrates how to wait for multiple assets to be loaded.
 
-use std::{
-    f32::consts::PI,
-    ops::Drop,
-    sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
-        Arc,
-    },
-};
+use std::f32::consts::PI;
 
 use bevy::{gltf::Gltf, prelude::*, tasks::AsyncComputeTaskPool};
-use event_listener::Event;
-use futures_lite::Future;
+use crossbeam_channel::Receiver;
 
 fn main() {
     App::new()
@@ -25,20 +17,13 @@ fn main() {
         .add_systems(Startup, setup_assets)
         .add_systems(Startup, setup_scene)
         .add_systems(Startup, setup_ui)
-        // This showcases how to wait for assets using sync code.
-        // This approach polls a value in a system.
-        .add_systems(Update, wait_on_load.run_if(assets_loaded))
-        // This showcases how to wait for assets using async
-        // by spawning a `Future` in `AsyncComputeTaskPool`.
         .add_systems(
             Update,
-            get_async_loading_state.run_if(in_state(LoadingState::Loading)),
+            wait_on_load_async.run_if(in_state(LoadingState::Loading)),
         )
+        .add_systems(Update, wait_on_load_sync)
         // This showcases how to react to asynchronous world mutation synchronously.
-        .add_systems(
-            OnExit(LoadingState::Loading),
-            despawn_loading_state_entities,
-        )
+        .add_systems(OnEnter(LoadingState::Loaded), spawn_scene_after_load)
         .run();
 }
 
@@ -53,33 +38,16 @@ pub enum LoadingState {
 }
 
 /// Holds a bunch of [`Gltf`]s that takes time to load.
-#[derive(Debug, Resource)]
+#[derive(Debug, Resource, Clone)]
 pub struct OneHundredThings([Handle<Gltf>; 100]);
 
-/// This is required to support both sync and async.
-///
-/// For sync only the easiest implementation is
-/// [`Arc<()>`] and use [`Arc::strong_count`] for completion.
-/// [`Arc<Atomic>`] is a more robust alternative.
+/// This resource holds the channel that our async task will use to tell us the load finished.
 #[derive(Debug, Resource, Deref)]
-pub struct AssetBarrier(Arc<AssetBarrierInner>);
+pub struct AsyncLoadingNotification(Receiver<()>);
 
-/// This guard is to be acquired by
-/// [`LoadBuilder::with_guard`](bevy::asset::LoadBuilder::with_guard) and dropped once finished.
-#[derive(Debug, Deref)]
-pub struct AssetBarrierGuard(Arc<AssetBarrierInner>);
-
-/// Tracks how many guards are remaining.
+/// This resource holds the handles that are still loading.
 #[derive(Debug, Resource)]
-pub struct AssetBarrierInner {
-    count: AtomicU32,
-    /// This can be omitted if async is not needed.
-    notify: Event,
-}
-
-/// State of loading asynchronously.
-#[derive(Debug, Resource)]
-pub struct AsyncLoadingState(Arc<AtomicBool>);
+pub struct SyncPendingLoads(Vec<UntypedHandle>);
 
 /// Entities that are to be removed once loading finished
 #[derive(Debug, Component)]
@@ -89,85 +57,47 @@ pub struct Loading;
 #[derive(Debug, Component)]
 pub struct LoadingText;
 
-impl AssetBarrier {
-    /// Create an [`AssetBarrier`] with a [`AssetBarrierGuard`].
-    pub fn new() -> (AssetBarrier, AssetBarrierGuard) {
-        let inner = Arc::new(AssetBarrierInner {
-            count: AtomicU32::new(1),
-            notify: Event::new(),
-        });
-        (AssetBarrier(inner.clone()), AssetBarrierGuard(inner))
-    }
-
-    /// Returns true if all [`AssetBarrierGuard`] is dropped.
-    pub fn is_ready(&self) -> bool {
-        self.count.load(Ordering::Acquire) == 0
-    }
-
-    /// Wait for all [`AssetBarrierGuard`]s to be dropped asynchronously.
-    pub fn wait_async(&self) -> impl Future<Output = ()> + 'static {
-        let shared = self.0.clone();
-        async move {
-            loop {
-                // Acquire an event listener.
-                let listener = shared.notify.listen();
-                // If all barrier guards are dropped, return
-                if shared.count.load(Ordering::Acquire) == 0 {
-                    return;
-                }
-                // Wait for the last barrier guard to notify us
-                listener.await;
-            }
-        }
-    }
-}
-
-// Increment count on clone.
-impl Clone for AssetBarrierGuard {
-    fn clone(&self) -> Self {
-        self.count.fetch_add(1, Ordering::AcqRel);
-        AssetBarrierGuard(self.0.clone())
-    }
-}
-
-// Decrement count on drop.
-impl Drop for AssetBarrierGuard {
-    fn drop(&mut self) {
-        let prev = self.count.fetch_sub(1, Ordering::AcqRel);
-        if prev == 1 {
-            // Notify all listeners if count reaches 0.
-            self.notify.notify(usize::MAX);
-        }
-    }
-}
-
 fn setup_assets(mut commands: Commands, asset_server: Res<AssetServer>) {
-    let (barrier, guard) = AssetBarrier::new();
-    commands.insert_resource(OneHundredThings(std::array::from_fn(|i| {
-        let builder = asset_server.load_builder().with_guard(guard.clone());
-        match i % 5 {
-            0 => builder.load("models/GolfBall/GolfBall.glb"),
-            1 => builder.load("models/AlienCake/alien.glb"),
-            2 => builder.load("models/AlienCake/cakeBirthday.glb"),
-            3 => builder.load("models/FlightHelmet/FlightHelmet.gltf"),
-            4 => builder.load("models/torus/torus.gltf"),
-            _ => unreachable!(),
-        }
-    })));
-    let future = barrier.wait_async();
-    commands.insert_resource(barrier);
+    let stuff_to_load = OneHundredThings(std::array::from_fn(|i| match i % 5 {
+        0 => asset_server.load("models/GolfBall/GolfBall.glb"),
+        1 => asset_server.load("models/AlienCake/alien.glb"),
+        2 => asset_server.load("models/AlienCake/cakeBirthday.glb"),
+        3 => asset_server.load("models/FlightHelmet/FlightHelmet.gltf"),
+        4 => asset_server.load("models/torus/torus.gltf"),
+        _ => unreachable!(),
+    }));
 
-    let loading_state = Arc::new(AtomicBool::new(false));
-    commands.insert_resource(AsyncLoadingState(loading_state.clone()));
+    let (sender, receiver) = crossbeam_channel::bounded(1);
 
-    // await the `AssetBarrierFuture`.
-    AsyncComputeTaskPool::get()
-        .spawn(async move {
-            future.await;
-            // Notify via `AsyncLoadingState`
-            loading_state.store(true, Ordering::Release);
-        })
-        .detach();
+    // This demonstrates how we can use an async task to wait for our assets to load.
+    {
+        let asset_server = asset_server.clone();
+        let stuff_to_load = stuff_to_load.clone();
+        AsyncComputeTaskPool::get()
+            .spawn(async move {
+                // Wait for each asset that we loaded earlier.
+                for handle in stuff_to_load.0 {
+                    match asset_server.wait_for_asset(&handle).await {
+                        Ok(()) => {}
+                        Err(err) => error!("asset failed to load: {err}"),
+                    }
+                }
+                sender.send(()).unwrap();
+            })
+            .detach();
+    }
+
+    let pending_loads = SyncPendingLoads(
+        stuff_to_load
+            .0
+            .iter()
+            .map(|handle| handle.clone().untyped())
+            .collect(),
+    );
+
+    commands.insert_resource(stuff_to_load);
+    commands.insert_resource(AsyncLoadingNotification(receiver));
+    commands.insert_resource(pending_loads);
 }
 
 fn setup_ui(mut commands: Commands) {
@@ -213,16 +143,38 @@ fn setup_scene(
     ));
 }
 
-// A run condition for all assets being loaded.
-fn assets_loaded(barrier: Option<Res<AssetBarrier>>) -> bool {
-    // If our barrier isn't ready, return early and wait another cycle
-    barrier.map(|b| b.is_ready()) == Some(true)
+// This demonstrates how we can use the signal we get from our async load to react in the ECS world.
+fn wait_on_load_async(
+    async_notif: Res<AsyncLoadingNotification>,
+    mut next_state: ResMut<NextState<LoadingState>>,
+) {
+    if let Ok(()) = async_notif.try_recv() {
+        // If we get a message, that means we loaded!
+        next_state.set(LoadingState::Loaded);
+    }
 }
 
-// This showcases how to wait for assets using sync code and systems.
-//
-// This function only runs if `assets_loaded` returns true.
-fn wait_on_load(
+// This demonstrates how we can do the same sort of polling directly in a system.
+fn wait_on_load_sync(
+    pending_loads: If<ResMut<SyncPendingLoads>>,
+    asset_server: Res<AssetServer>,
+    mut commands: Commands,
+) {
+    let mut pending_loads = pending_loads.into_inner();
+    pending_loads.0.retain(|handle| {
+        // Keep the handles that haven't loaded yet.
+        !asset_server.is_loaded(handle)
+    });
+    // This is the first time we emptied it! That means we should trigger what comes after the load.
+    if pending_loads.0.is_empty() {
+        // Remove the resource so we stop checking for pending loads.
+        commands.remove_resource::<SyncPendingLoads>();
+        // We can run systems directly in commands so this system doesn't need to poll every frame.
+        commands.run_system_cached(update_loading_text);
+    }
+}
+
+fn spawn_scene_after_load(
     mut commands: Commands,
     foxes: Res<OneHundredThings>,
     gltfs: Res<Assets<Gltf>>,
@@ -249,32 +201,8 @@ fn wait_on_load(
     }
 }
 
-// This showcases how to wait for assets using async.
-fn get_async_loading_state(
-    state: Res<AsyncLoadingState>,
-    mut next_loading_state: ResMut<NextState<LoadingState>>,
-    mut text: Query<&mut Text, With<LoadingText>>,
-) {
-    // Load the value written by the `Future`.
-    let is_loaded = state.0.load(Ordering::Acquire);
-
-    // If loaded, change the state.
-    if is_loaded {
-        next_loading_state.set(LoadingState::Loaded);
-        if let Ok(mut text) = text.single_mut() {
-            "Loaded!".clone_into(&mut **text);
-        }
+fn update_loading_text(mut text: Query<&mut Text, With<LoadingText>>) {
+    for mut text in text.iter_mut() {
+        text.0 = "Loaded!".to_string();
     }
-}
-
-// This showcases how to react to asynchronous world mutations synchronously.
-fn despawn_loading_state_entities(mut commands: Commands, loading: Query<Entity, With<Loading>>) {
-    // Despawn entities in the loading phase.
-    for entity in loading.iter() {
-        commands.entity(entity).despawn();
-    }
-
-    // Despawn resources used in the loading phase.
-    commands.remove_resource::<AssetBarrier>();
-    commands.remove_resource::<AsyncLoadingState>();
 }
