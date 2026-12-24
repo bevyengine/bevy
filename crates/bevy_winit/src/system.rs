@@ -12,8 +12,9 @@ use bevy_ecs::{
 use bevy_input::keyboard::{Key, KeyCode, KeyboardFocusLost, KeyboardInput};
 use bevy_window::{
     ClosingWindow, CursorOptions, HasWindows, Monitor, OnMonitor, PrimaryMonitor, RawHandleWrapper,
-    VideoMode, Window, WindowClosed, WindowClosing, WindowCreated, WindowEvent, WindowFocused,
-    WindowMode, WindowScaleFactorChanged, WindowWrapper,
+    VideoMode, Window, WindowBackendScaleFactorChanged, WindowClosed, WindowClosing, WindowCreated,
+    WindowEvent, WindowFocused, WindowMode, WindowMoved, WindowResized, WindowScaleFactorChanged,
+    WindowWrapper,
 };
 use tracing::{error, info, warn};
 
@@ -321,8 +322,25 @@ pub(crate) fn changed_windows(
     >,
     monitors: Res<WinitMonitors>,
     mut window_event: MessageWriter<WindowEvent>,
+    mut window_moved: MessageReader<WindowMoved>,
+    mut window_resized: MessageReader<WindowResized>,
+    mut window_scale_factor_changed: MessageReader<WindowBackendScaleFactorChanged>,
     _non_send_marker: NonSendMarker,
 ) {
+    // Drain OS geometry messages unconditionally so readers stay current across frames.
+    // `state.rs` syncs `CachedWindow` before `changed_windows` runs for these events, so we
+    // track affected windows here to keep `OnMonitor` up to date on OS drags/resizes.
+    let mut os_geometry_changed = Vec::new();
+    for event in window_moved.read() {
+        os_geometry_changed.push(event.window);
+    }
+    for event in window_resized.read() {
+        os_geometry_changed.push(event.window);
+    }
+    for event in window_scale_factor_changed.read() {
+        os_geometry_changed.push(event.window);
+    }
+
     WINIT_WINDOWS.with_borrow(|winit_windows| {
         for (entity, mut window, mut cache, monitor_relationship) in &mut changed_windows {
             let Some(winit_window) = winit_windows.get_window(entity) else {
@@ -463,8 +481,11 @@ pub(crate) fn changed_windows(
             }
 
             // `winit_window.current_monitor()` can be expensive (notably on macOS), so only
-            // query it when the relationship is missing or the window's geometry/mode changed.
+            // query it when the relationship is missing, an OS move/resize/scale-factor event
+            // arrived (since `state.rs` syncs `CachedWindow` before `changed_windows` runs), or
+            // the app changed the window's geometry/mode.
             if monitor_relationship.is_none()
+                || os_geometry_changed.contains(&entity)
                 || window.position != cache.position
                 || window.mode != cache.mode
                 || window.resolution != cache.resolution

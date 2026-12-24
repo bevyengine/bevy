@@ -615,7 +615,7 @@ fn update_ime_position(
     let ui_local = parley_local + node.content_box().min - editable_text.viewport.offset;
     let ime_position =
         transform.affine().transform_point2(ui_local) * ui_scale.0 / target.scale_factor();
-    if window.ime_position != ime_position {
+    if ime_position.is_finite() && window.ime_position != ime_position {
         window.ime_position = ime_position;
     }
 }
