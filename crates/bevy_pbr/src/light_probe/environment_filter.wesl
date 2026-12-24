@@ -82,7 +82,7 @@ fn generate_radiance_map(@builtin(global_invocation_id) global_id: vec3u) {
     var radiance = vec3f(0.0);
     var total_weight = 0.0;
 
-    // Skip sampling for mirror reflection (mip 0, roughness = 0)
+    // Mip 0 is always roughness = 0 (a perfect mirror), so it doesn't need any filtering
     if (constants.mip_level == 0.0) {
         radiance = sample_environment(normal, 0.0).rgb;
         textureStore(output_texture, coords, face, vec4f(radiance, 1.0));
