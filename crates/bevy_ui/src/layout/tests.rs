@@ -4504,3 +4504,162 @@ fn grid_lanes_spanning_and_gaps() {
     assert_eq!(layout.size.width, 210.);
     assert_eq!(layout.size.height, 30.);
 }
+
+#[test]
+fn named_grid_template_areas_layout() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let areas =
+        GridTemplateAreas::parse(&["header  header", "sidebar main", "footer  footer"]).unwrap();
+
+    let area_node = |name: &'static str| Node {
+        grid_row: GridPlacement::area(name),
+        grid_column: GridPlacement::area(name),
+        ..default()
+    };
+    let header = world.spawn(area_node("header")).id();
+    let sidebar = world.spawn(area_node("sidebar")).id();
+    let main = world.spawn(area_node("main")).id();
+    let footer = world.spawn(area_node("footer")).id();
+
+    world
+        .spawn(Node {
+            display: Display::Grid,
+            width: px(400.0),
+            height: px(300.0),
+            grid_template_columns: vec![GridTrack::px(100.0), GridTrack::fr(1.0)],
+            grid_template_rows: vec![GridTrack::px(50.0), GridTrack::fr(1.0), GridTrack::px(40.0)],
+            grid_template_areas: Some(areas),
+            ..default()
+        })
+        .add_children(&[header, sidebar, main, footer]);
+
+    app.update();
+
+    let rect = |entity: Entity| {
+        let computed = app.world().get::<ComputedNode>(entity).unwrap();
+        let center = app
+            .world()
+            .get::<UiGlobalTransform>(entity)
+            .unwrap()
+            .translation;
+        let top_left = center - computed.size() / 2.0;
+        (top_left, computed.size())
+    };
+
+    assert_eq!(rect(header), (Vec2::new(0.0, 0.0), Vec2::new(400.0, 50.0)));
+    assert_eq!(
+        rect(sidebar),
+        (Vec2::new(0.0, 50.0), Vec2::new(100.0, 210.0))
+    );
+    assert_eq!(
+        rect(main),
+        (Vec2::new(100.0, 50.0), Vec2::new(300.0, 210.0))
+    );
+    assert_eq!(
+        rect(footer),
+        (Vec2::new(0.0, 260.0), Vec2::new(400.0, 40.0))
+    );
+}
+
+#[test]
+fn named_grid_lines_and_spans_layout() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let item_a = world
+        .spawn(Node {
+            grid_column: GridPlacement::named_start_end("content-start", "content-end"),
+            grid_row: GridPlacement::named_start("row-top").set_named_span("row-line", 2),
+            ..default()
+        })
+        .id();
+
+    world
+        .spawn(Node {
+            display: Display::Grid,
+            width: px(400.0),
+            height: px(300.0),
+            grid_template_columns: vec![
+                GridTrack::px(50.0),
+                GridTrack::px(200.0),
+                GridTrack::px(150.0),
+            ],
+            grid_template_rows: vec![
+                GridTrack::px(60.0),
+                GridTrack::px(90.0),
+                GridTrack::px(150.0),
+            ],
+            grid_template_column_names: vec![
+                vec!["outer-start".into()],
+                vec!["content-start".into()],
+                vec!["content-end".into()],
+                vec!["outer-end".into()],
+            ],
+            grid_template_row_names: vec![
+                vec!["row-top".into()],
+                vec!["row-line".into()],
+                vec!["row-line".into()],
+                vec!["row-bottom".into()],
+            ],
+            ..default()
+        })
+        .add_child(item_a);
+
+    app.update();
+
+    let computed = app.world().get::<ComputedNode>(item_a).unwrap();
+    let center = app
+        .world()
+        .get::<UiGlobalTransform>(item_a)
+        .unwrap()
+        .translation;
+    let top_left = center - computed.size() / 2.0;
+
+    // Columns: [50, 200, 150], content-start is line 2 (x=50), content-end is line 3 (x=250)
+    // Rows: [60, 90, 150], row-top is line 1 (y=0), 2nd row-line is line 3 (y=150)
+    assert_eq!(top_left, Vec2::new(50.0, 0.0));
+    assert_eq!(computed.size(), Vec2::new(200.0, 150.0));
+}
+
+#[test]
+fn repeated_grid_track_line_names_layout() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let item = world
+        .spawn(Node {
+            grid_column: GridPlacement::named_start_index("col-start", 2)
+                .set_named_end_index("col-end", 3),
+            grid_row: GridPlacement::start(1),
+            ..default()
+        })
+        .id();
+
+    world
+        .spawn(Node {
+            display: Display::Grid,
+            width: px(300.0),
+            height: px(100.0),
+            grid_template_columns: vec![RepeatedGridTrack::px::<RepeatedGridTrack>(3, 100.0)
+                .with_line_names([["col-start"], ["col-end"]])],
+            grid_template_rows: vec![GridTrack::px(100.0)],
+            ..default()
+        })
+        .add_child(item);
+
+    app.update();
+
+    let computed = app.world().get::<ComputedNode>(item).unwrap();
+    let center = app
+        .world()
+        .get::<UiGlobalTransform>(item)
+        .unwrap()
+        .translation;
+    let top_left = center - computed.size() / 2.0;
+
+    // 2nd col-start is line 2 (x=100), 3rd col-end is line 4 (x=300) -> width = 200
+    assert_eq!(top_left, Vec2::new(100.0, 0.0));
+    assert_eq!(computed.size(), Vec2::new(200.0, 100.0));
+}

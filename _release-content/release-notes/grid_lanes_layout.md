@@ -6,7 +6,7 @@ pull_requests: [27114]
 
 `bevy_ui` now supports CSS Grid Level 3 Grid Lanes (masonry) layouts via an update to `taffy` 0.17.
 
-In a Grid Lanes container, grid tracks exist along one axis (the "grid axis") and child items are packed along the perpendicular "stacking axis" into the shortest qualifying run of tracks.
+In a Grid Lanes container, grid tracks exist along one axis (the "grid axis") and child items are packed along the perpendicular "stacking axis" into the shortest qualifying run of tracks (see [WebKit's introduction to CSS Grid Lanes](https://webkit.org/blog/17660/introducing-css-grid-lanes/) for visual examples).
 
 ## Usage
 
