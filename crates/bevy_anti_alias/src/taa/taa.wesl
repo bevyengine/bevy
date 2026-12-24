@@ -30,7 +30,9 @@ struct Output {
 fn rcp(x: f32) -> f32 { return 1.0 / x; }
 fn max3(x: vec3<f32>) -> f32 { return max(x.r, max(x.g, x.b)); }
 fn tonemap(color: vec3<f32>) -> vec3<f32> { return color * rcp(max3(color) + 1.0); }
-fn reverse_tonemap(color: vec3<f32>) -> vec3<f32> { return color * rcp(1.0 - max3(color)); }
+// Very bright colors can round to 1.0 in the history texture, which would divide by zero here.
+// Limiting the divisor keeps the result at or below 65504, the largest value a half float holds.
+fn reverse_tonemap(color: vec3<f32>) -> vec3<f32> { return color * rcp(max(1.0 - max3(color), 1.0 / 65504.0)); }
 
 // The following 3 functions are from Playdead (MIT-licensed)
 // https://github.com/playdeadgames/temporal/blob/master/Assets/Shaders/TemporalReprojection.shader
