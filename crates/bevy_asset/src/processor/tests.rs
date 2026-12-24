@@ -29,6 +29,7 @@ use crate::{
         AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceBuilders, AssetSourceEvent,
         AssetSourceId, AssetWatcher, PathStream, Reader,
     },
+    loaders::AssetLoaders,
     processor::{
         AssetProcessor, GetProcessorError, LoadTransformAndSave, LogEntry, Process, ProcessContext,
         ProcessError, ProcessorState, ProcessorTransactionLog, ProcessorTransactionLogFactory,
@@ -73,7 +74,8 @@ fn create_empty_asset_processor() -> AssetProcessor {
         AssetSourceBuilder::new(move || Box::new(memory_reader.clone())),
     );
 
-    AssetProcessor::new(&mut sources, false).0
+    let loaders = Arc::new(bevy_platform::sync::RwLock::new(AssetLoaders::default()));
+    AssetProcessor::new(loaders, &mut sources, false).0
 }
 
 #[test]

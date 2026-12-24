@@ -1,5 +1,5 @@
 mod info;
-mod loaders;
+pub(crate) mod loaders;
 
 use crate::{
     folder::LoadedFolder,
@@ -15,9 +15,9 @@ use crate::{
     },
     path::AssetPath,
     Asset, AssetEvent, AssetHandleProvider, AssetId, AssetIndex, AssetLoadFailedEvent,
-    AssetMetaCheck, Assets, DeserializeMetaError, ErasedAssetIndex, ErasedLoadedAsset, Handle,
-    LoadedUntypedAsset, UnapprovedPathMode, UntypedAssetId, UntypedAssetLoadFailedEvent,
-    UntypedHandle, VisitAssetDependencies,
+    AssetMetaCheck, AssetServerLoadBackend, Assets, DeserializeMetaError, ErasedAssetIndex,
+    ErasedLoadedAsset, Handle, LoadedUntypedAsset, UnapprovedPathMode, UntypedAssetId,
+    UntypedAssetLoadFailedEvent, UntypedHandle, VisitAssetDependencies,
 };
 use alloc::{borrow::ToOwned, boxed::Box, vec, vec::Vec};
 use alloc::{
@@ -467,6 +467,10 @@ impl AssetServer {
                     index,
                     loaded_asset: LoadedAsset::new_with_dependencies(LoadedUntypedAsset { handle })
                         .into(),
+                    // We don't need to track loader dependencies for untyped assets. Their typed
+                    // counterpart will track the dependencies and reload when appropriate. We don't
+                    // need to reload the untyped handle at all.
+                    loader_dependencies: Default::default(),
                 }),
                 Err(err) => {
                     error!("{err}");
@@ -647,14 +651,16 @@ impl AssetServer {
             (asset_id.unwrap(), None, path.clone())
         };
 
+        let backend = AssetServerLoadBackend {
+            server: self,
+            loader_dependencies: Default::default(),
+        };
         match LoadContext::load_with_settings_loader_and_reader(
-            self,
+            &backend,
             &base_path,
             meta.loader_settings().expect("meta is set to Load"),
             &*loader,
             &mut *reader,
-            true,
-            false,
         )
         .await
         {
@@ -717,6 +723,10 @@ impl AssetServer {
                 self.send_asset_event(InternalAssetEvent::Loaded {
                     index: base_asset_id,
                     loaded_asset,
+                    loader_dependencies: backend
+                        .loader_dependencies
+                        .into_inner()
+                        .unwrap_or_else(PoisonError::into_inner),
                 });
                 Ok(final_handle)
             }
@@ -827,6 +837,7 @@ impl AssetServer {
             // `get_or_create_path_handle_erased` always returns Strong variant, so this is safe.
             index: (&handle).try_into().unwrap(),
             loaded_asset,
+            loader_dependencies: Default::default(),
         });
         handle
     }
@@ -864,6 +875,7 @@ impl AssetServer {
                         .send(InternalAssetEvent::Loaded {
                             index,
                             loaded_asset,
+                            loader_dependencies: Default::default(),
                         })
                         .unwrap();
                 }
@@ -996,6 +1008,7 @@ impl AssetServer {
                             LoadedFolder { handles },
                         )
                         .into(),
+                        loader_dependencies: Default::default(),
                     }),
                     Err(err) => {
                         error!("Failed to load folder. {err}");
@@ -1367,7 +1380,7 @@ impl AssetServer {
         .await
     }
 
-    async fn get_meta_loader_and_reader_internal<'a>(
+    pub(crate) async fn get_meta_loader_and_reader_internal<'a>(
         asset_path: &'a AssetPath<'_>,
         sources: &'a AssetSources,
         loaders: &RwLock<AssetLoaders>,
@@ -1631,7 +1644,7 @@ impl AssetServer {
         .await
     }
 
-    async fn write_default_loader_meta_file_for_path_internal(
+    pub(crate) async fn write_default_loader_meta_file_for_path_internal(
         path: AssetPath<'_>,
         loaders: &RwLock<AssetLoaders>,
         sources: &AssetSources,
@@ -1853,10 +1866,12 @@ pub fn handle_internal_asset_events(world: &mut World) {
                 InternalAssetEvent::Loaded {
                     index,
                     loaded_asset,
+                    loader_dependencies,
                 } => {
                     infos.process_asset_load(
                         index,
                         loaded_asset,
+                        loader_dependencies,
                         world,
                         &server.data.asset_event_sender,
                     );
@@ -2054,6 +2069,7 @@ pub(crate) enum InternalAssetEvent {
     Loaded {
         index: ErasedAssetIndex,
         loaded_asset: ErasedLoadedAsset,
+        loader_dependencies: HashSet<AssetPath<'static>>,
     },
     LoadedWithDependencies {
         index: ErasedAssetIndex,

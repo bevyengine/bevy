@@ -1,7 +1,7 @@
 use crate::{
     io::{AssetReaderError, MissingAssetSourceError, MissingProcessedAssetReaderError, Reader},
     loader_builders::NestedLoadBuilder,
-    meta::{AssetHash, AssetMeta, AssetMetaDyn, MetaTransform, Settings},
+    meta::{AssetMeta, AssetMetaDyn, MetaTransform, Settings},
     path::AssetPath,
     validate_path, Asset, AssetIndex, AssetLoadError, AssetLoaderError, AssetServer,
     AssetServerMode, Assets, ErasedAssetIndex, Handle, LoadedUntypedAsset, UntypedAssetId,
@@ -13,7 +13,10 @@ use bevy_ecs::{
     error::{BevyError, ErrorChain},
     world::World,
 };
-use bevy_platform::collections::{hash_map::Entry, HashMap, HashSet};
+use bevy_platform::{
+    collections::{hash_map::Entry, HashMap, HashSet},
+    sync::{Mutex, PoisonError},
+};
 use bevy_reflect::TypePath;
 use bevy_tasks::{BoxedFuture, ConditionalSendFuture};
 use core::{
@@ -147,7 +150,6 @@ pub(crate) struct LabeledAsset {
 pub struct LoadedAsset<A: Asset> {
     pub(crate) value: A,
     pub(crate) dependencies: HashSet<ErasedAssetIndex>,
-    pub(crate) loader_dependencies: HashMap<AssetPath<'static>, AssetHash>,
     /// The subassets of this asset.
     pub(crate) labeled_assets: Vec<LabeledAsset>,
     /// The mapping from subasset labels to their index in [`Self::labeled_assets`].
@@ -172,7 +174,6 @@ impl<A: Asset> LoadedAsset<A> {
         LoadedAsset {
             value,
             dependencies,
-            loader_dependencies: HashMap::default(),
             labeled_assets: Default::default(),
             label_to_asset_index: Default::default(),
             asset_id_to_asset_index: Default::default(),
@@ -223,7 +224,6 @@ impl<A: Asset> From<A> for LoadedAsset<A> {
 pub struct ErasedLoadedAsset {
     pub(crate) value: Box<dyn AssetContainer>,
     pub(crate) dependencies: HashSet<ErasedAssetIndex>,
-    pub(crate) loader_dependencies: HashMap<AssetPath<'static>, AssetHash>,
     /// The subassets of this asset.
     pub(crate) labeled_assets: Vec<LabeledAsset>,
     /// The mapping from subasset labels to their index in [`Self::labeled_assets`].
@@ -240,7 +240,6 @@ impl<A: Asset> From<LoadedAsset<A>> for ErasedLoadedAsset {
         ErasedLoadedAsset {
             value: Box::new(asset.value),
             dependencies: asset.dependencies,
-            loader_dependencies: asset.loader_dependencies,
             labeled_assets: asset.labeled_assets,
             label_to_asset_index: asset.label_to_asset_index,
             asset_id_to_asset_index: asset.asset_id_to_asset_index,
@@ -314,7 +313,6 @@ impl ErasedLoadedAsset {
             Ok(LoadedAsset {
                 value: *value,
                 dependencies: self.dependencies,
-                loader_dependencies: self.loader_dependencies,
                 labeled_assets: self.labeled_assets,
                 label_to_asset_index: self.label_to_asset_index,
                 asset_id_to_asset_index: self.asset_id_to_asset_index,
@@ -380,16 +378,8 @@ pub enum DeserializeMetaError {
 /// Any asset state accessed by [`LoadContext`] will be tracked and stored for use in dependency events and asset preprocessing.
 pub struct LoadContext<'a> {
     pub(crate) backend: &'a dyn LoadContextBackend,
-    /// Specifies whether dependencies that are loaded deferred should be loaded.
-    ///
-    /// This allows us to skip loads for cases where we're never going to use the asset and we just
-    /// need the dependency information, for example during asset processing.
-    pub(crate) should_load_dependencies: bool,
-    populate_hashes: bool,
     asset_path: AssetPath<'static>,
     pub(crate) dependencies: HashSet<ErasedAssetIndex>,
-    /// Direct dependencies used by this loader.
-    pub(crate) loader_dependencies: HashMap<AssetPath<'static>, AssetHash>,
     /// Stores the subassets added to this context.
     pub(crate) labeled_assets: Vec<LabeledAsset>,
     /// Maps the label of a subasset to the index into [`Self::labeled_assets`].
@@ -402,24 +392,17 @@ pub struct LoadContext<'a> {
 }
 
 impl<'a> LoadContext<'a> {
-    /// Loads an asset by creating a [`LoadContext`] and then loading using it.
+    /// Loads an asset by creating a new load context, and then loading through it.
     pub(crate) async fn load_with_settings_loader_and_reader(
-        asset_server: &AssetServer,
+        backend: &dyn LoadContextBackend,
         asset_path: &AssetPath<'_>,
         settings: &dyn Settings,
         loader: &dyn ErasedAssetLoader,
         reader: &mut dyn Reader,
-        load_dependencies: bool,
-        populate_hashes: bool,
     ) -> Result<ErasedLoadedAsset, AssetLoadError> {
         // TODO: experiment with this
         let asset_path = asset_path.clone_owned();
-        let load_context = LoadContext::new(
-            asset_server,
-            asset_path.clone(),
-            load_dependencies,
-            populate_hashes,
-        );
+        let load_context = LoadContext::new(backend, asset_path.clone());
         let load = AssertUnwindSafe(loader.load(reader, settings, load_context)).catch_unwind();
         #[cfg(feature = "trace")]
         let load = {
@@ -447,19 +430,11 @@ impl<'a> LoadContext<'a> {
     }
 
     /// Creates a new [`LoadContext`] instance.
-    pub(crate) fn new(
-        backend: &'a dyn LoadContextBackend,
-        asset_path: AssetPath<'static>,
-        should_load_dependencies: bool,
-        populate_hashes: bool,
-    ) -> Self {
+    pub(crate) fn new(backend: &'a dyn LoadContextBackend, asset_path: AssetPath<'static>) -> Self {
         Self {
             backend,
             asset_path,
-            populate_hashes,
-            should_load_dependencies,
             dependencies: HashSet::default(),
-            loader_dependencies: HashMap::default(),
             labeled_assets: Default::default(),
             label_to_asset_index: Default::default(),
             asset_id_to_asset_index: Default::default(),
@@ -496,12 +471,7 @@ impl<'a> LoadContext<'a> {
     /// }
     /// ```
     pub fn begin_labeled_asset(&self) -> LoadContext<'_> {
-        LoadContext::new(
-            self.backend,
-            self.asset_path.clone(),
-            self.should_load_dependencies,
-            self.populate_hashes,
-        )
+        LoadContext::new(self.backend, self.asset_path.clone())
     }
 
     /// Creates a new [`LoadContext`] for the given `label`. The `load` function is responsible for loading an [`Asset`] of
@@ -639,7 +609,6 @@ impl<'a> LoadContext<'a> {
         LoadedAsset {
             value,
             dependencies: self.dependencies,
-            loader_dependencies: self.loader_dependencies,
             labeled_assets: self.labeled_assets,
             label_to_asset_index: self.label_to_asset_index,
             asset_id_to_asset_index: self.asset_id_to_asset_index,
@@ -778,14 +747,25 @@ pub(crate) trait LoadContextBackend: Send + Sync {
     ) -> BoxedFuture<'a, Result<Box<dyn Reader>, ReadAssetError>>;
 }
 
-impl LoadContextBackend for AssetServer {
+/// [`LoadContextBackend`] that uses the [`AssetServer`] to load any assets.
+pub(crate) struct AssetServerLoadBackend<'a> {
+    /// The server itself.
+    pub(crate) server: &'a AssetServer,
+    /// The dependencies used by the loader.
+    ///
+    /// Changes to these files should also result in reloads of this file.
+    pub(crate) loader_dependencies: Mutex<HashSet<AssetPath<'static>>>,
+}
+
+impl LoadContextBackend for AssetServerLoadBackend<'_> {
     fn create_handle_for_subasset_path<'a>(
         &self,
         path: AssetPath<'a>,
         type_id: TypeId,
         type_name: Option<&str>,
     ) -> UntypedHandle {
-        self.get_or_create_path_handle_erased(path, type_id, type_name, None)
+        self.server
+            .get_or_create_path_handle_erased(path, type_id, type_name, None)
     }
 
     fn has_labeled_asset<'a>(&self, path: AssetPath<'a>) -> bool {
@@ -796,7 +776,7 @@ impl LoadContextBackend for AssetServer {
         // between all `LoadContext`s in the same load, in which case we can just check the
         // `LoadContext::label_to_asset_index` map. This current impl is also wrong: something
         // outside this loader may have tried to load this handle, so they may have the handle!
-        !self.get_handles_untyped(&path).is_empty()
+        !self.server.get_handles_untyped(&path).is_empty()
     }
 
     fn load_deferred_typed(
@@ -807,7 +787,7 @@ impl LoadContextBackend for AssetServer {
         meta_transform: Option<MetaTransform>,
         override_unapproved: bool,
     ) -> UntypedHandle {
-        self.load_with_meta_transform(
+        self.server.load_with_meta_transform(
             path,
             type_id,
             type_name,
@@ -822,7 +802,8 @@ impl LoadContextBackend for AssetServer {
         meta_transform: Option<MetaTransform>,
         override_unapproved: bool,
     ) -> Handle<LoadedUntypedAsset> {
-        self.load_unknown_type_with_meta_transform(path, meta_transform, override_unapproved)
+        self.server
+            .load_unknown_type_with_meta_transform(path, meta_transform, override_unapproved)
     }
 
     fn load_immediate<'a>(
@@ -833,32 +814,26 @@ impl LoadContextBackend for AssetServer {
         override_unapproved: bool,
     ) -> BoxedFuture<'a, Result<(Arc<dyn ErasedAssetLoader>, ErasedLoadedAsset), LoadDirectError>>
     {
-        // Utility type for handling the sources of reader references
-        enum ReaderRef<'a> {
-            Borrowed(&'a mut dyn Reader),
-            Boxed(Box<dyn Reader + 'a>),
-        }
-
-        impl ReaderRef<'_> {
-            pub fn as_mut(&mut self) -> &mut dyn Reader {
-                match self {
-                    ReaderRef::Borrowed(r) => &mut **r,
-                    ReaderRef::Boxed(b) => &mut **b,
-                }
-            }
-        }
-
         Box::pin(async move {
-            validate_path(&path, override_unapproved, self.data.unapproved_path_mode).map_err(
-                |err| LoadDirectError::LoadError {
-                    dependency: path.clone(),
-                    error: Box::new(err),
-                },
-            )?;
+            validate_path(
+                &path,
+                override_unapproved,
+                self.server.data.unapproved_path_mode,
+            )
+            .map_err(|err| LoadDirectError::LoadError {
+                dependency: path.clone(),
+                error: Box::new(err),
+            })?;
 
-            self.write_infos().stats.started_load_tasks += 1;
+            self.loader_dependencies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(path.clone_owned());
+
+            self.server.write_infos().stats.started_load_tasks += 1;
             let (mut meta, loader, mut reader) = if let Some(reader) = reader {
                 let loader = self
+                    .server
                     .get_asset_loader_with_path(path.clone())
                     .await
                     .map_err(|error| LoadDirectError::LoadError {
@@ -869,13 +844,14 @@ impl LoadContextBackend for AssetServer {
                 (meta, loader, ReaderRef::Borrowed(reader))
             } else {
                 // TODO: Check override unapproved here.
-                let (meta, loader, reader) =
-                    self.get_meta_loader_and_reader(&path)
-                        .await
-                        .map_err(|error| LoadDirectError::LoadError {
-                            dependency: path.clone(),
-                            error: Box::new(error),
-                        })?;
+                let (meta, loader, reader) = self
+                    .server
+                    .get_meta_loader_and_reader(&path)
+                    .await
+                    .map_err(|error| LoadDirectError::LoadError {
+                        dependency: path.clone(),
+                        error: Box::new(error),
+                    })?;
                 (meta, loader, ReaderRef::Boxed(reader))
             };
 
@@ -886,12 +862,9 @@ impl LoadContextBackend for AssetServer {
             match LoadContext::load_with_settings_loader_and_reader(
                 self,
                 &path,
-                meta.loader_settings().expect("meta cooresponds to a load"),
+                meta.loader_settings().expect("meta corresponds to a load"),
                 &*loader,
                 reader.as_mut(),
-                // TODO: Delete these.
-                true,
-                false,
             )
             .await
             {
@@ -912,7 +885,7 @@ impl LoadContextBackend for AssetServer {
             match validate_path(
                 &path,
                 /*override_unapproved=*/ false,
-                self.data.unapproved_path_mode,
+                self.server.data.unapproved_path_mode,
             ) {
                 Ok(()) => {}
                 Err(AssetLoadError::EmptyPath(path)) => {
@@ -925,8 +898,13 @@ impl LoadContextBackend for AssetServer {
                 Err(_) => unreachable!(),
             }
 
-            let source = self.get_source(path.source())?;
-            let asset_reader = match self.mode() {
+            self.loader_dependencies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(path.clone_owned());
+
+            let source = self.server.get_source(path.source())?;
+            let asset_reader = match self.server.mode() {
                 AssetServerMode::Unprocessed => source.reader(),
                 AssetServerMode::Processed => source.processed_reader()?,
             };
@@ -935,6 +913,21 @@ impl LoadContextBackend for AssetServer {
                 .await
                 .map_err(Into::<ReadAssetError>::into)
         })
+    }
+}
+
+// Utility type for handling the sources of reader references
+pub(crate) enum ReaderRef<'a> {
+    Borrowed(&'a mut dyn Reader),
+    Boxed(Box<dyn Reader + 'a>),
+}
+
+impl ReaderRef<'_> {
+    pub(crate) fn as_mut(&mut self) -> &mut dyn Reader {
+        match self {
+            ReaderRef::Borrowed(r) => &mut **r,
+            ReaderRef::Boxed(b) => &mut **b,
+        }
     }
 }
 

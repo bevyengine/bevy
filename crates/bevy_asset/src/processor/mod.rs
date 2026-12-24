@@ -49,12 +49,13 @@ use crate::{
         AssetReaderError, AssetSource, AssetSourceBuilders, AssetSourceEvent, AssetSourceId,
         AssetSources, AssetWriterError, ErasedAssetReader, MissingAssetSourceError,
     },
+    loaders::AssetLoaders,
     meta::{
         get_asset_hash, get_full_asset_hash, AssetAction, AssetActionMinimal, AssetHash, AssetMeta,
         AssetMetaDyn, AssetMetaMinimal, ProcessedInfo, ProcessedInfoMinimal,
     },
-    AssetLoadError, AssetMetaCheck, AssetPath, AssetServer, AssetServerMode, DeserializeMetaError,
-    MissingAssetLoaderForExtensionError, UnapprovedPathMode, WriteDefaultMetaError,
+    AssetLoadError, AssetPath, AssetServer, DeserializeMetaError,
+    MissingAssetLoaderForExtensionError, WriteDefaultMetaError,
 };
 use alloc::{borrow::ToOwned, boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use atomicow::CowArc;
@@ -98,7 +99,7 @@ use {
 /// [`AssetProcessor`] can be cloned. It is backed by an [`Arc`] so clones will share state. Clones can be freely used in parallel.
 #[derive(Resource, Clone)]
 pub struct AssetProcessor {
-    server: AssetServer,
+    loaders: Arc<RwLock<AssetLoaders>>,
     pub(crate) data: Arc<AssetProcessorData>,
 }
 
@@ -159,7 +160,8 @@ enum ShortTypeProcessorEntry {
 
 impl AssetProcessor {
     /// Creates a new [`AssetProcessor`] instance.
-    pub fn new(
+    pub(crate) fn new(
+        loaders: Arc<RwLock<AssetLoaders>>,
         sources: &mut AssetSourceBuilders,
         watch_processed: bool,
     ) -> (Self, Arc<AssetSources>) {
@@ -169,26 +171,12 @@ impl AssetProcessor {
         let sources = Arc::new(sources);
 
         let data = Arc::new(AssetProcessorData::new(sources.clone(), state));
-        // The asset processor uses its own asset server with its own id space
-        let server = AssetServer::new_with_meta_check(
-            sources.clone(),
-            AssetServerMode::Processed,
-            AssetMetaCheck::Always,
-            false,
-            UnapprovedPathMode::default(),
-        );
-        (Self { server, data }, sources)
+        (Self { loaders, data }, sources)
     }
 
     /// Gets a reference to the [`Arc`] containing the [`AssetProcessorData`].
     pub fn data(&self) -> &Arc<AssetProcessorData> {
         &self.data
-    }
-
-    /// The "internal" [`AssetServer`] used by the [`AssetProcessor`]. This is _separate_ from the asset processor used by
-    /// the main App. It has different processor-specific configuration and a different ID space.
-    pub fn server(&self) -> &AssetServer {
-        &self.server
     }
 
     /// Retrieves the current [`ProcessorState`]
@@ -413,8 +401,6 @@ impl AssetProcessor {
                 ProcessorTaskEvent::Finished => {
                     pending_tasks -= 1;
                     if pending_tasks == 0 {
-                        // clean up metadata in asset server
-                        self.server.write_infos().consume_handle_drop_events();
                         self.data
                             .processing_state
                             .set_state(ProcessorState::Finished)
@@ -441,10 +427,12 @@ impl AssetProcessor {
             .get_full_extension()
             .and_then(|extension| self.get_default_processor(extension))
         else {
-            return self
-                .server
-                .write_default_loader_meta_file_for_path(path)
-                .await;
+            return AssetServer::write_default_loader_meta_file_for_path_internal(
+                path,
+                &self.loaders,
+                &self.data.sources,
+            )
+            .await;
         };
 
         let short_type_path = processor.short_type_path();
@@ -1037,7 +1025,6 @@ impl AssetProcessor {
     ) -> Result<ProcessResult, ProcessError> {
         // TODO: check if already processing to protect against duplicate hot-reload events
         debug!("Processing {}", asset_path);
-        let server = &self.server;
         let path = asset_path.path();
         let reader = source.reader();
 
@@ -1057,7 +1044,11 @@ impl AssetProcessor {
                 })?;
                 let (meta, processor) = match minimal.asset {
                     AssetActionMinimal::Load { loader } => {
-                        let loader = server.get_asset_loader_with_type_name(&loader).await?;
+                        let loader = AssetLoaders::get_by_name_async(
+                            self.loaders.read().unwrap_or_else(PoisonError::into_inner),
+                            &loader,
+                        )
+                        .await?;
                         let meta = loader.deserialize_meta(&meta_bytes)?;
                         (meta, None)
                     }
@@ -1083,7 +1074,12 @@ impl AssetProcessor {
                     let meta = processor.default_meta(MetaTypePathKind::Long);
                     (meta, Some(processor))
                 } else {
-                    match server.get_asset_loader_with_path(asset_path.clone()).await {
+                    match AssetLoaders::get_by_path_async(
+                        self.loaders.read().unwrap_or_else(PoisonError::into_inner),
+                        asset_path,
+                    )
+                    .await
+                    {
                         Ok(loader) => (loader.default_meta(), None),
                         Err(MissingAssetLoaderForExtensionError { .. }) => {
                             let meta: Box<dyn AssetMetaDyn> =

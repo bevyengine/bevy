@@ -1,25 +1,40 @@
+use core::any::TypeId;
+
 use crate::{
     io::{
         AssetReaderError, AssetWriterError, MissingAssetWriterError,
         MissingProcessedAssetReaderError, MissingProcessedAssetWriterError, Reader, Writer,
     },
-    meta::{AssetAction, AssetMeta, AssetMetaDyn, ProcessDependencyInfo, ProcessedInfo, Settings},
+    loaders::AssetLoaders,
+    meta::{
+        AssetAction, AssetHash, AssetMeta, AssetMetaDyn, ProcessDependencyInfo, ProcessedInfo,
+        ProcessedInfoMinimal, Settings,
+    },
     processor::AssetProcessor,
     saver::{AssetSaver, SavedAsset},
     transformer::{AssetTransformer, IdentityAssetTransformer, TransformedAsset},
-    AssetLoadError, AssetLoader, AssetPath, DeserializeMetaError, ErasedAssetLoader,
-    ErasedLoadedAsset, LoadContext, LoadedAsset, MissingAssetLoaderForExtensionError,
-    MissingAssetLoaderForTypeNameError,
+    validate_path, AssetIndex, AssetLoadError, AssetLoader, AssetMetaCheck, AssetPath, AssetServer,
+    AssetServerMode, DeserializeMetaError, DropEvent, ErasedAssetLoader, ErasedLoadedAsset, Handle,
+    LoadContext, LoadContextBackend, LoadDirectError, LoadedAsset, LoadedUntypedAsset,
+    MissingAssetLoaderForExtensionError, MissingAssetLoaderForTypeNameError, ReadAssetError,
+    ReaderRef, StrongHandle, UnapprovedPathMode, UntypedHandle,
 };
 use alloc::{
     borrow::ToOwned,
     boxed::Box,
     string::{String, ToString},
+    sync::Arc,
     vec::Vec,
 };
 use bevy_ecs::error::{BevyError, ErrorChain};
+use bevy_platform::{
+    collections::{hash_map::Entry, HashMap},
+    sync::{Mutex, PoisonError},
+};
 use bevy_reflect::TypePath;
 use bevy_tasks::{BoxedFuture, ConditionalSendFuture};
+use bevy_utils::TypeIdHashMap;
+use crossbeam_channel::{bounded, Sender};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -347,6 +362,12 @@ pub struct ProcessContext<'a> {
     processor: &'a AssetProcessor,
     path: &'a AssetPath<'static>,
     reader: Box<dyn Reader>,
+    /// The allocator for giving out fake handles during processing.
+    ///
+    /// [`Process`] implementations read bytes and write bytes; any handles we give out should never
+    /// "escape" into the real world, nor to other process instances. So we can use a separate
+    /// handle allocator for each [`Process`].
+    handle_allocator: Mutex<ProcessHandleAllocator>,
 }
 
 impl<'a> ProcessContext<'a> {
@@ -361,6 +382,7 @@ impl<'a> ProcessContext<'a> {
             path,
             reader,
             new_processed_info,
+            handle_allocator: Default::default(),
         }
     }
 
@@ -384,9 +406,15 @@ impl<'a> ProcessContext<'a> {
         &mut self,
         settings: &L::Settings,
     ) -> Result<LoadedAsset<L::Asset>, AssetLoadError> {
-        let server = &self.processor.server;
         let loader_name = <L as TypePath>::type_path();
-        let loader = server.get_asset_loader_with_type_name(loader_name).await?;
+        let loader = AssetLoaders::get_by_name_async(
+            self.processor
+                .loaders
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+            loader_name,
+        )
+        .await?;
         let loaded_asset = self
             .load_self_with_erased_loader(&*loader, settings)
             .await?;
@@ -431,22 +459,28 @@ impl<'a> ProcessContext<'a> {
         loader: &dyn ErasedAssetLoader,
         settings: &dyn Settings,
     ) -> Result<ErasedLoadedAsset, AssetLoadError> {
-        let server = &self.processor.server;
+        let backend = ProcessLoadBackend {
+            processor: self.processor,
+            handle_allocator: &self.handle_allocator,
+            loader_dependency_to_hash: Default::default(),
+        };
         let loaded_asset = LoadContext::load_with_settings_loader_and_reader(
-            server,
+            &backend,
             self.path,
             settings,
             loader,
             &mut self.reader,
-            false,
-            true,
         )
         .await?;
-        for (path, full_hash) in &loaded_asset.loader_dependencies {
+        for (path, full_hash) in backend
+            .loader_dependency_to_hash
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
             self.new_processed_info
                 .process_dependencies
                 .push(ProcessDependencyInfo {
-                    full_hash: *full_hash,
+                    full_hash,
                     path: path.to_owned(),
                 });
         }
@@ -463,5 +497,263 @@ impl<'a> ProcessContext<'a> {
     #[inline]
     pub fn asset_reader(&mut self) -> &mut dyn Reader {
         &mut self.reader
+    }
+}
+
+/// A significantly simplified version of [`AssetIndexAllocator`].
+///
+/// For processing, we don't need the garbage collection aspects of the regular allocator (since
+/// everything gets cleaned up at the end of processing), or the atomicity (since we put this
+/// allocator behind a [`Mutex`] anyway).
+///
+/// [`AssetIndexAllocator`]: crate::AssetIndexAllocator
+struct ProcessHandleAllocator {
+    /// A monotonically increasing index.
+    ///
+    /// Every handle we give out will be a unique index. We never reclaim indices, and all asset
+    /// types are drawn from this same pool.
+    next_index: u32,
+    /// A fake sender used to create handles.
+    ///
+    /// We never care about the drop events, because we never do garbage collection anyway. We need
+    /// this sender to stick into handles though.
+    dummy_sender: Sender<DropEvent>,
+    /// Maps the path and the type of an asset to the handle we've allocated for that path and type.
+    ///
+    /// We store strong handles because we don't care about doing garbage collection for the asset
+    /// handles. These will get cleaned up once the processor finishes.
+    path_to_type_to_handle: HashMap<AssetPath<'static>, TypeIdHashMap<Arc<StrongHandle>>>,
+}
+
+impl Default for ProcessHandleAllocator {
+    fn default() -> Self {
+        // Create a channel and then immediately drop the receiver. We never care about these
+        // messages. For reasons I don't understand, crossbeam_channel has `never` for a receiver
+        // with no messages, but not a version for senders. So this is the workaround.
+        let (dummy_sender, _) = bounded(0);
+        Self {
+            next_index: 0,
+            dummy_sender,
+            path_to_type_to_handle: Default::default(),
+        }
+    }
+}
+
+impl ProcessHandleAllocator {
+    fn get_or_create_handle(&mut self, path: AssetPath<'static>, type_id: TypeId) -> UntypedHandle {
+        match self
+            .path_to_type_to_handle
+            .entry(path.clone())
+            .or_default()
+            .entry(type_id)
+        {
+            Entry::Occupied(entry) => UntypedHandle::Strong(entry.get().clone()),
+            Entry::Vacant(entry) => {
+                let index = self.next_index;
+                self.next_index += 1;
+                let strong_handle = Arc::new(StrongHandle {
+                    index: AssetIndex {
+                        generation: 0,
+                        index,
+                    },
+                    type_id,
+                    asset_server_managed: true,
+                    path: Some(path.clone()),
+                    drop_sender: self.dummy_sender.clone(),
+                });
+                entry.insert(strong_handle.clone());
+                UntypedHandle::Strong(strong_handle)
+            }
+        }
+    }
+}
+
+/// [`LoadContextBackend`] used for loading assets from within a [`Process`] implementation.
+struct ProcessLoadBackend<'a> {
+    /// The asset processor itself.
+    processor: &'a AssetProcessor,
+    /// The handle allocator for this process instance (shared across all loads).
+    handle_allocator: &'a Mutex<ProcessHandleAllocator>,
+    /// The dependencies of this load, and the hash that it was read with.
+    loader_dependency_to_hash: Mutex<HashMap<AssetPath<'static>, AssetHash>>,
+}
+
+impl LoadContextBackend for ProcessLoadBackend<'_> {
+    fn create_handle_for_subasset_path<'a>(
+        &self,
+        path: AssetPath<'a>,
+        type_id: TypeId,
+        _type_name: Option<&str>,
+    ) -> UntypedHandle {
+        self.handle_allocator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_create_handle(path.into_owned(), type_id)
+    }
+
+    fn has_labeled_asset<'a>(&self, path: AssetPath<'a>) -> bool {
+        self.handle_allocator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .path_to_type_to_handle
+            .contains_key(&path.into_owned())
+    }
+
+    fn load_deferred_typed(
+        &self,
+        path: AssetPath<'static>,
+        type_id: TypeId,
+        _type_name: Option<&str>,
+        _meta_transform: Option<crate::meta::MetaTransform>,
+        _override_unapproved: bool,
+    ) -> UntypedHandle {
+        // We don't actually need to load these assets. The `Process` won't be able to access them
+        // anyway, so we can just create fake handles here.
+        self.handle_allocator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_create_handle(path.into_owned(), type_id)
+    }
+
+    fn load_deferred_untyped(
+        &self,
+        path: AssetPath<'static>,
+        _meta_transform: Option<crate::meta::MetaTransform>,
+        _override_unapproved: bool,
+    ) -> Handle<LoadedUntypedAsset> {
+        // We don't actually need to load these assets. The `Process` won't be able to access them
+        // anyway, so we can just create fake handles here.
+        self.handle_allocator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_create_handle(path.into_owned(), TypeId::of::<LoadedUntypedAsset>())
+            .typed_debug_checked()
+    }
+
+    fn load_immediate<'a>(
+        &'a self,
+        path: AssetPath<'static>,
+        reader: Option<&'a mut dyn Reader>,
+        meta_transform: Option<crate::meta::MetaTransform>,
+        override_unapproved: bool,
+    ) -> BoxedFuture<'a, Result<(Arc<dyn ErasedAssetLoader>, ErasedLoadedAsset), LoadDirectError>>
+    {
+        Box::pin(async move {
+            validate_path(&path, override_unapproved, UnapprovedPathMode::Forbid).map_err(
+                |err| LoadDirectError::LoadError {
+                    dependency: path.clone(),
+                    error: Box::new(err),
+                },
+            )?;
+
+            let (mut meta, loader, mut reader) = if let Some(reader) = reader {
+                let loader = AssetLoaders::get_by_path_async(
+                    self.processor
+                        .loaders
+                        .read()
+                        .unwrap_or_else(PoisonError::into_inner),
+                    &path,
+                )
+                .await
+                .map_err(|error| LoadDirectError::LoadError {
+                    dependency: path.clone(),
+                    error: Box::new(error.into()),
+                })?;
+                let meta = loader.default_meta();
+                (meta, loader, ReaderRef::Borrowed(reader))
+            } else {
+                // TODO: Check override unapproved here.
+                let (meta, loader, reader) = AssetServer::get_meta_loader_and_reader_internal(
+                    &path,
+                    self.processor.sources(),
+                    &self.processor.loaders,
+                    AssetServerMode::Processed,
+                    &AssetMetaCheck::Always,
+                )
+                .await
+                .map_err(|error| LoadDirectError::LoadError {
+                    dependency: path.clone(),
+                    error: Box::new(error),
+                })?;
+                self.loader_dependency_to_hash
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    // Unwrap is safe because we can only read a processed asset **after** it has
+                    // been processed.
+                    .insert(
+                        path.clone(),
+                        meta.processed_info().as_ref().unwrap().full_hash,
+                    );
+                (meta, loader, ReaderRef::Boxed(reader))
+            };
+
+            if let Some(meta_transform) = meta_transform {
+                meta_transform(&mut *meta);
+            }
+
+            match LoadContext::load_with_settings_loader_and_reader(
+                self,
+                &path,
+                meta.loader_settings().expect("meta corresponds to a load"),
+                &*loader,
+                reader.as_mut(),
+            )
+            .await
+            {
+                Ok(value) => Ok((loader, value)),
+                Err(error) => Err(LoadDirectError::LoadError {
+                    dependency: path.clone(),
+                    error: Box::new(error),
+                }),
+            }
+        })
+    }
+
+    fn read_asset<'a>(
+        &'a self,
+        path: AssetPath<'a>,
+    ) -> BoxedFuture<'a, Result<Box<dyn Reader>, ReadAssetError>> {
+        Box::pin(async move {
+            match validate_path(
+                &path,
+                /*override_unapproved=*/ false,
+                UnapprovedPathMode::Forbid,
+            ) {
+                Ok(()) => {}
+                Err(AssetLoadError::EmptyPath(path)) => {
+                    return Err(ReadAssetError::EmptyPath(path))
+                }
+                Err(AssetLoadError::UnapprovedPath(path)) => {
+                    return Err(ReadAssetError::UnapprovedPath(path))
+                }
+                // `validate_path` returns no other kinds of errors.
+                Err(_) => unreachable!(),
+            }
+
+            let source = self.processor.get_source(path.source())?;
+            // We always read from the processed source for dependent assets.
+            let asset_reader = source.processed_reader()?;
+            let reader = asset_reader
+                .read(path.path_cow())
+                .await
+                .map_err(Into::<ReadAssetError>::into)?;
+
+            // NOTE: ensure meta is read while the asset bytes reader is still active to ensure
+            // transactionality. See `ProcessorGatedReader` for more info.
+            let meta_bytes = asset_reader.read_meta_bytes(path.path()).await?;
+
+            let minimal: ProcessedInfoMinimal = ron::de::from_bytes(&meta_bytes)
+                .map_err(DeserializeMetaError::DeserializeMinimal)?;
+            let processed_info = minimal
+                .processed_info
+                .ok_or(ReadAssetError::MissingAssetHash)?;
+
+            self.loader_dependency_to_hash
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(path.into_owned(), processed_info.full_hash);
+
+            Ok(reader)
+        })
     }
 }

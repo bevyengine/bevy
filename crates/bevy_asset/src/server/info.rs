@@ -1,8 +1,7 @@
 use crate::{
-    meta::{AssetHash, MetaTransform},
-    Asset, AssetHandleProvider, AssetIndex, AssetLoadError, AssetPath, DependencyLoadState,
-    ErasedAssetIndex, ErasedLoadedAsset, Handle, InternalAssetEvent, LoadState,
-    RecursiveDependencyLoadState, StrongHandle, UntypedHandle,
+    meta::MetaTransform, Asset, AssetHandleProvider, AssetIndex, AssetLoadError, AssetPath,
+    DependencyLoadState, ErasedAssetIndex, ErasedLoadedAsset, Handle, InternalAssetEvent,
+    LoadState, RecursiveDependencyLoadState, StrongHandle, UntypedHandle,
 };
 use alloc::{
     borrow::ToOwned,
@@ -35,13 +34,11 @@ pub(crate) struct AssetInfo {
     failed_rec_dependencies: HashSet<ErasedAssetIndex>,
     dependents_waiting_on_load: HashSet<ErasedAssetIndex>,
     dependents_waiting_on_recursive_dep_load: HashSet<ErasedAssetIndex>,
-    /// The asset paths required to load this asset. Hashes will only be set for processed assets.
-    /// This is set using the value from [`LoadedAsset`].
-    /// This will only be populated if [`AssetInfos::watching_for_changes`] is set to `true` to
-    /// save memory.
+    /// The asset paths required to load this asset. This will only be populated if
+    /// [`AssetInfos::watching_for_changes`] is set to `true` to save memory.
     ///
     /// [`LoadedAsset`]: crate::loader::LoadedAsset
-    loader_dependencies: HashMap<AssetPath<'static>, AssetHash>,
+    loader_dependencies: HashSet<AssetPath<'static>>,
     /// The number of handle drops to skip for this asset.
     /// See usage (and comments) in `get_or_create_path_handle` for context.
     handle_drops_to_skip: usize,
@@ -102,7 +99,7 @@ impl AssetInfo {
             failed_dependencies: HashSet::default(),
             loading_rec_dependencies: HashSet::default(),
             failed_rec_dependencies: HashSet::default(),
-            loader_dependencies: HashMap::default(),
+            loader_dependencies: HashSet::default(),
             dependents_waiting_on_load: HashSet::default(),
             dependents_waiting_on_recursive_dep_load: HashSet::default(),
             handle_drops_to_skip: 0,
@@ -446,6 +443,7 @@ impl AssetInfos {
         &mut self,
         loaded_asset_index: ErasedAssetIndex,
         loaded_asset: ErasedLoadedAsset,
+        loader_dependencies: HashSet<AssetPath<'static>>,
         world: &mut World,
         sender: &Sender<InternalAssetEvent>,
     ) {
@@ -461,6 +459,9 @@ impl AssetInfos {
                     type_id: handle.type_id,
                 },
                 asset.asset,
+                // Don't propagate loader dependencies to subassets or nested assets. Only root
+                // asset loader dependencies are considered for reloads.
+                HashSet::new(),
                 world,
                 sender,
             );
@@ -556,7 +557,7 @@ impl AssetInfos {
                     .get(&loaded_asset_index)
                     .expect("Asset info should always exist at this point");
                 if let Some(asset_path) = &info.path {
-                    for loader_dependency in loaded_asset.loader_dependencies.keys() {
+                    for loader_dependency in loader_dependencies.iter() {
                         let dependents = self
                             .loader_dependents
                             .entry(loader_dependency.clone())
@@ -576,7 +577,7 @@ impl AssetInfos {
             info.dep_load_state = dep_load_state;
             info.rec_dep_load_state = rec_dep_load_state.clone();
             if watching_for_changes {
-                info.loader_dependencies = loaded_asset.loader_dependencies;
+                info.loader_dependencies = loader_dependencies;
             }
 
             let dependents_waiting_on_rec_load =
@@ -732,7 +733,7 @@ impl AssetInfos {
         path: &AssetPath<'static>,
         living_labeled_assets: &mut HashMap<AssetPath<'static>, HashSet<Box<str>>>,
     ) {
-        for loader_dependency in info.loader_dependencies.keys() {
+        for loader_dependency in info.loader_dependencies.iter() {
             if let Some(dependents) = loader_dependents.get_mut(loader_dependency) {
                 dependents.remove(path);
             }
@@ -802,30 +803,6 @@ impl AssetInfos {
         };
 
         true
-    }
-
-    /// Consumes all current handle drop events. This will update information in [`AssetInfos`], but it
-    /// will not affect [`Assets`] storages. For normal use cases, prefer `Assets::track_assets()`
-    /// This should only be called if `Assets` storage isn't being used (such as in [`AssetProcessor`](crate::processor::AssetProcessor))
-    ///
-    /// [`Assets`]: crate::Assets
-    pub(crate) fn consume_handle_drop_events(&mut self) {
-        for provider in self.handle_providers.values() {
-            while let Ok(drop_event) = provider.drop_receiver.try_recv() {
-                let id = drop_event.index;
-                if drop_event.asset_server_managed {
-                    Self::process_handle_drop_internal(
-                        &mut self.infos,
-                        &mut self.path_to_index,
-                        &mut self.loader_dependents,
-                        &mut self.living_labeled_assets,
-                        &mut self.pending_tasks,
-                        self.watching_for_changes,
-                        id,
-                    );
-                }
-            }
-        }
     }
 }
 /// Determines how a handle should be initialized
