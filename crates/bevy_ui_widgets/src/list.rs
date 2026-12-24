@@ -1,7 +1,8 @@
 use accesskit::Role;
 use bevy_a11y::AccessibilityNode;
-use bevy_app::{App, Plugin};
+use bevy_app::{App, Plugin, PostUpdate};
 use bevy_ecs::{
+    change_detection::DetectChanges,
     component::Component,
     entity::Entity,
     event::EntityEvent,
@@ -9,16 +10,19 @@ use bevy_ecs::{
     observer::On,
     query::{Has, With},
     reflect::{ReflectComponent, ReflectEvent},
-    system::{Commands, Query, ResMut},
+    schedule::IntoScheduleConfigs as _,
+    system::{Commands, Local, Query, Res, ResMut},
 };
 use bevy_input::keyboard::{KeyCode, KeyboardInput};
 use bevy_input::ButtonState;
-use bevy_input_focus::{FocusGained, FocusLost, Focusable, FocusedInput, InputFocusVisible};
+use bevy_input_focus::{Focusable, FocusedInput, InputFocus, InputFocusSystems, InputFocusVisible};
 use bevy_picking::events::PointerClick;
 use bevy_reflect::Reflect;
-use bevy_ui::{InteractionDisabled, ScrollIntoView, ScrollIntoViewContainer, Selectable, Selected};
+use bevy_ui::{
+    InteractionDisabled, ScrollIntoView, ScrollIntoViewContainer, Selectable, Selected, UiSystems,
+};
 
-use crate::ValueChange;
+use crate::{MenuFocusSystem, ValueChange};
 
 /// Headless widget implementation for a list box. This component contains multiple [`ListItem`]
 /// entities. It implements the tab navigation logic and keyboard shortcuts for list items.
@@ -288,52 +292,80 @@ fn listbox_on_row_click(
     }
 }
 
-/// Update the active descendant on focus changes. Whenever a listbox has focus, it should have
-/// an active descendant, which represents the focus row; when a widget loses focus, the active
-/// descendant should be cleared.
-fn listbox_focus_gained(
-    focus: On<FocusGained>,
-    q_listbox: Query<(Entity, &ActiveDescendant), With<ListBox>>,
+/// Reconcile [`ActiveDescendant`] with [`InputFocus`]. Whenever a listbox or one of its
+/// descendants holds focus, it maintains an active descendant representing the focused row;
+/// when focus leaves that listbox (and its descendants), only that listbox's active descendant
+/// is cleared.
+///
+/// Runs in [`PostUpdate`] before [`UiSystems::Content`] so styling systems (such as Feathers'
+/// active-row focus outline) observe the updated [`ActiveDescendant`] before UI layout on the
+/// same frame focus changes.
+fn sync_listbox_active_descendant(
+    focus: Option<Res<InputFocus>>,
+    q_listbox: Query<&ActiveDescendant, With<ListBox>>,
     q_listitems: Query<(Has<Selected>, Has<InteractionDisabled>), With<ListItem>>,
+    q_parents: Query<&ChildOf>,
     q_children: Query<&Children>,
+    mut prev_listbox: Local<Option<Entity>>,
     mut commands: Commands,
 ) {
-    if let Ok((listbox, active_descendant)) = q_listbox.get(focus.entity) {
-        // If the listbox is focused, make sure we have an active descendant
-        if active_descendant.0.is_none() {
-            // Find all listbox descendants that are not disabled
-            let list_items = q_children
-                .iter_descendants(listbox)
-                .filter_map(|child_id| match q_listitems.get(child_id) {
-                    Ok((selected, false)) => Some((child_id, selected)),
-                    Ok((_, true)) | Err(_) => None,
-                })
-                .collect::<Vec<_>>();
-            if list_items.is_empty() {
-                return; // No enabled rows in the group
+    let Some(focus) = focus else {
+        return;
+    };
+    if !focus.is_changed() {
+        return;
+    }
+
+    let curr_listbox = focus.get().and_then(|focused| {
+        q_listbox.contains(focused).then_some(focused).or_else(|| {
+            q_parents
+                .iter_ancestors(focused)
+                .find(|&ancestor| q_listbox.contains(ancestor))
+        })
+    });
+
+    if *prev_listbox != curr_listbox {
+        if let Some(old_listbox) = *prev_listbox
+            && let Ok(active_descendant) = q_listbox.get(old_listbox)
+            && active_descendant.0.is_some()
+        {
+            // Clean up ActiveDescendant state
+            commands
+                .entity(old_listbox)
+                .insert(ActiveDescendant::default());
+        }
+        *prev_listbox = curr_listbox;
+    }
+
+    if let Some(listbox) = curr_listbox
+        && let Ok(active_descendant) = q_listbox.get(listbox)
+    {
+        // Keep an existing valid ListItem (including disabled rows clicked directly);
+        // only populate when missing or pointing to a despawned/non-ListItem entity.
+        let has_valid_active = active_descendant
+            .0
+            .is_some_and(|row| q_listitems.contains(row));
+        if !has_valid_active {
+            // Prefer the first selected enabled row, otherwise the first enabled row.
+            let mut first_enabled = None;
+            let mut first_selected = None;
+            for child_id in q_children.iter_descendants(listbox) {
+                let Ok((selected, false)) = q_listitems.get(child_id) else {
+                    continue;
+                };
+                first_enabled.get_or_insert(child_id);
+                if selected {
+                    first_selected = Some(child_id);
+                    break;
+                }
             }
 
-            // Prefer the current active descendant if it exists, otherwise first element
-            let first_selected = list_items
-                .iter()
-                .position(|(_, selected)| *selected)
-                .unwrap_or(0);
-
-            commands
-                .entity(listbox)
-                .insert(ActiveDescendant(Some(list_items[first_selected].0)));
+            if let Some(row) = first_selected.or(first_enabled) {
+                commands.entity(listbox).insert(ActiveDescendant(Some(row)));
+            } else if active_descendant.0.is_some() {
+                commands.entity(listbox).insert(ActiveDescendant::default());
+            }
         }
-    }
-}
-
-fn listbox_focus_lost(
-    focus: On<FocusLost>,
-    q_listbox: Query<Entity, With<ListBox>>,
-    mut commands: Commands,
-) {
-    if let Ok(listbox) = q_listbox.get(focus.entity) {
-        // Listbox is not focused, clear active descendant
-        commands.entity(listbox).insert(ActiveDescendant::default());
     }
 }
 
@@ -377,7 +409,7 @@ fn listbox_on_set_selected(
     }
 }
 
-/// Plugin that adds the observers for the [`ListBox`] widget.
+/// Plugin that adds the observers and systems for the [`ListBox`] widget.
 pub struct ListBoxPlugin;
 
 impl Plugin for ListBoxPlugin {
@@ -385,9 +417,14 @@ impl Plugin for ListBoxPlugin {
         app.register_type::<ValueChange<Entity>>()
             .add_observer(listbox_on_key_input)
             .add_observer(listbox_on_row_click)
-            .add_observer(listbox_focus_gained)
-            .add_observer(listbox_focus_lost)
-            .add_observer(listbox_on_set_selected);
+            .add_observer(listbox_on_set_selected)
+            .add_systems(
+                PostUpdate,
+                sync_listbox_active_descendant
+                    .after(MenuFocusSystem)
+                    .before(InputFocusSystems::FocusChangeEvents)
+                    .before(UiSystems::Content),
+            );
     }
 }
 
@@ -439,5 +476,215 @@ pub fn listbox_update_selection(
                 commands.entity(child).remove::<Selected>();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_input_focus::{AutoFocus, FocusCause, InputFocusPlugin};
+
+    fn setup_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((InputFocusPlugin, ListBoxPlugin));
+        app
+    }
+
+    #[test]
+    fn autofocus_sets_active_descendant_on_first_frame() {
+        let mut app = setup_app();
+        let listbox = app.world_mut().spawn((ListBox, AutoFocus)).id();
+        let disabled_row = app
+            .world_mut()
+            .spawn((ListItem, InteractionDisabled, Selected, ChildOf(listbox)))
+            .id();
+        let enabled_row = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+        let selected_row = app
+            .world_mut()
+            .spawn((ListItem, Selected, ChildOf(listbox)))
+            .id();
+        let _ = (disabled_row, enabled_row);
+
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox).unwrap().0,
+            Some(selected_row)
+        );
+    }
+
+    #[test]
+    fn focus_change_falls_back_to_first_enabled_and_clears_on_blur() {
+        let mut app = setup_app();
+        let listbox = app.world_mut().spawn(ListBox).id();
+        let _disabled_row = app
+            .world_mut()
+            .spawn((ListItem, InteractionDisabled, ChildOf(listbox)))
+            .id();
+        let first_enabled = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+        let _second_enabled = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(listbox, FocusCause::Navigated);
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox).unwrap().0,
+            Some(first_enabled)
+        );
+
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox).unwrap().0,
+            None
+        );
+    }
+
+    #[test]
+    fn focus_gain_preserves_existing_active_descendant() {
+        let mut app = setup_app();
+        let listbox = app.world_mut().spawn(ListBox).id();
+        let _first_row = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+        let second_row = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+
+        app.world_mut()
+            .entity_mut(listbox)
+            .insert(ActiveDescendant(Some(second_row)));
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(listbox, FocusCause::Navigated);
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox).unwrap().0,
+            Some(second_row)
+        );
+    }
+
+    #[test]
+    fn sync_without_input_focus_resource_does_not_panic() {
+        let mut app = App::new();
+        app.add_plugins(ListBoxPlugin);
+        let listbox = app.world_mut().spawn(ListBox).id();
+        app.world_mut().spawn((ListItem, ChildOf(listbox)));
+
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox).unwrap().0,
+            None
+        );
+    }
+
+    #[test]
+    fn unrelated_focus_change_does_not_clear_other_listbox() {
+        let mut app = setup_app();
+        let listbox_a = app.world_mut().spawn(ListBox).id();
+        let row_a = app.world_mut().spawn((ListItem, ChildOf(listbox_a))).id();
+        let listbox_b = app.world_mut().spawn(ListBox).id();
+        let row_b = app.world_mut().spawn((ListItem, ChildOf(listbox_b))).id();
+        let other = app.world_mut().spawn_empty().id();
+
+        app.world_mut()
+            .entity_mut(listbox_b)
+            .insert(ActiveDescendant(Some(row_b)));
+
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(listbox_a, FocusCause::Navigated);
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox_a).unwrap().0,
+            Some(row_a)
+        );
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox_b).unwrap().0,
+            Some(row_b)
+        );
+
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(other, FocusCause::Navigated);
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox_a).unwrap().0,
+            None
+        );
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox_b).unwrap().0,
+            Some(row_b)
+        );
+
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox_b).unwrap().0,
+            Some(row_b)
+        );
+    }
+
+    #[test]
+    fn focusing_descendant_preserves_active_descendant_and_clears_on_blur() {
+        let mut app = setup_app();
+        let listbox = app.world_mut().spawn(ListBox).id();
+        let _row_0 = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+        let row_1 = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+        let button = app.world_mut().spawn(ChildOf(row_1)).id();
+
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(listbox, FocusCause::Navigated);
+        app.update();
+
+        app.world_mut()
+            .entity_mut(listbox)
+            .insert(ActiveDescendant(Some(row_1)));
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(button, FocusCause::Navigated);
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox).unwrap().0,
+            Some(row_1)
+        );
+
+        // Even if the focused descendant is despawned on blur, prev_listbox still clears listbox.
+        app.world_mut().entity_mut(button).despawn();
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox).unwrap().0,
+            None
+        );
+    }
+
+    #[test]
+    fn focus_gain_repairs_stale_active_descendant() {
+        let mut app = setup_app();
+        let listbox = app.world_mut().spawn(ListBox).id();
+        let row_0 = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+        let row_1 = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+
+        app.world_mut()
+            .entity_mut(listbox)
+            .insert(ActiveDescendant(Some(row_0)));
+        app.world_mut().entity_mut(row_0).despawn();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(listbox, FocusCause::Navigated);
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ActiveDescendant>(listbox).unwrap().0,
+            Some(row_1)
+        );
     }
 }
