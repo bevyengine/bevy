@@ -95,16 +95,14 @@ pub struct DirectionalLight {
     /// Whether this light casts contact shadows.
     pub contact_shadows_enabled: bool,
 
-    /// Whether soft shadows are enabled, and if so, the size of the light.
-    ///
-    /// The size is the angular diameter of the light in radians, as observed from
-    /// the scene.
+    /// Whether soft shadows are enabled.
     ///
     /// Soft shadows, also known as *percentage-closer soft shadows* or PCSS,
     /// cause shadows to become blurrier (i.e. their penumbra increases in
     /// radius) as they extend away from objects. The blurriness of the shadow
-    /// depends on the size of the light; larger lights result in larger
-    /// penumbras and therefore blurrier shadows.
+    /// depends on the [`SunDisk::angular_size`] of the light; larger lights
+    /// result in larger penumbras and therefore blurrier shadows. Lights without
+    /// a [`SunDisk`] use the size of [`SunDisk::EARTH`].
     ///
     /// Currently, soft shadows are rather noisy if not using the temporal mode.
     /// If you enable soft shadows, consider choosing
@@ -116,7 +114,7 @@ pub struct DirectionalLight {
     ///
     /// [`ShadowFilteringMethod::Temporal`]: crate::ShadowFilteringMethod::Temporal
     #[cfg(feature = "experimental_pbr_pcss")]
-    pub soft_shadow_size: Option<f32>,
+    pub soft_shadows_enabled: bool,
 
     /// Whether this directional light contributes diffuse lighting to meshes
     /// with lightmaps.
@@ -158,7 +156,7 @@ impl Default for DirectionalLight {
             shadow_normal_bias: Self::DEFAULT_SHADOW_NORMAL_BIAS,
             affects_lightmapped_mesh_diffuse: true,
             #[cfg(feature = "experimental_pbr_pcss")]
-            soft_shadow_size: None,
+            soft_shadows_enabled: false,
         }
     }
 }
@@ -255,9 +253,12 @@ pub fn update_directional_light_frusta(
     }
 }
 
-/// Add to a [`DirectionalLight`] to control rendering of the visible solar disk in the sky.
-/// Affects only the disk’s appearance, not the light’s illuminance or shadows.
-/// Requires a `bevy::pbr::Atmosphere` component on a [`Camera3d`](bevy_camera::Camera3d) to have any effect.
+/// Add to a [`DirectionalLight`] to control rendering of the visible solar disk in the sky,
+/// and the softness of the light's shadows if `DirectionalLight::soft_shadows_enabled` is set.
+/// Does not affect the light’s illuminance.
+///
+/// The disk is only visible with a `bevy::pbr::Atmosphere` component on a
+/// [`Camera3d`](bevy_camera::Camera3d). Soft shadows do not need one.
 ///
 /// By default, the atmosphere is rendered with [`SunDisk::EARTH`], which approximates the
 /// apparent size and brightness of the Sun as seen from Earth. Use [`SunDisk::MARS`] for the
@@ -270,6 +271,8 @@ pub fn update_directional_light_frusta(
 #[require(DirectionalLight)]
 pub struct SunDisk {
     /// The angular size (diameter) of the sun disk in radians, as observed from the scene.
+    ///
+    /// Larger values also make soft shadows softer.
     pub angular_size: f32,
     /// Multiplier for the brightness of the sun disk.
     ///
@@ -300,6 +303,9 @@ impl SunDisk {
     /// No visible sun disk.
     ///
     /// Keeps scattering and directional light illumination, but hides the disk itself.
+    ///
+    /// The light then has no size, so its shadows are hard even if soft shadows are enabled.
+    /// To hide the disk but keep soft shadows, only set [`SunDisk::intensity`] to `0.0`.
     pub const OFF: SunDisk = SunDisk {
         angular_size: 0.0,
         intensity: 0.0,
