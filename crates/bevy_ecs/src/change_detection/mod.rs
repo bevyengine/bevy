@@ -33,6 +33,7 @@ pub(crate) const MAX_SUMMARY_AGE: u32 = u32::MAX / 2 - (2 * CHECK_TICK_THRESHOLD
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
     use bevy_ecs_macros::Resource;
     use bevy_ptr::PtrMut;
     use bevy_reflect::{CreateTypeData, ReflectFromPtr};
@@ -44,7 +45,9 @@ mod tests {
             Ref, ResMut, Tick, CHECK_TICK_THRESHOLD, MAX_CHANGE_AGE,
         },
         component::Component,
-        system::{IntoSystem, Single, System},
+        query::Added,
+        schedule::{IntoScheduleConfigs, Schedule, ScheduleLabel},
+        system::{IntoSystem, Query, Res, Single, System},
         world::World,
     };
 
@@ -161,6 +164,87 @@ mod tests {
             assert_eq!(ticks_since_insert, MAX_CHANGE_AGE);
             assert_eq!(ticks_since_change, MAX_CHANGE_AGE);
         }
+    }
+
+    #[test]
+    fn change_tick_scan_checks_running_schedules() {
+        #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+        struct Outer;
+
+        #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+        struct Inner;
+
+        /// Makes `Outer` spend [`CHECK_TICK_THRESHOLD`] ticks before it runs `Inner`.
+        #[derive(Resource, Default)]
+        struct SpendTicks(bool);
+
+        #[derive(Resource, Default)]
+        struct Enabled(bool);
+
+        #[derive(Resource, Default)]
+        struct Seen {
+            dormant_outer: Vec<usize>,
+            dormant_inner: Vec<usize>,
+            every_run: Vec<usize>,
+        }
+
+        fn run_inner(world: &mut World) {
+            if core::mem::take(&mut world.resource_mut::<SpendTicks>().0) {
+                *world.change_tick.get_mut() += CHECK_TICK_THRESHOLD;
+            }
+            // The scan is made from here, with both schedules taken out of `Schedules`.
+            world.run_schedule(Inner);
+        }
+
+        fn enabled(enabled: Res<Enabled>) -> bool {
+            enabled.0
+        }
+
+        fn dormant_outer(added: Query<(), Added<C>>, mut seen: ResMut<Seen>) {
+            seen.dormant_outer.push(added.iter().count());
+        }
+
+        fn dormant_inner(added: Query<(), Added<C>>, mut seen: ResMut<Seen>) {
+            seen.dormant_inner.push(added.iter().count());
+        }
+
+        fn every_run(added: Query<(), Added<C>>, mut seen: ResMut<Seen>) {
+            seen.every_run.push(added.iter().count());
+        }
+
+        let mut world = World::new();
+        world.init_resource::<SpendTicks>();
+        world.init_resource::<Enabled>();
+        world.init_resource::<Seen>();
+        world.spawn(C);
+
+        let mut outer = Schedule::new(Outer);
+        outer.add_systems((run_inner, every_run, dormant_outer.run_if(enabled)).chain());
+        world.add_schedule(outer);
+        let mut inner = Schedule::new(Inner);
+        inner.add_systems(dormant_inner.run_if(enabled));
+        world.add_schedule(inner);
+
+        // Initializes every system. The dormant ones start `MAX_CHANGE_AGE` ticks old.
+        world.run_schedule(Outer);
+
+        // Two scans in a row are made while both schedules are running.
+        for scan in 1..=2 {
+            world.resource_mut::<SpendTicks>().0 = true;
+            world.run_schedule(Outer);
+            let last_check_age = world.change_tick().relative_to(world.last_check_tick);
+            assert!(last_check_age.get() < CHECK_TICK_THRESHOLD, "scan {scan}");
+        }
+
+        world.resource_mut::<Enabled>().0 = true;
+        world.run_schedule(Outer);
+
+        let seen = world.resource::<Seen>();
+        // A system that has never run sees the component that was added before it.
+        assert_eq!(seen.dormant_outer, [1]);
+        assert_eq!(seen.dormant_inner, [1]);
+        // A system that ran after a scan is not taken for one that has not run since before it.
+        assert_eq!(seen.every_run, [1, 0, 0, 0]);
     }
 
     #[test]
