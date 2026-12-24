@@ -14,6 +14,7 @@ import package::{
             ssr_settings
         },
         pbr_functions,
+        pbr_types,
         utils,
         view_transformations::{
             depth_ndc_to_view_z,
@@ -123,6 +124,84 @@ fn evaluate_ssr(R_world: vec3<f32>, P_world: vec3<f32>, jitter: f32) -> vec4<f32
     }
 
     return vec4(0.0, 0.0, 0.0, 1.0);
+}
+
+/// How much of the light a surface reflects is reflected by its clearcoat.
+fn clearcoat_fresnel(pbr_input: pbr_types::PbrInput) -> f32 {
+    let NdotV = clamp(dot(pbr_input.clearcoat_N, pbr_input.V), 0.0001, 1.0);
+    // 0.04 is a hardcoded value for F0 from the Filament spec.
+    return lighting::F_Schlick(0.04, 1.0, NdotV) * pbr_input.material.clearcoat;
+}
+
+/// Returns the specular part of the environment map light on a surface, scaled
+/// by `visibility.x` for the base layer and `visibility.y` for the clearcoat.
+///
+/// TODO: Merge this with the duplicated code in `apply_pbr_lighting`.
+@if(ENVIRONMENT_MAP)
+fn environment_map_specular(
+    frag_coord: vec4<f32>,
+    pbr_input: pbr_types::PbrInput,
+    visibility: vec2<f32>,
+) -> vec3<f32> {
+    let N = pbr_input.N;
+    let V = pbr_input.V;
+    let perceptual_roughness = pbr_input.material.perceptual_roughness;
+    let NdotV = clamp(dot(N, V), 0.0001, 1.0);
+
+    // The clearcoat can have its own roughness and its own normal.
+    let clearcoat_N = pbr_input.clearcoat_N;
+    let clearcoat_perceptual_roughness = pbr_input.material.clearcoat_perceptual_roughness;
+
+    // Pack all the values into a structure.
+    //
+    // This uses the mirror direction, rather than a random one, because the
+    // prefiltered environment map already accounts for roughness.
+    var lighting_input: lighting::LightingInput;
+    lighting_input.layers[LAYER_BASE].NdotV = NdotV;
+    lighting_input.layers[LAYER_BASE].N = N;
+    lighting_input.layers[LAYER_BASE].R = reflect(-V, N);
+    lighting_input.layers[LAYER_BASE].perceptual_roughness = perceptual_roughness;
+    lighting_input.layers[LAYER_BASE].roughness = lighting::perceptualRoughnessToRoughness(perceptual_roughness);
+    lighting_input.layers[LAYER_CLEARCOAT].NdotV = clamp(dot(clearcoat_N, V), 0.0001, 1.0);
+    lighting_input.layers[LAYER_CLEARCOAT].N = clearcoat_N;
+    lighting_input.layers[LAYER_CLEARCOAT].R = reflect(-V, clearcoat_N);
+    lighting_input.layers[LAYER_CLEARCOAT].perceptual_roughness = clearcoat_perceptual_roughness;
+    lighting_input.layers[LAYER_CLEARCOAT].roughness =
+        lighting::perceptualRoughnessToRoughness(clearcoat_perceptual_roughness);
+    lighting_input.P = pbr_input.world_position.xyz;
+    lighting_input.V = V;
+    lighting_input.metallic = pbr_input.material.metallic;
+    lighting_input.F0_dielectric = pbr_functions::calculate_F0_dielectric(pbr_input.material.reflectance);
+    lighting_input.F0_metallic = pbr_input.material.base_color.rgb;
+    lighting_input.F_ab = lighting::F_AB(perceptual_roughness, NdotV);
+    lighting_input.clearcoat_strength = pbr_input.material.clearcoat;
+
+    // Determine which cluster we're in. We'll need this to find the right
+    // reflection probe.
+    let cluster_index = clustered_forward::view_fragment_cluster_index(
+        frag_coord.xy, frag_coord.z, false);
+    var clusterable_object_index_ranges =
+        clustered_forward::unpack_clusterable_object_index_ranges(cluster_index);
+
+    // We pass `true` for `found_diffuse_indirect` here because we only want
+    // the specular part; the diffuse part was already accumulated in the
+    // main PBR pass.
+    let Fc = clearcoat_fresnel(pbr_input);
+    var specular = vec3(0.0);
+    if (visibility.x > 0.0) {
+        specular += environment_map::environment_map_light_base(
+            &lighting_input, &clusterable_object_index_ranges, true
+        ).specular * (1.0 - Fc) * (1.0 - Fc) * visibility.x;
+    }
+    if (Fc > 0.0 && visibility.y > 0.0) {
+        specular += environment_map::compute_radiances(
+            lighting_input.layers[LAYER_CLEARCOAT],
+            &clusterable_object_index_ranges,
+            lighting_input.P,
+            true,
+        ).radiance * Fc * visibility.y;
+    }
+    return specular;
 }
 
 @fragment
@@ -254,98 +333,28 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // Do the raymarching.
     // A miss has alpha 1.0, preserving the environment-map fallback below.
     var ssr_specular = vec4(0.0, 0.0, 0.0, 1.0);
+    var clearcoat_ssr_specular = ssr_specular;
+    let Fc = clearcoat_fresnel(pbr_input);
     if (fade != 0.0) {
         ssr_specular = evaluate_ssr(R_stochastic, world_position, raymarch_jitter);
-    }
-    var indirect_light = (ssr_specular.rgb * brdf_sample_value_over_pdf) * fade;
-
-    // Sample the environment map if necessary.
-    //
-    // This will take the specular part of the environment map into account.
-    //
-    // TODO: Merge this with the duplicated code in `apply_pbr_lighting`.
-@if(ENVIRONMENT_MAP) {
-    // Unpack values required for environment mapping.
-    let base_color = pbr_input.material.base_color.rgb;
-    let metallic = pbr_input.material.metallic;
-    let reflectance = pbr_input.material.reflectance;
-    let specular_transmission = pbr_input.material.specular_transmission;
-    let diffuse_transmission = pbr_input.material.diffuse_transmission;
-
-    // Do the above calculations again for the clearcoat layer. Remember that
-    // the clearcoat can have its own roughness and its own normal.
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat = pbr_input.material.clearcoat;
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_perceptual_roughness = pbr_input.material.clearcoat_perceptual_roughness;
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_roughness = lighting::perceptualRoughnessToRoughness(clearcoat_perceptual_roughness);
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_N = pbr_input.clearcoat_N;
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_NdotV = clamp(dot(clearcoat_N, pbr_input.V), 0.0001, 1.0);
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_R = reflect(-pbr_input.V, clearcoat_N);
-
-    // Calculate various other values needed for environment mapping.
-    let env_roughness = lighting::perceptualRoughnessToRoughness(perceptual_roughness);
-    let diffuse_color = pbr_functions::calculate_diffuse_color(
-        base_color,
-        metallic,
-        specular_transmission,
-        diffuse_transmission
-    );
-    let NdotV = clamp(dot(N, V), 0.0001, 1.0);
-    let F_ab = lighting::F_AB(perceptual_roughness, NdotV);
-    let F0_dielectric = pbr_functions::calculate_F0_dielectric(reflectance);
-
-    // Don't add stochastic noise to hits that sample the prefiltered env map.
-    // The prefiltered env map already accounts for roughness.
-    let R = reflect(-V, N);
-
-    // Pack all the values into a structure.
-    var lighting_input: lighting::LightingInput;
-    lighting_input.layers[LAYER_BASE].NdotV = NdotV;
-    lighting_input.layers[LAYER_BASE].N = N;
-    lighting_input.layers[LAYER_BASE].R = R;
-    lighting_input.layers[LAYER_BASE].perceptual_roughness = perceptual_roughness;
-    lighting_input.layers[LAYER_BASE].roughness = env_roughness;
-    lighting_input.P = world_position.xyz;
-    lighting_input.V = V;
-    lighting_input.diffuse_color = diffuse_color;
-    lighting_input.metallic = metallic;
-    lighting_input.F0_dielectric = F0_dielectric;
-    lighting_input.F0_metallic = base_color;
-    lighting_input.F_ab = F_ab;
-    @if(STANDARD_MATERIAL_CLEARCOAT) {
-    lighting_input.layers[LAYER_CLEARCOAT].NdotV = clearcoat_NdotV;
-    lighting_input.layers[LAYER_CLEARCOAT].N = clearcoat_N;
-    lighting_input.layers[LAYER_CLEARCOAT].R = clearcoat_R;
-    lighting_input.layers[LAYER_CLEARCOAT].perceptual_roughness = clearcoat_perceptual_roughness;
-    lighting_input.layers[LAYER_CLEARCOAT].roughness = clearcoat_roughness;
-    lighting_input.clearcoat_strength = clearcoat;
+        // Reflect in the clearcoat as in a mirror, ignoring its roughness.
+        if (Fc > 0.0) {
+            clearcoat_ssr_specular = evaluate_ssr(reflect(-V, pbr_input.clearcoat_N), world_position, 1.0);
+        }
     }
 
-    // Determine which cluster we're in. We'll need this to find the right
-    // reflection probe.
-    let cluster_index = clustered_forward::view_fragment_cluster_index(
-        frag_coord.xy, frag_coord.z, false);
-    var clusterable_object_index_ranges =
-        clustered_forward::unpack_clusterable_object_index_ranges(cluster_index);
+    // The clearcoat attenuates the base layer's light on the way in and out, as
+    // in `environment_map_light_clearcoat`.
+    let base_ssr = ssr_specular.rgb * brdf_sample_value_over_pdf * (1.0 - Fc) * (1.0 - Fc);
+    var indirect_light = (base_ssr + clearcoat_ssr_specular.rgb * Fc) * fade;
 
-    // Sample the environment map.
-    //
-    // We pass `true` for `found_diffuse_indirect` here because we only want
-    // the specular part; the diffuse part was already accumulated in the
-    // main PBR pass.
-    let environment_light = environment_map::environment_map_light(
-        &lighting_input, &clusterable_object_index_ranges, true);
-
-    // Accumulate the environment map light.
-    // Note that we multiply by (1.0 - ssr_specular.a * fade) to occlude the
-    // environment map if SSR hits.
-    indirect_light += (view.exposure * environment_light.specular * specular_occlusion) * (1.0 - (1.0 - ssr_specular.a) * fade);
-}
+    // Add the specular part of the environment map light, which the main pass
+    // left to this one, where the rays didn't hit anything.
+    @if(ENVIRONMENT_MAP) {
+        let visibility = 1.0 - (1.0 - vec2(ssr_specular.a, clearcoat_ssr_specular.a)) * fade;
+        indirect_light += environment_map_specular(frag_coord, pbr_input, visibility) *
+            specular_occlusion * view.exposure;
+    }
 
     // Write the results.
     return vec4(fragment.rgb + indirect_light, fragment.a);

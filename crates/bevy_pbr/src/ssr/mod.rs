@@ -487,6 +487,8 @@ impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
             "DEPTH_PREPASS".into(),
             "DEFERRED_PREPASS".into(),
             "SCREEN_SPACE_REFLECTIONS".into(),
+            // The deferred lighting pass always handles clearcoats too.
+            "STANDARD_MATERIAL_CLEARCOAT".into(),
         ];
 
         if key
