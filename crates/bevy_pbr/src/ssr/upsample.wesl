@@ -29,6 +29,7 @@ import package::{
     },
 };
 import bevy_render::utils::octahedral_decode;
+@if(SSR_APPROXIMATE) import package::ssr::common::reflected_history;
 
 /// Above this roughness, a pixel reuses all of the 4x4 nearest rays rather than
 /// 4 of them, as they scatter too widely for 4 to average out.
@@ -241,6 +242,12 @@ fn follow_mirror_ray(pbr_input: pbr_types::PbrInput, N: vec3<f32>, distance: f32
         // than this one would.
         || hit_own_surface(hit_uv, R, P, N)) {
         return vec4(0.0);
+    }
+    @if(SSR_APPROXIMATE) {
+        let history = reflected_history(hit_uv);
+        if (history.a > 0.0) {
+            return history;
+        }
     }
     return vec4(reflected_color(hit_uv), 1.0);
 }

@@ -2,6 +2,7 @@ use bevy_app::{App, Plugin};
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer};
 use bevy_camera::{Camera, Camera3d};
 use bevy_core_pipeline::{
+    color_history::ViewColorHistory,
     prepass::{DepthPrepass, MotionVectorPrepass, ViewPrepassTextures},
     schedule::{Core3d, Core3dSystems},
     tonemapping::Tonemapping,
@@ -346,6 +347,7 @@ fn extract_taa_settings(mut commands: Commands, mut main_world: ResMut<MainWorld
                 TemporalAntiAliasing,
                 TemporalAntiAliasHistoryTextures,
                 TemporalAntiAliasPipelineId,
+                ViewColorHistory,
             )>();
         }
     }
@@ -394,9 +396,15 @@ fn prepare_taa_history_textures(
     mut texture_cache: ResMut<TextureCache>,
     render_device: Res<RenderDevice>,
     frame_count: Res<FrameCount>,
-    cameras: Query<(Entity, &ExtractedView, &ExtractedCamera), With<TemporalAntiAliasing>>,
+    cameras: Query<(
+        Entity,
+        &ExtractedView,
+        &ExtractedCamera,
+        &TemporalAntiAliasing,
+        Option<&Tonemapping>,
+    )>,
 ) {
-    for (entity, view, camera) in &cameras {
+    for (entity, view, camera, taa_settings, tonemapping) in &cameras {
         if let Some(physical_target_size) = camera.physical_target_size {
             let mut texture_descriptor = TextureDescriptor {
                 label: None,
@@ -428,9 +436,23 @@ fn prepare_taa_history_textures(
                 }
             };
 
-            commands.entity(entity).insert(textures);
+            let color_history = ViewColorHistory {
+                texture: textures.read.default_view.clone(),
+                tonemapped: taa_tonemaps(camera, tonemapping),
+                is_valid: !taa_settings.reset,
+            };
+            commands.entity(entity).insert((textures, color_history));
         }
     }
+}
+
+/// Whether TAA tonemaps its input and reverses that on the output, but not in the
+/// history texture.
+///
+/// TAA blends in tonemapped space because that gives better quality. Cameras that
+/// tonemap in their material shaders give TAA values that are already tonemapped.
+fn taa_tonemaps(camera: &ExtractedCamera, tonemapping: Option<&Tonemapping>) -> bool {
+    camera.hdr || (tonemapping.is_some_and(Tonemapping::is_enabled) && !camera.tonemap_in_shader)
 }
 
 #[derive(Component)]
@@ -451,11 +473,7 @@ fn prepare_taa_pipelines(
     for (entity, camera, view, taa_settings, tonemapping) in &cameras {
         let mut pipeline_key = TaaPipelineKey {
             target_format: view.target_format,
-            // TAA blends in tonemapped space because that gives better quality. `TONEMAP`
-            // tonemaps TAA's input and reverses it on the output. Cameras that tonemap in
-            // their material shaders give TAA values that are already tonemapped.
-            tonemap: camera.hdr
-                || (tonemapping.is_some_and(Tonemapping::is_enabled) && !camera.tonemap_in_shader),
+            tonemap: taa_tonemaps(camera, tonemapping),
             reset: taa_settings.reset,
         };
         let pipeline_id = pipeline

@@ -29,10 +29,12 @@ import package::{
         depth_ray_march_new_from_depth,
         depth_ray_march_to_ws_dir,
         depth_uv_to_ndc,
+        ndc_to_depth_uv,
         DepthRayMarchResult,
     },
 };
 import bevy_render::maths::orthonormalize;
+@if(MOTION_VECTOR_PREPASS) import package::prepass::utils::prepass_motion_vector;
 
 @if(ENVIRONMENT_MAP) import package::light_probe::environment_map;
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import package::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
@@ -437,4 +439,43 @@ fn missing_specular(texel: vec2<i32>) -> vec3<f32> {
         }
     }
     return vec3(0.0);
+}
+
+/// The last frame, antialiased. In alpha, it's 0 where there wasn't one.
+@if(SSR_APPROXIMATE)
+@group(2) @binding(13) var history_texture: texture_2d<f32>;
+
+/// Like `reflected_color`, but from the last frame if there was one, with 1 in
+/// alpha, or else 0.
+///
+/// The last frame is antialiased, and has reflections and transparent objects of
+/// its own.
+@if(SSR_APPROXIMATE)
+fn reflected_history(uv: vec2<f32>) -> vec4<f32> {
+    // The history isn't jittered, so take out this frame's jitter.
+    let size = vec2<f32>(textureDimensions(depth_prepass_texture));
+    let texel = clamp(floor(uv * size), vec2(0.0), size - 1.0);
+    let depth = max(textureLoad(depth_prepass_texture, vec2<i32>(texel), 0), 1e-7);
+    let world_position = position_ndc_to_world(vec3(depth_uv_to_ndc(uv), depth));
+    let clip = view.unjittered_clip_from_world * vec4(world_position, 1.0);
+    var history_uv = ndc_to_depth_uv(clip.xy / clip.w);
+    @if(MOTION_VECTOR_PREPASS) {
+        history_uv -= prepass_motion_vector(vec4(texel + 0.5, 0.0, 1.0), 0u);
+    }
+    // Read what just came into view from the nearest edge. This frame has no
+    // reflections of its own yet, so it's darker, and switching between the two
+    // would flicker along the edges of the screen.
+    let edge = 0.5 / vec2<f32>(textureDimensions(history_texture));
+    let history = textureSampleLevel(
+        history_texture, color_sampler, clamp(history_uv, edge, 1.0 - edge), 0.0);
+    if (history.a <= 0.0) {
+        return vec4(0.0);
+    }
+    var color = history.rgb;
+    @if(SSR_HISTORY_TONEMAPPED) {
+        // The inverse of TAA's tonemapping. Half floats can round bright colors up
+        // to 1, which stands for infinity.
+        color /= max(1.0 - max(max(color.r, color.g), color.b), 1.0 / 4096.0);
+    }
+    return vec4(color, 1.0);
 }

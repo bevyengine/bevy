@@ -17,7 +17,7 @@ import bevy_render::utils::octahedral_encode;
 
 @if(!SSR_APPROXIMATE) import package::ssr::common::sample_ssr_ray;
 @if(SSR_APPROXIMATE) import package::ssr::{
-    common::{color_texture, missing_specular},
+    common::{color_texture, missing_specular, reflected_history},
     lobe::{
         flat_lobe,
         LEVEL_SIGMA,
@@ -127,7 +127,10 @@ fn fragment(in: FullscreenVertexOutput) -> TraceOutput {
 
         output.distance = vec4(0.0, 1.0, 0.0, plane_depth(frag_coord.z));
         if (result.hit) {
-            output.reflection = vec4(hit_color(hit_texel), 1.0);
+            output.reflection = reflected_history(result.hit_uv);
+            if (output.reflection.a == 0.0) {
+                output.reflection = vec4(hit_color(hit_texel), 1.0);
+            }
             // The foot of what was hit, where it stands on the surface, is about
             // halfway from the pixel to the hit.
             let ray_length = length(hit_pixel - pixel) / f32(ssr_settings.resolution_scale);

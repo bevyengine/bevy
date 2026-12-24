@@ -11,6 +11,7 @@ pub use depth_pyramid::ViewScreenSpaceReflectionsDepthPyramid;
 use bevy_app::{App, Plugin};
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Handle};
 use bevy_core_pipeline::{
+    color_history::ViewColorHistory,
     core_3d::{
         main_opaque_pass_3d, main_transparent_pass_3d, prepare_prepass_textures,
         DEPTH_PREPASS_TEXTURE_SUPPORTED,
@@ -46,7 +47,7 @@ use bevy_render::{
     },
     renderer::{RenderAdapter, RenderContext, RenderDevice, RenderQueue, ViewQuery},
     sync_component::SyncComponent,
-    texture::{CachedTexture, FallbackImage, GpuImage, TextureCache},
+    texture::{CachedTexture, FallbackImage, FallbackImageZero, GpuImage, TextureCache},
     view::{ExtractedView, ViewTarget},
     GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
 };
@@ -334,6 +335,8 @@ pub struct ScreenSpaceReflectionsPipelineKey {
     separate_trace: bool,
     /// Whether the mode is [`ScreenSpaceReflectionsMode::Approximate`].
     approximate: bool,
+    /// [`ViewColorHistory::tonemapped`], if the view has one.
+    history_tonemapped: bool,
     /// Which of the passes this pipeline is for.
     pass: ScreenSpaceReflectionsPass,
 }
@@ -384,7 +387,13 @@ impl Plugin for ScreenSpaceReflectionsPlugin {
                 )
                     .chain(),
             )
-            .add_systems(Render, prepare_ssr_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(
+                Render,
+                prepare_ssr_pipelines
+                    .in_set(RenderSystems::Prepare)
+                    // Which history the view has decides the pipelines.
+                    .after(RenderSystems::PrepareResourcesFlush),
+            )
             .add_systems(
                 Render,
                 (
@@ -442,6 +451,7 @@ pub fn screen_space_reflections(
         Option<&ViewScreenSpaceReflectionsTraceTexture>,
         Option<&ScreenSpaceReflectionsBlurPipelineIds>,
         Option<&ViewScreenSpaceReflectionsApproximateTextures>,
+        Option<&ViewColorHistory>,
     )>,
     pipeline_cache: Res<PipelineCache>,
     ssr_pipeline: Res<ScreenSpaceReflectionsPipeline>,
@@ -450,6 +460,7 @@ pub fn screen_space_reflections(
     bluenoise: Res<Bluenoise>,
     render_images: Res<RenderAssets<GpuImage>>,
     fallback_image: Res<FallbackImage>,
+    fallback_image_zero: Res<FallbackImageZero>,
     mut ctx: RenderContext,
 ) {
     let (
@@ -461,6 +472,7 @@ pub fn screen_space_reflections(
         trace_texture,
         blur_pipeline_ids,
         approximate_textures,
+        history,
     ) = view.into_inner();
 
     // Grab the render pipelines.
@@ -523,6 +535,12 @@ pub fn screen_space_reflections(
         ..default()
     });
 
+    let history_view = history
+        .filter(|history| history.is_valid)
+        .map_or(&fallback_image_zero.texture_view, |history| {
+            &history.texture
+        });
+
     let layouts = &ssr_pipeline.bind_group_layouts;
     let trace_bind_group = ctx.render_device().create_bind_group(
         "SSR trace bind group",
@@ -534,6 +552,7 @@ pub fn screen_space_reflections(
             (3, &ssr_pipeline.depth_nearest_sampler),
             (4, &stbn_view),
             (5, depth_pyramid_view),
+            (13, history_view),
         )),
     );
 
@@ -612,6 +631,7 @@ pub fn screen_space_reflections(
                     (10, far),
                     (11, width),
                     (12, &textures.tile_reach),
+                    (13, history_view),
                 )),
             )
         }
@@ -722,6 +742,8 @@ pub fn init_screen_space_reflections_pipeline(
                         5,
                         binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
                     ),
+                    // The last frame.
+                    (13, color),
                 ),
             ),
         ),
@@ -775,6 +797,7 @@ pub fn init_screen_space_reflections_pipeline(
                     (10, color),
                     (11, color),
                     (12, tile_reach),
+                    (13, color),
                 ),
             ),
         ),
@@ -837,11 +860,16 @@ pub fn prepare_ssr_pipelines(
     mut pipelines: ResMut<SpecializedRenderPipelines<ScreenSpaceReflectionsPipeline>>,
     ssr_pipeline: Res<ScreenSpaceReflectionsPipeline>,
     views: Query<
-        (Entity, &ExtractedView, &ScreenSpaceReflectionsUniform),
+        (
+            Entity,
+            &ExtractedView,
+            &ScreenSpaceReflectionsUniform,
+            Option<&ViewColorHistory>,
+        ),
         (With<DepthPrepass>, With<DeferredPrepass>),
     >,
 ) {
-    for (entity, extracted_view, ssr_uniform) in &views {
+    for (entity, extracted_view, ssr_uniform, history) in &views {
         let Some(view_key) = view_key_cache.get(&extracted_view.retained_view_entity) else {
             continue;
         };
@@ -854,6 +882,7 @@ pub fn prepare_ssr_pipelines(
                 && ssr_pipeline.compute_supported,
             separate_trace: ssr_uniform.resolution_scale > 1 || approximate,
             approximate,
+            history_tonemapped: history.is_some_and(|history| history.tonemapped),
             pass: ScreenSpaceReflectionsPass::Composite,
         };
         let pipeline_id = pipelines.specialize(&pipeline_cache, &ssr_pipeline, key);
@@ -1069,6 +1098,17 @@ impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
 
         if key.approximate {
             shader_defs.push("SSR_APPROXIMATE".into());
+        }
+
+        if key.history_tonemapped {
+            shader_defs.push("SSR_HISTORY_TONEMAPPED".into());
+        }
+
+        if key
+            .mesh_pipeline_view_key
+            .contains(MeshPipelineViewLayoutKey::MOTION_VECTOR_PREPASS)
+        {
+            shader_defs.push("MOTION_VECTOR_PREPASS".into());
         }
 
         if key.pass == ScreenSpaceReflectionsPass::BlurWide {
