@@ -200,6 +200,7 @@ struct ScreenSpaceReflectionsSettings {
     bisection_steps: u32,
     use_secant: u32,
     depth_pyramid_max_steps: u32,
+    resolution_scale: u32,
 };
 
 /// See the `ContactShadows` rust struct.

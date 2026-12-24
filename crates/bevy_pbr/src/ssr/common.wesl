@@ -48,6 +48,33 @@ import bevy_render::maths::orthonormalize;
 
 @group(2) @binding(4) var stbn_texture: texture_2d_array<f32>;
 
+/// The reflections traced at reduced resolution; see `trace.wesl` for the layout.
+@group(2) @binding(6) var trace_texture: texture_2d<u32>;
+
+/// Returns which pixel of each block traces reflections this frame, relative to
+/// the block's corner.
+///
+/// This cycles through every pixel of the block, so that temporal antialiasing
+/// accumulates a full-resolution result.
+fn trace_offset() -> vec2<i32> {
+    let scale = i32(ssr_settings.resolution_scale);
+    let index = i32(globals.frame_count % u32(scale * scale));
+    // Step diagonally, so that consecutive frames trace far-apart pixels.
+    let x = index % scale;
+    return vec2(x, (index / scale + x) % scale);
+}
+
+/// Returns the pixel that traces the reflection for a texel of the trace texture.
+fn trace_texel_to_pixel(texel: vec2<i32>) -> vec2<i32> {
+    return texel * i32(ssr_settings.resolution_scale) + trace_offset();
+}
+
+/// The inverse of `trace_texel_to_pixel`, for any position on screen. Whole
+/// numbers are at the pixels that were traced.
+fn pixel_to_trace_coord(pixel: vec2<f32>) -> vec2<f32> {
+    return (pixel - 0.5 - vec2<f32>(trace_offset())) / f32(ssr_settings.resolution_scale);
+}
+
 /// Whether the main pass left a surface's environment map specular light to SSR;
 /// see `use_ssr` in `pbr_functions.wesl`.
 fn ssr_applies(gbuffer: vec4<u32>, pbr_input: pbr_types::PbrInput) -> bool {
@@ -161,6 +188,8 @@ struct SsrRay {
     R: vec3<f32>,
     /// The BRDF over the PDF of the direction.
     value_over_pdf: vec3<f32>,
+    /// The PDF of the direction, or zero for a mirror reflection.
+    pdf: f32,
     /// Jitter to apply to the first step of the raymarch; 0..=1 range.
     jitter: f32,
 }
@@ -174,6 +203,7 @@ fn sample_ssr_ray(pbr_input: pbr_types::PbrInput, pixel: vec2<f32>) -> SsrRay {
         return SsrRay(
             reflect(-pbr_input.V, pbr_input.N),
             lighting::F_Schlick_vec(F0, 1.0, NdotV),
+            0.0,
             1.0,
         );
     }
@@ -217,7 +247,17 @@ fn sample_ssr_ray(pbr_input: pbr_types::PbrInput, pixel: vec2<f32>) -> SsrRay {
     let V_tangent = pbr_input.V * tangent_to_world;
 
     let brdf_sample = sample_specular_brdf(V_tangent, roughness, F0, urand, N_tangent);
-    return SsrRay(tangent_to_world * brdf_sample.wi, brdf_sample.value_over_pdf, raymarch_jitter);
+    let H_tangent = normalize(V_tangent + brdf_sample.wi);
+    let pdf = ggx_vndf_pdf(roughness, max(V_tangent.z, 1e-4), H_tangent.z);
+    return SsrRay(tangent_to_world * brdf_sample.wi, brdf_sample.value_over_pdf, pdf, raymarch_jitter);
+}
+
+/// Returns the probability density of `sample_visible_ggx` sampling a direction,
+/// per unit solid angle.
+fn ggx_vndf_pdf(roughness: f32, NdotV: f32, NdotH: f32) -> f32 {
+    let a2 = roughness * roughness;
+    // D * G1(V) / (4 NdotV), with G1(V) = 2 NdotV / (NdotV + sqrt(a2 + (1 - a2) NdotV²)).
+    return lighting::D_GGX(roughness, NdotH) / (2.0 * (NdotV + sqrt(a2 + (1.0 - a2) * NdotV * NdotV)));
 }
 
 /// Marches a reflection ray through the depth buffer, from a surface at
@@ -282,6 +322,15 @@ fn specular_occlusion(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) -> 
     }
     @if(!SCREEN_SPACE_AMBIENT_OCCLUSION)
     return pbr_input.specular_occlusion;
+}
+
+/// The fraction of the light from around the mirror direction that the base layer
+/// of a surface reflects.
+fn specular_albedo(pbr_input: pbr_types::PbrInput) -> vec3<f32> {
+    let F0 = pbr_functions::calculate_F0(pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance);
+    let NdotV = max(dot(pbr_input.N, pbr_input.V), 1e-4);
+    let F_ab = lighting::F_AB(pbr_input.material.perceptual_roughness, NdotV);
+    return F0 * F_ab.x + F_ab.y;
 }
 
 /// How much of the light a surface reflects is reflected by its clearcoat.
