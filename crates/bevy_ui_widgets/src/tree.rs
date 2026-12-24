@@ -43,11 +43,24 @@ pub enum TreeSelectionMode {
 /// Headless tree-view behavior and policy.
 ///
 /// A tree nests as `TreeView -> TreeItem -> TreeItemChildren -> TreeItem`, with each clickable
-/// row's visible line marked by a [`TreeItemHeader`] child. A [`TreeItemChildren`]
-/// placed directly in the tree, such as a scroll area, holds rows at the root level. Rows are
-/// never spawned by the widget. Selection lives in [`SelectedTreeItem`] and expansion in the [`Expanded`]
-/// marker; both only change when [`tree_view_self_update`] and [`tree_view_expand_self_update`]
-/// are added.
+/// row's visible line marked by a [`TreeItemHeader`] descendant (typically a direct child):
+///
+/// ```text
+/// TreeView
+/// ├── TreeItemChildren          (optional root wrapper, e.g. a scroll area)
+/// └── TreeItem                  (owns the row line and its child subtree)
+///     ├── TreeItemHeader        (clickable row line)
+///     │   ├── TreeItemToggle    (optional disclosure control; single-click expands/collapses)
+///     │   └── ...               (label, icon, etc.)
+///     └── TreeItemChildren      (optional direct child container for nested rows)
+///         └── TreeItem
+///             └── ...
+/// ```
+///
+/// A [`TreeItemChildren`] placed directly in the tree, such as a scroll area, holds rows at the
+/// root level. Rows are never spawned by the widget. Selection lives in [`SelectedTreeItem`] and
+/// expansion in the [`Expanded`] marker; both only change when [`tree_view_self_update`] and
+/// [`tree_view_expand_self_update`] are added.
 #[derive(Component, Debug, Default, Clone, PartialEq, Reflect)]
 #[require(AccessibilityNode(accesskit::Node::new(Role::Tree)), SelectedTreeItem)]
 #[reflect(Component, Default, Clone, PartialEq)]
@@ -69,8 +82,10 @@ pub struct SelectedTreeItem(#[template(built_in)] pub Option<Entity>);
 /// `expandable`. A row is expanded while it holds the [`Expanded`] marker.
 ///
 /// To make a row clickable, place its visible line (label, icon, [`TreeItemToggle`], etc.) inside a
-/// child entity marked with [`TreeItemHeader`]. Clicking a bare [`TreeItem`] outside of a
-/// [`TreeItemHeader`] or [`TreeItemToggle`] does not select or activate the row.
+/// descendant entity (typically a direct child) marked with [`TreeItemHeader`], rather than placing
+/// [`TreeItemHeader`] on the [`TreeItem`] entity itself. Clicks outside a [`TreeItemHeader`] or
+/// [`TreeItemToggle`]—or on a [`TreeItemHeader`] placed directly on [`TreeItem`]—do not select or
+/// activate the row.
 #[derive(Component, Debug, Default, Clone, Copy, PartialEq, Reflect)]
 #[require(
     AccessibilityNode(accesskit::Node::new(Role::TreeItem)),
@@ -94,17 +109,23 @@ pub struct TreeItemChildren;
 
 /// Marker for a [`TreeItem`]'s clickable header line.
 ///
+/// This marker must live on a descendant of [`TreeItem`] (typically a direct child), not on the
+/// [`TreeItem`] entity itself. Putting [`TreeItemHeader`] directly on [`TreeItem`] is ignored
+/// because click handling walks ancestors to locate the enclosing row.
+///
 /// Primary-button clicks select and activate the enclosing row (or toggle it on double-click when
 /// expandable) only when the click passes through a [`TreeItemHeader`] (or a [`TreeItemToggle`] for
-/// expansion). Placing this marker on the row's visible header entity—rather than on [`TreeItem`]
-/// itself—keeps clicks inside a row's [`TreeItemChildren`] subtree from targeting the parent row.
+/// expansion). Keeping the header separate from [`TreeItem`] prevents clicks inside a row's
+/// [`TreeItemChildren`] subtree from targeting the parent row. Handled primary clicks stop
+/// propagating at the header.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
 #[reflect(Component, Default, Clone)]
 pub struct TreeItemHeader;
 
-/// Marker for a disclosure control inside a [`TreeItem`] (typically a child of its
-/// [`TreeItemHeader`]). Clicking it requests expansion or collapse of the enclosing row instead of
-/// selecting it. Double-clicking an expandable row's [`TreeItemHeader`] does the same.
+/// Marker for a disclosure control that must be a descendant of [`TreeItem`] (typically inside
+/// its [`TreeItemHeader`]). Clicking it requests expansion or collapse of the enclosing row instead
+/// of selecting it, and stops propagation so the enclosing [`TreeItemHeader`] does not also select
+/// or activate the row. Double-clicking an expandable row's [`TreeItemHeader`] does the same.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
 #[reflect(Component, Default, Clone)]
 pub struct TreeItemToggle;
