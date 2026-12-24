@@ -172,7 +172,7 @@ fn evaluate_brdf_with_context(ctx: BrdfEvalContext, wi: vec3<f32>) -> vec3<f32> 
         let NdotH = min(dot(ctx.world_normal, H), 1.0);
         let LdotH = dot(wi, H);
         if NdotH >= 0.0001 && LdotH >= 0.0001 {
-            let D = D_GGX(ctx.roughness, NdotH);
+            let D = D_GGX(ctx.roughness, NdotH, cross(ctx.world_normal, H));
             let lambdaV = NdotL * ctx.lambda_v_sqrt;
             let lambdaL = ctx.NdotV * sqrt((NdotL - ctx.a2 * NdotL) * NdotL + ctx.a2);
             let V = 0.5 / (lambdaV + lambdaL);

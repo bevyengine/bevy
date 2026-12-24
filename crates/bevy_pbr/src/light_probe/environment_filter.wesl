@@ -108,13 +108,14 @@ fn generate_radiance_map(@builtin(global_invocation_id) global_id: vec3u) {
             // Reconstruct the microfacet half-vector from view and light and compute PDF terms
             let half_vector = normalize(view + light_dir);
             let NdotH = dot(normal, half_vector);
+            let NxH = cross(normal, half_vector);
             let NdotV = dot(normal, view);
 
             // Get the geometric shadowing term
             let G = lighting::G_Smith(NdotV, NdotL, roughness);
 
             // PDF that matches the bounded-VNDF sampling
-            let pdf = lighting::ggx_vndf_pdf(view, NdotH, roughness);
+            let pdf = lighting::ggx_vndf_pdf(view, NdotH, NxH, roughness);
 
             // Calculate LOD using filtered importance sampling
             // This is crucial to avoid fireflies and improve quality
