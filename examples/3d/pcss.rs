@@ -14,6 +14,7 @@ use bevy::{
     feathers::{theme::UiTheme, FeathersPlugins},
     light::{ShadowFilteringMethod, Skybox, SunDisk},
     math::{ops, vec3},
+    pbr::SoftShadowQuality,
     prelude::*,
     render::camera::TemporalJitter,
     ui_widgets::{radio_self_update, ValueChange},
@@ -168,6 +169,7 @@ fn main() {
         .add_observer(handle_light_size_change)
         .add_observer(handle_shadow_filter_change)
         .add_observer(handle_pcss_toggle)
+        .add_observer(handle_quality_change)
         .add_observer(radio_self_update)
         .run();
 }
@@ -190,6 +192,7 @@ fn spawn_camera(commands: &mut Commands, asset_server: &AssetServer) {
             FreeCamera::default(),
         ))
         .insert(ShadowFilteringMethod::Gaussian)
+        .insert(SoftShadowQuality::default())
         // `TemporalJitter` is needed for TAA. Note that it does nothing without
         // `TemporalAntiAliasSettings`.
         .insert(TemporalJitter::default())
@@ -356,6 +359,17 @@ fn spawn_buttons(commands: &mut Commands) {
                 ],
                 0,
             )
+            --
+            @radio::feathers_option_buttons(
+                "Quality",
+                &[
+                    (SoftShadowQuality::Low, "Low"),
+                    (SoftShadowQuality::Medium, "Medium"),
+                    (SoftShadowQuality::High, "High"),
+                    (SoftShadowQuality::Ultra, "Ultra"),
+                ],
+                1,
+            )
         ]
     });
 }
@@ -483,6 +497,20 @@ fn handle_shadow_filter_change(
                     .insert(TemporalAntiAliasing::default());
             }
         }
+    }
+}
+
+/// Handles requests from the user to change the quality of soft shadows.
+fn handle_quality_change(
+    event: On<ValueChange<Entity>>,
+    new_value_query: Query<&radio::RadioButtonOptionValue<SoftShadowQuality>>,
+    mut cameras: Query<&mut SoftShadowQuality>,
+) {
+    let Ok(radio::RadioButtonOptionValue(quality)) = new_value_query.get(event.value) else {
+        return;
+    };
+    for mut camera_quality in &mut cameras {
+        *camera_quality = *quality;
     }
 }
 

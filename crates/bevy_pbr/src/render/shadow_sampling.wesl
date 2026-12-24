@@ -177,10 +177,6 @@ fn sample_shadow_map_jimenez_fourteen(
     return sum / 8.0;
 }
 
-// The number of samples of the blocker search and of the filter. These must be multiples of 4.
-// The filter has as many as the Jimenez '14 spiral above.
-const PCSS_BLOCKER_SAMPLES: u32 = 8u;
-const PCSS_FILTER_SAMPLES: u32 = 8u;
 const PCSS_MIN_FILTER_RADIUS_TEXELS: f32 = 1.5;
 // These keep the samples dense enough to be useful.
 const PCSS_MAX_SEARCH_RADIUS_UV: f32 = 0.1;
@@ -224,9 +220,9 @@ fn receiver_plane_depth_gradient(position: vec3<f32>, normal: vec3<f32>) -> vec3
 
 // Spaced geometrically, because the radius within which a blocker matters is proportional to its
 // distance from the receiver. `jitter` is from 0 to 1 and moves the samples along their radius.
-fn pcss_search_offset(i: u32, jitter: f32, min_radius: f32, max_radius: f32) -> vec2<f32> {
+fn pcss_search_offset(i: u32, count: u32, jitter: f32, min_radius: f32, max_radius: f32) -> vec2<f32> {
     let theta = f32(i) * GOLDEN_ANGLE;
-    let t = (f32(i) + jitter) / f32(PCSS_BLOCKER_SAMPLES);
+    let t = (f32(i) + jitter) / f32(count);
     return min_radius * pow(max(max_radius / min_radius, 1.0), t) * vec2(cos(theta), sin(theta));
 }
 
@@ -293,17 +289,19 @@ fn search_for_blockers_in_shadow_map(
     penumbra_scale: f32,
     depth_gradient: vec2<f32>,
 ) -> f32 {
+    let sample_count = view_bindings::lights.soft_shadow_samples;
     var sum = vec2(0.0);
     // Unrolled by 4, because that was measured to be faster than one sample per iteration.
-    for (var i = 0u; i < PCSS_BLOCKER_SAMPLES; i += 4u) {
+    // The sample counts of `SoftShadowQuality` are all multiples of 4.
+    for (var i = 0u; i < sample_count; i += 4u) {
         let offset0 = rotation
-            * pcss_search_offset(i, jitter, 0.5 * min_radius, search_radius);
+            * pcss_search_offset(i, sample_count, jitter, 0.5 * min_radius, search_radius);
         let offset1 = rotation
-            * pcss_search_offset(i + 1u, jitter, 0.5 * min_radius, search_radius);
+            * pcss_search_offset(i + 1u, sample_count, jitter, 0.5 * min_radius, search_radius);
         let offset2 = rotation
-            * pcss_search_offset(i + 2u, jitter, 0.5 * min_radius, search_radius);
+            * pcss_search_offset(i + 2u, sample_count, jitter, 0.5 * min_radius, search_radius);
         let offset3 = rotation
-            * pcss_search_offset(i + 3u, jitter, 0.5 * min_radius, search_radius);
+            * pcss_search_offset(i + 3u, sample_count, jitter, 0.5 * min_radius, search_radius);
         sum += pcss_search_sample(
             light_local, offset0, depth, array_index, min_radius, penumbra_scale, depth_gradient);
         sum += pcss_search_sample(
@@ -409,19 +407,20 @@ fn sample_shadow_map_pcss(
     // size. In the non-temporal variant this is unfortunately rather noisy.
     // This may be improvable in the future by generating a mip chain of the
     // shadow map and using that to provide better blurs.
+    let sample_count = view_bindings::lights.soft_shadow_samples;
     var sum = 0.0;
     // Unrolled by 4, because that was measured to be faster than one sample per iteration.
-    for (var i = 0u; i < PCSS_FILTER_SAMPLES; i += 4u) {
-        let offset0 = rotation * vogel_disk(i, PCSS_FILTER_SAMPLES) * filter_radius;
-        let offset1 = rotation * vogel_disk(i + 1u, PCSS_FILTER_SAMPLES) * filter_radius;
-        let offset2 = rotation * vogel_disk(i + 2u, PCSS_FILTER_SAMPLES) * filter_radius;
-        let offset3 = rotation * vogel_disk(i + 3u, PCSS_FILTER_SAMPLES) * filter_radius;
+    for (var i = 0u; i < sample_count; i += 4u) {
+        let offset0 = rotation * vogel_disk(i, sample_count) * filter_radius;
+        let offset1 = rotation * vogel_disk(i + 1u, sample_count) * filter_radius;
+        let offset2 = rotation * vogel_disk(i + 2u, sample_count) * filter_radius;
+        let offset3 = rotation * vogel_disk(i + 3u, sample_count) * filter_radius;
         sum += pcss_filter_sample(light_local, offset0, depth, array_index, depth_gradient);
         sum += pcss_filter_sample(light_local, offset1, depth, array_index, depth_gradient);
         sum += pcss_filter_sample(light_local, offset2, depth, array_index, depth_gradient);
         sum += pcss_filter_sample(light_local, offset3, depth, array_index, depth_gradient);
     }
-    return sum / f32(PCSS_FILTER_SAMPLES);
+    return sum / f32(sample_count);
     }
 }
 
@@ -676,17 +675,18 @@ fn sample_shadow_cubemap_pcss(
 
     let depth_gradient = receiver_plane_depth_gradient(light_local, normal);
 
+    let sample_count = view_bindings::lights.soft_shadow_samples;
     var blockers = vec2(0.0);
     // Unrolled by 4, because that was measured to be faster than one sample per iteration.
-    for (var i = 0u; i < PCSS_BLOCKER_SAMPLES; i += 4u) {
+    for (var i = 0u; i < sample_count; i += 4u) {
         let offset0 = tangents
-            * pcss_search_offset(i, jitter, 0.5 * min_radius, search_radius);
+            * pcss_search_offset(i, sample_count, jitter, 0.5 * min_radius, search_radius);
         let offset1 = tangents
-            * pcss_search_offset(i + 1u, jitter, 0.5 * min_radius, search_radius);
+            * pcss_search_offset(i + 1u, sample_count, jitter, 0.5 * min_radius, search_radius);
         let offset2 = tangents
-            * pcss_search_offset(i + 2u, jitter, 0.5 * min_radius, search_radius);
+            * pcss_search_offset(i + 2u, sample_count, jitter, 0.5 * min_radius, search_radius);
         let offset3 = tangents
-            * pcss_search_offset(i + 3u, jitter, 0.5 * min_radius, search_radius);
+            * pcss_search_offset(i + 3u, sample_count, jitter, 0.5 * min_radius, search_radius);
         blockers += pcss_cubemap_search_sample(
             light_local, offset0, near_z, light_id, light_radius, min_radius, depth_gradient);
         blockers += pcss_cubemap_search_sample(
@@ -703,16 +703,16 @@ fn sample_shadow_cubemap_pcss(
     let filter_radius = max(blockers.x / blockers.y, min_radius);
     var sum = 0.0;
     // Unrolled by 4, because that was measured to be faster than one sample per iteration.
-    for (var i = 0u; i < PCSS_FILTER_SAMPLES; i += 4u) {
-        let offset0 = tangents * vogel_disk(i, PCSS_FILTER_SAMPLES) * filter_radius;
-        let offset1 = tangents * vogel_disk(i + 1u, PCSS_FILTER_SAMPLES) * filter_radius;
-        let offset2 = tangents * vogel_disk(i + 2u, PCSS_FILTER_SAMPLES) * filter_radius;
-        let offset3 = tangents * vogel_disk(i + 3u, PCSS_FILTER_SAMPLES) * filter_radius;
+    for (var i = 0u; i < sample_count; i += 4u) {
+        let offset0 = tangents * vogel_disk(i, sample_count) * filter_radius;
+        let offset1 = tangents * vogel_disk(i + 1u, sample_count) * filter_radius;
+        let offset2 = tangents * vogel_disk(i + 2u, sample_count) * filter_radius;
+        let offset3 = tangents * vogel_disk(i + 3u, sample_count) * filter_radius;
         sum += pcss_cubemap_filter_sample(light_local, offset0, near_z, light_id, depth_gradient);
         sum += pcss_cubemap_filter_sample(light_local, offset1, near_z, light_id, depth_gradient);
         sum += pcss_cubemap_filter_sample(light_local, offset2, near_z, light_id, depth_gradient);
         sum += pcss_cubemap_filter_sample(light_local, offset3, near_z, light_id, depth_gradient);
     }
-    return sum / f32(PCSS_FILTER_SAMPLES);
+    return sum / f32(sample_count);
     }
 }

@@ -36,12 +36,14 @@ use bevy_math::{ops, proj, Mat4, UVec4, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
 use bevy_mesh::{Mesh3d, MeshVertexBufferLayoutRef};
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_platform::hash::FixedHasher;
+use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::batching::gpu_preprocessing::{
     BuildIndirectParametersMetadata, IndirectParametersBuffers,
 };
 use bevy_render::camera::{DirtySpecializations, PendingQueues};
 use bevy_render::diagnostic::RecordDiagnostics;
 use bevy_render::erased_render_asset::ErasedRenderAssets;
+use bevy_render::extract_component::ExtractComponent;
 use bevy_render::mesh::allocator::MeshSlabs;
 use bevy_render::occlusion_culling::{
     OcclusionCulling, OcclusionCullingSubview, OcclusionCullingSubviewEntities,
@@ -51,6 +53,7 @@ use bevy_render::view::{
     RenderExtractedShadowMapVisibleEntities, RenderShadowLodOrigin, RenderShadowMapVisibleEntities,
     RenderVisibleEntities, VisibilityExtractionSystemParam,
 };
+use bevy_render::RenderApp;
 use bevy_render::{
     batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport},
     camera::SortedCameras,
@@ -221,6 +224,7 @@ pub struct GpuLights {
     ambient_light_flags: u32,
     // this is unused if we have access to storage buffers, in which case rect lights are clustered
     n_rect_lights: u32,
+    soft_shadow_samples: u32,
     rect_lights: [GpuRectLight; MAX_RECT_LIGHTS],
 }
 
@@ -244,6 +248,41 @@ pub const MAX_CASCADES_PER_LIGHT: usize = 4;
 pub const MAX_CASCADES_PER_LIGHT: usize = 1;
 
 pub const MAX_RECT_LIGHTS: usize = 8;
+
+/// Add to a [`Camera3d`] to control the quality of soft shadows in its view.
+///
+/// Higher qualities take more samples of the shadow map, which makes penumbras smoother and more
+/// accurate, but costs more performance. The number of samples is used twice for each light: to
+/// search for the objects that block the light, and to filter the shadow.
+///
+/// This only affects lights that have soft shadows enabled, which needs the
+/// `experimental_pbr_pcss` feature.
+#[derive(Component, ExtractComponent, Reflect, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[reflect(Component, Default, Clone, PartialEq, Debug)]
+#[extract_app(RenderApp)]
+pub enum SoftShadowQuality {
+    /// 4 samples.
+    Low,
+    /// 8 samples.
+    #[default]
+    Medium,
+    /// 16 samples.
+    High,
+    /// 32 samples.
+    Ultra,
+}
+
+impl SoftShadowQuality {
+    // The number of samples used to search for blockers, and again to filter the shadow.
+    fn sample_count(self) -> u32 {
+        match self {
+            SoftShadowQuality::Low => 4,
+            SoftShadowQuality::Medium => 8,
+            SoftShadowQuality::High => 16,
+            SoftShadowQuality::Ultra => 32,
+        }
+    }
+}
 
 #[derive(Resource, Clone)]
 pub struct ShadowSamplers {
@@ -1050,6 +1089,7 @@ pub fn prepare_lights(
             Option<&RenderLayers>,
             Has<NoIndirectDrawing>,
             Option<&AmbientLight>,
+            Option<&SoftShadowQuality>,
         ),
         With<Camera3d>,
     >,
@@ -1434,6 +1474,7 @@ pub fn prepare_lights(
         maybe_layers,
         _no_indirect_drawing,
         _maybe_ambient_override,
+        _soft_shadow_quality,
     ) in sorted_cameras
         .0
         .iter()
@@ -1729,6 +1770,7 @@ pub fn prepare_lights(
         maybe_layers,
         no_indirect_drawing,
         maybe_ambient_override,
+        soft_shadow_quality,
     ) in sorted_cameras
         .0
         .iter()
@@ -1871,6 +1913,10 @@ pub fn prepare_lights(
                 - point_light_count as i32,
             ambient_light_flags: ambient_light_flags.bits(),
             n_rect_lights: 0,
+            soft_shadow_samples: soft_shadow_quality
+                .copied()
+                .unwrap_or_default()
+                .sample_count(),
             rect_lights: [GpuRectLight::default(); MAX_RECT_LIGHTS],
         };
 
