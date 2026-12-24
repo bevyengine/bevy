@@ -253,6 +253,12 @@ fn handle_dot(handle: BezierHandle, color: Color) -> impl Scene {
     }
 }
 
+/// Centers a fixed-size UI `node` on `pos`.
+fn set_centered(node: &mut Node, pos: Vec2, size: f32) {
+    node.left = px(pos.x - size * 0.5);
+    node.top = px(pos.y - size * 0.5);
+}
+
 /// Fake a line segment from `a` to `b` with UI `node` styling.
 fn place_segment(node: &mut Node, transform: &mut UiTransform, a: Vec2, b: Vec2, thickness: f32) {
     let delta = b - a;
@@ -308,29 +314,13 @@ fn sync_plot_guides(
 
     if let Ok(mut box_node) = q_unit_box.single_mut() {
         let (tl, br) = (view.to_pixels(Vec2::Y), view.to_pixels(Vec2::X));
-        let left = px(tl.x);
-        let top = px(tl.y);
-        let width = px((br.x - tl.x).max(0.0));
-        let height = px((br.y - tl.y).max(0.0));
-        if box_node.left != left
-            || box_node.top != top
-            || box_node.width != width
-            || box_node.height != height
-        {
-            box_node.left = left;
-            box_node.top = top;
-            box_node.width = width;
-            box_node.height = height;
-        }
+        box_node.left = px(tl.x);
+        box_node.top = px(tl.y);
+        box_node.width = px((br.x - tl.x).max(0.0));
+        box_node.height = px((br.y - tl.y).max(0.0));
     }
     for (EndpointDot(pt), mut node) in &mut q_endpoints {
-        let pos = view.to_pixels(*pt);
-        let left = px(pos.x - ENDPOINT_SIZE * 0.5);
-        let top = px(pos.y - ENDPOINT_SIZE * 0.5);
-        if node.left != left || node.top != top {
-            node.left = left;
-            node.top = top;
-        }
+        set_centered(&mut node, view.to_pixels(*pt), ENDPOINT_SIZE);
     }
     for (TangentLine(handle), mut node, mut transform) in &mut q_tangents {
         let (anchor, target) = match handle {
@@ -399,13 +389,7 @@ fn sync_bezier_handles(
 
     for (&HandleDot(handle), mut node, mut bg, mut outline) in &mut q_handles {
         if geometry_changed {
-            let pos = view.to_pixels(value.handle(handle));
-            let left = px(pos.x - HANDLE_SIZE * 0.5);
-            let top = px(pos.y - HANDLE_SIZE * 0.5);
-            if node.left != left || node.top != top {
-                node.left = left;
-                node.top = top;
-            }
+            set_centered(&mut node, view.to_pixels(value.handle(handle)), HANDLE_SIZE);
         }
         if style_changed {
             let dragging = drag.is_some_and(|d| d.handle == handle);
@@ -417,9 +401,7 @@ fn sync_bezier_handles(
             } else {
                 P2_COLOR
             };
-            if bg.0 != next_bg {
-                bg.0 = next_bg;
-            }
+            bg.set_if_neq(BackgroundColor(next_bg));
             let next_outline = if handle_focused || dragging {
                 TEXT_PRIMARY
             } else {

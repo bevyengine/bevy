@@ -128,12 +128,6 @@ impl CurveView {
         )
     }
 
-    /// Clamped per-side padding in logical pixels so `2 * pad <= size`.
-    #[inline]
-    fn clamped_pad(&self) -> Vec2 {
-        Vec2::splat(self.inset.max(0.0)).min(self.size.max(Vec2::ZERO) * 0.5)
-    }
-
     /// Logical size of the inset drawing region inside the plot node.
     #[inline]
     pub fn inner_size(&self) -> Vec2 {
@@ -144,7 +138,7 @@ impl CurveView {
     #[inline]
     pub fn inner_rect(&self) -> Rect {
         let size = self.size.max(Vec2::ZERO);
-        let pad = self.clamped_pad();
+        let pad = Vec2::splat(self.inset.max(0.0)).min(size * 0.5);
         Rect::from_corners(pad, size - pad)
     }
 
@@ -155,16 +149,8 @@ impl CurveView {
         let rect = self.inner_rect();
         let inner = rect.size();
         let span = self.viewport.span();
-        let u = if span.x != 0.0 && span.x.is_finite() {
-            (point.x - self.viewport.min.x) / span.x
-        } else {
-            0.0
-        };
-        let v = if span.y != 0.0 && span.y.is_finite() {
-            (point.y - self.viewport.min.y) / span.y
-        } else {
-            0.0
-        };
+        let u = div_or_zero(point.x - self.viewport.min.x, span.x);
+        let v = div_or_zero(point.y - self.viewport.min.y, span.y);
         Vec2::new(rect.min.x + u * inner.x, rect.max.y - v * inner.y)
     }
 
@@ -175,16 +161,8 @@ impl CurveView {
         let rect = self.inner_rect();
         let inner = rect.size();
         let span = self.viewport.span();
-        let u = if inner.x > 0.0 {
-            (pixel.x - rect.min.x) / inner.x
-        } else {
-            0.0
-        };
-        let v = if inner.y > 0.0 {
-            (rect.max.y - pixel.y) / inner.y
-        } else {
-            0.0
-        };
+        let u = div_or_zero(pixel.x - rect.min.x, inner.x);
+        let v = div_or_zero(rect.max.y - pixel.y, inner.y);
         Vec2::new(
             self.viewport.min.x + u * span.x,
             self.viewport.min.y + v * span.y,
@@ -197,17 +175,19 @@ impl CurveView {
     pub fn delta_to_graph(&self, pixel_delta: Vec2) -> Vec2 {
         let inner = self.inner_size();
         let span = self.viewport.span();
-        let dx = if inner.x > 0.0 {
-            pixel_delta.x / inner.x * span.x
-        } else {
-            0.0
-        };
-        let dy = if inner.y > 0.0 {
-            -pixel_delta.y / inner.y * span.y
-        } else {
-            0.0
-        };
-        Vec2::new(dx, dy)
+        Vec2::new(
+            div_or_zero(pixel_delta.x, inner.x) * span.x,
+            div_or_zero(-pixel_delta.y, inner.y) * span.y,
+        )
+    }
+}
+
+#[inline]
+fn div_or_zero(num: f32, denom: f32) -> f32 {
+    if denom != 0.0 && denom.is_finite() {
+        num / denom
+    } else {
+        0.0
     }
 }
 
@@ -221,12 +201,7 @@ impl CurveView {
 /// If `out` is empty (or its last point differs from `p0`), `p0` is pushed first; adjacent segments
 /// sharing a join point therefore do not emit duplicate vertices.
 pub fn flatten_bezier(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, tolerance: f32, out: &mut Vec<Vec2>) {
-    if !p0.is_finite()
-        || !p1.is_finite()
-        || !p2.is_finite()
-        || !p3.is_finite()
-        || !tolerance.is_finite()
-    {
+    if !tolerance.is_finite() || ![p0, p1, p2, p3].into_iter().all(Vec2::is_finite) {
         return;
     }
     let needs_start = out.last().is_none_or(|&last| last != p0);

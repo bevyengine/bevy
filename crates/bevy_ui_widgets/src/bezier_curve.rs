@@ -11,7 +11,7 @@ use bevy_ecs::{
     entity::Entity,
     lifecycle::{Add, Insert, Remove},
     observer::On,
-    query::{Added, Changed, Has, Or, With, Without},
+    query::{Added, Changed, Has, Or, QueryData, With, Without},
     reflect::ReflectComponent,
     schedule::{IntoScheduleConfigs, SystemSet},
     system::{Commands, Local, Query, Res, ResMut},
@@ -209,18 +209,12 @@ impl BezierCurve {
         let d1 = view.to_pixels(value.p1()).distance_squared(local_pixel);
         let d2 = view.to_pixels(value.p2()).distance_squared(local_pixel);
         match (d1 <= r_sq, d2 <= r_sq) {
-            (true, true) => {
-                if (d1 - d2).abs() <= 1e-4
-                    && let Some(preferred) = preferred
-                {
-                    return Some(preferred);
-                }
-                Some(if d1 <= d2 {
-                    BezierHandle::P1
-                } else {
-                    BezierHandle::P2
-                })
-            }
+            (true, true) if (d1 - d2).abs() <= 1e-4 => preferred.or(Some(BezierHandle::P1)),
+            (true, true) => Some(if d1 <= d2 {
+                BezierHandle::P1
+            } else {
+                BezierHandle::P2
+            }),
             (true, false) => Some(BezierHandle::P1),
             (false, true) => Some(BezierHandle::P2),
             (false, false) => None,
@@ -259,6 +253,96 @@ pub fn bezier_curve_self_update(
         .insert(value_change.value);
 }
 
+#[derive(QueryData)]
+struct PlotLayout {
+    plot: &'static CurvePlot,
+    viewport: &'static CurveViewport,
+    computed: &'static ComputedNode,
+    transform: Option<&'static UiGlobalTransform>,
+    target_info: Option<&'static ComputedUiRenderTargetInfo>,
+}
+
+impl PlotLayoutItem<'_, '_> {
+    fn view(&self) -> CurveView {
+        CurveView::from_computed(self.computed, self.plot, *self.viewport)
+    }
+
+    fn pointer_local_pixel(
+        &self,
+        hit: &HitData,
+        original_target: Entity,
+        target_entity: Entity,
+        pointer_position: Vec2,
+        q_node: &Query<(&ComputedNode, &UiGlobalTransform)>,
+        ui_scale: f32,
+    ) -> Option<Vec2> {
+        let logical_size = self.computed.size() * self.computed.inverse_scale_factor();
+        let plot_transform = self.transform.copied().unwrap_or_default();
+        let normalized = if original_target == target_entity
+            && let Some(pos) = hit.position
+        {
+            pos.truncate()
+        } else if let Some(pos) = hit.position
+            && let Ok((child_computed, child_transform)) = q_node.get(original_target)
+        {
+            let press_physical =
+                child_transform.transform_point2(pos.truncate() * child_computed.size());
+            self.computed
+                .normalize_point(plot_transform, press_physical)?
+        } else {
+            let scale_factor = self
+                .target_info
+                .map_or(1.0, ComputedUiRenderTargetInfo::scale_factor);
+            self.computed
+                .normalize_point(plot_transform, pointer_position * scale_factor / ui_scale)?
+        };
+        Some((normalized + Vec2::splat(0.5)) * logical_size)
+    }
+
+    fn hit_test_pointer(
+        &self,
+        curve: &BezierCurve,
+        value: &BezierCurveValue,
+        preferred: Option<BezierHandle>,
+        hit: &HitData,
+        original_target: Entity,
+        target_entity: Entity,
+        pointer_position: Vec2,
+        q_node: &Query<(&ComputedNode, &UiGlobalTransform)>,
+        ui_scale: Option<&UiScale>,
+    ) -> Option<BezierHandle> {
+        let scale = ui_scale.map_or(1.0, |s| s.0).max(f32::EPSILON);
+        let local_pixel = self.pointer_local_pixel(
+            hit,
+            original_target,
+            target_entity,
+            pointer_position,
+            q_node,
+            scale,
+        )?;
+        curve.hit_test(&self.view(), value, local_pixel, preferred)
+    }
+
+    fn proposed_drag_value(
+        &self,
+        drag: &BezierCurveDrag,
+        distance: Vec2,
+        ui_scale: f32,
+    ) -> BezierCurveValue {
+        let mut pixel_delta = distance / ui_scale.max(f32::EPSILON);
+        if let Some(transform) = self.transform {
+            let mat = transform.affine().matrix2;
+            if mat.determinant().abs() > f32::EPSILON {
+                pixel_delta = mat.inverse() * pixel_delta;
+            }
+        }
+        let target =
+            drag.initial_value.handle(drag.handle) + self.view().delta_to_graph(pixel_delta);
+        let clamped = clamp_handle_to_viewport(target, *self.viewport);
+        drag.initial_value.with_handle(drag.handle, clamped)
+    }
+}
+
 #[inline]
 fn clamp_handle_to_viewport(pos: Vec2, viewport: CurveViewport) -> Vec2 {
     let y_a = if viewport.min.y.is_finite() {
@@ -271,63 +355,44 @@ fn clamp_handle_to_viewport(pos: Vec2, viewport: CurveViewport) -> Vec2 {
     } else {
         1.0
     };
-    let min = Vec2::new(0.0, y_a.min(y_b));
-    let max = Vec2::new(1.0, y_a.max(y_b));
-    pos.clamp(min, max)
+    pos.clamp(Vec2::new(0.0, y_a.min(y_b)), Vec2::new(1.0, y_a.max(y_b)))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Internal coordinate helper avoids allocating an intermediate context struct."
-)]
-fn pointer_local_pixel(
-    hit: &HitData,
-    original_target: Entity,
-    target_entity: Entity,
-    pointer_position: Vec2,
-    computed: &ComputedNode,
-    transform: Option<&UiGlobalTransform>,
-    target_info: Option<&ComputedUiRenderTargetInfo>,
-    q_node: &Query<(&ComputedNode, &UiGlobalTransform)>,
-    ui_scale: f32,
-) -> Option<Vec2> {
-    let logical_size = computed.size() * computed.inverse_scale_factor();
-    let normalized = if original_target == target_entity
-        && let Some(pos) = hit.position
-    {
-        pos.truncate()
-    } else if let Some(pos) = hit.position
-        && let Ok((child_computed, child_transform)) = q_node.get(original_target)
-    {
-        let press_physical =
-            child_transform.transform_point2(pos.truncate() * child_computed.size());
-        computed.normalize_point(transform.copied().unwrap_or_default(), press_physical)?
-    } else {
-        let scale_factor = target_info.map_or(1.0, ComputedUiRenderTargetInfo::scale_factor);
-        let transform = transform.copied().unwrap_or_default();
-        computed.normalize_point(transform, pointer_position * scale_factor / ui_scale)?
-    };
-    Some((normalized + Vec2::splat(0.5)) * logical_size)
+fn cancel_drag(commands: &mut Commands, entity: Entity, initial_value: BezierCurveValue) {
+    commands.entity(entity).remove::<BezierCurveDrag>();
+    commands.trigger(ValueChange {
+        source: entity,
+        value: initial_value,
+        is_final: true,
+    });
 }
 
-fn proposed_drag_value(
-    drag: &BezierCurveDrag,
+fn apply_drag_step(
+    commands: &mut Commands,
+    entity: Entity,
+    drag_state: &BezierCurveDrag,
+    layout: &PlotLayoutItem<'_, '_>,
     distance: Vec2,
-    view: &CurveView,
-    transform: Option<&UiGlobalTransform>,
-    ui_scale: f32,
-) -> BezierCurveValue {
-    let mut pixel_delta = distance / ui_scale.max(f32::EPSILON);
-    if let Some(transform) = transform {
-        let mat = transform.affine().matrix2;
-        if mat.determinant().abs() > f32::EPSILON {
-            pixel_delta = mat.inverse() * pixel_delta;
-        }
+    ui_scale: Option<&UiScale>,
+    disabled: bool,
+    is_final: bool,
+) {
+    if is_final {
+        commands.entity(entity).remove::<BezierCurveDrag>();
+    } else if disabled {
+        cancel_drag(commands, entity, drag_state.initial_value);
+        return;
     }
-    let graph_delta = view.delta_to_graph(pixel_delta);
-    let target = drag.initial_value.handle(drag.handle) + graph_delta;
-    let clamped = clamp_handle_to_viewport(target, view.viewport);
-    drag.initial_value.with_handle(drag.handle, clamped)
+    let value = if disabled {
+        drag_state.initial_value
+    } else {
+        layout.proposed_drag_value(drag_state, distance, ui_scale.map_or(1.0, |s| s.0))
+    };
+    commands.trigger(ValueChange {
+        source: entity,
+        value,
+        is_final,
+    });
 }
 
 fn bezier_curve_on_pointer_press(
@@ -335,11 +400,7 @@ fn bezier_curve_on_pointer_press(
     mut q_curve: Query<(
         &BezierCurve,
         &BezierCurveValue,
-        &CurvePlot,
-        &CurveViewport,
-        &ComputedNode,
-        Option<&UiGlobalTransform>,
-        Option<&ComputedUiRenderTargetInfo>,
+        PlotLayout,
         &mut BezierCurveFocus,
         Has<BezierCurveDrag>,
         Has<InteractionDisabled>,
@@ -350,40 +411,24 @@ fn bezier_curve_on_pointer_press(
     if press.button != PointerButton::Primary {
         return;
     }
-    let Ok((
-        curve,
-        value,
-        plot,
-        viewport,
-        computed,
-        transform,
-        target_info,
-        mut focus,
-        has_drag,
-        disabled,
-    )) = q_curve.get_mut(press.entity)
+    let Ok((curve, value, layout, mut focus, has_drag, disabled)) = q_curve.get_mut(press.entity)
     else {
         return;
     };
     if disabled || has_drag {
         return;
     }
-    let scale = ui_scale.map_or(1.0, |s| s.0).max(f32::EPSILON);
-    let Some(local_pixel) = pointer_local_pixel(
+    if let Some(handle) = layout.hit_test_pointer(
+        curve,
+        value,
+        focus.0,
         &press.hit,
         press.original_event_target(),
         press.entity,
         press.pointer.position,
-        computed,
-        transform,
-        target_info,
         &q_node,
-        scale,
-    ) else {
-        return;
-    };
-    let view = CurveView::from_computed(computed, plot, *viewport);
-    if let Some(handle) = curve.hit_test(&view, value, local_pixel, focus.0) {
+        ui_scale.as_deref(),
+    ) {
         press.propagate(false);
         focus.set_if_neq(BezierCurveFocus(Some(handle)));
     }
@@ -394,11 +439,7 @@ fn bezier_curve_on_drag_start(
     mut q_curve: Query<(
         &BezierCurve,
         &BezierCurveValue,
-        &CurvePlot,
-        &CurveViewport,
-        &ComputedNode,
-        Option<&UiGlobalTransform>,
-        Option<&ComputedUiRenderTargetInfo>,
+        PlotLayout,
         &mut BezierCurveFocus,
         Has<BezierCurveDrag>,
         Has<InteractionDisabled>,
@@ -411,40 +452,25 @@ fn bezier_curve_on_drag_start(
     if drag_start.button != PointerButton::Primary {
         return;
     }
-    let Ok((
-        curve,
-        value,
-        plot,
-        viewport,
-        computed,
-        transform,
-        target_info,
-        mut focus,
-        has_drag,
-        disabled,
-    )) = q_curve.get_mut(drag_start.entity)
+    let Ok((curve, value, layout, mut focus, has_drag, disabled)) =
+        q_curve.get_mut(drag_start.entity)
     else {
         return;
     };
     if disabled || has_drag {
         return;
     }
-    let scale = ui_scale.map_or(1.0, |s| s.0).max(f32::EPSILON);
-    let Some(local_pixel) = pointer_local_pixel(
+    let Some(handle) = layout.hit_test_pointer(
+        curve,
+        value,
+        focus.0,
         &drag_start.hit,
         drag_start.original_event_target(),
         drag_start.entity,
         drag_start.pointer.position,
-        computed,
-        transform,
-        target_info,
         &q_node,
-        scale,
+        ui_scale.as_deref(),
     ) else {
-        return;
-    };
-    let view = CurveView::from_computed(computed, plot, *viewport);
-    let Some(handle) = curve.hit_test(&view, value, local_pixel, focus.0) else {
         return;
     };
 
@@ -466,91 +492,58 @@ fn bezier_curve_on_drag_start(
 
 fn bezier_curve_on_drag(
     mut drag: On<PointerDrag>,
-    q_curve: Query<
-        (
-            &BezierCurveDrag,
-            &CurvePlot,
-            &CurveViewport,
-            &ComputedNode,
-            Option<&UiGlobalTransform>,
-            Has<InteractionDisabled>,
-        ),
-        With<BezierCurve>,
-    >,
+    q_curve: Query<(&BezierCurveDrag, PlotLayout, Has<InteractionDisabled>), With<BezierCurve>>,
     ui_scale: Option<Res<UiScale>>,
     mut commands: Commands,
 ) {
     if drag.button != PointerButton::Primary {
         return;
     }
-    let Ok((drag_state, plot, viewport, computed, transform, disabled)) = q_curve.get(drag.entity)
-    else {
+    let Ok((drag_state, layout, disabled)) = q_curve.get(drag.entity) else {
         return;
     };
     if drag_state.pointer_id != drag.pointer.id {
         return;
     }
     drag.propagate(false);
-    if disabled {
-        commands.entity(drag.entity).remove::<BezierCurveDrag>();
-        commands.trigger(ValueChange {
-            source: drag.entity,
-            value: drag_state.initial_value,
-            is_final: true,
-        });
-        return;
-    }
-    let view = CurveView::from_computed(computed, plot, *viewport);
-    let scale = ui_scale.map_or(1.0, |s| s.0);
-    let proposed = proposed_drag_value(drag_state, drag.distance, &view, transform, scale);
-    commands.trigger(ValueChange {
-        source: drag.entity,
-        value: proposed,
-        is_final: false,
-    });
+    apply_drag_step(
+        &mut commands,
+        drag.entity,
+        drag_state,
+        &layout,
+        drag.distance,
+        ui_scale.as_deref(),
+        disabled,
+        false,
+    );
 }
 
 fn bezier_curve_on_drag_end(
     mut drag_end: On<PointerDragEnd>,
-    q_curve: Query<
-        (
-            &BezierCurveDrag,
-            &CurvePlot,
-            &CurveViewport,
-            &ComputedNode,
-            Option<&UiGlobalTransform>,
-            Has<InteractionDisabled>,
-        ),
-        With<BezierCurve>,
-    >,
+    q_curve: Query<(&BezierCurveDrag, PlotLayout, Has<InteractionDisabled>), With<BezierCurve>>,
     ui_scale: Option<Res<UiScale>>,
     mut commands: Commands,
 ) {
     if drag_end.button != PointerButton::Primary {
         return;
     }
-    let Ok((drag_state, plot, viewport, computed, transform, disabled)) =
-        q_curve.get(drag_end.entity)
-    else {
+    let Ok((drag_state, layout, disabled)) = q_curve.get(drag_end.entity) else {
         return;
     };
     if drag_state.pointer_id != drag_end.pointer.id {
         return;
     }
     drag_end.propagate(false);
-    let final_value = if disabled {
-        drag_state.initial_value
-    } else {
-        let view = CurveView::from_computed(computed, plot, *viewport);
-        let scale = ui_scale.map_or(1.0, |s| s.0);
-        proposed_drag_value(drag_state, drag_end.distance, &view, transform, scale)
-    };
-    commands.entity(drag_end.entity).remove::<BezierCurveDrag>();
-    commands.trigger(ValueChange {
-        source: drag_end.entity,
-        value: final_value,
-        is_final: true,
-    });
+    apply_drag_step(
+        &mut commands,
+        drag_end.entity,
+        drag_state,
+        &layout,
+        drag_end.distance,
+        ui_scale.as_deref(),
+        disabled,
+        true,
+    );
 }
 
 fn bezier_curve_on_pointer_cancel(
@@ -565,13 +558,7 @@ fn bezier_curve_on_pointer_cancel(
         return;
     }
     cancel.propagate(false);
-    let initial_value = drag_state.initial_value;
-    commands.entity(cancel.entity).remove::<BezierCurveDrag>();
-    commands.trigger(ValueChange {
-        source: cancel.entity,
-        value: initial_value,
-        is_final: true,
-    });
+    cancel_drag(&mut commands, cancel.entity, drag_state.initial_value);
 }
 
 fn bezier_curve_on_disable(
@@ -582,13 +569,7 @@ fn bezier_curve_on_disable(
     let Ok(drag_state) = q_curve.get(add.entity) else {
         return;
     };
-    let initial_value = drag_state.initial_value;
-    commands.entity(add.entity).remove::<BezierCurveDrag>();
-    commands.trigger(ValueChange {
-        source: add.entity,
-        value: initial_value,
-        is_final: true,
-    });
+    cancel_drag(&mut commands, add.entity, drag_state.initial_value);
 }
 
 fn bezier_curve_on_remove_drag(
@@ -640,13 +621,7 @@ fn bezier_curve_on_key_input(
         && let Some(drag_state) = drag_state
     {
         focused_input.propagate(false);
-        let initial_value = drag_state.initial_value;
-        commands.entity(entity).remove::<BezierCurveDrag>();
-        commands.trigger(ValueChange {
-            source: entity,
-            value: initial_value,
-            is_final: true,
-        });
+        cancel_drag(&mut commands, entity, drag_state.initial_value);
         return;
     }
 
@@ -690,13 +665,10 @@ fn bezier_curve_on_key_input(
         _ => return,
     };
 
-    let handle = match focus.0 {
-        Some(handle) => handle,
-        None => {
-            focus.0 = Some(BezierHandle::P1);
-            BezierHandle::P1
-        }
-    };
+    let handle = focus.0.unwrap_or_else(|| {
+        focus.0 = Some(BezierHandle::P1);
+        BezierHandle::P1
+    });
 
     let step = curve.step.max(0.0) * if shift { SHIFT_NUDGE_MULTIPLIER } else { 1.0 };
     let target = value.handle(handle) + dir * step;
@@ -726,15 +698,7 @@ fn bezier_curve_on_focus_lost(
     };
     focus.set_if_neq(BezierCurveFocus(None));
     if let Some(drag_state) = drag_state {
-        let initial_value = drag_state.initial_value;
-        commands
-            .entity(focus_lost.entity)
-            .remove::<BezierCurveDrag>();
-        commands.trigger(ValueChange {
-            source: focus_lost.entity,
-            value: initial_value,
-            is_final: true,
-        });
+        cancel_drag(&mut commands, focus_lost.entity, drag_state.initial_value);
     }
 }
 
@@ -789,8 +753,7 @@ fn flatten_bezier_paths(
             }
             continue;
         }
-        let [p0, p1, p2, p3] =
-            [Vec2::ZERO, value.p1(), value.p2(), Vec2::ONE].map(|p| view.to_pixels(p));
+        let [p0, p1, p2, p3] = value.control_points().map(|p| view.to_pixels(p));
 
         scratch.clear();
         flatten_bezier(p0, p1, p2, p3, FLATNESS, &mut scratch);
