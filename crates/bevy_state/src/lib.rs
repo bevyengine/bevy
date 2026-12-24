@@ -66,6 +66,10 @@ pub mod state_scoped;
 /// Provides [`App`](bevy_app::App) and [`SubApp`](bevy_app::SubApp) with methods for registering
 /// state-scoped events.
 pub mod state_scoped_events;
+#[cfg(feature = "bevy_app")]
+/// Provides [`App`](bevy_app::App) and [`SubApp`](bevy_app::SubApp) with methods for resetting
+/// resources and components on state transitions.
+pub mod state_scoped_reset;
 
 #[cfg(feature = "bevy_reflect")]
 /// Provides definitions for the basic traits required by the state system
@@ -77,7 +81,10 @@ pub mod reflect;
 pub mod prelude {
     #[cfg(feature = "bevy_app")]
     #[doc(hidden)]
-    pub use crate::{app::AppExtStates, state_scoped_events::StateScopedMessagesAppExt};
+    pub use crate::{
+        app::AppExtStates, state_scoped_events::StateScopedMessagesAppExt,
+        state_scoped_reset::StateScopedResetAppExt,
+    };
 
     #[cfg(feature = "bevy_reflect")]
     #[doc(hidden)]

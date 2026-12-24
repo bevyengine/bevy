@@ -1,8 +1,10 @@
 use core::{marker::PhantomData, mem};
 
+#[cfg(doc)]
+use bevy_ecs::schedule::Schedule;
 use bevy_ecs::{
     message::{Message, MessageReader, MessageWriter},
-    schedule::{IntoScheduleConfigs, Schedule, ScheduleLabel, Schedules, SystemSet},
+    schedule::{IntoScheduleConfigs, ScheduleLabel, Schedules, SystemSet},
     system::{Commands, In, ResMut},
     world::World,
 };
@@ -53,7 +55,7 @@ pub struct OnTransition<S: States> {
 /// }
 /// ```
 ///
-/// This schedule is split up into four phases, as described in [`StateTransitionSystems`].
+/// This schedule is split up into five phases, as described in [`StateTransitionSystems`].
 ///
 /// [`PreStartup`]: https://docs.rs/bevy/latest/bevy/prelude/struct.PreStartup.html
 /// [`PreUpdate`]: https://docs.rs/bevy/latest/bevy/prelude/struct.PreUpdate.html
@@ -93,6 +95,8 @@ pub enum StateTransitionSystems {
     ExitSchedules,
     /// Transition schedules are executed in arbitrary order.
     TransitionSchedules,
+    /// Values are reset: every `OnExit` and `OnTransition` has run, no `OnEnter` has.
+    Reset,
     /// Enter schedules are executed in root to leaf order.
     EnterSchedules,
 }
@@ -125,6 +129,13 @@ impl<S: States> Default for EnterSchedules<S> {
     fn default() -> Self {
         Self(Default::default())
     }
+}
+
+/// The two halves of [`StateTransitionSystems::Reset`], run in order.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ResetSystems {
+    Exit,
+    Enter,
 }
 
 /// System set that applies transitions for state `S`.
@@ -223,21 +234,22 @@ pub(crate) fn internal_apply_state_transition<S: States>(
 /// be added manually in other situations.
 pub fn setup_state_transitions_in_world(world: &mut World) {
     let mut schedules = world.get_resource_or_init::<Schedules>();
-    if schedules.contains(StateTransition) {
-        return;
-    }
-    let mut schedule = Schedule::new(StateTransition);
-    schedule.configure_sets(
+    // Systems may have been added to the schedule already, so configure the sets even if it exists.
+    schedules.entry(StateTransition).configure_sets(
         (
             StateTransitionSystems::DependentTransitions,
             StateTransitionSystems::ExitSchedules,
             StateTransitionSystems::TransitionSchedules,
+            StateTransitionSystems::Reset,
             StateTransitionSystems::EnterSchedules,
         )
             .chain(),
     );
-
-    schedules.insert(schedule);
+    schedules.entry(StateTransition).configure_sets(
+        (ResetSystems::Exit, ResetSystems::Enter)
+            .chain()
+            .in_set(StateTransitionSystems::Reset),
+    );
 }
 
 /// The last unread transition of `S`, unless it's a same-state one that isn't allowed to run.
