@@ -179,7 +179,7 @@ fn environment_map_specular(
     // Determine which cluster we're in. We'll need this to find the right
     // reflection probe.
     let cluster_index = clustered_forward::view_fragment_cluster_index(
-        frag_coord.xy, frag_coord.z, false);
+        frag_coord.xy, position_world_to_view(lighting_input.P).z, pbr_input.is_orthographic);
     var clusterable_object_index_ranges =
         clustered_forward::unpack_clusterable_object_index_ranges(cluster_index);
 
