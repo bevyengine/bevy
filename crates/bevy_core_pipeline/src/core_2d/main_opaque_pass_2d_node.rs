@@ -1,4 +1,4 @@
-use crate::core_2d::Opaque2d;
+use crate::core_2d::{Opaque2d, Transparent2d};
 use bevy_ecs::prelude::*;
 use bevy_log::error;
 #[cfg(feature = "trace")]
@@ -6,7 +6,7 @@ use bevy_log::info_span;
 use bevy_render::{
     camera::ExtractedCamera,
     diagnostic::RecordDiagnostics,
-    render_phase::ViewBinnedRenderPhases,
+    render_phase::{ViewBinnedRenderPhases, ViewSortedRenderPhases},
     render_resource::{RenderPassDescriptor, StoreOp},
     renderer::{RenderContext, ViewQuery},
     view::{ExtractedView, ViewDepthStencilTexture, ViewTarget},
@@ -24,6 +24,7 @@ pub fn main_opaque_pass_2d(
     )>,
     opaque_phases: Res<ViewBinnedRenderPhases<Opaque2d>>,
     alpha_mask_phases: Res<ViewBinnedRenderPhases<AlphaMask2d>>,
+    transparent_phases: Res<ViewSortedRenderPhases<Transparent2d>>,
     mut ctx: RenderContext,
 ) {
     let view_entity = view.entity();
@@ -35,6 +36,17 @@ pub fn main_opaque_pass_2d(
     ) else {
         return;
     };
+
+    // With nothing to draw, this pass would only clear the view target and, with MSAA, resolve
+    // it. The transparent pass does both itself when it is the first to draw to the target.
+    if opaque_phase.is_empty()
+        && alpha_mask_phase.is_empty()
+        && transparent_phases
+            .get(&extracted_view.retained_view_entity)
+            .is_some_and(|transparent_phase| !transparent_phase.items.is_empty())
+    {
+        return;
+    }
 
     #[cfg(feature = "trace")]
     let _span = info_span!("main_opaque_pass_2d").entered();
