@@ -5,7 +5,7 @@ use core::ops::Range;
 use bevy_app::{App, Plugin};
 use bevy_asset::{AssetServer, Handle};
 use bevy_core_pipeline::{
-    core_3d::{main_opaque_pass_3d, DEPTH_PREPASS_TEXTURE_SUPPORTED},
+    core_3d::{main_opaque_pass_3d, main_transparent_pass_3d, DEPTH_PREPASS_TEXTURE_SUPPORTED},
     prepass::{DeferredPrepass, DepthPrepass},
     schedule::{Core3d, Core3dSystems},
     FullscreenShader,
@@ -45,8 +45,9 @@ use bevy_utils::{once, prelude::default};
 use tracing::info;
 
 use crate::{
-    binding_arrays_are_usable, deferred::deferred_lighting, Bluenoise, MeshPipelineSystems,
-    MeshPipelineViewLayoutKey, MeshPipelineViewLayouts, MeshViewBindGroup, ViewKeyCache,
+    atmosphere::render_sky, binding_arrays_are_usable, main_transmissive_pass_3d, Bluenoise,
+    MeshPipelineSystems, MeshPipelineViewLayoutKey, MeshPipelineViewLayouts, MeshViewBindGroup,
+    ViewKeyCache,
 };
 
 /// Enables screen-space reflections for a camera.
@@ -215,8 +216,11 @@ impl Plugin for ScreenSpaceReflectionsPlugin {
             .add_systems(
                 Core3d,
                 screen_space_reflections
-                    .after(deferred_lighting)
-                    .before(main_opaque_pass_3d)
+                    // Reflect what the forward pass draws as well.
+                    .after(main_opaque_pass_3d)
+                    .before(render_sky)
+                    .before(main_transmissive_pass_3d)
+                    .before(main_transparent_pass_3d)
                     .in_set(Core3dSystems::MainPass),
             );
     }

@@ -61,7 +61,13 @@ import bevy_render::{
 
 /// Whether the main pass left a surface's environment map specular light to SSR;
 /// see `use_ssr` in `pbr_functions.wesl`.
-fn ssr_applies(pbr_input: pbr_types::PbrInput) -> bool {
+fn ssr_applies(gbuffer: vec4<u32>, pbr_input: pbr_types::PbrInput) -> bool {
+    // Nothing deferred was drawn here: this is the background, or a surface
+    // drawn in the forward pass, which already has all of its light.
+    if (all(gbuffer.rgb == vec3(0u))) {
+        return false;
+    }
+
     let perceptual_roughness = pbr_input.material.perceptual_roughness;
     // Unlit surfaces have no specular light.
     return (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u
@@ -272,7 +278,7 @@ fn reflected_color(uv: vec2<f32>) -> vec3<f32> {
         let frag_coord = vec4(vec2<f32>(texel) + 0.5, depth, 1.0);
         let gbuffer = textureLoad(deferred_prepass_texture, texel, 0);
         let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
-        if (ssr_applies(pbr_input)) {
+        if (ssr_applies(gbuffer, pbr_input)) {
             color += environment_map_specular(frag_coord, pbr_input, vec2(1.0));
         }
     }
@@ -298,7 +304,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
     let perceptual_roughness = pbr_input.material.perceptual_roughness;
 
-    if (!ssr_applies(pbr_input)) {
+    if (!ssr_applies(gbuffer, pbr_input)) {
         return fragment;
     }
 
