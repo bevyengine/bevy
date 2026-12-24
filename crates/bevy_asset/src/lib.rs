@@ -763,7 +763,7 @@ mod tests {
     };
     use bevy_platform::{
         collections::{HashMap, HashSet},
-        sync::Mutex,
+        sync::{Mutex, PoisonError},
     };
     use bevy_reflect::{Reflect, TypePath};
     use bevy_tasks::{block_on, futures::check_ready, AsyncComputeTaskPool};
@@ -3671,5 +3671,192 @@ mod tests {
 
         let loaded_handle = asset_server.load::<TestAsset>("this_is_a_file_path");
         assert_eq!(handle, loaded_handle);
+    }
+
+    #[test]
+    fn loader_dependencies_triggers_reload() {
+        let (mut app, dir, sender) = create_app_with_source_event_sender();
+
+        #[derive(TypePath)]
+        struct LoaderWithImmediateLoad(Mutex<u8>);
+
+        impl AssetLoader for LoaderWithImmediateLoad {
+            type Asset = U8Asset;
+            type Settings = ();
+            type Error = BevyError;
+
+            async fn load(
+                &self,
+                _reader: &mut dyn Reader,
+                _settings: &Self::Settings,
+                load_context: &mut LoadContext<'_>,
+            ) -> Result<Self::Asset, Self::Error> {
+                let value = {
+                    let mut value = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    *value += 1;
+                    U8Asset(*value)
+                };
+
+                // This load is now considered a loader dependency, since we could have used it to
+                // decide on the value of this asset.
+                load_context
+                    .load_builder()
+                    .load_value::<TestAsset>("blah.txt")
+                    .await
+                    .unwrap();
+                Ok(value)
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["root"]
+            }
+        }
+
+        // Insert some dummy text so there's something for the loader to load even though we don't
+        // read the bytes.
+        dir.insert_asset_text(Path::new("hi.root"), "");
+        dir.insert_asset_text(Path::new("blah.txt"), "");
+
+        app.init_asset::<TestAsset>()
+            .init_asset::<U8Asset>()
+            .register_asset_loader(TrivialLoader)
+            .register_asset_loader(LoaderWithImmediateLoad(Default::default()));
+        let asset_server = app.world().resource::<AssetServer>().clone();
+
+        let handle = asset_server.load::<U8Asset>("hi.root");
+        run_app_until(&mut app, |_| asset_server.is_loaded(&handle).then_some(()));
+
+        assert_eq!(get(app.world(), handle.id()).unwrap().0, 1);
+
+        // Clear out any messages so we only pay attention to new messages.
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<U8Asset>>>()
+            .clear();
+
+        // Send an event that the blah.txt asset changed. This should trigger our hi.root loader to
+        // load, since it's a loader dependency.
+        sender
+            .send_blocking(AssetSourceEvent::ModifiedAsset(PathBuf::from("blah.txt")))
+            .unwrap();
+
+        run_app_until(&mut app, |world| {
+            for event in world
+                .resource_mut::<Messages<AssetEvent<U8Asset>>>()
+                .drain()
+            {
+                if let AssetEvent::Modified { id } = event
+                    && id == handle.id()
+                {
+                    return Some(());
+                }
+            }
+            None
+        });
+
+        assert_eq!(get(app.world(), handle.id()).unwrap().0, 2);
+    }
+
+    #[test]
+    fn subasset_context_loader_dependencies_are_respected() {
+        let (mut app, dir, sender) = create_app_with_source_event_sender();
+
+        #[derive(TypePath)]
+        struct LoaderWithSubassetLoad(Mutex<u8>);
+
+        impl AssetLoader for LoaderWithSubassetLoad {
+            type Asset = U8Asset;
+            type Settings = ();
+            type Error = BevyError;
+
+            async fn load(
+                &self,
+                _reader: &mut dyn Reader,
+                _settings: &Self::Settings,
+                load_context: &mut LoadContext<'_>,
+            ) -> Result<Self::Asset, Self::Error> {
+                let value = {
+                    let mut value = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    *value += 1;
+                    U8Asset(*value)
+                };
+
+                let mut inner_context = load_context.begin_labeled_asset();
+                let inner_value = inner_context
+                    .load_builder()
+                    .load_value::<TestAsset>("blah.txt")
+                    .await
+                    .unwrap();
+                // Finish the context since all inner contexts should be marked finished and added.
+                let inner_value = inner_context.finish(inner_value.take());
+                load_context.add_loaded_labeled_asset("Blah", inner_value);
+
+                Ok(value)
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["root"]
+            }
+        }
+
+        // Insert some dummy text so there's something for the loader to load even though we don't
+        // read the bytes.
+        dir.insert_asset_text(Path::new("hi.root"), "");
+        dir.insert_asset_text(Path::new("blah.txt"), "");
+
+        app.init_asset::<TestAsset>()
+            .init_asset::<U8Asset>()
+            .register_asset_loader(TrivialLoader)
+            .register_asset_loader(LoaderWithSubassetLoad(Default::default()));
+        let asset_server = app.world().resource::<AssetServer>().clone();
+
+        let handle = asset_server.load::<U8Asset>("hi.root");
+        run_app_until(&mut app, |_| asset_server.is_loaded(&handle).then_some(()));
+
+        assert_eq!(get(app.world(), handle.id()).unwrap().0, 1);
+
+        // Clear out any messages so we only pay attention to new messages.
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<U8Asset>>>()
+            .clear();
+
+        // Send an event that the blah.txt asset changed. This should trigger our hi.root loader to
+        // load, since it's a loader dependency.
+        sender
+            .send_blocking(AssetSourceEvent::ModifiedAsset(PathBuf::from("blah.txt")))
+            .unwrap();
+
+        // Due to https://github.com/bevyengine/bevy/issues/27179, this test currently fails. Once
+        // the issue is fixed, here is the correct assertion. For now, we use an incorrect assertion
+        // so we are notified if the behavior changes (i.e., gets fixed).
+
+        // run_app_until(&mut app, |world| {
+        //     for event in world
+        //         .resource_mut::<Messages<AssetEvent<U8Asset>>>()
+        //         .drain()
+        //     {
+        //         if let AssetEvent::Modified { id } = event
+        //             && id == handle.id()
+        //         {
+        //             return Some(());
+        //         }
+        //     }
+        //     None
+        // });
+        // assert_eq!(get(app.world(), handle.id()).unwrap().0, 2);
+
+        for _ in 0..10000 {
+            app.update();
+            for event in app
+                .world_mut()
+                .resource_mut::<Messages<AssetEvent<U8Asset>>>()
+                .drain()
+            {
+                if let AssetEvent::Modified { id } = event
+                    && id == handle.id()
+                {
+                    panic!("the issue is fixed! See the comment above");
+                }
+            }
+        }
     }
 }
