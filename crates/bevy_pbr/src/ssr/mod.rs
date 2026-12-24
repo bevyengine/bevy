@@ -2,8 +2,12 @@
 
 use core::ops::Range;
 
+mod depth_pyramid;
+
+pub use depth_pyramid::ViewScreenSpaceReflectionsDepthPyramid;
+
 use bevy_app::{App, Plugin};
-use bevy_asset::{AssetServer, Handle};
+use bevy_asset::{embedded_asset, AssetServer, Handle};
 use bevy_core_pipeline::{
     core_3d::{main_opaque_pass_3d, main_transparent_pass_3d, DEPTH_PREPASS_TEXTURE_SUPPORTED},
     prepass::{DeferredPrepass, DepthPrepass},
@@ -28,7 +32,7 @@ use bevy_render::{
     render_resource::{
         binding_types, AddressMode, BindGroupEntries, BindGroupLayoutDescriptor,
         BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites,
-        DynamicUniformBuffer, FilterMode, FragmentState, Operations, PipelineCache,
+        DownlevelFlags, DynamicUniformBuffer, FilterMode, FragmentState, Operations, PipelineCache,
         RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
         SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline,
         SpecializedRenderPipelines, TextureFormat, TextureSampleType, TextureViewDescriptor,
@@ -36,7 +40,7 @@ use bevy_render::{
     },
     renderer::{RenderAdapter, RenderContext, RenderDevice, RenderQueue, ViewQuery},
     sync_component::SyncComponent,
-    texture::GpuImage,
+    texture::{FallbackImage, GpuImage},
     view::{ExtractedView, ViewTarget},
     GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
 };
@@ -44,6 +48,9 @@ use bevy_shader::{load_shader_library, Shader};
 use bevy_utils::{once, prelude::default};
 use tracing::info;
 
+use self::depth_pyramid::{
+    init_ssr_depth_pyramid_pipelines, prepare_ssr_depth_pyramids, SsrDepthPyramidPipelines,
+};
 use crate::{
     atmosphere::render_sky, binding_arrays_are_usable, main_transmissive_pass_3d, Bluenoise,
     MeshPipelineSystems, MeshPipelineViewLayoutKey, MeshPipelineViewLayouts, MeshViewBindGroup,
@@ -135,6 +142,17 @@ pub struct ScreenSpaceReflections {
     /// line-line intersection between the ray approach rate and the surface
     /// gradient.
     pub use_secant: bool,
+
+    /// Skip the empty space along each ray with a hierarchical depth buffer
+    /// (Hi-Z) before the linear march.
+    ///
+    /// With [`Self::linear_steps`] alone, a long ray samples the depth buffer far
+    /// apart, and can step over thin objects. The hierarchical depth buffer finds
+    /// where a ray may pass behind something, so that the linear march only
+    /// samples there.
+    ///
+    /// This requires compute shaders, and is ignored where they aren't supported.
+    pub use_depth_pyramid: bool,
 }
 
 /// A version of [`ScreenSpaceReflections`] for upload to the GPU.
@@ -155,7 +173,15 @@ pub struct ScreenSpaceReflectionsUniform {
     bisection_steps: u32,
     /// A boolean converted to a `u32`.
     use_secant: u32,
+    /// Zero if the depth pyramid is disabled.
+    depth_pyramid_max_steps: u32,
 }
+
+/// The maximum number of steps each ray takes through the depth pyramid.
+///
+/// The linear march finishes a ray that runs out, so this only limits how much
+/// of the ray the pyramid skips.
+const DEPTH_PYRAMID_MAX_STEPS: u32 = 48;
 
 /// Identifies which screen space reflections render pipeline a view needs.
 #[derive(Component, Deref, DerefMut)]
@@ -171,6 +197,8 @@ pub struct ScreenSpaceReflectionsPipeline {
     depth_nearest_sampler: Sampler,
     bind_group_layout: BindGroupLayoutDescriptor,
     binding_arrays_are_usable: bool,
+    /// Whether the passes that need compute shaders can run.
+    compute_supported: bool,
     fullscreen_shader: FullscreenShader,
     fragment_shader: Handle<Shader>,
 }
@@ -189,12 +217,14 @@ pub struct ViewScreenSpaceReflectionsUniformOffset(u32);
 pub struct ScreenSpaceReflectionsPipelineKey {
     mesh_pipeline_view_key: MeshPipelineViewLayoutKey,
     target_format: TextureFormat,
+    use_depth_pyramid: bool,
 }
 
 impl Plugin for ScreenSpaceReflectionsPlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "raymarch.wesl");
         load_shader_library!(app, "common.wesl");
+        embedded_asset!(app, "depth_pyramid.wesl");
 
         app.add_plugins(ExtractComponentPlugin::<ScreenSpaceReflections>::default());
 
@@ -207,12 +237,19 @@ impl Plugin for ScreenSpaceReflectionsPlugin {
             .init_gpu_resource::<SpecializedRenderPipelines<ScreenSpaceReflectionsPipeline>>()
             .add_systems(
                 RenderStartup,
-                init_screen_space_reflections_pipeline.after(MeshPipelineSystems),
+                (
+                    init_screen_space_reflections_pipeline.after(MeshPipelineSystems),
+                    init_ssr_depth_pyramid_pipelines,
+                )
+                    .chain(),
             )
             .add_systems(Render, prepare_ssr_pipelines.in_set(RenderSystems::Prepare))
             .add_systems(
                 Render,
-                prepare_ssr_settings.in_set(RenderSystems::PrepareResources),
+                (
+                    prepare_ssr_settings.in_set(RenderSystems::PrepareResources),
+                    prepare_ssr_depth_pyramids.in_set(RenderSystems::PrepareBindGroups),
+                ),
             )
             .add_systems(
                 Core3d,
@@ -242,6 +279,7 @@ impl Default for ScreenSpaceReflections {
             thickness: 0.25,
             linear_march_exponent: 1.0,
             edge_fadeout: 0.0..0.0,
+            use_depth_pyramid: true,
         }
     }
 }
@@ -251,27 +289,42 @@ pub fn screen_space_reflections(
         &ViewTarget,
         &MeshViewBindGroup,
         &ScreenSpaceReflectionsPipelineId,
+        Option<&ViewScreenSpaceReflectionsDepthPyramid>,
     )>,
     pipeline_cache: Res<PipelineCache>,
     ssr_pipeline: Res<ScreenSpaceReflectionsPipeline>,
+    depth_pyramid_pipelines: Option<Res<SsrDepthPyramidPipelines>>,
     bluenoise: Res<Bluenoise>,
     render_images: Res<RenderAssets<GpuImage>>,
+    fallback_image: Res<FallbackImage>,
     mut ctx: RenderContext,
 ) {
-    let (view_target, view_bind_group, ssr_pipeline_id) = view.into_inner();
+    let (view_target, view_bind_group, ssr_pipeline_id, depth_pyramid) = view.into_inner();
 
     // Grab the render pipeline.
     let Some(render_pipeline) = pipeline_cache.get_render_pipeline(**ssr_pipeline_id) else {
         return;
     };
 
-    // Set up a standard pair of postprocessing textures.
-    let postprocess = view_target.post_process_write();
-
     // Get blue noise texture for SSR.
     let Some(stbn_texture) = render_images.get(&bluenoise.texture) else {
         return;
     };
+
+    // Build the depth pyramid, if this view uses one.
+    let mut depth_pyramid_view = &fallback_image.d2.texture_view;
+    if let (Some(depth_pyramid), Some(pipelines)) = (depth_pyramid, &depth_pyramid_pipelines) {
+        let Some(pipelines) = pipelines.get(&pipeline_cache) else {
+            return;
+        };
+        depth_pyramid.build(&mut ctx, pipelines);
+        depth_pyramid_view = &depth_pyramid.all_mips;
+    }
+
+    // Set up a standard pair of postprocessing textures. Once these are swapped,
+    // the pass has to run, or the view is left with a texture nothing drew to.
+    let postprocess = view_target.post_process_write();
+
     let stbn_view = stbn_texture.texture.create_view(&TextureViewDescriptor {
         label: Some("ssr_stbn_view"),
         dimension: Some(TextureViewDimension::D2Array),
@@ -288,6 +341,7 @@ pub fn screen_space_reflections(
             &ssr_pipeline.depth_linear_sampler,
             &ssr_pipeline.depth_nearest_sampler,
             &stbn_view,
+            depth_pyramid_view,
         )),
     );
 
@@ -342,6 +396,7 @@ pub fn init_screen_space_reflections_pipeline(
                 binding_types::sampler(SamplerBindingType::Filtering),
                 binding_types::sampler(SamplerBindingType::NonFiltering),
                 binding_types::texture_2d_array(TextureSampleType::Float { filterable: false }),
+                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
             ),
         ),
     );
@@ -382,6 +437,10 @@ pub fn init_screen_space_reflections_pipeline(
         depth_nearest_sampler,
         bind_group_layout,
         binding_arrays_are_usable: binding_arrays_are_usable(&render_device, &render_adapter),
+        compute_supported: render_adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(DownlevelFlags::COMPUTE_SHADERS),
         fullscreen_shader: fullscreen_shader.clone(),
         // Even though ssr was loaded using load_shader_library, we can still access it like a
         // normal embedded asset (so we can use it as both a library or a kernel).
@@ -397,15 +456,11 @@ pub fn prepare_ssr_pipelines(
     mut pipelines: ResMut<SpecializedRenderPipelines<ScreenSpaceReflectionsPipeline>>,
     ssr_pipeline: Res<ScreenSpaceReflectionsPipeline>,
     views: Query<
-        (Entity, &ExtractedView),
-        (
-            With<ScreenSpaceReflectionsUniform>,
-            With<DepthPrepass>,
-            With<DeferredPrepass>,
-        ),
+        (Entity, &ExtractedView, &ScreenSpaceReflectionsUniform),
+        (With<DepthPrepass>, With<DeferredPrepass>),
     >,
 ) {
-    for (entity, extracted_view) in &views {
+    for (entity, extracted_view, ssr_uniform) in &views {
         let Some(view_key) = view_key_cache.get(&extracted_view.retained_view_entity) else {
             continue;
         };
@@ -416,6 +471,8 @@ pub fn prepare_ssr_pipelines(
             ScreenSpaceReflectionsPipelineKey {
                 mesh_pipeline_view_key: (*view_key).into(),
                 target_format: extracted_view.target_format,
+                use_depth_pyramid: ssr_uniform.depth_pyramid_max_steps > 0
+                    && ssr_pipeline.compute_supported,
             },
         );
 
@@ -454,6 +511,7 @@ impl SyncComponent<RenderApp> for ScreenSpaceReflections {
         ScreenSpaceReflectionsUniform,
         ViewScreenSpaceReflectionsUniformOffset,
         ScreenSpaceReflectionsPipelineId,
+        ViewScreenSpaceReflectionsDepthPyramid,
     );
 }
 
@@ -521,6 +579,10 @@ impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
             shader_defs.push("ATMOSPHERE".into());
         }
 
+        if key.use_depth_pyramid {
+            shader_defs.push("DEPTH_PYRAMID_RAYMARCH".into());
+        }
+
         if cfg!(feature = "bluenoise_texture") {
             shader_defs.push("BLUE_NOISE_TEXTURE".into());
         }
@@ -567,6 +629,11 @@ impl From<ScreenSpaceReflections> for ScreenSpaceReflectionsUniform {
             linear_march_exponent: settings.linear_march_exponent,
             bisection_steps: settings.bisection_steps,
             use_secant: settings.use_secant as u32,
+            depth_pyramid_max_steps: if settings.use_depth_pyramid {
+                DEPTH_PYRAMID_MAX_STEPS
+            } else {
+                0
+            },
         }
     }
 }

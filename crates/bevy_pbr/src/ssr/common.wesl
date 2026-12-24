@@ -44,7 +44,7 @@ import bevy_render::maths::orthonormalize;
 /// The sampler that lets us sample from the color framebuffer.
 @group(2) @binding(1) var color_sampler: sampler;
 
-// Group 2, bindings 2 and 3 are in `raymarch.wesl`.
+// Group 2, bindings 2, 3 and 5 are in `raymarch.wesl`.
 
 @group(2) @binding(4) var stbn_texture: texture_2d_array<f32>;
 
@@ -240,6 +240,7 @@ fn march_ssr_ray(R_world: vec3<f32>, P_world: vec3<f32>, N_world: vec3<f32>, jit
     raymarch.depth_thickness_linear_z = ssr_settings.thickness;
     raymarch.jitter = jitter;
     raymarch.march_behind_surfaces = false;
+    raymarch.depth_pyramid_max_steps = ssr_settings.depth_pyramid_max_steps;
 
     var result = depth_ray_march_march(&raymarch);
     if (result.hit && hit_own_surface(result.hit_uv, R_world, P_world, N_world)) {

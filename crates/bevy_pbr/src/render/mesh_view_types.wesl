@@ -199,6 +199,7 @@ struct ScreenSpaceReflectionsSettings {
     linear_march_exponent: f32,
     bisection_steps: u32,
     use_secant: u32,
+    depth_pyramid_max_steps: u32,
 };
 
 /// See the `ContactShadows` rust struct.
