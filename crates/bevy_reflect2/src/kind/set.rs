@@ -105,3 +105,108 @@ impl dyn SetAccess {
         self.get(value).is_some()
     }
 }
+
+/// Implements [`SetAccess`], [`Typed`](crate::Typed), and
+/// [`GetTypeRegistration`](crate::type_registry::GetTypeRegistration) for a set type.
+///
+/// The set must have inherent `len`, `get`, `iter`, `insert`, `clear`, `retain`, and `$remove`
+/// methods, and implement [`Default`].
+macro_rules! impl_reflect_set {
+    (
+        impl<$($param:ident),*> for $ty:ty,
+        type_path: ($module:literal, $ident:literal),
+        value: $value:ty,
+        remove: $remove:ident
+        $(, where $($bounds:tt)*)?
+    ) => {
+        $crate::type_path::impl_generic_type_path!(
+            impl<$($param),*> for $ty, $module, $ident $(, where $($bounds)*)?
+        );
+
+        // SAFETY: every value is a `$value`. Inserted values are type checked.
+        unsafe impl<$($param),*> $crate::kind::SetAccess for $ty
+        where
+            $($param: $crate::Typed,)*
+            $($($bounds)*)?
+        {
+            fn len(&self) -> usize {
+                <$ty>::len(self)
+            }
+
+            fn get(&self, value: &dyn $crate::Reflect) -> Option<&dyn $crate::Reflect> {
+                <$ty>::get(self, value.downcast_ref::<$value>()?)
+                    .map(|value| value as &dyn $crate::Reflect)
+            }
+
+            fn iter(
+                &self,
+            ) -> $crate::__macro_exports::Box<dyn Iterator<Item = &dyn $crate::Reflect> + '_> {
+                $crate::__macro_exports::Box::new(
+                    <$ty>::iter(self).map(|value| value as &dyn $crate::Reflect),
+                )
+            }
+
+            fn insert(
+                &mut self,
+                value: $crate::__macro_exports::Box<dyn $crate::Reflect>,
+            ) -> Result<bool, $crate::__macro_exports::Box<dyn $crate::Reflect>> {
+                Ok(<$ty>::insert(self, value.take::<$value>()?))
+            }
+
+            fn remove(&mut self, value: &dyn $crate::Reflect) -> bool {
+                value
+                    .downcast_ref::<$value>()
+                    .is_some_and(|value| <$ty>::$remove(self, value))
+            }
+
+            fn clear(&mut self) {
+                <$ty>::clear(self);
+            }
+
+            fn retain(&mut self, f: &mut dyn FnMut(&dyn $crate::Reflect) -> bool) {
+                <$ty>::retain(self, |value| f(value));
+            }
+        }
+
+        // SAFETY: `Self` implements `SetAccess` for `$value` values, and the layout and vtable are
+        // derived from `Self`
+        unsafe impl<$($param),*> $crate::Typed for $ty
+        where
+            $($param: $crate::Typed,)*
+            $($($bounds)*)?
+        {
+            // SAFETY: `Self` implements `SetAccess` with this value type
+            const TYPE: &'static $crate::Type = &unsafe {
+                $crate::Type::new(
+                    ::core::any::TypeId::of::<Self>(),
+                    $crate::kind::Kind::Set($crate::kind::Set::new(
+                        $crate::TypeRef($crate::Type::of::<$value>),
+                        $crate::kind::cast_set_access::<Self>,
+                    )),
+                    Some(::core::alloc::Layout::new::<Self>()),
+                    $crate::type_vtable::TypeVTable {
+                        set_default: Some($crate::type_vtable::set_default::<Self>),
+                        ..$crate::type_vtable::TypeVTable::new::<Self>()
+                    },
+                    $crate::type_path::TypePath::generic::<Self>($module, $ident),
+                )
+            };
+        }
+
+        impl<$($param),*> $crate::type_registry::GetTypeRegistration for $ty
+        where
+            $($param: $crate::Typed + $crate::type_registry::GetTypeRegistration,)*
+            $($($bounds)*)?
+        {
+            fn get_type_registration() -> $crate::type_registry::TypeRegistration {
+                $crate::type_registry::TypeRegistration::of::<Self>()
+            }
+
+            fn register_type_dependencies(registry: &mut $crate::type_registry::TypeRegistry) {
+                $(registry.register::<$param>();)*
+            }
+        }
+    };
+}
+
+pub(crate) use impl_reflect_set;
