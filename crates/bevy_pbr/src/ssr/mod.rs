@@ -361,6 +361,7 @@ impl Plugin for ScreenSpaceReflectionsPlugin {
         embedded_asset!(app, "trace.wesl");
         embedded_asset!(app, "blur.wesl");
         embedded_asset!(app, "reflection_pyramid.wesl");
+        embedded_asset!(app, "tiles.wesl");
         embedded_asset!(app, "depth_pyramid.wesl");
 
         app.add_plugins(ExtractComponentPlugin::<ScreenSpaceReflections>::default());
@@ -565,6 +566,7 @@ pub fn screen_space_reflections(
                     (6, trace_view),
                     (7, &textures.reflection.all_mips),
                     (8, &textures.distance.all_mips),
+                    (12, &textures.tile_reach),
                 )),
             );
             draw_ssr_pass(
@@ -587,6 +589,7 @@ pub fn screen_space_reflections(
                     (8, &textures.distance.all_mips),
                     (10, wide_hit),
                     (11, wide_width),
+                    (12, &textures.tile_reach),
                 )),
             );
             draw_ssr_pass(
@@ -608,6 +611,7 @@ pub fn screen_space_reflections(
                     (9, near),
                     (10, far),
                     (11, width),
+                    (12, &textures.tile_reach),
                 )),
             )
         }
@@ -701,6 +705,7 @@ pub fn init_screen_space_reflections_pipeline(
     let filtering = binding_types::sampler(SamplerBindingType::Filtering);
     let stbn = binding_types::texture_2d_array(TextureSampleType::Float { filterable: false });
     let trace = binding_types::texture_2d(TextureSampleType::Uint);
+    let tile_reach = binding_types::texture_2d(TextureSampleType::Float { filterable: false });
     let bind_group_layouts = SsrBindGroupLayouts {
         trace: BindGroupLayoutDescriptor::new(
             "SSR trace bind group layout",
@@ -737,6 +742,7 @@ pub fn init_screen_space_reflections_pipeline(
                     // The reflection and distance pyramids.
                     (7, color),
                     (8, color),
+                    (12, tile_reach),
                 ),
             ),
         ),
@@ -752,6 +758,7 @@ pub fn init_screen_space_reflections_pipeline(
                     // What the wide blur found.
                     (10, color),
                     (11, color),
+                    (12, tile_reach),
                 ),
             ),
         ),
@@ -767,6 +774,7 @@ pub fn init_screen_space_reflections_pipeline(
                     (9, color),
                     (10, color),
                     (11, color),
+                    (12, tile_reach),
                 ),
             ),
         ),

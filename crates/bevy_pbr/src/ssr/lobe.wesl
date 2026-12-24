@@ -32,6 +32,20 @@ const LEVEL_SIGMA: f32 = 0.82;
 /// The most levels that the pyramids have; `REFLECTION_PYRAMID_MIPS` in Rust.
 const MAX_PYRAMID_LEVELS: u32 = 8u;
 
+/// The side of a tile of `tile_reach`; see `tiles.wesl`.
+const TILE_SIZE: f32 = 16.0;
+
+/// How far the blur of the hits reaches into each tile of the trace texture, in its
+/// texels, squared, or 0 where none do; see `tiles.wesl`.
+@group(2) @binding(12) var tile_reach: texture_2d<f32>;
+
+/// Whether the blur of any hit reaches the tile of a point of the trace texture.
+fn hits_reach_tile(trace_coord: vec2<f32>) -> bool {
+    let last = vec2<i32>(textureDimensions(tile_reach)) - 1;
+    let tile = clamp(vec2<i32>(floor(trace_coord / TILE_SIZE)), vec2(0), last);
+    return textureLoad(tile_reach, tile, 0).x > 0.0;
+}
+
 /// How a pixel's reflected lobe looks on screen.
 struct Cone {
     /// The pixel's position in the trace texture and the pyramids.

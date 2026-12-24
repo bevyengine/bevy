@@ -25,6 +25,7 @@ import package::{
             BlurLevel,
             blurs_alike,
             Cone,
+            hits_reach_tile,
             LEVEL_SIGMA,
             lobe_share,
             make_cone,
@@ -69,7 +70,7 @@ fn fragment(in: FullscreenVertexOutput) -> BlurWideOutput {
     // Nothing hit, all missed.
     var output: BlurWideOutput;
     output.width = vec4(0.0, 1.0, 0.0, 0.0);
-    if (ray.w == 0u) {
+    if (ray.w == 0u || !hits_reach_tile(vec2<f32>(texel))) {
         return output;
     }
 
@@ -108,7 +109,7 @@ fn fragment(in: FullscreenVertexOutput) -> BlurOutput {
     // Nothing hit, all missed.
     var output: BlurOutput;
     output.width = vec4(0.0, 1.0, 0.0, 1.0);
-    if (ray.w == 0u) {
+    if (ray.w == 0u || !hits_reach_tile(vec2<f32>(texel))) {
         return output;
     }
 

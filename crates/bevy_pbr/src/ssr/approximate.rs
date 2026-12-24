@@ -36,18 +36,43 @@ pub(super) const SSR_REFLECTION_FORMAT: TextureFormat = TextureFormat::Rgba16Flo
 /// Blurring wider than the last level allows makes little difference.
 const REFLECTION_PYRAMID_MIPS: u32 = 8;
 
+/// The side of a tile of
+/// [`ViewScreenSpaceReflectionsApproximateTextures::tile_reach`], in texels of the
+/// trace texture; `TILE_SIZE` in `tiles.wesl` and `lobe.wesl`.
+const TILE_SIZE: u32 = 16;
+
 /// The compute pipelines of approximate mode.
 #[derive(Resource)]
 pub struct SsrApproximatePipelines {
     pyramid_layout: BindGroupLayoutDescriptor,
     pyramid: CachedComputePipelineId,
+    tile_layout: BindGroupLayoutDescriptor,
+    /// One for each of
+    /// [`ViewScreenSpaceReflectionsApproximateTextures::tile_bind_groups`].
+    tiles: [CachedComputePipelineId; 3],
+}
+
+/// [`SsrApproximatePipelines`], once compiled.
+pub(super) struct SsrApproximateComputePipelines<'a> {
+    pyramid: &'a ComputePipeline,
+    tiles: [&'a ComputePipeline; 3],
 }
 
 impl SsrApproximatePipelines {
-    /// The pipelines that [`ViewScreenSpaceReflectionsApproximateTextures::build`]
-    /// takes, once compiled.
-    pub(super) fn get<'a>(&self, pipeline_cache: &'a PipelineCache) -> Option<&'a ComputePipeline> {
-        pipeline_cache.get_compute_pipeline(self.pyramid)
+    /// The pipelines, once compiled.
+    pub(super) fn get<'a>(
+        &self,
+        pipeline_cache: &'a PipelineCache,
+    ) -> Option<SsrApproximateComputePipelines<'a>> {
+        let [max, dilate_x, dilate_y] = self.tiles;
+        Some(SsrApproximateComputePipelines {
+            pyramid: pipeline_cache.get_compute_pipeline(self.pyramid)?,
+            tiles: [
+                pipeline_cache.get_compute_pipeline(max)?,
+                pipeline_cache.get_compute_pipeline(dilate_x)?,
+                pipeline_cache.get_compute_pipeline(dilate_y)?,
+            ],
+        })
     }
 }
 
@@ -63,6 +88,14 @@ pub struct ViewScreenSpaceReflectionsApproximateTextures {
     /// One bind group per mip level after the first, which produces that level of
     /// both pyramids from the previous one, and the level's size.
     levels: Vec<(BindGroup, Extent3d)>,
+    /// How far the blur of the hits reaches into each tile of the trace texture;
+    /// see `tiles.wesl`.
+    pub(super) tile_reach: TextureView,
+    /// The bind groups that find the widest reach in each tile, then spread it to
+    /// the tiles around, along rows and then columns.
+    tile_bind_groups: [BindGroup; 3],
+    /// How many tiles there are.
+    tile_count: Extent3d,
     /// The widest part of the blur, at half the trace texture's resolution; see
     /// `BlurWideOutput` in `blur.wesl`.
     pub(super) blur_wide: [TextureView; 2],
@@ -80,8 +113,9 @@ pub(super) struct SsrPyramid {
 }
 
 impl ViewScreenSpaceReflectionsApproximateTextures {
-    /// Builds the pyramids from their first levels, which the trace pass drew.
-    pub(super) fn build(&self, ctx: &mut RenderContext, pyramid: &ComputePipeline) {
+    /// Builds the pyramids from their first levels, which the trace pass drew, and
+    /// the tiles.
+    pub(super) fn build(&self, ctx: &mut RenderContext, pipelines: SsrApproximateComputePipelines) {
         let diagnostics = ctx.diagnostic_recorder();
         let diagnostics = diagnostics.as_deref();
 
@@ -92,8 +126,14 @@ impl ViewScreenSpaceReflectionsApproximateTextures {
                 timestamp_writes: None,
             });
         let pass_span = diagnostics.pass_span(&mut pass, "ssr_reflection_pyramid");
-        pass.set_pipeline(pyramid);
+        pass.set_pipeline(pipelines.pyramid);
         for (bind_group, size) in &self.levels {
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.dispatch_workgroups(size.width.div_ceil(8), size.height.div_ceil(8), 1);
+        }
+        let size = self.tile_count;
+        for (pipeline, bind_group) in pipelines.tiles.into_iter().zip(&self.tile_bind_groups) {
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bind_group, &[]);
             pass.dispatch_workgroups(size.width.div_ceil(8), size.height.div_ceil(8), 1);
         }
@@ -134,9 +174,35 @@ pub(super) fn init_ssr_approximate_pipelines(
         ..default()
     });
 
+    let tile_layout = BindGroupLayoutDescriptor::new(
+        "SSR tile bind group layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::COMPUTE,
+            (
+                binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
+                binding_types::texture_storage_2d(
+                    TextureFormat::R32Float,
+                    StorageTextureAccess::WriteOnly,
+                ),
+            ),
+        ),
+    );
+    let tile_shader = load_embedded_asset!(asset_server.as_ref(), "tiles.wesl");
+    let tiles = ["tile_max", "tile_dilate_x", "tile_dilate_y"].map(|entry_point| {
+        pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some(format!("SSR {entry_point} pipeline").into()),
+            layout: vec![tile_layout.clone()],
+            shader: tile_shader.clone(),
+            entry_point: Some(entry_point.into()),
+            ..default()
+        })
+    });
+
     commands.insert_resource(SsrApproximatePipelines {
         pyramid_layout,
         pyramid,
+        tile_layout,
+        tiles,
     });
 }
 
@@ -235,12 +301,53 @@ pub(super) fn prepare_ssr_approximate_textures(
             })
             .collect();
 
+        let tile_count = Extent3d {
+            width: size.width.div_ceil(TILE_SIZE),
+            height: size.height.div_ceil(TILE_SIZE),
+            depth_or_array_layers: 1,
+        };
+        let [tile_max, tile_rows, tile_reach] = ["ssr_tile_max", "ssr_tile_rows", "ssr_tile_reach"]
+            .map(|label| {
+                texture_cache
+                    .get(
+                        &render_device,
+                        TextureDescriptor {
+                            label: Some(label),
+                            size: tile_count,
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: TextureDimension::D2,
+                            format: TextureFormat::R32Float,
+                            usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                            texture_binding_view_dimension: None,
+                        },
+                    )
+                    .default_view
+            });
+        let tile_layout = pipeline_cache.get_bind_group_layout(&pipelines.tile_layout);
+        let tile_bind_groups = [
+            (&distance.mips[0], &tile_max),
+            (&tile_max, &tile_rows),
+            (&tile_rows, &tile_reach),
+        ]
+        .map(|(source, destination)| {
+            render_device.create_bind_group(
+                "ssr_tile_bind_group",
+                &tile_layout,
+                &BindGroupEntries::sequential((source, destination)),
+            )
+        });
+
         commands
             .entity(entity)
             .insert(ViewScreenSpaceReflectionsApproximateTextures {
                 reflection,
                 distance,
                 levels,
+                tile_reach,
+                tile_bind_groups,
+                tile_count,
                 blur_wide,
                 blur,
             });

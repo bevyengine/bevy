@@ -8,6 +8,7 @@ import package::{
             BlurLevel,
             blurs_alike,
             Cone,
+            hits_reach_tile,
             lobe_share,
             make_cone,
             on_same_surface,
@@ -36,6 +37,9 @@ import package::{
 fn approximate_ssr(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) -> vec4<f32> {
     let trace_size = vec2<f32>(textureDimensions(trace_texture));
     let trace_coord = pixel_to_trace_coord(frag_coord.xy);
+    if (!hits_reach_tile(trace_coord)) {
+        return vec4(0.0);
+    }
     let base = vec2<i32>(floor(trace_coord));
     let bilinear = fract(trace_coord);
 
