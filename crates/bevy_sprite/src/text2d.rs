@@ -195,7 +195,7 @@ pub fn update_text2d_layout(
         .map(|window| window.resolution.size())
         .unwrap_or(Vec2::splat(1000.));
 
-    let viewport_size_changed = *last_logical_viewport_size == logical_viewport_size;
+    let viewport_size_changed = *last_logical_viewport_size != logical_viewport_size;
 
     *last_logical_viewport_size = logical_viewport_size;
 
@@ -401,8 +401,8 @@ mod tests {
     };
     use bevy_math::UVec2;
     use bevy_text::{
-        detect_text_needs_rerender, InlineBox, InlineBoxKind, TextElement, TextIterScratch,
-        TextSpan,
+        detect_text_needs_rerender, FontSize, InlineBox, InlineBoxKind, TextElement,
+        TextIterScratch, TextSpan,
     };
     use bevy_transform::{components::GlobalTransform, TransformPlugin};
     use core::any::TypeId;
@@ -935,5 +935,56 @@ mod tests {
             .world_mut()
             .query_filtered::<Entity, Changed<TextLayoutInfo>>();
         assert!(changed_query.iter(app.world()).next().is_none());
+    }
+
+    #[test]
+    fn text2d_viewport_font_size_updates_on_window_resize() {
+        let (mut app, _, entity) = setup(
+            1.0,
+            (
+                Text2d::new(FIRST_TEXT),
+                TextFont::from_font_size(FontSize::Vw(5.0)),
+            ),
+        );
+        let vh_entity = app
+            .world_mut()
+            .spawn((
+                Text2d::new(FIRST_TEXT),
+                TextFont::from_font_size(FontSize::Vh(5.0)),
+            ))
+            .id();
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        app.update();
+
+        let first_size = app.world().get::<TextLayoutInfo>(entity).unwrap().size;
+        let first_vh_size = app.world().get::<TextLayoutInfo>(vh_entity).unwrap().size;
+
+        let layout_changed_tick = |app: &App, entity: Entity| {
+            app.world()
+                .entity(entity)
+                .get_change_ticks::<TextLayoutInfo>()
+                .unwrap()
+                .changed
+        };
+        let first_tick = layout_changed_tick(&app, entity);
+        let first_vh_tick = layout_changed_tick(&app, vh_entity);
+        app.update();
+        assert_eq!(first_tick, layout_changed_tick(&app, entity));
+        assert_eq!(first_vh_tick, layout_changed_tick(&app, vh_entity));
+
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .resolution
+            .set(777., 1111.);
+        app.update();
+
+        let second_size = app.world().get::<TextLayoutInfo>(entity).unwrap().size;
+        assert!(first_size.x > second_size.x);
+        let second_vh_size = app.world().get::<TextLayoutInfo>(vh_entity).unwrap().size;
+        assert!(first_vh_size.x < second_vh_size.x);
     }
 }
