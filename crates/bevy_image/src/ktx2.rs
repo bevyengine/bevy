@@ -148,16 +148,32 @@ pub fn ktx2_buffer_to_image(
                     for (level, level_data) in levels.iter().enumerate() {
                         let n_pixels = (width as usize >> level).max(1) * (height as usize >> level).max(1);
 
-                        let mut offset = 0;
+                        let mut offset: usize = 0;
                         for _layer in 0..layer_count {
                             for _face in 0..face_count {
-                                for i in 0..n_pixels {
-                                    rgba[i * 4] = level_data[offset];
-                                    rgba[i * 4 + 1] = level_data[offset + 1];
-                                    rgba[i * 4 + 2] = level_data[offset + 2];
-                                    offset += 3;
+                                let slice_bytes = n_pixels.checked_mul(3).ok_or_else(|| {
+                                    TextureError::SuperDecompressionError(format!(
+                                        "RGB8 mip level {level} size overflows"
+                                    ))
+                                })?;
+                                let Some(end) = offset.checked_add(slice_bytes) else {
+                                    return Err(TextureError::SuperDecompressionError(format!(
+                                        "RGB8 mip level {level} offset overflows"
+                                    )));
+                                };
+                                let Some(rgb_slice) = level_data.get(offset..end) else {
+                                    return Err(TextureError::SuperDecompressionError(format!(
+                                        "RGB8 mip level {level} has {} bytes, its size needs {end}",
+                                        level_data.len(),
+                                    )));
+                                };
+                                for (i, rgb) in rgb_slice.as_chunks::<3>().0.iter().enumerate() {
+                                    rgba[i * 4] = rgb[0];
+                                    rgba[i * 4 + 1] = rgb[1];
+                                    rgba[i * 4 + 2] = rgb[2];
                                 }
                                 transcoded[level].extend_from_slice(&rgba[0..n_pixels * 4]);
+                                offset = end;
                             }
                         }
                     }
@@ -192,7 +208,7 @@ pub fn ktx2_buffer_to_image(
                         );
                         let level_bytes = (num_blocks_x * num_blocks_y * block_bytes) as usize;
 
-                        let mut offset = 0;
+                        let mut offset: usize = 0;
                         for _layer in 0..layer_count {
                             for _face in 0..face_count {
                                 // NOTE: SliceParametersUastc does not implement Clone nor Copy so
@@ -204,9 +220,20 @@ pub fn ktx2_buffer_to_image(
                                     original_width: level_width,
                                     original_height: level_height,
                                 };
+                                let Some(end) = offset.checked_add(level_bytes) else {
+                                    return Err(TextureError::SuperDecompressionError(format!(
+                                        "UASTC mip level {level} offset overflows"
+                                    )));
+                                };
+                                let Some(source) = level_data.get(offset..end) else {
+                                    return Err(TextureError::SuperDecompressionError(format!(
+                                        "UASTC mip level {level} has {} bytes, its size needs {end}",
+                                        level_data.len(),
+                                    )));
+                                };
                                 transcoder
                                     .transcode_slice(
-                                        &level_data[offset..(offset + level_bytes)],
+                                        source,
                                         slice_parameters,
                                         DecodeFlags::HIGH_QUALITY,
                                         transcode_block_format,
@@ -217,7 +244,7 @@ pub fn ktx2_buffer_to_image(
                                             "Failed to transcode mip level {level} from UASTC to {transcode_block_format:?}: {error:?}",
                                         ))
                                     })?;
-                                offset += level_bytes;
+                                offset = end;
                             }
                         }
                     }
@@ -1587,5 +1614,109 @@ mod tests {
         let supported_compressed_formats = CompressedImageFormats::empty();
         let result = ktx2_buffer_to_image(&buffer, supported_compressed_formats, true);
         assert!(result.is_ok());
+    }
+
+    fn build_minimal_ktx2(
+        vk_format: u32,
+        width: u32,
+        height: u32,
+        dfd: &[u8],
+        level_data: &[u8],
+    ) -> Vec<u8> {
+        let dfd_offset = 80u32 + 24;
+        let dfd_len = dfd.len() as u32;
+        let level_offset = (dfd_offset + dfd_len) as u64;
+        let level_len = level_data.len() as u64;
+
+        let mut buf = Vec::with_capacity(level_offset as usize + level_data.len());
+        // KTX2 identifier (12 bytes)
+        buf.extend_from_slice(&[
+            0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a,
+        ]);
+        buf.extend_from_slice(&vk_format.to_le_bytes()); // vkFormat
+        buf.extend_from_slice(&1u32.to_le_bytes()); // typeSize
+        buf.extend_from_slice(&width.to_le_bytes()); // pixelWidth
+        buf.extend_from_slice(&height.to_le_bytes()); // pixelHeight
+        buf.extend_from_slice(&0u32.to_le_bytes()); // pixelDepth
+        buf.extend_from_slice(&0u32.to_le_bytes()); // layerCount
+        buf.extend_from_slice(&1u32.to_le_bytes()); // faceCount
+        buf.extend_from_slice(&1u32.to_le_bytes()); // levelCount
+        buf.extend_from_slice(&0u32.to_le_bytes()); // supercompressionScheme
+        buf.extend_from_slice(&dfd_offset.to_le_bytes()); // dfdByteOffset
+        buf.extend_from_slice(&dfd_len.to_le_bytes()); // dfdByteLength
+        buf.extend_from_slice(&0u32.to_le_bytes()); // kvdByteOffset
+        buf.extend_from_slice(&0u32.to_le_bytes()); // kvdByteLength
+        buf.extend_from_slice(&0u64.to_le_bytes()); // sgdByteOffset
+        buf.extend_from_slice(&0u64.to_le_bytes()); // sgdByteLength
+                                                    // Level 0 index entry (24 bytes)
+        buf.extend_from_slice(&level_offset.to_le_bytes());
+        buf.extend_from_slice(&level_len.to_le_bytes());
+        buf.extend_from_slice(&level_len.to_le_bytes());
+        buf.extend_from_slice(dfd);
+        buf.extend_from_slice(level_data);
+        buf
+    }
+
+    #[cfg(feature = "basis-universal")]
+    #[test]
+    fn test_uastc_short_level_returns_error() {
+        // Basic DFD block for UASTC (colorModel = 166, 1 sample of 128 bits, channelType = 0)
+        let mut dfd = Vec::new();
+        dfd.extend_from_slice(&44u32.to_le_bytes()); // totalSize
+        dfd.extend_from_slice(&0u16.to_le_bytes()); // vendorId
+        dfd.extend_from_slice(&0u16.to_le_bytes()); // descriptorType
+        dfd.extend_from_slice(&2u16.to_le_bytes()); // versionNumber
+        dfd.extend_from_slice(&40u16.to_le_bytes()); // descriptorBlockSize
+        dfd.push(166); // colorModel = UASTC
+        dfd.push(1); // colorPrimaries = BT709
+        dfd.push(1); // transferFunction = Linear
+        dfd.push(0); // flags
+        dfd.extend_from_slice(&[3, 3, 0, 0]); // texelBlockDimension (4x4x1x1, stored as dim-1)
+        dfd.extend_from_slice(&[16, 0, 0, 0, 0, 0, 0, 0]); // bytesPlane
+                                                           // 1 sample (16 bytes): bitOffset=0, bitLength=127, channelType=0
+        dfd.extend_from_slice(&0u16.to_le_bytes());
+        dfd.push(127);
+        dfd.push(0);
+        dfd.extend_from_slice(&[0u8; 12]);
+
+        // 8x8 UASTC needs 4 blocks (64 bytes); provide only 16 bytes
+        let buffer = build_minimal_ktx2(0, 8, 8, &dfd, &[0u8; 16]);
+        let err = ktx2_buffer_to_image(&buffer, CompressedImageFormats::BC, false).unwrap_err();
+        assert!(matches!(
+            err,
+            crate::TextureError::SuperDecompressionError(_)
+        ));
+    }
+
+    #[test]
+    fn test_rgb8_short_level_returns_error() {
+        // Basic DFD block for R8G8B8_UNORM (colorModel = RGBSDA (2), 3 samples of 8 bits)
+        let mut dfd = Vec::new();
+        dfd.extend_from_slice(&76u32.to_le_bytes()); // totalSize
+        dfd.extend_from_slice(&0u16.to_le_bytes()); // vendorId
+        dfd.extend_from_slice(&0u16.to_le_bytes()); // descriptorType
+        dfd.extend_from_slice(&2u16.to_le_bytes()); // versionNumber
+        dfd.extend_from_slice(&72u16.to_le_bytes()); // descriptorBlockSize
+        dfd.push(1); // colorModel = RGBSDA
+        dfd.push(1); // colorPrimaries = BT709
+        dfd.push(1); // transferFunction = Linear
+        dfd.push(0); // flags
+        dfd.extend_from_slice(&[0, 0, 0, 0]); // texelBlockDimension (1x1x1x1)
+        dfd.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0]); // bytesPlane
+        for ch in 0u8..3 {
+            dfd.extend_from_slice(&(u16::from(ch) * 8).to_le_bytes()); // bitOffset
+            dfd.push(7); // bitLength (stored as length - 1)
+            dfd.push(ch); // channelType (R=0, G=1, B=2)
+            dfd.extend_from_slice(&[0u8; 12]);
+        }
+
+        // 4x4 RGB8 needs 48 bytes; provide only 10 bytes
+        let buffer = build_minimal_ktx2(0, 4, 4, &dfd, &[0u8; 10]);
+        let err =
+            ktx2_buffer_to_image(&buffer, CompressedImageFormats::empty(), false).unwrap_err();
+        assert!(
+            matches!(err, crate::TextureError::SuperDecompressionError(_)),
+            "unexpected error: {err:?}"
+        );
     }
 }
