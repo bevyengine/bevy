@@ -31,6 +31,9 @@ const TEXT_PRIMARY: Color = Color::srgb(0.92, 0.94, 0.97);
 const TEXT_MUTED: Color = Color::srgb(0.65, 0.69, 0.76);
 
 #[derive(Component, Default, Clone)]
+struct PlotFrame;
+
+#[derive(Component, Default, Clone)]
 struct UnitGuideBox;
 
 #[derive(Component, Default, Clone, Copy)]
@@ -127,9 +130,10 @@ fn headless_bezier_card() -> impl Scene {
             --
             @label("Drag P1/P2 | Tab handles | Arrows (+Shift 10x) | Esc cancel", 12.0, TEXT_MUTED)
             --
+            // Put the border on an outer frame so the inner plot's border-box matches
+            // `CurveView` coordinates without a 1px border offset on absolute children.
+            PlotFrame
             Node {
-                width: px(PLOT_SIZE),
-                height: px(PLOT_SIZE),
                 align_self: AlignSelf::Center,
                 border: UiRect::all(px(1)),
                 border_radius: BorderRadius::all(px(6)),
@@ -137,33 +141,39 @@ fn headless_bezier_card() -> impl Scene {
             }
             BackgroundColor(BG_PLOT)
             BorderColor::all(BORDER_SUBTLE)
-            BezierCurve
-            BezierCurveValue(CubicBezierEasing::EASE)
-            CurvePlot { inset: PLOT_INSET }
-            CurveViewport { min: Vec2::new(0.0, -0.35), max: Vec2::new(1.0, 1.35) }
-            TabIndex(0)
-            on(bezier_curve_self_update)
             Children [
-                UnitGuideBox
-                Node { position_type: PositionType::Absolute, border: UiRect::all(px(1)) }
-                BorderColor::all(Color::srgba(0.55, 0.60, 0.70, 0.28))
-                Pickable::IGNORE
-                --
-                CurveSegmentsRoot
-                Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100) }
-                Pickable::IGNORE
-                --
-                @tangent_line(BezierHandle::P1)
-                --
-                @tangent_line(BezierHandle::P2)
-                --
-                @endpoint_dot(Vec2::ZERO)
-                --
-                @endpoint_dot(Vec2::ONE)
-                --
-                @handle_dot(BezierHandle::P1, P1_COLOR)
-                --
-                @handle_dot(BezierHandle::P2, P2_COLOR)
+                Node {
+                    width: px(PLOT_SIZE),
+                    height: px(PLOT_SIZE),
+                }
+                BezierCurve
+                BezierCurveValue(CubicBezierEasing::EASE)
+                CurvePlot { inset: PLOT_INSET }
+                CurveViewport { min: Vec2::new(0.0, -0.35), max: Vec2::new(1.0, 1.35) }
+                TabIndex(0)
+                on(bezier_curve_self_update)
+                Children [
+                    UnitGuideBox
+                    Node { position_type: PositionType::Absolute, border: UiRect::all(px(1)) }
+                    BorderColor::all(Color::srgba(0.55, 0.60, 0.70, 0.28))
+                    Pickable::IGNORE
+                    --
+                    CurveSegmentsRoot
+                    Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100) }
+                    Pickable::IGNORE
+                    --
+                    @tangent_line(BezierHandle::P1)
+                    --
+                    @tangent_line(BezierHandle::P2)
+                    --
+                    @endpoint_dot(Vec2::ZERO)
+                    --
+                    @endpoint_dot(Vec2::ONE)
+                    --
+                    @handle_dot(BezierHandle::P1, P1_COLOR)
+                    --
+                    @handle_dot(BezierHandle::P2, P2_COLOR)
+                ]
             ]
             --
             PreviewTrack
@@ -257,8 +267,20 @@ fn place_segment(node: &mut Node, transform: &mut UiTransform, a: Vec2, b: Vec2,
 
 /// Updates the unit `[0, 1] x [0, 1]` guide box, endpoint markers, and tangent lines from the
 /// current [`CurveView`] and [`BezierCurveValue`].
+#[expect(
+    clippy::type_complexity,
+    reason = "Query filter tracks all components that affect guide geometry."
+)]
 fn sync_plot_guides(
-    q_curve: Query<(&BezierCurveValue, &CurvePlot, &CurveViewport, &ComputedNode)>,
+    q_curve: Query<
+        (&BezierCurveValue, &CurvePlot, &CurveViewport, &ComputedNode),
+        Or<(
+            Changed<BezierCurveValue>,
+            Changed<CurvePlot>,
+            Changed<CurveViewport>,
+            Changed<ComputedNode>,
+        )>,
+    >,
     mut q_unit_box: Query<
         &mut Node,
         (
@@ -280,21 +302,35 @@ fn sync_plot_guides(
         return;
     };
     let view = CurveView::from_computed(computed, plot, *viewport);
-    if view.size.x <= 0.0 || view.size.y <= 0.0 {
+    if !(view.size.x > 0.0 && view.size.y > 0.0 && view.size.is_finite()) {
         return;
     }
 
     if let Ok(mut box_node) = q_unit_box.single_mut() {
         let (tl, br) = (view.to_pixels(Vec2::Y), view.to_pixels(Vec2::X));
-        box_node.left = px(tl.x);
-        box_node.top = px(tl.y);
-        box_node.width = px((br.x - tl.x).max(0.0));
-        box_node.height = px((br.y - tl.y).max(0.0));
+        let left = px(tl.x);
+        let top = px(tl.y);
+        let width = px((br.x - tl.x).max(0.0));
+        let height = px((br.y - tl.y).max(0.0));
+        if box_node.left != left
+            || box_node.top != top
+            || box_node.width != width
+            || box_node.height != height
+        {
+            box_node.left = left;
+            box_node.top = top;
+            box_node.width = width;
+            box_node.height = height;
+        }
     }
     for (EndpointDot(pt), mut node) in &mut q_endpoints {
         let pos = view.to_pixels(*pt);
-        node.left = px(pos.x - ENDPOINT_SIZE * 0.5);
-        node.top = px(pos.y - ENDPOINT_SIZE * 0.5);
+        let left = px(pos.x - ENDPOINT_SIZE * 0.5);
+        let top = px(pos.y - ENDPOINT_SIZE * 0.5);
+        if node.left != left || node.top != top {
+            node.left = left;
+            node.top = top;
+        }
     }
     for (TangentLine(handle), mut node, mut transform) in &mut q_tangents {
         let (anchor, target) = match handle {
@@ -313,55 +349,86 @@ fn sync_plot_guides(
 
 /// Updates the plot border and handle marker positions, colors, and focus outlines from the
 /// current [`BezierCurveValue`], [`BezierCurveFocus`], [`BezierCurveDrag`], and [`InputFocus`].
+#[expect(
+    clippy::type_complexity,
+    reason = "Query reads change status across all curve components driving handle visuals."
+)]
 fn sync_bezier_handles(
-    mut q_curve: Query<(
+    q_curve: Query<(
         Entity,
-        &BezierCurveValue,
-        &BezierCurveFocus,
-        Option<&BezierCurveDrag>,
-        &CurvePlot,
-        &CurveViewport,
-        &ComputedNode,
-        &mut BorderColor,
+        Ref<BezierCurveValue>,
+        Ref<BezierCurveFocus>,
+        Option<Ref<BezierCurveDrag>>,
+        Ref<CurvePlot>,
+        Ref<CurveViewport>,
+        Ref<ComputedNode>,
     )>,
+    mut removed_drag: RemovedComponents<BezierCurveDrag>,
+    mut q_frame: Query<&mut BorderColor, With<PlotFrame>>,
     mut q_handles: Query<(&HandleDot, &mut Node, &mut BackgroundColor, &mut Outline)>,
     input_focus: Res<InputFocus>,
 ) {
-    let Ok((entity, value, focus, drag, plot, viewport, computed, mut border)) =
-        q_curve.single_mut()
-    else {
+    let Ok((entity, value, focus, drag, plot, viewport, computed)) = q_curve.single() else {
         return;
     };
-    let is_focused = input_focus.get() == Some(entity);
-    *border = BorderColor::all(if is_focused || drag.is_some() {
-        BORDER_FOCUSED
-    } else {
-        BORDER_SUBTLE
-    });
+    let drag_removed = removed_drag.read().any(|e| e == entity);
+    let geometry_changed =
+        value.is_changed() || plot.is_changed() || viewport.is_changed() || computed.is_changed();
+    let style_changed = focus.is_changed()
+        || drag.as_ref().is_some_and(DetectChanges::is_changed)
+        || drag_removed
+        || input_focus.is_changed();
+    if !geometry_changed && !style_changed {
+        return;
+    }
 
-    let view = CurveView::from_computed(computed, plot, *viewport);
-    if view.size.x <= 0.0 || view.size.y <= 0.0 {
+    let is_focused = input_focus.get() == Some(entity);
+    if style_changed && let Ok(mut border) = q_frame.single_mut() {
+        let next_border = BorderColor::all(if is_focused || drag.is_some() {
+            BORDER_FOCUSED
+        } else {
+            BORDER_SUBTLE
+        });
+        border.set_if_neq(next_border);
+    }
+
+    let view = CurveView::from_computed(&computed, &plot, *viewport);
+    if !(view.size.x > 0.0 && view.size.y > 0.0 && view.size.is_finite()) {
         return;
     }
 
     for (&HandleDot(handle), mut node, mut bg, mut outline) in &mut q_handles {
-        let pos = view.to_pixels(value.handle(handle));
-        node.left = px(pos.x - HANDLE_SIZE * 0.5);
-        node.top = px(pos.y - HANDLE_SIZE * 0.5);
-        let dragging = drag.is_some_and(|d| d.handle == handle);
-        let handle_focused = is_focused && focus.0 == Some(handle);
-        bg.0 = if dragging {
-            HANDLE_DRAG_COLOR
-        } else if handle == BezierHandle::P1 {
-            P1_COLOR
-        } else {
-            P2_COLOR
-        };
-        outline.color = if handle_focused || dragging {
-            TEXT_PRIMARY
-        } else {
-            Color::NONE
-        };
+        if geometry_changed {
+            let pos = view.to_pixels(value.handle(handle));
+            let left = px(pos.x - HANDLE_SIZE * 0.5);
+            let top = px(pos.y - HANDLE_SIZE * 0.5);
+            if node.left != left || node.top != top {
+                node.left = left;
+                node.top = top;
+            }
+        }
+        if style_changed {
+            let dragging = drag.is_some_and(|d| d.handle == handle);
+            let handle_focused = is_focused && focus.0 == Some(handle);
+            let next_bg = if dragging {
+                HANDLE_DRAG_COLOR
+            } else if handle == BezierHandle::P1 {
+                P1_COLOR
+            } else {
+                P2_COLOR
+            };
+            if bg.0 != next_bg {
+                bg.0 = next_bg;
+            }
+            let next_outline = if handle_focused || dragging {
+                TEXT_PRIMARY
+            } else {
+                Color::NONE
+            };
+            if outline.color != next_outline {
+                outline.color = next_outline;
+            }
+        }
     }
 }
 

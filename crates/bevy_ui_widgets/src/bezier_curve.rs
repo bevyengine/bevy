@@ -8,6 +8,7 @@ use bevy_curve::CubicBezierEasing;
 use bevy_ecs::{
     change_detection::DetectChangesMut,
     component::Component,
+    entity::Entity,
     lifecycle::{Add, Insert, Remove},
     observer::On,
     query::{Added, Changed, Has, Or, With, Without},
@@ -260,23 +261,47 @@ pub fn bezier_curve_self_update(
 
 #[inline]
 fn clamp_handle_to_viewport(pos: Vec2, viewport: CurveViewport) -> Vec2 {
-    let min = Vec2::new(0.0, viewport.min.y.min(viewport.max.y));
-    let max = Vec2::new(1.0, viewport.min.y.max(viewport.max.y));
+    let y_a = if viewport.min.y.is_finite() {
+        viewport.min.y
+    } else {
+        0.0
+    };
+    let y_b = if viewport.max.y.is_finite() {
+        viewport.max.y
+    } else {
+        1.0
+    };
+    let min = Vec2::new(0.0, y_a.min(y_b));
+    let max = Vec2::new(1.0, y_a.max(y_b));
     pos.clamp(min, max)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal coordinate helper avoids allocating an intermediate context struct."
+)]
 fn pointer_local_pixel(
     hit: &HitData,
-    use_hit_position: bool,
+    original_target: Entity,
+    target_entity: Entity,
     pointer_position: Vec2,
     computed: &ComputedNode,
     transform: Option<&UiGlobalTransform>,
     target_info: Option<&ComputedUiRenderTargetInfo>,
+    q_node: &Query<(&ComputedNode, &UiGlobalTransform)>,
     ui_scale: f32,
 ) -> Option<Vec2> {
     let logical_size = computed.size() * computed.inverse_scale_factor();
-    let normalized = if use_hit_position && let Some(pos) = hit.position {
+    let normalized = if original_target == target_entity
+        && let Some(pos) = hit.position
+    {
         pos.truncate()
+    } else if let Some(pos) = hit.position
+        && let Ok((child_computed, child_transform)) = q_node.get(original_target)
+    {
+        let press_physical =
+            child_transform.transform_point2(pos.truncate() * child_computed.size());
+        computed.normalize_point(transform.copied().unwrap_or_default(), press_physical)?
     } else {
         let scale_factor = target_info.map_or(1.0, ComputedUiRenderTargetInfo::scale_factor);
         let transform = transform.copied().unwrap_or_default();
@@ -289,9 +314,16 @@ fn proposed_drag_value(
     drag: &BezierCurveDrag,
     distance: Vec2,
     view: &CurveView,
+    transform: Option<&UiGlobalTransform>,
     ui_scale: f32,
 ) -> BezierCurveValue {
-    let pixel_delta = distance / ui_scale.max(f32::EPSILON);
+    let mut pixel_delta = distance / ui_scale.max(f32::EPSILON);
+    if let Some(transform) = transform {
+        let mat = transform.affine().matrix2;
+        if mat.determinant().abs() > f32::EPSILON {
+            pixel_delta = mat.inverse() * pixel_delta;
+        }
+    }
     let graph_delta = view.delta_to_graph(pixel_delta);
     let target = drag.initial_value.handle(drag.handle) + graph_delta;
     let clamped = clamp_handle_to_viewport(target, view.viewport);
@@ -309,29 +341,43 @@ fn bezier_curve_on_pointer_press(
         Option<&UiGlobalTransform>,
         Option<&ComputedUiRenderTargetInfo>,
         &mut BezierCurveFocus,
+        Has<BezierCurveDrag>,
         Has<InteractionDisabled>,
     )>,
+    q_node: Query<(&ComputedNode, &UiGlobalTransform)>,
     ui_scale: Option<Res<UiScale>>,
 ) {
     if press.button != PointerButton::Primary {
         return;
     }
-    let Ok((curve, value, plot, viewport, computed, transform, target_info, mut focus, disabled)) =
-        q_curve.get_mut(press.entity)
+    let Ok((
+        curve,
+        value,
+        plot,
+        viewport,
+        computed,
+        transform,
+        target_info,
+        mut focus,
+        has_drag,
+        disabled,
+    )) = q_curve.get_mut(press.entity)
     else {
         return;
     };
-    if disabled {
+    if disabled || has_drag {
         return;
     }
     let scale = ui_scale.map_or(1.0, |s| s.0).max(f32::EPSILON);
     let Some(local_pixel) = pointer_local_pixel(
         &press.hit,
-        press.original_event_target() == press.entity,
+        press.original_event_target(),
+        press.entity,
         press.pointer.position,
         computed,
         transform,
         target_info,
+        &q_node,
         scale,
     ) else {
         return;
@@ -357,6 +403,7 @@ fn bezier_curve_on_drag_start(
         Has<BezierCurveDrag>,
         Has<InteractionDisabled>,
     )>,
+    q_node: Query<(&ComputedNode, &UiGlobalTransform)>,
     ui_scale: Option<Res<UiScale>>,
     capture_map: Option<ResMut<PointerCaptureMap>>,
     mut commands: Commands,
@@ -385,11 +432,13 @@ fn bezier_curve_on_drag_start(
     let scale = ui_scale.map_or(1.0, |s| s.0).max(f32::EPSILON);
     let Some(local_pixel) = pointer_local_pixel(
         &drag_start.hit,
-        drag_start.original_event_target() == drag_start.entity,
+        drag_start.original_event_target(),
+        drag_start.entity,
         drag_start.pointer.position,
         computed,
         transform,
         target_info,
+        &q_node,
         scale,
     ) else {
         return;
@@ -423,6 +472,7 @@ fn bezier_curve_on_drag(
             &CurvePlot,
             &CurveViewport,
             &ComputedNode,
+            Option<&UiGlobalTransform>,
             Has<InteractionDisabled>,
         ),
         With<BezierCurve>,
@@ -433,7 +483,8 @@ fn bezier_curve_on_drag(
     if drag.button != PointerButton::Primary {
         return;
     }
-    let Ok((drag_state, plot, viewport, computed, disabled)) = q_curve.get(drag.entity) else {
+    let Ok((drag_state, plot, viewport, computed, transform, disabled)) = q_curve.get(drag.entity)
+    else {
         return;
     };
     if drag_state.pointer_id != drag.pointer.id {
@@ -451,7 +502,7 @@ fn bezier_curve_on_drag(
     }
     let view = CurveView::from_computed(computed, plot, *viewport);
     let scale = ui_scale.map_or(1.0, |s| s.0);
-    let proposed = proposed_drag_value(drag_state, drag.distance, &view, scale);
+    let proposed = proposed_drag_value(drag_state, drag.distance, &view, transform, scale);
     commands.trigger(ValueChange {
         source: drag.entity,
         value: proposed,
@@ -467,6 +518,7 @@ fn bezier_curve_on_drag_end(
             &CurvePlot,
             &CurveViewport,
             &ComputedNode,
+            Option<&UiGlobalTransform>,
             Has<InteractionDisabled>,
         ),
         With<BezierCurve>,
@@ -477,7 +529,9 @@ fn bezier_curve_on_drag_end(
     if drag_end.button != PointerButton::Primary {
         return;
     }
-    let Ok((drag_state, plot, viewport, computed, disabled)) = q_curve.get(drag_end.entity) else {
+    let Ok((drag_state, plot, viewport, computed, transform, disabled)) =
+        q_curve.get(drag_end.entity)
+    else {
         return;
     };
     if drag_state.pointer_id != drag_end.pointer.id {
@@ -489,7 +543,7 @@ fn bezier_curve_on_drag_end(
     } else {
         let view = CurveView::from_computed(computed, plot, *viewport);
         let scale = ui_scale.map_or(1.0, |s| s.0);
-        proposed_drag_value(drag_state, drag_end.distance, &view, scale)
+        proposed_drag_value(drag_state, drag_end.distance, &view, transform, scale)
     };
     commands.entity(drag_end.entity).remove::<BezierCurveDrag>();
     commands.trigger(ValueChange {
@@ -573,6 +627,9 @@ fn bezier_curve_on_key_input(
     }
 
     let entity = focused_input.focused_entity;
+    if focused_input.original_event_target() != entity {
+        return;
+    }
     let Ok((curve, value, viewport, mut focus, drag_state, disabled)) = q_curve.get_mut(entity)
     else {
         return;
@@ -593,7 +650,20 @@ fn bezier_curve_on_key_input(
         return;
     }
 
-    if disabled || drag_state.is_some() {
+    if disabled {
+        return;
+    }
+    if drag_state.is_some() {
+        if matches!(
+            input.key_code,
+            KeyCode::Tab
+                | KeyCode::ArrowLeft
+                | KeyCode::ArrowRight
+                | KeyCode::ArrowUp
+                | KeyCode::ArrowDown
+        ) {
+            focused_input.propagate(false);
+        }
         return;
     }
 
@@ -645,10 +715,26 @@ fn bezier_curve_on_key_input(
 
 fn bezier_curve_on_focus_lost(
     focus_lost: On<FocusLost>,
-    mut q_curve: Query<&mut BezierCurveFocus, With<BezierCurve>>,
+    mut q_curve: Query<(&mut BezierCurveFocus, Option<&BezierCurveDrag>), With<BezierCurve>>,
+    mut commands: Commands,
 ) {
-    if let Ok(mut focus) = q_curve.get_mut(focus_lost.entity) {
-        focus.set_if_neq(BezierCurveFocus(None));
+    if focus_lost.original_event_target() != focus_lost.entity {
+        return;
+    }
+    let Ok((mut focus, drag_state)) = q_curve.get_mut(focus_lost.entity) else {
+        return;
+    };
+    focus.set_if_neq(BezierCurveFocus(None));
+    if let Some(drag_state) = drag_state {
+        let initial_value = drag_state.initial_value;
+        commands
+            .entity(focus_lost.entity)
+            .remove::<BezierCurveDrag>();
+        commands.trigger(ValueChange {
+            source: focus_lost.entity,
+            value: initial_value,
+            is_final: true,
+        });
     }
 }
 
@@ -681,6 +767,8 @@ fn flatten_bezier_paths(
         ),
         (
             With<BezierCurve>,
+            // Disjoint from `update_scrollbar_thumb`'s `&mut ComputedNode, With<ScrollbarThumb>`
+            // query to avoid a `PostUpdate` schedule ambiguity.
             Without<ScrollbarThumb>,
             Or<(
                 Changed<BezierCurveValue>,
@@ -695,7 +783,7 @@ fn flatten_bezier_paths(
 ) {
     for (value, plot, viewport, computed, mut path) in &mut q_curves {
         let view = CurveView::from_computed(computed, plot, *viewport);
-        if view.size.x <= 0.0 || view.size.y <= 0.0 {
+        if !(view.size.x > 0.0 && view.size.y > 0.0 && view.size.is_finite()) {
             if !path.0.is_empty() {
                 path.0.clear();
             }
@@ -1554,5 +1642,416 @@ mod tests {
 
         press_key(&mut app, KeyCode::ArrowRight, Key::ArrowRight, window);
         assert_eq!(curve_value(&app, curve), initial);
+    }
+
+    #[test]
+    fn bubbled_drag_start_from_pickable_child_uses_press_position_after_fast_flick() {
+        let (mut app, window, camera) = bezier_app();
+        let size = vec2(200.0, 200.0);
+        let initial = BezierCurveValue::new(vec2(0.2, 0.2), vec2(0.8, 0.8));
+        let curve = spawn_curve(&mut app, window, initial, size, 0.0, CurveViewport::UNIT);
+        let plot_center = vec2(300.0, 250.0);
+        app.world_mut()
+            .entity_mut(curve)
+            .insert(UiGlobalTransform::from(
+                bevy_math::Affine2::from_translation(plot_center),
+            ));
+
+        let view = CurveView::new(size, 0.0, CurveViewport::UNIT);
+        let p2_local = view.to_pixels(initial.p2());
+        let p2_window = (plot_center - size * 0.5) + p2_local;
+        let child = app
+            .world_mut()
+            .spawn((
+                ComputedNode {
+                    size: vec2(16.0, 16.0),
+                    inverse_scale_factor: 1.0,
+                    ..ComputedNode::DEFAULT
+                },
+                UiGlobalTransform::from(bevy_math::Affine2::from_translation(p2_window)),
+                ChildOf(curve),
+            ))
+            .id();
+        app.update();
+
+        // Simulate a fast flick where `pointer.position` has already moved 60px away from P2
+        // while `hit.position` still points at the center of the pressed child handle.
+        trigger_event(
+            &mut app,
+            PointerDragStart {
+                entity: child,
+                pointer: pointer_at(p2_window + vec2(60.0, -60.0)),
+                button: PointerButton::Primary,
+                hit: HitData {
+                    camera,
+                    depth: 0.0,
+                    position: Some(bevy_math::Vec3::ZERO),
+                    normal: None,
+                    extra: None,
+                },
+            },
+        );
+
+        assert_eq!(
+            app.world()
+                .entity(curve)
+                .get::<BezierCurveDrag>()
+                .map(|d| d.handle),
+            Some(BezierHandle::P2)
+        );
+        assert!(app
+            .world()
+            .resource::<PointerCaptureMap>()
+            .get(&PointerId::Mouse)
+            .is_some_and(|(e, _)| e == curve));
+    }
+
+    #[test]
+    fn tab_during_drag_does_not_steal_focus_and_escape_still_cancels() {
+        let (mut app, window, camera) = bezier_app();
+        let group = app
+            .world_mut()
+            .spawn((TabGroup::default(), ChildOf(window)))
+            .id();
+        let size = vec2(200.0, 200.0);
+        let initial = BezierCurveValue::new(vec2(0.25, 0.25), vec2(0.75, 0.75));
+        let curve = spawn_curve(&mut app, group, initial, size, 0.0, CurveViewport::UNIT);
+        app.world_mut().entity_mut(curve).insert(TabIndex(0));
+        let _after = app.world_mut().spawn((TabIndex(1), ChildOf(group))).id();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(curve, FocusCause::Navigated);
+        app.update();
+
+        let view = CurveView::new(size, 0.0, CurveViewport::UNIT);
+        let p1_px = view.to_pixels(initial.p1());
+        trigger_event(
+            &mut app,
+            PointerDragStart {
+                entity: curve,
+                pointer: pointer_at(p1_px),
+                button: PointerButton::Primary,
+                hit: hit_at_local_pixel(camera, p1_px, size),
+            },
+        );
+        trigger_event(
+            &mut app,
+            PointerDrag {
+                entity: curve,
+                pointer: pointer_at(p1_px + vec2(40.0, -40.0)),
+                button: PointerButton::Primary,
+                distance: vec2(40.0, -40.0),
+                delta: vec2(40.0, -40.0),
+            },
+        );
+        assert_ne!(curve_value(&app, curve), initial);
+
+        press_key(&mut app, KeyCode::Tab, Key::Tab, window);
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(curve));
+        assert!(app.world().entity(curve).get::<BezierCurveDrag>().is_some());
+
+        press_key(&mut app, KeyCode::Escape, Key::Escape, window);
+        assert_eq!(curve_value(&app, curve), initial);
+        assert!(app.world().entity(curve).get::<BezierCurveDrag>().is_none());
+        assert!(app.world().resource::<PointerCaptureMap>().0.is_empty());
+    }
+
+    #[test]
+    fn focus_lost_mid_drag_cancels_drag_and_reverts_value() {
+        let (mut app, window, camera) = bezier_app();
+        let other = app
+            .world_mut()
+            .spawn((Focusable, TabIndex(0), ChildOf(window)))
+            .id();
+        let size = vec2(200.0, 200.0);
+        let initial = BezierCurveValue::new(vec2(0.25, 0.25), vec2(0.75, 0.75));
+        let curve = spawn_curve(&mut app, window, initial, size, 0.0, CurveViewport::UNIT);
+        let view = CurveView::new(size, 0.0, CurveViewport::UNIT);
+
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(curve, FocusCause::Pressed);
+        app.update();
+
+        let p1_px = view.to_pixels(initial.p1());
+        trigger_event(
+            &mut app,
+            PointerDragStart {
+                entity: curve,
+                pointer: pointer_at(p1_px),
+                button: PointerButton::Primary,
+                hit: hit_at_local_pixel(camera, p1_px, size),
+            },
+        );
+        trigger_event(
+            &mut app,
+            PointerDrag {
+                entity: curve,
+                pointer: pointer_at(p1_px + vec2(30.0, -30.0)),
+                button: PointerButton::Primary,
+                distance: vec2(30.0, -30.0),
+                delta: vec2(30.0, -30.0),
+            },
+        );
+        assert_ne!(curve_value(&app, curve), initial);
+
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(other, FocusCause::Pressed);
+        app.update();
+
+        assert_eq!(curve_value(&app, curve), initial);
+        assert!(app.world().entity(curve).get::<BezierCurveDrag>().is_none());
+        assert!(app.world().resource::<PointerCaptureMap>().0.is_empty());
+        assert_eq!(
+            app.world()
+                .entity(curve)
+                .get::<BezierCurveFocus>()
+                .unwrap()
+                .0,
+            None
+        );
+        assert_eq!(
+            app.world().resource::<RecordedChanges>().0.last(),
+            Some(&(initial, true))
+        );
+    }
+
+    #[test]
+    fn focused_descendant_keeps_tab_and_arrow_keys() {
+        let (mut app, window, _camera) = bezier_app();
+        let group = app
+            .world_mut()
+            .spawn((TabGroup::default(), ChildOf(window)))
+            .id();
+        let initial = BezierCurveValue::new(vec2(0.3, 0.3), vec2(0.7, 0.7));
+        let curve = spawn_curve(
+            &mut app,
+            group,
+            initial,
+            vec2(200.0, 200.0),
+            0.0,
+            CurveViewport::UNIT,
+        );
+        app.world_mut().entity_mut(curve).insert(TabIndex(0));
+        let child = app
+            .world_mut()
+            .spawn((Focusable, TabIndex(1), ChildOf(curve)))
+            .id();
+        let sibling = app
+            .world_mut()
+            .spawn((Focusable, TabIndex(2), ChildOf(group)))
+            .id();
+
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(child, FocusCause::Navigated);
+        app.update();
+
+        press_key(&mut app, KeyCode::ArrowRight, Key::ArrowRight, window);
+        assert_eq!(curve_value(&app, curve), initial);
+        assert_eq!(
+            app.world()
+                .entity(curve)
+                .get::<BezierCurveFocus>()
+                .unwrap()
+                .0,
+            None
+        );
+
+        press_key(&mut app, KeyCode::Tab, Key::Tab, window);
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(sibling));
+        assert_eq!(
+            app.world()
+                .entity(curve)
+                .get::<BezierCurveFocus>()
+                .unwrap()
+                .0,
+            None
+        );
+    }
+
+    #[test]
+    fn non_finite_value_size_and_viewport_do_not_panic_or_loop() {
+        #[derive(Resource, Default)]
+        struct PathChangedCount(usize);
+
+        fn count_path_changes(
+            q: Query<(), (With<BezierCurve>, Changed<CurvePath>)>,
+            mut count: ResMut<PathChangedCount>,
+        ) {
+            count.0 += q.iter().count();
+        }
+
+        let (mut app, window, _camera) = bezier_app();
+        app.init_resource::<PathChangedCount>();
+        app.add_systems(
+            PostUpdate,
+            count_path_changes.after(BezierCurveSystems::FlattenPath),
+        );
+
+        let initial = BezierCurveValue::new(vec2(0.5, f32::NAN), vec2(0.5, 0.5));
+        let curve = spawn_curve(
+            &mut app,
+            window,
+            initial,
+            vec2(200.0, 200.0),
+            0.0,
+            CurveViewport::UNIT,
+        );
+        assert!(app
+            .world()
+            .entity(curve)
+            .get::<CurvePath>()
+            .unwrap()
+            .0
+            .is_empty());
+
+        let count_after_spawn = app.world().resource::<PathChangedCount>().0;
+        app.update();
+        assert_eq!(
+            app.world().resource::<PathChangedCount>().0,
+            count_after_spawn,
+            "idle frame with NaN control point must not keep marking CurvePath changed"
+        );
+
+        // NaN viewport bounds must not panic during flattening or clamping on nudge.
+        app.world_mut()
+            .entity_mut(curve)
+            .insert(CurveViewport::new(vec2(0.0, f32::NAN), vec2(1.0, f32::NAN)));
+        app.update();
+
+        app.world_mut().entity_mut(curve).insert(ComputedNode {
+            size: vec2(f32::NAN, 200.0),
+            inverse_scale_factor: 1.0,
+            ..ComputedNode::DEFAULT
+        });
+        app.update();
+        assert!(app
+            .world()
+            .entity(curve)
+            .get::<CurvePath>()
+            .unwrap()
+            .0
+            .is_empty());
+
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(curve, FocusCause::Navigated);
+        app.update();
+        press_key(&mut app, KeyCode::ArrowUp, Key::ArrowUp, window);
+    }
+
+    #[test]
+    fn rotated_and_scaled_plot_drag_maps_screen_delta_into_local_axes() {
+        let (mut app, window, camera) = bezier_app();
+        let size = vec2(200.0, 200.0);
+        let initial = BezierCurveValue::new(vec2(0.5, 0.5), vec2(0.8, 0.8));
+        let curve = spawn_curve(&mut app, window, initial, size, 0.0, CurveViewport::UNIT);
+
+        // Rotate +90 degrees and scale 2x: screen +Y maps to local +X (halved by scale).
+        let affine = bevy_math::Affine2::from_scale_angle_translation(
+            Vec2::splat(2.0),
+            core::f32::consts::FRAC_PI_2,
+            Vec2::ZERO,
+        );
+        app.world_mut()
+            .entity_mut(curve)
+            .insert(UiGlobalTransform::from(affine));
+        app.update();
+
+        let view = CurveView::new(size, 0.0, CurveViewport::UNIT);
+        let p1_px = view.to_pixels(initial.p1());
+        trigger_event(
+            &mut app,
+            PointerDragStart {
+                entity: curve,
+                pointer: pointer_at(p1_px),
+                button: PointerButton::Primary,
+                hit: hit_at_local_pixel(camera, p1_px, size),
+            },
+        );
+
+        // Moving +40px along screen +Y corresponds to +20px along local +X -> +0.10 in graph X.
+        let distance = vec2(0.0, 40.0);
+        trigger_event(
+            &mut app,
+            PointerDrag {
+                entity: curve,
+                pointer: pointer_at(p1_px + distance),
+                button: PointerButton::Primary,
+                distance,
+                delta: distance,
+            },
+        );
+
+        let moved = curve_value(&app, curve);
+        assert!(
+            (moved.p1().x - 0.6).abs() < 1e-4,
+            "expected x ~= 0.6, got {}",
+            moved.p1().x
+        );
+        assert!(
+            (moved.p1().y - 0.5).abs() < 1e-4,
+            "expected y ~= 0.5, got {}",
+            moved.p1().y
+        );
+    }
+
+    #[test]
+    fn secondary_pointer_press_mid_drag_does_not_clobber_focus() {
+        let (mut app, window, camera) = bezier_app();
+        let size = vec2(200.0, 200.0);
+        let initial = BezierCurveValue::new(vec2(0.25, 0.25), vec2(0.75, 0.75));
+        let curve = spawn_curve(&mut app, window, initial, size, 0.0, CurveViewport::UNIT);
+        let view = CurveView::new(size, 0.0, CurveViewport::UNIT);
+
+        let p1_px = view.to_pixels(initial.p1());
+        trigger_event(
+            &mut app,
+            PointerDragStart {
+                entity: curve,
+                pointer: pointer_at(p1_px),
+                button: PointerButton::Primary,
+                hit: hit_at_local_pixel(camera, p1_px, size),
+            },
+        );
+        assert_eq!(
+            app.world()
+                .entity(curve)
+                .get::<BezierCurveFocus>()
+                .unwrap()
+                .0,
+            Some(BezierHandle::P1)
+        );
+
+        let p2_px = view.to_pixels(initial.p2());
+        trigger_event(
+            &mut app,
+            PointerPress {
+                entity: curve,
+                pointer: Pointer::new(
+                    PointerId::Touch(1),
+                    Location {
+                        target: NormalizedRenderTarget::None {
+                            width: 0,
+                            height: 0,
+                        },
+                        position: p2_px,
+                    },
+                ),
+                button: PointerButton::Primary,
+                count: 1,
+                hit: hit_at_local_pixel(camera, p2_px, size),
+            },
+        );
+        assert_eq!(
+            app.world()
+                .entity(curve)
+                .get::<BezierCurveFocus>()
+                .unwrap()
+                .0,
+            Some(BezierHandle::P1)
+        );
     }
 }

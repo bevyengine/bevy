@@ -155,12 +155,12 @@ impl CurveView {
         let rect = self.inner_rect();
         let inner = rect.size();
         let span = self.viewport.span();
-        let u = if span.x.abs() > f32::EPSILON {
+        let u = if span.x != 0.0 && span.x.is_finite() {
             (point.x - self.viewport.min.x) / span.x
         } else {
             0.0
         };
-        let v = if span.y.abs() > f32::EPSILON {
+        let v = if span.y != 0.0 && span.y.is_finite() {
             (point.y - self.viewport.min.y) / span.y
         } else {
             0.0
@@ -221,6 +221,14 @@ impl CurveView {
 /// If `out` is empty (or its last point differs from `p0`), `p0` is pushed first; adjacent segments
 /// sharing a join point therefore do not emit duplicate vertices.
 pub fn flatten_bezier(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, tolerance: f32, out: &mut Vec<Vec2>) {
+    if !p0.is_finite()
+        || !p1.is_finite()
+        || !p2.is_finite()
+        || !p3.is_finite()
+        || !tolerance.is_finite()
+    {
+        return;
+    }
     let needs_start = out.last().is_none_or(|&last| last != p0);
     let required = 1 + usize::from(needs_start);
     if out.len().saturating_add(required) > MAX_PATH_POINTS {
@@ -489,5 +497,55 @@ mod tests {
         );
         assert_eq!(pts.len(), MAX_PATH_POINTS);
         assert_eq!(pts.last().copied(), Some(vec2(40.0, 0.0)));
+    }
+
+    #[test]
+    fn flatten_bezier_ignores_non_finite_inputs() {
+        let mut pts = Vec::new();
+        flatten_bezier(
+            vec2(0.0, 0.0),
+            vec2(10.0, f32::NAN),
+            vec2(20.0, 10.0),
+            vec2(30.0, 0.0),
+            FLATNESS,
+            &mut pts,
+        );
+        assert!(pts.is_empty());
+
+        flatten_bezier(
+            vec2(0.0, 0.0),
+            vec2(10.0, f32::INFINITY),
+            vec2(20.0, 10.0),
+            vec2(30.0, 0.0),
+            FLATNESS,
+            &mut pts,
+        );
+        assert!(pts.is_empty());
+
+        flatten_bezier(
+            vec2(0.0, 0.0),
+            vec2(10.0, 10.0),
+            vec2(20.0, 10.0),
+            vec2(30.0, 0.0),
+            f32::NAN,
+            &mut pts,
+        );
+        assert!(pts.is_empty());
+    }
+
+    #[test]
+    fn to_pixels_handles_small_viewport_spans() {
+        let viewport = CurveViewport::new(vec2(0.0, 0.0), vec2(1e-8, 1e-8));
+        let view = CurveView::new(vec2(100.0, 100.0), 0.0, viewport);
+        let mid = view.to_pixels(vec2(0.5e-8, 0.5e-8));
+        assert!((mid - vec2(50.0, 50.0)).length() < 1e-3, "got {mid:?}");
+
+        let nan_span = CurveView::new(
+            vec2(100.0, 100.0),
+            0.0,
+            CurveViewport::new(vec2(0.0, f32::NAN), vec2(1.0, 1.0)),
+        );
+        let pt = nan_span.to_pixels(vec2(0.5, 0.5));
+        assert!(pt.is_finite(), "expected finite fallback, got {pt:?}");
     }
 }
