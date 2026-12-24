@@ -109,7 +109,7 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
 
         path.throughput_past_first_hit *= next_bounce.throughput;
         @if(RESTIR)
-        if bounce == 0u { factor_out_x1_brdf(&path, next_bounce.wi, F_ab); }
+        if bounce == 0u { factor_out_x1_brdf(&path, next_bounce); }
 
         // Trace the next bounce
         let ray = trace_ray(path.ray_origin, next_bounce.wi, RAY_T_MIN, RAY_T_MAX, RAY_FLAG_NONE);
@@ -187,7 +187,7 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
             // probability. Without ReSTIR it already is that quantity.
             var full_throughput = path.throughput_past_first_hit;
             @if(RESTIR)
-            full_throughput *= max(path.x1_brdf, vec3(0.0001));
+            full_throughput *= path.x1_brdf;
             let rr = saturate(luminance(full_throughput));
             if rand_f(rng) >= rr { break; }
             path.throughput_past_first_hit /= rr;
