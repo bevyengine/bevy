@@ -263,15 +263,7 @@ impl AssetServer {
         &self,
         type_name: &str,
     ) -> Result<Arc<dyn ErasedAssetLoader>, MissingAssetLoaderForTypeNameError> {
-        let error = || MissingAssetLoaderForTypeNameError {
-            type_name: type_name.to_string(),
-        };
-
-        let loader = self
-            .read_loaders()
-            .get_by_name(type_name)
-            .ok_or_else(error)?;
-        loader.get().await.map_err(|_| error())
+        AssetLoaders::get_by_name_async(self.read_loaders(), type_name).await
     }
 
     /// This method has been renamed to [`AssetServer::get_asset_loader_with_path`]
@@ -291,23 +283,7 @@ impl AssetServer {
     ) -> Result<Arc<dyn ErasedAssetLoader>, MissingAssetLoaderForExtensionError> {
         let path = path.into();
 
-        let error = || {
-            let Some(full_extension) = path.get_full_extension() else {
-                return MissingAssetLoaderForExtensionError {
-                    extensions: Vec::new(),
-                };
-            };
-
-            let mut extensions = vec![full_extension.to_string()];
-            extensions.extend(
-                AssetPath::iter_secondary_extensions(full_extension).map(ToString::to_string),
-            );
-
-            MissingAssetLoaderForExtensionError { extensions }
-        };
-
-        let loader = self.read_loaders().get_by_path(&path).ok_or_else(error)?;
-        loader.get().await.map_err(|_| error())
+        AssetLoaders::get_by_path_async(self.read_loaders(), &path).await
     }
 
     /// Begins loading an [`Asset`] of type `A` stored at `path`. This will not block on the asset load. Instead,
