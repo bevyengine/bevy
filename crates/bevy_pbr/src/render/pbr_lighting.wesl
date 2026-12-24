@@ -524,8 +524,10 @@ fn Fd_Burley(
 
 // Scale/bias approximation
 fn F_AB(perceptual_roughness: f32, NdotV: f32) -> vec2<f32> {
-@if(DFG_LUT)
-    return textureSampleLevel(view_bindings::dfg_lut, view_bindings::linear_sampler, vec2<f32>(NdotV, perceptual_roughness), 0.0).rg;
+@if(DFG_LUT) {
+    let uv = (vec2(NdotV, perceptual_roughness) * 63.0 + 0.5) / 64.0;
+    return textureSampleLevel(view_bindings::dfg_lut, view_bindings::linear_sampler, uv, 0.0).rg;
+}
 @else {
     // Polynomial approximation, see https://www.unrealengine.com/en-US/blog/physically-based-shading-on-mobile
     let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);

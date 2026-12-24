@@ -218,5 +218,6 @@ fn specular_lobe_sampling_probability(material: ResolvedMaterial, F_ab: vec2<f32
 
 /// Scale/bias approximation
 fn F_AB(perceptual_roughness: f32, NdotV: f32) -> vec2<f32> {
-    return textureSampleLevel(brdf_dfg_lut, brdf_dfg_lut_sampler, vec2<f32>(NdotV, perceptual_roughness), 0.0).rg;
+    let uv = (vec2(NdotV, perceptual_roughness) * 63.0 + 0.5) / 64.0;
+    return textureSampleLevel(brdf_dfg_lut, brdf_dfg_lut_sampler, uv, 0.0).rg;
 }
