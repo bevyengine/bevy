@@ -1640,12 +1640,29 @@ impl AssetServer {
         path: impl Into<AssetPath<'_>>,
     ) -> Result<(), WriteDefaultMetaError> {
         let path = path.into();
-        let loader = self.get_asset_loader_with_path(&path).await?;
+        Self::write_default_loader_meta_file_for_path_internal(
+            path,
+            &self.data.loaders,
+            &self.data.sources,
+        )
+        .await
+    }
+
+    async fn write_default_loader_meta_file_for_path_internal(
+        path: AssetPath<'_>,
+        loaders: &RwLock<AssetLoaders>,
+        sources: &AssetSources,
+    ) -> Result<(), WriteDefaultMetaError> {
+        let loader = AssetLoaders::get_by_path_async(
+            loaders.read().unwrap_or_else(PoisonError::into_inner),
+            &path,
+        )
+        .await?;
 
         let meta = loader.default_meta();
         let serialized_meta = meta.serialize();
 
-        let source = self.get_source(path.source())?;
+        let source = sources.get(path.source())?;
 
         let reader = source.reader();
         match reader.read_meta_bytes(path.path()).await {
