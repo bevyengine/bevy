@@ -201,6 +201,12 @@ fn lobe_reflectances(material: ResolvedMaterial, F_ab: vec2<f32>) -> LobeReflect
     );
 }
 
+/// Total hemispherical reflectance (diffuse + specular) of a surface
+fn total_hemispherical_reflectance(material: ResolvedMaterial, F_ab: vec2<f32>) -> vec3<f32> {
+    let rho = lobe_reflectances(material, F_ab);
+    return rho.diffuse + rho.specular;
+}
+
 /// Share of a surface's total reflectance that leaves through the specular lobe, in 0..1.
 fn specular_fraction(material: ResolvedMaterial, F_ab: vec2<f32>) -> f32 {
     let rho = lobe_reflectances(material, F_ab);
