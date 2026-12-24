@@ -2,8 +2,10 @@
 
 use core::ops::Range;
 
+mod approximate;
 mod depth_pyramid;
 
+pub use approximate::ViewScreenSpaceReflectionsApproximateTextures;
 pub use depth_pyramid::ViewScreenSpaceReflectionsDepthPyramid;
 
 use bevy_app::{App, Plugin};
@@ -52,8 +54,14 @@ use bevy_shader::{load_shader_library, Shader};
 use bevy_utils::{once, prelude::default};
 use tracing::info;
 
-use self::depth_pyramid::{
-    init_ssr_depth_pyramid_pipelines, prepare_ssr_depth_pyramids, SsrDepthPyramidPipelines,
+use self::{
+    approximate::{
+        init_ssr_approximate_pipelines, prepare_ssr_approximate_textures, SsrApproximatePipelines,
+        SSR_REFLECTION_FORMAT,
+    },
+    depth_pyramid::{
+        init_ssr_depth_pyramid_pipelines, prepare_ssr_depth_pyramids, SsrDepthPyramidPipelines,
+    },
 };
 use crate::{
     atmosphere::render_sky, binding_arrays_are_usable, main_transmissive_pass_3d, Bluenoise,
@@ -164,6 +172,31 @@ pub struct ScreenSpaceReflections {
     /// result is upsampled to full resolution with a depth-aware filter. This
     /// costs less, at the expense of detail in the reflections.
     pub resolution: ScreenSpaceReflectionsResolution,
+
+    /// How reflections on rough surfaces are found.
+    pub mode: ScreenSpaceReflectionsMode,
+}
+
+/// How [`ScreenSpaceReflections`] finds reflections on rough surfaces.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug, Reflect)]
+#[reflect(Default, Clone, PartialEq, Hash, Debug)]
+pub enum ScreenSpaceReflectionsMode {
+    /// Trace only the mirror reflection, and blur it by how rough the surface is and
+    /// how far the ray traveled.
+    ///
+    /// This has no noise, but it can't find objects that lie off the mirror
+    /// reflection, and it can blur together the reflections of neighboring objects.
+    ///
+    /// This requires compute shaders. Where they aren't supported,
+    /// [`Self::Stochastic`] is used instead.
+    Approximate,
+    /// Trace rays in random directions, in proportion to how likely the surface is to
+    /// reflect light from each.
+    ///
+    /// This finds everything on screen that a rough surface reflects, but it's noisy,
+    /// and relies on temporal antialiasing to smooth the noise out.
+    #[default]
+    Stochastic,
 }
 
 /// The resolution at which [`ScreenSpaceReflections`] traces rays.
@@ -212,6 +245,9 @@ pub struct ScreenSpaceReflectionsUniform {
     depth_pyramid_max_steps: u32,
     /// [`ScreenSpaceReflectionsResolution::scale`].
     resolution_scale: u32,
+    /// Whether [`ScreenSpaceReflections::mode`] is
+    /// [`ScreenSpaceReflectionsMode::Approximate`], converted to a `u32`.
+    approximate: u32,
 }
 
 /// The maximum number of steps each ray takes through the depth pyramid.
@@ -228,6 +264,12 @@ pub struct ScreenSpaceReflectionsPipelineId(pub CachedRenderPipelineId);
 /// a separate pass.
 #[derive(Component, Deref, DerefMut)]
 pub struct ScreenSpaceReflectionsTracePipelineId(pub CachedRenderPipelineId);
+
+/// Identifies the pipelines that blur reflections, first the widest part and then
+/// the rest, for views whose [`ScreenSpaceReflections::mode`] is
+/// [`ScreenSpaceReflectionsMode::Approximate`].
+#[derive(Component, Deref, DerefMut)]
+pub struct ScreenSpaceReflectionsBlurPipelineIds(pub [CachedRenderPipelineId; 2]);
 
 /// The texture that reflections are traced to, for views that trace them in a
 /// separate pass.
@@ -252,6 +294,7 @@ pub struct ScreenSpaceReflectionsPipeline {
     fullscreen_shader: FullscreenShader,
     fragment_shader: Handle<Shader>,
     trace_shader: Handle<Shader>,
+    blur_shader: Handle<Shader>,
 }
 
 /// The layouts of the bind group of each kind of SSR pass.
@@ -264,6 +307,12 @@ struct SsrBindGroupLayouts {
     trace: BindGroupLayoutDescriptor,
     /// Upsamples and composites the rays of the trace pass.
     upsample: BindGroupLayoutDescriptor,
+    /// Blurs the widest part of the reflections, in approximate mode.
+    blur_wide: BindGroupLayoutDescriptor,
+    /// Blurs the rest.
+    blur: BindGroupLayoutDescriptor,
+    /// Upsamples and composites the blurred reflections.
+    approximate: BindGroupLayoutDescriptor,
 }
 
 /// A GPU buffer that stores the screen space reflection settings for each view.
@@ -283,6 +332,8 @@ pub struct ScreenSpaceReflectionsPipelineKey {
     use_depth_pyramid: bool,
     /// Whether reflections are traced by a separate pass.
     separate_trace: bool,
+    /// Whether the mode is [`ScreenSpaceReflectionsMode::Approximate`].
+    approximate: bool,
     /// Which of the passes this pipeline is for.
     pass: ScreenSpaceReflectionsPass,
 }
@@ -290,8 +341,12 @@ pub struct ScreenSpaceReflectionsPipelineKey {
 /// The passes that a [`ScreenSpaceReflectionsPipelineKey`] can be for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScreenSpaceReflectionsPass {
-    /// Traces reflections at reduced resolution.
+    /// Traces reflections, at reduced resolution or in approximate mode.
     Trace,
+    /// Blurs the widest part of the reflections, in approximate mode.
+    BlurWide,
+    /// Blurs the rest of the reflections, in approximate mode.
+    Blur,
     /// Composites the reflections, tracing them if no other pass did.
     Composite,
 }
@@ -301,7 +356,11 @@ impl Plugin for ScreenSpaceReflectionsPlugin {
         load_shader_library!(app, "raymarch.wesl");
         load_shader_library!(app, "common.wesl");
         load_shader_library!(app, "upsample.wesl");
+        load_shader_library!(app, "lobe.wesl");
+        load_shader_library!(app, "approximate.wesl");
         embedded_asset!(app, "trace.wesl");
+        embedded_asset!(app, "blur.wesl");
+        embedded_asset!(app, "reflection_pyramid.wesl");
         embedded_asset!(app, "depth_pyramid.wesl");
 
         app.add_plugins(ExtractComponentPlugin::<ScreenSpaceReflections>::default());
@@ -317,7 +376,10 @@ impl Plugin for ScreenSpaceReflectionsPlugin {
                 RenderStartup,
                 (
                     init_screen_space_reflections_pipeline.after(MeshPipelineSystems),
-                    init_ssr_depth_pyramid_pipelines,
+                    (
+                        init_ssr_depth_pyramid_pipelines,
+                        init_ssr_approximate_pipelines,
+                    ),
                 )
                     .chain(),
             )
@@ -330,7 +392,8 @@ impl Plugin for ScreenSpaceReflectionsPlugin {
                         prepare_ssr_trace_textures.after(prepare_prepass_textures),
                     )
                         .in_set(RenderSystems::PrepareResources),
-                    prepare_ssr_depth_pyramids.in_set(RenderSystems::PrepareBindGroups),
+                    (prepare_ssr_depth_pyramids, prepare_ssr_approximate_textures)
+                        .in_set(RenderSystems::PrepareBindGroups),
                 ),
             )
             .add_systems(
@@ -363,6 +426,7 @@ impl Default for ScreenSpaceReflections {
             edge_fadeout: 0.0..0.0,
             use_depth_pyramid: true,
             resolution: ScreenSpaceReflectionsResolution::Full,
+            mode: ScreenSpaceReflectionsMode::Stochastic,
         }
     }
 }
@@ -375,10 +439,13 @@ pub fn screen_space_reflections(
         Option<&ViewScreenSpaceReflectionsDepthPyramid>,
         Option<&ScreenSpaceReflectionsTracePipelineId>,
         Option<&ViewScreenSpaceReflectionsTraceTexture>,
+        Option<&ScreenSpaceReflectionsBlurPipelineIds>,
+        Option<&ViewScreenSpaceReflectionsApproximateTextures>,
     )>,
     pipeline_cache: Res<PipelineCache>,
     ssr_pipeline: Res<ScreenSpaceReflectionsPipeline>,
     depth_pyramid_pipelines: Option<Res<SsrDepthPyramidPipelines>>,
+    approximate_pipelines: Option<Res<SsrApproximatePipelines>>,
     bluenoise: Res<Bluenoise>,
     render_images: Res<RenderAssets<GpuImage>>,
     fallback_image: Res<FallbackImage>,
@@ -391,6 +458,8 @@ pub fn screen_space_reflections(
         depth_pyramid,
         trace_pipeline_id,
         trace_texture,
+        blur_pipeline_ids,
+        approximate_textures,
     ) = view.into_inner();
 
     // Grab the render pipelines.
@@ -406,6 +475,24 @@ pub fn screen_space_reflections(
                 return;
             };
             Some((trace_pipeline, &trace_texture.default_view))
+        }
+        None => None,
+    };
+    let approximate = match blur_pipeline_ids {
+        Some(blur_pipeline_ids) => {
+            let [blur_wide, blur] =
+                blur_pipeline_ids.map(|id| pipeline_cache.get_render_pipeline(id));
+            let (Some(blur_wide), Some(blur), Some(textures), Some(compute_pipelines)) = (
+                blur_wide,
+                blur,
+                approximate_textures,
+                approximate_pipelines
+                    .as_ref()
+                    .and_then(|pipelines| pipelines.get(&pipeline_cache)),
+            ) else {
+                return;
+            };
+            Some((textures, compute_pipelines, blur_wide, blur))
         }
         None => None,
     };
@@ -449,28 +536,104 @@ pub fn screen_space_reflections(
         )),
     );
 
-    // Trace the reflections, if they have a pass of their own.
-    let ssr_bind_group = if let Some((trace_pipeline, trace_view)) = trace {
-        draw_ssr_pass(
-            &mut ctx,
-            "ssr_trace",
-            trace_pipeline,
-            view_bind_group,
-            &trace_bind_group,
-            &[trace_view],
-        );
-        ctx.render_device().create_bind_group(
-            "SSR upsample bind group",
-            &pipeline_cache.get_bind_group_layout(&layouts.upsample),
-            &BindGroupEntries::with_indices((
-                (0, postprocess.source),
-                (1, &ssr_pipeline.color_sampler),
-                (4, &stbn_view),
-                (6, trace_view),
-            )),
-        )
-    } else {
-        trace_bind_group
+    let ssr_bind_group = match (trace, approximate) {
+        // Trace the reflections, blur them, and composite those.
+        (
+            Some((trace_pipeline, trace_view)),
+            Some((textures, compute_pipelines, blur_wide_pipeline, blur_pipeline)),
+        ) => {
+            draw_ssr_pass(
+                &mut ctx,
+                "ssr_trace",
+                trace_pipeline,
+                view_bind_group,
+                &trace_bind_group,
+                &[
+                    trace_view,
+                    &textures.reflection.mips[0],
+                    &textures.distance.mips[0],
+                ],
+            );
+            textures.build(&mut ctx, compute_pipelines);
+
+            let [wide_hit, wide_width] = &textures.blur_wide;
+            let blur_wide_bind_group = ctx.render_device().create_bind_group(
+                "SSR wide blur bind group",
+                &pipeline_cache.get_bind_group_layout(&layouts.blur_wide),
+                &BindGroupEntries::with_indices((
+                    (1, &ssr_pipeline.color_sampler),
+                    (6, trace_view),
+                    (7, &textures.reflection.all_mips),
+                    (8, &textures.distance.all_mips),
+                )),
+            );
+            draw_ssr_pass(
+                &mut ctx,
+                "ssr_blur_wide",
+                blur_wide_pipeline,
+                view_bind_group,
+                &blur_wide_bind_group,
+                &[wide_hit, wide_width],
+            );
+
+            let [near, far, width] = &textures.blur;
+            let blur_bind_group = ctx.render_device().create_bind_group(
+                "SSR blur bind group",
+                &pipeline_cache.get_bind_group_layout(&layouts.blur),
+                &BindGroupEntries::with_indices((
+                    (1, &ssr_pipeline.color_sampler),
+                    (6, trace_view),
+                    (7, &textures.reflection.all_mips),
+                    (8, &textures.distance.all_mips),
+                    (10, wide_hit),
+                    (11, wide_width),
+                )),
+            );
+            draw_ssr_pass(
+                &mut ctx,
+                "ssr_blur",
+                blur_pipeline,
+                view_bind_group,
+                &blur_bind_group,
+                &[near, far, width],
+            );
+
+            ctx.render_device().create_bind_group(
+                "SSR approximate bind group",
+                &pipeline_cache.get_bind_group_layout(&layouts.approximate),
+                &BindGroupEntries::with_indices((
+                    (0, postprocess.source),
+                    (1, &ssr_pipeline.color_sampler),
+                    (6, trace_view),
+                    (9, near),
+                    (10, far),
+                    (11, width),
+                )),
+            )
+        }
+        // Trace the reflections, and composite those.
+        (Some((trace_pipeline, trace_view)), None) => {
+            draw_ssr_pass(
+                &mut ctx,
+                "ssr_trace",
+                trace_pipeline,
+                view_bind_group,
+                &trace_bind_group,
+                &[trace_view],
+            );
+            ctx.render_device().create_bind_group(
+                "SSR upsample bind group",
+                &pipeline_cache.get_bind_group_layout(&layouts.upsample),
+                &BindGroupEntries::with_indices((
+                    (0, postprocess.source),
+                    (1, &ssr_pipeline.color_sampler),
+                    (4, &stbn_view),
+                    (6, trace_view),
+                )),
+            )
+        }
+        // Trace the reflections in the pass that composites them.
+        (None, _) => trace_bind_group,
     };
 
     draw_ssr_pass(
@@ -537,6 +700,7 @@ pub fn init_screen_space_reflections_pipeline(
     let color = binding_types::texture_2d(TextureSampleType::Float { filterable: true });
     let filtering = binding_types::sampler(SamplerBindingType::Filtering);
     let stbn = binding_types::texture_2d_array(TextureSampleType::Float { filterable: false });
+    let trace = binding_types::texture_2d(TextureSampleType::Uint);
     let bind_group_layouts = SsrBindGroupLayouts {
         trace: BindGroupLayoutDescriptor::new(
             "SSR trace bind group layout",
@@ -560,12 +724,49 @@ pub fn init_screen_space_reflections_pipeline(
             "SSR upsample bind group layout",
             &BindGroupLayoutEntries::with_indices(
                 ShaderStages::FRAGMENT,
+                ((0, color), (1, filtering), (4, stbn), (6, trace)),
+            ),
+        ),
+        blur_wide: BindGroupLayoutDescriptor::new(
+            "SSR wide blur bind group layout",
+            &BindGroupLayoutEntries::with_indices(
+                ShaderStages::FRAGMENT,
+                (
+                    (1, filtering),
+                    (6, trace),
+                    // The reflection and distance pyramids.
+                    (7, color),
+                    (8, color),
+                ),
+            ),
+        ),
+        blur: BindGroupLayoutDescriptor::new(
+            "SSR blur bind group layout",
+            &BindGroupLayoutEntries::with_indices(
+                ShaderStages::FRAGMENT,
+                (
+                    (1, filtering),
+                    (6, trace),
+                    (7, color),
+                    (8, color),
+                    // What the wide blur found.
+                    (10, color),
+                    (11, color),
+                ),
+            ),
+        ),
+        approximate: BindGroupLayoutDescriptor::new(
+            "SSR approximate bind group layout",
+            &BindGroupLayoutEntries::with_indices(
+                ShaderStages::FRAGMENT,
                 (
                     (0, color),
                     (1, filtering),
-                    (4, stbn),
-                    // The trace texture.
-                    (6, binding_types::texture_2d(TextureSampleType::Uint)),
+                    (6, trace),
+                    // What the blur found.
+                    (9, color),
+                    (10, color),
+                    (11, color),
                 ),
             ),
         ),
@@ -616,6 +817,7 @@ pub fn init_screen_space_reflections_pipeline(
         // normal embedded asset (so we can use it as both a library or a kernel).
         fragment_shader: asset_server.load("embedded://bevy_pbr/ssr.wesl"),
         trace_shader: load_embedded_asset!(asset_server.as_ref(), "trace.wesl"),
+        blur_shader: load_embedded_asset!(asset_server.as_ref(), "blur.wesl"),
     });
 }
 
@@ -636,12 +838,14 @@ pub fn prepare_ssr_pipelines(
             continue;
         };
         // Build the pipeline.
+        let approximate = ssr_uniform.approximate != 0 && ssr_pipeline.compute_supported;
         let key = ScreenSpaceReflectionsPipelineKey {
             mesh_pipeline_view_key: (*view_key).into(),
             target_format: extracted_view.target_format,
             use_depth_pyramid: ssr_uniform.depth_pyramid_max_steps > 0
                 && ssr_pipeline.compute_supported,
-            separate_trace: ssr_uniform.resolution_scale > 1,
+            separate_trace: ssr_uniform.resolution_scale > 1 || approximate,
+            approximate,
             pass: ScreenSpaceReflectionsPass::Composite,
         };
         let pipeline_id = pipelines.specialize(&pipeline_cache, &ssr_pipeline, key);
@@ -663,6 +867,23 @@ pub fn prepare_ssr_pipelines(
         } else {
             entity_commands.remove::<ScreenSpaceReflectionsTracePipelineId>();
         }
+
+        if key.approximate {
+            let blur_pipeline_ids = [
+                ScreenSpaceReflectionsPass::BlurWide,
+                ScreenSpaceReflectionsPass::Blur,
+            ]
+            .map(|pass| {
+                pipelines.specialize(
+                    &pipeline_cache,
+                    &ssr_pipeline,
+                    ScreenSpaceReflectionsPipelineKey { pass, ..key },
+                )
+            });
+            entity_commands.insert(ScreenSpaceReflectionsBlurPipelineIds(blur_pipeline_ids));
+        } else {
+            entity_commands.remove::<ScreenSpaceReflectionsBlurPipelineIds>();
+        }
     }
 }
 
@@ -681,7 +902,7 @@ pub fn prepare_ssr_trace_textures(
     for (entity, ssr_uniform, prepass_textures) in &views {
         let scale = ssr_uniform.resolution_scale;
         let depth = prepass_textures
-            .filter(|_| scale > 1)
+            .filter(|_| scale > 1 || ssr_uniform.approximate != 0)
             .and_then(|textures| textures.depth.as_ref());
         let Some(depth) = depth else {
             commands
@@ -748,6 +969,8 @@ impl SyncComponent<RenderApp> for ScreenSpaceReflections {
         ViewScreenSpaceReflectionsDepthPyramid,
         ScreenSpaceReflectionsTracePipelineId,
         ViewScreenSpaceReflectionsTraceTexture,
+        ScreenSpaceReflectionsBlurPipelineIds,
+        ViewScreenSpaceReflectionsApproximateTextures,
     );
 }
 
@@ -780,11 +1003,19 @@ impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
             layout.main_layout,
             layout.binding_array_layout,
             match key.pass {
-                ScreenSpaceReflectionsPass::Composite if key.separate_trace => {
-                    self.bind_group_layouts.upsample.clone()
+                ScreenSpaceReflectionsPass::BlurWide => &self.bind_group_layouts.blur_wide,
+                ScreenSpaceReflectionsPass::Blur => &self.bind_group_layouts.blur,
+                ScreenSpaceReflectionsPass::Composite if key.approximate => {
+                    &self.bind_group_layouts.approximate
                 }
-                _ => self.bind_group_layouts.trace.clone(),
-            },
+                ScreenSpaceReflectionsPass::Composite if key.separate_trace => {
+                    &self.bind_group_layouts.upsample
+                }
+                ScreenSpaceReflectionsPass::Trace | ScreenSpaceReflectionsPass::Composite => {
+                    &self.bind_group_layouts.trace
+                }
+            }
+            .clone(),
         ];
 
         let mut shader_defs = vec![
@@ -828,6 +1059,14 @@ impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
             shader_defs.push("SSR_SEPARATE_TRACE".into());
         }
 
+        if key.approximate {
+            shader_defs.push("SSR_APPROXIMATE".into());
+        }
+
+        if key.pass == ScreenSpaceReflectionsPass::BlurWide {
+            shader_defs.push("SSR_BLUR_WIDE".into());
+        }
+
         if cfg!(feature = "bluenoise_texture") {
             shader_defs.push("BLUE_NOISE_TEXTURE".into());
         }
@@ -841,15 +1080,30 @@ impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
         #[cfg(not(target_family = "wasm"))]
         shader_defs.push("USE_DEPTH_SAMPLERS".into());
 
-        let (label, shader, target_format) = match key.pass {
-            ScreenSpaceReflectionsPass::Trace => (
-                "SSR trace pipeline",
-                &self.trace_shader,
-                SSR_TRACE_TEXTURE_FORMAT,
-            ),
-            ScreenSpaceReflectionsPass::Composite => {
-                ("SSR pipeline", &self.fragment_shader, key.target_format)
+        let (label, shader, target_formats) = match key.pass {
+            ScreenSpaceReflectionsPass::Trace => {
+                let mut formats = vec![SSR_TRACE_TEXTURE_FORMAT];
+                if key.approximate {
+                    // The first levels of the reflection and distance pyramids.
+                    formats.extend([SSR_REFLECTION_FORMAT; 2]);
+                }
+                ("SSR trace pipeline", &self.trace_shader, formats)
             }
+            ScreenSpaceReflectionsPass::BlurWide => (
+                "SSR wide blur pipeline",
+                &self.blur_shader,
+                vec![SSR_REFLECTION_FORMAT; 2],
+            ),
+            ScreenSpaceReflectionsPass::Blur => (
+                "SSR blur pipeline",
+                &self.blur_shader,
+                vec![SSR_REFLECTION_FORMAT; 3],
+            ),
+            ScreenSpaceReflectionsPass::Composite => (
+                "SSR pipeline",
+                &self.fragment_shader,
+                vec![key.target_format],
+            ),
         };
 
         RenderPipelineDescriptor {
@@ -859,11 +1113,16 @@ impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
             fragment: Some(FragmentState {
                 shader: shader.clone(),
                 shader_defs,
-                targets: vec![Some(ColorTargetState {
-                    format: target_format,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
+                targets: target_formats
+                    .into_iter()
+                    .map(|format| {
+                        Some(ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: ColorWrites::ALL,
+                        })
+                    })
+                    .collect(),
                 ..default()
             }),
             ..default()
@@ -891,6 +1150,7 @@ impl From<ScreenSpaceReflections> for ScreenSpaceReflectionsUniform {
                 0
             },
             resolution_scale: settings.resolution.scale(),
+            approximate: (settings.mode == ScreenSpaceReflectionsMode::Approximate) as u32,
         }
     }
 }

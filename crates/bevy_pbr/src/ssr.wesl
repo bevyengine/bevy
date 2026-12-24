@@ -10,7 +10,9 @@ import package::{
 
 @if(ENVIRONMENT_MAP) import package::ssr::common::environment_map_specular;
 @if(SSR_SEPARATE_TRACE) import package::ssr::common::specular_albedo;
-@if(SSR_SEPARATE_TRACE) import package::ssr::upsample::{upsample_mirror_ssr, upsample_ssr};
+@if(SSR_SEPARATE_TRACE) import package::ssr::upsample::upsample_mirror_ssr;
+@if(SSR_SEPARATE_TRACE && SSR_APPROXIMATE) import package::ssr::approximate::approximate_ssr;
+@if(SSR_SEPARATE_TRACE && !SSR_APPROXIMATE) import package::ssr::upsample::upsample_ssr;
 @if(!SSR_SEPARATE_TRACE) import package::ssr::common::{march_ssr_ray, reflected_color, sample_ssr_ray};
 
 /// Returns the reflected color in the RGB channel, and 1 for a hit or 0 for a
@@ -74,7 +76,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let Fc = clearcoat_fresnel(pbr_input);
     if (fade != 0.0) {
         @if(SSR_SEPARATE_TRACE) {
-            base_ssr = upsample_ssr(frag_coord, pbr_input);
+            @if(SSR_APPROXIMATE) { base_ssr = approximate_ssr(frag_coord, pbr_input); }
+            @if(!SSR_APPROXIMATE) { base_ssr = upsample_ssr(frag_coord, pbr_input); }
             base_ssr = vec4(base_ssr.rgb * specular_albedo(pbr_input), base_ssr.a);
             // Most clearcoats have the base layer's normal, so this follows the
             // same rays.

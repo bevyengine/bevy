@@ -55,9 +55,11 @@ import bevy_render::maths::orthonormalize;
 /// the block's corner.
 ///
 /// This cycles through every pixel of the block, so that temporal antialiasing
-/// accumulates a full-resolution result.
+/// accumulates a full-resolution result. Approximate mode doesn't rely on that, so
+/// it always traces the same pixel, or its reflections would flicker.
 fn trace_offset() -> vec2<i32> {
     let scale = i32(ssr_settings.resolution_scale);
+    @if(SSR_APPROXIMATE) { return vec2(scale / 2); }
     let index = i32(globals.frame_count % u32(scale * scale));
     // Step diagonally, so that consecutive frames trace far-apart pixels.
     let x = index % scale;
@@ -413,21 +415,26 @@ fn environment_map_specular(
 }
 
 /// Returns the light that reflections show at `uv` of the depth buffer.
-///
-/// That's the main pass's, plus the environment map's specular light that it
-/// left to SSR. Without that, metals would show up black in reflections.
 fn reflected_color(uv: vec2<f32>) -> vec3<f32> {
-    var color = textureSampleLevel(color_texture, color_sampler, uv, 0.0).rgb;
+    let size = vec2<f32>(textureDimensions(depth_prepass_texture));
+    let texel = vec2<i32>(clamp(uv * size, vec2(0.0), size - 1.0));
+    return textureSampleLevel(color_texture, color_sampler, uv, 0.0).rgb + missing_specular(texel);
+}
+
+/// Returns the environment map's specular light on the surface at a texel of the
+/// depth buffer, if the main pass left it to SSR.
+///
+/// The color that reflections read lacks it, and without it, metals would show up
+/// black in them.
+fn missing_specular(texel: vec2<i32>) -> vec3<f32> {
     @if(ENVIRONMENT_MAP) {
-        let size = vec2<f32>(textureDimensions(depth_prepass_texture));
-        let texel = vec2<i32>(clamp(uv * size, vec2(0.0), size - 1.0));
         let depth = textureLoad(depth_prepass_texture, texel, 0);
         let frag_coord = vec4(vec2<f32>(texel) + 0.5, depth, 1.0);
         let gbuffer = textureLoad(deferred_prepass_texture, texel, 0);
         let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
         if (ssr_applies(gbuffer, pbr_input)) {
-            color += environment_map_specular(frag_coord, pbr_input, vec2(1.0));
+            return environment_map_specular(frag_coord, pbr_input, vec2(1.0));
         }
     }
-    return color;
+    return vec3(0.0);
 }
