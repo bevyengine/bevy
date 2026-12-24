@@ -59,6 +59,16 @@ import bevy_render::{
 
 @group(2) @binding(4) var stbn_texture: texture_2d_array<f32>;
 
+/// Whether the main pass left a surface's environment map specular light to SSR;
+/// see `use_ssr` in `pbr_functions.wesl`.
+fn ssr_applies(pbr_input: pbr_types::PbrInput) -> bool {
+    let perceptual_roughness = pbr_input.material.perceptual_roughness;
+    // Unlit surfaces have no specular light.
+    return (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u
+        && perceptual_roughness <= ssr_settings.max_perceptual_roughness
+        && perceptual_roughness >= ssr_settings.min_perceptual_roughness;
+}
+
 struct BrdfSample {
     wi: vec3<f32>,
     value_over_pdf: vec3<f32>,
@@ -135,10 +145,7 @@ fn evaluate_ssr(R_world: vec3<f32>, P_world: vec3<f32>, N_world: vec3<f32>, jitt
         raymarch_result.hit = raymarch_result.hit && !hit_own_surface(raymarch_result.hit_uv, R_world, P_world, N_world);
     }
     if (raymarch_result.hit) {
-        return vec4(
-            textureSampleLevel(color_texture, color_sampler, raymarch_result.hit_uv, 0.0).rgb,
-            0.0
-        );
+        return vec4(reflected_color(raymarch_result.hit_uv), 0.0);
     }
 
     return vec4(0.0, 0.0, 0.0, 1.0);
@@ -159,6 +166,20 @@ fn hit_own_surface(hit_uv: vec2<f32>, R: vec3<f32>, P: vec3<f32>, N: vec3<f32>) 
     return dot(at_center, N) < 0.25 * length(at_hit) * dot(R, N);
 }
 
+/// Returns the specular occlusion that the deferred lighting pass applies to the
+/// environment map.
+fn specular_occlusion(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) -> f32 {
+    @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
+        let ssao_tex_pos = vec2<i32>(frag_coord.xy - view.main_pass_viewport.xy);
+        let ssao = textureLoad(screen_space_ambient_occlusion_texture, ssao_tex_pos, 0i).r;
+        let NdotV = clamp(dot(pbr_input.N, pbr_input.V), 0.0001, 1.0);
+        let roughness = lighting::perceptualRoughnessToRoughness(pbr_input.material.perceptual_roughness);
+        return ssao_specular_occlusion(ssao, NdotV, roughness);
+    }
+    @if(!SCREEN_SPACE_AMBIENT_OCCLUSION)
+    return pbr_input.specular_occlusion;
+}
+
 /// How much of the light a surface reflects is reflected by its clearcoat.
 fn clearcoat_fresnel(pbr_input: pbr_types::PbrInput) -> f32 {
     let NdotV = clamp(dot(pbr_input.clearcoat_N, pbr_input.V), 0.0001, 1.0);
@@ -166,8 +187,9 @@ fn clearcoat_fresnel(pbr_input: pbr_types::PbrInput) -> f32 {
     return lighting::F_Schlick(0.04, 1.0, NdotV) * pbr_input.material.clearcoat;
 }
 
-/// Returns the specular part of the environment map light on a surface, scaled
-/// by `visibility.x` for the base layer and `visibility.y` for the clearcoat.
+/// Returns the environment map's specular light on a surface that the main pass
+/// left to this one, scaled by `visibility.x` for the base layer and
+/// `visibility.y` for the clearcoat.
 ///
 /// TODO: Merge this with the duplicated code in `apply_pbr_lighting`.
 @if(ENVIRONMENT_MAP)
@@ -234,7 +256,27 @@ fn environment_map_specular(
             true,
         ).radiance * Fc * visibility.y;
     }
-    return specular;
+    return specular * specular_occlusion(frag_coord, pbr_input) * view.exposure;
+}
+
+/// Returns the light that reflections show at `uv` of the depth buffer.
+///
+/// That's the main pass's, plus the environment map's specular light that it
+/// left to SSR. Without that, metals would show up black in reflections.
+fn reflected_color(uv: vec2<f32>) -> vec3<f32> {
+    var color = textureSampleLevel(color_texture, color_sampler, uv, 0.0).rgb;
+    @if(ENVIRONMENT_MAP) {
+        let size = vec2<f32>(textureDimensions(depth_prepass_texture));
+        let texel = vec2<i32>(clamp(uv * size, vec2(0.0), size - 1.0));
+        let depth = textureLoad(depth_prepass_texture, texel, 0);
+        let frag_coord = vec4(vec2<f32>(texel) + 0.5, depth, 1.0);
+        let gbuffer = textureLoad(deferred_prepass_texture, texel, 0);
+        let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
+        if (ssr_applies(pbr_input)) {
+            color += environment_map_specular(frag_coord, pbr_input, vec2(1.0));
+        }
+    }
+    return color;
 }
 
 @fragment
@@ -254,19 +296,9 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let gbuffer = textureLoad(deferred_prepass_texture, vec2<i32>(frag_coord.xy), 0);
     let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
 
-    // Don't do anything if the surface is too rough or too smooth
     let perceptual_roughness = pbr_input.material.perceptual_roughness;
 
-    // The main pass already added the environment map's specular for these
-    // surfaces (see `use_ssr` in `pbr_functions.wesl`), so adding the
-    // fallback below would count it twice.
-    if (perceptual_roughness > ssr_settings.max_perceptual_roughness
-        || perceptual_roughness < ssr_settings.min_perceptual_roughness) {
-        return fragment;
-    }
-
-    // Unlit surfaces have no specular light.
-    if ((pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u) {
+    if (!ssr_applies(pbr_input)) {
         return fragment;
     }
 
@@ -312,7 +344,6 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     fade *= fade_xy.x * fade_xy.y;
 
     // Unpack the PBR input.
-    var specular_occlusion = pbr_input.specular_occlusion;
     let world_position = pbr_input.world_position.xyz;
     let N = pbr_input.N;
     let V = pbr_input.V;
@@ -321,13 +352,6 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let tangent_to_world = orthonormalize(N);
 
     let roughness = lighting::perceptualRoughnessToRoughness(perceptual_roughness);
-
-    // Occlude the environment map as the deferred lighting pass does.
-    @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
-        let ssao_tex_pos = vec2<i32>(in.position.xy - view.main_pass_viewport.xy);
-        let ssao = textureLoad(screen_space_ambient_occlusion_texture, ssao_tex_pos, 0i).r;
-        specular_occlusion = ssao_specular_occlusion(ssao, clamp(dot(N, V), 0.0001, 1.0), roughness);
-    }
 
     let F0 = pbr_functions::calculate_F0(pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance);
 
@@ -391,8 +415,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // left to this one, where the rays didn't hit anything.
     @if(ENVIRONMENT_MAP) {
         let visibility = 1.0 - (1.0 - vec2(ssr_specular.a, clearcoat_ssr_specular.a)) * fade;
-        indirect_light += environment_map_specular(frag_coord, pbr_input, visibility) *
-            specular_occlusion * view.exposure;
+        indirect_light += environment_map_specular(frag_coord, pbr_input, visibility);
     }
 
     // Write the results.
