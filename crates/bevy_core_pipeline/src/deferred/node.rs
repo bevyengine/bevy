@@ -246,7 +246,7 @@ fn run_deferred_prepass_system(
 
     // After rendering to the view depth texture, copy it to the prepass depth texture
     if let Some(prepass_depth_texture) = &view_prepass_textures.depth {
-        let time_span = diagnostics.time_span(ctx.command_encoder(), "prepass_depth_copy");
+        let time_span = diagnostics.time_span(ctx.command_encoder(), format!("{label} depth copy"));
         ctx.command_encoder().copy_texture_to_texture(
             view_depth_texture.texture().as_image_copy(),
             prepass_depth_texture.texture.texture.as_image_copy(),
