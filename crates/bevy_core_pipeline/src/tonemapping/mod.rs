@@ -336,11 +336,8 @@ pub struct ViewTonemappingPipeline {
     method: Tonemapping,
 }
 
-/// Picks the pipeline flags for a view's color grading and compositing space.
-fn tonemapping_key_flags(
-    color_grading: &ColorGrading,
-    compositing_space: Option<CompositingSpace>,
-) -> TonemappingPipelineKeyFlags {
+/// Picks the pipeline flags for a view's color grading.
+pub fn color_grading_key_flags(color_grading: &ColorGrading) -> TonemappingPipelineKeyFlags {
     // As an optimization, we omit parts of the shader that are unneeded.
     let mut flags = TonemappingPipelineKeyFlags::empty();
     flags.set(
@@ -357,6 +354,15 @@ fn tonemapping_key_flags(
             .all_sections()
             .any(|section| *section != default()),
     );
+    flags
+}
+
+/// Picks the pipeline flags for a view's color grading and compositing space.
+fn tonemapping_key_flags(
+    color_grading: &ColorGrading,
+    compositing_space: Option<CompositingSpace>,
+) -> TonemappingPipelineKeyFlags {
+    let mut flags = color_grading_key_flags(color_grading);
 
     flags.set(
         TonemappingPipelineKeyFlags::SRGB_COMPOSITING,
@@ -531,5 +537,34 @@ mod tests {
             TonemappingPipelineKeyFlags::empty()
         );
         assert_eq!(flags_for(None), TonemappingPipelineKeyFlags::empty());
+    }
+
+    #[test]
+    fn color_grading_sets_the_flags_of_the_parts_it_changes() {
+        assert_eq!(
+            color_grading_key_flags(&ColorGrading::default()),
+            TonemappingPipelineKeyFlags::empty()
+        );
+
+        let mut hue = ColorGrading::default();
+        hue.global.hue = 1.0;
+        assert_eq!(
+            color_grading_key_flags(&hue),
+            TonemappingPipelineKeyFlags::HUE_ROTATE
+        );
+
+        let mut tint = ColorGrading::default();
+        tint.global.tint = 0.5;
+        assert_eq!(
+            color_grading_key_flags(&tint),
+            TonemappingPipelineKeyFlags::WHITE_BALANCE
+        );
+
+        let mut saturation = ColorGrading::default();
+        saturation.midtones.saturation = 0.0;
+        assert_eq!(
+            color_grading_key_flags(&saturation),
+            TonemappingPipelineKeyFlags::SECTIONAL_COLOR_GRADING
+        );
     }
 }
