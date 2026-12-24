@@ -1020,6 +1020,67 @@ pub struct LightMeta {
     pub view_gpu_lights: DynamicUniformBuffer<GpuLights>,
 }
 
+/// How many consecutive frames the needed layer count must stay below the allocated count before
+/// a shadow texture array shrinks.
+///
+/// `TextureCache` drops a texture after it goes unused for 3 frames, so any request that changes
+/// the array size from frame to frame creates a new texture. Lights that flicker in and out of view
+/// for a frame or two (as in #26598) would then reallocate the array every cycle. 60 frames is
+/// about one second at 60 FPS: long enough that short visibility changes never shrink the array,
+/// and short enough that memory is given back soon after the lights are actually gone.
+pub const SHADOW_MAP_ARRAY_SHRINK_DELAY_FRAMES: u32 = 60;
+
+/// The layer count of one shadow texture array, kept stable across short visibility changes.
+///
+/// The count grows at once to the number of layers needed. When fewer layers are needed for
+/// [`SHADOW_MAP_ARRAY_SHRINK_DELAY_FRAMES`] consecutive frames, it shrinks to the largest count
+/// needed during those frames, or back to the `1x1x1` placeholder if no layers were needed.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShadowMapArrayLayers {
+    map_size: u32,
+    layers: u32,
+    frames_below: u32,
+    max_needed_while_below: u32,
+}
+
+impl ShadowMapArrayLayers {
+    /// Updates the count for this frame and returns the number of layers to allocate.
+    ///
+    /// Returns 0 when the array should be the `1x1x1` placeholder. A change of `map_size` starts
+    /// over at `needed`, since the texture has to be recreated anyway.
+    pub fn update(&mut self, map_size: u32, needed: u32) -> u32 {
+        if map_size != self.map_size || needed >= self.layers {
+            *self = Self {
+                map_size,
+                layers: needed,
+                frames_below: 0,
+                max_needed_while_below: 0,
+            };
+            return self.layers;
+        }
+
+        self.frames_below += 1;
+        self.max_needed_while_below = self.max_needed_while_below.max(needed);
+        if self.frames_below >= SHADOW_MAP_ARRAY_SHRINK_DELAY_FRAMES {
+            self.layers = self.max_needed_while_below;
+            self.frames_below = 0;
+            self.max_needed_while_below = 0;
+        }
+        self.layers
+    }
+}
+
+/// Layer counts of the shadow texture arrays requested from `TextureCache` in [`prepare_lights`].
+///
+/// This is reset in `RenderStartup` when the render device is recreated.
+#[derive(Resource, Default)]
+pub struct ShadowMapArrayCache {
+    /// Point light cube maps, counted in cubes (each cube is 6 array layers).
+    pub point: ShadowMapArrayLayers,
+    /// Directional light cascades and spot light shadow maps, which share one array.
+    pub directional_and_spot: ShadowMapArrayLayers,
+}
+
 #[derive(Component)]
 pub enum LightEntity {
     Directional {
@@ -1041,6 +1102,7 @@ pub fn prepare_lights(
     (render_device, render_queue): (Res<RenderDevice>, Res<RenderQueue>),
     mut global_clusterable_object_meta: ResMut<GlobalClusterableObjectMeta>,
     mut light_meta: ResMut<LightMeta>,
+    mut shadow_map_array_cache: ResMut<ShadowMapArrayCache>,
     views: Query<
         (
             Entity,
@@ -1468,7 +1530,11 @@ pub fn prepare_lights(
     let mut directional_light_depth_attachments =
         HashMap::<u32, DepthStencilViewAttachment>::default();
 
-    let point_shadow_map_size = if point_light_shadow_maps_count == 0 {
+    let point_light_cubes = shadow_map_array_cache.point.update(
+        point_light_shadow_map.size as u32,
+        point_light_shadow_maps_count as u32,
+    );
+    let point_shadow_map_size = if point_light_cubes == 0 {
         1
     } else {
         point_light_shadow_map.size as u32
@@ -1497,7 +1563,7 @@ pub fn prepare_lights(
             size: Extent3d {
                 width: point_shadow_map_size,
                 height: point_shadow_map_size,
-                depth_or_array_layers: point_light_shadow_maps_count.max(1) as u32 * 6,
+                depth_or_array_layers: point_light_cubes.max(1) * 6,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -1528,11 +1594,16 @@ pub fn prepare_lights(
 
     let directional_and_spot_count =
         num_directional_cascades_enabled + spot_light_shadow_maps_count;
-    let directional_shadow_map_size = if directional_and_spot_count == 0 {
+    let configured_shadow_map_size = (directional_light_shadow_map.size as u32)
+        .min(render_device.limits().max_texture_dimension_2d);
+    let directional_and_spot_layers = shadow_map_array_cache.directional_and_spot.update(
+        configured_shadow_map_size,
+        directional_and_spot_count as u32,
+    );
+    let directional_shadow_map_size = if directional_and_spot_layers == 0 {
         1
     } else {
-        (directional_light_shadow_map.size as u32)
-            .min(render_device.limits().max_texture_dimension_2d)
+        configured_shadow_map_size
     };
     #[cfg(any(
         not(feature = "webgl"),
@@ -1549,7 +1620,7 @@ pub fn prepare_lights(
             size: Extent3d {
                 width: directional_shadow_map_size,
                 height: directional_shadow_map_size,
-                depth_or_array_layers: directional_and_spot_count.max(1) as u32,
+                depth_or_array_layers: directional_and_spot_layers.max(1),
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -3205,5 +3276,475 @@ mod tests {
     #[test]
     fn hiding_spot_light_despawns_shadow_views() {
         hiding_light_despawns_shadow_views(SpotLight::default());
+    }
+
+    fn create_dummy_render_device() -> (RenderDevice, RenderQueue) {
+        use bevy_platform::future::block_on;
+        use wgpu::{
+            BackendOptions, Backends, DeviceDescriptor, Instance, InstanceDescriptor,
+            InstanceFlags, NoopBackendOptions, RequestAdapterOptions,
+        };
+
+        let instance = Instance::new(InstanceDescriptor {
+            backends: Backends::NOOP,
+            flags: InstanceFlags::default(),
+            memory_budget_thresholds: Default::default(),
+            display: None,
+            backend_options: BackendOptions {
+                noop: NoopBackendOptions {
+                    enable: true,
+                    limits: Some(wgpu::Limits::default()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        });
+
+        let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()))
+            .expect("the noop backend should always produce an adapter");
+        let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor {
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .expect("the noop backend should always produce a device");
+
+        (RenderDevice::from(device), RenderQueue::new(queue))
+    }
+
+    struct ShadowArrayTestWorld {
+        world: World,
+        view_entity: Entity,
+        directional_light: Option<Entity>,
+        spot_lights: Vec<Entity>,
+        point_lights: Vec<Entity>,
+        next_main_entity: u32,
+    }
+
+    impl ShadowArrayTestWorld {
+        fn new() -> Self {
+            let (render_device, render_queue) = create_dummy_render_device();
+
+            let mut world = World::new();
+            world.insert_resource(TextureCache::default());
+            world.insert_resource(render_device);
+            world.insert_resource(render_queue);
+            world.insert_resource(GlobalClusterableObjectMeta::new(BufferBindingType::Uniform));
+            world.insert_resource(LightMeta::default());
+            world.insert_resource(ShadowMapArrayCache::default());
+            world.insert_resource(GlobalAmbientLight::default());
+            world.insert_resource(PointLightShadowMap::default());
+            world.insert_resource(DirectionalLightShadowMap { size: 256 });
+            world.insert_resource(ViewBinnedRenderPhases::<Shadow>::default());
+            world.insert_resource(GpuPreprocessingSupport {
+                max_supported_mode: GpuPreprocessingMode::None,
+            });
+            world.insert_resource(LightKeyCache::default());
+            world.insert_resource(SpecializedShadowMaterialPipelineCache::default());
+
+            let main_view_entity = Entity::from_raw_u32(0).unwrap();
+            let view_entity = world
+                .spawn((
+                    Camera3d::default(),
+                    MainEntity::from(main_view_entity),
+                    ExtractedView {
+                        retained_view_entity: RetainedViewEntity::new(
+                            MainEntity::from(main_view_entity),
+                            None,
+                            0,
+                        ),
+                        clip_from_view: Mat4::IDENTITY,
+                        world_from_view: GlobalTransform::IDENTITY,
+                        clip_from_world: None,
+                        target_format: TextureFormat::Rgba8UnormSrgb,
+                        viewport: UVec4::new(0, 0, 64, 64),
+                        color_grading: bevy_render::view::ColorGrading::default(),
+                        invert_culling: false,
+                    },
+                    ExtractedClusterConfig {
+                        near: 0.1,
+                        far: 1000.0,
+                        dimensions: bevy_math::UVec3::new(1, 1, 1),
+                    },
+                ))
+                .id();
+
+            world.insert_resource(SortedCameras(vec![bevy_render::camera::SortedCamera {
+                entity: view_entity,
+                order: 0,
+                target: None,
+                output_mode: bevy_camera::CameraOutputMode::default(),
+            }]));
+
+            let main_directional_entity = Entity::from_raw_u32(1).unwrap();
+            let mut cascades = EntityHashMap::default();
+            cascades.insert(
+                view_entity,
+                (0..4).map(|_| Cascade::default()).collect::<Vec<_>>(),
+            );
+            let mut frusta = EntityHashMap::default();
+            frusta.insert(
+                view_entity,
+                (0..4).map(|_| Frustum::default()).collect::<Vec<_>>(),
+            );
+            let directional_light = world
+                .spawn((
+                    MainEntity::from(main_directional_entity),
+                    ExtractedDirectionalLight {
+                        color: LinearRgba::WHITE,
+                        illuminance: 1.0,
+                        transform: GlobalTransform::IDENTITY,
+                        shadow_maps_enabled: true,
+                        contact_shadows_enabled: false,
+                        volumetric: false,
+                        affects_lightmapped_mesh_diffuse: false,
+                        shadow_depth_bias: 0.0,
+                        shadow_normal_bias: 0.0,
+                        cascade_shadow_config: CascadeShadowConfig {
+                            bounds: vec![10.0, 20.0, 30.0, 40.0],
+                            overlap_proportion: 0.2,
+                            minimum_distance: 0.0,
+                        },
+                        cascades,
+                        frusta,
+                        soft_shadow_size: None,
+                        occlusion_culling: false,
+                        sun_disk_angular_size: 0.0,
+                        sun_disk_intensity: 0.0,
+                    },
+                    RenderLayers::default(),
+                ))
+                .id();
+
+            let mut test_world = Self {
+                world,
+                view_entity,
+                directional_light: Some(directional_light),
+                spot_lights: Vec::new(),
+                point_lights: Vec::new(),
+                next_main_entity: 2,
+            };
+            test_world.set_spots_visible(true);
+            test_world
+        }
+
+        fn set_spots_visible(&mut self, visible: bool) {
+            let mut lights = mem::take(&mut self.spot_lights);
+            self.set_lights_visible(&mut lights, Some((0.3, 0.5)), visible);
+            self.spot_lights = lights;
+        }
+
+        fn set_point_lights_visible(&mut self, visible: bool) {
+            let mut lights = mem::take(&mut self.point_lights);
+            self.set_lights_visible(&mut lights, None, visible);
+            self.point_lights = lights;
+        }
+
+        fn despawn_directional_light(&mut self) {
+            if let Some(entity) = self.directional_light.take() {
+                self.world.despawn(entity);
+            }
+        }
+
+        fn set_lights_visible(
+            &mut self,
+            lights: &mut Vec<Entity>,
+            spot_light_angles: Option<(f32, f32)>,
+            visible: bool,
+        ) {
+            if !visible {
+                for entity in lights.drain(..) {
+                    self.world.despawn(entity);
+                }
+                return;
+            }
+            if !lights.is_empty() {
+                return;
+            }
+            for _ in 0..4 {
+                let main_entity = self.next_main_entity;
+                self.next_main_entity += 1;
+                let entity = self
+                    .world
+                    .spawn((
+                        MainEntity::from(Entity::from_raw_u32(main_entity).unwrap()),
+                        ExtractedPointLight {
+                            color: LinearRgba::WHITE,
+                            intensity: 1.0,
+                            range: 50.0,
+                            radius: 0.1,
+                            transform: GlobalTransform::from_xyz(0.0, 5.0, 0.0),
+                            shadow_maps_enabled: true,
+                            contact_shadows_enabled: false,
+                            shadow_depth_bias: 0.0,
+                            shadow_normal_bias: 0.0,
+                            shadow_map_near_z: 0.1,
+                            spot_light_angles,
+                            volumetric: false,
+                            soft_shadows_enabled: false,
+                            affects_lightmapped_mesh_diffuse: false,
+                        },
+                        PointAndSpotLightViewEntities::default(),
+                        RenderLayers::default(),
+                    ))
+                    .id();
+                if spot_light_angles.is_some() {
+                    self.world.entity_mut(entity).insert(Frustum::default());
+                } else {
+                    self.world
+                        .entity_mut(entity)
+                        .insert(CubemapFrusta::default());
+                }
+                lights.push(entity);
+            }
+        }
+
+        fn shadow_bindings(&self) -> &ViewShadowBindings {
+            self.world
+                .get::<ViewShadowBindings>(self.view_entity)
+                .expect("prepare_lights should insert ViewShadowBindings")
+        }
+
+        fn run_frame(&mut self) -> (TextureId, u32) {
+            let world = &mut self.world;
+            world.run_system_once(prepare_lights).unwrap();
+            world.resource_mut::<TextureCache>().update();
+            let bindings = world
+                .get::<ViewShadowBindings>(self.view_entity)
+                .expect("prepare_lights should insert ViewShadowBindings");
+            (
+                bindings.directional_light_depth_texture.id(),
+                bindings
+                    .directional_light_depth_texture
+                    .depth_or_array_layers(),
+            )
+        }
+    }
+
+    #[test]
+    fn directional_shadow_array_is_not_reallocated_when_spot_lights_leave() {
+        let mut test_world = ShadowArrayTestWorld::new();
+
+        let (mut previous_id, layers) = test_world.run_frame();
+        assert_eq!(layers, 8, "4 directional cascades + 4 spot shadow maps");
+
+        let mut directional_array_allocations = 0;
+        for _ in 0..25 {
+            test_world.set_spots_visible(false);
+            for _ in 0..2 {
+                let (id, _) = test_world.run_frame();
+                if id != previous_id {
+                    directional_array_allocations += 1;
+                    previous_id = id;
+                }
+            }
+
+            test_world.set_spots_visible(true);
+            for _ in 0..2 {
+                let (id, layers) = test_world.run_frame();
+                assert_eq!(layers, 8);
+                if id != previous_id {
+                    directional_array_allocations += 1;
+                    previous_id = id;
+                }
+            }
+        }
+
+        assert_eq!(
+            directional_array_allocations, 0,
+            "the directional/spot shadow array was reallocated {directional_array_allocations} times \
+             in 100 frames while spot lights left and returned"
+        );
+    }
+
+    #[test]
+    fn directional_shadow_array_resets_when_shadow_map_size_changes() {
+        let mut test_world = ShadowArrayTestWorld::new();
+
+        let (initial_id, layers) = test_world.run_frame();
+        assert_eq!(layers, 8);
+
+        // Hiding the spot lights alone keeps the cached layer count.
+        test_world.set_spots_visible(false);
+        let (hidden_id, layers) = test_world.run_frame();
+        assert_eq!(layers, 8);
+        assert_eq!(initial_id, hidden_id);
+
+        // Changing the shadow map size starts the high-water mark over, so the
+        // new array only has the four directional cascade layers while the spot
+        // lights are hidden.
+        test_world
+            .world
+            .resource_mut::<DirectionalLightShadowMap>()
+            .size = 128;
+        let (resized_id, layers) = test_world.run_frame();
+        assert_eq!(layers, 4);
+        assert_ne!(initial_id, resized_id);
+        assert_eq!(
+            test_world
+                .world
+                .get::<ViewShadowBindings>(test_world.view_entity)
+                .unwrap()
+                .directional_light_depth_texture
+                .width(),
+            128
+        );
+
+        // Showing the spot lights grows the new array, and hiding them again
+        // keeps it.
+        test_world.set_spots_visible(true);
+        let (visible_id, layers) = test_world.run_frame();
+        assert_eq!(layers, 8);
+        assert_ne!(resized_id, visible_id);
+
+        test_world.set_spots_visible(false);
+        let (hidden_again_id, layers) = test_world.run_frame();
+        assert_eq!(layers, 8);
+        assert_eq!(visible_id, hidden_again_id);
+    }
+
+    #[test]
+    fn point_shadow_array_is_not_reallocated_when_point_lights_leave() {
+        let mut test_world = ShadowArrayTestWorld::new();
+        test_world.set_spots_visible(false);
+        test_world.set_point_lights_visible(true);
+
+        test_world.run_frame();
+        let mut previous_id = test_world.shadow_bindings().point_light_depth_texture.id();
+        assert_eq!(
+            test_world
+                .shadow_bindings()
+                .point_light_depth_texture
+                .depth_or_array_layers(),
+            4 * 6,
+            "4 point light cube maps"
+        );
+
+        let mut point_array_allocations = 0;
+        for _ in 0..25 {
+            for visible in [false, true] {
+                test_world.set_point_lights_visible(visible);
+                for _ in 0..2 {
+                    test_world.run_frame();
+                    let id = test_world.shadow_bindings().point_light_depth_texture.id();
+                    if id != previous_id {
+                        point_array_allocations += 1;
+                        previous_id = id;
+                    }
+                }
+            }
+        }
+
+        assert_eq!(
+            point_array_allocations, 0,
+            "the point light shadow array was reallocated {point_array_allocations} times \
+             in 100 frames while point lights left and returned"
+        );
+    }
+
+    #[test]
+    fn shadow_arrays_shrink_to_placeholder_after_lights_are_gone() {
+        let mut test_world = ShadowArrayTestWorld::new();
+        test_world.set_point_lights_visible(true);
+        let (_, layers) = test_world.run_frame();
+        assert_eq!(layers, 8);
+
+        test_world.set_spots_visible(false);
+        test_world.set_point_lights_visible(false);
+        test_world.despawn_directional_light();
+
+        for _ in 1..SHADOW_MAP_ARRAY_SHRINK_DELAY_FRAMES {
+            let (_, layers) = test_world.run_frame();
+            assert_eq!(layers, 8, "short visibility changes keep the array");
+        }
+
+        test_world.run_frame();
+        let bindings = test_world.shadow_bindings();
+        let directional = &bindings.directional_light_depth_texture;
+        assert_eq!(
+            (
+                directional.width(),
+                directional.height(),
+                directional.depth_or_array_layers()
+            ),
+            (1, 1, 1),
+            "the directional/spot shadow array should drop to the placeholder"
+        );
+        let point = &bindings.point_light_depth_texture;
+        assert_eq!(
+            (point.width(), point.height(), point.depth_or_array_layers()),
+            (1, 1, 6),
+            "the point light shadow array should drop to the placeholder"
+        );
+    }
+
+    #[test]
+    fn shadow_map_array_layers_grow_immediately() {
+        let mut layers = ShadowMapArrayLayers::default();
+        assert_eq!(layers.update(1024, 0), 0);
+        assert_eq!(layers.update(1024, 3), 3);
+        assert_eq!(layers.update(1024, 8), 8);
+    }
+
+    #[test]
+    fn shadow_map_array_layers_ignore_short_flicker() {
+        for low in [0, 4] {
+            for run_length in [1, 2] {
+                let mut layers = ShadowMapArrayLayers::default();
+                assert_eq!(layers.update(1024, 8), 8);
+                for frame in 0..SHADOW_MAP_ARRAY_SHRINK_DELAY_FRAMES * 4 {
+                    let needed = if (frame / run_length) % 2 == 0 {
+                        low
+                    } else {
+                        8
+                    };
+                    assert_eq!(
+                        layers.update(1024, needed),
+                        8,
+                        "needing {low} and 8 layers in runs of {run_length} frames \
+                         changed the array size at frame {frame}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shadow_map_array_layers_shrink_after_delay() {
+        let mut layers = ShadowMapArrayLayers::default();
+        assert_eq!(layers.update(1024, 8), 8);
+        for _ in 1..SHADOW_MAP_ARRAY_SHRINK_DELAY_FRAMES {
+            assert_eq!(layers.update(1024, 4), 8);
+        }
+        assert_eq!(layers.update(1024, 4), 4);
+        assert_eq!(layers.update(1024, 4), 4);
+    }
+
+    #[test]
+    fn shadow_map_array_layers_shrink_to_largest_recent_need() {
+        let mut layers = ShadowMapArrayLayers::default();
+        assert_eq!(layers.update(1024, 8), 8);
+        assert_eq!(layers.update(1024, 6), 8);
+        for _ in 2..SHADOW_MAP_ARRAY_SHRINK_DELAY_FRAMES {
+            assert_eq!(layers.update(1024, 2), 8);
+        }
+        assert_eq!(layers.update(1024, 2), 6);
+    }
+
+    #[test]
+    fn shadow_map_array_layers_drop_to_placeholder_without_lights() {
+        let mut layers = ShadowMapArrayLayers::default();
+        assert_eq!(layers.update(1024, 8), 8);
+        for _ in 1..SHADOW_MAP_ARRAY_SHRINK_DELAY_FRAMES {
+            assert_eq!(layers.update(1024, 0), 8);
+        }
+        assert_eq!(layers.update(1024, 0), 0);
+    }
+
+    #[test]
+    fn shadow_map_array_layers_restart_when_map_size_changes() {
+        let mut layers = ShadowMapArrayLayers::default();
+        assert_eq!(layers.update(1024, 8), 8);
+        assert_eq!(layers.update(512, 4), 4);
+        assert_eq!(layers.update(512, 0), 4);
     }
 }

@@ -94,6 +94,10 @@ arrayvec = { version = "0.7", default-features = false }
 indexmap = { version = "2" }
 wgpu-types = "31"
 
+[dev-dependencies]
+# noop backend used by render system tests
+wgpu = { version = "30", default-features = false, features = ["noop"] }
+
 [lints]
 workspace = true
 
