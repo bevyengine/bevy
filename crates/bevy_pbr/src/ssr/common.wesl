@@ -135,6 +135,26 @@ fn sample_specular_brdf(wo: vec3<f32>, roughness: f32, F0: vec3<f32>, urand: vec
     return brdf_sample;
 }
 
+/// Surfaces smoother than this are traced as perfect mirrors, which are free of
+/// noise. At that roughness, the difference is too small to see.
+const MIRROR_ROUGHNESS: f32 = 0.1;
+
+/// From `MIRROR_ROUGHNESS` to this roughness, the spread of the rays grows to
+/// that of the surface's actual roughness, so that there's no visible boundary.
+const MIRROR_ROUGHNESS_END: f32 = 0.2;
+
+fn is_mirror(perceptual_roughness: f32) -> bool {
+    return perceptual_roughness < MIRROR_ROUGHNESS;
+}
+
+/// Returns the roughness (not perceptual) that rays are sampled with.
+fn ssr_ray_roughness(perceptual_roughness: f32) -> f32 {
+    let ramped = saturate(perceptual_roughness) *
+        smoothstep(MIRROR_ROUGHNESS, MIRROR_ROUGHNESS_END, perceptual_roughness);
+    // Keep the GGX distribution finite.
+    return max(ramped * ramped, 1e-3);
+}
+
 /// A ray sampled from the specular BRDF of a surface.
 struct SsrRay {
     /// The direction, in world space.
@@ -147,11 +167,18 @@ struct SsrRay {
 
 /// Samples a reflection ray for a surface, using the noise at `pixel`.
 fn sample_ssr_ray(pbr_input: pbr_types::PbrInput, pixel: vec2<f32>) -> SsrRay {
-    // Build a basis for sampling the BRDF.
-    let tangent_to_world = orthonormalize(pbr_input.N);
-
-    let roughness = lighting::perceptualRoughnessToRoughness(pbr_input.material.perceptual_roughness);
     let F0 = pbr_functions::calculate_F0(pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance);
+
+    if (is_mirror(pbr_input.material.perceptual_roughness)) {
+        let NdotV = max(dot(pbr_input.N, pbr_input.V), 1e-4);
+        return SsrRay(
+            reflect(-pbr_input.V, pbr_input.N),
+            lighting::F_Schlick_vec(F0, 1.0, NdotV),
+            1.0,
+        );
+    }
+
+    let roughness = ssr_ray_roughness(pbr_input.material.perceptual_roughness);
 
     // Get some random numbers. If the spatio-temporal blue noise (STBN) texture
     // is available (i.e. not the 1x1 placeholder), we use it. Otherwise, we
@@ -181,6 +208,9 @@ fn sample_ssr_ray(pbr_input: pbr_types::PbrInput, pixel: vec2<f32>) -> SsrRay {
         urand = utils::rand_vec2f(&state);
         raymarch_jitter = utils::rand_f(&state);
     }
+
+    // Build a basis for sampling the BRDF.
+    let tangent_to_world = orthonormalize(pbr_input.N);
 
     // Sample the BRDF.
     let N_tangent = vec3(0.0, 0.0, 1.0);

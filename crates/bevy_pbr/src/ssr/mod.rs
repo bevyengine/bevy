@@ -234,7 +234,7 @@ impl Default for ScreenSpaceReflections {
     // <https://gist.github.com/h3r2tic/9c8356bdaefbe80b1a22ae0aaee192db?permalink_comment_id=4552149#gistcomment-4552149>.
     fn default() -> Self {
         Self {
-            min_perceptual_roughness: 0.08..0.12,
+            min_perceptual_roughness: 0.0..0.0,
             max_perceptual_roughness: 0.55..0.6,
             linear_steps: 10,
             bisection_steps: 5,
