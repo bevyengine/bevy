@@ -55,7 +55,8 @@ const SHADOW_MAP_NEAR_Z: f32 = 50.0;
 /// of PCSS).
 #[derive(Default, Resource)]
 struct AppStatus {
-    // TODO(docs)
+    /// Which scene to use - the palm tree or one that clearly demonstrates the
+    /// contact hardening with uniform shapes.
     scene: SceneType,
     /// The type of light presently in the scene: either directional or point.
     light_type: LightType,
@@ -65,7 +66,7 @@ struct AppStatus {
     soft_shadows: SoftShadows,
 }
 
-// TODO(docs)
+/// The available scenes for the example.
 #[derive(Clone, Copy, Component, Default, PartialEq)]
 enum SceneType {
     #[default]
@@ -220,7 +221,7 @@ fn spawn_gltf_scene(commands: &mut Commands, asset_server: &AssetServer) {
     ));
 }
 
-// TODO(docs)
+/// Spawns the scene with basic shapes to clearly demonstrate contact hardening.
 fn spawn_contact_hardening_scene(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -317,7 +318,6 @@ fn spawn_buttons(commands: &mut Commands) {
     });
 }
 
-// TODO(docs)
 fn handle_scene_change(
     event: On<ValueChange<Entity>>,
     new_value_query: Query<&radio::RadioButtonOptionValue<SceneType>>,
