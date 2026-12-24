@@ -1,4 +1,4 @@
-use crate::diagnostic::internal::DiagnosticsRecorder;
+use crate::diagnostic::internal::{DiagnosticsRecorder, PassTimestampWrites};
 use crate::render_phase::TrackedRenderPass;
 use crate::render_resource::{CommandEncoder, RenderPassDescriptor};
 use crate::renderer::{wgpu_wrapper, RenderDevice};
@@ -19,7 +19,7 @@ use bevy_log::info_span;
 #[cfg(not(target_family = "wasm"))]
 use bevy_tasks::ComputeTaskPool;
 use core::marker::PhantomData;
-use wgpu::CommandBuffer;
+use wgpu::{CommandBuffer, RenderPassTimestampWrites};
 
 #[derive(Default)]
 struct PendingCommandBuffersInner {
@@ -272,11 +272,29 @@ impl<'w, 's> RenderContext<'w, 's> {
     }
 
     /// Begins a tracked render pass with the given descriptor.
+    ///
+    /// If diagnostics are recorded and the descriptor has no `timestamp_writes`, the pass
+    /// writes a timestamp when it begins and when it ends, for a
+    /// [`pass_span`](crate::diagnostic::RecordDiagnostics::pass_span) begun on it.
     pub fn begin_tracked_render_pass<'a>(
         &'a mut self,
         descriptor: RenderPassDescriptor<'_>,
     ) -> TrackedRenderPass<'a> {
         self.ensure_device();
+
+        let timestamp_writes = match (&self.diagnostics_recorder, &descriptor.timestamp_writes) {
+            (Some(recorder), None) => recorder.pass_timestamp_writes(),
+            _ => None,
+        };
+        // A new binding, so that the descriptor can borrow the query set.
+        let mut descriptor = descriptor;
+        if let Some(PassTimestampWrites { query_set, indices }) = &timestamp_writes {
+            descriptor.timestamp_writes = Some(RenderPassTimestampWrites {
+                query_set,
+                beginning_of_pass_write_index: Some(indices.0),
+                end_of_pass_write_index: Some(indices.1),
+            });
+        }
 
         let command_encoder = self.state.0.command_encoder.get_or_insert_with(|| {
             self.render_device
@@ -287,6 +305,7 @@ impl<'w, 's> RenderContext<'w, 's> {
 
         let render_pass = command_encoder.begin_render_pass(&descriptor);
         TrackedRenderPass::new(&self.render_device, render_pass)
+            .with_timestamp_writes(timestamp_writes.map(|writes| writes.indices))
     }
 
     /// Adds a finished command buffer to be submitted later.
