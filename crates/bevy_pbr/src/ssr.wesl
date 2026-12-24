@@ -21,6 +21,7 @@ import package::{
             frag_coord_to_ndc,
             ndc_to_frag_coord,
             ndc_to_uv,
+            position_ndc_to_world,
             position_view_to_ndc,
             position_world_to_ndc,
             position_world_to_view,
@@ -36,6 +37,7 @@ import package::{
         depth_ray_march_march,
         depth_ray_march_new_from_depth,
         depth_ray_march_to_ws_dir,
+        depth_uv_to_ndc,
     },
 };
 import bevy_render::{
@@ -98,11 +100,13 @@ fn sample_specular_brdf(wo: vec3<f32>, roughness: f32, F0: vec3<f32>, urand: vec
 ///
 /// * `P_world`: The current position in world space.
 ///
+/// * `N_world`: The normal of the surface there.
+///
 /// * `jitter`: Jitter to apply to the first step of the linear search; 0..=1
 ///   range.
 ///
 /// [1]: https://lettier.github.io/3d-game-shaders-for-beginners/screen-space-reflection.html
-fn evaluate_ssr(R_world: vec3<f32>, P_world: vec3<f32>, jitter: f32) -> vec4<f32> {
+fn evaluate_ssr(R_world: vec3<f32>, P_world: vec3<f32>, N_world: vec3<f32>, jitter: f32) -> vec4<f32> {
     let depth_size = vec2<f32>(textureDimensions(depth_prepass_texture));
 
     var raymarch = depth_ray_march_new_from_depth(depth_size);
@@ -115,7 +119,21 @@ fn evaluate_ssr(R_world: vec3<f32>, P_world: vec3<f32>, jitter: f32) -> vec4<f32
     raymarch.jitter = jitter;
     raymarch.march_behind_surfaces = false;
 
-    let raymarch_result = depth_ray_march_march(&raymarch);
+    var raymarch_result = depth_ray_march_march(&raymarch);
+    // A ray that hits the surface it left carries on past it. The march compares
+    // the ray with one depth per texel, so a ray that recedes from the camera can
+    // fall behind the far side of the texel it starts in. The filtered depth
+    // normally tells that apart, but not next to a silhouette, where it blends in
+    // the nearer object.
+    if (raymarch_result.hit && hit_own_surface(raymarch_result.hit_uv, R_world, P_world, N_world)) {
+        // Try once more from a texel past the hit.
+        let delta_cs = raymarch.ray_end_cs - raymarch.ray_start_cs;
+        let delta_px = abs(delta_cs.xy) * 0.5 * view.main_pass_viewport.zw;
+        let one_texel_t = 1.0 / max(max(delta_px.x, delta_px.y), 1.0);
+        raymarch.ray_start_cs += delta_cs * min(raymarch_result.hit_t + one_texel_t, 1.0);
+        raymarch_result = depth_ray_march_march(&raymarch);
+        raymarch_result.hit = raymarch_result.hit && !hit_own_surface(raymarch_result.hit_uv, R_world, P_world, N_world);
+    }
     if (raymarch_result.hit) {
         return vec4(
             textureSampleLevel(color_texture, color_sampler, raymarch_result.hit_uv, 0.0).rgb,
@@ -124,6 +142,21 @@ fn evaluate_ssr(R_world: vec3<f32>, P_world: vec3<f32>, jitter: f32) -> vec4<f32
     }
 
     return vec4(0.0, 0.0, 0.0, 1.0);
+}
+
+/// Whether what a ray from `P` towards `R` hit is the surface it left, whose
+/// normal is `N`.
+///
+/// A real hit lies about as far off that surface as the ray had got by then.
+/// This compares the depth at the center of the texel, which is where the depth
+/// buffer sampled it.
+fn hit_own_surface(hit_uv: vec2<f32>, R: vec3<f32>, P: vec3<f32>, N: vec3<f32>) -> bool {
+    let depth_size = vec2<f32>(textureDimensions(depth_prepass_texture));
+    let texel = clamp(floor(hit_uv * depth_size), vec2(0.0), depth_size - 1.0);
+    let depth = textureLoad(depth_prepass_texture, vec2<i32>(texel), 0);
+    let at_hit = position_ndc_to_world(vec3(depth_uv_to_ndc(hit_uv), depth)) - P;
+    let at_center = position_ndc_to_world(vec3(depth_uv_to_ndc((texel + 0.5) / depth_size), depth)) - P;
+    return dot(at_center, N) < 0.25 * length(at_hit) * dot(R, N);
 }
 
 /// How much of the light a surface reflects is reflected by its clearcoat.
@@ -341,10 +374,11 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var clearcoat_ssr_specular = ssr_specular;
     let Fc = clearcoat_fresnel(pbr_input);
     if (fade != 0.0) {
-        ssr_specular = evaluate_ssr(R_stochastic, world_position, raymarch_jitter);
+        ssr_specular = evaluate_ssr(R_stochastic, world_position, N, raymarch_jitter);
         // Reflect in the clearcoat as in a mirror, ignoring its roughness.
         if (Fc > 0.0) {
-            clearcoat_ssr_specular = evaluate_ssr(reflect(-V, pbr_input.clearcoat_N), world_position, 1.0);
+            let clearcoat_N = pbr_input.clearcoat_N;
+            clearcoat_ssr_specular = evaluate_ssr(reflect(-V, clearcoat_N), world_position, clearcoat_N, 1.0);
         }
     }
 

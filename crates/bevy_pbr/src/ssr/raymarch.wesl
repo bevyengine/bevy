@@ -20,6 +20,7 @@ import package::render::view_transformations::{
     ndc_to_uv,
     perspective_camera_near,
     position_world_to_ndc,
+    uv_to_ndc,
 };
 
 /// Whether the view's projection is orthographic rather than perspective.
@@ -53,6 +54,11 @@ fn march_depth_per_unit() -> f32 {
 fn ndc_to_depth_uv(ndc: vec2<f32>) -> vec2<f32> {
     let pixel = ndc_to_uv(ndc) * view.main_pass_viewport.zw + view.main_pass_viewport.xy;
     return pixel / vec2<f32>(textureDimensions(depth_prepass_texture));
+}
+
+fn depth_uv_to_ndc(uv: vec2<f32>) -> vec2<f32> {
+    let pixel = uv * vec2<f32>(textureDimensions(depth_prepass_texture));
+    return uv_to_ndc((pixel - view.main_pass_viewport.xy) / view.main_pass_viewport.zw);
 }
 
 fn clamp_depth_uv(uv: vec2<f32>, tex_size: vec2<f32>) -> vec2<f32> {
