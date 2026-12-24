@@ -11,7 +11,7 @@
 //! This module provides realtime filtering via [`bevy_light::GeneratedEnvironmentMapLight`].
 //! For prefiltered environment maps, see [`bevy_light::EnvironmentMapLight`].
 //! These components are intended to be added to a camera.
-use bevy_app::{App, Plugin, Update};
+use bevy_app::{App, Plugin, PostUpdate};
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Assets, RenderAssetUsages};
 use bevy_core_pipeline::mip_generation::{
     self, DownsamplePass, DownsamplePipeline, DownsamplePipelineKey, DownsamplingConstants,
@@ -60,7 +60,7 @@ use bevy_render::{
 // [Lambertian convolution]: https://bruop.github.io/ibl/#:~:text=Lambertian%20Diffuse%20Component
 // [GGX convolution]: https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf
 
-use bevy_light::{EnvironmentMapLight, GeneratedEnvironmentMapLight};
+use bevy_light::{EnvironmentMapLight, GeneratedEnvironmentMapLight, SimulationLightSystems};
 use bevy_shader::ShaderDefVal;
 use core::cmp::min;
 use tracing::info;
@@ -131,7 +131,11 @@ impl Plugin for EnvironmentMapGenerationPlugin {
         embedded_asset!(app, "copy.wesl");
 
         app.add_plugins(SyncComponentPlugin::<GeneratedEnvironmentMapLight, Self>::default())
-            .add_systems(Update, generate_environment_map_light);
+            .add_systems(
+                PostUpdate,
+                generate_environment_map_light
+                    .before(SimulationLightSystems::AssignLightsToClusters),
+            );
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
