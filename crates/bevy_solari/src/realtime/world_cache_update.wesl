@@ -92,10 +92,10 @@ fn trace_gi_ray(world_position: vec3<f32>, world_normal: vec3<f32>, cell_index: 
     let ray_hit = resolve_ray_hit_full(ray, -ray_direction, 0.0);
     var radiance = vec3(0.0);
 
-    let NdotV_hit = dot(ray_hit.world_normal, -ray_direction);
-    if any(ray_hit.material.emissive > vec3(0.0)) && NdotV_hit > 0.0 {
+    let cos_theta_light = dot(ray_hit.geometric_world_normal, -ray_direction);
+    if any(ray_hit.material.emissive > vec3(0.0)) && cos_theta_light > 0.0 {
         let split = light_candidate_split(constants.world_cache_local_light_sample_count);
-        let p_light = area_to_solid_angle_pdf(emissive_light_area_pdf(ray_hit, local_light_count()), ray.t, NdotV_hit);
+        let p_light = area_to_solid_angle_pdf(emissive_light_area_pdf(ray_hit, local_light_count()), ray.t, cos_theta_light);
         let p_brdf = saturate(dot(world_normal, ray_direction)) / PI;
         let emissive_mis_weight = power_heuristic(p_brdf, p_light * f32(split.local));
         radiance += PI * ray_hit.material.emissive * emissive_mis_weight;
@@ -103,7 +103,7 @@ fn trace_gi_ray(world_position: vec3<f32>, world_normal: vec3<f32>, cell_index: 
 
     if ray.front_face || ray_hit.double_sided {
         let cell_life = atomicLoad(&world_cache.life[cell_index]);
-        let cached_radiance = query_world_cache(ray_hit.world_position, ray_hit.geometric_world_normal, view.world_position, cell_life, rng);
+        let cached_radiance = query_world_cache(ray_hit.world_position, ray_hit.vertex_world_normal, view.world_position, cell_life, rng);
         radiance += ray_hit.material.base_color * cached_radiance;
     }
 

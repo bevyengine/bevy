@@ -51,11 +51,13 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
             // Emissive contribution
             var mis_weight = 1.0;
-            if p_bounce != 0.0 { // Not first bounce
-                let p_light = area_to_solid_angle_pdf(emissive_light_area_pdf(ray_hit, arrayLength(&light_sources)), ray.t, NdotV);
-                mis_weight = power_heuristic(p_bounce, p_light);
-            }
-            if dot(ray_hit.world_normal, wo) > 0.0 {
+            let cos_theta_light = dot(ray_hit.geometric_world_normal, wo);
+            if cos_theta_light > 0.0 {
+                if p_bounce != 0.0 { // Not first bounce
+                    let p_light = area_to_solid_angle_pdf(emissive_light_area_pdf(ray_hit, arrayLength(&light_sources)), ray.t, cos_theta_light);
+                    mis_weight = power_heuristic(p_bounce, p_light);
+                }
+                
                 radiance += mis_weight * throughput * ray_hit.material.emissive;
             }
 
@@ -77,9 +79,9 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
             // Sample new ray direction from the material BRDF for next bounce and apply BRDF
             let next_bounce = evaluate_and_sample_brdf(wo, ray_hit.world_normal, ray_hit.material, F_ab, &rng);
             if next_bounce.pdf == 0.0 { break; }
-            ray_cone = ray_cone_scatter(ray_cone, ray_direction, ray_hit.geometric_world_normal, ray_hit.curvature, ray_hit.material.roughness, next_bounce.diffuse_selected, p_bounce == 0.0);
+            ray_cone = ray_cone_scatter(ray_cone, ray_direction, ray_hit.vertex_world_normal, ray_hit.curvature, ray_hit.material.roughness, next_bounce.diffuse_selected, p_bounce == 0.0);
             ray_direction = next_bounce.wi;
-            ray_origin = ray_hit.world_position + (ray_hit.geometric_world_normal * RAY_T_MIN);
+            ray_origin = ray_hit.world_position + (ray_hit.vertex_world_normal * RAY_T_MIN);
             ray_t_min = RAY_T_MIN;
             p_bounce = next_bounce.pdf;
             throughput *= next_bounce.throughput;
