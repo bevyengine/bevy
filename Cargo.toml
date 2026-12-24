@@ -4229,6 +4229,72 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "group_opacity"
+path = "examples/ui/compositing/group_opacity.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.group_opacity]
+name = "Group Opacity"
+description = "Opaque panels demo"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "page_crossfade"
+path = "examples/ui/compositing/page_crossfade.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.page_crossfade]
+name = "Page Crossfade"
+description = "Crossfades between overlapping pages"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "ui_color_filters"
+path = "examples/ui/compositing/ui_color_filters.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.ui_color_filters]
+name = "UI Color Filters"
+description = "Demonstrates the builtin color filter effects"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "ui_composite_material"
+path = "examples/ui/compositing/ui_composite_material.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.ui_composite_material]
+name = "UI Composite Material"
+description = "Draws a group of UI nodes using a custom composite material"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "modal_backdrop"
+path = "examples/ui/compositing/modal_backdrop.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.modal_backdrop]
+name = "Modal Backdrop"
+description = "Dims an interface behind a dialog that fades in"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "toast_notifications"
+path = "examples/ui/compositing/toast_notifications.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.toast_notifications]
+name = "Toast Notifications"
+description = "Slides and fades notifications in and out as single images using composite groups"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
 name = "ghost_nodes"
 path = "examples/ui/layout/ghost_nodes.rs"
 doc-scrape-examples = true
