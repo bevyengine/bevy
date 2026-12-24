@@ -39,21 +39,14 @@ fn search_for_blockers_in_shadow_map_hardware(
 
     @if(PCSS_SAMPLERS_AVAILABLE) {
 
+    // Averaging depths across the edge of a blocker would invent blockers at depths where there is
+    // no geometry, so load a single texel.
+    let shadow_map_size = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
+    let texel = vec2<i32>(clamp(light_local, vec2(0.0), vec2(0.99999)) * shadow_map_size);
     @if(NO_ARRAY_TEXTURES_SUPPORT)
-    let sampled_depth = textureSampleLevel(
-        view_bindings::directional_shadow_textures,
-        view_bindings::linear_sampler,
-        light_local,
-        0u,
-    );
+    let sampled_depth = textureLoad(view_bindings::directional_shadow_textures, texel, 0);
     @else   // NO_ARRAY_TEXTURES_SUPPORT
-    let sampled_depth = textureSampleLevel(
-        view_bindings::directional_shadow_textures,
-        view_bindings::linear_sampler,
-        light_local,
-        array_index,
-        0u,
-    );
+    let sampled_depth = textureLoad(view_bindings::directional_shadow_textures, texel, array_index, 0);
     return select(vec2(0.0), vec2(sampled_depth, 1.0), sampled_depth >= depth);
 
     } @else {
@@ -204,6 +197,22 @@ fn sample_shadow_map_jimenez_fourteen(
     return sum / 8.0;
 }
 
+const PCSS_BLOCKER_SAMPLES: u32 = 8u;
+const PCSS_GOLDEN_ANGLE: f32 = 2.3999632;
+
+fn vogel_disk(i: u32, count: u32) -> vec2<f32> {
+    let theta = f32(i) * PCSS_GOLDEN_ANGLE;
+    return sqrt((f32(i) + 0.5) / f32(count)) * vec2(cos(theta), sin(theta));
+}
+
+fn pcss_rotation(frag_coord_xy: vec2<f32>) -> mat2x2<f32> {
+    @if(SHADOW_FILTER_METHOD_TEMPORAL)
+    return random_rotation_matrix(frag_coord_xy, true);
+    @else
+    return random_rotation_matrix(frag_coord_xy, false);
+}
+
+// TODO(docs): the D3D sample positions are no longer used here.
 /// Performs the blocker search portion of percentage-closer soft shadows (PCSS).
 /// This is the variation used for directional lights.
 ///
@@ -218,30 +227,20 @@ fn search_for_blockers_in_shadow_map(
     light_local: vec2<f32>,
     depth: f32,
     array_index: i32,
+    frag_coord_xy: vec2<f32>,
     texel_size: f32,
     search_size: f32,
 ) -> f32 {
     let shadow_map_size = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
     let uv_offset_scale = search_size / (texel_size * shadow_map_size);
 
-    let offset0 = D3D_SAMPLE_POINT_POSITIONS[0] * uv_offset_scale;
-    let offset1 = D3D_SAMPLE_POINT_POSITIONS[1] * uv_offset_scale;
-    let offset2 = D3D_SAMPLE_POINT_POSITIONS[2] * uv_offset_scale;
-    let offset3 = D3D_SAMPLE_POINT_POSITIONS[3] * uv_offset_scale;
-    let offset4 = D3D_SAMPLE_POINT_POSITIONS[4] * uv_offset_scale;
-    let offset5 = D3D_SAMPLE_POINT_POSITIONS[5] * uv_offset_scale;
-    let offset6 = D3D_SAMPLE_POINT_POSITIONS[6] * uv_offset_scale;
-    let offset7 = D3D_SAMPLE_POINT_POSITIONS[7] * uv_offset_scale;
+    let rotation = pcss_rotation(frag_coord_xy);
 
     var sum = vec2(0.0);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset0, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset1, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset2, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset3, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset4, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset5, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset6, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset7, depth, array_index);
+    for (var i = 0u; i < PCSS_BLOCKER_SAMPLES; i += 1u) {
+        let offset = rotation * vogel_disk(i, PCSS_BLOCKER_SAMPLES) * uv_offset_scale;
+        sum += search_for_blockers_in_shadow_map_hardware(light_local + offset, depth, array_index);
+    }
 
     if (sum.y == 0.0) {
         return 0.0;
@@ -292,7 +291,7 @@ fn sample_shadow_map_pcss(
 ) -> f32 {
     // Determine the average Z value of the closest blocker.
     let z_blocker = search_for_blockers_in_shadow_map(
-        light_local, depth, array_index, texel_size, light_size);
+        light_local, depth, array_index, frag_coord_xy, texel_size, light_size);
 
     // Don't let the blur size go below 0.5, or shadows will look unacceptably aliased.
     let blur_size = max((z_blocker - depth) * light_size / depth, 0.5);
