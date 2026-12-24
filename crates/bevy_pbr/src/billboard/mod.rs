@@ -9,9 +9,10 @@ use bevy_asset::{embedded_asset, embedded_path, Asset, Assets};
 use bevy_camera::{
     primitives::{Aabb, MeshAabb},
     visibility::{calculate_bounds, NoAutoAabb, NoFrustumCulling, VisibilitySystems},
+    Camera,
 };
 use bevy_ecs::prelude::*;
-use bevy_math::{Vec3, Vec3A};
+use bevy_math::{Vec2, Vec3, Vec3A, Vec4};
 use bevy_mesh::{Mesh, Mesh3d};
 use bevy_reflect::Reflect;
 use bevy_render::render_resource::{AsBindGroup, ShaderType};
@@ -68,15 +69,23 @@ pub type BillboardMaterial = ExtendedMaterial<StandardMaterial, BillboardExtensi
 pub struct BillboardExtension {
     /// Keeps the billboard upright, rotating it only around the world Y axis.
     pub lock_y: bool,
+    /// Uses constant screen scale in physical pixels per world unit, instead of scaling by distance.
+    pub screen_scale: Option<Vec2>,
 }
 
 /// The [`BillboardExtensionUniform::flags`] bit for [`BillboardExtension::lock_y`].
+/// Rightmost bit (1 << 0).
 const BILLBOARD_FLAGS_LOCK_Y_BIT: u32 = 1 << 0;
+
+/// The [`BillboardExtensionUniform::flags`] bit for [`BillboardExtension::screen_scale`].
+/// Second bit from the right (1 << 1).
+const BILLBOARD_FLAGS_SCREEN_SCALE_BIT: u32 = 1 << 1;
 
 /// The GPU representation of a [`BillboardExtension`].
 #[derive(Clone, Default, ShaderType)]
 pub struct BillboardExtensionUniform {
     pub flags: u32,
+    pub screen_scale: Vec2,
 }
 
 impl From<&BillboardExtension> for BillboardExtensionUniform {
@@ -85,7 +94,14 @@ impl From<&BillboardExtension> for BillboardExtensionUniform {
         if extension.lock_y {
             flags |= BILLBOARD_FLAGS_LOCK_Y_BIT;
         }
-        Self { flags }
+        if extension.screen_scale.is_some() {
+            flags |= BILLBOARD_FLAGS_SCREEN_SCALE_BIT;
+        }
+        let screen_scale = extension.screen_scale.unwrap_or_default();
+        Self {
+            flags,
+            screen_scale,
+        }
     }
 }
 
@@ -111,50 +127,112 @@ impl MaterialExtension for BillboardExtension {
     }
 }
 
+struct CameraProjectionData {
+    pub pixels_per_unit: Vec2,
+    pub depth_row: Vec4,
+}
+
 /// Replaces the [`Aabb`] of billboards, which [`calculate_bounds`] fits to the
 /// unrotated mesh, with one that encloses the mesh at every rotation.
 fn update_billboard_bounds(
     meshes: Res<Assets<Mesh>>,
-    mut billboards: Query<
-        (&Mesh3d, &GlobalTransform, &mut Aabb),
+    materials: Res<Assets<BillboardMaterial>>,
+    cameras: Query<(Ref<Camera>, Ref<GlobalTransform>)>,
+    mut camera_projections_local: Local<Option<Vec<CameraProjectionData>>>,
+    mut billboards: Populated<
         (
-            With<MeshMaterial3d<BillboardMaterial>>,
-            Without<NoFrustumCulling>,
-            Without<NoAutoAabb>,
-            Or<(
-                Changed<Aabb>,
-                Changed<GlobalTransform>,
-                Changed<MeshMaterial3d<BillboardMaterial>>,
-            )>,
+            &Mesh3d,
+            Ref<MeshMaterial3d<BillboardMaterial>>,
+            Ref<GlobalTransform>,
+            Mut<Aabb>,
         ),
+        (Without<NoFrustumCulling>, Without<NoAutoAabb>),
     >,
 ) {
+    let cameras_changed = cameras
+        .iter()
+        .any(|(c, t)| c.is_changed() || t.is_changed());
+    let camera_projections: Vec<CameraProjectionData> = camera_projections_local
+        .take()
+        .filter(|_| !cameras_changed)
+        .unwrap_or_else(|| {
+            cameras
+                .iter()
+                .filter(|(camera, _)| camera.is_active)
+                .filter_map(|(camera, camera_transform)| {
+                    let viewport = camera.physical_viewport_size()?.as_vec2();
+                    let clip_from_view = camera.clip_from_view();
+                    let projection_scale =
+                        Vec2::new(clip_from_view.x_axis.x, clip_from_view.y_axis.y);
+                    let pixels_per_unit = viewport * projection_scale / 2.0;
+                    let clip_from_world = clip_from_view * camera_transform.affine().inverse();
+                    let depth_row = clip_from_world.row(3);
+                    Some(CameraProjectionData {
+                        pixels_per_unit,
+                        depth_row,
+                    })
+                })
+                .collect()
+        });
+
     billboards
         .par_iter_mut()
-        .for_each(|(mesh, transform, mut aabb)| {
+        .for_each(|(mesh, material, transform, mut aabb)| {
+            let screen_scale = materials
+                .get(material.into_inner())
+                .and_then(|material| material.extension.screen_scale);
+            let billboard_changed =
+                material.is_changed() || transform.is_changed() || aabb.is_changed();
+            if !(billboard_changed
+                || materials.is_changed()
+                || (screen_scale.is_some() && cameras_changed))
+            {
+                return;
+            }
+
             let matrix = transform.affine().matrix3;
             let scale = Vec3::new(
                 matrix.x_axis.length(),
                 matrix.y_axis.length(),
                 matrix.z_axis.length(),
             );
+
+            let visual_scale = screen_scale
+                .and_then(|screen_scale| {
+                    camera_projections
+                        .iter()
+                        .filter_map(
+                            |CameraProjectionData {
+                                 pixels_per_unit,
+                                 depth_row,
+                             }| {
+                                let w = depth_row.dot(transform.translation().extend(1.0));
+                                (w > 0.0).then(|| (screen_scale / pixels_per_unit) * w)
+                            },
+                        )
+                        .reduce(Vec2::max)
+                })
+                .map(|world_scale| scale * world_scale.extend(1.0));
+
             if let Some(mesh_aabb) = meshes.get(mesh).and_then(MeshAabb::get_aabb)
-                && let Some(billboard_aabb) = billboard_aabb(&mesh_aabb, scale)
+                && let Some(billboard_aabb) = billboard_aabb(&mesh_aabb, scale, visual_scale)
             {
                 aabb.set_if_neq(billboard_aabb);
             }
         });
+    *camera_projections_local = Some(camera_projections);
 }
 
-/// Returns the local [`Aabb`] of a billboard with the given mesh bounds and
-/// world scale, or [`None`] if it's scaled to nothing. The bounds are a cube
-/// that still encloses the billboard along the least scaled axis.
-fn billboard_aabb(mesh_aabb: &Aabb, scale: Vec3) -> Option<Aabb> {
+/// Returns the local [`Aabb`] of a billboard with the given mesh bounds, world
+/// scale and visual scale, or [`None`] if it's scaled to nothing. The bounds
+/// are a cube that still encloses the billboard along the least scaled axis.
+fn billboard_aabb(mesh_aabb: &Aabb, scale: Vec3, visual_scale: Option<Vec3>) -> Option<Aabb> {
     let farthest_corner = Vec3::from(mesh_aabb.center.abs() + mesh_aabb.half_extents);
     let min_scale = scale.min_element();
+    let visual_scale = visual_scale.unwrap_or(scale);
     (min_scale > 0.0).then(|| Aabb {
         center: Vec3A::ZERO,
-        half_extents: Vec3A::splat((farthest_corner * scale).length() / min_scale),
+        half_extents: Vec3A::splat((farthest_corner * visual_scale).length() / min_scale),
     })
 }
 
@@ -168,7 +246,7 @@ mod tests {
             center: Vec3A::ZERO,
             half_extents: Vec3A::new(0.5, 0.5, 0.0),
         };
-        let half_extents = |scale| Some(billboard_aabb(&mesh_aabb, scale)?.half_extents);
+        let half_extents = |scale| Some(billboard_aabb(&mesh_aabb, scale, None)?.half_extents);
 
         assert_eq!(half_extents(Vec3::ONE), Some(Vec3A::splat(0.5_f32.sqrt())));
         assert_eq!(
