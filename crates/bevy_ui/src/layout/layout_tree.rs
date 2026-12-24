@@ -16,9 +16,9 @@ use bevy_math::{UVec2, Vec2};
 use bevy_text::ComputedTextBlock;
 use bevy_utils::default;
 use taffy::{
-    compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
-    compute_hidden_layout, compute_leaf_layout, compute_oof_layout, compute_root_layout,
-    round_layout,
+    compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_lanes_layout,
+    compute_grid_layout, compute_hidden_layout, compute_leaf_layout, compute_oof_layout,
+    compute_root_layout, round_layout,
     style::{AvailableSpace, Display, Style},
     Cache, CacheTree, Layout, LayoutBlockContainer, LayoutContainingBlock, LayoutFlexboxContainer,
     LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, RoundTree, RunMode,
@@ -579,6 +579,7 @@ impl<'a> UiLayoutTree<'a, '_, '_> {
                 (Display::Block, true) => compute_block_layout(tree, node_id, inputs, block_ctx),
                 (Display::Flex, true) => compute_flexbox_layout(tree, node_id, inputs),
                 (Display::Grid, true) => compute_grid_layout(tree, node_id, inputs),
+                (Display::GridLanes, true) => compute_grid_lanes_layout(tree, node_id, inputs),
                 // There's no matching `FlowRoot` variant for `bevy_ui::Display`, so this is unreachable.
                 (Display::FlowRoot, _) => unreachable!(),
                 (_, false) => compute_leaf_layout(
