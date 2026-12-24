@@ -870,6 +870,7 @@ mod tests {
                 text: Some(text.into()),
                 repeat,
                 window,
+                timestamp: Duration::default(),
             });
         }
         app.update();
@@ -1101,6 +1102,7 @@ mod tests {
             text: None,
             repeat: false,
             window: World::default().spawn_empty().id(),
+            timestamp: Duration::default(),
         }
     }
 
@@ -1213,6 +1215,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
 

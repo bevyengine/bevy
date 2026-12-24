@@ -820,6 +820,7 @@ mod tests {
             .init_resource::<InputFocusVisible>()
             .init_resource::<PointerMap>()
             .init_resource::<Log>()
+            .init_resource::<Time<Real>>()
             .add_message::<PointerInput>()
             .add_message::<PointerHits>()
             .add_message::<KeyboardInput>()
@@ -941,9 +942,14 @@ mod tests {
     }
 
     fn pointer(app: &mut App, action: PointerAction) {
+        let timestamp = app.world().resource::<Time<Real>>().elapsed();
         let location = location(no_target(), Vec2::new(40.0, 30.0));
-        app.world_mut()
-            .write_message(PointerInput::new(PointerId::Mouse, location, action));
+        app.world_mut().write_message(PointerInput::new(
+            PointerId::Mouse,
+            location,
+            action,
+            timestamp,
+        ));
     }
 
     fn press(app: &mut App) {
@@ -970,6 +976,7 @@ mod tests {
             text: None,
             repeat: false,
             window: Entity::PLACEHOLDER,
+            timestamp: Duration::default(),
         });
     }
 

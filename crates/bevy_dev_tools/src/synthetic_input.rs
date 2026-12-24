@@ -11,6 +11,7 @@ use alloc::{
     collections::VecDeque,
     string::{String, ToString},
 };
+use bevy_time::{Real, Time};
 use core::fmt::{self, Display, Formatter};
 
 use bevy_camera::{Camera, NormalizedRenderTarget, RenderTarget};
@@ -20,7 +21,7 @@ use bevy_ecs::{
     message::MessageWriter,
     query::With,
     resource::Resource,
-    system::{Query, ResMut},
+    system::{Query, Res, ResMut},
     world::World,
 };
 use bevy_input::{
@@ -411,6 +412,7 @@ pub fn write_due_input(
     nodes: Query<(&UiGlobalTransform, &ComputedUiTargetCamera)>,
     cameras: Query<&Camera>,
     mut window_events: MessageWriter<WindowEvent>,
+    time: Res<Time<Real>>,
 ) {
     if let Some((delay, _)) = queue.events.front_mut() {
         *delay = delay.saturating_sub(1);
@@ -450,6 +452,7 @@ pub fn write_due_input(
                 button,
                 state,
                 window,
+                timestamp: time.elapsed(),
             }),
             QueuedInput::Key {
                 window,
@@ -464,6 +467,7 @@ pub fn write_due_input(
                 text: text.map(|text| text.as_str().into()),
                 repeat: false,
                 window,
+                timestamp: time.elapsed(),
             }),
         });
     }
@@ -483,6 +487,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<InputQueue>();
         world.init_resource::<Messages<WindowEvent>>();
+        world.init_resource::<Time<Real>>();
         world.insert_resource(FrameCount(10));
         let window = world.spawn((Window::default(), PrimaryWindow)).id();
         (world, window)

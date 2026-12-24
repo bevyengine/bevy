@@ -232,6 +232,8 @@ fn cleanup_drag_proxies_on_escape(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use bevy_app::PreUpdate;
     use bevy_camera::NormalizedRenderTarget;
@@ -658,6 +660,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
 

@@ -394,6 +394,8 @@ impl Plugin for ColumnSplitPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use bevy_app::PreUpdate;
     use bevy_camera::NormalizedRenderTarget;
@@ -577,8 +579,12 @@ mod tests {
             target: pointer.target,
             position: pointer.position,
         };
-        app.world_mut()
-            .write_message(PointerInput::new(PointerId::Mouse, location, action));
+        app.world_mut().write_message(PointerInput::new(
+            PointerId::Mouse,
+            location,
+            action,
+            Duration::default(),
+        ));
     }
 
     fn hover_row(app: &mut App, row: Entity) -> Option<CursorIcon> {
