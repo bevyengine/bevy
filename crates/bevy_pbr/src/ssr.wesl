@@ -43,6 +43,8 @@ import bevy_render::{
 };
 
 @if(ENVIRONMENT_MAP) import package::light_probe::environment_map;
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) import package::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) import package::ssao::utils::ssao_specular_occlusion;
 
 /// The texture representing the color framebuffer.
 @group(2) @binding(0) var color_texture: texture_2d<f32>;
@@ -202,6 +204,14 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let tangent_to_world = orthonormalize(N);
 
     let roughness = lighting::perceptualRoughnessToRoughness(perceptual_roughness);
+
+    // Occlude the environment map as the deferred lighting pass does.
+    @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
+        let ssao_tex_pos = vec2<i32>(in.position.xy - view.main_pass_viewport.xy);
+        let ssao = textureLoad(screen_space_ambient_occlusion_texture, ssao_tex_pos, 0i).r;
+        specular_occlusion = ssao_specular_occlusion(ssao, clamp(dot(N, V), 0.0001, 1.0), roughness);
+    }
+
     let F0 = pbr_functions::calculate_F0(pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance);
 
     // Get some random numbers. If the spatio-temporal blue noise (STBN) texture

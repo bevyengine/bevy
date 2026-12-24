@@ -502,6 +502,13 @@ impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
 
         if key
             .mesh_pipeline_view_key
+            .contains(MeshPipelineViewLayoutKey::SCREEN_SPACE_AMBIENT_OCCLUSION)
+        {
+            shader_defs.push("SCREEN_SPACE_AMBIENT_OCCLUSION".into());
+        }
+
+        if key
+            .mesh_pipeline_view_key
             .contains(MeshPipelineViewLayoutKey::ATMOSPHERE)
         {
             shader_defs.push("ATMOSPHERE".into());
