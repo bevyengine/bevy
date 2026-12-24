@@ -9,10 +9,13 @@ import package::{
             blurs_alike,
             Cone,
             hits_reach_tile,
+            flat_lobe,
+            lobe_long_axis,
             lobe_share,
             make_cone,
             on_same_surface,
             pyramid_levels,
+            unpack_lobe,
         },
         upsample::follow_mirror_ray,
     },
@@ -43,8 +46,12 @@ fn approximate_ssr(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) -> vec
     let base = vec2<i32>(floor(trace_coord));
     let bilinear = fract(trace_coord);
 
-    // How many of this pixel's own rays were traced and hit, and how far, from the
-    // four nearest.
+    // How many of this pixel's own rays were traced and hit, how far, and their
+    // lobe, from the four nearest.
+    let long_axis = lobe_long_axis(pbr_input.N, pbr_input.V);
+    var own_lobe = flat_lobe(long_axis);
+    var own_narrow = 0.0;
+    var own_long = 0.0;
     var texels: array<vec2<i32>, 4>;
     var weights: array<f32, 4>;
     var total_weight = 0.0;
@@ -70,6 +77,9 @@ fn approximate_ssr(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) -> vec
         if (distance >= 0.0) {
             own_hit += weight;
             own_distance += weight * distance;
+            let lobe = unpack_lobe(ray.z, long_axis);
+            own_narrow += weight * lobe.narrow;
+            own_long += weight * lobe.long;
         }
     }
     if (total_weight == 0.0) {
@@ -101,7 +111,11 @@ fn approximate_ssr(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) -> vec
     let parts = blur_parts(near, far);
     let near_part = parts.x / max(parts.x + parts.y, 1e-6);
     if (near_part > 0.25) {
-        let cone = make_cone(frag_coord, pbr_input, own_distance / max(own_hit, 1e-9), own_hit / own_rays);
+        let hit_scale = 1.0 / max(own_hit, 1e-9);
+        own_lobe.narrow = own_narrow * hit_scale;
+        own_lobe.long = own_long * hit_scale;
+        let cone = make_cone(
+            frag_coord, pbr_input, own_distance * hit_scale, own_hit / own_rays, own_lobe);
         near = sharpen(pbr_input, cone, near, saturate(4.0 * near_part - 1.0));
     }
     let hit = near.hit + far.hit;
@@ -128,7 +142,7 @@ fn blur_parts(near: BlurLevel, far: BlurLevel) -> vec2<f32> {
 /// Replaces as much of level 0 of a pixel's blur as is narrower than a texel of the
 /// trace texture with the pixel's own reflection, scaled by `fade`.
 fn sharpen(pbr_input: pbr_types::PbrInput, cone: Cone, level: BlurLevel, fade: f32) -> BlurLevel {
-    let sharp = fade * exp(-1.5 * cone.own_scale * cone.own_scale);
+    let sharp = fade * exp(-1.5 * cone.own_length * cone.own_length);
     let has_hits = level.hit.a > 1e-5;
     var own = vec4(0.0);
     if (cone.own_part > 0.0) {

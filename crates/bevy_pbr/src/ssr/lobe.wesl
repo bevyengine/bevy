@@ -18,7 +18,7 @@ import package::{
         raymarch::is_orthographic,
     },
 };
-import bevy_render::utils::octahedral_decode;
+import bevy_render::{maths::PI, utils::octahedral_decode};
 
 /// The scale of the Student-t that `lobe_share` splits up, over the standard
 /// deviation that `lobe_sigma` returns. That's √2 α over 1.093 α.
@@ -56,13 +56,17 @@ struct Cone {
     across_axis: vec2<f32>,
     /// How wide the lobe is across, over how long it is.
     aspect: f32,
+    /// The cosine between its long axis and the plane of incidence on screen.
+    incidence: f32,
     /// The elevation of the mirror ray over the surface, its tangent, and the
     /// square of its cosine.
     elevation: f32,
     slope: f32,
     cos2: f32,
-    /// How wide the blur of this pixel's own rays is, over that of level 0.
+    /// How wide the blur of this pixel's own rays is, over that of level 0, and the
+    /// same along it.
     own_scale: f32,
+    own_length: f32,
     /// The fraction of this pixel's own rays that hit, and how far they went.
     own_part: f32,
     own_distance: f32,
@@ -105,6 +109,51 @@ fn plane_depth(ndc_depth: f32) -> f32 {
         return ndc_depth - view.clip_from_view[3][2];
     }
     return ndc_depth;
+}
+
+/// The blur of a reflection on screen, over that of a flat surface like it; see
+/// `curved_lobe` in `trace.wesl`.
+struct Lobe {
+    /// How wide it is across its narrow axis, and along its long one, over the flat
+    /// surface's.
+    narrow: f32,
+    long: f32,
+    /// How wide it is across, over how long it is.
+    aspect: f32,
+    /// The direction of its long axis.
+    axis: vec2<f32>,
+}
+
+/// The blur of a flat surface.
+fn flat_lobe(long_axis: vec2<f32>) -> Lobe {
+    let aspect = 1.0 / length(long_axis);
+    return Lobe(1.0, 1.0, aspect, long_axis * aspect);
+}
+
+/// Packs the roughness of a surface and its lobe.
+fn pack_lobe(perceptual_roughness: f32, lobe: Lobe) -> u32 {
+    // The last angle stands for flat surfaces.
+    var angle = 1.0;
+    if (lobe.narrow < 1.0 || lobe.long < 1.0) {
+        angle = fract(atan2(lobe.axis.y, lobe.axis.x) / PI + 1.0) * 254.0 / 255.0;
+    }
+    return pack4x8unorm(vec4(perceptual_roughness, sqrt(lobe.narrow), lobe.aspect, angle));
+}
+
+/// Unpacks the lobe of a surface whose `lobe_long_axis` is `long_axis`.
+fn unpack_lobe(packed: u32, long_axis: vec2<f32>) -> Lobe {
+    var lobe = flat_lobe(long_axis);
+    let surface = unpack4x8unorm(packed);
+    if (surface.w < 1.0) {
+        let angle = surface.w * 255.0 / 254.0 * PI;
+        let axis = vec2(cos(angle), sin(angle));
+        lobe.narrow = surface.y * surface.y;
+        lobe.long = min(lobe.narrow * lobe.aspect / max(surface.z, 0.05), 1.0);
+        lobe.aspect = max(surface.z, 0.05);
+        // Away from the foot of what it reflects.
+        lobe.axis = select(-axis, axis, dot(axis, long_axis) >= 0.0);
+    }
+    return lobe;
 }
 
 /// The long axis on screen of the lobe that a surface reflects, where its narrow
@@ -169,22 +218,23 @@ fn pyramid_levels() -> u32 {
 }
 
 /// Returns how the lobe of a pixel looks on screen, given the fraction of its own
-/// rays that hit, and how far they went.
+/// rays that hit, how far they went, and the lobe of its surface.
 fn make_cone(
     frag_coord: vec4<f32>,
     pbr_input: pbr_types::PbrInput,
     own_distance: f32,
     own_part: f32,
+    lobe: Lobe,
 ) -> Cone {
     var cone: Cone;
     cone.trace_size = vec2<f32>(textureDimensions(trace_texture));
     cone.uv = (pixel_to_trace_coord(frag_coord.xy) + 0.5) / cone.trace_size;
 
     let NdotV = clamp(dot(pbr_input.N, pbr_input.V), 0.05, 1.0);
-    let long_axis = lobe_long_axis(pbr_input.N, pbr_input.V);
-    cone.along_axis = normalize(long_axis);
-    cone.across_axis = vec2(-cone.along_axis.y, cone.along_axis.x);
-    cone.aspect = 1.0 / length(long_axis);
+    cone.along_axis = lobe.axis;
+    cone.across_axis = vec2(-lobe.axis.y, lobe.axis.x);
+    cone.aspect = lobe.aspect;
+    cone.incidence = dot(lobe.axis, normalize(lobe_long_axis(pbr_input.N, pbr_input.V)));
 
     let sine = min(NdotV, 0.9999);
     cone.elevation = asin(sine);
@@ -206,7 +256,9 @@ fn make_cone(
     cone.own_part = own_part;
     cone.own_distance = own_distance;
     let own_blur = LOBE_SCALE / LEVEL_SIGMA * spread * lobe_reach(own_distance, view_z);
-    cone.own_scale = mix(min(exp2(widest), 1.0), clamp(own_blur, 1e-3, 1.4142135), own_part);
+    let missed_blur = min(exp2(widest), 1.0);
+    cone.own_scale = mix(missed_blur, clamp(lobe.narrow * own_blur, 1e-3, 1.4142135), own_part);
+    cone.own_length = mix(missed_blur, clamp(lobe.long * own_blur, 1e-3, 1.4142135), own_part);
     return cone;
 }
 
@@ -236,7 +288,7 @@ fn blurs_alike(ray: vec4<u32>, pbr_input: pbr_types::PbrInput) -> bool {
     let axis = lobe_long_axis(pbr_input.N, pbr_input.V);
     let other_axis = lobe_long_axis(normal, pbr_input.V);
     let spread = lobe_spread(pbr_input.material.perceptual_roughness);
-    let other_spread = lobe_spread(bitcast<f32>(ray.z));
+    let other_spread = lobe_spread(unpack4x8unorm(ray.z).x);
     return distance(axis, other_axis) <= 0.41421356 * min(length(axis), length(other_axis))
         && abs(spread - other_spread) <= 0.41421356 * min(spread, other_spread) + 1e-3;
 }

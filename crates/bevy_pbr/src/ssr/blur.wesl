@@ -27,10 +27,12 @@ import package::{
             Cone,
             hits_reach_tile,
             LEVEL_SIGMA,
+            lobe_long_axis,
             lobe_share,
             make_cone,
             on_same_surface,
             plane_depth,
+            unpack_lobe,
         },
     },
 };
@@ -77,7 +79,8 @@ fn fragment(in: FullscreenVertexOutput) -> BlurWideOutput {
     let frag_coord = traced_frag_coord(texel, ray);
     let gbuffer = textureLoad(deferred_prepass_texture, vec2<i32>(frag_coord.xy), 0);
     let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
-    let cone = make_cone(frag_coord, pbr_input, 0.0, 0.0);
+    let lobe = unpack_lobe(ray.z, lobe_long_axis(pbr_input.N, pbr_input.V));
+    let cone = make_cone(frag_coord, pbr_input, 0.0, 0.0, lobe);
     let gradient = depth_gradient(vec2<i32>(frag_coord.xy), frag_coord.z);
 
     var wide: BlurLevel;
@@ -117,7 +120,9 @@ fn fragment(in: FullscreenVertexOutput) -> BlurOutput {
     let gbuffer = textureLoad(deferred_prepass_texture, vec2<i32>(frag_coord.xy), 0);
     let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
     let distance = bitcast<f32>(ray.y);
-    let cone = make_cone(frag_coord, pbr_input, max(distance, 0.0), select(0.0, 1.0, distance >= 0.0));
+    let lobe = unpack_lobe(ray.z, lobe_long_axis(pbr_input.N, pbr_input.V));
+    let cone = make_cone(
+        frag_coord, pbr_input, max(distance, 0.0), select(0.0, 1.0, distance >= 0.0), lobe);
     let gradient = depth_gradient(vec2<i32>(frag_coord.xy), frag_coord.z);
 
     let near = blur_level(frag_coord, cone, gradient, 0u);
@@ -262,7 +267,7 @@ fn blur_level(
             // `near` from here. From behind the foot, none of it is in front of
             // the lobe.
             let foot = distance.x / reflection.a / exp2(f32(k));
-            let near = foot + side * t;
+            let near = foot + side * t * cone.incidence;
             if (near <= 0.0) {
                 continue;
             }
@@ -275,7 +280,8 @@ fn blur_level(
             // elevations of the two ends of the stretch the tap covers.
             let ends = max(vec2(foot) + vec2(-0.5, 0.5) * tap_spacing, vec2(0.0));
             let seen = near / (cone.slope * cone.cos2 * along_sigma)
-                * (atan2(ends * cone.slope, vec2(near)) - cone.elevation);
+                * (atan2(ends * cone.slope, vec2(near)) - cone.elevation)
+                - side * t * (1.0 - cone.incidence) / along_sigma;
             let covered = gaussian_cdf(seen);
             let seen_weight = (covered.y - covered.x) * lobe_share(blur, k, cone.count);
             hit += seen_weight * reflection;
