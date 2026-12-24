@@ -2055,7 +2055,7 @@ mod slice {
                                 parent.spawn((
                                     ImageNode {
                                         image: image.clone(),
-                                        image_mode: NodeImageMode::Sliced(slicer.clone()),
+                                        image_mode: NodeImageMode::Sliced(slicer),
                                         visual_box,
                                         ..default()
                                     },
