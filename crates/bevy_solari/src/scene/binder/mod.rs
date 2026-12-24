@@ -12,7 +12,7 @@ use self::bind_group::{BindGroupCacheState, GpuEnvironmentMapLight};
 use self::instances::{
     ChangedInstanceFilter, InstanceInputs, InstanceQueryData, InstanceState, MAX_MESH_SLAB_COUNT,
 };
-use self::lights::LightState;
+use self::lights::{GpuLightCounts, LightState};
 use self::tlas::TlasState;
 pub use self::tlas::{build_raytracing_tlas, TlasInstanceSetupPipeline};
 use super::{
@@ -57,7 +57,7 @@ pub struct RaytracingSceneBindings {
     lights: LightState,
     environment_map_light_sampler: Sampler,
     environment_map_light_buffer: StorageBuffer<GpuEnvironmentMapLight>,
-    directional_light_count_buffer: StorageBuffer<u32>,
+    light_counts_buffer: StorageBuffer<GpuLightCounts>,
     tlas: TlasState,
     bind_groups: BindGroupCacheState,
 }
@@ -101,7 +101,7 @@ impl FromWorld for RaytracingSceneBindings {
                     sampler(SamplerBindingType::Filtering),
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
-                    storage_buffer_read_only::<u32>(false),
+                    storage_buffer_read_only::<GpuLightCounts>(false),
                 ),
             ),
         );
@@ -120,8 +120,8 @@ impl FromWorld for RaytracingSceneBindings {
         let mut environment_map_light_buffer = StorageBuffer::<GpuEnvironmentMapLight>::default();
         environment_map_light_buffer.set_label(Some("solari_environment_map_light"));
 
-        let mut directional_light_count_buffer = StorageBuffer::<u32>::default();
-        directional_light_count_buffer.set_label(Some("solari_directional_light_count"));
+        let mut light_counts_buffer = StorageBuffer::<GpuLightCounts>::default();
+        light_counts_buffer.set_label(Some("solari_light_counts"));
 
         Self {
             bind_group: None,
@@ -131,7 +131,7 @@ impl FromWorld for RaytracingSceneBindings {
             lights: LightState::new(),
             environment_map_light_sampler,
             environment_map_light_buffer,
-            directional_light_count_buffer,
+            light_counts_buffer,
             tlas: TlasState::new(render_device),
             bind_groups: BindGroupCacheState::new(render_device),
         }

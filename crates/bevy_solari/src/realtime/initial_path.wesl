@@ -4,8 +4,8 @@ import bevy_render::maths::PI;
 import package::scene::brdf::{brdf_eval_context, brdf_pdf, evaluate_and_sample_brdf, F_AB};
 import package::realtime::light_candidates::sample_light_ris;
 import package::realtime::bindings::{Reservoir, constants, view};
-import package::scene::sampling::{area_to_solid_angle_pdf, emissive_light_area_pdf, isinf, local_light_count, power_heuristic, trace_visibility, sample_environment_map_light};
-import package::scene::bindings::{MIRROR_ROUGHNESS_THRESHOLD, RAY_T_MAX, RAY_T_MIN, resolve_ray_hit_full, ResolvedMaterial, ResolvedRayHitFull, trace_ray};
+import package::scene::sampling::{area_to_solid_angle_pdf, emissive_light_area_pdf, isinf, power_heuristic, trace_visibility, sample_environment_map_light};
+import package::scene::bindings::{light_counts, MIRROR_ROUGHNESS_THRESHOLD, RAY_T_MAX, RAY_T_MIN, resolve_ray_hit_full, ResolvedMaterial, ResolvedRayHitFull, trace_ray};
 import package::realtime::world_cache_query::{get_cell_size, query_world_cache, WORLD_CACHE_CELL_LIFETIME};
 import package::scene::ray_cone::{RayCone, ray_cone_apply_curvature, ray_cone_apply_roughness, ray_cone_from_camera, ray_cone_propagate};
 
@@ -159,7 +159,7 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
 
         // Emissive hits, MIS weighted against NEE
         if any(ray_hit.material.emissive > vec3(0.0)) && dot(ray_hit.world_normal, -next_bounce.wi) > 0.0 {
-            let area_pdf = emissive_light_area_pdf(ray_hit, local_light_count());
+            let area_pdf = emissive_light_area_pdf(ray_hit, light_counts.local);
             let emissive_mis_weight = emissive_hit_mis_weight(ray_hit, area_pdf, next_bounce.wi, p_brdf, p_nee, ray.t, di_samples);
             @if(RESTIR)
             generate_emissive_candidate(&path, ray_hit, area_pdf, emissive_mis_weight, bounce, rng);
