@@ -8,7 +8,7 @@ use crate::{
     saver::{AssetSaver, SavedAsset},
     transformer::{AssetTransformer, IdentityAssetTransformer, TransformedAsset},
     AssetLoadError, AssetLoader, AssetPath, DeserializeMetaError, ErasedAssetLoader,
-    ErasedLoadedAsset, LoadedAsset, MissingAssetLoaderForExtensionError,
+    ErasedLoadedAsset, LoadContext, LoadedAsset, MissingAssetLoaderForExtensionError,
     MissingAssetLoaderForTypeNameError,
 };
 use alloc::{
@@ -432,16 +432,16 @@ impl<'a> ProcessContext<'a> {
         settings: &dyn Settings,
     ) -> Result<ErasedLoadedAsset, AssetLoadError> {
         let server = &self.processor.server;
-        let loaded_asset = server
-            .load_with_settings_loader_and_reader(
-                self.path,
-                settings,
-                loader,
-                &mut self.reader,
-                false,
-                true,
-            )
-            .await?;
+        let loaded_asset = LoadContext::load_with_settings_loader_and_reader(
+            server,
+            self.path,
+            settings,
+            loader,
+            &mut self.reader,
+            false,
+            true,
+        )
+        .await?;
         for (path, full_hash) in &loaded_asset.loader_dependencies {
             self.new_processed_info
                 .process_dependencies

@@ -3,8 +3,8 @@ use crate::{
     loader_builders::NestedLoadBuilder,
     meta::{AssetHash, AssetMeta, AssetMetaDyn, ProcessedInfo, ProcessedInfoMinimal, Settings},
     path::AssetPath,
-    validate_path, Asset, AssetIndex, AssetLoadError, AssetServer, AssetServerMode, Assets,
-    ErasedAssetIndex, Handle, UntypedAssetId, UntypedHandle,
+    validate_path, Asset, AssetIndex, AssetLoadError, AssetLoaderError, AssetServer,
+    AssetServerMode, Assets, ErasedAssetIndex, Handle, UntypedAssetId, UntypedHandle,
 };
 use alloc::{boxed::Box, string::ToString, vec, vec::Vec};
 use atomicow::CowArc;
@@ -18,8 +18,10 @@ use bevy_tasks::{BoxedFuture, ConditionalSendFuture};
 use core::{
     any::{type_name, Any, TypeId},
     convert::Infallible,
+    panic::AssertUnwindSafe,
 };
 use derive_more::derive::From;
+use futures_lite::FutureExt;
 use ron::error::SpannedError;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -399,6 +401,50 @@ pub struct LoadContext<'a> {
 }
 
 impl<'a> LoadContext<'a> {
+    /// Loads an asset by creating a [`LoadContext`] and then loading using it.
+    pub(crate) async fn load_with_settings_loader_and_reader(
+        asset_server: &AssetServer,
+        asset_path: &AssetPath<'_>,
+        settings: &dyn Settings,
+        loader: &dyn ErasedAssetLoader,
+        reader: &mut dyn Reader,
+        load_dependencies: bool,
+        populate_hashes: bool,
+    ) -> Result<ErasedLoadedAsset, AssetLoadError> {
+        // TODO: experiment with this
+        let asset_path = asset_path.clone_owned();
+        let load_context = LoadContext::new(
+            asset_server,
+            asset_path.clone(),
+            load_dependencies,
+            populate_hashes,
+        );
+        let load = AssertUnwindSafe(loader.load(reader, settings, load_context)).catch_unwind();
+        #[cfg(feature = "trace")]
+        let load = {
+            use tracing::Instrument;
+
+            let span = tracing::info_span!(
+                "asset loading",
+                loader = loader.type_path(),
+                asset = asset_path.to_string()
+            );
+            load.instrument(span)
+        };
+        load.await
+            .map_err(|_| AssetLoadError::AssetLoaderPanic {
+                path: asset_path.clone_owned(),
+                loader_name: loader.type_path(),
+            })?
+            .map_err(|e| {
+                AssetLoadError::AssetLoaderError(AssetLoaderError {
+                    path: asset_path.clone_owned(),
+                    loader_name: loader.type_path(),
+                    error: e.into(),
+                })
+            })
+    }
+
     /// Creates a new [`LoadContext`] instance.
     pub(crate) fn new(
         asset_server: &'a AssetServer,
@@ -708,21 +754,20 @@ impl<'a> LoadContext<'a> {
         reader: &mut dyn Reader,
         processed_info: Option<&ProcessedInfo>,
     ) -> Result<ErasedLoadedAsset, LoadDirectError> {
-        let loaded_asset = self
-            .asset_server
-            .load_with_settings_loader_and_reader(
-                &path,
-                settings,
-                loader,
-                reader,
-                self.should_load_dependencies,
-                self.populate_hashes,
-            )
-            .await
-            .map_err(|error| LoadDirectError::LoadError {
-                dependency: path.clone(),
-                error: Box::new(error),
-            })?;
+        let loaded_asset = LoadContext::load_with_settings_loader_and_reader(
+            self.asset_server,
+            &path,
+            settings,
+            loader,
+            reader,
+            self.should_load_dependencies,
+            self.populate_hashes,
+        )
+        .await
+        .map_err(|error| LoadDirectError::LoadError {
+            dependency: path.clone(),
+            error: Box::new(error),
+        })?;
         let hash = processed_info.map(|i| i.full_hash).unwrap_or_default();
         self.loader_dependencies.insert(path, hash);
         Ok(loaded_asset)

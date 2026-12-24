@@ -37,12 +37,11 @@ use bevy_tasks::IoTaskPool;
 use core::{
     any::{type_name, TypeId},
     future::Future,
-    panic::AssertUnwindSafe,
     task::Poll,
 };
 use crossbeam_channel::{Receiver, Sender};
 use derive_more::derive::From;
-use futures_lite::{FutureExt, StreamExt};
+use futures_lite::StreamExt;
 use info::*;
 use loaders::*;
 use std::path::{Path, PathBuf};
@@ -648,16 +647,16 @@ impl AssetServer {
             (asset_id.unwrap(), None, path.clone())
         };
 
-        match self
-            .load_with_settings_loader_and_reader(
-                &base_path,
-                meta.loader_settings().expect("meta is set to Load"),
-                &*loader,
-                &mut *reader,
-                true,
-                false,
-            )
-            .await
+        match LoadContext::load_with_settings_loader_and_reader(
+            self,
+            &base_path,
+            meta.loader_settings().expect("meta is set to Load"),
+            &*loader,
+            &mut *reader,
+            true,
+            false,
+        )
+        .await
         {
             Ok(loaded_asset) => {
                 let final_handle = if let Some(label) = path.label_cow() {
@@ -1457,45 +1456,6 @@ impl AssetServer {
         Ok((meta, loader, reader))
     }
 
-    pub(crate) async fn load_with_settings_loader_and_reader(
-        &self,
-        asset_path: &AssetPath<'_>,
-        settings: &dyn Settings,
-        loader: &dyn ErasedAssetLoader,
-        reader: &mut dyn Reader,
-        load_dependencies: bool,
-        populate_hashes: bool,
-    ) -> Result<ErasedLoadedAsset, AssetLoadError> {
-        // TODO: experiment with this
-        let asset_path = asset_path.clone_owned();
-        let load_context =
-            LoadContext::new(self, asset_path.clone(), load_dependencies, populate_hashes);
-        let load = AssertUnwindSafe(loader.load(reader, settings, load_context)).catch_unwind();
-        #[cfg(feature = "trace")]
-        let load = {
-            use tracing::Instrument;
-
-            let span = tracing::info_span!(
-                "asset loading",
-                loader = loader.type_path(),
-                asset = asset_path.to_string()
-            );
-            load.instrument(span)
-        };
-        load.await
-            .map_err(|_| AssetLoadError::AssetLoaderPanic {
-                path: asset_path.clone_owned(),
-                loader_name: loader.type_path(),
-            })?
-            .map_err(|e| {
-                AssetLoadError::AssetLoaderError(AssetLoaderError {
-                    path: asset_path.clone_owned(),
-                    loader_name: loader.type_path(),
-                    error: e.into(),
-                })
-            })
-    }
-
     /// Returns a future that will suspend until the specified asset and its dependencies finish
     /// loading.
     ///
@@ -2267,9 +2227,9 @@ pub enum AssetLoadError {
 #[derive(Error, Debug, Clone)]
 #[error("Failed to load asset '{path}' with asset loader '{loader_name}': {error}")]
 pub struct AssetLoaderError {
-    path: AssetPath<'static>,
-    loader_name: &'static str,
-    error: Arc<BevyError>,
+    pub(crate) path: AssetPath<'static>,
+    pub(crate) loader_name: &'static str,
+    pub(crate) error: Arc<BevyError>,
 }
 
 impl AssetLoaderError {
