@@ -401,8 +401,7 @@ mod tests {
     };
     use bevy_math::UVec2;
     use bevy_text::{
-        detect_text_needs_rerender, InlineBox, InlineBoxKind, TextElement, TextIterScratch,
-        TextSpan,
+        detect_text_needs_rerender, InlineBox, TextElement, TextIterScratch, TextSpan,
     };
     use bevy_transform::{components::GlobalTransform, TransformPlugin};
     use core::any::TypeId;
@@ -418,7 +417,6 @@ mod tests {
         let inline_box = world
             .spawn((
                 InlineBox {
-                    kind: InlineBoxKind::InFlow,
                     size: Vec2::new(20.0, 10.0),
                 },
                 ChildOf(span),

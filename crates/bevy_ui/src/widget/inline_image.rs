@@ -78,21 +78,12 @@ pub fn update_inline_image_boxes(
     >,
 ) {
     for (inline_image, mut inline_box) in &mut query {
-        if let Some(size) = image_assets
+        let size = image_assets
             .get(&inline_image.image)
             .map(|image_asset| inline_image.resolve_inline_box_size(image_asset.size().as_vec2()))
             .filter(|size| size.is_finite() && size.cmpgt(Vec2::ZERO).all())
-        {
-            inline_box.set_if_neq(InlineBox {
-                kind: bevy_text::InlineBoxKind::InFlow,
-                size,
-            });
-        } else {
-            inline_box.set_if_neq(InlineBox {
-                kind: bevy_text::InlineBoxKind::OutOfFlow,
-                size: Vec2::ZERO,
-            });
-        }
+            .unwrap_or(Vec2::ZERO);
+        inline_box.set_if_neq(InlineBox { size });
     }
 }
 

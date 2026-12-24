@@ -492,7 +492,7 @@ pub fn extract_text(
         }
 
         let mut inline_images = vec![];
-        for (inline_entity, _, rect) in text_layout_info.inline_boxes.iter() {
+        for (inline_entity, rect) in text_layout_info.inline_boxes.iter() {
             let Ok(image) = inline_image_query.get(*inline_entity) else {
                 continue;
             };
