@@ -155,6 +155,10 @@ pub trait RecordDiagnostics: Send + Sync {
     /// Begin a pass span, which will record elapsed CPU and GPU time,
     /// as well as pipeline statistics on supported platforms.
     ///
+    /// The GPU time of the first span begun on a pass from
+    /// [`RenderContext::begin_tracked_render_pass`](crate::renderer::RenderContext::begin_tracked_render_pass)
+    /// is that of the whole pass, including its load, store and resolve operations.
+    ///
     /// Returns a guard, which will panic on drop unless you end the span.
     fn pass_span<P, N>(&self, pass: &mut P, name: N) -> PassSpanGuard<'_, Self, P>
     where
