@@ -448,44 +448,6 @@ fn sample_shadow_cubemap_hardware(light_local: vec3<f32>, depth: f32, light_id: 
     );
 }
 
-/// Performs one sample of the blocker search. This variation of the blocker
-/// search function is for point and spot lights.
-fn search_for_blockers_in_shadow_cubemap_hardware(
-    light_local: vec3<f32>,
-    depth: f32,
-    light_id: u32,
-) -> vec2<f32> {
-    @if(WEBGL2) {
-    // Make sure that the WebGL 2 compiler doesn't see `sampled_depth` sampled
-    // with different samplers, or it'll blow up.
-    return vec2(0.0);
-    } @else {
-
-    @if(PCSS_SAMPLERS_AVAILABLE) {
-
-    @if(NO_CUBE_ARRAY_TEXTURES_SUPPORT)
-    let sampled_depth = textureSample(
-        view_bindings::point_shadow_textures,
-        view_bindings::linear_sampler,
-        light_local,
-    );
-    @else
-    let sampled_depth = textureSample(
-        view_bindings::point_shadow_textures,
-        view_bindings::linear_sampler,
-        light_local,
-        i32(light_id),
-    );
-
-    return select(vec2(0.0), vec2(sampled_depth, 1.0), sampled_depth >= depth);
-
-    } @else {
-    return vec2(0.0);
-    }
-
-    }
-}
-
 fn sample_shadow_cubemap_at_offset(
     position: vec2<f32>,
     coeff: f32,
@@ -500,26 +462,6 @@ fn sample_shadow_cubemap_at_offset(
         depth,
         light_id
     ) * coeff;
-}
-
-/// Computes the search position and performs one sample of the blocker search.
-/// This variation of the blocker search function is for point and spot lights.
-///
-/// `x_basis`, `y_basis`, and `light_local` form an orthonormal basis over which
-/// the blocker search happens.
-fn search_for_blockers_in_shadow_cubemap_at_offset(
-    position: vec2<f32>,
-    x_basis: vec3<f32>,
-    y_basis: vec3<f32>,
-    light_local: vec3<f32>,
-    depth: f32,
-    light_id: u32,
-) -> vec2<f32> {
-    return search_for_blockers_in_shadow_cubemap_hardware(
-        light_local + position.x * x_basis + position.y * y_basis,
-        depth,
-        light_id
-    );
 }
 
 /// This more or less does what Castano13 does, but in 3D space. Castano13 is
@@ -644,71 +586,133 @@ fn sample_shadow_cubemap(
     return 0.0;
 }
 
-/// Searches for PCSS blockers in a cubemap. This is the variant of the blocker
-/// search used for point and spot lights.
-///
-/// This follows the logic in `sample_shadow_cubemap_gaussian`, but uses linear
-/// sampling instead of percentage-closer filtering.
-///
-/// The `scale` parameter represents the size of the light.
-fn search_for_blockers_in_shadow_cubemap(
-    light_local: vec3<f32>,
-    depth: f32,
-    scale: f32,
-    distance_to_light: f32,
-    light_id: u32,
-) -> f32 {
-    // Create an orthonormal basis so we can apply a 2D sampling pattern to a
-    // cubemap.
-    let basis = orthonormalize(normalize(light_local)) * scale * distance_to_light;
-
-    var sum: vec2<f32> = vec2(0.0);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
-        D3D_SAMPLE_POINT_POSITIONS[0], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
-        D3D_SAMPLE_POINT_POSITIONS[1], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
-        D3D_SAMPLE_POINT_POSITIONS[2], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
-        D3D_SAMPLE_POINT_POSITIONS[3], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
-        D3D_SAMPLE_POINT_POSITIONS[4], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
-        D3D_SAMPLE_POINT_POSITIONS[5], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
-        D3D_SAMPLE_POINT_POSITIONS[6], basis[0], basis[1], light_local, depth, light_id);
-    sum += search_for_blockers_in_shadow_cubemap_at_offset(
-        D3D_SAMPLE_POINT_POSITIONS[7], basis[0], basis[1], light_local, depth, light_id);
-
-    if (sum.y == 0.0) {
-        return 0.0;
-    }
-    return sum.x / sum.y;
+fn max_component(v: vec3<f32>) -> f32 {
+    return max(v.x, max(v.y, v.z));
 }
 
-/// Samples the shadow map for a point or spot light when percentage-closer soft
-/// shadows are being used.
+@if(!WEBGL2 && PCSS_SAMPLERS_AVAILABLE)
+fn sample_shadow_cubemap_depth(light_local: vec3<f32>, light_id: u32) -> f32 {
+    @if(NO_CUBE_ARRAY_TEXTURES_SUPPORT)
+    return textureSampleLevel(
+        view_bindings::point_shadow_textures, view_bindings::linear_sampler, light_local, 0u);
+    @else
+    return textureSampleLevel(
+        view_bindings::point_shadow_textures, view_bindings::linear_sampler, light_local, i32(light_id), 0u);
+}
+
+/// Does a single sample of the blocker search, a part of the PCSS algorithm.
+/// This is the variant used for point lights.
 ///
-/// A good overview of the technique:
-/// <https://medium.com/@varunm100/soft-shadows-for-mobile-ar-9e8da2e6f4ba>
+/// Returns the radius of the penumbra and 1, or zeros if there is no blocker.
+@if(!WEBGL2 && PCSS_SAMPLERS_AVAILABLE)
+fn pcss_cubemap_search_sample(
+    light_local: vec3<f32>,
+    offset: vec3<f32>,
+    near_z: f32,
+    light_id: u32,
+    light_radius: f32,
+    min_radius: f32,
+    depth_gradient: vec3<f32>,
+) -> vec2<f32> {
+    let direction = light_local + offset;
+    let sampled_depth = sample_shadow_cubemap_depth(direction, light_id);
+    let ray_depth = near_z / max_component(abs(direction));
+    let receiver_depth = ray_depth * max(1.0 + dot(offset, depth_gradient), 0.0);
+    let penumbra_radius = (sampled_depth / ray_depth - 1.0) * light_radius;
+    // Ignore blockers that are not between the receiver and any part of the light.
+    let is_blocker =
+        sampled_depth > receiver_depth && length(offset) <= penumbra_radius + min_radius;
+    return select(vec2(0.0), vec2(penumbra_radius, 1.0), is_blocker);
+}
+
+/// Does a single sample of the filter, a part of the PCSS algorithm.
+/// This is the variant used for point lights.
+fn pcss_cubemap_filter_sample(
+    light_local: vec3<f32>,
+    offset: vec3<f32>,
+    near_z: f32,
+    light_id: u32,
+    depth_gradient: vec3<f32>,
+) -> f32 {
+    let direction = light_local + offset;
+    let ray_depth = near_z / max_component(abs(direction));
+    let receiver_depth = ray_depth * max(1.0 + dot(offset, depth_gradient), 0.0);
+    return sample_shadow_cubemap_hardware(direction, receiver_depth, light_id);
+}
+
+/// Samples the shadow map for a point light when percentage-closer soft shadows
+/// are being used.
+///
+/// This is the same method as `sample_shadow_map_pcss`, but the samples are spread
+/// over a disk in world space that faces the light.
+///
+/// - `light_local` is the vector from the light to the receiver, in the left-handed
+///   space of the cubemap.
+/// - `normal` is the normal of the receiver, in the same space.
+/// - `near_z` is the near plane of the shadow map.
+/// - `light_radius` is the radius of the light in world units.
 fn sample_shadow_cubemap_pcss(
     light_local: vec3<f32>,
+    normal: vec3<f32>,
     distance_to_light: f32,
     depth: f32,
+    near_z: f32,
     light_id: u32,
-    light_size: f32,
+    light_radius: f32,
     frag_coord_xy: vec2<f32>,
 ) -> f32 {
-    let z_blocker = search_for_blockers_in_shadow_cubemap(
-        light_local, depth, light_size, distance_to_light, light_id);
+    @if(WEBGL2 || !PCSS_SAMPLERS_AVAILABLE) {
+    return sample_shadow_cubemap(light_local, distance_to_light, depth, light_id, frag_coord_xy);
+    } @else {
+    let rotation = pcss_rotation(frag_coord_xy);
+    let jitter = pcss_search_jitter(frag_coord_xy);
+    let light_distance = length(light_local);
+    let basis = orthonormalize(light_local / light_distance);
+    let tangents = mat2x3(basis[0], basis[1]) * rotation;
 
-    // Don't let the blur size go below 0.5, or shadows will look unacceptably aliased.
-    let blur_size = max((z_blocker - depth) * light_size / depth, 0.5);
+    let shadow_map_size = f32(textureDimensions(view_bindings::point_shadow_textures).x);
+    let min_radius = PCSS_MIN_FILTER_RADIUS_TEXELS * 2.0 * light_distance / shadow_map_size;
+    let search_radius = pcss_perspective_search_radius(light_radius, light_distance, near_z);
 
-    @if(SHADOW_FILTER_METHOD_TEMPORAL)
-    return sample_shadow_cubemap_jittered(
-        light_local, depth, frag_coord_xy, POINT_SHADOW_SCALE * blur_size, distance_to_light, light_id, true);
-    @else
-    return sample_shadow_cubemap_jittered(
-        light_local, depth, frag_coord_xy, POINT_SHADOW_SCALE * blur_size, distance_to_light, light_id, false);
+    let depth_gradient = receiver_plane_depth_gradient(light_local, normal);
+
+    var blockers = vec2(0.0);
+    // Unrolled by 4, because that was measured to be faster than one sample per iteration.
+    for (var i = 0u; i < PCSS_BLOCKER_SAMPLES; i += 4u) {
+        let offset0 = tangents
+            * pcss_search_offset(i, jitter, 0.5 * min_radius, search_radius);
+        let offset1 = tangents
+            * pcss_search_offset(i + 1u, jitter, 0.5 * min_radius, search_radius);
+        let offset2 = tangents
+            * pcss_search_offset(i + 2u, jitter, 0.5 * min_radius, search_radius);
+        let offset3 = tangents
+            * pcss_search_offset(i + 3u, jitter, 0.5 * min_radius, search_radius);
+        blockers += pcss_cubemap_search_sample(
+            light_local, offset0, near_z, light_id, light_radius, min_radius, depth_gradient);
+        blockers += pcss_cubemap_search_sample(
+            light_local, offset1, near_z, light_id, light_radius, min_radius, depth_gradient);
+        blockers += pcss_cubemap_search_sample(
+            light_local, offset2, near_z, light_id, light_radius, min_radius, depth_gradient);
+        blockers += pcss_cubemap_search_sample(
+            light_local, offset3, near_z, light_id, light_radius, min_radius, depth_gradient);
+    }
+    if (blockers.y == 0.0) {
+        return 1.0;
+    }
+
+    let filter_radius = max(blockers.x / blockers.y, min_radius);
+    var sum = 0.0;
+    // Unrolled by 4, because that was measured to be faster than one sample per iteration.
+    for (var i = 0u; i < PCSS_FILTER_SAMPLES; i += 4u) {
+        let offset0 = tangents * vogel_disk(i, PCSS_FILTER_SAMPLES) * filter_radius;
+        let offset1 = tangents * vogel_disk(i + 1u, PCSS_FILTER_SAMPLES) * filter_radius;
+        let offset2 = tangents * vogel_disk(i + 2u, PCSS_FILTER_SAMPLES) * filter_radius;
+        let offset3 = tangents * vogel_disk(i + 3u, PCSS_FILTER_SAMPLES) * filter_radius;
+        sum += pcss_cubemap_filter_sample(light_local, offset0, near_z, light_id, depth_gradient);
+        sum += pcss_cubemap_filter_sample(light_local, offset1, near_z, light_id, depth_gradient);
+        sum += pcss_cubemap_filter_sample(light_local, offset2, near_z, light_id, depth_gradient);
+        sum += pcss_cubemap_filter_sample(light_local, offset3, near_z, light_id, depth_gradient);
+    }
+    return sum / f32(PCSS_FILTER_SAMPLES);
+    }
 }

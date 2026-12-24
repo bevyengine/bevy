@@ -54,8 +54,10 @@ fn fetch_point_shadow(
     if ((*light).soft_shadow_size > 0.0) {
         return sample_shadow_cubemap_pcss(
             frag_ls * flip_z,
+            surface_normal * flip_z,
             distance_to_light,
             depth,
+            (*light).shadow_map_near_z,
             light_id,
             (*light).soft_shadow_size,
             frag_coord_xy,
