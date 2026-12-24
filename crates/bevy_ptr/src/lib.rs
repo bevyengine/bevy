@@ -1103,7 +1103,8 @@ impl<'a, T> ThinSlicePtr<'a, T> {
     ///
     /// # Safety
     ///
-    /// `index` must be in-bounds.
+    /// - `index` must be in-bounds.
+    /// - There must be no mutable aliases for the lifetime `'a` to the element at `index`.
     #[inline]
     pub unsafe fn get_unchecked(&self, index: usize) -> &'a T {
         // We cannot use `debug_assert!` here because `self.len` does not exist when not in debug
@@ -1120,7 +1121,7 @@ impl<'a, T> ThinSlicePtr<'a, T> {
     ///
     /// # Safety
     ///
-    /// - There must be no mutable aliases for the lifetime `'a` to the slice. to the slice.
+    /// - There must be no mutable aliases for the lifetime `'a` to the slice.
     /// - `len` must be less than or equal to the length of the slice.
     pub unsafe fn as_slice_unchecked(&self, len: usize) -> &'a [T] {
         #[cfg(debug_assertions)]
