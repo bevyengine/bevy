@@ -50,7 +50,7 @@ fn capture_x2(
     primary_NdotV: f32,
 ) {
     (*path).x2_position = ray_hit.world_position;
-    (*path).x2_normal = ray_hit.world_normal;
+    (*path).x2_normal = ray_hit.geometric_world_normal;
     (*path).x2_reusable = reconnection_reusable(ray_t, next_bounce.pdf, next_bounce.wi, next_bounce.diffuse_selected, ray_hit, world_position, x1_perceptual_roughness, primary_NdotV);
 }
 
@@ -216,7 +216,7 @@ fn reconnection_reusable(ray_t: f32, p_brdf: f32, wi: vec3<f32>, diffuse_selecte
     // ray_footprint = t^2 / (p_brdf * cos_x2) is the area a sample represents at x2. It goes to 0 for
     // mirror lobes (p_brdf = INF) and shrinks for sharp lobes or short segments. Compared against a
     // uniform 1/(4*PI) primary footprint, so the test trades roughness against distance.
-    let cos_x2 = max(dot(ray_hit.world_normal, -wi), 0.0001);
+    let cos_x2 = max(dot(ray_hit.geometric_world_normal, -wi), 0.0001);
     let ray_footprint = (ray_t * ray_t) / (p_brdf * cos_x2);
     let primary_dist = length(view.world_position - world_position);
     let primary_footprint = 4.0 * PI * primary_dist * primary_dist / primary_NdotV;
