@@ -9,8 +9,8 @@ import package::realtime::gbuffer_utils::{gpixel_resolve, permute_pixel, pixel_d
 import package::realtime::light_candidates::sample_light_ris;
 import package::realtime::bindings::{depth_buffer, empty_reservoir, gbuffer, load_motion_vector, previous_depth_buffer, previous_gbuffer, previous_view, reservoirs_a, reservoirs_b, Reservoir, constants, view};
 import package::realtime::initial_path::{nee_probability, PathState};
-import package::scene::sampling::{area_to_solid_angle_pdf, balance_heuristic, calculate_resolved_light_contribution, isinf, isnan, LightSample, local_light_count, NULL_LIGHT_ID, power_heuristic, resolve_light_sample, ResolvedLightSample, trace_visibility, trace_visibility_previous_frame};
-import package::scene::bindings::{light_sources, LIGHT_NOT_PRESENT_THIS_FRAME, previous_frame_light_id_translations, RAY_T_MAX, RAY_T_MIN, ResolvedMaterial, ResolvedRayHitFull};
+import package::scene::sampling::{area_to_solid_angle_pdf, balance_heuristic, calculate_resolved_light_contribution, isinf, isnan, LightSample, NULL_LIGHT_ID, power_heuristic, resolve_light_sample, ResolvedLightSample, trace_visibility, trace_visibility_previous_frame};
+import package::scene::bindings::{light_counts, light_sources, LIGHT_NOT_PRESENT_THIS_FRAME, previous_frame_light_id_translations, RAY_T_MAX, RAY_T_MIN, ResolvedMaterial, ResolvedRayHitFull};
 
 enable wgpu_ray_query;
 
@@ -492,7 +492,7 @@ fn reservoir_contribution(reservoir: Reservoir, resolved: ResolvedLightSample, w
         // nee_mis_weight in generate_nee_candidate and generate_emissive_candidate, which puts the same factor in the target.
         var nee_mis_weight = 1.0;
         if light_contribution.brdf_rays_can_hit && light_contribution.inverse_solid_angle_pdf > 0.0 {
-            let selection_pdf = f32(constants.primary_local_light_samples) / f32(local_light_count());
+            let selection_pdf = f32(constants.primary_local_light_samples) / f32(light_counts.local);
             let p_nee = nee_probability(material);
             let p_nee_strategy = selection_pdf * (1.0 / light_contribution.inverse_solid_angle_pdf) * p_nee;
             let p_brdf_at_nee = brdf_pdf(wo, light_contribution.wi, world_normal, material, F_ab);
