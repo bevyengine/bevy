@@ -22,7 +22,8 @@ use bevy::{
     math::{vec3, vec4},
     pbr::{
         DefaultOpaqueRendererMethod, ExtendedMaterial, MaterialExtension,
-        ScreenSpaceAmbientOcclusion, ScreenSpaceReflections,
+        ScreenSpaceAmbientOcclusion, ScreenSpaceReflections, ScreenSpaceReflectionsMode,
+        ScreenSpaceReflectionsResolution,
     },
     prelude::*,
     render::render_resource::{AsBindGroup, ShaderType},
@@ -82,6 +83,10 @@ struct WaterSettings {
 struct AppSettings {
     /// Whether screen space reflections are on.
     ssr_on: SsrOn,
+    /// How reflections on rough surfaces are found.
+    ssr_mode: ScreenSpaceReflectionsMode,
+    /// The resolution at which reflection rays are traced.
+    ssr_resolution: ScreenSpaceReflectionsResolution,
     /// Which model is being displayed.
     displayed_model: DisplayedModel,
     /// Which base is being displayed.
@@ -98,11 +103,27 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             ssr_on: default(),
+            ssr_mode: default(),
+            ssr_resolution: default(),
             displayed_model: default(),
             displayed_base: default(),
             min_perceptual_roughness: 0.0..0.01,
             max_perceptual_roughness: 0.99..1.0,
             edge_fadeout: 0.0..0.0,
+        }
+    }
+}
+
+impl AppSettings {
+    /// The component to insert on the camera when screen space reflections are on.
+    fn screen_space_reflections(&self) -> ScreenSpaceReflections {
+        ScreenSpaceReflections {
+            min_perceptual_roughness: self.min_perceptual_roughness.clone(),
+            max_perceptual_roughness: self.max_perceptual_roughness.clone(),
+            edge_fadeout: self.edge_fadeout.clone(),
+            mode: self.ssr_mode,
+            resolution: self.ssr_resolution,
+            ..default()
         }
     }
 }
@@ -238,6 +259,8 @@ fn main() {
         .add_systems(Update, rotate_model)
         .add_systems(Update, move_camera)
         .add_observer(handle_value_change_ssr_on)
+        .add_observer(handle_value_change_ssr_mode)
+        .add_observer(handle_value_change_ssr_resolution)
         .add_observer(handle_value_change_displayed_model)
         .add_observer(handle_value_change_displayed_base)
         .add_observer(radio_self_update)
@@ -439,12 +462,7 @@ fn spawn_camera(commands: &mut Commands, asset_server: &AssetServer, app_setting
         Hdr,
         Msaa::Off,
         TemporalAntiAliasing::default(),
-        ScreenSpaceReflections {
-            min_perceptual_roughness: app_settings.min_perceptual_roughness.clone(),
-            max_perceptual_roughness: app_settings.max_perceptual_roughness.clone(),
-            edge_fadeout: app_settings.edge_fadeout.clone(),
-            ..default()
-        },
+        app_settings.screen_space_reflections(),
         ScreenSpaceAmbientOcclusion::default(),
         EnvironmentMapLight {
             diffuse_map: asset_server.load("environment_maps/pisa_diffuse_rgb9e5_zstd.ktx2"),
@@ -471,6 +489,25 @@ fn spawn_buttons(commands: &mut Commands, app_settings: &AppSettings) {
                     (SsrOn(false), "Off"),
                 ],
                 0,
+            )
+            --
+            @feathers_option_buttons(
+                "SSR Mode",
+                &[
+                    (ScreenSpaceReflectionsMode::Approximate, "Approximate"),
+                    (ScreenSpaceReflectionsMode::Stochastic, "Stochastic"),
+                ],
+                0,
+            )
+            --
+            @feathers_option_buttons(
+                "SSR Resolution",
+                &[
+                    (ScreenSpaceReflectionsResolution::Full, "Full"),
+                    (ScreenSpaceReflectionsResolution::Half, "Half"),
+                    (ScreenSpaceReflectionsResolution::Quarter, "Quarter"),
+                ],
+                1,
             )
             --
             @feathers_option_buttons(
@@ -642,7 +679,39 @@ fn handle_value_change_ssr_on(
     update_views(commands, app_settings, cameras);
 }
 
-/// Update the camera views, particularly after `SsrOn` or any of the number inputs change
+/// Handles changes to the `ScreenSpaceReflectionsMode` radio group.
+fn handle_value_change_ssr_mode(
+    event: On<ValueChange<Entity>>,
+    new_value_query: Query<&radio::RadioButtonOptionValue<ScreenSpaceReflectionsMode>>,
+    commands: Commands,
+    mut app_settings: ResMut<AppSettings>,
+    cameras: Query<Entity, With<Camera>>,
+) {
+    let Ok(radio::RadioButtonOptionValue(mode)) = new_value_query.get(event.value) else {
+        return;
+    };
+    app_settings.ssr_mode = *mode;
+
+    update_views(commands, app_settings, cameras);
+}
+
+/// Handles changes to the `ScreenSpaceReflectionsResolution` radio group.
+fn handle_value_change_ssr_resolution(
+    event: On<ValueChange<Entity>>,
+    new_value_query: Query<&radio::RadioButtonOptionValue<ScreenSpaceReflectionsResolution>>,
+    commands: Commands,
+    mut app_settings: ResMut<AppSettings>,
+    cameras: Query<Entity, With<Camera>>,
+) {
+    let Ok(radio::RadioButtonOptionValue(resolution)) = new_value_query.get(event.value) else {
+        return;
+    };
+    app_settings.ssr_resolution = *resolution;
+
+    update_views(commands, app_settings, cameras);
+}
+
+/// Update the camera views, particularly after `SsrOn`, the SSR settings, or any of the number inputs change
 fn update_views(
     mut commands: Commands,
     app_settings: ResMut<AppSettings>,
@@ -650,12 +719,9 @@ fn update_views(
 ) {
     for camera in cameras.iter_mut() {
         if app_settings.ssr_on.0 {
-            commands.entity(camera).insert(ScreenSpaceReflections {
-                min_perceptual_roughness: app_settings.min_perceptual_roughness.clone(),
-                max_perceptual_roughness: app_settings.max_perceptual_roughness.clone(),
-                edge_fadeout: app_settings.edge_fadeout.clone(),
-                ..default()
-            });
+            commands
+                .entity(camera)
+                .insert(app_settings.screen_space_reflections());
         } else {
             commands.entity(camera).remove::<ScreenSpaceReflections>();
         }

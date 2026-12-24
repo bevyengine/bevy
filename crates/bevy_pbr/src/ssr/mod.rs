@@ -190,13 +190,13 @@ pub enum ScreenSpaceReflectionsMode {
     ///
     /// This requires compute shaders. Where they aren't supported,
     /// [`Self::Stochastic`] is used instead.
+    #[default]
     Approximate,
     /// Trace rays in random directions, in proportion to how likely the surface is to
     /// reflect light from each.
     ///
     /// This finds everything on screen that a rough surface reflects, but it's noisy,
     /// and relies on temporal antialiasing to smooth the noise out.
-    #[default]
     Stochastic,
 }
 
@@ -205,9 +205,9 @@ pub enum ScreenSpaceReflectionsMode {
 #[reflect(Default, Clone, PartialEq, Hash, Debug)]
 pub enum ScreenSpaceReflectionsResolution {
     /// Trace one ray per pixel.
-    #[default]
     Full,
     /// Trace one ray per 2×2 block of pixels.
+    #[default]
     Half,
     /// Trace one ray per 4×4 block of pixels.
     Quarter,
@@ -435,8 +435,8 @@ impl Default for ScreenSpaceReflections {
             linear_march_exponent: 1.0,
             edge_fadeout: 0.0..0.0,
             use_depth_pyramid: true,
-            resolution: ScreenSpaceReflectionsResolution::Full,
-            mode: ScreenSpaceReflectionsMode::Stochastic,
+            resolution: ScreenSpaceReflectionsResolution::Half,
+            mode: ScreenSpaceReflectionsMode::Approximate,
         }
     }
 }
