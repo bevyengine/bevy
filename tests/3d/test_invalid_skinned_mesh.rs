@@ -62,6 +62,7 @@ fn setup_environment(
             // Use an unrealistically large shutter angle so that motion blur is clearly visible.
             shutter_angle: 3.0,
             samples: 2,
+            ..default()
         },
         // MSAA and MotionBlur together are not compatible on WebGL.
         #[cfg(all(feature = "webgl2", target_family = "wasm", not(feature = "webgpu")))]

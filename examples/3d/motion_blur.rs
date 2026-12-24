@@ -1,5 +1,5 @@
 //! Demonstrates how to enable per-object motion blur. This rendering feature can be configured per
-//! camera using the [`MotionBlur`] component.z
+//! camera using the [`MotionBlur`] component.
 
 use bevy::{
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
@@ -25,7 +25,8 @@ fn setup_camera(mut commands: Commands) {
         // Configure the amount and quality of motion blur per-camera using this component.
         MotionBlur {
             shutter_angle: 1.0,
-            samples: 2,
+            samples: 8,
+            ..default()
         },
         // MSAA and Motion Blur together are not compatible on WebGL
         #[cfg(all(feature = "webgl2", target_family = "wasm", not(feature = "webgpu")))]
