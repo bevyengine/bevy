@@ -232,6 +232,11 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         return fragment;
     }
 
+    // Unlit surfaces have no specular light.
+    if ((pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u) {
+        return fragment;
+    }
+
     var min_fade: f32;
     if (ssr_settings.min_perceptual_roughness >= ssr_settings.min_perceptual_roughness_fully_active) {
         min_fade = step(ssr_settings.min_perceptual_roughness, perceptual_roughness);
