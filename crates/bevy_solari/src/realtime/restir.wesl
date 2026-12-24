@@ -31,12 +31,18 @@ fn init_restir_path_state(path: ptr<function, PathState>) {
     (*path).selected_target_function = 0.0;
 }
 
-/// Bounce 0 only. The brdf*cos at x1 is applied at shade time, so move it from the throughput into x1_brdf.
-/// This leaves 1/pdf in the throughput (or 1/specular_weight for mirrors, avoiding the 1/INF = 0 that would
-/// kill mirror GI). Later bounces keep the full brdf*cos/pdf for L_at_reconnection.
-fn factor_out_x1_brdf(path: ptr<function, PathState>, wi: vec3<f32>, F_ab: vec2<f32>) {
-    (*path).x1_brdf = evaluate_brdf((*path).wo, wi, (*path).normal, (*path).material, F_ab);
-    (*path).throughput_past_first_hit /= max((*path).x1_brdf, vec3(0.0001));
+/// Bounce 0 only. Splits the throughput (brdf*cos/pdf) into two parts: brdf*cos goes in x1_brdf, and 1/pdf stays in
+/// throughput_past_first_hit. That way, when another pixel reuses the path, it can replace x1_brdf with its own.
+fn factor_out_x1_brdf(path: ptr<function, PathState>, next_bounce: EvaluateAndSampleBrdfResult) {
+    if isinf(next_bounce.pdf) {
+        // Mirrors have an infinite pdf, so we can't split the throughput. Keep all of it in x1_brdf.
+        // This is ok because mirror paths never go in the reservoir, so no other pixel needs to swap in its own brdf.
+        (*path).x1_brdf = next_bounce.throughput;
+        (*path).throughput_past_first_hit = vec3(1.0);
+    } else {
+        (*path).x1_brdf = next_bounce.throughput * next_bounce.pdf;
+        (*path).throughput_past_first_hit = vec3(1.0 / next_bounce.pdf);
+    }
 }
 
 /// Bounce 0 only
