@@ -46,6 +46,7 @@ impl SettingsStore {
             let temp_path = base_path.join(format!("{filename}.toml.new"));
             if let Err(e) = fs::write(&temp_path, contents.to_string()) {
                 error!("Error saving settings file: {}", e);
+                return;
             }
 
             // Replace old settings file with new one.
@@ -62,31 +63,11 @@ impl SettingsStore {
     /// * `filename` - the name of the file to be saved
     /// * `contents` - the contents of the file
     pub(crate) fn save_async(&self, filename: &str, contents: toml::Table) {
-        if let Some(base_path) = &self.base_path {
-            IoTaskPool::get().scope(|scope| {
-                scope.spawn(async {
-                    // Recursively create the settings directory if it doesn't exist.
-                    let mut dir_builder = fs::DirBuilder::new();
-                    dir_builder.recursive(true);
-                    if let Err(e) = dir_builder.create(base_path.clone()) {
-                        warn!("Could not create settings directory: {:?}", e);
-                        return;
-                    }
-
-                    // Save settings to temp file
-                    let temp_path = base_path.join(format!("{filename}.toml.new"));
-                    if let Err(e) = fs::write(&temp_path, contents.to_string()) {
-                        error!("Error saving settings file: {}", e);
-                    }
-
-                    // Replace old settings file with new one.
-                    let file_path = base_path.join(format!("{filename}.toml"));
-                    if let Err(e) = fs::rename(&temp_path, file_path) {
-                        warn!("Could not save settings file: {:?}", e);
-                    }
-                });
+        IoTaskPool::get().scope(|scope| {
+            scope.spawn(async {
+                self.save(filename, contents);
             });
-        }
+        });
     }
 
     /// Deserialize a [`toml::Table`] from disk. If the file does not exist, `None` will
@@ -133,5 +114,23 @@ pub(crate) fn decode_toml_file(file: &PathBuf) -> Option<toml::Table> {
     } else {
         // Settings file does not exist yet.
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_write_skips_rename() {
+        let dir = std::env::temp_dir().join(format!("bevy_settings_{}", std::process::id()));
+        // A directory can't be written to, but can still be renamed.
+        fs::create_dir_all(dir.join("settings.toml.new")).unwrap();
+        let store = SettingsStore {
+            base_path: Some(dir.clone()),
+        };
+        store.save("settings", toml::Table::new());
+        assert!(!dir.join("settings.toml").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 }
