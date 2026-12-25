@@ -17,7 +17,7 @@ use bevy_utils::default;
 
 use super::depth::{
     downsample_depth_constants_layout, ViewDepthPyramid, ViewDownsampleDepthBindGroup,
-    DEPTH_PYRAMID_MIP_COUNT, DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE,
+    DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE, SPD_MIPS_PER_PASS,
 };
 
 struct Pipeline {
@@ -25,7 +25,7 @@ struct Pipeline {
     layout: BindGroupLayout,
 }
 
-/// A depth-pyramid fallback selected once for devices with fewer than 12 storage textures.
+/// A depth-pyramid fallback selected once for devices with fewer than 6 storage textures.
 pub struct Depth2MipsFallback {
     first: Pipeline,
     first_multisampled: Pipeline,
@@ -44,7 +44,7 @@ impl Depth2MipsFallback {
         shader: Handle<Shader>,
     ) -> Option<Self> {
         let limits = device.limits();
-        if limits.max_storage_textures_per_shader_stage >= DEPTH_PYRAMID_MIP_COUNT as u32
+        if limits.max_storage_textures_per_shader_stage >= SPD_MIPS_PER_PASS as u32
             && limits.max_immediate_size >= DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE
         {
             return None;

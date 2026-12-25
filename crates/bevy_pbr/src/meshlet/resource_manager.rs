@@ -63,6 +63,7 @@ pub struct ResourceManager {
     pub visibility_buffer_raster_shadow_view_bind_group_layout: BindGroupLayoutDescriptor,
     pub downsample_depth_bind_group_layout: BindGroupLayoutDescriptor,
     pub downsample_depth_shadow_view_bind_group_layout: BindGroupLayoutDescriptor,
+    pub downsample_depth_second_bind_group_layout: BindGroupLayoutDescriptor,
     pub resolve_depth_bind_group_layout: BindGroupLayoutDescriptor,
     pub resolve_depth_shadow_view_bind_group_layout: BindGroupLayoutDescriptor,
     pub resolve_material_depth_bind_group_layout: BindGroupLayoutDescriptor,
@@ -290,15 +291,6 @@ impl ResourceManager {
                         write_only_r32float(),
                         write_only_r32float(),
                         write_only_r32float(),
-                        texture_storage_2d(
-                            TextureFormat::R32Float,
-                            StorageTextureAccess::ReadWrite,
-                        ),
-                        write_only_r32float(),
-                        write_only_r32float(),
-                        write_only_r32float(),
-                        write_only_r32float(),
-                        write_only_r32float(),
                         write_only_r32float(),
                         sampler(SamplerBindingType::NonFiltering),
                     )
@@ -317,20 +309,13 @@ impl ResourceManager {
                         write_only_r32float(),
                         write_only_r32float(),
                         write_only_r32float(),
-                        texture_storage_2d(
-                            TextureFormat::R32Float,
-                            StorageTextureAccess::ReadWrite,
-                        ),
-                        write_only_r32float(),
-                        write_only_r32float(),
-                        write_only_r32float(),
-                        write_only_r32float(),
-                        write_only_r32float(),
                         write_only_r32float(),
                         sampler(SamplerBindingType::NonFiltering),
                     )
                 }),
             ),
+            downsample_depth_second_bind_group_layout:
+                depth::create_downsample_depth_second_bind_group_layout(),
             visibility_buffer_raster_bind_group_layout: BindGroupLayoutDescriptor::new(
                 "meshlet_visibility_buffer_raster_bind_group_layout",
                 &BindGroupLayoutEntries::sequential(
@@ -497,6 +482,7 @@ pub struct MeshletViewBindGroups {
     pub first_meshlet_cull: BindGroup,
     pub second_meshlet_cull: BindGroup,
     pub downsample_depth: BindGroup,
+    pub downsample_depth_mip_chain: Vec<BindGroup>,
     pub visibility_buffer_raster: BindGroup,
     pub resolve_depth: BindGroup,
     pub resolve_material_depth: Option<BindGroup>,
@@ -1092,6 +1078,13 @@ pub fn prepare_meshlet_view_bind_groups(
             &view_resources.visibility_buffer.default_view,
             &resource_manager.depth_pyramid_sampler,
         );
+        let downsample_depth_mip_chain = view_resources.depth_pyramid.create_mip_chain_bind_groups(
+            &render_device,
+            "meshlet_downsample_depth_second_bind_group",
+            &pipeline_cache
+                .get_bind_group_layout(&resource_manager.downsample_depth_second_bind_group_layout),
+            &resource_manager.depth_pyramid_dummy_texture,
+        );
 
         let visibility_buffer_raster = render_device.create_bind_group(
             "meshlet_visibility_raster_buffer_bind_group",
@@ -1236,6 +1229,7 @@ pub fn prepare_meshlet_view_bind_groups(
             first_meshlet_cull,
             second_meshlet_cull,
             downsample_depth,
+            downsample_depth_mip_chain,
             visibility_buffer_raster,
             resolve_depth,
             resolve_material_depth,

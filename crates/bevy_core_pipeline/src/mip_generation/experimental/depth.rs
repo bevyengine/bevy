@@ -50,9 +50,11 @@ use bytemuck::{Pod, Zeroable};
 
 /// The maximum number of mip levels that we can produce.
 ///
-/// 2^12 is 4096, so that's the maximum size of the depth buffer that we
-/// support.
-pub const DEPTH_PYRAMID_MIP_COUNT: usize = 12;
+/// 2^14 is 16384, covering depth buffers up to 16383x16383 (`previous_power_of_two` = 8192).
+pub const DEPTH_PYRAMID_MIP_COUNT: usize = 14;
+
+/// The number of mip levels produced by each SPD dispatch pass.
+pub const SPD_MIPS_PER_PASS: usize = 6;
 
 /// The size of the immediates that `downsample_depth.wesl` takes.
 pub const DOWNSAMPLE_DEPTH_IMMEDIATE_SIZE: u32 = size_of::<DownsampleDepthConstants>() as u32;
@@ -284,7 +286,8 @@ fn downsample_depth(
     view_depth_pyramid.downsample_depth_with_ctx(
         label,
         ctx,
-        view_downsample_depth_bind_group,
+        &view_downsample_depth_bind_group.source,
+        &view_downsample_depth_bind_group.mip_chain,
         first_downsample_depth_pipeline,
         second_downsample_depth_pipeline,
     );
@@ -363,12 +366,9 @@ pub fn create_downsample_depth_pipelines(
         return;
     }
 
-    // Create the bind group layouts. The bind group layouts are identical
-    // between the first and second passes, so the only thing we need to
-    // treat specially is the type of the first mip level (non-multisampled
-    // or multisampled).
     let standard_bind_group_layout = create_downsample_depth_bind_group_layout(false);
     let multisampled_bind_group_layout = create_downsample_depth_bind_group_layout(true);
+    let second_bind_group_layout = create_downsample_depth_second_bind_group_layout();
 
     // Create the depth pyramid sampler. This is shared among all shaders.
     let sampler = render_device.create_sampler(&SamplerDescriptor {
@@ -378,19 +378,19 @@ pub fn create_downsample_depth_pipelines(
     // Initialize the pipelines.
     let mut downsample_depth_pipelines = DownsampleDepthPipelines {
         first: DownsampleDepthPipeline::new(
-            standard_bind_group_layout.clone(),
+            standard_bind_group_layout,
             downsample_depth_shader.depth.clone(),
         ),
         second: DownsampleDepthPipeline::new(
-            standard_bind_group_layout.clone(),
+            second_bind_group_layout.clone(),
             downsample_depth_shader.depth.clone(),
         ),
         first_multisample: DownsampleDepthPipeline::new(
-            multisampled_bind_group_layout.clone(),
+            multisampled_bind_group_layout,
             downsample_depth_shader.depth.clone(),
         ),
         second_multisample: DownsampleDepthPipeline::new(
-            multisampled_bind_group_layout.clone(),
+            second_bind_group_layout,
             downsample_depth_shader.depth.clone(),
         ),
         sampler,
@@ -413,28 +413,24 @@ pub fn create_downsample_depth_pipelines(
         &downsample_depth_pipelines.first,
         DownsampleDepthPipelineKey::empty(),
     ));
-    downsample_depth_pipelines.second.pipeline_id = Some(specialized_compute_pipelines.specialize(
+    let second_id = specialized_compute_pipelines.specialize(
         &pipeline_cache,
         &downsample_depth_pipelines.second,
         DownsampleDepthPipelineKey::SECOND_PHASE,
-    ));
+    );
+    downsample_depth_pipelines.second.pipeline_id = Some(second_id);
     downsample_depth_pipelines.first_multisample.pipeline_id =
         Some(specialized_compute_pipelines.specialize(
             &pipeline_cache,
             &downsample_depth_pipelines.first_multisample,
             DownsampleDepthPipelineKey::MULTISAMPLE,
         ));
-    downsample_depth_pipelines.second_multisample.pipeline_id =
-        Some(specialized_compute_pipelines.specialize(
-            &pipeline_cache,
-            &downsample_depth_pipelines.second_multisample,
-            DownsampleDepthPipelineKey::SECOND_PHASE | DownsampleDepthPipelineKey::MULTISAMPLE,
-        ));
+    downsample_depth_pipelines.second_multisample.pipeline_id = Some(second_id);
 
     commands.insert_resource(downsample_depth_pipelines);
 }
 
-/// Creates a single bind group layout for the downsample depth pass.
+/// Creates a bind group layout for the first downsample depth pass (`mip_0` -> `mip_1..mip_6`).
 fn create_downsample_depth_bind_group_layout(is_multisampled: bool) -> BindGroupLayoutDescriptor {
     BindGroupLayoutDescriptor::new(
         if is_multisampled {
@@ -453,13 +449,7 @@ fn create_downsample_depth_bind_group_layout(is_multisampled: bool) -> BindGroup
                 } else {
                     texture_2d(TextureSampleType::Depth)
                 },
-                // All the mip levels follow:
-                texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
-                texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
-                texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
-                texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
-                texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
-                texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::ReadWrite),
+                // Six write-only output mip levels (`mip_1..mip_6`):
                 texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
                 texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
                 texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
@@ -467,6 +457,26 @@ fn create_downsample_depth_bind_group_layout(is_multisampled: bool) -> BindGroup
                 texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
                 texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
                 sampler(SamplerBindingType::NonFiltering),
+            ),
+        ),
+    )
+}
+
+/// Creates a bind group layout for subsequent 6-mip downsample depth passes
+/// (`mips[base - 1]` -> `mips[base..base + 6]`).
+pub fn create_downsample_depth_second_bind_group_layout() -> BindGroupLayoutDescriptor {
+    BindGroupLayoutDescriptor::new(
+        "downsample depth second phase bind group layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::COMPUTE,
+            (
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
+                texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
+                texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
+                texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
+                texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
+                texture_storage_2d(TextureFormat::R32Float, StorageTextureAccess::WriteOnly),
             ),
         ),
     )
@@ -495,6 +505,9 @@ impl SpecializedComputePipeline for DownsampleDepthPipeline {
         let mut shader_defs = vec![];
         if key.contains(DownsampleDepthPipelineKey::MULTISAMPLE) {
             shader_defs.push("MULTISAMPLE".into());
+        }
+        if key.contains(DownsampleDepthPipelineKey::SECOND_PHASE) {
+            shader_defs.push("SECOND_PHASE".into());
         }
 
         let label = format!(
@@ -668,8 +681,8 @@ impl ViewDepthPyramid {
         }
     }
 
-    /// Creates a bind group that allows the depth buffer to be attached to the
-    /// `downsample_depth.wesl` shader.
+    /// Creates a bind group for the first pass of `downsample_depth.wesl`
+    /// (`source_image` -> `mips[0..6]`).
     pub fn create_bind_group<'a, R>(
         &'a self,
         render_device: &RenderDevice,
@@ -692,15 +705,47 @@ impl ViewDepthPyramid {
                 &self.mips[3],
                 &self.mips[4],
                 &self.mips[5],
-                &self.mips[6],
-                &self.mips[7],
-                &self.mips[8],
-                &self.mips[9],
-                &self.mips[10],
-                &self.mips[11],
                 sampler,
             )),
         )
+    }
+
+    /// Creates bind groups for each subsequent 6-mip pass of `downsample_depth.wesl`
+    /// (`mips[base - 1]` -> `mips[base..base + 6]`), for `base = 6, 12, ...`.
+    pub fn create_mip_chain_bind_groups(
+        &self,
+        render_device: &RenderDevice,
+        label: &'static str,
+        bind_group_layout: &BindGroupLayout,
+        dummy_textures: &[TextureView; DEPTH_PYRAMID_MIP_COUNT],
+    ) -> Vec<BindGroup> {
+        let mut bind_groups = Vec::new();
+        let mut base = SPD_MIPS_PER_PASS;
+        while base < self.mip_count as usize {
+            let out = |offset: usize| -> &TextureView {
+                let idx = base + offset;
+                if idx < self.mip_count as usize {
+                    &self.mips[idx]
+                } else {
+                    &dummy_textures[offset]
+                }
+            };
+            bind_groups.push(render_device.create_bind_group(
+                label,
+                bind_group_layout,
+                &BindGroupEntries::sequential((
+                    &self.mips[base - 1],
+                    out(0),
+                    out(1),
+                    out(2),
+                    out(3),
+                    out(4),
+                    out(5),
+                )),
+            ));
+            base += SPD_MIPS_PER_PASS;
+        }
+        bind_groups
     }
 
     fn constants(&self) -> DownsampleDepthConstants {
@@ -717,6 +762,7 @@ impl ViewDepthPyramid {
         label: &str,
         ctx: &mut RenderContext,
         downsample_depth_bind_group: &BindGroup,
+        mip_chain_bind_groups: &[BindGroup],
         downsample_depth_first_pipeline: &ComputePipeline,
         downsample_depth_second_pipeline: &ComputePipeline,
     ) {
@@ -751,9 +797,32 @@ impl ViewDepthPyramid {
             1,
         );
 
-        if self.mip_count >= 7 {
+        let base_size = self.all_mips.texture().size();
+        for (chunk_index, bind_group) in mip_chain_bind_groups.iter().enumerate() {
+            let base_mip = ((chunk_index + 1) * SPD_MIPS_PER_PASS) as u32;
+            if base_mip >= self.mip_count {
+                break;
+            }
+            let input_mip = base_mip - 1;
+            let input_width = (base_size.width >> input_mip).max(1);
+            let input_height = (base_size.height >> input_mip).max(1);
+            let remaining_mips = (self.mip_count - base_mip).min(SPD_MIPS_PER_PASS as u32);
             downsample_pass.set_pipeline(downsample_depth_second_pipeline);
-            downsample_pass.dispatch_workgroups(1, 1, 1);
+            downsample_pass.set_immediates(
+                0,
+                bytemuck::bytes_of(&DownsampleDepthConstants {
+                    source_origin: UVec2::ZERO,
+                    source_size: uvec2(input_width, input_height),
+                    max_mip_level: remaining_mips,
+                    _padding: 0,
+                }),
+            );
+            downsample_pass.set_bind_group(0, bind_group, &[]);
+            downsample_pass.dispatch_workgroups(
+                input_width.div_ceil(64),
+                input_height.div_ceil(64),
+                1,
+            );
         }
     }
 }
@@ -809,6 +878,7 @@ pub fn prepare_downsample_depth_view_bind_groups(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
     downsample_depth_pipelines: Res<DownsampleDepthPipelines>,
+    depth_pyramid_dummy_texture: Res<DepthPyramidDummyTexture>,
     pipeline_cache: Res<PipelineCache>,
     view_depth_textures: Query<
         (
@@ -866,7 +936,14 @@ pub fn prepare_downsample_depth_view_bind_groups(
                     source_image,
                     &downsample_depth_pipelines.sampler,
                 ),
-                Vec::new(),
+                view_depth_pyramid.create_mip_chain_bind_groups(
+                    &render_device,
+                    "downsample depth second phase bind group",
+                    &pipeline_cache.get_bind_group_layout(
+                        &downsample_depth_pipelines.second.bind_group_layout,
+                    ),
+                    &depth_pyramid_dummy_texture,
+                ),
             )
         };
 

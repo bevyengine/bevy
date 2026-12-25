@@ -5,6 +5,15 @@
 //! are powers of two. Only the `source_origin`/`source_size` region of `mip_0`
 //! is read.
 
+@if(SECOND_PHASE) {
+@group(0) @binding(0) var input_mip: texture_2d<f32>;
+@group(0) @binding(1) var out_1: texture_storage_2d<r32float, write>;
+@group(0) @binding(2) var out_2: texture_storage_2d<r32float, write>;
+@group(0) @binding(3) var out_3: texture_storage_2d<r32float, write>;
+@group(0) @binding(4) var out_4: texture_storage_2d<r32float, write>;
+@group(0) @binding(5) var out_5: texture_storage_2d<r32float, write>;
+@group(0) @binding(6) var out_6: texture_storage_2d<r32float, write>;
+} @else {
 @if(MESHLET_VISIBILITY_BUFFER_RASTER_PASS_OUTPUT)
 @group(0) @binding(0) var mip_0: texture_storage_2d<r64uint, read>;
 @elif(MESHLET)
@@ -18,14 +27,9 @@
 @group(0) @binding(3) var mip_3: texture_storage_2d<r32float, write>;
 @group(0) @binding(4) var mip_4: texture_storage_2d<r32float, write>;
 @group(0) @binding(5) var mip_5: texture_storage_2d<r32float, write>;
-@group(0) @binding(6) var mip_6: texture_storage_2d<r32float, read_write>;
-@group(0) @binding(7) var mip_7: texture_storage_2d<r32float, write>;
-@group(0) @binding(8) var mip_8: texture_storage_2d<r32float, write>;
-@group(0) @binding(9) var mip_9: texture_storage_2d<r32float, write>;
-@group(0) @binding(10) var mip_10: texture_storage_2d<r32float, write>;
-@group(0) @binding(11) var mip_11: texture_storage_2d<r32float, write>;
-@group(0) @binding(12) var mip_12: texture_storage_2d<r32float, write>;
-@group(0) @binding(13) var samplr: sampler;
+@group(0) @binding(6) var mip_6: texture_storage_2d<r32float, write>;
+@group(0) @binding(7) var samplr: sampler;
+}
 struct Constants {
     source_origin: vec2<u32>,
     source_size: vec2<u32>,
@@ -39,6 +43,7 @@ var<immediate> constants: Constants;
 
 var<workgroup> intermediate_memory: array<array<f32, 16>, 16>;
 
+@if(!SECOND_PHASE)
 @compute
 @workgroup_size(256, 1, 1)
 fn downsample_depth_first(
@@ -54,43 +59,58 @@ fn downsample_depth_first(
     downsample_mips_2_to_5(x, y, workgroup_id.xy, local_invocation_index);
 }
 
+@if(SECOND_PHASE)
 @compute
 @workgroup_size(256, 1, 1)
-fn downsample_depth_second(@builtin(local_invocation_index) local_invocation_index: u32) {
+fn downsample_depth_second(
+    @builtin(workgroup_id) workgroup_id: vec3u,
+    @builtin(local_invocation_index) local_invocation_index: u32,
+) {
     let sub_xy = remap_for_wave_reduction(local_invocation_index % 64u);
     let x = sub_xy.x + 8u * ((local_invocation_index >> 6u) % 2u);
     let y = sub_xy.y + 8u * (local_invocation_index >> 7u);
 
-    downsample_mips_6_and_7(x, y);
+    downsample_mips_6_and_7(x, y, workgroup_id.xy);
 
-    downsample_mips_8_to_11(x, y, local_invocation_index);
+    downsample_mips_8_to_11(x, y, workgroup_id.xy, local_invocation_index);
 }
 
+@if(!SECOND_PHASE)
 fn downsample_mips_0_and_1(x: u32, y: u32, workgroup_id: vec2u, local_invocation_index: u32) {
     var v: vec4f;
+    let mip_1_dims = textureDimensions(mip_1);
 
     var tex = vec2(workgroup_id * 64u) + vec2(x * 2u, y * 2u);
     var pix = vec2(workgroup_id * 32u) + vec2(x, y);
     v[0] = reduce_load_mip_0(tex);
-    textureStore(mip_1, pix, vec4(v[0]));
+    if all(pix < mip_1_dims) {
+        textureStore(mip_1, pix, vec4(v[0]));
+    }
 
     tex = vec2(workgroup_id * 64u) + vec2(x * 2u + 32u, y * 2u);
     pix = vec2(workgroup_id * 32u) + vec2(x + 16u, y);
     v[1] = reduce_load_mip_0(tex);
-    textureStore(mip_1, pix, vec4(v[1]));
+    if all(pix < mip_1_dims) {
+        textureStore(mip_1, pix, vec4(v[1]));
+    }
 
     tex = vec2(workgroup_id * 64u) + vec2(x * 2u, y * 2u + 32u);
     pix = vec2(workgroup_id * 32u) + vec2(x, y + 16u);
     v[2] = reduce_load_mip_0(tex);
-    textureStore(mip_1, pix, vec4(v[2]));
+    if all(pix < mip_1_dims) {
+        textureStore(mip_1, pix, vec4(v[2]));
+    }
 
     tex = vec2(workgroup_id * 64u) + vec2(x * 2u + 32u, y * 2u + 32u);
     pix = vec2(workgroup_id * 32u) + vec2(x + 16u, y + 16u);
     v[3] = reduce_load_mip_0(tex);
-    textureStore(mip_1, pix, vec4(v[3]));
+    if all(pix < mip_1_dims) {
+        textureStore(mip_1, pix, vec4(v[3]));
+    }
 
     if constants.max_mip_level <= 1u { return; }
 
+    let mip_2_dims = textureDimensions(mip_2);
     for (var i = 0u; i < 4u; i++) {
         intermediate_memory[x][y] = v[i];
         workgroupBarrier();
@@ -105,7 +125,9 @@ fn downsample_mips_0_and_1(x: u32, y: u32, workgroup_id: vec2u, local_invocation
                 x + (i % 2u) * 8u,
                 y + (i / 2u) * 8u,
             );
-            textureStore(mip_2, pix, vec4(v[i]));
+            if all(pix < mip_2_dims) {
+                textureStore(mip_2, pix, vec4(v[i]));
+            }
         }
         workgroupBarrier();
     }
@@ -118,6 +140,7 @@ fn downsample_mips_0_and_1(x: u32, y: u32, workgroup_id: vec2u, local_invocation
     }
 }
 
+@if(!SECOND_PHASE)
 fn downsample_mips_2_to_5(x: u32, y: u32, workgroup_id: vec2u, local_invocation_index: u32) {
     if constants.max_mip_level <= 2u { return; }
     workgroupBarrier();
@@ -136,6 +159,7 @@ fn downsample_mips_2_to_5(x: u32, y: u32, workgroup_id: vec2u, local_invocation_
     downsample_mip_5(workgroup_id, local_invocation_index);
 }
 
+@if(!SECOND_PHASE)
 fn downsample_mip_2(x: u32, y: u32, workgroup_id: vec2u, local_invocation_index: u32) {
     if local_invocation_index < 64u {
         let v = reduce_4(vec4(
@@ -144,11 +168,15 @@ fn downsample_mip_2(x: u32, y: u32, workgroup_id: vec2u, local_invocation_index:
             intermediate_memory[x * 2u + 0u][y * 2u + 1u],
             intermediate_memory[x * 2u + 1u][y * 2u + 1u],
         ));
-        textureStore(mip_3, (workgroup_id * 8u) + vec2(x, y), vec4(v));
+        let pix = (workgroup_id * 8u) + vec2(x, y);
+        if all(pix < textureDimensions(mip_3)) {
+            textureStore(mip_3, pix, vec4(v));
+        }
         intermediate_memory[x * 2u + y % 2u][y * 2u] = v;
     }
 }
 
+@if(!SECOND_PHASE)
 fn downsample_mip_3(x: u32, y: u32, workgroup_id: vec2u, local_invocation_index: u32) {
     if local_invocation_index < 16u {
         let v = reduce_4(vec4(
@@ -157,11 +185,15 @@ fn downsample_mip_3(x: u32, y: u32, workgroup_id: vec2u, local_invocation_index:
             intermediate_memory[x * 4u + 0u + 1u][y * 4u + 2u],
             intermediate_memory[x * 4u + 2u + 1u][y * 4u + 2u],
         ));
-        textureStore(mip_4, (workgroup_id * 4u) + vec2(x, y), vec4(v));
+        let pix = (workgroup_id * 4u) + vec2(x, y);
+        if all(pix < textureDimensions(mip_4)) {
+            textureStore(mip_4, pix, vec4(v));
+        }
         intermediate_memory[x * 4u + y][y * 4u] = v;
     }
 }
 
+@if(!SECOND_PHASE)
 fn downsample_mip_4(x: u32, y: u32, workgroup_id: vec2u, local_invocation_index: u32) {
     if local_invocation_index < 4u {
         let v = reduce_4(vec4(
@@ -170,11 +202,15 @@ fn downsample_mip_4(x: u32, y: u32, workgroup_id: vec2u, local_invocation_index:
             intermediate_memory[x * 8u + 0u + 1u + y * 2u][y * 8u + 4u],
             intermediate_memory[x * 8u + 4u + 1u + y * 2u][y * 8u + 4u],
         ));
-        textureStore(mip_5, (workgroup_id * 2u) + vec2(x, y), vec4(v));
+        let pix = (workgroup_id * 2u) + vec2(x, y);
+        if all(pix < textureDimensions(mip_5)) {
+            textureStore(mip_5, pix, vec4(v));
+        }
         intermediate_memory[x + y * 2u][0u] = v;
     }
 }
 
+@if(!SECOND_PHASE)
 fn downsample_mip_5(workgroup_id: vec2u, local_invocation_index: u32) {
     if local_invocation_index < 1u {
         let v = reduce_4(vec4(
@@ -183,59 +219,78 @@ fn downsample_mip_5(workgroup_id: vec2u, local_invocation_index: u32) {
             intermediate_memory[2u][0u],
             intermediate_memory[3u][0u],
         ));
-        textureStore(mip_6, workgroup_id, vec4(v));
+        if all(workgroup_id < textureDimensions(mip_6)) {
+            textureStore(mip_6, workgroup_id, vec4(v));
+        }
     }
 }
 
-fn downsample_mips_6_and_7(x: u32, y: u32) {
+@if(SECOND_PHASE)
+fn downsample_mips_6_and_7(x: u32, y: u32, workgroup_id: vec2u) {
     var v: vec4f;
+    let out_1_dims = textureDimensions(out_1);
+    let base_tex = workgroup_id * 64u;
+    let base_pix = workgroup_id * 32u;
 
-    var tex = vec2(x * 4u + 0u, y * 4u + 0u);
-    var pix = vec2(x * 2u + 0u, y * 2u + 0u);
-    v[0] = reduce_load_mip_6(tex);
-    textureStore(mip_7, pix, vec4(v[0]));
+    var tex = base_tex + vec2(x * 4u + 0u, y * 4u + 0u);
+    var pix = base_pix + vec2(x * 2u + 0u, y * 2u + 0u);
+    v[0] = reduce_load_input(tex);
+    if all(pix < out_1_dims) {
+        textureStore(out_1, pix, vec4(v[0]));
+    }
 
-    tex = vec2(x * 4u + 2u, y * 4u + 0u);
-    pix = vec2(x * 2u + 1u, y * 2u + 0u);
-    v[1] = reduce_load_mip_6(tex);
-    textureStore(mip_7, pix, vec4(v[1]));
+    tex = base_tex + vec2(x * 4u + 2u, y * 4u + 0u);
+    pix = base_pix + vec2(x * 2u + 1u, y * 2u + 0u);
+    v[1] = reduce_load_input(tex);
+    if all(pix < out_1_dims) {
+        textureStore(out_1, pix, vec4(v[1]));
+    }
 
-    tex = vec2(x * 4u + 0u, y * 4u + 2u);
-    pix = vec2(x * 2u + 0u, y * 2u + 1u);
-    v[2] = reduce_load_mip_6(tex);
-    textureStore(mip_7, pix, vec4(v[2]));
+    tex = base_tex + vec2(x * 4u + 0u, y * 4u + 2u);
+    pix = base_pix + vec2(x * 2u + 0u, y * 2u + 1u);
+    v[2] = reduce_load_input(tex);
+    if all(pix < out_1_dims) {
+        textureStore(out_1, pix, vec4(v[2]));
+    }
 
-    tex = vec2(x * 4u + 2u, y * 4u + 2u);
-    pix = vec2(x * 2u + 1u, y * 2u + 1u);
-    v[3] = reduce_load_mip_6(tex);
-    textureStore(mip_7, pix, vec4(v[3]));
+    tex = base_tex + vec2(x * 4u + 2u, y * 4u + 2u);
+    pix = base_pix + vec2(x * 2u + 1u, y * 2u + 1u);
+    v[3] = reduce_load_input(tex);
+    if all(pix < out_1_dims) {
+        textureStore(out_1, pix, vec4(v[3]));
+    }
 
-    if constants.max_mip_level <= 7u { return; }
+    if constants.max_mip_level <= 1u { return; }
 
     let vr = reduce_4(v);
-    textureStore(mip_8, vec2(x, y), vec4(vr));
+    let pix2 = workgroup_id * 16u + vec2(x, y);
+    if all(pix2 < textureDimensions(out_2)) {
+        textureStore(out_2, pix2, vec4(vr));
+    }
     intermediate_memory[x][y] = vr;
 }
 
-fn downsample_mips_8_to_11(x: u32, y: u32, local_invocation_index: u32) {
-    if constants.max_mip_level <= 8u { return; }
+@if(SECOND_PHASE)
+fn downsample_mips_8_to_11(x: u32, y: u32, workgroup_id: vec2u, local_invocation_index: u32) {
+    if constants.max_mip_level <= 2u { return; }
     workgroupBarrier();
-    downsample_mip_8(x, y, local_invocation_index);
+    downsample_mip_8(x, y, workgroup_id, local_invocation_index);
 
-    if constants.max_mip_level <= 9u { return; }
+    if constants.max_mip_level <= 3u { return; }
     workgroupBarrier();
-    downsample_mip_9(x, y, local_invocation_index);
+    downsample_mip_9(x, y, workgroup_id, local_invocation_index);
 
-    if constants.max_mip_level <= 10u { return; }
+    if constants.max_mip_level <= 4u { return; }
     workgroupBarrier();
-    downsample_mip_10(x, y, local_invocation_index);
+    downsample_mip_10(x, y, workgroup_id, local_invocation_index);
 
-    if constants.max_mip_level <= 11u { return; }
+    if constants.max_mip_level <= 5u { return; }
     workgroupBarrier();
-    downsample_mip_11(local_invocation_index);
+    downsample_mip_11(workgroup_id, local_invocation_index);
 }
 
-fn downsample_mip_8(x: u32, y: u32, local_invocation_index: u32) {
+@if(SECOND_PHASE)
+fn downsample_mip_8(x: u32, y: u32, workgroup_id: vec2u, local_invocation_index: u32) {
     if local_invocation_index < 64u {
         let v = reduce_4(vec4(
             intermediate_memory[x * 2u + 0u][y * 2u + 0u],
@@ -243,12 +298,16 @@ fn downsample_mip_8(x: u32, y: u32, local_invocation_index: u32) {
             intermediate_memory[x * 2u + 0u][y * 2u + 1u],
             intermediate_memory[x * 2u + 1u][y * 2u + 1u],
         ));
-        textureStore(mip_9, vec2(x, y), vec4(v));
+        let pix = workgroup_id * 8u + vec2(x, y);
+        if all(pix < textureDimensions(out_3)) {
+            textureStore(out_3, pix, vec4(v));
+        }
         intermediate_memory[x * 2u + y % 2u][y * 2u] = v;
     }
 }
 
-fn downsample_mip_9(x: u32, y: u32, local_invocation_index: u32) {
+@if(SECOND_PHASE)
+fn downsample_mip_9(x: u32, y: u32, workgroup_id: vec2u, local_invocation_index: u32) {
     if local_invocation_index < 16u {
         let v = reduce_4(vec4(
             intermediate_memory[x * 4u + 0u + 0u][y * 4u + 0u],
@@ -256,12 +315,16 @@ fn downsample_mip_9(x: u32, y: u32, local_invocation_index: u32) {
             intermediate_memory[x * 4u + 0u + 1u][y * 4u + 2u],
             intermediate_memory[x * 4u + 2u + 1u][y * 4u + 2u],
         ));
-        textureStore(mip_10, vec2(x, y), vec4(v));
+        let pix = workgroup_id * 4u + vec2(x, y);
+        if all(pix < textureDimensions(out_4)) {
+            textureStore(out_4, pix, vec4(v));
+        }
         intermediate_memory[x * 4u + y][y * 4u] = v;
     }
 }
 
-fn downsample_mip_10(x: u32, y: u32, local_invocation_index: u32) {
+@if(SECOND_PHASE)
+fn downsample_mip_10(x: u32, y: u32, workgroup_id: vec2u, local_invocation_index: u32) {
     if local_invocation_index < 4u {
         let v = reduce_4(vec4(
             intermediate_memory[x * 8u + 0u + 0u + y * 2u][y * 8u + 0u],
@@ -269,12 +332,16 @@ fn downsample_mip_10(x: u32, y: u32, local_invocation_index: u32) {
             intermediate_memory[x * 8u + 0u + 1u + y * 2u][y * 8u + 4u],
             intermediate_memory[x * 8u + 4u + 1u + y * 2u][y * 8u + 4u],
         ));
-        textureStore(mip_11, vec2(x, y), vec4(v));
+        let pix = workgroup_id * 2u + vec2(x, y);
+        if all(pix < textureDimensions(out_5)) {
+            textureStore(out_5, pix, vec4(v));
+        }
         intermediate_memory[x + y * 2u][0u] = v;
     }
 }
 
-fn downsample_mip_11(local_invocation_index: u32) {
+@if(SECOND_PHASE)
+fn downsample_mip_11(workgroup_id: vec2u, local_invocation_index: u32) {
     if local_invocation_index < 1u {
         let v = reduce_4(vec4(
             intermediate_memory[0u][0u],
@@ -282,7 +349,9 @@ fn downsample_mip_11(local_invocation_index: u32) {
             intermediate_memory[2u][0u],
             intermediate_memory[3u][0u],
         ));
-        textureStore(mip_12, vec2(0u, 0u), vec4(v));
+        if all(workgroup_id < textureDimensions(out_6)) {
+            textureStore(out_6, workgroup_id, vec4(v));
+        }
     }
 }
 
@@ -293,6 +362,7 @@ fn remap_for_wave_reduction(a: u32) -> vec2u {
     );
 }
 
+@if(!SECOND_PHASE)
 fn reduce_load_mip_0(tex: vec2u) -> f32 {
     let a = load_mip_0(tex.x, tex.y);
     let b = load_mip_0(tex.x + 1u, tex.y);
@@ -301,12 +371,16 @@ fn reduce_load_mip_0(tex: vec2u) -> f32 {
     return reduce_4(vec4(a, b, c, d));
 }
 
-fn reduce_load_mip_6(tex: vec2u) -> f32 {
+@if(SECOND_PHASE)
+fn reduce_load_input(tex: vec2u) -> f32 {
+    let max_coord = textureDimensions(input_mip, 0) - 1u;
+    let t0 = min(tex, max_coord);
+    let t1 = min(tex + 1u, max_coord);
     return reduce_4(vec4(
-        textureLoad(mip_6, tex + vec2(0u, 0u)).r,
-        textureLoad(mip_6, tex + vec2(0u, 1u)).r,
-        textureLoad(mip_6, tex + vec2(1u, 0u)).r,
-        textureLoad(mip_6, tex + vec2(1u, 1u)).r,
+        textureLoad(input_mip, vec2(t0.x, t0.y), 0).r,
+        textureLoad(input_mip, vec2(t0.x, t1.y), 0).r,
+        textureLoad(input_mip, vec2(t1.x, t0.y), 0).r,
+        textureLoad(input_mip, vec2(t1.x, t1.y), 0).r,
     ));
 }
 
@@ -318,6 +392,7 @@ fn reduce_load_mip_6(tex: vec2u) -> f32 {
 ///
 /// See the comments in `ViewDepthPyramid::downsample_depth_with_ctx` for more
 /// information.
+@if(!SECOND_PHASE)
 fn load_mip_0(x: u32, y: u32) -> f32 {
     let source_origin = vec2<f32>(constants.source_origin);
     let source_size = constants.source_size;
@@ -357,7 +432,7 @@ fn load_mip_0(x: u32, y: u32) -> f32 {
 /// image and returns all four (like `textureGather` does).
 ///
 /// `st` should be in texels, not in the [0, 1] range like UVs.
-@if(MESHLET)
+@if(!SECOND_PHASE && MESHLET)
 fn load_mip_0_meshlet(st: vec2<f32>, shift: u32) -> vec4<f32> {
     let st0 = vec2<u32>(floor(st - 0.5));
     let st1 = st0 + 1u;
@@ -373,7 +448,7 @@ fn load_mip_0_meshlet(st: vec2<f32>, shift: u32) -> vec4<f32> {
 /// image, reduces them, and returns the result.
 ///
 /// `st` should be in texels, not in the [0, 1] range like UVs.
-@if(MULTISAMPLE)
+@if(!SECOND_PHASE && MULTISAMPLE)
 fn load_mip_0_single_sample(st: vec2<f32>, sample: i32) -> f32 {
     let st0 = vec2<u32>(floor(st - 0.5));
     let st1 = st0 + 1u;
