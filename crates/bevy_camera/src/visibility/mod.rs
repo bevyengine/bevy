@@ -44,8 +44,9 @@ pub use render_layers::*;
 
 use bevy_app::{Plugin, PostUpdate, ValidateParentHasComponentPlugin};
 use bevy_asset::prelude::AssetChanged;
-use bevy_asset::{AssetEventSystems, Assets};
+use bevy_asset::{AssetEventSystems, AssetId, Assets};
 use bevy_ecs::prelude::*;
+use bevy_platform::collections::HashMap;
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_transform::{components::GlobalTransform, TransformSystems};
 use bevy_utils::{Parallel, TypeIdHashMap};
@@ -574,10 +575,17 @@ pub fn calculate_bounds(
         ),
     >,
 ) {
+    // The bounds of a mesh are computed once per thread for the entities that share it.
+    let mesh_aabbs = Parallel::<HashMap<AssetId<Mesh>, Option<Aabb>>>::default();
+    let mesh_aabb = |mesh_handle: &Mesh3d| {
+        *mesh_aabbs
+            .borrow_local_mut()
+            .entry(mesh_handle.id())
+            .or_insert_with(|| meshes.get(mesh_handle).and_then(MeshAabb::get_aabb))
+    };
+
     for (entity, mesh_handle) in &new_aabb {
-        if let Some(mesh) = meshes.get(mesh_handle)
-            && let Some(aabb) = mesh.get_aabb()
-        {
+        if let Some(aabb) = mesh_aabb(mesh_handle) {
             commands.entity(entity).try_insert(aabb);
         }
     }
@@ -585,7 +593,7 @@ pub fn calculate_bounds(
     update_aabb
         .par_iter_mut()
         .for_each(|(mesh_handle, mut old_aabb)| {
-            if let Some(aabb) = meshes.get(mesh_handle).and_then(MeshAabb::get_aabb) {
+            if let Some(aabb) = mesh_aabb(mesh_handle) {
                 *old_aabb = aabb;
             }
         });
@@ -945,6 +953,8 @@ pub fn add_visibility_class<C>(
 mod test {
     use super::*;
     use bevy_app::prelude::*;
+    use bevy_math::{Vec3, Vec3A};
+    use bevy_shape::Cuboid;
 
     #[test]
     fn visibility_propagation() {
@@ -1445,5 +1455,119 @@ mod test {
                 "Frame 5: should NOT be changed"
             );
         }
+    }
+
+    fn calculate_bounds_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            bevy_asset::AssetPlugin::default(),
+            bevy_mesh::MeshPlugin,
+            bevy_transform::TransformPlugin,
+            VisibilityPlugin,
+        ));
+        app
+    }
+
+    // Adds a cube mesh with the given side length, and returns it with its bounds.
+    fn add_cube(app: &mut App, length: f32) -> (Mesh3d, Aabb) {
+        let mesh = Mesh::from(Cuboid::from_length(length));
+        let aabb = mesh.get_aabb().unwrap();
+        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        (Mesh3d(handle), aabb)
+    }
+
+    #[test]
+    fn calculate_bounds_of_entities_sharing_meshes() {
+        let mut app = calculate_bounds_app();
+        let (small, small_aabb) = add_cube(&mut app, 1.0);
+        let (large, large_aabb) = add_cube(&mut app, 2.0);
+
+        // Many entities alternate between two meshes, so that the ones handled together share them.
+        let mut meshes = [(small, small_aabb), (large, large_aabb)];
+        let entities: Vec<Entity> = (0..1024)
+            .map(|i| app.world_mut().spawn(meshes[i % 2].0.clone()).id())
+            .collect();
+        app.update();
+        for (i, entity) in entities.iter().enumerate() {
+            assert_eq!(app.world().get::<Aabb>(*entity), Some(&meshes[i % 2].1));
+        }
+
+        // Each entity gets the other mesh.
+        meshes.swap(0, 1);
+        for (i, entity) in entities.iter().enumerate() {
+            app.world_mut()
+                .entity_mut(*entity)
+                .insert(meshes[i % 2].0.clone());
+        }
+        app.update();
+        for (i, entity) in entities.iter().enumerate() {
+            assert_eq!(app.world().get::<Aabb>(*entity), Some(&meshes[i % 2].1));
+        }
+    }
+
+    #[test]
+    fn calculate_bounds_updates_aabb_when_mesh_changes() {
+        let mut app = calculate_bounds_app();
+        let (small, small_aabb) = add_cube(&mut app, 1.0);
+        let (large, large_aabb) = add_cube(&mut app, 2.0);
+
+        // The mesh handle changes on the frame the entity is spawned.
+        let changed_when_spawned = app.world_mut().spawn((small.clone(), small_aabb)).id();
+        app.world_mut()
+            .entity_mut(changed_when_spawned)
+            .insert(large.clone());
+        let with_aabb = app.world_mut().spawn((small.clone(), small_aabb)).id();
+        let without_aabb = app.world_mut().spawn(small).id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Aabb>(changed_when_spawned),
+            Some(&large_aabb)
+        );
+
+        // The mesh handle changes on a later frame.
+        for entity in [with_aabb, without_aabb] {
+            app.world_mut().entity_mut(entity).insert(large.clone());
+        }
+        app.update();
+        for entity in [with_aabb, without_aabb] {
+            assert_eq!(app.world().get::<Aabb>(entity), Some(&large_aabb));
+        }
+
+        // The mesh asset changes.
+        let scaled_aabb = {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let mut mesh = meshes.get_mut(&large.0).unwrap();
+            mesh.scale_by(Vec3::splat(2.0));
+            mesh.get_aabb().unwrap()
+        };
+        app.update();
+        for entity in [changed_when_spawned, with_aabb, without_aabb] {
+            assert_eq!(app.world().get::<Aabb>(entity), Some(&scaled_aabb));
+        }
+    }
+
+    #[test]
+    fn calculate_bounds_respects_no_auto_aabb() {
+        let mut app = calculate_bounds_app();
+        let (small, _) = add_cube(&mut app, 1.0);
+        let (large, _) = add_cube(&mut app, 2.0);
+        // Not the bounds of any of the meshes.
+        let aabb = Aabb {
+            center: Vec3A::ONE,
+            half_extents: Vec3A::ONE,
+        };
+
+        let with_aabb = app
+            .world_mut()
+            .spawn((small.clone(), aabb, NoAutoAabb))
+            .id();
+        let without_aabb = app.world_mut().spawn((small, NoAutoAabb)).id();
+        app.update();
+        app.world_mut().entity_mut(with_aabb).insert(large);
+        app.update();
+
+        assert_eq!(app.world().get::<Aabb>(with_aabb), Some(&aabb));
+        assert_eq!(app.world().get::<Aabb>(without_aabb), None);
     }
 }
