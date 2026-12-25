@@ -88,10 +88,6 @@ macro_rules! impl_reflect_fn {
             // This clause essentially asserts that `Arg::This` is the same type as `Arg`
             Function: for<'a> Fn($($Arg::This<'a>),*) -> ReturnType + 'env,
         {
-            // #[expect(
-            //     clippy::allow_attributes,
-            //     reason = "This lint is part of a macro, which may not always trigger the `unused_mut` lint."
-            // )]
             #[allow(
                 unused_mut,
                 reason = "Some invocations of this macro may trigger the `unused_mut` lint, where others won't."
