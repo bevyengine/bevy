@@ -151,7 +151,7 @@ fn evaluate_ssr(R_world: vec3<f32>, P_world: vec3<f32>, N_world: vec3<f32>, jitt
         raymarch_result.hit = raymarch_result.hit && !hit_own_surface(raymarch_result.hit_uv, R_world, P_world, N_world);
     }
     if (raymarch_result.hit) {
-        return vec4(reflected_color(raymarch_result.hit_uv), 0.0);
+        return vec4(reflected_color(raymarch_result.hit_uv, R_world), 0.0);
     }
 
     return vec4(0.0, 0.0, 0.0, 1.0);
@@ -265,11 +265,14 @@ fn environment_map_specular(
     return specular * specular_occlusion(frag_coord, pbr_input) * view.exposure;
 }
 
-/// Returns the light that reflections show at `uv` of the depth buffer.
+/// Returns the light that a ray towards `R_world` finds at `uv` of the depth
+/// buffer.
 ///
 /// That's the main pass's, plus the environment map's specular light that it
-/// left to SSR. Without that, metals would show up black in reflections.
-fn reflected_color(uv: vec2<f32>) -> vec3<f32> {
+/// left to SSR. Without that, metals would show up black in reflections. That
+/// light depends on the direction it's seen from, which is the ray's rather than
+/// the camera's.
+fn reflected_color(uv: vec2<f32>, R_world: vec3<f32>) -> vec3<f32> {
     var color = textureSampleLevel(color_texture, color_sampler, uv, 0.0).rgb;
     @if(ENVIRONMENT_MAP) {
         let size = vec2<f32>(textureDimensions(depth_prepass_texture));
@@ -277,8 +280,9 @@ fn reflected_color(uv: vec2<f32>) -> vec3<f32> {
         let depth = textureLoad(depth_prepass_texture, texel, 0);
         let frag_coord = vec4(vec2<f32>(texel) + 0.5, depth, 1.0);
         let gbuffer = textureLoad(deferred_prepass_texture, texel, 0);
-        let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
+        var pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
         if (ssr_applies(gbuffer, pbr_input)) {
+            pbr_input.V = -R_world;
             color += environment_map_specular(frag_coord, pbr_input, vec2(1.0));
         }
     }
