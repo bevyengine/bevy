@@ -40,7 +40,7 @@
 //!    draw command using the same parameters as step (2). We test each
 //!    cluster-object pair for intersection, and, if the test passes, we
 //!    record the ID of each clustered object into the correct space in the
-//!    list, using an scratch pad buffer of atomics to store the position of
+//!    list, using a scratch pad buffer of atomics to store the position of
 //!    the next object in each list.
 //!
 //! [*prefix sum*]: https://en.wikipedia.org/wiki/Prefix_sum

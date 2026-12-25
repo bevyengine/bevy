@@ -34,7 +34,7 @@ use syn::{Ident, Member};
 ///     .filter(|(_, field)| field.attrs.iter().any(|attr| attr.path().is_ident("my_derive")))
 ///     .map(|(i, field)| { as_member(field.ident.as_ref(), i) });
 ///
-/// // it won't matter now if it's a named field or a unnamed field. e.g self.field or self.0
+/// // it won't matter now if it's a named field or an unnamed field. e.g self.field or self.0
 /// quote!(
 ///     #(self.#field_members.do_something();)*
 ///     );
