@@ -12,7 +12,7 @@ use bevy::{
         atmosphere::ScatteringMedium, light_consts::lux, Atmosphere, AtmosphereEnvironmentMapLight,
         NotShadowCaster, SunDisk,
     },
-    math::ops,
+    math::{ops, FloatPow},
     pbr::AtmosphereSettings,
     post_process::lens_flare::{Aperture, LensDesign, LensFlare},
     prelude::*,
@@ -30,7 +30,7 @@ fn main() {
         .add_plugins((DefaultPlugins, FeathersPlugins))
         .insert_resource(UiTheme(basic_example_theme(Color::WHITE)))
         .add_systems(Startup, (setup, setup_ui))
-        .add_systems(Update, move_sun)
+        .add_systems(Update, (move_sun, fade_lamps).chain())
         .add_observer(change_setting)
         .add_observer(radio_self_update)
         .run();
@@ -87,6 +87,7 @@ fn setup(
         MeshMaterial3d(materials.add(Color::srgb(0.2, 0.2, 0.22))),
     ));
 
+    // Small lights make the sharpest streaks.
     let bulb = meshes.add(Sphere::new(0.01));
     for (x, color) in [
         (-0.6, Color::srgb(0.4, 0.7, 1.0)),
@@ -94,15 +95,9 @@ fn setup(
     ] {
         commands.spawn((
             Mesh3d(bulb.clone()),
-            // Only light far brighter than the rest of the image makes a visible flare, and small
-            // lights make the sharpest streaks.
-            MeshMaterial3d(materials.add(StandardMaterial {
-                emissive: color.to_linear() * 60_000.0,
-                ..default()
-            })),
+            MeshMaterial3d(materials.add(StandardMaterial::default())),
             PointLight {
                 color,
-                intensity: 1_000_000.0,
                 shadow_maps_enabled: true,
                 ..default()
             },
@@ -112,10 +107,25 @@ fn setup(
     }
 }
 
-/// Circles the sun behind the helmet, so that it rises, sets and leaves the lamps to light the night.
+/// Circles the sun behind the helmet, so that it rises and sets.
 fn move_sun(time: Res<Time>, mut sun: Single<&mut Transform, With<DirectionalLight>>) {
-    let (sin, cos) = ops::sin_cos(0.4 * time.elapsed_secs());
+    let (sin, cos) = ops::sin_cos(0.3 * time.elapsed_secs());
     **sun = Transform::from_xyz(0.5 * sin, 0.3 * cos, -1.0).looking_at(Vec3::ZERO, Vec3::Y);
+}
+
+/// Turns the lamps up as the sun sinks below the horizon, so that their flares grow.
+fn fade_lamps(
+    sun: Single<&Transform, With<DirectionalLight>>,
+    mut lamps: Query<(&mut PointLight, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let brightness = (-4.0 * sun.translation.y).clamp(0.0, 1.0).squared();
+    for (mut light, material) in &mut lamps {
+        light.intensity = 1_000_000.0 * brightness;
+        // Only light far brighter than the rest of the image makes a visible flare.
+        materials.get_mut(material).unwrap().emissive =
+            light.color.to_linear() * 60_000.0 * brightness;
+    }
 }
 
 /// What a button in the UI changes.
