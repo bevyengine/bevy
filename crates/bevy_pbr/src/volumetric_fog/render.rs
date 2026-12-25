@@ -831,9 +831,90 @@ mod tests {
     use std::f32::consts::FRAC_PI_4;
 
     use super::*;
-    use bevy_ecs::{system::RunSystemOnce, world::World};
+    use bevy_app::{App, TaskPoolPlugin};
+    use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_ecs::{
+        schedule::{Schedule, ScheduleLabel, SystemSet},
+        system::RunSystemOnce,
+        world::World,
+    };
+    use bevy_extract::ExtractPlugin;
     use bevy_math::{proj, Quat};
-    use bevy_render::MainWorld;
+    use bevy_render::{sync_world::SyncToRenderWorld, MainWorld, RenderApp};
+
+    use crate::volumetric_fog::VolumetricFogPlugin;
+
+    #[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
+    struct TestRender;
+
+    #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+    enum TestRenderSystems {
+        ExtractCommands,
+        Cleanup,
+    }
+
+    #[test]
+    fn removing_volumetric_fog_from_camera_removes_it_from_render_world() {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ExtractPlugin::<RenderApp>::new(
+                |_, _| {},
+                || Schedule::new(TestRender),
+                TestRender.intern(),
+                TestRenderSystems::ExtractCommands.intern(),
+                TestRenderSystems::Cleanup.intern(),
+            ),
+        ));
+        app.init_asset::<Mesh>();
+        app.get_sub_app_mut(RenderApp).unwrap().update_schedule = Some(TestRender.intern());
+        app.add_plugins(VolumetricFogPlugin);
+
+        // Add `SyncToRenderWorld` by hand. The `VolumetricLight` has no sync
+        // plugin, so it would never be synced and `extract_volumetric_fog`
+        // would take its no-light path and strip the fog components from every
+        // view target. The camera has no `Camera`, and `VolumetricFog` only
+        // gets `SyncToRenderWorld` as a required component once
+        // `VolumetricFogPlugin` registers its `SyncComponentPlugin`; without
+        // that plugin the camera wouldn't be synced, so adding the component
+        // by hand makes the test fail at the assertions below instead of
+        // panicking at the `RenderEntity` lookup.
+        app.world_mut()
+            .spawn((VolumetricLight, SyncToRenderWorld::default()));
+        let camera = app
+            .world_mut()
+            .spawn((VolumetricFog::default(), SyncToRenderWorld::default()))
+            .id();
+        app.update();
+
+        let render_camera = app.world().get::<RenderEntity>(camera).unwrap().id();
+        // These components are normally added by prepare systems in the
+        // `Render` schedule, which never runs here since the update schedule
+        // is `TestRender`. Insert them so the assertions below check that
+        // removing `VolumetricFog` in the main world removes its whole
+        // `SyncComponent::Target` bundle, instead of passing trivially.
+        app.get_sub_app_mut(RenderApp)
+            .unwrap()
+            .world_mut()
+            .entity_mut(render_camera)
+            .insert((
+                ViewVolumetricFogPipelines {
+                    textureless: CachedRenderPipelineId::INVALID,
+                    textured: CachedRenderPipelineId::INVALID,
+                },
+                ViewVolumetricFog(Vec::new()),
+            ));
+
+        app.world_mut().entity_mut(camera).remove::<VolumetricFog>();
+        app.update();
+
+        let render_world = app.get_sub_app(RenderApp).unwrap().world();
+        let render_camera = render_world.entity(render_camera);
+        assert!(!render_camera.contains::<VolumetricFog>());
+        assert!(!render_camera.contains::<ViewVolumetricFogPipelines>());
+        assert!(!render_camera.contains::<ViewVolumetricFog>());
+    }
 
     #[test]
     fn fog_volume_extraction_tracks_visibility() {
