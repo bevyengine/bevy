@@ -50,8 +50,8 @@ use bytemuck::{Pod, Zeroable};
 
 /// The maximum number of mip levels that we can produce.
 ///
-/// 2^14 is 16384, covering depth buffers up to 16383x16383 (`previous_power_of_two` = 8192).
-pub const DEPTH_PYRAMID_MIP_COUNT: usize = 14;
+/// Covers depth buffers up to 32767x32767 (`previous_power_of_two` = 16384, 15 mips).
+pub const DEPTH_PYRAMID_MIP_COUNT: usize = 15;
 
 /// The number of mip levels produced by each SPD dispatch pass.
 pub const SPD_MIPS_PER_PASS: usize = 6;
@@ -720,11 +720,12 @@ impl ViewDepthPyramid {
         dummy_textures: &[TextureView; DEPTH_PYRAMID_MIP_COUNT],
     ) -> Vec<BindGroup> {
         let mut bind_groups = Vec::new();
+        let mip_count = (self.mip_count as usize).min(DEPTH_PYRAMID_MIP_COUNT);
         let mut base = SPD_MIPS_PER_PASS;
-        while base < self.mip_count as usize {
+        while base < mip_count {
             let out = |offset: usize| -> &TextureView {
                 let idx = base + offset;
-                if idx < self.mip_count as usize {
+                if idx < mip_count {
                     &self.mips[idx]
                 } else {
                     &dummy_textures[offset]
@@ -798,15 +799,16 @@ impl ViewDepthPyramid {
         );
 
         let base_size = self.all_mips.texture().size();
+        let mip_count = self.mip_count.min(DEPTH_PYRAMID_MIP_COUNT as u32);
         for (chunk_index, bind_group) in mip_chain_bind_groups.iter().enumerate() {
             let base_mip = ((chunk_index + 1) * SPD_MIPS_PER_PASS) as u32;
-            if base_mip >= self.mip_count {
+            if base_mip >= mip_count {
                 break;
             }
             let input_mip = base_mip - 1;
             let input_width = (base_size.width >> input_mip).max(1);
             let input_height = (base_size.height >> input_mip).max(1);
-            let remaining_mips = (self.mip_count - base_mip).min(SPD_MIPS_PER_PASS as u32);
+            let remaining_mips = (mip_count - base_mip).min(SPD_MIPS_PER_PASS as u32);
             downsample_pass.set_pipeline(downsample_depth_second_pipeline);
             downsample_pass.set_immediates(
                 0,
