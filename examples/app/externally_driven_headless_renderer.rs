@@ -59,6 +59,7 @@ impl BevyWrapper {
                 // Disable winit because we want to own the update loop ourselves.
                 .disable::<WinitPlugin>(),
         )
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, spawn_test_scene)
         .add_systems(Update, update_camera);
 

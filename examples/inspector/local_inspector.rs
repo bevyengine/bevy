@@ -29,6 +29,7 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, FeathersPlugins, InspectorPlugin))
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(UiTheme(create_dark_theme()))
         .add_systems(Startup, (demo_scene.spawn(), inspector_ui.spawn()))
         .add_systems(Update, (log_selection, apply_showcase))

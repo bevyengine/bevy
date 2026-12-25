@@ -92,6 +92,7 @@ fn main() {
             }),
             ..default()
         }))
+        .init_resource::<GlobalAmbientLight>()
         .init_resource::<AppStatus>()
         .insert_resource(args)
         .add_systems(Startup, setup)

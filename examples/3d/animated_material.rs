@@ -5,6 +5,7 @@ use bevy::prelude::*;
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, animate_materials)
         .run();

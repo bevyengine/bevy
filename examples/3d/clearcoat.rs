@@ -62,6 +62,7 @@ pub fn main() {
     App::new()
         .init_resource::<LightMode>()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_plugins(FeathersPlugins)
         .insert_resource(UiTheme(theme::basic_example_theme(Color::WHITE)))
         .add_systems(Startup, setup)

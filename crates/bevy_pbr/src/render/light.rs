@@ -299,6 +299,8 @@ pub fn extract_ambient_light_resource(
         } else {
             commands.insert_resource((*main_resource).clone());
         }
+    } else if target_resource.is_some() {
+        commands.remove_resource::<GlobalAmbientLight>();
     }
 }
 
@@ -1053,7 +1055,7 @@ pub fn prepare_lights(
         ),
         With<Camera3d>,
     >,
-    ambient_light: Res<GlobalAmbientLight>,
+    ambient_light: Option<Res<GlobalAmbientLight>>,
     point_light_shadow_map: Res<PointLightShadowMap>,
     directional_light_shadow_map: Res<DirectionalLightShadowMap>,
     mut shadow_render_phases: ResMut<ViewBinnedRenderPhases<Shadow>>,
@@ -1755,10 +1757,13 @@ pub fn prepare_lights(
         );
 
         let n_clusters = clusters.dimensions.x * clusters.dimensions.y * clusters.dimensions.z;
+        let global_ambient_light = ambient_light
+            .as_deref()
+            .unwrap_or(&GlobalAmbientLight::NONE);
         let ambient_light = AmbientLight {
-            color: ambient_light.color,
-            brightness: ambient_light.brightness,
-            affects_lightmapped_meshes: ambient_light.affects_lightmapped_meshes,
+            color: global_ambient_light.color,
+            brightness: global_ambient_light.brightness,
+            affects_lightmapped_meshes: global_ambient_light.affects_lightmapped_meshes,
         };
         let ambient_light = maybe_ambient_override.unwrap_or(&ambient_light);
 

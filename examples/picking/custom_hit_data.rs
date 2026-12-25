@@ -25,6 +25,7 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, MeshPickingPlugin))
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(MeshPickingSettings {
             require_markers: true,
             ..default()

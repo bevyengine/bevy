@@ -59,6 +59,7 @@ fn main() {
             }),
             ..default()
         }))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, tweak_scene)
         .add_systems(

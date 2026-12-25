@@ -37,6 +37,7 @@ fn main() {
             // You need to add this plugin to enable wireframe rendering
             WireframePlugin::default(),
         ))
+        .init_resource::<GlobalAmbientLight>()
         // Wireframes can be configured with this resource. This can be changed at runtime.
         .insert_resource(WireframeConfig {
             // The global wireframe config enables drawing of wireframes on every mesh,

@@ -102,6 +102,7 @@ fn main() {
     let mut app = App::new();
 
     app.add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_plugins(MaterialPlugin::<ShowDepthTextureMaterial>::default())
         .add_plugins(ExtractResourcePlugin::<DemoDepthTexture>::default())
         .init_resource::<DemoDepthTexture>()

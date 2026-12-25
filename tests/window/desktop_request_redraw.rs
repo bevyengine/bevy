@@ -9,6 +9,7 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_plugins(MeshPickingPlugin)
         // Enable the FPS overlay with a high resolution refresh interval. This makes it
         // easier to validate that UpdateMode is behaving correctly when desktop_app is used.

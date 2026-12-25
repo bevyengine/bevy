@@ -32,6 +32,7 @@ fn main() {
             #[cfg(not(target_family = "wasm"))]
             WireframePlugin::default(),
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(
             Update,
