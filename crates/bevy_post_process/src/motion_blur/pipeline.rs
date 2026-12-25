@@ -13,12 +13,14 @@ use bevy_render::{
             uniform_buffer,
         },
         BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedComputePipelineId,
-        CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction,
-        ComputePipelineDescriptor, DepthBiasState, DepthStencilState, DownlevelFlags, FilterMode,
-        FragmentState, PipelineCache, RenderPipelineDescriptor, Sampler, SamplerBindingType,
-        SamplerDescriptor, ShaderStages, SpecializedComputePipeline, SpecializedComputePipelines,
-        SpecializedRenderPipeline, SpecializedRenderPipelines, StencilState, StorageTextureAccess,
-        TextureFormat, TextureSampleType, TextureUsages, VertexState,
+        CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, ComputePipeline,
+        ComputePipelineDescriptor, DepthStencilState, DownlevelFlags,
+        DynamicBindGroupLayoutEntries, Extent3d, FilterMode, FragmentState, PipelineCache,
+        RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+        ShaderStages, SpecializedComputePipeline, SpecializedComputePipelines,
+        SpecializedRenderPipeline, SpecializedRenderPipelines, StorageTextureAccess,
+        TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+        TextureView, TextureViewDescriptor, TextureViewDimension, VertexState,
     },
     renderer::{RenderAdapter, RenderDevice},
     view::{ExtractedView, Msaa, ViewUniform},
@@ -26,322 +28,189 @@ use bevy_render::{
 use bevy_shader::{Shader, ShaderDefVal};
 use bevy_utils::default;
 
-use super::MotionBlurUniform;
+use super::{MotionBlur, MotionBlurUniform, TILE_SIZE};
 
-/// The format of the full resolution texture holding each pixel's velocity and linear depth.
-pub(crate) const PREPARED_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
-/// Each pixel's motion over the last frame in pixels (xy) and linear depth (z), kept for the next
-/// frame. Rgba, because two-channel formats can't be written as storage on WebGPU.
-pub(crate) const HISTORY_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
-/// Each 2x2 block's turn, from the velocity history: see `history_fit`. The same format as the
-/// history, whose output binding the prepare pass fills with a placeholder for the turns.
-pub(crate) const TURN_FORMAT: TextureFormat = HISTORY_FORMAT;
-/// The format of the half resolution blur: color, and coverage in alpha, whatever the view's format.
-pub(crate) const HALF_RESOLUTION_BLUR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+/// The format of the texture holding each pixel's velocity, depth and curvature.
+pub(super) const PREPARED_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+/// The format of the velocity history.
+pub(super) const HISTORY_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+/// The format of the turn of each 2x2 block of pixels, from the velocity history.
+pub(super) const TURNS_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+/// The format of the half resolution blur, whatever the view's format, because alpha holds coverage.
+pub(super) const BLUR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// The format of the tile-resolution velocity textures.
-pub(crate) const TILE_VELOCITY_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+pub(super) const TILE_VELOCITY_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// The depth format used to keep the largest velocity while scattering tiles.
-pub(crate) const TILE_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+pub(super) const TILE_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 
-/// Bind group layouts and shaders shared by all motion blur pipelines. See the top of
-/// `motion_blur.wesl` for a description of each pass.
+/// Bind group layouts and shaders shared by all motion blur pipelines.
 #[derive(Resource)]
 pub struct MotionBlurPipeline {
-    /// Whether the prepare pass runs as a compute shader that also finds each tile's largest
-    /// velocity. Without compute shaders (WebGL2), the prepare and tile max passes are separate
-    /// fragment shaders instead.
-    pub(crate) compute_prepare: bool,
-    /// Indexed by `[multisampled][camera_blur]`.
-    pub(crate) prepare_layouts: [[BindGroupLayoutDescriptor; 2]; 2],
-    /// Only used without [`Self::compute_prepare`].
-    pub(crate) tile_max_layout: BindGroupLayoutDescriptor,
-    pub(crate) scatter_layout: BindGroupLayoutDescriptor,
-    pub(crate) cross_scatter_layout: BindGroupLayoutDescriptor,
-    pub(crate) gather_layout: BindGroupLayoutDescriptor,
-    /// Shared by the two smoothing passes.
-    pub(crate) smooth_layout: BindGroupLayoutDescriptor,
-    pub(crate) upsample_layout: BindGroupLayoutDescriptor,
-    pub(crate) fullscreen_shader: FullscreenShader,
-    pub(crate) shader: Handle<Shader>,
-    /// Bilinear sampler for upsampling the half resolution blur.
-    pub(crate) linear_sampler: Sampler,
+    /// Whether velocities are prepared in a compute shader. Without compute shaders (WebGL2),
+    /// fragment shaders do that instead, and there is no velocity history.
+    pub(super) compute_prepare: bool,
+    pub(super) tile_max_layout: BindGroupLayoutDescriptor,
+    pub(super) scatter_layout: BindGroupLayoutDescriptor,
+    pub(super) cross_scatter_layout: BindGroupLayoutDescriptor,
+    pub(super) gather_layout: BindGroupLayoutDescriptor,
+    pub(super) smooth_layout: BindGroupLayoutDescriptor,
+    pub(super) upsample_layout: BindGroupLayoutDescriptor,
+    pub(super) linear_sampler: Sampler,
+    /// Stands in for the blue noise texture where there is none.
+    pub(super) fallback_noise: TextureView,
+    fullscreen_shader: FullscreenShader,
+    history_shader: Handle<Shader>,
+    prepare_shader: Handle<Shader>,
+    scatter_shader: Handle<Shader>,
+    gather_shader: Handle<Shader>,
+    smooth_shader: Handle<Shader>,
+    upsample_shader: Handle<Shader>,
 }
 
-impl MotionBlurPipeline {
-    pub(crate) fn new(
-        fullscreen_shader: FullscreenShader,
-        shader: Handle<Shader>,
-        compute_prepare: bool,
-        linear_sampler: Sampler,
-    ) -> Self {
-        let float = TextureSampleType::Float { filterable: false };
-
-        let prepare_layout = |multisampled: bool, camera_blur: bool| {
-            let (motion_vectors, depth) = if multisampled {
-                (
-                    texture_2d_multisampled(float),
-                    texture_2d_multisampled(float),
-                )
-            } else {
-                (texture_2d(float), texture_2d(float))
-            };
-            let label = match (multisampled, camera_blur) {
-                (false, false) => "motion_blur_prepare_layout",
-                (true, false) => "motion_blur_prepare_layout_msaa",
-                (false, true) => "motion_blur_prepare_layout_camera",
-                (true, true) => "motion_blur_prepare_layout_msaa_camera",
-            };
-            let entries = (
-                (0, motion_vectors),
-                (1, uniform_buffer::<MotionBlurUniform>(true)),
-                (4, depth),
-                (6, uniform_buffer::<ViewUniform>(true)),
-            );
-            let previous_view = (8, uniform_buffer::<PreviousViewData>(true));
-            // The compute shader writes its outputs to storage textures, while the fragment shader
-            // writes to a render target.
-            let outputs = (
-                (
-                    10,
-                    texture_storage_2d(PREPARED_FORMAT, StorageTextureAccess::WriteOnly),
-                ),
-                (
-                    11,
-                    texture_storage_2d(TILE_VELOCITY_FORMAT, StorageTextureAccess::WriteOnly),
-                ),
-            );
-            // The history fit reads the last frame's motion (15), and writes this frame's (16) and
-            // each 2x2 block's turn (17). The prepare pass reads both back (15 and 18). Each binds
-            // placeholders where it has nothing to read or write.
-            let history = (
-                (15, texture_2d(float)),
-                (
-                    16,
-                    texture_storage_2d(HISTORY_FORMAT, StorageTextureAccess::WriteOnly),
-                ),
-                (
-                    17,
-                    texture_storage_2d(TURN_FORMAT, StorageTextureAccess::WriteOnly),
-                ),
-                (18, texture_2d(float)),
-            );
-            let entries = match (compute_prepare, camera_blur) {
-                (true, true) => BindGroupLayoutEntries::with_indices(
-                    ShaderStages::COMPUTE,
-                    (
-                        entries.0,
-                        entries.1,
-                        entries.2,
-                        entries.3,
-                        previous_view,
-                        outputs.0,
-                        outputs.1,
-                        history.0,
-                        history.1,
-                        history.2,
-                        history.3,
-                    ),
-                )
-                .to_vec(),
-                (true, false) => BindGroupLayoutEntries::with_indices(
-                    ShaderStages::COMPUTE,
-                    (
-                        entries.0, entries.1, entries.2, entries.3, outputs.0, outputs.1,
-                        history.0, history.1, history.2, history.3,
-                    ),
-                )
-                .to_vec(),
-                (false, true) => BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (entries.0, entries.1, entries.2, entries.3, previous_view),
-                )
-                .to_vec(),
-                (false, false) => {
-                    BindGroupLayoutEntries::with_indices(ShaderStages::FRAGMENT, entries).to_vec()
-                }
-            };
-            BindGroupLayoutDescriptor::new(label, &entries)
-        };
-
-        Self {
-            compute_prepare,
-            linear_sampler,
-            prepare_layouts: [
-                [prepare_layout(false, false), prepare_layout(false, true)],
-                [prepare_layout(true, false), prepare_layout(true, true)],
-            ],
-            tile_max_layout: BindGroupLayoutDescriptor::new(
-                "motion_blur_tile_max_layout",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    ((7, texture_2d(float)),),
-                ),
-            ),
-            scatter_layout: BindGroupLayoutDescriptor::new(
-                "motion_blur_scatter_layout",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::VERTEX,
-                    ((2, texture_2d(float)),),
-                ),
-            ),
-            cross_scatter_layout: BindGroupLayoutDescriptor::new(
-                "motion_blur_cross_scatter_layout",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::VERTEX_FRAGMENT,
-                    ((2, texture_2d(float)), (5, texture_2d(float))),
-                ),
-            ),
-            gather_layout: BindGroupLayoutDescriptor::new(
-                "motion_blur_gather_layout",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (1, uniform_buffer::<MotionBlurUniform>(true)),
-                        (2, texture_2d(float)),
-                        (3, texture_2d(float)),
-                        (5, texture_2d(float)),
-                        (6, uniform_buffer::<ViewUniform>(true)),
-                        (7, texture_2d(float)),
-                        (9, texture_2d_array(float)),
-                        (19, texture_2d(float)),
-                    ),
-                ),
-            ),
-            smooth_layout: BindGroupLayoutDescriptor::new(
-                "motion_blur_smooth_layout",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (1, uniform_buffer::<MotionBlurUniform>(true)),
-                        (3, texture_2d(float)),
-                        (5, texture_2d(float)),
-                        (7, texture_2d(float)),
-                        (
-                            12,
-                            texture_2d(TextureSampleType::Float { filterable: true }),
-                        ),
-                        (14, sampler(SamplerBindingType::Filtering)),
-                    ),
-                ),
-            ),
-            upsample_layout: BindGroupLayoutDescriptor::new(
-                "motion_blur_upsample_layout",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (3, texture_2d(float)),
-                        (5, texture_2d(float)),
-                        (7, texture_2d(float)),
-                        (
-                            12,
-                            texture_2d(TextureSampleType::Float { filterable: true }),
-                        ),
-                        (
-                            20,
-                            texture_2d(TextureSampleType::Float { filterable: true }),
-                        ),
-                        (14, sampler(SamplerBindingType::Filtering)),
-                    ),
-                ),
-            ),
-            fullscreen_shader,
-            shader,
-        }
-    }
-
-    pub(crate) fn prepare_layout(
-        &self,
-        multisampled: bool,
-        camera_blur: bool,
-    ) -> &BindGroupLayoutDescriptor {
-        &self.prepare_layouts[multisampled as usize][camera_blur as usize]
-    }
-
-    /// The usage, besides being sampled, of the textures written by the prepare pass.
-    pub(crate) fn prepare_output_usage(&self) -> TextureUsages {
-        if self.compute_prepare {
-            TextureUsages::STORAGE_BINDING
-        } else {
-            TextureUsages::RENDER_ATTACHMENT
-        }
-    }
-}
-
-pub(crate) fn init_motion_blur_pipeline(
+pub fn init_motion_blur_pipeline(
     mut commands: Commands,
     fullscreen_shader: Res<FullscreenShader>,
     asset_server: Res<AssetServer>,
     render_adapter: Res<RenderAdapter>,
     render_device: Res<RenderDevice>,
 ) {
-    let shader = load_embedded_asset!(asset_server.as_ref(), "motion_blur.wesl");
-    let compute_prepare = render_adapter
-        .get_downlevel_capabilities()
-        .flags
-        .contains(DownlevelFlags::COMPUTE_SHADERS)
-        && [PREPARED_FORMAT, TILE_VELOCITY_FORMAT]
-            .iter()
-            .all(|format| {
-                render_adapter
-                    .get_texture_format_features(*format)
-                    .allowed_usages
-                    .contains(TextureUsages::STORAGE_BINDING)
-            });
-    commands.insert_resource(MotionBlurPipeline::new(
-        fullscreen_shader.clone(),
-        shader,
-        compute_prepare,
-        render_device.create_sampler(&SamplerDescriptor {
+    let unfilterable = || texture_2d(TextureSampleType::Float { filterable: false });
+    let filterable = || texture_2d(TextureSampleType::Float { filterable: true });
+
+    commands.insert_resource(MotionBlurPipeline {
+        compute_prepare: supports_compute_prepare(&render_adapter, &render_device),
+        tile_max_layout: BindGroupLayoutDescriptor::new(
+            "motion_blur_tile_max_layout",
+            &BindGroupLayoutEntries::with_indices(ShaderStages::FRAGMENT, ((9, unfilterable()),)),
+        ),
+        scatter_layout: BindGroupLayoutDescriptor::new(
+            "motion_blur_scatter_layout",
+            &BindGroupLayoutEntries::with_indices(ShaderStages::VERTEX, ((11, unfilterable()),)),
+        ),
+        cross_scatter_layout: BindGroupLayoutDescriptor::new(
+            "motion_blur_cross_scatter_layout",
+            &BindGroupLayoutEntries::with_indices(
+                ShaderStages::VERTEX_FRAGMENT,
+                ((11, unfilterable()), (13, unfilterable())),
+            ),
+        ),
+        gather_layout: BindGroupLayoutDescriptor::new(
+            "motion_blur_gather_layout",
+            &BindGroupLayoutEntries::with_indices(
+                ShaderStages::FRAGMENT,
+                (
+                    (0, uniform_buffer::<MotionBlurUniform>(true)),
+                    (1, uniform_buffer::<ViewUniform>(true)),
+                    (9, unfilterable()),
+                    (11, unfilterable()),
+                    (13, unfilterable()),
+                    (14, unfilterable()),
+                    (15, unfilterable()),
+                    (
+                        16,
+                        texture_2d_array(TextureSampleType::Float { filterable: false }),
+                    ),
+                ),
+            ),
+        ),
+        smooth_layout: BindGroupLayoutDescriptor::new(
+            "motion_blur_smooth_layout",
+            &BindGroupLayoutEntries::with_indices(
+                ShaderStages::FRAGMENT,
+                (
+                    (0, uniform_buffer::<MotionBlurUniform>(true)),
+                    (1, uniform_buffer::<ViewUniform>(true)),
+                    (9, unfilterable()),
+                    (13, unfilterable()),
+                    (15, unfilterable()),
+                    (17, filterable()),
+                    (19, sampler(SamplerBindingType::Filtering)),
+                ),
+            ),
+        ),
+        upsample_layout: BindGroupLayoutDescriptor::new(
+            "motion_blur_upsample_layout",
+            &BindGroupLayoutEntries::with_indices(
+                ShaderStages::FRAGMENT,
+                (
+                    (1, uniform_buffer::<ViewUniform>(true)),
+                    (9, unfilterable()),
+                    (13, unfilterable()),
+                    (15, unfilterable()),
+                    (17, filterable()),
+                    (18, filterable()),
+                    (19, sampler(SamplerBindingType::Filtering)),
+                ),
+            ),
+        ),
+        linear_sampler: render_device.create_sampler(&SamplerDescriptor {
             label: Some("motion_blur_linear_sampler"),
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
             ..default()
         }),
-    ));
+        fallback_noise: create_fallback_noise(&render_device),
+        fullscreen_shader: fullscreen_shader.clone(),
+        history_shader: load_embedded_asset!(asset_server.as_ref(), "history.wesl"),
+        prepare_shader: load_embedded_asset!(asset_server.as_ref(), "prepare.wesl"),
+        scatter_shader: load_embedded_asset!(asset_server.as_ref(), "scatter.wesl"),
+        gather_shader: load_embedded_asset!(asset_server.as_ref(), "gather.wesl"),
+        smooth_shader: load_embedded_asset!(asset_server.as_ref(), "smooth.wesl"),
+        upsample_shader: load_embedded_asset!(asset_server.as_ref(), "upsample.wesl"),
+    });
 }
 
-/// The render passes that make up motion blur.
-#[derive(PartialEq, Eq, Hash, Clone, Copy, Debug)]
-pub enum MotionBlurPass {
-    /// Packs each pixel's velocity and depth, without compute shaders.
-    Prepare,
-    /// Finds the largest velocity of each tile, without compute shaders.
-    TileMax,
-    /// Dilates tile velocities along their direction of motion.
-    Scatter,
-    /// Dilates them again, keeping the velocities that move across the ones `Scatter` kept.
-    CrossScatter,
-    /// Blurs the image.
-    Gather,
-    /// Blurs one pixel of every 2x2 block of the image, into a half resolution target.
-    HalfResolutionGather,
-    /// Smooths the sampling noise of the half resolution blur along the direction of motion.
-    HalfResolutionSmooth,
-    /// Fills in the full resolution image from the half resolution blur.
-    Upsample,
-    /// Smooths the sampling noise of the full resolution blur along the direction of motion.
-    Smooth,
+fn supports_compute_prepare(render_adapter: &RenderAdapter, render_device: &RenderDevice) -> bool {
+    // The adapter's capabilities are not enough: with the limits of WebGL2 on a native GPU
+    // (`WgpuSettingsPriority::WebGL2`), it still reports compute shaders.
+    let limits = render_device.limits();
+    limits.max_storage_textures_per_shader_stage >= 2
+        && limits.max_compute_workgroup_size_x >= TILE_SIZE
+        && limits.max_compute_workgroup_size_y >= TILE_SIZE
+        && limits.max_compute_invocations_per_workgroup >= TILE_SIZE * TILE_SIZE
+        && render_adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(DownlevelFlags::COMPUTE_SHADERS)
+        && render_adapter
+            .get_texture_format_features(PREPARED_FORMAT)
+            .allowed_usages
+            .contains(TextureUsages::STORAGE_BINDING)
 }
 
+/// A 1x1 texture, which the shader takes to mean that it should use interleaved gradient noise. It has
+/// two layers because WebGL2 can't view a texture with a single layer as an array.
+fn create_fallback_noise(render_device: &RenderDevice) -> TextureView {
+    render_device
+        .create_texture(&TextureDescriptor {
+            label: Some("motion_blur_fallback_noise"),
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 2,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(TextureViewDimension::D2Array),
+        })
+        .create_view(&TextureViewDescriptor {
+            label: Some("motion_blur_fallback_noise_view"),
+            dimension: Some(TextureViewDimension::D2Array),
+            ..default()
+        })
+}
+
+/// What the passes that read the prepasses are specialized for.
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
-pub struct MotionBlurPipelineKey {
-    pass: MotionBlurPass,
-    target_format: TextureFormat,
-    prepare: MotionBlurPrepareKey,
-    /// Whether the scatter and gather passes follow curved paths, from the velocity history.
-    curved: bool,
-}
-
-/// Only the prepare pass reads the multisampled prepass textures and reprojects camera motion, so
-/// only it is specialized for these.
-#[derive(PartialEq, Eq, Hash, Clone, Copy, Default)]
 pub struct MotionBlurPrepareKey {
-    multisampled: bool,
+    pub(super) multisampled: bool,
     /// Whether camera motion is blurred by a different amount than object motion.
-    camera_blur: bool,
-    /// [`MotionBlur::velocity_history`](super::MotionBlur::velocity_history),
-    /// only ever set with the compute prepare pass.
-    velocity_history: bool,
+    pub(super) scale_camera_motion: bool,
+    pub(super) velocity_history: bool,
 }
 
 impl MotionBlurPrepareKey {
@@ -350,46 +219,110 @@ impl MotionBlurPrepareKey {
         if self.multisampled {
             shader_defs.push("MULTISAMPLED".into());
         }
-        if self.camera_blur {
-            shader_defs.push("CAMERA_BLUR".into());
+        if self.scale_camera_motion {
+            shader_defs.push("SCALE_CAMERA_MOTION".into());
         }
         if self.velocity_history {
             shader_defs.push("VELOCITY_HISTORY".into());
         }
         shader_defs
     }
+
+    /// The bindings that the history fit and the prepare pass share.
+    fn input_layout_entries(&self, visibility: ShaderStages) -> DynamicBindGroupLayoutEntries {
+        let float = TextureSampleType::Float { filterable: false };
+        let prepass_texture = if self.multisampled {
+            texture_2d_multisampled(float)
+        } else {
+            texture_2d(float)
+        };
+        let entries = DynamicBindGroupLayoutEntries::new_with_indices(
+            visibility,
+            (
+                (0, uniform_buffer::<MotionBlurUniform>(true)),
+                (1, uniform_buffer::<ViewUniform>(true)),
+                (3, prepass_texture),
+                (4, prepass_texture),
+            ),
+        );
+        if self.scale_camera_motion {
+            entries.extend_with_indices(((2, uniform_buffer::<PreviousViewData>(true)),))
+        } else {
+            entries
+        }
+    }
+
+    pub(super) fn history_fit_layout(&self) -> BindGroupLayoutDescriptor {
+        let write = StorageTextureAccess::WriteOnly;
+        BindGroupLayoutDescriptor::new(
+            "motion_blur_history_fit_layout",
+            &self
+                .input_layout_entries(ShaderStages::COMPUTE)
+                .extend_with_indices((
+                    (
+                        5,
+                        texture_2d(TextureSampleType::Float { filterable: false }),
+                    ),
+                    (6, texture_storage_2d(HISTORY_FORMAT, write)),
+                    (8, texture_storage_2d(TURNS_FORMAT, write)),
+                )),
+        )
+    }
+
+    pub(super) fn prepare_layout(&self, compute: bool) -> BindGroupLayoutDescriptor {
+        if !compute {
+            return BindGroupLayoutDescriptor::new(
+                "motion_blur_prepare_layout",
+                &self.input_layout_entries(ShaderStages::FRAGMENT),
+            );
+        }
+        let write = StorageTextureAccess::WriteOnly;
+        let mut entries = self
+            .input_layout_entries(ShaderStages::COMPUTE)
+            .extend_with_indices((
+                (10, texture_storage_2d(PREPARED_FORMAT, write)),
+                (12, texture_storage_2d(TILE_VELOCITY_FORMAT, write)),
+            ));
+        if self.velocity_history {
+            let float = TextureSampleType::Float { filterable: false };
+            entries = entries.extend_with_indices(((5, texture_2d(float)), (7, texture_2d(float))));
+        }
+        BindGroupLayoutDescriptor::new("motion_blur_prepare_layout", &entries)
+    }
 }
 
-/// A compute pass of the prepare pass: the prepare pass itself, or the history fit before it.
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
-pub struct MotionBlurComputeKey {
-    prepare: MotionBlurPrepareKey,
-    history_fit: bool,
+pub enum MotionBlurComputePipelineKey {
+    HistoryFit(MotionBlurPrepareKey),
+    Prepare(MotionBlurPrepareKey),
 }
 
 impl SpecializedComputePipeline for MotionBlurPipeline {
-    type Key = MotionBlurComputeKey;
+    type Key = MotionBlurComputePipelineKey;
 
-    fn specialize(
-        &self,
-        MotionBlurComputeKey {
-            prepare: key,
-            history_fit,
-        }: Self::Key,
-    ) -> ComputePipelineDescriptor {
+    fn specialize(&self, key: Self::Key) -> ComputePipelineDescriptor {
+        let (label, key, layout, shader, entry_point) = match key {
+            MotionBlurComputePipelineKey::HistoryFit(key) => (
+                "motion_blur_history_fit_pipeline",
+                key,
+                key.history_fit_layout(),
+                &self.history_shader,
+                "history_fit",
+            ),
+            MotionBlurComputePipelineKey::Prepare(key) => (
+                "motion_blur_prepare_pipeline",
+                key,
+                key.prepare_layout(true),
+                &self.prepare_shader,
+                "prepare",
+            ),
+        };
         let mut shader_defs = key.shader_defs();
         shader_defs.push("COMPUTE_PREPARE".into());
-        let (label, entry_point) = if history_fit {
-            ("motion_blur_history_fit_pipeline", "history_fit")
-        } else {
-            ("motion_blur_prepare_pipeline", "prepare")
-        };
         ComputePipelineDescriptor {
             label: Some(label.into()),
-            layout: vec![self
-                .prepare_layout(key.multisampled, key.camera_blur)
-                .clone()],
-            shader: self.shader.clone(),
+            layout: vec![layout],
+            shader: shader.clone(),
             shader_defs,
             entry_point: Some(entry_point.into()),
             // Every element of workgroup memory is written before it is read.
@@ -399,241 +332,320 @@ impl SpecializedComputePipeline for MotionBlurPipeline {
     }
 }
 
+/// The render passes of motion blur. `curved` is whether they follow curved paths, from the velocity
+/// history, and `format` is that of the view.
+#[derive(PartialEq, Eq, Hash, Clone, Copy)]
+pub enum MotionBlurPipelineKey {
+    /// Packs each pixel's velocity and depth, without compute shaders.
+    Prepare(MotionBlurPrepareKey),
+    /// Finds the largest velocity of each tile, without compute shaders.
+    TileMax,
+    /// Dilates tile velocities along their direction of motion.
+    Scatter { curved: bool },
+    /// Dilates them again, keeping the velocities that move across the ones `Scatter` kept.
+    CrossScatter { curved: bool },
+    /// Blurs the image.
+    GatherFull { curved: bool, format: TextureFormat },
+    /// Blurs one pixel of every 2x2 block of the image.
+    GatherHalf { curved: bool },
+    /// Smooths the sampling noise of the full resolution blur.
+    SmoothFull { curved: bool, format: TextureFormat },
+    /// Smooths the sampling noise of the half resolution blur.
+    SmoothHalf { curved: bool },
+    /// Fills in the full resolution image from the half resolution blur.
+    Upsample { format: TextureFormat },
+}
+
+fn curved_defs(curved: bool) -> Vec<ShaderDefVal> {
+    if curved {
+        vec!["CURVED_MOTION".into()]
+    } else {
+        vec![]
+    }
+}
+
+impl MotionBlurPipeline {
+    fn fullscreen_pipeline(
+        &self,
+        label: &'static str,
+        layout: BindGroupLayoutDescriptor,
+        shader: &Handle<Shader>,
+        shader_defs: Vec<ShaderDefVal>,
+        entry_point: &'static str,
+        formats: &[TextureFormat],
+    ) -> RenderPipelineDescriptor {
+        RenderPipelineDescriptor {
+            label: Some(label.into()),
+            layout: vec![layout],
+            vertex: self.fullscreen_shader.to_vertex_state(),
+            fragment: Some(fragment_state(shader, shader_defs, entry_point, formats)),
+            ..default()
+        }
+    }
+
+    fn scatter_pipeline(
+        &self,
+        label: &'static str,
+        layout: &BindGroupLayoutDescriptor,
+        curved: bool,
+        fragment_entry_point: &'static str,
+    ) -> RenderPipelineDescriptor {
+        RenderPipelineDescriptor {
+            label: Some(label.into()),
+            layout: vec![layout.clone()],
+            vertex: VertexState {
+                shader: self.scatter_shader.clone(),
+                shader_defs: curved_defs(curved),
+                entry_point: Some("scatter_vertex".into()),
+                ..default()
+            },
+            fragment: Some(fragment_state(
+                &self.scatter_shader,
+                curved_defs(curved),
+                fragment_entry_point,
+                &[TILE_VELOCITY_FORMAT],
+            )),
+            depth_stencil: Some(DepthStencilState {
+                format: TILE_DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                // Depth encodes the velocity magnitude: keep the largest.
+                depth_compare: Some(CompareFunction::Greater),
+                stencil: default(),
+                bias: default(),
+            }),
+            ..default()
+        }
+    }
+}
+
+fn fragment_state(
+    shader: &Handle<Shader>,
+    shader_defs: Vec<ShaderDefVal>,
+    entry_point: &'static str,
+    formats: &[TextureFormat],
+) -> FragmentState {
+    FragmentState {
+        shader: shader.clone(),
+        shader_defs,
+        entry_point: Some(entry_point.into()),
+        targets: formats
+            .iter()
+            .map(|&format| {
+                Some(ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })
+            })
+            .collect(),
+        ..default()
+    }
+}
+
 impl SpecializedRenderPipeline for MotionBlurPipeline {
     type Key = MotionBlurPipelineKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        let mut shader_defs: Vec<ShaderDefVal> = match key.pass {
-            MotionBlurPass::Prepare => key.prepare.shader_defs(),
-            MotionBlurPass::HalfResolutionGather => vec!["HALF_RESOLUTION".into()],
-            _ => vec![],
-        };
-        if key.curved {
-            shader_defs.push("CURVED_MOTION".into());
-        }
-
-        let fragment = |entry_point: &'static str, format: TextureFormat| FragmentState {
-            shader: self.shader.clone(),
-            shader_defs: shader_defs.clone(),
-            entry_point: Some(entry_point.into()),
-            targets: vec![Some(ColorTargetState {
-                format,
-                blend: None,
-                write_mask: ColorWrites::ALL,
-            })],
-            ..default()
-        };
-        let fullscreen =
-            |label: &'static str,
-             layout: &BindGroupLayoutDescriptor,
-             entry_point: &'static str,
-             format: TextureFormat| RenderPipelineDescriptor {
-                label: Some(label.into()),
-                layout: vec![layout.clone()],
-                vertex: self.fullscreen_shader.to_vertex_state(),
-                fragment: Some(fragment(entry_point, format)),
-                ..default()
-            };
-
-        match key.pass {
-            MotionBlurPass::Prepare => fullscreen(
+        match key {
+            MotionBlurPipelineKey::Prepare(key) => self.fullscreen_pipeline(
                 "motion_blur_prepare_pipeline",
-                self.prepare_layout(key.prepare.multisampled, key.prepare.camera_blur),
+                key.prepare_layout(false),
+                &self.prepare_shader,
+                key.shader_defs(),
                 "prepare_fragment",
-                PREPARED_FORMAT,
+                &[PREPARED_FORMAT],
             ),
-            MotionBlurPass::TileMax => fullscreen(
+            MotionBlurPipelineKey::TileMax => self.fullscreen_pipeline(
                 "motion_blur_tile_max_pipeline",
-                &self.tile_max_layout,
+                self.tile_max_layout.clone(),
+                &self.prepare_shader,
+                vec![],
                 "tile_max",
-                TILE_VELOCITY_FORMAT,
+                &[TILE_VELOCITY_FORMAT],
             ),
-            MotionBlurPass::Scatter | MotionBlurPass::CrossScatter => RenderPipelineDescriptor {
-                label: Some(
-                    if key.pass == MotionBlurPass::Scatter {
-                        "motion_blur_scatter_pipeline"
-                    } else {
-                        "motion_blur_cross_scatter_pipeline"
-                    }
-                    .into(),
-                ),
-                layout: vec![if key.pass == MotionBlurPass::Scatter {
-                    self.scatter_layout.clone()
-                } else {
-                    self.cross_scatter_layout.clone()
-                }],
-                vertex: VertexState {
-                    shader: self.shader.clone(),
-                    shader_defs: shader_defs.clone(),
-                    entry_point: Some("scatter_vertex".into()),
-                    buffers: vec![],
-                    constants: vec![],
-                },
-                fragment: Some(fragment(
-                    if key.pass == MotionBlurPass::Scatter {
-                        "scatter_fragment"
-                    } else {
-                        "cross_scatter_fragment"
-                    },
-                    TILE_VELOCITY_FORMAT,
-                )),
-                depth_stencil: Some(DepthStencilState {
-                    format: TILE_DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    // Depth encodes the velocity magnitude: keep the largest.
-                    depth_compare: Some(CompareFunction::Greater),
-                    stencil: StencilState::default(),
-                    bias: DepthBiasState::default(),
-                }),
-                ..default()
-            },
-            MotionBlurPass::Gather => fullscreen(
-                "motion_blur_gather_pipeline",
-                &self.gather_layout,
+            MotionBlurPipelineKey::Scatter { curved } => self.scatter_pipeline(
+                "motion_blur_scatter_pipeline",
+                &self.scatter_layout,
+                curved,
+                "scatter_fragment",
+            ),
+            MotionBlurPipelineKey::CrossScatter { curved } => self.scatter_pipeline(
+                "motion_blur_cross_scatter_pipeline",
+                &self.cross_scatter_layout,
+                curved,
+                "cross_scatter_fragment",
+            ),
+            MotionBlurPipelineKey::GatherFull { curved, format } => self.fullscreen_pipeline(
+                "motion_blur_gather_full_pipeline",
+                self.gather_layout.clone(),
+                &self.gather_shader,
+                curved_defs(curved),
                 "gather",
-                key.target_format,
+                &[format],
             ),
-            MotionBlurPass::HalfResolutionGather => fullscreen(
-                "motion_blur_gather_pipeline",
-                &self.gather_layout,
-                "gather",
-                HALF_RESOLUTION_BLUR_FORMAT,
-            ),
-            MotionBlurPass::HalfResolutionSmooth => {
-                let mut descriptor = fullscreen(
-                    "motion_blur_smooth_pipeline",
-                    &self.smooth_layout,
-                    "smooth_half",
-                    HALF_RESOLUTION_BLUR_FORMAT,
-                );
-                // It writes two targets, see `SmoothedBlur` in the shader.
-                if let Some(fragment) = &mut descriptor.fragment {
-                    fragment.targets.push(fragment.targets[0].clone());
-                }
-                descriptor
+            MotionBlurPipelineKey::GatherHalf { curved } => {
+                let mut shader_defs = curved_defs(curved);
+                shader_defs.push("HALF_RESOLUTION".into());
+                self.fullscreen_pipeline(
+                    "motion_blur_gather_half_pipeline",
+                    self.gather_layout.clone(),
+                    &self.gather_shader,
+                    shader_defs,
+                    "gather",
+                    &[BLUR_FORMAT],
+                )
             }
-            MotionBlurPass::Upsample => fullscreen(
-                "motion_blur_upsample_pipeline",
-                &self.upsample_layout,
-                "upscale",
-                key.target_format,
-            ),
-            MotionBlurPass::Smooth => fullscreen(
-                "motion_blur_smooth_pipeline",
-                &self.smooth_layout,
+            MotionBlurPipelineKey::SmoothFull { curved, format } => self.fullscreen_pipeline(
+                "motion_blur_smooth_full_pipeline",
+                self.smooth_layout.clone(),
+                &self.smooth_shader,
+                curved_defs(curved),
                 "smooth_full",
-                key.target_format,
+                &[format],
+            ),
+            MotionBlurPipelineKey::SmoothHalf { curved } => self.fullscreen_pipeline(
+                "motion_blur_smooth_half_pipeline",
+                self.smooth_layout.clone(),
+                &self.smooth_shader,
+                curved_defs(curved),
+                "smooth_half",
+                &[BLUR_FORMAT, BLUR_FORMAT],
+            ),
+            MotionBlurPipelineKey::Upsample { format } => self.fullscreen_pipeline(
+                "motion_blur_upsample_pipeline",
+                self.upsample_layout.clone(),
+                &self.upsample_shader,
+                vec![],
+                "upsample",
+                &[format],
             ),
         }
     }
 }
 
-/// How a view's prepare pass runs.
-pub enum MotionBlurPreparePipelines {
-    /// One compute pass that also finds each tile's largest velocity, with the velocity history
-    /// after the history fit at half resolution.
-    Compute {
-        history_fit: Option<CachedComputePipelineId>,
-        prepare: CachedComputePipelineId,
-    },
-    /// Two fragment passes, without compute shaders.
-    Fragment {
-        prepare: CachedRenderPipelineId,
-        tile_max: CachedRenderPipelineId,
-    },
+/// The pipelines that prepare velocities, as ids or as references to the ready pipelines.
+pub enum MotionBlurPreparePipelines<C, R> {
+    /// One compute pass, in which the history fit runs first if there is a velocity history.
+    Compute { history_fit: Option<C>, prepare: C },
+    /// Two render passes, without compute shaders.
+    Render { prepare: R, tile_max: R },
 }
 
-/// The specialized pipelines of each motion blur pass for a view.
+/// The pipelines that write the final image from the output of the gather pass.
+pub enum MotionBlurResolvePipelines<R> {
+    Full { smooth: R },
+    Half { smooth: R, upsample: R },
+}
+
+/// The specialized pipelines of each motion blur pass for a view, as ids or as references to the
+/// ready pipelines.
 #[derive(Component)]
-pub struct MotionBlurPipelineIds {
-    pub prepare: MotionBlurPreparePipelines,
-    pub scatter: CachedRenderPipelineId,
-    pub cross_scatter: CachedRenderPipelineId,
-    pub gather: CachedRenderPipelineId,
-    /// Writes the final image: an upsample with
-    /// [`MotionBlur::half_resolution`](super::MotionBlur::half_resolution), otherwise a smoothing
-    /// pass.
-    pub output: CachedRenderPipelineId,
-    /// Smooths the half resolution blur before the upsample.
-    pub half_smooth: Option<CachedRenderPipelineId>,
+pub struct MotionBlurPipelines<C = CachedComputePipelineId, R = CachedRenderPipelineId> {
+    pub key: MotionBlurPrepareKey,
+    pub prepare: MotionBlurPreparePipelines<C, R>,
+    pub scatter: R,
+    pub cross_scatter: R,
+    pub gather: R,
+    pub resolve: MotionBlurResolvePipelines<R>,
 }
 
-pub(crate) fn prepare_motion_blur_pipelines(
+impl MotionBlurPipelines {
+    /// The pipelines, once all of them are ready.
+    pub fn get<'a>(
+        &self,
+        cache: &'a PipelineCache,
+    ) -> Option<MotionBlurPipelines<&'a ComputePipeline, &'a RenderPipeline>> {
+        Some(MotionBlurPipelines {
+            key: self.key,
+            prepare: match self.prepare {
+                MotionBlurPreparePipelines::Compute {
+                    history_fit,
+                    prepare,
+                } => MotionBlurPreparePipelines::Compute {
+                    history_fit: match history_fit {
+                        Some(id) => Some(cache.get_compute_pipeline(id)?),
+                        None => None,
+                    },
+                    prepare: cache.get_compute_pipeline(prepare)?,
+                },
+                MotionBlurPreparePipelines::Render { prepare, tile_max } => {
+                    MotionBlurPreparePipelines::Render {
+                        prepare: cache.get_render_pipeline(prepare)?,
+                        tile_max: cache.get_render_pipeline(tile_max)?,
+                    }
+                }
+            },
+            scatter: cache.get_render_pipeline(self.scatter)?,
+            cross_scatter: cache.get_render_pipeline(self.cross_scatter)?,
+            gather: cache.get_render_pipeline(self.gather)?,
+            resolve: match self.resolve {
+                MotionBlurResolvePipelines::Full { smooth } => MotionBlurResolvePipelines::Full {
+                    smooth: cache.get_render_pipeline(smooth)?,
+                },
+                MotionBlurResolvePipelines::Half { smooth, upsample } => {
+                    MotionBlurResolvePipelines::Half {
+                        smooth: cache.get_render_pipeline(smooth)?,
+                        upsample: cache.get_render_pipeline(upsample)?,
+                    }
+                }
+            },
+        })
+    }
+}
+
+pub(super) fn prepare_motion_blur_pipelines(
     mut commands: Commands,
     pipeline_cache: Res<PipelineCache>,
-    mut pipelines: ResMut<SpecializedRenderPipelines<MotionBlurPipeline>>,
+    mut render_pipelines: ResMut<SpecializedRenderPipelines<MotionBlurPipeline>>,
     mut compute_pipelines: ResMut<SpecializedComputePipelines<MotionBlurPipeline>>,
     pipeline: Res<MotionBlurPipeline>,
-    cameras: Query<(Entity, &ExtractedView, &Msaa, &MotionBlurUniform)>,
+    views: Query<(Entity, &ExtractedView, &Msaa, &MotionBlur)>,
 ) {
-    for (entity, view, msaa, settings) in &cameras {
-        let prepare_key = MotionBlurPrepareKey {
+    for (entity, view, msaa, motion_blur) in &views {
+        let mut render = |key| render_pipelines.specialize(&pipeline_cache, &pipeline, key);
+        let mut compute = |key| compute_pipelines.specialize(&pipeline_cache, &pipeline, key);
+
+        let format = view.target_format;
+        let curved = motion_blur.velocity_history && pipeline.compute_prepare;
+        let key = MotionBlurPrepareKey {
             multisampled: msaa.samples() > 1,
-            camera_blur: settings.scales_camera(),
-            velocity_history: settings.velocity_history != 0 && pipeline.compute_prepare,
+            scale_camera_motion: motion_blur.scales_camera_motion(),
+            velocity_history: curved,
         };
-        let half_resolution = settings.half_resolution != 0;
-        let mut specialize = |pass| {
-            pipelines.specialize(
-                &pipeline_cache,
-                &pipeline,
-                MotionBlurPipelineKey {
-                    pass,
-                    target_format: view.target_format,
-                    // Keep the key the same for the other passes, to avoid compiling duplicates.
-                    prepare: if pass == MotionBlurPass::Prepare {
-                        prepare_key
-                    } else {
-                        MotionBlurPrepareKey::default()
-                    },
-                    curved: prepare_key.velocity_history
-                        && matches!(
-                            pass,
-                            MotionBlurPass::Scatter
-                                | MotionBlurPass::CrossScatter
-                                | MotionBlurPass::Gather
-                                | MotionBlurPass::HalfResolutionGather
-                        ),
+        let prepare = if pipeline.compute_prepare {
+            MotionBlurPreparePipelines::Compute {
+                history_fit: curved.then(|| compute(MotionBlurComputePipelineKey::HistoryFit(key))),
+                prepare: compute(MotionBlurComputePipelineKey::Prepare(key)),
+            }
+        } else {
+            MotionBlurPreparePipelines::Render {
+                prepare: render(MotionBlurPipelineKey::Prepare(key)),
+                tile_max: render(MotionBlurPipelineKey::TileMax),
+            }
+        };
+        let (gather, resolve) = if motion_blur.half_resolution {
+            (
+                MotionBlurPipelineKey::GatherHalf { curved },
+                MotionBlurResolvePipelines::Half {
+                    smooth: render(MotionBlurPipelineKey::SmoothHalf { curved }),
+                    upsample: render(MotionBlurPipelineKey::Upsample { format }),
+                },
+            )
+        } else {
+            (
+                MotionBlurPipelineKey::GatherFull { curved, format },
+                MotionBlurResolvePipelines::Full {
+                    smooth: render(MotionBlurPipelineKey::SmoothFull { curved, format }),
                 },
             )
         };
-
-        let prepare = if pipeline.compute_prepare {
-            let mut specialize = |history_fit| {
-                compute_pipelines.specialize(
-                    &pipeline_cache,
-                    &pipeline,
-                    MotionBlurComputeKey {
-                        prepare: prepare_key,
-                        history_fit,
-                    },
-                )
-            };
-            MotionBlurPreparePipelines::Compute {
-                history_fit: prepare_key.velocity_history.then(|| specialize(true)),
-                prepare: specialize(false),
-            }
-        } else {
-            MotionBlurPreparePipelines::Fragment {
-                prepare: specialize(MotionBlurPass::Prepare),
-                tile_max: specialize(MotionBlurPass::TileMax),
-            }
-        };
-        commands.entity(entity).insert(MotionBlurPipelineIds {
+        commands.entity(entity).insert(MotionBlurPipelines {
+            key,
             prepare,
-            scatter: specialize(MotionBlurPass::Scatter),
-            cross_scatter: specialize(MotionBlurPass::CrossScatter),
-            gather: specialize(if half_resolution {
-                MotionBlurPass::HalfResolutionGather
-            } else {
-                MotionBlurPass::Gather
-            }),
-            half_smooth: half_resolution.then(|| specialize(MotionBlurPass::HalfResolutionSmooth)),
-            output: specialize(if half_resolution {
-                MotionBlurPass::Upsample
-            } else {
-                MotionBlurPass::Smooth
-            }),
+            scatter: render(MotionBlurPipelineKey::Scatter { curved }),
+            cross_scatter: render(MotionBlurPipelineKey::CrossScatter { curved }),
+            gather: render(gather),
+            resolve,
         });
     }
 }

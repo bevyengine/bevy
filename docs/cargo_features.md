@@ -116,7 +116,7 @@ This is the complete `bevy` cargo feature list, without "profiles" or "collectio
 |bevy_window|Windowing layer|
 |bevy_winit|winit window and input backend|
 |bevy_world_serialization|Provides ECS serialization functionality|
-|bluenoise_texture|Include spatio-temporal blue noise KTX2 file used by generated environment maps, Solari and atmosphere|
+|bluenoise_texture|Include spatio-temporal blue noise KTX2 file used by generated environment maps, Solari, atmosphere and motion blur|
 |bmp|BMP image format support|
 |clipboard_image|Enables image copy/paste via the system clipboard. Not supported on WASM.|
 |complex_script_segmentation|Enables dictionary-based segmentation for complex scripts (CJK, Thai, Khmer, Lao, Myanmar), at the cost of a larger binary|
