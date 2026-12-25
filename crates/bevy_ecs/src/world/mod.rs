@@ -1589,6 +1589,9 @@ impl World {
     /// This counts despawning a not constructed entity as a success, and frees it to the allocator.
     /// See [entity](crate::entity) module docs for more about construction.
     ///
+    /// If the entity doesn't exist this function will log a warning. See [`try_despawn`](Self::try_despawn)
+    /// if you don't want to log anything.
+    ///
     /// # Note
     ///
     /// This will also despawn the entities in any [`RelationshipTarget`](crate::relationship::RelationshipTarget) that is configured
