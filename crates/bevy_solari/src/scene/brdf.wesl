@@ -225,11 +225,13 @@ fn specular_lobe_sampling_probability(material: ResolvedMaterial, F_ab: vec2<f32
 /// Fresnel equations.
 /// See https://blog.selfshadow.com/publications/s2017-shading-course/imageworks/s2017_pbs_imageworks_slides_v2.pdf#page=23.
 fn calculate_F90_dielectric(reflectance: f32) -> f32 {
+    // F0 = 0.16 * reflectance^2, see calculate_F0_dielectric
     let F0_sqrt = 0.4 * saturate(reflectance);
     let F0 = F0_sqrt * F0_sqrt;
-    // (ior - 1) / (4.08567 + 1.00071 * ior)
+    // Fit for the average of the exact Fresnel equations (page 23): (ior - 1) / (4.08567 + 1.00071 * ior)
+    // Plugging in ior = (1 + F0_sqrt) / (1 - F0_sqrt) and simplifying gives:
     let F_average = 2.0 * F0_sqrt / (5.08638 - 3.08496 * F0_sqrt);
-    // Average of Schlick's approximation is F0 + (F90 - F0) / 21
+    // The average of Schlick's approximation is F0 + (F90 - F0) / 21 (page 28). Set it equal to F_average and solve for F90.
     return saturate(F0 + 21.0 * (F_average - F0));
 }
 
