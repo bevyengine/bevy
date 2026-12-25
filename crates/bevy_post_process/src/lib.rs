@@ -6,6 +6,8 @@
     html_favicon_url = "https://bevy.org/assets/icon.png"
 )]
 
+extern crate alloc;
+
 pub mod auto_exposure;
 pub mod bloom;
 pub mod dof;

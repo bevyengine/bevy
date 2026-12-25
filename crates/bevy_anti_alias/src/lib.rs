@@ -8,6 +8,7 @@
 extern crate alloc;
 
 use bevy_app::Plugin;
+use bevy_ecs::schedule::SystemSet;
 use contrast_adaptive_sharpening::CasPlugin;
 use fxaa::FxaaPlugin;
 use smaa::SmaaPlugin;
@@ -19,6 +20,10 @@ pub mod dlss;
 pub mod fxaa;
 pub mod smaa;
 pub mod taa;
+
+/// The passes that average or upscale the view over several frames: temporal antialiasing and DLSS.
+#[derive(SystemSet, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct TemporalAntiAliasSystems;
 
 /// Adds fxaa, smaa, taa, contrast aware sharpening, and optional dlss support.
 #[derive(Default)]

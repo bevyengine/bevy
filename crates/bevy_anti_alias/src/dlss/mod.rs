@@ -185,6 +185,7 @@ impl Plugin for DlssPlugin {
             Core3d,
             (node::dlss_super_resolution, node::dlss_ray_reconstruction)
                 .chain()
+                .in_set(crate::TemporalAntiAliasSystems)
                 .in_set(Core3dSystems::EarlyPostProcess),
         );
     }
