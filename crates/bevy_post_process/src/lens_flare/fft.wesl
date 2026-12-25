@@ -14,7 +14,7 @@
 //! Red and green share one complex number, and blue has another, so one transform does all three.
 //! They need no separating, because the blur's spectrum is real and is the same for every channel.
 
-struct ConvolutionBloomUniforms {
+struct LensFlareUniforms {
     // `Bloom`'s threshold, the start of its soft knee, the knee's width, and the knee's factor.
     threshold_precomputations: vec4<f32>,
     // The view's corner and size, in texture coordinates.
@@ -28,7 +28,7 @@ const PI: f32 = 3.14159265;
 
 @group(0) @binding(0) var view: texture_2d<f32>;
 @group(0) @binding(1) var view_sampler: sampler;
-@group(0) @binding(2) var<uniform> uniforms: ConvolutionBloomUniforms;
+@group(0) @binding(2) var<uniform> uniforms: LensFlareUniforms;
 /// The image's rows, transformed: element `x` of row `y` is at `x * height + y`, so that `columns`,
 /// which reads and writes the most, goes through memory in order.
 @group(0) @binding(3) var<storage, read_write> grid: array<vec4<f32>>;

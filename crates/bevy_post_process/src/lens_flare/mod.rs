@@ -1,4 +1,4 @@
-//! Bloom by convolution: the whole blur is done at once, in the frequency domain.
+//! Lens flare: the light that a camera's lens spreads around bright things.
 
 mod kernel;
 
@@ -6,6 +6,7 @@ use crate::{
     bloom::{bloom, compute_blend_factor, Bloom, BloomCompositeMode},
     dof::depth_of_field,
     effect_stack::post_processing,
+    motion_blur::motion_blur,
 };
 use bevy_app::{App, Plugin};
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Handle};
@@ -48,54 +49,54 @@ use kernel::{
 };
 use tracing::warn;
 
-/// Adds support for [`ConvolutionBloom`].
+/// Adds support for [`LensFlare`].
 #[derive(Default)]
-pub struct ConvolutionBloomPlugin;
+pub struct LensFlarePlugin;
 
-/// Bloom made with one large convolution, for HDR cameras. An alternative to [`Bloom`].
+/// The light that a camera's lens spreads around bright things, for HDR cameras.
+///
+/// It is made with one large convolution, so it costs the same however far the light spreads. It is
+/// drawn over depth of field and motion blur, because light that spreads inside the lens is not
+/// blurred by either.
 ///
 /// Needs compute shaders, so it does nothing on WebGL2. A camera that also has [`Bloom`] uses only
 /// that.
 #[derive(Component, Reflect, Clone, Default)]
 #[reflect(Component, Default, Clone)]
 #[require(Hdr)]
-pub struct ConvolutionBloom {
+pub struct LensFlare {
     /// The glow, as the [`Bloom`] settings that make the same one.
     pub glow: Bloom,
 }
 
-/// [`ConvolutionBloom`] in the render world.
+/// [`LensFlare`] in the render world.
 #[derive(Component, Clone)]
-pub struct ExtractedConvolutionBloom {
+pub struct ExtractedLensFlare {
     glow: Bloom,
 }
 
 /// The uniform struct for `fft.wesl`.
 #[derive(Component, ShaderType, Clone)]
-pub struct ConvolutionBloomUniforms {
+pub struct LensFlareUniforms {
     threshold_precomputations: Vec4,
     viewport: Vec4,
 }
 
-impl SyncComponent<RenderApp> for ConvolutionBloom {
-    type Target = (
-        ExtractedConvolutionBloom,
-        ConvolutionBloomUniforms,
-        ViewConvolutionBloom,
-    );
+impl SyncComponent<RenderApp> for LensFlare {
+    type Target = (ExtractedLensFlare, LensFlareUniforms, ViewLensFlare);
 }
 
-impl ExtractComponent<RenderApp> for ConvolutionBloom {
+impl ExtractComponent<RenderApp> for LensFlare {
     type QueryData = (&'static Self, &'static Camera, Has<Bloom>);
     type QueryFilter = With<Hdr>;
-    type Out = (ExtractedConvolutionBloom, ConvolutionBloomUniforms);
+    type Out = (ExtractedLensFlare, LensFlareUniforms);
 
     fn extract_component(
         (settings, camera, has_bloom): QueryItem<'_, '_, Self::QueryData>,
     ) -> Option<Self::Out> {
         if has_bloom {
             once!(warn!(
-                "A camera has both `Bloom` and `ConvolutionBloom`. Using only `Bloom`."
+                "A camera has both `Bloom` and `LensFlare`. Using only `Bloom`."
             ));
             return None;
         }
@@ -110,8 +111,8 @@ impl ExtractComponent<RenderApp> for ConvolutionBloom {
         let threshold = glow.prefilter.threshold;
         let knee = threshold * glow.prefilter.threshold_softness.clamp(0.0, 1.0);
         Some((
-            ExtractedConvolutionBloom { glow: glow.clone() },
-            ConvolutionBloomUniforms {
+            ExtractedLensFlare { glow: glow.clone() },
+            LensFlareUniforms {
                 threshold_precomputations: Vec4::new(
                     threshold,
                     threshold - knee,
@@ -124,38 +125,40 @@ impl ExtractComponent<RenderApp> for ConvolutionBloom {
     }
 }
 
-impl Plugin for ConvolutionBloomPlugin {
+impl Plugin for LensFlarePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "fft.wesl");
         embedded_asset!(app, "composite.wesl");
 
         app.add_plugins((
-            ExtractComponentPlugin::<ConvolutionBloom>::default(),
-            UniformComponentPlugin::<ConvolutionBloomUniforms>::default(),
+            ExtractComponentPlugin::<LensFlare>::default(),
+            UniformComponentPlugin::<LensFlareUniforms>::default(),
         ));
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render_app
-            .init_gpu_resource::<SpecializedComputePipelines<ConvolutionBloomPipeline>>()
-            .init_gpu_resource::<SpecializedRenderPipelines<ConvolutionBloomPipeline>>()
-            .add_systems(RenderStartup, init_convolution_bloom_pipeline)
+            .init_gpu_resource::<SpecializedComputePipelines<LensFlarePipeline>>()
+            .init_gpu_resource::<SpecializedRenderPipelines<LensFlarePipeline>>()
+            .add_systems(RenderStartup, init_lens_flare_pipeline)
             .add_systems(
                 Render,
-                prepare_convolution_bloom.in_set(RenderSystems::PrepareResources),
+                prepare_lens_flare.in_set(RenderSystems::PrepareResources),
             )
             .add_systems(
                 Core3d,
-                convolution_bloom
+                lens_flare
                     .after(bloom)
-                    .before(depth_of_field)
+                    .after(motion_blur)
+                    .after(depth_of_field)
+                    .before(post_processing)
                     .before(tonemapping)
                     .in_set(Core3dSystems::PostProcess),
             )
             .add_systems(
                 Core2d,
-                convolution_bloom
+                lens_flare
                     .after(bloom)
                     .before(post_processing)
                     .before(tonemapping)
@@ -166,7 +169,7 @@ impl Plugin for ConvolutionBloomPlugin {
 
 /// Exists only on devices that can run `fft.wesl`.
 #[derive(Resource)]
-pub struct ConvolutionBloomPipeline {
+pub struct LensFlarePipeline {
     fft_layout: BindGroupLayoutDescriptor,
     composite_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
@@ -189,7 +192,7 @@ pub struct CompositePipelineKey {
     target_format: TextureFormat,
 }
 
-fn init_convolution_bloom_pipeline(
+fn init_lens_flare_pipeline(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
     render_adapter: Res<RenderAdapter>,
@@ -211,16 +214,16 @@ fn init_convolution_bloom_pipeline(
         return;
     }
 
-    commands.insert_resource(ConvolutionBloomPipeline {
+    commands.insert_resource(LensFlarePipeline {
         fft_layout: BindGroupLayoutDescriptor::new(
-            "convolution_bloom_fft_bind_group_layout",
+            "lens_flare_fft_bind_group_layout",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::COMPUTE,
                 (
                     // View
                     texture_2d(TextureSampleType::Float { filterable: true }),
                     sampler(SamplerBindingType::Filtering),
-                    uniform_buffer::<ConvolutionBloomUniforms>(true),
+                    uniform_buffer::<LensFlareUniforms>(true),
                     // Grid
                     storage_buffer_sized(false, None),
                     // Spectrum
@@ -231,7 +234,7 @@ fn init_convolution_bloom_pipeline(
             ),
         ),
         composite_layout: BindGroupLayoutDescriptor::new(
-            "convolution_bloom_composite_bind_group_layout",
+            "lens_flare_composite_bind_group_layout",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::FRAGMENT,
                 (
@@ -241,7 +244,7 @@ fn init_convolution_bloom_pipeline(
             ),
         ),
         sampler: render_device.create_sampler(&SamplerDescriptor {
-            label: Some("convolution_bloom_sampler"),
+            label: Some("lens_flare_sampler"),
             min_filter: FilterMode::Linear,
             mag_filter: FilterMode::Linear,
             ..default()
@@ -252,7 +255,7 @@ fn init_convolution_bloom_pipeline(
     });
 }
 
-impl SpecializedComputePipeline for ConvolutionBloomPipeline {
+impl SpecializedComputePipeline for LensFlarePipeline {
     type Key = FftPipelineKey;
 
     fn specialize(&self, key: Self::Key) -> ComputePipelineDescriptor {
@@ -261,7 +264,7 @@ impl SpecializedComputePipeline for ConvolutionBloomPipeline {
             shader_defs.push("USE_THRESHOLD".into());
         }
         ComputePipelineDescriptor {
-            label: Some(format!("convolution_bloom_{}_pipeline", key.entry_point).into()),
+            label: Some(format!("lens_flare_{}_pipeline", key.entry_point).into()),
             layout: vec![self.fft_layout.clone()],
             shader: self.fft_shader.clone(),
             shader_defs,
@@ -273,12 +276,12 @@ impl SpecializedComputePipeline for ConvolutionBloomPipeline {
     }
 }
 
-impl SpecializedRenderPipeline for ConvolutionBloomPipeline {
+impl SpecializedRenderPipeline for LensFlarePipeline {
     type Key = CompositePipelineKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
-            label: Some("convolution_bloom_composite_pipeline".into()),
+            label: Some("lens_flare_composite_pipeline".into()),
             layout: vec![self.composite_layout.clone()],
             vertex: self.fullscreen_shader.to_vertex_state(),
             fragment: Some(FragmentState {
@@ -312,9 +315,9 @@ impl SpecializedRenderPipeline for ConvolutionBloomPipeline {
     }
 }
 
-/// The GPU resources for a view's [`ConvolutionBloom`].
+/// The GPU resources for a view's [`LensFlare`].
 #[derive(Component)]
-pub struct ViewConvolutionBloom {
+pub struct ViewLensFlare {
     size: BlurSize,
     grid: Buffer,
     spectrum: Buffer,
@@ -328,33 +331,33 @@ pub struct ViewConvolutionBloom {
     composite: CachedRenderPipelineId,
 }
 
-fn prepare_convolution_bloom(
+fn prepare_lens_flare(
     mut commands: Commands,
     pipeline_cache: Res<PipelineCache>,
-    mut fft_pipelines: ResMut<SpecializedComputePipelines<ConvolutionBloomPipeline>>,
-    mut composite_pipelines: ResMut<SpecializedRenderPipelines<ConvolutionBloomPipeline>>,
-    pipeline: Option<Res<ConvolutionBloomPipeline>>,
+    mut fft_pipelines: ResMut<SpecializedComputePipelines<LensFlarePipeline>>,
+    mut composite_pipelines: ResMut<SpecializedRenderPipelines<LensFlarePipeline>>,
+    pipeline: Option<Res<LensFlarePipeline>>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     mut views: Query<(
         Entity,
         &ExtractedCamera,
         &ExtractedView,
-        &ExtractedConvolutionBloom,
-        Option<&mut ViewConvolutionBloom>,
+        &ExtractedLensFlare,
+        Option<&mut ViewLensFlare>,
     )>,
 ) {
     let Some(pipeline) = pipeline else {
         if !views.is_empty() {
             once!(warn!(
-                "`ConvolutionBloom` needs compute shaders, which this device doesn't fully support. \
+                "`LensFlare` needs compute shaders, which this device doesn't fully support. \
                 Use `Bloom` instead."
             ));
         }
         return;
     };
 
-    for (entity, camera, view, ExtractedConvolutionBloom { glow }, prepared) in &mut views {
+    for (entity, camera, view, ExtractedLensFlare { glow }, prepared) in &mut views {
         let Some(viewport) = camera.physical_viewport_size else {
             continue;
         };
@@ -393,7 +396,7 @@ fn prepare_convolution_bloom(
 
         let blurred = render_device
             .create_texture(&TextureDescriptor {
-                label: Some("convolution_bloom_blurred"),
+                label: Some("lens_flare_blurred"),
                 size: Extent3d {
                     width: size.blurred.x,
                     height: size.blurred.y,
@@ -408,22 +411,22 @@ fn prepare_convolution_bloom(
                 texture_binding_view_dimension: None,
             })
             .create_view(&default());
-        commands.entity(entity).insert(ViewConvolutionBloom {
+        commands.entity(entity).insert(ViewLensFlare {
             size,
             grid: render_device.create_buffer(&BufferDescriptor {
-                label: Some("convolution_bloom_grid"),
+                label: Some("lens_flare_grid"),
                 size: size_of::<[f32; 4]>() as u64 * (size.grid.x * size.blurred.y) as u64,
                 usage: BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }),
             spectrum: render_device.create_buffer_with_data(&BufferInitDescriptor {
-                label: Some("convolution_bloom_spectrum"),
+                label: Some("lens_flare_spectrum"),
                 contents: bytemuck::cast_slice(&blur_spectrum(glow, size)),
                 usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             }),
             spectrum_settings: glow.clone(),
             composite_bind_group: render_device.create_bind_group(
-                "convolution_bloom_composite_bind_group",
+                "lens_flare_composite_bind_group",
                 &pipeline_cache.get_bind_group_layout(&pipeline.composite_layout),
                 &BindGroupEntries::sequential((&blurred, &pipeline.sampler)),
             ),
@@ -436,21 +439,21 @@ fn prepare_convolution_bloom(
     }
 }
 
-/// Draws [`ConvolutionBloom`]: see `fft.wesl`.
-pub fn convolution_bloom(
+/// Draws [`LensFlare`]: see `fft.wesl`.
+pub fn lens_flare(
     view: ViewQuery<(
         &ExtractedCamera,
         &ViewTarget,
-        &ExtractedConvolutionBloom,
-        &ViewConvolutionBloom,
-        &DynamicUniformIndex<ConvolutionBloomUniforms>,
+        &ExtractedLensFlare,
+        &ViewLensFlare,
+        &DynamicUniformIndex<LensFlareUniforms>,
     )>,
-    pipeline: Option<Res<ConvolutionBloomPipeline>>,
+    pipeline: Option<Res<LensFlarePipeline>>,
     pipeline_cache: Res<PipelineCache>,
-    uniforms: Res<ComponentUniforms<ConvolutionBloomUniforms>>,
+    uniforms: Res<ComponentUniforms<LensFlareUniforms>>,
     mut ctx: RenderContext,
 ) {
-    let (camera, view_target, ExtractedConvolutionBloom { glow }, prepared, uniform_index) =
+    let (camera, view_target, ExtractedLensFlare { glow }, prepared, uniform_index) =
         view.into_inner();
     let (
         Some(pipeline),
@@ -475,7 +478,7 @@ pub fn convolution_bloom(
     }
 
     let fft_bind_group = ctx.render_device().create_bind_group(
-        "convolution_bloom_fft_bind_group",
+        "lens_flare_fft_bind_group",
         &pipeline_cache.get_bind_group_layout(&pipeline.fft_layout),
         &BindGroupEntries::sequential((
             view_target.main_texture_view(),
@@ -489,13 +492,13 @@ pub fn convolution_bloom(
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
-    let time_span = diagnostics.time_span(ctx.command_encoder(), "convolution_bloom");
+    let time_span = diagnostics.time_span(ctx.command_encoder(), "lens_flare");
 
     {
         let mut pass = ctx
             .command_encoder()
             .begin_compute_pass(&ComputePassDescriptor {
-                label: Some("convolution_bloom_fft"),
+                label: Some("lens_flare_fft"),
                 timestamp_writes: None,
             });
         let BlurSize { blurred, grid, .. } = prepared.size;
@@ -512,7 +515,7 @@ pub fn convolution_bloom(
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
-                label: Some("convolution_bloom_composite"),
+                label: Some("lens_flare_composite"),
                 color_attachments: &[Some(view_target.get_unsampled_color_attachment())],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,

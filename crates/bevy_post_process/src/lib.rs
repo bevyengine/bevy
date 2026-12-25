@@ -8,15 +8,15 @@
 
 pub mod auto_exposure;
 pub mod bloom;
-pub mod convolution_bloom;
 pub mod dof;
 pub mod effect_stack;
+pub mod lens_flare;
 pub mod motion_blur;
 pub mod msaa_writeback;
 
 use crate::{
-    bloom::BloomPlugin, convolution_bloom::ConvolutionBloomPlugin, dof::DepthOfFieldPlugin,
-    effect_stack::EffectStackPlugin, motion_blur::MotionBlurPlugin,
+    bloom::BloomPlugin, dof::DepthOfFieldPlugin, effect_stack::EffectStackPlugin,
+    lens_flare::LensFlarePlugin, motion_blur::MotionBlurPlugin,
     msaa_writeback::MsaaWritebackPlugin,
 };
 use bevy_app::{App, Plugin};
@@ -33,9 +33,9 @@ impl Plugin for PostProcessPlugin {
         app.add_plugins((
             MsaaWritebackPlugin,
             BloomPlugin,
-            ConvolutionBloomPlugin,
             MotionBlurPlugin,
             DepthOfFieldPlugin,
+            LensFlarePlugin,
             EffectStackPlugin,
         ));
     }
