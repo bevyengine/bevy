@@ -78,7 +78,7 @@ pub(crate) struct AssetServerData {
     sources: Arc<AssetSources>,
     mode: AssetServerMode,
     meta_check: AssetMetaCheck,
-    unapproved_path_mode: UnapprovedPathMode,
+    pub(crate) unapproved_path_mode: UnapprovedPathMode,
 }
 
 /// The "asset mode" the server is currently in.
@@ -2080,7 +2080,7 @@ pub fn publish_asset_server_diagnostics(
 }
 
 /// Validates that the path is allowed to be loaded based on the provided flags.
-fn validate_path(
+pub(crate) fn validate_path(
     path: &AssetPath<'_>,
     override_unapproved: bool,
     unapproved_path_mode: UnapprovedPathMode,

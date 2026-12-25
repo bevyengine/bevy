@@ -4,9 +4,9 @@
 use crate::{
     io::Reader,
     meta::{loader_settings_meta_transform, MetaTransform, Settings},
-    Asset, AssetPath, ErasedAssetIndex, ErasedAssetLoader, ErasedLoadedAsset, Handle, LoadContext,
-    LoadDirectError, LoadedAsset, LoadedUntypedAsset, RequestedHandleTypeMismatchError,
-    UntypedHandle,
+    validate_path, Asset, AssetPath, ErasedAssetIndex, ErasedAssetLoader, ErasedLoadedAsset,
+    Handle, LoadContext, LoadDirectError, LoadedAsset, LoadedUntypedAsset,
+    RequestedHandleTypeMismatchError, UntypedHandle,
 };
 use alloc::{borrow::ToOwned, boxed::Box, sync::Arc};
 use core::any::{type_name, TypeId};
@@ -237,10 +237,16 @@ impl<'ctx, 'builder> NestedLoadBuilder<'ctx, 'builder> {
         path: &AssetPath<'static>,
         reader: Option<&'builder mut dyn Reader>,
     ) -> Result<(Arc<dyn ErasedAssetLoader>, ErasedLoadedAsset), LoadDirectError> {
-        if path.path() == Path::new("") {
-            error!("Attempted to load an asset with an empty path \"{path}\"!");
-            return Err(LoadDirectError::EmptyPath(path.clone_owned()));
-        }
+        validate_path(
+            path,
+            self.override_unapproved,
+            self.load_context.asset_server.data.unapproved_path_mode,
+        )
+        .map_err(|err| LoadDirectError::LoadError {
+            dependency: path.clone(),
+            error: Box::new(err),
+        })?;
+
         if path.label().is_some() {
             return Err(LoadDirectError::RequestedSubasset(path.clone()));
         }
