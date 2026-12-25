@@ -1,6 +1,6 @@
 ---
 title: "`ContactShadows` has a new `compute` field"
-pull_requests: []
+pull_requests: [27209]
 ---
 
 `ContactShadows` has a new `compute: bool` field, which moves the contact shadows of one directional light into a compute pass.
