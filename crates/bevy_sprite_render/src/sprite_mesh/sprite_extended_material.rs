@@ -11,7 +11,7 @@ use bevy_ecs::{
     system::{lifetimeless::SRes, SystemParamItem},
     world::DeferredWorld,
 };
-use bevy_image::TextureAtlasLayout;
+use bevy_image::{Image, TextureAtlasLayout};
 use bevy_material::{
     descriptor::{BindGroupLayoutDescriptor, RenderPipelineDescriptor},
     specialize::SpecializedMeshPipelineError,
@@ -456,6 +456,16 @@ where
 
 type SpriteExt<M> = ExtendedMaterial2d<SpriteMeshMaterial, SpriteMaterialExtension<M>>;
 
+impl<M> super::SpriteImageMaterial for SpriteExt<M>
+where
+    M: Asset + MaterialExtension2d,
+    M::Data: Clone,
+{
+    fn image(&self) -> AssetId<Image> {
+        self.base.image.id()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use bevy_asset::DirectAssetAccessExt;
@@ -638,7 +648,7 @@ mod tests {
 
         app.add_plugins(bevy_asset::AssetPlugin::default())
             .init_asset::<bevy_shader::Shader>()
-            .init_asset::<bevy_image::Image>()
+            .init_asset::<Image>()
             .add_plugins((
                 bevy_app::TaskPoolPlugin::default(),
                 bevy_mesh::MeshPlugin,
