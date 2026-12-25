@@ -135,8 +135,9 @@ fn upsample_ssr(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) -> vec4<f
         if (NdotL <= 0.0 || pdf <= 0.0) {
             continue;
         }
-        let NdotH = saturate(dot(N, normalize(L + V)));
-        let brdf = lighting::D_GGX(roughness, NdotH) *
+        let H = normalize(L + V);
+        let NdotH = saturate(dot(N, H));
+        let brdf = lighting::D_GGX(roughness, NdotH, cross(N, H)) *
             lighting::V_SmithGGXCorrelated(roughness, NdotV, NdotL) * NdotL;
         candidates[count] = candidate;
         weights[count] = weight * brdf / pdf;

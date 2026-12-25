@@ -252,16 +252,17 @@ fn sample_ssr_ray(pbr_input: pbr_types::PbrInput, pixel: vec2<f32>) -> SsrRay {
 
     let brdf_sample = sample_specular_brdf(V_tangent, roughness, F0, urand, N_tangent);
     let H_tangent = normalize(V_tangent + brdf_sample.wi);
-    let pdf = ggx_vndf_pdf(roughness, max(V_tangent.z, 1e-4), H_tangent.z);
+    let pdf = ggx_vndf_pdf(roughness, max(V_tangent.z, 1e-4), H_tangent);
     return SsrRay(tangent_to_world * brdf_sample.wi, brdf_sample.value_over_pdf, pdf, raymarch_jitter);
 }
 
 /// Returns the probability density of `sample_visible_ggx` sampling a direction,
-/// per unit solid angle.
-fn ggx_vndf_pdf(roughness: f32, NdotV: f32, NdotH: f32) -> f32 {
+/// per unit solid angle. The half vector is in tangent space.
+fn ggx_vndf_pdf(roughness: f32, NdotV: f32, H_tangent: vec3<f32>) -> f32 {
     let a2 = roughness * roughness;
     // D * G1(V) / (4 NdotV), with G1(V) = 2 NdotV / (NdotV + sqrt(a2 + (1 - a2) NdotV²)).
-    return lighting::D_GGX(roughness, NdotH) / (2.0 * (NdotV + sqrt(a2 + (1.0 - a2) * NdotV * NdotV)));
+    let D = lighting::D_GGX(roughness, H_tangent.z, vec3(H_tangent.xy, 0.0));
+    return D / (2.0 * (NdotV + sqrt(a2 + (1.0 - a2) * NdotV * NdotV)));
 }
 
 /// Marches a reflection ray through the depth buffer, from a surface at
