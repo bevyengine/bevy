@@ -4,7 +4,7 @@ authors: ["@aevyrie"]
 pull_requests: [27197]
 ---
 
-Depth of field has been rewritten with the approach of current game engines: the image is blurred at half resolution, into one layer for what is nearer than the focus and another for the rest.
+Depth of field has been rewritten with the approach of current game engines: the image is blurred at half resolution, or a quarter where the blur is large, into one layer for what is nearer than the focus and another for the rest.
 
 - Blurred things in the foreground now blur past their outlines, over what is behind them.
 - Things in focus no longer bleed into the blurred background.

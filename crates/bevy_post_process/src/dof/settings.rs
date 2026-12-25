@@ -316,6 +316,11 @@ impl DepthOfFieldUniform {
         self.viewport.zw().map(|n| n.div_ceil(2))
     }
 
+    /// The size of the quarter size image, which covers the half size one.
+    pub(super) fn quarter_size(&self) -> UVec2 {
+        self.half_size().map(|n| n.div_ceil(2))
+    }
+
     /// The size of the half size image in tiles.
     pub(super) fn tile_count(&self) -> UVec2 {
         self.half_size().map(|n| n.div_ceil(TILE_SIZE))

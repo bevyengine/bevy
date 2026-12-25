@@ -1,5 +1,5 @@
 use super::{
-    pipeline::{CompositePipelineId, DepthOfFieldPipelines},
+    pipeline::{CompositePipelineId, DepthOfFieldPipelines, DownsampleKind},
     resources::{DepthOfFieldHistory, DepthOfFieldLights, DepthOfFieldTextures, LayerTextures},
     settings::DepthOfFieldUniform,
 };
@@ -71,12 +71,23 @@ pub fn depth_of_field(
         history,
     ) = view.into_inner();
     let multisampled = *msaa != Msaa::Off;
-    let (downsample_layout, downsample_id) = pipelines.downsample(multisampled);
+    let temporal =
+        history.and_then(|(history, prepass)| Some((history, prepass.motion_vectors_view()?)));
+    let downsample_kind = if multisampled {
+        DownsampleKind::Multisampled
+    } else if temporal.is_some() {
+        DownsampleKind::WithMotion
+    } else {
+        DownsampleKind::Plain
+    };
+    let (downsample_layout, downsample_id) = pipelines.downsample(downsample_kind);
     let (
         Some(downsample),
         Some(dilate),
         Some(temporal_filter),
         Some(find_lights),
+        Some(quarter),
+        Some(quarter_gather),
         Some(gather),
         Some(smooth_layers),
         Some(draw_lights),
@@ -88,6 +99,8 @@ pub fn depth_of_field(
         pipeline_cache.get_compute_pipeline(pipelines.dilate),
         pipeline_cache.get_compute_pipeline(pipelines.temporal_filter),
         pipeline_cache.get_compute_pipeline(pipelines.find_lights),
+        pipeline_cache.get_compute_pipeline(pipelines.quarter),
+        pipeline_cache.get_render_pipeline(pipelines.quarter_gather),
         pipeline_cache.get_render_pipeline(pipelines.gather),
         pipeline_cache.get_render_pipeline(pipelines.smooth_layers),
         pipeline_cache.get_render_pipeline(pipelines.draw_lights),
@@ -110,30 +123,37 @@ pub fn depth_of_field(
     let layers = &textures.layers;
     let smoothed_layers = &textures.smoothed_layers;
 
+    let downsample_entries = BindGroupEntries::sequential((
+        settings.clone(),
+        post_process.source,
+        depth,
+        half_image,
+        tiles,
+    ));
+    let mut downsample_entries = downsample_entries.to_vec();
+    if let Some((history, motion_vectors)) = temporal {
+        downsample_entries.extend_from_slice(&BindGroupEntries::with_indices((
+            (5, motion_vectors),
+            (6, &history.half_motion),
+        )));
+    }
     let downsample_group = device.create_bind_group(
         "dof_downsample",
         &layout(downsample_layout),
-        &BindGroupEntries::sequential((
-            settings.clone(),
-            post_process.source,
-            depth,
-            half_image,
-            tiles,
-        )),
+        &downsample_entries,
     );
     let dilate_group = device.create_bind_group(
         "dof_dilate",
         &layout(&pipelines.dilate_layout),
         &BindGroupEntries::sequential((settings.clone(), tiles, dilated_tiles)),
     );
-    let filtered = history.and_then(|(history, prepass)| {
+    let filtered = temporal.map(|(history, _)| {
         let group = device.create_bind_group(
             "dof_temporal_filter",
             &layout(&pipelines.temporal_filter_layout),
             &BindGroupEntries::sequential((
                 settings.clone(),
-                depth,
-                prepass.motion_vectors_view()?,
+                &history.half_motion,
                 half_image,
                 history.last(),
                 &pipelines.linear_sampler,
@@ -141,7 +161,7 @@ pub fn depth_of_field(
                 history.current(),
             )),
         );
-        Some((group, &history.filtered_image))
+        (group, &history.filtered_image)
     });
     let filtered_image = filtered.as_ref().map_or(half_image, |(_, image)| *image);
     let find_lights_group = device.create_bind_group(
@@ -154,10 +174,29 @@ pub fn depth_of_field(
             lights.draw_arguments.as_entire_binding(),
         )),
     );
+    let quarter_image = &textures.quarter_image.default_view;
+    let quarter_group = device.create_bind_group(
+        "dof_quarter",
+        &layout(&pipelines.quarter_layout),
+        &BindGroupEntries::sequential((image_without_lights, quarter_image)),
+    );
+    let quarter_gather_group = device.create_bind_group(
+        "dof_quarter_gather",
+        &layout(&pipelines.quarter_gather_layout),
+        &BindGroupEntries::sequential((settings.clone(), quarter_image, dilated_tiles)),
+    );
     let gather_group = device.create_bind_group(
         "dof_gather",
         &layout(&pipelines.gather_layout),
-        &BindGroupEntries::sequential((settings.clone(), image_without_lights, dilated_tiles)),
+        &BindGroupEntries::sequential((
+            settings.clone(),
+            image_without_lights,
+            dilated_tiles,
+            &textures.quarter_layers[0].default_view,
+            &textures.quarter_layers[1].default_view,
+            &textures.quarter_layers[2].default_view,
+            &pipelines.linear_sampler,
+        )),
     );
     let smooth_layers_group = device.create_bind_group(
         "dof_smooth_layers",
@@ -221,6 +260,23 @@ pub fn depth_of_field(
         pass.set_pipeline(find_lights);
         pass.set_bind_group(0, &find_lights_group, &[]);
         pass.dispatch_workgroups(tile_count.x, tile_count.y, 1);
+        // Its workgroups are as large as a tile, of an image half as large.
+        let quarter_count = tile_count.map(|n| n.div_ceil(2));
+        pass.set_pipeline(quarter);
+        pass.set_bind_group(0, &quarter_group, &[]);
+        pass.dispatch_workgroups(quarter_count.x, quarter_count.y, 1);
+    }
+
+    {
+        let targets = [0, 1, 2].map(|i| attachment(&textures.quarter_layers[i].default_view));
+        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("dof_quarter_gather"),
+            color_attachments: &targets,
+            ..default()
+        });
+        pass.set_render_pipeline(quarter_gather);
+        pass.set_bind_group(0, &quarter_gather_group, &settings_offset);
+        pass.draw(0..3, 0..1);
     }
 
     {

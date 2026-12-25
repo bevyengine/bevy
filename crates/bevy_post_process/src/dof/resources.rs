@@ -28,6 +28,10 @@ pub(super) const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// The format of how much of the background is guessed.
 pub(super) const GUESSED_FORMAT: TextureFormat = TextureFormat::R8Unorm;
 
+/// The format of the half size motion vectors: two half floats packed into one number, as not every
+/// GPU can write a texture of two half floats from a compute shader.
+pub(super) const MOTION_FORMAT: TextureFormat = TextureFormat::R32Uint;
+
 /// The bytes of a `Light` in `light.wesl`.
 const LIGHT_SIZE: u64 = 32;
 /// There is room for lights in one of this many pixels of the half size image. When there are more,
@@ -40,6 +44,9 @@ pub struct DepthOfFieldTextures {
     pub(super) half_image: CachedTexture,
     /// Without the lights that are drawn separately.
     pub(super) image_without_lights: CachedTexture,
+    pub(super) quarter_image: CachedTexture,
+    /// See `QuarterLayers` in `gather.wesl`.
+    pub(super) quarter_layers: [CachedTexture; 3],
     pub(super) tiles: CachedTexture,
     pub(super) dilated_tiles: CachedTexture,
     pub(super) layers: LayerTextures,
@@ -62,6 +69,7 @@ pub struct DepthOfFieldHistory {
     textures: [TextureView; 2],
     /// What the passes after `temporal_filter.wesl` use instead of the half size image.
     pub(super) filtered_image: TextureView,
+    pub(super) half_motion: TextureView,
     size: UVec2,
     /// Which of the textures is of this frame.
     current: usize,
@@ -131,6 +139,7 @@ pub(super) fn prepare_textures(
 ) {
     for (view, uniform) in &views {
         let half_size = uniform.half_size();
+        let quarter_size = uniform.quarter_size();
         let tile_count = uniform.tile_count();
         let mut storage = |label, size| {
             cache.get(
@@ -140,8 +149,21 @@ pub(super) fn prepare_textures(
         };
         let half_image = storage("dof_half_image", half_size);
         let image_without_lights = storage("dof_image_without_lights", half_size);
+        let quarter_image = storage("dof_quarter_image", quarter_size);
         let tiles = storage("dof_tiles", tile_count);
         let dilated_tiles = storage("dof_dilated_tiles", tile_count);
+        let quarter_layers = [
+            "dof_quarter_background",
+            "dof_quarter_foreground",
+            "dof_quarter_guess",
+        ]
+        .map(|label| {
+            let usage = TextureUsages::RENDER_ATTACHMENT;
+            cache.get(
+                &device,
+                texture_descriptor(label, quarter_size, FORMAT, usage),
+            )
+        });
         let mut attachment = |label, format| {
             cache.get(
                 &device,
@@ -151,6 +173,8 @@ pub(super) fn prepare_textures(
         commands.entity(view).insert(DepthOfFieldTextures {
             half_image,
             image_without_lights,
+            quarter_image,
+            quarter_layers,
             tiles,
             dilated_tiles,
             layers: LayerTextures {
@@ -197,19 +221,20 @@ pub(super) fn prepare_history(
             continue;
         }
         // New textures are all 0, which `temporal_filter.wesl` takes for no history.
-        let texture = |label| {
+        let texture = |label, format| {
             device
                 .create_texture(&texture_descriptor(
                     label,
                     size,
-                    FORMAT,
+                    format,
                     TextureUsages::STORAGE_BINDING,
                 ))
                 .create_view(&default())
         };
         commands.entity(view).insert(DepthOfFieldHistory {
-            textures: ["dof_history_a", "dof_history_b"].map(texture),
-            filtered_image: texture("dof_filtered_image"),
+            textures: ["dof_history_a", "dof_history_b"].map(|label| texture(label, FORMAT)),
+            filtered_image: texture("dof_filtered_image", FORMAT),
+            half_motion: texture("dof_half_motion", MOTION_FORMAT),
             size,
             current: 0,
         });

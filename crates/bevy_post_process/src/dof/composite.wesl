@@ -23,22 +23,27 @@ import package::dof::utils::{
 const UNNOTICED_RADIUS: f32 = 0.25;
 
 /// Blurs what is almost in focus, by up to 2 pixels to each side, at full resolution.
-fn slight_blur(pixel: vec2<i32>, sharp: vec3<f32>, radius: f32) -> vec3<f32> {
+fn slight_blur(pixel: vec2<i32>, radius: f32) -> vec3<f32> {
     if abs(radius) < UNNOTICED_RADIUS {
-        return sharp;
+        return finite(textureLoad(source, full_size_pixel(settings, pixel), 0).rgb);
     }
     // In pixels of the full size image.
     let reach = min(abs(radius) * 2.0, 2.5);
+    // The pixels within reach, so the full size image isn't read for more than that.
+    let size = select(2, 1, reach <= 1.5);
     var sum = vec4(0.0);
-    for (var y = -2; y <= 2; y++) {
-        for (var x = -2; x <= 2; x++) {
+    for (var y = -size; y <= size; y++) {
+        for (var x = -size; x <= size; x++) {
+            let distance = length(vec2(f32(x), f32(y)));
+            if disc_coverage(reach, distance) == 0.0 {
+                continue;
+            }
             let at = full_size_pixel(settings, pixel + vec2(x, y));
             let color = finite(textureLoad(source, at, 0).rgb);
             let other = blur_radius(settings, textureLoad(depth, at, 0));
             let spread = min(abs(other) * 2.0, reach);
             // Something much nearer is in the foreground layer, which goes over this.
             let not_nearer = saturate(2.0 + other / max(-radius, 1.0));
-            let distance = length(vec2(f32(x), f32(y)));
             sum += vec4(color, 1.0) * disc_coverage(spread, distance) * not_nearer;
         }
     }
@@ -64,12 +69,11 @@ fn blurred_background(position: vec2<f32>) -> vec3<f32> {
 
 @fragment
 fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let original = textureLoad(source, vec2<i32>(in.position.xy), 0).rgb;
     let position = in.position.xy - vec2<f32>(settings.viewport.xy);
     let pixel = vec2<i32>(position);
     let largest = textureLoad(dilated_tiles, pixel / (TILE_SIZE * 2), 0).xy;
     if max(largest.x, largest.y) < UNNOTICED_RADIUS {
-        return vec4(original, 1.0);
+        return vec4(textureLoad(source, vec2<i32>(in.position.xy), 0).rgb, 1.0);
     }
 
     let radius = blur_radius(settings, textureLoad(depth, vec2<i32>(in.position.xy), 0));
@@ -80,9 +84,10 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         max(smoothstep(1.0, 2.0, radius), is_foreground_only(radius)),
         textureSampleLevel(guessed, linear_sampler, half_uv, 0.0).r,
     );
-    var color = finite(original);
+    // Most of what is blurred needs nothing from the full size image.
+    var color = vec3(0.0);
     if blurred < 1.0 {
-        color = slight_blur(pixel, color, radius);
+        color = slight_blur(pixel, radius);
     }
     if blurred > 0.0 {
         color = mix(color, blurred_background(half_position), blurred);

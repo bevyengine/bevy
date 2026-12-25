@@ -54,6 +54,7 @@ impl Plugin for DepthOfFieldPlugin {
         embedded_asset!(app, "draw_lights.wesl");
         embedded_asset!(app, "find_lights.wesl");
         embedded_asset!(app, "gather.wesl");
+        embedded_asset!(app, "quarter.wesl");
         embedded_asset!(app, "smooth_layers.wesl");
         embedded_asset!(app, "temporal_filter.wesl");
         app.add_plugins((
@@ -125,8 +126,8 @@ fn missing_support(render_world: &World) -> Option<&'static str> {
         Some("indirect draws")
     } else if !flags.contains(DownlevelFlags::VERTEX_STORAGE) {
         Some("storage buffers in vertex shaders")
-    } else if !storage_format || limits.max_storage_textures_per_shader_stage < 2 {
-        Some("two storage textures of TextureFormat::Rgba16Float")
+    } else if !storage_format || limits.max_storage_textures_per_shader_stage < 3 {
+        Some("three storage textures, and TextureFormat::Rgba16Float for them")
     } else if limits.max_storage_buffers_per_shader_stage < 2 {
         Some("two storage buffers")
     } else {

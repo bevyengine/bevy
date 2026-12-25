@@ -12,6 +12,11 @@ import package::dof::utils::{DepthOfField, TILE_SIZE, blur_radius, finite, full_
 @group(0) @binding(3) var half_image: texture_storage_2d<rgba16float, write>;
 /// The largest blur radii of the foreground (x) and the background (y), both positive.
 @group(0) @binding(4) var tiles: texture_storage_2d<rgba16float, write>;
+@if(MOTION_VECTORS)
+@group(0) @binding(5) var motion_vectors: texture_2d<f32>;
+/// The motion of the nearest of the pixels in each texel, packed into half the bytes of a color.
+@if(MOTION_VECTORS)
+@group(0) @binding(6) var half_motion: texture_storage_2d<r32uint, write>;
 
 var<workgroup> radii: array<f32, constants::TILE_SIZE * constants::TILE_SIZE>;
 
@@ -25,10 +30,17 @@ fn downsample(
     let texel = vec2<i32>(id.xy);
     var colors: array<vec3<f32>, 4>;
     var blurs: array<f32, 4>;
+    var nearest_depth = -1.0;
+    var nearest_pixel = vec2(0);
     for (var i = 0; i < 4; i++) {
         let pixel = full_size_pixel(settings, texel * 2 + vec2(i & 1, i >> 1));
         colors[i] = finite(textureLoad(source, pixel, 0).rgb);
-        blurs[i] = blur_radius(settings, textureLoad(depth, pixel, 0));
+        let d = textureLoad(depth, pixel, 0);
+        blurs[i] = blur_radius(settings, d);
+        if d > nearest_depth {
+            nearest_depth = d;
+            nearest_pixel = pixel;
+        }
     }
     // Of the four pixels, keep the nearest and those blurred like it, so that a texel at an
     // object's edge isn't a mix of the object and what is behind it. The more they are blurred, the
@@ -42,6 +54,10 @@ fn downsample(
         // Something brighter than what is behind it would gain light by not being averaged with it.
         let average = (colors[0] + colors[1] + colors[2] + colors[3]) / 4.0;
         textureStore(half_image, texel, vec4(min(sum.rgb / sum.a, average), nearest));
+        @if(MOTION_VECTORS) {
+            let motion = textureLoad(motion_vectors, nearest_pixel, 0).xy;
+            textureStore(half_motion, texel, vec4(pack2x16float(motion), 0u, 0u, 0u));
+        }
     }
 
     radii[index] = nearest;

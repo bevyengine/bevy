@@ -3,20 +3,19 @@
 //! A glint that is there in one frame and gone in the next would otherwise be a whole disc that
 //! flickers. Lights that last are kept sharp.
 
-import package::dof::utils::{DepthOfField, finite, full_size_pixel, luminance};
+import package::dof::utils::{DepthOfField, finite, luminance};
 
 @group(0) @binding(0) var<uniform> settings: DepthOfField;
-@group(0) @binding(1) var depth: texture_depth_2d;
-/// How far each pixel moved since the last frame, as a fraction of the viewport.
-@group(0) @binding(2) var motion_vectors: texture_2d<f32>;
-@group(0) @binding(3) var half_image: texture_2d<f32>;
+/// How far each pixel moved since the last frame, as a fraction of the viewport, packed.
+@group(0) @binding(1) var half_motion: texture_2d<u32>;
+@group(0) @binding(2) var half_image: texture_2d<f32>;
 /// The average up to the last frame, with how bright it was around each pixel in alpha. That is 0
 /// where there is none yet, and never where there is.
-@group(0) @binding(4) var history: texture_2d<f32>;
-@group(0) @binding(5) var linear_sampler: sampler;
-@group(0) @binding(6) var filtered_image: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var history: texture_2d<f32>;
+@group(0) @binding(4) var linear_sampler: sampler;
+@group(0) @binding(5) var filtered_image: texture_storage_2d<rgba16float, write>;
 /// The average up to this frame.
-@group(0) @binding(7) var new_history: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(6) var new_history: texture_storage_2d<rgba16float, write>;
 
 /// The share of the history in each new average, which makes it one over about ten frames.
 const HISTORY_WEIGHT: f32 = 0.9;
@@ -60,21 +59,6 @@ fn sample_history(uv: vec2<f32>) -> vec4<f32> {
     return sum / (w12.x * w12.y + (w0.x + w3.x) * w12.y + w12.x * (w0.y + w3.y));
 }
 
-/// The motion of the nearest of the four pixels that a texel was made of.
-fn motion_at(texel: vec2<i32>) -> vec2<f32> {
-    var nearest = -1.0;
-    var nearest_pixel = vec2(0);
-    for (var i = 0; i < 4; i++) {
-        let pixel = full_size_pixel(settings, texel * 2 + vec2(i & 1, i >> 1));
-        let d = textureLoad(depth, pixel, 0);
-        if d > nearest {
-            nearest = d;
-            nearest_pixel = pixel;
-        }
-    }
-    return textureLoad(motion_vectors, nearest_pixel, 0).xy;
-}
-
 @compute @workgroup_size(constants::TILE_SIZE, constants::TILE_SIZE, 1)
 fn temporal_filter(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = vec2<i32>(textureDimensions(half_image));
@@ -104,7 +88,8 @@ fn temporal_filter(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
-    let uv = (vec2<f32>(texel) + 0.5) / vec2<f32>(size) - motion_at(texel);
+    let motion = unpack2x16float(textureLoad(half_motion, texel, 0).r);
+    let uv = (vec2<f32>(texel) + 0.5) / vec2<f32>(size) - motion;
     let on_screen = all(uv >= vec2(0.0)) && all(uv <= vec2(1.0));
     let last_texel = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(0), size - 1);
     if settings.reset != 0u || !on_screen || textureLoad(history, last_texel, 0).a == 0.0 {
