@@ -3686,7 +3686,7 @@ impl SpecializedMeshPipeline for MeshPipeline {
             shader_defs.push("IRRADIANCE_VOLUME".into());
         }
 
-        if key.contains(MeshPipelineKey::LIGHTMAPPED) {
+        if key.contains(MeshPipelineKey::LIGHTMAPPED) && layout.0.contains(Mesh::ATTRIBUTE_UV_1) {
             shader_defs.push("LIGHTMAP".into());
         }
         if key.contains(MeshPipelineKey::LIGHTMAP_BICUBIC_SAMPLING) {
