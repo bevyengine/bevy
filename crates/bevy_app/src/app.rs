@@ -53,6 +53,8 @@ pub type InternedAppLabel = Interned<dyn AppLabel>;
 pub(crate) enum AppError {
     #[error("duplicate plugin {plugin_name:?}")]
     DuplicatePlugin { plugin_name: String },
+    #[error("plugin {plugin_name:?} is blocked")]
+    Blocked { plugin_name: String },
 }
 
 /// [`App`] is the primary API for writing user applications. It automates the setup of a
@@ -525,6 +527,11 @@ impl App {
         &mut self,
         plugin: Box<dyn Plugin>,
     ) -> Result<&mut Self, AppError> {
+        if self.main_mut().blocked_plugins.contains(plugin.name()) {
+            return Err(AppError::Blocked {
+                plugin_name: plugin.name().to_string(),
+            });
+        }
         debug!("added plugin: {}", plugin.name());
         if plugin.is_unique() && self.main_mut().plugin_names.contains(plugin.name()) {
             Err(AppError::DuplicatePlugin {
@@ -572,6 +579,110 @@ impl App {
         T: Plugin,
     {
         self.main().is_plugin_added::<T>()
+    }
+
+    /// Prevents a [`Plugin`] from being added to the app. In most circumstances, a better
+    /// approach is to just not add Plugins you don't want. If that plugin is part of a
+    /// [`crate::PluginGroup`], you can use [`crate::PluginGroupBuilder::disable`] to remove specific
+    /// plugins you don't want from that group when adding it.
+    ///
+    /// Sometimes a [`Plugin`] adds other plugins directly in their build method. In
+    /// this case, this function can used to prevent that plugin from actually being
+    /// added without panicking.
+    ///
+    /// ```
+    /// # use bevy_app::prelude::*;
+    ///
+    /// struct BadPlugin;
+    /// impl Plugin for BadPlugin {
+    ///    fn build(&self, app: &mut App) {
+    ///       panic!("This should be blocked");
+    ///    }
+    /// }
+    ///
+    /// # fn main() {
+    /// # let mut app = App::new();
+    /// app.block_plugin::<BadPlugin>()
+    ///    .add_plugins(BadPlugin);
+    /// # }
+    /// ```
+    ///
+    /// Panics if called AFTER the plugin is added.
+    ///
+    /// ```should_panic
+    /// # use bevy_app::prelude::*;
+    /// # struct NormalPlugin;
+    /// # impl Plugin for NormalPlugin {
+    /// #   fn build(&self, app: &mut App) {
+    /// #   }
+    /// # }
+    ///
+    /// # fn main() {
+    /// # let mut app = App::new();
+    /// app.add_plugins(NormalPlugin)
+    ///    .block_plugin::<NormalPlugin>();
+    /// # }
+    /// ````
+    ///
+    pub fn block_plugin<P: Plugin>(&mut self) -> &mut Self {
+        self.main_mut().block_plugin::<P>();
+        self
+    }
+
+    /// Prevents a [`Plugin`] from being added to the app. In most circumstances, a better
+    /// approach is to just not add Plugins you don't want. If that plugin is part of a
+    /// [`crate::PluginGroup`], you can use [`crate::PluginGroupBuilder::disable`] to remove specific
+    /// plugins you don't want from that group when adding it.
+    ///
+    /// Sometimes a [`Plugin`] adds other plugins directly in their build method. In
+    /// this case, this function can used to prevent that plugin from actually being
+    /// added without panicking.
+    ///
+    /// ```
+    /// # use bevy_app::prelude::*;
+    ///
+    /// struct BadPlugin;
+    /// impl Plugin for BadPlugin {
+    ///    fn build(&self, app: &mut App) {
+    ///       panic!("This should be blocked")
+    ///    }
+    ///
+    ///    fn name(&self) -> &str {
+    ///       "BadPlugin"
+    ///    }
+    /// }
+    /// # fn main() {
+    /// # let mut app = App::new();
+    /// app
+    /// .block_plugin_by_name("BadPlugin")
+    /// .add_plugins(BadPlugin);
+    /// # }
+    /// ```
+    ///
+    /// Panics if called AFTER the plugin is added.
+    ///
+    /// ```should_panic
+    /// # use bevy_app::prelude::*;
+    ///
+    /// struct SomePlugin;
+    /// impl Plugin for SomePlugin {
+    ///    fn build(&self, app: &mut App) {
+    ///    }
+    ///
+    ///    fn name(&self) -> &str {
+    ///       "SomePlugin"
+    ///    }
+    /// }
+    /// # fn main() {
+    /// # let mut app = App::new();
+    /// app
+    /// .add_plugins(SomePlugin)
+    /// .block_plugin_by_name("SomePlugin");
+    /// # }
+    /// ```
+    pub fn block_plugin_by_name(&mut self, name: &str) -> &mut Self {
+        self.main_mut().block_plugin_by_name(name);
+        self
     }
 
     /// Returns a vector of references to all plugins of type `T` that have been added.
