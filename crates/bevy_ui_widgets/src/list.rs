@@ -226,7 +226,7 @@ fn listbox_on_row_click(
             // Search ancestors for the first list row
             let mut found_row = None;
             for ancestor in q_parents.iter_ancestors(target) {
-                if ancestor == ev.entity || q_listbox.contains(ancestor) {
+                if q_listbox.contains(ancestor) {
                     // We reached a list box before finding a list row, bail out
                     return;
                 }

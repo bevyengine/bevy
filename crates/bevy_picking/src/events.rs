@@ -1382,6 +1382,35 @@ fn dispatch_release_clicks(
         return;
     }
 
+    let mut emit_click = |state: &mut PointerButtonState,
+                          target: Entity,
+                          pressed_entity: Option<Entity>,
+                          hit: &HitData,
+                          press_instant: Instant| {
+        let entity_count = |entity: Entity| {
+            state.clicking.get(&entity).map_or(1, |(_, count)| {
+                if state.pressing.contains_key(&entity) {
+                    *count
+                } else {
+                    count.saturating_add(1)
+                }
+            })
+        };
+        let count = entity_count(target).max(pressed_entity.map_or(1, entity_count));
+        state.clicking.insert(target, (now, count));
+
+        let click_event = PointerClick {
+            pointer: pointer.clone(),
+            entity: target,
+            button,
+            hit: hit.clone(),
+            duration: now - press_instant,
+            count,
+        };
+        commands.trigger(click_event.clone());
+        click_events.write(click_event);
+    };
+
     // Per the W3C Pointer Events specification, if the pointer was captured when released,
     // dispatch the click directly to the capturing entity rather than computing an LCA.
     if let Some((captured_entity, captured_hit)) = captured {
@@ -1393,21 +1422,22 @@ fn dispatch_release_clicks(
                 state
                     .pressing
                     .iter()
-                    .max_by_key(|(entity, (_, instant, _))| (*instant, **entity))
+                    .max_by_key(|(entity, (_, instant, hit))| {
+                        (
+                            *instant,
+                            core::cmp::Reverse(FloatOrd(hit.depth)),
+                            core::cmp::Reverse(**entity),
+                        )
+                    })
                     .map(|(&entity, (_, instant, _))| (Some(entity), *instant))
                     .unwrap_or((None, now))
             });
-        emit_pointer_click(
+        emit_click(
             state,
-            pointer,
-            button,
             captured_entity,
             pressed_entity,
             captured_hit,
-            now,
             press_instant,
-            commands,
-            click_events,
         );
         return;
     }
@@ -1416,7 +1446,6 @@ fn dispatch_release_clicks(
         return;
     };
 
-    let mut exact_matches = EntityHashSet::new();
     let mut unmatched_hovered = Vec::new();
 
     // Exact-match fast path: if a previously hovered entity was directly pressed, target it.
@@ -1426,18 +1455,12 @@ fn dispatch_release_clicks(
             .get(&hovered_entity)
             .map(|(_, press_instant, _)| *press_instant)
         {
-            exact_matches.insert(hovered_entity);
-            emit_pointer_click(
+            emit_click(
                 state,
-                pointer,
-                button,
                 hovered_entity,
                 Some(hovered_entity),
                 hit,
-                now,
                 press_instant,
-                commands,
-                click_events,
             );
         } else {
             unmatched_hovered.push((hovered_entity, hit));
@@ -1455,21 +1478,19 @@ fn dispatch_release_clicks(
         return;
     }
 
+    let mut exact_matches = EntityHashSet::new();
     let mut exact_match_ancestors = EntityHashSet::new();
-    if !exact_matches.is_empty() {
-        for &matched in &exact_matches {
-            exact_match_ancestors.insert(matched);
-            exact_match_ancestors.extend(ancestors_query.iter_ancestors(matched));
+    if unmatched_hovered.len() < hovered_entities.len() {
+        for &entity in hovered_entities.keys() {
+            if state.pressing.contains_key(&entity) {
+                exact_matches.insert(entity);
+                exact_match_ancestors.insert(entity);
+                exact_match_ancestors.extend(ancestors_query.iter_ancestors(entity));
+            }
         }
     }
 
-    if unmatched_hovered.len() > 1 {
-        unmatched_hovered.sort_by(|&(a_entity, a_hit), &(b_entity, b_hit)| {
-            FloatOrd(a_hit.depth)
-                .cmp(&FloatOrd(b_hit.depth))
-                .then_with(|| a_entity.cmp(&b_entity))
-        });
-    }
+    unmatched_hovered.sort_by_key(|&(entity, hit)| (FloatOrd(hit.depth), entity));
 
     let mut lca_candidates = EntityHashMap::<(Entity, Instant, &HitData)>::new();
     for (hovered_entity, hit) in unmatched_hovered {
@@ -1497,27 +1518,10 @@ fn dispatch_release_clicks(
     }
 
     let mut lca_clicks: Vec<_> = lca_candidates.into_iter().collect();
-    if lca_clicks.len() > 1 {
-        lca_clicks.sort_by(|&(a_lca, (_, _, a_hit)), &(b_lca, (_, _, b_hit))| {
-            FloatOrd(a_hit.depth)
-                .cmp(&FloatOrd(b_hit.depth))
-                .then_with(|| a_lca.cmp(&b_lca))
-        });
-    }
+    lca_clicks.sort_by_key(|&(lca, (_, _, hit))| (FloatOrd(hit.depth), lca));
 
     for (lca, (pressed_entity, press_instant, click_hit)) in lca_clicks {
-        emit_pointer_click(
-            state,
-            pointer,
-            button,
-            lca,
-            Some(pressed_entity),
-            click_hit,
-            now,
-            press_instant,
-            commands,
-            click_events,
-        );
+        emit_click(state, lca, Some(pressed_entity), click_hit, press_instant);
     }
 }
 
@@ -1535,13 +1539,9 @@ fn collect_pressed_ancestors(
             (pressed_entity, *press_instant, hit.depth)
         })
         .collect();
-    if unmatched_pressed.len() > 1 {
-        unmatched_pressed.sort_by(|a, b| {
-            b.1.cmp(&a.1)
-                .then_with(|| FloatOrd(a.2).cmp(&FloatOrd(b.2)))
-                .then_with(|| a.0.cmp(&b.0))
-        });
-    }
+    unmatched_pressed.sort_by_key(|&(entity, instant, depth)| {
+        (core::cmp::Reverse(instant), FloatOrd(depth), entity)
+    });
 
     let mut pressed_ancestors = EntityHashMap::<(Entity, Instant)>::new();
     for (pressed_entity, press_instant, _) in unmatched_pressed {
@@ -1570,49 +1570,6 @@ fn find_lowest_common_ancestor(
                 .get(&ancestor)
                 .map(|&(pressed_entity, press_instant)| (ancestor, pressed_entity, press_instant))
         })
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper emitting a single `PointerClick`"
-)]
-fn emit_pointer_click(
-    state: &mut PointerButtonState,
-    pointer: &Pointer,
-    button: PointerButton,
-    target: Entity,
-    pressed_entity: Option<Entity>,
-    hit: &HitData,
-    now: Instant,
-    press_instant: Instant,
-    commands: &mut Commands,
-    click_events: &mut MessageWriter<PointerClick>,
-) {
-    let entity_count = |entity: Entity| {
-        if state.pressing.contains_key(&entity) {
-            state.clicking.get(&entity).map_or(1, |(_, count)| *count)
-        } else {
-            state
-                .clicking
-                .get(&entity)
-                .map_or(1, |(_, count)| count.saturating_add(1))
-        }
-    };
-    let target_count = entity_count(target);
-    let pressed_count = pressed_entity.map_or(1, entity_count);
-    let count = target_count.max(pressed_count);
-    state.clicking.insert(target, (now, count));
-
-    let click_event = PointerClick {
-        pointer: pointer.clone(),
-        entity: target,
-        button,
-        hit: hit.clone(),
-        duration: now - press_instant,
-        count,
-    };
-    commands.trigger(click_event.clone());
-    click_events.write(click_event);
 }
 
 #[cfg(test)]
