@@ -1372,12 +1372,36 @@ impl AssetServer {
         ),
         AssetLoadError,
     > {
-        let source = self.get_source(asset_path.source())?;
-        let asset_reader = match self.data.mode {
+        Self::get_meta_loader_and_reader_internal(
+            asset_path,
+            &self.data.sources,
+            &self.data.loaders,
+            self.data.mode,
+            &self.data.meta_check,
+        )
+        .await
+    }
+
+    async fn get_meta_loader_and_reader_internal<'a>(
+        asset_path: &'a AssetPath<'_>,
+        sources: &'a AssetSources,
+        loaders: &RwLock<AssetLoaders>,
+        mode: AssetServerMode,
+        meta_check: &AssetMetaCheck,
+    ) -> Result<
+        (
+            Box<dyn AssetMetaDyn>,
+            Arc<dyn ErasedAssetLoader>,
+            Box<dyn Reader + 'a>,
+        ),
+        AssetLoadError,
+    > {
+        let source = sources.get(asset_path.source())?;
+        let asset_reader = match mode {
             AssetServerMode::Unprocessed => source.reader(),
             AssetServerMode::Processed => source.processed_reader()?,
         };
-        let read_meta = match &self.data.meta_check {
+        let read_meta = match meta_check {
             AssetMetaCheck::Always => true,
             AssetMetaCheck::Paths(paths) => paths.contains(asset_path),
             AssetMetaCheck::Never => false,
@@ -1419,7 +1443,11 @@ impl AssetServer {
                             })
                         }
                     };
-                    let loader = self.get_asset_loader_with_type_name(&loader_name).await?;
+                    let loader = AssetLoaders::get_by_name_async(
+                        loaders.read().unwrap_or_else(PoisonError::into_inner),
+                        &loader_name,
+                    )
+                    .await?;
                     let meta = loader.deserialize_meta(&meta_bytes).map_err(|e| {
                         AssetLoadError::DeserializeMeta {
                             path: asset_path.clone_owned(),
@@ -1431,7 +1459,12 @@ impl AssetServer {
                 }
                 Err(AssetReaderError::NotFound(_)) => {
                     // TODO: Handle error transformation
-                    let loader = { self.read_loaders().find(asset_path) };
+                    let loader = {
+                        loaders
+                            .read()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .find(asset_path)
+                    };
 
                     let error = || AssetLoadError::MissingAssetLoader(asset_path.to_string());
 
@@ -1443,7 +1476,12 @@ impl AssetServer {
                 Err(err) => return Err(err.into()),
             }
         } else {
-            let loader = { self.read_loaders().find(asset_path) };
+            let loader = {
+                loaders
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .find(asset_path)
+            };
 
             let error = || AssetLoadError::MissingAssetLoader(asset_path.to_string());
 
