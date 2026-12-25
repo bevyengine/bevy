@@ -1,24 +1,29 @@
 use alloc::sync::{Arc, Weak};
 
 use bevy_app::{Plugin, PostUpdate};
-use bevy_asset::{Asset, AssetEventSystems, AssetId, Assets, Handle, StrongHandle};
+use bevy_asset::{Asset, AssetEvent, AssetEventSystems, AssetId, Assets, Handle, StrongHandle};
 use bevy_color::ColorToComponents;
 use bevy_ecs::{
     change_detection::DetectChangesMut,
     entity::Entity,
+    message::MessageReader,
     query::{Added, Changed, Or},
     schedule::IntoScheduleConfigs,
     system::{Commands, Local, Query, Res, ResMut},
 };
 
-use bevy_image::{Image, TextureAtlasLayout};
+use bevy_image::{Image, ImageSampler, TextureAtlasLayout};
 use bevy_math::{vec2, FloatOrd};
 use bevy_mesh::{
     mark_2d_meshes_as_changed_if_their_assets_changed, Mesh, Mesh2d, MeshBuilder, Meshable,
 };
 use bevy_shape::Rectangle;
 
-use bevy_platform::collections::HashMap;
+use bevy_platform::collections::{HashMap, HashSet};
+use bevy_render::{
+    render_asset::RenderAssetBytesPerFrame,
+    render_resource::{TextureDescriptor, TextureUsages, TextureViewDescriptor},
+};
 use bevy_shader::load_shader_library;
 use bevy_sprite::{prelude::Sprite, Anchor, SpriteAlphaMode};
 
@@ -30,7 +35,7 @@ pub use sprite_mesh_material::*;
 
 use crate::{
     check_entities_needing_specialization, mark_2d_meshes_as_changed_if_their_materials_changed,
-    MeshMaterial2d,
+    Material2d, MeshMaterial2d,
 };
 
 /// Plugin used to render a Sprite using a [`Mesh2d`] and a [`SpriteMaterial`]
@@ -52,6 +57,11 @@ impl Plugin for SpriteMeshPlugin {
                 .before(mark_2d_meshes_as_changed_if_their_materials_changed::<SpriteMeshMaterial>)
                 .before(mark_2d_meshes_as_changed_if_their_assets_changed)
                 .before(AssetEventSystems),
+        )
+        .add_systems(
+            PostUpdate,
+            mark_materials_as_changed_if_their_images_changed::<SpriteMeshMaterial>
+                .after(AssetEventSystems),
         );
     }
 }
@@ -239,9 +249,202 @@ fn make_sprite_mesh_material(
     material
 }
 
+trait SpriteImageMaterial: Material2d {
+    fn image(&self) -> AssetId<Image>;
+}
+
+impl SpriteImageMaterial for SpriteMeshMaterial {
+    fn image(&self) -> AssetId<Image> {
+        self.image.id()
+    }
+}
+
+type ImageBindings = HashMap<
+    AssetId<Image>,
+    (
+        TextureDescriptor<'static>,
+        Option<TextureViewDescriptor<'static>>,
+        ImageSampler,
+    ),
+>;
+
+fn mark_materials_as_changed_if_their_images_changed<M: SpriteImageMaterial>(
+    mut image_events: MessageReader<AssetEvent<Image>>,
+    images: Res<Assets<Image>>,
+    bytes_per_frame: Option<Res<RenderAssetBytesPerFrame>>,
+    mut bindings: Local<ImageBindings>,
+    mut materials: ResMut<Assets<M>>,
+) {
+    let uploads_deferred =
+        bytes_per_frame.is_some_and(|bytes_per_frame| bytes_per_frame.max_bytes.is_some());
+    let mut changed_images = HashSet::new();
+    for event in image_events.read() {
+        match event {
+            AssetEvent::Modified { id } => {
+                let Some(image) = images.get(*id) else {
+                    continue;
+                };
+                let binding = (
+                    image.texture_descriptor.clone(),
+                    image.texture_view_descriptor.clone(),
+                    image.sampler.clone(),
+                );
+                let texture_reused = image.data.is_none()
+                    || (!uploads_deferred
+                        && image
+                            .texture_descriptor
+                            .usage
+                            .contains(TextureUsages::COPY_DST));
+                if !texture_reused || bindings.get(id) != Some(&binding) {
+                    bindings.insert(*id, binding);
+                    changed_images.insert(*id);
+                }
+            }
+            AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
+                bindings.remove(id);
+            }
+            _ => {}
+        }
+    }
+    if changed_images.is_empty() {
+        return;
+    }
+
+    let modified_materials: Vec<AssetId<M>> = materials
+        .iter()
+        .filter(|(_, material)| changed_images.contains(&material.image()))
+        .map(|(id, _)| id)
+        .collect();
+    for material in modified_materials {
+        let _ = materials.get_mut(material).as_deref_mut();
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use bevy_app::App;
+    use bevy_asset::{AssetApp, DirectAssetAccessExt};
+    use bevy_ecs::{bundle::Bundle, entity_disabling::Disabled, message::Messages};
+    use bevy_render::render_resource::Extent3d;
+
     use super::*;
+
+    fn modified_materials<M: Asset>(
+        app: &mut App,
+        image: &Handle<Image>,
+        modify: impl FnOnce(&mut Image),
+    ) -> Vec<AssetId<M>> {
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<M>>>()
+            .clear();
+
+        modify(
+            &mut app
+                .world_mut()
+                .resource_mut::<Assets<Image>>()
+                .get_mut(image)
+                .unwrap(),
+        );
+
+        let mut modified_materials = Vec::new();
+        for _ in 0..2 {
+            app.update();
+            modified_materials.extend(
+                app.world_mut()
+                    .resource_mut::<Messages<AssetEvent<M>>>()
+                    .drain()
+                    .filter_map(|event| match event {
+                        AssetEvent::Modified { id } => Some(id),
+                        _ => None,
+                    }),
+            );
+        }
+        modified_materials
+    }
+
+    pub(super) fn assert_modified_image_marks_material_as_changed<M: SpriteImageMaterial>(
+        app: &mut App,
+        components: impl Bundle + Clone,
+    ) {
+        let image = app.world_mut().add_asset(Image::default());
+        let other_image = app.world_mut().add_asset(Image::default());
+        let sprite = app
+            .world_mut()
+            .spawn((Sprite::from_image(image.clone()), components.clone()))
+            .id();
+        app.world_mut()
+            .spawn((Sprite::from_image(other_image), components));
+
+        app.update();
+        app.update();
+
+        let material = app.world().entity(sprite).get::<MeshMaterial2d<M>>();
+        let marked = [material.unwrap().id()];
+        let unmarked: [AssetId<M>; 0] = [];
+        let write_pixels = |image: &mut Image| image.data.as_mut().unwrap()[0] ^= 0xff;
+        let resize = |image: &mut Image| {
+            let size = image.texture_descriptor.size.width + 1;
+            image.resize(Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            });
+        };
+
+        assert_eq!(modified_materials(app, &image, write_pixels), marked);
+        assert_eq!(modified_materials(app, &image, write_pixels), unmarked);
+        assert_eq!(modified_materials(app, &image, resize), marked);
+        assert_eq!(
+            modified_materials(app, &image, |image| {
+                image.texture_view_descriptor = Some(TextureViewDescriptor::default());
+            }),
+            marked
+        );
+        assert_eq!(
+            modified_materials(app, &image, |image| {
+                image.sampler = ImageSampler::nearest();
+            }),
+            marked
+        );
+        assert_eq!(modified_materials(app, &image, write_pixels), unmarked);
+
+        app.world_mut().entity_mut(sprite).insert(Disabled);
+        assert_eq!(modified_materials(app, &image, resize), marked);
+
+        app.insert_resource(RenderAssetBytesPerFrame::new(1));
+        assert_eq!(modified_materials(app, &image, write_pixels), marked);
+        app.world_mut()
+            .remove_resource::<RenderAssetBytesPerFrame>();
+        assert_eq!(modified_materials(app, &image, write_pixels), unmarked);
+
+        assert_eq!(
+            modified_materials(app, &image, |image| {
+                image.texture_descriptor.usage -= TextureUsages::COPY_DST;
+            }),
+            marked
+        );
+        assert_eq!(modified_materials(app, &image, write_pixels), marked);
+        assert_eq!(
+            modified_materials(app, &image, |image| image.data = None),
+            unmarked
+        );
+    }
+
+    #[test]
+    fn modified_image_marks_material_as_changed() {
+        let mut app = App::new();
+        app.add_plugins(bevy_asset::AssetPlugin::default())
+            .init_asset::<bevy_shader::Shader>()
+            .init_asset::<Image>()
+            .add_plugins((
+                bevy_app::TaskPoolPlugin::default(),
+                bevy_mesh::MeshPlugin,
+                bevy_image::TextureAtlasPlugin,
+                SpriteMeshPlugin,
+            ));
+
+        assert_modified_image_marks_material_as_changed::<SpriteMeshMaterial>(&mut app, ());
+    }
 
     #[derive(Default)]
     struct Fixture {
