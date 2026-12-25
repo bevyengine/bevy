@@ -1623,7 +1623,8 @@ impl World {
     /// Despawns the given `entity`, if it exists. This will also remove all of the entity's
     /// [`Components`](Component).
     ///
-    /// Returns an [`EntityDespawnError`] if the entity is not spawned to be despawned.
+    /// This is equivalent to [`despawn`](Self::despawn) but does not log a warning on failure
+    /// and returns the reason for the failure.
     ///
     /// # Note
     ///
