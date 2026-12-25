@@ -835,10 +835,6 @@ macro_rules! impl_param_set {
             type Item<'w, 's> = ParamSet<'w, 's, ($($param,)*)>;
             const EXCLUSIVITY: SystemParamExclusivity = <($($param,)*) as SystemParam>::EXCLUSIVITY;
 
-            #[expect(
-                clippy::allow_attributes,
-                reason = "This is inside a macro meant for tuples; as such, `non_snake_case` won't always lint."
-            )]
             #[allow(
                 non_snake_case,
                 reason = "Certain variable names are provided by the caller, not by us."
@@ -847,10 +843,6 @@ macro_rules! impl_param_set {
                 ($($param::init_state(world),)*)
             }
 
-            #[expect(
-                clippy::allow_attributes,
-                reason = "This is inside a macro meant for tuples; as such, `non_snake_case` won't always lint."
-            )]
             #[allow(
                 non_snake_case,
                 reason = "Certain variable names are provided by the caller, not by us."
@@ -2337,10 +2329,6 @@ macro_rules! impl_system_param_tuple {
         // SAFETY: tuple consists only of ReadOnlySystemParams
         unsafe impl<$($param: ReadOnlySystemParam),*> ReadOnlySystemParam for ($($param,)*) {}
 
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is in a macro, and as such, the below lints may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "Certain variable names are provided by the caller, not by us."

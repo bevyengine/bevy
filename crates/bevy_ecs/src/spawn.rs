@@ -252,10 +252,6 @@ macro_rules! spawnable_list_impl {
     ($(#[$meta:meta])* $(($index:tt, $list: ident, $alias: ident)),*) => {
         $(#[$meta])*
         impl<R: Relationship, $($list: SpawnableList<R>),*> SpawnableList<R> for ($($list,)*) {
-            #[expect(
-                clippy::allow_attributes,
-                reason = "This is a tuple-related macro; as such, the lints below may not always apply."
-            )]
             #[allow(unused_unsafe, reason = "The empty tuple will leave the unsafe blocks unused.")]
             fn spawn(_this: MovingPtr<'_, Self>, _world: &mut World, _entity: Entity)
             where

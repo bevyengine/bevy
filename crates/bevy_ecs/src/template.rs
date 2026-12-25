@@ -352,10 +352,6 @@ pub trait FromTemplate: Sized {
 
 macro_rules! template_impl {
     ($($template: ident),*) => {
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such, the lints below may not always apply."
-        )]
         impl<$($template: Template),*> Template for TemplateTuple<($($template,)*)> {
             type Output = ($($template::Output,)*);
             fn build_template(&self, _context: &mut TemplateContext) -> Result<Self::Output> {

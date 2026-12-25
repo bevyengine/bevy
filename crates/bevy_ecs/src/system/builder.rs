@@ -614,10 +614,6 @@ unsafe impl<
 
 macro_rules! impl_system_param_builder_tuple {
     ($(#[$meta:meta])* $(($param: ident, $builder: ident)),*) => {
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is in a macro; as such, the below lints may not always apply."
-        )]
         #[allow(
             unused_variables,
             reason = "Zero-length tuples won't use any of the parameters."
@@ -746,10 +742,6 @@ pub struct ParamSetBuilder<T>(pub T);
 
 macro_rules! impl_param_set_builder_tuple {
     ($(($param: ident, $builder: ident)),*) => {
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is in a macro; as such, the below lints may not always apply."
-        )]
         #[allow(
             unused_variables,
             reason = "Zero-length tuples won't use any of the parameters."

@@ -235,10 +235,6 @@ macro_rules! render_command_tuple_impl {
             type ViewQuery = ($($name::ViewQuery,)*);
             type ItemQuery = ($($name::ItemQuery,)*);
 
-            #[expect(
-                clippy::allow_attributes,
-                reason = "We are in a macro; as such, `non_snake_case` may not always lint."
-            )]
             #[allow(
                 non_snake_case,
                 reason = "Parameter and variable names are provided by the macro invocation, not by us."

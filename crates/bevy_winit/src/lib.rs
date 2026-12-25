@@ -53,7 +53,7 @@ mod winit_monitors;
 mod winit_windows;
 
 thread_local! {
-    /// Temporary storage of WinitWindows data to replace usage of `!Send` resources. This will be replaced with proper
+    /// Temporary storage of `WinitWindows` data to replace usage of `!Send` resources. This will be replaced with proper
     /// storage of `!Send` data after issue #17667 is complete.
     pub static WINIT_WINDOWS: RefCell<WinitWindows> = const { RefCell::new(WinitWindows::new()) };
 }
