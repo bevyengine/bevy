@@ -4,7 +4,7 @@
 
 import package::motion_blur::{
     bindings::{history, motion_vectors, prepared, prepared_output, tile_max_output, turns},
-    common::{TILE_SIZE, complex_mul, decode_depth, half_exposure, same_surface_tolerance},
+    common::{TILE_SIZE, complex_mul, encode_depth, half_exposure, same_surface_tolerance},
     motion::{PixelMotion, pack_motion, pixel_motion},
 };
 
@@ -37,22 +37,28 @@ fn prepared_texel(coords: vec2<i32>) -> vec4<f32> {
 fn block_turn(coords: vec2<i32>, motion: PixelMotion) -> vec3<f32> {
     let size = vec2<i32>(textureDimensions(turns));
     let block = coords / 2;
+    // Compared as they are stored, so that the loop does not have to decode them.
+    let depth = encode_depth(motion.linear_depth);
+    let depth_tolerance = encode_depth(same_surface_tolerance(motion.linear_depth));
+    let motion_tolerance = 0.1 * length(motion.on_screen) + 1.0;
     // Toward the nearest corners. From an even coordinate, those on both sides are as near.
     let step = select(vec2(-1), vec2(1), (coords & vec2(1)) == vec2(1));
+    var turn = vec3(1.0, 0.0, 0.0);
     for (var i = 0; i < 4; i++) {
         let offset = vec2(i & 1, i >> 1u) * step;
         let texel = clamp(block + offset, vec2(0), size - 1);
-        let turn = textureLoad(turns, texel, 0).xyz;
+        // Loading both at once, and leaving through one exit, is measurably faster.
+        let candidate = textureLoad(turns, texel, 0).xyz;
         let corner = textureLoad(history, texel, 0);
-        let depth_difference = abs(motion.linear_depth - decode_depth(corner.z));
         // The pixels of one block pass this if they turn by less than 40 degrees a frame. Faster
         // turns pass too, except near their center.
-        if depth_difference < same_surface_tolerance(motion.linear_depth)
-            && length(motion.on_screen - corner.xy) < 0.1 * length(motion.on_screen) + 1.0 {
-            return turn;
+        if abs(depth - corner.z) < depth_tolerance
+            && length(motion.on_screen - corner.xy) < motion_tolerance {
+            turn = candidate;
+            break;
         }
     }
-    return vec3(1.0, 0.0, 0.0);
+    return turn;
 }
 
 /// Each workgroup covers one tile, and also reduces it. That avoids reading the full resolution

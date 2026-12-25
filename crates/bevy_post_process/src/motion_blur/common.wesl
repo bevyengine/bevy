@@ -102,8 +102,8 @@ fn depth_encoding(view_from_clip: mat4x4<f32>, clip_from_view: mat4x4<f32>) -> D
     }
     // The nearest visible point of the near plane, which can be tilted, goes at the smallest `f16`
     // with full precision. That leaves room for a billion times its distance.
-    let nearest = 1.0 / max(abs(m[0].w) + abs(m[1].w) + m[2].w + m[3].w, 1e-30);
-    return DepthEncoding(0.0, exp2(-14.0) / nearest);
+    let inverse_nearest = abs(m[0].w) + abs(m[1].w) + m[2].w + m[3].w;
+    return DepthEncoding(0.0, exp2(-14.0) * max(inverse_nearest, 1e-30));
 }
 
 fn view_depth_encoding() -> DepthEncoding {
@@ -112,10 +112,6 @@ fn view_depth_encoding() -> DepthEncoding {
 
 fn encode_depth(linear_depth: f32) -> f32 {
     return linear_depth * view_depth_encoding().scale;
-}
-
-fn decode_depth(stored: f32) -> f32 {
-    return stored / view_depth_encoding().scale;
 }
 
 /// The linear depth of a point: its distance in front of the encoding's origin, limited to what can

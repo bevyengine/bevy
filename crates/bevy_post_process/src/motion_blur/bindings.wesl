@@ -41,8 +41,8 @@ struct PreviousViewUniforms {
 @group(0) @binding(4) var depth: texture_2d<f32>;
 
 /// Of the top left pixel of each 2x2 block, its motion over a frame in pixels (xy), its depth (z),
-/// and its depth a frame before (w): zero if that is unknown, and negative if it was hidden or off
-/// screen. `history_fit` reads the last frame's, and `prepare` this frame's.
+/// and its depth a frame before (w): zero if that is unknown, and negative if it was hidden.
+/// `history_fit` reads the last frame's, and `prepare` this frame's.
 @group(0) @binding(5) var history: texture_2d<f32>;
 @group(0) @binding(6) var history_output: texture_storage_2d<rgba16float, write>;
 /// Of each 2x2 block, how its path turns: the complex factor (a rotation and a scale) that takes

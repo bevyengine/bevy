@@ -89,7 +89,7 @@ fn history_fit(@builtin(global_invocation_id) global_id: vec3<u32>) {
 }
 
 /// The history of the point under a pixel. Depths are linear, zero if unknown, and negative if the
-/// point was hidden or off screen.
+/// point was hidden.
 struct PointHistory {
     /// Its motion over the last frame.
     motion: vec2<f32>,
@@ -104,10 +104,9 @@ fn has_history(last: PointHistory) -> bool {
     return last.depth > 0.0;
 }
 
-fn load_history(texel: vec2<i32>) -> PointHistory {
+/// `scale` is that of the last frame's `DepthEncoding`.
+fn load_history(texel: vec2<i32>, scale: f32) -> PointHistory {
     let stored = textureLoad(history, texel, 0);
-    // With a tilted near plane, the scale changes as the camera moves.
-    let scale = depth_encoding(previous_view.view_from_clip, previous_view.clip_from_view).scale;
     return PointHistory(stored.xy, stored.z / scale, stored.w / scale);
 }
 
@@ -147,12 +146,8 @@ fn last_history(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32) -> Poin
     let source = vec2<i32>(floor(vec2<f32>(coords) + 0.5 - motion));
     let speed = length(motion);
     let unknown = PointHistory(vec2(0.0), 0.0, 0.0);
-    let out_of_sight = PointHistory(vec2(0.0), -linear_depth, 0.0);
-    if speed < MIN_MOTION {
+    if speed < MIN_MOTION || !in_viewport(source) {
         return unknown;
-    }
-    if !in_viewport(source) {
-        return out_of_sight;
     }
     // Things turning toward the camera change depth by more than a fixed tolerance allows, so allow
     // for four times as much motion in depth as across the screen. The size of a pixel at this
@@ -162,7 +157,9 @@ fn last_history(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32) -> Poin
     let reach = 4.0 * speed * 2.0 * w / (view.clip_from_view[1].y * view.viewport.w);
     let size = vec2<i32>(textureDimensions(history));
     let texel = min(source / 2, size - 1);
-    let last = load_history(texel);
+    // With a tilted near plane, the scale changes as the camera moves.
+    let scale = depth_encoding(previous_view.view_from_clip, previous_view.clip_from_view).scale;
+    let last = load_history(texel, scale);
     if same_surface(last, linear_depth, source, reach, speed) {
         return last;
     }
@@ -174,7 +171,7 @@ fn last_history(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32) -> Poin
             vec2(1, 0), vec2(-1, 0), vec2(0, 1), vec2(0, -1),
             vec2(1, 1), vec2(-1, 1), vec2(1, -1), vec2(-1, -1),
         );
-        let neighbor = load_history(clamp(texel + offsets[i], vec2(0), size - 1));
+        let neighbor = load_history(clamp(texel + offsets[i], vec2(0), size - 1), scale);
         if same_surface(neighbor, linear_depth, source, reach, speed) {
             return neighbor;
         }
@@ -182,7 +179,7 @@ fn last_history(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32) -> Poin
     let hidden = has_history(last)
         && last.depth < linear_depth - same_surface_tolerance(linear_depth);
     if hidden {
-        return out_of_sight;
+        return PointHistory(vec2(0.0), -linear_depth, 0.0);
     }
     return unknown;
 }
@@ -379,8 +376,8 @@ fn on_plane(pixel: vec2<f32>, origin: vec3<f32>, normal: vec3<f32>) -> vec3<f32>
     return near + along * (dot(normal, origin - near) / dot(normal, along));
 }
 
-/// The path of a point that something in front has just uncovered, or that just came on screen, and
-/// with it the point's last positions: from how the surface around it turns in this frame, or
+/// The path of a point that something in front has just uncovered, and with it the point's last
+/// positions: from how the surface around it turns in this frame, or
 /// `fallback` where it doesn't turn within its own plane, like a wheel. The plane comes from
 /// neighboring depths, and the turn from the neighbors' motion vectors.
 fn uncovered_path(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, fallback: Path) -> Path {
