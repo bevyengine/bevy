@@ -29,6 +29,9 @@ struct VertexOutput {
 
     /// Position relative to the center of the rectangle.
     @location(7) point: vec2<f32>,
+    /// Position relative to the center of the rectangle, scaled so the rectangle's interior, away
+    /// from its rounded corners and border, spans -1 to 1 on both axes. Set to 2.0 otherwise.
+    @location(8) inside: vec2<f32>,
     @builtin(position) position: vec4<f32>,
 };
 
@@ -58,6 +61,21 @@ fn vertex(
     out.size = size;
     out.border = border;
     out.point = point;
+
+    // The interior is the region drawn by neither the rounded corners nor the border, so the
+    // fragment shader can skip their signed distance computations there. Using the widest corner
+    // radius on each axis and the widest border keeps the region within the border's inner edge
+    // on every side, and one more pixel keeps it clear of the anti-aliasing ramp at the
+    // boundary. Inverted nodes draw the region outside the rounded box instead, so they have no
+    // interior and `inside` is set to 2.0.
+    let corner = vec2(
+        max(max(radius_x.x, radius_x.y), max(radius_x.z, radius_x.w)),
+        max(max(radius_y.x, radius_y.y), max(radius_y.z, radius_y.w)),
+    );
+    let edge = max(max(border.x, border.y), max(border.z, border.w));
+    let inner = 0.5 * size - corner - vec2(edge + 1.0);
+    let has_inside = all(inner > vec2(0.0)) && (flags & INVERT) == 0u;
+    out.inside = select(vec2(2.0), point / max(inner, vec2(0.0001)), has_inside);
 
     return out;
 }
@@ -258,6 +276,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Only use the color sampled from the texture if the `TEXTURED` flag is enabled.
     // This allows us to draw both textured and untextured shapes together in the same batch.
     let color = select(in.color, in.color * texture_color, enabled(in.flags, TEXTURED));
+
+    // Interior pixels are drawn as the plain color: the background keeps its own alpha at full
+    // coverage, and the border's own draw leaves them transparent, as the background fills them
+    // in a separate draw. This is exactly what the signed distances below produce for them, so
+    // return early and skip that work.
+    if all(abs(in.inside) < vec2(1.0)) {
+        return select(vec4(color.rgb, saturate(color.a)), vec4(color.rgb, 0.0), enabled(in.flags, BORDER_ANY));
+    }
 
     if enabled(in.flags, BORDER_ANY) {
         return draw_uinode_border(color, in.point, in.size, in.radius_x, in.radius_y, in.border, in.flags);
