@@ -1623,12 +1623,8 @@ impl World {
     /// Despawns the given `entity`, if it exists. This will also remove all of the entity's
     /// [`Components`](Component).
     ///
-    /// Returns an [`EntityDespawnError`] if the entity is not spawned to be despawned.
-    ///
-    /// # Note
-    ///
-    /// This will also despawn the entities in any [`RelationshipTarget`](crate::relationship::RelationshipTarget) that is configured
-    /// to despawn descendants. For example, this will recursively despawn [`Children`](crate::hierarchy::Children).
+    /// This is equivalent to [`despawn`](Self::despawn) but does not log a warning on failure
+    /// and returns the reason for the failure.
     #[track_caller]
     #[inline]
     pub fn try_despawn(&mut self, entity: Entity) -> Result<(), EntityDespawnError> {
