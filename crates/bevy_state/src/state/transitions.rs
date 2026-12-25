@@ -1,8 +1,10 @@
 use core::{marker::PhantomData, mem};
 
+#[cfg(doc)]
+use bevy_ecs::schedule::Schedule;
 use bevy_ecs::{
     message::{Message, MessageReader, MessageWriter},
-    schedule::{IntoScheduleConfigs, Schedule, ScheduleLabel, Schedules, SystemSet},
+    schedule::{IntoScheduleConfigs, ScheduleLabel, Schedules, SystemSet},
     system::{Commands, In, ResMut},
     world::World,
 };
@@ -53,7 +55,7 @@ pub struct OnTransition<S: States> {
 /// }
 /// ```
 ///
-/// This schedule is split up into four phases, as described in [`StateTransitionSystems`].
+/// This schedule is split up into five phases, as described in [`StateTransitionSystems`].
 ///
 /// [`PreStartup`]: https://docs.rs/bevy/latest/bevy/prelude/struct.PreStartup.html
 /// [`PreUpdate`]: https://docs.rs/bevy/latest/bevy/prelude/struct.PreUpdate.html
@@ -74,6 +76,13 @@ pub struct StateTransitionEvent<S: States> {
     pub allow_same_state_transitions: bool,
 }
 
+impl<S: States> StateTransitionEvent<S> {
+    /// Whether this is a same-state transition that isn't allowed to run.
+    pub(crate) fn is_ignored(&self) -> bool {
+        self.entered == self.exited && !self.allow_same_state_transitions
+    }
+}
+
 /// Applies state transitions and runs transitions schedules in order.
 ///
 /// These system sets are run sequentially, in the order of the enum variants.
@@ -86,6 +95,8 @@ pub enum StateTransitionSystems {
     ExitSchedules,
     /// Transition schedules are executed in arbitrary order.
     TransitionSchedules,
+    /// Values are reset: every `OnExit` and `OnTransition` has run, no `OnEnter` has.
+    Reset,
     /// Enter schedules are executed in root to leaf order.
     EnterSchedules,
 }
@@ -118,6 +129,13 @@ impl<S: States> Default for EnterSchedules<S> {
     fn default() -> Self {
         Self(Default::default())
     }
+}
+
+/// The two halves of [`StateTransitionSystems::Reset`], run in order.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ResetSystems {
+    Exit,
+    Enter,
 }
 
 /// System set that applies transitions for state `S`.
@@ -216,21 +234,33 @@ pub(crate) fn internal_apply_state_transition<S: States>(
 /// be added manually in other situations.
 pub fn setup_state_transitions_in_world(world: &mut World) {
     let mut schedules = world.get_resource_or_init::<Schedules>();
-    if schedules.contains(StateTransition) {
-        return;
-    }
-    let mut schedule = Schedule::new(StateTransition);
-    schedule.configure_sets(
+    // Systems may have been added to the schedule already, so configure the sets even if it exists.
+    schedules.entry(StateTransition).configure_sets(
         (
             StateTransitionSystems::DependentTransitions,
             StateTransitionSystems::ExitSchedules,
             StateTransitionSystems::TransitionSchedules,
+            StateTransitionSystems::Reset,
             StateTransitionSystems::EnterSchedules,
         )
             .chain(),
     );
+    schedules.entry(StateTransition).configure_sets(
+        (ResetSystems::Exit, ResetSystems::Enter)
+            .chain()
+            .in_set(StateTransitionSystems::Reset),
+    );
+}
 
-    schedules.insert(schedule);
+/// The last unread transition of `S`, unless it's a same-state one that isn't allowed to run.
+pub(crate) fn runnable_transition<'a, S: States>(
+    reader: &'a mut MessageReader<StateTransitionEvent<S>>,
+) -> Option<&'a StateTransitionEvent<S>> {
+    // State machine internals generate at most 1 transition event (per type) each frame.
+    reader
+        .read()
+        .last()
+        .filter(|transition| !transition.is_ignored())
 }
 
 /// Returns the latest state transition event of type `S`, if any are available.
@@ -247,7 +277,7 @@ pub(crate) fn run_enter<S: States>(
     let Some(transition) = transition.0 else {
         return;
     };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
+    if transition.is_ignored() {
         return;
     }
     let Some(entered) = transition.entered else {
@@ -264,7 +294,7 @@ pub(crate) fn run_exit<S: States>(
     let Some(transition) = transition.0 else {
         return;
     };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
+    if transition.is_ignored() {
         return;
     }
     let Some(exited) = transition.exited else {

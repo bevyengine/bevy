@@ -348,7 +348,7 @@ impl Plugin for StatesPlugin {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::{
         app::StatesPlugin,
         state::{State, StateTransition, StateTransitionEvent},
@@ -413,7 +413,7 @@ mod tests {
 
     /// Builds the [`StateTransition`] schedule with `auto_insert_apply_deferred` disabled, as in
     /// the `ambiguity_detection` test, and returns the names of every ambiguous system pair.
-    fn state_transition_ambiguities(app: &mut App) -> Vec<(String, String)> {
+    pub(crate) fn state_transition_ambiguities(app: &mut App) -> Vec<(String, String)> {
         app.world_mut()
             .schedule_scope(StateTransition, |world, schedule| {
                 // Auto-inserted sync points can hide ambiguities, so disable them.
