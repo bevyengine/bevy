@@ -8,16 +8,18 @@
 //!    velocity.
 //! 3. `scatter.wesl`: spreads the tiles' velocities to every tile that their blur reaches, then
 //!    again for those that move across the ones kept first.
-//! 4. `gather.wesl`: blurs the image.
-//! 5. `smooth.wesl`: smooths the sampling noise of the blur.
-//! 6. `upsample.wesl`: with [`MotionBlur::half_resolution`], fills in the full resolution image.
+//! 4. `shrink.wesl`: at [`MotionBlurResolution::Quarter`], makes small copies of what the next two
+//!    passes read.
+//! 5. `gather.wesl`: blurs the image.
+//! 6. `smooth.wesl`: smooths the sampling noise of the blur.
+//! 7. `upsample.wesl`: below [`MotionBlurResolution::Full`], fills in the full resolution image.
 
 mod node;
 pub mod pipeline;
 mod settings;
 
 pub use node::motion_blur;
-pub use settings::{MotionBlur, MotionBlurUniform};
+pub use settings::{MotionBlur, MotionBlurResolution, MotionBlurUniform};
 
 use crate::{
     bloom::bloom,
@@ -66,6 +68,7 @@ impl Plugin for MotionBlurPlugin {
         embedded_asset!(app, "history.wesl");
         embedded_asset!(app, "prepare.wesl");
         embedded_asset!(app, "scatter.wesl");
+        embedded_asset!(app, "shrink.wesl");
         embedded_asset!(app, "gather.wesl");
         embedded_asset!(app, "smooth.wesl");
         embedded_asset!(app, "upsample.wesl");
@@ -118,9 +121,11 @@ pub struct MotionBlurTextures {
     cross_neighbor_max: CachedTexture,
     /// Depth buffer used to keep the largest velocity while scattering.
     scatter_depth: CachedTexture,
+    /// Only at [`MotionBlurResolution::Quarter`].
+    small: Option<SmallTextures>,
     /// The output of the gather pass, before it is smoothed.
     gathered: CachedTexture,
-    /// Only with [`MotionBlur::half_resolution`].
+    /// Not at [`MotionBlurResolution::Full`].
     smoothed: Option<SmoothedBlurTextures>,
 }
 
@@ -134,7 +139,13 @@ struct MotionBlurHistory {
     turns: CachedTexture,
 }
 
-/// The half resolution blur after smoothing: `SmoothedBlur` in `smooth.wesl`.
+/// Copies of the scene and [`MotionBlurTextures::prepared`] with only the pixels that are blurred.
+struct SmallTextures {
+    color: CachedTexture,
+    prepared: CachedTexture,
+}
+
+/// The blur after smoothing, before it is upsampled: `SmoothedBlur` in `smooth.wesl`.
 struct SmoothedBlurTextures {
     blurred: CachedTexture,
     layer: CachedTexture,
@@ -151,7 +162,7 @@ fn prepare_motion_blur_textures(
 ) {
     *swap_history = !*swap_history;
     for (entity, view_target, motion_blur, camera) in &views {
-        let half_resolution = pipeline::uses_half_resolution(motion_blur, camera, &clear_color);
+        let resolution = pipeline::blur_resolution(motion_blur, camera, &clear_color);
         let size = view_target.main_texture().size();
         let divided_size = |divisor| Extent3d {
             width: size.width.div_ceil(divisor),
@@ -159,6 +170,7 @@ fn prepare_motion_blur_textures(
             depth_or_array_layers: 1,
         };
         let half_size = divided_size(2);
+        let blur_size = divided_size(resolution.scale());
         let tile_count = divided_size(TILE_SIZE);
 
         let mut texture = |label, format, size, usage| {
@@ -205,24 +217,39 @@ fn prepare_motion_blur_textures(
                 turns: texture("motion_blur_turns", INTERMEDIATE_FORMAT, half_size, storage),
             }
         });
-        let smoothed = half_resolution.then(|| SmoothedBlurTextures {
+        let small = (resolution == MotionBlurResolution::Quarter).then(|| SmallTextures {
+            color: texture(
+                "motion_blur_small_color",
+                INTERMEDIATE_FORMAT,
+                blur_size,
+                attachment,
+            ),
+            prepared: texture(
+                "motion_blur_small_prepared",
+                INTERMEDIATE_FORMAT,
+                blur_size,
+                attachment,
+            ),
+        });
+        let full_resolution = resolution == MotionBlurResolution::Full;
+        let smoothed = (!full_resolution).then(|| SmoothedBlurTextures {
             blurred: texture(
                 "motion_blur_smoothed",
                 INTERMEDIATE_FORMAT,
-                half_size,
+                blur_size,
                 attachment,
             ),
             layer: texture(
                 "motion_blur_smoothed_layer",
                 INTERMEDIATE_FORMAT,
-                half_size,
+                blur_size,
                 attachment,
             ),
         });
-        let (gathered_format, gathered_size) = if half_resolution {
-            (INTERMEDIATE_FORMAT, half_size)
+        let gathered_format = if full_resolution {
+            view_target.main_texture_format()
         } else {
-            (view_target.main_texture_format(), size)
+            INTERMEDIATE_FORMAT
         };
 
         commands.entity(entity).insert(MotionBlurTextures {
@@ -258,10 +285,11 @@ fn prepare_motion_blur_textures(
                 tile_count,
                 attachment,
             ),
+            small,
             gathered: texture(
                 "motion_blur_gathered",
                 gathered_format,
-                gathered_size,
+                blur_size,
                 attachment,
             ),
             smoothed,

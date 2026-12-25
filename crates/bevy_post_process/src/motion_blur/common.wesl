@@ -12,12 +12,23 @@
 //! - Stratum: the gather splits each line that it samples into equal intervals, the strata, and
 //!   takes one sample at a random place in each.
 
-import package::motion_blur::bindings::{neighbor_max_velocity, scene_texture, settings, view};
+import package::motion_blur::bindings::{
+    neighbor_max_velocity, prepared, scene_texture, settings, view,
+};
 
 /// Must match `TILE_SIZE` in `mod.rs`.
 const TILE_SIZE: i32 = 16;
-/// How many full resolution pixels apart the blurred pixels are at half resolution.
+/// How many full resolution pixels apart the blurred pixels are, below full resolution.
+@if(!QUARTER_RESOLUTION)
 const RES_SCALE: i32 = 2;
+@if(QUARTER_RESOLUTION)
+const RES_SCALE: i32 = 4;
+/// How many full resolution pixels apart the pixels are that the gather and smoothing read. At
+/// quarter resolution they read small copies (see `shrink.wesl`).
+@if(!QUARTER_RESOLUTION)
+const SOURCE_SPACING: i32 = 1;
+@if(QUARTER_RESOLUTION)
+const SOURCE_SPACING: i32 = RES_SCALE;
 /// Blurs with a shorter radius than this, in pixels, are not visible.
 const MIN_BLUR_RADIUS: f32 = 0.5;
 /// The width of the soft depth comparison, relative to depth (or see `orthographic_height`).
@@ -64,14 +75,36 @@ fn clamp_to_viewport(coords: vec2<i32>) -> vec2<i32> {
     return clamp(coords, bounds.xy, bounds.zw - 1);
 }
 
-/// The full resolution pixel that stands for a 2x2 block when blurring at half resolution: its top
-/// left one, or for blocks just outside the viewport, the nearest one inside. Interpolating the
-/// blur at the viewport's edge reads those blocks too.
+/// The nearest pixel in the viewport that the gather and smoothing can read.
+fn source_pixel(coords: vec2<i32>) -> vec2<i32> {
+    if SOURCE_SPACING == 1 {
+        return clamp_to_viewport(coords);
+    }
+    let bounds = viewport_bounds();
+    let texel = (coords + SOURCE_SPACING / 2) / SOURCE_SPACING;
+    let first = bounds.xy / SOURCE_SPACING;
+    let last = (bounds.zw - 1) / SOURCE_SPACING;
+    return clamp_to_viewport(clamp(texel, first, last) * SOURCE_SPACING);
+}
+
+/// The scene's color at a `source_pixel`.
+fn source_color(coords: vec2<i32>) -> vec4<f32> {
+    return scene_color(coords / SOURCE_SPACING);
+}
+
+/// The `prepared` data of a `source_pixel`.
+fn source_prepared(coords: vec2<i32>) -> vec4<f32> {
+    return textureLoad(prepared, coords / SOURCE_SPACING, 0);
+}
+
+/// The pixel that is blurred for a block of `RES_SCALE` by `RES_SCALE` pixels: its top left one, or
+/// for blocks just outside the viewport, the nearest one inside. Interpolating the blur at the
+/// viewport's edge reads those blocks too.
 fn block_pixel(block: vec2<i32>) -> vec2<i32> {
     return clamp_to_viewport(block * RES_SCALE);
 }
 
-/// Whether a 2x2 block is in the viewport or borders it.
+/// Whether a block is in the viewport or borders it.
 fn block_near_viewport(block: vec2<i32>) -> bool {
     return all(abs(block * RES_SCALE - block_pixel(block)) <= vec2(RES_SCALE));
 }
@@ -149,9 +182,11 @@ fn not_in_front(center_depth: f32, tap_depth: f32) -> f32 {
     return saturate(2.0 - 2.0 * depth_in_front(center_depth, tap_depth));
 }
 
-/// How much a pixel shows its own full resolution detail rather than its own blur.
+/// How much a pixel shows its own full resolution detail rather than its own blur. At quarter
+/// resolution, slow pixels do too: the blurred pixels are too far apart to show such a short blur,
+/// and would only make it soft.
 fn static_weight(velocity: vec2<f32>) -> f32 {
-    return saturate(1.0 + MIN_BLUR_RADIUS - length(velocity));
+    return saturate(1.0 + MIN_BLUR_RADIUS - length(velocity) / f32(SOURCE_SPACING));
 }
 
 /// The shutter angle is the fraction of the frame that the shutter is open.

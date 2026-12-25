@@ -103,18 +103,13 @@ pub struct MotionBlur {
     ///
     /// See [`camera_rotation_blur`](Self::camera_rotation_blur).
     pub camera_translation_blur: f32,
-    /// Blur only a quarter of the pixels, and fill in the others from them.
-    ///
-    /// This makes the most expensive part of motion blur cheaper, which matters most when the whole
-    /// screen moves. Pixels that do not move keep their full resolution detail, but the blur
-    /// itself, and the edges of moving objects, are a little softer and noisier.
-    ///
-    /// On by default, because the difference is hard to see in motion. Turn it off for the sharpest
-    /// blur, for example in stills.
+    /// The resolution that the blur is computed at. Lower ones are cheaper, which matters most when
+    /// the whole screen moves.
     ///
     /// This has no effect on cameras with a transparent clear color, whose alpha has to be blurred
-    /// too. Turn it off for cameras with `ClearColorConfig::None` that draw over one of those.
-    pub half_resolution: bool,
+    /// too: they always use [`MotionBlurResolution::Full`]. Set that for cameras with
+    /// `ClearColorConfig::None` that draw over one of those.
+    pub resolution: MotionBlurResolution,
     /// The longest blur, on each side of a pixel, as a fraction of the viewport's width.
     ///
     /// Motion that would blur further than this is shortened to this length, keeping its
@@ -136,6 +131,39 @@ pub struct MotionBlur {
     pub velocity_history: bool,
 }
 
+/// The resolution that [`MotionBlur`] is computed at, relative to the camera's render target.
+///
+/// Pixels that do not move keep their full resolution detail at all of these.
+#[derive(Reflect, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[reflect(Default, Debug, Clone, PartialEq, Hash)]
+pub enum MotionBlurResolution {
+    /// The sharpest blur, for example for stills.
+    Full,
+    /// Blur one of every 2x2 pixels, and fill in the others from them.
+    ///
+    /// The blur itself, and the edges of moving objects, are a little softer and noisier than at
+    /// full resolution. The difference is hard to see in motion.
+    #[default]
+    Half,
+    /// Blur one of every 4x4 pixels, and fill in the others from them.
+    ///
+    /// The cheapest, especially with fewer [`MotionBlur::samples`] and without
+    /// [`MotionBlur::velocity_history`]. The edges of moving objects are visibly rougher, small
+    /// bright ones look blocky, and blurs of just a few pixels are left out.
+    Quarter,
+}
+
+impl MotionBlurResolution {
+    /// How many pixels apart the blurred ones are.
+    pub(super) fn scale(self) -> u32 {
+        match self {
+            Self::Full => 1,
+            Self::Half => 2,
+            Self::Quarter => 4,
+        }
+    }
+}
+
 impl Default for MotionBlur {
     fn default() -> Self {
         Self {
@@ -143,7 +171,7 @@ impl Default for MotionBlur {
             samples: 8,
             camera_rotation_blur: 1.0,
             camera_translation_blur: 1.0,
-            half_resolution: true,
+            resolution: MotionBlurResolution::Half,
             max_blur: 0.05,
             velocity_history: true,
         }

@@ -4,7 +4,7 @@
 use bevy::{
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     math::ops,
-    post_process::motion_blur::MotionBlur,
+    post_process::motion_blur::{MotionBlur, MotionBlurResolution},
     prelude::*,
 };
 
@@ -248,7 +248,7 @@ fn setup_ui(mut commands: Commands) {
             TextSpan::default(),
             TextSpan::new("1/2: -/+ shutter angle (blur amount)\n"),
             TextSpan::new("3/4: -/+ sample count (blur quality)\n"),
-            TextSpan::new("5: toggle half resolution\n"),
+            TextSpan::new("5: cycle resolution\n"),
             TextSpan::new("6: toggle velocity history (curved blur, not on WebGL2)\n"),
             TextSpan::new("7: toggle blur from camera motion\n"),
             TextSpan::new("Spacebar: cycle camera\n"),
@@ -272,7 +272,11 @@ fn keyboard_inputs(
     } else if presses.just_pressed(KeyCode::Digit4) {
         motion_blur.samples += 1;
     } else if presses.just_pressed(KeyCode::Digit5) {
-        motion_blur.half_resolution = !motion_blur.half_resolution;
+        motion_blur.resolution = match motion_blur.resolution {
+            MotionBlurResolution::Full => MotionBlurResolution::Half,
+            MotionBlurResolution::Half => MotionBlurResolution::Quarter,
+            MotionBlurResolution::Quarter => MotionBlurResolution::Full,
+        };
     } else if presses.just_pressed(KeyCode::Digit6) {
         motion_blur.velocity_history = !motion_blur.velocity_history;
     } else if presses.just_pressed(KeyCode::Digit7) {
@@ -291,12 +295,12 @@ fn keyboard_inputs(
     *writer.text(entity, 1) = format!(
         "Shutter angle: {:.2}\n\
         Samples: {}\n\
-        Half resolution: {}\n\
+        Resolution: {:?}\n\
         Velocity history: {}\n\
         Blur from camera motion: {}\n\n",
         motion_blur.shutter_angle,
         motion_blur.samples,
-        motion_blur.half_resolution,
+        motion_blur.resolution,
         motion_blur.velocity_history,
         motion_blur.camera_rotation_blur > 0.0,
     );

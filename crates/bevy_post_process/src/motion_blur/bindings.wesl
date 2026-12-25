@@ -52,7 +52,8 @@ struct PreviousViewUniforms {
 @group(0) @binding(7) var turns: texture_2d<f32>;
 @group(0) @binding(8) var turns_output: texture_storage_2d<rgba16float, write>;
 
-/// Each pixel's blur velocity (xy), depth (z) and curvature (w).
+/// Each pixel's blur velocity (xy), depth (z) and curvature (w). At quarter resolution, the gather
+/// and smoothing get a small copy of it, and of `scene_texture` (see `shrink.wesl`).
 @group(0) @binding(9) var prepared: texture_2d<f32>;
 @group(0) @binding(10) var prepared_output: texture_storage_2d<rgba16float, write>;
 /// The largest velocity in each tile (xy), the smallest speed in it (z), and the curvature of the
@@ -65,8 +66,8 @@ struct PreviousViewUniforms {
 @group(0) @binding(14) var cross_neighbor_max_velocity: texture_2d<f32>;
 
 @group(0) @binding(15) var scene_texture: texture_2d<f32>;
-/// What the pass before wrote: in the smoothing pass, the gathered blur, with coverage in alpha at
-/// half resolution. In the upsample pass, `SmoothedBlur::blurred`.
+/// What the pass before wrote: in the smoothing pass, the gathered blur, with coverage in alpha
+/// below full resolution. In the upsample pass, `SmoothedBlur::blurred`.
 @group(0) @binding(16) var blur_texture: texture_2d<f32>;
 /// See `SmoothedBlur`.
 @group(0) @binding(17) var smoothed_layer: texture_2d<f32>;

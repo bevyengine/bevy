@@ -124,17 +124,41 @@ pub fn motion_blur(
     );
 
     let post_process = view_target.post_process_write();
+    let mut source_color = post_process.source;
+    let mut source_prepared = &textures.prepared.default_view;
+    if let Some((shrink, small)) = pipelines.shrink.zip(textures.small.as_ref()) {
+        let shrink_bind_group = ctx.render_device().create_bind_group(
+            "motion_blur_shrink_bind_group",
+            &pipeline_cache.get_bind_group_layout(&pipeline.shrink_layout),
+            &BindGroupEntries::with_indices((
+                (1, view.clone()),
+                (9, source_prepared),
+                (15, source_color),
+            )),
+        );
+        fullscreen_pass(
+            &mut ctx,
+            diagnostics,
+            "motion_blur_shrink",
+            &[&small.color.default_view, &small.prepared.default_view],
+            shrink,
+            &shrink_bind_group,
+            &[view_offset.offset],
+        );
+        source_color = &small.color.default_view;
+        source_prepared = &small.prepared.default_view;
+    }
     let gather_bind_group = ctx.render_device().create_bind_group(
         "motion_blur_gather_bind_group",
         &pipeline_cache.get_bind_group_layout(&pipeline.gather_layout),
         &BindGroupEntries::with_indices((
             (0, settings.clone()),
             (1, view.clone()),
-            (9, &textures.prepared.default_view),
+            (9, source_prepared),
             (11, &textures.tile_max.default_view),
             (13, &textures.neighbor_max.default_view),
             (14, &textures.cross_neighbor_max.default_view),
-            (15, post_process.source),
+            (15, source_color),
         )),
     );
     fullscreen_pass(
@@ -153,9 +177,9 @@ pub fn motion_blur(
         &BindGroupEntries::with_indices((
             (0, settings.clone()),
             (1, view.clone()),
-            (9, &textures.prepared.default_view),
+            (9, source_prepared),
             (13, &textures.neighbor_max.default_view),
-            (15, post_process.source),
+            (15, source_color),
             (16, &textures.gathered.default_view),
             (18, &pipeline.linear_sampler),
         )),
