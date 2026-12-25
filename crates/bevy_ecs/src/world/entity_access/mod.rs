@@ -1378,10 +1378,19 @@ mod tests {
         let mut world = World::new();
         let entity_a = world.spawn((A, B, C(5))).id();
         let entity_b = world.spawn((A, C(4))).id();
+        let entity_c = world.spawn_empty().id();
 
-        world.entity_mut(entity_a).clone_components::<B>(entity_b);
+        world.entity_mut(entity_a).clone_only::<B>(entity_b);
         assert_eq!(world.entity(entity_a).get::<B>(), Some(&B));
         assert_eq!(world.entity(entity_b).get::<B>(), Some(&B));
+
+        world.entity_mut(entity_a).clone_components(entity_c);
+        assert_eq!(world.entity(entity_a).get::<A>(), Some(&A));
+        assert_eq!(world.entity(entity_c).get::<A>(), Some(&A));
+        assert_eq!(world.entity(entity_a).get::<B>(), Some(&B));
+        assert_eq!(world.entity(entity_c).get::<B>(), Some(&B));
+        assert_eq!(world.entity(entity_a).get::<C>(), Some(&C(5)));
+        assert_eq!(world.entity(entity_c).get::<C>(), Some(&C(5)));
 
         world.entity_mut(entity_a).move_components::<C>(entity_b);
         assert_eq!(world.entity(entity_a).get::<C>(), None);
