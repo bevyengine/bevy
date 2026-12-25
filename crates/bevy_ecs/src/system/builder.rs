@@ -1,6 +1,6 @@
 use alloc::{borrow::Cow, boxed::Box, vec::Vec};
-use core::sync::SyncView;
 use bevy_utils::prelude::DebugName;
+use core::sync::SyncView;
 use smallvec::SmallVec;
 use variadics_please::all_tuples;
 
