@@ -57,6 +57,12 @@ pub trait ConditionalSendFuture: Future + ConditionalSend {}
 
 impl<T: Future + ConditionalSend> ConditionalSendFuture for T {}
 
+/// Use [`ConditionalSendStream`] for a stream with an optional Send trait bound, as on certain platforms (eg. Wasm),
+/// futures aren't Send.
+pub trait ConditionalSendStream: Stream + ConditionalSend {}
+
+impl<T: Stream + ConditionalSend> ConditionalSendStream for T {}
+
 use alloc::boxed::Box;
 
 // Only used by the `edge_executor`, without `async_executor`.
@@ -80,6 +86,7 @@ cfg::async_executor! {
     }
 }
 
+use futures_lite::Stream;
 // Exports
 pub use async_task::Task;
 pub use iter::ParallelIterator;
