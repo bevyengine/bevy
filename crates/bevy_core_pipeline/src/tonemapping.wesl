@@ -21,14 +21,17 @@ const LEVEL_MARGIN_DIV: f32 = 0.5 / LEVEL_MARGIN;
 fn sample_current_lut(p: vec3<f32>) -> vec3<f32> {
     // Don't include code that will try to sample from LUTs if tonemap method doesn't require it
     // Allows this file to be imported without necessarily needing the lut texture bindings
-@if(TONEMAP_METHOD_AGX)
-    return textureSampleLevel(dt_lut_texture, dt_lut_sampler, p, 0.0).rgb;
-@elif(TONEMAP_METHOD_TONY_MC_MAPFACE)
-    return textureSampleLevel(dt_lut_texture, dt_lut_sampler, p, 0.0).rgb;
-@elif(TONEMAP_METHOD_BLENDER_FILMIC)
+@if(TONEMAP_METHOD_AGX || TONEMAP_METHOD_TONY_MC_MAPFACE || TONEMAP_METHOD_BLENDER_FILMIC || TONEMAP_METHOD_CUSTOM_LUT)
     return textureSampleLevel(dt_lut_texture, dt_lut_sampler, p, 0.0).rgb;
 @else
     return vec3(1.0, 0.0, 1.0);
+}
+
+fn current_lut_size() -> vec3<f32> {
+@if(TONEMAP_METHOD_BLENDER_FILMIC || TONEMAP_METHOD_CUSTOM_LUT)
+    return vec3<f32>(textureDimensions(dt_lut_texture));
+@else
+    return vec3(1.0);
 }
 
 // --------------------------------------
@@ -219,10 +222,12 @@ fn applyLUT3D(Image: vec3<f32>, block_size: f32) -> vec3<f32> {
 // -------------------------
 // -------------------------
 
-fn sample_blender_filmic_lut(stimulus: vec3<f32>) -> vec3<f32> {
-    let block_size = 64.0;
+/// Samples a table whose axes span 11 stops below to 12 stops above middle gray (0.18).
+/// The bundled Blender Filmic table and `Tonemapping::CustomLut` tables use this layout.
+fn sample_log2_lut(stimulus: vec3<f32>) -> vec3<f32> {
     let normalized = saturate(convertOpenDomainToNormalizedLog2_(stimulus, -11.0, 12.0));
-    return applyLUT3D(normalized, block_size);
+    let size = current_lut_size();
+    return sample_current_lut(normalized * ((size - 1.0) / size) + 0.5 / size);
 }
 
 /// from https://64.github.io/tonemapping/
@@ -415,8 +420,8 @@ fn tone_mapping(in: vec4<f32>, in_color_grading: ColorGrading) -> vec4<f32> {
     color = somewhat_boring_display_transform(color.rgb);
 } @elif(TONEMAP_METHOD_TONY_MC_MAPFACE) {
     color = sample_tony_mc_mapface_lut(color);
-} @elif(TONEMAP_METHOD_BLENDER_FILMIC) {
-    color = sample_blender_filmic_lut(color.rgb);
+} @elif(TONEMAP_METHOD_BLENDER_FILMIC || TONEMAP_METHOD_CUSTOM_LUT) {
+    color = sample_log2_lut(color.rgb);
 } @elif(TONEMAP_METHOD_PBR_NEUTRAL) {
     color = tonemapping_pbr_neutral(color.rgb);
 }

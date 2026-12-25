@@ -862,8 +862,13 @@ pub fn prepare_mesh_view_bind_groups(
 
             if tonemap_in_shader {
                 layout_key |= MeshPipelineViewLayoutKey::TONEMAP_IN_SHADER;
-                let lut_bindings =
-                    get_lut_bindings(&images, &tonemapping_luts, tonemapping, &fallback_image);
+                let lut_bindings = get_lut_bindings(
+                    &render_device,
+                    &images,
+                    &tonemapping_luts,
+                    tonemapping,
+                    &fallback_image,
+                );
                 entries = entries.extend_with_indices((
                     (TONEMAPPING_LUT_TEXTURE_BINDING_INDEX, lut_bindings.0),
                     (TONEMAPPING_LUT_SAMPLER_BINDING_INDEX, lut_bindings.1),
