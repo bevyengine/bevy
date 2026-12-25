@@ -318,7 +318,7 @@ fn F_Schlick(f0: f32, f90: f32, VdotH: f32) -> f32 {
 
 fn fresnel(f0: vec3<f32>, LdotH: f32) -> vec3<f32> {
     // f_90 suitable for ambient occlusion
-    // see https://google.github.io/filament/Filament.md.html#lighting/occlusion
+    // see https://google.github.io/filament/Filament.md.html#lighting/occlusion/specularocclusion
     let f90 = saturate(dot(f0, vec3<f32>(50.0 * 0.33)));
     return F_Schlick_vec(f0, f90, LdotH);
 }
