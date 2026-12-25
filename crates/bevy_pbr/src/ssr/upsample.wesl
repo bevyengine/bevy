@@ -238,4 +238,3 @@ fn ssr_sample_mirror(pbr_input: pbr_types::PbrInput, hit_distance: f32) -> vec4<
     }
     return vec4(ssr_sample_color(hit_uv), 1.0);
 }
-
