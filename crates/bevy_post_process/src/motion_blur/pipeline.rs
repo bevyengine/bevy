@@ -1,5 +1,6 @@
 use bevy_asset::{load_embedded_asset, AssetServer, Handle};
 use bevy_camera::{ClearColor, ClearColorConfig};
+use bevy_color::Alpha;
 use bevy_core_pipeline::{prepass::PreviousViewData, FullscreenShader};
 use bevy_ecs::{
     component::Component,
@@ -546,6 +547,21 @@ impl MotionBlurPipelines {
     }
 }
 
+/// Whether a view blurs at half resolution. That stores coverage where alpha would go, so not with a
+/// transparent background.
+pub(super) fn uses_half_resolution(
+    motion_blur: &MotionBlur,
+    camera: &ExtractedCamera,
+    clear_color: &ClearColor,
+) -> bool {
+    let opaque = match camera.clear_color {
+        ClearColorConfig::Default => clear_color.0.is_fully_opaque(),
+        ClearColorConfig::Custom(color) => color.is_fully_opaque(),
+        ClearColorConfig::None => true,
+    };
+    motion_blur.half_resolution && opaque
+}
+
 pub(super) fn prepare_motion_blur_pipelines(
     mut commands: Commands,
     pipeline_cache: Res<PipelineCache>,
@@ -561,14 +577,7 @@ pub(super) fn prepare_motion_blur_pipelines(
 
         let multisampled = msaa.samples() > 1;
         let velocity_history = pipeline.has_velocity_history(motion_blur);
-        let background = match camera.clear_color {
-            ClearColorConfig::Default => Some(clear_color.0),
-            ClearColorConfig::Custom(color) => Some(color),
-            ClearColorConfig::None => None,
-        };
-        let transparent = background.is_some_and(|color| color.alpha() < 1.0);
-        // The half resolution blur stores coverage where alpha would go.
-        let half_resolution = motion_blur.half_resolution && !transparent;
+        let half_resolution = uses_half_resolution(motion_blur, camera, &clear_color);
         let blur_format = if half_resolution {
             INTERMEDIATE_FORMAT
         } else {

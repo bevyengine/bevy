@@ -113,7 +113,7 @@ pub struct MotionBlur {
     /// blur, for example in stills.
     ///
     /// This has no effect on cameras with a transparent clear color, whose alpha has to be blurred
-    /// too.
+    /// too. Turn it off for cameras with `ClearColorConfig::None` that draw over one of those.
     pub half_resolution: bool,
     /// The longest blur, on each side of a pixel, as a fraction of the viewport's width.
     ///
@@ -128,8 +128,7 @@ pub struct MotionBlur {
     /// blurring along it is right for things moving in straight lines, but not for things turning
     /// fast: the blur of a spinning wheel streaks across it rather than around it. With this on,
     /// blur follows the circle through where each point was in the last frames. Where those are
-    /// unknown or don't fit a circle, for example as a point enters the screen, the blur falls back
-    /// to a straight line.
+    /// unknown, it uses how the surface around the point turns, or else a straight line.
     ///
     /// This costs some GPU time, and 6 bytes of memory per pixel of the camera's render target. It
     /// has no effect without compute shaders (WebGL2).

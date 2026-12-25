@@ -4,7 +4,7 @@
 
 import package::motion_blur::{
     bindings::{history, motion_vectors, prepared, prepared_output, tile_max_output, turns},
-    common::{SAME_SURFACE_DEPTH, TILE_SIZE, complex_mul, decode_depth, half_exposure},
+    common::{TILE_SIZE, complex_mul, decode_depth, half_exposure, same_surface_tolerance},
     motion::{PixelMotion, pack_motion, pixel_motion},
 };
 
@@ -47,7 +47,7 @@ fn block_turn(coords: vec2<i32>, motion: PixelMotion) -> vec3<f32> {
         let depth_difference = abs(motion.linear_depth - decode_depth(corner.z));
         // The pixels of one block pass this if they turn by less than 40 degrees a frame. Faster
         // turns pass too, except near their center.
-        if depth_difference < SAME_SURFACE_DEPTH * motion.linear_depth
+        if depth_difference < same_surface_tolerance(motion.linear_depth)
             && length(motion.on_screen - corner.xy) < 0.1 * length(motion.on_screen) + 1.0 {
             return turn;
         }

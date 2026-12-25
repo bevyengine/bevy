@@ -9,8 +9,8 @@ import bevy_render::view::{frag_coord_to_uv, ndc_to_uv, uv_to_ndc};
 import package::motion_blur::{
     bindings::{history, history_output, motion_vectors, previous_view, turns_output, view},
     common::{
-        SAME_SURFACE_DEPTH, complex_mul, cross_2d, depth_encoding, encode_depth,
-        half_exposure, in_viewport, perpendicular, view_depth_encoding,
+        F16_MAX, complex_mul, cross_2d, depth_encoding, encode_depth, half_exposure, in_viewport,
+        perpendicular, same_surface_tolerance, view_depth_encoding,
     },
     motion::{pixel_depth, pixel_motion},
 };
@@ -71,7 +71,9 @@ fn history_fit(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let current = pixel_motion(coords);
     let motion = current.on_screen;
     let last = last_history(coords, motion, current.linear_depth);
-    let depths = vec2(encode_depth(current.linear_depth), encode_depth(last.depth));
+    // The scale can differ from the last frame's, which could take the sky past the largest `f16`.
+    let last_depth = min(encode_depth(last.depth), F16_MAX);
+    let depths = vec2(encode_depth(current.linear_depth), last_depth);
     textureStore(history_output, global_id.xy, vec4(motion, depths));
 
     let path = turning_path(coords, motion, current.linear_depth, last);
@@ -121,7 +123,7 @@ fn same_surface(
 ) -> bool {
     let depth_change = abs(last.depth - linear_depth);
     let last_speed = length(last.motion);
-    let tolerance = SAME_SURFACE_DEPTH * linear_depth;
+    let tolerance = same_surface_tolerance(linear_depth);
     if last_speed < MIN_MOTION {
         return false;
     }
@@ -177,7 +179,8 @@ fn last_history(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32) -> Poin
             return neighbor;
         }
     }
-    let hidden = has_history(last) && last.depth < linear_depth - SAME_SURFACE_DEPTH * linear_depth;
+    let hidden = has_history(last)
+        && last.depth < linear_depth - same_surface_tolerance(linear_depth);
     if hidden {
         return out_of_sight;
     }
@@ -359,7 +362,7 @@ fn similar_speed(velocity: vec2<f32>, motion: vec2<f32>) -> bool {
 /// A neighbor of `coords` on the same surface, `step` pixels to one side or else the other: its
 /// offset in pixels, or zero if neither is.
 fn surface_neighbor(coords: vec2<i32>, step: vec2<i32>, linear_depth: f32) -> vec2<i32> {
-    let tolerance = SAME_SURFACE_DEPTH * linear_depth;
+    let tolerance = same_surface_tolerance(linear_depth);
     for (var side = 1; side >= -1; side -= 2) {
         let neighbor = coords + step * side;
         if in_viewport(neighbor) && abs(pixel_depth(neighbor) - linear_depth) <= tolerance {

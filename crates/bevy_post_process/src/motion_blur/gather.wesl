@@ -245,8 +245,8 @@ fn mean_nearness(distance: f32, radius: f32, width: f32) -> f32 {
 
 /// The output of the pass. At half resolution, alpha carries how much of the pixel is covered by
 /// something in front blurred over it, from which the smoothing separates that from a static
-/// pixel's own color. That leaves no room for the color's own alpha, so cameras with a transparent
-/// background do not use half resolution.
+/// pixel's own color. That leaves no room for the color's own alpha, so cameras with a
+/// transparent clear color do not use half resolution.
 fn gathered(color: vec4<f32>, coverage: f32) -> vec4<f32> {
     @if(HALF_RESOLUTION) {
         return vec4(color.rgb, coverage);

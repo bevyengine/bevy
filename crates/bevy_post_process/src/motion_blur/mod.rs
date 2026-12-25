@@ -21,13 +21,11 @@ pub use settings::{MotionBlur, MotionBlurUniform};
 
 use crate::{
     bloom::bloom,
-    motion_blur::pipeline::{
-        MotionBlurPipeline, MotionBlurPipelines, INTERMEDIATE_FORMAT, TILE_DEPTH_FORMAT,
-    },
+    motion_blur::pipeline::{MotionBlurPipeline, INTERMEDIATE_FORMAT, TILE_DEPTH_FORMAT},
 };
 use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
-use bevy_camera::Camera3d;
+use bevy_camera::{Camera3d, ClearColor};
 use bevy_core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy_ecs::{
     component::Component,
@@ -37,6 +35,7 @@ use bevy_ecs::{
     system::{Commands, Local, Query, Res, ResMut},
 };
 use bevy_render::{
+    camera::ExtractedCamera,
     extract_component::{ExtractComponentPlugin, UniformComponentPlugin},
     render_resource::{
         Extent3d, SpecializedComputePipelines, SpecializedRenderPipelines, TextureDescriptor,
@@ -146,12 +145,13 @@ fn prepare_motion_blur_textures(
     render_device: Res<RenderDevice>,
     mut texture_cache: ResMut<TextureCache>,
     pipeline: Res<MotionBlurPipeline>,
-    views: Query<(Entity, &ViewTarget, &MotionBlur, &MotionBlurPipelines)>,
+    views: Query<(Entity, &ViewTarget, &MotionBlur, &ExtractedCamera)>,
+    clear_color: Res<ClearColor>,
     mut swap_history: Local<bool>,
 ) {
     *swap_history = !*swap_history;
-    for (entity, view_target, motion_blur, pipelines) in &views {
-        let half_resolution = pipelines.upsample.is_some();
+    for (entity, view_target, motion_blur, camera) in &views {
+        let half_resolution = pipeline::uses_half_resolution(motion_blur, camera, &clear_color);
         let size = view_target.main_texture().size();
         let divided_size = |divisor| Extent3d {
             width: size.width.div_ceil(divisor),

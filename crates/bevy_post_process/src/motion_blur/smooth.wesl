@@ -4,9 +4,9 @@
 import package::motion_blur::{
     bindings::{blur_texture, linear_sampler, neighbor_max_velocity, prepared},
     common::{
-        MIN_BLUR_RADIUS, RES_SCALE, block_near_viewport, block_pixel, clamp_to_viewport,
-        depth_in_front, gather_sample_count, in_viewport, neighborhood_tile, not_in_front,
-        perpendicular, scene_color, smoothing_path, static_weight, tile_velocity_at,
+        MIN_BLUR_RADIUS, RES_SCALE, SmoothingPath, block_near_viewport, block_pixel,
+        clamp_to_viewport, depth_in_front, gather_sample_count, in_viewport, neighborhood_tile,
+        not_in_front, perpendicular, scene_color, smoothing_path, static_weight, tile_velocity_at,
     },
 };
 

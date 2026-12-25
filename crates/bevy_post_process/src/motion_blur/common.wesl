@@ -20,11 +20,12 @@ const TILE_SIZE: i32 = 16;
 const RES_SCALE: i32 = 2;
 /// Blurs with a shorter radius than this, in pixels, are not visible.
 const MIN_BLUR_RADIUS: f32 = 0.5;
-/// The width of the soft depth comparison, relative to depth. Guertin et al. use 1, which lets a
-/// fast background a few percent behind a static object, like the ground under a car, smear onto
-/// it.
+/// The width of the soft depth comparison, relative to depth (or see `orthographic_height`).
+/// Guertin et al. use 1, which lets a fast background a few percent behind a static object, like
+/// the ground under a car, smear onto it.
 const SOFT_DEPTH_EXTENT: f32 = 0.05;
-/// How far apart in depth points on the same surface can be, relative to their depth.
+/// How far apart in depth points on the same surface can be, relative to their depth (or see
+/// `orthographic_height`).
 const SAME_SURFACE_DEPTH: f32 = 0.02;
 /// The largest finite `f16`.
 const F16_MAX: f32 = 65504.0;
@@ -95,12 +96,9 @@ struct DepthEncoding {
 fn depth_encoding(view_from_clip: mat4x4<f32>, clip_from_view: mat4x4<f32>) -> DepthEncoding {
     let m = view_from_clip;
     if clip_from_view[3].w == 1.0 {
-        // The near plane of an orthographic camera can be behind it. But depths are compared
-        // relative to their size, so measuring them from far behind what is visible would blur the
-        // difference between surfaces: start at most the visible height behind the camera. The far
-        // plane is finite, and is put near the largest `f16`.
-        let origin = max(-(m[2].z + m[3].z), -2.0 / clip_from_view[1].y);
-        return DepthEncoding(origin, 32768.0 / (-m[3].z - origin));
+        // The near plane of an orthographic camera can be behind it. The far plane is finite, and
+        // is put near the largest `f16`.
+        return DepthEncoding(-(m[2].z + m[3].z), 32768.0 / m[2].z);
     }
     // The nearest visible point of the near plane, which can be tilted, goes at the smallest `f16`
     // with full precision. That leaves room for a billion times its distance.
@@ -127,10 +125,24 @@ fn to_linear_depth(ndc: vec3<f32>) -> f32 {
     return clamp(view_distance(ndc) - encoding.origin, 0.0, F16_MAX / encoding.scale);
 }
 
+/// The height of what an orthographic camera sees, and zero with perspective. Things do not get
+/// smaller with distance there, so it sets how large a difference in depth is, not the distance.
+fn orthographic_height() -> f32 {
+    return select(0.0, 2.0 / view.clip_from_view[1].y, view.clip_from_view[3].w == 1.0);
+}
+
+/// How far apart two linear depths can be on the same surface.
+fn same_surface_tolerance(linear_depth: f32) -> f32 {
+    let height = orthographic_height();
+    return SAME_SURFACE_DEPTH * select(linear_depth, height, height > 0.0);
+}
+
 /// How much something at `other_depth` is in front of something at `depth`: 1 when well in front, 0
-/// when well behind, and 0.5 at the same depth.
+/// when well behind, and 0.5 at the same depth. Both are encoded.
 fn depth_in_front(depth: f32, other_depth: f32) -> f32 {
-    let extent = SOFT_DEPTH_EXTENT * max(min(depth, other_depth), 1e-12);
+    let height = encode_depth(orthographic_height());
+    let size = select(max(min(depth, other_depth), 1e-12), height, height > 0.0);
+    let extent = SOFT_DEPTH_EXTENT * size;
     return clamp(0.5 + (depth - other_depth) / extent, 0.0, 1.0);
 }
 
