@@ -1,5 +1,5 @@
 use alloc::{borrow::Cow, boxed::Box, vec::Vec};
-use bevy_platform::cell::SyncCell;
+use core::sync::SyncView;
 use bevy_utils::prelude::DebugName;
 use smallvec::SmallVec;
 use variadics_please::all_tuples;
@@ -832,7 +832,7 @@ unsafe impl<'s, T: FromWorld + Send + 'static> SystemParamBuilder<Local<'s, T>>
     for LocalBuilder<T>
 {
     fn build(self, _world: &mut World) -> <Local<'s, T> as SystemParam>::State {
-        SyncCell::new(self.0)
+        SyncView::new(self.0)
     }
 }
 

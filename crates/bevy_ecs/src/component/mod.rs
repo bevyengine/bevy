@@ -473,7 +473,7 @@ use core::{fmt::Debug, marker::PhantomData, ops::Deref};
 ///
 /// # `!Sync` Components
 /// A `!Sync` type cannot implement `Component`. However, it is possible to wrap a `Send` but not `Sync`
-/// type in [`SyncCell`] or the currently unstable [`Exclusive`] to make it `Sync`. This forces only
+/// type in [`SyncView`] or the currently unstable [`Exclusive`] to make it `Sync`. This forces only
 /// having mutable access (`&mut T` only, never `&T`), but makes it safe to reference across multiple
 /// threads.
 ///
@@ -487,16 +487,16 @@ use core::{fmt::Debug, marker::PhantomData, ops::Deref};
 /// }
 /// ```
 ///
-/// This will compile since the `RefCell` is wrapped with `SyncCell`.
+/// This will compile since the `RefCell` is wrapped with `SyncView`.
 /// ```
 /// # use std::cell::RefCell;
 /// # use bevy_ecs::component::Component;
-/// use bevy_platform::cell::SyncCell;
+/// use core::sync::SyncView;
 ///
 /// // This will compile.
 /// #[derive(Component)]
 /// struct ActuallySync {
-///    counter: SyncCell<RefCell<usize>>,
+///    counter: SyncView<RefCell<usize>>,
 /// }
 /// ```
 ///
@@ -518,7 +518,7 @@ use core::{fmt::Debug, marker::PhantomData, ops::Deref};
 /// components with table storage; components that have sparse set storage may
 /// not use summary ticks.
 ///
-/// [`SyncCell`]: bevy_platform::cell::SyncCell
+/// [`SyncView`]: bevy_platform::cell::SyncView
 /// [`Exclusive`]: https://doc.rust-lang.org/nightly/std/sync/struct.Exclusive.html
 /// [`ComponentHooks`]: crate::lifecycle::ComponentHooks
 /// [contiguous iteration]: crate::system::Query::contiguous_iter

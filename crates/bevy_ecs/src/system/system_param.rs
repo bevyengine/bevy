@@ -21,8 +21,8 @@ use crate::{
 
 use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 pub use bevy_ecs_macros::SystemParam;
-use bevy_platform::cell::SyncCell;
 use bevy_utils::prelude::DebugName;
+use core::sync::SyncView;
 use core::{
     any::Any,
     fmt::{Debug, Display},
@@ -1308,12 +1308,12 @@ where
 
 // SAFETY: only local state is accessed
 unsafe impl<'a, T: FromWorld + Send + 'static> SystemParam for Local<'a, T> {
-    type State = SyncCell<T>;
+    type State = SyncView<T>;
     type Item<'w, 's> = Local<'s, T>;
     const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
-        SyncCell::new(T::from_world(world))
+        SyncView::new(T::from_world(world))
     }
 
     fn init_access(
@@ -1331,7 +1331,7 @@ unsafe impl<'a, T: FromWorld + Send + 'static> SystemParam for Local<'a, T> {
         _world: UnsafeWorldCell<'w>,
         _change_tick: Tick,
     ) -> Result<Self::Item<'w, 's>, SystemParamValidationError> {
-        Ok(Local(state.get()))
+        Ok(Local(state.as_mut()))
     }
 }
 
@@ -1503,13 +1503,13 @@ unsafe impl<T: SystemBuffer> ReadOnlySystemParam for Deferred<'_, T> {}
 
 // SAFETY: Only local state is accessed.
 unsafe impl<T: SystemBuffer> SystemParam for Deferred<'_, T> {
-    type State = SyncCell<T>;
+    type State = SyncView<T>;
     type Item<'w, 's> = Deferred<'s, T>;
     const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     #[track_caller]
     fn init_state(world: &mut World) -> Self::State {
-        SyncCell::new(T::from_world(world))
+        SyncView::new(T::from_world(world))
     }
 
     fn init_access(
@@ -1522,11 +1522,11 @@ unsafe impl<T: SystemBuffer> SystemParam for Deferred<'_, T> {
     }
 
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
-        state.get().apply(system_meta, world);
+        state.as_mut().apply(system_meta, world);
     }
 
     fn queue(state: &mut Self::State, system_meta: &SystemMeta, world: DeferredWorld) {
-        state.get().queue(system_meta, world);
+        state.as_mut().queue(system_meta, world);
     }
 
     #[inline]
@@ -1536,7 +1536,7 @@ unsafe impl<T: SystemBuffer> SystemParam for Deferred<'_, T> {
         _world: UnsafeWorldCell<'w>,
         _change_tick: Tick,
     ) -> Result<Self::Item<'w, 's>, SystemParamValidationError> {
-        Ok(Deferred(state.get()))
+        Ok(Deferred(state.as_mut()))
     }
 }
 

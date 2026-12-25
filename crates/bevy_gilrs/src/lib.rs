@@ -15,7 +15,7 @@ mod gilrs_system;
 mod rumble;
 
 #[cfg(not(target_family = "wasm"))]
-use bevy_platform::cell::SyncCell;
+use core::sync::SyncView;
 
 #[cfg(target_family = "wasm")]
 use core::cell::RefCell;
@@ -45,7 +45,7 @@ thread_local! {
 #[derive(Resource)]
 pub(crate) struct Gilrs {
     #[cfg(not(target_family = "wasm"))]
-    cell: SyncCell<gilrs::Gilrs>,
+    cell: SyncView<gilrs::Gilrs>,
 }
 
 impl Gilrs {
@@ -97,7 +97,7 @@ impl Plugin for GilrsPlugin {
             Ok(gilrs) => {
                 let g = Gilrs {
                     #[cfg(not(target_family = "wasm"))]
-                    cell: SyncCell::new(gilrs),
+                    cell: SyncView::new(gilrs),
                 };
                 #[cfg(target_family = "wasm")]
                 GILRS.with(|g| {

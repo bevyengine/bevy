@@ -72,6 +72,7 @@ pub struct SystemInfo {
 mod internal {
     use core::{
         pin::Pin,
+        sync::SyncView,
         task::{Context, Poll},
     };
     use std::sync::mpsc::{self, Receiver, Sender};
@@ -85,7 +86,7 @@ mod internal {
     use bevy_app::{App, First, Startup, Update};
     use bevy_ecs::resource::Resource;
     use bevy_ecs::{prelude::ResMut, system::Commands};
-    use bevy_platform::{cell::SyncCell, time::Instant};
+    use bevy_platform::time::Instant;
     use bevy_tasks::{AsyncComputeTaskPool, Task};
     use log::info;
     use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
@@ -119,7 +120,7 @@ mod internal {
         let task = AsyncComputeTaskPool::get().spawn(diagnostic_task);
         commands.insert_resource(SysinfoTask {
             _task: task,
-            receiver: SyncCell::new(rx),
+            receiver: SyncView::new(rx),
             waker,
         });
 
@@ -180,7 +181,7 @@ mod internal {
     #[derive(Resource)]
     struct SysinfoTask {
         _task: Task<()>,
-        receiver: SyncCell<Receiver<SysinfoRefreshData>>,
+        receiver: SyncView<Receiver<SysinfoRefreshData>>,
         waker: Arc<AtomicWaker>,
     }
 
