@@ -1,9 +1,14 @@
+use super::{
+    pipeline::{
+        history_fit_layout, prepare_fragment_layout, prepare_layout, MotionBlurPipeline,
+        MotionBlurPipelines, PreparePipelines,
+    },
+    MotionBlurTextures, MotionBlurUniform, TILE_SIZE,
+};
 use bevy_core_pipeline::prepass::{
     PreviousViewUniformOffset, PreviousViewUniforms, ViewPrepassTextures,
 };
 use bevy_ecs::system::Res;
-#[cfg(feature = "bevy_pbr")]
-use bevy_pbr::Bluenoise;
 use bevy_render::{
     diagnostic::{DiagnosticsRecorder, RecordDiagnostics},
     extract_component::{ComponentUniforms, DynamicUniformIndex},
@@ -16,20 +21,6 @@ use bevy_render::{
     renderer::{RenderContext, ViewQuery},
     view::{ViewDepthStencilTexture, ViewTarget, ViewUniformOffset, ViewUniforms},
 };
-#[cfg(feature = "bevy_pbr")]
-use bevy_render::{
-    render_asset::RenderAssets,
-    render_resource::{TextureViewDescriptor, TextureViewDimension},
-    texture::GpuImage,
-};
-
-use super::{
-    pipeline::{
-        MotionBlurPipeline, MotionBlurPipelines, MotionBlurPreparePipelines,
-        MotionBlurResolvePipelines,
-    },
-    MotionBlurTextures, MotionBlurUniform, TILE_SIZE,
-};
 
 pub fn motion_blur(
     view: ViewQuery<(
@@ -40,15 +31,13 @@ pub fn motion_blur(
         &ViewDepthStencilTexture,
         &DynamicUniformIndex<MotionBlurUniform>,
         &ViewUniformOffset,
-        Option<&PreviousViewUniformOffset>,
+        &PreviousViewUniformOffset,
     )>,
     pipeline: Res<MotionBlurPipeline>,
     pipeline_cache: Res<PipelineCache>,
     settings_uniforms: Res<ComponentUniforms<MotionBlurUniform>>,
     view_uniforms: Res<ViewUniforms>,
-    previous_view_uniforms: Option<Res<PreviousViewUniforms>>,
-    #[cfg(feature = "bevy_pbr")] blue_noise: Option<Res<Bluenoise>>,
-    #[cfg(feature = "bevy_pbr")] images: Res<RenderAssets<GpuImage>>,
+    previous_view_uniforms: Res<PreviousViewUniforms>,
     mut ctx: RenderContext,
 ) {
     let (
@@ -61,48 +50,25 @@ pub fn motion_blur(
         view_offset,
         previous_view_offset,
     ) = view.into_inner();
-    let (Some(pipelines), Some(motion_vectors), Some(depth), Some(settings), Some(view)) = (
+    let (
+        Some(pipelines),
+        Some(motion_vectors),
+        Some(depth),
+        Some(settings),
+        Some(view),
+        Some(previous_view),
+    ) = (
         pipelines.get(&pipeline_cache),
         &prepass_textures.motion_vectors,
         depth.attachment.depth_stencil_views().depth_only_view(),
         settings_uniforms.uniforms().binding(),
         view_uniforms.uniforms.binding(),
-    ) else {
+        previous_view_uniforms.uniforms.binding(),
+    )
+    else {
         return;
     };
-    let smoothed = match (&pipelines.resolve, &textures.smoothed) {
-        (MotionBlurResolvePipelines::Half { .. }, None) => return,
-        (_, smoothed) => smoothed,
-    };
     let offsets = [settings_offset.index(), view_offset.offset];
-
-    let mut input_offsets = offsets.to_vec();
-    let previous_view = if pipelines.key.scale_camera_motion {
-        let (Some(previous_view), Some(previous_view_offset)) = (
-            previous_view_uniforms
-                .as_ref()
-                .and_then(|uniforms| uniforms.uniforms.binding()),
-            previous_view_offset,
-        ) else {
-            return;
-        };
-        input_offsets.push(previous_view_offset.offset);
-        Some(previous_view)
-    } else {
-        None
-    };
-    let inputs = || {
-        let entries = DynamicBindGroupEntries::new_with_indices((
-            (0, settings.clone()),
-            (1, view.clone()),
-            (3, &motion_vectors.texture.default_view),
-            (4, depth),
-        ));
-        match &previous_view {
-            Some(previous_view) => entries.extend_with_indices(((2, previous_view.clone()),)),
-            None => entries,
-        }
-    };
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -115,8 +81,14 @@ pub fn motion_blur(
         &pipeline_cache,
         &pipelines,
         textures,
-        &inputs,
-        &input_offsets,
+        DynamicBindGroupEntries::new_with_indices((
+            (0, settings.clone()),
+            (1, view.clone()),
+            (2, previous_view),
+            (3, &motion_vectors.texture.default_view),
+            (4, depth),
+        )),
+        &[offsets[0], offsets[1], previous_view_offset.offset],
     );
 
     let scatter_bind_group = ctx.render_device().create_bind_group(
@@ -151,21 +123,6 @@ pub fn motion_blur(
         &cross_scatter_bind_group,
     );
 
-    #[cfg(feature = "bevy_pbr")]
-    let blue_noise = blue_noise
-        .and_then(|blue_noise| images.get(&blue_noise.texture))
-        // Without the `bluenoise_texture` feature, it is a placeholder with a single layer.
-        .filter(|image| image.texture.depth_or_array_layers() > 1)
-        .map(|image| {
-            image.texture.create_view(&TextureViewDescriptor {
-                label: Some("motion_blur_blue_noise_view"),
-                dimension: Some(TextureViewDimension::D2Array),
-                ..Default::default()
-            })
-        });
-    #[cfg(not(feature = "bevy_pbr"))]
-    let blue_noise: Option<TextureView> = None;
-
     let post_process = view_target.post_process_write();
     let gather_bind_group = ctx.render_device().create_bind_group(
         "motion_blur_gather_bind_group",
@@ -178,7 +135,6 @@ pub fn motion_blur(
             (13, &textures.neighbor_max.default_view),
             (14, &textures.cross_neighbor_max.default_view),
             (15, post_process.source),
-            (16, blue_noise.as_ref().unwrap_or(&pipeline.fallback_noise)),
         )),
     );
     fullscreen_pass(
@@ -200,62 +156,59 @@ pub fn motion_blur(
             (9, &textures.prepared.default_view),
             (13, &textures.neighbor_max.default_view),
             (15, post_process.source),
-            (17, &textures.gathered.default_view),
-            (19, &pipeline.linear_sampler),
+            (16, &textures.gathered.default_view),
+            (18, &pipeline.linear_sampler),
         )),
     );
-    match (pipelines.resolve, smoothed) {
-        (MotionBlurResolvePipelines::Half { smooth, upsample }, Some(smoothed)) => {
-            fullscreen_pass(
-                &mut ctx,
-                diagnostics,
-                "motion_blur_smooth",
-                &[&smoothed.blurred.default_view, &smoothed.layer.default_view],
-                smooth,
-                &smooth_bind_group,
-                &offsets,
-            );
-            let upsample_bind_group = ctx.render_device().create_bind_group(
-                "motion_blur_upsample_bind_group",
-                &pipeline_cache.get_bind_group_layout(&pipeline.upsample_layout),
-                &BindGroupEntries::with_indices((
-                    (1, view.clone()),
-                    (9, &textures.prepared.default_view),
-                    (13, &textures.neighbor_max.default_view),
-                    (15, post_process.source),
-                    (17, &smoothed.blurred.default_view),
-                    (18, &smoothed.layer.default_view),
-                    (19, &pipeline.linear_sampler),
-                )),
-            );
-            fullscreen_pass(
-                &mut ctx,
-                diagnostics,
-                "motion_blur_upsample",
-                &[post_process.destination],
-                upsample,
-                &upsample_bind_group,
-                &[view_offset.offset],
-            );
-        }
-        (MotionBlurResolvePipelines::Full { smooth }, _) => fullscreen_pass(
+    if let Some((upsample, smoothed)) = pipelines.upsample.zip(textures.smoothed.as_ref()) {
+        fullscreen_pass(
+            &mut ctx,
+            diagnostics,
+            "motion_blur_smooth",
+            &[&smoothed.blurred.default_view, &smoothed.layer.default_view],
+            pipelines.smooth,
+            &smooth_bind_group,
+            &offsets,
+        );
+        let upsample_bind_group = ctx.render_device().create_bind_group(
+            "motion_blur_upsample_bind_group",
+            &pipeline_cache.get_bind_group_layout(&pipeline.upsample_layout),
+            &BindGroupEntries::with_indices((
+                (1, view),
+                (9, &textures.prepared.default_view),
+                (13, &textures.neighbor_max.default_view),
+                (15, post_process.source),
+                (16, &smoothed.blurred.default_view),
+                (17, &smoothed.layer.default_view),
+                (18, &pipeline.linear_sampler),
+            )),
+        );
+        fullscreen_pass(
+            &mut ctx,
+            diagnostics,
+            "motion_blur_upsample",
+            &[post_process.destination],
+            upsample,
+            &upsample_bind_group,
+            &[view_offset.offset],
+        );
+    } else {
+        fullscreen_pass(
             &mut ctx,
             diagnostics,
             "motion_blur_smooth",
             &[post_process.destination],
-            smooth,
+            pipelines.smooth,
             &smooth_bind_group,
             &offsets,
-        ),
-        // Returned early above, before `post_process_write` swapped the view's textures.
-        (MotionBlurResolvePipelines::Half { .. }, None) => {}
+        );
     }
 
     time_span.end(ctx.command_encoder());
 }
 
 /// Fills in the prepared velocities, the tiles' largest velocities, and the velocity history.
-/// `inputs` are the bindings that `MotionBlurPrepareKey` lays out for all of these passes.
+/// `inputs` are the bindings of `input_layout_entries`.
 fn prepare_velocities<'b>(
     ctx: &mut RenderContext,
     diagnostics: Option<&DiagnosticsRecorder>,
@@ -263,12 +216,12 @@ fn prepare_velocities<'b>(
     pipeline_cache: &PipelineCache,
     pipelines: &MotionBlurPipelines<&ComputePipeline, &RenderPipeline>,
     textures: &'b MotionBlurTextures,
-    inputs: &dyn Fn() -> DynamicBindGroupEntries<'b>,
+    inputs: DynamicBindGroupEntries<'b>,
     input_offsets: &[u32],
 ) {
-    let key = pipelines.key;
+    let multisampled = pipelines.multisampled;
     match pipelines.prepare {
-        MotionBlurPreparePipelines::Compute {
+        PreparePipelines::Compute {
             history_fit,
             prepare,
         } => {
@@ -276,15 +229,15 @@ fn prepare_velocities<'b>(
             let history_fit_bind_group = history_fit.map(|(_, history)| {
                 ctx.render_device().create_bind_group(
                     "motion_blur_history_fit_bind_group",
-                    &pipeline_cache.get_bind_group_layout(&key.history_fit_layout()),
-                    &inputs().extend_with_indices((
+                    &pipeline_cache.get_bind_group_layout(&history_fit_layout(multisampled)),
+                    &inputs.clone().extend_with_indices((
                         (5, &history.last.default_view),
                         (6, &history.current.default_view),
                         (8, &history.turns.default_view),
                     )),
                 )
             });
-            let mut entries = inputs().extend_with_indices((
+            let mut entries = inputs.extend_with_indices((
                 (10, &textures.prepared.default_view),
                 (12, &textures.tile_max.default_view),
             ));
@@ -296,7 +249,8 @@ fn prepare_velocities<'b>(
             }
             let prepare_bind_group = ctx.render_device().create_bind_group(
                 "motion_blur_prepare_bind_group",
-                &pipeline_cache.get_bind_group_layout(&key.prepare_layout(true)),
+                &pipeline_cache
+                    .get_bind_group_layout(&prepare_layout(multisampled, history_fit.is_some())),
                 &entries,
             );
 
@@ -325,11 +279,11 @@ fn prepare_velocities<'b>(
             pass.dispatch_workgroups(textures.tile_count.width, textures.tile_count.height, 1);
             pass_span.end(&mut pass);
         }
-        MotionBlurPreparePipelines::Render { prepare, tile_max } => {
+        PreparePipelines::Render { prepare, tile_max } => {
             let prepare_bind_group = ctx.render_device().create_bind_group(
                 "motion_blur_prepare_bind_group",
-                &pipeline_cache.get_bind_group_layout(&key.prepare_layout(false)),
-                &inputs(),
+                &pipeline_cache.get_bind_group_layout(&prepare_fragment_layout(multisampled)),
+                &inputs,
             );
             fullscreen_pass(
                 ctx,

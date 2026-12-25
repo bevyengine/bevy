@@ -1,7 +1,7 @@
-//! Dilates the tile velocities by rasterizing, for every tile, a quad swept along its velocity. Depth
-//! testing keeps the largest velocity that reaches each tile. Unlike the classic 3x3 "NeighborMax"
-//! pass, this lets blur travel further than a single tile, and only dilates in the direction that
-//! something moves. Unreal Engine 5 does the same.
+//! Dilates the tile velocities by rasterizing, for every tile, a quad swept along its velocity.
+//! Depth testing keeps the largest velocity that reaches each tile. Unlike the classic 3x3
+//! "NeighborMax" pass, this lets blur travel further than a single tile, and only dilates in the
+//! direction that something moves. Unreal Engine 5 does the same.
 
 import package::motion_blur::{
     bindings::{neighbor_max_velocity, tile_max_velocity},
@@ -54,7 +54,8 @@ fn scatter_vertex(@builtin(vertex_index) vertex_index: u32) -> ScatterOutput {
         vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0),
     );
     let corner = corners[vertex_index % 6u] * extent;
-    let uv = (out.source + axis * corner.x + perpendicular(axis) * corner.y) / vec2<f32>(tile_count);
+    let position = out.source + axis * corner.x + perpendicular(axis) * corner.y;
+    let uv = position / vec2<f32>(tile_count);
 
     // Any monotonic mapping of speed into (0, 1) works.
     let depth = speed / (speed + 1.0);

@@ -249,7 +249,7 @@ fn setup_ui(mut commands: Commands) {
             TextSpan::new("1/2: -/+ shutter angle (blur amount)\n"),
             TextSpan::new("3/4: -/+ sample count (blur quality)\n"),
             TextSpan::new("5: toggle half resolution\n"),
-            TextSpan::new("6: toggle velocity history (curved blur)\n"),
+            TextSpan::new("6: toggle velocity history (curved blur, not on WebGL2)\n"),
             TextSpan::new("7: toggle blur from camera motion\n"),
             TextSpan::new("Spacebar: cycle camera\n"),
         ],

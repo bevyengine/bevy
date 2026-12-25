@@ -12,8 +12,6 @@ keywords = ["bevy"]
 trace = []
 webgl = []
 webgpu = []
-# Use the blue noise texture of `bevy_pbr` for motion blur.
-bevy_pbr = ["dep:bevy_pbr"]
 
 [dependencies]
 # bevy
@@ -30,7 +28,6 @@ bevy_camera = { path = "../bevy_camera", version = "0.20.0-dev" }
 bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev" }
 bevy_shader = { path = "../bevy_shader", version = "0.20.0-dev" }
 bevy_render = { path = "../bevy_render", version = "0.20.0-dev" }
-bevy_pbr = { path = "../bevy_pbr", version = "0.20.0-dev", optional = true }
 bevy_math = { path = "../bevy_math", version = "0.20.0-dev" }
 bevy_time = { path = "../bevy_time", version = "0.20.0-dev" }
 bevy_utils = { path = "../bevy_utils", version = "0.20.0-dev" }

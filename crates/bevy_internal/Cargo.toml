@@ -278,7 +278,6 @@ bevy_pbr = [
   "bevy_material",
   "bevy_core_pipeline",
   "bevy_gizmos_render?/bevy_pbr",
-  "bevy_post_process?/bevy_pbr",
 ]
 bevy_sprite_render = [
   "dep:bevy_sprite_render",

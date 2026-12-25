@@ -4,7 +4,8 @@
 //!
 //! The passes, each in a shader file of its own:
 //! 1. `history.wesl`: with [`MotionBlur::velocity_history`], estimates how paths curve.
-//! 2. `prepare.wesl`: packs each pixel's velocity and depth, and finds each tile's largest velocity.
+//! 2. `prepare.wesl`: packs each pixel's velocity and depth, and finds each tile's largest
+//!    velocity.
 //! 3. `scatter.wesl`: spreads the tiles' velocities to every tile that their blur reaches, then
 //!    again for those that move across the ones kept first.
 //! 4. `gather.wesl`: blurs the image.
@@ -20,10 +21,7 @@ pub use settings::{MotionBlur, MotionBlurUniform};
 
 use crate::{
     bloom::bloom,
-    motion_blur::pipeline::{
-        MotionBlurPipeline, BLUR_FORMAT, HISTORY_FORMAT, PREPARED_FORMAT, TILE_DEPTH_FORMAT,
-        TILE_VELOCITY_FORMAT, TURNS_FORMAT,
-    },
+    motion_blur::pipeline::{MotionBlurPipeline, INTERMEDIATE_FORMAT, TILE_DEPTH_FORMAT},
 };
 use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
@@ -134,7 +132,7 @@ struct MotionBlurHistory {
     turns: CachedTexture,
 }
 
-/// The half resolution blur after smoothing: `SmoothedBlur` in the shader.
+/// The half resolution blur after smoothing: `SmoothedBlur` in `smooth.wesl`.
 struct SmoothedBlurTextures {
     blurred: CachedTexture,
     layer: CachedTexture,
@@ -183,27 +181,42 @@ fn prepare_motion_blur_textures(
             attachment
         };
 
-        let history = (motion_blur.velocity_history && pipeline.compute_prepare).then(|| {
-            let a = texture("motion_blur_history_a", HISTORY_FORMAT, half_size, storage);
-            let b = texture("motion_blur_history_b", HISTORY_FORMAT, half_size, storage);
+        let history = pipeline.has_velocity_history(motion_blur).then(|| {
+            let a = texture(
+                "motion_blur_history_a",
+                INTERMEDIATE_FORMAT,
+                half_size,
+                storage,
+            );
+            let b = texture(
+                "motion_blur_history_b",
+                INTERMEDIATE_FORMAT,
+                half_size,
+                storage,
+            );
             let (last, current) = if *swap_history { (b, a) } else { (a, b) };
             MotionBlurHistory {
                 last,
                 current,
-                turns: texture("motion_blur_turns", TURNS_FORMAT, half_size, storage),
+                turns: texture("motion_blur_turns", INTERMEDIATE_FORMAT, half_size, storage),
             }
         });
         let smoothed = motion_blur.half_resolution.then(|| SmoothedBlurTextures {
-            blurred: texture("motion_blur_smoothed", BLUR_FORMAT, half_size, attachment),
+            blurred: texture(
+                "motion_blur_smoothed",
+                INTERMEDIATE_FORMAT,
+                half_size,
+                attachment,
+            ),
             layer: texture(
                 "motion_blur_smoothed_layer",
-                BLUR_FORMAT,
+                INTERMEDIATE_FORMAT,
                 half_size,
                 attachment,
             ),
         });
         let (gathered_format, gathered_size) = if motion_blur.half_resolution {
-            (BLUR_FORMAT, half_size)
+            (INTERMEDIATE_FORMAT, half_size)
         } else {
             (view_target.main_texture_format(), size)
         };
@@ -211,7 +224,7 @@ fn prepare_motion_blur_textures(
         commands.entity(entity).insert(MotionBlurTextures {
             prepared: texture(
                 "motion_blur_prepared",
-                PREPARED_FORMAT,
+                INTERMEDIATE_FORMAT,
                 size,
                 prepare_output,
             ),
@@ -219,19 +232,19 @@ fn prepare_motion_blur_textures(
             tile_count,
             tile_max: texture(
                 "motion_blur_tile_max",
-                TILE_VELOCITY_FORMAT,
+                INTERMEDIATE_FORMAT,
                 tile_count,
                 prepare_output,
             ),
             neighbor_max: texture(
                 "motion_blur_neighbor_max",
-                TILE_VELOCITY_FORMAT,
+                INTERMEDIATE_FORMAT,
                 tile_count,
                 attachment,
             ),
             cross_neighbor_max: texture(
                 "motion_blur_cross_neighbor_max",
-                TILE_VELOCITY_FORMAT,
+                INTERMEDIATE_FORMAT,
                 tile_count,
                 attachment,
             ),

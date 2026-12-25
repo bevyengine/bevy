@@ -1,4 +1,4 @@
-use bevy_camera::{Camera, TonemappingPass};
+use bevy_camera::{Camera, Camera3d, TonemappingPass};
 use bevy_core_pipeline::prepass::MotionVectorPrepass;
 use bevy_ecs::{
     component::Component,
@@ -13,41 +13,30 @@ use bevy_render::{
 
 use super::{pipeline::MotionBlurPipelines, MotionBlurTextures};
 
-/// A component that enables and configures motion blur when added to a camera.
+/// A component that enables and configures motion blur when added to a 3D camera.
 ///
 /// Motion blur is an effect that simulates how moving objects blur as they change position during
 /// the exposure of film, a sensor, or an eyeball.
 ///
 /// Because rendering simulates discrete steps in time, we use per-pixel motion vectors to estimate
-/// the path of objects between frames, then reconstruct the blur with a gather filter:
-///
-/// - Each pixel's velocity and depth are packed into one texture. With MSAA, both come from the
-///   sample closest to the camera, so the anti-aliased edges of an object move with that object.
-///   With [`MotionBlur::velocity_history`], the path's curvature is estimated from the last frames.
-/// - Velocities are reduced to the largest velocity of each 16x16 pixel tile.
-/// - Tile velocities are dilated by scattering each tile along its direction of motion, similar to
-///   Unreal Engine 5. This tells every pixel the largest motion that could reach it, so moving
-///   objects blur *outside* of their silhouette, over whatever is behind them.
-/// - Every pixel is blurred with a filter based on *A Fast and Stable Feature-Aware Motion Blur
-///   Filter* (Guertin et al., HPG 2014). Samples are taken along both the dominant velocity of the
-///   neighborhood and the pixel's own velocity, and weighted by depth order and by whether each
-///   sample's motion actually sweeps over the pixel.
-/// - The noise of that sampling is smoothed along the direction of motion. With
-///   [`MotionBlur::half_resolution`], the result is then upsampled.
+/// the path of objects between frames. A gather filter based on *A Fast and Stable Feature-Aware
+/// Motion Blur Filter* (Guertin et al., HPG 2014) then reconstructs the blur from them, including
+/// outside of the silhouettes of moving objects.
 ///
 /// This kind of implementation has some limitations:
 /// - Only what is visible in the current frame can be revealed behind a moving object. Background
 ///   that is hidden by the object is approximated with nearby background.
 /// - Without [`MotionBlur::velocity_history`], motion is assumed to be linear during the exposure.
-/// - Transparent objects do not write to depth or motion vectors, so they cannot be blurred.
+/// - Transparent objects do not write to depth or motion vectors, so they are blurred with the
+///   motion of whatever is behind them, not their own.
 /// - The blur radius is limited to [`MotionBlur::max_blur`].
 /// - The result is noisy at low sample counts. Motion blur runs after temporal anti-aliasing, which
 ///   does not reduce this noise.
-/// - MSAA is not supported on WebGL2.
+/// - MSAA is not supported on WebGL2. It is on by default, so add `Msaa::Off` to the camera there.
 ///
 /// # Usage
 ///
-/// Add the [`MotionBlur`] component to a camera to enable and configure motion blur
+/// Add the [`MotionBlur`] component to a 3D camera to enable and configure motion blur
 /// for that camera.
 ///
 /// ```
@@ -65,12 +54,13 @@ use super::{pipeline::MotionBlurPipelines, MotionBlurTextures};
 #[reflect(Component, Default, Clone)]
 #[require(MotionVectorPrepass, TonemappingPass)]
 pub struct MotionBlur {
-    /// The strength of motion blur from `0.0` to `1.0`.
+    /// The strength of motion blur, usually from `0.0` to `1.0`.
     ///
     /// The shutter angle describes the fraction of a frame that a camera's shutter is open and
     /// exposing the film/sensor. For 24fps cinematic film, a shutter angle of 0.5 (180 degrees) is
     /// common. This means that the shutter was open for half of the frame, or 1/48th of a second.
-    /// The lower the shutter angle, the less exposure time and thus less blur.
+    /// The lower the shutter angle, the less exposure time and thus less blur. Setting this to
+    /// `0.0` disables motion blur.
     ///
     /// A value greater than one is non-physical and results in an object's blur stretching further
     /// than it traveled in that frame. This might be a desirable effect for artistic reasons, but
@@ -87,28 +77,26 @@ pub struct MotionBlur {
     ///     Note that this will result in artifacts where the motion of objects will stretch further
     ///     than they moved between frames; users may find this distracting.
     pub shutter_angle: f32,
-    /// The quality of motion blur, corresponding to the maximum number of per-pixel samples taken
-    /// in each direction during blur.
+    /// The quality of motion blur: the most samples taken per pixel in each direction along the
+    /// blur.
     ///
-    /// Up to `samples * 2` samples are taken per pixel, along with the pixel itself, and twice that
-    /// for static pixels next to something moving, where noise shows most. Shorter blurs use fewer
-    /// samples. Higher values reduce noise.
+    /// Higher values reduce the noise in long blurs, and cost more. A blur never takes many more
+    /// samples than it is pixels long, so high values change nothing for short ones. Static pixels
+    /// next to something moving, where noise shows most, take twice as many.
+    ///
     /// Setting this to `0` disables motion blur.
     pub samples: u32,
-    /// How much of the blur caused by the camera turning to keep, from `0.0` to `1.0`.
+    /// How much of the blur caused by the camera turning to keep. Clamped between `0.0` and `1.0`.
     ///
-    /// At `1.0` (the default), all motion is blurred the same way, like a real camera. Lower values
-    /// reduce the blur when the camera turns, which is the motion players most often find
-    /// distracting or uncomfortable, while moving through the world and moving objects still blur.
-    /// With this and [`camera_translation_blur`](Self::camera_translation_blur) at `0.0`, the
-    /// static world stays sharp while the camera moves, and objects blur only by their own motion.
-    /// An object never blurs more than it moves on screen, so one that the camera follows stays
-    /// sharp.
+    /// At `1.0`, all motion is blurred the same way, like a real camera. Lower values reduce the
+    /// blur that players most often find distracting or uncomfortable. With this and
+    /// [`camera_translation_blur`](Self::camera_translation_blur) at `0.0`, only the motion of
+    /// objects themselves is blurred, and never by more than they move on screen, so an object that
+    /// the camera follows stays sharp.
     ///
-    /// Values other than `1.0` here or in `camera_translation_blur` cost a little extra work per
-    /// pixel to separate the camera's motion from objects' motion.
+    /// Values other than `1.0` in either cost a little extra work per pixel.
     pub camera_rotation_blur: f32,
-    /// How much of the blur caused by the camera moving to keep, from `0.0` to `1.0`.
+    /// How much of the blur caused by the camera moving to keep. Clamped between `0.0` and `1.0`.
     ///
     /// See [`camera_rotation_blur`](Self::camera_rotation_blur).
     pub camera_translation_blur: f32,
@@ -124,7 +112,7 @@ pub struct MotionBlur {
     /// The longest blur, on each side of a pixel, as a fraction of the viewport's width.
     ///
     /// Motion that would blur further than this is shortened to this length, keeping its
-    /// direction. The default of `0.05` is similar to other engines. Larger values let very fast
+    /// direction. The default of `0.05` is 96 pixels at 1080p. Larger values let very fast
     /// objects leave longer streaks, but those streaks get noisier, because the same number of
     /// samples are spread over more pixels.
     pub max_blur: f32,
@@ -134,11 +122,11 @@ pub struct MotionBlur {
     /// blurring along it is right for things moving in straight lines, but not for things turning
     /// fast: the blur of a spinning wheel streaks across it rather than around it. With this on,
     /// blur follows the circle through where each point was in the last frames. Where those are
-    /// unknown or don't fit a circle, for example right after a point comes into view, the blur
-    /// falls back to a straight line.
+    /// unknown or don't fit a circle, for example as a point enters the screen, the blur falls back
+    /// to a straight line.
     ///
-    /// This costs some GPU time, and the memory of three textures with a quarter of the viewport's
-    /// pixels. It has no effect without compute shaders (WebGL2).
+    /// This costs some GPU time, and 6 bytes of memory per pixel of the camera's render target. It
+    /// has no effect without compute shaders (WebGL2).
     pub velocity_history: bool,
 }
 
@@ -174,7 +162,7 @@ impl SyncComponent<RenderApp> for MotionBlur {
 
 impl ExtractComponent<RenderApp> for MotionBlur {
     type QueryData = (&'static Self, &'static Camera);
-    type QueryFilter = With<Camera>;
+    type QueryFilter = With<Camera3d>;
     type Out = (Self, MotionBlurUniform);
 
     fn extract_component((motion_blur, camera): QueryItem<Self::QueryData>) -> Option<Self::Out> {

@@ -1,6 +1,6 @@
-//! Fits the path of each 2x2 block's corner pixel from the history of the point under it, and stores
-//! the history for the next frame. A separate half resolution pass, because this is too expensive to
-//! run in `prepare` for every pixel.
+//! Fits the path of each 2x2 block's corner pixel from the history of the point under it, and
+//! stores the history for the next frame. A separate half resolution pass, because this is too
+//! expensive to run in `prepare` for every pixel.
 //!
 //! All of this uses motion as it is on screen, whatever the settings for camera motion, because it
 //! finds where points were in earlier frames. `prepare` scales the result.
@@ -9,10 +9,10 @@ import bevy_render::view::{frag_coord_to_uv, ndc_to_uv, uv_to_ndc};
 import package::motion_blur::{
     bindings::{history, history_output, motion_vectors, turns_output, view},
     common::{
-        SAME_SURFACE_DEPTH, complex_mul, cross_2d, decode_depth, encode_depth, half_exposure,
-        in_viewport, perpendicular,
+        SAME_SURFACE_DEPTH, complex_mul, cross_2d, decode_depth, depth_origin, encode_depth,
+        half_exposure, in_viewport, perpendicular,
     },
-    motion::{Path, path_curvature, pixel_depth, unscaled_motion},
+    motion::{pixel_depth, pixel_motion},
 };
 
 /// Motion over a frame shorter than this, in pixels, has no reliable direction.
@@ -22,19 +22,56 @@ const MIN_MOTION: f32 = 0.5;
 const MIN_SPEED_CHANGE: f32 = 0.3;
 const MAX_SPEED_CHANGE: f32 = 3.3;
 
+/// The path that a pixel's point sweeps over the blur, `s` from -1 to 1 across the exposure:
+/// `a sin(theta s) / theta + b (1 - cos(theta s)) / theta^2`. A point turning steadily about an
+/// axis moves on a circle, which the camera sees as an ellipse: this is that ellipse's arc through
+/// the pixel, where the point turns by `theta` in half the exposure. On a circle on screen, `b` is
+/// `perpendicular(a) * theta`, and on a straight line, it is zero.
+struct Path {
+    a: vec2<f32>,
+    b: vec2<f32>,
+}
+
+/// The path that turns by `theta` to each side of `pixel`, and ends at `ahead` and `behind`.
+fn path_through(pixel: vec2<f32>, ahead: vec2<f32>, behind: vec2<f32>, theta: f32) -> Path {
+    let half = sinc(0.5 * theta);
+    return Path(
+        (ahead - behind) * (0.5 / sinc(theta)),
+        (ahead + behind - 2.0 * pixel) / (half * half),
+    );
+}
+
+/// How fast a path turns at the pixel, in radians per pixel along it, toward
+/// `perpendicular(path.a)`. This is all that the later passes know of its shape: they follow a
+/// circular arc, which differs from an ellipse only toward the ends of a long blur. More would take
+/// another full resolution texture.
+fn path_curvature(path: Path) -> f32 {
+    let speed = length(path.a);
+    if speed > 1e-3 {
+        return cross_2d(path.a, path.b) / (speed * speed * speed);
+    }
+    return 0.0;
+}
+
+/// `sin(x) / x`, and 1 at zero.
+fn sinc(x: f32) -> f32 {
+    return select(sin(x) / x, 1.0 - x * x / 6.0, abs(x) < 1e-3);
+}
+
 @compute @workgroup_size(16, 16, 1)
 fn history_fit(@builtin(global_invocation_id) global_id: vec3<u32>) {
     if any(2u * global_id.xy >= textureDimensions(motion_vectors)) {
         return;
     }
     let coords = vec2<i32>(2u * global_id.xy);
-    let motion = unscaled_motion(coords);
-    let last = last_motion(coords, motion.xy, motion.z);
-    let depths = vec2(encode_depth(motion.z), encode_depth(last.z));
-    textureStore(history_output, global_id.xy, vec4(motion.xy, depths));
+    let current = pixel_motion(coords);
+    let motion = current.on_screen;
+    let last = last_motion(coords, motion, current.linear_depth);
+    let depths = vec2(encode_depth(current.linear_depth), encode_depth(last.z));
+    textureStore(history_output, global_id.xy, vec4(motion, depths));
 
-    let path = turning_path(coords, motion.xy, motion.z, last);
-    let straight = motion.xy * half_exposure();
+    let path = turning_path(coords, motion, current.linear_depth, last);
+    let straight = motion * half_exposure();
     let length_squared = dot(straight, straight);
     var turn = vec3(1.0, 0.0, 0.0);
     if length_squared > 1e-12 {
@@ -56,13 +93,19 @@ fn load_history(texel: vec2<i32>) -> vec4<f32> {
     return vec4(stored.xy, decode_depth(stored.z), decode_depth(stored.w));
 }
 
-/// Whether a texel of the velocity history is on the surface at `linear_depth`, and moved far enough
-/// to have a direction. `source` is the pixel that the point was at a frame ago, `reach` how far its
-/// depth can have changed, and `speed` how far it moved.
-fn same_surface(last: vec4<f32>, linear_depth: f32, source: vec2<i32>, reach: f32, speed: f32) -> bool {
+/// Whether a texel of the velocity history is on the surface at `linear_depth`, and moved far
+/// enough to have a direction. `source` is the pixel that the point was at a frame ago, `reach` how
+/// far its depth can have changed, and `speed` how far it moved.
+fn same_surface(
+    last: vec4<f32>,
+    linear_depth: f32,
+    source: vec2<i32>,
+    reach: f32,
+    speed: f32,
+) -> bool {
     let depth_change = abs(last.z - linear_depth);
     let last_speed = length(last.xy);
-    let tolerance = SAME_SURFACE_DEPTH * abs(linear_depth);
+    let tolerance = SAME_SURFACE_DEPTH * linear_depth;
     if last_speed < MIN_MOTION {
         return false;
     }
@@ -76,8 +119,8 @@ fn same_surface(last: vec4<f32>, linear_depth: f32, source: vec2<i32>, reach: f3
         || last_speed >= MAX_SPEED_CHANGE * speed {
         return false;
     }
-    // Nor can the texel be in front of what is rendered there now: then it belongs to something that
-    // has moved on, while a wheel's points move but its surface stays put.
+    // Nor can the texel be in front of what is rendered there now: then it belongs to something
+    // that has moved on, while a wheel's points move but its surface stays put.
     return pixel_depth(source) - last.z <= tolerance;
 }
 
@@ -91,9 +134,10 @@ fn last_motion(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32) -> vec4<
         return vec4(0.0);
     }
     // Things turning toward the camera change depth by more than a fixed tolerance allows, so allow
-    // for four times as much motion in depth as across the screen. The size of a pixel at this depth
-    // is `w` over the projection's vertical scale, across half the viewport's height.
-    let w = view.clip_from_view[2].w * -linear_depth + view.clip_from_view[3].w;
+    // for four times as much motion in depth as across the screen. The size of a pixel at this
+    // depth is `w` over the projection's vertical scale, across half the viewport's height.
+    let z = -(linear_depth + depth_origin());
+    let w = view.clip_from_view[2].w * z + view.clip_from_view[3].w;
     let reach = 4.0 * speed * 2.0 * w / (view.clip_from_view[1].y * view.viewport.w);
     let size = vec2<i32>(textureDimensions(history));
     let texel = min(source / 2, size - 1);
@@ -114,20 +158,20 @@ fn last_motion(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32) -> vec4<
             return neighbor;
         }
     }
-    let hidden = has_history(last) && last.z < linear_depth - SAME_SURFACE_DEPTH * abs(linear_depth);
+    let hidden = has_history(last) && last.z < linear_depth - SAME_SURFACE_DEPTH * linear_depth;
     return vec4(0.0, 0.0, select(0.0, -1.0, hidden), 0.0);
 }
 
-/// Turns a motion vector to point along the motion now (xy), with its curvature (z). A motion vector
-/// is the chord of the last frame's path, so it lags by half a frame's turn, and is shorter than the
-/// arc. The turn is known from the chord before it.
+/// Turns a motion vector to point along the motion now (xy), with its curvature (z). A motion
+/// vector is the chord of the last frame's path, so it lags by half a frame's turn, and is shorter
+/// than the arc. The turn is known from the chord before it.
 fn centered_motion(motion: vec2<f32>, last: vec4<f32>) -> vec3<f32> {
     if !has_history(last) {
         return vec3(motion, 0.0);
     }
     let turn = atan2(cross_2d(last.xy, motion), dot(last.xy, motion));
-    // A point turning steadily moves about as far each frame. Chords of very different lengths are a
-    // bad match, so trust only a small turn from them, at most 15 degrees.
+    // A point turning steadily moves about as far each frame. Chords of very different lengths are
+    // a bad match, so trust only a small turn from them, at most 15 degrees.
     let ratio = length(last.xy) / length(motion);
     let plausible = ratio > 0.67 && ratio < 1.5;
     let half_turn = select(clamp(0.5 * turn, -0.26, 0.26), 0.5 * turn, plausible);
@@ -142,7 +186,7 @@ fn centered_motion(motion: vec2<f32>, last: vec4<f32>) -> vec3<f32> {
 /// A point in view space, from its position in pixels and its linear depth.
 fn view_position(pixel: vec2<f32>, linear_depth: f32) -> vec3<f32> {
     let ndc = uv_to_ndc(frag_coord_to_uv(pixel, view.viewport));
-    let z = -linear_depth;
+    let z = -(linear_depth + depth_origin());
     let m = view.clip_from_view;
     let w = m[2].w * z + m[3].w;
     return vec3(
@@ -158,14 +202,14 @@ fn screen_position(position: vec3<f32>) -> vec3<f32> {
     return vec3(ndc_to_uv(clip.xy / clip.w) * view.viewport.zw + view.viewport.xy, clip.w);
 }
 
-/// How much to trust the curve through a point's last positions. Something that bounced has the same
-/// two motion vectors as something spinning fast, but on a spinning surface, motion also varies from
-/// place to place, by as much as it changed over time. This compares the two, using this frame's
-/// neighbors, because something else can be at the last position by now.
+/// How much to trust the curve through a point's last positions. Something that bounced has the
+/// same two motion vectors as something spinning fast, but on a spinning surface, motion also
+/// varies from place to place, by as much as it changed over time. This compares the two, using
+/// this frame's neighbors, because something else can be at the last position by now.
 fn curve_weight(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, last: vec2<f32>) -> f32 {
     let cos_turn = dot(last, motion) / max(length(last) * length(motion), 1e-6);
-    // Things also curve gently without spinning, so only sharp turns need the surface to agree. Gone
-    // by 60 degrees, since bounces turn motion by about 90. Blended, to avoid popping.
+    // Things also curve gently without spinning, so only sharp turns need the surface to agree.
+    // Gone by 60 degrees, since bounces turn motion by about 90. Blended, to avoid popping.
     let gentle = smoothstep(0.5, 0.98, cos_turn);
     if gentle >= 1.0 {
         return 1.0;
@@ -176,8 +220,8 @@ fn curve_weight(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, last: v
         // Too thin to tell: trust the curve, for the sake of spokes and blades.
         return 1.0;
     }
-    let change = (unscaled_motion(coords + step_x).xy - motion) * (motion.x / f32(step_x.x))
-        + (unscaled_motion(coords + step_y).xy - motion) * (motion.y / f32(step_y.y));
+    let change = (pixel_motion(coords + step_x).on_screen - motion) * (motion.x / f32(step_x.x))
+        + (pixel_motion(coords + step_y).on_screen - motion) * (motion.y / f32(step_y.y));
     let spinning = smoothstep(0.25, 0.75, length(change) / max(length(last - motion), 1e-6));
     return mix(gentle, 1.0, spinning);
 }
@@ -225,14 +269,18 @@ fn circle_path(
     let p0 = view_position(pixel, linear_depth);
     let p1 = view_position(pixel - motion, last.z);
     let p2 = view_position(pixel - motion - last.xy, last.w);
-    let e1 = p1 - p0;
-    let e2 = p2 - p0;
+    // In units of one side of the triangle. The center depends on its fifth power, which for
+    // something as far away as the sky would overflow.
+    let unit = max(length(p2 - p0), 1e-30);
+    let e1 = (p1 - p0) / unit;
+    let e2 = (p2 - p0) / unit;
     let normal = cross(e1, e2);
     let normal_squared = dot(normal, normal);
     if normal_squared <= 1e-6 * dot(e1, e1) * dot(e2, e2) {
         return fallback;
     }
-    let center = p0 + cross(dot(e1, e1) * e2 - dot(e2, e2) * e1, normal) / (2.0 * normal_squared);
+    let to_center = cross(dot(e1, e1) * e2 - dot(e2, e2) * e1, normal) / (2.0 * normal_squared);
+    let center = p0 + to_center * unit;
     let r0 = p0 - center;
     let r1 = p1 - center;
     let r2 = p2 - center;
@@ -252,13 +300,10 @@ fn circle_path(
         return fallback;
     }
     // Exact at the two ends of the blur and at the pixel.
-    let path = Path(
-        (ahead.xy - behind.xy) * (0.5 * theta / sin(theta)),
-        (ahead.xy + behind.xy - 2.0 * pixel) * (0.5 * theta * theta / (1.0 - cos(theta))),
-    );
+    let path = path_through(pixel, ahead.xy, behind.xy, theta);
     // Depths from the wrong surface can put the circle anywhere, so it takes a speed close to the
-    // motion vector's. It should also head the same way, unless the turn is steady: on a circle seen
-    // at an angle, a point can head away from the last frame's chord.
+    // motion vector's. It should also head the same way, unless the turn is steady: on a circle
+    // seen at an angle, a point can head away from the last frame's chord.
     let steady = abs(ratio - 1.0) < 0.05;
     if similar_speed(path.a, motion) && (steady || dot(path.a, motion) > 0.0) {
         return path;
@@ -272,21 +317,10 @@ fn similar_speed(velocity: vec2<f32>, motion: vec2<f32>) -> bool {
     return speed > MIN_SPEED_CHANGE * expected && speed < MAX_SPEED_CHANGE * expected;
 }
 
-/// The path of a point that something in front has just uncovered, and with it the point's last
-/// positions: from the turn of the surface around it, or `fallback` where that does not turn.
-fn uncovered_path(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, fallback: Path) -> Path {
-    let local = plane_turn_path(coords, linear_depth);
-    let path = local.path;
-    if local.weight <= 0.0 || !similar_speed(path.a, motion) || dot(path.a, motion) <= 0.0 {
-        return fallback;
-    }
-    return Path(mix(fallback.a, path.a, local.weight), mix(fallback.b, path.b, local.weight));
-}
-
 /// A neighbor of `coords` on the same surface, `step` pixels to one side or else the other: its
 /// offset in pixels, or zero if neither is.
 fn surface_neighbor(coords: vec2<i32>, step: vec2<i32>, linear_depth: f32) -> vec2<i32> {
-    let tolerance = SAME_SURFACE_DEPTH * abs(linear_depth);
+    let tolerance = SAME_SURFACE_DEPTH * linear_depth;
     for (var side = 1; side >= -1; side -= 2) {
         let neighbor = coords + step * side;
         if in_viewport(neighbor) && abs(pixel_depth(neighbor) - linear_depth) <= tolerance {
@@ -303,21 +337,15 @@ fn on_plane(pixel: vec2<f32>, origin: vec3<f32>, normal: vec3<f32>) -> vec3<f32>
     return near + along * (dot(normal, origin - near) / dot(normal, along));
 }
 
-/// A path, and how much to trust it, from 0 to 1.
-struct TurnPath {
-    path: Path,
-    weight: f32,
-}
-
-const NO_TURN: TurnPath = TurnPath(Path(vec2(0.0), vec2(0.0)), 0.0);
-
-/// The path of a point on a surface that turns within its own plane, like a wheel, from this frame
-/// alone. The plane comes from neighboring depths, and the turn from the neighbors' motion vectors.
-fn plane_turn_path(coords: vec2<i32>, linear_depth: f32) -> TurnPath {
+/// The path of a point that something in front has just uncovered, and with it the point's last
+/// positions: from how the surface around it turns in this frame, or `fallback` where it doesn't
+/// turn within its own plane, like a wheel. The plane comes from neighboring depths, and the turn
+/// from the neighbors' motion vectors.
+fn uncovered_path(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, fallback: Path) -> Path {
     let step_x = surface_neighbor(coords, vec2(2, 0), linear_depth);
     let step_y = surface_neighbor(coords, vec2(0, 2), linear_depth);
     if all(step_x == vec2(0)) || all(step_y == vec2(0)) {
-        return NO_TURN;
+        return fallback;
     }
     let coords_x = coords + step_x;
     let coords_y = coords + step_y;
@@ -328,9 +356,9 @@ fn plane_turn_path(coords: vec2<i32>, linear_depth: f32) -> TurnPath {
     let now_x = view_position(pixel_x, pixel_depth(coords_x));
     let now_y = view_position(pixel_y, pixel_depth(coords_y));
     let normal = normalize(cross(now_x - now, now_y - now));
-    let before = on_plane(pixel - unscaled_motion(coords).xy, now, normal);
-    let before_x = on_plane(pixel_x - unscaled_motion(coords_x).xy, now, normal);
-    let before_y = on_plane(pixel_y - unscaled_motion(coords_y).xy, now, normal);
+    let before = on_plane(pixel - motion, now, normal);
+    let before_x = on_plane(pixel_x - pixel_motion(coords_x).on_screen, now, normal);
+    let before_y = on_plane(pixel_y - pixel_motion(coords_y).on_screen, now, normal);
     // A surface turning in its plane turns the lines to both neighbors by as much, and keeps their
     // lengths.
     let edge_x = now_x - now;
@@ -346,12 +374,12 @@ fn plane_turn_path(coords: vec2<i32>, linear_depth: f32) -> TurnPath {
     let mismatch = max(abs(turn_x - turn_y), max(abs(stretch_x - 1.0), abs(stretch_y - 1.0)));
     let weight = 1.0 - smoothstep(0.05, 0.1, mismatch);
     if weight <= 0.0 {
-        return NO_TURN;
+        return fallback;
     }
-    // In the plane, as complex numbers about the turn's center: the point moved by
-    // `d = (1 - e^(-i turn)) r` over the frame, and is `(e^(i phi) - 1) r` from where it is now
-    // after a further turn by `phi`. So it is `d sin(phi / 2) / sin(turn / 2) e^(i (phi + turn) / 2)`
-    // away, which needs no center, and is `d phi / turn` for a small turn: the straight motion.
+    // In the plane, as complex numbers about the turn's center: the point moved by `d = (1 - e^(-i
+    // turn)) r` over the frame, and is `(e^(i phi) - 1) r` from where it is now after a further
+    // turn by `phi`. So it is `d sin(phi / 2) / sin(turn / 2) e^(i (phi + turn) / 2)` away, which
+    // needs no center, and is `d phi / turn` for a small turn: the straight motion.
     let u = normalize(edge_x);
     let v = cross(normal, u);
     let d = vec2(dot(now - before, u), dot(now - before, v));
@@ -364,23 +392,13 @@ fn plane_turn_path(coords: vec2<i32>, linear_depth: f32) -> TurnPath {
         let offset = complex_mul(vec2(cos(spin), sin(spin)), d) * scale;
         let end = screen_position(now + u * offset.x + v * offset.y);
         if end.z <= 0.0 {
-            return NO_TURN;
+            return fallback;
         }
         ends[i] = end.xy;
     }
-    // The `Path` through both ends, in a form that stays finite as `theta` goes to zero.
-    let theta = abs(turn) * half_exposure();
-    let sinc_half = sinc(0.5 * theta);
-    return TurnPath(
-        Path(
-            (ends[0] - ends[1]) * (0.5 / sinc(theta)),
-            (ends[0] + ends[1] - 2.0 * pixel) / (sinc_half * sinc_half),
-        ),
-        weight,
-    );
-}
-
-/// `sin(x) / x`, and 1 at zero.
-fn sinc(x: f32) -> f32 {
-    return select(sin(x) / x, 1.0 - x * x / 6.0, abs(x) < 1e-3);
+    let path = path_through(pixel, ends[0], ends[1], turn * half_exposure());
+    if !similar_speed(path.a, motion) || dot(path.a, motion) <= 0.0 {
+        return fallback;
+    }
+    return Path(mix(fallback.a, path.a, weight), mix(fallback.b, path.b, weight));
 }

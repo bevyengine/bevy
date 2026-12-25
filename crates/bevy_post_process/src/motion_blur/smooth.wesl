@@ -10,17 +10,23 @@ import package::motion_blur::{
     },
 };
 
-/// The most taps on each side of the center. It takes many to average out a small bright object that
-/// only some of the gather's samples hit.
+/// The most taps on each side of the center. It takes many to average out a small bright object
+/// that only some of the gather's samples hit.
 const FULL_TAPS: i32 = 8;
 /// The same at half resolution, where the taps are a blurred pixel apart: enough for the longest
 /// blurs.
 const HALF_TAPS: i32 = 16;
 
-/// The blur added over a static neighbor (its color `blurred` against its own `sharp` color), carried
-/// over to a static pixel of color `center`. Darkening is carried over as the fraction of the
-/// neighbor's color that was replaced: subtracting a bright neighbor's loss from a dim pixel would
-/// push it below black.
+/// Samples closer together than this, in pixels, leave no noise to smooth.
+const MIN_STRATUM: f32 = 1.5;
+/// The least that blur is smoothed, in pixels: at half resolution, the grid of the blurred pixels
+/// would show otherwise.
+const MIN_REACH: f32 = 2.0;
+
+/// The blur added over a static neighbor (its color `blurred` against its own `sharp` color),
+/// carried over to a static pixel of color `center`. Darkening is carried over as the fraction of
+/// the neighbor's color that was replaced: subtracting a bright neighbor's loss from a dim pixel
+/// would push it below black.
 fn added_blur(blurred: vec3<f32>, sharp: vec3<f32>, center: vec3<f32>) -> vec3<f32> {
     let difference = blurred - sharp;
     let replaced = saturate(-difference / max(sharp, vec3(1e-4)));
@@ -34,17 +40,16 @@ fn added_tap_weight(tap_motion: vec2<f32>, sample_step: f32) -> f32 {
     return saturate(1.0 - (length(tap_motion) - MIN_BLUR_RADIUS) / sample_step);
 }
 
-/// How far the blur at a pixel can be smoothed along `direction`, in pixels, given the motion there:
-/// one stratum of its own blur, since farther would blur it a second time, and at least the spacing of
-/// the blurred pixels, or their grid would show.
+/// How far the blur at a pixel can be smoothed along `direction`, in pixels, given the motion
+/// there: one stratum of its own blur, since farther would blur it a second time.
 fn smoothing_reach(motion: vec2<f32>, direction: vec2<f32>, stratum: f32) -> f32 {
-    return abs(dot(motion, direction)) * stratum + 2.0;
+    return abs(dot(motion, direction)) * stratum + MIN_REACH;
 }
 
-/// How much a tap `distance` pixels away counts, given the `smoothing_reach` at the center and at the
-/// tap. Silhouettes are smoothed across too, because the gather already blends both sides. On the
-/// same surface, the blur is smoothed as far as the larger reach. Across an edge, only as far as the
-/// surface in front does: its blur spreads over what is behind it.
+/// How much a tap `distance` pixels away counts, given the `smoothing_reach` at the center and at
+/// the tap. Silhouettes are smoothed across too, because the gather already blends both sides. On
+/// the same surface, the blur is smoothed as far as the larger reach. Across an edge, only as far
+/// as the surface in front does: its blur spreads over what is behind it.
 fn smoothing_weight(
     center_reach: f32,
     tap_reach: f32,
@@ -83,7 +88,7 @@ fn smooth_full(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32>
     let sample_count = f32(gather_sample_count(v_max_length));
     let path = smoothing_path(center, tile_motion.xy, v_max_length, tile_motion.z, sample_count);
     let sample_step = path.z;
-    if sample_step < 1.5 {
+    if sample_step < MIN_STRATUM {
         return textureLoad(blur_texture, p, 0);
     }
     var blurred = vec3(0.0);
@@ -99,7 +104,8 @@ fn smooth_full(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32>
         let t = f32(i) / f32(taps);
         // Taps come in mirrored pairs, but the center counts once.
         let tent = (1.0 - t * 0.5) * select(1.0, 0.5, i == 0);
-        let offsets = smoothing_offsets(path, t * sample_step);
+        let distance = t * sample_step;
+        let offsets = smoothing_offsets(path, distance);
         let plus = clamp_to_viewport(p + offsets.xy);
         let minus = clamp_to_viewport(p + offsets.zw);
         let blurred_plus = textureLoad(blur_texture, plus, 0).rgb;
@@ -108,15 +114,15 @@ fn smooth_full(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32>
         let prepared_minus = textureLoad(prepared, minus, 0);
         let plus_reach = smoothing_reach(prepared_plus.xy, path.xy, stratum);
         let plus_weight =
-            smoothing_weight(center_reach, plus_reach, center.z, prepared_plus.z, t * sample_step);
+            smoothing_weight(center_reach, plus_reach, center.z, prepared_plus.z, distance);
         let minus_reach = smoothing_reach(prepared_minus.xy, path.xy, stratum);
         let minus_weight =
-            smoothing_weight(center_reach, minus_reach, center.z, prepared_minus.z, t * sample_step);
+            smoothing_weight(center_reach, minus_reach, center.z, prepared_minus.z, distance);
         blurred += (blurred_plus * plus_weight + blurred_minus * minus_weight) * tent;
         blurred_weight += (plus_weight + minus_weight) * tent;
         // A pair counts only as much as its weaker tap, so that the window stays centered at a
-        // silhouette: averaging only the taps on the outer side, where the blur fades, would make it
-        // fainter right next to the object.
+        // silhouette: averaging only the taps on the outer side, where the blur fades, would make
+        // it fainter right next to the object.
         let pair_weight = tent * min(
             added_tap_weight(prepared_plus.xy, sample_step),
             added_tap_weight(prepared_minus.xy, sample_step),
@@ -142,8 +148,9 @@ struct SmoothedBlur {
     @location(1) layer: vec4<f32>,
 }
 
-/// One tap of the smoothing at half resolution: the blurred color, the motion and depth of the surface
-/// there, and what is blurred over it if it is static, as color premultiplied by coverage in alpha.
+/// One tap of the smoothing at half resolution: the blurred color, the motion and depth of the
+/// surface there, and what is blurred over it if it is static, as color premultiplied by coverage
+/// in alpha.
 struct Tap {
     blurred: vec3<f32>,
     motion: vec2<f32>,
@@ -158,11 +165,12 @@ fn layer_from_blur(gathered: vec4<f32>, sharp: vec3<f32>) -> vec4<f32> {
 }
 
 /// With `whole_texel`, reads the nearest blurred pixel instead of interpolating. A static center
-/// needs that to tell surfaces apart (see `not_in_front`): halfway between two, the blur is a mix of
-/// both. Something moving is blurred anyway, and there interpolating leaves less noise.
+/// needs that to tell surfaces apart (see `not_in_front`): halfway between two, the blur is a mix
+/// of both. Something moving is blurred anyway, and there interpolating leaves less noise.
 fn read_tap(position: vec2<i32>, whole_texel: bool, half_size: vec2<i32>) -> Tap {
     let snapped = (position + RES_SCALE / 2) / RES_SCALE * RES_SCALE;
-    let q = min(clamp_to_viewport(select(position, snapped, whole_texel)), (half_size - 1) * RES_SCALE);
+    let nearest = clamp_to_viewport(select(position, snapped, whole_texel));
+    let q = min(nearest, (half_size - 1) * RES_SCALE);
     let surface = textureLoad(prepared, q, 0);
     let uv = (vec2<f32>(q) / f32(RES_SCALE) + 0.5) / vec2<f32>(half_size);
     let gathered = textureSampleLevel(blur_texture, linear_sampler, uv, 0.0);
@@ -203,7 +211,7 @@ fn smooth_half(@builtin(position) position: vec4<f32>) -> SmoothedBlur {
     // Static taps whose pair is not: next to something moving, all there is.
     var lone_layer = vec4(0.0);
     var lone_weight = 0.0;
-    if path.z >= 1.5 {
+    if path.z >= MIN_STRATUM {
         // Taps closer than the blurred pixels read the same ones, and taps farther apart skip some,
         // whose noise stays in the image as grain.
         let radius = max(0.5 * path.z, f32(RES_SCALE));

@@ -240,6 +240,7 @@ macro_rules! impl_to_indexed_binding_slice {
 
 all_tuples_with_size!(impl_to_indexed_binding_slice, 1, 32, T, n, s);
 
+#[derive(Clone)]
 pub struct DynamicBindGroupEntries<'b> {
     pub entries: Vec<BindGroupEntry<'b>>,
 }
