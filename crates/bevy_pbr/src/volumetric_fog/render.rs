@@ -711,12 +711,21 @@ pub fn prepare_volumetric_fog_uniforms(
                 jitter_strength: volumetric_fog.jitter,
             });
 
-            view_fog_volumes.push(ViewFogVolume {
-                uniform_buffer_offset,
-                exterior: !interior,
-                density_texture: fog_volume.density_texture.as_ref().map(Handle::id),
-            });
+            view_fog_volumes.push((
+                ViewFogVolume {
+                    uniform_buffer_offset,
+                    exterior: !interior,
+                    density_texture: fog_volume.density_texture.as_ref().map(Handle::id),
+                },
+                view_from_local.translation.length(),
+            ));
         }
+
+        // Sort back to front as required for alpha blending.
+        // ECS query order doesn't guarantee spatial ordering.
+        view_fog_volumes.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        let view_fog_volumes = view_fog_volumes.into_iter().map(|a| a.0).collect();
 
         commands
             .entity(view_entity)
