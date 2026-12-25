@@ -1,260 +1,241 @@
-//! Reconstructs full-resolution reflections from those traced at reduced
+//! Reconstructs full-resolution reflections from rays traced at reduced
 //! resolution.
 
-import package::{
-    render::{
-        pbr_lighting as lighting,
-        pbr_types,
-        mesh_view_bindings::{globals, depth_prepass_texture, ssr_settings},
-        utils,
-        view_transformations::{
-            depth_ndc_to_view_z,
-            frag_coord_to_ndc,
-            position_ndc_to_world,
-            position_world_to_ndc,
-        },
-    },
-    ssr::{
-        common::{
-            hit_own_surface,
-            is_mirror,
-            pixel_to_trace_coord,
-            reflected_color,
-            ssr_ray_roughness,
-            stbn_texture,
-            trace_texel_to_pixel,
-            trace_texture,
-        },
-        raymarch::{depth_uv_to_ndc, ndc_to_depth_uv},
+import package::render::{
+    mesh_view_bindings::{depth_prepass_texture, ssr_settings, view},
+    pbr_lighting as lighting,
+    pbr_types,
+    utils,
+    view_transformations::{
+        depth_ndc_to_view_z,
+        frag_coord_to_ndc,
+        position_ndc_to_world,
+        position_world_to_ndc,
     },
 };
 import bevy_render::utils::octahedral_decode;
-@if(SSR_APPROXIMATE) import package::ssr::common::reflected_history;
+import package::ssr::common::{
+    ssr_sample_color,
+    ssr_blue_noise,
+    ssr_has_blue_noise,
+    ssr_noise_seed,
+    ssr_ray_roughness,
+    ssr_trace_coord,
+    ssr_trace_texture,
+    ssr_traced_frag_coord,
+    ssr_uv_to_depth_texel,
+    ssr_view_z,
+};
+import package::ssr::ray::{
+    ssr_history,
+    ssr_hit_own_surface,
+};
+import package::ssr::raymarch::{is_orthographic, ndc_to_depth_uv};
 
-/// Above this roughness, a pixel reuses all of the 4x4 nearest rays rather than
-/// 4 of them, as they scatter too widely for 4 to average out.
-const REUSE_ALL_ROUGHNESS: f32 = 0.35;
+/// Above this perceptual roughness, `ssr_upsample_stochastic` considers all of the
+/// 4x4 nearest rays rather than 4 of them.
+const SSR_REUSE_ALL_ROUGHNESS: f32 = 0.35;
 
-/// How much a ray traced from a pixel at `origin_depth` tells of one at
-/// `view_z`, so that reflections don't bleed across edges.
-fn depth_weight(origin_depth: f32, view_z: f32) -> f32 {
-    let relative_difference = abs(depth_ndc_to_view_z(origin_depth) - view_z) / max(abs(view_z), 1e-4);
-    return exp(-50.0 * relative_difference);
-}
+/// How quickly rays from other depths lose their weight: by a factor of e for each
+/// 2% of difference, relative to the distance, or to the height of an orthographic
+/// view.
+const SSR_DEPTH_REJECTION: f32 = 50.0;
 
-/// Reconstructs the reflection at a full-resolution pixel from the rays traced
-/// around it.
+/// Upsamples the reflection at a full-resolution pixel from nearby rays, for a
+/// surface that's too rough to be a mirror.
 ///
-/// This reuses 4 or all of the 4x4 nearest rays. Each is reweighed by how likely
-/// this pixel's own BRDF was to send it, over how likely the pixel that traced it
-/// was to [1], and then one is picked at random in proportion to its weight.
+/// This considers 4 of the 4x4 nearest rays, or all 16 on rough surfaces, and
+/// rejects those from other depths. Each ray is weighted by this pixel's BRDF
+/// over the ray's PDF [1], then one is picked in proportion to its weight.
+/// Picking one instead of blending keeps the noise pixel-sized, which temporal
+/// antialiasing removes best.
 ///
-/// Picking one rather than blending keeps the noise pixel-sized, which temporal
-/// antialiasing averages out. If they were blended, each ray's noise would cover
-/// a block of pixels, which temporal antialiasing keeps as detail.
-///
-/// Returns the color reflected, weighted by the fraction of rays that hit, in
-/// RGB, and that fraction in alpha.
+/// Returns the premultiplied reflected color, before the surface's specular
+/// albedo, with the hit fraction in alpha.
 ///
 /// [1]: https://www.ea.com/frostbite/news/stochastic-screen-space-reflections
-fn upsample_ssr(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) -> vec4<f32> {
-    let perceptual_roughness = pbr_input.material.perceptual_roughness;
-    if (is_mirror(perceptual_roughness)) {
-        return upsample_mirror_ssr(frag_coord, pbr_input, pbr_input.N);
-    }
+fn ssr_upsample_stochastic(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) -> vec4<f32> {
+    let trace_size = vec2<i32>(textureDimensions(ssr_trace_texture));
+    let base = vec2<i32>(floor(ssr_trace_coord(frag_coord.xy)));
+    let view_z = ssr_view_z(frag_coord.z);
 
     let N = pbr_input.N;
     let V = pbr_input.V;
     let P = pbr_input.world_position.xyz;
+    let perceptual_roughness = pbr_input.material.perceptual_roughness;
     let roughness = ssr_ray_roughness(perceptual_roughness);
     let NdotV = max(dot(N, V), 1e-4);
-    let view_z = depth_ndc_to_view_z(max(frag_coord.z, 1e-7));
 
-    let last_texel = vec2<i32>(textureDimensions(trace_texture)) - 1;
-    let base = vec2<i32>(floor(pixel_to_trace_coord(frag_coord.xy)));
+    var rng = ssr_noise_seed(frag_coord.xy);
 
-    var rng = (u32(frag_coord.x) * 2131358057u) ^ (u32(frag_coord.y) * 3416869721u) ^
-        (globals.frame_count * 1199786941u);
-
-    // The candidates that this pixel's BRDF can send. `x` is 1 for a hit, and
-    // `yz` the UV of the hit.
-    var candidates: array<vec3<f32>, 16>;
-    var weights: array<f32, 16>;
+    // Where each candidate hit, with 1 for a hit or 0 for a miss in W.
+    var hits: array<vec4<f32>, 16>;
+    // The weight of each candidate by depth alone, then with the BRDF too.
+    var weights: array<vec2<f32>, 16>;
+    var total_weight = vec2(0.0);
     var count = 0;
-    var total_weight = 0.0;
-    // If there are none, fall back to a pick by position alone. Each candidate
-    // replaces the pick so far with probability equal to its share of the total.
-    var fallback = vec3(0.0);
-    var fallback_weight = 0.0;
 
-    let use_all = perceptual_roughness > REUSE_ALL_ROUGHNESS;
-    for (var i = 0; i < select(4, 16, use_all); i += 1) {
-        var offset = vec2(i % 4, i / 4) - 1;
-        if (!use_all) {
-            // One at random from each 2x2 quarter.
+    // Smooth surfaces take one random ray from each 2x2 quarter of the 4x4
+    // nearest. Rough surfaces scatter rays too widely for 4 to be enough, so they
+    // consider all 16.
+    let candidates = select(4, 16, perceptual_roughness > SSR_REUSE_ALL_ROUGHNESS);
+    for (var i = 0; i < candidates; i += 1) {
+        var offset = vec2(i % 4 - 1, i / 4 - 1);
+        if (candidates == 4) {
             let r = u32(utils::rand_f(&rng) * 4.0);
             offset = 2 * vec2(i & 1, i >> 1u) - 1 + vec2(i32(r & 1u), i32(r >> 1u));
         }
-        let texel = clamp(base + offset, vec2(0), last_texel);
-        let traced = textureLoad(trace_texture, texel, 0);
+        let texel = clamp(base + offset, vec2(0), trace_size - 1);
+        let traced = textureLoad(ssr_trace_texture, texel, 0);
         if (traced.w == 0u) {
             continue;
         }
-        let distance = bitcast<f32>(traced.y);
+        let hit_distance = bitcast<f32>(traced.y);
         let pdf = bitcast<f32>(traced.z);
         let origin_depth = bitcast<f32>(traced.w);
-        let hit = distance >= 0.0;
+        let hit = hit_distance >= 0.0;
 
         // Where the ray went.
         let R = octahedral_decode(unpack2x16unorm(traced.x));
         var hit_world = vec3(0.0);
-        var hit_uv = vec2(0.0);
         if (hit) {
-            let origin_pixel = vec2<f32>(trace_texel_to_pixel(texel)) + 0.5;
-            let origin = position_ndc_to_world(frag_coord_to_ndc(vec4(origin_pixel, origin_depth, 1.0)));
-            hit_world = origin + R * distance;
-            hit_uv = ndc_to_depth_uv(position_world_to_ndc(hit_world).xy);
+            let origin = position_ndc_to_world(frag_coord_to_ndc(ssr_traced_frag_coord(texel, origin_depth)));
+            hit_world = origin + R * hit_distance;
         }
 
-        // Borrow from all rays alike, rather than favoring the nearest, so that
-        // neighboring pixels rarely pick the same ray. Temporal antialiasing
-        // compares each pixel with its neighbors to reject stale history, and
-        // neighbors that agree because they share a ray would make it keep
-        // blotches of that ray's color. Each ray carries its own hit point, so
-        // this doesn't blur the reflection.
-        let weight = depth_weight(origin_depth, view_z);
-        let candidate = vec3(select(0.0, 1.0, hit), hit_uv);
-        fallback_weight += weight;
-        if (utils::rand_f(&rng) * fallback_weight < weight) {
-            fallback = candidate;
-        }
+        // Don't favor the nearest rays. Neighboring pixels would often pick the
+        // same one, and temporal antialiasing would keep the resulting blotches
+        // as detail. This doesn't blur the reflection, because each ray has its
+        // own hit point.
+        let depth_weight = ssr_depth_weight(origin_depth, view_z);
 
         // The direction from this pixel to where the ray went.
         let L = select(R, normalize(hit_world - P), hit);
         let NdotL = dot(N, L);
-        if (NdotL <= 0.0 || pdf <= 0.0) {
-            continue;
+        var brdf_over_pdf = 0.0;
+        if (NdotL > 0.0 && pdf > 0.0) {
+            let H = normalize(L + V);
+            brdf_over_pdf = lighting::D_GGX(roughness, saturate(dot(N, H)), cross(N, H))
+                * lighting::V_SmithGGXCorrelated(roughness, NdotV, NdotL) * NdotL / pdf;
         }
-        let H = normalize(L + V);
-        let NdotH = saturate(dot(N, H));
-        let brdf = lighting::D_GGX(roughness, NdotH, cross(N, H)) *
-            lighting::V_SmithGGXCorrelated(roughness, NdotV, NdotL) * NdotL;
-        candidates[count] = candidate;
-        weights[count] = weight * brdf / pdf;
+
+        hits[count] = vec4(hit_world, select(0.0, 1.0, hit));
+        weights[count] = depth_weight * vec2(1.0, brdf_over_pdf);
         total_weight += weights[count];
         count += 1;
     }
 
-    var pick = fallback;
-    if (total_weight > 0.0) {
-        // Prefer blue noise, so that the picks of neighboring pixels and frames
-        // are evenly spread, which temporal antialiasing averages out faster.
-        var u = utils::rand_f(&rng);
-        let stbn_dims = textureDimensions(stbn_texture);
-        if (all(stbn_dims > vec2(1u))) {
-            u = textureLoad(
-                stbn_texture,
-                vec2<u32>(frag_coord.xy) % stbn_dims,
-                i32(globals.frame_count % textureNumLayers(stbn_texture)),
-                0
-            ).w;
-        }
-        var running_total = 0.0;
-        for (var i = 0; i < count; i += 1) {
-            running_total += weights[i];
-            pick = candidates[i];
-            if (u * total_weight < running_total) {
-                break;
-            }
+    // If this pixel's BRDF can't produce any of the rays, pick by depth alone.
+    let use_brdf = total_weight.y > 0.0;
+    // Blue noise spreads the picks evenly across pixels and frames.
+    var random = utils::rand_f(&rng);
+    if (ssr_has_blue_noise()) {
+        random = ssr_blue_noise(frag_coord.xy).w;
+    }
+    random *= select(total_weight.x, total_weight.y, use_brdf);
+    var pick = vec4(0.0);
+    var sum = 0.0;
+    for (var i = 0; i < count; i += 1) {
+        pick = hits[i];
+        sum += select(weights[i].x, weights[i].y, use_brdf);
+        if (random < sum) {
+            break;
         }
     }
-    if (pick.x == 0.0) {
+    if (pick.w == 0.0) {
         return vec4(0.0);
     }
-
-    // The direction from this pixel to what the ray hit.
-    let depth_size = vec2<f32>(textureDimensions(depth_prepass_texture));
-    let hit_texel = vec2<i32>(clamp(pick.yz * depth_size, vec2(0.0), depth_size - 1.0));
-    let hit_depth = max(textureLoad(depth_prepass_texture, hit_texel, 0), 1e-7);
-    let hit_world = position_ndc_to_world(vec3(depth_uv_to_ndc(pick.yz), hit_depth));
-    return vec4(reflected_color(pick.yz, normalize(hit_world - P)), 1.0);
+    return vec4(ssr_sample_color(ndc_to_depth_uv(position_world_to_ndc(pick.xyz).xy)), 1.0);
 }
 
-/// Like `upsample_ssr`, for a surface that reflects like a mirror with the normal
-/// `N`.
+/// Upsamples the mirror reflection at a full-resolution pixel from nearby rays,
+/// whatever its roughness.
 ///
-/// A mirror reflects in one exact direction, and the distance its ray travels
-/// changes smoothly from pixel to pixel across a surface, so this interpolates
-/// the distance of the 2x2 nearest rays. Blending the colors they found instead
-/// would blend slightly offset copies of the reflection.
-fn upsample_mirror_ssr(
-    frag_coord: vec4<f32>,
-    pbr_input: pbr_types::PbrInput,
-    N: vec3<f32>,
-) -> vec4<f32> {
-    let last_texel = vec2<i32>(textureDimensions(trace_texture)) - 1;
-    let trace_coord = pixel_to_trace_coord(frag_coord.xy);
+/// Mirror reflections aren't noisy, so this interpolates the hit distances of the
+/// 2x2 nearest rays, rejecting those from other depths.
+///
+/// Returns the premultiplied reflected color, before the surface's specular
+/// albedo, with the hit fraction in alpha.
+fn ssr_upsample_mirror(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) -> vec4<f32> {
+    let trace_size = vec2<i32>(textureDimensions(ssr_trace_texture));
+    let trace_coord = ssr_trace_coord(frag_coord.xy);
     let base = vec2<i32>(floor(trace_coord));
     let bilinear = fract(trace_coord);
-    let view_z = depth_ndc_to_view_z(max(frag_coord.z, 1e-7));
+    let view_z = ssr_view_z(frag_coord.z);
 
-    var distance_sum = 0.0;
+    // The weighted sum of hit distances, and the total weight of hits and of all
+    // rays.
+    var hit_distance_sum = 0.0;
     var hit_weight = 0.0;
     var total_weight = 0.0;
     for (var i = 0; i < 4; i += 1) {
         let offset = vec2(i & 1, i >> 1u);
-        let traced = textureLoad(trace_texture, clamp(base + offset, vec2(0), last_texel), 0);
+        let texel = clamp(base + offset, vec2(0), trace_size - 1);
+        let traced = textureLoad(ssr_trace_texture, texel, 0);
         if (traced.w == 0u) {
             continue;
         }
-        let per_axis = select(1.0 - bilinear, bilinear, offset == vec2(1));
-        let weight = (per_axis.x * per_axis.y + 1e-4) * depth_weight(bitcast<f32>(traced.w), view_z);
-        let distance = bitcast<f32>(traced.y);
-        if (distance >= 0.0) {
-            distance_sum += weight * distance;
+        let blend = mix(1.0 - bilinear, bilinear, vec2<f32>(offset));
+        let weight = (blend.x * blend.y + 1e-4) * ssr_depth_weight(bitcast<f32>(traced.w), view_z);
+        let hit_distance = bitcast<f32>(traced.y);
+        if (hit_distance >= 0.0) {
+            hit_distance_sum += weight * hit_distance;
             hit_weight += weight;
         }
         total_weight += weight;
     }
+
     if (hit_weight <= 1e-6) {
         return vec4(0.0);
     }
-    // Where only some of the rays nearby hit, the environment map fills in the
-    // rest.
-    return follow_mirror_ray(pbr_input, N, distance_sum / hit_weight) * (hit_weight / total_weight);
-}
-
-/// Returns the color of what a mirror of normal `N` reflects from `distance`
-/// away, with 1 in alpha, or 0 if nothing is there.
-fn follow_mirror_ray(pbr_input: pbr_types::PbrInput, N: vec3<f32>, distance: f32) -> vec4<f32> {
-    let P = pbr_input.world_position.xyz;
-    let R = reflect(-pbr_input.V, N);
-    let hit_ndc = position_world_to_ndc(P + R * distance);
-    let hit_uv = ndc_to_depth_uv(hit_ndc.xy);
-
-    // The rays nearby were traced from a coarser grid, so next to the edge of what
-    // they hit, this pixel's own ray may pass it by. Check the depth buffer where
-    // it would land, so that reflections have edges at full resolution.
-    let depth_size = vec2<f32>(textureDimensions(depth_prepass_texture));
-    let scene_depth = textureLoad(
-        depth_prepass_texture,
-        clamp(vec2<i32>(hit_uv * depth_size), vec2(0), vec2<i32>(depth_size) - 1),
-        0,
-    );
-    let scene_view_z = depth_ndc_to_view_z(max(scene_depth, 1e-7));
-    let hit_view_z = depth_ndc_to_view_z(max(hit_ndc.z, 1e-7));
-    if (any(abs(hit_ndc.xy) > vec2(1.0))
-        || abs(scene_view_z - hit_view_z) > ssr_settings.thickness
-        // Next to the foot of an object, the rays nearby may have gone less far
-        // than this one would.
-        || hit_own_surface(hit_uv, R, P, N)) {
+    let radiance = ssr_sample_mirror(pbr_input, hit_distance_sum / hit_weight);
+    if (radiance.a == 0.0) {
         return vec4(0.0);
     }
-    @if(SSR_APPROXIMATE) {
-        let history = reflected_history(hit_uv);
-        if (history.a > 0.0) {
-            return history;
-        }
-    }
-    return vec4(reflected_color(hit_uv, R), 1.0);
+    // The environment map fills in for the rays that missed.
+    return radiance * (hit_weight / total_weight);
 }
+
+/// The weight of a ray by how close the depth that it started from is to this
+/// pixel's.
+fn ssr_depth_weight(origin_depth: f32, view_z: f32) -> f32 {
+    var scale = max(abs(view_z), 1e-4);
+    // The size of an orthographic view doesn't depend on the distance.
+    if (is_orthographic()) {
+        scale = 2.0 / view.clip_from_view[1][1];
+    }
+    return exp(-SSR_DEPTH_REJECTION * abs(depth_ndc_to_view_z(origin_depth) - view_z) / scale);
+}
+
+/// Samples the mirror reflection of a pixel at a given hit distance. Alpha is 1
+/// for a hit and 0 for a miss.
+fn ssr_sample_mirror(pbr_input: pbr_types::PbrInput, hit_distance: f32) -> vec4<f32> {
+    let N = pbr_input.N;
+    let V = pbr_input.V;
+    let P = pbr_input.world_position.xyz;
+    // The hit distance varies smoothly across a surface, so interpolate it and
+    // reproject. Blending the colors of nearby rays would blur the reflection.
+    let hit_ndc = position_world_to_ndc(P + reflect(-V, N) * hit_distance);
+    let hit_uv = ndc_to_depth_uv(hit_ndc.xy);
+    // Near the edge of a reflected object, this pixel's ray may miss what nearby
+    // rays hit. Test against the full-resolution depth to keep the edge sharp.
+    let scene_depth = textureLoad(depth_prepass_texture, ssr_uv_to_depth_texel(hit_uv), 0);
+    let scene_view_z = ssr_view_z(scene_depth);
+    let hit_view_z = ssr_view_z(hit_ndc.z);
+    // Behind the camera, the hit's depth is negative.
+    if (hit_ndc.z <= 0.0 || any(abs(hit_ndc.xy) > vec2(1.0)) ||
+        abs(scene_view_z - hit_view_z) > ssr_settings.thickness) {
+        return vec4(0.0);
+    }
+    // Near the base of a rounded object, the interpolated distance can be too
+    // short and land on the reflecting surface itself.
+    if (ssr_hit_own_surface(hit_uv, reflect(-V, N), P, N)) {
+        return vec4(0.0);
+    }
+    @if(SSR_HISTORY) {
+        let last = ssr_history(hit_uv);
+        if (last.a > 0.0) { return vec4(last.rgb, 1.0); }
+    }
+    return vec4(ssr_sample_color(hit_uv), 1.0);
+}
+

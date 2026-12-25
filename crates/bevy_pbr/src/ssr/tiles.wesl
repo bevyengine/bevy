@@ -1,24 +1,19 @@
-//! Finds how far the blur of rough reflections reaches, per tile of the trace
-//! texture, in approximate mode.
+//! Computes how far the blur of rough reflections reaches, per tile of the
+//! trace texture, so that later passes can skip tiles without reflections. This
+//! is the same idea as the tile velocities of motion blur [1].
 //!
-//! What a ray hit takes up less and less of the lobe of pixels further from its
-//! foot, so pixels that no hit reaches have next to nothing to blur, and are left
-//! out. `tile_max` finds the widest reach of the hits in each tile, and
-//! `tile_dilate_x` and `tile_dilate_y` which tiles the hits around them still reach,
-//! as reconstruction motion blur does with velocities [1].
+//! `tile_max` finds the maximum reach of the hits in each tile. `tile_dilate_x`
+//! and `tile_dilate_y` spread it to the neighboring tiles it covers.
 //!
-//! [1]: McGuire et al., "A Reconstruction Filter for Plausible Motion Blur", I3D
-//! 2012.
+//! [1]: McGuire et al., "A Reconstruction Filter for Plausible Motion Blur",
+//! I3D 2012.
+
+import package::ssr::common::SSR_TILE_SIZE;
 
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var destination: texture_storage_2d<r32float, write>;
 
-/// The side of a tile, in texels of the trace texture; `TILE_SIZE` in Rust and in
-/// `lobe.wesl`.
-const TILE_SIZE: i32 = 16;
-
-/// The widest reach, along the plane of incidence, of the hits in a tile, in
-/// texels of the trace texture, squared, from the base of the distance pyramid.
+/// The maximum reach of the hits in each tile, in trace texels, squared.
 @compute
 @workgroup_size(8, 8, 1)
 fn tile_max(@builtin(global_invocation_id) global_id: vec3<u32>) {
@@ -27,30 +22,22 @@ fn tile_max(@builtin(global_invocation_id) global_id: vec3<u32>) {
     }
     let source_size = vec2<i32>(textureDimensions(source));
     var reach = 0.0;
-    for (var i = 0; i < TILE_SIZE * TILE_SIZE; i += 1) {
-        let texel = vec2<i32>(global_id.xy) * TILE_SIZE + vec2(i % TILE_SIZE, i / TILE_SIZE);
+    for (var i = 0; i < SSR_TILE_SIZE * SSR_TILE_SIZE; i += 1) {
+        let texel = vec2<i32>(global_id.xy) * SSR_TILE_SIZE + vec2(i % SSR_TILE_SIZE, i / SSR_TILE_SIZE);
         if (any(texel >= source_size)) {
             continue;
         }
-        // x holds the distance to the foot of what the ray hit, 0 where it
-        // missed. 4 times that is an empirical bound, not a derived one:
-        // leaving no tiles out changes the test scenes by at most 1/255. And at
-        // least the two texels that level 0 blurs over.
-        let distance = textureLoad(source, texel, 0);
-        if (distance.x > 0.0) {
-            reach = max(reach, max(4.0 * distance.x, 2.0));
-        }
+        // X is the distance to the contact point of the hit object, or 0 for a
+        // miss. The reach is 4 times that, chosen empirically.
+        reach = max(reach, 4.0 * textureLoad(source, texel, 0).x);
     }
     textureStore(destination, global_id.xy, vec4(reach * reach, 0.0, 0.0, 0.0));
 }
 
-/// How far into each tile the widest-reaching hits of the tiles around it
-/// still reach, squared; 0 where none do.
+/// Dilates the reach along rows; `tile_dilate_y` then does so along columns.
 ///
-/// A hit reaches a tile when it reaches further than the gap between them,
-/// `(x, y)`: when `reach² - x² - y²` is above 0. Each axis takes its own part
-/// of that off, `tile_dilate_x` along rows, then `tile_dilate_y` along columns
-/// from its result, so the widest is found one axis at a time.
+/// A hit reaches a tile `(x, y)` texels away if `reach² - x² - y² > 0`. Each
+/// pass subtracts one axis's term, so the dilation is separable.
 @compute
 @workgroup_size(8, 8, 1)
 fn tile_dilate_x(@builtin(global_invocation_id) global_id: vec3<u32>) {
@@ -74,7 +61,7 @@ fn dilate(global_id: vec3<u32>, axis: vec2<i32>) {
     let own = dot(tile, axis);
     for (var i = 0; i < count; i += 1) {
         let neighbor = tile + (i - own) * axis;
-        let gap = f32(max(abs(i - own) - 1, 0) * TILE_SIZE);
+        let gap = f32(max(abs(i - own) - 1, 0) * SSR_TILE_SIZE);
         reach_squared = max(reach_squared, textureLoad(source, neighbor, 0).x - gap * gap);
     }
     textureStore(destination, global_id.xy, vec4(reach_squared, 0.0, 0.0, 0.0));

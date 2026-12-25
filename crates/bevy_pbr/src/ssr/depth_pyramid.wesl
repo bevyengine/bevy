@@ -9,15 +9,15 @@
 //! A ray that stays in front of a cell's nearest depth can't intersect anything
 //! inside that cell, so the raymarcher can skip the whole cell in one step.
 //!
-//! Mip level 0 is a full-resolution copy of the depth prepass. Each subsequent
-//! level is half the size of the previous one, rounded down, as per the usual
-//! mip chain rules. For non-power-of-two sizes, the last row and column of each
-//! level also absorb the trailing texels of the level above, so every pixel of
-//! the depth buffer is covered conservatively at every level.
+//! Level 0 is the depth prepass itself, so mip 0 of the pyramid's texture holds
+//! level 1. Each level is half the size of the previous one, rounded down, as per
+//! the usual mip chain rules. For non-power-of-two sizes, the last row and column
+//! of each level also absorb the trailing texels of the level above, so every
+//! pixel of the depth buffer is covered conservatively at every level.
 
-@if(COPY_DEPTH)
+@if(FIRST_LEVEL)
 @group(0) @binding(0) var source_depth: texture_depth_2d;
-@if(!COPY_DEPTH)
+@if(!FIRST_LEVEL)
 @group(0) @binding(0) var source_depth: texture_2d<f32>;
 
 @group(0) @binding(1) var destination: texture_storage_2d<r32float, write>;
@@ -30,31 +30,27 @@ fn downsample_depth(@builtin(global_invocation_id) global_id: vec3<u32>) {
         return;
     }
 
-    textureStore(destination, global_id.xy, vec4(nearest_depth(global_id.xy, destination_size), 0.0, 0.0, 0.0));
+    let source_size = textureDimensions(source_depth);
+    let first = global_id.xy * 2u;
+    // The last row and column take every remaining source texel, so odd sizes
+    // stay conservative.
+    let last = select(first + 1u, source_size - 1u, global_id.xy == destination_size - 1u);
+
+    var nearest = 0.0;
+    for (var y = first.y; y <= last.y; y += 1u) {
+        for (var x = first.x; x <= last.x; x += 1u) {
+            nearest = max(nearest, load_depth(vec2(x, y)));
+        }
+    }
+    textureStore(destination, global_id.xy, vec4(nearest, 0.0, 0.0, 0.0));
 }
 
-@if(COPY_DEPTH)
-fn nearest_depth(texel: vec2<u32>, destination_size: vec2<u32>) -> f32 {
+@if(FIRST_LEVEL)
+fn load_depth(texel: vec2<u32>) -> f32 {
     return textureLoad(source_depth, texel, 0);
 }
 
-@if(!COPY_DEPTH)
-fn nearest_depth(texel: vec2<u32>, destination_size: vec2<u32>) -> f32 {
-    let source_size = textureDimensions(source_depth);
-    let first = texel * 2u;
-    // The last row and column take every remaining source texel, so odd sizes
-    // stay conservative.
-    let last = select(
-        min(first + 1u, source_size - 1u),
-        source_size - 1u,
-        texel == destination_size - 1u,
-    );
-
-    var depth = 0.0;
-    for (var y = first.y; y <= last.y; y += 1u) {
-        for (var x = first.x; x <= last.x; x += 1u) {
-            depth = max(depth, textureLoad(source_depth, vec2(x, y), 0).r);
-        }
-    }
-    return depth;
+@if(!FIRST_LEVEL)
+fn load_depth(texel: vec2<u32>) -> f32 {
+    return textureLoad(source_depth, texel, 0).r;
 }

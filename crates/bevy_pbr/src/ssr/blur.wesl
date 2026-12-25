@@ -1,200 +1,421 @@
-//! Blurs the reflections of the pixels that were traced, in approximate mode; see
-//! `lobe.wesl`.
+//! The blur passes of screen space reflections, in approximate mode.
 //!
-//! A lobe is as wide as the distance to what it hits, so each level of the
-//! pyramids gives the part of the lobe that is about as wide as the level's own
-//! blur. With `SSR_BLUR_WIDE`, this blurs levels 2 and up, for every other traced
-//! pixel along each axis. Without, it blurs levels 0 and 1, and interpolates
-//! between those.
+//! Every ray is a mirror ray, and these blur what the rays hit by the lobe of the
+//! surface that reflects it. The wide blur runs first, at half the trace
+//! resolution, and the final blur interpolates its output.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::{
     render::{
-        pbr_types,
         mesh_view_bindings::{
-            deferred_prepass_texture,
-            depth_prepass_texture,
-            ssr_settings,
             view,
+            depth_prepass_texture,
+            deferred_prepass_texture,
+            ssr_settings,
         },
+        pbr_types,
     },
     deferred::functions::pbr_input_from_deferred_gbuffer,
-    ssr::{
-        common::{color_sampler, trace_texel_to_pixel, trace_texture},
-        lobe::{
-            BlurLevel,
-            blurs_alike,
-            Cone,
-            hits_reach_tile,
-            LEVEL_SIGMA,
-            lobe_long_axis,
-            lobe_share,
-            make_cone,
-            on_same_surface,
-            plane_depth,
-            unpack_lobe,
-        },
-    },
 };
+import package::ssr::common::{
+    MAX_HALF_FLOAT,
+    SSR_DEPTH_PRECISION,
+    color_sampler,
+    ssr_plane_depth,
+    ssr_pyramid_levels,
+    ssr_blur_reaches,
+    ssr_trace_texture,
+    ssr_traced_frag_coord,
+    SSR_MAX_PYRAMID_LEVELS,
+    SSR_MIRROR_END,
+};
+import package::ssr::lobe::{
+    ssr_reflects_alike,
+    lobe_share,
+    ssr_footprint,
+    ssr_footprints_match,
+    ssr_long_axis,
+    ssr_on_same_surface,
+    ssr_unpack_lobe,
+    SsrBlurLevel,
+    SsrFootprint,
+    SSR_LEVEL_SIGMA,
+    SSR_OTHER_FOOTPRINT_WEIGHT,
+    SSR_OTHER_SURFACE_WEIGHT,
+    SSR_SAMPLE_VARIANCE,
+};
+@if(ENVIRONMENT_MAP) import package::ssr::common::ssr_environment_radiance;
 
-/// See `reflection_pyramid.wesl`.
-@group(2) @binding(7) var reflection_pyramid: texture_2d<f32>;
-@group(2) @binding(8) var distance_pyramid: texture_2d<f32>;
+/// The premultiplied hit color, with the hit fraction in alpha. Each mip level is
+/// a blur of the previous one.
+@group(2) @binding(7) var ssr_reflection_pyramid: texture_2d<f32>;
 
-/// What the `SSR_BLUR_WIDE` pass found.
-@if(!SSR_BLUR_WIDE)
-@group(2) @binding(10) var blur_wide_hit: texture_2d<f32>;
-@if(!SSR_BLUR_WIDE)
-@group(2) @binding(11) var blur_wide_width: texture_2d<f32>;
+/// The distance pyramid; see `reflection_pyramid.wesl`.
+@group(2) @binding(8) var ssr_distance_pyramid: texture_2d<f32>;
 
-/// The fields of `BlurLevel`, for level 0 and for the rest.
+/// The output of the wide blur pass, which the final one reads; see
+/// `SsrBlurWideOutput`.
+@group(2) @binding(12) var ssr_blur_wide_hit: texture_2d<f32>;
+@group(2) @binding(13) var ssr_blur_wide_width: texture_2d<f32>;
+
+/// How many coarser mip levels to try when a sample lands on an object in front
+/// of the surface.
+const SSR_FILL_LEVELS: u32 = 3u;
+
+/// The part of a sample that has to be on such an object. Less than this is mostly
+/// rounding error in the depth.
+const SSR_FILL_MIN_COVERED: f32 = 0.25;
+
+/// The most space between samples along the long axis, in texels of the level.
 @if(!SSR_BLUR_WIDE)
-struct BlurOutput {
+const SSR_SAMPLE_SPACING: f32 = 2.0;
+@if(SSR_BLUR_WIDE)
+const SSR_SAMPLE_SPACING: f32 = 1.0;
+
+/// How far the samples reach to either side along the long axis, in standard
+/// deviations. That's 98.8% of a Gaussian.
+const SSR_BLUR_EXTENT: f32 = 2.5;
+
+/// The furthest they reach, in texels of the level, which limits their number.
+const SSR_MAX_BLUR_EXTENT: f32 = 32.0;
+
+/// The output of the final blur pass.
+struct SsrBlurOutput {
     @location(0) near: vec4<f32>,
-    @location(1) far: vec4<f32>,
-    /// `blur` and `miss` of level 0, then of the rest.
+    /// The sum of all levels, divided by the part of the lobe they cover.
+    @location(1) all: vec4<f32>,
+    /// `blur` and `miss` of `near`, its share of the misses, and the part of the
+    /// lobe that all levels cover.
     @location(2) width: vec4<f32>,
+    /// The environment map's light along the mirror direction. Alpha is the part of
+    /// the lobe that `near` covers. It's negative if this texel can't be
+    /// interpolated with the next ones; see `ssr_reflects_alike`.
+    @location(3) environment: vec4<f32>,
 }
 
-/// The fields of `BlurLevel`, for levels 2 and up.
-@if(SSR_BLUR_WIDE)
-struct BlurWideOutput {
+/// The output of the wide blur pass.
+struct SsrBlurWideOutput {
     @location(0) hit: vec4<f32>,
     /// `blur` and `miss`.
     @location(1) width: vec4<f32>,
 }
 
+/// The plane of the surface at a pixel, in the depth of the distance pyramid.
+struct SsrBlurPlane {
+    /// The depth at the pixel; see `ssr_plane_depth`.
+    depth: f32,
+    /// The change in depth per trace texel, and its length.
+    gradient: vec2<f32>,
+    gradient_length: f32,
+    /// The least depth difference that half floats can resolve.
+    tolerance: f32,
+}
+
+/// Blurs mip levels 2 and up at half the trace resolution. They're at least
+/// twice as wide as level 1, so interpolating them loses no more accuracy than
+/// interpolating level 1 at the trace resolution. See `approximate_ssr` in
+/// `ssr.wesl`.
 @if(SSR_BLUR_WIDE)
 @fragment
-fn fragment(in: FullscreenVertexOutput) -> BlurWideOutput {
+fn fragment(in: FullscreenVertexOutput) -> SsrBlurWideOutput {
     let texel = 2 * vec2<i32>(in.position.xy);
-    let ray = textureLoad(trace_texture, texel, 0);
-    // Nothing hit, all missed.
-    var output: BlurWideOutput;
+    let ray = textureLoad(ssr_trace_texture, texel, 0);
+    var output: SsrBlurWideOutput;
     output.width = vec4(0.0, 1.0, 0.0, 0.0);
-    if (ray.w == 0u || !hits_reach_tile(vec2<f32>(texel))) {
+    if (ray.w == 0u || !ssr_blur_reaches(texel)) {
         return output;
     }
-
-    let frag_coord = traced_frag_coord(texel, ray);
+    let frag_coord = ssr_traced_frag_coord(texel, bitcast<f32>(ray.w));
     let gbuffer = textureLoad(deferred_prepass_texture, vec2<i32>(frag_coord.xy), 0);
     let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
-    let lobe = unpack_lobe(ray.z, lobe_long_axis(pbr_input.N, pbr_input.V));
-    let cone = make_cone(frag_coord, pbr_input, 0.0, 0.0, lobe);
-    let gradient = depth_gradient(vec2<i32>(frag_coord.xy), frag_coord.z);
+    let lobe = ssr_unpack_lobe(ray.z, ssr_long_axis(pbr_input.N, pbr_input.V));
+    let footprint = ssr_footprint(frag_coord, pbr_input, 0.0, 0.0, lobe);
+    let wide = ssr_blur_wide(footprint, ssr_blur_plane(frag_coord));
+    output.hit = wide.hit;
+    output.width = vec4(wide.blur, wide.miss, 0.0, 0.0);
+    return output;
+}
 
-    var wide: BlurLevel;
-    var missed: array<f32, 8>;
-    for (var k = 2u; k < cone.count; k += 1u) {
-        let level = blur_level(frag_coord, cone, gradient, k);
+/// Blurs the reflections at the trace resolution.
+@if(!SSR_BLUR_WIDE)
+@fragment
+fn fragment(in: FullscreenVertexOutput) -> SsrBlurOutput {
+    let texel = vec2<i32>(in.position.xy);
+    let ray = textureLoad(ssr_trace_texture, texel, 0);
+    var output: SsrBlurOutput;
+    // No hits, only misses.
+    output.width = vec4(0.0, 1.0, 1.0, 1.0);
+    if (ray.w == 0u || !ssr_blur_reaches(texel)) {
+        return output;
+    }
+    let frag_coord = ssr_traced_frag_coord(texel, bitcast<f32>(ray.w));
+    let gbuffer = textureLoad(deferred_prepass_texture, vec2<i32>(frag_coord.xy), 0);
+    let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
+    let hit_distance = bitcast<f32>(ray.y);
+    let lobe = ssr_unpack_lobe(ray.z, ssr_long_axis(pbr_input.N, pbr_input.V));
+    let footprint = ssr_footprint(
+        frag_coord, pbr_input, max(hit_distance, 0.0), select(0.0, 1.0, hit_distance >= 0.0), lobe);
+    let plane = ssr_blur_plane(frag_coord);
+
+    let near = ssr_blur_level(footprint, plane, 0u);
+    let far = ssr_blur_far(pbr_input, footprint, plane, near);
+    output.near = near.hit;
+    let blur = (near.blur + far.blur) / max(near.hit.a + far.hit.a, 1e-6);
+    let near_share = lobe_share(blur, 0u, footprint.count);
+    let near_part = near.hit.a + near_share * near.miss;
+    let total = near_part + far.hit.a + (1.0 - near_share) * far.miss;
+    output.width = vec4(near.blur, near.miss, near_share, total);
+    if (total <= 1e-6) {
+        return output;
+    }
+    output.all = (near.hit + far.hit) / total;
+    // The other 3 texels that a pixel between this one and the next interpolates.
+    let last = vec2<i32>(textureDimensions(ssr_trace_texture)) - 1;
+    var is_smooth = true;
+    for (var i = 1; i < 4 && is_smooth; i += 1) {
+        let neighbor = min(texel + vec2(i & 1, i >> 1u), last);
+        // Texels in tiles that no blur reaches have no environment light.
+        is_smooth = ssr_blur_reaches(neighbor)
+            && ssr_reflects_alike(neighbor, textureLoad(ssr_trace_texture, neighbor, 0), pbr_input);
+    }
+    // The composite pass doesn't interpolate this for mirrors. It allows for a small
+    // difference in roughness between texels, and so does the margin here.
+    @if(ENVIRONMENT_MAP) {
+        if (pbr_input.material.perceptual_roughness >= SSR_MIRROR_END - 0.05) {
+            output.environment = vec4(min(ssr_environment_radiance(frag_coord, pbr_input), vec3(MAX_HALF_FLOAT)), 0.0);
+        }
+    }
+    // Keep it away from 0, so that it has a sign.
+    let part = max(near_part / total, 1e-3);
+    output.environment.a = select(-part, part, is_smooth);
+    return output;
+}
+
+/// Blurs mip levels 2 and up around a pixel by its lobe.
+fn ssr_blur_wide(footprint: SsrFootprint, plane: SsrBlurPlane) -> SsrBlurLevel {
+    var wide: SsrBlurLevel;
+    var missed: array<f32, SSR_MAX_PYRAMID_LEVELS>;
+    for (var k = 2u; k < footprint.count; k += 1u) {
+        let level = ssr_blur_level(footprint, plane, k);
         wide.hit += level.hit;
         wide.blur += level.blur;
         missed[k] = level.miss;
     }
-    // The misses, by the levels' shares of the lobe that what was hit takes in.
+    // As in `ssr_blur_far`, weight the misses by each level's share of the lobe.
     let blur = wide.blur / max(wide.hit.a, 1e-6);
-    var total_share = 0.0;
-    for (var k = 2u; k < cone.count; k += 1u) {
-        let share = max(lobe_share(blur, k, cone.count), 1e-6);
-        total_share += share;
-        wide.miss += share * missed[k];
+    var share = 0.0;
+    for (var k = 2u; k < footprint.count; k += 1u) {
+        let level_share = max(lobe_share(blur, k, footprint.count), 1e-6);
+        share += level_share;
+        wide.miss += level_share * missed[k];
     }
-    output.hit = wide.hit;
-    output.width = vec4(wide.blur, wide.miss / max(total_share, 1e-6), 0.0, 0.0);
-    return output;
+    wide.miss /= max(share, 1e-6);
+    return wide;
 }
 
-@if(!SSR_BLUR_WIDE)
-@fragment
-fn fragment(in: FullscreenVertexOutput) -> BlurOutput {
-    let texel = vec2<i32>(in.position.xy);
-    let ray = textureLoad(trace_texture, texel, 0);
-    // Nothing hit, all missed.
-    var output: BlurOutput;
-    output.width = vec4(0.0, 1.0, 0.0, 1.0);
-    if (ray.w == 0u || !hits_reach_tile(vec2<f32>(texel))) {
-        return output;
-    }
-
-    let frag_coord = traced_frag_coord(texel, ray);
-    let gbuffer = textureLoad(deferred_prepass_texture, vec2<i32>(frag_coord.xy), 0);
-    let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
-    let distance = bitcast<f32>(ray.y);
-    let lobe = unpack_lobe(ray.z, lobe_long_axis(pbr_input.N, pbr_input.V));
-    let cone = make_cone(
-        frag_coord, pbr_input, max(distance, 0.0), select(0.0, 1.0, distance >= 0.0), lobe);
-    let gradient = depth_gradient(vec2<i32>(frag_coord.xy), frag_coord.z);
-
-    let near = blur_level(frag_coord, cone, gradient, 0u);
-    var far = blur_level(frag_coord, cone, gradient, 1u);
-    if (cone.count > 2u) {
-        let wide = interpolate_wide(texel, pbr_input);
+/// Blurs mip levels 1 and up around a pixel by its lobe, given its blurred level 0.
+fn ssr_blur_far(
+    pbr_input: pbr_types::PbrInput,
+    footprint: SsrFootprint,
+    plane: SsrBlurPlane,
+    near: SsrBlurLevel,
+) -> SsrBlurLevel {
+    var far = ssr_blur_level(footprint, plane, 1u);
+    if (footprint.count > 2u) {
+        let wide = ssr_interpolate_wide(pbr_input, footprint);
         far.hit += wide.hit;
         far.blur += wide.blur;
-        // The misses, by the levels' shares of the lobe that what was hit takes
-        // in; of level 1 where it takes in none.
+        // Weight the misses by each level's share of the lobe.
         let blur = (near.blur + far.blur) / max(near.hit.a + far.hit.a, 1e-6);
-        let far_share = 1.0 - lobe_share(blur, 0u, cone.count);
+        let far_share = 1.0 - lobe_share(blur, 0u, footprint.count);
         if (far_share > 1e-4) {
-            far.miss = mix(wide.miss, far.miss, saturate(lobe_share(blur, 1u, cone.count) / far_share));
+            far.miss = mix(wide.miss, far.miss, saturate(lobe_share(blur, 1u, footprint.count) / far_share));
         }
     }
-    output.near = near.hit;
-    output.far = far.hit;
-    output.width = vec4(near.blur, near.miss, far.blur, far.miss);
-    return output;
+    return far;
 }
 
-/// The position of the pixel that traced a ray.
-fn traced_frag_coord(texel: vec2<i32>, ray: vec4<u32>) -> vec4<f32> {
-    return vec4(vec2<f32>(trace_texel_to_pixel(texel)) + 0.5, bitcast<f32>(ray.w), 1.0);
-}
-
-/// Interpolates between the pixels that the `SSR_BLUR_WIDE` pass blurred.
-@if(!SSR_BLUR_WIDE)
-fn interpolate_wide(trace_texel: vec2<i32>, pbr_input: pbr_types::PbrInput) -> BlurLevel {
+/// Interpolates the output of the wide blur pass at a trace texel.
+fn ssr_interpolate_wide(pbr_input: pbr_types::PbrInput, footprint: SsrFootprint) -> SsrBlurLevel {
+    let trace_texel = vec2<i32>(footprint.trace_uv * footprint.trace_size);
     let between = trace_texel & vec2(1);
-    let last = (vec2<i32>(textureDimensions(trace_texture)) - 1) / 2;
+    let last = (vec2<i32>(footprint.trace_size) - 1) / 2;
     var hit = vec4(0.0);
     var width = vec2(0.0);
-    var total_weight = 0.0;
+    var match_weight = 0.0;
     for (var y = 0; y <= between.y; y += 1) {
         for (var x = 0; x <= between.x; x += 1) {
             let texel = min(trace_texel / 2 + vec2(x, y), last);
-            let ray = textureLoad(trace_texture, 2 * texel, 0);
+            let ray = textureLoad(ssr_trace_texture, 2 * texel, 0);
             if (ray.w != 0u) {
-                // As in `approximate_ssr`.
-                let weight = select(1e-4, 1.0, on_same_surface(2 * texel, ray, pbr_input))
-                    * select(1e-2, 1.0, blurs_alike(ray, pbr_input));
-                hit += weight * textureLoad(blur_wide_hit, texel, 0);
-                width += weight * textureLoad(blur_wide_width, texel, 0).xy;
-                total_weight += weight;
+                // As in `approximate_ssr`, prefer texels on the same surface
+                // with a similar footprint.
+                let w = select(SSR_OTHER_SURFACE_WEIGHT, 1.0, ssr_on_same_surface(2 * texel, ray, pbr_input))
+                    * select(SSR_OTHER_FOOTPRINT_WEIGHT, 1.0, ssr_footprints_match(ray, pbr_input));
+                match_weight += w;
+                hit += w * textureLoad(ssr_blur_wide_hit, texel, 0);
+                width += w * textureLoad(ssr_blur_wide_width, texel, 0).xy;
             }
         }
     }
-    if (total_weight == 0.0) {
-        return BlurLevel(vec4(0.0), 0.0, 1.0);
+    if (match_weight == 0.0) {
+        return SsrBlurLevel(vec4(0.0), 0.0, 1.0);
     }
-    return BlurLevel(hit / total_weight, width.x / total_weight, width.y / total_weight);
+    return SsrBlurLevel(hit / match_weight, width.x / match_weight, width.y / match_weight);
 }
 
-/// How much the depth of the surface at a pixel changes per texel of the trace
-/// texture, along each axis: to the side where it changes the least, as the other
-/// may be past the surface's edge.
-fn depth_gradient(pixel: vec2<i32>, depth: f32) -> vec2<f32> {
+/// Blurs one mip level around a pixel by its lobe.
+///
+/// The lobe's width depends on the hit distance, so each mip level contributes
+/// the part of the lobe that matches its own blur.
+///
+/// Samples are up to `SSR_SAMPLE_SPACING` texels apart along the long axis, which
+/// bilinear filtering covers to within about 1%, and alternate sides to hide texel
+/// edges. The wide blur's ripples would be visible, so it uses a straight line of
+/// samples instead: a texel apart where the lobe is short, and halfway between two
+/// texels where it's long.
+fn ssr_blur_level(footprint: SsrFootprint, plane: SsrBlurPlane, k: u32) -> SsrBlurLevel {
+    // The size of this level's texels, in trace texels.
+    let texel_size = exp2(f32(k));
+    let depth_change = ssr_depth_tolerance(plane, k);
+    let last_fill = min(k + SSR_FILL_LEVELS, ssr_pyramid_levels() - 1u);
+    let own_scale = select(1.0, footprint.own_scale, k == 0u);
+    let width = SSR_LEVEL_SIGMA * own_scale / footprint.aspect;
+    let along_variance = max(width * width - SSR_SAMPLE_VARIANCE, 1e-6);
+    var along_sigma = sqrt(along_variance);
+    let tap_spacing = clamp(2.0 * along_sigma, 1e-3, SSR_SAMPLE_SPACING);
+    let tap_pairs = clamp(
+        i32(round(SSR_BLUR_EXTENT / SSR_SAMPLE_SPACING * along_sigma)),
+        1,
+        i32(SSR_MAX_BLUR_EXTENT / SSR_SAMPLE_SPACING),
+    );
+    var hit = vec4(0.0);
+    var hit_blur = 0.0;
+    var miss = 0.0;
+    var traced = 0.0;
+    var tap_count = 2 * tap_pairs + 1;
+    // Long blurs sample halfway between two texels along the major axis, so that
+    // each sample averages both, and samples 2 texels apart leave no gaps.
+    var between_texels = false;
+    var first_t = 0.0;
+    var spacing = tap_spacing;
+    @if(SSR_BLUR_WIDE) {
+        if (along_sigma > 1.0) {
+            between_texels = true;
+            let level_size = vec2<f32>(textureDimensions(ssr_reflection_pyramid, k));
+            let step = footprint.along_axis * texel_size / footprint.trace_size * level_size;
+            let position = footprint.trace_uv * level_size;
+            let major = select(1u, 0u, abs(step.x) > abs(step.y));
+            spacing = 2.0 / abs(step[major]);
+            // Samples further apart than a texel blur more: each weight covers
+            // `spacing` texels, whose variance is spacing² / 12.
+            along_sigma = sqrt(max(along_variance - (spacing * spacing - 1.0) / 12.0, 0.25));
+            let pairs = clamp(i32(ceil(SSR_BLUR_EXTENT * along_sigma / spacing)), 1, i32(SSR_MAX_BLUR_EXTENT / spacing));
+            tap_count = 2 * pairs + 1;
+            first_t = (round(position[major]) - position[major]) / step[major] - f32(pairs) * spacing;
+        }
+    }
+    for (var i = 0; i < tap_count; i += 1) {
+        let j = (i + 1) / 2;
+        var t = f32(j) * tap_spacing * select(1.0, -1.0, (i & 1) == 1);
+        var across = select(select(-0.5, 0.5, (j & 1) == 1), 0.0, j == 0) * sign(t) * footprint.across_axis;
+        // Alternating sides would skip every other texel on each side, which
+        // ripples along slanted axes.
+        @if(SSR_BLUR_WIDE) { across = vec2(0.0); }
+        if (between_texels) { t = first_t + f32(i) * spacing; }
+        let span = gaussian_cdf((vec2(t) + vec2(-0.5, 0.5) * spacing) / along_sigma);
+        let weight = span.y - span.x;
+        // In trace texels.
+        let offset = (t * footprint.along_axis + across) * texel_size;
+        let uv = footprint.trace_uv + offset / footprint.trace_size;
+        var distance_sample = textureSampleLevel(ssr_distance_pyramid, color_sampler, uv, f32(k));
+        // Without hits, the distance is 0, and so is the reflection.
+        var reflection = vec4(0.0);
+        if (distance_sample.x > 0.0) {
+            reflection = textureSampleLevel(ssr_reflection_pyramid, color_sampler, uv, f32(k));
+        }
+        // Reject samples from objects in front of this surface. Across a
+        // plane, depth is linear in screen space, so anything nearer than
+        // the extrapolated depth by more than one texel's change is another
+        // object. Convex surfaces fall behind the plane, so they pass.
+        let in_front = ssr_depth_in_front(plane, distance_sample, offset);
+        if (in_front > SSR_FILL_MIN_COVERED * depth_change) {
+            let on_surface = saturate(
+                (1.0 - in_front / depth_change) / (1.0 - SSR_FILL_MIN_COVERED));
+            let traced_fraction = distance_sample.y;
+            reflection *= on_surface;
+            distance_sample *= on_surface;
+            // The surface continues behind the object, and dropping its
+            // samples would skew the lobe. Fill them in from coarser
+            // levels, whose texels extend past the object.
+            for (var wider = k + 1u; wider <= last_fill && distance_sample.y < 0.99 * traced_fraction; wider += 1u) {
+                let fill = textureSampleLevel(ssr_distance_pyramid, color_sampler, uv, f32(wider));
+                let fill_in_front = ssr_depth_in_front(plane, fill, offset);
+                let fill_part = (traced_fraction - distance_sample.y)
+                    * saturate(1.0 - fill_in_front / ssr_depth_tolerance(plane, wider));
+                if (fill_part > 0.0) {
+                    reflection += fill_part * textureSampleLevel(ssr_reflection_pyramid, color_sampler, uv, f32(wider));
+                    distance_sample += fill_part * fill;
+                }
+            }
+        }
+        traced += weight * distance_sample.y;
+        miss += weight * max(distance_sample.y - reflection.a, 0.0);
+        if (reflection.a > 1e-5) {
+            // The distances to where the hit object touches the surface,
+            // from the sample and from this pixel. Pixels behind that point
+            // can't see its reflection.
+            let contact_distance = distance_sample.x / reflection.a / texel_size;
+            let own_contact_distance = contact_distance + t * footprint.incidence;
+            if (own_contact_distance <= 0.0) {
+                continue;
+            }
+            // Scale the blur by this pixel's roughness and by its distance.
+            let blur = distance_sample.z / reflection.a + footprint.spread_log2 + log2(own_contact_distance / contact_distance);
+            // Rays landing `d` before the contact point hit the object at a
+            // height of d tan(e). From this pixel, that height is at an
+            // elevation of atan(d tan(e) / own_contact_distance) instead of
+            // e. The weight is the part of the lobe between the elevations
+            // of the sample's two ends.
+            let ends = max(vec2(contact_distance) + vec2(-0.5, 0.5) * spacing, vec2(0.0));
+            let seen = own_contact_distance / (footprint.slope * footprint.cos2 * along_sigma)
+                * (atan(ends * footprint.slope / own_contact_distance) - footprint.elevation)
+                - t * (1.0 - footprint.incidence) / along_sigma;
+            let covered = gaussian_cdf(seen);
+            let seen_weight = (covered.y - covered.x) * lobe_share(blur, k, footprint.count);
+            hit += seen_weight * reflection;
+            hit_blur += seen_weight * reflection.a * blur;
+        }
+    }
+    if (traced <= 1e-6) {
+        return SsrBlurLevel(vec4(0.0), 0.0, 0.0);
+    }
+    return SsrBlurLevel(hit / traced, hit_blur / traced, miss / traced);
+}
+
+/// The plane of the surface at a pixel.
+fn ssr_blur_plane(frag_coord: vec4<f32>) -> SsrBlurPlane {
+    let depth = ssr_plane_depth(frag_coord.z);
+    let gradient = ssr_depth_gradient(vec2<i32>(frag_coord.xy), frag_coord.z);
+    return SsrBlurPlane(depth, gradient, length(gradient), SSR_DEPTH_PRECISION * abs(depth));
+}
+
+/// The change in a surface's depth per trace texel, along each axis. This uses
+/// the neighbor with the closest depth, to avoid crossing an edge.
+fn ssr_depth_gradient(pixel: vec2<i32>, depth: f32) -> vec2<f32> {
     let first = vec2<i32>(view.main_pass_viewport.xy);
     let last = first + vec2<i32>(view.main_pass_viewport.zw) - 1;
     var gradient: vec2<f32>;
     for (var axis = 0; axis < 2; axis += 1) {
-        let step = select(vec2(0, 1), vec2(1, 0), axis == 0);
-        // Out of the viewport, there's nothing to compare with.
+        let offset = select(vec2(0, 1), vec2(1, 0), axis == 0);
+        // Ignore neighbors outside the viewport.
         var before = 1e9;
         var after = 1e9;
-        if (all(pixel - step >= first)) {
-            before = depth - textureLoad(depth_prepass_texture, pixel - step, 0);
+        if (all(pixel - offset >= first)) {
+            before = depth - textureLoad(depth_prepass_texture, pixel - offset, 0);
         }
-        if (all(pixel + step <= last)) {
-            after = textureLoad(depth_prepass_texture, pixel + step, 0) - depth;
+        if (all(pixel + offset <= last)) {
+            after = textureLoad(depth_prepass_texture, pixel + offset, 0) - depth;
         }
         let least = select(after, before, abs(before) < abs(after));
         gradient[axis] = select(least, 0.0, least == 1e9) * f32(ssr_settings.resolution_scale);
@@ -202,100 +423,21 @@ fn depth_gradient(pixel: vec2<i32>, depth: f32) -> vec2<f32> {
     return gradient;
 }
 
-/// Blurs one level of the pyramids around a pixel by its lobe.
-///
-/// Each level blurs over an ellipse whose narrow axis is its own blur. Along the
-/// long axis, this adds a gaussian to make up the difference, sampled with
-/// bilinear taps two texels apart: the level's content is already blurred by about
-/// a texel, so taps that far apart ripple by about 1%. The taps lie half a texel to
-/// either side of the axis in turn, which smooths the creases a level shows along
-/// its texel edges. The wide levels, whose ripples would show, take taps in line,
-/// one texel apart.
-fn blur_level(
-    frag_coord: vec4<f32>,
-    cone: Cone,
-    depth_gradient: vec2<f32>,
-    k: u32,
-) -> BlurLevel {
-    let texel_uv = exp2(f32(k)) / cone.trace_size;
-    let own_depth = plane_depth(frag_coord.z);
-    // No less than the pyramid's half floats can tell apart.
-    let depth_change = max(exp2(f32(k)) * length(depth_gradient), 2e-3 * abs(own_depth));
-
-    // Level 0 is narrowed to this pixel's own blur. The taps' own blur makes up
-    // 0.42 of the variance along the axis.
-    let width = LEVEL_SIGMA * select(1.0, cone.own_scale, k == 0u) / cone.aspect;
-    let along_sigma = sqrt(max(width * width - 0.42, 1e-6));
-    var spacing = 2.0;
-    @if(SSR_BLUR_WIDE) { spacing = 1.0; }
-    let tap_spacing = clamp(2.0 * along_sigma, 1e-3, spacing);
-    let tap_pairs = clamp(i32(round(2.5 / spacing * along_sigma)), 1, i32(32.0 / spacing));
-
-    var hit = vec4(0.0);
-    var hit_blur = 0.0;
-    var miss = 0.0;
-    var traced = 0.0;
-    for (var j = 0; j <= tap_pairs; j += 1) {
-        let t = f32(j) * tap_spacing;
-        var across = select(select(-0.5, 0.5, (j & 1) == 1), 0.0, j == 0) * cone.across_axis;
-        @if(SSR_BLUR_WIDE) { across = vec2(0.0); }
-        let span = gaussian_cdf((vec2(t) + vec2(-0.5, 0.5) * tap_spacing) / along_sigma);
-        let weight = span.y - span.x;
-        for (var side = select(-1.0, 1.0, j == 0); side <= 1.0; side += 2.0) {
-            let uv = cone.uv + side * (t * cone.along_axis + across) * texel_uv;
-            var reflection = textureSampleLevel(reflection_pyramid, color_sampler, uv, f32(k));
-            var distance = textureSampleLevel(distance_pyramid, color_sampler, uv, f32(k));
-
-            // Rays that left an object standing on this surface, past its foot,
-            // say nothing of this one's lobe. The object is in front of the plane
-            // of this surface, whose depth changes evenly across the screen, by
-            // more than that changes over a texel of the level. A rounded surface
-            // falls behind its plane instead.
-            let depth = distance.w / max(distance.y, 1e-6);
-            let offset = (uv - cone.uv) * cone.trace_size;
-            let in_front = depth - own_depth - dot(depth_gradient, offset);
-            let on_surface = saturate(1.0 - in_front / depth_change);
-            reflection *= on_surface;
-            distance *= on_surface;
-
-            traced += weight * distance.y;
-            miss += weight * max(distance.y - reflection.a, 0.0);
-            if (reflection.a <= 1e-5) {
-                continue;
-            }
-            // What the rays there hit stands over its foot, `foot` from there and
-            // `near` from here. From behind the foot, none of it is in front of
-            // the lobe.
-            let foot = distance.x / reflection.a / exp2(f32(k));
-            let near = foot + side * t * cone.incidence;
-            if (near <= 0.0) {
-                continue;
-            }
-            // The lobe is this pixel's, so it's as wide there as this surface is
-            // rough, and as that is far from here.
-            let blur = distance.z / reflection.a + cone.spread_log2 + log2(near / foot);
-            // Rays landing `d` before the foot meet it at a height of d tan e,
-            // which from here is at an elevation of atan(d tan e / near), not
-            // their own e. Their share of the lobe is what lies between the
-            // elevations of the two ends of the stretch the tap covers.
-            let ends = max(vec2(foot) + vec2(-0.5, 0.5) * tap_spacing, vec2(0.0));
-            let seen = near / (cone.slope * cone.cos2 * along_sigma)
-                * (atan2(ends * cone.slope, vec2(near)) - cone.elevation)
-                - side * t * (1.0 - cone.incidence) / along_sigma;
-            let covered = gaussian_cdf(seen);
-            let seen_weight = (covered.y - covered.x) * lobe_share(blur, k, cone.count);
-            hit += seen_weight * reflection;
-            hit_blur += seen_weight * reflection.a * blur;
-        }
-    }
-    if (traced <= 1e-6) {
-        return BlurLevel(vec4(0.0), 0.0, 0.0);
-    }
-    return BlurLevel(hit / traced, hit_blur / traced, miss / traced);
+/// How far a sample of the distance pyramid is in front of a plane, `offset` trace
+/// texels from the plane's pixel.
+fn ssr_depth_in_front(plane: SsrBlurPlane, distance_sample: vec4<f32>, offset: vec2<f32>) -> f32 {
+    return distance_sample.w / max(distance_sample.y, 1e-6) - plane.depth - dot(plane.gradient, offset);
 }
 
-/// The fraction of a gaussian of unit standard deviation below `x`, to within 5e-4
-/// (Abramowitz and Stegun, 7.1.27).
+/// How far a sample of mip level `k` can be in front of a plane and still be on
+/// it: the change in depth over one texel of the level, but at least the precision
+/// of half floats.
+fn ssr_depth_tolerance(plane: SsrBlurPlane, k: u32) -> f32 {
+    return max(exp2(f32(k)) * plane.gradient_length, plane.tolerance);
+}
+
+/// The fraction of a gaussian of unit standard deviation below `x`, to within
+/// 5e-4 (Abramowitz and Stegun, 7.1.27).
 fn gaussian_cdf(x: vec2<f32>) -> vec2<f32> {
     let z = min(abs(x) * 0.70710678, vec2(6.0));
     let p = 1.0 + z * (0.278393 + z * (0.230389 + z * (0.000972 + z * 0.078108)));

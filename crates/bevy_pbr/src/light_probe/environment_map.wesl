@@ -337,29 +337,6 @@ fn environment_map_light(
     clusterable_object_index_ranges: ptr<function, ClusterableObjectIndexRanges>,
     found_diffuse_indirect: bool,
 ) -> EnvironmentMapLight {
-    var out = environment_map_light_base(
-        input,
-        clusterable_object_index_ranges,
-        found_diffuse_indirect,
-    );
-
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    environment_map_light_clearcoat(
-        &out,
-        input,
-        clusterable_object_index_ranges,
-        found_diffuse_indirect,
-    );
-
-    return out;
-}
-
-/// The environment map light from the base layer alone, without any clearcoat.
-fn environment_map_light_base(
-    input: ptr<function, LightingInput>,
-    clusterable_object_index_ranges: ptr<function, ClusterableObjectIndexRanges>,
-    found_diffuse_indirect: bool,
-) -> EnvironmentMapLight {
     // Unpack.
     let roughness = (*input).layers[LAYER_BASE].roughness;
     let diffuse_color = (*input).diffuse_color;
@@ -409,6 +386,14 @@ fn environment_map_light_base(
     }
 
     out.specular = FssEss * radiances.radiance;
+
+    @if(STANDARD_MATERIAL_CLEARCOAT)
+    environment_map_light_clearcoat(
+        &out,
+        input,
+        clusterable_object_index_ranges,
+        found_diffuse_indirect,
+    );
 
     return out;
 }
