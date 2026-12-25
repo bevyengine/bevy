@@ -17,6 +17,8 @@ Now it will work like this:
 - If the pressed and released entities are different, `PointerClick` targets their lowest common inclusive ancestor.
 - If they share no common ancestor, no `PointerClick` gets emitted.
 
+Dragging from one widget onto a sibling now emits a `PointerClick` targeting their lowest common ancestor.
+Containers that handle clicks for focus clearing or selection should handle this.
 If you want an observer on a container to react only to direct clicks or to clicks on specific descendants, you can look at `click.original_event_target()`:
 
 ```rust
@@ -26,6 +28,9 @@ fn on_container_click(
     parents: Query<&ChildOf>,
 ) {
     let target = click.original_event_target();
+    if target == click.entity {
+        return;
+    }
     let clicked_item = items.contains(target)
         || parents
             .iter_ancestors(target)

@@ -52,7 +52,7 @@ use bevy_input::{
     mouse::{MouseScrollPixelsPerLine, MouseScrollUnit},
     touch::TouchPhase,
 };
-use bevy_math::Vec2;
+use bevy_math::{FloatOrd, Vec2};
 use bevy_platform::collections::HashMap;
 use bevy_platform::time::Instant;
 use bevy_reflect::prelude::*;
@@ -357,7 +357,7 @@ impl_pointer_event!(PointerRelease);
 ///   capturing entity.
 /// - When the pressed and released entities are the same, this event targets that
 ///   entity.
-/// - If the pressend and released entities share a lowest common ancestor, this event targets that ancestor.
+/// - If the pressed and released entities share a lowest common ancestor, this event targets that ancestor.
 /// - If they share no common ancestor, no [`PointerClick`] event is emitted.
 #[derive(EntityEvent, Message, Clone, PartialEq, Debug, Reflect)]
 #[entity_event(propagate = PointerTraversal, auto_propagate)]
@@ -370,6 +370,9 @@ pub struct PointerClick {
     /// Pointer button pressed and lifted to trigger this event.
     pub button: PointerButton,
     /// Information about the picking intersection.
+    ///
+    /// When the click targets a lowest common ancestor rather than an exact match, this describes
+    /// the ancestor's own hit if it was hovered on release, or otherwise the released entity's hit.
     pub hit: HitData,
     /// Duration between the pointer pressed and lifted for this click
     pub duration: Duration,
@@ -814,12 +817,15 @@ pub struct PickingMessageWriters<'w> {
 /// the case of [`PointerEnter`] → [`PointerLeave`], shared parent entities will not receive [`PointerEnter`]
 /// or [`PointerLeave`].
 ///
-/// [`PointerRelease`] targets the entity hovered in the *previous frame*, rather than the current
-/// frame, and [`PointerClick`] targets the lowest common inclusive ancestor of
-/// the pressed entity and the entity hovered in the *previous frame*. This is because
-/// touch pointers hover nothing on the frame they are released. The end effect is that these two
-/// events can be received sequentially after a [`PointerOut`] event (but always on the same frame
-/// as the [`PointerOut`] event).
+/// For cross-frame releases, [`PointerRelease`] targets the entity hovered in the *previous frame*,
+/// rather than the current frame, and [`PointerClick`] targets the capturing entity if the pointer
+/// was captured via [`PointerCaptureMap`](crate::hover::PointerCaptureMap) when released, or
+/// otherwise the lowest common inclusive ancestor of the pressed entity and the entity hovered in
+/// the *previous frame*. This is because touch pointers hover nothing on the frame they are
+/// released. The end effect is that these two events can be received sequentially after a
+/// [`PointerOut`] event (but always on the same frame as the [`PointerOut`] event). When a pointer
+/// button is pressed and released on the same frame, both events use the current frame's
+/// [`HoverMap`] (if non-empty) rather than [`PreviousHoverMap`].
 ///
 /// Note: Though it is common for the [`PointerInput`] stream may contain
 /// multiple pointer movements and presses each frame, the hover state is
@@ -1457,6 +1463,14 @@ fn dispatch_release_clicks(
         }
     }
 
+    if unmatched_hovered.len() > 1 {
+        unmatched_hovered.sort_by(|&(a_entity, a_hit), &(b_entity, b_hit)| {
+            FloatOrd(a_hit.depth)
+                .cmp(&FloatOrd(b_hit.depth))
+                .then_with(|| a_entity.cmp(&b_entity))
+        });
+    }
+
     let mut lca_candidates = EntityHashMap::<(Entity, Instant, &HitData)>::new();
     for (hovered_entity, hit) in unmatched_hovered {
         if let Some((lca, pressed_entity, press_instant)) =
@@ -1482,7 +1496,16 @@ fn dispatch_release_clicks(
         lca_candidates.retain(|lca, _| !strict_ancestors_of_lcas.contains(lca));
     }
 
-    for (lca, (pressed_entity, press_instant, click_hit)) in lca_candidates {
+    let mut lca_clicks: Vec<_> = lca_candidates.into_iter().collect();
+    if lca_clicks.len() > 1 {
+        lca_clicks.sort_by(|&(a_lca, (_, _, a_hit)), &(b_lca, (_, _, b_hit))| {
+            FloatOrd(a_hit.depth)
+                .cmp(&FloatOrd(b_hit.depth))
+                .then_with(|| a_lca.cmp(&b_lca))
+        });
+    }
+
+    for (lca, (pressed_entity, press_instant, click_hit)) in lca_clicks {
         emit_pointer_click(
             state,
             pointer,
@@ -1505,22 +1528,29 @@ fn collect_pressed_ancestors(
     hovered_entities: &EntityHashMap<HitData>,
     ancestors_query: &Query<&ChildOf>,
 ) -> EntityHashMap<(Entity, Instant)> {
+    let mut unmatched_pressed: Vec<(Entity, Instant, f32)> = pressing
+        .iter()
+        .filter(|(pressed_entity, _)| !hovered_entities.contains_key(*pressed_entity))
+        .map(|(&pressed_entity, (_, press_instant, hit))| {
+            (pressed_entity, *press_instant, hit.depth)
+        })
+        .collect();
+    if unmatched_pressed.len() > 1 {
+        unmatched_pressed.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| FloatOrd(a.2).cmp(&FloatOrd(b.2)))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+    }
+
     let mut pressed_ancestors = EntityHashMap::<(Entity, Instant)>::new();
-    for (&pressed_entity, (_, press_instant, _)) in pressing {
-        if hovered_entities.contains_key(&pressed_entity) {
-            continue;
-        }
+    for (pressed_entity, press_instant, _) in unmatched_pressed {
         for ancestor in
             core::iter::once(pressed_entity).chain(ancestors_query.iter_ancestors(pressed_entity))
         {
             pressed_ancestors
                 .entry(ancestor)
-                .and_modify(|existing| {
-                    if *press_instant > existing.1 {
-                        *existing = (pressed_entity, *press_instant);
-                    }
-                })
-                .or_insert((pressed_entity, *press_instant));
+                .or_insert((pressed_entity, press_instant));
         }
     }
     pressed_ancestors
@@ -2994,5 +3024,126 @@ mod tests {
             .resource::<PointerCaptureMap>()
             .is_captured(&touch_id));
         assert_eq!(app.world().resource::<ClickLog>().0, &[capturing_entity]);
+    }
+
+    #[test]
+    fn click_touch_lca_and_deterministic_hit_selection() {
+        #[derive(Resource, Default)]
+        struct ClickLog(Vec<(Entity, f32)>);
+
+        fn log_click(click: On<PointerClick>, mut log: ResMut<ClickLog>) {
+            log.0.push((click.original_event_target(), click.hit.depth));
+        }
+
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+        app.init_resource::<ClickLog>();
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let make_hit = |depth| HitData {
+            depth,
+            camera,
+            position: None,
+            normal: None,
+            extra: None,
+        };
+        let set_pointer_hover = |app: &mut App, pointer_id: PointerId, hits: &[(Entity, f32)]| {
+            let mut entity_map = EntityHashMap::with_capacity(hits.len());
+            for &(entity, depth) in hits {
+                entity_map.insert(entity, make_hit(depth));
+            }
+            let prev = app.world().resource::<HoverMap>().0.clone();
+            let mut next = HoverMap::default();
+            if !entity_map.is_empty() {
+                next.insert(pointer_id, entity_map);
+            }
+            app.world_mut().insert_resource(PreviousHoverMap(prev));
+            app.world_mut().insert_resource(next);
+        };
+
+        let a_back = app.world_mut().spawn_empty().id();
+        let a_front = app.world_mut().spawn_empty().id();
+        let b_back = app.world_mut().spawn_empty().id();
+        let b_front = app.world_mut().spawn_empty().id();
+        let parent = app
+            .world_mut()
+            .spawn_empty()
+            .add_children(&[a_back, a_front, b_back, b_front])
+            .observe(log_click)
+            .id();
+
+        // 1. Touch drift LCA (`Touch(1)`): press `a_front`, move to `b_front`, release with empty
+        //    `hover_map` (as touch pointers do on their release frame).
+        let touch_one = PointerId::Touch(1);
+        app.world_mut()
+            .spawn((touch_one, PointerLocation::new(STUB_LOCATION)));
+
+        set_pointer_hover(&mut app, touch_one, &[(a_front, 1.0)]);
+        app.world_mut()
+            .resource_mut::<Messages<PointerInput>>()
+            .write(PointerInput::new(
+                touch_one,
+                STUB_LOCATION,
+                PointerAction::Press(PointerButton::Primary),
+            ));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        set_pointer_hover(&mut app, touch_one, &[(b_front, 2.0)]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        set_pointer_hover(&mut app, touch_one, &[]);
+        app.world_mut()
+            .resource_mut::<Messages<PointerInput>>()
+            .write(PointerInput::new(
+                touch_one,
+                STUB_LOCATION,
+                PointerAction::Release(PointerButton::Primary),
+            ));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(app.world().resource::<ClickLog>().0, &[(parent, 2.0)]);
+
+        // 2. Touch single-frame tap (`Touch(2)`): empty `previous_hover_map`, `hover_map` holds
+        //    `a_front`.
+        app.world_mut().resource_mut::<ClickLog>().0.clear();
+        let touch_two = PointerId::Touch(2);
+        app.world_mut()
+            .spawn((touch_two, PointerLocation::new(STUB_LOCATION)));
+
+        app.world_mut().insert_resource(HoverMap::default());
+        set_pointer_hover(&mut app, touch_two, &[(a_front, 1.0)]);
+        app.world_mut()
+            .resource_mut::<Messages<PointerInput>>()
+            .write(PointerInput::new(
+                touch_two,
+                STUB_LOCATION,
+                PointerAction::Press(PointerButton::Primary),
+            ));
+        app.world_mut()
+            .resource_mut::<Messages<PointerInput>>()
+            .write(PointerInput::new(
+                touch_two,
+                STUB_LOCATION,
+                PointerAction::Release(PointerButton::Primary),
+            ));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(app.world().resource::<ClickLog>().0, &[(a_front, 1.0)]);
+
+        // 3. Deterministic LCA hit selection: frontmost released hit (`depth = 2.0`) wins over
+        //    back hit (`depth = 6.0`).
+        app.world_mut().resource_mut::<ClickLog>().0.clear();
+        set_pointer_hover(&mut app, POINTER_ID, &[(a_back, 5.0), (a_front, 1.0)]);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        set_pointer_hover(&mut app, POINTER_ID, &[(b_back, 6.0), (b_front, 2.0)]);
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        set_pointer_hover(&mut app, POINTER_ID, &[(b_back, 6.0), (b_front, 2.0)]);
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(app.world().resource::<ClickLog>().0, &[(parent, 2.0)]);
     }
 }
