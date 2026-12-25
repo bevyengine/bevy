@@ -47,7 +47,7 @@ use bevy_platform::cell::SyncUnsafeCell;
 ///
 /// # `!Sync` Resources
 /// A `!Sync` type cannot implement `Resource`. However, it is possible to wrap a `Send` but not `Sync`
-/// type in [`SyncView`] or the currently unstable [`Exclusive`] to make it `Sync`. This forces only
+/// type in [`SyncView`] to make it `Sync`. This forces only
 /// having mutable access (`&mut T` only, never `&T`), but makes it safe to reference across multiple
 /// threads.
 ///
@@ -74,7 +74,6 @@ use bevy_platform::cell::SyncUnsafeCell;
 /// }
 /// ```
 ///
-/// [`Exclusive`]: https://doc.rust-lang.org/nightly/std/sync/struct.Exclusive.html
 /// [`World`]: crate::world::World
 /// [`Res`]: crate::system::Res
 /// [`ResMut`]: crate::system::ResMut

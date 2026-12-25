@@ -473,7 +473,7 @@ use core::{fmt::Debug, marker::PhantomData, ops::Deref};
 ///
 /// # `!Sync` Components
 /// A `!Sync` type cannot implement `Component`. However, it is possible to wrap a `Send` but not `Sync`
-/// type in [`SyncView`] or the currently unstable [`Exclusive`] to make it `Sync`. This forces only
+/// type in [`SyncView`] to make it `Sync`. This forces only
 /// having mutable access (`&mut T` only, never `&T`), but makes it safe to reference across multiple
 /// threads.
 ///
@@ -519,7 +519,6 @@ use core::{fmt::Debug, marker::PhantomData, ops::Deref};
 /// not use summary ticks.
 ///
 /// [`SyncView`]: core::sync::SyncView
-/// [`Exclusive`]: https://doc.rust-lang.org/nightly/std/sync/struct.Exclusive.html
 /// [`ComponentHooks`]: crate::lifecycle::ComponentHooks
 /// [contiguous iteration]: crate::system::Query::contiguous_iter
 #[diagnostic::on_unimplemented(
