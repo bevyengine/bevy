@@ -21,6 +21,8 @@ import package::dof::utils::{DepthOfField, finite, luminance};
 const HISTORY_WEIGHT: f32 = 0.9;
 /// The least brightness in the history, which half floats can still tell from 0.
 const MIN_BRIGHTNESS: f32 = 1e-4;
+/// How many times as bright as a place has been a color counts for in the average, at most.
+const MAX_BRIGHTENING: f32 = 4.0;
 /// A light is this much brighter than what is around it, from the first, where it starts to count as
 /// one, to the second.
 const LIGHT_CONTRAST: vec2<f32> = vec2(4.0, 8.0);
@@ -100,12 +102,16 @@ fn temporal_filter(@builtin(global_invocation_id) id: vec3<u32>) {
 
     // What isn't like anything here now has changed or was covered.
     let before = clamp(sample_history(uv), low, high);
+    // A glint of one frame is much brighter than this place has been. A light that lasts gets there in
+    // a few frames.
+    let most = MAX_BRIGHTENING * (before.a + 0.01);
+    let now = center.rgb * min(most / max(luminance(center.rgb), MIN_BRIGHTNESS), 1.0);
     // The brighter a color is, the less it counts, after Karis, "High Quality Temporal
     // Supersampling" (SIGGRAPH 2014). Otherwise a speck that is there for one frame, as noisy
     // reflections of lights have, would still be a visible disc.
-    let weight = (1.0 - HISTORY_WEIGHT) / (1.0 + luminance(center.rgb));
+    let weight = (1.0 - HISTORY_WEIGHT) / (1.0 + luminance(now));
     let weight_before = HISTORY_WEIGHT / (1.0 + luminance(before.rgb));
-    let color_average = (center.rgb * weight + before.rgb * weight_before) / (weight + weight_before);
+    let color_average = (now * weight + before.rgb * weight_before) / (weight + weight_before);
     let average = vec4(color_average, mix(brightness, before.a, HISTORY_WEIGHT));
     textureStore(new_history, texel, vec4(average.rgb, max(average.a, MIN_BRIGHTNESS)));
 
