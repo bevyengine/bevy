@@ -172,7 +172,7 @@ fn evaluate_brdf_with_context(ctx: BrdfEvalContext, wi: vec3<f32>) -> vec3<f32> 
         let NdotH = min(dot(ctx.world_normal, H), 1.0);
         let LdotH = dot(wi, H);
         if NdotH >= 0.0001 && LdotH >= 0.0001 {
-            let D = D_GGX(ctx.roughness, NdotH);
+            let D = D_GGX(ctx.roughness, NdotH, cross(ctx.world_normal, H));
             let lambdaV = NdotL * ctx.lambda_v_sqrt;
             let lambdaL = ctx.NdotV * sqrt((NdotL - ctx.a2 * NdotL) * NdotL + ctx.a2);
             let V = 0.5 / (lambdaV + lambdaL);
@@ -218,5 +218,6 @@ fn specular_lobe_sampling_probability(material: ResolvedMaterial, F_ab: vec2<f32
 
 /// Scale/bias approximation
 fn F_AB(perceptual_roughness: f32, NdotV: f32) -> vec2<f32> {
-    return textureSampleLevel(brdf_dfg_lut, brdf_dfg_lut_sampler, vec2<f32>(NdotV, perceptual_roughness), 0.0).rg;
+    let uv = (vec2(NdotV, perceptual_roughness) * 63.0 + 0.5) / 64.0;
+    return textureSampleLevel(brdf_dfg_lut, brdf_dfg_lut_sampler, uv, 0.0).rg;
 }
