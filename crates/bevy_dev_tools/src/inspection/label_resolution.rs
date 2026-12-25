@@ -4,7 +4,7 @@ use bevy_animation::AnimationPlayer;
 use bevy_app::{App, Plugin};
 #[cfg(feature = "bevy_audio")]
 use bevy_audio::{AudioPlayer, AudioSink};
-use bevy_camera::{Camera, Camera2d};
+use bevy_camera::{Camera, Camera2d, Camera3d};
 #[cfg(feature = "render")]
 use bevy_core_pipeline::Skybox;
 use bevy_ecs::{
@@ -312,7 +312,7 @@ impl Plugin for LabelResolutionPlugin {
         label_resolution_registry
             .register_label_defining_type::<Camera2d>(LabelDefinitionPriority::LIBRARY);
         label_resolution_registry
-            .register_label_defining_type::<Camera2d>(LabelDefinitionPriority::LIBRARY);
+            .register_label_defining_type::<Camera3d>(LabelDefinitionPriority::LIBRARY);
 
         // Lights
         label_resolution_registry
