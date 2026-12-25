@@ -431,7 +431,9 @@ impl GhostBuild {
                     continue;
                 }
                 packed.extend(spectrum.iter().map(|c| {
-                    let [re, im] = [c.re, c.im].map(|v| half::f16::from_f32(v).to_bits() as u32);
+                    let [re, im] = c
+                        .to_array()
+                        .map(|v| half::f16::from_f32(v).to_bits() as u32);
                     re | (im << 16)
                 }));
                 let margin = blur_margin(n, size, region, radius);

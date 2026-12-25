@@ -16,7 +16,6 @@ use bevy_asset::Handle;
 use bevy_image::Image;
 use bevy_math::{ops, FloatPow, Vec2};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
-use rustfft::{num_complex::Complex32, Fft, FftPlanner};
 
 use crate::lens_flare::mask::MaskKey;
 
@@ -319,33 +318,77 @@ fn blocks(shapes: &[Obstruction], p: Vec2) -> bool {
     })
 }
 
-/// A square complex image, stored row by row.
+/// Transforms every column of an image with `rows` rows, a power of two above 1. The complex numbers are
+/// `Vec2`s of a real and an imaginary part, which [`Vec2::rotate`] multiplies.
+///
+/// This is Cooley and Tukey's radix-2 FFT. Its steps are done on whole rows at a time, so it reads
+/// memory in order.
+fn fft_columns(data: &mut [Vec2], rows: usize) {
+    let width = data.len() / rows;
+    for row in 0..rows {
+        let reversed = row.reverse_bits() >> (usize::BITS - rows.ilog2());
+        if row < reversed {
+            let (before, after) = data.split_at_mut(reversed * width);
+            before[row * width..][..width].swap_with_slice(&mut after[..width]);
+        }
+    }
+    let mut half = 1;
+    while half < rows {
+        let twiddles: Vec<Vec2> = (0..half)
+            .map(|k| {
+                let (sin, cos) = ops::sin_cos(-PI * k as f32 / half as f32);
+                Vec2::new(cos, sin)
+            })
+            .collect();
+        for block in data.chunks_exact_mut(2 * half * width) {
+            let (upper, lower) = block.split_at_mut(half * width);
+            let pairs = upper
+                .chunks_exact_mut(width)
+                .zip(lower.chunks_exact_mut(width));
+            for ((upper, lower), &twiddle) in pairs.zip(&twiddles) {
+                for (a, b) in upper.iter_mut().zip(lower) {
+                    let turned = twiddle.rotate(*b);
+                    (*a, *b) = (*a + turned, *a - turned);
+                }
+            }
+        }
+        half *= 2;
+    }
+}
+
+/// A square complex image, stored row by row. Its size is a power of two.
 struct Grid {
     size: usize,
-    data: Vec<Complex32>,
+    data: Vec<Vec2>,
 }
 
 impl Grid {
     fn new(size: usize) -> Self {
         Self {
             size,
-            data: vec![Complex32::default(); size * size],
+            data: vec![Vec2::ZERO; size * size],
         }
     }
 
-    /// In-place 2D FFT: every row, then every column.
-    fn fft(&mut self, fft: &dyn Fft<f32>) {
+    /// In-place 2D FFT.
+    fn fft(&mut self) {
+        for _ in 0..2 {
+            fft_columns(&mut self.data, self.size);
+            self.transpose();
+        }
+    }
+
+    fn transpose(&mut self) {
+        /// In blocks, whose rows and columns both fit in the CPU's cache.
+        const BLOCK: usize = 16;
         let n = self.size;
-        let mut scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
-        fft.process_with_scratch(&mut self.data, &mut scratch);
-        let mut column = vec![Complex32::default(); n];
-        for x in 0..n {
-            for y in 0..n {
-                column[y] = self.data[y * n + x];
-            }
-            fft.process_with_scratch(&mut column, &mut scratch);
-            for y in 0..n {
-                self.data[y * n + x] = column[y];
+        for top in (0..n).step_by(BLOCK) {
+            for left in (top..n).step_by(BLOCK) {
+                for y in top..(top + BLOCK).min(n) {
+                    for x in left.max(y + 1)..(left + BLOCK).min(n) {
+                        self.data.swap(y * n + x, x * n + y);
+                    }
+                }
             }
         }
     }
@@ -378,7 +421,7 @@ fn rasterize(n: usize, radius: f32, transmission: impl Fn(Vec2) -> f32) -> Grid 
                     sum += transmission(Vec2::new(px + dx, -(py + dy)) / radius);
                 }
             }
-            grid.data[y * n + x].re = sum / (SUBSAMPLES * SUBSAMPLES) as f32;
+            grid.data[y * n + x].x = sum / (SUBSAMPLES * SUBSAMPLES) as f32;
         }
     }
     grid
@@ -522,12 +565,11 @@ pub(crate) fn gaussian_kernel(
 ) -> Vec<[f32; 3]> {
     /// Points along each side of a texel.
     const SUBSAMPLES: usize = 8;
-    let fft = FftPlanner::new().plan_fft_forward(n);
     let total: f32 = gaussians.iter().map(|(_, weight)| weight).sum();
     let mut spectrum = vec![0.0; n * n];
     for &(sigma, weight) in gaussians {
         let sigma = sigma * texels_per_height;
-        let mut row: Vec<Complex32> = (0..n)
+        let mut row: Vec<Vec2> = (0..n)
             .map(|x| {
                 let d = wrapped(x, n);
                 let sum: f32 = (0..SUBSAMPLES)
@@ -536,14 +578,14 @@ pub(crate) fn gaussian_kernel(
                         ops::exp(-t * t / (2.0 * sigma * sigma))
                     })
                     .sum();
-                Complex32::new(sum, 0.0)
+                Vec2::new(sum, 0.0)
             })
             .collect();
-        normalize(&mut row, |c| &mut c.re);
-        fft.process(&mut row);
+        normalize(&mut row, |c| &mut c.x);
+        fft_columns(&mut row, n);
         for (y, values) in spectrum.chunks_exact_mut(n).enumerate() {
-            for (value, x) in values.iter_mut().zip(&row) {
-                *value += weight / total * row[y].re * x.re;
+            for (value, column) in values.iter_mut().zip(&row) {
+                *value += weight / total * row[y].x * column.x;
             }
         }
     }
@@ -592,8 +634,8 @@ fn diffraction_pattern(settings: &GlareSettings, n: usize) -> Vec<f32> {
         }
         settings.mask.0.as_ref().map_or(1.0, |mask| mask.sample(p))
     });
-    pupil.fft(&*FftPlanner::new().plan_fft_forward(n));
-    pupil.data.iter().map(Complex32::norm_sqr).collect()
+    pupil.fft();
+    pupil.data.iter().map(|c| c.length_squared()).collect()
 }
 
 /// The pattern in linear sRGB: the sum of copies of the monochrome `pattern`, each scaled to its
@@ -689,17 +731,16 @@ fn real_spectrum(image: &[[f32; 3]], n: usize) -> Vec<[f32; 3]> {
     let mut rg = Grid::new(n);
     let mut b = Grid::new(n);
     for (i, texel) in image.iter().enumerate() {
-        rg.data[i] = Complex32::new(texel[0], texel[1]);
-        b.data[i] = Complex32::new(texel[2], 0.0);
+        rg.data[i] = Vec2::new(texel[0], texel[1]);
+        b.data[i] = Vec2::new(texel[2], 0.0);
     }
-    let fft = FftPlanner::new().plan_fft_forward(n);
-    rg.fft(&*fft);
-    b.fft(&*fft);
+    rg.fft();
+    b.fft();
     // Both spectra are real, so R's is the real part and G's the imaginary part.
     rg.data
         .iter()
         .zip(&b.data)
-        .map(|(rg, b)| [rg.re, rg.im, b.re])
+        .map(|(rg, b)| [rg.x, rg.y, b.x])
         .collect()
 }
 
@@ -730,16 +771,15 @@ pub(crate) fn disk_kernels(
     aperture: &Aperture,
     radii: &[(f32, bool)],
     n: usize,
-) -> Vec<(usize, Vec<Complex32>)> {
-    let fft = FftPlanner::new().plan_fft_forward(n);
+) -> Vec<(usize, Vec<Vec2>)> {
     radii
         .iter()
         .map(|&(radius, flipped)| {
             // Narrower than a texel, a disk is about an impulse.
             let radius = radius.max(0.5);
             let mut disk = rasterize(n, radius, |p| f32::from(aperture.transmits(p)));
-            normalize(&mut disk.data, |c| &mut c.re);
-            disk.fft(&*fft);
+            normalize(&mut disk.data, |c| &mut c.x);
+            disk.fft();
             // The GPU keeps only frequencies below h / 2 on each axis. Cutting the disk's
             // spectrum off there leaves ripples around its edge, which show as dotted ghosts.
             // A Gaussian fade removes them, at the cost of softening the edge.
@@ -755,7 +795,11 @@ pub(crate) fn disk_kernels(
                     let (fy, wy) = at(y);
                     let value = disk.data[fy * n + fx] * wx * wy;
                     // Half a turn in the image is the conjugate of its spectrum.
-                    spectrum.push(if flipped { value.conj() } else { value });
+                    spectrum.push(if flipped {
+                        Vec2::new(value.x, -value.y)
+                    } else {
+                        value
+                    });
                 }
             }
             (h, spectrum)
@@ -790,6 +834,30 @@ mod tests {
         }
     }
 
+    /// The FFT gives what the Fourier transform's definition does.
+    #[test]
+    fn fft_matches_the_definition() {
+        for n in [2, 16] {
+            let mut rng = Rng(1);
+            let mut grid = Grid::new(n);
+            grid.data.fill_with(|| Vec2::new(rng.next(), rng.next()));
+            let image = grid.data.clone();
+            grid.fft();
+            for (i, value) in grid.data.iter().enumerate() {
+                let (u, v) = (i % n, i / n);
+                let expected: Vec2 = image
+                    .iter()
+                    .enumerate()
+                    .map(|(j, texel)| {
+                        let turns = ((u * (j % n) + v * (j / n)) % n) as f32 / n as f32;
+                        Vec2::from_angle(-TAU * turns).rotate(*texel)
+                    })
+                    .sum();
+                assert!(value.distance(expected) < 1e-3, "{n} {i}");
+            }
+        }
+    }
+
     /// Transformed back on its blur grid, each disk must come back without ripples around it.
     #[test]
     fn ghost_disks_have_no_ripples() {
@@ -802,8 +870,9 @@ mod tests {
             assert_eq!(h, size, "radius {radius}");
             let mut blur = Grid::new(h);
             blur.data = spectrum;
-            blur.fft(&*FftPlanner::new().plan_fft_inverse(h));
-            let values: Vec<f32> = blur.data.iter().map(|c| c.re).collect();
+            // Transforming forward again gives the disk, mirrored.
+            blur.fft();
+            let values: Vec<f32> = blur.data.iter().map(|c| c.x).collect();
             let max = values.iter().copied().fold(f32::MIN, f32::max);
             let min = values.iter().copied().fold(f32::MAX, f32::min);
             assert!(
@@ -920,8 +989,8 @@ mod tests {
         // Rows run down the image, so 16 texels up is the 16th row from the end.
         let (up, down) = ((n - 16) * n, 16 * n);
         for grid in [&outline, &line] {
-            assert_eq!(grid.data[up].re, 1.0);
-            assert_eq!(grid.data[down].re, 0.0);
+            assert_eq!(grid.data[up].x, 1.0);
+            assert_eq!(grid.data[down].x, 0.0);
         }
         // A small turn counter-clockwise moves the corner at `+x` up.
         let turned = Aperture {
@@ -986,7 +1055,7 @@ mod tests {
         let clear = rasterize(128, 60.0, |p| {
             f32::from(p.length() <= 1.0 && !blocks(&shapes, p))
         });
-        let open: f32 = clear.data.iter().map(|c| c.re).sum();
+        let open: f32 = clear.data.iter().map(|c| c.x).sum();
         assert!((0.8..0.99).contains(&(open / (PI * 60.0 * 60.0))));
     }
 
