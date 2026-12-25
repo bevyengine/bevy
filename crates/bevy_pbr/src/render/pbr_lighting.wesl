@@ -964,7 +964,9 @@ fn ltc_integrate_quad(
     Minv: mat3x3<f32>,
     points: array<vec3<f32>, 4>
 ) -> f32 {
-    let T1 = normalize(V - N * dot(V, N));
+    let T = V - N * dot(V, N);
+    // When looking straight at the surface, any direction perpendicular to N works
+    let T1 = select(orthonormalize(N)[0], normalize(T), dot(T, T) > 1e-8);
     let T2 = -cross(N, T1);
 
     let Minv_local = Minv * transpose(mat3x3<f32>(T1, T2, N));
