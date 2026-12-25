@@ -613,8 +613,11 @@ fn update_ime_position(
     // rather than overlapping it.
     let parley_local = Vec2::new(area.x0 as f32, area.y1 as f32);
     let ui_local = parley_local + node.content_box().min - editable_text.viewport.offset;
-    window.ime_position =
+    let ime_position =
         transform.affine().transform_point2(ui_local) * ui_scale.0 / target.scale_factor();
+    if ime_position.is_finite() && window.ime_position != ime_position {
+        window.ime_position = ime_position;
+    }
 }
 
 /// System that enables or disables IME on the primary window based on whether the focused entity
@@ -655,8 +658,11 @@ fn listen_for_ime_input_when_text_input_focused(
 
     // The IME should be enabled whenever an EditableText is focused, not masked and editable,
     // even if the IME isn't currently composing (i.e. there's no preedit text).
-    // The field here is about "should" we accept IME input, not "are we currently" accepting IME input
-    window.ime_enabled = ime_wanted;
+    // The field here is about "should" we accept IME input, not "are we currently" accepting IME input.
+    // Guard the write so we don't trigger `Changed<Window>` every frame.
+    if window.ime_enabled != ime_wanted {
+        window.ime_enabled = ime_wanted;
+    }
 }
 
 /// Observer that clears in-progress IME composition and
@@ -1138,6 +1144,72 @@ mod tests {
         // Revealing the text while the field stays focused brings IME back.
         set_mask(&mut app, None);
         assert!(ime_enabled(&app));
+    }
+
+    #[test]
+    fn ime_systems_do_not_spuriously_mark_window_changed() {
+        #[derive(Resource, Default)]
+        struct WindowChangedCount(usize);
+
+        fn count_window_changes(
+            changed: Query<(), (With<PrimaryWindow>, Changed<Window>)>,
+            mut count: ResMut<WindowChangedCount>,
+        ) {
+            count.0 += changed.iter().count();
+        }
+
+        let mut app = App::new();
+        app.init_resource::<InputFocus>()
+            .init_resource::<UiScale>()
+            .init_resource::<WindowChangedCount>()
+            .add_systems(
+                Update,
+                (
+                    listen_for_ime_input_when_text_input_focused,
+                    update_ime_position,
+                    count_window_changes,
+                )
+                    .chain(),
+            );
+
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        let editable_text = app
+            .world_mut()
+            .spawn((
+                EditableText::default(),
+                TextInput,
+                TextReadWriteMode::Editable,
+                ComputedNode::default(),
+                UiGlobalTransform::default(),
+                ComputedUiRenderTargetInfo::default(),
+            ))
+            .id();
+
+        // Initial frame sees the newly spawned Window as changed.
+        app.update();
+        assert_eq!(app.world().resource::<WindowChangedCount>().0, 1);
+
+        // Subsequent frame with no focus change must not mark Window changed.
+        app.update();
+        assert_eq!(app.world().resource::<WindowChangedCount>().0, 1);
+
+        // Focusing the text input enables IME, marking Window changed once.
+        app.insert_resource(InputFocus::from_entity(editable_text));
+        app.update();
+        assert_eq!(app.world().resource::<WindowChangedCount>().0, 2);
+
+        // Staying focused with unchanged cursor position must not mark Window changed.
+        app.update();
+        assert_eq!(app.world().resource::<WindowChangedCount>().0, 2);
+
+        // Blurring disables IME, marking Window changed once.
+        app.insert_resource(InputFocus::default());
+        app.update();
+        assert_eq!(app.world().resource::<WindowChangedCount>().0, 3);
+
+        // Staying unfocused must not mark Window changed.
+        app.update();
+        assert_eq!(app.world().resource::<WindowChangedCount>().0, 3);
     }
 
     #[test]
