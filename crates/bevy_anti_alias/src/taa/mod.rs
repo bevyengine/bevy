@@ -1,10 +1,9 @@
-use crate::TemporalAntiAliasSystems;
 use bevy_app::{App, Plugin};
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer};
 use bevy_camera::{Camera, Camera3d};
 use bevy_core_pipeline::{
     prepass::{DepthPrepass, MotionVectorPrepass, ViewPrepassTextures},
-    schedule::{Core3d, Core3dSystems},
+    schedule::{Core3d, Core3dSystems, TemporalAntiAliasSystems},
     tonemapping::Tonemapping,
     FullscreenShader,
 };

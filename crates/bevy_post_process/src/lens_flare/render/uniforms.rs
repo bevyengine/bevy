@@ -33,8 +33,6 @@ pub struct ViewUniforms {
     pub(super) glare: UniformBuffer<Params>,
     /// For the passes on the ghosts' grid.
     pub(super) ghosts: UniformBuffer<Params>,
-    /// The fraction of light that goes into glare.
-    pub(super) composite: UniformBuffer<f32>,
 }
 
 /// `Params` in `lens_flare.wesl`.
@@ -105,7 +103,9 @@ impl BlurPlace {
         Self {
             offset: (border + 0.5 + (center - 0.5) / texel) / layer,
             scale: 1.0 / (texel * layer),
-            extent: (center + reach).min(Vec2::splat((n as f32 - texel) * 0.5)),
+            // At most to the center of the layer's last texel. Past it is another blur's light, or
+            // an earlier one's.
+            extent: (center + reach).min(Vec2::splat(n as f32 * 0.5 - texel + 0.5)),
         }
     }
 }
@@ -148,17 +148,12 @@ pub(super) fn prepare_uniforms(
             textures,
             view.main_pass_viewport(resolution),
         );
-        uniforms.composite.set(glare.intensity);
         uniforms.glare.set(glare);
-        uniforms.ghosts.set(match &kernels.ghosts {
-            Some(ghosts) => ghost_params(settings, ghosts),
-            None => default(),
-        });
         uniforms.glare.write_buffer(&render_device, &render_queue);
-        uniforms.ghosts.write_buffer(&render_device, &render_queue);
-        uniforms
-            .composite
-            .write_buffer(&render_device, &render_queue);
+        if let Some(ghosts) = kernels.visible_ghosts() {
+            uniforms.ghosts.set(ghost_params(settings, ghosts));
+            uniforms.ghosts.write_buffer(&render_device, &render_queue);
+        }
     }
 }
 
@@ -180,7 +175,7 @@ fn glare_params(
             Fireflies::Clamp => 1,
             Fireflies::Bloom => 2,
         },
-        source_is_prepared: textures.columns.is_some() as u32,
+        source_is_prepared: (textures.clamped.is_some() || textures.columns.is_some()) as u32,
         view,
         ..default()
     }
@@ -226,6 +221,14 @@ mod tests {
                 let read = (position * place.scale + place.offset) * layer;
                 let expected = border + texel.as_vec2() + 0.5;
                 assert!((read - expected).abs().max_element() < 1e-3, "{size}");
+            }
+            // The widest blur is read only within its grid.
+            let place = BlurPlace::new(n, size, region, 500.0);
+            for edge in [-place.extent, place.extent] {
+                let read = (edge * place.scale + place.offset) * layer;
+                assert!(
+                    read.min_element() >= 0.5 && read.max_element() <= size as f32 - 0.5 + 1e-3
+                );
             }
         }
     }

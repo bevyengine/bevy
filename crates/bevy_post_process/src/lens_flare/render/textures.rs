@@ -30,7 +30,7 @@ pub struct ViewTextures {
     pub(super) columns: Option<CachedTexture>,
     pub(super) ghosts: Option<GhostTextures>,
     /// The glare and ghosts together, at the size of the grid's image region.
-    pub(crate) flare: CachedTexture,
+    pub(super) flare: CachedTexture,
 }
 
 pub(super) struct GhostTextures {
@@ -104,17 +104,16 @@ pub(super) fn prepare_textures(
     }
 }
 
-/// How far a cell can be from a whole number of pixels, and be treated as whole. `cell_size` in the
-/// shader rounds with this, when the remainder over the whole image is also small.
-const CELL_TOLERANCE: f32 = 0.05;
-
 /// When cells are more than 4 pixels across, the shrink runs in two steps (`shrink_columns`, then
 /// `fft_rows_forward`), through a texture of this size: the source's width, the image region's
 /// height. In one step each thread of the row pass would read a whole cell one tap after another,
 /// which at 4K makes the 512 grid slower than the 1024 grid.
+///
+/// Cells are a little over 4 pixels wide where the region doesn't divide the image exactly, which one
+/// step still handles.
 fn shrunk_columns_size(region: UVec2, source: UVec2) -> Option<UVec2> {
     let cell = source.as_vec2() / region.as_vec2();
-    (cell.max_element() > 4.0 + CELL_TOLERANCE).then_some(UVec2::new(source.x, region.y))
+    (cell.max_element() > 4.05).then_some(UVec2::new(source.x, region.y))
 }
 
 #[cfg(test)]

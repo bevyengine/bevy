@@ -2,10 +2,9 @@
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
-// The fraction of light that went into glare.
-@group(0) @binding(0) var<uniform> intensity: f32;
-@group(0) @binding(1) var linear_sampler: sampler;
-@group(0) @binding(2) var flare_texture: texture_2d<f32>;
+@group(0) @binding(0) var linear_sampler: sampler;
+// The flare. Its alpha is the fraction of the image's light that went into glare.
+@group(0) @binding(1) var flare_texture: texture_2d<f32>;
 
 // Reads `texture` at `uv` through a cubic B-spline instead of bilinearly. The glare comes from a
 // grid coarser than the screen, and stretched bilinearly a small light's glow takes the grid's
@@ -37,8 +36,10 @@ fn sample_cubic(texture: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
 // Blended over the image, which keeps `1 - alpha` of its light.
 @fragment
 fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let flare = sample_cubic(flare_texture, in.uv);
     // The image holds at most 65504, the largest half float, so with this limit the sum does too.
-    // Past it is infinity, which turns black in tonemapping.
-    let flare = min(sample_cubic(flare_texture, in.uv).rgb, vec3(intensity * 65504.0));
-    return vec4(flare, intensity);
+    // Past it is infinity, which turns black in tonemapping. Ghosts need some room even when there is
+    // no glare, so the image always gives up a little.
+    let taken = max(flare.a, 1.0 / 1024.0);
+    return vec4(min(flare.rgb, vec3(taken * 65504.0)), taken);
 }

@@ -90,9 +90,7 @@ pub(crate) fn update_aperture_masks(
     let changed: HashSet<AssetId<Image>> = events
         .read()
         .filter_map(|event| match *event {
-            AssetEvent::Added { id }
-            | AssetEvent::Modified { id }
-            | AssetEvent::LoadedWithDependencies { id } => Some(id),
+            AssetEvent::Added { id } | AssetEvent::Modified { id } => Some(id),
             _ => None,
         })
         .collect();

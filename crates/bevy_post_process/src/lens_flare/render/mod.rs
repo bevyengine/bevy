@@ -13,12 +13,11 @@ mod uniforms;
 use crate::{
     bloom::bloom, dof::depth_of_field, effect_stack::post_processing, motion_blur::motion_blur,
 };
-use bevy_anti_alias::TemporalAntiAliasSystems;
 use bevy_app::{App, PostUpdate};
 use bevy_asset::{embedded_asset, AssetEventSystems};
 use bevy_camera::{Camera3d, Projection};
 use bevy_core_pipeline::{
-    schedule::{Core3d, Core3dSystems},
+    schedule::{Core3d, Core3dSystems, TemporalAntiAliasSystems},
     tonemapping::tonemapping,
 };
 use bevy_ecs::{
@@ -46,14 +45,13 @@ use crate::lens_flare::{
     LensFlare,
 };
 use kernels::{prepare_kernels, ViewKernels};
-pub(crate) use passes::{add_lens_flare, make_lens_flare};
+use passes::{add_lens_flare, make_lens_flare};
 use pipeline::{
     init_pipeline, prepare_bind_groups, prepare_pipelines, LensFlarePipeline, ViewBindGroups,
     ViewPipelines,
 };
-use settle::{init_settle_pipeline, prepare_history, ViewHistory};
-use textures::prepare_textures;
-pub(crate) use textures::ViewTextures;
+use settle::{prepare_history, ViewHistory};
+use textures::{prepare_textures, ViewTextures};
 use uniforms::{prepare_uniforms, ViewUniforms};
 
 /// The format of the flare and of every image it is made from.
@@ -72,7 +70,7 @@ fn workgroup_memory(n: u32) -> u32 {
 #[derive(Component, Clone)]
 #[require(ViewUniforms)]
 pub struct ExtractedLensFlare {
-    pub(crate) settings: LensFlare,
+    settings: LensFlare,
     vertical_fov: f32,
 }
 
@@ -134,10 +132,7 @@ pub(crate) fn finish(app: &mut App) {
     render_app
         .init_gpu_resource::<SpecializedComputePipelines<LensFlarePipeline>>()
         .init_gpu_resource::<SpecializedRenderPipelines<LensFlarePipeline>>()
-        .add_systems(
-            RenderStartup,
-            (init_pipeline, init_settle_pipeline, forget_gpu_state),
-        )
+        .add_systems(RenderStartup, (init_pipeline, forget_gpu_state))
         .add_systems(
             Render,
             // The kernels set the textures' sizes, and together they decide what to run.

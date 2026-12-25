@@ -153,7 +153,7 @@ fn butterflies(sign: f32, thread: u32, len: u32) {
             let b1 = a0 - a1;
             let b2 = times(w2, a2 + a3);
             // The second pair's twiddle is a quarter turn further on.
-            let b3 = times(complex_mul(w2, vec2(0.0, sign)), a2 - a3);
+            let b3 = times(sign * vec2(-w2.y, w2.x), a2 - a3);
             line[i] = b0 + b2;
             line[i + 2u * half] = b0 - b2;
             line[i + half] = b1 + b3;
@@ -246,26 +246,6 @@ fn clamp_fireflies(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     }
 }
 
-// How far from a whole number of pixels a cell can be and still count as whole. `shrunk_columns_size`
-// in textures.rs allows for it.
-const CELL_TOLERANCE: f32 = 0.05;
-
-// The width of a grid cell in pixels of an image `pixels` wide, along one axis.
-// The image region is an exact fraction of the screen, so a cell is a whole number of pixels
-// across (see `image_region`). Rounded to whole pixels when within a few percent: at sizes the
-// region doesn't divide exactly, such as 1366 x 768, the remainder would otherwise build up
-// across the screen and move the taps off the pixel corners. The last pixel or so of a row is
-// then left unread. An upscaler can render at any size, where rounding could move the far side of the
-// image by many pixels, and its glare with it. So the remainder, over the whole image, must also be
-// what rounding the region's size leaves: half a cell at most, and a pixel for the image's own size.
-fn cell_size(pixels: vec2<f32>) -> vec2<f32> {
-    let region = vec2<f32>(params.region);
-    let exact = pixels / region;
-    let whole = round(exact);
-    let tolerance = min(vec2(CELL_TOLERANCE), (0.5 * whole + 1.0) / region);
-    return select(exact, whole, abs(exact - whole) < tolerance);
-}
-
 // The part of `source` that holds the image, its corner then its size: the view's part of the
 // screen, or all of a texture an earlier pass made for this view.
 fn source_rect(screen: bool) -> vec4<f32> {
@@ -280,60 +260,25 @@ fn read_source(p: vec2<f32>, rect: vec4<f32>) -> vec3<f32> {
     return finite(textureSampleLevel(source, linear_sampler, uv, 0.0).rgb);
 }
 
-// For large cells, the first half of the shrink: each thread averages one column of pixels down
-// one cell's height, with bilinear taps between pairs of pixels. Neighboring threads read
-// neighboring pixels. `fft_rows_forward` then averages the result across each cell's width.
-// Taken in one step, each of its threads would read a whole cell one tap after another, 64 taps
-// at 4K with the 512 grid; in two, each reads 8.
-@compute @workgroup_size(64, 1, 1)
-fn shrink_columns(@builtin(global_invocation_id) id: vec3<u32>) {
-    // With fireflies clamped, `source` is already the clamped image.
-    let rect = source_rect(params.fireflies != FIREFLIES_CLAMP);
-    let pixels = rect.zw;
-    if f32(id.x) >= pixels.x || id.y >= params.region.y {
-        return;
-    }
-    let cell = cell_size(pixels).y;
-    let origin = f32(id.y) * cell;
-    // The 0.01 keeps rounding in `cell` from adding a tap. While a view that shrank still has its old
-    // kernel, a cell can be a tiny part of a pixel, and still needs one.
-    let taps = max(u32(ceil(cell * 0.5 - 0.01)), 1u);
-    var color = vec3(0.0);
-    var total = 0.0;
-    for (var i = 0u; i < taps; i++) {
-        let start = 2.0 * f32(i);
-        let width = min(2.0, cell - start);
-        var tap = read_source(vec2(f32(id.x) + 0.5, origin + start + width * 0.5), rect);
-        if params.fireflies == FIREFLIES_BLOOM {
-            tap = bloom_compress(tap);
-        }
-        color += tap * width;
-        total += width;
-    }
-    textureStore(output, id.xy, vec4(color / total, 0.0));
-}
-
-// The image averaged over grid texel `texel` of the image region, from bilinear taps. After
-// `shrink_columns`, `source` has one row per cell, so this averages only across each row.
-fn downsample(texel: vec2<u32>) -> vec4<f32> {
-    // With fireflies clamped, `source` is already the clamped image.
-    let rect = source_rect(params.fireflies != FIREFLIES_CLAMP && params.source_is_prepared == 0u);
-    let pixels = rect.zw;
-    // A bilinear tap where four pixels meet averages those four equally, so taps two pixels
-    // apart weigh every pixel exactly once. With an odd number of pixels, the last tap along that
-    // axis sits on a pixel's center and reads that one pixel, weighted half as much.
-    let cell = cell_size(pixels);
-    let origin = vec2<f32>(texel) * cell;
-    // The 0.01 keeps rounding in `cell` from adding a tap. At least one, as in `shrink_columns`.
-    let taps = max(vec2<u32>(ceil(cell * 0.5 - 0.01)), vec2(1u));
+// The average of the image in `rect` from `start` to `end`, in pixels. Each bilinear tap reads two by
+// two pixels, and sits between them so that each counts for as much of it as is inside. Unless every
+// pixel counts alike, a small light's flare flickers as the light moves from one to the next.
+fn average(start: vec2<f32>, end: vec2<f32>, rect: vec4<f32>, compress: bool) -> vec3<f32> {
+    // The 0.01 keeps rounding from adding a tap. While a view that shrank still has its old kernel, a
+    // cell can be a tiny part of a pixel, and still needs one.
+    let first = floor(start + 0.01);
+    let taps = max(vec2<u32>(ceil((ceil(end - 0.01) - first) * 0.5)), vec2(1u));
     var color = vec3(0.0);
     var total = 0.0;
     for (var j = 0u; j < taps.y; j++) {
         for (var i = 0u; i < taps.x; i++) {
-            let start = 2.0 * vec2(f32(i), f32(j));
-            let width = min(vec2(2.0), cell - start);
-            var tap = read_source(origin + start + width * 0.5, rect);
-            if params.fireflies == FIREFLIES_BLOOM && params.source_is_prepared == 0u {
+            let corner = first + 2.0 * vec2(f32(i), f32(j));
+            // How much of the tap's first and second pixels is inside, along each axis.
+            let a = saturate(min(end, corner + 1.0) - max(start, corner));
+            let b = saturate(min(end, corner + 2.0) - max(start, corner + 1.0));
+            let width = max(a + b, vec2(1e-4));
+            var tap = read_source(corner + 0.5 + b / width, rect);
+            if compress {
                 tap = bloom_compress(tap);
             }
             let weight = width.x * width.y;
@@ -341,7 +286,35 @@ fn downsample(texel: vec2<u32>) -> vec4<f32> {
             total += weight;
         }
     }
-    return vec4(color / total, 0.0);
+    return color / total;
+}
+
+// For large cells, the first half of the shrink: each thread averages one column of pixels down
+// one cell's height. Neighboring threads read neighboring pixels. `fft_rows_forward` then averages
+// the result across each cell's width. Taken in one step, each of its threads would read a whole cell
+// one tap after another, 16 taps at 4K with the 512 grid; in two, each reads 4.
+@compute @workgroup_size(64, 1, 1)
+fn shrink_columns(@builtin(global_invocation_id) id: vec3<u32>) {
+    // With fireflies clamped, `source` is already the clamped image.
+    let rect = source_rect(params.fireflies != FIREFLIES_CLAMP);
+    if f32(id.x) >= rect.z || id.y >= params.region.y {
+        return;
+    }
+    let cell = vec2(1.0, rect.w / f32(params.region.y));
+    let start = vec2<f32>(id.xy) * cell;
+    let color = average(start, start + cell, rect, params.fireflies == FIREFLIES_BLOOM);
+    textureStore(output, id.xy, vec4(color, 0.0));
+}
+
+// The image averaged over grid texel `texel` of the image region. After `shrink_columns`, `source` has
+// one row per cell, so this averages only across each row.
+fn downsample(texel: vec2<u32>) -> vec4<f32> {
+    let is_screen = params.source_is_prepared == 0u;
+    let rect = source_rect(is_screen);
+    let cell = rect.zw / vec2<f32>(params.region);
+    let start = vec2<f32>(texel) * cell;
+    let compress = is_screen && params.fireflies == FIREFLIES_BLOOM;
+    return vec4(average(start, start + cell, rect, compress), 0.0);
 }
 
 @compute @workgroup_size(256, 1, 1)
@@ -406,8 +379,8 @@ fn times_glare(s: vec4<f32>, sm: vec4<f32>, k: vec3<f32>) -> vec4<f32> {
 }
 
 // Transforms column `x` and its opposite forward, multiplies each by the glare kernel, for which each
-// needs the other's spectrum, and transforms them back. In one pass, the spectrum is never stored,
-// which would add two fifths to the memory traffic that bounds the compute pass's speed.
+// needs the other's spectrum, and transforms them back. In one pass, the spectrum never has to be
+// written to memory and read back.
 @compute @workgroup_size(256, 1, 1)
 fn fft_columns_glare(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) thread: u32) {
     let x = group.x;
@@ -471,8 +444,9 @@ fn fft_rows_inverse_glare(@builtin(workgroup_id) group: vec3<u32>, @builtin(loca
             let uv = (vec2(f32(x), f32(y)) + 0.5) / vec2<f32>(params.region);
             color += textureSampleLevel(source, linear_sampler, uv, 0.0).rgb;
         }
-        // The history averages this, and an infinity would never leave it.
-        textureStore(output, vec2(x, y), vec4(min(color, vec3(MAX_HALF)), 1.0));
+        // The history averages this, and an infinity would never leave it. The alpha tells
+        // `composite.wesl` how much of the image's light the glare took.
+        textureStore(output, vec2(x, y), vec4(min(color, vec3(MAX_HALF)), params.intensity));
     }
 }
 

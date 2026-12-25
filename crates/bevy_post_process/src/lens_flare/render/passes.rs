@@ -18,14 +18,14 @@ use bevy_render::{
 use super::{
     kernels::ViewKernels,
     pipeline::{LensFlarePipeline, ViewBindGroups, ViewPipelines},
-    settle::{SettlePipeline, ViewHistory},
+    settle::ViewHistory,
     textures::ViewTextures,
     uniforms::ViewUniforms,
     ExtractedLensFlare,
 };
 
 /// Makes the flare from the view's image.
-pub(crate) fn make_lens_flare(
+pub(super) fn make_lens_flare(
     view: ViewQuery<(
         &ExtractedView,
         &ViewTarget,
@@ -39,7 +39,6 @@ pub(crate) fn make_lens_flare(
         Option<&MainPassResolutionOverride>,
     )>,
     pipeline: Res<LensFlarePipeline>,
-    settle_pipeline: Res<SettlePipeline>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
@@ -55,7 +54,7 @@ pub(crate) fn make_lens_flare(
         history,
         resolution,
     ) = view.into_inner();
-    let Some(glare) = pipelines.glare(&pipeline_cache) else {
+    let Some((glare, _)) = pipelines.glare(&pipeline_cache) else {
         return;
     };
     if !extracted.settings.is_on() {
@@ -90,18 +89,15 @@ pub(crate) fn make_lens_flare(
         });
 
     // Shrink the image to the grid's size.
-    if let (Some(clamp), Some(output)) = (glare.clamp_fireflies, &groups.clamped_output) {
-        let groups = [size.z.div_ceil(32), size.w.div_ceil(32)];
-        dispatch(&mut pass, clamp, &image, Some(output), groups);
+    if let Some(output) = &groups.clamped_output {
+        let tiles = [size.z.div_ceil(32), size.w.div_ceil(32)];
+        let output = Some(output);
+        dispatch(&mut pass, glare.clamp_fireflies, &image, output, tiles);
     }
-    if let (Some(shrink), Some(output), Some(texture)) = (
-        glare.shrink_columns,
-        &groups.columns_output,
-        &textures.columns,
-    ) {
+    if let (Some(output), Some(texture)) = (&groups.columns_output, &textures.columns) {
         let input = groups.columns_input.as_ref().unwrap_or(&image);
-        let groups = [texture.texture.width().div_ceil(64), region.y];
-        dispatch(&mut pass, shrink, input, Some(output), groups);
+        let tiles = [texture.texture.width().div_ceil(64), region.y];
+        dispatch(&mut pass, glare.shrink_columns, input, Some(output), tiles);
     }
     let forward_input = groups.forward_input.as_ref().unwrap_or(&image);
 
@@ -123,12 +119,8 @@ pub(crate) fn make_lens_flare(
             None,
             [key.n, 1],
         );
-        for ((disks, [columns, rows]), input) in kernels
-            .disks
-            .iter()
-            .zip(&pipelines.blurs)
-            .zip(&groups.disks)
-        {
+        for (disks, input) in kernels.disks.iter().zip(&groups.disks) {
+            let [columns, rows] = pipelines.blurs[disks.grid];
             dispatch(
                 &mut pass,
                 columns,
@@ -167,11 +159,10 @@ pub(crate) fn make_lens_flare(
     let output = Some(&groups.flare_output);
     dispatch(&mut pass, rows_inverse, input, output, [region.y, 1]);
 
-    if let Some((settle, group)) =
-        history.and_then(|history| history.pass(&settle_pipeline, &pipeline_cache))
-    {
+    if let Some(history) = history {
         let tiles = [region.x.div_ceil(8), region.y.div_ceil(8)];
-        dispatch(&mut pass, settle, group, None, tiles);
+        let output = Some(&history.output);
+        dispatch(&mut pass, glare.settle, &history.input, output, tiles);
     }
 
     drop(pass);
@@ -195,53 +186,45 @@ fn dispatch(
 }
 
 /// Adds the flare that [`make_lens_flare`] made to the view's image.
-pub(crate) fn add_lens_flare(
+pub(super) fn add_lens_flare(
     view: ViewQuery<(
         &ExtractedView,
         &ViewTarget,
         &ExtractedLensFlare,
         &ViewTextures,
-        &ViewUniforms,
         &ViewPipelines,
         Option<&ViewHistory>,
     )>,
     pipeline: Res<LensFlarePipeline>,
-    settle_pipeline: Res<SettlePipeline>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (view, view_target, extracted, textures, uniforms, pipelines, history) = view.into_inner();
-    let Some(glare) = pipelines.glare(&pipeline_cache) else {
+    let (view, view_target, extracted, textures, pipelines, history) = view.into_inner();
+    let Some((_, composite)) = pipelines.glare(&pipeline_cache) else {
         return;
     };
     if !extracted.settings.is_on() {
         return;
     }
-    let settled = history.filter(|h| h.pass(&settle_pipeline, &pipeline_cache).is_some());
-    let flare = match settled {
-        Some(history) => history.settled(),
-        None => &textures.flare.default_view,
-    };
-    let input = pipeline.composite_input(ctx.render_device(), &pipeline_cache, uniforms, flare);
+    let flare = history.map_or(&textures.flare.default_view, |history| &history.settled);
+    let input = pipeline.composite_input(ctx.render_device(), &pipeline_cache, flare);
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "lens_flare_composite");
-    let mut pass = ctx
-        .command_encoder()
-        .begin_render_pass(&RenderPassDescriptor {
-            label: Some("lens_flare_composite"),
-            color_attachments: &[Some(view_target.get_unsampled_color_attachment())],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+        label: Some("lens_flare_composite"),
+        color_attachments: &[Some(view_target.get_unsampled_color_attachment())],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
     // Cameras in split screen share the texture.
     let [x, y, width, height] = view.viewport.as_vec4().to_array();
     pass.set_viewport(x, y, width, height, 0.0, 1.0);
-    pass.set_pipeline(glare.composite);
-    pass.set_bind_group(0, &*input, &[]);
+    pass.set_render_pipeline(composite);
+    pass.set_bind_group(0, &input, &[]);
     pass.draw(0..3, 0..1);
     drop(pass);
     time_span.end(ctx.command_encoder());

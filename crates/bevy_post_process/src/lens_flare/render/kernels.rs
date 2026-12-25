@@ -118,11 +118,13 @@ pub(super) const BLUR_SHRINKS: [u32; 3] = [2, 4, 8];
 /// Dropping it discards the result, but a computation that has begun runs to its end.
 struct Background<K, T>(Option<(K, Task<T>)>);
 
-impl<K: Clone + Send + 'static, T: Send + 'static> Background<K, T> {
+impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Background<K, T> {
     /// Starts computing from `key`, unless something is being computed already.
     fn start(&mut self, key: K, compute: impl FnOnce(&K) -> T + Send + 'static) {
-        if self.0.is_none() {
-            let input = key.clone();
+        let input = key.clone();
+        // A key that holds a NaN never equals itself, so its result would never count as current,
+        // and would be computed again without end.
+        if self.0.is_none() && input == key {
             let task = AsyncComputeTaskPool::get().spawn(async move { compute(&input) });
             self.0 = Some((key, task));
         }
@@ -142,7 +144,7 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Background<K, T> {
 pub(super) fn prepare_kernels(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
-    masks: Option<Res<ApertureMasks>>,
+    masks: Res<ApertureMasks>,
     mut views: Query<(
         Entity,
         &ExtractedView,
@@ -159,7 +161,7 @@ pub(super) fn prepare_kernels(
             .aperture
             .mask
             .as_ref()
-            .and_then(|handle| masks.as_ref()?.0.get(&handle.id()).cloned());
+            .and_then(|handle| masks.0.get(&handle.id()).cloned());
         let n = fft_size(settings.resolution, max_grid(&render_device));
         let size = UVec2::new(view.viewport.z, view.viewport.w).max(UVec2::ONE);
         let key = GlareKey::new(settings, n, image_region(n, size), mask);
@@ -211,7 +213,7 @@ fn prepare_ghosts(
     let region = image_region(n, size);
     let setup = GhostSetup {
         lens: settings.lens.clone(),
-        f_number: settings.f_number,
+        f_number: settings.aperture_f_stops,
         vertical_fov: extracted.vertical_fov,
         region,
         turn_shows: settings.aperture.turn_shows(),
@@ -262,6 +264,11 @@ fn prepare_ghosts(
 }
 
 impl ViewKernels {
+    /// The grid size of the glare kernel being computed, if any.
+    pub(super) fn next_grid(&self) -> Option<u32> {
+        self.next_glare.0.as_ref().map(|(key, _)| key.n)
+    }
+
     /// The ghosts, if there are any to draw.
     pub(super) fn visible_ghosts(&self) -> Option<&ViewGhosts> {
         self.ghosts.as_ref().filter(|g| !g.disks.is_empty())
@@ -300,8 +307,6 @@ impl GlareKey {
                 GlareSource::Lens {
                     settings: psf::GlareSettings {
                         aperture: settings.aperture.clone(),
-                        // `max` also turns a NaN into 0. A NaN never equals itself, so the kernel
-                        // would be rebuilt without end.
                         airy_radius: (settings.starburst_size * region.y as f32).max(0.0),
                         halo: split.halo,
                         mask: MaskKey(mask),
@@ -367,7 +372,7 @@ impl GlareSplit {
     fn new(settings: &LensFlare, region: UVec2) -> Self {
         let height = region.y as f32;
         let drawn = psf::effective_airy_radius(settings.starburst_size * height) / height;
-        let diffraction = real_airy_fraction(settings.f_number.max(0.5)) / drawn;
+        let diffraction = real_airy_fraction(settings.aperture_f_stops.max(0.5)) / drawn;
         let halo = settings.halo.max(0.0);
         let share = diffraction + halo;
         Self {
@@ -382,13 +387,13 @@ impl GlareSplit {
 }
 
 /// The airy radius of a real lens at `f_number`, as a fraction of the height of a full-frame
-/// sensor: 1.22 λ N / 24 mm, at 550 nm.
+/// sensor: 1.22 λ N / 24 mm.
 fn real_airy_fraction(f_number: f32) -> f32 {
-    1.22 * 550e-9 * f_number / 0.024
+    psf::AIRY_ZERO * psf::REFERENCE_WAVELENGTH * 1e-9 * f_number / 0.024
 }
 
 /// New ghosts whose disks are being computed.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct GhostBuild {
     setup: GhostSetup,
     ghosts: Vec<Ghost>,
@@ -539,7 +544,7 @@ fn max_grid(device: &RenderDevice) -> u32 {
 
 /// The image region's size in an `n` grid: at most half the grid along the image's longer side,
 /// and an exact fraction of the screen, so each grid cell covers a whole number of pixels (4 by
-/// 4 at 1080p with the 1024 grid). The shrink can then weigh every pixel exactly once.
+/// 4 at 1080p with the 1024 grid). The shrink then takes the fewest taps.
 fn image_region(n: u32, size: UVec2) -> UVec2 {
     let long = (n / 2) as f32;
     let cell = (size.max_element() as f32 / long).ceil().max(1.0);
@@ -604,7 +609,7 @@ mod tests {
                 let height = region.y as f32;
                 let drawn = psf::effective_airy_radius(starburst_size * height) / height;
                 for f_number in [8.0, 4.0] {
-                    settings.f_number = f_number;
+                    settings.aperture_f_stops = f_number;
                     let split = GlareSplit::new(&settings, region);
                     // Spike energy beyond a radius scales with the pattern's size times its weight.
                     let diffraction = split.share * (1.0 - split.halo) * drawn;
@@ -631,7 +636,7 @@ mod tests {
         };
         assert!(key(&settings) == key(&brighter));
         let mut stopped_down = LensFlare {
-            f_number: 16.0,
+            aperture_f_stops: 16.0,
             ..default()
         };
         assert!(key(&settings) != key(&stopped_down));
@@ -661,63 +666,5 @@ mod tests {
                 assert!((unpacked - source[c] as f64).abs() < 5e-7, "{i} {c}");
             }
         }
-    }
-
-    /// Writes the default glare PSF for a 1920 x 1080 view, for checking the convolution against a
-    /// reference and for the report's figures. `LF_EYE`, `LF_RES`, `LF_APERTURE=reflector`,
-    /// `LF_ROUNDNESS`, `LF_HALO`, `LF_BLADES`, `LF_DUST` and `LF_FNUMBER` change its settings.
-    /// `out/psf-<LF_TAG or n>.f32` holds `n`, the image region's width and height as little-endian
-    /// u32, the fraction of light moved into glare as an f32, then `n * n` RGB f32 texels with the
-    /// PSF's center at texel 0.
-    #[test]
-    #[ignore = "writes a file"]
-    fn dump_psf() {
-        let mut settings = if std::env::var("LF_EYE").is_ok() {
-            LensFlare::human_eye()
-        } else {
-            LensFlare::default()
-        };
-        if let Some(v) = std::env::var("LF_RES").ok().and_then(|v| v.parse().ok()) {
-            settings.resolution = v;
-        }
-        if std::env::var("LF_APERTURE").as_deref() == Ok("reflector") {
-            settings.aperture = Aperture::reflector();
-        }
-        // Overrides, for comparing settings.
-        let env = |key: &str| std::env::var(key).ok().and_then(|v| v.parse::<f32>().ok());
-        if let Some(v) = env("LF_ROUNDNESS") {
-            settings.aperture.roundness = v;
-        }
-        if let Some(v) = env("LF_HALO") {
-            settings.halo = v;
-        }
-        if let Some(v) = env("LF_BLADES") {
-            settings.aperture.blades = v as u32;
-        }
-        if let Some(v) = env("LF_DUST") {
-            settings.aperture = settings.aperture.clone().with_dust(v);
-        }
-        if let Some(v) = env("LF_FNUMBER") {
-            settings.f_number = v;
-        }
-        let n = fft_size(settings.resolution, 2048);
-        let region = image_region(n, UVec2::new(1920, 1080));
-        let key = GlareKey::new(&settings, n, region, None);
-        let GlareSource::Lens {
-            settings: glare, ..
-        } = &key.source
-        else {
-            panic!("the default glare is a lens's");
-        };
-        let mut bytes = Vec::new();
-        for v in [n, region.x, region.y] {
-            bytes.extend_from_slice(&v.to_le_bytes());
-        }
-        // The fraction of light that `LensFlare` moves into glare at these settings.
-        bytes.extend_from_slice(&key.share(settings.intensity).to_le_bytes());
-        bytes.extend_from_slice(bytemuck::cast_slice(&psf::glare_psf(glare, n as usize)));
-        std::fs::create_dir_all("out").unwrap();
-        let tag = std::env::var("LF_TAG").unwrap_or_else(|_| n.to_string());
-        std::fs::write(format!("out/psf-{tag}.f32"), bytes).unwrap();
     }
 }

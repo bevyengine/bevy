@@ -1,5 +1,7 @@
 //! The passes' pipelines and bind groups.
 
+use core::array;
+
 use bevy_asset::{load_embedded_asset, AssetServer, Handle};
 use bevy_core_pipeline::FullscreenShader;
 use bevy_ecs::{
@@ -41,7 +43,7 @@ use crate::lens_flare::lens::MAX_GHOSTS;
 /// The layouts and shaders that every view shares.
 #[derive(Resource)]
 pub struct LensFlarePipeline {
-    /// Group 0 of every compute pass but `ghosts`.
+    /// Group 0 of every compute pass but `ghosts` and `settle`.
     compute_layout: BindGroupLayoutDescriptor,
     /// Group 0 of `ghosts`.
     ghosts_layout: BindGroupLayoutDescriptor,
@@ -49,9 +51,12 @@ pub struct LensFlarePipeline {
     output_layout: BindGroupLayoutDescriptor,
     /// Group 1, for writing the blurs' layers.
     blurs_layout: BindGroupLayoutDescriptor,
+    /// Group 0 of `settle`.
+    settle_layout: BindGroupLayoutDescriptor,
     composite_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     shader: Handle<Shader>,
+    settle_shader: Handle<Shader>,
     composite_shader: Handle<Shader>,
     fullscreen_shader: FullscreenShader,
 }
@@ -104,12 +109,21 @@ pub(super) fn init_pipeline(
                 texture_storage_2d_array(LAYER_FORMAT, StorageTextureAccess::WriteOnly),
             ),
         ),
+        settle_layout: BindGroupLayoutDescriptor::new(
+            "lens_flare_settle_layout",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::COMPUTE,
+                (
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                ),
+            ),
+        ),
         composite_layout: BindGroupLayoutDescriptor::new(
             "lens_flare_composite_layout",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::FRAGMENT,
                 (
-                    uniform_buffer::<f32>(false),
                     sampler(SamplerBindingType::Filtering),
                     texture_2d(filterable),
                 ),
@@ -122,14 +136,15 @@ pub(super) fn init_pipeline(
             ..default()
         }),
         shader: load_embedded_asset!(asset_server.as_ref(), "lens_flare.wesl"),
+        settle_shader: load_embedded_asset!(asset_server.as_ref(), "settle.wesl"),
         composite_shader: load_embedded_asset!(asset_server.as_ref(), "composite.wesl"),
         fullscreen_shader: fullscreen_shader.clone(),
     });
 }
 
-/// One of the compute passes: an entry point of `lens_flare.wesl`.
+/// One of the compute passes: an entry point of `lens_flare.wesl`, or `settle.wesl`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ComputePass {
+pub enum LensFlarePass {
     ClampFireflies,
     ShrinkColumns,
     /// `keep_image` stores the shrunk image for the ghosts.
@@ -150,12 +165,13 @@ pub enum ComputePass {
     RowsInverseGlare {
         ghosts: bool,
     },
+    Settle,
 }
 
 /// A compute pass on an FFT grid of this size.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ComputeKey {
-    pass: ComputePass,
+    pass: LensFlarePass,
     n: u32,
 }
 
@@ -166,34 +182,36 @@ impl SpecializedComputePipeline for LensFlarePipeline {
         let mut blur_shrink = BLUR_SHRINKS[0];
         let mut def = None;
         let (entry_point, output) = match pass {
-            ComputePass::ClampFireflies => ("clamp_fireflies", Some(&self.output_layout)),
-            ComputePass::ShrinkColumns => ("shrink_columns", Some(&self.output_layout)),
-            ComputePass::RowsForward { keep_image } => {
+            LensFlarePass::ClampFireflies => ("clamp_fireflies", Some(&self.output_layout)),
+            LensFlarePass::ShrinkColumns => ("shrink_columns", Some(&self.output_layout)),
+            LensFlarePass::RowsForward { keep_image } => {
                 def = keep_image.then_some("KEEP_IMAGE");
                 (
                     "fft_rows_forward",
                     keep_image.then_some(&self.output_layout),
                 )
             }
-            ComputePass::ColumnsForward => ("fft_columns_forward", None),
-            ComputePass::ColumnsInverseDisk { grid } => {
+            LensFlarePass::ColumnsForward => ("fft_columns_forward", None),
+            LensFlarePass::ColumnsInverseDisk { grid } => {
                 blur_shrink = BLUR_SHRINKS[grid];
                 ("fft_columns_inverse_disk", None)
             }
-            ComputePass::RowsInverseBlur { grid } => {
+            LensFlarePass::RowsInverseBlur { grid } => {
                 blur_shrink = BLUR_SHRINKS[grid];
                 ("fft_rows_inverse_blur", Some(&self.blurs_layout))
             }
-            ComputePass::Ghosts => ("ghosts", Some(&self.output_layout)),
-            ComputePass::ColumnsGlare => ("fft_columns_glare", None),
-            ComputePass::RowsInverseGlare { ghosts } => {
+            LensFlarePass::Ghosts => ("ghosts", Some(&self.output_layout)),
+            LensFlarePass::ColumnsGlare => ("fft_columns_glare", None),
+            LensFlarePass::RowsInverseGlare { ghosts } => {
                 def = ghosts.then_some("GHOSTS");
                 ("fft_rows_inverse_glare", Some(&self.output_layout))
             }
+            LensFlarePass::Settle => ("settle", Some(&self.output_layout)),
         };
-        let inputs = match pass {
-            ComputePass::Ghosts => &self.ghosts_layout,
-            _ => &self.compute_layout,
+        let (inputs, shader) = match pass {
+            LensFlarePass::Ghosts => (&self.ghosts_layout, &self.shader),
+            LensFlarePass::Settle => (&self.settle_layout, &self.settle_shader),
+            _ => (&self.compute_layout, &self.shader),
         };
         let mut shader_defs = vec![
             ShaderDefVal::UInt("FFT_SIZE".into(), n),
@@ -205,7 +223,7 @@ impl SpecializedComputePipeline for LensFlarePipeline {
         ComputePipelineDescriptor {
             label: Some(format!("lens_flare_{entry_point}").into()),
             layout: [inputs].into_iter().chain(output).cloned().collect(),
-            shader: self.shader.clone(),
+            shader: shader.clone(),
             shader_defs,
             entry_point: Some(entry_point.into()),
             // Every pass fills what it reads.
@@ -255,77 +273,68 @@ impl SpecializedRenderPipeline for LensFlarePipeline {
 /// The pipelines a view uses.
 #[derive(Component)]
 pub struct ViewPipelines {
-    clamp_fireflies: Option<CachedComputePipelineId>,
-    shrink_columns: Option<CachedComputePipelineId>,
-    rows_forward: CachedComputePipelineId,
-    columns_glare: CachedComputePipelineId,
-    rows_inverse_glare: CachedComputePipelineId,
-    ghosts: Option<GhostPipelineIds>,
+    glare: GlarePipelines<CachedComputePipelineId>,
+    ghosts: Option<GhostPipelines<CachedComputePipelineId>>,
     composite: CachedRenderPipelineId,
 }
 
-struct GhostPipelineIds {
-    keep_image: CachedComputePipelineId,
-    rows_forward: CachedComputePipelineId,
-    columns_forward: CachedComputePipelineId,
-    /// The columns' and rows' passes of each of the ghosts' `disks`.
-    blurs: Vec<[CachedComputePipelineId; 2]>,
-    ghosts: CachedComputePipelineId,
-    add_to_glare: CachedComputePipelineId,
-}
-
-/// A view's pipelines, once they have all compiled.
-pub(super) struct GlarePipelines<'a> {
-    pub clamp_fireflies: Option<&'a ComputePipeline>,
-    pub shrink_columns: Option<&'a ComputePipeline>,
-    pub rows_forward: &'a ComputePipeline,
-    pub columns_glare: &'a ComputePipeline,
-    pub rows_inverse_glare: &'a ComputePipeline,
-    pub composite: &'a RenderPipeline,
+/// The pipelines that make the glare on one grid size, by their ID or ready to use. All of them are
+/// compiled, even those that the settings and window size don't need yet: the flare would vanish
+/// while a missing one compiles.
+pub(super) struct GlarePipelines<P> {
+    pub clamp_fireflies: P,
+    pub shrink_columns: P,
+    pub rows_forward: P,
+    pub columns_glare: P,
+    pub rows_inverse_glare: P,
+    pub settle: P,
 }
 
 /// The same for the ghosts. Until they are ready, the glare is drawn alone.
-pub(super) struct GhostPipelines<'a> {
+pub(super) struct GhostPipelines<P> {
     /// Takes the place of the glare's `rows_forward`.
-    pub keep_image: &'a ComputePipeline,
-    pub rows_forward: &'a ComputePipeline,
-    pub columns_forward: &'a ComputePipeline,
-    pub blurs: Vec<[&'a ComputePipeline; 2]>,
-    pub ghosts: &'a ComputePipeline,
+    pub keep_image: P,
+    pub rows_forward: P,
+    pub columns_forward: P,
+    /// The columns' and rows' passes of the blurs, by their index in [`BLUR_SHRINKS`].
+    pub blurs: [[P; 2]; BLUR_SHRINKS.len()],
+    pub ghosts: P,
     /// Takes the place of the glare's `rows_inverse_glare`.
-    pub add_to_glare: &'a ComputePipeline,
+    pub add_to_glare: P,
 }
 
 impl ViewPipelines {
-    /// The glare's pipelines, or `None` while any is still compiling. The flare is made and added
-    /// only when this returns them, so the image never loses light to a flare that isn't there.
-    pub(super) fn glare<'a>(&self, cache: &'a PipelineCache) -> Option<GlarePipelines<'a>> {
-        let optional = |id: Option<_>| match id {
-            Some(id) => cache.get_compute_pipeline(id).map(Some),
-            None => Some(None),
+    /// The glare's pipelines and the composite's, or `None` while any is still compiling. The flare
+    /// is made and added only when this returns them, so the image never loses light to a flare that
+    /// isn't there.
+    pub(super) fn glare<'a>(
+        &self,
+        cache: &'a PipelineCache,
+    ) -> Option<(GlarePipelines<&'a ComputePipeline>, &'a RenderPipeline)> {
+        let get = |id| cache.get_compute_pipeline(id);
+        let glare = GlarePipelines {
+            clamp_fireflies: get(self.glare.clamp_fireflies)?,
+            shrink_columns: get(self.glare.shrink_columns)?,
+            rows_forward: get(self.glare.rows_forward)?,
+            columns_glare: get(self.glare.columns_glare)?,
+            rows_inverse_glare: get(self.glare.rows_inverse_glare)?,
+            settle: get(self.glare.settle)?,
         };
-        Some(GlarePipelines {
-            clamp_fireflies: optional(self.clamp_fireflies)?,
-            shrink_columns: optional(self.shrink_columns)?,
-            rows_forward: cache.get_compute_pipeline(self.rows_forward)?,
-            columns_glare: cache.get_compute_pipeline(self.columns_glare)?,
-            rows_inverse_glare: cache.get_compute_pipeline(self.rows_inverse_glare)?,
-            composite: cache.get_render_pipeline(self.composite)?,
-        })
+        Some((glare, cache.get_render_pipeline(self.composite)?))
     }
 
-    pub(super) fn ghosts<'a>(&self, cache: &'a PipelineCache) -> Option<GhostPipelines<'a>> {
+    pub(super) fn ghosts<'a>(
+        &self,
+        cache: &'a PipelineCache,
+    ) -> Option<GhostPipelines<&'a ComputePipeline>> {
         let ids = self.ghosts.as_ref()?;
         let get = |id| cache.get_compute_pipeline(id);
+        let [[a, b], [c, d], [e, f]] = ids.blurs;
         Some(GhostPipelines {
             keep_image: get(ids.keep_image)?,
             rows_forward: get(ids.rows_forward)?,
             columns_forward: get(ids.columns_forward)?,
-            blurs: ids
-                .blurs
-                .iter()
-                .map(|&[columns, rows]| Some([get(columns)?, get(rows)?]))
-                .collect::<Option<_>>()?,
+            blurs: [[get(a)?, get(b)?], [get(c)?, get(d)?], [get(e)?, get(f)?]],
             ghosts: get(ids.ghosts)?,
             add_to_glare: get(ids.add_to_glare)?,
         })
@@ -338,15 +347,9 @@ pub(super) fn prepare_pipelines(
     pipeline: Res<LensFlarePipeline>,
     mut compute: ResMut<SpecializedComputePipelines<LensFlarePipeline>>,
     mut render: ResMut<SpecializedRenderPipelines<LensFlarePipeline>>,
-    views: Query<(
-        Entity,
-        &ExtractedView,
-        &ExtractedLensFlare,
-        &ViewKernels,
-        &ViewTextures,
-    )>,
+    views: Query<(Entity, &ExtractedView, &ExtractedLensFlare, &ViewKernels)>,
 ) {
-    for (entity, view, extracted, kernels, textures) in &views {
+    for (entity, view, extracted, kernels) in &views {
         if !extracted.settings.is_on() {
             continue;
         }
@@ -355,43 +358,49 @@ pub(super) fn prepare_pipelines(
             compute.specialize(&pipeline_cache, &pipeline, key)
         };
         let n = kernels.glare.key.n;
-        let ghosts = kernels.visible_ghosts().map(|ghosts| {
-            let ghost_n = ghosts.disks_key.n;
-            GhostPipelineIds {
-                keep_image: get(ComputePass::RowsForward { keep_image: true }, n),
-                rows_forward: get(ComputePass::RowsForward { keep_image: false }, ghost_n),
-                columns_forward: get(ComputePass::ColumnsForward, ghost_n),
-                blurs: ghosts
-                    .disks
-                    .iter()
-                    .map(|disks| {
-                        let grid = disks.grid;
-                        [
-                            get(ComputePass::ColumnsInverseDisk { grid }, ghost_n),
-                            get(ComputePass::RowsInverseBlur { grid }, ghost_n),
-                        ]
-                    })
-                    .collect(),
-                ghosts: get(ComputePass::Ghosts, ghost_n),
-                add_to_glare: get(ComputePass::RowsInverseGlare { ghosts: true }, n),
-            }
-        });
+        let ghosts_n = kernels.visible_ghosts().map(|ghosts| ghosts.disks_key.n);
+        let (glare, ghosts) = grid_pipelines(n, ghosts_n, &mut get);
+        // Those for a kernel that is still being computed start compiling now, so that they are
+        // likely ready when it is.
+        if let Some(next) = kernels.next_grid() {
+            grid_pipelines(next, ghosts_n.map(|_| next / 2), &mut get);
+        }
         commands.entity(entity).insert(ViewPipelines {
-            clamp_fireflies: textures
-                .clamped
-                .as_ref()
-                .map(|_| get(ComputePass::ClampFireflies, n)),
-            shrink_columns: textures
-                .columns
-                .as_ref()
-                .map(|_| get(ComputePass::ShrinkColumns, n)),
-            rows_forward: get(ComputePass::RowsForward { keep_image: false }, n),
-            columns_glare: get(ComputePass::ColumnsGlare, n),
-            rows_inverse_glare: get(ComputePass::RowsInverseGlare { ghosts: false }, n),
+            glare,
             ghosts,
             composite: render.specialize(&pipeline_cache, &pipeline, view.target_format),
         });
     }
+}
+
+/// The pipelines for the glare on the `n` grid, and for ghosts on the `ghosts_n` grid.
+fn grid_pipelines<P>(
+    n: u32,
+    ghosts_n: Option<u32>,
+    mut get: impl FnMut(LensFlarePass, u32) -> P,
+) -> (GlarePipelines<P>, Option<GhostPipelines<P>>) {
+    let glare = GlarePipelines {
+        clamp_fireflies: get(LensFlarePass::ClampFireflies, n),
+        shrink_columns: get(LensFlarePass::ShrinkColumns, n),
+        rows_forward: get(LensFlarePass::RowsForward { keep_image: false }, n),
+        columns_glare: get(LensFlarePass::ColumnsGlare, n),
+        rows_inverse_glare: get(LensFlarePass::RowsInverseGlare { ghosts: false }, n),
+        settle: get(LensFlarePass::Settle, n),
+    };
+    let ghosts = ghosts_n.map(|ghosts_n| GhostPipelines {
+        keep_image: get(LensFlarePass::RowsForward { keep_image: true }, n),
+        rows_forward: get(LensFlarePass::RowsForward { keep_image: false }, ghosts_n),
+        columns_forward: get(LensFlarePass::ColumnsForward, ghosts_n),
+        blurs: array::from_fn(|grid| {
+            [
+                get(LensFlarePass::ColumnsInverseDisk { grid }, ghosts_n),
+                get(LensFlarePass::RowsInverseBlur { grid }, ghosts_n),
+            ]
+        }),
+        ghosts: get(LensFlarePass::Ghosts, ghosts_n),
+        add_to_glare: get(LensFlarePass::RowsInverseGlare { ghosts: true }, n),
+    });
+    (glare, ghosts)
 }
 
 /// A view's bind groups, but for those that read the view's own image. Which of its two textures
@@ -444,13 +453,7 @@ pub(super) fn prepare_bind_groups(
         let glare_input = |source: &TextureView| {
             pipeline.glare_input(&render_device, &pipeline_cache, uniforms, kernels, source)
         };
-        let output = |view: &TextureView| {
-            render_device.create_bind_group(
-                "lens_flare_output_bind_group",
-                &pipeline_cache.get_bind_group_layout(&pipeline.output_layout),
-                &BindGroupEntries::single(view),
-            )
-        };
+        let output = |view: &TextureView| pipeline.output(&render_device, &pipeline_cache, view);
         let [clamped, columns] = [&textures.clamped, &textures.columns]
             .map(|texture| texture.as_ref().map(|t| &t.default_view));
         let ghosts =
@@ -553,18 +556,46 @@ impl LensFlarePipeline {
         )
     }
 
-    /// Reads the view's image from `source`, and the flare to add to it.
+    /// Group 1 of a pass that writes the image `view`.
+    pub(super) fn output(
+        &self,
+        render_device: &RenderDevice,
+        pipeline_cache: &PipelineCache,
+        view: &TextureView,
+    ) -> BindGroup {
+        render_device.create_bind_group(
+            "lens_flare_output_bind_group",
+            &pipeline_cache.get_bind_group_layout(&self.output_layout),
+            &BindGroupEntries::single(view),
+        )
+    }
+
+    /// Group 0 of `settle`: this frame's flare, and last frame's average.
+    pub(super) fn settle_input(
+        &self,
+        render_device: &RenderDevice,
+        pipeline_cache: &PipelineCache,
+        current: &TextureView,
+        previous: &TextureView,
+    ) -> BindGroup {
+        render_device.create_bind_group(
+            "lens_flare_settle_bind_group",
+            &pipeline_cache.get_bind_group_layout(&self.settle_layout),
+            &BindGroupEntries::sequential((current, previous)),
+        )
+    }
+
+    /// The composite's input: the flare to blend over the view's image.
     pub(super) fn composite_input(
         &self,
         render_device: &RenderDevice,
         pipeline_cache: &PipelineCache,
-        uniforms: &ViewUniforms,
         flare: &TextureView,
     ) -> BindGroup {
         render_device.create_bind_group(
             "lens_flare_composite_bind_group",
             &pipeline_cache.get_bind_group_layout(&self.composite_layout),
-            &BindGroupEntries::sequential((&uniforms.composite, &self.sampler, flare)),
+            &BindGroupEntries::sequential((&self.sampler, flare)),
         )
     }
 }

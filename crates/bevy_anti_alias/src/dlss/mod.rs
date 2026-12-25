@@ -25,7 +25,7 @@ use bevy_app::{App, Plugin};
 use bevy_camera::Hdr;
 use bevy_core_pipeline::{
     prepass::{DepthPrepass, MotionVectorPrepass},
-    schedule::{Core3d, Core3dSystems},
+    schedule::{Core3d, Core3dSystems, TemporalAntiAliasSystems},
 };
 use bevy_ecs::prelude::*;
 use bevy_math::{UVec2, Vec2};
@@ -185,7 +185,7 @@ impl Plugin for DlssPlugin {
             Core3d,
             (node::dlss_super_resolution, node::dlss_ray_reconstruction)
                 .chain()
-                .in_set(crate::TemporalAntiAliasSystems)
+                .in_set(TemporalAntiAliasSystems)
                 .in_set(Core3dSystems::EarlyPostProcess),
         );
     }

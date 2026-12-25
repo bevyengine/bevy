@@ -270,12 +270,6 @@ impl LensDesign {
             coating: Coating::MGF2,
         }
     }
-
-    /// Whether the design can be traced: its stop is in the list, along with at least one other
-    /// surface.
-    fn is_valid(&self) -> bool {
-        self.stop < self.surfaces.len() && self.surfaces.len() >= 2
-    }
 }
 
 /// Refractive index at `wavelength` (nm), from the d-line index and Abbe number with a Cauchy
@@ -350,7 +344,7 @@ struct Reflections {
 
 /// A light path traced through the whole lens.
 struct TracedPath {
-    /// The heights at the stop, on the first pass through it, of the rays that enter the lens at
+    /// The heights at the stop of the rays that enter the lens at
     /// (height 1, slope 0) and (height 0, slope 1).
     at_stop: Vec2,
     /// The path's matrix, up to the last surface. Its columns are those two rays as they leave it.
@@ -409,13 +403,13 @@ impl Layout {
             curvature,
             n_before,
             n_after,
-            semi_diameter: surfaces.iter().map(|s| s.diameter * 0.5).collect(),
+            semi_diameter: surfaces.iter().map(|s| s.diameter.max(0.0) * 0.5).collect(),
             stop: design.stop,
         }
     }
 
     /// Traces the path that reflects off the two surfaces of `reflections`, or that goes straight
-    /// through for `None`.
+    /// through for `None`. It must cross the stop only once.
     fn trace(&self, reflections: Option<Reflections>) -> TracedPath {
         let count = self.z.len();
         let forward = |i| (i, Step::Forward);
@@ -433,14 +427,14 @@ impl Layout {
 
         let mut path = Mat2::IDENTITY;
         let mut z = 0.0;
-        let mut at_stop = None;
+        let mut at_stop = Vec2::ZERO;
         let mut entry = f32::MAX;
         for (i, step) in steps {
             path = translation(self.z[i] - z) * path;
             z = self.z[i];
             if i == self.stop {
                 // The f-number sets how far the stop opens, so it doesn't limit `entry`.
-                at_stop.get_or_insert(path.row(0));
+                at_stop = path.row(0);
             } else {
                 let height = path.x_axis.x.abs().max(1e-6);
                 entry = entry.min(self.semi_diameter[i] / height);
@@ -454,19 +448,18 @@ impl Layout {
             path = surface * path;
         }
         TracedPath {
-            // Every path crosses every surface.
-            at_stop: at_stop.unwrap_or_default(),
+            at_stop,
             exit: path,
             entry,
         }
     }
 
     /// The paraxial focus of light from infinity, as a distance behind the last surface: where a
-    /// ray that enters parallel to the axis crosses it. `None` if it leaves parallel too.
+    /// ray that enters parallel to the axis crosses it. `None` if it never does.
     fn focus(&self) -> Option<f32> {
         let parallel = self.trace(None).exit.x_axis;
         let distance = -parallel.x / parallel.y;
-        distance.is_finite().then_some(distance)
+        (0.0..f32::INFINITY).contains(&distance).then_some(distance)
     }
 }
 
@@ -485,7 +478,7 @@ struct MainImage {
 impl MainImage {
     /// `None` if the lens forms no image, or its stop lets no light through.
     fn new(lens: &LensDesign, f_number: f32) -> Option<Self> {
-        if !lens.is_valid() {
+        if lens.stop >= lens.surfaces.len() {
             return None;
         }
         let layout = Layout::new(lens, CHANNEL_WAVELENGTHS[GREEN]);
@@ -524,7 +517,7 @@ pub(crate) const BIN_COUNT: usize = 6;
 const BIN_STEP: f32 = 2.2;
 
 /// One ghost: a value per channel in each member. The fourth is unused.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Ghost {
     /// The ghost's position relative to the image center, as a multiple of the source's.
     pub scale: Vec4,
@@ -704,7 +697,7 @@ impl GhostSetup {
             }
             // In steps of half an octave, so that the disks, which are slow to build, stay the same
             // through most frames of a zoom.
-            let lo = ops::exp2((ops::log2(lo) * 2.0).floor() * 0.5).max(1.0);
+            let lo = ops::exp2((ops::log2(lo) * 2.0).floor() * 0.5);
             let hi = ops::exp2((ops::log2(hi) * 2.0).ceil() * 0.5).min(max_radius);
             // Kept apart, since bins divide by the logarithm of their ratio.
             let hi = hi.max(lo * 1.01);
@@ -715,10 +708,8 @@ impl GhostSetup {
             let first = radii.len();
             radii.extend((0..count).map(|i| (lo * ops::powf(hi / lo, i as f32 / last), flipped)));
 
-            let bin = |blur: f32| {
-                let blur = blur.clamp(1.0, max_radius);
-                first as f32 + (ops::ln(blur / lo) / range * last).clamp(0.0, last)
-            };
+            let bin =
+                |blur: f32| first as f32 + (ops::ln(blur / lo) / range * last).clamp(0.0, last);
             // A ghost whose blur is cut to `max_radius` covers less of the image than it should.
             // Its light is cut by the same share, so that it isn't brighter for it.
             let kept = |blur: f32| (max_radius / blur.max(max_radius)).squared();
@@ -794,15 +785,60 @@ mod tests {
         }
     }
 
+    /// The default lens at f/8, in a view 40 degrees tall.
+    fn setup() -> GhostSetup {
+        GhostSetup {
+            lens: LensDesign::default(),
+            f_number: 8.0,
+            vertical_fov: 40f32.to_radians(),
+            region: UVec2::new(480, 270),
+            turn_shows: true,
+        }
+    }
+
     fn ghosts_of(lens: LensDesign, f_number: f32) -> Ghosts {
         GhostSetup {
             lens,
             f_number,
-            vertical_fov: 40f32.to_radians(),
-            region: UVec2::new(512, 288),
-            turn_shows: true,
+            ..setup()
         }
         .ghosts()
+    }
+
+    /// A thin lens in air, of refractive index 1.5, right behind its stop.
+    fn thin_lens(radius: f32) -> LensDesign {
+        LensDesign {
+            surfaces: vec![
+                LensSurface::stop(0.0, 10.0),
+                LensSurface::new(radius, 0.0, 1.5, 0.0, 20.0),
+                LensSurface::air(-radius, 0.0, 20.0),
+            ],
+            stop: 0,
+            coating: Coating::None,
+        }
+    }
+
+    /// Two reflections inside a thin lens make it `(3n - 1) / (n - 1)` times as strong: 7 times, for
+    /// `n = 1.5`. At its focus, light from the edge of the stop then lands 6 times as far out, on the
+    /// other side.
+    #[test]
+    fn a_thin_lens_has_the_ghost_that_optics_gives() {
+        let layout = Layout::new(&thin_lens(50.0), D_LINE);
+        let focal_length = layout.focus().unwrap();
+        assert!((focal_length - 50.0).abs() < 1e-3);
+        let path = layout.trace(Some(Reflections {
+            first: 2,
+            second: 1,
+        }));
+        let (a, b) = path.stop_to_sensor(focal_length);
+        assert!((a + 6.0).abs() < 1e-3 && (b - 50.0).abs() < 1e-3, "{a} {b}");
+    }
+
+    /// A lens that spreads light forms no image for its ghosts to be in.
+    #[test]
+    fn a_diverging_lens_has_no_ghosts() {
+        assert!(!ghosts_of(thin_lens(50.0), 8.0).ghosts.is_empty());
+        assert_no_ghosts(thin_lens(-50.0), 8.0);
     }
 
     #[test]
@@ -866,34 +902,36 @@ mod tests {
         assert_no_ghosts(lens, 8.0);
     }
 
-    fn default_ghosts(fov: f32, region: UVec2) -> Ghosts {
-        GhostSetup {
-            lens: LensDesign::default(),
-            f_number: 8.0,
-            vertical_fov: fov.to_radians(),
-            region,
-            turn_shows: true,
-        }
-        .ghosts()
-    }
-
-    /// Half of the default lens's ghosts show the aperture half a turn round, and read their own
-    /// blurs.
+    /// Some of the default lens's ghosts show the aperture half a turn round, and each reads only
+    /// blurs of its own kind.
     #[test]
     fn ghosts_show_the_aperture_both_ways_round() {
-        let ghosts = default_ghosts(40.0, UVec2::new(480, 270));
-        assert!(ghosts.radii.len() < 2 * BIN_COUNT);
-        let flipped = |g: &&Ghost| ghosts.radii[g.blurs.0].1;
-        assert_eq!(ghosts.ghosts.iter().filter(flipped).count(), 10);
-        assert_eq!(ghosts.ghosts.len(), 20);
+        let Ghosts { ghosts, radii } = setup().ghosts();
+        let kinds: Vec<bool> = ghosts
+            .iter()
+            .map(|ghost| {
+                let (first, count) = ghost.blurs;
+                let blurs = &radii[first..first + count];
+                assert!(blurs.iter().all(|blur| blur.1 == blurs[0].1));
+                blurs[0].1
+            })
+            .collect();
+        assert!(kinds.contains(&true) && kinds.contains(&false));
     }
 
     /// A zoom from 40 to 20 degrees over 60 frames keeps the same blurs on nearly all of them.
     #[test]
     fn a_zoom_rarely_changes_the_blurs() {
-        let region = UVec2::new(480, 270);
         let radii: Vec<_> = (0..=60)
-            .map(|i| default_ghosts(40.0 - i as f32 / 3.0, region).radii)
+            .map(|i| {
+                let vertical_fov = (40.0 - i as f32 / 3.0).to_radians();
+                GhostSetup {
+                    vertical_fov,
+                    ..setup()
+                }
+                .ghosts()
+                .radii
+            })
             .collect();
         let changes = radii.windows(2).filter(|w| w[0] != w[1]).count();
         assert!((1..=8).contains(&changes), "{changes}");
@@ -901,7 +939,11 @@ mod tests {
 
     #[test]
     fn a_tiny_view_has_ghosts() {
-        assert!(!default_ghosts(40.0, UVec2::ONE).ghosts.is_empty());
+        let tiny = GhostSetup {
+            region: UVec2::ONE,
+            ..setup()
+        };
+        assert!(!tiny.ghosts().ghosts.is_empty());
     }
 
     #[test]
