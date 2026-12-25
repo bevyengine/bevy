@@ -36,8 +36,8 @@ mod tests {
         component::Component,
         prelude::{AnyOf, Changed, Entity, Or, QueryState, With, Without},
         query::{
-            ArchetypeFilter, ArchetypeQueryData, Has, QueryCombinationIter, QueryData, QueryFilter,
-            ReadOnlyQueryData,
+            Added, ArchetypeFilter, ArchetypeQueryData, FilteredAccess, Has, QueryCombinationIter,
+            QueryData, QueryFilter, ReadOnlyQueryData, WorldQuery,
         },
         schedule::{IntoScheduleConfigs, Schedule},
         system::{IntoSystem, Query, System, SystemState},
@@ -473,6 +473,26 @@ mod tests {
         assert!(values.contains(&(&A(2), false)));
         assert!(values.contains(&(&A(3), true)));
         assert!(values.contains(&(&A(4), false)));
+    }
+
+    #[test]
+    #[should_panic(expected = "Added<")]
+    fn added_access_conflict_panic_names_filter() {
+        let mut world = World::new();
+        let id = world.register_component::<A>();
+        let mut access = FilteredAccess::default();
+        access.add_write(id);
+        <Added<A> as WorldQuery>::update_component_access(&id, &mut access);
+    }
+
+    #[test]
+    #[should_panic(expected = "Changed<")]
+    fn changed_access_conflict_panic_names_filter() {
+        let mut world = World::new();
+        let id = world.register_component::<A>();
+        let mut access = FilteredAccess::default();
+        access.add_write(id);
+        <Changed<A> as WorldQuery>::update_component_access(&id, &mut access);
     }
 
     #[test]
