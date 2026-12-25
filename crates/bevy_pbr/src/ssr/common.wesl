@@ -416,25 +416,29 @@ fn environment_map_specular(
     return specular * specular_occlusion(frag_coord, pbr_input) * view.exposure;
 }
 
-/// Returns the light that reflections show at `uv` of the depth buffer.
-fn reflected_color(uv: vec2<f32>) -> vec3<f32> {
+/// Returns the light that a ray towards `R_world` finds at `uv` of the depth
+/// buffer.
+fn reflected_color(uv: vec2<f32>, R_world: vec3<f32>) -> vec3<f32> {
     let size = vec2<f32>(textureDimensions(depth_prepass_texture));
     let texel = vec2<i32>(clamp(uv * size, vec2(0.0), size - 1.0));
-    return textureSampleLevel(color_texture, color_sampler, uv, 0.0).rgb + missing_specular(texel);
+    return textureSampleLevel(color_texture, color_sampler, uv, 0.0).rgb + missing_specular(texel, R_world);
 }
 
-/// Returns the environment map's specular light on the surface at a texel of the
-/// depth buffer, if the main pass left it to SSR.
+/// Returns the environment map's specular light that the surface at a texel of the
+/// depth buffer sends back along a ray towards `R_world`, if the main pass left it
+/// to SSR.
 ///
 /// The color that reflections read lacks it, and without it, metals would show up
-/// black in them.
-fn missing_specular(texel: vec2<i32>) -> vec3<f32> {
+/// black in them. It depends on the direction it's seen from, which is the ray's
+/// rather than the camera's.
+fn missing_specular(texel: vec2<i32>, R_world: vec3<f32>) -> vec3<f32> {
     @if(ENVIRONMENT_MAP) {
         let depth = textureLoad(depth_prepass_texture, texel, 0);
         let frag_coord = vec4(vec2<f32>(texel) + 0.5, depth, 1.0);
         let gbuffer = textureLoad(deferred_prepass_texture, texel, 0);
-        let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
+        var pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
         if (ssr_applies(gbuffer, pbr_input)) {
+            pbr_input.V = -R_world;
             return environment_map_specular(frag_coord, pbr_input, vec2(1.0));
         }
     }

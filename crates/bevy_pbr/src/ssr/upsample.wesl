@@ -25,7 +25,7 @@ import package::{
             trace_texel_to_pixel,
             trace_texture,
         },
-        raymarch::ndc_to_depth_uv,
+        raymarch::{depth_uv_to_ndc, ndc_to_depth_uv},
     },
 };
 import bevy_render::utils::octahedral_decode;
@@ -170,7 +170,13 @@ fn upsample_ssr(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) -> vec4<f
     if (pick.x == 0.0) {
         return vec4(0.0);
     }
-    return vec4(reflected_color(pick.yz), 1.0);
+
+    // The direction from this pixel to what the ray hit.
+    let depth_size = vec2<f32>(textureDimensions(depth_prepass_texture));
+    let hit_texel = vec2<i32>(clamp(pick.yz * depth_size, vec2(0.0), depth_size - 1.0));
+    let hit_depth = max(textureLoad(depth_prepass_texture, hit_texel, 0), 1e-7);
+    let hit_world = position_ndc_to_world(vec3(depth_uv_to_ndc(pick.yz), hit_depth));
+    return vec4(reflected_color(pick.yz, normalize(hit_world - P)), 1.0);
 }
 
 /// Like `upsample_ssr`, for a surface that reflects like a mirror with the normal
@@ -249,5 +255,5 @@ fn follow_mirror_ray(pbr_input: pbr_types::PbrInput, N: vec3<f32>, distance: f32
             return history;
         }
     }
-    return vec4(reflected_color(hit_uv), 1.0);
+    return vec4(reflected_color(hit_uv, R), 1.0);
 }

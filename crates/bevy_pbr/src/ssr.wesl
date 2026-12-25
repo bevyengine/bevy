@@ -38,7 +38,7 @@ import package::{
 fn evaluate_ssr(R_world: vec3<f32>, P_world: vec3<f32>, N_world: vec3<f32>, jitter: f32) -> vec4<f32> {
     let raymarch_result = march_ssr_ray(R_world, P_world, N_world, jitter);
     if (raymarch_result.hit) {
-        return vec4(reflected_color(raymarch_result.hit_uv), 1.0);
+        return vec4(reflected_color(raymarch_result.hit_uv, R_world), 1.0);
     }
 
     return vec4(0.0);

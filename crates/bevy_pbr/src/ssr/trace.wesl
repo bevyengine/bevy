@@ -129,7 +129,7 @@ fn fragment(in: FullscreenVertexOutput) -> TraceOutput {
         if (result.hit) {
             output.reflection = reflected_history(result.hit_uv);
             if (output.reflection.a == 0.0) {
-                output.reflection = vec4(hit_color(hit_texel), 1.0);
+                output.reflection = vec4(hit_color(hit_texel, R), 1.0);
             }
             // The foot of what was hit, where it stands on the surface, is about
             // halfway from the pixel to the hit.
@@ -144,7 +144,7 @@ fn fragment(in: FullscreenVertexOutput) -> TraceOutput {
     return output;
 }
 
-/// Returns the color of what a ray hit, antialiased.
+/// Returns the color of what a ray towards `R` hit, antialiased.
 ///
 /// A surface that the camera sees edge on may face the reflecting one. A whole
 /// patch of rays then reads the same few pixels, and a glint that comes and goes in
@@ -154,7 +154,7 @@ fn fragment(in: FullscreenVertexOutput) -> TraceOutput {
 /// This doesn't filter across the edges of what was hit, because that would blend
 /// in whatever lies just past them.
 @if(SSR_APPROXIMATE)
-fn hit_color(texel: vec2<i32>) -> vec3<f32> {
+fn hit_color(texel: vec2<i32>, R: vec3<f32>) -> vec3<f32> {
     let last = vec2<i32>(textureDimensions(depth_prepass_texture)) - 1;
     let hit_z = depth_ndc_to_view_z(max(textureLoad(depth_prepass_texture, texel, 0), 1e-7));
     var color = vec3(0.0);
@@ -170,7 +170,7 @@ fn hit_color(texel: vec2<i32>) -> vec3<f32> {
         color += weight * neighbor_color;
         total_weight += weight;
     }
-    return color / total_weight + missing_specular(texel);
+    return color / total_weight + missing_specular(texel, R);
 }
 
 /// How a curved surface blurs what it reflects, `distance` away.
