@@ -1,9 +1,10 @@
 //! Lens flare: the light that a camera's lens spreads around bright things.
 
+mod aperture;
 mod kernel;
 
 use crate::{
-    bloom::{bloom, compute_blend_factor, Bloom, BloomCompositeMode},
+    bloom::{bloom, Bloom, BloomCompositeMode, BloomPrefilter},
     dof::depth_of_field,
     effect_stack::post_processing,
     motion_blur::motion_blur,
@@ -37,15 +38,17 @@ use bevy_render::{
         },
         *,
     },
-    renderer::{RenderAdapter, RenderContext, RenderDevice, RenderQueue, ViewQuery},
+    renderer::{RenderAdapter, RenderContext, RenderDevice, ViewQuery},
     sync_component::SyncComponent,
     view::{ExtractedView, ViewTarget},
     GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
 };
 use bevy_shader::{Shader, ShaderDefVal};
+use bevy_tasks::{futures::check_ready, AsyncComputeTaskPool, Task};
 use bevy_utils::{default, once};
+use core::mem::discriminant;
 use kernel::{
-    blur_spectrum, mip_chain_size, same_spectrum, BlurSize, MAX_BLURRED_SIZE, WORKGROUP_THREADS,
+    blend_factor, packed_spectrum, same_spectrum, BlurSize, MAX_BLURRED_SIZE, WORKGROUP_THREADS,
 };
 use tracing::warn;
 
@@ -61,29 +64,122 @@ pub struct LensFlarePlugin;
 ///
 /// Needs compute shaders, so it does nothing on WebGL2. A camera that also has [`Bloom`] uses only
 /// that.
+///
+/// By default it is the glare of a camera's lens. [`LensFlare::GLOW`] is a soft glow.
 #[derive(Component, Reflect, Clone, Default)]
 #[reflect(Component, Default, Clone)]
 #[require(Hdr)]
 pub struct LensFlare {
-    /// The glow, as the [`Bloom`] settings that make the same one.
-    pub glow: Bloom,
+    /// How the lens spreads light.
+    pub glare: Glare,
+    /// The opening that light passes through.
+    pub aperture: Aperture,
+}
+
+impl LensFlare {
+    /// A soft, round glow: the same one as [`Bloom::NATURAL`].
+    pub const GLOW: Self = Self {
+        glare: Glare::Glow(Bloom::NATURAL),
+        aperture: Aperture::DEFAULT,
+    };
+}
+
+/// How a [`LensFlare`] spreads light.
+#[derive(Reflect, Clone)]
+#[reflect(Default, Clone)]
+pub enum Glare {
+    /// As a camera's lens does, in a starburst and a halo. It shows around things that are much
+    /// brighter than the rest of the image, such as the sun.
+    Lens(LensGlare),
+    /// In a glow, as the [`Bloom`] settings that make the same one. The aperture has no effect.
+    Glow(Bloom),
+}
+
+impl Default for Glare {
+    fn default() -> Self {
+        Self::Lens(LensGlare::default())
+    }
+}
+
+/// The glare of a camera's lens.
+#[derive(Reflect, Clone, PartialEq, Debug)]
+#[reflect(Default, Clone, PartialEq)]
+pub struct LensGlare {
+    /// The strength of the starburst and the halo. At 1, the starburst's spikes are as bright as
+    /// those of a full-frame camera.
+    pub intensity: f32,
+    /// The radius of the starburst's bright center, as a share of the view's height. A real one is
+    /// smaller than a pixel. The smallest it can be is about 0.009 for a view that is 16:9.
+    pub starburst_size: f32,
+    /// The share of the light that the glass scatters into a smooth halo.
+    pub halo: f32,
+}
+
+impl Default for LensGlare {
+    fn default() -> Self {
+        Self {
+            intensity: 1.0,
+            starburst_size: 0.009,
+            halo: 0.0044,
+        }
+    }
+}
+
+/// The opening in a lens that light passes through. Its edges make a starburst's spikes.
+#[derive(Reflect, Clone, PartialEq, Debug)]
+#[reflect(Default, Clone, PartialEq)]
+pub struct Aperture {
+    /// The lens's focal length over the opening's width. A higher number is a smaller opening, which
+    /// has brighter spikes.
+    pub f_number: f32,
+    /// The number of blades around the opening. An even number makes as many spikes, and an odd
+    /// number twice as many. With fewer than 3, the opening is round.
+    pub blades: u32,
+    /// How far the blades are turned, in radians.
+    pub rotation: f32,
+    /// How curved the blades are, from 0 for straight edges to 1 for a circle.
+    pub roundness: f32,
+    /// How much dust and how many scratches are on the lens, from 0 to 1. They make fine streaks.
+    pub dust: f32,
+}
+
+impl Aperture {
+    const DEFAULT: Self = Self {
+        f_number: 8.0,
+        blades: 3,
+        rotation: 0.0,
+        roundness: 0.1,
+        dust: 0.2,
+    };
+}
+
+impl Default for Aperture {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// [`LensFlare`] in the render world.
 #[derive(Component, Clone)]
-pub struct ExtractedLensFlare {
-    glow: Bloom,
-}
+pub struct ExtractedLensFlare(LensFlare);
 
 /// The uniform struct for `fft.wesl`.
 #[derive(Component, ShaderType, Clone)]
 pub struct LensFlareUniforms {
     threshold_precomputations: Vec4,
     viewport: Vec4,
+    dims_fireflies: u32,
+    mirrors_edges: u32,
 }
 
 impl SyncComponent<RenderApp> for LensFlare {
-    type Target = (ExtractedLensFlare, LensFlareUniforms, ViewLensFlare);
+    type Target = (
+        ExtractedLensFlare,
+        LensFlareUniforms,
+        ViewLensFlare,
+        BuildSpectrum,
+        LensFlarePipelineIds,
+    );
 }
 
 impl ExtractComponent<RenderApp> for LensFlare {
@@ -100,18 +196,22 @@ impl ExtractComponent<RenderApp> for LensFlare {
             ));
             return None;
         }
-        let glow = &settings.glow;
         let URect { min, max } = camera.physical_viewport_rect()?;
         let target_size = camera.physical_target_size()?.as_vec2();
         let size = max - min;
-        if !camera.is_active || size.min_element() == 0 || glow.intensity == 0.0 {
+        let (intensity, prefilter) = match &settings.glare {
+            Glare::Lens(glare) => (glare.intensity, BloomPrefilter::default()),
+            Glare::Glow(bloom) => (bloom.intensity, bloom.prefilter.clone()),
+        };
+        let is_glow = matches!(settings.glare, Glare::Glow(_)) as u32;
+        if !camera.is_active || size.min_element() == 0 || intensity == 0.0 {
             return None;
         }
 
-        let threshold = glow.prefilter.threshold;
-        let knee = threshold * glow.prefilter.threshold_softness.clamp(0.0, 1.0);
+        let threshold = prefilter.threshold;
+        let knee = threshold * prefilter.threshold_softness.clamp(0.0, 1.0);
         Some((
-            ExtractedLensFlare { glow: glow.clone() },
+            ExtractedLensFlare(settings.clone()),
             LensFlareUniforms {
                 threshold_precomputations: Vec4::new(
                     threshold,
@@ -120,6 +220,8 @@ impl ExtractComponent<RenderApp> for LensFlare {
                     0.25 / (knee + 0.00001),
                 ),
                 viewport: (min.as_vec2() / target_size, size.as_vec2() / target_size).into(),
+                dims_fireflies: is_glow,
+                mirrors_edges: is_glow,
             },
         ))
     }
@@ -144,7 +246,9 @@ impl Plugin for LensFlarePlugin {
             .add_systems(RenderStartup, init_lens_flare_pipeline)
             .add_systems(
                 Render,
-                prepare_lens_flare.in_set(RenderSystems::PrepareResources),
+                (prepare_lens_flare, prepare_lens_flare_pipelines)
+                    .chain()
+                    .in_set(RenderSystems::PrepareResources),
             )
             .add_systems(
                 Core3d,
@@ -316,15 +420,31 @@ impl SpecializedRenderPipeline for LensFlarePipeline {
 }
 
 /// The GPU resources for a view's [`LensFlare`].
+///
+/// They stay in use while the next ones are built, even if the view has a new size: the shaders
+/// stretch the flare over the view.
 #[derive(Component)]
 pub struct ViewLensFlare {
     size: BlurSize,
+    /// What the spectrum was made from.
+    settings: LensFlare,
     grid: Buffer,
     spectrum: Buffer,
-    /// What `spectrum` was made from.
-    spectrum_settings: Bloom,
     blurred: TextureView,
     composite_bind_group: BindGroup,
+}
+
+/// Makes the spectrum for a view's next [`ViewLensFlare`]. A lens's takes about a tenth of a second,
+/// which would be a visible pause in a frame.
+#[derive(Component)]
+pub struct BuildSpectrum {
+    size: BlurSize,
+    settings: LensFlare,
+    task: Task<Vec<u32>>,
+}
+
+#[derive(Component)]
+pub struct LensFlarePipelineIds {
     rows_forward: CachedComputePipelineId,
     columns: CachedComputePipelineId,
     rows_inverse: CachedComputePipelineId,
@@ -334,17 +454,14 @@ pub struct ViewLensFlare {
 fn prepare_lens_flare(
     mut commands: Commands,
     pipeline_cache: Res<PipelineCache>,
-    mut fft_pipelines: ResMut<SpecializedComputePipelines<LensFlarePipeline>>,
-    mut composite_pipelines: ResMut<SpecializedRenderPipelines<LensFlarePipeline>>,
     pipeline: Option<Res<LensFlarePipeline>>,
     render_device: Res<RenderDevice>,
-    render_queue: Res<RenderQueue>,
     mut views: Query<(
         Entity,
         &ExtractedCamera,
-        &ExtractedView,
         &ExtractedLensFlare,
-        Option<&mut ViewLensFlare>,
+        Option<&ViewLensFlare>,
+        Option<&mut BuildSpectrum>,
     )>,
 ) {
     let Some(pipeline) = pipeline else {
@@ -357,43 +474,57 @@ fn prepare_lens_flare(
         return;
     };
 
-    for (entity, camera, view, ExtractedLensFlare { glow }, prepared) in &mut views {
+    for (entity, camera, ExtractedLensFlare(settings), prepared, build) in &mut views {
         let Some(viewport) = camera.physical_viewport_size else {
             continue;
         };
-        let size = BlurSize::new(viewport, glow.max_mip_dimension);
-        let mut fft_pipeline = |entry_point, length, prefilter| {
-            let key = FftPipelineKey {
-                entry_point,
-                length,
-                prefilter,
-            };
-            fft_pipelines.specialize(&pipeline_cache, &pipeline, key)
-        };
-        let prefilter = glow.prefilter.threshold > 0.0;
-        let rows_forward = fft_pipeline("rows_forward", size.grid.x, prefilter);
-        let composite = composite_pipelines.specialize(
-            &pipeline_cache,
-            &pipeline,
-            CompositePipelineKey {
-                composite_mode: glow.composite_mode,
-                target_format: view.target_format,
-            },
-        );
-
-        if let Some(mut prepared) = prepared
-            && prepared.size == size
-        {
-            prepared.rows_forward = rows_forward;
-            prepared.composite = composite;
-            if !same_spectrum(&prepared.spectrum_settings, glow) {
-                let spectrum = blur_spectrum(glow, size);
-                render_queue.write_buffer(&prepared.spectrum, 0, bytemuck::cast_slice(&spectrum));
-                prepared.spectrum_settings = glow.clone();
+        if let Some(mut build) = build {
+            if let Some(spectrum) = check_ready(&mut build.task) {
+                commands
+                    .entity(entity)
+                    .remove::<BuildSpectrum>()
+                    .insert(ViewLensFlare::new(
+                        build.size,
+                        build.settings.clone(),
+                        &spectrum,
+                        &pipeline,
+                        &pipeline_cache,
+                        &render_device,
+                    ));
             }
             continue;
         }
 
+        let size = BlurSize::new(viewport, &settings.glare);
+        if let Some(prepared) = prepared {
+            if prepared.size == size && same_spectrum(&prepared.settings, settings) {
+                continue;
+            }
+            // One kind of glare's strength doesn't suit the other's spectrum.
+            if discriminant(&prepared.settings.glare) != discriminant(&settings.glare) {
+                commands.entity(entity).remove::<ViewLensFlare>();
+            }
+        }
+        let settings = settings.clone();
+        let task_settings = settings.clone();
+        commands.entity(entity).insert(BuildSpectrum {
+            size,
+            settings,
+            task: AsyncComputeTaskPool::get()
+                .spawn(async move { packed_spectrum(&task_settings, size) }),
+        });
+    }
+}
+
+impl ViewLensFlare {
+    fn new(
+        size: BlurSize,
+        settings: LensFlare,
+        spectrum: &[u32],
+        pipeline: &LensFlarePipeline,
+        pipeline_cache: &PipelineCache,
+        render_device: &RenderDevice,
+    ) -> Self {
         let blurred = render_device
             .create_texture(&TextureDescriptor {
                 label: Some("lens_flare_blurred"),
@@ -411,30 +542,67 @@ fn prepare_lens_flare(
                 texture_binding_view_dimension: None,
             })
             .create_view(&default());
-        commands.entity(entity).insert(ViewLensFlare {
+        Self {
             size,
+            settings,
             grid: render_device.create_buffer(&BufferDescriptor {
                 label: Some("lens_flare_grid"),
-                size: size_of::<[f32; 4]>() as u64 * (size.grid.x * size.blurred.y) as u64,
+                size: size_of::<[f32; 4]>() as u64 * (size.grid_columns() * size.blurred.y) as u64,
                 usage: BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }),
             spectrum: render_device.create_buffer_with_data(&BufferInitDescriptor {
                 label: Some("lens_flare_spectrum"),
-                contents: bytemuck::cast_slice(&blur_spectrum(glow, size)),
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                contents: bytemuck::cast_slice(spectrum),
+                usage: BufferUsages::STORAGE,
             }),
-            spectrum_settings: glow.clone(),
             composite_bind_group: render_device.create_bind_group(
                 "lens_flare_composite_bind_group",
                 &pipeline_cache.get_bind_group_layout(&pipeline.composite_layout),
                 &BindGroupEntries::sequential((&blurred, &pipeline.sampler)),
             ),
             blurred,
-            rows_forward,
-            columns: fft_pipeline("columns", size.grid.y, false),
-            rows_inverse: fft_pipeline("rows_inverse", size.grid.x, false),
-            composite,
+        }
+    }
+}
+
+fn prepare_lens_flare_pipelines(
+    mut commands: Commands,
+    pipeline_cache: Res<PipelineCache>,
+    mut fft_pipelines: ResMut<SpecializedComputePipelines<LensFlarePipeline>>,
+    mut composite_pipelines: ResMut<SpecializedRenderPipelines<LensFlarePipeline>>,
+    pipeline: Option<Res<LensFlarePipeline>>,
+    views: Query<(Entity, &ExtractedView, &ExtractedLensFlare, &ViewLensFlare)>,
+) {
+    let Some(pipeline) = pipeline else {
+        return;
+    };
+    for (entity, view, ExtractedLensFlare(settings), prepared) in &views {
+        let mut fft_pipeline = |entry_point, length, prefilter| {
+            let key = FftPipelineKey {
+                entry_point,
+                length,
+                prefilter,
+            };
+            fft_pipelines.specialize(&pipeline_cache, &pipeline, key)
+        };
+        let (prefilter, composite_mode) = match &settings.glare {
+            Glare::Lens(_) => (false, BloomCompositeMode::EnergyConserving),
+            Glare::Glow(bloom) => (bloom.prefilter.threshold > 0.0, bloom.composite_mode),
+        };
+        let grid = prepared.size.grid;
+        commands.entity(entity).insert(LensFlarePipelineIds {
+            rows_forward: fft_pipeline("rows_forward", grid.x, prefilter),
+            columns: fft_pipeline("columns", grid.y, false),
+            rows_inverse: fft_pipeline("rows_inverse", grid.x, false),
+            composite: composite_pipelines.specialize(
+                &pipeline_cache,
+                &pipeline,
+                CompositePipelineKey {
+                    composite_mode,
+                    target_format: view.target_format,
+                },
+            ),
         });
     }
 }
@@ -446,6 +614,7 @@ pub fn lens_flare(
         &ViewTarget,
         &ExtractedLensFlare,
         &ViewLensFlare,
+        &LensFlarePipelineIds,
         &DynamicUniformIndex<LensFlareUniforms>,
     )>,
     pipeline: Option<Res<LensFlarePipeline>>,
@@ -453,7 +622,7 @@ pub fn lens_flare(
     uniforms: Res<ComponentUniforms<LensFlareUniforms>>,
     mut ctx: RenderContext,
 ) {
-    let (camera, view_target, ExtractedLensFlare { glow }, prepared, uniform_index) =
+    let (camera, view_target, ExtractedLensFlare(settings), prepared, ids, uniform_index) =
         view.into_inner();
     let (
         Some(pipeline),
@@ -465,10 +634,10 @@ pub fn lens_flare(
     ) = (
         pipeline,
         uniforms.binding(),
-        pipeline_cache.get_compute_pipeline(prepared.rows_forward),
-        pipeline_cache.get_compute_pipeline(prepared.columns),
-        pipeline_cache.get_compute_pipeline(prepared.rows_inverse),
-        pipeline_cache.get_render_pipeline(prepared.composite),
+        pipeline_cache.get_compute_pipeline(ids.rows_forward),
+        pipeline_cache.get_compute_pipeline(ids.columns),
+        pipeline_cache.get_compute_pipeline(ids.rows_inverse),
+        pipeline_cache.get_render_pipeline(ids.composite),
     )
     else {
         return;
@@ -501,12 +670,12 @@ pub fn lens_flare(
                 label: Some("lens_flare_fft"),
                 timestamp_writes: None,
             });
-        let BlurSize { blurred, grid, .. } = prepared.size;
+        let blurred = prepared.size.blurred;
         pass.set_bind_group(0, &fft_bind_group, &[uniform_index.index()]);
         pass.set_pipeline(rows_forward);
         pass.dispatch_workgroups(blurred.y, 1, 1);
         pass.set_pipeline(columns);
-        pass.dispatch_workgroups(grid.x, 1, 1);
+        pass.dispatch_workgroups(prepared.size.grid_columns(), 1, 1);
         pass.set_pipeline(rows_inverse);
         pass.dispatch_workgroups(blurred.y, 1, 1);
     }
@@ -532,8 +701,7 @@ pub fn lens_flare(
                 viewport.depth.end,
             );
         }
-        let last_mip = mip_chain_size(glow, prepared.size.viewport).1 - 1;
-        let blend = compute_blend_factor(glow, 0.0, last_mip as f32);
+        let blend = blend_factor(settings, prepared.size);
         pass.set_blend_constant(LinearRgba::gray(blend).into());
         pass.set_pipeline(composite);
         pass.set_bind_group(0, &prepared.composite_bind_group, &[]);

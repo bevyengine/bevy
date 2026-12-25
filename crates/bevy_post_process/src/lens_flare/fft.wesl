@@ -6,35 +6,44 @@
 //!
 //! This is cheap because the spectrum is made and used up inside `columns`, so the image makes only
 //! two round trips through memory. Each workgroup holds one row or column in workgroup memory, and
-//! only the image's own rows are stored. The rest of a column is a reflection of them.
+//! only the image's own rows are stored.
 //!
-//! The image is reflected at its edges, so that the blur doesn't darken there. `Bloom`'s clamped
-//! samples come to nearly the same thing.
+//! Past its edges, the image is reflected or black.
 //!
-//! Red and green share one complex number, and blue has another, so one transform does all three.
-//! They need no separating, because the blur's spectrum is real and is the same for every channel.
+//! Red and green share one complex number, and blue has another, so one transform of a row does all
+//! three. The spectrum of a row of real numbers is the conjugate of itself in reverse. That tells red
+//! from green, and leaves only half of the columns to store and transform.
 
 struct LensFlareUniforms {
     // `Bloom`'s threshold, the start of its soft knee, the knee's width, and the knee's factor.
     threshold_precomputations: vec4<f32>,
     // The view's corner and size, in texture coordinates.
     viewport: vec4<f32>,
+    // Whether to dim fireflies as `Bloom` does.
+    dims_fireflies: u32,
+    // Whether the image is reflected past its edges, which keeps a blur from darkening there and is
+    // nearly the same as `Bloom`'s clamped samples. Otherwise it is black there, so that nothing
+    // out of view flares.
+    mirrors_edges: u32,
 }
 
 /// The length of the rows or columns that the pipeline transforms, a power of two.
 const LEN: u32 = constants::FFT_LEN;
 const THREADS: u32 = 256;
+/// The first of blue's columns in `grid`, where `LEN` is the length of a row.
+const FIRST_BLUE: u32 = LEN / 2u + 1u;
 const PI: f32 = 3.14159265;
 
 @group(0) @binding(0) var view: texture_2d<f32>;
 @group(0) @binding(1) var view_sampler: sampler;
 @group(0) @binding(2) var<uniform> uniforms: LensFlareUniforms;
-/// The image's rows, transformed: element `x` of row `y` is at `x * height + y`, so that `columns`,
-/// which reads and writes the most, goes through memory in order.
+/// The image's rows, transformed. Column `i` of row `y` is at `i * height + y`, so that `columns`,
+/// which reads and writes the most, goes through memory in order. Each column here holds two: up to
+/// the middle of a row, red's and green's, and after those, blue's in pairs.
 @group(0) @binding(3) var<storage, read_write> grid: array<vec4<f32>>;
-/// The blur's spectrum, by column. It is even along both axes, so only the first half of each is
-/// stored, with the middle element.
-@group(0) @binding(4) var<storage, read> spectrum: array<f32>;
+/// The blur's spectrum, by column as in `grid`: a number for each of the two columns, 16 bits each.
+/// They are real, because the blur is the same half a turn around.
+@group(0) @binding(4) var<storage, read> spectrum: array<u32>;
 @group(0) @binding(5) var output: texture_storage_2d<rgba16float, write>;
 
 var<workgroup> line: array<vec4<f32>, LEN>;
@@ -111,10 +120,9 @@ fn fft(direction: f32, thread: u32) {
     }
 }
 
-/// The average of the view over one texel of `output`, with fireflies dimmed.
-/// Otherwise, every pixel counts the same.
+/// The average of the view over one texel of `output`, in which every pixel counts the same.
 ///
-/// Each group of samples covers up to 4x4 pixels, and is dimmed as `sample_input_13_tap` in
+/// Each group of samples covers up to 4x4 pixels, and can be dimmed as `sample_input_13_tap` in
 /// `bloom.wesl` dims its groups: half by the weight of its center group, and half by the others'.
 fn shrink(texel: vec2<u32>) -> vec3<f32> {
     let view_size = uniforms.viewport.zw * vec2<f32>(textureDimensions(view));
@@ -146,8 +154,10 @@ fn shrink(texel: vec2<u32>) -> vec3<f32> {
             }
             let area = size.x * size.y;
             color /= area;
-            let luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-            color *= 0.5 / (1.0 + luma / 8.0) + 0.5 / (1.0 + luma / 32.0);
+            if uniforms.dims_fireflies != 0u {
+                let luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+                color *= 0.5 / (1.0 + luma / 8.0) + 0.5 / (1.0 + luma / 32.0);
+            }
 @if(USE_THRESHOLD)
             color = soft_threshold(color);
             sum += color * area;
@@ -188,43 +198,54 @@ fn rows_forward(
     workgroupBarrier();
     for (var x = thread; x < LEN; x += THREADS) {
         if x >= size.x {
-            line[bit_reversed(x)] = line[bit_reversed(reflect_at_edges(x, size.x))];
+            let reflected = line[bit_reversed(reflect_at_edges(x, size.x))];
+            line[bit_reversed(x)] = select(vec4(0.0), reflected, uniforms.mirrors_edges != 0u);
         }
     }
     fft(-1.0, thread);
-    for (var x = thread; x < LEN; x += THREADS) {
-        grid[x * size.y + y] = line[x];
+    for (var i = thread; i < FIRST_BLUE + LEN / 4u + 1u; i += THREADS) {
+        var value: vec4<f32>;
+        if i < FIRST_BLUE {
+            let a = line[i].xy;
+            let b = line[(LEN - i) % LEN].xy;
+            value = 0.5 * vec4(a.x + b.x, a.y - b.y, a.y + b.y, b.x - a.x);
+        } else {
+            let x = 2u * (i - FIRST_BLUE);
+            value = vec4(line[x].zw, line[x + 1u].zw);
+        }
+        grid[i * size.y + y] = value;
     }
 }
 
 @compute @workgroup_size(256)
 fn columns(
     @builtin(workgroup_id) workgroup: vec3<u32>,
-    @builtin(num_workgroups) workgroups: vec3<u32>,
     @builtin(local_invocation_index) thread: u32,
 ) {
     let height = textureDimensions(output).y;
-    let x = workgroup.x;
+    let i = workgroup.x;
     for (var y = thread; y < LEN; y += THREADS) {
-        line[bit_reversed(y)] = grid[x * height + reflect_at_edges(y, height)];
+        var value = vec4(0.0);
+        if y < height || uniforms.mirrors_edges != 0u {
+            value = grid[i * height + reflect_at_edges(y, height)];
+        }
+        line[bit_reversed(y)] = value;
     }
     fft(-1.0, thread);
 
-    // There is one workgroup per column.
-    let spectrum_column = min(x, workgroups.x - x) * (LEN / 2u + 1u);
     var product: array<vec4<f32>, LEN / THREADS>;
-    for (var i = 0u; i < LEN / THREADS; i++) {
-        let y = thread + i * THREADS;
-        product[i] = line[y] * spectrum[spectrum_column + min(y, LEN - y)] / f32(LEN);
+    for (var j = 0u; j < LEN / THREADS; j++) {
+        let y = thread + j * THREADS;
+        product[j] = line[y] * unpack2x16snorm(spectrum[i * LEN + y]).xxyy / f32(LEN);
     }
     workgroupBarrier();
-    for (var i = 0u; i < LEN / THREADS; i++) {
-        line[bit_reversed(thread + i * THREADS)] = product[i];
+    for (var j = 0u; j < LEN / THREADS; j++) {
+        line[bit_reversed(thread + j * THREADS)] = product[j];
     }
 
     fft(1.0, thread);
     for (var y = thread; y < height; y += THREADS) {
-        grid[x * height + y] = line[y];
+        grid[i * height + y] = line[y];
     }
 }
 
@@ -235,8 +256,16 @@ fn rows_inverse(
 ) {
     let size = textureDimensions(output);
     let y = workgroup.x;
-    for (var x = thread; x < LEN; x += THREADS) {
-        line[bit_reversed(x)] = grid[x * size.y + y];
+    for (var x = thread; x <= LEN / 2u; x += THREADS) {
+        let red_green = grid[x * size.y + y];
+        let blues = grid[(FIRST_BLUE + x / 2u) * size.y + y];
+        let blue = select(blues.zw, blues.xy, x % 2u == 0u);
+        let sums = vec4(red_green.x - red_green.w, red_green.y + red_green.z, blue);
+        let reversed = vec4(red_green.x + red_green.w, red_green.z - red_green.y, blue.x, -blue.y);
+        line[bit_reversed(x)] = sums;
+        if x > 0u && x < LEN / 2u {
+            line[bit_reversed(LEN - x)] = reversed;
+        }
     }
     fft(1.0, thread);
     for (var x = thread; x < size.x; x += THREADS) {
