@@ -99,11 +99,11 @@ use log::{debug, warn};
 ///         // `#[plugin_group]` attribute.
 ///         #[plugin_group]
 ///         audio:::AudioPlugins,
-///         // You can hide plugins from documentation. Due to macro limitations, hidden plugins
-///         // must be after all other plugins.
+///         // You can hide plugins from documentation. You cannot hide full PluginGroups
 ///         #[doc(hidden)]
 ///         internal:::InternalPlugin,
-///         // Can end with a "fn block" for plugin function members of the group.
+///         // Can end with a "fn block" for plugin function members of the group, though it is
+///         // always after the other members.
 ///         @fn {
 ///             :bullet_time_plugin,
 ///             #[cfg(feature = "external_forces")]
@@ -122,63 +122,37 @@ macro_rules! plugin_group {
         $(#[$group_meta:meta])*
         $vis:vis struct $group:ident {
             $(
-                $(#[cfg(feature = $plugin_feature:literal)])?
-                $(#[custom($plugin_meta:meta)])*
+                $(# $plugin_attr:tt)*
                 $($plugin_path:ident::)* : $plugin_name:ident
-            ),*
+                $(,)?
+            )*
             $(
-                $(,)?$(
-                    #[plugin_group]
-                    $(#[cfg(feature = $plugin_group_feature:literal)])?
-                    $(#[custom($plugin_group_meta:meta)])*
-                    $($plugin_group_path:ident::)* : $plugin_group_name:ident
-                ),+
-            )?
-            $(
-                $(,)?$(
-                    #[doc(hidden)]
-                    $(#[cfg(feature = $hidden_plugin_feature:literal)])?
-                    $(#[custom($hidden_plugin_meta:meta)])*
-                    $($hidden_plugin_path:ident::)* : $hidden_plugin_name:ident
-                ),+
-            )?
-            $(
-                $(,)? @fn {
+                @fn {
                     $(
-                        $(#[cfg(feature = $fn_plugin_feature:literal)])?
-                        $(#[custom($fn_plugin_meta:meta)])*
+                        $(# $fn_plugin_attr:tt)*
                         $($fn_plugin_path:ident::)* : $fn_plugin_name:ident
-                    ),*
-                    $(
-                        $(,)?$(
-                            #[doc(hidden)]
-                            $(#[cfg(feature = $fn_hidden_plugin_feature:literal)])?
-                            $(#[custom($fn_hidden_plugin_meta:meta)])*
-                            $($fn_hidden_plugin_path:ident::)* : $fn_hidden_plugin_name:ident
-                        ),+
-                    )?
-                    $(,)?
+                        $(,)?
+                    )*
                 }
+                $(,)?
             )?
-
-            $(,)?
         }
         $($(#[doc = $post_doc:literal])+)?
     } => {
         $(#[$group_meta])*
         ///
-        $(#[doc = ::core::concat!(
-            " - [`", ::core::stringify!($plugin_name), "`](" $(, ::core::stringify!($plugin_path), "::")*, ::core::stringify!($plugin_name), ")"
-            $(, " - with feature `", $plugin_feature, "`")?
-        )])*
-       $($(#[doc = ::core::concat!(
-            " - [`", ::core::stringify!($plugin_group_name), "`](" $(, ::core::stringify!($plugin_group_path), "::")*, ::core::stringify!($plugin_group_name), ")"
-            $(, " - with feature `", $plugin_group_feature, "`")?
-        )])+)?
-        $($(#[doc = ::core::concat!(
-            " - [`", ::core::stringify!($fn_plugin_name), "`](" $(, ::core::stringify!($fn_plugin_path), "::")*, ::core::stringify!($fn_plugin_name), ")"
-            $(, " - with feature `", $fn_plugin_feature, "`")?
-        )])*)?
+        #[doc = ::core::concat!(
+            $(
+                $crate::__plugin_group_doc!(
+                    [$(# $plugin_attr)*] $($plugin_path::)* : $plugin_name
+                ),
+            )*
+            $($(
+                $crate::__plugin_group_doc!(
+                    @fn [$(# $fn_plugin_attr)*] $($fn_plugin_path::)* : $fn_plugin_name
+                ),
+            )*)?
+        )]
         $(
             ///
             $(#[doc = $post_doc])+
@@ -190,60 +164,160 @@ macro_rules! plugin_group {
                 let mut group = $crate::PluginGroupBuilder::start::<Self>();
 
                 $(
-                    $(#[cfg(feature = $plugin_feature)])?
-                    $(#[$plugin_meta])*
-                    {
-                        const _: () = {
-                            const fn check_default<T: ::core::default::Default>() {}
-                            check_default::<$($plugin_path::)*$plugin_name>();
-                        };
-
-                        group = group.add(<$($plugin_path::)*$plugin_name>::default());
-                    }
+                    $crate::__plugin_group_add!(
+                        group; [$(# $plugin_attr)*] $($plugin_path::)* : $plugin_name
+                    );
                 )*
                 $($(
-                    $(#[cfg(feature = $plugin_group_feature)])?
-                    $(#[$plugin_group_meta])*
-                    {
-                        const _: () = {
-                            const fn check_default<T: ::core::default::Default>() {}
-                            check_default::<$($plugin_group_path::)*$plugin_group_name>();
-                        };
-
-                        group = group.add_group(<$($plugin_group_path::)*$plugin_group_name>::default());
-                    }
-                )+)?
-                $($(
-                    $(#[cfg(feature = $hidden_plugin_feature)])?
-                    $(#[$hidden_plugin_meta])*
-                    {
-                        const _: () = {
-                            const fn check_default<T: ::core::default::Default>() {}
-                            check_default::<$($hidden_plugin_path::)*$hidden_plugin_name>();
-                        };
-
-                        group = group.add(<$($hidden_plugin_path::)*$hidden_plugin_name>::default());
-                    }
-                )+)?
-                $($(
-                    $(#[cfg(feature = $fn_plugin_feature)])?
-                    $(#[$fn_plugin_meta])*
-                    {
-                        group = group.add($($fn_plugin_path::)*$fn_plugin_name);
-                    }
+                    $crate::__plugin_group_add!(
+                        @fn group; [$(# $fn_plugin_attr)*] $($fn_plugin_path::)* : $fn_plugin_name
+                    );
                 )*)?
-                $($($(
-                    $(#[cfg(feature = $fn_hidden_plugin_feature)])?
-                    $(#[$fn_hidden_plugin_meta])*
-                    {
-                        group = group.add($($fn_hidden_plugin_path::)*$fn_hidden_plugin_name);
-                    }
-                )+)?)?
 
                 group
             }
         }
     };
+}
+
+// Implementation detail of [`plugin_group!`]: adds a single entry to the group being built.
+//
+// `$group` is passed in (rather than named here) so that it refers to the
+// `PluginGroupBuilder` variable declared by [`plugin_group!`] despite macro hygiene.
+//
+// Attributes in an unsupported order are rejected:
+//
+// ```compile_fail
+// # use bevy_app::*;
+// # #[derive(Default)]
+// # struct MyPlugins;
+// # impl PluginGroup for MyPlugins {
+// #     fn build(self) -> PluginGroupBuilder { PluginGroupBuilder::start::<Self>() }
+// # }
+// plugin_group! {
+//     struct Outer {
+//         #[cfg(feature = "foo")]
+//         #[plugin_group]
+//         :MyPlugins,
+//     }
+// }
+// ```
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __plugin_group_add {
+    // A nested plugin group.
+    (
+        $group:ident;
+        [
+            #[plugin_group]
+            $(#[cfg(feature = $feature:literal)])?
+            $(#[custom($meta:meta)])*
+        ]
+        $($path:ident::)* : $name:ident
+    ) => {
+        $(#[cfg(feature = $feature)])?
+        $(#[$meta])*
+        {
+            const _: () = {
+                const fn check_default<T: ::core::default::Default>() {}
+                check_default::<$($path::)*$name>();
+            };
+
+            $group = $group.add_group(<$($path::)*$name>::default());
+        }
+    };
+    // A plugin, hidden from the documentation.
+    (
+        $group:ident;
+        [
+            #[doc(hidden)]
+            $(#[cfg(feature = $feature:literal)])?
+            $(#[custom($meta:meta)])*
+        ]
+        $($path:ident::)* : $name:ident
+    ) => {
+        $crate::__plugin_group_add!(
+            $group; [$(#[cfg(feature = $feature)])? $(#[custom($meta)])*] $($path::)* : $name
+        )
+    };
+    // A plugin.
+    (
+        $group:ident;
+        [
+            $(#[cfg(feature = $feature:literal)])?
+            $(#[custom($meta:meta)])*
+        ]
+        $($path:ident::)* : $name:ident
+    ) => {
+        $(#[cfg(feature = $feature)])?
+        $(#[$meta])*
+        {
+            const _: () = {
+                const fn check_default<T: ::core::default::Default>() {}
+                check_default::<$($path::)*$name>();
+            };
+
+            $group = $group.add(<$($path::)*$name>::default());
+        }
+    };
+    // A function plugin, optionally hidden from the documentation.
+    (
+        @fn $group:ident;
+        [
+            $(#[doc(hidden)])?
+            $(#[cfg(feature = $feature:literal)])?
+            $(#[custom($meta:meta)])*
+        ]
+        $($path:ident::)* : $name:ident
+    ) => {
+        $(#[cfg(feature = $feature)])?
+        $(#[$meta])*
+        {
+            $group = $group.add($($path::)*$name);
+        }
+    };
+    (@fn $group:ident; [$($attr:tt)*] $($path:ident::)* : $name:ident) => {
+        ::core::compile_error!(::core::concat!(
+            "invalid attributes on `plugin_group!` function plugin `",
+            ::core::stringify!($name),
+            "`: expected an optional `#[doc(hidden)]`, then an optional ",
+            "`#[cfg(feature = \"...\")]`, then any number of `#[custom(...)]`",
+        ))
+    };
+    ($group:ident; [$($attr:tt)*] $($path:ident::)* : $name:ident) => {
+        ::core::compile_error!(::core::concat!(
+            "invalid attributes on `plugin_group!` entry `",
+            ::core::stringify!($name),
+            "`: expected an optional `#[plugin_group]` or `#[doc(hidden)]`, then an optional ",
+            "`#[cfg(feature = \"...\")]`, then any number of `#[custom(...)]`",
+        ))
+    };
+}
+
+// Implementation detail of [`plugin_group!`]: expands to the documentation line of a single
+// entry, or to an empty string if the entry is hidden.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __plugin_group_doc {
+    ([#[doc(hidden)] $($attr:tt)*] $($rest:tt)*) => { "" };
+    (@fn [#[doc(hidden)] $($attr:tt)*] $($rest:tt)*) => { "" };
+    (
+        $(@fn)?
+        [
+            $(#[plugin_group])?
+            $(#[cfg(feature = $feature:literal)])?
+            $(#[custom($meta:meta)])*
+        ]
+        $($path:ident::)* : $name:ident
+    ) => {
+        ::core::concat!(
+            " - [`", ::core::stringify!($name), "`](" $(, ::core::stringify!($path), "::")*, ::core::stringify!($name), ")"
+            $(, " - with feature `", $feature, "`")?,
+            "\n",
+        )
+    };
+    // Invalid attributes are reported by `__plugin_group_add!`.
+    ($($rest:tt)*) => { "" };
 }
 
 /// Combines multiple [`Plugin`]s into a single unit.
@@ -995,6 +1069,87 @@ mod tests {
                 type_id_of(plugin_d),
                 type_id_of(plugin_e),
             ]
+        );
+    }
+
+    plugin_group! {
+        struct InterleavedGroup {
+            :PluginA,
+            #[plugin_group]
+            :PluginGroupB,
+            #[doc(hidden)]
+            :PluginWithDefault,
+            :PluginC,
+            #[custom(cfg(any()))]
+            :PluginDisabledByCfg,
+            #[plugin_group]
+            :PluginGroupE,
+            @fn {
+                #[doc(hidden)]
+                :plugin_d,
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct PluginWithDefault;
+    impl Plugin for PluginWithDefault {
+        fn build(&self, _: &mut App) {}
+    }
+
+    #[derive(Default)]
+    #[expect(
+        dead_code,
+        reason = "Its `plugin_group!` entry is always disabled by `cfg`."
+    )]
+    struct PluginDisabledByCfg;
+    impl Plugin for PluginDisabledByCfg {
+        fn build(&self, _: &mut App) {}
+    }
+
+    #[test]
+    fn interleaved_plugin_groups_keep_declared_order() {
+        fn type_id_of<T: Plugin>(_: T) -> TypeId {
+            TypeId::of::<T>()
+        }
+
+        let group = InterleavedGroup.build();
+
+        assert_eq!(
+            group.order,
+            vec![
+                TypeId::of::<PluginA>(),
+                TypeId::of::<PluginB>(),
+                TypeId::of::<PluginWithDefault>(),
+                TypeId::of::<PluginC>(),
+                type_id_of(plugin_e),
+                type_id_of(plugin_d),
+            ]
+        );
+    }
+
+    #[test]
+    fn plugin_group_doc_lines() {
+        assert_eq!(
+            crate::__plugin_group_doc!([] :PluginA),
+            " - [`PluginA`](PluginA)\n"
+        );
+        assert_eq!(
+            crate::__plugin_group_doc!([#[plugin_group] #[cfg(feature = "foo")]] a::b:::Group),
+            " - [`Group`](a::b::Group) - with feature `foo`\n"
+        );
+        assert_eq!(
+            crate::__plugin_group_doc!([#[custom(cfg(any()))]] :PluginA),
+            " - [`PluginA`](PluginA)\n"
+        );
+        assert_eq!(
+            crate::__plugin_group_doc!(@fn [#[cfg(feature = "foo")]] :plugin_d),
+            " - [`plugin_d`](plugin_d) - with feature `foo`\n"
+        );
+        assert_eq!(crate::__plugin_group_doc!([#[doc(hidden)]] :PluginA), "");
+        assert_eq!(
+            crate::__plugin_group_doc!(@fn [#[doc(hidden)]] :plugin_d),
+            ""
         );
     }
 }
