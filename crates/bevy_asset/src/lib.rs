@@ -740,8 +740,8 @@ mod tests {
         },
         loader::{AssetLoader, LoadContext},
         Asset, AssetApp, AssetEvent, AssetId, AssetLoadError, AssetLoadFailedEvent, AssetPath,
-        AssetPlugin, AssetServer, Assets, InvalidGenerationError, LoadState, LoadedAsset,
-        LoadedUntypedAsset, UnapprovedPathMode, UntypedHandle, VisitAssetDependencies,
+        AssetPlugin, AssetServer, Assets, InvalidGenerationError, LoadDirectError, LoadState,
+        LoadedAsset, LoadedUntypedAsset, UnapprovedPathMode, UntypedHandle, VisitAssetDependencies,
         WriteDefaultMetaError,
     };
     use alloc::{
@@ -840,8 +840,9 @@ mod tests {
 
     #[derive(Error, Debug, From)]
     pub enum CoolTextLoaderError {
-        #[error("Could not load dependency: {dependency}")]
-        CannotLoadDependency { dependency: AssetPath<'static> },
+        #[error(transparent)]
+        #[from(LoadDirectError)]
+        CannotLoadDependency(LoadDirectError),
         #[error("A RON error occurred during loading: {0}")]
         #[from(ron::error::SpannedError)]
         RonSpannedError(ron::error::SpannedError),
@@ -871,10 +872,7 @@ mod tests {
                 let loaded = load_context
                     .load_builder()
                     .load_value::<CoolText>(&dep)
-                    .await
-                    .map_err(|_| Self::Error::CannotLoadDependency {
-                        dependency: dep.into(),
-                    })?;
+                    .await?;
                 let cool = loaded.get();
                 embedded.push_str(&cool.text);
             }
@@ -2135,7 +2133,7 @@ mod tests {
 
         impl AssetLoader for NestedLoadOfSubassetLoader {
             type Asset = TestAsset;
-            type Error = crate::loader::LoadDirectError;
+            type Error = LoadDirectError;
             type Settings = ();
 
             async fn load(
@@ -2850,7 +2848,7 @@ mod tests {
     impl AssetLoader for U8Loader {
         type Asset = U8Asset;
         type Settings = U8LoaderSettings;
-        type Error = crate::loader::LoadDirectError;
+        type Error = LoadDirectError;
 
         async fn load(
             &self,
@@ -3671,5 +3669,101 @@ mod tests {
 
         let loaded_handle = asset_server.load::<TestAsset>("this_is_a_file_path");
         assert_eq!(handle, loaded_handle);
+    }
+
+    #[test]
+    fn cannot_load_unapproved_through_load_value() {
+        let (mut app, dir) = create_app();
+
+        dir.insert_asset_text(
+            Path::new("parent.cool.ron"),
+            r#"(
+                text: "parent",
+                dependencies: [],
+                embedded_dependencies: ["../child.cool.ron"],
+                sub_texts: [],
+            )"#,
+        );
+        dir.insert_asset_text(
+            Path::new("../child.cool.ron"),
+            r#"(
+                text: "child",
+                dependencies: [],
+                embedded_dependencies: [],
+                sub_texts: [],
+            )"#,
+        );
+
+        app.init_asset::<CoolText>()
+            .init_asset::<SubText>()
+            // The CoolTextLoader uses load_value for its embedded_dependencies.
+            .register_asset_loader(CoolTextLoader);
+
+        let asset_server = app.world().resource::<AssetServer>().clone();
+        let handle = asset_server.load::<CoolText>("parent.cool.ron");
+
+        run_app_until(&mut app, |_| {
+            asset_server.load_state(&handle).is_failed().then_some(())
+        });
+
+        let LoadState::Failed(error) = asset_server.load_state(&handle) else {
+            unreachable!()
+        };
+
+        // We could try downcasting the error, but it's much easier (and more readable) to just
+        // print it and make sure the message is what we expect.
+        assert!(format!("{error}").contains("Asset path \"../child.cool.ron\" is unapproved."));
+    }
+
+    #[test]
+    fn cannot_load_unapproved_through_read_asset() {
+        #[derive(TypePath)]
+        struct ReadAssetLoader;
+
+        impl AssetLoader for ReadAssetLoader {
+            type Asset = SubText;
+            type Settings = ();
+            type Error = BevyError;
+
+            async fn load(
+                &self,
+                _reader: &mut dyn Reader,
+                _settings: &Self::Settings,
+                load_context: &mut LoadContext<'_>,
+            ) -> Result<Self::Asset, Self::Error> {
+                let path = AssetPath::from("../child.txt");
+                let mut reader = load_context.read_asset(path).await?;
+                let mut str = String::new();
+                reader.read_to_string(&mut str).await?;
+                Ok(SubText { text: str })
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["txt.ref"]
+            }
+        }
+
+        let (mut app, dir) = create_app();
+
+        dir.insert_asset_text(Path::new("parent.txt.ref"), "");
+        dir.insert_asset_text(Path::new("../child.txt"), "hi mom");
+
+        app.init_asset::<SubText>()
+            .register_asset_loader(ReadAssetLoader);
+
+        let asset_server = app.world().resource::<AssetServer>().clone();
+        let handle = asset_server.load::<SubText>("parent.txt.ref");
+
+        run_app_until(&mut app, |_| {
+            asset_server.load_state(&handle).is_failed().then_some(())
+        });
+
+        let LoadState::Failed(error) = asset_server.load_state(&handle) else {
+            unreachable!()
+        };
+
+        // We could try downcasting the error, but it's much easier (and more readable) to just
+        // print it and make sure the message is what we expect.
+        assert!(format!("{error}").contains("Asset path \"../child.txt\" is unapproved."));
     }
 }
