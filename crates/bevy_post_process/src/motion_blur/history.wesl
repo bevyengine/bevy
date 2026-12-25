@@ -1,6 +1,9 @@
 //! Fits the path of each 2x2 block's corner pixel from the history of the point under it, and stores
 //! the history for the next frame. A separate half resolution pass, because this is too expensive to
 //! run in `prepare` for every pixel.
+//!
+//! All of this uses motion as it is on screen, whatever the settings for camera motion, because it
+//! finds where points were in earlier frames. `prepare` scales the result.
 
 import bevy_render::view::{frag_coord_to_uv, ndc_to_uv, uv_to_ndc};
 import package::motion_blur::{
@@ -9,7 +12,7 @@ import package::motion_blur::{
         SAME_SURFACE_DEPTH, complex_mul, cross_2d, decode_depth, encode_depth, half_exposure,
         in_viewport, perpendicular,
     },
-    motion::{Path, path_curvature, pixel_depth, pixel_motion, unscaled_motion},
+    motion::{Path, path_curvature, pixel_depth, unscaled_motion},
 };
 
 /// Motion over a frame shorter than this, in pixels, has no reliable direction.
@@ -25,10 +28,10 @@ fn history_fit(@builtin(global_invocation_id) global_id: vec3<u32>) {
         return;
     }
     let coords = vec2<i32>(2u * global_id.xy);
-    let motion = pixel_motion(coords);
+    let motion = unscaled_motion(coords);
     let last = last_motion(coords, motion.xy, motion.z);
-    let last_depth = select(min(last.z, 0.0), last.z, has_history(last));
-    textureStore(history_output, global_id.xy, vec4(motion.xy, encode_depth(motion.z), encode_depth(last_depth)));
+    let depths = vec2(encode_depth(motion.z), encode_depth(last.z));
+    textureStore(history_output, global_id.xy, vec4(motion.xy, depths));
 
     let path = turning_path(coords, motion.xy, motion.z, last);
     let straight = motion.xy * half_exposure();
@@ -36,7 +39,8 @@ fn history_fit(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var turn = vec3(1.0, 0.0, 0.0);
     if length_squared > 1e-12 {
         // `path.a / straight`, as complex numbers.
-        turn = vec3(vec2(dot(path.a, straight), cross_2d(straight, path.a)) / length_squared, path_curvature(path));
+        let ratio = vec2(dot(path.a, straight), cross_2d(straight, path.a)) / length_squared;
+        turn = vec3(ratio, path_curvature(path));
     }
     textureStore(turns_output, global_id.xy, vec4(turn, 0.0));
 }
@@ -172,8 +176,8 @@ fn curve_weight(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, last: v
         // Too thin to tell: trust the curve, for the sake of spokes and blades.
         return 1.0;
     }
-    let change = (pixel_motion(coords + step_x).xy - motion) * (motion.x / f32(step_x.x))
-        + (pixel_motion(coords + step_y).xy - motion) * (motion.y / f32(step_y.y));
+    let change = (unscaled_motion(coords + step_x).xy - motion) * (motion.x / f32(step_x.x))
+        + (unscaled_motion(coords + step_y).xy - motion) * (motion.y / f32(step_y.y));
     let spinning = smoothstep(0.25, 0.75, length(change) / max(length(last - motion), 1e-6));
     return mix(gentle, 1.0, spinning);
 }
@@ -211,7 +215,13 @@ fn curved_path(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, last: ve
 
 /// The path on the circle through a point's last three positions in view space, which is an ellipse
 /// on screen, or `fallback` where those do not fit a circle.
-fn circle_path(pixel: vec2<f32>, motion: vec2<f32>, linear_depth: f32, last: vec4<f32>, fallback: Path) -> Path {
+fn circle_path(
+    pixel: vec2<f32>,
+    motion: vec2<f32>,
+    linear_depth: f32,
+    last: vec4<f32>,
+    fallback: Path,
+) -> Path {
     let p0 = view_position(pixel, linear_depth);
     let p1 = view_position(pixel - motion, last.z);
     let p2 = view_position(pixel - motion - last.xy, last.w);
@@ -266,9 +276,7 @@ fn similar_speed(velocity: vec2<f32>, motion: vec2<f32>) -> bool {
 /// positions: from the turn of the surface around it, or `fallback` where that does not turn.
 fn uncovered_path(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, fallback: Path) -> Path {
     let local = plane_turn_path(coords, linear_depth);
-    // That is from the unscaled motion vectors, so scale it like this pixel's motion.
-    let scale = length(motion) / max(length(unscaled_motion(coords)), 1e-6);
-    let path = Path(local.path.a * scale, local.path.b * scale);
+    let path = local.path;
     if local.weight <= 0.0 || !similar_speed(path.a, motion) || dot(path.a, motion) <= 0.0 {
         return fallback;
     }
@@ -320,9 +328,9 @@ fn plane_turn_path(coords: vec2<i32>, linear_depth: f32) -> TurnPath {
     let now_x = view_position(pixel_x, pixel_depth(coords_x));
     let now_y = view_position(pixel_y, pixel_depth(coords_y));
     let normal = normalize(cross(now_x - now, now_y - now));
-    let before = on_plane(pixel - unscaled_motion(coords), now, normal);
-    let before_x = on_plane(pixel_x - unscaled_motion(coords_x), now, normal);
-    let before_y = on_plane(pixel_y - unscaled_motion(coords_y), now, normal);
+    let before = on_plane(pixel - unscaled_motion(coords).xy, now, normal);
+    let before_x = on_plane(pixel_x - unscaled_motion(coords_x).xy, now, normal);
+    let before_y = on_plane(pixel_y - unscaled_motion(coords_y).xy, now, normal);
     // A surface turning in its plane turns the lines to both neighbors by as much, and keeps their
     // lengths.
     let edge_x = now_x - now;
@@ -352,7 +360,8 @@ fn plane_turn_path(coords: vec2<i32>, linear_depth: f32) -> TurnPath {
         let time = select(-1.0, 1.0, i == 0) * half_exposure();
         let phi = time * turn;
         let spin = 0.5 * (phi + turn);
-        let offset = complex_mul(vec2(cos(spin), sin(spin)), d) * (time * sinc(0.5 * phi) / sinc(0.5 * turn));
+        let scale = time * sinc(0.5 * phi) / sinc(0.5 * turn);
+        let offset = complex_mul(vec2(cos(spin), sin(spin)), d) * scale;
         let end = screen_position(now + u * offset.x + v * offset.y);
         if end.z <= 0.0 {
             return NO_TURN;

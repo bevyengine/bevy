@@ -70,6 +70,10 @@ pub fn motion_blur(
     ) else {
         return;
     };
+    let smoothed = match (&pipelines.resolve, &textures.smoothed) {
+        (MotionBlurResolvePipelines::Half { .. }, None) => return,
+        (_, smoothed) => smoothed,
+    };
     let offsets = [settings_offset.index(), view_offset.offset];
 
     let mut input_offsets = offsets.to_vec();
@@ -200,7 +204,7 @@ pub fn motion_blur(
             (19, &pipeline.linear_sampler),
         )),
     );
-    match (pipelines.resolve, &textures.smoothed) {
+    match (pipelines.resolve, smoothed) {
         (MotionBlurResolvePipelines::Half { smooth, upsample }, Some(smoothed)) => {
             fullscreen_pass(
                 &mut ctx,
@@ -234,11 +238,7 @@ pub fn motion_blur(
                 &[view_offset.offset],
             );
         }
-        (
-            MotionBlurResolvePipelines::Full { smooth }
-            | MotionBlurResolvePipelines::Half { smooth, .. },
-            _,
-        ) => fullscreen_pass(
+        (MotionBlurResolvePipelines::Full { smooth }, _) => fullscreen_pass(
             &mut ctx,
             diagnostics,
             "motion_blur_smooth",
@@ -247,6 +247,8 @@ pub fn motion_blur(
             &smooth_bind_group,
             &offsets,
         ),
+        // Returned early above, before `post_process_write` swapped the view's textures.
+        (MotionBlurResolvePipelines::Half { .. }, None) => {}
     }
 
     time_span.end(ctx.command_encoder());

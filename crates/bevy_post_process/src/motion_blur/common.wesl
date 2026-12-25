@@ -53,6 +53,18 @@ fn clamp_to_viewport(coords: vec2<i32>) -> vec2<i32> {
     return clamp(coords, bounds.xy, bounds.zw - 1);
 }
 
+/// The full resolution pixel that stands for a 2x2 block when blurring at half resolution: its top
+/// left one, or for blocks just outside the viewport, the nearest one inside. Interpolating the blur
+/// at the viewport's edge reads those blocks too.
+fn block_pixel(block: vec2<i32>) -> vec2<i32> {
+    return clamp_to_viewport(block * RES_SCALE);
+}
+
+/// Whether a 2x2 block is in the viewport or borders it.
+fn block_near_viewport(block: vec2<i32>) -> bool {
+    return all(abs(block * RES_SCALE - block_pixel(block)) <= vec2(RES_SCALE));
+}
+
 fn unclamped_linear_depth(ndc_depth: f32) -> f32 {
     // Like `depth_ndc_to_view_z`, but finite at infinite depth.
     let z = view.view_from_clip[2].z * ndc_depth + view.view_from_clip[3].z;

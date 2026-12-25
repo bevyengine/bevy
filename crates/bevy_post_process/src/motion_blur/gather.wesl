@@ -11,7 +11,7 @@ import package::motion_blur::{
         view,
     },
     common::{
-        MIN_BLUR_RADIUS, RES_SCALE, TILE_SIZE, clamp_to_viewport, depth_in_front,
+        MIN_BLUR_RADIUS, TILE_SIZE, block_near_viewport, block_pixel, clamp_to_viewport, depth_in_front,
         gather_sample_count, in_viewport, perpendicular, scene_color, smoothing_path, tile_motion_at,
     },
 };
@@ -121,7 +121,8 @@ fn along_path(direction: vec2<f32>, distance: f32, curvature: f32) -> vec2<f32> 
     let angle = curvature * distance;
     if abs(angle) < 1e-3 {
         // The parabola that the arc tends to, without dividing by the curvature.
-        return direction * distance + perpendicular(direction) * (0.5 * curvature * distance * distance);
+        let bend = 0.5 * curvature * distance * distance;
+        return direction * distance + perpendicular(direction) * bend;
     }
     return (direction * sin(angle) + perpendicular(direction) * (1.0 - cos(angle))) / curvature;
 }
@@ -179,7 +180,13 @@ fn still_misses(point: Passing) -> bool {
 /// smears bright objects sideways, so this measures how far the sample's path misses the pixel. Motion
 /// varies across something turning, so a sample that misses is moved sideways to a point that might
 /// not. Accepting near misses instead would put a fringe around the object.
-fn find_passing(sample_coords: vec2<i32>, sample_data: vec4<f32>, can_reach: bool, p: vec2<i32>, center_static: bool) -> Passing {
+fn find_passing(
+    sample_coords: vec2<i32>,
+    sample_data: vec4<f32>,
+    can_reach: bool,
+    p: vec2<i32>,
+    center_static: bool,
+) -> Passing {
     let miss = arc_miss(sample_path(sample_data), vec2<f32>(p - sample_coords));
     var passing = Passing(sample_coords, sample_data, miss);
     if still_misses(passing) && can_reach {
@@ -209,7 +216,8 @@ fn nearness_integral(x: f32, width: f32) -> f32 {
 /// over its motion by `radius` to both sides. Without that, something static would count for more than
 /// what passes right over the pixel. A sample stands for everything within `width` of it.
 fn mean_nearness(distance: f32, radius: f32, width: f32) -> f32 {
-    return (nearness_integral(distance + radius, width) - nearness_integral(distance - radius, width)) / (2.0 * radius);
+    let sum = nearness_integral(distance + radius, width) - nearness_integral(distance - radius, width);
+    return sum / (2.0 * radius);
 }
 
 /// At half resolution, alpha carries how much of the pixel is covered by something in front blurred
@@ -230,7 +238,12 @@ struct CenterSampling {
 
 /// The second sampling direction (Guertin et al. 2014, section 4.1): the pixel's own velocity, or for a
 /// nearly static pixel, the largest one nearby that crosses the dominant velocity.
-fn center_sampling(center: vec4<f32>, center_moving: f32, neighborhood: vec3<f32>, across: vec3<f32>) -> CenterSampling {
+fn center_sampling(
+    center: vec4<f32>,
+    center_moving: f32,
+    neighborhood: vec3<f32>,
+    across: vec3<f32>,
+) -> CenterSampling {
     let v_max_length = length(neighborhood.xy);
     let across_length = length(across.xy);
     let has_across = across_length >= MIN_BLUR_RADIUS;
@@ -263,12 +276,13 @@ fn center_sampling(center: vec4<f32>, center_moving: f32, neighborhood: vec3<f32
 @fragment
 fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     var p = vec2<i32>(position.xy);
+    var outside = !in_viewport(p);
     @if(HALF_RESOLUTION) {
-        // Each pixel of the half resolution target blurs the top left pixel of its 2x2 block.
-        p = min(p * RES_SCALE, vec2<i32>(textureDimensions(prepared)) - 1);
+        outside = !block_near_viewport(p);
+        p = block_pixel(p);
     }
     let center_color = scene_color(p);
-    if !in_viewport(p) {
+    if outside {
         return vec4(center_color.rgb, gather_alpha(center_color.a, 0.0));
     }
 
@@ -345,7 +359,8 @@ fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         let extent = select(v_max_length, own.extent, along_center);
         let curvature = select(neighborhood.z, own.curvature, along_center);
         let sample_distance = abs(t) * extent;
-        let sample_coords = clamp_to_viewport(p + vec2<i32>(round(along_path(direction, t * extent, curvature))));
+        let offset = along_path(direction, t * extent, curvature);
+        let sample_coords = clamp_to_viewport(p + vec2<i32>(round(offset)));
         let sample_data = textureLoad(prepared, sample_coords, 0);
         let sample_length = max(length(sample_data.xy), MIN_BLUR_RADIUS);
         let sample_color = scene_color(sample_coords).rgb;
@@ -363,8 +378,10 @@ fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         // A point covers each pixel for `1 / (2 passing_length)` of the exposure, while samples are
         // spread over `2 extent`, so weight by their ratio. Capped, to limit noise. Static samples keep
         // a weight of one: they are the surface beside the pixel.
-        let density = mix(1.0, min(extent / passing_length, 4.0), saturate(passing_length - MIN_BLUR_RADIUS));
-        let passes = reaches(passing_distance, passing_length) * saturate(2.0 - abs(passing.miss)) * density;
+        let passing_moving = saturate(passing_length - MIN_BLUR_RADIUS);
+        let density = mix(1.0, min(extent / passing_length, 4.0), passing_moving);
+        let hits = saturate(2.0 - abs(passing.miss));
+        let passes = reaches(passing_distance, passing_length) * hits * density;
         // At the same depth, a sample is half in front and half behind. That is the center's own
         // surface, so its half in front belongs to the background layer. As coverage, it would dilute
         // what is really in front.
@@ -377,7 +394,8 @@ fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         // does not uncover what is behind it.
         let background = 1.0 - depth_in_front(center.z, sample_data.z);
         let center_miss = abs(arc_miss(center_path, vec2<f32>(sample_coords - p)));
-        let on_center_path = mix(1.0, saturate(2.0 - center_miss / (1.0 + 0.1 * sample_distance)), center_moving);
+        let uncovers = saturate(2.0 - center_miss / (1.0 + 0.1 * sample_distance));
+        let on_center_path = mix(1.0, uncovers, center_moving);
         let alignment = abs(dot(own.direction, direction)) * center_moving;
         let behind = background * reaches(sample_distance, center_length) * alignment * on_center_path;
         // Samples at the same depth hide nothing. And the center only uncovers what it moves relative
@@ -386,7 +404,8 @@ fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         let relative = sample_data.xy - center.xy;
         let uncovered = saturate(dot(relative, relative) / (center_length * center_length));
         let hidden = behind * saturate(2.0 - 1.0 / max(background, 0.5)) * uncovered;
-        let nearness = hidden * mean_nearness(sample_distance, sample_length, max(extent / strata, 1.0));
+        let spacing = max(extent / strata, 1.0);
+        let nearness = hidden * mean_nearness(sample_distance, sample_length, spacing);
 
         foreground_sum += passing_color * front;
         foreground_weight += front;
@@ -412,5 +431,6 @@ fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     ) / strata, 1.0);
     let foreground_color = foreground_sum / max(foreground_weight, 1e-6);
     let background_color = background_sum / background_weight;
-    return vec4(mix(background_color, foreground_color, coverage), gather_alpha(center_color.a, coverage));
+    let color = mix(background_color, foreground_color, coverage);
+    return vec4(color, gather_alpha(center_color.a, coverage));
 }

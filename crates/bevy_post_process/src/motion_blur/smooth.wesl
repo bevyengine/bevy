@@ -4,9 +4,9 @@
 import package::motion_blur::{
     bindings::{blur_texture, linear_sampler, neighbor_max_velocity, prepared},
     common::{
-        MIN_BLUR_RADIUS, RES_SCALE, clamp_to_viewport, depth_in_front, gather_sample_count,
-        in_viewport, neighborhood_tile, not_in_front, perpendicular, scene_color, smoothing_path,
-        static_weight, tile_motion_at,
+        MIN_BLUR_RADIUS, RES_SCALE, block_near_viewport, block_pixel, clamp_to_viewport,
+        depth_in_front, gather_sample_count, in_viewport, neighborhood_tile, not_in_front,
+        perpendicular, scene_color, smoothing_path, static_weight, tile_motion_at,
     },
 };
 
@@ -45,7 +45,13 @@ fn smoothing_reach(motion: vec2<f32>, direction: vec2<f32>, stratum: f32) -> f32
 /// tap. Silhouettes are smoothed across too, because the gather already blends both sides. On the
 /// same surface, the blur is smoothed as far as the larger reach. Across an edge, only as far as the
 /// surface in front does: its blur spreads over what is behind it.
-fn smoothing_weight(center_reach: f32, tap_reach: f32, center_depth: f32, tap_depth: f32, distance: f32) -> f32 {
+fn smoothing_weight(
+    center_reach: f32,
+    tap_reach: f32,
+    center_depth: f32,
+    tap_depth: f32,
+    distance: f32,
+) -> f32 {
     let tap_in_front = depth_in_front(center_depth, tap_depth);
     let front_reach = mix(center_reach, tap_reach, tap_in_front);
     let across_edge = abs(2.0 * tap_in_front - 1.0);
@@ -100,10 +106,12 @@ fn smooth_full(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32>
         let blurred_minus = textureLoad(blur_texture, minus, 0).rgb;
         let prepared_plus = textureLoad(prepared, plus, 0);
         let prepared_minus = textureLoad(prepared, minus, 0);
-        let plus_weight = smoothing_weight(center_reach, smoothing_reach(prepared_plus.xy, path.xy, stratum),
-            center.z, prepared_plus.z, t * sample_step);
-        let minus_weight = smoothing_weight(center_reach, smoothing_reach(prepared_minus.xy, path.xy, stratum),
-            center.z, prepared_minus.z, t * sample_step);
+        let plus_reach = smoothing_reach(prepared_plus.xy, path.xy, stratum);
+        let plus_weight =
+            smoothing_weight(center_reach, plus_reach, center.z, prepared_plus.z, t * sample_step);
+        let minus_reach = smoothing_reach(prepared_minus.xy, path.xy, stratum);
+        let minus_weight =
+            smoothing_weight(center_reach, minus_reach, center.z, prepared_minus.z, t * sample_step);
         blurred += (blurred_plus * plus_weight + blurred_minus * minus_weight) * tent;
         blurred_weight += (plus_weight + minus_weight) * tent;
         // A pair counts only as much as its weaker tap, so that the window stays centered at a
@@ -171,12 +179,12 @@ fn read_tap(position: vec2<i32>, whole_texel: bool, half_size: vec2<i32>) -> Tap
 @fragment
 fn smooth_half(@builtin(position) position: vec4<f32>) -> SmoothedBlur {
     let half_size = vec2<i32>(textureDimensions(blur_texture));
-    // The full resolution pixel that the gather blurred.
-    let p = min(vec2<i32>(position.xy) * RES_SCALE, vec2<i32>(textureDimensions(prepared)) - 1);
-    let gathered = textureLoad(blur_texture, vec2<i32>(position.xy), 0);
+    let block = vec2<i32>(position.xy);
+    let p = block_pixel(block);
+    let gathered = textureLoad(blur_texture, block, 0);
     let tile = neighborhood_tile(p);
     let tile_data = textureLoad(neighbor_max_velocity, tile, 0);
-    if length(tile_data.xy) < MIN_BLUR_RADIUS || !in_viewport(p) {
+    if length(tile_data.xy) < MIN_BLUR_RADIUS || !block_near_viewport(block) {
         return SmoothedBlur(vec4(gathered.rgb, 1.0), vec4(0.0));
     }
 
@@ -210,10 +218,12 @@ fn smooth_half(@builtin(position) position: vec4<f32>) -> SmoothedBlur {
             // Not a loop over an array: dynamic indexing can move it to slow memory.
             let plus = read_tap(p + offsets.xy, center_static >= 0.5, half_size);
             let minus = read_tap(p + offsets.zw, center_static >= 0.5, half_size);
-            let plus_weight = tent * smoothing_weight(center_reach, smoothing_reach(plus.motion, path.xy, stratum),
-                center.z, plus.depth, distance);
-            let minus_weight = tent * smoothing_weight(center_reach, smoothing_reach(minus.motion, path.xy, stratum),
-                center.z, minus.depth, distance);
+            let plus_reach = smoothing_reach(plus.motion, path.xy, stratum);
+            let plus_weight =
+                tent * smoothing_weight(center_reach, plus_reach, center.z, plus.depth, distance);
+            let minus_reach = smoothing_reach(minus.motion, path.xy, stratum);
+            let minus_weight =
+                tent * smoothing_weight(center_reach, minus_reach, center.z, minus.depth, distance);
             blurred += plus.blurred * plus_weight + minus.blurred * minus_weight;
             blurred_weight += plus_weight + minus_weight;
             // A pair counts only as much as its weaker tap, so that the window stays centered at a

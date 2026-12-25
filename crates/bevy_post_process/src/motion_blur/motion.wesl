@@ -48,9 +48,12 @@ fn pixel_depth(coords: vec2<i32>) -> f32 {
     return to_linear_depth(closest_sample(coords).ndc_depth);
 }
 
-/// A pixel's motion over the frame in pixels, before any scaling of the camera's part.
-fn unscaled_motion(coords: vec2<i32>) -> vec2<f32> {
-    return motion_vector(coords, closest_sample(coords).index) * view.viewport.zw;
+/// A pixel's motion over the frame in pixels (xy), before any scaling of the camera's part, and its
+/// linear depth (z).
+fn unscaled_motion(coords: vec2<i32>) -> vec3<f32> {
+    let closest = closest_sample(coords);
+    let motion = motion_vector(coords, closest.index) * view.viewport.zw;
+    return vec3(motion, to_linear_depth(closest.ndc_depth));
 }
 
 /// A pixel's motion over the frame in pixels (xy), with the camera's part scaled, and its linear

@@ -5,7 +5,7 @@
 import package::motion_blur::{
     bindings::{history, motion_vectors, prepared, prepared_output, tile_max_output, turns},
     common::{SAME_SURFACE_DEPTH, TILE_SIZE, complex_mul, decode_depth, half_exposure, perpendicular},
-    motion::{Path, pack_path, pixel_motion},
+    motion::{Path, pack_path, pixel_motion, unscaled_motion},
 };
 
 const F32_MAX: f32 = 3.4e38;
@@ -32,6 +32,11 @@ fn prepared_path(coords: vec2<i32>, motion: vec3<f32>) -> Path {
 /// nearest other one that is on the same surface and moves alike. Straight if there is none.
 @if(VELOCITY_HISTORY)
 fn block_path(coords: vec2<i32>, motion: vec3<f32>) -> Path {
+    var unscaled = motion.xy;
+    @if(SCALE_CAMERA_MOTION) {
+        // The history is of motion before scaling.
+        unscaled = unscaled_motion(coords).xy;
+    }
     let size = vec2<i32>(textureDimensions(turns));
     let block = coords / 2;
     // Toward the blocks nearest this pixel: those whose corners are a pixel away.
@@ -45,11 +50,12 @@ fn block_path(coords: vec2<i32>, motion: vec3<f32>) -> Path {
         // Across a block of anything turning less than half a turn a frame, motion differs by less
         // than this.
         if abs(motion.z - decode_depth(corner.z)) < SAME_SURFACE_DEPTH * abs(motion.z)
-            && length(motion.xy - corner.xy) < 0.1 * length(motion.xy) + 1.0 {
+            && length(unscaled - corner.xy) < 0.1 * length(unscaled) + 1.0 {
             turn = block_turn;
             break;
         }
     }
+    // Scaled motion is like a shorter exposure, which has the same curvature.
     let a = complex_mul(turn.xy, motion.xy) * half_exposure();
     return Path(a, perpendicular(a) * (turn.z * length(a)));
 }

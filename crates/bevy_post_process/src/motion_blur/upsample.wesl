@@ -3,8 +3,8 @@
 import package::motion_blur::{
     bindings::{blur_texture, linear_sampler, neighbor_max_velocity, prepared, smoothed_layer},
     common::{
-        MIN_BLUR_RADIUS, RES_SCALE, in_viewport, neighborhood_tile, not_in_front, scene_color,
-        static_weight,
+        MIN_BLUR_RADIUS, RES_SCALE, block_pixel, in_viewport, neighborhood_tile, not_in_front,
+        scene_color, static_weight,
     },
 };
 
@@ -12,7 +12,6 @@ import package::motion_blur::{
 /// does, but without the blurred pixels on something in front (see `not_in_front`).
 fn layer_over(p: vec2<i32>, depth: f32) -> vec4<f32> {
     let half_size = vec2<i32>(textureDimensions(smoothed_layer));
-    let size = vec2<i32>(textureDimensions(prepared));
     let base = p / RES_SCALE;
     let f = vec2<f32>(p - base * RES_SCALE) / f32(RES_SCALE);
     var sum = vec4(0.0);
@@ -21,7 +20,7 @@ fn layer_over(p: vec2<i32>, depth: f32) -> vec4<f32> {
         let corner = vec2(i & 1, i >> 1u);
         let q = min(base + corner, half_size - 1);
         let share = mix(1.0 - f, f, vec2<f32>(corner));
-        let q_depth = textureLoad(prepared, min(q * RES_SCALE, size - 1), 0).z;
+        let q_depth = textureLoad(prepared, block_pixel(q), 0).z;
         // Never quite zero, for a pixel with something in front on all sides.
         let weight = share.x * share.y * (not_in_front(depth, q_depth) + 1e-3);
         sum += textureLoad(smoothed_layer, q, 0) * weight;
