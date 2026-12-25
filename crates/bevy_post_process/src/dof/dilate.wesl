@@ -8,7 +8,7 @@ import package::dof::utils::{DepthOfField, TILE_SIZE};
 @group(0) @binding(1) var tiles: texture_2d<f32>;
 @group(0) @binding(2) var dilated_tiles: texture_storage_2d<rgba16float, write>;
 
-/// How far past what the gather writes the foreground gets, in pixels of the half size image, as it
+/// How far past what the gather writes the foreground gets, in pixels of the small image, as it
 /// is smoothed and then interpolated.
 const SMOOTHING_REACH: f32 = 2.0;
 

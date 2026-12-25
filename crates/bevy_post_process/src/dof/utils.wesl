@@ -1,6 +1,9 @@
 //! What the passes of depth of field share.
 //!
-//! A blur radius is in pixels of the half size image, and signed: negative nearer than the focus,
+//! The small image, which is what gets blurred, has a half or a quarter of the view's width and
+//! height.
+//!
+//! A blur radius is in pixels of the small image, and signed: negative nearer than the focus,
 //! positive beyond it. Pixels are relative to the camera's viewport.
 
 import bevy_render::maths::PI;
@@ -20,9 +23,10 @@ struct DepthOfField {
     aperture_apothem: f32,
     aperture_reach: f32,
     reset: u32,
+    scale: u32,
 }
 
-/// Pixels of the half size image along each side of a tile.
+/// Pixels of the small image along each side of a tile.
 const TILE_SIZE: i32 = i32(constants::TILE_SIZE);
 /// Points at multiples of this angle are spread evenly around a spiral.
 const GOLDEN_ANGLE: f32 = 2.39996323;
@@ -30,9 +34,13 @@ const GOLDEN_ANGLE: f32 = 2.39996323;
 const MAX_COLOR: f32 = 65000.0;
 /// The sky's depth is 0, which would be at an infinite distance.
 const MIN_DEPTH: f32 = 1e-9;
-/// The foreground layer starts at this blur radius, and has all of a pixel at one more. What is less
-/// blurred is blurred at full size instead, in `composite`.
-const FOREGROUND_START: f32 = 1.0;
+/// Two pixels of the full size image, in pixels of the shrunk one. The layers start at this blur radius,
+/// and have all of a pixel at twice as much. What is less blurred is blurred at full size instead, in
+/// `composite`.
+fn layers_start(settings: DepthOfField) -> f32 {
+    return 2.0 / f32(settings.scale);
+}
+
 /// The gather's noise is smoothed from the first of these blur radii, and fully at the second.
 const SMOOTHED_RADII: vec2<f32> = vec2(1.0, 4.0);
 
@@ -81,15 +89,22 @@ fn luminance(color: vec3<f32>) -> f32 {
     return dot(color, vec3(0.2126, 0.7152, 0.0722));
 }
 
+/// How much of something with this blur radius `composite` takes from the background layer.
+fn in_background(settings: DepthOfField, radius: f32) -> f32 {
+    let start = layers_start(settings);
+    return smoothstep(start, 2.0 * start, radius);
+}
+
 /// How much of something with this blur radius is in the foreground layer.
-fn in_foreground(radius: f32) -> f32 {
-    return smoothstep(FOREGROUND_START, FOREGROUND_START + 1.0, -radius);
+fn in_foreground(settings: DepthOfField, radius: f32) -> f32 {
+    let start = layers_start(settings);
+    return smoothstep(start, 2.0 * start, -radius);
 }
 
 /// Whether something with this blur radius is seen in the foreground layer alone, and what the
 /// full size image has there is hidden.
-fn is_foreground_only(radius: f32) -> f32 {
-    return in_foreground(radius + 1.0);
+fn is_foreground_only(settings: DepthOfField, radius: f32) -> f32 {
+    return in_foreground(settings, radius + layers_start(settings));
 }
 
 /// How much of a pixel at this distance from its center a disc covers.

@@ -1,4 +1,4 @@
-//! Averages the half size image over the last frames, along its motion.
+//! Averages the small image over the last frames, along its motion.
 //!
 //! A glint that is there in one frame and gone in the next would otherwise be a whole disc that
 //! flickers. Lights that last are kept sharp.
@@ -7,8 +7,8 @@ import package::dof::utils::{DepthOfField, finite, luminance};
 
 @group(0) @binding(0) var<uniform> settings: DepthOfField;
 /// How far each pixel moved since the last frame, as a fraction of the viewport, packed.
-@group(0) @binding(1) var half_motion: texture_2d<u32>;
-@group(0) @binding(2) var half_image: texture_2d<f32>;
+@group(0) @binding(1) var small_motion: texture_2d<u32>;
+@group(0) @binding(2) var small_image: texture_2d<f32>;
 /// The average up to the last frame, with how bright it was around each pixel in alpha. That is 0
 /// where there is none yet, and never where there is.
 @group(0) @binding(3) var history: texture_2d<f32>;
@@ -61,12 +61,12 @@ fn sample_history(uv: vec2<f32>) -> vec4<f32> {
 
 @compute @workgroup_size(constants::TILE_SIZE, constants::TILE_SIZE, 1)
 fn temporal_filter(@builtin(global_invocation_id) id: vec3<u32>) {
-    let size = vec2<i32>(textureDimensions(half_image));
+    let size = vec2<i32>(textureDimensions(small_image));
     let texel = vec2<i32>(id.xy);
     if any(texel >= size) {
         return;
     }
-    let center = textureLoad(half_image, texel, 0);
+    let center = textureLoad(small_image, texel, 0);
 
     // The colors around, with their brightness in alpha.
     var low = vec4(center.rgb, luminance(center.rgb));
@@ -75,7 +75,7 @@ fn temporal_filter(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let at = clamp(texel + vec2(x, y), vec2(0), size - 1);
-            let s = textureLoad(half_image, at, 0);
+            let s = textureLoad(small_image, at, 0);
             let bright = luminance(s.rgb);
             brightness += bright / 9.0;
             low.a = min(low.a, bright);
@@ -88,7 +88,7 @@ fn temporal_filter(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
-    let motion = unpack2x16float(textureLoad(half_motion, texel, 0).r);
+    let motion = unpack2x16float(textureLoad(small_motion, texel, 0).r);
     let uv = (vec2<f32>(texel) + 0.5) / vec2<f32>(size) - motion;
     let on_screen = all(uv >= vec2(0.0)) && all(uv <= vec2(1.0));
     let last_texel = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2(0), size - 1);

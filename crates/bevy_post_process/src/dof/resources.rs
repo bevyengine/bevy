@@ -1,4 +1,4 @@
-use super::{pipeline::CompositePipelineId, settings::DepthOfFieldUniform};
+use super::{pipeline::CompositePipelineIds, settings::DepthOfFieldUniform};
 use bevy_camera::Camera3d;
 use bevy_core_pipeline::prepass::MotionVectorPrepass;
 use bevy_ecs::{
@@ -21,32 +21,32 @@ use bevy_render::{
 };
 use bevy_utils::default;
 
-/// Pixels of the half size image along each side of a tile.
+/// Pixels of the small image along each side of a tile.
 pub(super) const TILE_SIZE: u32 = 8;
 /// The format of the textures between the passes.
 pub(super) const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// The format of how much of the background is guessed.
 pub(super) const GUESSED_FORMAT: TextureFormat = TextureFormat::R8Unorm;
 
-/// The format of the half size motion vectors: two half floats packed into one number, as not every
+/// The format of the small motion vectors: two half floats packed into one number, as not every
 /// GPU can write a texture of two half floats from a compute shader.
 pub(super) const MOTION_FORMAT: TextureFormat = TextureFormat::R32Uint;
 
 /// The bytes of a `Light` in `light.wesl`.
 const LIGHT_SIZE: u64 = 32;
-/// There is room for lights in one of this many pixels of the half size image. When there are more,
+/// There is room for lights in one of this many pixels of the small image. When there are more,
 /// which are drawn can change from frame to frame.
 const PIXELS_PER_LIGHT: u64 = 8;
 
 /// The textures between the passes.
 #[derive(Component)]
 pub struct DepthOfFieldTextures {
-    pub(super) half_image: CachedTexture,
+    pub(super) small_image: CachedTexture,
     /// Without the lights that are drawn separately.
     pub(super) image_without_lights: CachedTexture,
-    pub(super) quarter_image: CachedTexture,
-    /// See `QuarterLayers` in `gather.wesl`.
-    pub(super) quarter_layers: [CachedTexture; 3],
+    pub(super) coarse_image: CachedTexture,
+    /// See `CoarseLayers` in `gather.wesl`.
+    pub(super) coarse_layers: [CachedTexture; 3],
     pub(super) tiles: CachedTexture,
     pub(super) dilated_tiles: CachedTexture,
     pub(super) layers: LayerTextures,
@@ -60,16 +60,16 @@ pub(super) struct LayerTextures {
     pub(super) guessed: CachedTexture,
 }
 
-/// The half size image averaged over the frames up to the last one, and up to this one. Only with
+/// The small image averaged over the frames up to the last one, and up to this one. Only with
 /// motion vectors, and without MSAA.
 ///
 /// This doesn't use the [`TextureCache`], which could give a view the history of another.
 #[derive(Component)]
 pub struct DepthOfFieldHistory {
     textures: [TextureView; 2],
-    /// What the passes after `temporal_filter.wesl` use instead of the half size image.
+    /// What the passes after `temporal_filter.wesl` use instead of the small image.
     pub(super) filtered_image: TextureView,
-    pub(super) half_motion: TextureView,
+    pub(super) small_motion: TextureView,
     size: UVec2,
     /// Which of the textures is of this frame.
     current: usize,
@@ -90,7 +90,7 @@ impl DepthOfFieldHistory {
 pub struct DepthOfFieldLights {
     pub(super) lights: Buffer,
     pub(super) draw_arguments: Buffer,
-    half_size: UVec2,
+    small_size: UVec2,
 }
 
 fn texture_descriptor(
@@ -138,8 +138,8 @@ pub(super) fn prepare_textures(
     views: Query<(Entity, &DepthOfFieldUniform)>,
 ) {
     for (view, uniform) in &views {
-        let half_size = uniform.half_size();
-        let quarter_size = uniform.quarter_size();
+        let small_size = uniform.small_size();
+        let coarse_size = uniform.coarse_size();
         let tile_count = uniform.tile_count();
         let mut storage = |label, size| {
             cache.get(
@@ -147,34 +147,34 @@ pub(super) fn prepare_textures(
                 texture_descriptor(label, size, FORMAT, TextureUsages::STORAGE_BINDING),
             )
         };
-        let half_image = storage("dof_half_image", half_size);
-        let image_without_lights = storage("dof_image_without_lights", half_size);
-        let quarter_image = storage("dof_quarter_image", quarter_size);
+        let small_image = storage("dof_small_image", small_size);
+        let image_without_lights = storage("dof_image_without_lights", small_size);
+        let coarse_image = storage("dof_coarse_image", coarse_size);
         let tiles = storage("dof_tiles", tile_count);
         let dilated_tiles = storage("dof_dilated_tiles", tile_count);
-        let quarter_layers = [
-            "dof_quarter_background",
-            "dof_quarter_foreground",
-            "dof_quarter_guess",
+        let coarse_layers = [
+            "dof_coarse_background",
+            "dof_coarse_foreground",
+            "dof_coarse_guess",
         ]
         .map(|label| {
             let usage = TextureUsages::RENDER_ATTACHMENT;
             cache.get(
                 &device,
-                texture_descriptor(label, quarter_size, FORMAT, usage),
+                texture_descriptor(label, coarse_size, FORMAT, usage),
             )
         });
         let mut attachment = |label, format| {
             cache.get(
                 &device,
-                texture_descriptor(label, half_size, format, TextureUsages::RENDER_ATTACHMENT),
+                texture_descriptor(label, small_size, format, TextureUsages::RENDER_ATTACHMENT),
             )
         };
         commands.entity(view).insert(DepthOfFieldTextures {
-            half_image,
+            small_image,
             image_without_lights,
-            quarter_image,
-            quarter_layers,
+            coarse_image,
+            coarse_layers,
             tiles,
             dilated_tiles,
             layers: LayerTextures {
@@ -198,7 +198,7 @@ pub(super) fn prepare_history(
     mut views: Query<(
         Entity,
         &DepthOfFieldUniform,
-        &CompositePipelineId,
+        &CompositePipelineIds,
         &Msaa,
         Has<MotionVectorPrepass>,
         Option<&mut DepthOfFieldHistory>,
@@ -206,14 +206,16 @@ pub(super) fn prepare_history(
 ) {
     for (view, uniform, composite, msaa, has_motion_vectors, history) in &mut views {
         // While the pipeline isn't ready nothing is drawn, and the history would fall behind.
-        let is_ready = pipeline_cache.get_render_pipeline(composite.0).is_some();
+        let is_ready = [composite.composite, composite.draw_lights]
+            .iter()
+            .all(|&id| pipeline_cache.get_render_pipeline(id).is_some());
         if !has_motion_vectors || *msaa != Msaa::Off || !is_ready {
             if history.is_some() {
                 commands.entity(view).remove::<DepthOfFieldHistory>();
             }
             continue;
         }
-        let size = uniform.half_size();
+        let size = uniform.small_size();
         if let Some(mut history) = history
             && history.size == size
         {
@@ -234,7 +236,7 @@ pub(super) fn prepare_history(
         commands.entity(view).insert(DepthOfFieldHistory {
             textures: ["dof_history_a", "dof_history_b"].map(|label| texture(label, FORMAT)),
             filtered_image: texture("dof_filtered_image", FORMAT),
-            half_motion: texture("dof_half_motion", MOTION_FORMAT),
+            small_motion: texture("dof_small_motion", MOTION_FORMAT),
             size,
             current: 0,
         });
@@ -253,14 +255,14 @@ pub(super) fn prepare_lights(
         ..default()
     };
     for (view, uniform, lights) in &views {
-        let half_size = uniform.half_size();
+        let small_size = uniform.small_size();
         if let Some(lights) = lights
-            && lights.half_size == half_size
+            && lights.small_size == small_size
         {
             queue.write_buffer(&lights.draw_arguments, 0, arguments.as_bytes());
             continue;
         }
-        let pixels = half_size.x as u64 * half_size.y as u64;
+        let pixels = small_size.x as u64 * small_size.y as u64;
         commands.entity(view).insert(DepthOfFieldLights {
             lights: device.create_buffer(&BufferDescriptor {
                 label: Some("dof_lights"),
@@ -273,7 +275,7 @@ pub(super) fn prepare_lights(
                 contents: arguments.as_bytes(),
                 usage: BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST,
             }),
-            half_size,
+            small_size,
         });
     }
 }

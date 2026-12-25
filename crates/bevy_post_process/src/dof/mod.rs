@@ -6,15 +6,15 @@
 //! Warfare" (SIGGRAPH 2014), and Abadie, "A Life of a Bokeh" (SIGGRAPH 2018). Its passes, each in
 //! the shader of the same name:
 //!
-//! 1. `downsample` shrinks the image to half size with each pixel's blur radius, and finds the
+//! 1. `downsample` shrinks the image with each pixel's blur radius, and finds the
 //!    largest radii in each tile.
 //! 2. `dilate` finds the largest radii that reach each tile from the tiles around it.
 //! 3. `temporal_filter` averages the image over the last frames, if there are motion vectors.
 //! 4. `find_lights` takes small bright things out of the image.
 //! 5. `gather` blurs the image into a background and a foreground layer.
 //! 6. `smooth_layers` averages out the gather's noise.
-//! 7. `draw_lights` adds the small bright things to the layers, each as an image of the aperture.
-//! 8. `composite` puts the layers together at full size, with what is in focus.
+//! 7. `composite` puts the layers together at full size, with what is in focus.
+//! 8. `draw_lights` adds the small bright things, each as an image of the aperture.
 
 mod node;
 mod pipeline;
@@ -22,7 +22,9 @@ mod resources;
 mod settings;
 
 pub use node::depth_of_field;
-pub use settings::{calculate_focal_length, DepthOfField, DepthOfFieldUniform};
+pub use settings::{
+    calculate_focal_length, DepthOfField, DepthOfFieldResolution, DepthOfFieldUniform,
+};
 
 use bevy_anti_alias::taa::temporal_anti_alias;
 use bevy_app::{App, First, Plugin};
@@ -54,7 +56,7 @@ impl Plugin for DepthOfFieldPlugin {
         embedded_asset!(app, "draw_lights.wesl");
         embedded_asset!(app, "find_lights.wesl");
         embedded_asset!(app, "gather.wesl");
-        embedded_asset!(app, "quarter.wesl");
+        embedded_asset!(app, "coarse.wesl");
         embedded_asset!(app, "smooth_layers.wesl");
         embedded_asset!(app, "temporal_filter.wesl");
         app.add_plugins((

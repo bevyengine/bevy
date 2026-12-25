@@ -1,17 +1,23 @@
-//! Adds the small bright things to the layers, each as an image of the aperture.
+//! Adds the small bright things to the image, each as an image of the aperture. At full size, for
+//! discs with smooth edges, which would show the texels of a smaller image.
 
 import bevy_render::maths::PI;
 import bevy_render::view::uv_to_ndc;
-import package::dof::utils::{DepthOfField, aperture_edge, disc_coverage, in_foreground};
-import package::dof::layers::Layers;
+import package::dof::utils::{DepthOfField, aperture_edge, blur_radius, in_background, in_foreground};
 import package::dof::light::Light;
 
 @group(0) @binding(0) var<uniform> settings: DepthOfField;
-@group(0) @binding(1) var half_image: texture_2d<f32>;
-@group(0) @binding(2) var<storage, read> lights: array<Light>;
+@if(MULTISAMPLED)
+@group(0) @binding(1) var depth: texture_depth_multisampled_2d;
+@else
+@group(0) @binding(1) var depth: texture_depth_2d;
+@group(0) @binding(2) var foreground: texture_2d<f32>;
+@group(0) @binding(3) var linear_sampler: sampler;
+@group(0) @binding(4) var<storage, read> lights: array<Light>;
 
 struct LightVertex {
     @builtin(position) position: vec4<f32>,
+    /// In full size pixels.
     @location(0) from_center: vec2<f32>,
     @location(1) @interpolate(flat) index: u32,
 }
@@ -22,19 +28,21 @@ fn light_vertex(
     @builtin(instance_index) index: u32,
 ) -> LightVertex {
     let light = lights[index];
-    let reach = abs(light.radius) * settings.aperture_reach + 0.5;
+    let scale = f32(settings.scale);
+    let reach = abs(light.radius) * scale * settings.aperture_reach + 0.5 * light.width * scale;
     var out: LightVertex;
     out.index = index;
     out.from_center = (vec2(f32(corner & 1u), f32(corner >> 1u)) * 2.0 - 1.0) * reach;
-    let uv = (light.position + out.from_center) / vec2<f32>(textureDimensions(half_image));
+    let uv = (light.position * scale + out.from_center) / vec2<f32>(settings.viewport.zw);
     out.position = vec4(uv_to_ndc(uv), 0.0, 1.0);
     return out;
 }
 
 @fragment
-fn draw_light(in: LightVertex) -> Layers {
+fn draw_light(in: LightVertex) -> @location(0) vec4<f32> {
     let light = lights[in.index];
-    let radius = abs(light.radius);
+    let scale = f32(settings.scale);
+    let radius = abs(light.radius) * scale;
     let beyond = light.radius > 0.0;
     let distance = length(in.from_center);
     var edge = 1.0;
@@ -46,14 +54,22 @@ fn draw_light(in: LightVertex) -> Layers {
         edge = aperture_edge(settings, atan2(-direction.y, direction.x));
     }
     var reach = radius;
+    var visible = 1.0;
     if beyond {
-        // Cut off by what is in front of it, but for blurred things in the foreground, which are
-        // drawn over the whole background.
-        let own = textureLoad(half_image, vec2<i32>(in.position.xy), 0).a;
-        reach = mix(clamp(own, 0.0, radius), radius, in_foreground(own));
+        // Cut off by what is in front of it. Blurred things in the foreground cover it by how much
+        // of the pixel they cover.
+        let own = blur_radius(settings, textureLoad(depth, vec2<i32>(in.position.xy), 0));
+        let hidden = in_foreground(settings, own);
+        reach = mix(clamp(own * scale, 0.0, radius), radius, hidden);
+        let position = in.position.xy - vec2<f32>(settings.viewport.xy);
+        let uv = position / (scale * vec2<f32>(textureDimensions(foreground)));
+        visible = 1.0 - textureSampleLevel(foreground, linear_sampler, uv, 0.0).a;
+        // What is less blurred has the light already, from the slight blur of `composite`.
+        visible *= max(in_background(settings, own), hidden);
     }
-    let inside = disc_coverage(reach * edge, distance) * saturate(reach);
-    let color = vec4(light.color * inside / (PI * radius * radius), 0.0);
-    // Adds nothing to `guessed`, which is a target because `smooth_layers` is in the same pass.
-    return Layers(select(vec4(0.0), color, beyond), select(color, vec4(0.0), beyond), 0.0);
+    // As wide an edge as the light itself, which is what blurring it would give.
+    let coverage = saturate((reach * edge - distance) / (light.width * scale) + 0.5);
+    let inside = coverage * saturate(reach) * visible;
+    // The light's color is of a texel of the smaller image, and so is the area it is spread over.
+    return vec4(light.color * inside / (PI * light.radius * light.radius), 0.0);
 }
