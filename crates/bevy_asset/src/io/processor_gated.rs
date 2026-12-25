@@ -5,8 +5,7 @@
 
 use crate::{
     io::{
-        AssetReader, AssetReaderError, AssetSourceId, PathStream, Reader, ReaderNotSeekableError,
-        SeekableReader,
+        AssetReader, AssetReaderError, PathStream, Reader, ReaderNotSeekableError, SeekableReader,
     },
     processor::{ProcessStatus, ProcessingState},
     AssetPath,
@@ -27,14 +26,14 @@ use super::ErasedAssetReader;
 /// [`AssetProcessor`]: crate::processor::AssetProcessor
 pub(crate) struct ProcessorGatedReader {
     reader: Arc<dyn ErasedAssetReader>,
-    source: AssetSourceId<'static>,
+    source: CowArc<'static, str>,
     processing_state: Arc<ProcessingState>,
 }
 
 impl ProcessorGatedReader {
     /// Creates a new [`ProcessorGatedReader`].
     pub(crate) fn new(
-        source: AssetSourceId<'static>,
+        source: CowArc<'static, str>,
         reader: Arc<dyn ErasedAssetReader>,
         processing_state: Arc<ProcessingState>,
     ) -> Self {
