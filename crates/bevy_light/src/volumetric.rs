@@ -142,6 +142,30 @@ pub struct FogVolume {
     ///
     /// The default value is 1.0, which results in no adjustment.
     pub light_intensity: f32,
+
+    /// How much this fog volume dims the light that reaches surfaces through it.
+    ///
+    /// At 0.0, surfaces are lit as if there was no fog. At 1.0, the light of
+    /// directional, point and spot lights is attenuated by the fog between the
+    /// surface and the light, following Beer's law with this volume's
+    /// `density_factor`, `absorption` and `scattering`. Values in between
+    /// attenuate less.
+    ///
+    /// The light that crosses `d` meters of this volume's fog is multiplied by
+    /// `exp(-surface_shadows * density_factor * (absorption + scattering) * d)`.
+    /// With the default `density_factor`, `absorption` and `scattering`, a
+    /// `surface_shadows` of 1.0 leaves 55% of the light after 10 meters of fog.
+    ///
+    /// Fog volumes with a [`density_texture`](Self::density_texture) are not
+    /// taken into account, and at most 64 fog volumes dim surfaces at once.
+    /// This takes one storage buffer in the fragment stage of mesh pipelines:
+    /// where none is left within `max_storage_buffers_per_shader_stage` (for
+    /// example under WebGPU's default limits, with both order-independent
+    /// transparency and the atmosphere), it has no effect and a warning is
+    /// logged.
+    ///
+    /// The default value is 0.0.
+    pub surface_shadows: f32,
 }
 
 impl Default for FogVolume {
@@ -156,6 +180,7 @@ impl Default for FogVolume {
             fog_color: Color::WHITE,
             light_tint: Color::WHITE,
             light_intensity: 1.0,
+            surface_shadows: 0.0,
         }
     }
 }

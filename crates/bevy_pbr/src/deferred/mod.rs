@@ -307,6 +307,9 @@ impl SpecializedRenderPipeline for DeferredLightingLayout {
         if key.contains(MeshPipelineKey::ATMOSPHERE) {
             shader_defs.push("ATMOSPHERE".into());
         }
+        if key.contains(MeshPipelineKey::FOG_VOLUME_SHADOWS) {
+            shader_defs.push("FOG_VOLUME_SHADOWS".into());
+        }
         shader_defs.push("STANDARD_MATERIAL_CLEARCOAT".into());
 
         // Always true, since we're in the deferred lighting pipeline
