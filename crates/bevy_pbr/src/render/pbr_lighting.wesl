@@ -1093,7 +1093,9 @@ fn rect_light(
 
     // t2.x encodes the bsdf magnitude and t2.y the fresnel direction
     let F0 = mix((*input).F0_dielectric, (*input).F0_metallic, (*input).metallic);
-    let spec_weight = F0 * t2.x + (1.0 - F0) * t2.y;
+    var spec_weight = F0 * t2.x + (1.0 - F0) * t2.y;
+    // Same multiscattering as `specular_multiscatter`. t2.x is the same value as F_ab.x + F_ab.y.
+    spec_weight *= 1.0 + F0 * (1.0 / t2.x - 1.0);
 
 @if(STANDARD_MATERIAL_CLEARCOAT) {
     let clearcoat_N = (*input).layers[LAYER_CLEARCOAT].N;
