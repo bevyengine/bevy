@@ -1386,8 +1386,9 @@ mod tests {
             world.last_change_tick = world.change_tick();
             world.spawn_batch([SB(0), SB(0)]).for_each(drop);
 
-            // The existing row and the first spawned row were changed by the observer.
-            assert_no_hidden_changes(&mut world, 2);
+            // The existing row and the first spawned row were changed by the observer,
+            // and the second spawned row was initialized at the observer's newer tick.
+            assert_no_hidden_changes(&mut world, 3);
         }
     }
 }
