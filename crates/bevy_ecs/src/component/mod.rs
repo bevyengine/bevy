@@ -518,7 +518,7 @@ use core::{fmt::Debug, marker::PhantomData, ops::Deref};
 /// components with table storage; components that have sparse set storage may
 /// not use summary ticks.
 ///
-/// [`SyncView`]: bevy_platform::cell::SyncView
+/// [`SyncView`]: core::sync::SyncView
 /// [`Exclusive`]: https://doc.rust-lang.org/nightly/std/sync/struct.Exclusive.html
 /// [`ComponentHooks`]: crate::lifecycle::ComponentHooks
 /// [contiguous iteration]: crate::system::Query::contiguous_iter

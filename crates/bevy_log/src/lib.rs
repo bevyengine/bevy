@@ -56,7 +56,7 @@ use tracing_subscriber::{layer::Layered, prelude::*, registry::Registry, EnvFilt
 #[cfg(feature = "tracing-chrome")]
 use {
     bevy_ecs::resource::Resource,
-    bevy_platform::cell::SyncView,
+    core::sync::SyncView,
     tracing_subscriber::fmt::{format::DefaultFields, FormattedFields},
 };
 

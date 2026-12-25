@@ -78,7 +78,7 @@ use bevy_platform::cell::SyncUnsafeCell;
 /// [`World`]: crate::world::World
 /// [`Res`]: crate::system::Res
 /// [`ResMut`]: crate::system::ResMut
-/// [`SyncView`]: bevy_platform::cell::SyncView
+/// [`SyncView`]: core::sync::SyncView
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a `Resource`",
     label = "invalid `Resource`",

@@ -54,7 +54,7 @@ impl Gilrs {
         #[cfg(target_family = "wasm")]
         GILRS.with(|g| f(g.borrow_mut().as_mut().expect("GILRS was not initialized")));
         #[cfg(not(target_family = "wasm"))]
-        f(self.cell.get());
+        f(self.cell.as_mut());
     }
 }
 

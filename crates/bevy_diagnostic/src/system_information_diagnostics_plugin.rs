@@ -234,7 +234,7 @@ mod internal {
     }
 
     fn read_diagnostic_task(mut diagnostics: Diagnostics, mut task: ResMut<SysinfoTask>) {
-        while let Ok(data) = task.receiver.get().try_recv() {
+        while let Ok(data) = task.receiver.as_mut().try_recv() {
             diagnostics.add_measurement(
                 &SystemInformationDiagnosticsPlugin::SYSTEM_CPU_USAGE,
                 || data.system_cpu_usage,
