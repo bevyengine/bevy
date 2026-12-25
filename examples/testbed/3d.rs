@@ -40,6 +40,8 @@ fn main() {
             OnEnter(Scene::WhiteFurnaceEnvironmentMapLight),
             white_furnace_environment_map_light::setup,
         )
+        .reset_on_exit::<GlobalAmbientLight>(Scene::WhiteFurnaceSolidColorLight)
+        .reset_on_exit::<GlobalAmbientLight>(Scene::WhiteFurnaceEnvironmentMapLight)
         .add_systems(OnEnter(Scene::RenderLayers), render_layers::setup)
         .add_systems(
             OnEnter(Scene::ClearcoatNormalPrepass),
