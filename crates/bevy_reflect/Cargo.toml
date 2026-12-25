@@ -10,7 +10,7 @@ keywords = ["bevy"]
 rust-version = "1.95.0"
 
 [features]
-default = ["std", "smallvec", "indexmap", "debug", "auto_register_inventory"]
+default = ["std", "smallvec", "indexmap", "debug"]
 
 # Features
 
