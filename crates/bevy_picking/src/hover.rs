@@ -173,6 +173,9 @@ pub fn generate_hovermap(
     mut hover_map: ResMut<HoverMap>,
     mut previous_hover_map: ResMut<PreviousHoverMap>,
 ) {
+    if let Some(previous_capture_map) = previous_capture_map.as_deref_mut() {
+        previous_capture_map.0.clone_from(&capture_map.0);
+    }
     reset_maps(
         &mut hover_map,
         &mut previous_hover_map,
@@ -180,9 +183,6 @@ pub fn generate_hovermap(
         &mut capture_map,
         &pointers,
     );
-    if let Some(previous_capture_map) = previous_capture_map.as_deref_mut() {
-        previous_capture_map.0.clone_from(&capture_map.0);
-    }
     // Read all pointer input events once so both the capture release and hit-testing logic below
     // can inspect them.
     let pointer_inputs: Vec<PointerInput> = pointer_input_reader.read().cloned().collect();
@@ -869,6 +869,7 @@ mod tests {
         app.init_resource::<HoverMap>()
             .init_resource::<PreviousHoverMap>()
             .init_resource::<PointerCaptureMap>()
+            .init_resource::<PreviousPointerCaptureMap>()
             .add_message::<PointerInput>()
             .add_message::<backend::PointerHits>();
         // No pointer entity is spawned, so `PointerId::Mouse` is not active.
@@ -881,11 +882,29 @@ mod tests {
             make_hit(camera),
         );
 
+        // Frame 1: removed pointer is pruned from `PointerCaptureMap`, while
+        // `PreviousPointerCaptureMap` preserves it for same-frame release click dispatch.
         assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
 
         assert!(!app
             .world()
             .resource::<PointerCaptureMap>()
             .is_captured(&PointerId::Mouse));
+        assert_eq!(
+            app.world()
+                .resource::<PreviousPointerCaptureMap>()
+                .get(&PointerId::Mouse)
+                .map(|(entity, _)| entity),
+            Some(captured_entity)
+        );
+
+        // Frame 2: `PreviousPointerCaptureMap` is now empty for the removed pointer.
+        assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
+
+        assert!(app
+            .world()
+            .resource::<PreviousPointerCaptureMap>()
+            .get(&PointerId::Mouse)
+            .is_none());
     }
 }

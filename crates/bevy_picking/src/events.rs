@@ -62,7 +62,7 @@ use tracing::debug;
 use crate::{
     backend::{prelude::PointerLocation, HitData},
     hover::{
-        get_hovered_entities, is_directly_hovered, HoverMap, PointerCaptureMap, PreviousHoverMap,
+        get_hovered_entities, is_directly_hovered, HoverMap, PreviousHoverMap,
         PreviousPointerCaptureMap,
     },
     pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput, PointerMap},
@@ -353,7 +353,7 @@ impl_pointer_event!(PointerRelease);
 ///
 /// Target selection follows the [W3C Pointer Events specification](https://www.w3.org/TR/pointerevents/#event-dispatch)
 /// for `click` targeting:
-/// - If the pointer was captured via [`PointerCaptureMap`] when released, this event targets the
+/// - If the pointer was captured via [`PointerCaptureMap`](crate::hover::PointerCaptureMap) when released, this event targets the
 ///   capturing entity.
 /// - When the pressed and released entities are the same, this event targets that
 ///   entity.
@@ -835,7 +835,6 @@ pub fn pointer_events(
     pointer_map: Res<PointerMap>,
     hover_map: Res<HoverMap>,
     previous_hover_map: Res<PreviousHoverMap>,
-    capture_map: Option<Res<PointerCaptureMap>>,
     previous_capture_map: Option<Res<PreviousPointerCaptureMap>>,
     picking_settings: Res<PickingSettings>,
     mut pointer_state: ResMut<PointerState>,
@@ -1070,6 +1069,9 @@ pub fn pointer_events(
     // Track `(pointer_id, button)` pairs pressed earlier in this frame so a same-frame release
     // uses the current `hover_map` rather than going backwards in time to `previous_hover_map`.
     let mut pressed_this_frame = HashSet::<(PointerId, PointerButton)>::new();
+    // Track pointers whose pre-frame capture has already been consumed by a `Release` or
+    // `Cancel` in this frame so subsequent events do not reuse a stale capture.
+    let mut consumed_captures = HashSet::<PointerId>::new();
 
     // Dispatch input events...
     for PointerInput {
@@ -1119,10 +1121,13 @@ pub fn pointer_events(
                     now - *last_click <= picking_settings.multi_click_interval
                 });
 
-                let captured = previous_capture_map
-                    .as_deref()
-                    .and_then(|map| map.get(&pointer_id))
-                    .or_else(|| capture_map.as_deref().and_then(|map| map.get(&pointer_id)));
+                let captured = if consumed_captures.insert(pointer_id) {
+                    previous_capture_map
+                        .as_deref()
+                        .and_then(|map| map.get(&pointer_id))
+                } else {
+                    None
+                };
 
                 let release_hovered = if pressed_this_frame.remove(&(pointer_id, button)) {
                     hover_map
@@ -1345,6 +1350,7 @@ pub fn pointer_events(
                 // Clear the state for the canceled pointer
                 pointer_state.clear(pointer_id);
                 pressed_this_frame.retain(|(id, _)| *id != pointer_id);
+                consumed_captures.insert(pointer_id);
             }
         }
     }
@@ -1585,6 +1591,7 @@ mod tests {
     use bevy_camera::{Camera, ManualTextureViewHandle};
 
     use super::*;
+    use crate::hover::PointerCaptureMap;
 
     const POINTER_ID: PointerId = PointerId::Mouse;
     const STUB_LOCATION: Location = Location {
@@ -2821,5 +2828,171 @@ mod tests {
         assert_eq!(targets.len(), 2);
         assert!(targets.contains(&overlay));
         assert!(targets.contains(&panel4));
+    }
+
+    #[test]
+    fn click_capture_is_consumed_within_frame_and_survives_pointer_removal() {
+        use crate::{backend::PointerHits, hover::generate_hovermap};
+
+        #[derive(Resource, Default)]
+        struct ClickLog(Vec<Entity>);
+
+        fn log_click(click: On<PointerClick>, mut log: ResMut<ClickLog>) {
+            log.0.push(click.original_event_target());
+        }
+
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+        app.init_resource::<PointerCaptureMap>()
+            .init_resource::<PreviousPointerCaptureMap>()
+            .init_resource::<ClickLog>()
+            .add_message::<PointerHits>();
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let child_a = app.world_mut().spawn_empty().observe(log_click).id();
+        let child_b = app.world_mut().spawn_empty().observe(log_click).id();
+        let capturing_entity = app.world_mut().spawn_empty().observe(log_click).id();
+
+        let make_hit = |depth| HitData {
+            depth,
+            camera,
+            position: None,
+            normal: None,
+            extra: None,
+        };
+
+        // 1. `[Release, Press, Release]` in one frame: first release consumes the capture and
+        //    targets `capturing_entity`; second press+release targets `child_b`.
+        app.world_mut()
+            .resource_mut::<Messages<PointerHits>>()
+            .write(PointerHits::new(
+                POINTER_ID,
+                vec![(child_a, make_hit(0.0))],
+                0.0,
+            ));
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        app.world_mut().resource_mut::<PointerCaptureMap>().capture(
+            POINTER_ID,
+            capturing_entity,
+            make_hit(1.0),
+        );
+        app.world_mut()
+            .resource_mut::<Messages<PointerHits>>()
+            .write(PointerHits::new(
+                POINTER_ID,
+                vec![(child_b, make_hit(0.0))],
+                0.0,
+            ));
+        assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        app.world_mut()
+            .resource_mut::<Messages<PointerHits>>()
+            .write(PointerHits::new(
+                POINTER_ID,
+                vec![(child_b, make_hit(0.0))],
+                0.0,
+            ));
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(
+            app.world().resource::<ClickLog>().0,
+            &[capturing_entity, child_b]
+        );
+
+        // 2. `[Cancel, Press, Release]` in one frame: `Cancel` consumes the pre-frame capture so
+        //    the following press+release targets `child_b`.
+        app.world_mut().resource_mut::<ClickLog>().0.clear();
+        app.world_mut()
+            .resource_mut::<PointerCaptureMap>()
+            .0
+            .clear();
+        let mut prev_capture = PreviousPointerCaptureMap::default();
+        prev_capture
+            .0
+            .insert(POINTER_ID, (capturing_entity, make_hit(1.0)));
+        app.world_mut().insert_resource(prev_capture);
+        app.world_mut().insert_resource(PreviousHoverMap::default());
+        app.world_mut().insert_resource(HoverMap::default());
+        update_hover_map_with_hovered_entities(&mut app, camera, &[child_b]);
+        send_pointer_action(&mut app, PointerAction::Cancel);
+        send_pointer_action(&mut app, PointerAction::Press(PointerButton::Primary));
+        send_pointer_action(&mut app, PointerAction::Release(PointerButton::Primary));
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert_eq!(app.world().resource::<ClickLog>().0, &[child_b]);
+
+        // 3. Despawned touch pointer on its release frame still delivers the captured click.
+        app.world_mut().resource_mut::<ClickLog>().0.clear();
+        app.world_mut()
+            .resource_mut::<PointerCaptureMap>()
+            .0
+            .clear();
+        app.world_mut()
+            .resource_mut::<PreviousPointerCaptureMap>()
+            .0
+            .clear();
+
+        let touch_id = PointerId::Touch(7);
+        let touch_entity = app
+            .world_mut()
+            .spawn((touch_id, PointerLocation::new(STUB_LOCATION)))
+            .id();
+
+        app.world_mut()
+            .resource_mut::<Messages<PointerHits>>()
+            .write(PointerHits::new(
+                touch_id,
+                vec![(child_a, make_hit(0.0))],
+                0.0,
+            ));
+        app.world_mut()
+            .resource_mut::<Messages<PointerInput>>()
+            .write(PointerInput::new(
+                touch_id,
+                STUB_LOCATION,
+                PointerAction::Press(PointerButton::Primary),
+            ));
+        assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        app.world_mut().resource_mut::<PointerCaptureMap>().capture(
+            touch_id,
+            capturing_entity,
+            make_hit(1.0),
+        );
+        app.world_mut()
+            .resource_mut::<Messages<PointerHits>>()
+            .write(PointerHits::new(
+                touch_id,
+                vec![(child_b, make_hit(0.0))],
+                0.0,
+            ));
+        assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        app.world_mut().despawn(touch_entity);
+        app.world_mut()
+            .resource_mut::<Messages<PointerInput>>()
+            .write(PointerInput::new(
+                touch_id,
+                STUB_LOCATION,
+                PointerAction::Release(PointerButton::Primary),
+            ));
+        assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
+        assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+        assert!(!app
+            .world()
+            .resource::<PointerCaptureMap>()
+            .is_captured(&touch_id));
+        assert_eq!(app.world().resource::<ClickLog>().0, &[capturing_entity]);
     }
 }
