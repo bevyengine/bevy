@@ -147,9 +147,11 @@ pub enum MotionBlurResolution {
     Half,
     /// Blur one of every 4x4 pixels, and fill in the others from them.
     ///
-    /// The cheapest, especially with fewer [`MotionBlur::samples`] and without
-    /// [`MotionBlur::velocity_history`]. The edges of moving objects are visibly rougher, small
-    /// bright ones look blocky, and blurs of just a few pixels are left out.
+    /// The cheapest, especially with fewer [`MotionBlur::samples`]. The edges of moving objects are
+    /// visibly rougher, small bright ones look blocky, and blurs of just a few pixels are left out.
+    ///
+    /// Turning off [`MotionBlur::velocity_history`] makes it cheaper still, but only do so if
+    /// nothing spins fast: the blur of a spinning object then smears out past its edges.
     Quarter,
 }
 
