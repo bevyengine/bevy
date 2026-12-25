@@ -86,9 +86,10 @@ pub trait ReflectPath<'a>: Sized {
 
 impl<'a> ReflectPath<'a> for &'a str {
     fn reflect_element(self, mut root: &dyn PartialReflect) -> PathResult<'a, &dyn PartialReflect> {
-        for (access, offset) in PathParser::new(self) {
-            let a = access?;
-            root = a.element(root, Some(offset))?;
+        let mut parser = PathParser::new(self);
+        while let Some(res) = parser.next_borrowed() {
+            let (access, offset) = res.map_err(|(err, offset)| parser.to_error(offset, err))?;
+            root = access.element(root, Some(offset))?;
         }
         Ok(root)
     }
@@ -96,8 +97,10 @@ impl<'a> ReflectPath<'a> for &'a str {
         self,
         mut root: &mut dyn PartialReflect,
     ) -> PathResult<'a, &mut dyn PartialReflect> {
-        for (access, offset) in PathParser::new(self) {
-            root = access?.element_mut(root, Some(offset))?;
+        let mut parser = PathParser::new(self);
+        while let Some(res) = parser.next_borrowed() {
+            let (access, offset) = res.map_err(|(err, offset)| parser.to_error(offset, err))?;
+            root = access.element_mut(root, Some(offset))?;
         }
         Ok(root)
     }
@@ -468,14 +471,7 @@ impl ParsedPath {
     /// assert_eq!(parsed_path.element::<u32>(&player).unwrap(), &123);
     /// ```
     pub fn parse(string: &str) -> PathResult<'_, Self> {
-        let mut parts = Vec::new();
-        for (access, offset) in PathParser::new(string) {
-            parts.push(OffsetAccess {
-                access: access?.into_owned(),
-                offset: Some(offset),
-            });
-        }
-        Ok(Self(parts))
+        PathParser::parse_owned(string).map(Self)
     }
 
     /// Similar to [`Self::parse`] but only works on `&'static str`
@@ -483,14 +479,7 @@ impl ParsedPath {
     ///
     /// [`OffsetAccess::offset`] will be `Some` for paths parsed by this method.
     pub fn parse_static(string: &'static str) -> PathResult<'static, Self> {
-        let mut parts = Vec::new();
-        for (access, offset) in PathParser::new(string) {
-            parts.push(OffsetAccess {
-                access: access?,
-                offset: Some(offset),
-            });
-        }
-        Ok(Self(parts))
+        PathParser::parse_static(string).map(Self)
     }
 
     /// Append a field access to the end of the path.
@@ -991,7 +980,11 @@ mod tests {
         }
 
         let mut m = M {
-            names: HashMap::from([("a.b".into(), C { mосква: 1.0 })]),
+            names: HashMap::from([
+                ("a.b".into(), C { mосква: 1.0 }),
+                ("q\"b\\".into(), C { mосква: 9.5 }),
+                (String::new(), C { mосква: 4.5 }),
+            ]),
             ids: HashMap::from([(7, 1)]),
             signed: BTreeMap::from([(-3, 2), (5, 3)]),
             set: HashSet::from(["x".into(), "\u{e9}t\u{e9}".into()]),
@@ -1000,6 +993,10 @@ mod tests {
         assert_eq!(*m.path::<f32>(r#"names["a.b"].mосква"#).unwrap(), 1.0);
         *m.path_mut::<f32>(r#"names["a.b"].mосква"#).unwrap() = 2.0;
         assert_eq!(m.names["a.b"].mосква, 2.0);
+        assert_eq!(*m.path::<f32>(r#"names["q\"b\\"].mосква"#).unwrap(), 9.5);
+        *m.path_mut::<f32>(r#"names["q\"b\\"].mосква"#).unwrap() = 10.5;
+        assert_eq!(m.names["q\"b\\"].mосква, 10.5);
+        assert_eq!(*m.path::<f32>(r#"names[""].mосква"#).unwrap(), 4.5);
 
         assert_eq!(*m.path::<u8>(r#"ids["7"]"#).unwrap(), 1);
         *m.path_mut::<u8>(r#"ids["7"]"#).unwrap() = 4;
@@ -1092,5 +1089,36 @@ mod tests {
                 offset(access_field("łørđ"), 4)
             ]
         );
+    }
+
+    #[test]
+    fn reflect_path_str_parse_error_offsets() {
+        let mut a = a_sample();
+
+        for (path, expected_offset) in [
+            ("x..", 2),
+            ("x.", 2),
+            ("y[badindex]", 2),
+            ("y[0", 2),
+            ("x]", 2),
+            (r#"x["unclosed]"#, 2),
+            (r#"x["a\n"]"#, 2),
+            ("x.łørđ[", 10),
+        ] {
+            let expected = ParsedPath::parse(path).unwrap_err();
+            assert!(
+                matches!(
+                    &expected,
+                    ReflectPathError::ParseError {
+                        offset,
+                        path: err_path,
+                        ..
+                    } if *offset == expected_offset && *err_path == path
+                ),
+                "unexpected ParsedPath::parse error for {path:?}: {expected:?}"
+            );
+            assert_eq!(a.reflect_path(path).unwrap_err(), expected);
+            assert_eq!(a.reflect_path_mut(path).unwrap_err(), expected);
+        }
     }
 }
