@@ -28,7 +28,7 @@ bevy_tasks = { path = "../bevy_tasks", version = "0.20.0-dev" }
 bevy_math = { path = "../bevy_math", version = "0.20.0-dev", default-features = false, features = [
   "approx",
 ] }
-approx = "0.5.1"
+approx = "0.7.0"
 ron = "0.12"
 
 [features]
