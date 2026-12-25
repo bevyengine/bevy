@@ -258,16 +258,22 @@ fn extract_windows(
     // window has a (new) `RawHandleWrapper` again.
     for closing_window in closing.read() {
         if let Ok(render_entity) = mapper.get(closing_window.window) {
-            commands
-                .entity(render_entity.entity())
-                .remove::<(ExtractedWindow, RawHandleWrapper, SurfaceData)>();
+            commands.entity(render_entity.entity()).remove::<(
+                ExtractedWindow,
+                RawHandleWrapper,
+                SurfaceData,
+                SurfaceRetry,
+            )>();
         }
     }
     for removed_window in removed.read() {
         if let Ok(render_entity) = mapper.get(removed_window) {
-            commands
-                .entity(render_entity.entity())
-                .remove::<(ExtractedWindow, RawHandleWrapper, SurfaceData)>();
+            commands.entity(render_entity.entity()).remove::<(
+                ExtractedWindow,
+                RawHandleWrapper,
+                SurfaceData,
+                SurfaceRetry,
+            )>();
         }
     }
     for removed_window in removed_primary.read() {
@@ -562,7 +568,7 @@ pub fn prepare_windows(
 /// capabilities.
 ///
 /// Some drivers fail to query surface capabilities while the display is asleep or the session
-/// is locked (observed with Vulkan on Windows), and wgpu reports that as empty lists. Instead of
+/// is locked (observed with native Vulkan swapchains on Windows), and wgpu reports that as empty lists. Instead of
 /// panicking, the window is skipped: [`prepare_windows`] does not acquire a swapchain texture for
 /// it, and [`create_surfaces`] retries the (re)configuration with the window's current size once
 /// `not_before` has passed.
@@ -588,8 +594,12 @@ impl SurfaceRetry {
 }
 
 /// Whether the surface reported nothing to configure it with.
+///
+/// Checks `format_capabilities` rather than `formats`: `formats` only lists formats usable with the
+/// automatic color space, so it is also empty for a surface that only offers HDR color
+/// spaces, which [`negotiate_surface_format`] can still configure for HDR requests.
 fn capabilities_missing(caps: &wgpu::SurfaceCapabilities) -> bool {
-    caps.present_modes.is_empty() || caps.formats.is_empty()
+    caps.present_modes.is_empty() || caps.format_capabilities.is_empty()
 }
 
 pub fn need_surface_configuration(
@@ -1342,6 +1352,16 @@ mod tests {
         let mut usable = metal_like();
         usable.present_modes = vec![wgpu::PresentMode::Fifo];
         assert!(!capabilities_missing(&usable));
+    }
+
+    #[test]
+    fn hdr_only_surfaces_are_not_missing_capabilities() {
+        // No format works with `SurfaceColorSpace::Auto`, but HDR requests can still be
+        // configured, see `empty_auto_formats_fall_back_to_an_explicit_color_space_for_hdr_requests`.
+        let mut hdr_only = pq_only();
+        hdr_only.present_modes = vec![wgpu::PresentMode::Fifo];
+        assert!(hdr_only.formats.is_empty());
+        assert!(!capabilities_missing(&hdr_only));
     }
 
     #[test]
