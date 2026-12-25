@@ -473,9 +473,8 @@ use core::{fmt::Debug, marker::PhantomData, ops::Deref};
 ///
 /// # `!Sync` Components
 /// A `!Sync` type cannot implement `Component`. However, it is possible to wrap a `Send` but not `Sync`
-/// type in [`SyncView`] to make it `Sync`. This forces only
-/// having mutable access (`&mut T` only, never `&T`), but makes it safe to reference across multiple
-/// threads.
+/// type in [`SyncView`] to make it `Sync`. This forces only having mutable access (`&mut T` only, never `&T`),
+/// but makes it safe to reference across multiple threads.
 ///
 /// This will fail to compile since `RefCell` is `!Sync`.
 /// ```compile_fail

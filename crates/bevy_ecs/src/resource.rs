@@ -47,9 +47,8 @@ use bevy_platform::cell::SyncUnsafeCell;
 ///
 /// # `!Sync` Resources
 /// A `!Sync` type cannot implement `Resource`. However, it is possible to wrap a `Send` but not `Sync`
-/// type in [`SyncView`] to make it `Sync`. This forces only
-/// having mutable access (`&mut T` only, never `&T`), but makes it safe to reference across multiple
-/// threads.
+/// type in [`SyncView`] to make it `Sync`. This forces only having mutable access (`&mut T` only, never `&T`),
+/// but makes it safe to reference across multiple threads.
 ///
 /// This will fail to compile since `RefCell` is `!Sync`.
 /// ```compile_fail
