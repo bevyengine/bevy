@@ -178,20 +178,6 @@ impl ReadbackComplete {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn to_elements_reads_records() {
-        let event = ReadbackComplete {
-            entity: Entity::PLACEHOLDER,
-            data: bytemuck::cast_slice(&[1u32, 2, 3]).to_vec(),
-        };
-        assert_eq!(event.to_elements::<u32>(), [1, 2, 3]);
-    }
-}
-
 #[derive(Resource)]
 struct GpuReadbackMaxUnusedFrames(usize);
 
@@ -486,5 +472,19 @@ pub(crate) fn layout_data(extent: Extent3d, format: TextureFormat) -> TexelCopyB
             None
         },
         offset: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_elements_reads_records() {
+        let event = ReadbackComplete {
+            entity: Entity::PLACEHOLDER,
+            data: bytemuck::cast_slice(&[1u32, 2, 3]).to_vec(),
+        };
+        assert_eq!(event.to_elements::<u32>(), [1, 2, 3]);
     }
 }
