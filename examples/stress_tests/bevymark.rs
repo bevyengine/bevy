@@ -322,7 +322,7 @@ fn setup(
                 ..default()
             },
             BackgroundColor(Color::BLACK.with_alpha(0.75)),
-            GlobalZIndex(i32::MAX),
+            GlobalZ::Index(i32::MAX),
         ))
         .with_children(|p| {
             p.spawn((Text::default(), StatsText)).with_children(|p| {

@@ -164,7 +164,7 @@ fn init_loading_text(mut commands: Commands) {
                 top: px(1.5),
                 ..default()
             },
-            GlobalZIndex(-1),
+            GlobalZ::Index(-1),
         ))
         .with_children(|parent| {
             parent.spawn((

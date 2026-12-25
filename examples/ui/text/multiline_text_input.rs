@@ -488,7 +488,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                                         }],
                                         ..default()
                                     },
-                                    GlobalZIndex(1),
+                                    GlobalZ::Index(1),
                                     BackgroundColor(DARK_SLATE_GRAY.into()),
                                     BorderColor::all(SLATE_300),
                                 ))
