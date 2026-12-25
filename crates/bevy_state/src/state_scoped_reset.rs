@@ -67,6 +67,7 @@ fn add_reset_with<C: Component<Mutability = Mutable>, S: States>(
 /// Resets run in [`StateTransitionSystems::Reset`](crate::state::StateTransitionSystems::Reset), exit resets before enter resets.
 /// The initial state counts as entered, so its resets replace values inserted while building the app.
 /// Entities with [`Disabled`] are reset too.
+/// Resets of the same type in the same phase are ambiguous.
 ///
 /// # Panics
 ///
