@@ -18,9 +18,17 @@ import package::dof::utils::{
 @group(0) @binding(5) var foreground: texture_2d<f32>;
 @group(0) @binding(6) var guessed: texture_2d<f32>;
 @group(0) @binding(7) var linear_sampler: sampler;
+@if(!MULTISAMPLED)
+@group(0) @binding(8) var nearest_sampler: sampler;
 
 /// The largest blur radius, in full size pixels, that stays within a pixel.
 const UNNOTICED_RADIUS: f32 = 0.5;
+
+/// Turns an offset by this many quarters of a turn.
+fn quarter_turns(offset: vec2<i32>, turns: i32) -> vec2<i32> {
+    let turned = select(offset, vec2(-offset.y, offset.x), (turns & 1) == 1);
+    return select(turned, -turned, turns >= 2);
+}
 
 /// Blurs what is almost in focus, by up to 2 pixels to each side, at full resolution.
 fn slight_blur(pixel: vec2<i32>, radius: f32) -> vec3<f32> {
@@ -29,6 +37,10 @@ fn slight_blur(pixel: vec2<i32>, radius: f32) -> vec3<f32> {
         return finite(textureLoad(source, full_size_pixel(settings, pixel), 0).rgb);
     }
     let reach = min(full_size_radius, 2.5);
+    @if(!MULTISAMPLED)
+    if reach > 1.5 {
+        return wide_slight_blur(pixel, radius, reach);
+    }
     // The pixels within reach, so the full size image isn't read for more than that.
     let size = select(2, 1, reach <= 1.5);
     var sum = vec4(0.0);
@@ -50,9 +62,55 @@ fn slight_blur(pixel: vec2<i32>, radius: f32) -> vec3<f32> {
     return sum.rgb / sum.a;
 }
 
+/// The same for a reach of more than 1.5 pixels, with a quarter of the reads: of the pixel, and of four
+/// blocks of two by two pixels like a pinwheel around it, each with one of the color and one of the
+/// depth.
+@if(!MULTISAMPLED)
+fn wide_slight_blur(pixel: vec2<i32>, radius: f32, reach: f32) -> vec3<f32> {
+    var sum = vec4(finite(textureLoad(source, full_size_pixel(settings, pixel), 0).rgb), 1.0);
+    let viewport = vec4<f32>(settings.viewport);
+    for (var i = 0; i < 4; i++) {
+        // From the pixel's center to the block's.
+        let offset = vec2<f32>(quarter_turns(vec2(3, 1), i)) * 0.5;
+        let position = clamp(vec2<f32>(pixel) + 0.5 + offset, vec2(1.0), viewport.zw - 1.0);
+        let uv = (viewport.xy + position) / vec2<f32>(textureDimensions(source));
+        let depths = textureGather(depth, nearest_sampler, uv);
+        // Counterclockwise from the bottom left.
+        let x = offset.x + vec4(-0.5, 0.5, 0.5, -0.5);
+        let y = offset.y + vec4(0.5, 0.5, -0.5, -0.5);
+        let distances = sqrt(x * x + y * y);
+        var weights: vec4<f32>;
+        var alike = true;
+        for (var j = 0; j < 4; j++) {
+            let other = blur_radius(settings, depths[j]);
+            let spread = min(abs(other) * f32(settings.scale), reach);
+            weights[j] = disc_coverage(spread, distances[j]) * saturate(2.0 + other / max(-radius, 1.0));
+            alike = alike && other * radius > 0.0 && spread > 0.75 * reach;
+        }
+        if alike {
+            let color = finite(textureSampleLevel(source, linear_sampler, uv, 0.0).rgb);
+            sum += vec4(color, 1.0) * dot(weights, vec4(1.0));
+        } else {
+            // Something sharp is in the block, and would leak into the rest of it.
+            let corner = vec2<i32>(viewport.xy + position);
+            for (var j = 0; j < 4; j++) {
+                let at = corner - vec2(select(0, 1, j == 0 || j == 3), j >> 1);
+                sum += vec4(finite(textureLoad(source, at, 0).rgb), 1.0) * weights[j];
+            }
+        }
+    }
+    return sum.rgb / sum.a;
+}
+
 /// The background at a position in the small image, interpolated without the texels that aren't
 /// blurred: those are of something in focus.
 fn blurred_background(position: vec2<f32>) -> vec3<f32> {
+    // Where all four are, which is most often, the sampler can do it.
+    let uv = position / vec2<f32>(textureDimensions(background));
+    let blurs = textureGather(3, background, linear_sampler, uv);
+    if all(blurs >= vec4(layers_start(settings))) {
+        return textureSampleLevel(background, linear_sampler, uv, 0.0).rgb;
+    }
     let last = vec2<i32>(textureDimensions(background)) - 1;
     let corner = position - 0.5;
     let f = fract(corner);

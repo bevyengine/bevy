@@ -68,6 +68,7 @@ pub struct DepthOfFieldPipelines {
     composite_shader: Handle<Shader>,
     fullscreen_shader: FullscreenShader,
     pub(super) linear_sampler: Sampler,
+    pub(super) nearest_sampler: Sampler,
 }
 
 impl DepthOfFieldPipelines {
@@ -169,6 +170,13 @@ pub(super) fn init_pipelines(
             ShaderStages::COMPUTE,
             ((7, linear_sampler()),),
         ));
+        if !multisampled {
+            // Depth can't be read through a sampler that filters.
+            entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
+                ShaderStages::COMPUTE,
+                ((8, sampler(SamplerBindingType::NonFiltering)),),
+            ));
+        }
         if kind == DownsampleKind::WithMotion {
             defs.push("MOTION_VECTORS".into());
             entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
@@ -403,27 +411,32 @@ pub(super) fn init_pipelines(
     });
 
     let composite_layouts = [false, true].map(|multisampled| {
-        BindGroupLayoutDescriptor::new(
-            "dof_composite_layout",
-            &BindGroupLayoutEntries::sequential(
-                ShaderStages::FRAGMENT,
-                (
-                    settings(),
-                    // The view's image
-                    image(),
-                    depth(multisampled),
-                    // Dilated tiles
-                    image(),
-                    // Background
-                    sampled_image(),
-                    // Foreground
-                    sampled_image(),
-                    // Guessed
-                    sampled_image(),
-                    linear_sampler(),
-                ),
+        let mut entries = BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                settings(),
+                // The view's image
+                sampled_image(),
+                depth(multisampled),
+                // Dilated tiles
+                image(),
+                // Background
+                sampled_image(),
+                // Foreground
+                sampled_image(),
+                // Guessed
+                sampled_image(),
+                linear_sampler(),
             ),
         )
+        .to_vec();
+        if !multisampled {
+            entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
+                ShaderStages::FRAGMENT,
+                ((8, sampler(SamplerBindingType::NonFiltering)),),
+            ));
+        }
+        BindGroupLayoutDescriptor::new("dof_composite_layout", &entries)
     });
 
     commands.insert_resource(DepthOfFieldPipelines {
@@ -451,6 +464,10 @@ pub(super) fn init_pipelines(
             label: Some("dof_linear_sampler"),
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
+            ..default()
+        }),
+        nearest_sampler: device.create_sampler(&SamplerDescriptor {
+            label: Some("dof_nearest_sampler"),
             ..default()
         }),
     });

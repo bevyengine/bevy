@@ -161,7 +161,7 @@ pub struct DepthOfField {
 #[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[reflect(Default, Clone, Debug, PartialEq)]
 pub enum DepthOfFieldResolution {
-    /// Half its width and height. Takes about 1.6 times as long, for finer detail in slight blurs.
+    /// Half its width and height. Takes about 1.8 times as long, for finer detail in slight blurs.
     Half,
     /// A quarter of its width and height.
     #[default]

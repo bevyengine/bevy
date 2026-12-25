@@ -135,6 +135,12 @@ pub fn depth_of_field(
         7,
         &pipelines.linear_sampler,
     ),)));
+    if !multisampled {
+        downsample_entries.extend_from_slice(&BindGroupEntries::with_indices(((
+            8,
+            &pipelines.nearest_sampler,
+        ),)));
+    }
     if let Some((history, motion_vectors)) = temporal {
         downsample_entries.extend_from_slice(&BindGroupEntries::with_indices((
             (5, motion_vectors),
@@ -224,19 +230,27 @@ pub fn depth_of_field(
             lights.lights.as_entire_binding(),
         )),
     );
+    let composite_entries = BindGroupEntries::sequential((
+        settings,
+        post_process.source,
+        depth,
+        dilated_tiles,
+        &smoothed_layers.background.default_view,
+        &smoothed_layers.foreground.default_view,
+        &smoothed_layers.guessed.default_view,
+        &pipelines.linear_sampler,
+    ));
+    let mut composite_entries = composite_entries.to_vec();
+    if !multisampled {
+        composite_entries.extend_from_slice(&BindGroupEntries::with_indices(((
+            8,
+            &pipelines.nearest_sampler,
+        ),)));
+    }
     let composite_group = device.create_bind_group(
         "dof_composite",
         &layout(pipelines.composite_layout(multisampled)),
-        &BindGroupEntries::sequential((
-            settings,
-            post_process.source,
-            depth,
-            dilated_tiles,
-            &smoothed_layers.background.default_view,
-            &smoothed_layers.foreground.default_view,
-            &smoothed_layers.guessed.default_view,
-            &pipelines.linear_sampler,
-        )),
+        &composite_entries,
     );
 
     let diagnostics = ctx.diagnostic_recorder();

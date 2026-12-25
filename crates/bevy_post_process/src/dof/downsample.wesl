@@ -14,6 +14,8 @@ import package::dof::utils::{DepthOfField, TILE_SIZE, blur_radius, finite, full_
 /// smallest, signed (z).
 @group(0) @binding(4) var tiles: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(7) var linear_sampler: sampler;
+@if(!MULTISAMPLED)
+@group(0) @binding(8) var nearest_sampler: sampler;
 @if(MOTION_VECTORS)
 @group(0) @binding(5) var motion_vectors: texture_2d<f32>;
 /// The motion of the nearest of the pixels in each texel, packed into half the bytes of a color.
@@ -41,18 +43,28 @@ fn downsample(
         if settings.scale == 4u {
             // Each of the four is a block of two by two pixels, at the depth of the nearest of them.
             let block = texel * 4 + corner * 2;
-            d = -1.0;
-            for (var j = 0; j < 4; j++) {
-                let at = full_size_pixel(settings, block + vec2(j & 1, j >> 1));
-                let other = textureLoad(depth, at, 0);
-                if other > d {
-                    d = other;
-                    pixel = at;
+            let last = vec2<i32>(settings.viewport.zw) - 1;
+            let middle = vec2<i32>(settings.viewport.xy) + min(block + 1, last);
+            let uv = vec2<f32>(middle) / vec2<f32>(textureDimensions(source));
+            @if(MULTISAMPLED) {
+                d = -1.0;
+                for (var j = 0; j < 4; j++) {
+                    let at = full_size_pixel(settings, block + vec2(j & 1, j >> 1));
+                    let other = textureLoad(depth, at, 0);
+                    if other > d {
+                        d = other;
+                        pixel = at;
+                    }
                 }
             }
-            let last = vec2<i32>(settings.viewport.zw) - 1;
-            let middle = vec2<f32>(vec2<i32>(settings.viewport.xy) + min(block + 1, last));
-            let uv = middle / vec2<f32>(textureDimensions(source));
+            @if(!MULTISAMPLED) {
+                // Counterclockwise from the bottom left.
+                let depths = textureGather(depth, nearest_sampler, uv);
+                d = max(max(depths.x, depths.y), max(depths.z, depths.w));
+                let x = select(0, 1, max(depths.y, depths.z) == d);
+                let y = select(0, 1, select(depths.x, depths.y, x == 1) == d);
+                pixel = max(middle - 1, vec2(0)) + vec2(x, y);
+            }
             colors[i] = finite(textureSampleLevel(source, linear_sampler, uv, 0.0).rgb);
         } else {
             colors[i] = finite(textureLoad(source, pixel, 0).rgb);
