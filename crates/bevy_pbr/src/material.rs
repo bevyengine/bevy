@@ -1105,6 +1105,15 @@ pub(crate) fn specialize_material_meshes(
                     | MeshPipelineKey::from_bits_retain(mesh.key_bits.bits())
                     | mesh_pipeline_key_bits;
 
+                if material.properties.prepass_enabled
+                    && matches!(
+                        material.properties.render_phase_type,
+                        RenderPhaseType::Opaque | RenderPhaseType::AlphaMask
+                    )
+                {
+                    mesh_key |= MeshPipelineKey::IN_DEPTH_PREPASS;
+                }
+
                 if let Some(lightmap) = render_lightmaps.render_lightmaps.get(visible_entity) {
                     mesh_key |= MeshPipelineKey::LIGHTMAPPED;
 

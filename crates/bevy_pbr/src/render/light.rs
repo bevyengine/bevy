@@ -131,6 +131,13 @@ pub struct ExtractedDirectionalLight {
     pub sun_disk_intensity: f32,
 }
 
+impl ExtractedDirectionalLight {
+    /// The key by which directional lights are sorted in [`GpuLights`].
+    pub(crate) fn sort_key(&self, entity: Entity) -> impl Ord + use<> {
+        (self.volumetric, self.shadow_maps_enabled, entity)
+    }
+}
+
 // NOTE: These must match the bit flags in bevy_pbr/src/render/mesh_view_types.wesl!
 bitflags::bitflags! {
     #[repr(transparent)]
@@ -1273,10 +1280,8 @@ pub fn prepare_lights(
     //   shadows
     // - then by entity as a stable key to ensure that a consistent set of
     //   lights are chosen if the light count limit is exceeded.
-    directional_light_entities.sort_by_cached_key(|entity| {
-        let light = directional_lights.get(*entity).unwrap().2;
-        (light.volumetric, light.shadow_maps_enabled, *entity)
-    });
+    directional_light_entities
+        .sort_by_cached_key(|entity| directional_lights.get(*entity).unwrap().2.sort_key(*entity));
 
     if global_clusterable_object_meta.entity_to_index.capacity() < point_light_entities.len() {
         global_clusterable_object_meta

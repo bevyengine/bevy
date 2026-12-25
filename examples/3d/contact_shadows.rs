@@ -32,6 +32,13 @@ enum ContactShadowState {
 }
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
+enum ComputePass {
+    Enabled,
+    #[default]
+    Disabled,
+}
+
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
 enum ShadowMaps {
     #[default]
     Enabled,
@@ -64,6 +71,7 @@ enum ReceiveShadows {
 #[derive(Clone, Copy, PartialEq)]
 enum ExampleSetting {
     ContactShadows(ContactShadowState),
+    ComputePass(ComputePass),
     ShadowMaps(ShadowMaps),
     LightRotation(LightRotation),
     LightType(LightType),
@@ -81,6 +89,7 @@ const LIGHT_ROTATION_SPEED: f32 = 0.002;
 #[derive(Resource, Default)]
 struct AppStatus {
     contact_shadows: ContactShadowState,
+    compute_pass: ComputePass,
     shadow_maps: ShadowMaps,
     light_rotation: LightRotation,
     light_type: LightType,
@@ -309,6 +318,22 @@ fn spawn_buttons(commands: &mut Commands, app_status: &AppStatus) {
             )
             --
             @feathers_option_buttons(
+                "Compute Pass (Directional)",
+                &[
+                    (ExampleSetting::ComputePass(ComputePass::Enabled), "On"),
+                    (ExampleSetting::ComputePass(ComputePass::Disabled), "Off"),
+                ],
+                {
+                    if app_status.compute_pass == ComputePass::Enabled {
+                        0
+                    }
+                    else {
+                        1
+                    }
+                },
+            )
+            --
+            @feathers_option_buttons(
                 "Shadow Maps",
                 &[
                     (ExampleSetting::ShadowMaps(ShadowMaps::Enabled), "On"),
@@ -399,6 +424,7 @@ fn handle_setting_change(
         ),
         Or<(With<DirectionalLight>, With<PointLight>, With<SpotLight>)>,
     >,
+    mut cameras: Query<&mut ContactShadows>,
     mut ground_plane: Query<Entity, With<GroundPlane>>,
     mut app_status: ResMut<AppStatus>,
     mut commands: Commands,
@@ -423,6 +449,12 @@ fn handle_setting_change(
                 if let Some(mut spot_light) = maybe_spot_light {
                     spot_light.contact_shadows_enabled = value == ContactShadowState::Enabled;
                 }
+            }
+        }
+        ExampleSetting::ComputePass(value) => {
+            app_status.compute_pass = value;
+            for mut contact_shadows in cameras.iter_mut() {
+                contact_shadows.compute = value == ComputePass::Enabled;
             }
         }
         ExampleSetting::ShadowMaps(value) => {
