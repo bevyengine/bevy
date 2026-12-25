@@ -72,16 +72,16 @@ fn temporal_filter(@builtin(global_invocation_id) id: vec3<u32>) {
     var low = vec4(center.rgb, luminance(center.rgb));
     var high = low;
     var brightness = 0.0;
-    for (var y = -2; y <= 2; y++) {
-        for (var x = -2; x <= 2; x++) {
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
             let at = clamp(texel + vec2(x, y), vec2(0), size - 1);
             let s = textureLoad(half_image, at, 0);
             let bright = luminance(s.rgb);
-            brightness += bright / 25.0;
+            brightness += bright / 9.0;
             low.a = min(low.a, bright);
             high.a = max(high.a, bright);
-            // Closer, and at a like distance, as what is beside a thing isn't what it looks like.
-            if max(abs(x), abs(y)) < 2 && abs(s.a - center.a) < max(abs(center.a) * 0.25, 1.0) {
+            // Only at a like distance, as what is beside a thing isn't what it looks like.
+            if abs(s.a - center.a) < max(abs(center.a) * 0.25, 1.0) {
                 low = vec4(min(low.rgb, s.rgb), low.a);
                 high = vec4(max(high.rgb, s.rgb), high.a);
             }

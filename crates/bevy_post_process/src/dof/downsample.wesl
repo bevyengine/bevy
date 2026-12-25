@@ -10,7 +10,8 @@ import package::dof::utils::{DepthOfField, TILE_SIZE, blur_radius, finite, full_
 @else
 @group(0) @binding(2) var depth: texture_depth_2d;
 @group(0) @binding(3) var half_image: texture_storage_2d<rgba16float, write>;
-/// The largest blur radii of the foreground (x) and the background (y), both positive.
+/// The largest blur radii of the foreground (x) and the background (y), both positive, and the
+/// smallest, signed (z).
 @group(0) @binding(4) var tiles: texture_storage_2d<rgba16float, write>;
 @if(MOTION_VECTORS)
 @group(0) @binding(5) var motion_vectors: texture_2d<f32>;
@@ -64,9 +65,11 @@ fn downsample(
     workgroupBarrier();
     if index == 0u {
         var largest = vec2(0.0);
+        var smallest = radii[0];
         for (var i = 0; i < TILE_SIZE * TILE_SIZE; i++) {
             largest = max(largest, vec2(-radii[i], radii[i]));
+            smallest = min(smallest, radii[i]);
         }
-        textureStore(tiles, vec2<i32>(tile.xy), vec4(largest, 0.0, 0.0));
+        textureStore(tiles, vec2<i32>(tile.xy), vec4(largest, smallest, 0.0));
     }
 }

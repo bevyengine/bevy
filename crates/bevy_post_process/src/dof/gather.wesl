@@ -50,10 +50,15 @@ fn is_nearer(radius: f32, largest: f32) -> f32 {
     return smoothstep(0.4, 0.8, radius / largest);
 }
 
-/// How many samples a blur of this radius takes. A small one has few pixels to sample.
+/// How many samples a blur of this radius takes. A small one has few pixels to sample, and the
+/// quarter size pass needs fewer for as little noise, as each of its pixels is an average.
 fn sample_count(radius: f32) -> u32 {
     let r = radius / SCALE;
-    return min(settings.samples, u32(8.0 + 4.0 * r * r));
+    var most = settings.samples;
+    @if(QUARTER) {
+        most = (most * 2u + 2u) / 3u;
+    }
+    return min(most, u32(8.0 + 4.0 * r * r));
 }
 
 /// What is behind the foreground isn't in the image. This guesses it, as an average of the pixels
@@ -64,7 +69,8 @@ fn sample_count(radius: f32) -> u32 {
 fn continue_background(position: vec2<f32>, nearness: f32, turn: f32, jitter: f32) -> vec3<f32> {
     let own = image_at(position);
     var sum = vec4(own.rgb, 1.0) * 1e-9;
-    let samples = sample_count(nearness + 3.0);
+    // Half as many, as a guess has no detail.
+    let samples = max(sample_count(nearness + 3.0) / 2u, 1u);
     for (var i = 0u; i < samples; i++) {
         let angle = f32(i) * GOLDEN_ANGLE + turn;
         // Evenly spread over distances, so denser near this pixel.
