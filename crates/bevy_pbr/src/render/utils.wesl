@@ -16,14 +16,13 @@ fn rand_u(state: ptr<function, u32>) -> u32 {
     return (word >> 22u) ^ word;
 }
 
-/// Generates a random f32 in range [0, 1.0].
+/// Generates a random f32 in range [0, 1).
 fn rand_f(state: ptr<function, u32>) -> f32 {
-    *state = *state * 747796405u + 2891336453u;
-    let word = ((*state >> ((*state >> 28u) + 4u)) ^ *state) * 277803737u;
-    return f32((word >> 22u) ^ word) * bitcast<f32>(0x2f800004u);
+    // https://marc-b-reynolds.github.io/distribution/2017/01/17/DenseFloat.html
+    return f32(rand_u(state) >> 8u) * (1.0 / 16777216.0);
 }
 
-/// Generates a random vec2<f32> where each value is in range [0, 1.0].
+/// Generates a random vec2<f32> where each value is in range [0, 1).
 fn rand_vec2f(state: ptr<function, u32>) -> vec2<f32> {
     return vec2(rand_f(state), rand_f(state));
 }

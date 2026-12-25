@@ -107,6 +107,7 @@ fn generate_radiance_map(@builtin(global_invocation_id) global_id: vec3u) {
             // Reconstruct the microfacet half-vector from view and light and compute PDF terms
             let half_vector = normalize(view + light_dir);
             let NdotH = dot(normal, half_vector);
+            let NxH = cross(normal, half_vector);
             let NdotV = dot(normal, view);
 
             // Get the geometric shadowing term
@@ -115,7 +116,7 @@ fn generate_radiance_map(@builtin(global_invocation_id) global_id: vec3u) {
             // PDF that matches the bounded-VNDF sampling
             // Equivalent to Listing 2 with i = vec3(0.0, 0.0, 1.0), because view = normal
             // https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf
-            let pdf = lighting::D_GGX(roughness, NdotH) * (1.0 + roughness * roughness) / 4.0;
+            let pdf = lighting::D_GGX(roughness, NdotH, NxH) * (1.0 + roughness * roughness) / 4.0;
 
             // Calculate LOD using filtered importance sampling
             // This is crucial to avoid fireflies and improve quality

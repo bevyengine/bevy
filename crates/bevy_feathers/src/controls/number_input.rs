@@ -68,6 +68,9 @@ const DRAG_THRESHOLD_DISTANCE: f32 = 0.5;
 
 const BASE_DRAG_SPEED: f64 = 0.01f64;
 
+/// Pixels of drag needed to move the value by one [`NumberInputStep`].
+const PIXELS_PER_STEP: f64 = 10.0;
+
 /// Widget that permits text entry of floating-point numbers. This widget implements two-way
 /// synchronization:
 /// * it emits values (via a [`ValueChange<T>`]) event as the user types or drags.
@@ -1490,10 +1493,10 @@ fn drag_speed_and_precision(
             (units.canonical_to_display(end) - units.canonical_to_display(start)) / slider_size;
         (speed, None)
     } else if let Some(NumberInputStep(step)) = step {
-        (*step * BASE_DRAG_SPEED, None)
+        (*step / PIXELS_PER_STEP, None)
     } else if matches!(value.format(), NumericFormat::I32 | NumericFormat::I64) {
         // Treat integers as having a step size of 1
-        (BASE_DRAG_SPEED, None)
+        (1.0 / PIXELS_PER_STEP, None)
     } else if let Some(prec) = precision {
         // Derive from precision
         (10.0_f64.powf(-(prec.0 as f64)), None)
@@ -3156,6 +3159,31 @@ mod tests {
             ..Default::default()
         };
         drag_value_with_limits(units, None, None, None, None, false, None, &drag_state)
+    }
+
+    #[test]
+    fn drag_speed_is_independent_of_step_size() {
+        for (step, expected) in [(0.05, 0.005), (1.0, 0.1), (20.0, 2.0)] {
+            let (speed, precision) = drag_speed_and_precision(
+                &Dimensionless,
+                NumericValue::F64(0.0),
+                None,
+                None,
+                Some(&NumberInputStep(step)),
+                100.0,
+            );
+            assert!((speed - expected).abs() < 1e-12);
+            assert!(precision.is_none());
+        }
+    }
+
+    #[test]
+    fn integer_inputs_drag_one_unit_per_step_of_pixels() {
+        for value in [NumericValue::I32(0), NumericValue::I64(0)] {
+            let (speed, _) =
+                drag_speed_and_precision(&Dimensionless, value, None, None, None, 100.0);
+            assert!((speed - 1.0 / PIXELS_PER_STEP).abs() < 1e-12);
+        }
     }
 
     #[test]
