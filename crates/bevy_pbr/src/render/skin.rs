@@ -1,4 +1,5 @@
 use core::mem::{self, size_of};
+use core::ops::Range;
 
 use bevy_asset::{prelude::AssetChanged, Assets};
 use bevy_camera::visibility::ViewVisibility;
@@ -14,6 +15,7 @@ use bevy_render::{
     renderer::{RenderDevice, RenderQueue},
     Extract,
 };
+use bevy_tasks::{ComputeTaskPool, TaskPool};
 use bevy_transform::prelude::GlobalTransform;
 use offset_allocator::{Allocation, Allocator};
 use tracing::error;
@@ -39,6 +41,8 @@ const MAX_TOTAL_JOINTS: u32 = 1024 * 1024 * 1024;
 /// we need to allocate 4 64-byte matrices at a time to satisfy alignment
 /// requirements.
 const JOINTS_PER_ALLOCATION_UNIT: u32 = (256 / size_of::<Mat4>()) as u32;
+
+const JOINTS_PER_EXTRACTION_TASK: usize = 2048;
 
 /// The location of the first joint matrix in the skin uniform buffer.
 #[derive(Clone, Copy)]
@@ -298,18 +302,37 @@ pub fn extract_skins(
         &joints,
     );
 
+    let skins = skinned_meshes.iter().filter_map(|(skin_entity, skin)| {
+        // If we initialized the skin this frame, we already populated all
+        // the joints, so there's no need to populate them again.
+        if changed_skinned_meshes.contains(skin_entity) {
+            return None;
+        }
+
+        // Fetch information about the skin.
+        let skin_uniform_info = skin_uniforms
+            .skin_uniform_info
+            .get(&MainEntity::from(skin_entity))?;
+        let skinned_mesh_inverse_bindposes =
+            skinned_mesh_inverse_bindposes.get(&skin.inverse_bindposes)?;
+
+        let offset = skin_uniform_info.offset() as usize;
+        let joint_range = offset..offset + skin_uniform_info.joints.len();
+        Some((joint_range, skin, skinned_mesh_inverse_bindposes))
+    });
+
     // Extract the transforms for all joints from the scene, and write them into
     // the staging buffer at the appropriate spot.
-    for (skin_entity, skin) in &skinned_meshes {
-        extract_joints_for_skin(
-            skin_entity.into(),
-            skin,
-            skin_uniforms,
-            &changed_skinned_meshes,
-            &skinned_mesh_inverse_bindposes,
-            &changed_transforms,
-        );
-    }
+    let task_pool = ComputeTaskPool::get();
+    let max_tasks =
+        (skin_uniforms.total_joints / JOINTS_PER_EXTRACTION_TASK).min(task_pool.thread_num());
+    extract_joints(
+        &mut skin_uniforms.current_staging_buffer,
+        skins,
+        &changed_transforms,
+        task_pool,
+        max_tasks,
+    );
 
     // Delete skins that became invisible.
     for skinned_mesh_entity in removed_skinned_meshes_query.read() {
@@ -362,54 +385,100 @@ fn add_or_delete_skins(
     }
 }
 
-/// Extracts all joints for a single skin and writes their transforms into the
-/// CPU staging buffer.
-fn extract_joints_for_skin(
-    skin_entity: MainEntity,
-    skin: &SkinnedMesh,
-    skin_uniforms: &mut SkinUniforms,
-    changed_skinned_meshes: &Query<
-        (Entity, &ViewVisibility, &SkinnedMesh),
-        Or<(
-            Changed<ViewVisibility>,
-            Changed<SkinnedMesh>,
-            AssetChanged<SkinnedMesh>,
-        )>,
+fn extract_joints<'a>(
+    mut staging_buffer: &mut [Mat4],
+    skins: impl Iterator<
+        Item = (
+            Range<usize>,
+            &'a SkinnedMesh,
+            &'a SkinnedMeshInverseBindposes,
+        ),
     >,
-    skinned_mesh_inverse_bindposes: &Assets<SkinnedMeshInverseBindposes>,
     changed_transforms: &Query<(Entity, &GlobalTransform), Changed<GlobalTransform>>,
+    task_pool: &TaskPool,
+    max_tasks: usize,
 ) {
-    // If we initialized the skin this frame, we already populated all
-    // the joints, so there's no need to populate them again.
-    if changed_skinned_meshes.contains(*skin_entity) {
+    let skins = skins.filter(|(joint_range, ..)| !joint_range.is_empty());
+
+    if max_tasks < 2 {
+        for (joint_range, skin, skinned_mesh_inverse_bindposes) in skins {
+            extract_joints_for_skin(
+                &mut staging_buffer[joint_range],
+                skin,
+                skinned_mesh_inverse_bindposes,
+                changed_transforms,
+            );
+        }
         return;
     }
 
-    // Fetch information about the skin.
-    let Some(skin_uniform_info) = skin_uniforms.skin_uniform_info.get(&skin_entity) else {
-        return;
-    };
-    let Some(skinned_mesh_inverse_bindposes) =
-        skinned_mesh_inverse_bindposes.get(&skin.inverse_bindposes)
-    else {
-        return;
-    };
+    let mut skins: Vec<_> = skins.collect();
+    skins.sort_unstable_by_key(|(joint_range, ..)| joint_range.start);
 
-    // Calculate and write in the new joint matrices, if they changed this frame.
-    for (joint_index, (&joint, skinned_mesh_inverse_bindpose)) in skin
-        .joints
+    let mut staging_buffer_offset = 0;
+    let mut skins: Vec<_> = skins
+        .into_iter()
+        .map(|(joint_range, skin, skinned_mesh_inverse_bindposes)| {
+            let (joint_matrices, rest) = mem::take(&mut staging_buffer)
+                [joint_range.start - staging_buffer_offset..]
+                .split_at_mut(joint_range.len());
+            staging_buffer = rest;
+            staging_buffer_offset = joint_range.end;
+            (joint_matrices, skin, skinned_mesh_inverse_bindposes)
+        })
+        .collect();
+
+    let joint_count: usize = skins
         .iter()
+        .map(|(joint_matrices, ..)| joint_matrices.len())
+        .sum();
+    let joints_per_task = joint_count.div_ceil(max_tasks);
+    let mut task_joints = 0;
+    let tasks = skins.split_inclusive_mut(|(joint_matrices, ..)| {
+        task_joints += joint_matrices.len();
+        if task_joints < joints_per_task {
+            return false;
+        }
+        task_joints = 0;
+        true
+    });
+
+    task_pool.scope(|scope| {
+        for task_skins in tasks {
+            scope.spawn(async move {
+                for (joint_matrices, skin, skinned_mesh_inverse_bindposes) in task_skins {
+                    extract_joints_for_skin(
+                        joint_matrices,
+                        skin,
+                        skinned_mesh_inverse_bindposes,
+                        changed_transforms,
+                    );
+                }
+            });
+        }
+    });
+}
+
+/// Extracts all joints for a single skin and writes their transforms into the
+/// CPU staging buffer.
+fn extract_joints_for_skin(
+    joint_matrices: &mut [Mat4],
+    skin: &SkinnedMesh,
+    skinned_mesh_inverse_bindposes: &SkinnedMeshInverseBindposes,
+    changed_transforms: &Query<(Entity, &GlobalTransform), Changed<GlobalTransform>>,
+) {
+    // Calculate and write in the new joint matrices, if they changed this frame.
+    for ((joint_matrix, &joint), skinned_mesh_inverse_bindpose) in joint_matrices
+        .iter_mut()
+        .zip(&skin.joints)
         .zip(skinned_mesh_inverse_bindposes.iter())
-        .enumerate()
     {
         // Skip if the global transform for this joint didn't change.
         let Ok((_, joint_transform)) = changed_transforms.get(joint) else {
             continue;
         };
 
-        let joint_matrix = joint_transform.affine() * *skinned_mesh_inverse_bindpose;
-        skin_uniforms.current_staging_buffer[skin_uniform_info.offset() as usize + joint_index] =
-            joint_matrix;
+        *joint_matrix = joint_transform.affine() * *skinned_mesh_inverse_bindpose;
     }
 }
 
@@ -510,5 +579,116 @@ pub fn no_automatic_skin_batching(
 
     for entity in &query {
         commands.entity(entity).try_insert(NoAutomaticBatching);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy_ecs::system::SystemState;
+    use bevy_math::Vec3;
+    use bevy_tasks::TaskPoolBuilder;
+
+    use super::*;
+
+    #[test]
+    fn extract_joints_writes_the_same_matrices_on_any_number_of_tasks() {
+        const DESPAWNED_JOINT: usize = 1;
+        let moved = |joint: usize| !joint.is_multiple_of(3);
+        let moved_transform = |joint: usize| GlobalTransform::from_xyz(joint as f32, 2.0, 3.0);
+        let inverse_bindpose = |index: usize| Mat4::from_scale(Vec3::splat(index as f32 + 2.0));
+
+        let layout: [(Range<usize>, Range<usize>, usize); 7] = [
+            (12..16, 8..12, 4),
+            (0..5, 0..5, 5),
+            (8..11, 5..11, 6),
+            (8..8, 0..0, 0),
+            (16..20, 12..14, 4),
+            (20..24, 14..18, 2),
+            (40..40, 0..0, 0),
+        ];
+
+        let mut world = World::new();
+        let joints: Vec<Entity> = (0..18)
+            .map(|_| world.spawn(GlobalTransform::IDENTITY).id())
+            .collect();
+        let mut state =
+            SystemState::<Query<(Entity, &GlobalTransform), Changed<GlobalTransform>>>::new(
+                &mut world,
+            );
+        state.get(&world).unwrap();
+        for (index, &joint) in joints.iter().enumerate() {
+            if moved(index) {
+                world.entity_mut(joint).insert(moved_transform(index));
+            }
+        }
+        assert!(world.despawn(joints[DESPAWNED_JOINT]));
+        let changed_transforms = state.get(&world).unwrap();
+
+        let skins: Vec<_> = layout
+            .iter()
+            .map(|(joint_range, skin_joints, inverse_bindposes)| {
+                (
+                    joint_range.clone(),
+                    SkinnedMesh {
+                        joints: joints[skin_joints.clone()].to_vec(),
+                        ..Default::default()
+                    },
+                    SkinnedMeshInverseBindposes::from(
+                        (0..*inverse_bindposes)
+                            .map(inverse_bindpose)
+                            .collect::<Vec<_>>(),
+                    ),
+                )
+            })
+            .collect();
+
+        let untouched: Vec<Mat4> = (0..24)
+            .map(|cell| Mat4::from_translation(Vec3::splat(cell as f32)))
+            .collect();
+
+        let mut expected = untouched.clone();
+        for (joint_range, skin_joints, inverse_bindposes) in &layout {
+            let written = joint_range.len().min(*inverse_bindposes);
+            for (index, joint) in skin_joints.clone().enumerate().take(written) {
+                if moved(joint) && joint != DESPAWNED_JOINT {
+                    expected[joint_range.start + index] =
+                        moved_transform(joint).affine() * inverse_bindpose(index);
+                }
+            }
+        }
+
+        let task_pool = TaskPoolBuilder::new().num_threads(4).build();
+        for max_tasks in [0, 1, 2, 3, 16] {
+            let mut staging_buffer = untouched.clone();
+            extract_joints(
+                &mut staging_buffer,
+                skins.iter().map(|(joint_range, skin, inverse_bindposes)| {
+                    (joint_range.clone(), skin, inverse_bindposes)
+                }),
+                &changed_transforms,
+                &task_pool,
+                max_tasks,
+            );
+            assert_eq!(
+                bits(&staging_buffer),
+                bits(&expected),
+                "max_tasks = {max_tasks}"
+            );
+        }
+
+        extract_joints(
+            &mut [],
+            core::iter::empty(),
+            &changed_transforms,
+            &task_pool,
+            4,
+        );
+    }
+
+    fn bits(matrices: &[Mat4]) -> Vec<[u32; 16]> {
+        matrices
+            .iter()
+            .map(|matrix| matrix.to_cols_array().map(f32::to_bits))
+            .collect()
     }
 }
