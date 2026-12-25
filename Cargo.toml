@@ -4586,6 +4586,14 @@ required-features = ["bevy_dev_tools", "render_dev_tools"]
 hidden = true
 
 [[example]]
+name = "change_window_mode"
+path = "tests/window/change_window_mode.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.change_window_mode]
+hidden = true
+
+[[example]]
 name = "window_resizing"
 path = "examples/window/window_resizing.rs"
 doc-scrape-examples = true
