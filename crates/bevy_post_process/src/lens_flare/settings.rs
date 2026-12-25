@@ -174,7 +174,7 @@ impl LensFlare {
     }
 
     /// Glare as a human eye sees it, rather than a camera: a round pupil about 4 mm across,
-    /// with eyelashes, lens fibres and particles in the eye
+    /// with eyelashes, lens fibers and particles in the eye
     /// ([`Aperture::human_pupil`]), and the eye's optics ([`LensDesign::human_eye`]). The eye
     /// scatters more light than glass, so the halo is stronger. Open the pupil at night by
     /// lowering [`f_number`](Self::f_number): about f/2.4 for a 7 mm pupil.

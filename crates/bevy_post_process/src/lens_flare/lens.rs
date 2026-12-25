@@ -244,7 +244,7 @@ impl LensDesign {
     }
 
     /// The human eye, as the Navarro, Santamaría and Bescós (1985) schematic eye: cornea,
-    /// aqueous humour, the iris, the crystalline lens and the vitreous humour, which holds the
+    /// aqueous humor, the iris, the crystalline lens and the vitreous humor, which holds the
     /// retina. Nothing is coated, and the indices inside the eye are close together, so its
     /// ghosts (the Purkinje images) are far too faint to see. Pair it with
     /// [`Aperture::human_pupil`](crate::lens_flare::Aperture::human_pupil).
@@ -253,7 +253,7 @@ impl LensDesign {
             surfaces: vec![
                 LensSurface::new(7.72, 0.55, 1.376, 56.5, 12.0),
                 LensSurface::new(6.50, 2.45, 1.3374, 49.61, 12.0),
-                // The iris, in the aqueous humour: up to 8 mm open.
+                // The iris, in the aqueous humor: up to 8 mm open.
                 LensSurface::new(0.0, 0.6, 1.3374, 49.61, 8.0),
                 LensSurface::new(10.20, 4.0, 1.42, 48.0, 9.8),
                 LensSurface::new(-6.00, 16.40, 1.336, 50.9, 9.8),

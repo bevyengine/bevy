@@ -28,7 +28,7 @@ const REFERENCE_WAVELENGTH: f32 = 550.0;
 ///
 /// The outline is a polygon of [`blades`](Self::blades) or a circle, and
 /// [`obstructions`](Self::obstructions) are drawn over it: dust, struts, the lashes and lens
-/// fibres of an eye, or anything else built from [`Obstruction`]s.
+/// fibers of an eye, or anything else built from [`Obstruction`]s.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 #[reflect(Debug, Default, Clone, PartialEq)]
 pub struct Aperture {
@@ -92,7 +92,7 @@ pub enum Obstruction {
         radius: f32,
     },
     /// Thin opaque lines pointing outwards to the edge: a radial grating, which spreads light
-    /// into a colored ring around a source, as the fibres of the eye's lens do.
+    /// into a colored ring around a source, as the fibers of the eye's lens do.
     RadialLines {
         /// How many lines there are, evenly spaced around the circle.
         count: u32,
@@ -126,7 +126,7 @@ impl Aperture {
     }
 
     /// The pupil of a human eye: round, with eyelashes hanging across its top and rising
-    /// across its bottom, the radial fibres of the crystalline lens near its edge, and
+    /// across its bottom, the radial fibers of the crystalline lens near its edge, and
     /// particles in the eye that scatter light into fine needles (Ritschel et al. 2009).
     pub fn human_pupil() -> Self {
         let mut obstructions = vec![
@@ -417,7 +417,7 @@ impl Grid {
     }
 }
 
-/// Draws an aperture of `radius` texels, centerd on texel 0 of a wrapped `n` by `n` grid.
+/// Draws an aperture of `radius` texels, centered on texel 0 of a wrapped `n` by `n` grid.
 /// `transmission` gives the light let through at a point in aperture units (radius 1, `+y` up).
 /// Each texel is its average over a grid of points.
 fn rasterize(n: usize, radius: f32, transmission: impl Fn(Vec2) -> f32) -> Grid {
