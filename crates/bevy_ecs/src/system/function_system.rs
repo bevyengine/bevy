@@ -1061,10 +1061,6 @@ pub struct HasSystemInput;
 
 macro_rules! impl_system_function {
     ($($param: ident),*) => {
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is within a macro, and as such, the below lints may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "Certain variable names are provided by the caller, not by us."
@@ -1096,10 +1092,6 @@ macro_rules! impl_system_function {
             }
         }
 
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is within a macro, and as such, the below lints may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "Certain variable names are provided by the caller, not by us."

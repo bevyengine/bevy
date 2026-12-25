@@ -341,7 +341,7 @@ impl Measure for ImageMeasure {
         let aspect_ratio = measure_args
             .style
             .aspect_ratio
-            .unwrap_or_else(|| self.size.x / self.size.y);
+            .unwrap_or(self.size.x / self.size.y);
 
         // Apply aspect ratio
         // If only one of width or height was determined at this point, then the other is set beyond this point using the aspect ratio.
