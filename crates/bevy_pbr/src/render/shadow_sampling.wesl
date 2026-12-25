@@ -204,6 +204,53 @@ fn sample_shadow_map_jimenez_fourteen(
     return sum / 8.0;
 }
 
+// The number of samples of the filter, which must be a multiple of 4. The same as the Jimenez '14
+// spiral above.
+const PCSS_FILTER_SAMPLES: u32 = 8u;
+
+// The smaller angle when a full turn is split in two by the golden ratio, `(1 + sqrt(5)) / 2`. That is
+// `2 * PI * (1 - 1 / golden_ratio)`, or about 137.5 degrees.
+const GOLDEN_ANGLE: f32 = PI * (3.0 - sqrt(5.0));
+
+// Returns sample `i` of `count` samples that are spread evenly over a disk with a radius of 1.
+//
+// The square root gives every sample the same area of the disk. Turning by the golden angle, which
+// is an irrational part of a turn, keeps the samples from lining up. Unlike a table of positions,
+// this works for any number of samples. With 8 samples, it was also closer to a path traced
+// reference than the D3D sample positions and a Poisson disk. With 16 they were about the same.
+//
+// https://www.gamedev.net/tutorials/programming/graphics/contact-hardening-soft-shadows-made-fast-r4906/
+fn vogel_disk(i: u32, count: u32) -> vec2<f32> {
+    let theta = f32(i) * GOLDEN_ANGLE;
+    return sqrt((f32(i) + 0.5) / f32(count)) * vec2(cos(theta), sin(theta));
+}
+
+// The smallest `dot(normal, direction_to_light)` that is used for the slope of the receiver plane,
+// which is unbounded at grazing angles.
+const RECEIVER_PLANE_MIN_N_DOT_L: f32 = 0.0001;
+
+// Receiver plane depth bias, from Isidoro, "Shadow Mapping: GPU-based Tips and Techniques":
+// https://web.archive.org/web/20120612131539/http://developer.amd.com/media/gpu_assets/Isidoro-ShadowMapping.pdf
+// The slides find the plane with screen space derivatives. This uses the surface normal instead.
+//
+// Returns the change in depth along the receiver plane per unit of offset, relative to the depth at
+// `position`: the depth at `position + offset` is `1 + dot(offset, gradient)` times as large.
+// `position` is relative to the light.
+fn receiver_plane_depth_gradient(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let distance_to_plane = dot(normal, position);
+    if (distance_to_plane >= 0.0) {
+        return vec3(0.0);
+    }
+    return normal / min(distance_to_plane, -RECEIVER_PLANE_MIN_N_DOT_L * length(position));
+}
+
+fn pcss_rotation(frag_coord_xy: vec2<f32>) -> mat2x2<f32> {
+    @if(SHADOW_FILTER_METHOD_TEMPORAL)
+    return random_rotation_matrix(frag_coord_xy, true);
+    @else
+    return random_rotation_matrix(frag_coord_xy, false);
+}
+
 /// Performs the blocker search portion of percentage-closer soft shadows (PCSS).
 /// This is the variation used for directional lights.
 ///
@@ -220,6 +267,7 @@ fn search_for_blockers_in_shadow_map(
     array_index: i32,
     texel_size: f32,
     search_size: f32,
+    depth_gradient: vec2<f32>,
 ) -> f32 {
     let shadow_map_size = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
     let uv_offset_scale = search_size / (texel_size * shadow_map_size);
@@ -234,14 +282,22 @@ fn search_for_blockers_in_shadow_map(
     let offset7 = D3D_SAMPLE_POINT_POSITIONS[7] * uv_offset_scale;
 
     var sum = vec2(0.0);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset0, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset1, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset2, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset3, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset4, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset5, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset6, depth, array_index);
-    sum += search_for_blockers_in_shadow_map_hardware(light_local + offset7, depth, array_index);
+    sum += search_for_blockers_in_shadow_map_hardware(
+        light_local + offset0, depth + dot(offset0, depth_gradient), array_index);
+    sum += search_for_blockers_in_shadow_map_hardware(
+        light_local + offset1, depth + dot(offset1, depth_gradient), array_index);
+    sum += search_for_blockers_in_shadow_map_hardware(
+        light_local + offset2, depth + dot(offset2, depth_gradient), array_index);
+    sum += search_for_blockers_in_shadow_map_hardware(
+        light_local + offset3, depth + dot(offset3, depth_gradient), array_index);
+    sum += search_for_blockers_in_shadow_map_hardware(
+        light_local + offset4, depth + dot(offset4, depth_gradient), array_index);
+    sum += search_for_blockers_in_shadow_map_hardware(
+        light_local + offset5, depth + dot(offset5, depth_gradient), array_index);
+    sum += search_for_blockers_in_shadow_map_hardware(
+        light_local + offset6, depth + dot(offset6, depth_gradient), array_index);
+    sum += search_for_blockers_in_shadow_map_hardware(
+        light_local + offset7, depth + dot(offset7, depth_gradient), array_index);
 
     if (sum.y == 0.0) {
         return 0.0;
@@ -271,6 +327,19 @@ fn sample_shadow_map(
     return 0.0;
 }
 
+/// Does a single sample of the filter, a part of the PCSS algorithm.
+/// This is the variant used for directional and spot lights.
+fn pcss_filter_sample(
+    light_local: vec2<f32>,
+    offset: vec2<f32>,
+    depth: f32,
+    array_index: i32,
+    depth_gradient: vec2<f32>,
+) -> f32 {
+    return sample_shadow_map_hardware(
+        light_local + offset, depth + dot(offset, depth_gradient), array_index);
+}
+
 /// Samples the shadow map for a directional light when percentage-closer soft
 /// shadows are being used.
 ///
@@ -279,6 +348,9 @@ fn sample_shadow_map(
 /// allows us to determine the penumbra size; a larger gap between the blocker
 /// and the depth of this sample results in a wider penumbra. Finally, we sample
 /// the shadow map the same way we do in PCF, using that penumbra width.
+///
+/// `depth_gradient` is the change in depth along the plane of the receiver per
+/// unit of UV.
 ///
 /// A good overview of the technique:
 /// <https://medium.com/@varunm100/soft-shadows-for-mobile-ar-9e8da2e6f4ba>
@@ -289,25 +361,34 @@ fn sample_shadow_map_pcss(
     frag_coord_xy: vec2<f32>,
     texel_size: f32,
     light_size: f32,
+    depth_gradient: vec2<f32>,
 ) -> f32 {
     // Determine the average Z value of the closest blocker.
     let z_blocker = search_for_blockers_in_shadow_map(
-        light_local, depth, array_index, texel_size, light_size);
+        light_local, depth, array_index, texel_size, light_size, depth_gradient);
 
     // Don't let the blur size go below 0.5, or shadows will look unacceptably aliased.
     let blur_size = max((z_blocker - depth) * light_size / depth, 0.5);
 
     // FIXME: We can't use Castano '13 here because that has a hard-wired fixed
-    // size. So we instead use Jimenez '14 unconditionally. In the non-temporal
-    // variant this is unfortunately rather noisy. This may be improvable in the
-    // future by generating a mip chain of the shadow map and using that to
-    // provide better blurs.
-    @if(SHADOW_FILTER_METHOD_TEMPORAL)
-    return sample_shadow_map_jimenez_fourteen(
-        light_local, depth, array_index, frag_coord_xy, texel_size, blur_size, true);
-    @else   // SHADOW_FILTER_METHOD_TEMPORAL
-    return sample_shadow_map_jimenez_fourteen(
-        light_local, depth, array_index, frag_coord_xy, texel_size, blur_size, false);
+    // size. In the non-temporal variant this is unfortunately rather noisy.
+    // This may be improvable in the future by generating a mip chain of the
+    // shadow map and using that to provide better blurs.
+    let rotation = pcss_rotation(frag_coord_xy);
+    let uv_offset_scale = calculate_uv_offset_scale_jimenez_fourteen(texel_size, blur_size);
+    var sum = 0.0;
+    // Unrolled by 4, because that was measured to be faster than one sample per iteration.
+    for (var i = 0u; i < PCSS_FILTER_SAMPLES; i += 4u) {
+        let offset0 = rotation * vogel_disk(i, PCSS_FILTER_SAMPLES) * uv_offset_scale;
+        let offset1 = rotation * vogel_disk(i + 1u, PCSS_FILTER_SAMPLES) * uv_offset_scale;
+        let offset2 = rotation * vogel_disk(i + 2u, PCSS_FILTER_SAMPLES) * uv_offset_scale;
+        let offset3 = rotation * vogel_disk(i + 3u, PCSS_FILTER_SAMPLES) * uv_offset_scale;
+        sum += pcss_filter_sample(light_local, offset0, depth, array_index, depth_gradient);
+        sum += pcss_filter_sample(light_local, offset1, depth, array_index, depth_gradient);
+        sum += pcss_filter_sample(light_local, offset2, depth, array_index, depth_gradient);
+        sum += pcss_filter_sample(light_local, offset3, depth, array_index, depth_gradient);
+    }
+    return sum / f32(PCSS_FILTER_SAMPLES);
 }
 
 // NOTE: Due to the non-uniform control flow in `shadows::fetch_point_shadow`,
