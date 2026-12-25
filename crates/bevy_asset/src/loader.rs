@@ -3,8 +3,8 @@ use crate::{
     loader_builders::NestedLoadBuilder,
     meta::{AssetHash, AssetMeta, AssetMetaDyn, ProcessedInfo, ProcessedInfoMinimal, Settings},
     path::AssetPath,
-    Asset, AssetIndex, AssetLoadError, AssetServer, AssetServerMode, Assets, ErasedAssetIndex,
-    Handle, UntypedAssetId, UntypedHandle,
+    validate_path, Asset, AssetIndex, AssetLoadError, AssetServer, AssetServerMode, Assets,
+    ErasedAssetIndex, Handle, UntypedAssetId, UntypedHandle,
 };
 use alloc::{boxed::Box, string::ToString, vec, vec::Vec};
 use atomicow::CowArc;
@@ -22,9 +22,8 @@ use core::{
 use derive_more::derive::From;
 use ron::error::SpannedError;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use thiserror::Error;
-use tracing::error;
 
 /// Loads an [`Asset`] from a given byte [`Reader`]. This can accept [`AssetLoader::Settings`], which configure how the [`Asset`]
 /// should be loaded.
@@ -635,9 +634,18 @@ impl<'a> LoadContext<'a> {
         path: impl Into<AssetPath<'b>>,
     ) -> Result<Box<dyn Reader + 'b>, ReadAssetError> {
         let path = path.into();
-        if path.path() == Path::new("") {
-            error!("Attempted to load an asset with an empty path \"{path}\"!");
-            return Err(ReadAssetError::EmptyPath(path.into_owned()));
+        match validate_path(
+            &path,
+            /*override_unapproved=*/ false,
+            self.asset_server.data.unapproved_path_mode,
+        ) {
+            Ok(()) => {}
+            Err(AssetLoadError::EmptyPath(path)) => return Err(ReadAssetError::EmptyPath(path)),
+            Err(AssetLoadError::UnapprovedPath(path)) => {
+                return Err(ReadAssetError::UnapprovedPath(path))
+            }
+            // `validate_path` returns no other kinds of errors.
+            Err(_) => unreachable!(),
         }
 
         let source = self.asset_server.get_source(path.source())?;
@@ -747,6 +755,8 @@ impl<'a> LoadContext<'a> {
 pub enum ReadAssetError {
     #[error("Attempted to load an asset with an empty path \"{0}\"")]
     EmptyPath(AssetPath<'static>),
+    #[error("Asset path \"{0}\" is unapproved. See `UnapprovedPathMode` for details.")]
+    UnapprovedPath(AssetPath<'static>),
     #[error(transparent)]
     DeserializeMetaError(#[from] DeserializeMetaError),
     #[error(transparent)]
