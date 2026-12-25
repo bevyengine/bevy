@@ -484,7 +484,7 @@ fn prepare_bloom_bind_groups(
 ///
 /// This function can be visually previewed for all values of *mip* (normalized) with tweakable
 /// [`Bloom`] parameters on [Desmos graphing calculator](https://www.desmos.com/calculator/ncc8xbhzzl).
-fn compute_blend_factor(bloom: &Bloom, mip: f32, max_mip: f32) -> f32 {
+pub(crate) fn compute_blend_factor(bloom: &Bloom, mip: f32, max_mip: f32) -> f32 {
     let mut lf_boost =
         (1.0 - ops::powf(
             1.0 - (mip / max_mip),
