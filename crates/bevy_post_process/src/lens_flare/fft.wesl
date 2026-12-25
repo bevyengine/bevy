@@ -112,37 +112,56 @@ fn fft(direction: f32, thread: u32) {
 }
 
 /// The average of the view over one texel of `output`, with fireflies dimmed.
+/// Otherwise, every pixel counts the same.
 ///
 /// Each group of samples covers up to 4x4 pixels, and is dimmed as `sample_input_13_tap` in
 /// `bloom.wesl` dims its groups: half by the weight of its center group, and half by the others'.
 fn shrink(texel: vec2<u32>) -> vec3<f32> {
-    let texel_size = uniforms.viewport.zw / vec2<f32>(textureDimensions(output));
-    let pixels = texel_size * vec2<f32>(textureDimensions(view));
-    let groups = max(vec2<u32>(ceil(pixels / 4.0 - 0.01)), vec2(1u));
-    let group_size = texel_size / vec2<f32>(groups);
-    let origin = uniforms.viewport.xy + vec2<f32>(texel) * texel_size;
+    let view_size = uniforms.viewport.zw * vec2<f32>(textureDimensions(view));
+    // A texel covers a whole number of pixels, unless the view is very small.
+    let exact = view_size / vec2<f32>(textureDimensions(output));
+    let pixels = select(exact, round(exact), abs(exact - round(exact)) < vec2(0.05));
+    let groups = vec2<u32>(ceil(pixels / 4.0));
+    let origin = vec2<f32>(texel) * pixels;
     var sum = vec3(0.0);
     for (var y = 0u; y < groups.y; y++) {
         for (var x = 0u; x < groups.x; x++) {
-            let uv = origin + vec2(f32(x), f32(y)) * group_size;
-            // Each sample averages 2x2 pixels.
-            var color = sample_view(uv + group_size * vec2(0.25, 0.25))
-                + sample_view(uv + group_size * vec2(0.75, 0.25))
-                + sample_view(uv + group_size * vec2(0.25, 0.75))
-                + sample_view(uv + group_size * vec2(0.75, 0.75));
-            color *= 0.25;
+            let start = vec2(f32(x), f32(y)) * 4.0;
+            // Each sample averages up to 2x2 pixels. Where a texel is one pixel, the samples reach into
+            // the pixels beside it, as `Bloom`'s do in a view that small.
+            let size = min(pixels - start, vec2(4.0));
+            let near = select(min(size, vec2(2.0)), pixels * 0.5, pixels < vec2(2.0));
+            let far = size - near;
+            let a = origin + start + near * 0.5;
+            let b = origin + start + near + far * 0.5;
+            var color = sample_view(a, view_size) * near.x * near.y;
+            if far.x > 0.0 {
+                color += sample_view(vec2(b.x, a.y), view_size) * far.x * near.y;
+            }
+            if far.y > 0.0 {
+                color += sample_view(vec2(a.x, b.y), view_size) * near.x * far.y;
+            }
+            if far.x > 0.0 && far.y > 0.0 {
+                color += sample_view(b, view_size) * far.x * far.y;
+            }
+            let area = size.x * size.y;
+            color /= area;
             let luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
             color *= 0.5 / (1.0 + luma / 8.0) + 0.5 / (1.0 + luma / 32.0);
 @if(USE_THRESHOLD)
             color = soft_threshold(color);
-            sum += color;
+            sum += color * area;
         }
     }
-    return sum / f32(groups.x * groups.y);
+    return sum / (pixels.x * pixels.y);
 }
 
-/// An infinite pixel would spread over the whole view, so samples stop at what a half float holds.
-fn sample_view(uv: vec2<f32>) -> vec3<f32> {
+/// Reads the view at a position in pixels, and never outside it, where another camera's image may
+/// be. An infinite pixel would spread over the whole view, so samples stop at what a half float
+/// holds.
+fn sample_view(position: vec2<f32>, view_size: vec2<f32>) -> vec3<f32> {
+    let inside = clamp(position, vec2(0.5), view_size - 0.5);
+    let uv = uniforms.viewport.xy + inside / vec2<f32>(textureDimensions(view));
     return clamp(textureSampleLevel(view, view_sampler, uv, 0.0).rgb, vec3(0.0), vec3(65504.0));
 }
 
