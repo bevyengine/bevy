@@ -691,15 +691,15 @@ fn hiz_cell_exit_t(
     return exit_t;
 }
 
-// Returns the finest level the traversal descends to, `travelled_px` pixels
+// Returns the finest level the traversal descends to, `traveled_px` pixels
 // from the start of the ray.
 //
 // Near the start, a cell of `HIZ_MIN_LEVEL` would contain the surface the ray
 // leaves, which it can never skip, so it would always be a candidate. Allowing
-// cells no bigger than half the distance travelled avoids that.
+// cells no bigger than half the distance traveled avoids that.
 @if(DEPTH_PYRAMID_RAYMARCH)
-fn hiz_finest_level(travelled_px: f32) -> u32 {
-    return min(HIZ_MIN_LEVEL, u32(max(floor(log2(max(travelled_px, 1.0))) - 1.0, 0.0)));
+fn hiz_finest_level(traveled_px: f32) -> u32 {
+    return min(HIZ_MIN_LEVEL, u32(max(floor(log2(max(traveled_px, 1.0))) - 1.0, 0.0)));
 }
 
 // Walks the depth pyramid from `t` until the ray may pass behind the depth
