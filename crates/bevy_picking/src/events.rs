@@ -1404,6 +1404,7 @@ fn dispatch_release_clicks(
         return;
     };
 
+    let mut exact_matches = EntityHashSet::new();
     let mut unmatched_hovered = Vec::new();
 
     // Exact-match fast path: if a previously hovered entity was directly pressed, target it.
@@ -1413,6 +1414,7 @@ fn dispatch_release_clicks(
             .get(&hovered_entity)
             .map(|(_, press_instant, _)| *press_instant)
         {
+            exact_matches.insert(hovered_entity);
             emit_pointer_click(
                 state,
                 pointer,
@@ -1441,27 +1443,52 @@ fn dispatch_release_clicks(
         return;
     }
 
-    let mut emitted_lca_clicks = EntityHashSet::new();
+    let mut exact_match_ancestors = EntityHashSet::new();
+    if !exact_matches.is_empty() {
+        for &matched in &exact_matches {
+            exact_match_ancestors.insert(matched);
+            exact_match_ancestors.extend(ancestors_query.iter_ancestors(matched));
+        }
+    }
+
+    let mut lca_candidates = EntityHashMap::<(Entity, Instant, &HitData)>::new();
     for (hovered_entity, hit) in unmatched_hovered {
         if let Some((lca, pressed_entity, press_instant)) =
             find_lowest_common_ancestor(hovered_entity, &pressed_ancestors, ancestors_query)
-            && !(hovered_entities.contains_key(&lca) && state.pressing.contains_key(&lca))
-            && emitted_lca_clicks.insert(lca)
+            && !exact_match_ancestors.contains(&lca)
+            && (exact_matches.is_empty()
+                || !ancestors_query
+                    .iter_ancestors(lca)
+                    .any(|ancestor| exact_matches.contains(&ancestor)))
         {
             let click_hit = hovered_entities.get(&lca).unwrap_or(hit);
-            emit_pointer_click(
-                state,
-                pointer,
-                button,
-                lca,
-                Some(pressed_entity),
-                click_hit,
-                now,
-                press_instant,
-                commands,
-                click_events,
-            );
+            lca_candidates
+                .entry(lca)
+                .or_insert((pressed_entity, press_instant, click_hit));
         }
+    }
+
+    if lca_candidates.len() > 1 {
+        let mut strict_ancestors_of_lcas = EntityHashSet::new();
+        for &lca in lca_candidates.keys() {
+            strict_ancestors_of_lcas.extend(ancestors_query.iter_ancestors(lca));
+        }
+        lca_candidates.retain(|lca, _| !strict_ancestors_of_lcas.contains(lca));
+    }
+
+    for (lca, (pressed_entity, press_instant, click_hit)) in lca_candidates {
+        emit_pointer_click(
+            state,
+            pointer,
+            button,
+            lca,
+            Some(pressed_entity),
+            click_hit,
+            now,
+            press_instant,
+            commands,
+            click_events,
+        );
     }
 }
 
@@ -2664,5 +2691,135 @@ mod tests {
             &[(child_a, 1), (child_b, 1)]
         );
         assert_eq!(app.world().resource::<ReleaseLog>().0, &[child_a, child_b]);
+    }
+
+    #[test]
+    fn click_lca_deduplicates_ancestor_descendant_chains() {
+        #[derive(Resource, Default)]
+        struct ClickTargets(Vec<(Entity, Entity)>);
+
+        fn record_target(click: On<PointerClick>, mut targets: ResMut<ClickTargets>) {
+            targets
+                .0
+                .push((click.entity, click.original_event_target()));
+        }
+
+        let mut app = App::new();
+        initialize_app_for_test(&mut app);
+        app.init_resource::<ClickTargets>();
+
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let reset = |app: &mut App| {
+            app.world_mut().resource_mut::<ClickTargets>().0.clear();
+            clear_click_and_release_messages(app);
+        };
+        let drag_release = |app: &mut App, pressed: &[Entity], released: &[Entity]| {
+            update_hover_map_with_hovered_entities(app, camera, pressed);
+            send_pointer_action(app, PointerAction::Press(PointerButton::Primary));
+            assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+            update_hover_map_with_hovered_entities(app, camera, released);
+            assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+            update_hover_map_with_hovered_entities(app, camera, released);
+            send_pointer_action(app, PointerAction::Release(PointerButton::Primary));
+            assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+        };
+
+        // 1. Intermediate wrapper (`panel -> row -> [a, b]`): exact match on `panel` suppresses
+        //    the descendant LCA click on `row`.
+        let a1 = app.world_mut().spawn_empty().id();
+        let b1 = app.world_mut().spawn_empty().id();
+        let row = app
+            .world_mut()
+            .spawn_empty()
+            .add_children(&[a1, b1])
+            .observe(record_target)
+            .id();
+        let panel1 = app
+            .world_mut()
+            .spawn_empty()
+            .add_child(row)
+            .observe(record_target)
+            .id();
+
+        drag_release(&mut app, &[a1, panel1], &[b1, panel1]);
+        assert_eq!(
+            app.world().resource::<ClickTargets>().0,
+            &[(panel1, panel1)]
+        );
+        assert_eq!(app.world().resource::<Messages<PointerClick>>().len(), 1);
+
+        // 2. Nested LCAs (`root -> [panel -> [a, b], c, d]`): only `panel` fires and bubbles once
+        //    to `root`.
+        reset(&mut app);
+        let a2 = app.world_mut().spawn_empty().id();
+        let b2 = app.world_mut().spawn_empty().id();
+        let c2 = app.world_mut().spawn_empty().id();
+        let d2 = app.world_mut().spawn_empty().id();
+        let panel2 = app
+            .world_mut()
+            .spawn_empty()
+            .add_children(&[a2, b2])
+            .observe(record_target)
+            .id();
+        let root2 = app
+            .world_mut()
+            .spawn_empty()
+            .add_children(&[panel2, c2, d2])
+            .observe(record_target)
+            .id();
+
+        drag_release(&mut app, &[a2, c2], &[b2, d2]);
+        assert_eq!(
+            app.world().resource::<ClickTargets>().0,
+            &[(panel2, panel2), (root2, panel2)]
+        );
+        assert_eq!(app.world().resource::<Messages<PointerClick>>().len(), 1);
+
+        // 3. Exact match on descendant + LCA on ancestor (`panel -> [a, b, c]`): only `a` fires
+        //    and bubbles once to `panel`.
+        reset(&mut app);
+        let a3 = app.world_mut().spawn_empty().observe(record_target).id();
+        let b3 = app.world_mut().spawn_empty().id();
+        let c3 = app.world_mut().spawn_empty().id();
+        let panel3 = app
+            .world_mut()
+            .spawn_empty()
+            .add_children(&[a3, b3, c3])
+            .observe(record_target)
+            .id();
+
+        drag_release(&mut app, &[a3, c3], &[a3, b3]);
+        assert_eq!(
+            app.world().resource::<ClickTargets>().0,
+            &[(a3, a3), (panel3, a3)]
+        );
+        assert_eq!(app.world().resource::<Messages<PointerClick>>().len(), 1);
+
+        // 4. Sibling non-blocking overlay (`root -> [panel -> [a, b], overlay]`): both `overlay`
+        //    (exact match) and `panel` (LCA) fire so non-blocking overlays do not suppress LCA
+        //    beneath them.
+        reset(&mut app);
+        let a4 = app.world_mut().spawn_empty().id();
+        let b4 = app.world_mut().spawn_empty().id();
+        let panel4 = app.world_mut().spawn_empty().add_children(&[a4, b4]).id();
+        let overlay = app.world_mut().spawn_empty().id();
+        let _root4 = app
+            .world_mut()
+            .spawn_empty()
+            .add_children(&[panel4, overlay])
+            .id();
+
+        drag_release(&mut app, &[a4, overlay], &[b4, overlay]);
+        let click_messages = app.world().resource::<Messages<PointerClick>>();
+        let mut cursor = click_messages.get_cursor();
+        let targets: Vec<Entity> = cursor
+            .read(click_messages)
+            .map(|click| click.entity)
+            .collect();
+        assert_eq!(targets.len(), 2);
+        assert!(targets.contains(&overlay));
+        assert!(targets.contains(&panel4));
     }
 }
