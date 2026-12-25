@@ -30,7 +30,7 @@ fn main() {
         .add_plugins((DefaultPlugins, FeathersPlugins))
         .insert_resource(UiTheme(basic_example_theme(Color::WHITE)))
         .add_systems(Startup, (setup, setup_ui))
-        .add_systems(Update, (move_sun, fade_lamps).chain())
+        .add_systems(Update, (move_camera, (move_sun, fade_lamps).chain()))
         .add_observer(change_setting)
         .add_observer(radio_self_update)
         .run();
@@ -45,7 +45,6 @@ fn setup(
 ) {
     commands.spawn((
         Camera3d::default(),
-        Transform::from_xyz(0.0, 0.4, 1.2).looking_at(Vec3::new(0.0, 0.42, 0.0), Vec3::Y),
         LensFlare {
             // The shape of the aperture gives the glare its streaks.
             aperture: Aperture::iris(6),
@@ -105,6 +104,13 @@ fn setup(
             Transform::from_xyz(x, 0.7, -0.5),
         ));
     }
+}
+
+/// Drifts the camera slowly in and out, and from side to side.
+fn move_camera(time: Res<Time>, mut camera: Single<&mut Transform, With<Camera3d>>) {
+    let (sin, cos) = ops::sin_cos(0.2 * time.elapsed_secs());
+    **camera = Transform::from_xyz(0.35 * sin, 0.42, 1.05 + 0.25 * cos)
+        .looking_at(Vec3::new(0.0, 0.44, 0.0), Vec3::Y);
 }
 
 /// Circles the sun behind the helmet, so that it rises and sets.
