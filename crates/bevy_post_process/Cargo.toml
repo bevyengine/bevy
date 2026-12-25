@@ -15,6 +15,7 @@ webgpu = []
 
 [dependencies]
 # bevy
+bevy_anti_alias = { path = "../bevy_anti_alias", version = "0.20.0-dev" }
 bevy_app = { path = "../bevy_app", version = "0.20.0-dev" }
 bevy_asset = { path = "../bevy_asset", version = "0.20.0-dev" }
 bevy_color = { path = "../bevy_color", version = "0.20.0-dev" }
@@ -36,7 +37,6 @@ bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev", default-fea
   "serialize",
 ] }
 
-smallvec = { version = "1", default-features = false }
 thiserror = { version = "2", default-features = false }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
