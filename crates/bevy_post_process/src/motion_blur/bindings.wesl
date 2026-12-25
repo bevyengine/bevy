@@ -40,13 +40,15 @@ struct PreviousViewUniforms {
 @if(!MULTISAMPLED)
 @group(0) @binding(4) var depth: texture_2d<f32>;
 
-/// Of each pixel, its motion over a frame in pixels (xy), its depth (z), and its depth a frame
-/// before (w): zero if that is unknown, and negative if something in front hid it. At half
-/// resolution. `history_fit` reads the last frame's, and `prepare` this frame's.
+/// Of the top left pixel of each 2x2 block, its motion over a frame in pixels (xy), its depth (z),
+/// and its depth a frame before (w): zero if that is unknown, and negative if it was hidden or off
+/// screen. `history_fit` reads the last frame's, and `prepare` this frame's.
 @group(0) @binding(5) var history: texture_2d<f32>;
 @group(0) @binding(6) var history_output: texture_storage_2d<rgba16float, write>;
-/// Of each 2x2 block, the complex factor that takes its motion to the velocity of its path (xy),
-/// and the path's curvature (z).
+/// Of each 2x2 block, how its path turns: the complex factor (a rotation and a scale) that takes
+/// the velocity along its straight motion vector to that of its path (xy), and the path's curvature
+/// (z). A factor rather than the velocity, so that it also applies to the block's other pixels, and
+/// to motion whose camera part `prepare` scales.
 @group(0) @binding(7) var turns: texture_2d<f32>;
 @group(0) @binding(8) var turns_output: texture_storage_2d<rgba16float, write>;
 
@@ -63,7 +65,8 @@ struct PreviousViewUniforms {
 @group(0) @binding(14) var cross_neighbor_max_velocity: texture_2d<f32>;
 
 @group(0) @binding(15) var scene_texture: texture_2d<f32>;
-/// The output of the gather pass, or of the smoothing pass in the upsample pass.
+/// What the pass before wrote: in the smoothing pass, the gathered blur, with coverage in alpha at
+/// half resolution. In the upsample pass, `SmoothedBlur::blurred`.
 @group(0) @binding(16) var blur_texture: texture_2d<f32>;
 /// See `SmoothedBlur`.
 @group(0) @binding(17) var smoothed_layer: texture_2d<f32>;

@@ -1,7 +1,16 @@
 //! What the passes of the motion blur share. See `mod.rs` for an overview of the passes.
 //!
-//! Velocities are "blur radius" vectors in pixels: half of the distance that something travels
-//! while the shutter is open, because the blur is centered on where it is rendered.
+//! Terms:
+//! - Motion: how far something moves on screen over a whole frame, in pixels.
+//! - Velocity: a "blur radius" in pixels: half of the distance that something travels while the
+//!   shutter is open, because the blur is centered on where it is rendered.
+//! - Curvature: how fast a path turns, in radians per pixel along it, toward
+//!   `perpendicular(velocity)`.
+//! - Dominant velocity, or `v_max`: the largest velocity whose blur reaches a pixel's tile, from
+//!   `neighbor_max_velocity`.
+//! - Static: with a velocity too short to see (`MIN_BLUR_RADIUS`).
+//! - Stratum: the gather splits each line that it samples into equal intervals, the strata, and
+//!   takes one sample at a random place in each.
 
 import package::motion_blur::bindings::{neighbor_max_velocity, scene_texture, settings, view};
 
@@ -74,62 +83,67 @@ fn view_distance(ndc: vec3<f32>) -> f32 {
     return -position.z / max(position.w, 1e-30);
 }
 
-fn is_orthographic() -> bool {
-    return view.clip_from_view[3].w == 1.0;
+/// How linear depth is measured, and stored in `f16` textures.
+struct DepthEncoding {
+    /// The distance in front of the camera where linear depth starts, so that it is never negative.
+    origin: f32,
+    /// What it is multiplied by to store it. All comparisons of depths are relative, so this is
+    /// free.
+    scale: f32,
 }
 
-/// Where linear depth starts, as a distance in front of the camera. That of an orthographic camera
-/// starts at its near plane, which can be behind the camera, so that depth is never negative.
-fn depth_origin() -> f32 {
-    if is_orthographic() {
-        return view_distance(vec3(0.0, 0.0, 1.0));
+fn depth_encoding(view_from_clip: mat4x4<f32>, clip_from_view: mat4x4<f32>) -> DepthEncoding {
+    let m = view_from_clip;
+    if clip_from_view[3].w == 1.0 {
+        // The near plane of an orthographic camera can be behind it. But depths are compared
+        // relative to their size, so measuring them from far behind what is visible would blur the
+        // difference between surfaces: start at most the visible height behind the camera. The far
+        // plane is finite, and is put near the largest `f16`.
+        let origin = max(-(m[2].z + m[3].z), -2.0 / clip_from_view[1].y);
+        return DepthEncoding(origin, 32768.0 / (-m[3].z - origin));
     }
-    return 0.0;
+    // The nearest visible point of the near plane, which can be tilted, goes at the smallest `f16`
+    // with full precision. That leaves room for a billion times its distance.
+    let nearest = 1.0 / max(abs(m[0].w) + abs(m[1].w) + m[2].w + m[3].w, 1e-30);
+    return DepthEncoding(0.0, exp2(-14.0) / nearest);
 }
 
-/// Depths are kept in `f16` textures. All comparisons of depths are relative, so the scale is free.
-/// For a perspective camera, it puts the near plane at the smallest `f16` with full precision,
-/// which leaves room for a billion times the near plane's distance. An orthographic camera's far
-/// plane is finite, and is put near the largest `f16`.
-fn depth_scale() -> f32 {
-    let near = view_distance(vec3(0.0, 0.0, 1.0));
-    if is_orthographic() {
-        return 32768.0 / (view_distance(vec3(0.0)) - near);
-    }
-    return exp2(-14.0) / near;
+fn view_depth_encoding() -> DepthEncoding {
+    return depth_encoding(view.view_from_clip, view.clip_from_view);
 }
 
 fn encode_depth(linear_depth: f32) -> f32 {
-    return linear_depth * depth_scale();
+    return linear_depth * view_depth_encoding().scale;
 }
 
 fn decode_depth(stored: f32) -> f32 {
-    return stored / depth_scale();
+    return stored / view_depth_encoding().scale;
 }
 
-/// The linear depth of a point: its distance in front of `depth_origin`, limited to what can be
-/// encoded.
+/// The linear depth of a point: its distance in front of the encoding's origin, limited to what can
+/// be stored.
 fn to_linear_depth(ndc: vec3<f32>) -> f32 {
-    return clamp(view_distance(ndc) - depth_origin(), 0.0, F16_MAX / depth_scale());
+    let encoding = view_depth_encoding();
+    return clamp(view_distance(ndc) - encoding.origin, 0.0, F16_MAX / encoding.scale);
 }
 
-/// How much `b` is in front of `a`: 1 when well in front, 0 when well behind, and 0.5 at the same
-/// depth.
-fn depth_in_front(a: f32, b: f32) -> f32 {
-    let extent = SOFT_DEPTH_EXTENT * max(min(a, b), 1e-12);
-    return clamp(0.5 + (a - b) / extent, 0.0, 1.0);
+/// How much something at `other_depth` is in front of something at `depth`: 1 when well in front, 0
+/// when well behind, and 0.5 at the same depth.
+fn depth_in_front(depth: f32, other_depth: f32) -> f32 {
+    let extent = SOFT_DEPTH_EXTENT * max(min(depth, other_depth), 1e-12);
+    return clamp(0.5 + (depth - other_depth) / extent, 0.0, 1.0);
 }
 
-/// How much a static tap tells about what is blurred over a static center: nothing if it is in
-/// front of it. What passes between the two is hidden behind the tap, and counting that would let
-/// the sharp background through as a dark line around the tap's surface.
+/// How much a tap can tell about the blur over a static center: 1 up to the center's depth, fading
+/// to 0 in front of it. What passes between the two is hidden behind such a tap, and counting it
+/// would leave a dark line around the tap's surface.
 fn not_in_front(center_depth: f32, tap_depth: f32) -> f32 {
     return saturate(2.0 - 2.0 * depth_in_front(center_depth, tap_depth));
 }
 
 /// How much a pixel shows its own full resolution detail rather than its own blur.
 fn static_weight(velocity: vec2<f32>) -> f32 {
-    return saturate(1.5 - length(velocity));
+    return saturate(1.0 + MIN_BLUR_RADIUS - length(velocity));
 }
 
 /// The shutter angle is the fraction of the frame that the shutter is open.
@@ -142,11 +156,11 @@ fn neighborhood_tile(p: vec2<i32>) -> vec2<i32> {
     return min(p / TILE_SIZE, vec2<i32>(textureDimensions(neighbor_max_velocity)) - 1);
 }
 
-/// The velocity (xy) and curvature (z) of a motion, `offset` pixels away from where they are
+/// The velocity (xy) and curvature (z) `offset` pixels away from where they are
 /// `velocity` and `curvature`. Something turning moves in a different direction at every point:
 /// along circles around the center `perpendicular(direction) / curvature` away. The speed is kept,
 /// because it is the largest nearby and sets how far to look for blur.
-fn motion_at(velocity: vec2<f32>, curvature: f32, offset: vec2<f32>) -> vec3<f32> {
+fn velocity_at(velocity: vec2<f32>, curvature: f32, offset: vec2<f32>) -> vec3<f32> {
     @if(VELOCITY_HISTORY) {
         let speed = length(velocity);
         let direction = velocity / max(speed, 1e-6) + curvature * perpendicular(offset);
@@ -158,24 +172,29 @@ fn motion_at(velocity: vec2<f32>, curvature: f32, offset: vec2<f32>) -> vec3<f32
     return vec3(velocity, 0.0);
 }
 
-/// The motion of a neighborhood tile (see `motion_at`) at pixel `p`. One direction for the whole
-/// tile would miss things that spin next to it.
-fn tile_motion_at(tile_data: vec4<f32>, tile: vec2<i32>, p: vec2<i32>) -> vec3<f32> {
+/// The velocity of a neighborhood tile (see `velocity_at`) at pixel `p`. One direction for the
+/// whole tile would miss things that spin next to it.
+fn tile_velocity_at(tile_data: vec4<f32>, tile: vec2<i32>, p: vec2<i32>) -> vec3<f32> {
     let from_center = vec2<f32>(p - tile * TILE_SIZE) + 0.5 - 0.5 * f32(TILE_SIZE);
-    return motion_at(tile_data.xy, tile_data.z, from_center);
+    return velocity_at(tile_data.xy, tile_data.z, from_center);
 }
 
 /// How many samples the gather takes for a neighborhood whose longest blur radius is
-/// `v_max_length`. Always even, to split them evenly between the two directions. At least four in
-/// each direction: coverage estimated from fewer is so coarse that the edges of slow things break
+/// `v_max_length`. Even, to split them between its two directions. At least four in each, if
+/// `samples` allows: coverage estimated from fewer is so coarse that the edges of slow things break
 /// up into streaks.
 fn gather_sample_count(v_max_length: f32) -> u32 {
     return min(2u * settings.samples, max(8u, 2u * u32(ceil(v_max_length * 0.5))));
 }
 
-/// The path that the smoothing follows: its direction (xy), one stratum of the gather's samples
-/// along it in pixels (z), and its curvature (w).
-///
+/// The path that the smoothing follows.
+struct SmoothingPath {
+    direction: vec2<f32>,
+    /// The length of one of the gather's strata along it, in pixels.
+    stratum: f32,
+    curvature: f32,
+}
+
 /// A pixel whose own blur is longer than a stratum along the dominant velocity is smoothed along
 /// its own path, since the dominant velocity can belong to something else. Other pixels mostly show
 /// the blur of something faster passing over them, which follows the dominant velocity.
@@ -185,12 +204,13 @@ fn smoothing_path(
     v_max_length: f32,
     curvature: f32,
     sample_count: f32,
-) -> vec4<f32> {
-    let tile_step = 4.0 * v_max_length / sample_count;
+) -> SmoothingPath {
+    // Half of the samples go along each of the gather's two directions, and cover the radius on
+    // both sides of the pixel: `2 * v_max_length / (sample_count / 2)`.
+    let dominant_stratum = 4.0 * v_max_length / sample_count;
     let own_length = length(center.xy);
-    return select(
-        vec4(v_max / max(v_max_length, 1e-6), tile_step, curvature),
-        vec4(center.xy / max(own_length, 1e-6), 4.0 * own_length / sample_count, center.w),
-        own_length - MIN_BLUR_RADIUS >= tile_step,
-    );
+    if own_length - MIN_BLUR_RADIUS >= dominant_stratum {
+        return SmoothingPath(center.xy / own_length, 4.0 * own_length / sample_count, center.w);
+    }
+    return SmoothingPath(v_max / max(v_max_length, 1e-6), dominant_stratum, curvature);
 }

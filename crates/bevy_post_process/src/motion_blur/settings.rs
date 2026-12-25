@@ -34,6 +34,9 @@ use super::{pipeline::MotionBlurPipelines, MotionBlurTextures};
 ///   does not reduce this noise.
 /// - MSAA is not supported on WebGL2. It is on by default, so add `Msaa::Off` to the camera there.
 ///
+/// With the default settings, it uses about 20 bytes of memory per pixel of the camera's render
+/// target: 42 MB at 1080p.
+///
 /// # Usage
 ///
 /// Add the [`MotionBlur`] component to a 3D camera to enable and configure motion blur
@@ -77,8 +80,8 @@ pub struct MotionBlur {
     ///     Note that this will result in artifacts where the motion of objects will stretch further
     ///     than they moved between frames; users may find this distracting.
     pub shutter_angle: f32,
-    /// The quality of motion blur: the most samples taken per pixel in each direction along the
-    /// blur.
+    /// The quality of motion blur: half of the most samples taken per pixel. They are split evenly
+    /// between two directions: that of the fastest motion nearby, and that of the pixel itself.
     ///
     /// Higher values reduce the noise in long blurs, and cost more. A blur never takes many more
     /// samples than it is pixels long, so high values change nothing for short ones. Static pixels
@@ -103,11 +106,14 @@ pub struct MotionBlur {
     /// Blur only a quarter of the pixels, and fill in the others from them.
     ///
     /// This makes the most expensive part of motion blur cheaper, which matters most when the whole
-    /// screen moves. Pixels that do not move keep their full resolution detail,
-    /// but the blur itself, and the edges of moving objects, are a little softer and noisier.
+    /// screen moves. Pixels that do not move keep their full resolution detail, but the blur
+    /// itself, and the edges of moving objects, are a little softer and noisier.
     ///
     /// On by default, because the difference is hard to see in motion. Turn it off for the sharpest
     /// blur, for example in stills.
+    ///
+    /// This has no effect on cameras with a transparent clear color, whose alpha has to be blurred
+    /// too.
     pub half_resolution: bool,
     /// The longest blur, on each side of a pixel, as a fraction of the viewport's width.
     ///
@@ -147,7 +153,7 @@ impl Default for MotionBlur {
 impl MotionBlur {
     /// Whether the camera's motion is scaled, which needs it separated from objects' motion.
     pub(super) fn scales_camera_motion(&self) -> bool {
-        self.camera_rotation_blur != 1.0 || self.camera_translation_blur != 1.0
+        self.camera_rotation_blur < 1.0 || self.camera_translation_blur < 1.0
     }
 }
 

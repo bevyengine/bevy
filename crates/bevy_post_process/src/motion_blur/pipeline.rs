@@ -1,4 +1,5 @@
 use bevy_asset::{load_embedded_asset, AssetServer, Handle};
+use bevy_camera::{ClearColor, ClearColorConfig};
 use bevy_core_pipeline::{prepass::PreviousViewData, FullscreenShader};
 use bevy_ecs::{
     component::Component,
@@ -7,6 +8,7 @@ use bevy_ecs::{
     system::{Commands, Query, Res, ResMut},
 };
 use bevy_render::{
+    camera::ExtractedCamera,
     render_resource::{
         binding_types::{
             sampler, texture_2d, texture_2d_multisampled, texture_storage_2d, uniform_buffer,
@@ -550,15 +552,23 @@ pub(super) fn prepare_motion_blur_pipelines(
     mut render_pipelines: ResMut<SpecializedRenderPipelines<MotionBlurPipeline>>,
     mut compute_pipelines: ResMut<SpecializedComputePipelines<MotionBlurPipeline>>,
     pipeline: Res<MotionBlurPipeline>,
-    views: Query<(Entity, &ExtractedView, &Msaa, &MotionBlur)>,
+    clear_color: Res<ClearColor>,
+    views: Query<(Entity, &ExtractedView, &ExtractedCamera, &Msaa, &MotionBlur)>,
 ) {
-    for (entity, view, msaa, motion_blur) in &views {
+    for (entity, view, camera, msaa, motion_blur) in &views {
         let mut render = |key| render_pipelines.specialize(&pipeline_cache, &pipeline, key);
         let mut compute = |key| compute_pipelines.specialize(&pipeline_cache, &pipeline, key);
 
         let multisampled = msaa.samples() > 1;
         let velocity_history = pipeline.has_velocity_history(motion_blur);
-        let half_resolution = motion_blur.half_resolution;
+        let background = match camera.clear_color {
+            ClearColorConfig::Default => Some(clear_color.0),
+            ClearColorConfig::Custom(color) => Some(color),
+            ClearColorConfig::None => None,
+        };
+        let transparent = background.is_some_and(|color| color.alpha() < 1.0);
+        // The half resolution blur stores coverage where alpha would go.
+        let half_resolution = motion_blur.half_resolution && !transparent;
         let blur_format = if half_resolution {
             INTERMEDIATE_FORMAT
         } else {

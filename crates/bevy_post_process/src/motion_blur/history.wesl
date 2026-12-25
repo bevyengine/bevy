@@ -7,10 +7,10 @@
 
 import bevy_render::view::{frag_coord_to_uv, ndc_to_uv, uv_to_ndc};
 import package::motion_blur::{
-    bindings::{history, history_output, motion_vectors, turns_output, view},
+    bindings::{history, history_output, motion_vectors, previous_view, turns_output, view},
     common::{
-        SAME_SURFACE_DEPTH, complex_mul, cross_2d, decode_depth, depth_origin, encode_depth,
-        half_exposure, in_viewport, perpendicular,
+        SAME_SURFACE_DEPTH, complex_mul, cross_2d, depth_encoding, encode_depth,
+        half_exposure, in_viewport, perpendicular, view_depth_encoding,
     },
     motion::{pixel_depth, pixel_motion},
 };
@@ -23,13 +23,15 @@ const MIN_SPEED_CHANGE: f32 = 0.3;
 const MAX_SPEED_CHANGE: f32 = 3.3;
 
 /// The path that a pixel's point sweeps over the blur, `s` from -1 to 1 across the exposure:
-/// `a sin(theta s) / theta + b (1 - cos(theta s)) / theta^2`. A point turning steadily about an
-/// axis moves on a circle, which the camera sees as an ellipse: this is that ellipse's arc through
-/// the pixel, where the point turns by `theta` in half the exposure. On a circle on screen, `b` is
-/// `perpendicular(a) * theta`, and on a straight line, it is zero.
+/// `velocity sin(theta s) / theta + acceleration (1 - cos(theta s)) / theta^2`. A point turning
+/// steadily about an axis moves on a circle, which the camera sees as an ellipse: this is that
+/// ellipse's arc through the pixel, where the point turns by `theta` in half the exposure.
 struct Path {
-    a: vec2<f32>,
-    b: vec2<f32>,
+    /// The velocity at the pixel.
+    velocity: vec2<f32>,
+    /// How the velocity changes with `s`: zero on a straight line, and
+    /// `perpendicular(velocity) * theta` on a circle on screen.
+    acceleration: vec2<f32>,
 }
 
 /// The path that turns by `theta` to each side of `pixel`, and ends at `ahead` and `behind`.
@@ -42,13 +44,15 @@ fn path_through(pixel: vec2<f32>, ahead: vec2<f32>, behind: vec2<f32>, theta: f3
 }
 
 /// How fast a path turns at the pixel, in radians per pixel along it, toward
-/// `perpendicular(path.a)`. This is all that the later passes know of its shape: they follow a
-/// circular arc, which differs from an ellipse only toward the ends of a long blur. More would take
-/// another full resolution texture.
+/// `perpendicular(path.velocity)`. This is all that the later passes know of its shape: they follow
+/// a circular arc, which differs from an ellipse only toward the ends of a long blur. More would
+/// take another full resolution texture.
 fn path_curvature(path: Path) -> f32 {
-    let speed = length(path.a);
+    let speed = length(path.velocity);
     if speed > 1e-3 {
-        return cross_2d(path.a, path.b) / (speed * speed * speed);
+        let curvature = cross_2d(path.velocity, path.acceleration) / (speed * speed * speed);
+        // Circles of less than a pixel look the same, and could overflow an `f16`.
+        return clamp(curvature, -1.0, 1.0);
     }
     return 0.0;
 }
@@ -66,8 +70,8 @@ fn history_fit(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let coords = vec2<i32>(2u * global_id.xy);
     let current = pixel_motion(coords);
     let motion = current.on_screen;
-    let last = last_motion(coords, motion, current.linear_depth);
-    let depths = vec2(encode_depth(current.linear_depth), encode_depth(last.z));
+    let last = last_history(coords, motion, current.linear_depth);
+    let depths = vec2(encode_depth(current.linear_depth), encode_depth(last.depth));
     textureStore(history_output, global_id.xy, vec4(motion, depths));
 
     let path = turning_path(coords, motion, current.linear_depth, last);
@@ -75,36 +79,48 @@ fn history_fit(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let length_squared = dot(straight, straight);
     var turn = vec3(1.0, 0.0, 0.0);
     if length_squared > 1e-12 {
-        // `path.a / straight`, as complex numbers.
-        let ratio = vec2(dot(path.a, straight), cross_2d(straight, path.a)) / length_squared;
-        turn = vec3(ratio, path_curvature(path));
+        // `path.velocity / straight`, as complex numbers.
+        let ratio = vec2(dot(path.velocity, straight), cross_2d(straight, path.velocity));
+        turn = vec3(ratio / length_squared, path_curvature(path));
     }
     textureStore(turns_output, global_id.xy, vec4(turn, 0.0));
 }
 
-/// Whether the point was visible a frame ago.
-fn has_history(last: vec4<f32>) -> bool {
-    return last.z > 0.0;
+/// The history of the point under a pixel. Depths are linear, zero if unknown, and negative if the
+/// point was hidden or off screen.
+struct PointHistory {
+    /// Its motion over the last frame.
+    motion: vec2<f32>,
+    /// Its depth a frame ago.
+    depth: f32,
+    /// Its depth two frames ago.
+    depth_before: f32,
 }
 
-/// A texel of the velocity history, with linear depths.
-fn load_history(texel: vec2<i32>) -> vec4<f32> {
+/// Whether the point was visible a frame ago.
+fn has_history(last: PointHistory) -> bool {
+    return last.depth > 0.0;
+}
+
+fn load_history(texel: vec2<i32>) -> PointHistory {
     let stored = textureLoad(history, texel, 0);
-    return vec4(stored.xy, decode_depth(stored.z), decode_depth(stored.w));
+    // With a tilted near plane, the scale changes as the camera moves.
+    let scale = depth_encoding(previous_view.view_from_clip, previous_view.clip_from_view).scale;
+    return PointHistory(stored.xy, stored.z / scale, stored.w / scale);
 }
 
 /// Whether a texel of the velocity history is on the surface at `linear_depth`, and moved far
 /// enough to have a direction. `source` is the pixel that the point was at a frame ago, `reach` how
 /// far its depth can have changed, and `speed` how far it moved.
 fn same_surface(
-    last: vec4<f32>,
+    last: PointHistory,
     linear_depth: f32,
     source: vec2<i32>,
     reach: f32,
     speed: f32,
 ) -> bool {
-    let depth_change = abs(last.z - linear_depth);
-    let last_speed = length(last.xy);
+    let depth_change = abs(last.depth - linear_depth);
+    let last_speed = length(last.motion);
     let tolerance = SAME_SURFACE_DEPTH * linear_depth;
     if last_speed < MIN_MOTION {
         return false;
@@ -121,22 +137,25 @@ fn same_surface(
     }
     // Nor can the texel be in front of what is rendered there now: then it belongs to something
     // that has moved on, while a wheel's points move but its surface stays put.
-    return pixel_depth(source) - last.z <= tolerance;
+    return pixel_depth(source) - last.depth <= tolerance;
 }
 
-/// The history of the point under a pixel, where it was a frame ago: its motion over that frame
-/// (xy), its depth then (z), and its depth a frame before that (w). Zero if there is none, except
-/// that `z` is negative if something in front hid the point.
-fn last_motion(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32) -> vec4<f32> {
+/// The history of the point under a pixel, from where it was a frame ago.
+fn last_history(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32) -> PointHistory {
     let source = vec2<i32>(floor(vec2<f32>(coords) + 0.5 - motion));
     let speed = length(motion);
-    if speed < MIN_MOTION || !in_viewport(source) {
-        return vec4(0.0);
+    let unknown = PointHistory(vec2(0.0), 0.0, 0.0);
+    let out_of_sight = PointHistory(vec2(0.0), -linear_depth, 0.0);
+    if speed < MIN_MOTION {
+        return unknown;
+    }
+    if !in_viewport(source) {
+        return out_of_sight;
     }
     // Things turning toward the camera change depth by more than a fixed tolerance allows, so allow
     // for four times as much motion in depth as across the screen. The size of a pixel at this
     // depth is `w` over the projection's vertical scale, across half the viewport's height.
-    let z = -(linear_depth + depth_origin());
+    let z = -(linear_depth + view_depth_encoding().origin);
     let w = view.clip_from_view[2].w * z + view.clip_from_view[3].w;
     let reach = 4.0 * speed * 2.0 * w / (view.clip_from_view[1].y * view.viewport.w);
     let size = vec2<i32>(textureDimensions(history));
@@ -158,23 +177,27 @@ fn last_motion(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32) -> vec4<
             return neighbor;
         }
     }
-    let hidden = has_history(last) && last.z < linear_depth - SAME_SURFACE_DEPTH * linear_depth;
-    return vec4(0.0, 0.0, select(0.0, -1.0, hidden), 0.0);
+    let hidden = has_history(last) && last.depth < linear_depth - SAME_SURFACE_DEPTH * linear_depth;
+    if hidden {
+        return out_of_sight;
+    }
+    return unknown;
 }
 
 /// Turns a motion vector to point along the motion now (xy), with its curvature (z). A motion
 /// vector is the chord of the last frame's path, so it lags by half a frame's turn, and is shorter
 /// than the arc. The turn is known from the chord before it.
-fn centered_motion(motion: vec2<f32>, last: vec4<f32>) -> vec3<f32> {
+fn centered_motion(motion: vec2<f32>, last: PointHistory) -> vec3<f32> {
     if !has_history(last) {
         return vec3(motion, 0.0);
     }
-    let turn = atan2(cross_2d(last.xy, motion), dot(last.xy, motion));
+    let turn = atan2(cross_2d(last.motion, motion), dot(last.motion, motion));
     // A point turning steadily moves about as far each frame. Chords of very different lengths are
     // a bad match, so trust only a small turn from them, at most 15 degrees.
-    let ratio = length(last.xy) / length(motion);
-    let plausible = ratio > 0.67 && ratio < 1.5;
-    let half_turn = select(clamp(0.5 * turn, -0.26, 0.26), 0.5 * turn, plausible);
+    let ratio = length(last.motion) / length(motion);
+    let plausible = smoothstep(0.55, 0.8, min(ratio, 1.0 / ratio));
+    let limit = mix(0.26, 1.58, plausible);
+    let half_turn = clamp(0.5 * turn, -limit, limit);
     // A chord that subtends `turn` is `2 r sin(turn / 2)` long, and its arc `r turn`.
     let stretch = select(1.0, half_turn / sin(half_turn), abs(half_turn) > 1e-3);
     return vec3(
@@ -186,7 +209,7 @@ fn centered_motion(motion: vec2<f32>, last: vec4<f32>) -> vec3<f32> {
 /// A point in view space, from its position in pixels and its linear depth.
 fn view_position(pixel: vec2<f32>, linear_depth: f32) -> vec3<f32> {
     let ndc = uv_to_ndc(frag_coord_to_uv(pixel, view.viewport));
-    let z = -(linear_depth + depth_origin());
+    let z = -(linear_depth + view_depth_encoding().origin);
     let m = view.clip_from_view;
     let w = m[2].w * z + m[3].w;
     return vec3(
@@ -227,34 +250,51 @@ fn curve_weight(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, last: v
 }
 
 /// The path of a pixel over the exposure, from the history of the point under it.
-fn turning_path(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, last: vec4<f32>) -> Path {
+fn turning_path(
+    coords: vec2<i32>,
+    motion: vec2<f32>,
+    linear_depth: f32,
+    last: PointHistory,
+) -> Path {
     let curved = curved_path(coords, motion, linear_depth, last);
     if !has_history(last) {
         return curved;
     }
     // The motion vector is measured and the curve is a guess, so only leave it with good reason.
-    let weight = curve_weight(coords, motion, linear_depth, last.xy);
-    return Path(mix(motion * half_exposure(), curved.a, weight), curved.b * weight);
+    let weight = curve_weight(coords, motion, linear_depth, last.motion);
+    let velocity = mix(motion * half_exposure(), curved.velocity, weight);
+    return Path(velocity, curved.acceleration * weight);
 }
 
 /// The path if the point follows a curve through its last positions.
-fn curved_path(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, last: vec4<f32>) -> Path {
+fn curved_path(
+    coords: vec2<i32>,
+    motion: vec2<f32>,
+    linear_depth: f32,
+    last: PointHistory,
+) -> Path {
     // A circle on screen, from the turn between the last two motion vectors.
     let centered = centered_motion(motion, last);
     let a = centered.xy * half_exposure();
     let theta = centered.z * length(a);
-    let flat_path = Path(a, perpendicular(a) * theta);
-    // Most moving pixels turn by under a degree over the blur, which is as good as straight.
-    if has_history(last) && last.w > 0.0 && abs(theta) > 0.02 {
-        return circle_path(vec2<f32>(coords) + 0.5, motion, linear_depth, last, flat_path);
+    let screen_circle = Path(a, perpendicular(a) * theta);
+    // Most moving pixels turn by about a degree or less to each side, where an ellipse hardly
+    // differs from this circle.
+    if has_history(last) && last.depth_before > 0.0 && abs(theta) > 0.02 {
+        return circle_path(vec2<f32>(coords) + 0.5, motion, linear_depth, last, screen_circle);
     }
     // Not where the history is missing for other reasons: a wheel spinning too fast for its motion
     // vectors to follow loses it every frame, and its turn from them would be wrong.
-    let uncovered = last.z < 0.0 || (has_history(last) && last.w < 0.0);
+    let uncovered = last.depth < 0.0 || (has_history(last) && last.depth_before < 0.0);
     if uncovered {
-        return uncovered_path(coords, motion, linear_depth, flat_path);
+        return uncovered_path(coords, motion, linear_depth, screen_circle);
     }
-    return flat_path;
+    return screen_circle;
+}
+
+/// The angle from `before` to `after`, counterclockwise around `axis`.
+fn angle_around(axis: vec3<f32>, before: vec3<f32>, after: vec3<f32>) -> f32 {
+    return atan2(dot(cross(before, after), axis), dot(before, after));
 }
 
 /// The path on the circle through a point's last three positions in view space, which is an ellipse
@@ -263,12 +303,12 @@ fn circle_path(
     pixel: vec2<f32>,
     motion: vec2<f32>,
     linear_depth: f32,
-    last: vec4<f32>,
+    last: PointHistory,
     fallback: Path,
 ) -> Path {
     let p0 = view_position(pixel, linear_depth);
-    let p1 = view_position(pixel - motion, last.z);
-    let p2 = view_position(pixel - motion - last.xy, last.w);
+    let p1 = view_position(pixel - motion, last.depth);
+    let p2 = view_position(pixel - motion - last.motion, last.depth_before);
     // In units of one side of the triangle. The center depends on its fifth power, which for
     // something as far away as the sky would overflow.
     let unit = max(length(p2 - p0), 1e-30);
@@ -281,18 +321,17 @@ fn circle_path(
     }
     let to_center = cross(dot(e1, e1) * e2 - dot(e2, e2) * e1, normal) / (2.0 * normal_squared);
     let center = p0 + to_center * unit;
-    let r0 = p0 - center;
-    let r1 = p1 - center;
-    let r2 = p2 - center;
-    let turned = cross(r1, r0);
+    let r1 = e1 - to_center;
+    let r2 = e2 - to_center;
+    let turned = cross(r1, -to_center);
     let axis = turned / max(length(turned), 1e-30);
-    let turn = atan2(length(turned), dot(r1, r0));
-    let turn_before = atan2(dot(cross(r2, r1), axis), dot(r2, r1));
-    let ratio = turn_before / max(turn, 1e-6);
+    let turn = angle_around(axis, r1, -to_center);
+    let ratio = angle_around(axis, r2, r1) / max(turn, 1e-6);
     let theta = turn * half_exposure();
-    if ratio <= 0.8 || ratio >= 1.25 || theta <= 1e-3 {
+    if !(ratio > 0.8 && ratio < 1.25 && theta > 1e-3) {
         return fallback;
     }
+    let r0 = p0 - center;
     let side = cross(axis, r0);
     let ahead = screen_position(center + r0 * cos(theta) + side * sin(theta));
     let behind = screen_position(center + r0 * cos(theta) - side * sin(theta));
@@ -305,7 +344,7 @@ fn circle_path(
     // motion vector's. It should also head the same way, unless the turn is steady: on a circle
     // seen at an angle, a point can head away from the last frame's chord.
     let steady = abs(ratio - 1.0) < 0.05;
-    if similar_speed(path.a, motion) && (steady || dot(path.a, motion) > 0.0) {
+    if similar_speed(path.velocity, motion) && (steady || dot(path.velocity, motion) > 0.0) {
         return path;
     }
     return fallback;
@@ -337,10 +376,10 @@ fn on_plane(pixel: vec2<f32>, origin: vec3<f32>, normal: vec3<f32>) -> vec3<f32>
     return near + along * (dot(normal, origin - near) / dot(normal, along));
 }
 
-/// The path of a point that something in front has just uncovered, and with it the point's last
-/// positions: from how the surface around it turns in this frame, or `fallback` where it doesn't
-/// turn within its own plane, like a wheel. The plane comes from neighboring depths, and the turn
-/// from the neighbors' motion vectors.
+/// The path of a point that something in front has just uncovered, or that just came on screen, and
+/// with it the point's last positions: from how the surface around it turns in this frame, or
+/// `fallback` where it doesn't turn within its own plane, like a wheel. The plane comes from
+/// neighboring depths, and the turn from the neighbors' motion vectors.
 fn uncovered_path(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, fallback: Path) -> Path {
     let step_x = surface_neighbor(coords, vec2(2, 0), linear_depth);
     let step_y = surface_neighbor(coords, vec2(0, 2), linear_depth);
@@ -365,8 +404,8 @@ fn uncovered_path(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, fallb
     let edge_y = now_y - now;
     let edge_before_x = before_x - before;
     let edge_before_y = before_y - before;
-    let turn_x = atan2(dot(cross(edge_before_x, edge_x), normal), dot(edge_before_x, edge_x));
-    let turn_y = atan2(dot(cross(edge_before_y, edge_y), normal), dot(edge_before_y, edge_y));
+    let turn_x = angle_around(normal, edge_before_x, edge_x);
+    let turn_y = angle_around(normal, edge_before_y, edge_y);
     let stretch_x = length(edge_before_x) / length(edge_x);
     let stretch_y = length(edge_before_y) / length(edge_y);
     let turn = 0.5 * (turn_x + turn_y);
@@ -397,8 +436,11 @@ fn uncovered_path(coords: vec2<i32>, motion: vec2<f32>, linear_depth: f32, fallb
         ends[i] = end.xy;
     }
     let path = path_through(pixel, ends[0], ends[1], turn * half_exposure());
-    if !similar_speed(path.a, motion) || dot(path.a, motion) <= 0.0 {
+    if !similar_speed(path.velocity, motion) || dot(path.velocity, motion) <= 0.0 {
         return fallback;
     }
-    return Path(mix(fallback.a, path.a, weight), mix(fallback.b, path.b, weight));
+    return Path(
+        mix(fallback.velocity, path.velocity, weight),
+        mix(fallback.acceleration, path.acceleration, weight),
+    );
 }

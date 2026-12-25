@@ -21,7 +21,9 @@ pub use settings::{MotionBlur, MotionBlurUniform};
 
 use crate::{
     bloom::bloom,
-    motion_blur::pipeline::{MotionBlurPipeline, INTERMEDIATE_FORMAT, TILE_DEPTH_FORMAT},
+    motion_blur::pipeline::{
+        MotionBlurPipeline, MotionBlurPipelines, INTERMEDIATE_FORMAT, TILE_DEPTH_FORMAT,
+    },
 };
 use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
@@ -49,7 +51,8 @@ use bevy_shader::load_shader_library;
 
 /// The size, in pixels, of the square screen tiles that velocities are reduced to.
 ///
-/// Must match `TILE_SIZE` in `common.wesl`.
+/// Must match `TILE_SIZE` in `common.wesl` and the workgroup sizes of `prepare` and `history_fit`.
+/// At most 16, because `prepare` stores a pixel's place in its tile in 8 bits.
 const TILE_SIZE: u32 = 16;
 
 /// Adds support for per-object motion blur to the app. See [`MotionBlur`] for details.
@@ -143,11 +146,12 @@ fn prepare_motion_blur_textures(
     render_device: Res<RenderDevice>,
     mut texture_cache: ResMut<TextureCache>,
     pipeline: Res<MotionBlurPipeline>,
-    views: Query<(Entity, &ViewTarget, &MotionBlur)>,
+    views: Query<(Entity, &ViewTarget, &MotionBlur, &MotionBlurPipelines)>,
     mut swap_history: Local<bool>,
 ) {
     *swap_history = !*swap_history;
-    for (entity, view_target, motion_blur) in &views {
+    for (entity, view_target, motion_blur, pipelines) in &views {
+        let half_resolution = pipelines.upsample.is_some();
         let size = view_target.main_texture().size();
         let divided_size = |divisor| Extent3d {
             width: size.width.div_ceil(divisor),
@@ -201,7 +205,7 @@ fn prepare_motion_blur_textures(
                 turns: texture("motion_blur_turns", INTERMEDIATE_FORMAT, half_size, storage),
             }
         });
-        let smoothed = motion_blur.half_resolution.then(|| SmoothedBlurTextures {
+        let smoothed = half_resolution.then(|| SmoothedBlurTextures {
             blurred: texture(
                 "motion_blur_smoothed",
                 INTERMEDIATE_FORMAT,
@@ -215,7 +219,7 @@ fn prepare_motion_blur_textures(
                 attachment,
             ),
         });
-        let (gathered_format, gathered_size) = if motion_blur.half_resolution {
+        let (gathered_format, gathered_size) = if half_resolution {
             (INTERMEDIATE_FORMAT, half_size)
         } else {
             (view_target.main_texture_format(), size)

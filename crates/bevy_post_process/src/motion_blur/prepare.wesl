@@ -37,7 +37,7 @@ fn prepared_texel(coords: vec2<i32>) -> vec4<f32> {
 fn block_turn(coords: vec2<i32>, motion: PixelMotion) -> vec3<f32> {
     let size = vec2<i32>(textureDimensions(turns));
     let block = coords / 2;
-    // Toward the blocks nearest this pixel: those whose corners are a pixel away.
+    // Toward the nearest corners. From an even coordinate, those on both sides are as near.
     let step = select(vec2(-1), vec2(1), (coords & vec2(1)) == vec2(1));
     for (var i = 0; i < 4; i++) {
         let offset = vec2(i & 1, i >> 1u) * step;
@@ -45,8 +45,8 @@ fn block_turn(coords: vec2<i32>, motion: PixelMotion) -> vec3<f32> {
         let turn = textureLoad(turns, texel, 0).xyz;
         let corner = textureLoad(history, texel, 0);
         let depth_difference = abs(motion.linear_depth - decode_depth(corner.z));
-        // Across a block of anything turning less than half a turn a frame, motion differs by less
-        // than this.
+        // The pixels of one block pass this if they turn by less than 40 degrees a frame. Faster
+        // turns pass too, except near their center.
         if depth_difference < SAME_SURFACE_DEPTH * motion.linear_depth
             && length(motion.on_screen - corner.xy) < 0.1 * length(motion.on_screen) + 1.0 {
             return turn;

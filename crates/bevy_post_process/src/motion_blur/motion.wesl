@@ -104,7 +104,8 @@ fn scale_camera_motion(ndc: vec3<f32>, motion: vec2<f32>) -> vec2<f32> {
         + translation_motion * settings.camera_translation_blur;
     // Only the length of that, and never more than the motion on screen: without the camera's part,
     // an object that the camera follows would get a large velocity opposite to the camera's.
-    return motion * min(length(kept) / max(length(motion), 1e-12), 1.0);
+    let pixels = view.viewport.zw;
+    return motion * min(length(kept * pixels) / max(length(motion * pixels), 1e-12), 1.0);
 }
 
 /// Packs a pixel's blur velocity, linear depth, and the curvature of its path, for the `prepared`

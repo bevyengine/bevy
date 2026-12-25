@@ -1,9 +1,12 @@
-//! The reconstruction filter, from:
-//! - Guertin, McGuire and Nowrouzezahrai, "A Fast and Stable Feature-Aware Motion Blur Filter"
-//!   (HPG 2014).
-//! - McGuire et al., "A Reconstruction Filter for Plausible Motion Blur" (I3D 2012), which it
-//!   builds
-//!   on.
+//! The reconstruction filter. For each pixel, it samples along two directions: that of the dominant
+//! velocity, which finds things that blur over the pixel, and the pixel's own, which finds what its
+//! blur uncovers. Samples in front whose path passes over the pixel form a foreground layer. The
+//! rest form a background layer, and the two are mixed by how much the foreground covers.
+//!
+//! Based on:
+//! - Guertin, McGuire and Nowrouzezahrai, "A Fast and Stable Feature-Aware Motion Blur Filter" (HPG
+//!   2014), and the filter it builds on:
+//! - McGuire et al., "A Reconstruction Filter for Plausible Motion Blur" (I3D 2012).
 //! - Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare" (SIGGRAPH 2014).
 
 import package::motion_blur::{
@@ -12,14 +15,16 @@ import package::motion_blur::{
     },
     common::{
         MIN_BLUR_RADIUS, TILE_SIZE, block_near_viewport, block_pixel, clamp_to_viewport,
-        depth_in_front, gather_sample_count, in_viewport, perpendicular, scene_color, smoothing_path,
-        tile_motion_at,
+        depth_in_front, gather_sample_count, in_viewport, perpendicular, scene_color,
+        smoothing_path, tile_velocity_at,
     },
 };
 
 /// How much faster than `MIN_BLUR_RADIUS`, in pixels, a pixel must be for its own velocity to fully
 /// set its second sampling direction.
 const CENTER_DIRECTION_THRESHOLD: f32 = 1.5;
+/// A path that misses the pixel by this many pixels does not pass over it at all.
+const MAX_MISS: f32 = 2.0;
 /// The most that a sample counts for passing over the pixel faster than the samples are spread.
 /// More would let a single sample stand out as noise.
 const MAX_DENSITY: f32 = 4.0;
@@ -70,6 +75,26 @@ fn uniform_motion_along(p: vec2<i32>, v_max: vec2<f32>, v_max_length: f32) -> bo
         }
     }
     return true;
+}
+
+/// The blur where everything that the samples can reach moves alike: neither depth nor velocity
+/// changes the result there, so it is a plain average.
+fn uniform_blur(
+    p: vec2<i32>,
+    center_color: vec4<f32>,
+    neighborhood: vec3<f32>,
+    sample_count: u32,
+    noise: f32,
+) -> vec4<f32> {
+    let radius = length(neighborhood.xy);
+    let direction = neighborhood.xy / radius;
+    var sum = center_color;
+    for (var i = 0u; i < sample_count; i++) {
+        let t = mix(-1.0, 1.0, (f32(i) + noise) / f32(sample_count));
+        let offset = along_path(direction, t * radius, neighborhood.z);
+        sum += scene_color(clamp_to_viewport(p + vec2<i32>(round(offset))));
+    }
+    return sum / (f32(sample_count) + 1.0);
 }
 
 /// Interleaved gradient noise (Jimenez 2014): a cheap per-pixel value in [0, 1) whose 3x3
@@ -161,7 +186,7 @@ fn move_onto_path(from_point: Passing, p: vec2<i32>) -> Passing {
     // Something static there is not what moves over the pixel. Right beside the pixel it would
     // count as the surface the pixel is on, and leave a seam around the object's outline.
     let moving = length(to.data.xy) >= MIN_BLUR_RADIUS;
-    to.miss = select(2.0, arc_miss(sample_path(to.data), vec2<f32>(p - to.coords)), moving);
+    to.miss = select(MAX_MISS, arc_miss(sample_path(to.data), vec2<f32>(p - to.coords)), moving);
     return to;
 }
 
@@ -218,13 +243,15 @@ fn mean_nearness(distance: f32, radius: f32, width: f32) -> f32 {
     return (ahead - behind) / (2.0 * radius);
 }
 
-/// At half resolution, alpha carries how much of the pixel is covered by something in front blurred
-/// over it, from which the smoothing separates that from a static pixel's own color.
-fn gather_alpha(alpha: f32, coverage: f32) -> f32 {
+/// The output of the pass. At half resolution, alpha carries how much of the pixel is covered by
+/// something in front blurred over it, from which the smoothing separates that from a static
+/// pixel's own color. That leaves no room for the color's own alpha, so cameras with a transparent
+/// background do not use half resolution.
+fn gathered(color: vec4<f32>, coverage: f32) -> vec4<f32> {
     @if(HALF_RESOLUTION) {
-        return coverage;
+        return vec4(color.rgb, coverage);
     }
-    return alpha;
+    return color;
 }
 
 /// A second direction to sample along, and how far.
@@ -247,28 +274,26 @@ fn center_sampling(
     let has_across = across_length >= MIN_BLUR_RADIUS;
     let center_length = max(length(center.xy), MIN_BLUR_RADIUS);
 
-    var static_direction = select(
-        neighborhood.xy / v_max_length,
-        across.xy / max(across_length, 1e-6),
-        has_across,
-    );
-    var curvature = 0.0;
-    @if(VELOCITY_HISTORY) {
-        let static_curvature = select(neighborhood.z, across.z, has_across);
-        curvature = select(static_curvature, center.w, center_moving > 0.5);
+    // For a static pixel.
+    let nearby = select(neighborhood, across, has_across);
+    let nearby_length = select(v_max_length, across_length, has_across);
+    var direction = nearby.xy / nearby_length;
+    var curvature = nearby.z;
+    // Point it the way the center moves, so that mixing the two does not cancel out.
+    if dot(direction, center.xy) < 0.0 {
+        direction = -direction;
+        curvature = -curvature;
     }
-    if dot(static_direction, center.xy) < 0.0 {
-        static_direction = -static_direction;
-        curvature = select(-curvature, curvature, center_moving > 0.5);
+    @if(VELOCITY_HISTORY) {
+        curvature = select(curvature, center.w, center_moving > 0.5);
     }
 
     var sampling: CenterSampling;
-    sampling.direction = normalize(mix(static_direction, center.xy / center_length, center_moving));
+    sampling.direction = normalize(mix(direction, center.xy / center_length, center_moving));
     sampling.curvature = curvature;
     // A moving pixel's samples cover its own blur: spread over a much faster neighbor's, few would
     // land within its reach.
-    let static_extent = select(v_max_length, across_length, has_across);
-    sampling.extent = mix(static_extent, min(center_length, v_max_length), center_moving);
+    sampling.extent = mix(nearby_length, min(center_length, v_max_length), center_moving);
     return sampling;
 }
 
@@ -282,34 +307,26 @@ fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let center_color = scene_color(p);
     if outside {
-        return vec4(center_color.rgb, gather_alpha(center_color.a, 0.0));
+        return gathered(center_color, 0.0);
     }
 
     // At half resolution, index the noise by the half resolution pixel: skipping every other texel
     // would lose how evenly it is spread.
     let tile = jittered_tile(p, tile_noise(floor(position.xy)));
-    let neighborhood = tile_motion_at(textureLoad(neighbor_max_velocity, tile, 0), tile, p);
+    let neighborhood = tile_velocity_at(textureLoad(neighbor_max_velocity, tile, 0), tile, p);
     let v_max = neighborhood.xy;
     let v_max_length = length(v_max);
     if v_max_length < MIN_BLUR_RADIUS {
-        return vec4(center_color.rgb, gather_alpha(center_color.a, 0.0));
+        return gathered(center_color, 0.0);
     }
 
     var sample_count = gather_sample_count(v_max_length);
     let center = textureLoad(prepared, p, 0);
     let smoothing = smoothing_path(center, v_max, v_max_length, neighborhood.z, f32(sample_count));
-    let noise = sample_noise(floor(position.xy), smoothing.xy);
+    let noise = sample_noise(floor(position.xy), smoothing.direction);
 
-    // Where everything that the samples can reach moves alike, neither depth nor velocity changes
-    // the result, so the blur is a plain average.
     if uniform_motion_along(p, v_max, v_max_length) {
-        var sum = center_color.rgb;
-        for (var i = 0u; i < sample_count; i++) {
-            let t = mix(-1.0, 1.0, (f32(i) + noise) / f32(sample_count));
-            let offset = along_path(v_max / v_max_length, t * v_max_length, neighborhood.z);
-            sum += scene_color(clamp_to_viewport(p + vec2<i32>(round(offset)))).rgb;
-        }
-        return vec4(sum / (f32(sample_count) + 1.0), gather_alpha(center_color.a, 1.0));
+        return gathered(uniform_blur(p, center_color, neighborhood, sample_count, noise), 1.0);
     }
 
     let center_length = max(length(center.xy), MIN_BLUR_RADIUS);
@@ -328,26 +345,26 @@ fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let offsets = vec2(noise, fract(noise + 0.5));
 
     let dominant_direction = v_max / v_max_length;
-    let across = tile_motion_at(textureLoad(cross_neighbor_max_velocity, tile, 0), tile, p);
+    let across = tile_velocity_at(textureLoad(cross_neighbor_max_velocity, tile, 0), tile, p);
     let own = center_sampling(center, center_moving, neighborhood, across);
     let center_path = sample_path(center);
 
     // The foreground layer is the samples in front whose blur passes over the pixel, and covers it
     // by the fraction that do (Jimenez 2014). The rest is the background layer, normalized
     // separately: normalizing both together makes silhouettes jump.
-    var foreground_sum = vec3(0.0);
+    var foreground_sum = vec4(0.0);
     var foreground_weight = 0.0;
-    // Along each of the two directions.
+    // Along the dominant direction (x) and the center's (y).
     var foreground_coverage = vec2(0.0);
     // The center only fills in when no sample reaches the pixel. As a full sample, it would make a
     // moving object stronger inside its silhouette than outside.
-    var background_sum = center_color.rgb * 1e-3;
+    var background_sum = center_color * 1e-3;
     var background_weight = 1e-3;
     // What is hidden behind the center is filled in from beside it. Weighted by the inverse square
     // of the distance, the samples beyond an edge at distance `d` add up to `1 / d`, which
     // interpolates linearly between the edges on both sides. This only sets its color, not how much
     // shows through.
-    var hidden_sum = vec3(0.0);
+    var hidden_sum = vec4(0.0);
     var hidden_nearness = 0.0;
     var hidden_weight = 0.0;
 
@@ -363,14 +380,14 @@ fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         let sample_coords = clamp_to_viewport(p + vec2<i32>(round(offset)));
         let sample_data = textureLoad(prepared, sample_coords, 0);
         let sample_length = max(length(sample_data.xy), MIN_BLUR_RADIUS);
-        let sample_color = scene_color(sample_coords).rgb;
+        let sample_color = scene_color(sample_coords);
 
         let can_reach = sample_distance <= sample_length + 1.0;
         let passing = find_passing(sample_coords, sample_data, can_reach, p, center_static);
         var passing_color = sample_color;
         var passing_distance = sample_distance;
         if any(passing.coords != sample_coords) {
-            passing_color = scene_color(passing.coords).rgb;
+            passing_color = scene_color(passing.coords);
             passing_distance = length(vec2<f32>(p - passing.coords));
         }
         let passing_length = max(length(passing.data.xy), MIN_BLUR_RADIUS);
@@ -380,7 +397,7 @@ fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         // a weight of one: they are the surface beside the pixel.
         let passing_moving = saturate(passing_length - MIN_BLUR_RADIUS);
         let density = mix(1.0, min(extent / passing_length, MAX_DENSITY), passing_moving);
-        let hits = saturate(2.0 - abs(passing.miss));
+        let hits = saturate(MAX_MISS - abs(passing.miss));
         let passes = reaches(passing_distance, passing_length) * hits * density;
         // At the same depth, a sample is half in front and half behind. That is the center's own
         // surface, so its half in front belongs to the background layer. As coverage, it would
@@ -392,19 +409,19 @@ fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
         // A sample behind shows through only where the center's own path crosses it: something
         // spinning does not uncover what is behind it.
-        let background = 1.0 - depth_in_front(center.z, sample_data.z);
+        let is_behind = 1.0 - depth_in_front(center.z, sample_data.z);
         let center_miss = abs(arc_miss(center_path, vec2<f32>(sample_coords - p)));
         let uncovers = saturate(2.0 - center_miss / (1.0 + 0.1 * sample_distance));
         let on_center_path = mix(1.0, uncovers, center_moving);
         let alignment = abs(dot(own.direction, direction)) * center_moving;
-        let behind =
-            background * reaches(sample_distance, center_length) * alignment * on_center_path;
+        let shows_behind =
+            is_behind * reaches(sample_distance, center_length) * alignment * on_center_path;
         // Samples at the same depth hide nothing. And the center only uncovers what it moves
         // relative to. Squared, because the sides of something that spins also move a little
         // relative to each other.
         let relative = sample_data.xy - center.xy;
         let uncovered = saturate(dot(relative, relative) / (center_length * center_length));
-        let hidden = behind * saturate(2.0 - 1.0 / max(background, 0.5)) * uncovered;
+        let hidden = shows_behind * saturate(2.0 - 1.0 / max(is_behind, 0.5)) * uncovered;
         let spacing = max(extent / strata, 1.0);
         let nearness = hidden * mean_nearness(sample_distance, sample_length, spacing);
 
@@ -414,8 +431,8 @@ fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         hidden_sum += sample_color * nearness;
         hidden_nearness += nearness;
         hidden_weight += hidden;
-        background_sum += sample_color * (behind - hidden) + passing_color * beside;
-        background_weight += behind - hidden + beside;
+        background_sum += sample_color * (shows_behind - hidden) + passing_color * beside;
+        background_weight += shows_behind - hidden + beside;
     }
     background_sum += hidden_sum * (hidden_weight / max(hidden_nearness, 1e-12));
     background_weight += hidden_weight;
@@ -433,5 +450,5 @@ fn gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let foreground_color = foreground_sum / max(foreground_weight, 1e-6);
     let background_color = background_sum / background_weight;
     let color = mix(background_color, foreground_color, coverage);
-    return vec4(color, gather_alpha(center_color.a, coverage));
+    return gathered(color, coverage);
 }

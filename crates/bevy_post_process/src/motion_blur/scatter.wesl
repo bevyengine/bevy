@@ -5,7 +5,7 @@
 
 import package::motion_blur::{
     bindings::{neighbor_max_velocity, tile_max_velocity},
-    common::{MIN_BLUR_RADIUS, TILE_SIZE, cross_2d, motion_at, perpendicular},
+    common::{MIN_BLUR_RADIUS, TILE_SIZE, cross_2d, velocity_at, perpendicular},
 };
 
 /// How far, in pixels, a velocity's blur must stray from the line of the dominant velocity for
@@ -63,26 +63,26 @@ fn scatter_vertex(@builtin(vertex_index) vertex_index: u32) -> ScatterOutput {
     return out;
 }
 
-/// The motion that a scattered tile carries to the tile it covers.
-fn scattered_motion(in: ScatterOutput) -> vec3<f32> {
-    return motion_at(in.velocity, in.curvature, (in.position.xy - in.source) * f32(TILE_SIZE));
+/// The velocity that a scattered tile carries to the tile it covers.
+fn scattered_velocity(in: ScatterOutput) -> vec3<f32> {
+    return velocity_at(in.velocity, in.curvature, (in.position.xy - in.source) * f32(TILE_SIZE));
 }
 
 @fragment
 fn scatter_fragment(in: ScatterOutput) -> @location(0) vec4<f32> {
-    return vec4(scattered_motion(in), 1.0);
+    return vec4(scattered_velocity(in), 1.0);
 }
 
 /// Keeps the largest velocity that samples along the dominant one would miss, because its blur
 /// strays from that line. Static pixels use it as their second sampling direction.
 @fragment
 fn cross_scatter_fragment(in: ScatterOutput) -> @location(0) vec4<f32> {
-    let motion = scattered_motion(in);
+    let velocity = scattered_velocity(in);
     let dominant = textureLoad(neighbor_max_velocity, vec2<i32>(in.position.xy), 0).xy;
     let dominant_length = length(dominant);
-    let offset = abs(cross_2d(dominant, motion.xy)) / max(dominant_length, 1e-6);
+    let offset = abs(cross_2d(dominant, velocity.xy)) / max(dominant_length, 1e-6);
     if dominant_length >= MIN_BLUR_RADIUS && offset < CROSS_MIN_OFFSET {
         discard;
     }
-    return vec4(motion, 1.0);
+    return vec4(velocity, 1.0);
 }
