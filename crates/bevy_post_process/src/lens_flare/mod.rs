@@ -65,7 +65,7 @@ pub struct LensFlarePlugin;
 /// Needs compute shaders, so it does nothing on WebGL2. A camera that also has [`Bloom`] uses only
 /// that.
 ///
-/// By default it is the glare of a camera's lens. [`LensFlare::GLOW`] is a soft glow.
+/// By default it is the glare of a camera's lens. [`LensFlare::BLOOM`] looks like [`Bloom`].
 #[derive(Component, Reflect, Clone, Default)]
 #[reflect(Component, Default, Clone)]
 #[require(Hdr)]
@@ -77,9 +77,9 @@ pub struct LensFlare {
 }
 
 impl LensFlare {
-    /// A soft, round glow: the same one as [`Bloom::NATURAL`].
-    pub const GLOW: Self = Self {
-        glare: Glare::Glow(Bloom::NATURAL),
+    /// The same look as [`Bloom::NATURAL`].
+    pub const BLOOM: Self = Self {
+        glare: Glare::Bloom(Bloom::NATURAL),
         aperture: Aperture::DEFAULT,
     };
 }
@@ -91,8 +91,8 @@ pub enum Glare {
     /// As a camera's lens does, in a starburst and a halo. It shows around things that are much
     /// brighter than the rest of the image, such as the sun.
     Lens(LensGlare),
-    /// In a glow, as the [`Bloom`] settings that make the same one. The aperture has no effect.
-    Glow(Bloom),
+    /// As [`Bloom`] does with these settings. The aperture has no effect.
+    Bloom(Bloom),
 }
 
 impl Default for Glare {
@@ -201,9 +201,9 @@ impl ExtractComponent<RenderApp> for LensFlare {
         let size = max - min;
         let (intensity, prefilter) = match &settings.glare {
             Glare::Lens(glare) => (glare.intensity, BloomPrefilter::default()),
-            Glare::Glow(bloom) => (bloom.intensity, bloom.prefilter.clone()),
+            Glare::Bloom(bloom) => (bloom.intensity, bloom.prefilter.clone()),
         };
-        let is_glow = matches!(settings.glare, Glare::Glow(_)) as u32;
+        let is_bloom = matches!(settings.glare, Glare::Bloom(_)) as u32;
         if !camera.is_active || size.min_element() == 0 || intensity == 0.0 {
             return None;
         }
@@ -220,8 +220,8 @@ impl ExtractComponent<RenderApp> for LensFlare {
                     0.25 / (knee + 0.00001),
                 ),
                 viewport: (min.as_vec2() / target_size, size.as_vec2() / target_size).into(),
-                dims_fireflies: is_glow,
-                mirrors_edges: is_glow,
+                dims_fireflies: is_bloom,
+                mirrors_edges: is_bloom,
             },
         ))
     }
@@ -588,7 +588,7 @@ fn prepare_lens_flare_pipelines(
         };
         let (prefilter, composite_mode) = match &settings.glare {
             Glare::Lens(_) => (false, BloomCompositeMode::EnergyConserving),
-            Glare::Glow(bloom) => (bloom.prefilter.threshold > 0.0, bloom.composite_mode),
+            Glare::Bloom(bloom) => (bloom.prefilter.threshold > 0.0, bloom.composite_mode),
         };
         let grid = prepared.size.grid;
         commands.entity(entity).insert(LensFlarePipelineIds {

@@ -27,7 +27,7 @@ impl BlurSize {
     pub fn new(viewport: UVec2, glare: &Glare) -> Self {
         let longest = match glare {
             Glare::Lens(_) => MAX_BLURRED_SIZE,
-            Glare::Glow(bloom) => bloom.max_mip_dimension,
+            Glare::Bloom(bloom) => bloom.max_mip_dimension,
         };
         let longest = longest
             .clamp(WORKGROUP_THREADS / 2, MAX_BLURRED_SIZE)
@@ -42,8 +42,8 @@ impl BlurSize {
         let grid = match glare {
             // Spikes can cross the whole view in any direction.
             Glare::Lens(_) => UVec2::splat(2 * blurred.max_element()),
-            // The glow has faded by 80% more than the image's length.
-            Glare::Glow(_) => (blurred * 9).map(|length| length.div_ceil(5)),
+            // `Bloom`'s blur has faded by 80% more than the image's length.
+            Glare::Bloom(_) => (blurred * 9).map(|length| length.div_ceil(5)),
         };
         Self {
             viewport,
@@ -74,7 +74,7 @@ pub fn packed_spectrum(flare: &LensFlare, size: BlurSize) -> Vec<u32> {
             let spectrum = glare_spectrum(&flare.aperture, glare, size.blurred.y, n);
             pack(size, |x, y| spectrum[(x * height + y) as usize])
         }
-        Glare::Glow(bloom) => {
+        Glare::Bloom(bloom) => {
             // The same along both directions of each axis.
             let spectrum = blur_spectrum(bloom, size);
             let peak = spectrum[0];
@@ -115,7 +115,7 @@ pub fn blend_factor(flare: &LensFlare, size: BlurSize) -> f32 {
         Glare::Lens(glare) => {
             glare_share(&flare.aperture, glare, size.blurred.y, size.grid.y as usize)
         }
-        Glare::Glow(bloom) => {
+        Glare::Bloom(bloom) => {
             let last_mip = (mip_chain_size(bloom, size.viewport).1 - 1) as f32;
             // `packed_spectrum` divides by the peak.
             let peak = level_weights(bloom, last_mip as u32 + 1)
@@ -134,13 +134,13 @@ pub fn same_spectrum(a: &LensFlare, b: &LensFlare) -> bool {
                 && glare_a.starburst_size == glare_b.starburst_size
                 && glare_a.halo == glare_b.halo
         }
-        (Glare::Glow(a), Glare::Glow(b)) => same_glow(a, b),
+        (Glare::Bloom(a), Glare::Bloom(b)) => same_bloom(a, b),
         _ => false,
     }
 }
 
 /// Whether two settings have the same [`blur_spectrum`].
-fn same_glow(a: &Bloom, b: &Bloom) -> bool {
+fn same_bloom(a: &Bloom, b: &Bloom) -> bool {
     a.intensity == b.intensity
         && a.low_frequency_boost == b.low_frequency_boost
         && a.low_frequency_boost_curvature == b.low_frequency_boost_curvature
@@ -298,14 +298,14 @@ mod tests {
 
     #[test]
     fn transforms_fit_the_image_and_its_reflection() {
-        let size = |x, y| BlurSize::new(UVec2::new(x, y), &Glare::Glow(Bloom::NATURAL));
+        let size = |x, y| BlurSize::new(UVec2::new(x, y), &Glare::Bloom(Bloom::NATURAL));
         assert_eq!(size(1920, 1080).blurred, UVec2::new(480, 270));
         assert_eq!(size(1920, 1080).grid, UVec2::new(1024, 512));
         assert_eq!(size(3840, 2160).blurred, UVec2::new(480, 270));
         assert_eq!(size(1080, 1920).grid, UVec2::new(512, 1024));
         let viewports = [(1, 1), (100, 1), (513, 513), (2560, 1600), (7680, 4320)];
         for (viewport, glare) in viewports.into_iter().flat_map(|viewport| {
-            [LensFlare::default().glare, LensFlare::GLOW.glare].map(|glare| (viewport, glare))
+            [LensFlare::default().glare, LensFlare::BLOOM.glare].map(|glare| (viewport, glare))
         }) {
             let size = BlurSize::new(viewport.into(), &glare);
             assert!(size.blurred.min_element() >= 1);
@@ -328,7 +328,7 @@ mod tests {
                     BloomCompositeMode::Additive => expected * blend + 1.0,
                 };
             }
-            let size = BlurSize::new(UVec2::new(1920, 1080), &Glare::Glow(bloom.clone()));
+            let size = BlurSize::new(UVec2::new(1920, 1080), &Glare::Bloom(bloom.clone()));
             let spectrum = blur_spectrum(&bloom, size);
             assert!((spectrum[0] - expected).abs() < 1e-4);
             let weights = level_weights(&bloom, last_mip as u32 + 1);
@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn blur_scales_with_the_view() {
         let spectrum = |width, height| {
-            let size = BlurSize::new(UVec2::new(width, height), &Glare::Glow(Bloom::NATURAL));
+            let size = BlurSize::new(UVec2::new(width, height), &Glare::Bloom(Bloom::NATURAL));
             blur_spectrum(&Bloom::NATURAL, size)
         };
         let (small, large) = (spectrum(1920, 1080), spectrum(3840, 2160));
