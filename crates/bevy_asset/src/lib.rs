@@ -741,8 +741,8 @@ mod tests {
         loader::{AssetLoader, LoadContext},
         Asset, AssetApp, AssetEvent, AssetId, AssetLoadError, AssetLoadFailedEvent, AssetPath,
         AssetPlugin, AssetServer, Assets, InvalidGenerationError, LoadState, LoadedAsset,
-        LoadedUntypedAsset, UnapprovedPathMode, UntypedHandle, VisitAssetDependencies,
-        WriteDefaultMetaError,
+        LoadedUntypedAsset, UnapprovedPathMode, UntypedAssetLoadFailedEvent, UntypedHandle,
+        VisitAssetDependencies, WriteDefaultMetaError,
     };
     use alloc::{
         boxed::Box,
@@ -2319,6 +2319,59 @@ mod tests {
             asset_server.load::<CoolText>("../a.cool.ron"),
             Handle::default()
         );
+    }
+
+    #[test]
+    fn unapproved_path_emits_load_failed_events() {
+        let mut app = unapproved_path_setup(UnapprovedPathMode::Deny);
+        let server = app.world().resource::<AssetServer>();
+        let typed = server.load::<CoolText>("../a.cool.ron");
+        let untyped = server.load_builder().load_untyped("../b.cool.ron");
+
+        app.update();
+
+        let failures = app
+            .world()
+            .resource::<Messages<UntypedAssetLoadFailedEvent>>()
+            .iter_current_update_messages();
+        let expected = [
+            (typed.id().untyped(), "../a.cool.ron"),
+            (untyped.id().untyped(), "../b.cool.ron"),
+        ];
+        assert_eq!(failures.len(), expected.len());
+        for (event, (id, path)) in failures.zip(expected) {
+            assert_eq!(event.id, id);
+            assert_eq!(event.path, AssetPath::from(path));
+            assert_matches!(&event.error, AssetLoadError::UnapprovedPath(p) if *p == event.path);
+        }
+
+        let typed_failures = collect_asset_load_failed_events::<CoolText>(app.world_mut());
+        assert_eq!(typed_failures.len(), 1);
+        assert_eq!(typed_failures[0].id, typed.id());
+        let wrapper_failures =
+            collect_asset_load_failed_events::<LoadedUntypedAsset>(app.world_mut());
+        assert_eq!(wrapper_failures.len(), 1);
+        assert_eq!(wrapper_failures[0].id, untyped.id());
+    }
+
+    #[test]
+    fn rejected_path_reports_failure_even_for_unregistered_types() {
+        let mut app = unapproved_path_setup(UnapprovedPathMode::Forbid);
+        let server = app.world().resource::<AssetServer>();
+        let handle = server
+            .load_builder()
+            .load_erased(TypeId::of::<SubText>(), "");
+
+        app.update();
+
+        let mut failures = app
+            .world()
+            .resource::<Messages<UntypedAssetLoadFailedEvent>>()
+            .iter_current_update_messages();
+        assert_eq!(failures.len(), 1);
+        let failure = failures.next().unwrap();
+        assert_eq!(failure.id, handle.id());
+        assert_matches!(&failure.error, AssetLoadError::EmptyPath(_));
     }
 
     #[test]
