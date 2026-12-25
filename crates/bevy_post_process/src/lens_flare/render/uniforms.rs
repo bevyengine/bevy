@@ -33,7 +33,8 @@ pub struct ViewUniforms {
     pub(super) glare: UniformBuffer<Params>,
     /// For the passes on the ghosts' grid.
     pub(super) ghosts: UniformBuffer<Params>,
-    pub(super) composite: UniformBuffer<Composite>,
+    /// The fraction of light that goes into glare.
+    pub(super) composite: UniformBuffer<f32>,
 }
 
 /// `Params` in `lens_flare.wesl`.
@@ -49,13 +50,6 @@ pub(super) struct Params {
     view: UVec4,
     blurs: [BlurPlace; MAX_BLURS],
     ghosts: [GhostDraw; MAX_GHOSTS],
-}
-
-/// `Composite` in `composite.wesl`.
-#[derive(ShaderType, Clone, Default)]
-pub(super) struct Composite {
-    view: UVec4,
-    intensity: f32,
 }
 
 /// A ghost as the shader reads it, with everything it can work out per ghost done here.
@@ -154,10 +148,7 @@ pub(super) fn prepare_uniforms(
             textures,
             view.main_pass_viewport(resolution),
         );
-        uniforms.composite.set(Composite {
-            view: view.viewport,
-            intensity: glare.intensity,
-        });
+        uniforms.composite.set(glare.intensity);
         uniforms.glare.set(glare);
         uniforms.ghosts.set(match &kernels.ghosts {
             Some(ghosts) => ghost_params(settings, ghosts),

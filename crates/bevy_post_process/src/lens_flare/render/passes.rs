@@ -8,8 +8,8 @@ use bevy_ecs::system::Res;
 use bevy_render::{
     diagnostic::RecordDiagnostics,
     render_resource::{
-        BindGroup, ComputePass, ComputePassDescriptor, ComputePipeline, LoadOp, Operations,
-        PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, StoreOp,
+        BindGroup, ComputePass, ComputePassDescriptor, ComputePipeline, PipelineCache,
+        RenderPassDescriptor,
     },
     renderer::{RenderContext, ViewQuery},
     view::{ExtractedView, ViewTarget},
@@ -197,6 +197,7 @@ fn dispatch(
 /// Adds the flare that [`make_lens_flare`] made to the view's image.
 pub(crate) fn add_lens_flare(
     view: ViewQuery<(
+        &ExtractedView,
         &ViewTarget,
         &ExtractedLensFlare,
         &ViewTextures,
@@ -209,7 +210,7 @@ pub(crate) fn add_lens_flare(
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (view_target, extracted, textures, uniforms, pipelines, history) = view.into_inner();
+    let (view, view_target, extracted, textures, uniforms, pipelines, history) = view.into_inner();
     let Some(glare) = pipelines.glare(&pipeline_cache) else {
         return;
     };
@@ -221,14 +222,7 @@ pub(crate) fn add_lens_flare(
         Some(history) => history.settled(),
         None => &textures.flare.default_view,
     };
-    let post_process = view_target.post_process_write();
-    let input = pipeline.composite_input(
-        ctx.render_device(),
-        &pipeline_cache,
-        uniforms,
-        post_process.source,
-        flare,
-    );
+    let input = pipeline.composite_input(ctx.render_device(), &pipeline_cache, uniforms, flare);
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -237,20 +231,15 @@ pub(crate) fn add_lens_flare(
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
             label: Some("lens_flare_composite"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: post_process.destination,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Clear(Default::default()),
-                    store: StoreOp::Store,
-                },
-            })],
+            color_attachments: &[Some(view_target.get_unsampled_color_attachment())],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
+    // Cameras in split screen share the texture.
+    let [x, y, width, height] = view.viewport.as_vec4().to_array();
+    pass.set_viewport(x, y, width, height, 0.0, 1.0);
     pass.set_pipeline(glare.composite);
     pass.set_bind_group(0, &*input, &[]);
     pass.draw(0..3, 0..1);

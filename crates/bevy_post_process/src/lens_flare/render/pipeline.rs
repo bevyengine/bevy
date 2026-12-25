@@ -15,13 +15,14 @@ use bevy_render::{
             sampler, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d,
             texture_2d_array, texture_storage_2d, texture_storage_2d_array, uniform_buffer,
         },
-        BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
-        CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites,
-        ComputePipeline, ComputePipelineDescriptor, FilterMode, FragmentState, PipelineCache,
-        RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
-        ShaderStages, SpecializedComputePipeline, SpecializedComputePipelines,
-        SpecializedRenderPipeline, SpecializedRenderPipelines, StorageTextureAccess, TextureFormat,
-        TextureSampleType, TextureView, UniformBuffer,
+        BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+        BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer, CachedComputePipelineId,
+        CachedRenderPipelineId, ColorTargetState, ColorWrites, ComputePipeline,
+        ComputePipelineDescriptor, FilterMode, FragmentState, PipelineCache, RenderPipeline,
+        RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
+        SpecializedComputePipeline, SpecializedComputePipelines, SpecializedRenderPipeline,
+        SpecializedRenderPipelines, StorageTextureAccess, TextureFormat, TextureSampleType,
+        TextureView, UniformBuffer,
     },
     renderer::RenderDevice,
     view::ExtractedView,
@@ -32,7 +33,7 @@ use bevy_utils::default;
 use super::{
     kernels::{ViewKernels, BLUR_SHRINKS},
     textures::ViewTextures,
-    uniforms::{Composite, Params, ViewUniforms, MAX_BLURS},
+    uniforms::{Params, ViewUniforms, MAX_BLURS},
     ExtractedLensFlare, LAYER_FORMAT,
 };
 use crate::lens_flare::lens::MAX_GHOSTS;
@@ -108,8 +109,7 @@ pub(super) fn init_pipeline(
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::FRAGMENT,
                 (
-                    uniform_buffer::<Composite>(false),
-                    texture_2d(filterable),
+                    uniform_buffer::<f32>(false),
                     sampler(SamplerBindingType::Filtering),
                     texture_2d(filterable),
                 ),
@@ -230,7 +230,19 @@ impl SpecializedRenderPipeline for LensFlarePipeline {
                 entry_point: Some("composite".into()),
                 targets: vec![Some(ColorTargetState {
                     format,
-                    blend: None,
+                    blend: Some(BlendState {
+                        color: BlendComponent {
+                            src_factor: BlendFactor::One,
+                            dst_factor: BlendFactor::OneMinusSrcAlpha,
+                            operation: BlendOperation::Add,
+                        },
+                        // The image keeps its alpha.
+                        alpha: BlendComponent {
+                            src_factor: BlendFactor::Zero,
+                            dst_factor: BlendFactor::One,
+                            operation: BlendOperation::Add,
+                        },
+                    }),
                     write_mask: ColorWrites::ALL,
                 })],
                 ..default()
@@ -547,13 +559,12 @@ impl LensFlarePipeline {
         render_device: &RenderDevice,
         pipeline_cache: &PipelineCache,
         uniforms: &ViewUniforms,
-        source: &TextureView,
         flare: &TextureView,
     ) -> BindGroup {
         render_device.create_bind_group(
             "lens_flare_composite_bind_group",
             &pipeline_cache.get_bind_group_layout(&self.composite_layout),
-            &BindGroupEntries::sequential((&uniforms.composite, source, &self.sampler, flare)),
+            &BindGroupEntries::sequential((&uniforms.composite, &self.sampler, flare)),
         )
     }
 }
