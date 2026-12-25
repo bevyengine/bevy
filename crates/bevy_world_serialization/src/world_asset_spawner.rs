@@ -1240,4 +1240,69 @@ mod tests {
 
         assert!(!spawner.instance_is_ready(instance));
     }
+
+    #[test]
+    fn instance_parent_despawned_during_spawn() {
+        let mut world = World::new();
+        world.init_resource::<AppTypeRegistry>();
+        world
+            .resource::<AppTypeRegistry>()
+            .write()
+            .register::<ComponentF>();
+
+        let mut asset_world = World::new();
+        asset_world.spawn(ComponentF);
+        let mut assets = Assets::<WorldAsset>::default();
+        let handle = assets.add(WorldAsset::new(asset_world));
+        world.insert_resource(assets);
+
+        let parent = world.spawn_empty().id();
+        world.add_observer(move |_: On<Add<ComponentF>>, mut commands: Commands| {
+            commands.entity(parent).despawn();
+        });
+
+        let mut spawner = WorldInstanceSpawner::default();
+        let instance = spawner.spawn_as_child(handle, parent);
+        spawner.spawn_queued_instances(&mut world).unwrap();
+
+        assert!(world.get_entity(parent).is_err());
+        assert!(!spawner.instance_is_ready(instance));
+        assert!(spawner.instances_ready.is_empty());
+        assert_eq!(world.query::<&ComponentF>().iter(&world).count(), 0);
+    }
+
+    #[test]
+    fn reload_instance_parent_despawned_during_spawn() {
+        let mut world = World::new();
+        world.init_resource::<AppTypeRegistry>();
+        world
+            .resource::<AppTypeRegistry>()
+            .write()
+            .register::<ComponentF>();
+
+        let mut asset_world = World::new();
+        asset_world.spawn(ComponentF);
+        let mut assets = Assets::<WorldAsset>::default();
+        let handle = assets.add(WorldAsset::new(asset_world));
+        world.insert_resource(assets);
+
+        let parent = world.spawn_empty().id();
+        let mut spawner = WorldInstanceSpawner::default();
+        let instance = spawner.spawn_as_child(handle.clone(), parent);
+        spawner.spawn_queued_instances(&mut world).unwrap();
+        spawner.instances_ready.clear();
+
+        world.add_observer(move |_: On<Add<ComponentF>>, mut commands: Commands| {
+            commands.entity(parent).despawn();
+        });
+
+        spawner
+            .update_spawned_instances(&mut world, &[handle.id()])
+            .unwrap();
+
+        assert!(world.get_entity(parent).is_err());
+        assert!(!spawner.instance_is_ready(instance));
+        assert!(spawner.instances_ready.is_empty());
+        assert_eq!(world.query::<&ComponentF>().iter(&world).count(), 0);
+    }
 }
