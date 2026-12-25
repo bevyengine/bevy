@@ -29,11 +29,10 @@ impl ShaderBuffer {
     /// [`Self::from_elements`] of `T`, or its CPU data is absent, under-aligned for `T`,
     /// or not whole records.
     pub fn view<T: NoUninit + AnyBitPattern>(&mut self) -> Option<ShaderBufferView<'_, T>> {
-        let ShaderBufferData::Initialized { data, buffer_size } = &self.data else {
+        let ShaderBufferData::Initialized { data, .. } = &self.data else {
             return None;
         };
         (self.element_type == Some(TypeId::of::<T>())
-            && data.len() as u64 == *buffer_size
             && data.len().is_multiple_of(size_of::<T>())
             && align_of::<T>() <= data.alignment())
         .then_some(ShaderBufferView {
@@ -77,7 +76,7 @@ impl<T: NoUninit + AnyBitPattern> ShaderBufferView<'_, T> {
 
     /// Removes all records, keeping the allocation.
     pub fn clear(&mut self) {
-        // `ShaderBuffer::clear` keeps `buffer_size`, which would make the next `view` fail.
+        // Unlike `ShaderBuffer::clear`, shrinks `buffer_size` to match, as `push` does.
         if let ShaderBufferData::Initialized { data, buffer_size } = &mut self.buffer.data {
             data.clear();
             *buffer_size = 0;
@@ -88,7 +87,7 @@ impl<T: NoUninit + AnyBitPattern> ShaderBufferView<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render_resource::{debug_assert_std430, ShaderType};
+    use crate::render_resource::{assert_std430_layout, ShaderType};
     use alloc::vec;
     use bevy_asset::RenderAssetUsages;
     use bytemuck::{Pod, Zeroable};
@@ -143,13 +142,18 @@ mod tests {
     }
 
     #[test]
-    fn view_survives_clear() {
+    fn view_survives_clear_and_resize() {
         let mut buffer = ShaderBuffer::from_elements(vec![record(0); 2], RenderAssetUsages::all());
         buffer.view::<Record>().unwrap().clear();
         let mut view = buffer.view::<Record>().unwrap();
         assert!(view.is_empty());
         view.push(record(1));
         assert_eq!(*view, [record(1)]);
+
+        buffer.resize_buffer(64);
+        assert_eq!(buffer.view::<Record>().unwrap().len(), 1);
+        buffer.clear();
+        assert!(buffer.view::<Record>().unwrap().is_empty());
     }
 
     #[repr(C)]
@@ -163,7 +167,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "std430")]
     fn rejects_an_unpadded_vec3() {
-        debug_assert_std430::<PackedVec3>();
+        assert_std430_layout::<PackedVec3>();
     }
 
     #[repr(C)]
@@ -174,6 +178,6 @@ mod tests {
 
     #[test]
     fn std430_packs_scalar_arrays() {
-        debug_assert_std430::<Scalars>();
+        assert_std430_layout::<Scalars>();
     }
 }

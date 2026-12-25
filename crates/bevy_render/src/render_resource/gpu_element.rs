@@ -17,21 +17,19 @@ pub trait GpuElement: Pod + ShaderSize + WriteInto {}
 
 impl<T: Pod + ShaderSize + WriteInto> GpuElement for T {}
 
-/// Panics in debug builds if `T`'s bytes differ from its std430 (storage buffer) layout.
-pub fn debug_assert_std430<T: GpuElement>() {
-    if cfg!(debug_assertions) {
-        // Distinct, nonzero bytes, so any moved field or padding changes the output.
-        let pattern: Vec<u8> = (0..size_of::<T>()).map(|i| (i % 251) as u8 + 1).collect();
-        let mut buffer = StorageBuffer::new(Vec::<u8>::new());
-        buffer
-            .write(&bytemuck::pod_read_unaligned::<T>(&pattern))
-            .unwrap();
-        assert!(
-            buffer.into_inner() == pattern,
-            "{} doesn't match its std430 layout: its fields are padded or placed differently in the shader",
-            core::any::type_name::<T>(),
-        );
-    }
+/// Panics if `T`'s bytes differ from its std430 (storage buffer) layout.
+pub fn assert_std430_layout<T: GpuElement>() {
+    // Distinct, nonzero bytes, so any moved field or padding changes the output.
+    let pattern: Vec<u8> = (0..size_of::<T>()).map(|i| (i % 251) as u8 + 1).collect();
+    let mut buffer = StorageBuffer::new(Vec::<u8>::new());
+    buffer
+        .write(&bytemuck::pod_read_unaligned::<T>(&pattern))
+        .unwrap();
+    assert!(
+        buffer.into_inner() == pattern,
+        "{} doesn't match its std430 layout: its fields are padded or placed differently in the shader",
+        core::any::type_name::<T>(),
+    );
 }
 
 /// Fails to compile if `T`'s size isn't its std430 size.
@@ -45,7 +43,7 @@ pub const fn assert_std430_size<T: GpuElement>() {
 /// Checks that types have the same layout in Rust and in a storage buffer (std430).
 ///
 /// Fails to compile if a size differs, and adds a test called `{name}` that checks
-/// every field against encase's layout with [`debug_assert_std430`].
+/// every field against encase's layout with [`assert_std430_layout`].
 ///
 /// ```ignore
 /// #[derive(Clone, Copy, Pod, Zeroable, ShaderType)]
@@ -62,7 +60,7 @@ macro_rules! assert_gpu_layout {
         #[cfg(test)]
         #[test]
         fn $name() {
-            $($crate::render_resource::debug_assert_std430::<$ty>();)+
+            $($crate::render_resource::assert_std430_layout::<$ty>();)+
         }
     };
 }

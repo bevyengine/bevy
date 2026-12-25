@@ -172,7 +172,7 @@ impl ReadbackComplete {
     /// Copies the raw bytes of the event out as `T` records, the read side of
     /// [`ShaderBuffer::from_elements`].
     ///
-    /// Panics if the data isn't a whole number of `T`.
+    /// A trailing partial record is zero-padded.
     pub fn to_elements<T: bytemuck::NoUninit + bytemuck::AnyBitPattern>(&self) -> Vec<T> {
         bytemuck::pod_collect_to_vec(&self.data)
     }

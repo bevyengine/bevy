@@ -76,7 +76,7 @@ pub mod encase {
 }
 
 pub use self::encase::{ShaderSize, ShaderType};
-pub use gpu_element::{assert_std430_size, debug_assert_std430, GpuElement};
+pub use gpu_element::{assert_std430_layout, assert_std430_size, GpuElement};
 
 pub use bevy_material::{
     bind_group_layout_entries::{
