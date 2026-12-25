@@ -20,12 +20,45 @@ import package::render::view_transformations::{
     ndc_to_uv,
     perspective_camera_near,
     position_world_to_ndc,
+    uv_to_ndc,
 };
+
+/// Whether the view's projection is orthographic rather than perspective.
+fn is_orthographic() -> bool {
+    return view.clip_from_view[3].w == 1.0;
+}
+
+/// Converts NDC depth to one that grows linearly with the distance from the
+/// camera, which the march compares and measures thickness in.
+///
+/// For perspective projections, that's the distance over that of the near
+/// plane. For orthographic ones, NDC depth is already linear, so this only
+/// reverses it. That starts at 1 rather than 0 so that the march's relative
+/// bias still covers rounding errors next to the near plane.
+fn ndc_to_march_depth(ndc_depth: f32) -> f32 {
+    if (is_orthographic()) {
+        return 2.0 - ndc_depth;
+    }
+    return 1.0 / ndc_depth;
+}
+
+/// How much `ndc_to_march_depth` grows per world unit away from the camera.
+fn march_depth_per_unit() -> f32 {
+    if (is_orthographic()) {
+        return view.clip_from_view[2][2];
+    }
+    return 1.0 / perspective_camera_near();
+}
 
 // The depth texture can be larger than the main pass viewport.
 fn ndc_to_depth_uv(ndc: vec2<f32>) -> vec2<f32> {
     let pixel = ndc_to_uv(ndc) * view.main_pass_viewport.zw + view.main_pass_viewport.xy;
     return pixel / vec2<f32>(textureDimensions(depth_prepass_texture));
+}
+
+fn depth_uv_to_ndc(uv: vec2<f32>) -> vec2<f32> {
+    let pixel = uv * vec2<f32>(textureDimensions(depth_prepass_texture));
+    return uv_to_ndc((pixel - view.main_pass_viewport.xy) / view.main_pass_viewport.zw);
 }
 
 fn clamp_depth_uv(uv: vec2<f32>, tex_size: vec2<f32>) -> vec2<f32> {
@@ -276,7 +309,7 @@ fn depth_raymarch_distance_fn_evaluate(
 ) -> DistanceWithPenetration {
     let interp_uv = ndc_to_depth_uv(ray_point_cs.xy);
 
-    let ray_depth = 1.0 / ray_point_cs.z;
+    let ray_depth = ndc_to_march_depth(ray_point_cs.z);
 
     // We're using both point-sampled and bilinear-filtered values from the depth buffer.
     //
@@ -300,8 +333,8 @@ fn depth_raymarch_distance_fn_evaluate(
     // * The false occlusions due to duplo land are rejected because the ray stays above the smooth surface.
     // * The shrink-wrap surface is no longer continuous, so it's possible for rays to miss it.
 
-    let linear_depth = 1.0 / depth_sample_linear(interp_uv, (*distance_fn).depth_tex_size);
-    let unfiltered_depth = 1.0 / depth_sample_nearest(interp_uv, (*distance_fn).depth_tex_size);
+    let linear_depth = ndc_to_march_depth(depth_sample_linear(interp_uv, (*distance_fn).depth_tex_size));
+    let unfiltered_depth = ndc_to_march_depth(depth_sample_nearest(interp_uv, (*distance_fn).depth_tex_size));
 
     var max_depth: f32;
     var min_depth: f32;
@@ -523,7 +556,7 @@ fn depth_ray_march_march(raymarch: ptr<function, DepthRayMarch>) -> DepthRayMarc
         min(i32((*raymarch).linear_steps), i32(floor(length(ray_len_px) / f32(min_px_per_step))))
     );
 
-    let linear_z_to_scaled_linear_z = 1.0 / perspective_camera_near();
+    let linear_z_to_scaled_linear_z = march_depth_per_unit();
     let depth_thickness = (*raymarch).depth_thickness_linear_z * linear_z_to_scaled_linear_z;
 
     var distance_fn: DepthRaymarchDistanceFn;
