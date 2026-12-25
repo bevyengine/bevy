@@ -1,4 +1,4 @@
-use crate::contact_shadows::ContactShadows;
+use crate::contact_shadows::{ContactShadows, ContactShadowsPipeline};
 use crate::{resources::prepare_atmosphere_buffers, skin::skin_uniforms_from_world};
 use alloc::sync::Arc;
 use bevy_asset::uuid::Uuid;
@@ -366,6 +366,7 @@ pub struct ViewKeyCache(HashMap<RetainedViewEntity, MeshPipelineKey>);
 
 pub fn check_views_need_specialization(
     mut view_key_cache: ResMut<ViewKeyCache>,
+    contact_shadows_pipeline: Option<Res<ContactShadowsPipeline>>,
     mut dirty_specializations: ResMut<DirtySpecializations>,
     mut dirty_wireframe_specializations: ResMut<DirtyWireframeSpecializations>,
     mut views: Query<(
@@ -393,7 +394,7 @@ pub fn check_views_need_specialization(
             Has<OrderIndependentTransparencySettings>,
             Has<ExtractedAtmosphere>,
             Has<ScreenSpaceReflectionsUniform>,
-            Has<ContactShadows>,
+            Option<&ContactShadows>,
         ),
     )>,
     mut seen_views: Local<HashSet<RetainedViewEntity>>,
@@ -413,7 +414,7 @@ pub fn check_views_need_specialization(
         projection,
         distance_fog,
         (has_environment_maps, has_irradiance_volumes),
-        (has_oit, has_atmosphere, has_ssr, has_contact_shadows),
+        (has_oit, has_atmosphere, has_ssr, contact_shadows),
     ) in views.iter_mut()
     {
         seen_views.insert(view.retained_view_entity);
@@ -461,8 +462,11 @@ pub fn check_views_need_specialization(
             view_key |= MeshPipelineKey::ATMOSPHERE;
         }
 
-        if has_contact_shadows {
+        if let Some(contact_shadows) = contact_shadows {
             view_key |= MeshPipelineKey::CONTACT_SHADOWS;
+            if contact_shadows.uses_mask(*msaa, contact_shadows_pipeline.as_ref()) {
+                view_key |= MeshPipelineKey::CONTACT_SHADOWS_MASK;
+            }
         }
 
         if view.invert_culling {
@@ -3135,7 +3139,9 @@ bitflags::bitflags! {
         const INVERT_CULLING                    = 1 << 22;
         const PREPASS_READS_MATERIAL            = 1 << 23;
         const CONTACT_SHADOWS                   = 1 << 24;
-        const LAST_FLAG                         = Self::CONTACT_SHADOWS.bits();
+        const CONTACT_SHADOWS_MASK              = 1 << 25;
+        const IN_DEPTH_PREPASS                  = 1 << 26; // Whether the depth prepass draws this mesh, if the view has one
+        const LAST_FLAG                         = Self::IN_DEPTH_PREPASS.bits();
 
         const ALL_PREPASS_BITS                  = Self::DEPTH_PREPASS.bits()
                                                 | Self::NORMAL_PREPASS.bits()
@@ -3522,6 +3528,11 @@ impl SpecializedMeshPipeline for MeshPipeline {
 
         if key.contains(MeshPipelineKey::CONTACT_SHADOWS) {
             shader_defs.push("CONTACT_SHADOWS".into());
+        }
+
+        // The mask is computed from the depth prepass, so it's only valid for meshes that are in it.
+        if key.contains(MeshPipelineKey::CONTACT_SHADOWS_MASK | MeshPipelineKey::IN_DEPTH_PREPASS) {
+            shader_defs.push("CONTACT_SHADOWS_MASK".into());
         }
 
         if key.contains(MeshPipelineKey::OIT_ENABLED) {

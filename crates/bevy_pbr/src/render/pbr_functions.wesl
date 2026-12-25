@@ -615,7 +615,16 @@ fn apply_pbr_lighting(
                 (view_bindings::lights.directional_lights[i].flags &
                     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u {
             let L = view_bindings::lights.directional_lights[i].direction_to_light;
-            shadow *= calculate_contact_shadow(in.world_position.xyz, in.frag_coord.xy, L, contact_shadow_steps);
+            @if(CONTACT_SHADOWS_MASK) {
+                if i == view_bindings::contact_shadows_settings.mask_light {
+                    shadow *= textureLoad(view_bindings::contact_shadows_mask, vec2<i32>(in.frag_coord.xy), 0).r;
+                } else {
+                    shadow *= calculate_contact_shadow(in.world_position.xyz, in.frag_coord.xy, L, contact_shadow_steps);
+                }
+            }
+            @else {
+                shadow *= calculate_contact_shadow(in.world_position.xyz, in.frag_coord.xy, L, contact_shadow_steps);
+            }
         }
 
         var light_contrib = lighting::directional_light(i, &lighting_input, enable_diffuse);

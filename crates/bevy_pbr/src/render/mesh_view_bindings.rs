@@ -41,7 +41,8 @@ use core::num::NonZero;
 
 use crate::{
     contact_shadows::{
-        ContactShadowsBuffer, ContactShadowsUniform, ViewContactShadowsUniformOffset,
+        ContactShadows, ContactShadowsBuffer, ContactShadowsPipeline, ContactShadowsUniform,
+        ViewContactShadowsMask, ViewContactShadowsUniformOffset,
     },
     decal::{
         self,
@@ -117,6 +118,7 @@ bitflags::bitflags! {
         const DISTANCE_FOG                     = 1 << 14;
         const AREA_LIGHT_LUTS                  = 1 << 15;
         const VIEW_TRANSMISSION_TEXTURE        = 1 << 16;
+        const CONTACT_SHADOWS_MASK             = 1 << 17;
     }
 }
 
@@ -193,6 +195,9 @@ impl From<MeshPipelineKey> for MeshPipelineViewLayoutKey {
         }
         if value.contains(MeshPipelineKey::CONTACT_SHADOWS) {
             result |= MeshPipelineViewLayoutKey::CONTACT_SHADOWS;
+        }
+        if value.contains(MeshPipelineKey::CONTACT_SHADOWS_MASK) {
+            result |= MeshPipelineViewLayoutKey::CONTACT_SHADOWS_MASK;
         }
         if value.contains(MeshPipelineKey::DISTANCE_FOG) {
             result |= MeshPipelineViewLayoutKey::DISTANCE_FOG;
@@ -395,6 +400,15 @@ fn layout_entries(
         entries = entries.extend_with_indices((
             // Contact shadows settings
             (13, uniform_buffer::<ContactShadowsUniform>(true)),
+        ));
+    }
+    if layout_key.contains(MeshPipelineViewLayoutKey::CONTACT_SHADOWS_MASK) {
+        entries = entries.extend_with_indices((
+            // Contact shadows mask texture
+            (
+                33,
+                texture_2d(TextureSampleType::Float { filterable: false }),
+            ),
         ));
     }
     if layout_key.contains(MeshPipelineViewLayoutKey::SCREEN_SPACE_AMBIENT_OCCLUSION) {
@@ -652,7 +666,10 @@ pub fn prepare_mesh_view_bind_groups(
         Res<PipelineCache>,
         Res<RenderAdapter>,
     ),
-    mesh_pipeline: Res<MeshPipeline>,
+    (mesh_pipeline, contact_shadows_pipeline): (
+        Res<MeshPipeline>,
+        Option<Res<ContactShadowsPipeline>>,
+    ),
     shadow_samplers: Res<ShadowSamplers>,
     (light_meta, global_clusterable_object_meta, fog_meta, view_uniforms): (
         Res<LightMeta>,
@@ -683,7 +700,11 @@ pub fn prepare_mesh_view_bind_groups(
             &ViewLightProbesUniformOffset,
             Option<&ViewFogUniformOffset>,
             Option<&ViewScreenSpaceReflectionsUniformOffset>,
-            Option<&ViewContactShadowsUniformOffset>,
+            (
+                Option<&ViewContactShadowsUniformOffset>,
+                Option<&ContactShadows>,
+                Option<&ViewContactShadowsMask>,
+            ),
             Option<&OrderIndependentTransparencySettingsOffset>,
             Has<ScreenSpaceTransmission>,
         ),
@@ -753,7 +774,7 @@ pub fn prepare_mesh_view_bind_groups(
                 view_light_probes_offset,
                 view_fog_offset,
                 view_ssr_offset,
-                view_contact_shadows_offset,
+                (view_contact_shadows_offset, contact_shadows, contact_shadows_mask),
                 view_oit_settings_offset,
                 has_transmission,
             ),
@@ -825,6 +846,15 @@ pub fn prepare_mesh_view_bind_groups(
                 offsets.push(**view_contact_shadows_offset);
                 entries = entries
                     .extend_with_indices(((13, contact_shadows_buffer.0.binding().unwrap()),));
+                if contact_shadows.is_some_and(|settings| {
+                    settings.uses_mask(*msaa, contact_shadows_pipeline.as_ref())
+                }) {
+                    layout_key |= MeshPipelineViewLayoutKey::CONTACT_SHADOWS_MASK;
+                    let mask_view = contact_shadows_mask
+                        .map(|mask| &mask.texture.default_view)
+                        .unwrap_or(&fallback_image_zero.texture_view);
+                    entries = entries.extend_with_indices(((33, mask_view),));
+                }
             }
 
             if let Some(view_oit_settings_offset) = view_oit_settings_offset {

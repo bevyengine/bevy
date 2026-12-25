@@ -206,8 +206,8 @@ struct ContactShadowsSettings {
     linear_steps: u32,
     thickness: f32,
     length: f32,
-    @if(SIXTEEN_BYTE_ALIGNMENT)
-    _padding: f32,
+    // Index of the directional light that is in `contact_shadows_mask`.
+    mask_light: u32,
 };
 
 struct EnvironmentMapUniform {
