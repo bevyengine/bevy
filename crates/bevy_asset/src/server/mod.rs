@@ -47,7 +47,7 @@ use info::*;
 use loaders::*;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 /// Loads and tracks the state of [`Asset`] values from a configured [`AssetReader`](crate::io::AssetReader).
 /// This can be used to kick off new asset loads and retrieve their current load states.
@@ -365,13 +365,12 @@ impl AssetServer {
         LoadBuilder::new(self)
     }
 
-    pub(crate) fn load_with_meta_transform<'a, G: Send + Sync + 'static>(
+    pub(crate) fn load_with_meta_transform<'a>(
         &self,
         path: impl Into<AssetPath<'a>>,
         type_id: TypeId,
         type_name: Option<&str>,
         meta_transform: Option<MetaTransform>,
-        guard: G,
         override_unapproved: bool,
     ) -> UntypedHandle {
         let path = path.into().into_owned();
@@ -392,18 +391,17 @@ impl AssetServer {
         );
 
         if should_load {
-            self.spawn_load_task(handle.clone(), path, infos, guard);
+            self.spawn_load_task(handle.clone(), path, infos);
         }
 
         handle
     }
 
-    pub(crate) fn spawn_load_task<G: Send + Sync + 'static>(
+    pub(crate) fn spawn_load_task(
         &self,
         handle: UntypedHandle,
         path: AssetPath<'static>,
         mut infos: RwLockWriteGuard<AssetInfos>,
-        guard: G,
     ) {
         infos.stats.started_load_tasks += 1;
 
@@ -424,7 +422,6 @@ impl AssetServer {
             {
                 error!("{err}");
             }
-            drop(guard);
         });
 
         let mut infos = bevy_tasks::cfg::multi_threaded! {
@@ -440,11 +437,10 @@ impl AssetServer {
             .insert((&handle).try_into().unwrap(), task);
     }
 
-    pub(crate) fn load_unknown_type_with_meta_transform<'a, G: Send + Sync + 'static>(
+    pub(crate) fn load_unknown_type_with_meta_transform<'a>(
         &self,
         path: impl Into<AssetPath<'a>>,
         meta_transform: Option<MetaTransform>,
-        guard: G,
         override_unapproved: bool,
     ) -> Handle<LoadedUntypedAsset> {
         let path = path.into().into_owned();
@@ -506,7 +502,6 @@ impl AssetServer {
                     });
                 }
             };
-            drop(guard);
         });
 
         let mut infos = bevy_tasks::cfg::multi_threaded! {
@@ -1718,8 +1713,6 @@ pub struct LoadBuilder<'a> {
     meta_transform: Option<MetaTransform>,
     /// Whether unapproved paths are allowed to be loaded.
     override_unapproved: bool,
-    /// A "guard" that is held until the load has fully completed.
-    guard: Option<Box<dyn Send + Sync + 'static>>,
 }
 
 impl<'a> LoadBuilder<'a> {
@@ -1730,7 +1723,6 @@ impl<'a> LoadBuilder<'a> {
             asset_server,
             meta_transform: None,
             override_unapproved: false,
-            guard: None,
         }
     }
 
@@ -1764,24 +1756,6 @@ impl<'a> LoadBuilder<'a> {
     #[must_use = "the load doesn't start until LoadBuilder has been consumed"]
     pub fn override_unapproved(mut self) -> Self {
         self.override_unapproved = true;
-        self
-    }
-
-    /// Sets the guard item that is held during the load.
-    ///
-    /// The guard item is dropped when either the asset is loaded or loading has failed. This allows
-    /// the [`Drop`] implementation of the guard item to notify the caller in some way. See the
-    /// [`multi_asset_sync` example](https://github.com/bevyengine/bevy/blob/latest/examples/asset/multi_asset_sync.rs) for usage.
-    ///
-    /// Only the last guard is kept. The previous guards are dropped before the load begins.
-    #[must_use = "the load doesn't start until LoadBuilder has been consumed"]
-    pub fn with_guard(mut self, guard: impl Send + Sync + 'static) -> Self {
-        if self.guard.is_some() {
-            warn!("Adding a second guard to a LoadBuilder drops the first guard! This is likely a mistake.");
-        }
-        // If guard is already a box, then we might end up double-boxing, which is sad. But this is
-        // almost certainly not worth caring about.
-        self.guard = Some(Box::new(guard));
         self
     }
 
@@ -1842,7 +1816,6 @@ impl<'a> LoadBuilder<'a> {
         self.asset_server.load_unknown_type_with_meta_transform(
             asset_path,
             self.meta_transform,
-            self.guard,
             self.override_unapproved,
         )
     }
@@ -1888,7 +1861,6 @@ impl<'a> LoadBuilder<'a> {
             type_id,
             type_name,
             self.meta_transform,
-            self.guard,
             self.override_unapproved,
         )
     }
