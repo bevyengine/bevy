@@ -1,3 +1,4 @@
+---
 title: "`List::apply` can now shrink the collection size"
 pull_requests: [27064]
 ---
