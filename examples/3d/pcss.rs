@@ -12,8 +12,8 @@ use bevy::{
     },
     core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass},
     feathers::{theme::UiTheme, FeathersPlugins},
-    light::{ShadowFilteringMethod, Skybox},
-    math::vec3,
+    light::{ShadowFilteringMethod, Skybox, SunDisk},
+    math::{ops, vec3},
     prelude::*,
     render::camera::TemporalJitter,
     ui_widgets::{radio_self_update, ValueChange},
@@ -25,8 +25,8 @@ mod radio;
 #[path = "../helpers/theme.rs"]
 mod theme;
 
-/// The size of the light, which affects the size of the penumbras.
-const LIGHT_RADIUS: f32 = 10.0;
+// The distance of the point and spot lights from the center of the scene.
+const LIGHT_DISTANCE: f32 = 67.4;
 
 /// The intensity of the point and spot lights.
 const POINT_LIGHT_INTENSITY: f32 = 1_000_000_000.0;
@@ -60,6 +60,8 @@ struct AppStatus {
     scene: SceneType,
     /// The type of light presently in the scene: either directional or point.
     light_type: LightType,
+    /// The size of the light, which affects the size of the penumbras.
+    light_size: LightSize,
     /// The type of shadow filter: Gaussian or temporal.
     shadow_filter: ShadowFilter,
     /// Whether soft shadows are enabled.
@@ -84,6 +86,34 @@ enum LightType {
     Point,
     /// A spot light, with a cube shadow map.
     Spot,
+}
+
+/// The size of the light, as seen from the scene. Larger lights have larger penumbras.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum LightSize {
+    /// The size of the sun as seen from Earth.
+    #[default]
+    Sun,
+    /// About 5 times the size of the sun.
+    Medium,
+    /// About 32 times the size of the sun, which makes contact hardening easy to see.
+    Large,
+}
+
+impl LightSize {
+    // In radians.
+    fn angular_diameter(self) -> f32 {
+        match self {
+            LightSize::Sun => SunDisk::EARTH.angular_size,
+            LightSize::Medium => 0.05,
+            LightSize::Large => 0.3,
+        }
+    }
+
+    // The radius at which a point or spot light looks as large as the directional light does.
+    fn radius(self) -> f32 {
+        LIGHT_DISTANCE * ops::tan(0.5 * self.angular_diameter())
+    }
 }
 
 /// The type of shadow filter.
@@ -135,6 +165,7 @@ fn main() {
         .add_systems(Startup, setup)
         .add_observer(handle_scene_change)
         .add_observer(handle_light_type_change)
+        .add_observer(handle_light_size_change)
         .add_observer(handle_shadow_filter_change)
         .add_observer(handle_pcss_toggle)
         .add_observer(radio_self_update)
@@ -184,6 +215,7 @@ fn spawn_light(commands: &mut Commands, app_status: &AppStatus) {
     commands
         .spawn((
             create_directional_light(app_status),
+            create_sun_disk(app_status),
             Transform::from_rotation(Quat::from_array([
                 0.6539259,
                 -0.34646285,
@@ -295,6 +327,16 @@ fn spawn_buttons(commands: &mut Commands) {
             )
             --
             @radio::feathers_option_buttons(
+                "Light Size",
+                &[
+                    (LightSize::Sun, "Sun"),
+                    (LightSize::Medium, "Medium"),
+                    (LightSize::Large, "Large"),
+                ],
+                0,
+            )
+            --
+            @radio::feathers_option_buttons(
                 "Shadow Filter",
                 &[
                     (
@@ -365,7 +407,7 @@ fn handle_light_type_change(
     for light in lights.iter_mut() {
         let mut light_commands = commands.entity(light);
         light_commands
-            .remove::<DirectionalLight>()
+            .remove::<(DirectionalLight, SunDisk)>()
             .remove::<PointLight>()
             .remove::<SpotLight>();
         match light_type {
@@ -376,8 +418,37 @@ fn handle_light_type_change(
                 light_commands.insert(create_spot_light(&app_status));
             }
             LightType::Directional => {
-                light_commands.insert(create_directional_light(&app_status));
+                light_commands.insert((
+                    create_directional_light(&app_status),
+                    create_sun_disk(&app_status),
+                ));
             }
+        }
+    }
+}
+
+/// Handles requests from the user to change the size of the light.
+fn handle_light_size_change(
+    event: On<ValueChange<Entity>>,
+    new_value_query: Query<&radio::RadioButtonOptionValue<LightSize>>,
+    mut sun_disks: Query<&mut SunDisk>,
+    mut lights: Query<AnyOf<(&mut PointLight, &mut SpotLight)>>,
+    mut app_status: ResMut<AppStatus>,
+) {
+    let Ok(radio::RadioButtonOptionValue(light_size)) = new_value_query.get(event.value) else {
+        return;
+    };
+    app_status.light_size = *light_size;
+
+    for mut sun_disk in &mut sun_disks {
+        *sun_disk = create_sun_disk(&app_status);
+    }
+    for (point_light, spot_light) in &mut lights {
+        if let Some(mut point_light) = point_light {
+            point_light.radius = light_size.radius();
+        }
+        if let Some(mut spot_light) = spot_light {
+            spot_light.radius = light_size.radius();
         }
     }
 }
@@ -445,13 +516,16 @@ fn handle_pcss_toggle(
 fn create_directional_light(app_status: &AppStatus) -> DirectionalLight {
     DirectionalLight {
         shadow_maps_enabled: true,
-        soft_shadow_size: if *app_status.soft_shadows {
-            Some(LIGHT_RADIUS)
-        } else {
-            None
-        },
+        soft_shadows_enabled: *app_status.soft_shadows,
         shadow_depth_bias: DIRECTIONAL_SHADOW_DEPTH_BIAS,
         ..default()
+    }
+}
+
+fn create_sun_disk(app_status: &AppStatus) -> SunDisk {
+    SunDisk {
+        angular_size: app_status.light_size.angular_diameter(),
+        ..SunDisk::EARTH
     }
 }
 
@@ -461,7 +535,7 @@ fn create_point_light(app_status: &AppStatus) -> PointLight {
         intensity: POINT_LIGHT_INTENSITY,
         range: POINT_LIGHT_RANGE,
         shadow_maps_enabled: true,
-        radius: LIGHT_RADIUS,
+        radius: app_status.light_size.radius(),
         soft_shadows_enabled: *app_status.soft_shadows,
         shadow_depth_bias: POINT_SHADOW_DEPTH_BIAS,
         shadow_map_near_z: SHADOW_MAP_NEAR_Z,
@@ -474,7 +548,7 @@ fn create_spot_light(app_status: &AppStatus) -> SpotLight {
     SpotLight {
         intensity: POINT_LIGHT_INTENSITY,
         range: POINT_LIGHT_RANGE,
-        radius: LIGHT_RADIUS,
+        radius: app_status.light_size.radius(),
         shadow_maps_enabled: true,
         soft_shadows_enabled: *app_status.soft_shadows,
         shadow_depth_bias: DIRECTIONAL_SHADOW_DEPTH_BIAS,

@@ -124,7 +124,7 @@ pub struct ExtractedDirectionalLight {
     pub cascade_shadow_config: CascadeShadowConfig,
     pub cascades: EntityHashMap<Vec<Cascade>>,
     pub frusta: EntityHashMap<Vec<Frustum>>,
-    pub soft_shadow_size: Option<f32>,
+    pub soft_shadows_enabled: bool,
     /// True if this light is using two-phase occlusion culling.
     pub occlusion_culling: bool,
     pub sun_disk_angular_size: f32,
@@ -857,9 +857,9 @@ pub fn extract_lights(
             volumetric: volumetric_light.is_some(),
             affects_lightmapped_mesh_diffuse: directional_light.affects_lightmapped_mesh_diffuse,
             #[cfg(feature = "experimental_pbr_pcss")]
-            soft_shadow_size: directional_light.soft_shadow_size,
+            soft_shadows_enabled: directional_light.soft_shadows_enabled,
             #[cfg(not(feature = "experimental_pbr_pcss"))]
-            soft_shadow_size: None,
+            soft_shadows_enabled: false,
             shadow_maps_enabled: directional_light.shadow_maps_enabled,
             contact_shadows_enabled: directional_light.contact_shadows_enabled,
             shadow_depth_bias: directional_light.shadow_depth_bias,
@@ -1825,7 +1825,11 @@ pub fn prepare_lights(
                 // direction is negated to be ready for N.L
                 dir_to_light: light.transform.back().into(),
                 flags: flags.bits(),
-                soft_shadow_size: light.soft_shadow_size.unwrap_or_default(),
+                soft_shadow_size: if light.soft_shadows_enabled {
+                    light.sun_disk_angular_size
+                } else {
+                    0.0
+                },
                 shadow_depth_bias: light.shadow_depth_bias,
                 shadow_normal_bias: light.shadow_normal_bias,
                 num_cascades: num_cascades as u32,
