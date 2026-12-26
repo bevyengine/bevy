@@ -22,7 +22,7 @@ fn main() {
     app.add_plugins(DefaultPlugins)
         .init_resource::<Leaderboard>()
         .add_systems(Startup, showcase.spawn())
-        .add_systems(Update, (advance_year, update_status_text))
+        .add_systems(Update, (advance_year, update_status_text).chain())
         .add_systems(
             Update,
             from_resource(|lb: &Leaderboard| lb.players.clone())

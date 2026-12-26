@@ -509,17 +509,16 @@ impl<R: Relationship> DiffSlot<R> {
 pub(crate) struct SlotSnapshot<T>(pub(crate) Arc<Vec<T>>);
 
 fn cleanup_diff_slot<R: Relationship>(mut world: DeferredWorld, context: HookContext) {
-    let Some(slot) = world.get::<DiffSlot<R>>(context.entity) else {
+    let target = world.get::<R>(context.entity).map(Relationship::get);
+    let Some(mut slot) = world.get_mut::<DiffSlot<R>>(context.entity) else {
         return;
     };
+    let slot = slot.bypass_change_detection();
     if slot.rows.is_empty() {
         return;
     }
-    let mut rows = slot.rows.clone();
-    let target = world
-        .get::<R>(context.entity)
-        .map(Relationship::get)
-        .or(slot.last_target);
+    let mut rows = core::mem::take(&mut slot.rows);
+    let target = target.or(slot.last_target);
     world.commands().queue(move |world: &mut World| {
         despawn_slot_rows::<R>(world, target, &mut rows);
     });
@@ -643,21 +642,23 @@ impl<M: Component, T, H, R: Relationship> ApplyDiff<M, T, H, R> {
             _marker: PhantomData,
         }
     }
+}
 
+impl<M: Component, R: Relationship> ApplyDiff<M, (), NoDiffHandler, R> {
     /// Reconciles slots using a [`Scene`] template via [`SceneDiffHandler`].
     ///
     /// Inserted rows are spawned from `template`. By default, a row whose item content changed is
-    /// despawned and respawned from `template`; chain [`with_update`](Self::with_update) to update
+    /// despawned and respawned from `template`; chain [`ApplyDiff::with_update`] to update
     /// existing rows in place instead. Moved and unchanged rows keep their entity. Use
     /// [`with_handler`](Self::with_handler) for custom move or removal behavior, or for
     /// scene-less spawning.
     ///
     /// Requires `ScenePlugin` and `AssetPlugin` (included in `DefaultPlugins`).
-    pub fn with_scene<T2, S, F>(self, template: F) -> ApplyDiff<M, T2, SceneDiffHandler<F, S>, R>
+    pub fn with_scene<T, S, F>(self, template: F) -> ApplyDiff<M, T, SceneDiffHandler<F, S>, R>
     where
-        T2: DiffItem,
+        T: DiffItem,
         S: Scene,
-        F: FnMut(&T2) -> S + Send + Sync + 'static,
+        F: FnMut(&T) -> S + Send + Sync + 'static,
     {
         ApplyDiff {
             handler: SceneDiffHandler::new(template),
@@ -666,9 +667,9 @@ impl<M: Component, T, H, R: Relationship> ApplyDiff<M, T, H, R> {
     }
 
     /// Reconciles slots using a custom [`DiffHandler`].
-    pub fn with_handler<T2, H2>(self, handler: H2) -> ApplyDiff<M, T2, H2, R>
+    pub fn with_handler<T, H>(self, handler: H) -> ApplyDiff<M, T, H, R>
     where
-        T2: DiffItem,
+        T: DiffItem,
     {
         ApplyDiff {
             handler,
