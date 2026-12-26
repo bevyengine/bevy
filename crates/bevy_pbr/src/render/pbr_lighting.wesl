@@ -170,7 +170,16 @@ fn D_GGX(roughness: f32, NdotH: f32, NxH: vec3<f32>) -> f32 {
 fn D_GGX_anisotropic(at: f32, ab: f32, NdotH: f32, TdotH: f32, BdotH: f32) -> f32 {
     let a2 = at * ab;
     let f = vec3(ab * TdotH, at * BdotH, a2 * NdotH);
-    let w2 = a2 / dot(f, f);
+    // With an orthonormal tangent frame (`ab <= at <= 1`) and a unit half-vector that faces the
+    // surface (or lies in the tangent plane), `dot(f, f)` is at least `a2 * a2`, including when
+    // `NdotH` is zero. It can only reach zero for zero roughness, a degenerate frame, or a
+    // half-vector behind the surface; returning zero there keeps `d` finite (dividing by zero
+    // would overflow `d` to infinity and let `infinity * 0.0` become NaN).
+    let denom = dot(f, f);
+    if (denom <= 0.0) {
+        return 0.0;
+    }
+    let w2 = a2 / denom;
     let d = a2 * w2 * w2 * (1.0 / PI);
     return d;
 }
@@ -475,6 +484,13 @@ fn specular_anisotropy(
     let NdotL = (*derived_input).NdotL;
     let NdotH = (*derived_input).NdotH;
     let LdotH = (*derived_input).LdotH;
+
+    // Meshes without tangents (or without UVs) leave `Ta` and `Ba` zero and the anisotropy
+    // strength at zero. Fall back to the isotropic specular BRDF rather than evaluating the
+    // anisotropic one with a degenerate tangent frame.
+    if (dot(Ta, Ta) == 0.0 || dot(Ba, Ba) == 0.0) {
+        return specular(input, derived_input, roughness, specular_intensity);
+    }
 
     let TdotL = dot(Ta, L);
     let BdotL = dot(Ba, L);
