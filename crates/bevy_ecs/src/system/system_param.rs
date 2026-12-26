@@ -301,6 +301,11 @@ pub unsafe trait SystemParam: Sized {
     /// Applies any deferred mutations stored in this [`SystemParam`]'s state.
     /// This is used to apply [`Commands`] during [`ApplyDeferred`](crate::prelude::ApplyDeferred).
     ///
+    /// The schedule executors only call this for a system that is marked as having deferred
+    /// buffers. A parameter that overrides this method must call
+    /// [`SystemMeta::set_has_deferred`] in [`init_access`](SystemParam::init_access),
+    /// as [`Deferred`] does.
+    ///
     /// [`Commands`]: crate::prelude::Commands
     #[inline]
     #[expect(
