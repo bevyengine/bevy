@@ -107,7 +107,10 @@ fn vertex_main(vertex: Vertex) -> Varyings {
     let position = bounding_sphere.xyz;
     let radius = bounding_sphere.w;
 
-    let view_from_world_scale = compute_view_from_world_scale(view.world_from_view);
+    // `compute_view_from_world_scale` applies the sign of the camera determinant to X, so a
+    // mirrored camera produces a negative X scale. The bounding sphere radius only needs the
+    // magnitude, and `max` below must not skip a larger negative component.
+    let view_from_world_scale = abs(compute_view_from_world_scale(view.world_from_view));
     let max_view_from_world_scale = max(view_from_world_scale.x,
         max(view_from_world_scale.y, view_from_world_scale.z));
     let is_orthographic = view.clip_from_view[3].w == 1.0;
