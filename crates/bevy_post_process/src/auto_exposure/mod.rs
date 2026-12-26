@@ -31,6 +31,7 @@ use crate::auto_exposure::{
     compensation_curve::GpuAutoExposureCompensationCurve, pipeline::init_auto_exposure_pipeline,
 };
 use bevy_core_pipeline::{
+    fullscreen_material::DefaultFullscreenMaterialSystems,
     schedule::{Core3d, Core3dSystems},
     tonemapping::tonemapping,
 };
@@ -81,6 +82,7 @@ impl Plugin for AutoExposurePlugin {
             .add_systems(
                 Core3d,
                 auto_exposure
+                    .after(DefaultFullscreenMaterialSystems)
                     .before(tonemapping)
                     .in_set(Core3dSystems::PostProcess),
             );
@@ -224,4 +226,9 @@ fn auto_exposure(
     }
 
     time_span.end(ctx.command_encoder());
+}
+
+#[test]
+fn default_fullscreen_material_precedes_auto_exposure() {
+    crate::tests::assert_material_precedes(AutoExposurePlugin, auto_exposure);
 }

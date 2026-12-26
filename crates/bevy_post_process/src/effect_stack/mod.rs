@@ -57,6 +57,7 @@ use bevy_utils::prelude::default;
 
 use crate::{bloom::bloom, dof::depth_of_field};
 use bevy_core_pipeline::{
+    fullscreen_material::DefaultFullscreenMaterialSystems,
     schedule::{Core2d, Core3d},
     tonemapping::tonemapping,
     FullscreenShader,
@@ -167,7 +168,10 @@ impl Plugin for EffectStackPlugin {
             )
             .add_systems(
                 Core3d,
-                post_processing.after(depth_of_field).before(tonemapping),
+                post_processing
+                    .after(DefaultFullscreenMaterialSystems)
+                    .after(depth_of_field)
+                    .before(tonemapping),
             )
             .add_systems(Core2d, post_processing.after(bloom).before(tonemapping));
     }
