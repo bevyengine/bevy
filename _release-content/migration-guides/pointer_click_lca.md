@@ -19,7 +19,7 @@ Now it will work like this:
 
 Dragging from one widget onto a sibling now emits a `PointerClick` targeting their lowest common ancestor.
 Containers that handle clicks for focus clearing or selection should handle this.
-If you want an observer on a container to react only to direct clicks or to clicks on specific descendants, you can look at `click.original_event_target()`:
+If you want an observer on a container to react only to clicks on specific descendants (ignoring clicks that land on the container itself), you can look at `click.original_event_target()`:
 
 ```rust
 fn on_container_click(
