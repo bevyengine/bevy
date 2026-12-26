@@ -326,6 +326,14 @@ impl AssetProcessor {
                         processor
                             .handle_asset_source_event(source, event, &sender)
                             .await;
+
+                        // We need this for tests to ensure that this task has a chance to be cancelled.
+                        // Otherwise, the receiver could be permanently filled resulting in this task
+                        // never being cancelled.
+                        #[cfg(test)]
+                        bevy_tasks::cfg::multi_threaded! {
+                            futures_lite::future::yield_now().await;
+                        }
                     }
                 })
                 .detach();

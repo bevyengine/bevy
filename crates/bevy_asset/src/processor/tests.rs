@@ -17,11 +17,11 @@ use core::marker::PhantomData;
 use futures_lite::AsyncWriteExt;
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bevy_app::{App, TaskPoolPlugin};
 use bevy_ecs::error::BevyError;
-use bevy_tasks::BoxedFuture;
+use bevy_tasks::{block_on, tick_global_task_pools_on_main_thread, BoxedFuture};
 
 use crate::{
     io::{
@@ -410,12 +410,12 @@ fn run_app_until_finished_processing(app: &mut App, guard: RwLockWriteGuard<'_, 
                 return None;
             }
         }
-        let state = bevy_tasks::block_on(processor.get_state());
+        let state = block_on(processor.get_state());
         (state == ProcessorState::Processing || state == ProcessorState::Initializing).then_some(())
     });
     drop(guard);
     run_app_until(app, |_| {
-        (bevy_tasks::block_on(processor.get_state()) == ProcessorState::Finished).then_some(())
+        (block_on(processor.get_state()) == ProcessorState::Finished).then_some(())
     });
 }
 
@@ -1700,7 +1700,7 @@ fn writes_short_default_meta_for_processor() {
     source.insert_asset_text(Path::new(ASSET_PATH), &serialize_as_cool_text("blah"));
 
     let processor = app.world().resource::<AssetProcessor>().clone();
-    bevy_tasks::block_on(processor.write_default_meta_file_for_path(ASSET_PATH)).unwrap();
+    block_on(processor.write_default_meta_file_for_path(ASSET_PATH)).unwrap();
 
     assert_eq!(
         read_meta_as_string(&source, Path::new(ASSET_PATH)),
@@ -1772,7 +1772,7 @@ fn writes_long_default_meta_for_ambiguous_processor() {
     source.insert_asset_text(Path::new(ASSET_PATH), &serialize_as_cool_text("blah"));
 
     let processor = app.world().resource::<AssetProcessor>().clone();
-    bevy_tasks::block_on(processor.write_default_meta_file_for_path(ASSET_PATH)).unwrap();
+    block_on(processor.write_default_meta_file_for_path(ASSET_PATH)).unwrap();
 
     assert_eq!(
         read_meta_as_string(&source, Path::new(ASSET_PATH)),
@@ -1816,7 +1816,7 @@ fn write_default_meta_does_not_overwrite() {
 
     let processor = app.world().resource::<AssetProcessor>().clone();
     assert!(matches!(
-        bevy_tasks::block_on(processor.write_default_meta_file_for_path(ASSET_PATH)),
+        block_on(processor.write_default_meta_file_for_path(ASSET_PATH)),
         Err(WriteDefaultMetaError::MetaAlreadyExists)
     ));
 
@@ -1824,4 +1824,69 @@ fn write_default_meta_does_not_overwrite() {
         read_meta_as_string(&source, Path::new(ASSET_PATH)),
         META_TEXT
     );
+}
+
+#[test]
+fn asset_processor_cancelled_if_world_is_dropped() {
+    let AppWithProcessor {
+        mut app,
+        source_gate,
+        default_source_dirs:
+            ProcessingDirs {
+                source: source_dir,
+                processed: _,
+                source_event_sender,
+            },
+        ..
+    } = create_app_with_asset_processor(&[]);
+
+    #[derive(TypePath)]
+    struct DummyProcessor;
+
+    impl Process for DummyProcessor {
+        type Settings = ();
+        type OutputLoader = CoolTextLoader;
+
+        async fn process(
+            &self,
+            _context: &mut ProcessContext<'_>,
+            _settings: &Self::Settings,
+            _writer: &mut crate::io::Writer,
+        ) -> Result<(), ProcessError> {
+            Ok(())
+        }
+    }
+
+    app.register_asset_processor(DummyProcessor)
+        .set_default_asset_processor::<DummyProcessor>("txt");
+
+    let guard = source_gate.write_blocking();
+
+    source_dir.insert_asset_text(Path::new("blah.txt"), "");
+
+    run_app_until_finished_processing(&mut app, guard);
+
+    // Drop the app. This should ideally also cancel any processing tasks.
+    drop(app);
+
+    // Cancelling a task wakes it up, leaving dropping the future to the executor. Tick the executor
+    // so we drop the task (if single-threaded).
+    tick_global_task_pools_on_main_thread();
+
+    // Eventually the channel should be closed (since the processing task should get dropped).
+    // Note: on multi-threaded, we can't rely on the task being dropped instantly, so we just need
+    // to loop a bunch.
+    'outer: {
+        for _ in 0..10000 {
+            let result = block_on(
+                source_event_sender
+                    .send(AssetSourceEvent::ModifiedAsset(PathBuf::from("blah.txt"))),
+            );
+            match result {
+                Ok(()) => {}
+                Err(_) => break 'outer,
+            }
+        }
+        panic!("the processing task never got cancelled")
+    }
 }
