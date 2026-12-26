@@ -13,9 +13,11 @@ use bevy_ecs::{
     },
 };
 use bevy_log::warn_once;
-use bevy_platform::collections::HashMap;
+use bevy_platform::{collections::HashMap, sync::Arc};
 
-use super::{DiffContext, DiffFeed, DiffHandler, DiffItem, DiffOp, DiffPlan, DiffSlot, DiffSource};
+use super::{
+    DiffContext, DiffFeed, DiffHandler, DiffItem, DiffOp, DiffSlot, DiffSource, SlotSnapshot,
+};
 
 /// `calculate_diff` runs several passes to generate a list of operations from an old and new
 /// list of [`DiffItem`]:
@@ -170,9 +172,7 @@ struct ReconcilePlan {
     target: Entity,
     feed_entity: Entity,
     feed_revision: u64,
-    feed_prev_len: usize,
     initialized: bool,
-    feed_cursor: Option<(Entity, u64)>,
     reparented: bool,
     rel_changed: bool,
     feed_unchanged: bool,
@@ -253,9 +253,7 @@ where
                         target,
                         feed_entity,
                         feed_revision: feed.revision,
-                        feed_prev_len: feed.prev_len,
                         initialized: slot.initialized,
-                        feed_cursor: slot.feed_cursor,
                         reparented,
                         rel_changed,
                         feed_unchanged,
@@ -302,6 +300,9 @@ where
         slot.feed_cursor = None;
         slot.last_target = None;
     }
+    if let Ok(mut ent) = world.get_entity_mut(anchor) {
+        ent.remove::<SlotSnapshot<T>>();
+    }
 }
 
 fn reconcile_slot<R, T>(
@@ -333,88 +334,90 @@ fn reconcile_slot<R, T>(
         return;
     }
 
-    // Stage 1: Take current rows out of the anchor.
+    // Stage 1: Clone the feed snapshot via O(1) refcount bump without mutating `DiffFeed<T>`.
+    // Observers running inside `handler.apply` see the live feed, and any re-entrant `publish`
+    // swaps the feed's `Arc` cleanly without being clobbered.
+    let Some(feed_items) = world
+        .get::<DiffFeed<T>>(plan.feed_entity)
+        .map(|feed| Arc::clone(&feed.items))
+    else {
+        return;
+    };
+
+    // Stage 2: Take current rows out of the anchor and read its last-applied snapshot.
     // Bypass change detection so internal reconciliation never re-triggers `Changed<DiffSlot<R>>`.
     let mut rows = world
         .get_mut::<DiffSlot<R>>(anchor)
         .map(|mut s| core::mem::take(&mut s.bypass_change_detection().rows))
         .unwrap_or_default();
+    let old_snapshot = world
+        .get::<SlotSnapshot<T>>(anchor)
+        .map(|s| Arc::clone(&s.0));
 
-    // Stage 2: Temporarily take `items` and `plan` out of `DiffFeed<T>` so we can pass
-    // borrowed slices alongside `&mut World` to `handler.apply` without cloning `items`.
-    let Some((feed_items, feed_plan)) =
-        world
-            .get_mut::<DiffFeed<T>>(plan.feed_entity)
-            .map(|mut feed| {
-                let feed = feed.bypass_change_detection();
-                (
-                    core::mem::take(&mut feed.items),
-                    core::mem::take(&mut feed.plan),
-                )
-            })
-    else {
-        if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
-            slot_comp.bypass_change_detection().rows = rows;
-        }
-        return;
-    };
-
-    let use_feed_ops = plan.initialized
-        && plan.all_rows_alive
+    let incremental_ops: Option<Vec<DiffOp>> = if plan.initialized
         && !plan.reparented
-        && !plan.feed_unchanged
-        && rows.len() == plan.feed_prev_len
-        && plan.feed_cursor.is_some_and(|(e, r)| {
-            e == plan.feed_entity && r.checked_add(1) == Some(plan.feed_revision)
-        });
-
-    let ops: Option<&[DiffOp]> = if use_feed_ops {
-        match &feed_plan {
-            DiffPlan::Edit(ops) => Some(ops.as_slice()),
-            DiffPlan::Unchanged => Some(&[]),
+        && let Some(old_items) = old_snapshot
+        && old_items.len() == rows.len()
+    {
+        if plan.all_rows_alive {
+            Some(calculate_diff(&old_items, &feed_items))
+        } else {
+            let mut alive_rows = Vec::with_capacity(rows.len());
+            let mut alive_items = Vec::with_capacity(old_items.len());
+            for (row, item) in rows.into_iter().zip(old_items.iter()) {
+                if world.get_entity(row).is_ok() {
+                    alive_rows.push(row);
+                    alive_items.push(item.clone());
+                }
+            }
+            rows = alive_rows;
+            Some(calculate_diff(&alive_items, &feed_items))
         }
     } else {
         None
     };
 
-    // Stage 3: Invoke the handler directly on `&mut World`.
-    let mut ctx = DiffContext {
-        anchor,
-        target,
-        items: &feed_items,
-        ops,
-        rows: &mut rows,
-    };
-    handler.apply(world, &mut ctx);
-
-    // Restore `DiffFeed<T>` fields without triggering change detection.
-    if let Some(mut feed) = world.get_mut::<DiffFeed<T>>(plan.feed_entity) {
-        let feed = feed.bypass_change_detection();
-        feed.items = feed_items;
-        feed.plan = feed_plan;
+    // Stage 3: Invoke the handler directly on `&mut World` unless the diff is an empty no-op.
+    if incremental_ops.as_deref() != Some(&[]) {
+        let mut ctx = DiffContext {
+            anchor,
+            target,
+            items: &feed_items,
+            ops: incremental_ops.as_deref(),
+            rows: &mut rows,
+        };
+        handler.apply(world, &mut ctx);
     }
 
     // If `anchor` was despawned or `DiffSlot<R>` was removed during `handler.apply`, clean up
-    // any rows still tracked in `rows` so nothing leaks.
+    // any rows still tracked in `rows` and remove the snapshot so nothing leaks.
     if world.get::<DiffSlot<R>>(anchor).is_none() {
         handler.detach(world, Some(target), &mut rows);
+        if let Ok(mut ent) = world.get_entity_mut(anchor) {
+            ent.remove::<SlotSnapshot<T>>();
+        }
         return;
     }
 
-    // If `R` was re-inserted on the same target alongside an incremental edit (e.g. update-only),
-    // ensure rows are spliced after `anchor`'s new position.
-    if plan.rel_changed && use_feed_ops {
+    // If `R` was re-inserted on the same target alongside an incremental edit (e.g. update-only
+    // or no-op), ensure rows are spliced after `anchor`'s new position.
+    if plan.rel_changed && incremental_ops.is_some() {
         splice_after_anchor::<R>(world, target, anchor, &rows);
     }
 
-    // Stage 4: Write back slot state bypassing change detection so internal updates don't
-    // re-trigger `Changed<DiffSlot<R>>` next frame.
+    // Stage 4: Write back slot state and snapshot bypassing change detection so internal updates
+    // don't re-trigger `Changed<DiffSlot<R>>` next frame.
     if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
         let slot = slot_comp.bypass_change_detection();
         slot.initialized = true;
         slot.rows = rows;
         slot.feed_cursor = Some((plan.feed_entity, plan.feed_revision));
         slot.last_target = Some(target);
+    }
+    if let Some(mut snapshot) = world.get_mut::<SlotSnapshot<T>>(anchor) {
+        snapshot.bypass_change_detection().0 = feed_items;
+    } else if let Ok(mut ent) = world.get_entity_mut(anchor) {
+        ent.insert(SlotSnapshot(feed_items));
     }
 }
 

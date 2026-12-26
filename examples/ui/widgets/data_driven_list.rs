@@ -5,8 +5,8 @@ use bevy::{
     prelude::*,
     ui::UiSystems,
     ui_widgets::diff::{
-        apply_diff, from_resource, run_diff, DefaultDiffFeed, DiffFeed, DiffItem, DiffOp, DiffPlan,
-        DiffSlot,
+        apply_diff, calculate_diff, from_resource, run_diff, DefaultDiffFeed, DiffFeed, DiffItem,
+        DiffOp, DiffSlot,
     },
 };
 
@@ -223,6 +223,7 @@ fn inspect_diff(
     default_feed: Option<Res<DefaultDiffFeed<LeaderboardSlot, Player>>>,
     feeds: Query<&DiffFeed<Player>, Changed<DiffFeed<Player>>>,
     mut hud: Query<&mut Text, With<DiffHudText>>,
+    mut prev_items: Local<Vec<Player>>,
 ) {
     let Some(default_feed) = default_feed else {
         return;
@@ -230,21 +231,23 @@ fn inspect_diff(
     let Ok(feed) = feeds.get(default_feed.entity()) else {
         return;
     };
-    if let DiffPlan::Edit(ops) = feed.plan() {
-        let (mut ins, mut rem, mut upd, mut mov) = (0, 0, 0, 0);
-        for op in ops {
-            match op {
-                DiffOp::Insert { .. } => ins += 1,
-                DiffOp::Remove { .. } => rem += 1,
-                DiffOp::Update { .. } => upd += 1,
-                DiffOp::Move { .. } => mov += 1,
-            }
+    let ops = calculate_diff(&prev_items, feed.items());
+    prev_items.clear();
+    prev_items.extend_from_slice(feed.items());
+    if ops.is_empty() {
+        return;
+    }
+    let (mut ins, mut rem, mut upd, mut mov) = (0, 0, 0, 0);
+    for op in ops {
+        match op {
+            DiffOp::Insert { .. } => ins += 1,
+            DiffOp::Remove { .. } => rem += 1,
+            DiffOp::Update { .. } => upd += 1,
+            DiffOp::Move { .. } => mov += 1,
         }
-        for mut t in &mut hud {
-            t.0 = format!(
-                "Last diff:   +{ins} ins   |   -{rem} rem   |   ~{upd} upd   |   ^{mov} mov"
-            );
-        }
+    }
+    for mut t in &mut hud {
+        t.0 = format!("Last diff:   +{ins} ins   |   -{rem} rem   |   ~{upd} upd   |   ^{mov} mov");
     }
 }
 
