@@ -250,8 +250,14 @@ pub struct SliderPrecision(pub i32);
 
 impl SliderPrecision {
     fn round(&self, value: f32) -> f32 {
-        let factor = ops::powf(10.0_f32, self.0 as f32);
-        (value * factor).round() / factor
+        let factor = ops::powf(10.0, self.0.unsigned_abs() as f32);
+        if self.0 >= 0 {
+            ops::round(value * factor) / factor
+        } else if factor.is_infinite() {
+            ops::copysign(0.0, value)
+        } else {
+            ops::round(value / factor) * factor
+        }
     }
 }
 
@@ -996,5 +1002,12 @@ mod tests {
         // Test negative precision (rounds to tens, hundreds, etc.)
         let precision_neg1 = SliderPrecision(-1);
         assert_eq!(precision_neg1.round(14.0), 10.0);
+
+        let precision_neg3 = SliderPrecision(-3);
+        assert_eq!(precision_neg3.round(3500.0_f32.next_down()), 3000.0);
+        assert_eq!(precision_neg3.round(4100.0), 4000.0);
+        assert_eq!(precision_neg3.round(-3500.0), -4000.0);
+
+        assert_eq!(SliderPrecision(-39).round(f32::MAX), 0.0);
     }
 }
