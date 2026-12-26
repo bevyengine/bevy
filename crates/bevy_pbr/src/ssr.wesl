@@ -77,6 +77,10 @@ import package::{
 const SSR_FAINT_HIT: f32 = 0.001;
 const SSR_FAINT_LIGHT: f32 = 0.002;
 
+/// `ssr_sharpen` skips pixels where the blur leaves less than this part of the
+/// mirror reflection.
+const SSR_SHARPEN_MIN_VISIBLE: f32 = 0.1;
+
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // Copy pixels outside this viewport because the texture swap replaces the full target.
@@ -365,10 +369,12 @@ fn ssr_sharpen(
     level: SsrBlurLevel,
     fade: f32,
 ) -> SsrBlurLevel {
-    let sharp = fade * exp(-1.5 * footprint.own_length * footprint.own_length);
+    // Fade out completely where the blur hides most of it, to save the ray.
+    let visible = fade * exp(-1.5 * footprint.own_length * footprint.own_length);
+    let sharp = saturate((visible - SSR_SHARPEN_MIN_VISIBLE) / (1.0 - SSR_SHARPEN_MIN_VISIBLE));
     var own = vec4(0.0);
     var own_hit_fraction = footprint.own_hit_fraction;
-    if (own_hit_fraction > 0.0 && sharp > 0.01) {
+    if (own_hit_fraction > 0.0 && sharp > 0.0) {
         own = ssr_resolve_mirror(pbr_input, footprint.own_distance, own_hit_fraction);
         if (own_hit_fraction < 0.999) {
             own_hit_fraction = own.a;
