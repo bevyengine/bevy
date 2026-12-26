@@ -2,7 +2,7 @@
 //!
 //! Operators compose via Bevy's [`IntoSystem::pipe`] with ordinary Bevy systems into a producer
 //! pipeline that feeds [`crate::diff::run_diff`] (or [`crate::diff::run_diff_feed`]), e.g.
-//! `from_resource(...).pipe(my_filter).pipe(my_sort).pipe(run_diff::<T>())`.
+//! `from_resource(...).pipe(my_filter).pipe(my_sort).pipe(run_diff::<MySlot, T>())`.
 use alloc::vec::Vec;
 use bevy_ecs::{
     prelude::*,

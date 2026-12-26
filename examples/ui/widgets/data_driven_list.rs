@@ -28,7 +28,7 @@ fn main() {
             from_resource(|lb: &Leaderboard| lb.players.clone())
                 .pipe(filter_players)
                 .pipe(sort_players)
-                .pipe(run_diff::<Player>())
+                .pipe(run_diff::<LeaderboardSlot, _>())
                 .after(advance_year)
                 .run_if(resource_changed::<Leaderboard>),
         )
@@ -220,7 +220,7 @@ fn update_status_text(lb: Res<Leaderboard>, mut text: Query<&mut Text, With<Stat
 struct DiffHudText;
 
 fn inspect_diff(
-    default_feed: Option<Res<DefaultDiffFeed<Player>>>,
+    default_feed: Option<Res<DefaultDiffFeed<LeaderboardSlot, Player>>>,
     feeds: Query<&DiffFeed<Player>, Changed<DiffFeed<Player>>>,
     mut hud: Query<&mut Text, With<DiffHudText>>,
 ) {
