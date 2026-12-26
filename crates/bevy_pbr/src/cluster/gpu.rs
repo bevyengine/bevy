@@ -83,14 +83,14 @@ use bevy_render::{
         encase::internal::{CreateFrom as _, Reader},
         BindGroup, BindGroupEntry, BindGroupLayoutEntries, Buffer, BufferBindingType,
         BufferDescriptor, BufferInitDescriptor, BufferUsages, ColorTargetState, ColorWrites,
-        CommandEncoder, ComputePassDescriptor, ComputePipeline, Extent3d, IndexFormat, LoadOp,
-        MapMode, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-        RenderPipeline, ShaderStages, ShaderType, SpecializedComputePipeline,
+        CommandEncoder, ComputePassDescriptor, ComputePipeline, DownlevelFlags, Extent3d,
+        IndexFormat, LoadOp, MapMode, Operations, PipelineCache, RenderPassColorAttachment,
+        RenderPassDescriptor, RenderPipeline, ShaderStages, ShaderType, SpecializedComputePipeline,
         SpecializedComputePipelines, SpecializedRenderPipeline, SpecializedRenderPipelines,
         StorageBuffer, StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
-        UninitBufferVec, VertexAttribute, VertexStepMode,
+        UninitBufferVec, VertexAttribute, VertexStepMode, WgpuLimits,
     },
-    renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
+    renderer::{RenderAdapter, RenderContext, RenderDevice, RenderQueue, ViewQuery},
     sync_world::{MainEntity, MainEntityHashMap, MainEntityHashSet, RenderEntity},
     texture::{CachedTexture, TextureCache},
     view::{ExtractedView, ViewUniform, ViewUniformOffset, ViewUniforms},
@@ -99,7 +99,7 @@ use bevy_render::{
 use bevy_shader::{Shader, ShaderDefVal};
 use bevy_utils::default;
 use bytemuck::{Pod, Zeroable};
-use tracing::{error, trace, warn};
+use tracing::{debug, error, trace, warn};
 
 use crate::{
     cluster::{
@@ -117,6 +117,81 @@ use crate::{
 const ALLOCATION_WORKGROUP_SIZE: u32 = 256;
 /// The workgroup size of the `cluster_z_slice.wesl` shader.
 const Z_SLICING_WORKGROUP_SIZE: u32 = 64;
+/// The number of storage buffers that the populate rasterization pass binds in the fragment stage.
+///
+/// It binds six storage buffers (bindings 0, 1, 2, 4, 7 and 8).
+const GPU_CLUSTERING_MIN_STORAGE_BUFFERS_IN_FRAGMENT_STAGE: u32 = 6;
+/// The number of storage buffers that the rasterization vertex shader binds.
+///
+/// It binds three storage buffers (`z_slices`, `clustered_lights` and `clustered_decals`,
+/// bindings 0, 2 and 4).
+const GPU_CLUSTERING_MIN_STORAGE_BUFFERS_IN_VERTEX_STAGE: u32 = 3;
+/// The maximum number of storage buffers per shader stage that the GPU clustering pipelines bind.
+///
+/// This is the maximum of the per-stage requirements above (the fragment stage binds six).
+const GPU_CLUSTERING_MIN_STORAGE_BUFFERS_PER_SHADER_STAGE: u32 = 6;
+/// The size of the workgroup storage that the `cluster_allocate.wesl` shader uses, in bytes.
+///
+/// Its only `var<workgroup>` is `block_offsets: array<u32, ALLOCATION_WORKGROUP_SIZE>`. (The
+/// `cluster_z_slice.wesl` shader uses `array<f32, 64>`, 256 bytes, which is covered as well.)
+const GPU_CLUSTERING_MIN_WORKGROUP_STORAGE_BYTES: u32 =
+    ALLOCATION_WORKGROUP_SIZE * size_of::<u32>() as u32;
+/// The downlevel flags that the GPU clustering pipelines need:
+///
+/// - `COMPUTE_SHADERS`: the Z-slicing and allocation passes are compute shaders.
+/// - `VERTEX_STORAGE`: the rasterization vertex shader binds three storage buffers
+///   (`z_slices`, `clustered_lights` and `clustered_decals`).
+/// - `FRAGMENT_WRITABLE_STORAGE`: the rasterization fragment shader binds writable storage
+///   buffers (`index_lists`, `offsets_and_counts` and `scratchpad_offsets_and_counts`).
+/// - `INDIRECT_EXECUTION`: the rasterization passes use `draw_indexed_indirect`, and the
+///   clustering metadata buffer is created with `BufferUsages::INDIRECT`.
+const GPU_CLUSTERING_REQUIRED_DOWNLEVEL_FLAGS: DownlevelFlags = DownlevelFlags::COMPUTE_SHADERS
+    .union(DownlevelFlags::VERTEX_STORAGE)
+    .union(DownlevelFlags::FRAGMENT_WRITABLE_STORAGE)
+    .union(DownlevelFlags::INDIRECT_EXECUTION);
+
+/// Returns `true` if `limits` and `downlevel_flags` satisfy every hardware requirement of the
+/// GPU clustering pipelines.
+///
+/// GPU clustering needs the downlevel flags in `GPU_CLUSTERING_REQUIRED_DOWNLEVEL_FLAGS`, six
+/// storage buffers per shader stage with at least three in the vertex stage and six in the
+/// fragment stage (the populate rasterization pass binds six there), and enough compute
+/// workgroup limits for `cluster_allocate.wesl` to run with a workgroup size of 256 and 1 KiB of
+/// workgroup storage.
+pub(crate) fn gpu_clustering_requirements_met(
+    limits: &WgpuLimits,
+    downlevel_flags: DownlevelFlags,
+) -> bool {
+    downlevel_flags.contains(GPU_CLUSTERING_REQUIRED_DOWNLEVEL_FLAGS)
+        && limits.max_storage_buffers_per_shader_stage
+            >= GPU_CLUSTERING_MIN_STORAGE_BUFFERS_PER_SHADER_STAGE
+        && limits.max_storage_buffers_in_vertex_stage
+            >= GPU_CLUSTERING_MIN_STORAGE_BUFFERS_IN_VERTEX_STAGE
+        && limits.max_storage_buffers_in_fragment_stage
+            >= GPU_CLUSTERING_MIN_STORAGE_BUFFERS_IN_FRAGMENT_STAGE
+        && limits.max_compute_workgroup_size_x >= ALLOCATION_WORKGROUP_SIZE
+        && limits.max_compute_invocations_per_workgroup >= ALLOCATION_WORKGROUP_SIZE
+        && limits.max_compute_workgroup_storage_size >= GPU_CLUSTERING_MIN_WORKGROUP_STORAGE_BYTES
+}
+
+/// Returns `true` if GPU clustering should be the default on this device and adapter.
+///
+/// This is the default selected by `make_global_cluster_settings`. It combines the hardware
+/// requirements with the platform exclusions (Android and the iOS simulator). The hardware
+/// predicate alone is checked by `GpuClusteringPlugin::finish`, so a manual
+/// `GlobalClusterSettings { gpu_clustering: Some(..) }` can still bring up the pipelines on
+/// those platforms for debugging when the device limits allow it.
+pub(crate) fn gpu_clustering_is_supported(device: &RenderDevice, adapter: &RenderAdapter) -> bool {
+    // Some android devices report the capabilities and limits wrong, so we can't rely on them.
+    // See <https://github.com/bevyengine/bevy/issues/23208> for Android issues
+    //
+    // GPU clustering doesn't work properly on iOS simulator. See https://github.com/bevyengine/bevy/issues/23428
+    !(cfg!(target_os = "android") || cfg!(target_abi = "sim"))
+        && gpu_clustering_requirements_met(
+            &device.limits(),
+            adapter.get_downlevel_capabilities().flags,
+        )
+}
 
 /// A plugin that enables GPU clustering of lights and other objects.
 pub struct GpuClusteringPlugin;
@@ -138,10 +213,20 @@ impl Plugin for GpuClusteringPlugin {
             return;
         };
 
-        // Bail out if we have no storage buffers. This is the case when we have
-        // `WGPU_SETTINGS_PRIO="webgl2"`.
+        // Bail out if the device doesn't meet the hardware requirements for GPU clustering;
+        // its pipelines and bind group layouts cannot be created there. Platform-specific
+        // defaults (Android and the iOS simulator) are handled in `make_global_cluster_settings`
+        // instead, so a manual `GlobalClusterSettings { gpu_clustering: Some(..) }` can still
+        // bring up the pipelines for debugging when the device limits allow it.
         let render_device = render_app.world().resource::<RenderDevice>();
-        if render_device.limits().max_storage_buffers_per_shader_stage == 0 {
+        let render_adapter = render_app.world().resource::<RenderAdapter>();
+        if !gpu_clustering_requirements_met(
+            &render_device.limits(),
+            render_adapter.get_downlevel_capabilities().flags,
+        ) {
+            debug!(
+                "GPU clustering pipelines will not be created because this device does not meet the downlevel flag or limit requirements."
+            );
             return;
         }
 
@@ -1746,5 +1831,171 @@ impl ExtractResource<RenderApp, GpuClusteringPlugin> for GlobalClusterSettings {
 
     fn extract_resource(source: &Self::Source) -> Self {
         source.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_storage_buffers(storage_buffers: u32) -> WgpuLimits {
+        WgpuLimits {
+            max_storage_buffers_per_shader_stage: storage_buffers,
+            ..WgpuLimits::default()
+        }
+    }
+
+    fn required_downlevel_flags() -> DownlevelFlags {
+        DownlevelFlags::COMPUTE_SHADERS
+            | DownlevelFlags::VERTEX_STORAGE
+            | DownlevelFlags::FRAGMENT_WRITABLE_STORAGE
+            | DownlevelFlags::INDIRECT_EXECUTION
+    }
+
+    #[test]
+    fn gpu_clustering_requires_downlevel_flags() {
+        let limits = WgpuLimits::default();
+        let flags = required_downlevel_flags();
+        assert!(gpu_clustering_requirements_met(&limits, flags));
+
+        // Every flag is required on its own: compute shaders, storage buffers in the vertex
+        // stage, writable storage buffers in the fragment stage and indirect draws.
+        for (missing, name) in [
+            (DownlevelFlags::COMPUTE_SHADERS, "COMPUTE_SHADERS"),
+            (DownlevelFlags::VERTEX_STORAGE, "VERTEX_STORAGE"),
+            (
+                DownlevelFlags::FRAGMENT_WRITABLE_STORAGE,
+                "FRAGMENT_WRITABLE_STORAGE",
+            ),
+            (DownlevelFlags::INDIRECT_EXECUTION, "INDIRECT_EXECUTION"),
+        ] {
+            assert!(
+                !gpu_clustering_requirements_met(&limits, flags - missing),
+                "missing {name} must not enable GPU clustering"
+            );
+        }
+        assert!(!gpu_clustering_requirements_met(
+            &limits,
+            DownlevelFlags::empty()
+        ));
+    }
+
+    #[test]
+    fn gpu_clustering_requires_six_storage_buffers_per_stage() {
+        let flags = required_downlevel_flags();
+
+        assert!(gpu_clustering_requirements_met(
+            &WgpuLimits::default(),
+            flags
+        ));
+
+        // The populate rasterization pass binds six storage buffers in the fragment stage.
+        for storage_buffers in [0, 1, 3, 5] {
+            assert!(
+                !gpu_clustering_requirements_met(&with_storage_buffers(storage_buffers), flags),
+                "max_storage_buffers_per_shader_stage = {storage_buffers} must not enable GPU clustering"
+            );
+        }
+        for storage_buffers in [6, 8] {
+            assert!(
+                gpu_clustering_requirements_met(&with_storage_buffers(storage_buffers), flags),
+                "max_storage_buffers_per_shader_stage = {storage_buffers} should enable GPU clustering"
+            );
+        }
+
+        // GLES 3.1-class limits (`downlevel_defaults`) have four storage buffers per stage,
+        // fewer than the six the populate pass binds.
+        assert!(!gpu_clustering_requirements_met(
+            &WgpuLimits::downlevel_defaults(),
+            flags
+        ));
+
+        // WebGL2-class limits (`downlevel_webgl2_defaults`) have no storage buffers at all.
+        assert!(!gpu_clustering_requirements_met(
+            &WgpuLimits::downlevel_webgl2_defaults(),
+            flags
+        ));
+    }
+
+    #[test]
+    fn gpu_clustering_requires_per_stage_storage_buffer_limits() {
+        let flags = required_downlevel_flags();
+        let default = WgpuLimits::default();
+        assert!(gpu_clustering_requirements_met(&default, flags));
+
+        // The rasterization vertex shader binds three storage buffers (`z_slices`,
+        // `clustered_lights` and `clustered_decals`).
+        for (vertex, expected) in [(0, false), (2, false), (3, true), (8, true)] {
+            let limits = WgpuLimits {
+                max_storage_buffers_in_vertex_stage: vertex,
+                ..default.clone()
+            };
+            assert_eq!(
+                gpu_clustering_requirements_met(&limits, flags),
+                expected,
+                "max_storage_buffers_in_vertex_stage = {vertex}"
+            );
+        }
+
+        // The populate rasterization pass binds six storage buffers in the fragment stage.
+        for (fragment, expected) in [(0, false), (3, false), (5, false), (6, true), (8, true)] {
+            let limits = WgpuLimits {
+                max_storage_buffers_in_fragment_stage: fragment,
+                ..default.clone()
+            };
+            assert_eq!(
+                gpu_clustering_requirements_met(&limits, flags),
+                expected,
+                "max_storage_buffers_in_fragment_stage = {fragment}"
+            );
+        }
+    }
+
+    #[test]
+    fn gpu_clustering_requires_compute_and_workgroup_limits() {
+        let flags = required_downlevel_flags();
+
+        let default = WgpuLimits::default();
+        let insufficient = [
+            (
+                WgpuLimits {
+                    max_compute_workgroup_size_x: ALLOCATION_WORKGROUP_SIZE - 1,
+                    ..default.clone()
+                },
+                "max_compute_workgroup_size_x",
+            ),
+            (
+                WgpuLimits {
+                    max_compute_invocations_per_workgroup: ALLOCATION_WORKGROUP_SIZE - 1,
+                    ..default.clone()
+                },
+                "max_compute_invocations_per_workgroup",
+            ),
+            (
+                WgpuLimits {
+                    max_compute_workgroup_storage_size: GPU_CLUSTERING_MIN_WORKGROUP_STORAGE_BYTES
+                        - 1,
+                    ..default.clone()
+                },
+                "max_compute_workgroup_storage_size",
+            ),
+        ];
+        for (limits, field) in insufficient {
+            assert!(!gpu_clustering_requirements_met(&limits, flags), "{field}");
+        }
+
+        // Exactly the minimum limits are enough.
+        let minimum = WgpuLimits {
+            max_storage_buffers_per_shader_stage:
+                GPU_CLUSTERING_MIN_STORAGE_BUFFERS_PER_SHADER_STAGE,
+            max_storage_buffers_in_vertex_stage: GPU_CLUSTERING_MIN_STORAGE_BUFFERS_IN_VERTEX_STAGE,
+            max_storage_buffers_in_fragment_stage:
+                GPU_CLUSTERING_MIN_STORAGE_BUFFERS_IN_FRAGMENT_STAGE,
+            max_compute_workgroup_size_x: ALLOCATION_WORKGROUP_SIZE,
+            max_compute_invocations_per_workgroup: ALLOCATION_WORKGROUP_SIZE,
+            max_compute_workgroup_storage_size: GPU_CLUSTERING_MIN_WORKGROUP_STORAGE_BYTES,
+            ..default
+        };
+        assert!(gpu_clustering_requirements_met(&minimum, flags));
     }
 }
