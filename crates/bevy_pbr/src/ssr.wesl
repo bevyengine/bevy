@@ -1,127 +1,85 @@
-//! A postprocessing pass that performs screen-space reflections.
+//! The composite pass of screen space reflections, which replaces the environment
+//! map's specular light with what rays hit.
+//!
+//! With `SSR_READ_TRACE`, the rays are from the trace pass; see `trace.wesl`.
+//! `SSR_APPROXIMATE` then takes their blur from the blur passes; see `blur.wesl`.
+//! Without `SSR_READ_TRACE`, this traces a ray for each pixel itself.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::{
     render::{
-        clustered_forward,
         pbr_lighting as lighting,
-        pbr_lighting::{LAYER_BASE, LAYER_CLEARCOAT},
         mesh_view_bindings::{
             view,
-            globals,
-            depth_prepass_texture,
             deferred_prepass_texture,
-            ssr_settings
         },
         pbr_functions,
-        utils,
+        pbr_types,
         view_transformations::{
-            depth_ndc_to_view_z,
             frag_coord_to_ndc,
-            ndc_to_frag_coord,
             ndc_to_uv,
-            position_view_to_ndc,
-            position_world_to_ndc,
-            position_world_to_view,
         },
     },
-    deferred::{
-        functions::pbr_input_from_deferred_gbuffer,
-        types as pbr_deferred_types,
-    },
+    deferred::functions::pbr_input_from_deferred_gbuffer,
     prepass::utils as prepass_utils,
-    ssr::raymarch::{
-        depth_ray_march_from_cs,
-        depth_ray_march_march,
-        depth_ray_march_new_from_depth,
-        depth_ray_march_to_ws_dir,
-    },
 };
-import bevy_render::{
-    view::View,
-    maths::orthonormalize,
+import package::ssr::common::{
+    color_sampler,
+    color_texture,
+    ssr_fade,
+    ssr_has_gbuffer,
+    ssr_is_mirror,
+    ssr_sample_color,
+    ssr_trace_coord,
+    ssr_trace_texture,
+    SSR_MIRROR_END,
+};
+import package::ssr::lobe::{
+    SSR_SHARPEN_MIN_PART,
+    ssr_reflects_alike,
+    lobe_share,
+    ssr_flat_lobe,
+    ssr_footprint,
+    ssr_footprints_match,
+    ssr_long_axis,
+    ssr_on_same_surface,
+    ssr_unpack_lobe,
+    SsrBlurLevel,
+    SsrFootprint,
+    SsrLobe,
+    SSR_OTHER_FOOTPRINT_WEIGHT,
+    SSR_OTHER_SURFACE_WEIGHT,
+};
+import package::ssr::ray::{ssr_raymarch, ssr_sample_ray};
+import package::ssr::upsample::{
+    ssr_resolve_mirror,
+    ssr_upsample_mirror,
+    ssr_upsample_stochastic,
+};
+@if(ENVIRONMENT_MAP) import package::ssr::common::ssr_environment_radiance;
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION)
+import package::{
+    render::mesh_view_bindings::screen_space_ambient_occlusion_texture,
+    ssao::utils::ssao_specular_occlusion,
 };
 
-@if(ENVIRONMENT_MAP) import package::light_probe::environment_map;
+/// In approximate mode, the output of the final blur pass; see `SsrBlurOutput` in
+/// `blur.wesl`.
+@group(2) @binding(11) var ssr_blur_near: texture_2d<f32>;
+@group(2) @binding(12) var ssr_blur_all: texture_2d<f32>;
+@group(2) @binding(13) var ssr_blur_width: texture_2d<f32>;
+@group(2) @binding(15) var ssr_blur_environment: texture_2d<f32>;
 
-/// The texture representing the color framebuffer.
-@group(2) @binding(0) var color_texture: texture_2d<f32>;
+/// Pixels are skipped if less than this fraction of their lobe hit something, and
+/// if the light from it is less than this fraction of what's already there. Both
+/// are too faint to see, except that a clearcoat can reflect more than the base
+/// layer does.
+const SSR_FAINT_HIT: f32 = 0.001;
+const SSR_FAINT_LIGHT: f32 = 0.002;
 
-/// The sampler that lets us sample from the color framebuffer.
-@group(2) @binding(1) var color_sampler: sampler;
-
-// Group 1, bindings 2 and 3 are in `raymarch.wesl`.
-
-@group(2) @binding(4) var stbn_texture: texture_2d_array<f32>;
-
-struct BrdfSample {
-    wi: vec3<f32>,
-    value_over_pdf: vec3<f32>,
-}
-
-fn sample_specular_brdf(wo: vec3<f32>, roughness: f32, F0: vec3<f32>, urand: vec2<f32>, N: vec3<f32>) -> BrdfSample {
-    var brdf_sample: BrdfSample;
-
-    // Use VNDF sampling for the half-vector.
-    let wi = lighting::sample_visible_ggx(urand, roughness, N, wo);
-    let H = normalize(wo + wi);
-    let NdotL = clamp(dot(N, wi), 0.0001, 1.0);
-    let NdotV = clamp(dot(N, wo), 0.0001, 1.0);
-    let VdotH = clamp(dot(wo, H), 0.0001, 1.0);
-
-    let F = lighting::F_Schlick_vec(F0, 1.0, VdotH);
-
-    // Height-correlated Smith G2 / G1(V)
-    let a2 = roughness * roughness;
-    let lambdaV = NdotL * sqrt((NdotV - a2 * NdotV) * NdotV + a2);
-    let lambdaL = NdotV * sqrt((NdotL - a2 * NdotL) * NdotL + a2);
-
-    brdf_sample.wi = wi;
-    brdf_sample.value_over_pdf = F * (NdotV * NdotL + lambdaV) / (lambdaV + lambdaL);
-
-    return brdf_sample;
-}
-
-/// Returns the reflected color in the RGB channel and the specular occlusion in
-/// the alpha channel.
-///
-/// The general approach here is similar to [1]. We first project the reflection
-/// ray into screen space. Then we perform uniform steps along that screen-space
-/// reflected ray, converting each step to view space.
-///
-/// The arguments are:
-///
-/// * `R_world`: The reflection vector in world space.
-///
-/// * `P_world`: The current position in world space.
-///
-/// * `jitter`: Jitter to apply to the first step of the linear search; 0..=1
-///   range.
-///
-/// [1]: https://lettier.github.io/3d-game-shaders-for-beginners/screen-space-reflection.html
-fn evaluate_ssr(R_world: vec3<f32>, P_world: vec3<f32>, jitter: f32) -> vec4<f32> {
-    let depth_size = vec2<f32>(textureDimensions(depth_prepass_texture));
-
-    var raymarch = depth_ray_march_new_from_depth(depth_size);
-    depth_ray_march_from_cs(&raymarch, position_world_to_ndc(P_world));
-    depth_ray_march_to_ws_dir(&raymarch, normalize(R_world));
-    raymarch.linear_steps = ssr_settings.linear_steps;
-    raymarch.bisection_steps = ssr_settings.bisection_steps;
-    raymarch.use_secant = ssr_settings.use_secant != 0u;
-    raymarch.depth_thickness_linear_z = ssr_settings.thickness;
-    raymarch.jitter = jitter;
-    raymarch.march_behind_surfaces = false;
-
-    let raymarch_result = depth_ray_march_march(&raymarch);
-    if (raymarch_result.hit) {
-        return vec4(
-            textureSampleLevel(color_texture, color_sampler, raymarch_result.hit_uv, 0.0).rgb,
-            0.0
-        );
-    }
-
-    return vec4(0.0, 0.0, 0.0, 1.0);
-}
+/// `ssr_sharpen` skips pixels where the blur leaves less than this part of the
+/// mirror reflection.
+const SSR_SHARPEN_MIN_VISIBLE: f32 = 0.1;
 
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
@@ -132,211 +90,346 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         return fragment;
     }
 
+    // Skip pixels where the reflection is too faint to see.
+    @if(SSR_READ_TRACE && SSR_APPROXIMATE)
+    let blur_uv = (ssr_trace_coord(in.position.xy) + 0.5) / vec2<f32>(textureDimensions(ssr_blur_all));
+    @if(SSR_READ_TRACE && SSR_APPROXIMATE)
+    let blurred = textureSampleLevel(ssr_blur_all, color_sampler, blur_uv, 0.0);
+    @if(SSR_READ_TRACE && SSR_APPROXIMATE) {
+        if (blurred.a < SSR_FAINT_HIT && all(blurred.rgb <= SSR_FAINT_LIGHT * fragment.rgb)
+            && all(textureGather(3, ssr_blur_all, color_sampler, blur_uv) < vec4(SSR_FAINT_HIT))) {
+            return fragment;
+        }
+    }
+
     // Sample the depth.
     var frag_coord = in.position;
     frag_coord.z = prepass_utils::prepass_depth(in.position, 0u);
-
-    // Load the G-buffer data.
-    let gbuffer = textureLoad(deferred_prepass_texture, vec2<i32>(frag_coord.xy), 0);
-    let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
-
-    // Don't do anything if the surface is too rough or too smooth
-    let perceptual_roughness = pbr_input.material.perceptual_roughness;
-
-    // The main pass already added the environment map's specular for these
-    // surfaces (see `use_ssr` in `pbr_functions.wesl`), so adding the
-    // fallback below would count it twice.
-    if (perceptual_roughness > ssr_settings.max_perceptual_roughness
-        || perceptual_roughness < ssr_settings.min_perceptual_roughness) {
+    // Nothing was drawn here.
+    if (frag_coord.z <= 0.0) {
         return fragment;
     }
 
-    var min_fade: f32;
-    if (ssr_settings.min_perceptual_roughness >= ssr_settings.min_perceptual_roughness_fully_active) {
-        min_fade = step(ssr_settings.min_perceptual_roughness, perceptual_roughness);
-    } else {
-        min_fade = smoothstep(
-            ssr_settings.min_perceptual_roughness,
-            ssr_settings.min_perceptual_roughness_fully_active,
-            perceptual_roughness
-        );
+    // Load the G-buffer data.
+    let gbuffer = textureLoad(deferred_prepass_texture, vec2<i32>(frag_coord.xy), 0);
+    if (!ssr_has_gbuffer(gbuffer)) {
+        return fragment;
+    }
+    let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
+
+    // Unlit surfaces don't reflect anything.
+    if ((pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u) {
+        return fragment;
     }
 
-    var max_fade: f32;
-    if (ssr_settings.max_perceptual_roughness_starts_to_fade >= ssr_settings.max_perceptual_roughness) {
-        max_fade = step(perceptual_roughness, ssr_settings.max_perceptual_roughness);
-    } else {
-        max_fade = 1.0 - smoothstep(
-            ssr_settings.max_perceptual_roughness_starts_to_fade,
-            ssr_settings.max_perceptual_roughness,
-            perceptual_roughness
-        );
-    }
-
-    var fade = saturate(min_fade) * saturate(max_fade);
-
-    // Edge fade-out depends only on the current pixel, so skip ray marching
-    // when this pixel cannot contribute an SSR hit.
+    // Fade out by roughness and near the edges of the screen. Where that leaves
+    // nothing, the environment map's specular light stays.
+    let perceptual_roughness = pbr_input.material.perceptual_roughness;
     let ndc_position = frag_coord_to_ndc(vec4(in.position.xy, frag_coord.z, 1.0));
-    let uv = ndc_to_uv(ndc_position.xy);
-    let dist = min(uv, vec2(1.0) - uv);
-    var fade_xy: vec2<f32>;
-    if (ssr_settings.edge_fadeout_no_longer_active >= ssr_settings.edge_fadeout_fully_active) {
-        fade_xy = step(vec2(ssr_settings.edge_fadeout_no_longer_active), dist);
-    } else {
-        fade_xy = smoothstep(
-            vec2(ssr_settings.edge_fadeout_no_longer_active),
-            vec2(ssr_settings.edge_fadeout_fully_active),
-            dist
-        );
+    let fade = ssr_fade(perceptual_roughness, ndc_to_uv(ndc_position.xy));
+    if (fade == 0.0) {
+        return fragment;
     }
-    fade *= fade_xy.x * fade_xy.y;
 
-    // Unpack the PBR input.
+    // Apply the same specular occlusion as the deferred lighting pass, so that
+    // this pass removes the light that that pass added.
     var specular_occlusion = pbr_input.specular_occlusion;
-    let world_position = pbr_input.world_position.xyz;
-    let N = pbr_input.N;
-    let V = pbr_input.V;
-
-    // Build a basis for sampling the BRDF.
-    let tangent_to_world = orthonormalize(N);
-
-    let roughness = lighting::perceptualRoughnessToRoughness(perceptual_roughness);
-    let F0 = pbr_functions::calculate_F0(pbr_input.material.base_color.rgb, pbr_input.material.metallic, pbr_input.material.reflectance);
-
-    // Get some random numbers. If the spatio-temporal blue noise (STBN) texture
-    // is available (i.e. not the 1x1 placeholder), we use it. Otherwise, we
-    // fall back to procedural noise.
-    let stbn_dims = textureDimensions(stbn_texture);
-    var urand: vec2<f32>;
-    var raymarch_jitter: f32;
-    if (all(stbn_dims > vec2(1u))) {
-        let stbn_layers = textureNumLayers(stbn_texture);
-        let stbn_noise = textureLoad(
-            stbn_texture,
-            vec2<u32>(in.position.xy) % stbn_dims,
-            i32(globals.frame_count % u32(stbn_layers)),
-            0
+    @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
+        let ssao = textureLoad(
+            screen_space_ambient_occlusion_texture,
+            vec2<i32>(in.position.xy - view.main_pass_viewport.xy),
+            0i
+        ).r;
+        specular_occlusion = ssao_specular_occlusion(
+            ssao,
+            clamp(dot(pbr_input.N, pbr_input.V), 0.0001, 1.0),
+            lighting::perceptualRoughnessToRoughness(perceptual_roughness),
         );
-        urand = stbn_noise.xy;
-        // Use the third channel for jitter to avoid correlation with BRDF sampling.
-        raymarch_jitter = stbn_noise.z;
-    } else {
-        // Fallback to PCG-based procedural noise.
-        // We use a XOR-sum of products with large primes to decorrelate the
-        // seed from the screen-space coordinates and frame count, avoiding
-        // visible "crawling" artifacts.
-        var state = (u32(in.position.x) * 2131358057u) ^
-                    (u32(in.position.y) * 3416869721u) ^
-                    (globals.frame_count * 1199786941u);
-        urand = utils::rand_vec2f(&state);
-        raymarch_jitter = utils::rand_f(&state);
     }
 
-    // Sample the BRDF.
-    let N_tangent = vec3(0.0, 0.0, 1.0);
-    let V_tangent = V * tangent_to_world;
+    let material = pbr_input.material;
+    let F0 = pbr_functions::calculate_F0(material.base_color.rgb, material.metallic, material.reflectance);
+    let F_ab = lighting::F_AB(perceptual_roughness, clamp(dot(pbr_input.N, pbr_input.V), 0.0001, 1.0));
+    let albedo = lighting::EnvBRDFApprox(F0, F_ab);
 
-    let brdf_sample = sample_specular_brdf(V_tangent, roughness, F0, urand, N_tangent);
-    let R_stochastic = tangent_to_world * brdf_sample.wi;
-    let brdf_sample_value_over_pdf = brdf_sample.value_over_pdf;
-
-    // Do the raymarching.
-    // A miss has alpha 1.0, preserving the environment-map fallback below.
-    var ssr_specular = vec4(0.0, 0.0, 0.0, 1.0);
-    if (fade != 0.0) {
-        ssr_specular = evaluate_ssr(R_stochastic, world_position, raymarch_jitter);
+    // The reflected light, and the fraction of rays that hit something in alpha.
+    var reflection: vec4<f32>;
+    // The light from the environment map that it replaces, before the albedo.
+    var environment = vec3(0.0);
+    var has_environment = false;
+    @if(!SSR_READ_TRACE) { reflection = trace_ssr(pbr_input, in.position.xy); }
+    @if(SSR_READ_TRACE && !SSR_APPROXIMATE) {
+        if (ssr_is_mirror(perceptual_roughness)) {
+            reflection = ssr_upsample_mirror(frag_coord, pbr_input);
+        } else {
+            reflection = ssr_upsample_stochastic(frag_coord, pbr_input);
+        }
     }
-    var indirect_light = (ssr_specular.rgb * brdf_sample_value_over_pdf) * fade;
+    @if(SSR_READ_TRACE && SSR_APPROXIMATE) {
+        // On smooth surfaces, interpolate everything. The first of the 4 nearest
+        // texels says whether they match each other, and this checks that the
+        // pixel matches that one.
+        let near_parts = textureGather(3, ssr_blur_environment, color_sampler, blur_uv);
+        let is_smooth = near_parts.w > 0.0 && ssr_first_ray_matches(frag_coord, pbr_input);
+        reflection = approximate_ssr(frag_coord, pbr_input, blur_uv, blurred, near_parts, is_smooth);
+        // Mirrors need the exact light, because the deferred lighting pass added
+        // that, and small lights are sharp in them.
+        @if(ENVIRONMENT_MAP) {
+            if (is_smooth && perceptual_roughness >= SSR_MIRROR_END) {
+                environment = textureSampleLevel(ssr_blur_environment, color_sampler, blur_uv, 0.0).rgb;
+                has_environment = true;
+            }
+        }
+    }
+    @if(SSR_READ_TRACE) { reflection = vec4(albedo * reflection.rgb, reflection.a); }
+    @if(ENVIRONMENT_MAP) {
+        if (!has_environment && reflection.a > 0.0) {
+            environment = ssr_environment_radiance(frag_coord, pbr_input);
+        }
+    }
 
-    // Sample the environment map if necessary.
-    //
-    // This will take the specular part of the environment map into account.
-    //
-    // TODO: Merge this with the duplicated code in `apply_pbr_lighting`.
-@if(ENVIRONMENT_MAP) {
-    // Unpack values required for environment mapping.
-    let base_color = pbr_input.material.base_color.rgb;
-    let metallic = pbr_input.material.metallic;
-    let reflectance = pbr_input.material.reflectance;
-    let specular_transmission = pbr_input.material.specular_transmission;
-    let diffuse_transmission = pbr_input.material.diffuse_transmission;
-
-    // Do the above calculations again for the clearcoat layer. Remember that
-    // the clearcoat can have its own roughness and its own normal.
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat = pbr_input.material.clearcoat;
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_perceptual_roughness = pbr_input.material.clearcoat_perceptual_roughness;
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_roughness = lighting::perceptualRoughnessToRoughness(clearcoat_perceptual_roughness);
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_N = pbr_input.clearcoat_N;
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_NdotV = clamp(dot(clearcoat_N, pbr_input.V), 0.0001, 1.0);
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_R = reflect(-pbr_input.V, clearcoat_N);
-
-    // Calculate various other values needed for environment mapping.
-    let env_roughness = lighting::perceptualRoughnessToRoughness(perceptual_roughness);
-    let diffuse_color = pbr_functions::calculate_diffuse_color(
-        base_color,
-        metallic,
-        specular_transmission,
-        diffuse_transmission
-    );
-    let NdotV = clamp(dot(N, V), 0.0001, 1.0);
-    let F_ab = lighting::F_AB(perceptual_roughness, NdotV);
-    let F0_dielectric = pbr_functions::calculate_F0_dielectric(reflectance);
-
-    // Don't add stochastic noise to hits that sample the prefiltered env map.
-    // The prefiltered env map already accounts for roughness.
-    let R = reflect(-V, N);
-
-    // Pack all the values into a structure.
-    var lighting_input: lighting::LightingInput;
-    lighting_input.layers[LAYER_BASE].NdotV = NdotV;
-    lighting_input.layers[LAYER_BASE].N = N;
-    lighting_input.layers[LAYER_BASE].R = R;
-    lighting_input.layers[LAYER_BASE].perceptual_roughness = perceptual_roughness;
-    lighting_input.layers[LAYER_BASE].roughness = env_roughness;
-    lighting_input.P = world_position.xyz;
-    lighting_input.V = V;
-    lighting_input.diffuse_color = diffuse_color;
-    lighting_input.metallic = metallic;
-    lighting_input.F0_dielectric = F0_dielectric;
-    lighting_input.F0_metallic = base_color;
-    lighting_input.F_ab = F_ab;
+    // `environment_map_light` darkens surfaces that reflect less than any
+    // real material.
+    let occlusion = specular_occlusion * saturate(dot(F0, vec3(50.0 * 0.33)));
+    // The deferred lighting pass already added the environment map's light. Remove
+    // the fraction that the hits replace.
+    var light = reflection.rgb - reflection.a * occlusion * albedo * environment;
     @if(STANDARD_MATERIAL_CLEARCOAT) {
-    lighting_input.layers[LAYER_CLEARCOAT].NdotV = clearcoat_NdotV;
-    lighting_input.layers[LAYER_CLEARCOAT].N = clearcoat_N;
-    lighting_input.layers[LAYER_CLEARCOAT].R = clearcoat_R;
-    lighting_input.layers[LAYER_CLEARCOAT].perceptual_roughness = clearcoat_perceptual_roughness;
-    lighting_input.layers[LAYER_CLEARCOAT].roughness = clearcoat_roughness;
-    lighting_input.clearcoat_strength = clearcoat;
+        if (material.clearcoat > 0.0) {
+            light = ssr_add_clearcoat(light, frag_coord, pbr_input, specular_occlusion);
+        }
     }
-
-    // Determine which cluster we're in. We'll need this to find the right
-    // reflection probe.
-    let cluster_index = clustered_forward::view_fragment_cluster_index(
-        frag_coord.xy, frag_coord.z, false);
-    var clusterable_object_index_ranges =
-        clustered_forward::unpack_clusterable_object_index_ranges(cluster_index);
-
-    // Sample the environment map.
-    //
-    // We pass `true` for `found_diffuse_indirect` here because we only want
-    // the specular part; the diffuse part was already accumulated in the
-    // main PBR pass.
-    let environment_light = environment_map::environment_map_light(
-        &lighting_input, &clusterable_object_index_ranges, true);
-
-    // Accumulate the environment map light.
-    // Note that we multiply by (1.0 - ssr_specular.a * fade) to occlude the
-    // environment map if SSR hits.
-    indirect_light += (view.exposure * environment_light.specular * specular_occlusion) * (1.0 - (1.0 - ssr_specular.a) * fade);
+    // Clamp to zero, since the environment light removed can slightly exceed what
+    // was added.
+    return vec4(max(fragment.rgb + fade * light, vec3(0.0)), fragment.a);
 }
 
-    // Write the results.
-    return vec4(fragment.rgb + indirect_light, fragment.a);
+/// Traces one stochastic reflection ray for the given surface.
+///
+/// Returns the reflected color, weighted by the BRDF over the PDF of the
+/// sampled direction, in RGB, and 1 for a hit or 0 for a miss in alpha.
+@if(!SSR_READ_TRACE)
+fn trace_ssr(pbr_input: pbr_types::PbrInput, pixel: vec2<f32>) -> vec4<f32> {
+    let ray = ssr_sample_ray(pbr_input, pixel);
+    let result = ssr_raymarch(ray.R, pbr_input.world_position.xyz, ray.jitter);
+    if (!result.hit) {
+        return vec4(0.0);
+    }
+    return vec4(ssr_sample_color(result.hit_uv) * ray.value_over_pdf, 1.0);
+}
+
+/// The 4 rays nearest to a pixel, interpolated.
+struct SsrInterpolatedRays {
+    hit_distance: f32,
+    hit_fraction: f32,
+    lobe: SsrLobe,
+    /// The weight of each ray's texel in the blur's output, and their sum. That's
+    /// 1 if all of the texels match the pixel.
+    weights: vec4<f32>,
+    total_weight: f32,
+}
+
+/// Bilinearly interpolates the 4 nearest rays, starting from the texel `first`, by
+/// whether they were traced and hit, how far, and how their surface blurs.
+@if(SSR_READ_TRACE && SSR_APPROXIMATE)
+fn ssr_interpolate_rays(
+    first: vec2<i32>,
+    blend: vec2<f32>,
+    pbr_input: pbr_types::PbrInput,
+    is_smooth: bool,
+) -> SsrInterpolatedRays {
+    let last = vec2<i32>(textureDimensions(ssr_trace_texture)) - 1;
+    let long_axis = ssr_long_axis(pbr_input.N, pbr_input.V);
+    var rays: SsrInterpolatedRays;
+    rays.lobe = ssr_flat_lobe(long_axis);
+    var traced_weight = 0.0;
+    var hit_weight = 0.0;
+    // The width and length scales.
+    var scales = vec2(0.0);
+    for (var i = 0; i < 4; i += 1) {
+        let offset = vec2(i & 1, i >> 1u);
+        let texel = clamp(first + offset, vec2(0), last);
+        let ray = textureLoad(ssr_trace_texture, texel, 0);
+        let bilinear = mix(1.0 - blend, blend, vec2<f32>(offset));
+        var weight = bilinear.x * bilinear.y;
+        if (weight == 0.0 || ray.w == 0u) {
+            continue;
+        }
+        // Only use rays from other surfaces if there are no others.
+        weight *= select(SSR_OTHER_SURFACE_WEIGHT, 1.0, is_smooth || ssr_on_same_surface(texel, ray, pbr_input));
+        traced_weight += weight;
+        let hit_distance = bitcast<f32>(ray.y);
+        if (hit_distance >= 0.0) {
+            hit_weight += weight;
+            rays.hit_distance += weight * hit_distance;
+            let lobe = ssr_unpack_lobe(ray.z, long_axis);
+            scales += weight * vec2(lobe.width_scale, lobe.length_scale);
+        }
+        // Likewise for blurs with a different footprint.
+        rays.weights[i] = weight
+            * select(SSR_OTHER_FOOTPRINT_WEIGHT, 1.0, is_smooth || ssr_footprints_match(ray, pbr_input));
+        rays.total_weight += rays.weights[i];
+    }
+    if (hit_weight > 0.0) {
+        rays.hit_distance /= hit_weight;
+        rays.hit_fraction = hit_weight / traced_weight;
+        rays.lobe.width_scale = scales.x / hit_weight;
+        rays.lobe.length_scale = scales.y / hit_weight;
+    }
+    return rays;
+}
+
+/// Reconstructs the reflection at a full-resolution pixel in approximate mode.
+///
+/// The blur passes run once per trace texel, and this interpolates between
+/// them. For a Gaussian blur, linear interpolation is off by at most 0.03 / σ²
+/// of an edge's height. The narrowest interpolated is level 1, whose σ is about
+/// 0.65 texels of the wide blur pass, so that's about 7%.
+///
+/// Level 0 is too sharp for that, so `ssr_sharpen` replaces its narrow part
+/// with this pixel's own mirror reflection, unless level 0 is less than a
+/// quarter of the result.
+///
+/// Texels on other surfaces, or with a different footprint, are only used if
+/// there are no better ones. If `is_smooth`, there are none.
+///
+/// `blur_uv` is the pixel's position in the blur's output, `blurred` is
+/// `ssr_blur_all` interpolated there, and `near_parts` is the
+/// alpha of `ssr_blur_environment` at the 4 nearest texels, in the order of
+/// `textureGather`.
+@if(SSR_READ_TRACE && SSR_APPROXIMATE)
+fn approximate_ssr(
+    frag_coord: vec4<f32>,
+    pbr_input: pbr_types::PbrInput,
+    blur_uv: vec2<f32>,
+    blurred: vec4<f32>,
+    near_parts: vec4<f32>,
+    is_smooth: bool,
+) -> vec4<f32> {
+    let trace_coord = ssr_trace_coord(frag_coord.xy);
+    let first = vec2<i32>(floor(trace_coord));
+    let blend = fract(trace_coord);
+    if (is_smooth) {
+        let parts = abs(near_parts);
+        let near_part = mix(mix(parts.w, parts.z, blend.x), mix(parts.x, parts.y, blend.x), blend.y);
+        if (near_part <= SSR_SHARPEN_MIN_PART) {
+            return blurred;
+        }
+    }
+
+    let rays = ssr_interpolate_rays(first, blend, pbr_input, is_smooth);
+    if (rays.total_weight == 0.0) {
+        return vec4(0.0);
+    }
+    var near = vec4(0.0);
+    var all = vec4(0.0);
+    // See `SsrBlurOutput::width`.
+    var parts = vec4(0.0);
+    if (rays.total_weight >= 0.999) {
+        near = textureSampleLevel(ssr_blur_near, color_sampler, blur_uv, 0.0);
+        all = blurred;
+        parts = textureSampleLevel(ssr_blur_width, color_sampler, blur_uv, 0.0);
+    } else {
+        let last = vec2<i32>(textureDimensions(ssr_trace_texture)) - 1;
+        for (var i = 0; i < 4; i += 1) {
+            let weight = rays.weights[i] / rays.total_weight;
+            if (weight > 0.0) {
+                let texel = clamp(first + vec2(i & 1, i >> 1u), vec2(0), last);
+                near += weight * textureLoad(ssr_blur_near, texel, 0);
+                all += weight * textureLoad(ssr_blur_all, texel, 0);
+                parts += weight * textureLoad(ssr_blur_width, texel, 0);
+            }
+        }
+    }
+    let total = parts.w;
+    let near_part = near.a + parts.z * parts.y;
+    if (near_part <= SSR_SHARPEN_MIN_PART * total) {
+        return all;
+    }
+    let footprint = ssr_footprint(frag_coord, pbr_input, rays.hit_distance, rays.hit_fraction, rays.lobe);
+    let fade = saturate(near_part / (SSR_SHARPEN_MIN_PART * total) - 1.0);
+    let sharp = ssr_sharpen(pbr_input, footprint, SsrBlurLevel(near, parts.x, parts.y), fade);
+    // Replace level 0.
+    let hit = max(all * total - near, vec4(0.0)) + sharp.hit;
+    if (hit.a <= 1e-6) {
+        return vec4(0.0);
+    }
+    // The parts are interpolated separately, so the hits can slightly exceed the
+    // total.
+    return hit / max(total - near_part + sharp.hit.a + parts.z * sharp.miss, hit.a);
+}
+
+/// Blends this pixel's own mirror reflection into mip level 0, by how much
+/// narrower than a trace texel its blur is. `fade` phases this in as level 0's
+/// share grows.
+@if(SSR_READ_TRACE && SSR_APPROXIMATE)
+fn ssr_sharpen(
+    pbr_input: pbr_types::PbrInput,
+    footprint: SsrFootprint,
+    level: SsrBlurLevel,
+    fade: f32,
+) -> SsrBlurLevel {
+    // Fade out completely where the blur hides most of it, to save the ray.
+    let visible = fade * exp(-1.5 * footprint.own_length * footprint.own_length);
+    let sharp = saturate((visible - SSR_SHARPEN_MIN_VISIBLE) / (1.0 - SSR_SHARPEN_MIN_VISIBLE));
+    var own = vec4(0.0);
+    var own_hit_fraction = footprint.own_hit_fraction;
+    if (own_hit_fraction > 0.0 && sharp > 0.0) {
+        own = ssr_resolve_mirror(pbr_input, footprint.own_distance, own_hit_fraction);
+        if (own_hit_fraction < 0.999) {
+            own_hit_fraction = own.a;
+        }
+    }
+    var color = level.hit.rgb / max(level.hit.a, 1e-5);
+    if (own.a > 0.0) {
+        color = mix(color, own.rgb, select(sharp, 1.0, level.hit.a <= 1e-5));
+    }
+    let own_blur = log2(max(footprint.own_scale, 1e-3));
+    let blur = select(own_blur, level.blur / max(level.hit.a, 1e-5), level.hit.a > 1e-5);
+    var part = mix(level.hit.a, own_hit_fraction * lobe_share(own_blur, 0u, footprint.count), sharp);
+    if (own.a == 0.0 && level.hit.a <= 1e-5) {
+        part = 0.0;
+    }
+    return SsrBlurLevel(vec4(color * part, part), blur * part, mix(level.miss, 1.0 - own_hit_fraction, sharp));
+}
+
+/// Whether the first of the 4 nearest rays reflects like this pixel does.
+@if(SSR_READ_TRACE && SSR_APPROXIMATE)
+fn ssr_first_ray_matches(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) -> bool {
+    let last = vec2<i32>(textureDimensions(ssr_trace_texture)) - 1;
+    let texel = clamp(vec2<i32>(floor(ssr_trace_coord(frag_coord.xy))), vec2(0), last);
+    return ssr_reflects_alike(texel, textureLoad(ssr_trace_texture, texel, 0), pbr_input);
+}
+
+/// Layers the reflection of a clearcoat over the light of the base layer, as
+/// `base * (1 - Fc)^2 + clearcoat * Fc` [1].
+///
+/// The normal of the clearcoat is usually the base layer's, so this reuses the
+/// traced hit distances. Without a trace texture, the clearcoat keeps the
+/// environment map's reflection.
+///
+/// [1]: https://google.github.io/filament/Filament.md.html#lighting/imagebasedlights/clearcoat
+@if(STANDARD_MATERIAL_CLEARCOAT)
+fn ssr_add_clearcoat(
+    base: vec3<f32>,
+    frag_coord: vec4<f32>,
+    pbr_input: pbr_types::PbrInput,
+    specular_occlusion: f32,
+) -> vec3<f32> {
+    var clearcoat = pbr_input;
+    clearcoat.N = pbr_input.clearcoat_N;
+    clearcoat.material.perceptual_roughness = pbr_input.material.clearcoat_perceptual_roughness;
+    let NdotV = clamp(dot(clearcoat.N, clearcoat.V), 0.0001, 1.0);
+    let Fc = lighting::F_Schlick(0.04, 1.0, NdotV) * pbr_input.material.clearcoat;
+    var light = vec3(0.0);
+    @if(SSR_READ_TRACE) {
+        let reflection = ssr_upsample_mirror(frag_coord, clearcoat);
+        light = reflection.rgb;
+        @if(ENVIRONMENT_MAP) {
+            if (reflection.a > 0.0) {
+                light -= specular_occlusion * reflection.a * ssr_environment_radiance(frag_coord, clearcoat);
+            }
+        }
+    }
+    return base * (1.0 - Fc) * (1.0 - Fc) + light * Fc;
 }

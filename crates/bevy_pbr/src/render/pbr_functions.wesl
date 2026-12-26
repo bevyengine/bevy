@@ -719,16 +719,6 @@ fn apply_pbr_lighting(
 
     // Environment map light (indirect)
 @if(ENVIRONMENT_MAP) {
-    // If screen space reflections are going to be used for this material, only
-    // accumulate the diffuse part of the environment map light. The SSR shader
-    // will accumulate the specular part (including the environment map fallback
-    // if SSR misses).
-    @if(SCREEN_SPACE_REFLECTIONS)
-    let use_ssr = perceptual_roughness <= view_bindings::ssr_settings.max_perceptual_roughness
-        && perceptual_roughness >= view_bindings::ssr_settings.min_perceptual_roughness;
-    @else   // SCREEN_SPACE_REFLECTIONS
-    let use_ssr = false;
-
     @if(STANDARD_MATERIAL_ANISOTROPY)
     var bent_normal_lighting_input = lighting_input;
     @if(STANDARD_MATERIAL_ANISOTROPY)
@@ -744,10 +734,10 @@ fn apply_pbr_lighting(
         found_diffuse_indirect,
     );
 
-    indirect_light += environment_light.diffuse * diffuse_occlusion;
-    if (!use_ssr) {
-        indirect_light += environment_light.specular * specular_occlusion;
-    }
+    // Screen space reflections later replace the specular part where they hit
+    // something.
+    indirect_light += environment_light.diffuse * diffuse_occlusion
+        + environment_light.specular * specular_occlusion;
 }
 
     // Ambient light (indirect)

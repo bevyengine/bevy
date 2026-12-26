@@ -78,7 +78,8 @@ use environment::{
     on_insert_atmosphere_environment_map_light, on_remove_atmosphere_environment_map_light,
     prepare_atmosphere_probe_bind_groups, prepare_probe_textures, AtmosphereEnvironmentMap,
 };
-use node::{atmosphere_luts, render_sky};
+use node::atmosphere_luts;
+pub(crate) use node::render_sky;
 use resources::{
     prepare_atmosphere_transforms, prepare_atmosphere_uniforms, queue_render_sky_pipelines,
     AtmosphereTransforms, GpuAtmosphere, RenderSkyBindGroupLayouts,

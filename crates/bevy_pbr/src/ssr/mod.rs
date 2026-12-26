@@ -3,50 +3,56 @@
 use core::ops::Range;
 
 use bevy_app::{App, Plugin};
-use bevy_asset::{AssetServer, Handle};
+use bevy_asset::embedded_asset;
+use bevy_camera::TonemappingPass;
 use bevy_core_pipeline::{
-    core_3d::{main_opaque_pass_3d, DEPTH_PREPASS_TEXTURE_SUPPORTED},
+    core_3d::{
+        main_opaque_pass_3d, main_transparent_pass_3d, prepare_prepass_textures,
+        DEPTH_PREPASS_TEXTURE_SUPPORTED,
+    },
     prepass::{DeferredPrepass, DepthPrepass},
     schedule::{Core3d, Core3dSystems},
-    FullscreenShader,
 };
-use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
-    component::Component,
-    entity::Entity,
-    query::{QueryItem, With},
-    reflect::ReflectComponent,
-    resource::Resource,
-    schedule::IntoScheduleConfigs as _,
-    system::{lifetimeless::Read, Commands, Query, Res, ResMut},
+    component::Component, query::QueryItem, reflect::ReflectComponent,
+    schedule::IntoScheduleConfigs as _, system::lifetimeless::Read,
 };
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
-    diagnostic::RecordDiagnostics,
     extract_component::{ExtractComponent, ExtractComponentPlugin},
-    render_asset::RenderAssets,
-    render_resource::{
-        binding_types, AddressMode, BindGroupEntries, BindGroupLayoutDescriptor,
-        BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites,
-        DynamicUniformBuffer, FilterMode, FragmentState, Operations, PipelineCache,
-        RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
-        SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, SpecializedRenderPipeline,
-        SpecializedRenderPipelines, TextureFormat, TextureSampleType, TextureViewDescriptor,
-        TextureViewDimension,
-    },
-    renderer::{RenderAdapter, RenderContext, RenderDevice, RenderQueue, ViewQuery},
+    render_resource::{ShaderType, SpecializedRenderPipelines},
+    renderer::RenderDevice,
     sync_component::SyncComponent,
-    texture::GpuImage,
-    view::{ExtractedView, ViewTarget},
     GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
 };
-use bevy_shader::{load_shader_library, Shader};
-use bevy_utils::{once, prelude::default};
-use tracing::info;
+use bevy_shader::load_shader_library;
+use bevy_utils::once;
+use tracing::{info, warn};
 
-use crate::{
-    binding_arrays_are_usable, deferred::deferred_lighting, Bluenoise, MeshPipelineSystems,
-    MeshPipelineViewLayoutKey, MeshPipelineViewLayouts, MeshViewBindGroup, ViewKeyCache,
+use crate::{atmosphere::render_sky, main_transmissive_pass_3d, MeshPipelineSystems};
+
+mod node;
+mod pipeline;
+mod prepare;
+
+pub use node::screen_space_reflections;
+pub use pipeline::{
+    prepare_ssr_pipelines, ScreenSpaceReflectionsPipeline, ScreenSpaceReflectionsPipelineId,
+    ScreenSpaceReflectionsPipelineKey,
+};
+pub use prepare::{
+    prepare_ssr_settings, ScreenSpaceReflectionsBuffer, ViewScreenSpaceReflectionsUniformOffset,
+};
+
+use pipeline::{
+    init_screen_space_reflections_pipeline, init_ssr_depth_pyramid_pipelines,
+    init_ssr_reflection_pyramid_pipeline, init_ssr_tile_pipelines,
+    ScreenSpaceReflectionsBlurPipelineIds, ScreenSpaceReflectionsPass,
+    ScreenSpaceReflectionsTracePipelineId,
+};
+use prepare::{
+    prepare_ssr_depth_pyramids, prepare_ssr_trace_textures, ViewScreenSpaceReflectionsBlurTextures,
+    ViewScreenSpaceReflectionsDepthPyramid, ViewScreenSpaceReflectionsTraceTexture,
 };
 
 /// Enables screen-space reflections for a camera.
@@ -61,7 +67,13 @@ pub struct ScreenSpaceReflectionsPlugin;
 /// components, which are inserted automatically,
 /// but deferred rendering itself is not automatically enabled.
 ///
-/// Enable the `bluenoise_texture` feature to improve the quality of noise on rough reflections.
+/// They also need colors that aren't tonemapped or clamped yet, so this inserts
+/// [`TonemappingPass`]. Cameras that share a render target ignore that component,
+/// and cameras without tonemapping don't need the pass, so add
+/// [`Hdr`](bevy_camera::Hdr) to those instead.
+///
+/// Enable the `bluenoise_texture` feature to improve the quality of noise on rough
+/// reflections in [`ScreenSpaceReflectionsMode::Stochastic`].
 ///
 /// As with all screen-space techniques, SSR can only reflect objects on screen.
 /// When objects leave the camera, they will disappear from reflections.
@@ -72,38 +84,47 @@ pub struct ScreenSpaceReflectionsPlugin;
 /// SSR is an approximation technique and produces artifacts in some situations.
 /// Hand-tuning the settings in this component will likely be useful.
 ///
-/// Screen-space reflections are presently unsupported on WebGL 2 because of a
-/// bug whereby Naga doesn't generate correct GLSL when sampling depth buffers,
-/// which is required for screen-space raymarching.
+/// Screen-space reflections are unsupported on WebGL 2, which has no compute
+/// shaders or storage textures.
 #[derive(Clone, Component, Reflect)]
 #[reflect(Component, Default, Clone)]
-#[require(DepthPrepass, DeferredPrepass)]
+#[require(DepthPrepass, DeferredPrepass, TonemappingPass)]
 #[doc(alias = "Ssr")]
 pub struct ScreenSpaceReflections {
-    /// The perceptual roughness range over which SSR begins to fade in.
+    /// The perceptual roughness range, from 0.0 to 1.0, over which SSR fades
+    /// in.
     ///
-    /// The first value is the roughness at which SSR begins to appear; the
-    /// second value is the roughness at which SSR is fully active.
+    /// SSR is off below the first value and fully active above the second. The
+    /// default, `0.0..0.0`, includes the smoothest surfaces.
     pub min_perceptual_roughness: Range<f32>,
 
-    /// The perceptual roughness range over which SSR begins to fade out.
+    /// The perceptual roughness range, from 0.0 to 1.0, over which SSR fades
+    /// out.
     ///
-    /// The first value is the roughness at which SSR begins to fade out; the
-    /// second value is the roughness at which SSR is no longer active.
+    /// SSR is fully active below the first value and off above the second.
+    /// Surfaces above it aren't traced, so lowering this reduces GPU time.
+    ///
+    /// [`ScreenSpaceReflectionsMode::Stochastic`] is noisy above a roughness of
+    /// 0.1. Without temporal antialiasing, keep this range below that.
     pub max_perceptual_roughness: Range<f32>,
 
-    /// When marching the depth buffer, we only have 2.5D information and don't
-    /// know how thick surfaces are. We shall assume that the depth buffer
-    /// fragments are cuboids with a constant thickness defined by this
-    /// parameter.
+    /// The assumed thickness of every surface in the depth buffer, in meters.
+    ///
+    /// The depth buffer only stores the front of each surface. A ray that
+    /// passes behind a surface by less than this distance hits it; by more, it
+    /// misses.
+    ///
+    /// If this is too small, rays slip behind large objects near their base,
+    /// such as under a car. If it's too large, small objects leave smeared
+    /// reflections.
     pub thickness: f32,
 
-    /// The number of steps to be taken at regular intervals to find an initial
-    /// intersection. Must not be zero.
+    /// The number of steps used to find an initial intersection, which is at
+    /// least 2.
     ///
-    /// Higher values result in higher-quality reflections, because the
-    /// raymarching shader is less likely to miss objects. However, they take
-    /// more GPU time.
+    /// Higher values miss fewer objects but take more GPU time. With
+    /// [`Self::use_depth_pyramid`], this only applies to the rays that the
+    /// depth pyramid can't resolve, so it has less effect.
     pub linear_steps: u32,
 
     /// Exponent to be applied in the linear part of the march.
@@ -113,27 +134,106 @@ pub struct ScreenSpaceReflections {
     /// desirable in order to get more detail close to objects.
     ///
     /// For optimal performance, this should be a small unsigned integer, such
-    /// as 1 or 2.
+    /// as 1 or 2. Like [`Self::linear_steps`], this has less effect with
+    /// [`Self::use_depth_pyramid`].
     pub linear_march_exponent: f32,
 
-    /// The range over which SSR begins to fade out at the edges of the screen,
-    /// in terms of a percentage of the screen dimensions.
+    /// The distance from the edges of the viewport over which SSR fades out, as
+    /// a fraction of the viewport's size, from 0.0 to 0.5.
     ///
-    /// The first value is the percentage from the edge at which SSR is no
-    /// longer active; the second value is the percentage at which SSR is fully
-    /// active.
+    /// SSR is off closer to an edge than the first value, and fully active
+    /// further than the second. The default, `0.0..0.0`, disables the fade.
     pub edge_fadeout: Range<f32>,
 
     /// Number of steps in a bisection (binary search) to perform once the
-    /// linear search has found an intersection. Helps narrow down the hit,
-    /// increasing the chance of the secant method finding an accurate hit
-    /// point.
+    /// linear search has found an intersection.
+    ///
+    /// Each step halves the interval that contains the hit, and samples the
+    /// depth buffer again. With both [`Self::use_depth_pyramid`] and
+    /// [`Self::use_secant`], the short segments that the depth pyramid leaves take
+    /// at most 2 steps, since the secant method is accurate there.
     pub bisection_steps: u32,
 
-    /// Approximate the root position using the secant method—by solving for
-    /// line-line intersection between the ray approach rate and the surface
-    /// gradient.
+    /// Whether to refine the hit with one step of the secant method after the
+    /// bisection, by intersecting the ray with the slope of the surface.
+    ///
+    /// This samples the depth buffer once more.
     pub use_secant: bool,
+
+    /// Whether to skip empty space along each ray with a hierarchical depth
+    /// buffer (Hi-Z).
+    ///
+    /// Each frame, this builds a mip chain of the nearest depth in each block
+    /// of pixels. Rays skip the blocks they pass in front of, and the linear
+    /// march only tests the short segments where they may pass behind
+    /// something.
+    ///
+    /// This improves quality rather than performance: the linear march alone
+    /// can step over thin or distant objects, while this finds them at a
+    /// similar GPU cost.
+    pub use_depth_pyramid: bool,
+
+    /// The resolution at which reflection rays are traced.
+    ///
+    /// Lower resolutions trace fewer rays, which reduces GPU time but loses
+    /// detail. The result is upsampled with a depth-aware filter.
+    pub resolution: ScreenSpaceReflectionsResolution,
+
+    /// How to approximate the reflections of rough surfaces. This affects both
+    /// quality and GPU time.
+    pub mode: ScreenSpaceReflectionsMode,
+}
+
+/// How [`ScreenSpaceReflections`] finds reflections on rough surfaces.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug, Reflect)]
+#[reflect(Default, Clone, PartialEq, Hash, Debug)]
+pub enum ScreenSpaceReflectionsMode {
+    /// Trace one mirror ray per texel, and blur the result by the surface's
+    /// roughness and the distance to the hit.
+    ///
+    /// This is free of noise and works without temporal antialiasing, but it
+    /// can take more GPU time than [`Self::Stochastic`]. It misses objects that
+    /// only the edges of the GGX lobe would reach, and can blur neighboring
+    /// objects together.
+    ///
+    /// With temporal antialiasing, it samples the previous frame, so
+    /// reflections can contain other reflections. After a camera cut, set
+    /// `TemporalAntiAliasing::reset`, or they briefly show the previous view.
+    #[default]
+    Approximate,
+    /// Trace rays in random directions, importance sampled from the GGX lobe.
+    ///
+    /// This captures the whole lobe, but is noisy and relies on temporal
+    /// antialiasing. At [`ScreenSpaceReflectionsResolution::Full`], clear coats
+    /// keep the environment map's reflection.
+    Stochastic,
+}
+
+/// The resolution at which [`ScreenSpaceReflections`] traces rays.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug, Reflect)]
+#[reflect(Default, Clone, PartialEq, Hash, Debug)]
+pub enum ScreenSpaceReflectionsResolution {
+    /// Trace one ray per pixel.
+    Full,
+    /// Trace one ray per 2×2 block of pixels.
+    #[default]
+    Half,
+    /// Trace one ray per 4×4 block of pixels.
+    ///
+    /// The edges of reflections are blockier than with [`Self::Half`], and
+    /// objects thinner than a block can disappear from them.
+    Quarter,
+}
+
+impl ScreenSpaceReflectionsResolution {
+    /// The width and height, in pixels, of the block that each ray covers.
+    fn scale(self) -> u32 {
+        match self {
+            Self::Full => 1,
+            Self::Half => 2,
+            Self::Quarter => 4,
+        }
+    }
 }
 
 /// A version of [`ScreenSpaceReflections`] for upload to the GPU.
@@ -154,69 +254,91 @@ pub struct ScreenSpaceReflectionsUniform {
     bisection_steps: u32,
     /// A boolean converted to a `u32`.
     use_secant: u32,
+    /// Zero if the depth pyramid is disabled.
+    depth_pyramid_max_steps: u32,
+    /// [`ScreenSpaceReflectionsResolution::scale`].
+    resolution_scale: u32,
+    /// Whether [`ScreenSpaceReflections::mode`] is
+    /// [`ScreenSpaceReflectionsMode::Approximate`], converted to a `u32`.
+    approximate: u32,
 }
 
-/// Identifies which screen space reflections render pipeline a view needs.
-#[derive(Component, Deref, DerefMut)]
-pub struct ScreenSpaceReflectionsPipelineId(pub CachedRenderPipelineId);
-
-/// Information relating to the render pipeline for the screen space reflections
-/// shader.
-#[derive(Resource)]
-pub struct ScreenSpaceReflectionsPipeline {
-    mesh_view_layouts: MeshPipelineViewLayouts,
-    color_sampler: Sampler,
-    depth_linear_sampler: Sampler,
-    depth_nearest_sampler: Sampler,
-    bind_group_layout: BindGroupLayoutDescriptor,
-    binding_arrays_are_usable: bool,
-    fullscreen_shader: FullscreenShader,
-    fragment_shader: Handle<Shader>,
-}
-
-/// A GPU buffer that stores the screen space reflection settings for each view.
-#[derive(Resource, Default, Deref, DerefMut)]
-pub struct ScreenSpaceReflectionsBuffer(pub DynamicUniformBuffer<ScreenSpaceReflectionsUniform>);
-
-/// A component that stores the offset within the
-/// [`ScreenSpaceReflectionsBuffer`] for each view.
-#[derive(Component, Default, Deref, DerefMut)]
-pub struct ViewScreenSpaceReflectionsUniformOffset(u32);
-
-/// Identifies a specific configuration of the SSR pipeline shader.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ScreenSpaceReflectionsPipelineKey {
-    mesh_pipeline_view_key: MeshPipelineViewLayoutKey,
-    target_format: TextureFormat,
-}
+/// The maximum number of steps each ray takes through the depth pyramid. A ray
+/// that runs out is finished by the linear march, so this only limits how much
+/// of the ray the pyramid skips.
+const DEPTH_PYRAMID_SKIP_STEPS: u32 = 48;
 
 impl Plugin for ScreenSpaceReflectionsPlugin {
     fn build(&self, app: &mut App) {
+        load_shader_library!(app, "common.wesl");
+        load_shader_library!(app, "lobe.wesl");
+        load_shader_library!(app, "ray.wesl");
         load_shader_library!(app, "raymarch.wesl");
+        load_shader_library!(app, "upsample.wesl");
+        embedded_asset!(app, "trace.wesl");
+        embedded_asset!(app, "blur.wesl");
+        embedded_asset!(app, "depth_pyramid.wesl");
+        embedded_asset!(app, "reflection_pyramid.wesl");
+        embedded_asset!(app, "tiles.wesl");
 
         app.add_plugins(ExtractComponentPlugin::<ScreenSpaceReflections>::default());
 
+        // The view bind group reads the settings even if the passes can't run.
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app
+                .init_gpu_resource::<ScreenSpaceReflectionsBuffer>()
+                .add_systems(
+                    Render,
+                    prepare_ssr_settings.in_set(RenderSystems::PrepareResources),
+                );
+        }
+    }
+
+    fn finish(&self, app: &mut App) {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
+        let device = render_app.world().resource::<RenderDevice>();
+        if device.limits().max_storage_textures_per_shader_stage < 2 {
+            warn!(
+                "Screen space reflections are disabled. GPU lacks support: \
+                Limits::max_storage_textures_per_shader_stage is less than 2."
+            );
+            return;
+        }
 
         render_app
-            .init_gpu_resource::<ScreenSpaceReflectionsBuffer>()
             .init_gpu_resource::<SpecializedRenderPipelines<ScreenSpaceReflectionsPipeline>>()
             .add_systems(
                 RenderStartup,
-                init_screen_space_reflections_pipeline.after(MeshPipelineSystems),
+                (
+                    init_screen_space_reflections_pipeline.after(MeshPipelineSystems),
+                    init_ssr_depth_pyramid_pipelines,
+                    init_ssr_reflection_pyramid_pipeline,
+                    init_ssr_tile_pipelines,
+                ),
             )
-            .add_systems(Render, prepare_ssr_pipelines.in_set(RenderSystems::Prepare))
             .add_systems(
                 Render,
-                prepare_ssr_settings.in_set(RenderSystems::PrepareResources),
+                (
+                    prepare_ssr_pipelines
+                        .in_set(RenderSystems::Prepare)
+                        // Whether the view has a history decides the pipelines.
+                        .after(RenderSystems::PrepareResourcesFlush),
+                    (prepare_ssr_depth_pyramids, prepare_ssr_trace_textures)
+                        .in_set(RenderSystems::PrepareResources)
+                        .after(prepare_prepass_textures),
+                ),
             )
             .add_systems(
                 Core3d,
                 screen_space_reflections
-                    .after(deferred_lighting)
-                    .before(main_opaque_pass_3d)
+                    // Run after the forward pass, so that reflections include
+                    // what it draws.
+                    .after(main_opaque_pass_3d)
+                    .before(render_sky)
+                    .before(main_transmissive_pass_3d)
+                    .before(main_transparent_pass_3d)
                     .in_set(Core3dSystems::MainPass),
             );
     }
@@ -225,11 +347,11 @@ impl Plugin for ScreenSpaceReflectionsPlugin {
 impl Default for ScreenSpaceReflections {
     // Reasonable default values.
     //
-    // These are from
+    // The raymarching values are from
     // <https://gist.github.com/h3r2tic/9c8356bdaefbe80b1a22ae0aaee192db?permalink_comment_id=4552149#gistcomment-4552149>.
     fn default() -> Self {
         Self {
-            min_perceptual_roughness: 0.08..0.12,
+            min_perceptual_roughness: 0.0..0.0,
             max_perceptual_roughness: 0.55..0.6,
             linear_steps: 10,
             bisection_steps: 5,
@@ -237,210 +359,10 @@ impl Default for ScreenSpaceReflections {
             thickness: 0.25,
             linear_march_exponent: 1.0,
             edge_fadeout: 0.0..0.0,
+            use_depth_pyramid: true,
+            resolution: ScreenSpaceReflectionsResolution::Half,
+            mode: ScreenSpaceReflectionsMode::Approximate,
         }
-    }
-}
-
-pub fn screen_space_reflections(
-    view: ViewQuery<(
-        &ViewTarget,
-        &MeshViewBindGroup,
-        &ScreenSpaceReflectionsPipelineId,
-    )>,
-    pipeline_cache: Res<PipelineCache>,
-    ssr_pipeline: Res<ScreenSpaceReflectionsPipeline>,
-    bluenoise: Res<Bluenoise>,
-    render_images: Res<RenderAssets<GpuImage>>,
-    mut ctx: RenderContext,
-) {
-    let (view_target, view_bind_group, ssr_pipeline_id) = view.into_inner();
-
-    // Grab the render pipeline.
-    let Some(render_pipeline) = pipeline_cache.get_render_pipeline(**ssr_pipeline_id) else {
-        return;
-    };
-
-    // Set up a standard pair of postprocessing textures.
-    let postprocess = view_target.post_process_write();
-
-    // Get blue noise texture for SSR.
-    let Some(stbn_texture) = render_images.get(&bluenoise.texture) else {
-        return;
-    };
-    let stbn_view = stbn_texture.texture.create_view(&TextureViewDescriptor {
-        label: Some("ssr_stbn_view"),
-        dimension: Some(TextureViewDimension::D2Array),
-        ..default()
-    });
-
-    // Create the bind group for this view.
-    let ssr_bind_group = ctx.render_device().create_bind_group(
-        "SSR bind group",
-        &pipeline_cache.get_bind_group_layout(&ssr_pipeline.bind_group_layout),
-        &BindGroupEntries::sequential((
-            postprocess.source,
-            &ssr_pipeline.color_sampler,
-            &ssr_pipeline.depth_linear_sampler,
-            &ssr_pipeline.depth_nearest_sampler,
-            &stbn_view,
-        )),
-    );
-
-    let diagnostics = ctx.diagnostic_recorder();
-    let diagnostics = diagnostics.as_deref();
-
-    // Build the SSR render pass.
-    let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-        label: Some("ssr"),
-        color_attachments: &[Some(RenderPassColorAttachment {
-            view: postprocess.destination,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations::default(),
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    let pass_span = diagnostics.pass_span(&mut render_pass, "ssr");
-
-    // Set bind groups.
-    render_pass.set_render_pipeline(render_pipeline);
-
-    render_pass.set_bind_group(0, &view_bind_group.main, &view_bind_group.main_offsets);
-    render_pass.set_bind_group(1, &view_bind_group.binding_array, &[]);
-
-    // Perform the SSR render pass.
-    render_pass.set_bind_group(2, &ssr_bind_group, &[]);
-    render_pass.draw(0..3, 0..1);
-
-    pass_span.end(&mut render_pass);
-}
-
-pub fn init_screen_space_reflections_pipeline(
-    mut commands: Commands,
-    render_device: Res<RenderDevice>,
-    render_adapter: Res<RenderAdapter>,
-    mesh_view_layouts: Res<MeshPipelineViewLayouts>,
-    fullscreen_shader: Res<FullscreenShader>,
-    asset_server: Res<AssetServer>,
-) {
-    // Create the bind group layout.
-    let bind_group_layout = BindGroupLayoutDescriptor::new(
-        "SSR bind group layout",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                binding_types::texture_2d(TextureSampleType::Float { filterable: true }),
-                binding_types::sampler(SamplerBindingType::Filtering),
-                binding_types::sampler(SamplerBindingType::Filtering),
-                binding_types::sampler(SamplerBindingType::NonFiltering),
-                binding_types::texture_2d_array(TextureSampleType::Float { filterable: false }),
-            ),
-        ),
-    );
-
-    // Create the samplers we need.
-
-    let color_sampler = render_device.create_sampler(&SamplerDescriptor {
-        label: "SSR color sampler".into(),
-        address_mode_u: AddressMode::ClampToEdge,
-        address_mode_v: AddressMode::ClampToEdge,
-        mag_filter: FilterMode::Linear,
-        min_filter: FilterMode::Linear,
-        ..default()
-    });
-
-    let depth_linear_sampler = render_device.create_sampler(&SamplerDescriptor {
-        label: "SSR depth linear sampler".into(),
-        address_mode_u: AddressMode::ClampToEdge,
-        address_mode_v: AddressMode::ClampToEdge,
-        mag_filter: FilterMode::Linear,
-        min_filter: FilterMode::Linear,
-        ..default()
-    });
-
-    let depth_nearest_sampler = render_device.create_sampler(&SamplerDescriptor {
-        label: "SSR depth nearest sampler".into(),
-        address_mode_u: AddressMode::ClampToEdge,
-        address_mode_v: AddressMode::ClampToEdge,
-        mag_filter: FilterMode::Nearest,
-        min_filter: FilterMode::Nearest,
-        ..default()
-    });
-
-    commands.insert_resource(ScreenSpaceReflectionsPipeline {
-        mesh_view_layouts: mesh_view_layouts.clone(),
-        color_sampler,
-        depth_linear_sampler,
-        depth_nearest_sampler,
-        bind_group_layout,
-        binding_arrays_are_usable: binding_arrays_are_usable(&render_device, &render_adapter),
-        fullscreen_shader: fullscreen_shader.clone(),
-        // Even though ssr was loaded using load_shader_library, we can still access it like a
-        // normal embedded asset (so we can use it as both a library or a kernel).
-        fragment_shader: asset_server.load("embedded://bevy_pbr/ssr.wesl"),
-    });
-}
-
-/// Sets up screen space reflection pipelines for each applicable view.
-pub fn prepare_ssr_pipelines(
-    mut commands: Commands,
-    pipeline_cache: Res<PipelineCache>,
-    view_key_cache: Res<ViewKeyCache>,
-    mut pipelines: ResMut<SpecializedRenderPipelines<ScreenSpaceReflectionsPipeline>>,
-    ssr_pipeline: Res<ScreenSpaceReflectionsPipeline>,
-    views: Query<
-        (Entity, &ExtractedView),
-        (
-            With<ScreenSpaceReflectionsUniform>,
-            With<DepthPrepass>,
-            With<DeferredPrepass>,
-        ),
-    >,
-) {
-    for (entity, extracted_view) in &views {
-        let Some(view_key) = view_key_cache.get(&extracted_view.retained_view_entity) else {
-            continue;
-        };
-        // Build the pipeline.
-        let pipeline_id = pipelines.specialize(
-            &pipeline_cache,
-            &ssr_pipeline,
-            ScreenSpaceReflectionsPipelineKey {
-                mesh_pipeline_view_key: (*view_key).into(),
-                target_format: extracted_view.target_format,
-            },
-        );
-
-        // Note which pipeline ID was used.
-        commands
-            .entity(entity)
-            .insert(ScreenSpaceReflectionsPipelineId(pipeline_id));
-    }
-}
-
-/// Gathers up screen space reflection settings for each applicable view and
-/// writes them into a GPU buffer.
-pub fn prepare_ssr_settings(
-    mut commands: Commands,
-    views: Query<(Entity, &ScreenSpaceReflectionsUniform), With<ExtractedView>>,
-    mut ssr_settings_buffer: ResMut<ScreenSpaceReflectionsBuffer>,
-    render_device: Res<RenderDevice>,
-    render_queue: Res<RenderQueue>,
-) {
-    let Some(mut writer) =
-        ssr_settings_buffer.get_writer(views.iter().len(), &render_device, &render_queue)
-    else {
-        return;
-    };
-
-    for (view, ssr_uniform) in views.iter() {
-        let uniform_offset = writer.write(ssr_uniform);
-        commands
-            .entity(view)
-            .insert(ViewScreenSpaceReflectionsUniformOffset(uniform_offset));
     }
 }
 
@@ -448,7 +370,13 @@ impl SyncComponent<RenderApp> for ScreenSpaceReflections {
     type Target = (
         ScreenSpaceReflectionsUniform,
         ViewScreenSpaceReflectionsUniformOffset,
+        ScreenSpaceReflectionsPipelineKey,
         ScreenSpaceReflectionsPipelineId,
+        ViewScreenSpaceReflectionsDepthPyramid,
+        ScreenSpaceReflectionsTracePipelineId,
+        ViewScreenSpaceReflectionsTraceTexture,
+        ViewScreenSpaceReflectionsBlurTextures,
+        ScreenSpaceReflectionsBlurPipelineIds,
     );
 }
 
@@ -470,75 +398,6 @@ impl ExtractComponent<RenderApp> for ScreenSpaceReflections {
     }
 }
 
-impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
-    type Key = ScreenSpaceReflectionsPipelineKey;
-
-    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        let layout = self
-            .mesh_view_layouts
-            .get_view_layout(key.mesh_pipeline_view_key);
-        let layout = vec![
-            layout.main_layout,
-            layout.binding_array_layout,
-            self.bind_group_layout.clone(),
-        ];
-
-        let mut shader_defs = vec![
-            "DEPTH_PREPASS".into(),
-            "DEFERRED_PREPASS".into(),
-            "SCREEN_SPACE_REFLECTIONS".into(),
-        ];
-
-        if key
-            .mesh_pipeline_view_key
-            .contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP)
-        {
-            shader_defs.push("ENVIRONMENT_MAP".into());
-        }
-
-        if self.binding_arrays_are_usable {
-            shader_defs.push("MULTIPLE_LIGHT_PROBES_IN_ARRAY".into());
-        }
-
-        if key
-            .mesh_pipeline_view_key
-            .contains(MeshPipelineViewLayoutKey::ATMOSPHERE)
-        {
-            shader_defs.push("ATMOSPHERE".into());
-        }
-
-        if cfg!(feature = "bluenoise_texture") {
-            shader_defs.push("BLUE_NOISE_TEXTURE".into());
-        }
-        if cfg!(feature = "dfg_lut") {
-            shader_defs.push("DFG_LUT".into());
-        }
-        if cfg!(feature = "area_light_luts") {
-            shader_defs.push("AREA_LIGHT_LUTS".into());
-        }
-
-        #[cfg(not(target_family = "wasm"))]
-        shader_defs.push("USE_DEPTH_SAMPLERS".into());
-
-        RenderPipelineDescriptor {
-            label: Some("SSR pipeline".into()),
-            layout,
-            vertex: self.fullscreen_shader.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: self.fragment_shader.clone(),
-                shader_defs,
-                targets: vec![Some(ColorTargetState {
-                    format: key.target_format,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-                ..default()
-            }),
-            ..default()
-        }
-    }
-}
-
 impl From<ScreenSpaceReflections> for ScreenSpaceReflectionsUniform {
     fn from(settings: ScreenSpaceReflections) -> Self {
         Self {
@@ -553,6 +412,13 @@ impl From<ScreenSpaceReflections> for ScreenSpaceReflectionsUniform {
             linear_march_exponent: settings.linear_march_exponent,
             bisection_steps: settings.bisection_steps,
             use_secant: settings.use_secant as u32,
+            depth_pyramid_max_steps: if settings.use_depth_pyramid {
+                DEPTH_PYRAMID_SKIP_STEPS
+            } else {
+                0
+            },
+            resolution_scale: settings.resolution.scale(),
+            approximate: (settings.mode == ScreenSpaceReflectionsMode::Approximate) as u32,
         }
     }
 }
