@@ -1370,12 +1370,22 @@ pub fn clear_view_attachments(mut view_target_attachments: ResMut<ViewTargetAtta
     view_target_attachments.clear();
 }
 
+/// Removes [`ViewTarget`]s that may still hold a window's swapchain texture before
+/// [`create_surfaces`] reconfigures that window's surface.
+///
+/// This covers views whose camera is no longer extracted, for example because it is
+/// inactive or its render target has a zero size, and views of a window whose size,
+/// present mode or color space changed.
 pub fn cleanup_view_targets_for_resize(
     mut commands: Commands,
     windows: Query<(MainEntity, &ExtractedWindow)>,
-    cameras: Query<(Entity, &ExtractedCamera), With<ViewTarget>>,
+    view_targets: Query<(Entity, Option<&ExtractedCamera>), With<ViewTarget>>,
 ) {
-    for (entity, camera) in &cameras {
+    for (entity, camera) in &view_targets {
+        let Some(camera) = camera else {
+            commands.entity(entity).remove::<ViewTarget>();
+            continue;
+        };
         if let Some(NormalizedRenderTarget::Window(window_ref)) = &camera.target
             && let Some((_, window)) = windows.iter().find(|(e, _)| *e == window_ref.entity())
             && (window.size_changed
@@ -1412,14 +1422,9 @@ pub fn prepare_view_targets(
         &Msaa,
         Option<&ResolvedCompositingSpace>,
     )>,
-    stale_view_targets: Query<Entity, (With<ViewTarget>, Without<ExtractedCamera>)>,
     view_target_attachments: Res<ViewTargetAttachments>,
     mut main_texture_atomics: Local<HashMap<MainTextureKey, Weak<AtomicUsize>>>,
 ) {
-    for entity in &stale_view_targets {
-        commands.entity(entity).remove::<ViewTarget>();
-    }
-
     main_texture_atomics.retain(|_, weak| weak.strong_count() > 0);
 
     let mut usages = HashMap::new();
@@ -1545,5 +1550,83 @@ pub fn prepare_view_targets(
             main_texture_format,
             out_texture: out_attachment.cloned(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::create_dummy_device;
+    use bevy_app::Main;
+    use bevy_camera::{CameraOutputMode, MsaaWriteback};
+    use bevy_ecs::{schedule::ScheduleLabel, system::RunSystemOnce};
+    use wgpu::{Extent3d, TextureViewDescriptor};
+
+    fn view_target(render_device: &RenderDevice) -> ViewTarget {
+        let texture = render_device.create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8UnormSrgb,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let cached = CachedTexture {
+            default_view: texture.create_view(&TextureViewDescriptor::default()),
+            texture,
+        };
+        let main_texture = Arc::new(AtomicUsize::new(0));
+        ViewTarget {
+            main_textures: MainTargetTextures {
+                a: ColorAttachment::new(cached.clone(), None, None, None),
+                b: ColorAttachment::new(cached, None, None, None),
+                main_texture: main_texture.clone(),
+            },
+            main_texture_format: TextureFormat::Rgba8UnormSrgb,
+            main_texture,
+            out_texture: None,
+        }
+    }
+
+    fn extracted_camera() -> ExtractedCamera {
+        ExtractedCamera {
+            target: None,
+            physical_viewport_size: None,
+            physical_target_size: None,
+            viewport: None,
+            schedule: Main.intern(),
+            order: 0,
+            output_mode: CameraOutputMode::Skip,
+            msaa_writeback: MsaaWriteback::default(),
+            clear_color: ClearColorConfig::default(),
+            sorted_camera_index_for_target: 0,
+            exposure: 0.0,
+            hdr: false,
+            tonemap_in_shader: false,
+        }
+    }
+
+    #[test]
+    fn view_targets_of_unextracted_cameras_are_removed_before_surface_configuration() {
+        let (render_device, _) = create_dummy_device();
+        let mut world = World::new();
+        let stale = world.spawn(view_target(&render_device)).id();
+        let active = world
+            .spawn((view_target(&render_device), extracted_camera()))
+            .id();
+
+        world
+            .run_system_once(cleanup_view_targets_for_resize)
+            .unwrap();
+
+        assert!(!world.entity(stale).contains::<ViewTarget>());
+        assert!(world.entity(active).contains::<ViewTarget>());
     }
 }
