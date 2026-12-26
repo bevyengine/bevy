@@ -231,6 +231,13 @@ fn bend_normal_for_anisotropy(lighting_input: ptr<function, lighting::LightingIn
     let anisotropy = (*lighting_input).anisotropy;
     let Ba = (*lighting_input).Ba;
 
+    // A mesh without tangents (or without UVs) leaves `Ba` zero. Anisotropy is inactive there,
+    // so keep the isotropic normal and reflection vector instead of normalizing a zero cross
+    // product.
+    if (dot(Ba, Ba) == 0.0) {
+        return;
+    }
+
     var bent_normal = normalize(cross(cross(Ba, V), Ba));
 
     // The `KHR_materials_anisotropy` spec states:

@@ -641,7 +641,11 @@ pbr_input.material.uv_transform = uv_transform;
         //
         // This code comes from the `KHR_materials_anisotropy` spec:
         // <https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_anisotropy/README.md#individual-lights>
-@if(PBR_ANISOTROPY_TEXTURE_SUPPORTED && VERTEX_TANGENTS && STANDARD_MATERIAL_ANISOTROPY) {
+        // The tangent frame is needed for `anisotropy_strength` and for the tangent and bitangent
+        // directions, whether or not the optional `pbr_anisotropy_texture` feature is enabled.
+        // Only the anisotropy texture lookup is gated on `PBR_ANISOTROPY_TEXTURE_SUPPORTED`.
+        // This block needs the same `VERTEX_UVS && VERTEX_TANGENTS` guard as the `TBN` it uses.
+@if(VERTEX_UVS && VERTEX_TANGENTS && STANDARD_MATERIAL_ANISOTROPY) {
 
 @if(BINDLESS)
         var anisotropy_strength =
@@ -655,6 +659,8 @@ pbr_input.material.uv_transform = uv_transform;
         var anisotropy_direction = pbr_bindings::material.anisotropy_rotation;
 
         // Adjust based on the anisotropy map if there is one.
+        // The anisotropy texture and sampler are only available with the `pbr_anisotropy_texture` feature.
+@if(PBR_ANISOTROPY_TEXTURE_SUPPORTED)
         if ((flags & pbr_types::STANDARD_MATERIAL_FLAGS_ANISOTROPY_TEXTURE_BIT) != 0u) {
             @if(BINDLESS)
             let texture = bindless_textures_2d[material_indices[slot].anisotropy_texture];
