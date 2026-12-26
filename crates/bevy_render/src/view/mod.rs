@@ -24,7 +24,7 @@ use crate::{
         BindGroup, DynamicUniformBuffer, ShaderType, Texture, TextureView, TextureViewId,
     },
     renderer::{RenderDevice, RenderQueue},
-    sync_world::MainEntity,
+    sync_world::{MainEntity, MainEntityHashMap},
     texture::{
         CachedTexture, ColorAttachment, DepthStencilAttachment, GpuImage, ManualTextureViews,
         OutputColorAttachment, TextureCache,
@@ -1208,6 +1208,7 @@ pub fn prepare_view_uniforms(
     )>,
     frame_count: Res<FrameCount>,
     shadow_lod_origin: Option<Res<RenderShadowLodOrigin>>,
+    mut camera_positions: Local<MainEntityHashMap<Vec3>>,
 ) {
     let view_iter = views.iter();
     let view_count = view_iter.len();
@@ -1218,6 +1219,21 @@ pub fn prepare_view_uniforms(
     else {
         return;
     };
+
+    // Cascades refer to their camera by its main-world entity. A render-world
+    // entity with the same ID can be an unrelated view, even another cascade.
+    camera_positions.clear();
+    if shadow_lod_origin.is_some() {
+        for (_, camera, view, ..) in view_iter {
+            if camera.is_some() {
+                camera_positions.insert(
+                    view.retained_view_entity.main_entity,
+                    view.world_from_view.translation(),
+                );
+            }
+        }
+    }
+
     for (
         entity,
         extracted_camera,
@@ -1266,33 +1282,14 @@ pub fn prepare_view_uniforms(
                 // LOD view position.
                 extracted_view.world_from_view.translation()
             }
-            (None, Some(shadow_lod_origin))
-                if extracted_view
-                    .retained_view_entity
-                    .auxiliary_entity
-                    .is_none() =>
-            {
-                // If this is a shadow map not associated with a camera (a point
-                // light or spot light shadow map), use the shadow LOD origin.
-                shadow_lod_origin.0
-            }
-            (None, Some(shadow_lod_origin)) => {
-                // Otherwise, if we're rendering a shadow map that is associated
-                // with a camera (i.e. a directional light shadow map, at
-                // present), we use the position of that camera as the LOD view
-                // position. This ensures that each rendered object has a shadow
-                // and that no invisible objects have shadows.
-                match extracted_view
-                    .retained_view_entity
-                    .auxiliary_entity
-                    .and_then(|entity| views.get(*entity).ok())
-                {
-                    Some((_, _, camera_view, _, _, _, _)) => {
-                        camera_view.world_from_view.translation()
-                    }
-                    None => shadow_lod_origin.0,
-                }
-            }
+            // Directional cascades use their camera's position. Shared point
+            // and spot shadows, or a missing camera, use the shadow LOD origin.
+            (None, Some(shadow_lod_origin)) => extracted_view
+                .retained_view_entity
+                .auxiliary_entity
+                .and_then(|camera| camera_positions.get(&camera))
+                .copied()
+                .unwrap_or(shadow_lod_origin.0),
         };
 
         let view_uniforms = ViewUniformOffset {
