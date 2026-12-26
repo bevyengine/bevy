@@ -52,7 +52,7 @@ import package::ssr::lobe::{
 };
 import package::ssr::ray::{ssr_raymarch, ssr_sample_ray};
 import package::ssr::upsample::{
-    ssr_sample_mirror,
+    ssr_resolve_mirror,
     ssr_upsample_mirror,
     ssr_upsample_stochastic,
 };
@@ -279,8 +279,8 @@ fn ssr_interpolate_rays(
 ///
 /// The blur passes run once per trace texel, and this interpolates between
 /// them. For a Gaussian blur, linear interpolation is off by at most 0.03 / σ²
-/// of an edge's height: about 2% for level 1, whose σ is about 1.3 texels, and
-/// for level 2, which is interpolated over twice the distance.
+/// of an edge's height. The narrowest interpolated is level 1, whose σ is about
+/// 0.65 texels of the wide blur pass, so that's about 7%.
 ///
 /// Level 0 is too sharp for that, so `ssr_sharpen` replaces its narrow part
 /// with this pixel's own mirror reflection, unless level 0 is less than a
@@ -367,8 +367,12 @@ fn ssr_sharpen(
 ) -> SsrBlurLevel {
     let sharp = fade * exp(-1.5 * footprint.own_length * footprint.own_length);
     var own = vec4(0.0);
-    if (footprint.own_hit_fraction > 0.0) {
-        own = ssr_sample_mirror(pbr_input, footprint.own_distance);
+    var own_hit_fraction = footprint.own_hit_fraction;
+    if (own_hit_fraction > 0.0 && sharp > 0.01) {
+        own = ssr_resolve_mirror(pbr_input, footprint.own_distance, own_hit_fraction);
+        if (own_hit_fraction < 0.999) {
+            own_hit_fraction = own.a;
+        }
     }
     var color = level.hit.rgb / max(level.hit.a, 1e-5);
     if (own.a > 0.0) {
@@ -376,11 +380,11 @@ fn ssr_sharpen(
     }
     let own_blur = log2(max(footprint.own_scale, 1e-3));
     let blur = select(own_blur, level.blur / max(level.hit.a, 1e-5), level.hit.a > 1e-5);
-    var part = mix(level.hit.a, footprint.own_hit_fraction * lobe_share(own_blur, 0u, footprint.count), sharp);
+    var part = mix(level.hit.a, own_hit_fraction * lobe_share(own_blur, 0u, footprint.count), sharp);
     if (own.a == 0.0 && level.hit.a <= 1e-5) {
         part = 0.0;
     }
-    return SsrBlurLevel(vec4(color * part, part), blur * part, mix(level.miss, 1.0 - footprint.own_hit_fraction, sharp));
+    return SsrBlurLevel(vec4(color * part, part), blur * part, mix(level.miss, 1.0 - own_hit_fraction, sharp));
 }
 
 /// Whether the first of the 4 nearest rays reflects like this pixel does.

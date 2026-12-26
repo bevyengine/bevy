@@ -111,10 +111,8 @@ struct SsrBlurPlane {
     tolerance: f32,
 }
 
-/// Blurs mip levels 2 and up at half the trace resolution. They're at least
-/// twice as wide as level 1, so interpolating them loses no more accuracy than
-/// interpolating level 1 at the trace resolution. See `approximate_ssr` in
-/// `ssr.wesl`.
+/// Blurs mip levels 1 and up at half the trace resolution, which is about the
+/// size of level 1's texels.
 @if(SSR_BLUR_WIDE)
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> SsrBlurWideOutput {
@@ -158,7 +156,7 @@ fn fragment(in: FullscreenVertexOutput) -> SsrBlurOutput {
     let plane = ssr_blur_plane(frag_coord);
 
     let near = ssr_blur_level(footprint, plane, 0u);
-    let far = ssr_blur_far(pbr_input, footprint, plane, near);
+    let far = ssr_interpolate_wide(pbr_input, footprint);
     output.near = near.hit;
     let blur = (near.blur + far.blur) / max(near.hit.a + far.hit.a, 1e-6);
     let near_share = lobe_share(blur, 0u, footprint.count);
@@ -191,48 +189,26 @@ fn fragment(in: FullscreenVertexOutput) -> SsrBlurOutput {
     return output;
 }
 
-/// Blurs mip levels 2 and up around a pixel by its lobe.
+/// Blurs mip levels 1 and up around a pixel by its lobe.
 fn ssr_blur_wide(footprint: SsrFootprint, plane: SsrBlurPlane) -> SsrBlurLevel {
     var wide: SsrBlurLevel;
     var missed: array<f32, SSR_MAX_PYRAMID_LEVELS>;
-    for (var k = 2u; k < footprint.count; k += 1u) {
+    for (var k = 1u; k < footprint.count; k += 1u) {
         let level = ssr_blur_level(footprint, plane, k);
         wide.hit += level.hit;
         wide.blur += level.blur;
         missed[k] = level.miss;
     }
-    // As in `ssr_blur_far`, weight the misses by each level's share of the lobe.
+    // Weight the misses by each level's share of the lobe.
     let blur = wide.blur / max(wide.hit.a, 1e-6);
     var share = 0.0;
-    for (var k = 2u; k < footprint.count; k += 1u) {
+    for (var k = 1u; k < footprint.count; k += 1u) {
         let level_share = max(lobe_share(blur, k, footprint.count), 1e-6);
         share += level_share;
         wide.miss += level_share * missed[k];
     }
     wide.miss /= max(share, 1e-6);
     return wide;
-}
-
-/// Blurs mip levels 1 and up around a pixel by its lobe, given its blurred level 0.
-fn ssr_blur_far(
-    pbr_input: pbr_types::PbrInput,
-    footprint: SsrFootprint,
-    plane: SsrBlurPlane,
-    near: SsrBlurLevel,
-) -> SsrBlurLevel {
-    var far = ssr_blur_level(footprint, plane, 1u);
-    if (footprint.count > 2u) {
-        let wide = ssr_interpolate_wide(pbr_input, footprint);
-        far.hit += wide.hit;
-        far.blur += wide.blur;
-        // Weight the misses by each level's share of the lobe.
-        let blur = (near.blur + far.blur) / max(near.hit.a + far.hit.a, 1e-6);
-        let far_share = 1.0 - lobe_share(blur, 0u, footprint.count);
-        if (far_share > 1e-4) {
-            far.miss = mix(wide.miss, far.miss, saturate(lobe_share(blur, 1u, footprint.count) / far_share));
-        }
-    }
-    return far;
 }
 
 /// Interpolates the output of the wide blur pass at a trace texel.

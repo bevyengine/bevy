@@ -97,7 +97,7 @@ pub struct ScreenSpaceReflectionsPipelineKey {
 pub enum ScreenSpaceReflectionsPass {
     /// Traces rays to a texture.
     Trace,
-    /// Blurs mip levels 2 and up, at half the trace resolution.
+    /// Blurs mip levels 1 and up, at half the trace resolution.
     BlurWide,
     /// Blurs mip levels 0 and 1, and adds the result of [`Self::BlurWide`].
     Blur,
@@ -234,6 +234,7 @@ impl SsrBindGroupLayouts {
                 color_sampler,
                 depth_linear_sampler,
                 depth_nearest_sampler,
+                depth_pyramid,
                 trace,
                 blur_near,
                 blur_all,

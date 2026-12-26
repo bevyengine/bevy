@@ -332,7 +332,7 @@ impl SsrView<'_> {
 
     /// Blurs the reflections at the trace resolution.
     fn blur(&self, ctx: &mut RenderContext, trace: &TracePass, blur: &BlurPasses) {
-        // Blur the widest mip levels at half resolution first. The second pass
+        // Blur all but the sharpest mip level at half resolution first. The second pass
         // interpolates them.
         let [wide_hit, wide_width] = &blur.textures.blur_wide;
         self.draw(
@@ -423,6 +423,7 @@ impl SsrView<'_> {
             (1, &self.ssr_pipeline.color_sampler),
             (2, &self.ssr_pipeline.depth_linear_sampler),
             (3, &self.ssr_pipeline.depth_nearest_sampler),
+            (5, self.depth_pyramid),
             (6, &trace.texture.default_view),
             (11, near),
             (12, all),

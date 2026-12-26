@@ -29,6 +29,7 @@ import package::ssr::common::{
 import package::ssr::ray::{
     ssr_history,
     ssr_hit_own_surface,
+    ssr_raymarch_skip_self,
 };
 import package::ssr::raymarch::{is_orthographic, ndc_to_depth_uv};
 
@@ -188,6 +189,9 @@ fn ssr_upsample_mirror(frag_coord: vec4<f32>, pbr_input: pbr_types::PbrInput) ->
     if (hit_weight <= 1e-6) {
         return vec4(0.0);
     }
+    @if(SSR_APPROXIMATE) {
+        return ssr_resolve_mirror(pbr_input, hit_distance_sum / hit_weight, hit_weight / total_weight);
+    }
     let radiance = ssr_sample_mirror(pbr_input, hit_distance_sum / hit_weight);
     if (radiance.a == 0.0) {
         return vec4(0.0);
@@ -205,6 +209,26 @@ fn ssr_depth_weight(origin_depth: f32, view_z: f32) -> f32 {
         scale = 2.0 / view.clip_from_view[1][1];
     }
     return exp(-SSR_DEPTH_REJECTION * abs(depth_ndc_to_view_z(origin_depth) - view_z) / scale);
+}
+
+/// Finds the mirror reflection of a pixel, given the average hit distance of the
+/// nearest rays and the fraction of them that hit. Alpha is 1 for a hit and 0 for
+/// a miss.
+///
+/// At the edge of a reflected object, the nearest rays disagree, and
+/// interpolating them would show their grid as stair steps. Trace this pixel's
+/// own ray there instead.
+@if(SSR_APPROXIMATE)
+fn ssr_resolve_mirror(pbr_input: pbr_types::PbrInput, hit_distance: f32, hit_fraction: f32) -> vec4<f32> {
+    if (hit_fraction >= 0.999) {
+        return ssr_sample_mirror(pbr_input, hit_distance);
+    }
+    let result = ssr_raymarch_skip_self(
+        reflect(-pbr_input.V, pbr_input.N), pbr_input.world_position.xyz, pbr_input.N, 1.0);
+    if (!result.hit) {
+        return vec4(0.0);
+    }
+    return ssr_hit_radiance(result.hit_uv);
 }
 
 /// Samples the mirror reflection of a pixel at a given hit distance. Alpha is 1
@@ -232,6 +256,11 @@ fn ssr_sample_mirror(pbr_input: pbr_types::PbrInput, hit_distance: f32) -> vec4<
     if (ssr_hit_own_surface(hit_uv, reflect(-V, N), P, N)) {
         return vec4(0.0);
     }
+    return ssr_hit_radiance(hit_uv);
+}
+
+/// The light from where a ray hit, with 1 in alpha.
+fn ssr_hit_radiance(hit_uv: vec2<f32>) -> vec4<f32> {
     @if(SSR_HISTORY) {
         let last = ssr_history(hit_uv);
         if (last.a > 0.0) { return vec4(last.rgb, 1.0); }
