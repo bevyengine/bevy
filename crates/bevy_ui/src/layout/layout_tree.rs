@@ -536,11 +536,7 @@ impl<'a> UiLayoutTree<'a, '_, '_> {
         })
     }
 
-    /// Lays out a hidden node and its descendants, and writes their rounded layout too.
-    ///
-    /// `round_layout` only reaches out-of-flow nodes through their containing block's hoisted
-    /// children, and hidden layout hoists nothing, so an out-of-flow node in a hidden subtree
-    /// would otherwise never get a rounded layout.
+    /// `round_layout` misses out-of-flow nodes in hidden subtrees (DioxusLabs/taffy#1357).
     fn compute_hidden_layout(&mut self, node_id: NodeId) -> LayoutOutput {
         let output = compute_hidden_layout(self, node_id);
         self.layout_mut(node_id).set_rounded(Layout::with_order(0));

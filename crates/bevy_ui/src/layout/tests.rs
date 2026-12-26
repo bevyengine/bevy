@@ -4413,26 +4413,7 @@ fn repeated_grid_track_line_names_layout() {
 }
 
 #[test]
-fn hidden_absolute_node_is_laid_out() {
-    let mut app = setup_ui_test_app();
-    app.world_mut().resource_mut::<UiScale>().0 = 2.0;
-    let node = app
-        .world_mut()
-        .spawn(Node {
-            display: Display::None,
-            position_type: PositionType::Absolute,
-            ..default()
-        })
-        .id();
-
-    app.update();
-
-    let node = app.world().get::<ComputedNode>(node).unwrap();
-    assert_eq!(node.inverse_scale_factor(), 0.5);
-}
-
-#[test]
-fn absolute_node_in_hidden_subtree_is_laid_out() {
+fn hidden_absolute_nodes_are_laid_out() {
     let mut app = setup_ui_test_app();
     app.world_mut().resource_mut::<UiScale>().0 = 2.0;
     let child = app
@@ -4445,6 +4426,7 @@ fn absolute_node_in_hidden_subtree_is_laid_out() {
     app.world_mut()
         .spawn(Node {
             display: Display::None,
+            position_type: PositionType::Absolute,
             ..default()
         })
         .add_child(child);
