@@ -58,12 +58,8 @@ import package::ssr::lobe::{
 @group(2) @binding(12) var ssr_blur_wide_hit: texture_2d<f32>;
 @group(2) @binding(13) var ssr_blur_wide_width: texture_2d<f32>;
 
-/// How many coarser mip levels to try when a sample lands on an object in front
-/// of the surface.
-const SSR_FILL_LEVELS: u32 = 3u;
-
-/// The part of a sample that has to be on such an object. Less than this is mostly
-/// rounding error in the depth.
+/// The part of a sample that has to be on an object in front of the surface to
+/// reject it. Less than this is mostly rounding error in the depth.
 const SSR_FILL_MIN_COVERED: f32 = 0.25;
 
 /// The most space between samples along the long axis, in texels of the level.
@@ -254,7 +250,7 @@ fn ssr_blur_level(footprint: SsrFootprint, plane: SsrBlurPlane, k: u32) -> SsrBl
     // The size of this level's texels, in trace texels.
     let texel_size = exp2(f32(k));
     let depth_change = ssr_depth_tolerance(plane, k);
-    let last_fill = min(k + SSR_FILL_LEVELS, ssr_pyramid_levels() - 1u);
+    let next_level = min(k + 1u, ssr_pyramid_levels() - 1u);
     let own_scale = select(1.0, footprint.own_scale, k == 0u);
     let width = SSR_LEVEL_SIGMA * own_scale / footprint.aspect;
     let along_variance = max(width * width - SSR_SAMPLE_VARIANCE, 1e-6);
@@ -322,17 +318,15 @@ fn ssr_blur_level(footprint: SsrFootprint, plane: SsrBlurPlane, k: u32) -> SsrBl
             reflection *= on_surface;
             distance_sample *= on_surface;
             // The surface continues behind the object, and dropping its
-            // samples would skew the lobe. Fill them in from coarser
-            // levels, whose texels extend past the object.
-            for (var wider = k + 1u; wider <= last_fill && distance_sample.y < 0.99 * traced_fraction; wider += 1u) {
-                let fill = textureSampleLevel(ssr_distance_pyramid, color_sampler, uv, f32(wider));
-                let fill_in_front = ssr_depth_in_front(plane, fill, offset);
-                let fill_part = (traced_fraction - distance_sample.y)
-                    * saturate(1.0 - fill_in_front / ssr_depth_tolerance(plane, wider));
-                if (fill_part > 0.0) {
-                    reflection += fill_part * textureSampleLevel(ssr_reflection_pyramid, color_sampler, uv, f32(wider));
-                    distance_sample += fill_part * fill;
-                }
+            // samples would skew the lobe. Fill them in from the next level,
+            // whose texels extend past the object.
+            let fill = textureSampleLevel(ssr_distance_pyramid, color_sampler, uv, f32(next_level));
+            let fill_in_front = ssr_depth_in_front(plane, fill, offset);
+            let fill_part = (traced_fraction - distance_sample.y)
+                * saturate(1.0 - fill_in_front / ssr_depth_tolerance(plane, next_level));
+            if (fill_part > 0.0) {
+                reflection += fill_part * textureSampleLevel(ssr_reflection_pyramid, color_sampler, uv, f32(next_level));
+                distance_sample += fill_part * fill;
             }
         }
         traced += weight * distance_sample.y;
