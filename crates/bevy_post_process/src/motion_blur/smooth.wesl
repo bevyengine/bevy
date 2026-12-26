@@ -41,10 +41,11 @@ fn added_tap_weight(tap_velocity: vec2<f32>, stratum: f32) -> f32 {
     return saturate(1.0 - (length(tap_velocity) - MIN_BLUR_RADIUS) / stratum);
 }
 
-/// How far the blur at a pixel can be smoothed along `direction`, in pixels, given the velocity
-/// there: one stratum of its own blur, since farther would blur it a second time.
-fn smoothing_reach(velocity: vec2<f32>, direction: vec2<f32>, stratum_per_radius: f32) -> f32 {
-    return abs(dot(velocity, direction)) * stratum_per_radius + MIN_REACH;
+/// How far the blur at a pixel can be smoothed to each side along `direction`, in pixels, given the
+/// velocity there: as many strata of its own blur as the window spans of the path's, since farther
+/// would blur it a second time.
+fn smoothing_reach(velocity: vec2<f32>, direction: vec2<f32>, reach_per_radius: f32) -> f32 {
+    return abs(dot(velocity, direction)) * reach_per_radius + MIN_REACH;
 }
 
 /// How much a tap `distance` pixels away counts, given the `smoothing_reach` at the center and at
@@ -97,13 +98,16 @@ fn smooth_full(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32>
     // projectile) would leave a dark gap around it.
     var added = vec4(0.0);
     var added_weight = 0.0;
-    let stratum_per_radius = 4.0 / sample_count;
-    let center_reach = smoothing_reach(center.xy, path.direction, stratum_per_radius);
+    // The window spans a stratum to each side, twice as far as in `smooth_low`. It fades to half,
+    // so that windows a stratum apart still add up evenly, which is what cancels the noise.
+    let reach_per_radius = 4.0 / sample_count;
+    let center_reach = smoothing_reach(center.xy, path.direction, reach_per_radius);
     let taps = clamp(i32(path.stratum / 3.0), 2, FULL_TAPS);
     for (var i = 0; i <= taps; i++) {
         let t = f32(i) / f32(taps);
-        // Taps come in mirrored pairs, but the center counts once.
-        let window = (1.0 - t * 0.5) * select(1.0, 0.5, i == 0);
+        // Taps come in mirrored pairs, but the center counts once. The ends count half, as in the
+        // trapezoid rule.
+        let window = (1.0 - t * 0.5) * select(1.0, 0.5, i == 0 || i == taps);
         let distance = t * path.stratum;
         let offsets = smoothing_offsets(path, distance);
         let plus = clamp_to_viewport(p + offsets.xy);
@@ -112,10 +116,10 @@ fn smooth_full(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32>
         let blurred_minus = textureLoad(blur_texture, minus, 0);
         let prepared_plus = textureLoad(prepared, plus, 0);
         let prepared_minus = textureLoad(prepared, minus, 0);
-        let plus_reach = smoothing_reach(prepared_plus.xy, path.direction, stratum_per_radius);
+        let plus_reach = smoothing_reach(prepared_plus.xy, path.direction, reach_per_radius);
         let plus_weight =
             smoothing_weight(center_reach, plus_reach, center.z, prepared_plus.z, distance);
-        let minus_reach = smoothing_reach(prepared_minus.xy, path.direction, stratum_per_radius);
+        let minus_reach = smoothing_reach(prepared_minus.xy, path.direction, reach_per_radius);
         let minus_weight =
             smoothing_weight(center_reach, minus_reach, center.z, prepared_minus.z, distance);
         blurred += (blurred_plus * plus_weight + blurred_minus * minus_weight) * window;
@@ -216,8 +220,9 @@ fn smooth_low(@builtin(position) position: vec4<f32>) -> SmoothedBlur {
         // Taps closer than the blurred pixels read the same ones, and taps farther apart skip some,
         // whose noise stays in the image as grain.
         let radius = max(0.5 * path.stratum, f32(RES_SCALE));
-        let stratum_per_radius = 4.0 / sample_count;
-        let center_reach = smoothing_reach(center.xy, path.direction, stratum_per_radius);
+        // Half a stratum to each side, like `radius`.
+        let reach_per_radius = 2.0 / sample_count;
+        let center_reach = smoothing_reach(center.xy, path.direction, reach_per_radius);
         let taps = clamp(i32(ceil(radius / f32(RES_SCALE))), 1, LOW_TAPS);
         for (var i = 1; i <= taps; i++) {
             let distance = f32(i) / f32(taps) * radius;
@@ -227,10 +232,10 @@ fn smooth_low(@builtin(position) position: vec4<f32>) -> SmoothedBlur {
             // Not a loop over an array: dynamic indexing can move it to slow memory.
             let plus = read_tap(p + offsets.xy, center_static >= 0.5, blur_size);
             let minus = read_tap(p + offsets.zw, center_static >= 0.5, blur_size);
-            let plus_reach = smoothing_reach(plus.velocity, path.direction, stratum_per_radius);
+            let plus_reach = smoothing_reach(plus.velocity, path.direction, reach_per_radius);
             let plus_weight = window
                 * smoothing_weight(center_reach, plus_reach, center.z, plus.depth, distance);
-            let minus_reach = smoothing_reach(minus.velocity, path.direction, stratum_per_radius);
+            let minus_reach = smoothing_reach(minus.velocity, path.direction, reach_per_radius);
             let minus_weight = window
                 * smoothing_weight(center_reach, minus_reach, center.z, minus.depth, distance);
             blurred += plus.blurred * plus_weight + minus.blurred * minus_weight;
