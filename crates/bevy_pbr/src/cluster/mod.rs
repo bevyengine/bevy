@@ -12,8 +12,8 @@ use bevy_light::{
 use bevy_math::{uvec4, UVec3, UVec4, Vec4};
 use bevy_render::{
     render_resource::{
-        BindingResource, BufferBindingType, BufferUsages, DownlevelFlags, RawBufferVec, ShaderSize,
-        ShaderType, StorageBuffer, UniformBuffer,
+        BindingResource, BufferBindingType, BufferUsages, RawBufferVec, ShaderSize, ShaderType,
+        StorageBuffer, UniformBuffer,
     },
     renderer::{RenderAdapter, RenderDevice, RenderQueue},
     sync_world::{MainEntity, RenderEntity},
@@ -68,20 +68,13 @@ pub(crate) fn make_global_cluster_settings(world: &World) -> GlobalClusterSettin
         BufferBindingType::Storage { .. }
     );
 
-    // We need to support compute shaders to use GPU clustering. To deal with
-    // the `WGPU_SETTINGS_PRIO="webgl2"` environment setting, we check the
-    // `RenderDevice` limits in addition to the `RenderAdapter`.
-    //
-    // Some android devices report the capabilities and limits wrong, so we can't rely on them.
-    // See <https://github.com/bevyengine/bevy/issues/23208> for Android issues
-    //
-    // GPU clustering doesn't work properly on iOS simulator. See https://github.com/bevyengine/bevy/issues/23428
-    let gpu_clustering_supported = !(cfg!(target_os = "android") || cfg!(target_abi = "sim"))
-        && adapter
-            .get_downlevel_capabilities()
-            .flags
-            .contains(DownlevelFlags::COMPUTE_SHADERS)
-        && device.limits().max_storage_buffers_per_shader_stage > 0;
+    // GPU clustering needs compute shaders, six storage buffers per shader stage and enough
+    // compute workgroup limits for its pipelines. `GpuClusteringPlugin` checks the same hardware
+    // requirements (without the Android / iOS simulator exclusions in
+    // `gpu_clustering_is_supported`) before it creates any pipelines, so a manual
+    // `GlobalClusterSettings { gpu_clustering: Some(..) }` can still opt in for debugging on
+    // those platforms.
+    let gpu_clustering_supported = gpu::gpu_clustering_is_supported(device, adapter);
 
     let gpu_clustering = if gpu_clustering_supported {
         info!("GPU clustering is supported on this device.");
