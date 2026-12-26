@@ -83,7 +83,15 @@ impl SphereMeshBuilder {
     ///
     /// A good default is `5` subdivisions.
     pub fn ico(&self, subdivisions: u32) -> Result<Mesh, IcosphereError> {
-        if subdivisions >= 80 {
+        // As of hexasphere 21.0.0, `subdivisions` specifies the _number of
+        // edges_ between the vertices of the original icosahedron. Prior to
+        // this, the _number of points_ between the vertices was specified.
+        //
+        // These two differ by one, i.e. new = old + 1. Hence, we modify by
+        // one:
+        let subdivisions = subdivisions + 1;
+
+        if subdivisions > 80 {
             /*
             Number of triangles:
             N = 20
@@ -95,22 +103,20 @@ impl SphereMeshBuilder {
             V = 12
 
             Number of points within a triangle (triangular numbers):
-            inner(s) = (s^2 + s) / 2
+            inner(s) = (s^2 - s) / 2
 
             Number of points on an edge:
-            edges(s) = s
+            edges(s) = s - 1
 
             Add up all vertices on the surface:
             vertices(s) = edges(s) * E + inner(s - 1) * N + V
 
-            Expand and simplify. Notice that the triangular number formula has roots at -1, and 0, so translating it one to the right fixes it.
-            subdivisions(s) = 30s + 20((s^2 - 2s + 1 + s - 1) / 2) + 12
-            subdivisions(s) = 30s + 10s^2 - 10s + 12
-            subdivisions(s) = 10(s^2 + 2s) + 12
+            Expand and simplify.
+            vertices(s) = 30s - 30 + 20((s^2 - 2s + 1 - s + 1) / 2) + 12
+            vertices(s) = 10s^2 + 2
 
-            Factor an (s + 1) term to simplify in terms of calculation
-            subdivisions(s) = 10(s + 1)^2 + 12 - 10
-            resulting_vertices(s) = 10(s + 1)^2 + 2
+            Notice: vertices(80) = 64002, vertices(81) = 65612
+            And 2^16 = 65536.
             */
             let temp = subdivisions + 1;
             let number_of_resulting_points = temp * temp * 10 + 2;
