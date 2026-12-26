@@ -200,14 +200,14 @@ impl AssetReader for WebAssetReader {
     fn read<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> impl ConditionalSendFuture<Output = Result<Box<dyn Reader>, AssetReaderError>> {
+    ) -> impl ConditionalSendFuture<Output = Result<impl Reader + 'static, AssetReaderError>> {
         get(self.make_uri(&path))
     }
 
     async fn read_meta<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<Box<dyn Reader>, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         let uri = self.make_meta_uri(&path);
         get(uri).await
     }
