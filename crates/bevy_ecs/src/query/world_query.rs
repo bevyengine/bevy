@@ -160,11 +160,6 @@ pub unsafe trait WorldQuery {
 
 macro_rules! impl_tuple_world_query {
     ($(#[$meta:meta])* $(($name: ident, $state: ident)),*) => {
-
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such the lints below may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "The names of some variables are provided by the macro's caller, not by us."
