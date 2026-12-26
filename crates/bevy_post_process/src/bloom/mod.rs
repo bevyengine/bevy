@@ -13,6 +13,7 @@ use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
 use bevy_color::{Gray, LinearRgba};
 use bevy_core_pipeline::{
+    fullscreen_material::DefaultFullscreenMaterialSystems,
     schedule::{Core2d, Core2dSystems, Core3d, Core3dSystems},
     tonemapping::tonemapping,
 };
@@ -76,7 +77,10 @@ impl Plugin for BloomPlugin {
             )
             .add_systems(
                 Core3d,
-                bloom.before(tonemapping).in_set(Core3dSystems::PostProcess),
+                bloom
+                    .after(DefaultFullscreenMaterialSystems)
+                    .before(tonemapping)
+                    .in_set(Core3dSystems::PostProcess),
             )
             .add_systems(
                 Core2d,

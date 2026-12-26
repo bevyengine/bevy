@@ -10,6 +10,7 @@ use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
 use bevy_camera::{Camera, Camera3d, TonemappingPass};
 use bevy_core_pipeline::{
+    fullscreen_material::DefaultFullscreenMaterialSystems,
     prepass::{MotionVectorPrepass, ViewPrepassTextures},
     schedule::{Core3d, Core3dSystems},
 };
@@ -176,7 +177,10 @@ impl Plugin for MotionBlurPlugin {
 
         render_app.add_systems(
             Core3d,
-            motion_blur.before(bloom).in_set(Core3dSystems::PostProcess),
+            motion_blur
+                .after(DefaultFullscreenMaterialSystems)
+                .before(bloom)
+                .in_set(Core3dSystems::PostProcess),
         );
     }
 }
