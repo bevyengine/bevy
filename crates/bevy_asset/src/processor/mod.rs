@@ -67,7 +67,7 @@ use bevy_tasks::{IoTaskPool, Task};
 use derive_more::derive::From;
 use futures_io::ErrorKind;
 use futures_lite::{AsyncWriteExt, StreamExt};
-use futures_util::{select_biased, FutureExt};
+use futures_util::{future::OptionFuture, select_biased, stream::FuturesUnordered, FutureExt};
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
@@ -384,10 +384,14 @@ impl AssetProcessor {
             Start(AssetSourceId<'static>, PathBuf),
             Finished,
         }
-        let (task_finished_sender, task_finished_receiver) = async_channel::unbounded::<()>();
+        let mut in_progress_tasks = FuturesUnordered::new();
 
-        let mut pending_tasks = 0;
         while let Ok(event) = {
+            let task_finished = if in_progress_tasks.is_empty() {
+                None
+            } else {
+                Some(in_progress_tasks.next().fuse())
+            };
             // It's ok to use `select_biased` since we prefer to start task rather than finish tasks
             // anyway - since otherwise we might mark the processor as finished before all queued
             // tasks are done. `select_biased` also doesn't depend on `std` which is nice!
@@ -395,8 +399,8 @@ impl AssetProcessor {
                 result = new_task_receiver.recv().fuse() => {
                     result.map(|(source_id, path)| ProcessorTaskEvent::Start(source_id, path))
                 },
-                result = task_finished_receiver.recv().fuse() => {
-                    result.map(|()| ProcessorTaskEvent::Finished)
+                _ = OptionFuture::from(task_finished) => {
+                    Ok(ProcessorTaskEvent::Finished)
                 }
             }
         } {
@@ -412,26 +416,19 @@ impl AssetProcessor {
                         continue;
                     };
                     let processor = self.clone();
-                    let task_finished_sender = task_finished_sender.clone();
-                    pending_tasks += 1;
-                    IoTaskPool::get()
-                        .spawn(async move {
-                            let Ok(source) = processor.get_source(source_id) else {
-                                return;
-                            };
-                            processor.process_asset(source, path, new_task_sender).await;
-                            // If the channel gets closed, that's ok. Just ignore it.
-                            let _ = task_finished_sender.send(()).await;
-                        })
-                        .detach();
+                    in_progress_tasks.push(IoTaskPool::get().spawn(async move {
+                        let Ok(source) = processor.get_source(source_id) else {
+                            return;
+                        };
+                        processor.process_asset(source, path, new_task_sender).await;
+                    }));
                     self.data
                         .processing_state
                         .set_state(ProcessorState::Processing)
                         .await;
                 }
                 ProcessorTaskEvent::Finished => {
-                    pending_tasks -= 1;
-                    if pending_tasks == 0 {
+                    if in_progress_tasks.is_empty() {
                         // clean up metadata in asset server
                         self.server.write_infos().consume_handle_drop_events();
                         self.data
