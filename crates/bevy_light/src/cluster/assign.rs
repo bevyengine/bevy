@@ -970,7 +970,7 @@ fn ndc_position_to_cluster(
 ///
 /// Returns a `(Vec3, Vec3)` containing minimum and maximum with
 ///     `X` and `Y` in normalized device coordinates with range `[-1, 1]`
-///     `Z` in view space, with range `[-inf, -f32::MIN_POSITIVE]`
+///     `Z` in view space, clamped below zero only for perspective projections
 fn cluster_space_clusterable_object_aabb(
     view_from_world: Mat4,
     view_from_world_scale: Vec3,
@@ -986,15 +986,19 @@ fn cluster_space_clusterable_object_aabb(
         clusterable_object_aabb_view.max(),
     );
 
-    // Constrain view z to be negative - i.e. in front of the camera
     // When view z is >= 0.0 and we're using a perspective projection, bad things happen.
     // At view z == 0.0, ndc x,y are mathematically undefined. At view z > 0.0, i.e. behind the camera,
     // the perspective projection flips the directions of the axes. This breaks assumptions about
     // use of min/max operations as something that was to the left in view space is now returning a
     // coordinate that for view z in front of the camera would be on the right, but at view z behind the
     // camera is on the left. So, we just constrain view z to be < 0.0 and necessarily in front of the camera.
-    clusterable_object_aabb_view_min.z = clusterable_object_aabb_view_min.z.min(-f32::MIN_POSITIVE);
-    clusterable_object_aabb_view_max.z = clusterable_object_aabb_view_max.z.min(-f32::MIN_POSITIVE);
+    // Orthographic cameras with a negative near plane can see positive view Z.
+    if clip_from_view.w_axis.w != 1.0 {
+        clusterable_object_aabb_view_min.z =
+            clusterable_object_aabb_view_min.z.min(-f32::MIN_POSITIVE);
+        clusterable_object_aabb_view_max.z =
+            clusterable_object_aabb_view_max.z.min(-f32::MIN_POSITIVE);
+    }
 
     // Is there a cheaper way to do this? The problem is that because of perspective
     // the point at max z but min xy may be less xy in screenspace, and similar. As
@@ -1157,4 +1161,71 @@ fn project_to_plane_y(
         center: y_object.center + distance_to_plane * y_plane.normal(),
         radius: (y_object.radius * y_object.radius - distance_to_plane * distance_to_plane).sqrt(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_math::proj;
+
+    fn sphere_bounds(clip_from_view: Mat4, center: Vec3A, radius: f32) -> (Vec3, Vec3) {
+        cluster_space_clusterable_object_aabb(
+            Mat4::IDENTITY,
+            Vec3::ONE,
+            clip_from_view,
+            &Sphere { center, radius },
+        )
+    }
+
+    #[test]
+    fn orthographic_positive_z_clusters() {
+        // Swap near and far for reverse Z.
+        let clip_from_view = proj::orthographic(-2.0, 2.0, -2.0, 2.0, 500.0, -500.0);
+        let cluster_factors = calculate_cluster_factors(-500.0, 500.0, 24.0, true);
+        let (min_bounds, max_bounds) =
+            sphere_bounds(clip_from_view, Vec3A::new(0.5, -0.5, 250.0), 1.0);
+        let to_cluster = |bounds: Vec3| {
+            ndc_position_to_cluster(
+                UVec3::new(16, 8, 24),
+                cluster_factors,
+                true,
+                bounds,
+                bounds.z,
+            )
+        };
+        assert_eq!(to_cluster(min_bounds), UVec3::new(6, 7, 6));
+        assert_eq!(to_cluster(max_bounds), UVec3::new(14, 3, 5));
+    }
+
+    #[test]
+    fn orthographic_depth_bounds() {
+        for near in [-500.0, 0.0, 1.0] {
+            let clip_from_view = proj::orthographic(-1.0, 1.0, -1.0, 1.0, 500.0, near);
+            let cluster_factors = calculate_cluster_factors(near, 500.0, 24.0, true);
+            for (depth, expected_slice) in [(-near, 0), (-500.0, 23)] {
+                let (min_bounds, max_bounds) = sphere_bounds(clip_from_view, Vec3A::Z * depth, 1.0);
+                assert_eq!((min_bounds.z, max_bounds.z), (depth - 1.0, depth + 1.0));
+                for bounds in [min_bounds, max_bounds] {
+                    assert_eq!(
+                        view_z_to_z_slice(cluster_factors, 24, bounds.z, true),
+                        expected_slice
+                    );
+                }
+            }
+            for radius in [0.0, 1.0] {
+                let (min_bounds, max_bounds) = sphere_bounds(clip_from_view, Vec3A::ZERO, radius);
+                assert_eq!((min_bounds.z, max_bounds.z), (-radius, radius));
+            }
+        }
+    }
+
+    #[test]
+    fn perspective_clamps_at_camera_plane() {
+        let clip_from_view = proj::perspective_infinite_reverse(1.0, 1.0, 0.1);
+        let (min_bounds, max_bounds) = sphere_bounds(clip_from_view, Vec3A::ZERO, 1.0);
+        assert!(min_bounds.is_finite() && max_bounds.is_finite());
+        assert_eq!((min_bounds.z, max_bounds.z), (-1.0, -f32::MIN_POSITIVE));
+        assert_eq!(min_bounds.xy(), Vec2::NEG_ONE);
+        assert_eq!(max_bounds.xy(), Vec2::ONE);
+    }
 }

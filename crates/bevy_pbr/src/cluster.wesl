@@ -62,9 +62,7 @@ struct Aabb {
 struct AabbU {
     /// The minimum extents of the box.
     min: vec3<u32>,
-    /// The maximum extents of the box, plus one.
-    ///
-    /// We add 1 here so that 0-size AABBs can be expressed.
+    /// The inclusive maximum extents of the box.
     max: vec3<u32>,
 }
 
@@ -85,7 +83,6 @@ fn cluster_space_object_aabb(
     var view_min = position_view - half_extents;
     var view_max = position_view + half_extents;
 
-    // Constrain view z to be negative - i.e. in front of the camera
     // When view z is >= 0.0 and we're using a perspective projection, bad
     // things happen.  At view z == 0.0, ndc x,y are mathematically undefined.
     // At view z > 0.0, i.e. behind the camera, the perspective projection flips
@@ -94,8 +91,11 @@ fn cluster_space_object_aabb(
     // returning a coordinate that for view z in front of the camera would be on
     // the right, but at view z behind the camera is on the left. So, we just
     // constrain view z to be < 0.0 and necessarily in front of the camera.
-    view_min.z = min(view_min.z, -0.00001);
-    view_max.z = min(view_max.z, -0.00001);
+    // Orthographic cameras with a negative near plane can see positive view Z.
+    if clip_from_view[3].w != 1.0 {
+        view_min.z = min(view_min.z, -0.00001);
+        view_max.z = min(view_max.z, -0.00001);
+    }
 
     // Is there a cheaper way to do this? The problem is that because of
     // perspective the point at max z but min xy may be less xy in screenspace,
