@@ -101,6 +101,8 @@ pub struct ViewScreenSpaceReflectionsBlurTextures {
     /// The output of the wide blur pass, at half the trace resolution; see
     /// `SsrBlurWideOutput` in `blur.wesl`.
     pub(super) blur_wide: [TextureView; 2],
+    /// The same for the far blur pass, at a quarter of the trace resolution.
+    pub(super) blur_far: [TextureView; 2],
 }
 
 /// A texture with a view of each mip level.
@@ -432,6 +434,9 @@ fn create_blur_textures(
     let wide_size = div_ceil(trace_size, 2);
     let blur_wide =
         ["ssr_blur_wide", "ssr_blur_wide_width"].map(|label| create_blur_view(label, wide_size));
+    let far_size = div_ceil(trace_size, 4);
+    let blur_far =
+        ["ssr_blur_far", "ssr_blur_far_width"].map(|label| create_blur_view(label, far_size));
 
     ViewScreenSpaceReflectionsBlurTextures {
         reflection,
@@ -442,6 +447,7 @@ fn create_blur_textures(
         tile_count,
         blur,
         blur_wide,
+        blur_far,
     }
 }
 

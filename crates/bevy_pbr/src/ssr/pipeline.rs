@@ -49,12 +49,12 @@ pub struct ScreenSpaceReflectionsPipelineId(pub CachedRenderPipelineId);
 pub struct ScreenSpaceReflectionsTracePipelineId(pub CachedRenderPipelineId);
 
 /// Identifies the blur pipelines of a view in
-/// [`ScreenSpaceReflectionsMode::Approximate`]: the wide blur, at half the
-/// trace resolution, then the rest, at the trace resolution.
+/// [`ScreenSpaceReflectionsMode::Approximate`]: the far blur, the wide
+/// blur, and then the final one.
 ///
 /// [`ScreenSpaceReflectionsMode::Approximate`]: super::ScreenSpaceReflectionsMode::Approximate
 #[derive(Component, Deref, DerefMut)]
-pub struct ScreenSpaceReflectionsBlurPipelineIds(pub [CachedRenderPipelineId; 2]);
+pub struct ScreenSpaceReflectionsBlurPipelineIds(pub [CachedRenderPipelineId; 3]);
 
 /// The format of [`ViewScreenSpaceReflectionsTraceTexture`]. It packs each
 /// ray's direction, hit distance and origin depth, and either its PDF
@@ -97,9 +97,12 @@ pub struct ScreenSpaceReflectionsPipelineKey {
 pub enum ScreenSpaceReflectionsPass {
     /// Traces rays to a texture.
     Trace,
-    /// Blurs mip levels 1 and up, at half the trace resolution.
+    /// Blurs mip levels 2 and up, at a quarter of the trace resolution.
+    BlurFar,
+    /// Blurs mip level 1, at half the trace resolution, and adds the result of
+    /// [`Self::BlurFar`].
     BlurWide,
-    /// Blurs mip levels 0 and 1, and adds the result of [`Self::BlurWide`].
+    /// Blurs mip level 0, and adds the result of [`Self::BlurWide`].
     Blur,
     /// Composites the reflections, tracing them first if there's no trace pass.
     Composite,
@@ -115,7 +118,9 @@ impl ScreenSpaceReflectionsPipelineKey {
             }
             // The blur passes don't use these, so fix them to avoid compiling
             // duplicate pipelines.
-            ScreenSpaceReflectionsPass::BlurWide | ScreenSpaceReflectionsPass::Blur => Self {
+            ScreenSpaceReflectionsPass::BlurFar
+            | ScreenSpaceReflectionsPass::BlurWide
+            | ScreenSpaceReflectionsPass::Blur => Self {
                 pass,
                 target_format: SSR_REFLECTION_PYRAMID_FORMAT,
                 use_depth_pyramid: false,
@@ -130,9 +135,9 @@ impl ScreenSpaceReflectionsPipelineKey {
     pub(super) fn bindings(self) -> SsrBindings {
         let history = self.history;
         match self.pass {
-            ScreenSpaceReflectionsPass::BlurWide | ScreenSpaceReflectionsPass::Blur => {
-                SsrBindings::Blur
-            }
+            ScreenSpaceReflectionsPass::BlurFar
+            | ScreenSpaceReflectionsPass::BlurWide
+            | ScreenSpaceReflectionsPass::Blur => SsrBindings::Blur,
             ScreenSpaceReflectionsPass::Composite if self.approximate => {
                 SsrBindings::CompositeApproximate { history }
             }
@@ -614,6 +619,7 @@ pub fn prepare_ssr_pipelines(
         // In approximate mode, separate passes blur the reflections.
         if key.approximate {
             let blur_pipeline_ids = [
+                ScreenSpaceReflectionsPass::BlurFar,
                 ScreenSpaceReflectionsPass::BlurWide,
                 ScreenSpaceReflectionsPass::Blur,
             ]
@@ -702,8 +708,14 @@ impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
         if key.separate_trace_pass && key.pass != ScreenSpaceReflectionsPass::Trace {
             shader_defs.push("SSR_READ_TRACE".into());
         }
-        if key.pass == ScreenSpaceReflectionsPass::BlurWide {
+        if matches!(
+            key.pass,
+            ScreenSpaceReflectionsPass::BlurFar | ScreenSpaceReflectionsPass::BlurWide
+        ) {
             shader_defs.push("SSR_BLUR_WIDE".into());
+        }
+        if key.pass == ScreenSpaceReflectionsPass::BlurFar {
+            shader_defs.push("SSR_BLUR_FAR".into());
         }
 
         if cfg!(feature = "bluenoise_texture") {
@@ -726,6 +738,7 @@ impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
 
         let (label, shader) = match key.pass {
             ScreenSpaceReflectionsPass::Trace => ("SSR trace pipeline", &self.trace_shader),
+            ScreenSpaceReflectionsPass::BlurFar => ("SSR far blur pipeline", &self.blur_shader),
             ScreenSpaceReflectionsPass::BlurWide => ("SSR wide blur pipeline", &self.blur_shader),
             ScreenSpaceReflectionsPass::Blur => ("SSR blur pipeline", &self.blur_shader),
             ScreenSpaceReflectionsPass::Composite => ("SSR pipeline", &self.composite_shader),
@@ -747,7 +760,9 @@ impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
                         SSR_REFLECTION_PYRAMID_FORMAT,
                     ],
                     ScreenSpaceReflectionsPass::Trace => vec![SSR_TRACE_TEXTURE_FORMAT],
-                    ScreenSpaceReflectionsPass::BlurWide => vec![SSR_REFLECTION_PYRAMID_FORMAT; 2],
+                    ScreenSpaceReflectionsPass::BlurFar | ScreenSpaceReflectionsPass::BlurWide => {
+                        vec![SSR_REFLECTION_PYRAMID_FORMAT; 2]
+                    }
                     ScreenSpaceReflectionsPass::Blur => vec![SSR_REFLECTION_PYRAMID_FORMAT; 4],
                     ScreenSpaceReflectionsPass::Composite => vec![key.target_format],
                 }

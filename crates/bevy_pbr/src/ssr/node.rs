@@ -251,6 +251,7 @@ struct BlurPasses<'a> {
     pyramid_pipeline: &'a ComputePipeline,
     /// One for each of the `tile_bind_groups`.
     tile_pipelines: [&'a ComputePipeline; 3],
+    far_pipeline: &'a RenderPipeline,
     wide_pipeline: &'a RenderPipeline,
     pipeline: &'a RenderPipeline,
 }
@@ -264,7 +265,7 @@ impl<'a> BlurPasses<'a> {
         pyramid_pipeline: &SsrReflectionPyramidPipeline,
         tile_pipelines: &SsrTilePipelines,
     ) -> Option<Self> {
-        let [wide, blur] = **pipeline_ids;
+        let [far, wide, blur] = **pipeline_ids;
         let [max, dilate_x, dilate_y] = tile_pipelines.ids;
         Some(Self {
             textures,
@@ -274,6 +275,7 @@ impl<'a> BlurPasses<'a> {
                 pipeline_cache.get_compute_pipeline(dilate_x)?,
                 pipeline_cache.get_compute_pipeline(dilate_y)?,
             ],
+            far_pipeline: pipeline_cache.get_render_pipeline(far)?,
             wide_pipeline: pipeline_cache.get_render_pipeline(wide)?,
             pipeline: pipeline_cache.get_render_pipeline(blur)?,
         })
@@ -332,15 +334,24 @@ impl SsrView<'_> {
 
     /// Blurs the reflections at the trace resolution.
     fn blur(&self, ctx: &mut RenderContext, trace: &TracePass, blur: &BlurPasses) {
-        // Blur all but the sharpest mip level at half resolution first. The second pass
-        // interpolates them.
+        // Blur the wider mip levels at lower resolutions first. Each pass interpolates
+        // the output of the one before it.
+        let [far_hit, far_width] = &blur.textures.blur_far;
+        self.draw(
+            ctx,
+            "ssr_blur_far",
+            ScreenSpaceReflectionsPass::BlurFar,
+            blur.far_pipeline,
+            &self.blur_entries(trace, blur, [self.zero, self.zero]),
+            &[far_hit, far_width],
+        );
         let [wide_hit, wide_width] = &blur.textures.blur_wide;
         self.draw(
             ctx,
             "ssr_blur_wide",
             ScreenSpaceReflectionsPass::BlurWide,
             blur.wide_pipeline,
-            &self.blur_entries(trace, blur, [self.zero, self.zero]),
+            &self.blur_entries(trace, blur, [far_hit, far_width]),
             &[wide_hit, wide_width],
         );
         self.draw(
@@ -390,8 +401,8 @@ impl SsrView<'_> {
         self.with_history(entries)
     }
 
-    /// The entries for [`SsrBindings::Blur`], given the output of the wide blur
-    /// pass.
+    /// The entries for [`SsrBindings::Blur`], given the output of the previous
+    /// blur pass, if any.
     fn blur_entries<'a>(
         &'a self,
         trace: &TracePass<'a>,

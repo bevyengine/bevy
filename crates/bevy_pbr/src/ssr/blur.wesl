@@ -1,8 +1,9 @@
 //! The blur passes of screen space reflections, in approximate mode.
 //!
 //! Every ray is a mirror ray, and these blur what the rays hit by the lobe of the
-//! surface that reflects it. The wide blur runs first, at half the trace
-//! resolution, and the final blur interpolates its output.
+//! surface that reflects it. The widest blurs run first, at a quarter of the trace
+//! resolution, then narrower ones at half of it, and the narrowest at all of it.
+//! Each pass interpolates the output of the one before it.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::{
@@ -53,8 +54,7 @@ import package::ssr::lobe::{
 /// The distance pyramid; see `reflection_pyramid.wesl`.
 @group(2) @binding(8) var ssr_distance_pyramid: texture_2d<f32>;
 
-/// The output of the wide blur pass, which the final one reads; see
-/// `SsrBlurWideOutput`.
+/// The output of the previous blur pass; see `SsrBlurWideOutput`.
 @group(2) @binding(12) var ssr_blur_wide_hit: texture_2d<f32>;
 @group(2) @binding(13) var ssr_blur_wide_width: texture_2d<f32>;
 
@@ -89,7 +89,7 @@ struct SsrBlurOutput {
     @location(3) environment: vec4<f32>,
 }
 
-/// The output of the wide blur pass.
+/// The output of the blur passes before the final one.
 struct SsrBlurWideOutput {
     @location(0) hit: vec4<f32>,
     /// `blur` and `miss`.
@@ -107,12 +107,20 @@ struct SsrBlurPlane {
     tolerance: f32,
 }
 
-/// Blurs mip levels 1 and up at half the trace resolution, which is about the
-/// size of level 1's texels.
+/// The size of a texel of this pass's output, in trace texels.
+@if(SSR_BLUR_FAR)
+const SSR_BLUR_SCALE: i32 = 4;
+@if(SSR_BLUR_WIDE && !SSR_BLUR_FAR)
+const SSR_BLUR_SCALE: i32 = 2;
+@if(!SSR_BLUR_WIDE)
+const SSR_BLUR_SCALE: i32 = 1;
+
+/// Blurs mip levels 2 and up at a quarter of the trace resolution, and then level 1
+/// at half of it. That's about the size of each level's texels.
 @if(SSR_BLUR_WIDE)
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> SsrBlurWideOutput {
-    let texel = 2 * vec2<i32>(in.position.xy);
+    let texel = SSR_BLUR_SCALE * vec2<i32>(in.position.xy);
     let ray = textureLoad(ssr_trace_texture, texel, 0);
     var output: SsrBlurWideOutput;
     output.width = vec4(0.0, 1.0, 0.0, 0.0);
@@ -124,7 +132,7 @@ fn fragment(in: FullscreenVertexOutput) -> SsrBlurWideOutput {
     let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
     let lobe = ssr_unpack_lobe(ray.z, ssr_long_axis(pbr_input.N, pbr_input.V));
     let footprint = ssr_footprint(frag_coord, pbr_input, 0.0, 0.0, lobe);
-    let wide = ssr_blur_wide(footprint, ssr_blur_plane(frag_coord));
+    let wide = ssr_blur_wide(pbr_input, footprint, ssr_blur_plane(frag_coord));
     output.hit = wide.hit;
     output.width = vec4(wide.blur, wide.miss, 0.0, 0.0);
     return output;
@@ -185,11 +193,12 @@ fn fragment(in: FullscreenVertexOutput) -> SsrBlurOutput {
     return output;
 }
 
-/// Blurs mip levels 1 and up around a pixel by its lobe.
-fn ssr_blur_wide(footprint: SsrFootprint, plane: SsrBlurPlane) -> SsrBlurLevel {
+/// Blurs mip levels 2 and up around a pixel by its lobe.
+@if(SSR_BLUR_FAR)
+fn ssr_blur_wide(pbr_input: pbr_types::PbrInput, footprint: SsrFootprint, plane: SsrBlurPlane) -> SsrBlurLevel {
     var wide: SsrBlurLevel;
     var missed: array<f32, SSR_MAX_PYRAMID_LEVELS>;
-    for (var k = 1u; k < footprint.count; k += 1u) {
+    for (var k = 2u; k < footprint.count; k += 1u) {
         let level = ssr_blur_level(footprint, plane, k);
         wide.hit += level.hit;
         wide.blur += level.blur;
@@ -198,7 +207,7 @@ fn ssr_blur_wide(footprint: SsrFootprint, plane: SsrBlurPlane) -> SsrBlurLevel {
     // Weight the misses by each level's share of the lobe.
     let blur = wide.blur / max(wide.hit.a, 1e-6);
     var share = 0.0;
-    for (var k = 1u; k < footprint.count; k += 1u) {
+    for (var k = 2u; k < footprint.count; k += 1u) {
         let level_share = max(lobe_share(blur, k, footprint.count), 1e-6);
         share += level_share;
         wide.miss += level_share * missed[k];
@@ -207,22 +216,42 @@ fn ssr_blur_wide(footprint: SsrFootprint, plane: SsrBlurPlane) -> SsrBlurLevel {
     return wide;
 }
 
-/// Interpolates the output of the wide blur pass at a trace texel.
+/// Blurs mip level 1 around a pixel by its lobe, and adds the levels above it.
+@if(SSR_BLUR_WIDE && !SSR_BLUR_FAR)
+fn ssr_blur_wide(pbr_input: pbr_types::PbrInput, footprint: SsrFootprint, plane: SsrBlurPlane) -> SsrBlurLevel {
+    let near = ssr_blur_level(footprint, plane, 1u);
+    if (footprint.count <= 2u) {
+        return near;
+    }
+    let far = ssr_interpolate_wide(pbr_input, footprint);
+    let hit = near.hit + far.hit;
+    let blur = near.blur + far.blur;
+    // Weight the misses by each part's share of the lobe.
+    let log2_scale = blur / max(hit.a, 1e-6);
+    let near_share = max(lobe_share(log2_scale, 1u, footprint.count), 1e-6);
+    let far_share = max(1.0 - lobe_share(log2_scale, 0u, footprint.count) - near_share, 1e-6);
+    return SsrBlurLevel(hit, blur, (near_share * near.miss + far_share * far.miss) / (near_share + far_share));
+}
+
+/// Interpolates the output of the previous blur pass, whose texels are twice as
+/// large as this one's.
+@if(!SSR_BLUR_FAR)
 fn ssr_interpolate_wide(pbr_input: pbr_types::PbrInput, footprint: SsrFootprint) -> SsrBlurLevel {
-    let trace_texel = vec2<i32>(footprint.trace_uv * footprint.trace_size);
-    let between = trace_texel & vec2(1);
-    let last = (vec2<i32>(footprint.trace_size) - 1) / 2;
+    let own_texel = vec2<i32>(footprint.trace_uv * footprint.trace_size) / SSR_BLUR_SCALE;
+    let between = own_texel & vec2(1);
+    let last = vec2<i32>(textureDimensions(ssr_blur_wide_hit)) - 1;
     var hit = vec4(0.0);
     var width = vec2(0.0);
     var match_weight = 0.0;
     for (var y = 0; y <= between.y; y += 1) {
         for (var x = 0; x <= between.x; x += 1) {
-            let texel = min(trace_texel / 2 + vec2(x, y), last);
-            let ray = textureLoad(ssr_trace_texture, 2 * texel, 0);
+            let texel = min(own_texel / 2 + vec2(x, y), last);
+            let trace_texel = 2 * SSR_BLUR_SCALE * texel;
+            let ray = textureLoad(ssr_trace_texture, trace_texel, 0);
             if (ray.w != 0u) {
                 // As in `approximate_ssr`, prefer texels on the same surface
                 // with a similar footprint.
-                let w = select(SSR_OTHER_SURFACE_WEIGHT, 1.0, ssr_on_same_surface(2 * texel, ray, pbr_input))
+                let w = select(SSR_OTHER_SURFACE_WEIGHT, 1.0, ssr_on_same_surface(trace_texel, ray, pbr_input))
                     * select(SSR_OTHER_FOOTPRINT_WEIGHT, 1.0, ssr_footprints_match(ray, pbr_input));
                 match_weight += w;
                 hit += w * textureLoad(ssr_blur_wide_hit, texel, 0);
