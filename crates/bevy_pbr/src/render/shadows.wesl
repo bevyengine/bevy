@@ -2,8 +2,9 @@ import package::render::{
     mesh_view_types::POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE,
     mesh_view_bindings as view_bindings,
     shadow_sampling::{
-        SPOT_SHADOW_TEXEL_SIZE, sample_shadow_cubemap, sample_shadow_cubemap_pcss,
-        sample_shadow_map, sample_shadow_map_pcss,
+        PCSS_MAX_SEARCH_RADIUS_UV, RECEIVER_PLANE_MIN_N_DOT_L, SPOT_SHADOW_TEXEL_SIZE,
+        pcss_perspective_search_radius, receiver_plane_depth_gradient, sample_shadow_cubemap,
+        sample_shadow_cubemap_pcss, sample_shadow_map, sample_shadow_map_pcss,
     }
 };
 
@@ -53,8 +54,10 @@ fn fetch_point_shadow(
     if ((*light).soft_shadow_size > 0.0) {
         return sample_shadow_cubemap_pcss(
             frag_ls * flip_z,
+            surface_normal * flip_z,
             distance_to_light,
             depth,
+            (*light).shadow_map_near_z,
             light_id,
             (*light).soft_shadow_size,
             frag_coord_xy,
@@ -112,13 +115,21 @@ fn fetch_spot_shadow(
     // If soft shadows are enabled, use the PCSS path.
     let array_index = i32(light_id) + view_bindings::lights.spot_light_shadowmap_offset;
     if ((*light).soft_shadow_size > 0.0) {
+        let relative_depth_gradient = receiver_plane_depth_gradient(
+            projected_position, surface_normal * light_inv_rot);
+        let uv_per_world = 0.5 * f_div_minus_z;
+        let light_radius = (*light).soft_shadow_size;
+        let search_radius =
+            pcss_perspective_search_radius(light_radius, -projected_position.z, near_z);
         return sample_shadow_map_pcss(
             shadow_uv,
             depth,
             array_index,
             frag_coord_xy,
             SPOT_SHADOW_TEXEL_SIZE,
-            (*light).soft_shadow_size,
+            search_radius * uv_per_world,
+            light_radius * uv_per_world / depth,
+            depth * relative_depth_gradient.xy * vec2(1.0, -1.0) / uv_per_world,
         );
     }
 
@@ -175,6 +186,29 @@ fn world_to_directional_light_local(
     return vec4(light_local, depth, 1.0);
 }
 
+// Change in shadow map depth along the receiver plane per unit of UV. Unlike in
+// `receiver_plane_depth_gradient`, the rays of the light are parallel, so depth changes linearly.
+fn directional_receiver_depth_gradient(
+    clip_from_world_rows: mat4x4<f32>,
+    normal: vec3<f32>,
+) -> vec2<f32> {
+    let x_axis = clip_from_world_rows[0].xyz;
+    let y_axis = clip_from_world_rows[1].xyz;
+    let z_axis = clip_from_world_rows[2].xyz;
+    // The normal of the receiver plane in NDC.
+    let normal_ndc = vec3(
+        dot(normal, x_axis) / dot(x_axis, x_axis),
+        dot(normal, y_axis) / dot(y_axis, y_axis),
+        dot(normal, z_axis) / dot(z_axis, z_axis),
+    );
+    if (normal_ndc.z <= 0.0) {
+        return vec2(0.0);
+    }
+    // Along the plane, `dot(normal_ndc, offset) = 0`. NDC to UV is a scale of `(0.5, -0.5)`.
+    let min_z = RECEIVER_PLANE_MIN_N_DOT_L / length(z_axis);
+    return (-normal_ndc.xy / max(normal_ndc.z, min_z)) * vec2(2.0, -2.0);
+}
+
 fn sample_directional_cascade(
     light_id: u32,
     cascade_index: u32,
@@ -200,13 +234,25 @@ fn sample_directional_cascade(
 
     // If soft shadows are enabled, use the PCSS path.
     if ((*light).soft_shadow_size > 0.0) {
+        let clip_from_world_rows = transpose((*cascade).clip_from_world);
+        let uv_per_world = 0.5 * length(clip_from_world_rows[0].xyz);
+        let depth_per_world = length(clip_from_world_rows[2].xyz);
+        let penumbra_scale =
+            tan(0.5 * (*light).soft_shadow_size) * uv_per_world / depth_per_world;
+        // No blocker is nearer to the light than the near plane, where the depth is 1.
+        let search_radius =
+            min((1.0 - light_local.z) * penumbra_scale, PCSS_MAX_SEARCH_RADIUS_UV);
+        let depth_gradient =
+            directional_receiver_depth_gradient(clip_from_world_rows, surface_normal);
         return sample_shadow_map_pcss(
             light_local.xy,
             light_local.z,
             array_index,
             frag_coord_xy,
             texel_size,
-            (*light).soft_shadow_size,
+            search_radius,
+            penumbra_scale,
+            depth_gradient,
         );
     }
 

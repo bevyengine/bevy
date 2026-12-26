@@ -230,6 +230,17 @@ pub fn build_directional_light_cascades(
         // The transpose is the inverse for orthogonal matrices.
         let light_from_world = world_from_light.transpose();
 
+        // Casters in front of the near plane are clamped to it. That is enough to know that they
+        // cast a shadow, but soft shadows also need to know how far away they are.
+        #[cfg(feature = "experimental_pbr_pcss")]
+        let near_plane_extension = if directional_light.soft_shadows_enabled {
+            cascades_config.bounds.last().copied().unwrap_or_default()
+        } else {
+            0.0
+        };
+        #[cfg(not(feature = "experimental_pbr_pcss"))]
+        let near_plane_extension = 0.0;
+
         for (view_entity, projection, world_from_view) in views.iter().copied() {
             let light_view_from_camera = light_from_world * world_from_view;
             let overlap_factor = 1.0 - cascades_config.overlap_proportion;
@@ -247,6 +258,7 @@ pub fn build_directional_light_cascades(
                         directional_light_shadow_map.size as f32,
                         world_from_light,
                         light_view_from_camera,
+                        near_plane_extension,
                     )
                 })
                 .collect();
@@ -266,6 +278,7 @@ fn calculate_cascade(
     cascade_texture_size: f32,
     world_from_light: Mat4,
     light_from_camera: Mat4,
+    near_plane_extension: f32,
 ) -> Cascade {
     let mut min = Vec3A::splat(f32::MAX);
     let mut max = Vec3A::splat(f32::MIN);
@@ -274,6 +287,7 @@ fn calculate_cascade(
         min = min.min(corner_light_view);
         max = max.max(corner_light_view);
     }
+    max.z += near_plane_extension;
 
     // NOTE: Use the larger of the frustum slice far plane diagonal and body diagonal lengths as this
     //       will be the maximum possible projection size. Use the ceiling to get an integer which is
@@ -332,5 +346,41 @@ fn calculate_cascade(
         clip_from_cascade,
         clip_from_world,
         texel_size: cascade_texel_size,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_math::Vec3;
+
+    #[test]
+    fn near_plane_extension_only_moves_the_near_plane() {
+        let corners = Projection::default().get_frustum_corners(-0.1, -10.0);
+        let world_from_light = Mat4::from_rotation_x(-1.0);
+        let build = |extension| {
+            calculate_cascade(
+                corners,
+                2048.0,
+                world_from_light,
+                world_from_light.transpose(),
+                extension,
+            )
+        };
+        let original = build(0.0);
+        let extended = build(100.0);
+        assert_eq!(original.texel_size, extended.texel_size);
+
+        let on_near_plane = original.world_from_cascade.transform_point3(Vec3::ZERO);
+        let towards_light = world_from_light.z_axis.truncate();
+        let ndc = |cascade: &Cascade, point| cascade.clip_from_world.project_point3(point);
+
+        let caster = on_near_plane + 50.0 * towards_light;
+        assert!(ndc(&original, caster).z > 1.0);
+        assert!(ndc(&extended, caster).z < 1.0);
+        assert!(ndc(&original, caster)
+            .truncate()
+            .abs_diff_eq(ndc(&extended, caster).truncate(), 1e-4));
+        assert!((ndc(&extended, on_near_plane + 100.0 * towards_light).z - 1.0).abs() < 1e-4);
     }
 }
