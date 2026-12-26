@@ -63,11 +63,11 @@ use bevy_platform::{
     collections::{hash_map::Entry, HashMap, HashSet},
     sync::{PoisonError, RwLock},
 };
-use bevy_tasks::IoTaskPool;
+use bevy_tasks::{IoTaskPool, Task};
 use derive_more::derive::From;
 use futures_io::ErrorKind;
 use futures_lite::{AsyncWriteExt, StreamExt};
-use futures_util::{select_biased, FutureExt};
+use futures_util::{future::OptionFuture, select_biased, stream::FuturesUnordered, FutureExt};
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
@@ -253,43 +253,54 @@ impl AssetProcessor {
     }
 
     /// Starts the processor in a background thread.
-    pub fn start(processor: Res<Self>) {
+    pub fn start(processor: Res<Self>, mut commands: Commands) {
         let processor = processor.clone();
-        IoTaskPool::get()
-            .spawn(async move {
-                let start_time = std::time::Instant::now();
-                debug!("Processing Assets");
+        let processing_task = IoTaskPool::get().spawn(async move {
+            let start_time = std::time::Instant::now();
+            debug!("Processing Assets");
 
-                processor.initialize().await.unwrap();
+            processor.initialize().await.unwrap();
 
-                let (new_task_sender, new_task_receiver) = async_channel::unbounded();
-                processor
-                    .queue_initial_processing_tasks(&new_task_sender)
+            let (new_task_sender, new_task_receiver) = async_channel::unbounded();
+            processor
+                .queue_initial_processing_tasks(&new_task_sender)
+                .await;
+
+            // Once all the tasks are queued for the initial processing, start actually
+            // executing the tasks.
+            let processor_clone = processor.clone();
+            let new_task_sender_clone = new_task_sender.clone();
+            // Hold this task so that cancelling the outer processing task also cancels this task.
+            let _processing_executor = IoTaskPool::get().spawn(async move {
+                processor_clone
+                    .execute_processing_tasks(new_task_sender_clone, new_task_receiver)
                     .await;
+            });
 
-                // Once all the tasks are queued for the initial processing, start actually
-                // executing the tasks.
-                {
-                    let processor = processor.clone();
-                    let new_task_sender = new_task_sender.clone();
-                    IoTaskPool::get()
-                        .spawn(async move {
-                            processor
-                                .execute_processing_tasks(new_task_sender, new_task_receiver)
-                                .await;
-                        })
-                        .detach();
-                }
+            processor.data.wait_until_finished().await;
 
-                processor.data.wait_until_finished().await;
+            let end_time = std::time::Instant::now();
+            debug!("Processing finished in {:?}", end_time - start_time);
 
-                let end_time = std::time::Instant::now();
-                debug!("Processing finished in {:?}", end_time - start_time);
+            debug!("Listening for changes to source assets");
+            let _event_listeners = processor.spawn_source_change_event_listeners(&new_task_sender);
 
-                debug!("Listening for changes to source assets");
-                processor.spawn_source_change_event_listeners(&new_task_sender);
-            })
-            .detach();
+            // This task keeps all its other tasks alive, so we can't exit unless we plan to drop
+            // the task.
+            core::future::pending::<()>().await;
+        });
+
+        // We hold this task in a resource so that A) the task stays alive while the world is
+        // active, B) the task is cancelled if the world is dropped.
+        #[derive(Resource)]
+        struct ProcessingTask(
+            #[expect(
+                dead_code,
+                reason = "we only hold this task to keep the underlying future alive"
+            )]
+            Task<()>,
+        );
+        commands.insert_resource(ProcessingTask(processing_task));
     }
 
     /// Sends start task events for all assets in all processed sources into `sender`.
@@ -309,7 +320,8 @@ impl AssetProcessor {
     fn spawn_source_change_event_listeners(
         &self,
         sender: &async_channel::Sender<(AssetSourceId<'static>, PathBuf)>,
-    ) {
+    ) -> Vec<Task<()>> {
+        let mut tasks = vec![];
         for source in self.data.sources.iter_processed() {
             let Some(receiver) = source.event_receiver().cloned() else {
                 continue;
@@ -317,19 +329,26 @@ impl AssetProcessor {
             let source_id = source.id();
             let processor = self.clone();
             let sender = sender.clone();
-            IoTaskPool::get()
-                .spawn(async move {
-                    while let Ok(event) = receiver.recv().await {
-                        let Ok(source) = processor.get_source(source_id.clone()) else {
-                            return;
-                        };
-                        processor
-                            .handle_asset_source_event(source, event, &sender)
-                            .await;
+            tasks.push(IoTaskPool::get().spawn(async move {
+                while let Ok(event) = receiver.recv().await {
+                    let Ok(source) = processor.get_source(source_id.clone()) else {
+                        return;
+                    };
+                    processor
+                        .handle_asset_source_event(source, event, &sender)
+                        .await;
+
+                    // We need this for tests to ensure that this task has a chance to be cancelled.
+                    // Otherwise, the receiver could be permanently filled resulting in this task
+                    // never being cancelled.
+                    #[cfg(test)]
+                    bevy_tasks::cfg::multi_threaded! {
+                        futures_lite::future::yield_now().await;
                     }
-                })
-                .detach();
+                }
+            }));
         }
+        tasks
     }
 
     /// Executes all tasks that come through `receiver`, and updates the processor's overall state
@@ -365,10 +384,14 @@ impl AssetProcessor {
             Start(AssetSourceId<'static>, PathBuf),
             Finished,
         }
-        let (task_finished_sender, task_finished_receiver) = async_channel::unbounded::<()>();
+        let mut in_progress_tasks = FuturesUnordered::new();
 
-        let mut pending_tasks = 0;
         while let Ok(event) = {
+            let task_finished = if in_progress_tasks.is_empty() {
+                None
+            } else {
+                Some(in_progress_tasks.next().fuse())
+            };
             // It's ok to use `select_biased` since we prefer to start task rather than finish tasks
             // anyway - since otherwise we might mark the processor as finished before all queued
             // tasks are done. `select_biased` also doesn't depend on `std` which is nice!
@@ -376,8 +399,8 @@ impl AssetProcessor {
                 result = new_task_receiver.recv().fuse() => {
                     result.map(|(source_id, path)| ProcessorTaskEvent::Start(source_id, path))
                 },
-                result = task_finished_receiver.recv().fuse() => {
-                    result.map(|()| ProcessorTaskEvent::Finished)
+                _ = OptionFuture::from(task_finished) => {
+                    Ok(ProcessorTaskEvent::Finished)
                 }
             }
         } {
@@ -393,26 +416,19 @@ impl AssetProcessor {
                         continue;
                     };
                     let processor = self.clone();
-                    let task_finished_sender = task_finished_sender.clone();
-                    pending_tasks += 1;
-                    IoTaskPool::get()
-                        .spawn(async move {
-                            let Ok(source) = processor.get_source(source_id) else {
-                                return;
-                            };
-                            processor.process_asset(source, path, new_task_sender).await;
-                            // If the channel gets closed, that's ok. Just ignore it.
-                            let _ = task_finished_sender.send(()).await;
-                        })
-                        .detach();
+                    in_progress_tasks.push(IoTaskPool::get().spawn(async move {
+                        let Ok(source) = processor.get_source(source_id) else {
+                            return;
+                        };
+                        processor.process_asset(source, path, new_task_sender).await;
+                    }));
                     self.data
                         .processing_state
                         .set_state(ProcessorState::Processing)
                         .await;
                 }
                 ProcessorTaskEvent::Finished => {
-                    pending_tasks -= 1;
-                    if pending_tasks == 0 {
+                    if in_progress_tasks.is_empty() {
                         // clean up metadata in asset server
                         self.server.write_infos().consume_handle_drop_events();
                         self.data
