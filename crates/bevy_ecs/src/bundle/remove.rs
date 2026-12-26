@@ -374,89 +374,84 @@ impl BundleInfo {
                 edges.get_archetype_after_bundle_take(self.id())
             }
         };
-        let (result, is_new_created) = if let Some(result) = archetype_after_remove_result {
-            // This bundle removal result is cached. Just return that!
-            (result, false)
-        } else {
-            let mut next_table_components;
-            let mut next_sparse_set_components;
-            let next_table_id;
-            {
-                let current_archetype = &mut archetypes[archetype_id];
-                let mut removed_table_components = Vec::new();
-                let mut removed_sparse_set_components = Vec::new();
-                for component_id in self.iter_explicit_components() {
-                    if current_archetype.contains(component_id) {
-                        // SAFETY: bundle components were already initialized by bundles.get_info
-                        let component_info = unsafe { components.get_info_unchecked(component_id) };
-                        match component_info.storage_type() {
-                            StorageType::Table => removed_table_components.push(component_id),
-                            StorageType::SparseSet => {
-                                removed_sparse_set_components.push(component_id);
-                            }
-                        }
-                    } else if !intersection {
-                        // A component in the bundle was not present in the entity's archetype, so this
-                        // removal is invalid. Cache the result in the archetype graph.
-                        current_archetype
-                            .edges_mut()
-                            .cache_archetype_after_bundle_take(self.id(), None);
-                        return (None, false);
+        // This bundle removal result is cached. Just return that!
+        if let Some(result) = archetype_after_remove_result {
+            return (result, false);
+        }
+        let mut next_table_components;
+        let mut next_sparse_set_components;
+
+        let current_archetype = &mut archetypes[archetype_id];
+        let mut removed_table_components = Vec::new();
+        let mut removed_sparse_set_components = Vec::new();
+        for component_id in self.iter_explicit_components() {
+            if current_archetype.contains(component_id) {
+                // SAFETY: bundle components were already initialized by bundles.get_info
+                let component_info = unsafe { components.get_info_unchecked(component_id) };
+                match component_info.storage_type() {
+                    StorageType::Table => removed_table_components.push(component_id),
+                    StorageType::SparseSet => {
+                        removed_sparse_set_components.push(component_id);
                     }
                 }
-
-                // Sort removed components so we can do an efficient "sorted remove".
-                // Archetype components are already sorted.
-                removed_table_components.sort_unstable();
-                removed_sparse_set_components.sort_unstable();
-                next_table_components = current_archetype.table_components().collect();
-                next_sparse_set_components = current_archetype.sparse_set_components().collect();
-                sorted_remove(&mut next_table_components, &removed_table_components);
-                sorted_remove(
-                    &mut next_sparse_set_components,
-                    &removed_sparse_set_components,
-                );
-
-                next_table_id = if removed_table_components.is_empty() {
-                    current_archetype.table_id()
-                } else {
-                    // SAFETY: all components in next_table_components exist
-                    unsafe {
-                        storages.tables.get_id_or_insert(
-                            &next_table_components,
-                            components,
-                            change_tick,
-                        )
-                    }
-                };
+            } else if !intersection {
+                // A component in the bundle was not present in the entity's archetype, so this
+                // removal is invalid. Cache the result in the archetype graph.
+                current_archetype
+                    .edges_mut()
+                    .cache_archetype_after_bundle_take(self.id(), None);
+                return (None, false);
             }
+        }
 
-            // SAFETY:
-            // - table id was created if it doesn't exist
-            // - components exists as they are already part of the old archetype
-            let (new_archetype_id, is_new_created) = unsafe {
-                archetypes.get_id_or_insert(
-                    components,
-                    observers,
-                    next_table_id,
-                    next_table_components,
-                    next_sparse_set_components,
-                )
-            };
-            (Some(new_archetype_id), is_new_created)
+        // Sort removed components so we can do an efficient "sorted remove".
+        // Archetype components are already sorted.
+        removed_table_components.sort_unstable();
+        removed_sparse_set_components.sort_unstable();
+        next_table_components = current_archetype.table_components().collect();
+        next_sparse_set_components = current_archetype.sparse_set_components().collect();
+        sorted_remove(&mut next_table_components, &removed_table_components);
+        sorted_remove(
+            &mut next_sparse_set_components,
+            &removed_sparse_set_components,
+        );
+
+        let next_table_id = if removed_table_components.is_empty() {
+            current_archetype.table_id()
+        } else {
+            // SAFETY: all components in next_table_components exist
+            unsafe {
+                storages
+                    .tables
+                    .get_id_or_insert(&next_table_components, components, change_tick)
+            }
         };
+
+        // SAFETY:
+        // - table id was created if it doesn't exist
+        // - components exists as they are already part of the old archetype
+        let (new_archetype_id, is_new_created) = unsafe {
+            archetypes.get_id_or_insert(
+                components,
+                observers,
+                next_table_id,
+                next_table_components,
+                next_sparse_set_components,
+            )
+        };
+
         let current_archetype = &mut archetypes[archetype_id];
         // Cache the result in an edge.
         if intersection {
             current_archetype
                 .edges_mut()
-                .cache_archetype_after_bundle_remove(self.id(), result);
+                .cache_archetype_after_bundle_remove(self.id(), Some(new_archetype_id));
         } else {
             current_archetype
                 .edges_mut()
-                .cache_archetype_after_bundle_take(self.id(), result);
+                .cache_archetype_after_bundle_take(self.id(), Some(new_archetype_id));
         }
-        (result, is_new_created)
+        (Some(new_archetype_id), is_new_created)
     }
 }
 
