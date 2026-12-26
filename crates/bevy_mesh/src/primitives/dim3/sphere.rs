@@ -135,12 +135,12 @@ impl SphereMeshBuilder {
         let uvs = normals
             .iter()
             .copied()
-            .map(|v| {
-                let inclination = ops::acos(v[1]);
-                let azimuth = ops::atan2(v[0], v[2]);
+            .map(|[x, y, z]| {
+                let inclination = ops::acos(y);
+                let azimuth = ops::atan2(z, x);
 
                 let norm_inclination = inclination / PI;
-                let norm_azimuth = 0.5 - (azimuth - core::f32::consts::TAU);
+                let norm_azimuth = 0.5 - (azimuth / core::f32::consts::TAU);
 
                 [norm_azimuth, norm_inclination]
             })
