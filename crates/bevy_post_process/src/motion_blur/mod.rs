@@ -1,155 +1,77 @@
 //! Per-object, per-pixel motion blur.
 //!
 //! Add the [`MotionBlur`] component to a camera to enable motion blur.
+//!
+//! The passes, each in a shader file of its own:
+//! 1. `history.wesl`: with [`MotionBlur::velocity_history`], estimates how paths curve.
+//! 2. `prepare.wesl`: packs each pixel's velocity and depth, and finds each tile's largest
+//!    velocity.
+//! 3. `scatter.wesl`: spreads the tiles' velocities to every tile that their blur reaches, then
+//!    again for those that move across the ones kept first.
+//! 4. `shrink.wesl`: at [`MotionBlurResolution::Quarter`], makes small copies of what the next two
+//!    passes read.
+//! 5. `gather.wesl`: blurs the image.
+//! 6. `smooth.wesl`: smooths the sampling noise of the blur.
+//! 7. `upsample.wesl`: below [`MotionBlurResolution::Full`], fills in the full resolution image.
+
+mod node;
+pub mod pipeline;
+mod settings;
+
+pub use node::motion_blur;
+pub use settings::{MotionBlur, MotionBlurResolution, MotionBlurUniform};
 
 use crate::{
     bloom::bloom,
-    motion_blur::pipeline::{MotionBlurPipeline, MotionBlurPipelineId},
+    motion_blur::pipeline::{MotionBlurPipeline, INTERMEDIATE_FORMAT, TILE_DEPTH_FORMAT},
 };
 use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
-use bevy_camera::{Camera, Camera3d, TonemappingPass};
-use bevy_core_pipeline::{
-    prepass::{MotionVectorPrepass, ViewPrepassTextures},
-    schedule::{Core3d, Core3dSystems},
-};
+use bevy_camera::{Camera3d, ClearColor};
+use bevy_core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy_ecs::{
     component::Component,
-    query::{QueryItem, With},
-    reflect::ReflectComponent,
+    entity::Entity,
+    query::With,
     schedule::IntoScheduleConfigs,
-    system::{Query, Res},
+    system::{Commands, Local, Query, Res, ResMut},
 };
-use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
-    diagnostic::RecordDiagnostics,
-    extract_component::{
-        ComponentUniforms, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
-    },
-    globals::GlobalsBuffer,
+    camera::ExtractedCamera,
+    extract_component::{ExtractComponentPlugin, UniformComponentPlugin},
     render_resource::{
-        BindGroupEntries, LoadOp, Operations, PipelineCache, RenderPassColorAttachment,
-        RenderPassDescriptor, ShaderType, SpecializedRenderPipelines, StoreOp, TextureUsages,
+        Extent3d, SpecializedComputePipelines, SpecializedRenderPipelines, TextureDescriptor,
+        TextureDimension, TextureUsages,
     },
-    renderer::{RenderContext, ViewQuery},
-    sync_component::SyncComponent,
-    view::{prepare_view_targets, Msaa, ViewDepthStencilTexture, ViewTarget},
+    renderer::RenderDevice,
+    texture::{CachedTexture, TextureCache},
+    view::{prepare_view_targets, ViewTarget},
     GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
 };
+use bevy_shader::load_shader_library;
 
-pub mod pipeline;
-
-/// A component that enables and configures motion blur when added to a camera.
+/// The size, in pixels, of the square screen tiles that velocities are reduced to.
 ///
-/// Motion blur is an effect that simulates how moving objects blur as they change position during
-/// the exposure of film, a sensor, or an eyeball.
-///
-/// Because rendering simulates discrete steps in time, we use per-pixel motion vectors to estimate
-/// the path of objects between frames. This kind of implementation has some artifacts:
-/// - Fast moving objects in front of a stationary object or when in front of empty space, will not
-///   have their edges blurred.
-/// - Transparent objects do not write to depth or motion vectors, so they cannot be blurred.
-///
-/// Other approaches, such as *A Reconstruction Filter for Plausible Motion Blur* produce more
-/// correct results, but are more expensive and complex, and have other kinds of artifacts. This
-/// implementation is relatively inexpensive and effective.
-///
-/// # Usage
-///
-/// Add the [`MotionBlur`] component to a camera to enable and configure motion blur for that
-/// camera.
-///
-/// ```
-/// # use bevy_post_process::motion_blur::MotionBlur;
-/// # use bevy_camera::Camera3d;
-/// # use bevy_ecs::prelude::*;
-/// # fn test(mut commands: Commands) {
-/// commands.spawn((
-///     Camera3d::default(),
-///     MotionBlur::default(),
-/// ));
-/// # }
-/// ````
-#[derive(Reflect, Component, Clone)]
-#[reflect(Component, Default, Clone)]
-#[require(MotionVectorPrepass, TonemappingPass)]
-pub struct MotionBlur {
-    /// The strength of motion blur from `0.0` to `1.0`.
-    ///
-    /// The shutter angle describes the fraction of a frame that a camera's shutter is open and
-    /// exposing the film/sensor. For 24fps cinematic film, a shutter angle of 0.5 (180 degrees) is
-    /// common. This means that the shutter was open for half of the frame, or 1/48th of a second.
-    /// The lower the shutter angle, the less exposure time and thus less blur.
-    ///
-    /// A value greater than one is non-physical and results in an object's blur stretching further
-    /// than it traveled in that frame. This might be a desirable effect for artistic reasons, but
-    /// consider allowing users to opt out of this.
-    ///
-    /// This value is intentionally tied to framerate to avoid the aforementioned non-physical
-    /// over-blurring. If you want to emulate a cinematic look, your options are:
-    ///   - Framelimit your app to 24fps, and set the shutter angle to 0.5 (180 deg). Note that
-    ///     depending on artistic intent or the action of a scene, it is common to set the shutter
-    ///     angle between 0.125 (45 deg) and 0.5 (180 deg). This is the most faithful way to
-    ///     reproduce the look of film.
-    ///   - Set the shutter angle greater than one. For example, to emulate the blur strength of
-    ///     film while rendering at 60fps, you would set the shutter angle to `60/24 * 0.5 = 1.25`.
-    ///     Note that this will result in artifacts where the motion of objects will stretch further
-    ///     than they moved between frames; users may find this distracting.
-    pub shutter_angle: f32,
-    /// The quality of motion blur, corresponding to the number of per-pixel samples taken in each
-    /// direction during blur.
-    ///
-    /// Setting this to `1` results in each pixel being sampled once in the leading direction, once
-    /// in the trailing direction, and once in the middle, for a total of 3 samples (`1 * 2 + 1`).
-    /// Setting this to `3` will result in `3 * 2 + 1 = 7` samples. Setting this to `0` is
-    /// equivalent to disabling motion blur.
-    pub samples: u32,
-}
-
-impl Default for MotionBlur {
-    fn default() -> Self {
-        Self {
-            shutter_angle: 0.5,
-            samples: 1,
-        }
-    }
-}
-
-impl SyncComponent<RenderApp> for MotionBlur {
-    type Target = MotionBlurUniform;
-}
-
-impl ExtractComponent<RenderApp> for MotionBlur {
-    type QueryData = &'static Self;
-    type QueryFilter = With<Camera>;
-    type Out = MotionBlurUniform;
-
-    fn extract_component(item: QueryItem<Self::QueryData>) -> Option<Self::Out> {
-        Some(MotionBlurUniform {
-            shutter_angle: item.shutter_angle,
-            samples: item.samples,
-            #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
-            _webgl2_padding: Default::default(),
-        })
-    }
-}
-
-#[doc(hidden)]
-#[derive(Component, ShaderType, Clone)]
-pub struct MotionBlurUniform {
-    shutter_angle: f32,
-    samples: u32,
-    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
-    // WebGL2 structs must be 16 byte aligned.
-    _webgl2_padding: bevy_math::Vec2,
-}
+/// Must match `TILE_SIZE` in `common.wesl` and the workgroup sizes of `prepare` and `history_fit`.
+/// At most 16, because `prepare` stores a pixel's place in its tile in 8 bits.
+const TILE_SIZE: u32 = 16;
 
 /// Adds support for per-object motion blur to the app. See [`MotionBlur`] for details.
 #[derive(Default)]
 pub struct MotionBlurPlugin;
+
 impl Plugin for MotionBlurPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "motion_blur.wesl");
+        load_shader_library!(app, "bindings.wesl");
+        load_shader_library!(app, "common.wesl");
+        load_shader_library!(app, "motion.wesl");
+        embedded_asset!(app, "history.wesl");
+        embedded_asset!(app, "prepare.wesl");
+        embedded_asset!(app, "scatter.wesl");
+        embedded_asset!(app, "shrink.wesl");
+        embedded_asset!(app, "gather.wesl");
+        embedded_asset!(app, "smooth.wesl");
+        embedded_asset!(app, "upsample.wesl");
 
         app.add_plugins((
             ExtractComponentPlugin::<MotionBlur>::default(),
@@ -162,114 +84,221 @@ impl Plugin for MotionBlurPlugin {
 
         render_app
             .init_gpu_resource::<SpecializedRenderPipelines<MotionBlurPipeline>>()
+            .init_gpu_resource::<SpecializedComputePipelines<MotionBlurPipeline>>()
             .add_systems(RenderStartup, pipeline::init_motion_blur_pipeline)
             .add_systems(
                 Render,
                 (
                     pipeline::prepare_motion_blur_pipelines.in_set(RenderSystems::Prepare),
+                    prepare_motion_blur_textures.in_set(RenderSystems::PrepareResources),
                     prepare_view_depth_texture_usages_for_motion_blur
                         .in_set(RenderSystems::PrepareViews)
                         .after(prepare_view_targets)
                         .ambiguous_with_all(),
                 ),
+            )
+            .add_systems(
+                Core3d,
+                motion_blur.before(bloom).in_set(Core3dSystems::PostProcess),
             );
-
-        render_app.add_systems(
-            Core3d,
-            motion_blur.before(bloom).in_set(Core3dSystems::PostProcess),
-        );
     }
 }
 
-pub fn motion_blur(
-    view: ViewQuery<(
-        &ViewTarget,
-        &MotionBlurPipelineId,
-        &ViewPrepassTextures,
-        &ViewDepthStencilTexture,
-        &MotionBlurUniform,
-        &Msaa,
-    )>,
-    motion_blur_pipeline: Res<MotionBlurPipeline>,
-    pipeline_cache: Res<PipelineCache>,
-    settings_uniforms: Res<ComponentUniforms<MotionBlurUniform>>,
-    globals_buffer: Res<GlobalsBuffer>,
-    mut ctx: RenderContext,
+/// Intermediate textures used by motion blur.
+#[derive(Component)]
+pub struct MotionBlurTextures {
+    /// Each pixel's blur velocity, depth and curvature.
+    prepared: CachedTexture,
+    /// Only with [`MotionBlur::velocity_history`].
+    history: Option<MotionBlurHistory>,
+    /// The number of tiles.
+    tile_count: Extent3d,
+    /// The largest velocity of each tile.
+    tile_max: CachedTexture,
+    /// The largest velocity that reaches each tile, after scattering tiles along their velocity.
+    neighbor_max: CachedTexture,
+    /// The largest velocity that reaches each tile across [`Self::neighbor_max`].
+    cross_neighbor_max: CachedTexture,
+    /// Depth buffer used to keep the largest velocity while scattering.
+    scatter_depth: CachedTexture,
+    /// Only at [`MotionBlurResolution::Quarter`].
+    small: Option<SmallTextures>,
+    /// The output of the gather pass, before it is smoothed.
+    gathered: CachedTexture,
+    /// Not at [`MotionBlurResolution::Full`].
+    smoothed: Option<SmoothedBlurTextures>,
+}
+
+/// The velocity history of a view, at half resolution.
+struct MotionBlurHistory {
+    /// Each pixel's motion and depth in the last frame.
+    last: CachedTexture,
+    /// The same in this frame, kept for the next.
+    current: CachedTexture,
+    /// How the path of each 2x2 block of pixels turns.
+    turns: CachedTexture,
+}
+
+/// Copies of the scene and [`MotionBlurTextures::prepared`] with only the pixels that are blurred.
+struct SmallTextures {
+    color: CachedTexture,
+    prepared: CachedTexture,
+}
+
+/// The blur after smoothing, before it is upsampled: `SmoothedBlur` in `smooth.wesl`.
+struct SmoothedBlurTextures {
+    blurred: CachedTexture,
+    layer: CachedTexture,
+}
+
+fn prepare_motion_blur_textures(
+    mut commands: Commands,
+    render_device: Res<RenderDevice>,
+    mut texture_cache: ResMut<TextureCache>,
+    pipeline: Res<MotionBlurPipeline>,
+    views: Query<(Entity, &ViewTarget, &MotionBlur, &ExtractedCamera)>,
+    clear_color: Res<ClearColor>,
+    mut swap_history: Local<bool>,
 ) {
-    let (view_target, pipeline_id, prepass_textures, depth, motion_blur_uniform, msaa) =
-        view.into_inner();
-    let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else {
-        return;
-    };
-    if motion_blur_uniform.samples == 0 || motion_blur_uniform.shutter_angle <= 0.0 {
-        return; // We can skip running motion blur in these cases.
+    *swap_history = !*swap_history;
+    for (entity, view_target, motion_blur, camera) in &views {
+        let resolution = pipeline::blur_resolution(motion_blur, camera, &clear_color);
+        let size = view_target.main_texture().size();
+        let divided_size = |divisor| Extent3d {
+            width: size.width.div_ceil(divisor),
+            height: size.height.div_ceil(divisor),
+            depth_or_array_layers: 1,
+        };
+        let half_size = divided_size(2);
+        let blur_size = divided_size(resolution.scale());
+        let tile_count = divided_size(TILE_SIZE);
+
+        let mut texture = |label, format, size, usage| {
+            texture_cache.get(
+                &render_device,
+                TextureDescriptor {
+                    label: Some(label),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D2,
+                    format,
+                    usage: usage | TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
+            )
+        };
+        let storage = TextureUsages::STORAGE_BINDING;
+        let attachment = TextureUsages::RENDER_ATTACHMENT;
+        let prepare_output = if pipeline.compute_prepare {
+            storage
+        } else {
+            attachment
+        };
+
+        let history = pipeline.has_velocity_history(motion_blur).then(|| {
+            let a = texture(
+                "motion_blur_history_a",
+                INTERMEDIATE_FORMAT,
+                half_size,
+                storage,
+            );
+            let b = texture(
+                "motion_blur_history_b",
+                INTERMEDIATE_FORMAT,
+                half_size,
+                storage,
+            );
+            let (last, current) = if *swap_history { (b, a) } else { (a, b) };
+            MotionBlurHistory {
+                last,
+                current,
+                turns: texture("motion_blur_turns", INTERMEDIATE_FORMAT, half_size, storage),
+            }
+        });
+        let small = (resolution == MotionBlurResolution::Quarter).then(|| SmallTextures {
+            color: texture(
+                "motion_blur_small_color",
+                INTERMEDIATE_FORMAT,
+                blur_size,
+                attachment,
+            ),
+            prepared: texture(
+                "motion_blur_small_prepared",
+                INTERMEDIATE_FORMAT,
+                blur_size,
+                attachment,
+            ),
+        });
+        let full_resolution = resolution == MotionBlurResolution::Full;
+        let smoothed = (!full_resolution).then(|| SmoothedBlurTextures {
+            blurred: texture(
+                "motion_blur_smoothed",
+                INTERMEDIATE_FORMAT,
+                blur_size,
+                attachment,
+            ),
+            layer: texture(
+                "motion_blur_smoothed_layer",
+                INTERMEDIATE_FORMAT,
+                blur_size,
+                attachment,
+            ),
+        });
+        let gathered_format = if full_resolution {
+            view_target.main_texture_format()
+        } else {
+            INTERMEDIATE_FORMAT
+        };
+
+        commands.entity(entity).insert(MotionBlurTextures {
+            prepared: texture(
+                "motion_blur_prepared",
+                INTERMEDIATE_FORMAT,
+                size,
+                prepare_output,
+            ),
+            history,
+            tile_count,
+            tile_max: texture(
+                "motion_blur_tile_max",
+                INTERMEDIATE_FORMAT,
+                tile_count,
+                prepare_output,
+            ),
+            neighbor_max: texture(
+                "motion_blur_neighbor_max",
+                INTERMEDIATE_FORMAT,
+                tile_count,
+                attachment,
+            ),
+            cross_neighbor_max: texture(
+                "motion_blur_cross_neighbor_max",
+                INTERMEDIATE_FORMAT,
+                tile_count,
+                attachment,
+            ),
+            scatter_depth: texture(
+                "motion_blur_scatter_depth",
+                TILE_DEPTH_FORMAT,
+                tile_count,
+                attachment,
+            ),
+            small,
+            gathered: texture(
+                "motion_blur_gathered",
+                gathered_format,
+                blur_size,
+                attachment,
+            ),
+            smoothed,
+        });
     }
-
-    let Some(pipeline) = pipeline_cache.get_render_pipeline(pipeline_id.0) else {
-        return;
-    };
-
-    let Some(settings_binding) = settings_uniforms.uniforms().binding() else {
-        return;
-    };
-    let Some(prepass_motion_vectors_texture) = &prepass_textures.motion_vectors else {
-        return;
-    };
-    let Some(globals_uniforms) = globals_buffer.buffer.binding() else {
-        return;
-    };
-
-    let post_process = view_target.post_process_write();
-
-    let layout = if msaa.samples() == 1 {
-        &motion_blur_pipeline.layout
-    } else {
-        &motion_blur_pipeline.layout_msaa
-    };
-
-    let bind_group = ctx.render_device().create_bind_group(
-        Some("motion_blur_bind_group"),
-        &pipeline_cache.get_bind_group_layout(layout),
-        &BindGroupEntries::sequential((
-            post_process.source,
-            &prepass_motion_vectors_texture.texture.default_view,
-            depth_view,
-            &motion_blur_pipeline.sampler,
-            settings_binding.clone(),
-            globals_uniforms.clone(),
-        )),
-    );
-
-    let diagnostics = ctx.diagnostic_recorder();
-    let diagnostics = diagnostics.as_deref();
-
-    let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-        label: Some("motion_blur"),
-        color_attachments: &[Some(RenderPassColorAttachment {
-            view: post_process.destination,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations {
-                load: LoadOp::Clear(Default::default()),
-                store: StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    let pass_span = diagnostics.pass_span(&mut render_pass, "motion_blur");
-
-    render_pass.set_render_pipeline(pipeline);
-    render_pass.set_bind_group(0, &bind_group, &[]);
-    render_pass.draw(0..3, 0..1);
-
-    pass_span.end(&mut render_pass);
 }
 
 fn prepare_view_depth_texture_usages_for_motion_blur(
-    mut view_targets: Query<&mut Camera3d, With<MotionBlurUniform>>,
+    mut view_targets: Query<&mut Camera3d, With<MotionBlur>>,
 ) {
     for mut camera in view_targets.iter_mut() {
         camera.depth_texture_usages.0 |= TextureUsages::TEXTURE_BINDING.bits();

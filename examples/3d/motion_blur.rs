@@ -1,10 +1,10 @@
 //! Demonstrates how to enable per-object motion blur. This rendering feature can be configured per
-//! camera using the [`MotionBlur`] component.z
+//! camera using the [`MotionBlur`] component.
 
 use bevy::{
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     math::ops,
-    post_process::motion_blur::MotionBlur,
+    post_process::motion_blur::{MotionBlur, MotionBlurResolution},
     prelude::*,
 };
 
@@ -21,11 +21,12 @@ fn setup_camera(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
         // Add the `MotionBlur` component to a camera to enable motion blur.
-        // Motion blur requires the depth and motion vector prepass, which this bundle adds.
+        // Motion blur requires the motion vector prepass, which this component adds.
         // Configure the amount and quality of motion blur per-camera using this component.
         MotionBlur {
             shutter_angle: 1.0,
-            samples: 2,
+            samples: 8,
+            ..default()
         },
         // MSAA and Motion Blur together are not compatible on WebGL
         #[cfg(all(feature = "webgl2", target_family = "wasm", not(feature = "webgpu")))]
@@ -245,9 +246,11 @@ fn setup_ui(mut commands: Commands) {
         },
         children![
             TextSpan::default(),
-            TextSpan::default(),
             TextSpan::new("1/2: -/+ shutter angle (blur amount)\n"),
             TextSpan::new("3/4: -/+ sample count (blur quality)\n"),
+            TextSpan::new("5: cycle resolution\n"),
+            TextSpan::new("6: toggle velocity history (curved blur, not on WebGL2)\n"),
+            TextSpan::new("7: toggle blur from camera motion\n"),
             TextSpan::new("Spacebar: cycle camera\n"),
         ],
     ));
@@ -268,6 +271,18 @@ fn keyboard_inputs(
         motion_blur.samples = motion_blur.samples.saturating_sub(1);
     } else if presses.just_pressed(KeyCode::Digit4) {
         motion_blur.samples += 1;
+    } else if presses.just_pressed(KeyCode::Digit5) {
+        motion_blur.resolution = match motion_blur.resolution {
+            MotionBlurResolution::Full => MotionBlurResolution::Half,
+            MotionBlurResolution::Half => MotionBlurResolution::Quarter,
+            MotionBlurResolution::Quarter => MotionBlurResolution::Full,
+        };
+    } else if presses.just_pressed(KeyCode::Digit6) {
+        motion_blur.velocity_history = !motion_blur.velocity_history;
+    } else if presses.just_pressed(KeyCode::Digit7) {
+        let camera_blur = 1.0 - motion_blur.camera_rotation_blur;
+        motion_blur.camera_rotation_blur = camera_blur;
+        motion_blur.camera_translation_blur = camera_blur;
     } else if presses.just_pressed(KeyCode::Space) {
         *camera = match *camera {
             CameraMode::Track => CameraMode::Chase,
@@ -277,8 +292,18 @@ fn keyboard_inputs(
     motion_blur.shutter_angle = motion_blur.shutter_angle.clamp(0.0, 1.0);
     motion_blur.samples = motion_blur.samples.clamp(0, 64);
     let entity = *text;
-    *writer.text(entity, 1) = format!("Shutter angle: {:.2}\n", motion_blur.shutter_angle);
-    *writer.text(entity, 2) = format!("Samples: {:.5}\n", motion_blur.samples);
+    *writer.text(entity, 1) = format!(
+        "Shutter angle: {:.2}\n\
+        Samples: {}\n\
+        Resolution: {:?}\n\
+        Velocity history: {}\n\
+        Blur from camera motion: {}\n\n",
+        motion_blur.shutter_angle,
+        motion_blur.samples,
+        motion_blur.resolution,
+        motion_blur.velocity_history,
+        motion_blur.camera_rotation_blur > 0.0,
+    );
 }
 
 /// Parametric function for a looping race track. `offset` will return the point offset
