@@ -107,6 +107,7 @@ use bevy_image::{Image, ImageSampler};
 use bevy_material::AlphaMode;
 use bevy_render::{
     camera::sort_cameras,
+    extract_component::ExtractComponentPlugin,
     extract_resource::ExtractResourcePlugin,
     render_resource::{
         Extent3d, TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat,
@@ -237,6 +238,7 @@ impl Plugin for PbrPlugin {
             .add_plugins((
                 billboard::BillboardPlugin,
                 decal::ForwardDecalPlugin,
+                ExtractComponentPlugin::<SoftShadowQuality>::default(),
                 SyncComponentPlugin::<DirectionalLight, Self>::default(),
                 SyncComponentPlugin::<PointLight, Self>::default(),
                 SyncComponentPlugin::<SpotLight, Self>::default(),

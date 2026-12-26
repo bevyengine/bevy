@@ -82,6 +82,7 @@ struct Lights {
     spot_light_shadowmap_offset: i32,
     ambient_light_flags: u32,
     n_rect_lights: u32,
+    soft_shadow_samples: u32,
     rect_lights: array<RectLight, u32(constants::MAX_RECT_LIGHTS)>,
 };
 

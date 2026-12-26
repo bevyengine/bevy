@@ -873,6 +873,7 @@ fn apply_fog(
     fog_params: mesh_view_types::Fog,
     input_color: vec4<f32>,
     fragment_world_position: vec3<f32>,
+    world_normal: vec3<f32>,
     view_world_position: vec3<f32>,
     frag_coord_xy: vec2<f32>,
 ) -> vec4<f32> {
@@ -888,8 +889,6 @@ fn apply_fog(
     let view_pos = view_transformations::position_world_to_view(fragment_world_position);
     let view_z = view_pos.z;
 
-    // Approximate surface normal using view direction for shadow sampling
-    let view_direction_normal = normalize(-view_to_world);
     let fragment_world_position_vec4 = vec4<f32>(fragment_world_position, 1.0);
 
     var scattering = vec3<f32>(0.0);
@@ -909,7 +908,18 @@ fn apply_fog(
             // Sample shadow map to attenuate inscattering in shadowed areas
             var shadow: f32 = 1.0;
             if ((light.flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
-                shadow = shadows::fetch_directional_shadow(i, fragment_world_position_vec4, view_direction_normal, view_z, frag_coord_xy);
+                if (dot(world_normal, light.direction_to_light) < 0.0) {
+                    // The surface faces away from the light, so if it casts shadows, it shadows itself. Look
+                    // up a point just behind it: move away from the light instead of along the normal, and
+                    // cancel the depth bias, which moves towards the light. Partial shadow comes from the
+                    // filter reaching past the edges of the surface, so only keep the glow if nothing is in
+                    // the way, as is the case for sky domes that do not cast shadows.
+                    let position = fragment_world_position - light.shadow_depth_bias * light.direction_to_light;
+                    shadow = shadows::fetch_directional_shadow(i, vec4(position, 1.0), -light.direction_to_light, view_z, frag_coord_xy);
+                    shadow = select(0.0, 1.0, shadow > 0.999);
+                } else {
+                    shadow = shadows::fetch_directional_shadow(i, fragment_world_position_vec4, world_normal, view_z, frag_coord_xy);
+                }
             }
             scattering += scattering_contribution * shadow;
         }
@@ -979,6 +989,29 @@ fn premultiply_alpha(standard_material_flags: u32, color: vec4<f32>) -> vec4<f32
 }
 }
 
+/// Get the world space normal of the surface, without normal map.
+///
+/// Forward uses the interpolated vertex normal from the `PbrInput`. Deferred does not store this in the
+/// G-buffer, and some meshes do not have vertex normals, so in those cases the flat normal of the triangle
+/// is estimated from the derivatives of the depth.
+///
+/// This can use derivatives, so it must be called in uniform control flow.
+fn world_normal_without_normal_map(pbr_input: pbr_types::PbrInput) -> vec3<f32> {
+    @if(DEFERRED_LIGHTING_PIPELINE || (!VERTEX_NORMALS && !MESHLET_MESH_MATERIAL_PASS)) {
+    // This is the first method from "Improved normal reconstruction from depth" by Wicked Engine. In deferred, it
+    // is wrong at the edges of objects, which is acceptable for fog.
+    // https://wickedengine.net/category/devblog/2019/09/22/improved-normal-reconstruction-from-depth/index.html
+    let view_position = view_transformations::position_ndc_to_view(
+        view_transformations::frag_coord_to_ndc(pbr_input.frag_coord)
+    );
+    return view_transformations::direction_view_to_world(
+        normalize(cross(dpdy(view_position), dpdx(view_position)))
+    );
+    }
+    @else
+    return pbr_input.world_normal;
+}
+
 /// fog, alpha premultiply
 /// for non-hdr cameras, tonemapping and debanding
 fn main_pass_post_lighting_processing(
@@ -988,12 +1021,16 @@ fn main_pass_post_lighting_processing(
     var output_color = input_color;
 
     @if(DISTANCE_FOG)
+    let fog_normal = world_normal_without_normal_map(pbr_input);
+
+    @if(DISTANCE_FOG)
     // fog
     if ((pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u) {
         output_color = apply_fog(
             view_bindings::fog,
             output_color,
             pbr_input.world_position.xyz,
+            fog_normal,
             view_bindings::view.world_position.xyz,
             pbr_input.frag_coord.xy,
         );
