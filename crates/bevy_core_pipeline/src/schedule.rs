@@ -54,6 +54,10 @@ pub enum Core3dSystems {
     PostProcess,
 }
 
+/// The passes that average or upscale a view over several frames: temporal antialiasing and DLSS.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TemporalAntiAliasSystems;
+
 impl Core3d {
     pub fn base_schedule() -> Schedule {
         use bevy_ecs::schedule::ScheduleBuildSettings;

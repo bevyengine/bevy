@@ -25,6 +25,7 @@ fn main() {
     app.add_plugins((DefaultPlugins,))
         .add_systems(OnEnter(Scene::Light), light::setup)
         .add_systems(OnEnter(Scene::Bloom), bloom::setup)
+        .add_systems(OnEnter(Scene::LensFlare), lens_flare::setup)
         .add_systems(OnEnter(Scene::Gltf), gltf::setup)
         .add_systems(OnEnter(Scene::Animation), animation::setup)
         .add_systems(OnEnter(Scene::Gizmos), gizmos::setup)
@@ -78,6 +79,7 @@ enum Scene {
     #[default]
     Light,
     Bloom,
+    LensFlare,
     Gltf,
     Animation,
     Gizmos,
@@ -93,6 +95,7 @@ impl Scene {
     const ALL_ORDERED: &'static [Scene] = &[
         Scene::Light,
         Scene::Bloom,
+        Scene::LensFlare,
         Scene::Gltf,
         Scene::Animation,
         Scene::Gizmos,
@@ -275,6 +278,53 @@ mod bloom {
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material),
                 Transform::from_xyz(z as f32 * 2.0, 0.0, 0.0),
+                DespawnOnExit(CURRENT_SCENE),
+            ));
+        }
+    }
+}
+
+mod lens_flare {
+    use bevy::{
+        core_pipeline::tonemapping::Tonemapping,
+        post_process::lens_flare::{Aperture, LensDesign, LensFlare},
+        prelude::*,
+    };
+
+    const CURRENT_SCENE: super::Scene = super::Scene::LensFlare;
+
+    pub fn setup(
+        mut commands: Commands,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut materials: ResMut<Assets<StandardMaterial>>,
+    ) {
+        commands.spawn((
+            Camera3d::default(),
+            Tonemapping::TonyMcMapface,
+            Transform::from_xyz(0.0, 0.0, 6.0),
+            LensFlare {
+                aperture: Aperture::iris(6),
+                lens: LensDesign::wide_angle_24mm(),
+                ghost_intensity: 2.0,
+                ..default()
+            },
+            DespawnOnExit(CURRENT_SCENE),
+        ));
+
+        let mesh = meshes.add(Sphere::new(0.05));
+
+        for (position, color) in [
+            (Vec3::new(-2.0, 1.2, 0.0), LinearRgba::rgb(1.0, 0.6, 0.3)),
+            (Vec3::new(0.5, -0.3, 0.0), LinearRgba::rgb(0.3, 1.0, 0.6)),
+            (Vec3::new(2.5, 0.8, 0.0), LinearRgba::rgb(0.3, 0.6, 1.0)),
+        ] {
+            commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(materials.add(StandardMaterial {
+                    emissive: color * 10_000.0,
+                    ..default()
+                })),
+                Transform::from_translation(position),
                 DespawnOnExit(CURRENT_SCENE),
             ));
         }
