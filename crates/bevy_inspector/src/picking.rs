@@ -528,6 +528,7 @@ mod tests {
     };
     use bevy_scene::WorldSceneExt;
     use bevy_shape::{Cuboid, Ray3d};
+    use bevy_time::{Real, Time};
     use bevy_transform::components::GlobalTransform;
     use bevy_ui::Expanded;
     use bevy_ui_widgets::SelectedTreeItem;
@@ -550,6 +551,7 @@ mod tests {
         app.init_asset::<bevy_image::Image>();
         app.init_asset::<bevy_image::Svg>();
         app.init_asset::<bevy_text::Font>();
+        app.init_resource::<Time<Real>>();
         app
     }
 
@@ -592,8 +594,9 @@ mod tests {
     }
 
     fn send_pointer(app: &mut App, pointer: PointerId, action: PointerAction) {
+        let timestamp = app.world().resource::<Time<Real>>().elapsed();
         app.world_mut()
-            .write_message(PointerInput::new(pointer, location(), action));
+            .write_message(PointerInput::new(pointer, location(), action, timestamp));
         app.update();
     }
 
@@ -1279,10 +1282,12 @@ mod tests {
     }
 
     fn mouse_button(app: &mut App, state: ButtonState) {
+        let timestamp = app.world().resource::<Time<Real>>().elapsed();
         app.world_mut().write_message(MouseButtonInput {
             button: MouseButton::Left,
             state,
             window: Entity::PLACEHOLDER,
+            timestamp,
         });
     }
 
@@ -1314,10 +1319,12 @@ mod tests {
         write_hits(&mut app, &[(subject, 1.0)]);
         mouse_button(&mut app, ButtonState::Pressed);
         mouse_button(&mut app, ButtonState::Released);
+        let timestamp = app.world().resource::<Time<Real>>().elapsed();
         app.world_mut().write_message(PointerInput::new(
             PointerId::Mouse,
             location(),
             PointerAction::Press(PointerButton::Primary),
+            timestamp,
         ));
         send(&mut app, PointerAction::Release(PointerButton::Primary));
         assert_eq!(selected(&app), Some(subject));
@@ -1337,10 +1344,12 @@ mod tests {
         write_hits(&mut app, &[(tree, 0.0)]);
         mouse_button(&mut app, ButtonState::Released);
         mouse_button(&mut app, ButtonState::Pressed);
+        let timestamp = app.world().resource::<Time<Real>>().elapsed();
         app.world_mut().write_message(PointerInput::new(
             PointerId::Mouse,
             location(),
             PointerAction::Release(PointerButton::Primary),
+            timestamp,
         ));
         send(&mut app, PointerAction::Press(PointerButton::Primary));
         assert_eq!(
