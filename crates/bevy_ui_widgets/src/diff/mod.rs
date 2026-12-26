@@ -10,6 +10,8 @@
 //! 3. Reconcile slots with [`apply_diff`]:
 //!    - `.with_scene(template)` spawns rows from a [`Scene`] template on insert, and despawns and
 //!      respawns a row from the template when its item's content changes.
+//!    - `.with_scene(template).with_update(update)` updates existing rows in place on content
+//!      changes, preserving entity identity and local state.
 //!    - `.with_handler(handler)` supplies a custom [`DiffHandler`].
 //!    - `.with_related::<R>()` targets a custom [`Relationship`] instead of [`ChildOf`].
 
@@ -98,18 +100,29 @@ fn despawn_slot_rows<R: Relationship>(
     }
 }
 
+/// Default update mode for [`SceneDiffHandler`]: despawns and respawns updated rows from the
+/// scene template.
+#[doc(hidden)]
+pub struct RespawnOnUpdate;
+
+/// In-place update wrapper for [`SceneDiffHandler`], created by [`SceneDiffHandler::with_update`]
+/// or [`ApplyDiff::with_update`].
+#[doc(hidden)]
+pub struct UpdateRow<U>(U);
+
 /// Default [`DiffHandler`] that spawns rows from a [`Scene`] template.
 ///
-/// The template closure runs for inserted rows, on a full reset, and for rows whose item content
-/// changed: an updated row is despawned, then respawned from the template, so rows always match
-/// what the template produces for the current item. Per-row state (focus, hover, animations,
-/// components added after spawn) is lost for updated rows. Moved and unchanged rows keep their
-/// entity and state.
+/// By default, the template closure runs for inserted rows, on a full reset, and for rows whose
+/// item content changed: an updated row is despawned, then respawned from the template, so rows
+/// always match what the template produces for the current item. Per-row state (focus, hover,
+/// animations, components added after spawn) is lost for updated rows. Moved and unchanged rows
+/// keep their entity and state.
 ///
-/// Keep state you want to survive updates in the item itself, or implement a custom
-/// [`DiffHandler`] if you need custom update, move, or removal logic.
-pub struct SceneDiffHandler<F, S> {
+/// Chain [`with_update`](Self::with_update) to update existing rows in place when their item's
+/// content changes, or implement a custom [`DiffHandler`] if you need custom move or removal logic.
+pub struct SceneDiffHandler<F, S, U = RespawnOnUpdate> {
     template: F,
+    update: U,
     _scene: PhantomData<fn() -> S>,
 }
 
@@ -118,6 +131,19 @@ impl<F, S> SceneDiffHandler<F, S> {
     pub fn new(template: F) -> Self {
         Self {
             template,
+            update: RespawnOnUpdate,
+            _scene: PhantomData,
+        }
+    }
+
+    /// Updates existing rows in place when their item's content changes, instead of despawning and
+    /// respawning them from the template.
+    ///
+    /// [`DiffData<T>`] on the row entity is updated automatically before `update` runs.
+    pub fn with_update<U>(self, update: U) -> SceneDiffHandler<F, S, UpdateRow<U>> {
+        SceneDiffHandler {
+            template: self.template,
+            update: UpdateRow(update),
             _scene: PhantomData,
         }
     }
@@ -140,7 +166,130 @@ where
     id
 }
 
-impl<T, R, S, F> DiffHandler<T, R> for SceneDiffHandler<F, S>
+fn apply_scene_diff<T, R, S, F>(
+    world: &mut World,
+    ctx: &mut DiffContext<'_, T>,
+    template: &mut F,
+    update: Option<&mut dyn FnMut(&mut EntityWorldMut, &T)>,
+) where
+    T: DiffItem,
+    R: Relationship,
+    <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
+    S: Scene,
+    F: FnMut(&T) -> S + Send + Sync + 'static,
+{
+    let Some(ops) = ctx.ops else {
+        // Full reset: batch-despawn previous rows, spawn fresh rows, and splice after anchor.
+        let old_target = ctx
+            .rows
+            .iter()
+            .find_map(|&row| world.get::<R>(row).map(Relationship::get))
+            .or(Some(ctx.target));
+        despawn_slot_rows::<R>(world, old_target, ctx.rows);
+        ctx.rows.reserve(ctx.items.len());
+        for item in ctx.items {
+            if world.get_entity(ctx.target).is_err() {
+                break;
+            }
+            let entity = spawn_scene_row::<R, T, S>(world, ctx.target, item, template(item));
+            ctx.rows.push(entity);
+        }
+        splice_after_anchor::<R>(world, ctx.target, ctx.anchor, ctx.rows);
+        return;
+    };
+
+    if ops.is_empty() {
+        return;
+    }
+
+    // Structural pass:
+    // 1. Collect removed rows, place moved rows, and mark inserted slots for spawning.
+    let old_rows = core::mem::take(ctx.rows);
+    let mut old: Vec<Option<Entity>> = old_rows.into_iter().map(Some).collect();
+    let mut next: Vec<Option<Entity>> = vec![None; ctx.items.len()];
+    let mut needs_spawn = vec![false; ctx.items.len()];
+    let mut to_despawn: Vec<Entity> = Vec::new();
+
+    for &op in ops {
+        match op {
+            DiffOp::Remove { old_index } => to_despawn.extend(old[old_index].take()),
+            DiffOp::Move {
+                old_index,
+                new_index,
+            } => next[new_index] = old[old_index].take(),
+            DiffOp::Insert { new_index } => needs_spawn[new_index] = true,
+            DiffOp::Update { .. } => {}
+        }
+    }
+
+    // 2. Rows that neither moved nor were removed (the LIS survivors) keep their relative
+    //    order and fill the remaining slots.
+    let mut unmoved = old.into_iter().flatten();
+    for (entry, &spawn) in next.iter_mut().zip(&needs_spawn) {
+        if entry.is_none() && !spawn {
+            *entry = unmoved.next();
+        }
+    }
+
+    // 3. When no in-place updater is configured, updated rows are respawned: queue the row now
+    //    sitting at its new index for despawn and mark the slot for spawning.
+    if update.is_none() {
+        for &op in ops {
+            if let DiffOp::Update { new_index } = op {
+                to_despawn.extend(next[new_index].take());
+                needs_spawn[new_index] = true;
+            }
+        }
+    }
+
+    // 4. Despawn removed (and, without an updater, updated) rows before spawning replacements,
+    //    so observers never see two rows for the same item at once.
+    let despawn_target = to_despawn
+        .iter()
+        .find_map(|&row| world.get::<R>(row).map(Relationship::get))
+        .or(Some(ctx.target));
+    despawn_slot_rows::<R>(world, despawn_target, &mut to_despawn);
+
+    // 5. Spawn inserted (and, without an updater, updated) rows from the template.
+    for (index, entry) in next.iter_mut().enumerate() {
+        if needs_spawn[index] {
+            if world.get_entity(ctx.target).is_err() {
+                break;
+            }
+            let item = &ctx.items[index];
+            *entry = Some(spawn_scene_row::<R, T, S>(
+                world,
+                ctx.target,
+                item,
+                template(item),
+            ));
+        }
+    }
+
+    // 6. Run the in-place updater before flattening `next`, so `new_index` aligns with `ctx.items`.
+    if let Some(update_fn) = update {
+        for &op in ops {
+            if let DiffOp::Update { new_index } = op
+                && let Some(entity) = next[new_index]
+                && let Ok(mut ent) = world.get_entity_mut(entity)
+            {
+                let item = &ctx.items[new_index];
+                if let Some(mut data) = ent.get_mut::<DiffData<T>>() {
+                    data.set(item.clone());
+                } else {
+                    ent.insert(DiffData::new(item.clone()));
+                }
+                update_fn(&mut ent, item);
+            }
+        }
+    }
+
+    // 7. Splice rows into place after the anchor.
+    *ctx.rows = next.into_iter().flatten().collect();
+    splice_after_anchor::<R>(world, ctx.target, ctx.anchor, ctx.rows);
+}
+
+impl<T, R, S, F> DiffHandler<T, R> for SceneDiffHandler<F, S, RespawnOnUpdate>
 where
     T: DiffItem,
     R: Relationship,
@@ -149,90 +298,21 @@ where
     F: FnMut(&T) -> S + Send + Sync + 'static,
 {
     fn apply(&mut self, world: &mut World, ctx: &mut DiffContext<'_, T>) {
-        let Some(ops) = ctx.ops else {
-            // Full reset: batch-despawn previous rows, spawn fresh rows, and splice after anchor.
-            let old_target = ctx
-                .rows
-                .iter()
-                .find_map(|&row| world.get::<R>(row).map(Relationship::get))
-                .or(Some(ctx.target));
-            despawn_slot_rows::<R>(world, old_target, ctx.rows);
-            ctx.rows.reserve(ctx.items.len());
-            for item in ctx.items {
-                let entity =
-                    spawn_scene_row::<R, T, S>(world, ctx.target, item, (self.template)(item));
-                ctx.rows.push(entity);
-            }
-            splice_after_anchor::<R>(world, ctx.target, ctx.anchor, ctx.rows);
-            return;
-        };
+        apply_scene_diff::<T, R, S, F>(world, ctx, &mut self.template, None);
+    }
+}
 
-        if ops.is_empty() {
-            return;
-        }
-
-        // Structural pass:
-        // 1. Collect removed rows, place moved rows, and mark inserted slots for spawning.
-        let old_rows = core::mem::take(ctx.rows);
-        let mut old: Vec<Option<Entity>> = old_rows.into_iter().map(Some).collect();
-        let mut next: Vec<Option<Entity>> = vec![None; ctx.items.len()];
-        let mut needs_spawn = vec![false; ctx.items.len()];
-        let mut to_despawn: Vec<Entity> = Vec::new();
-
-        for &op in ops {
-            match op {
-                DiffOp::Remove { old_index } => to_despawn.extend(old[old_index].take()),
-                DiffOp::Move {
-                    old_index,
-                    new_index,
-                } => next[new_index] = old[old_index].take(),
-                DiffOp::Insert { new_index } => needs_spawn[new_index] = true,
-                DiffOp::Update { .. } => {}
-            }
-        }
-
-        // 2. Rows that neither moved nor were removed (the LIS survivors) keep their relative
-        //    order and fill the remaining slots.
-        let mut unmoved = old.into_iter().flatten();
-        for (entry, &spawn) in next.iter_mut().zip(&needs_spawn) {
-            if entry.is_none() && !spawn {
-                *entry = unmoved.next();
-            }
-        }
-
-        // 3. Updated rows are respawned: queue the row now sitting at its new index for despawn
-        //    and mark the slot for spawning.
-        for &op in ops {
-            if let DiffOp::Update { new_index } = op {
-                to_despawn.extend(next[new_index].take());
-                needs_spawn[new_index] = true;
-            }
-        }
-
-        // 4. Despawn removed and updated rows before spawning replacements, so observers never
-        //    see two rows for the same item at once.
-        let despawn_target = to_despawn
-            .iter()
-            .find_map(|&row| world.get::<R>(row).map(Relationship::get))
-            .or(Some(ctx.target));
-        despawn_slot_rows::<R>(world, despawn_target, &mut to_despawn);
-
-        // 5. Spawn inserted and updated rows from the template.
-        for (index, entry) in next.iter_mut().enumerate() {
-            if needs_spawn[index] {
-                let item = &ctx.items[index];
-                *entry = Some(spawn_scene_row::<R, T, S>(
-                    world,
-                    ctx.target,
-                    item,
-                    (self.template)(item),
-                ));
-            }
-        }
-
-        // 6. Splice rows into place after the anchor.
-        *ctx.rows = next.into_iter().flatten().collect();
-        splice_after_anchor::<R>(world, ctx.target, ctx.anchor, ctx.rows);
+impl<T, R, S, F, U> DiffHandler<T, R> for SceneDiffHandler<F, S, UpdateRow<U>>
+where
+    T: DiffItem,
+    R: Relationship,
+    <R::RelationshipTarget as RelationshipTarget>::Collection: OrderedRelationshipSourceCollection,
+    S: Scene,
+    F: FnMut(&T) -> S + Send + Sync + 'static,
+    U: FnMut(&mut EntityWorldMut, &T) + Send + Sync + 'static,
+{
+    fn apply(&mut self, world: &mut World, ctx: &mut DiffContext<'_, T>) {
+        apply_scene_diff::<T, R, S, F>(world, ctx, &mut self.template, Some(&mut self.update.0));
     }
 }
 
@@ -538,11 +618,13 @@ pub struct ApplyDiff<M, T = (), H = NoDiffHandler, R = ChildOf> {
 ///
 /// Slots with a [`DiffSource`] read that feed; otherwise they read [`DefaultDiffFeed<M, T>`].
 ///
-/// Chain [`ApplyDiff::with_scene`] or [`ApplyDiff::with_handler`] (and optionally
-/// [`ApplyDiff::with_related`] for relationships other than [`ChildOf`]):
+/// Chain [`ApplyDiff::with_scene`] (optionally followed by [`ApplyDiff::with_update`]) or
+/// [`ApplyDiff::with_handler`], and [`ApplyDiff::with_related`] for relationships other than
+/// [`ChildOf`]:
 ///
 /// ```ignore
 /// app.add_systems(PostUpdate, apply_diff::<MySlot>().with_scene(my_row));
+/// app.add_systems(PostUpdate, apply_diff::<MySlot>().with_scene(my_row).with_update(update_row));
 /// app.add_systems(PostUpdate, apply_diff::<MySlot>().with_related::<MemberOf>().with_scene(my_row));
 /// app.add_systems(PostUpdate, apply_diff::<MySlot>().with_handler(MyHandler));
 /// ```
@@ -564,9 +646,10 @@ impl<M: Component, T, H, R: Relationship> ApplyDiff<M, T, H, R> {
 
     /// Reconciles slots using a [`Scene`] template via [`SceneDiffHandler`].
     ///
-    /// Inserted rows are spawned from `template`, and a row whose item content changed is
-    /// despawned and respawned from `template`. Moved and unchanged rows keep their entity. Use
-    /// [`with_handler`](Self::with_handler) for custom update, move, or removal behavior, or for
+    /// Inserted rows are spawned from `template`. By default, a row whose item content changed is
+    /// despawned and respawned from `template`; chain [`with_update`](Self::with_update) to update
+    /// existing rows in place instead. Moved and unchanged rows keep their entity. Use
+    /// [`with_handler`](Self::with_handler) for custom move or removal behavior, or for
     /// scene-less spawning.
     ///
     /// Requires `ScenePlugin` and `AssetPlugin` (included in `DefaultPlugins`).
@@ -589,6 +672,31 @@ impl<M: Component, T, H, R: Relationship> ApplyDiff<M, T, H, R> {
     {
         ApplyDiff {
             handler,
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<M, T, F, S, R> ApplyDiff<M, T, SceneDiffHandler<F, S, RespawnOnUpdate>, R>
+where
+    M: Component,
+    T: DiffItem,
+    R: Relationship,
+{
+    /// Updates existing rows in place when their item's content changes, instead of despawning
+    /// and respawning them from the scene template.
+    ///
+    /// [`DiffData<T>`] on the row entity is updated automatically before `update` runs, so rows
+    /// keep their entity and local state (hover, focus, animations, child entities).
+    pub fn with_update<U>(
+        self,
+        update: U,
+    ) -> ApplyDiff<M, T, SceneDiffHandler<F, S, UpdateRow<U>>, R>
+    where
+        U: FnMut(&mut EntityWorldMut, &T) + Send + Sync + 'static,
+    {
+        ApplyDiff {
+            handler: self.handler.with_update(update),
             _marker: PhantomData,
         }
     }
@@ -2552,5 +2660,103 @@ mod tests {
             app.world().get::<DiffSlot>(slot_b).unwrap().rows(),
             rows_b.as_slice()
         );
+    }
+
+    #[test]
+    fn scene_with_update_preserves_row_entity_and_state() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        let update_calls = Arc::new(AtomicUsize::new(0));
+        let update_calls_clone = Arc::clone(&update_calls);
+
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .init_resource::<ItemsA>()
+        .add_systems(
+            Update,
+            (
+                (|items: Res<ItemsA>| items.0.clone()).pipe(run_diff::<SlotA, Item>()),
+                apply_diff::<SlotA>()
+                    .with_scene(item_scene)
+                    .with_update(move |row, item| {
+                        update_calls_clone.fetch_add(1, Ordering::Relaxed);
+                        if let Some(mut name) = row.get_mut::<Name>() {
+                            name.set(format!("updated-{}", item.label));
+                        }
+                    }),
+            )
+                .chain(),
+        );
+
+        let container = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn((Tag("header"), ChildOf(container)));
+        let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
+        app.world_mut().spawn((Tag("footer"), ChildOf(container)));
+
+        app.world_mut().resource_mut::<ItemsA>().0 =
+            vec![Item::new(1, "a"), Item::new(2, "b"), Item::new(3, "c")];
+        app.update();
+        let before = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+        assert_eq!(update_calls.load(Ordering::Relaxed), 0);
+
+        app.world_mut().entity_mut(before[1]).insert(Pinned);
+        let row2_child = app.world_mut().spawn(ChildOf(before[1])).id();
+
+        // Item 3 moves and updates, item 2 updates in place, item 1 is unchanged, item 4 is inserted.
+        app.world_mut().resource_mut::<ItemsA>().0 = vec![
+            Item::new(3, "C"),
+            Item::new(1, "a"),
+            Item::new(2, "B"),
+            Item::new(4, "d"),
+        ];
+        app.update();
+
+        let after = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+        assert_eq!(after[0], before[2]);
+        assert_eq!(after[1], before[0]);
+        assert_eq!(after[2], before[1]);
+        assert!(app.world().entity(after[2]).contains::<Pinned>());
+        assert!(app.world().get_entity(row2_child).is_ok());
+        assert_eq!(
+            app.world()
+                .get::<DiffData<Item>>(after[0])
+                .unwrap()
+                .label
+                .as_str(),
+            "C"
+        );
+        assert_eq!(
+            app.world()
+                .get::<DiffData<Item>>(after[2])
+                .unwrap()
+                .label
+                .as_str(),
+            "B"
+        );
+        assert_eq!(
+            app.world().get::<Name>(after[0]).unwrap().as_str(),
+            "updated-C"
+        );
+        assert_eq!(
+            app.world().get::<Name>(after[2]).unwrap().as_str(),
+            "updated-B"
+        );
+        assert_eq!(update_calls.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["header", "slot", "3:C", "1:a", "2:B", "4:d", "footer"]
+        );
+
+        // Full reset respawns all rows without invoking `update`.
+        app.world_mut().get_mut::<DiffSlot>(slot).unwrap().reset();
+        app.update();
+        let reset_rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+        assert_ne!(reset_rows[2], after[2]);
+        assert!(app.world().get_entity(row2_child).is_err());
+        assert_eq!(update_calls.load(Ordering::Relaxed), 2);
     }
 }

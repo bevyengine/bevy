@@ -35,7 +35,9 @@ fn main() {
         .add_systems(
             PostUpdate,
             (
-                apply_diff::<LeaderboardSlot>().with_scene(player_row),
+                apply_diff::<LeaderboardSlot>()
+                    .with_scene(player_row)
+                    .with_update(update_player_row),
                 inspect_diff,
             )
                 .chain()
@@ -280,6 +282,15 @@ fn player_row(player: &Player) -> impl Scene + use<> {
         }
         BackgroundColor({age_color(player.age)})
         Text({format_player(player)})
+    }
+}
+
+fn update_player_row(row: &mut EntityWorldMut, player: &Player) {
+    if let Some(mut bg) = row.get_mut::<BackgroundColor>() {
+        bg.0 = age_color(player.age);
+    }
+    if let Some(mut text) = row.get_mut::<Text>() {
+        text.0 = format_player(player);
     }
 }
 
