@@ -4,7 +4,7 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import package::dof::utils::{
     DepthOfField, TILE_SIZE, blur_radius, disc_coverage, finite, full_size_pixel,
-    in_background, is_foreground_only, layers_start,
+    in_background, is_foreground_only, layers_start, luminance,
 };
 
 @group(0) @binding(0) var<uniform> settings: DepthOfField;
@@ -30,6 +30,55 @@ fn quarter_turns(offset: vec2<i32>, turns: i32) -> vec2<i32> {
     return select(turned, -turned, turns >= 2);
 }
 
+/// How many times as bright as the others in the slight blur, or as the brightest beside it, a pixel
+/// counts for at most.
+const MAX_BRIGHTER: f32 = 4.0;
+
+/// The pixels of a slight blur, but for the brightest of them.
+struct SlightBlur {
+    sum: vec4<f32>,
+    /// With its weight in alpha.
+    brightest: vec4<f32>,
+    /// Where the brightest is in the full size image.
+    brightest_at: vec2<i32>,
+}
+
+fn add_to_blur(blur: ptr<function, SlightBlur>, at: vec2<i32>, weight: f32) {
+    let color = finite(textureLoad(source, at, 0).rgb);
+    if weight > 0.0 && luminance(color) > luminance((*blur).brightest.rgb) {
+        (*blur).sum += vec4((*blur).brightest.rgb, 1.0) * (*blur).brightest.a;
+        (*blur).brightest = vec4(color, weight);
+        (*blur).brightest_at = at;
+    } else {
+        (*blur).sum += vec4(color, 1.0) * weight;
+    }
+}
+
+/// The average, without most of the brightest pixel if it is alone. A glint that is there for one frame
+/// would otherwise cover all the pixels around it, and temporal antialiasing would take it for something
+/// that lasts. Lights are more than a pixel wide.
+fn blur_average(blur: SlightBlur) -> vec3<f32> {
+    let brightest = blur.brightest;
+    if blur.sum.a <= 0.0 {
+        return brightest.rgb;
+    }
+    let brightness = luminance(brightest.rgb);
+    var others = luminance(blur.sum.rgb) / blur.sum.a + 0.001;
+    if brightness > MAX_BRIGHTER * others {
+        let first = vec2<i32>(settings.viewport.xy);
+        let last = first + vec2<i32>(settings.viewport.zw) - 1;
+        for (var i = 0; i < 4; i++) {
+            let beside = clamp(blur.brightest_at + quarter_turns(vec2(1, 0), i), first, last);
+            // At the edge of the image, that is the pixel itself.
+            if any(beside != blur.brightest_at) {
+                others = max(others, luminance(finite(textureLoad(source, beside, 0).rgb)));
+            }
+        }
+    }
+    let kept = brightest.rgb * min(MAX_BRIGHTER * others / max(brightness, 1e-4), 1.0);
+    return (blur.sum.rgb + kept * brightest.a) / (blur.sum.a + brightest.a);
+}
+
 /// Blurs what is almost in focus, by up to 2 pixels to each side, at full resolution.
 fn slight_blur(pixel: vec2<i32>, radius: f32) -> vec3<f32> {
     let full_size_radius = abs(radius) * f32(settings.scale);
@@ -43,7 +92,7 @@ fn slight_blur(pixel: vec2<i32>, radius: f32) -> vec3<f32> {
     }
     // The pixels within reach, so the full size image isn't read for more than that.
     let size = select(2, 1, reach <= 1.5);
-    var sum = vec4(0.0);
+    var blur: SlightBlur;
     for (var y = -size; y <= size; y++) {
         for (var x = -size; x <= size; x++) {
             let distance = length(vec2(f32(x), f32(y)));
@@ -51,15 +100,14 @@ fn slight_blur(pixel: vec2<i32>, radius: f32) -> vec3<f32> {
                 continue;
             }
             let at = full_size_pixel(settings, pixel + vec2(x, y));
-            let color = finite(textureLoad(source, at, 0).rgb);
             let other = blur_radius(settings, textureLoad(depth, at, 0));
             let spread = min(abs(other) * f32(settings.scale), reach);
             // Something much nearer is in the foreground layer, which goes over this.
             let not_nearer = saturate(2.0 + other / max(-radius, 1.0));
-            sum += vec4(color, 1.0) * disc_coverage(spread, distance) * not_nearer;
+            add_to_blur(&blur, at, disc_coverage(spread, distance) * not_nearer);
         }
     }
-    return sum.rgb / sum.a;
+    return blur_average(blur);
 }
 
 /// The same for a reach of more than 1.5 pixels, with a quarter of the reads: of the pixel, and of four
@@ -67,7 +115,10 @@ fn slight_blur(pixel: vec2<i32>, radius: f32) -> vec3<f32> {
 /// depth.
 @if(!MULTISAMPLED)
 fn wide_slight_blur(pixel: vec2<i32>, radius: f32, reach: f32) -> vec3<f32> {
-    var sum = vec4(finite(textureLoad(source, full_size_pixel(settings, pixel), 0).rgb), 1.0);
+    let center = full_size_pixel(settings, pixel);
+    var blur: SlightBlur;
+    add_to_blur(&blur, center, 1.0);
+    let brightness = luminance(blur.brightest.rgb);
     let viewport = vec4<f32>(settings.viewport);
     for (var i = 0; i < 4; i++) {
         // From the pixel's center to the block's.
@@ -87,19 +138,22 @@ fn wide_slight_blur(pixel: vec2<i32>, radius: f32, reach: f32) -> vec3<f32> {
             weights[j] = disc_coverage(spread, distances[j]) * saturate(2.0 + other / max(-radius, 1.0));
             alike = alike && other * radius > 0.0 && spread > 0.75 * reach;
         }
+        var average = vec3(0.0);
         if alike {
-            let color = finite(textureSampleLevel(source, linear_sampler, uv, 0.0).rgb);
-            sum += vec4(color, 1.0) * dot(weights, vec4(1.0));
+            average = finite(textureSampleLevel(source, linear_sampler, uv, 0.0).rgb);
+        }
+        if alike && luminance(average) < MAX_BRIGHTER * (brightness + 0.001) {
+            blur.sum += vec4(average, 1.0) * dot(weights, vec4(1.0));
         } else {
-            // Something sharp is in the block, and would leak into the rest of it.
+            // Something sharp or a glint is in the block, and would leak into the rest of it.
             let corner = vec2<i32>(viewport.xy + position);
             for (var j = 0; j < 4; j++) {
                 let at = corner - vec2(select(0, 1, j == 0 || j == 3), j >> 1);
-                sum += vec4(finite(textureLoad(source, at, 0).rgb), 1.0) * weights[j];
+                add_to_blur(&blur, at, weights[j]);
             }
         }
     }
-    return sum.rgb / sum.a;
+    return blur_average(blur);
 }
 
 /// The background at a position in the small image, interpolated without the texels that aren't
