@@ -41,6 +41,9 @@ use core::{hash::Hash, marker::PhantomData};
 /// `DiffItem` represents a single logical row in a list. It's used to track item uniqueness
 /// and content equality across frames. Implement `DiffItem` directly on your data type to use it
 /// in a diffing pipeline.
+///
+/// IDs should be unique within each snapshot. Rows with duplicate IDs retain output order and content, but
+/// lose per-row entity state.
 pub trait DiffItem: Clone + Send + Sync + 'static {
     /// `Id` should be a stable, unique key that is consistent across frames.
     type Id: Eq + Hash + Send + Sync + 'static;
@@ -532,6 +535,17 @@ fn cleanup_diff_slot<R: Relationship>(mut world: DeferredWorld, context: HookCon
 /// `DiffOp` represents an entry in the edit script produced by [`calculate_diff`].
 /// Every `old_index` refers to the old slice of entities before the edit.
 /// Every `new_index` refers to the new slice of entities after the edit.
+///
+/// To apply an edit script in a custom [`DiffHandler`]:
+///
+/// 1. [`Remove`](Self::Remove) removes the old row at `old_index`.
+/// 2. [`Move`](Self::Move) relocates the old row at `old_index` to `new_index`.
+/// 3. [`Insert`](Self::Insert) marks `new_index` to spawn a new row from `items[new_index]`.
+/// 4. Any old row with neither a `Remove` nor a `Move` (the longest increasing subsequence
+///    survivors) keeps its relative order and fills the remaining unclaimed slots in the new list
+///    from left to right.
+/// 5. [`Update`](Self::Update) targets the surviving row occupying `new_index` after structural
+///    placement (so a moved item whose content also changed receives both `Move` and `Update`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffOp {
     /// Requests a removal for the entity at `old_index`.
