@@ -457,10 +457,16 @@ impl CubemapVisibleEntities {
     }
 }
 
+/// A directional light's visible entities for each cascade frustum, keyed by view.
+///
+/// Only views whose [`RenderLayers`] intersect the light's [`RenderLayers`] are included.
 #[derive(Component, Clone, Debug, Default, Reflect)]
 #[reflect(Component, Default, Clone)]
 pub struct CascadesVisibleEntities {
     /// Map of view entity to the visible entities for each cascade frustum.
+    ///
+    /// Views that do not share any [`RenderLayers`] with the light are absent, so indexing
+    /// this map by an arbitrary camera entity may panic.
     #[reflect(ignore, clone)]
     pub entities: EntityHashMap<Vec<VisibleMeshEntities>>,
 }
