@@ -1,7 +1,6 @@
 //! A library containing a 1D Gaussian blur kernel.
 //!
-//! This is used by depth of field, but you can also use it in custom
-//! postprocessing passes.
+//! You can use this in custom postprocessing passes.
 
 /// Performs a single direction of the separable Gaussian blur kernel.
 ///

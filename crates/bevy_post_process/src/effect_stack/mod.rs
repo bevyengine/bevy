@@ -55,7 +55,7 @@ use bevy_render::{
 use bevy_shader::{load_shader_library, Shader};
 use bevy_utils::prelude::default;
 
-use crate::{bloom::bloom, dof::depth_of_field};
+use crate::bloom::bloom;
 use bevy_core_pipeline::{
     schedule::{Core2d, Core3d},
     tonemapping::tonemapping,
@@ -165,10 +165,7 @@ impl Plugin for EffectStackPlugin {
                 )
                     .in_set(RenderSystems::Prepare),
             )
-            .add_systems(
-                Core3d,
-                post_processing.after(depth_of_field).before(tonemapping),
-            )
+            .add_systems(Core3d, post_processing.after(bloom).before(tonemapping))
             .add_systems(Core2d, post_processing.after(bloom).before(tonemapping));
     }
 }

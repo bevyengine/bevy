@@ -16,7 +16,7 @@ use bevy::{
     pbr::Lightmap,
     post_process::{
         bloom::Bloom,
-        dof::{self, DepthOfField, DepthOfFieldMode},
+        dof::{self, DepthOfField},
     },
     prelude::*,
 };
@@ -44,9 +44,10 @@ struct AppSettings {
     /// [f-number]: https://en.wikipedia.org/wiki/F-number
     aperture_f_stops: f32,
 
-    /// Whether depth of field is on, and, if so, whether we're in Gaussian or
-    /// bokeh mode.
-    mode: Option<DepthOfFieldMode>,
+    /// The number of sides of the aperture, or `None` if depth of field is off.
+    ///
+    /// Out of focus lights take the shape of the aperture. 0 sides is a circle.
+    blades: Option<u32>,
 }
 
 fn main() {
@@ -63,7 +64,13 @@ fn main() {
         .add_systems(Update, tweak_scene)
         .add_systems(
             Update,
-            (adjust_focus, change_mode, update_dof_settings, update_text).chain(),
+            (
+                adjust_focus,
+                change_aperture,
+                update_dof_settings,
+                update_text,
+            )
+                .chain(),
         )
         .run();
 }
@@ -126,16 +133,16 @@ fn adjust_focus(input: Res<ButtonInput<KeyCode>>, mut app_settings: ResMut<AppSe
         (app_settings.aperture_f_stops + f_stop_delta).max(MIN_APERTURE_F_STOPS);
 }
 
-/// Changes the depth of field mode (Gaussian, bokeh, off) per user inputs.
-fn change_mode(input: Res<ButtonInput<KeyCode>>, mut app_settings: ResMut<AppSettings>) {
+/// Changes the shape of the aperture (circle, hexagon, off) per user inputs.
+fn change_aperture(input: Res<ButtonInput<KeyCode>>, mut app_settings: ResMut<AppSettings>) {
     if !input.just_pressed(KeyCode::Space) {
         return;
     }
 
-    app_settings.mode = match app_settings.mode {
-        Some(DepthOfFieldMode::Bokeh) => Some(DepthOfFieldMode::Gaussian),
-        Some(DepthOfFieldMode::Gaussian) => None,
-        None => Some(DepthOfFieldMode::Bokeh),
+    app_settings.blades = match app_settings.blades {
+        Some(0) => Some(6),
+        Some(_) => None,
+        None => Some(0),
     }
 }
 
@@ -151,8 +158,8 @@ impl Default for AppSettings {
             // effect, even if it's kind of unrealistic.
             aperture_f_stops: 1.0 / 8.0,
 
-            // Turn on bokeh by default, as it's the nicest-looking technique.
-            mode: Some(DepthOfFieldMode::Bokeh),
+            // Start with a circular aperture.
+            blades: Some(0),
         }
     }
 }
@@ -218,8 +225,8 @@ fn create_text(app_settings: &AppSettings) -> Text {
 
 impl From<AppSettings> for Option<DepthOfField> {
     fn from(app_settings: AppSettings) -> Self {
-        app_settings.mode.map(|mode| DepthOfField {
-            mode,
+        app_settings.blades.map(|blades| DepthOfField {
+            blades,
             focal_distance: app_settings.focal_distance,
             aperture_f_stops: app_settings.aperture_f_stops,
             max_depth: 14.0,
@@ -231,8 +238,8 @@ impl From<AppSettings> for Option<DepthOfField> {
 impl AppSettings {
     /// Builds the help text.
     fn help_text(&self) -> String {
-        let Some(mode) = self.mode else {
-            return "Mode: Off (Press Space to change)".to_owned();
+        let Some(blades) = self.blades else {
+            return "Depth of field: Off (Press Space to change)".to_owned();
         };
 
         // We leave these as their defaults, so we don't need to store them in
@@ -246,15 +253,12 @@ impl AppSettings {
 Aperture F-stops: f/{:.3} (Press Left/Right to change)
 Sensor height: {:.2}mm
 Focal length: {:.2}mm
-Mode: {} (Press Space to change)",
+Aperture: {} (Press Space to change)",
             self.focal_distance,
             self.aperture_f_stops,
             sensor_height * 1000.0,
             dof::calculate_focal_length(sensor_height, fov) * 1000.0,
-            match mode {
-                DepthOfFieldMode::Bokeh => "Bokeh",
-                DepthOfFieldMode::Gaussian => "Gaussian",
-            }
+            if blades == 0 { "Circle" } else { "Hexagon" }
         )
     }
 }
