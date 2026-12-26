@@ -8,5 +8,4 @@ you are updating to is shorter.
 
 This is fundamentally a bug fix, but existing programs may have relied on this behavior.
 If you want to maintain the size of the collection, you should instead patch new values
-in one at a time, by index,
-or use `List::apply` and then change the collection's capacity to match afterwards.
+in one at a time, by index.
