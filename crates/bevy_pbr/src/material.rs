@@ -502,6 +502,34 @@ pub struct MaterialPipelineSpecializer {
     pub(crate) properties: Arc<MaterialProperties>,
 }
 
+fn main_pass_mesh_key(
+    mut key: MeshPipelineKey,
+    properties: &MaterialProperties,
+) -> MeshPipelineKey {
+    // Mask and alpha-to-coverage without MSAA both set MAY_DISCARD. Their depth
+    // write states must be distinguished before looking up the cached pipeline.
+    if properties.prepass_enabled
+        && matches!(properties.alpha_mode, AlphaMode::Mask(_))
+        && !properties.reads_view_transmission_texture
+        && properties.render_method == OpaqueRendererMethod::Forward
+        && key.contains(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::MAY_DISCARD)
+        && key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_OPAQUE
+    {
+        key.insert(MeshPipelineKey::READ_ONLY_DEPTH);
+    }
+    key
+}
+
+fn specialize_depth_write(key: MeshPipelineKey, descriptor: &mut RenderPipelineDescriptor) {
+    // The prepass already performed the alpha test. Keeping depth read-only
+    // allows early depth rejection even though the fragment shader can discard.
+    if key.contains(MeshPipelineKey::READ_ONLY_DEPTH)
+        && let Some(depth) = &mut descriptor.depth_stencil
+    {
+        depth.depth_write_enabled = Some(false);
+    }
+}
+
 impl SpecializedMeshPipeline for MaterialPipelineSpecializer {
     type Key = ErasedMaterialPipelineKey;
 
@@ -515,6 +543,7 @@ impl SpecializedMeshPipeline for MaterialPipelineSpecializer {
             .pipeline
             .mesh_pipeline
             .specialize(concrete_mesh_key, layout)?;
+        specialize_depth_write(concrete_mesh_key, &mut descriptor);
 
         descriptor.vertex.shader_defs.push(ShaderDefVal::UInt(
             "MATERIAL_BIND_GROUP".into(),
@@ -1137,7 +1166,7 @@ pub(crate) fn specialize_material_meshes(
                 work_items.push(SpecializationWorkItem {
                     visible_entity: *visible_entity,
                     retained_view_entity: view.retained_view_entity,
-                    mesh_key,
+                    mesh_key: main_pass_mesh_key(mesh_key, &material.properties),
                     layout: mesh.layout.clone(),
                     properties: material.properties.clone(),
                     material_type_id: material_instance.asset_id.type_id(),
@@ -1838,6 +1867,90 @@ impl MaterialPropertiesExt for MaterialProperties {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn masked_depth_prepass() {
+        use super::*;
+
+        fn depth_write(key: MeshPipelineKey, properties: &MaterialProperties, write: bool) -> bool {
+            let mut descriptor = RenderPipelineDescriptor {
+                depth_stencil: Some(DepthStencilState {
+                    format: TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(write),
+                    depth_compare: Some(CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: DepthBiasState {
+                        constant: 2,
+                        ..Default::default()
+                    },
+                }),
+                ..Default::default()
+            };
+            let key = main_pass_mesh_key(key, properties);
+            specialize_depth_write(key, &mut descriptor);
+            let depth = descriptor.depth_stencil.unwrap();
+            assert_eq!(depth.depth_compare, Some(CompareFunction::GreaterEqual));
+            assert_eq!(depth.bias.constant, 2);
+            depth.depth_write_enabled.unwrap()
+        }
+
+        let mut material = MaterialProperties {
+            alpha_mode: AlphaMode::Mask(0.5),
+            ..Default::default()
+        };
+        for enabled in [false, true] {
+            material.prepass_enabled = enabled;
+            for prepass in [false, true] {
+                for discard in [false, true] {
+                    let mut key = MeshPipelineKey::BLEND_OPAQUE;
+                    key.set(MeshPipelineKey::DEPTH_PREPASS, prepass);
+                    key.set(MeshPipelineKey::MAY_DISCARD, discard);
+                    assert_eq!(
+                        depth_write(key, &material, true),
+                        !(enabled && prepass && discard)
+                    );
+                    for blend in [
+                        MeshPipelineKey::BLEND_ALPHA,
+                        MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA,
+                        MeshPipelineKey::BLEND_MULTIPLY,
+                        MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE,
+                    ] {
+                        assert!(depth_write(key | blend, &material, true));
+                        assert!(!depth_write(key | blend, &material, false));
+                    }
+                }
+            }
+        }
+
+        material.prepass_enabled = true;
+        for msaa in [Msaa::Off, Msaa::Sample4] {
+            let view =
+                MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::from_msaa_samples(msaa.samples());
+            let key = view | alpha_mode_pipeline_key(material.alpha_mode, &msaa);
+            assert!(!depth_write(key, &material, true));
+            material.reads_view_transmission_texture = true;
+            assert!(depth_write(key, &material, true));
+            material.reads_view_transmission_texture = false;
+            material.render_method = OpaqueRendererMethod::Deferred;
+            assert!(depth_write(key, &material, true));
+            material.render_method = OpaqueRendererMethod::Forward;
+            let mask_key = main_pass_mesh_key(key, &material);
+            for mode in [
+                AlphaMode::Opaque,
+                AlphaMode::AlphaToCoverage,
+                AlphaMode::Blend,
+                AlphaMode::Add,
+                AlphaMode::Premultiplied,
+                AlphaMode::Multiply,
+            ] {
+                material.alpha_mode = mode;
+                let other = view | alpha_mode_pipeline_key(mode, &msaa);
+                assert_eq!(main_pass_mesh_key(other, &material), other);
+                assert_ne!(main_pass_mesh_key(other, &material), mask_key);
+            }
+            material.alpha_mode = AlphaMode::Mask(0.5);
+        }
+    }
+
     /// Extraction of [`RenderMaterialInstances`] into a test sub-app, without a
     /// GPU.
     mod material_instances {
