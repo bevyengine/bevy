@@ -1,3 +1,5 @@
+//! Runs the motion blur passes for a view, in the order that `mod.rs` lists them.
+
 use super::{
     pipeline::{
         history_fit_layout, prepare_fragment_layout, prepare_layout, MotionBlurPipeline,

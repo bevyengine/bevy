@@ -1,3 +1,7 @@
+//! The bind group layouts and pipelines of the motion blur passes, and how they are specialized for
+//! each view. The prepare pass has a compute version, and a fragment version for where compute
+//! shaders are not supported, like WebGL2.
+
 use bevy_asset::{load_embedded_asset, AssetServer, Handle};
 use bevy_camera::{ClearColor, ClearColorConfig};
 use bevy_color::Alpha;

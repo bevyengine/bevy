@@ -1,3 +1,6 @@
+//! The [`MotionBlur`] component that users configure, and the uniform that carries its settings to
+//! the shaders.
+
 use bevy_camera::{Camera, Camera3d, TonemappingPass};
 use bevy_core_pipeline::prepass::MotionVectorPrepass;
 use bevy_ecs::{
