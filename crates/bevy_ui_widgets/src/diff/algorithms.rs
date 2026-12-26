@@ -223,64 +223,58 @@ where
     let Some(slot) = world.get::<DiffSlot<R>>(anchor) else {
         return SlotAction::Skip;
     };
-    // Read `R` and `DiffSource` per anchor so mutations from an earlier anchor are reflected here.
-    let target_opt = world.get::<R>(anchor).map(Relationship::get);
-    let source_opt = world.get::<DiffSource>(anchor).map(|s| s.0);
-    let has_snapshot = world.get::<SlotSnapshot<T>>(anchor).is_some();
-    let has_managed_state = has_snapshot && (slot.initialized || !slot.rows.is_empty());
+    let has_state = slot.initialized || !slot.rows.is_empty();
+    let has_managed_state = || has_state && world.get::<SlotSnapshot<T>>(anchor).is_some();
 
-    match (target_opt, source_opt.or(default_feed)) {
-        (None, _) => {
-            if has_managed_state || (!slot.initialized && slot.rows.is_empty()) {
-                SlotAction::Detach
-            } else {
-                SlotAction::Skip
-            }
-        }
-        (Some(_), None) => {
-            if has_managed_state {
-                SlotAction::Detach
-            } else {
-                SlotAction::Skip
-            }
-        }
-        (Some(target), Some(feed_entity)) => match world.get::<DiffFeed<T>>(feed_entity) {
-            None => {
-                warn_once!(
-                    "Subscribed feed entity {feed_entity} for DiffSlot {anchor} does not have a matching DiffFeed."
-                );
-                if has_managed_state {
-                    SlotAction::Detach
-                } else {
-                    SlotAction::Skip
-                }
-            }
-            Some(feed) => {
-                let all_rows_alive = slot.rows.iter().all(|e| world.get_entity(e).is_ok());
-                let reparented = slot.last_target.is_some_and(|prev| prev != target);
-                let feed_unchanged = slot.feed_cursor == Some((feed_entity, feed.revision));
-                if slot.initialized
-                    && all_rows_alive
-                    && !reparented
-                    && !rel_changed
-                    && feed_unchanged
-                {
-                    SlotAction::Skip
-                } else {
-                    SlotAction::Reconcile(ReconcilePlan {
-                        target,
-                        feed_entity,
-                        feed_revision: feed.revision,
-                        initialized: slot.initialized,
-                        reparented,
-                        rel_changed,
-                        feed_unchanged,
-                        all_rows_alive,
-                    })
-                }
-            }
-        },
+    // Read `R` and `DiffSource` per anchor so mutations from an earlier anchor are reflected here.
+    let Some(target) = world.get::<R>(anchor).map(Relationship::get) else {
+        return if has_managed_state() || !has_state {
+            SlotAction::Detach
+        } else {
+            SlotAction::Skip
+        };
+    };
+
+    let feed_entity = world
+        .get::<DiffSource>(anchor)
+        .map(|s| s.0)
+        .or(default_feed);
+    let Some(feed_entity) = feed_entity else {
+        return if has_managed_state() {
+            SlotAction::Detach
+        } else {
+            SlotAction::Skip
+        };
+    };
+
+    let Some(feed) = world.get::<DiffFeed<T>>(feed_entity) else {
+        warn_once!(
+            "Subscribed feed entity {feed_entity} for DiffSlot {anchor} does not have a matching DiffFeed."
+        );
+        return if has_managed_state() {
+            SlotAction::Detach
+        } else {
+            SlotAction::Skip
+        };
+    };
+
+    let all_rows_alive = slot.rows.iter().all(|e| world.get_entity(e).is_ok());
+    let reparented = slot.last_target.is_some_and(|prev| prev != target);
+    let feed_unchanged = slot.feed_cursor == Some((feed_entity, feed.revision));
+    if slot.initialized && all_rows_alive && !reparented && !rel_changed && feed_unchanged {
+        return SlotAction::Skip;
     }
+
+    SlotAction::Reconcile(ReconcilePlan {
+        target,
+        feed_entity,
+        feed_revision: feed.revision,
+        initialized: slot.initialized,
+        reparented,
+        rel_changed,
+        feed_unchanged,
+        all_rows_alive,
+    })
 }
 
 fn detach_slot<R, T>(world: &mut World, anchor: Entity, handler: &mut dyn DiffHandler<T, R>)
@@ -288,14 +282,15 @@ where
     R: Relationship,
     T: DiffItem,
 {
-    let Some((has_rows, last_target)) = world
-        .get::<DiffSlot<R>>(anchor)
-        .map(|s| (s.initialized || !s.rows.is_empty(), s.last_target))
-    else {
+    let current_target = world.get::<R>(anchor).map(Relationship::get);
+    let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) else {
         return;
     };
-    if !has_rows {
-        if world.get::<R>(anchor).is_none() {
+    // Use `bypass_change_detection()` on internal DiffSlot writes so we don't re-trigger
+    // `Changed<DiffSlot<R>>` on the next frame (SystemState::get_mut advances world tick).
+    let slot = slot_comp.bypass_change_detection();
+    if !slot.initialized && slot.rows.is_empty() {
+        if current_target.is_none() {
             warn_once!(
                 "DiffSlot entity {anchor} has no relationship target; \
                  relate DiffSlot to the target container."
@@ -304,14 +299,8 @@ where
         return;
     }
 
-    // Use `bypass_change_detection()` on internal DiffSlot writes so we don't re-trigger
-    // `Changed<DiffSlot<R>>` on the next frame (SystemState::get_mut advances world tick).
-    let mut rows = world
-        .get_mut::<DiffSlot<R>>(anchor)
-        .map(|mut s| core::mem::take(&mut s.bypass_change_detection().rows))
-        .unwrap_or_default();
-
-    let target = last_target.or_else(|| world.get::<R>(anchor).map(Relationship::get));
+    let target = slot.last_target.or(current_target);
+    let mut rows = core::mem::take(&mut slot.rows);
     handler.detach(world, target, &mut rows);
 
     if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
@@ -324,6 +313,36 @@ where
     if let Ok(mut ent) = world.get_entity_mut(anchor) {
         ent.remove::<SlotSnapshot<T>>();
     }
+}
+
+fn compute_slot_ops<T: DiffItem>(
+    world: &World,
+    plan: &ReconcilePlan,
+    old_snapshot: Option<Arc<Vec<T>>>,
+    feed_items: &[T],
+    rows: &mut Vec<Entity>,
+) -> Option<Vec<DiffOp>> {
+    if !plan.initialized || plan.reparented {
+        return None;
+    }
+    let old_items = old_snapshot?;
+    if old_items.len() != rows.len() {
+        return None;
+    }
+    if plan.all_rows_alive {
+        return Some(calculate_diff(&old_items, feed_items));
+    }
+
+    let mut alive_rows = Vec::with_capacity(rows.len());
+    let mut alive_items = Vec::with_capacity(old_items.len());
+    for (row, item) in rows.drain(..).zip(old_items.iter()) {
+        if world.get_entity(row).is_ok() {
+            alive_rows.push(row);
+            alive_items.push(item.clone());
+        }
+    }
+    *rows = alive_rows;
+    Some(calculate_diff(&alive_items, feed_items))
 }
 
 fn reconcile_slot<R, T>(
@@ -375,28 +394,7 @@ fn reconcile_slot<R, T>(
         .get::<SlotSnapshot<T>>(anchor)
         .map(|s| Arc::clone(&s.0));
 
-    let incremental_ops: Option<Vec<DiffOp>> = if plan.initialized
-        && !plan.reparented
-        && let Some(old_items) = old_snapshot
-        && old_items.len() == rows.len()
-    {
-        if plan.all_rows_alive {
-            Some(calculate_diff(&old_items, &feed_items))
-        } else {
-            let mut alive_rows = Vec::with_capacity(rows.len());
-            let mut alive_items = Vec::with_capacity(old_items.len());
-            for (row, item) in rows.into_iter().zip(old_items.iter()) {
-                if world.get_entity(row).is_ok() {
-                    alive_rows.push(row);
-                    alive_items.push(item.clone());
-                }
-            }
-            rows = alive_rows;
-            Some(calculate_diff(&alive_items, &feed_items))
-        }
-    } else {
-        None
-    };
+    let incremental_ops = compute_slot_ops(world, &plan, old_snapshot, &feed_items, &mut rows);
 
     // Stage 3: Invoke the handler directly on `&mut World` unless the diff is an empty no-op.
     if incremental_ops.as_deref() != Some(&[]) {
