@@ -73,8 +73,8 @@ pub trait DiffHandler<T: DiffItem, R: Relationship = ChildOf>: Send + Sync + 'st
     /// Reconciles `ctx.rows` with `ctx.items` using `ctx.ops` (or full reset when `None`).
     fn apply(&mut self, world: &mut World, ctx: &mut DiffContext<'_, T>);
 
-    /// Called when `anchor` loses its relationship `R` (detached from its container).
-    /// Defaults to batch-despawning all `rows`.
+    /// Called when `anchor` loses its relationship `R` (detached from its container) or its
+    /// subscribed [`DiffFeed<T>`]. Defaults to batch-despawning all `rows`.
     fn detach(&mut self, world: &mut World, target: Option<Entity>, rows: &mut Vec<Entity>) {
         despawn_slot_rows::<R>(world, target, rows);
     }
@@ -630,36 +630,62 @@ where
 
         let default_feed = default_feed_res.as_deref().map(DefaultDiffFeed::entity);
         let mut anchors: Vec<(Entity, bool)> = Vec::new();
+        let mut maybe_detach: Vec<(Entity, bool)> = Vec::new();
+
         for (entity, slot, source, rel) in &all_slots_q {
+            let has_state = slot.initialized || !slot.rows.is_empty();
             let rel_changed = rel.as_ref().is_some_and(DetectChanges::is_changed);
-            let needs_work = if rel.is_none() {
-                slot.initialized || !slot.rows.is_empty() || slot.is_changed()
-            } else {
-                let feed_entity = source.as_deref().map(|s| s.0).or(default_feed);
-                let feed_needs_sync = feed_entity.is_some_and(|f| {
-                    feeds_q.get(f).is_ok_and(|feed| {
-                        feed.is_changed()
-                            || !slot.initialized
-                            || slot.feed_cursor != Some((f, feed.revision))
-                    })
-                });
-                slot.is_changed()
-                    || rel_changed
-                    || source.as_ref().is_some_and(DetectChanges::is_changed)
-                    || feed_needs_sync
+
+            if rel.is_none() {
+                if has_state {
+                    maybe_detach.push((entity, false));
+                } else if slot.is_changed() {
+                    anchors.push((entity, false));
+                }
+                continue;
+            }
+
+            let meta_changed = slot.is_changed()
+                || rel_changed
+                || source.as_ref().is_some_and(DetectChanges::is_changed);
+            let active_feed = source
+                .as_deref()
+                .map(|s| s.0)
+                .or(default_feed)
+                .and_then(|f| feeds_q.get(f).ok().map(|feed| (f, feed.revision)));
+
+            let Some((feed_entity, revision)) = active_feed else {
+                if has_state {
+                    maybe_detach.push((entity, rel_changed));
+                } else if meta_changed {
+                    anchors.push((entity, rel_changed));
+                }
+                continue;
             };
-            if needs_work {
+
+            let feed_out_of_sync =
+                !slot.initialized || slot.feed_cursor != Some((feed_entity, revision));
+            if meta_changed || feed_out_of_sync {
                 anchors.push((entity, rel_changed));
             }
         }
 
-        if !anchors.is_empty() {
-            // Advance the world change tick past `state`'s `last_run` so any nested slots,
-            // feeds, or relationships spawned/mutated by handlers or observers during
-            // reconciliation are detected on the next frame.
-            world.increment_change_tick();
-            reconcile_anchors::<R, T>(world, &anchors, default_feed, &mut self.handler);
+        // Only detach slots that were populated by this item type `T`.
+        anchors.extend(
+            maybe_detach
+                .into_iter()
+                .filter(|&(entity, _)| world.get::<SlotSnapshot<T>>(entity).is_some()),
+        );
+
+        if anchors.is_empty() {
+            return;
         }
+
+        // Advance the world change tick past `state`'s `last_run` so any nested slots,
+        // feeds, or relationships spawned/mutated by handlers or observers during
+        // reconciliation are detected on the next frame.
+        world.increment_change_tick();
+        reconcile_anchors::<R, T>(world, &anchors, default_feed, &mut self.handler);
     }
 }
 
@@ -2334,5 +2360,197 @@ mod tests {
         let final_rows = app.world().get::<DiffSlot>(slot).unwrap().rows();
         assert_eq!(final_rows[0], initial_rows[0]);
         assert_eq!(final_rows[1], initial_rows[1]);
+    }
+
+    #[test]
+    fn losing_feed_without_default_feed_cleans_up_rows() {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .add_systems(Update, apply_diff::<SlotA>().with_scene(item_scene));
+
+        let container = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn((Tag("header"), ChildOf(container)));
+        let slot = app.world_mut().spawn((SlotA, ChildOf(container))).id();
+        app.world_mut().spawn((Tag("footer"), ChildOf(container)));
+
+        let populate = |app: &mut App, feed: Entity, items: Vec<Item>| {
+            app.world_mut()
+                .get_mut::<DiffFeed<Item>>(feed)
+                .unwrap()
+                .publish(items);
+            app.world_mut().entity_mut(slot).insert(DiffSource(feed));
+            app.update();
+            assert_eq!(
+                describe_children(app.world(), container),
+                vec!["header", "slot", "1:a", "2:b", "footer"]
+            );
+            app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec()
+        };
+
+        let assert_cleaned = |app: &App, old_rows: &[Entity]| {
+            assert_eq!(
+                describe_children(app.world(), container),
+                vec!["header", "slot", "footer"]
+            );
+            let s = app.world().get::<DiffSlot>(slot).unwrap();
+            assert!(!s.is_initialized());
+            assert!(s.rows().is_empty());
+            for &row in old_rows {
+                assert!(app.world().get_entity(row).is_err());
+            }
+        };
+
+        // 1. Removing DiffSource when no DefaultDiffFeed exists cleans up managed rows.
+        let feed_a = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
+        let rows = populate(&mut app, feed_a, vec![Item::new(1, "a"), Item::new(2, "b")]);
+        app.world_mut().entity_mut(slot).remove::<DiffSource>();
+        app.update();
+        assert_cleaned(&app, &rows);
+
+        // 2. Despawning the subscribed feed entity cleans up managed rows.
+        let rows = populate(&mut app, feed_a, vec![Item::new(1, "a"), Item::new(2, "b")]);
+        app.world_mut().despawn(feed_a);
+        app.update();
+        assert_cleaned(&app, &rows);
+
+        // 3. Removing DiffFeed<Item> from a live subscribed feed cleans up managed rows,
+        //    and re-inserting it repopulates cleanly.
+        let feed_b = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
+        let rows = populate(&mut app, feed_b, vec![Item::new(1, "a"), Item::new(2, "b")]);
+        app.world_mut()
+            .entity_mut(feed_b)
+            .remove::<DiffFeed<Item>>();
+        app.update();
+        assert_cleaned(&app, &rows);
+
+        let mut new_feed = DiffFeed::<Item>::default();
+        new_feed.publish(vec![Item::new(3, "c")]);
+        app.world_mut().entity_mut(feed_b).insert(new_feed);
+        app.update();
+        assert_eq!(
+            describe_children(app.world(), container),
+            vec!["header", "slot", "3:c", "footer"]
+        );
+
+        // 4. Switching DiffSource to an entity without DiffFeed<Item> cleans up managed rows.
+        let rows = app.world().get::<DiffSlot>(slot).unwrap().rows().to_vec();
+        let not_a_feed = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .entity_mut(slot)
+            .insert(DiffSource(not_a_feed));
+        app.update();
+        assert_cleaned(&app, &rows);
+    }
+
+    #[test]
+    fn untyped_diff_slot_systems_of_different_item_types_stay_isolated() {
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct OtherItem {
+            id: u32,
+        }
+
+        impl DiffItem for OtherItem {
+            type Id = u32;
+            fn id(&self) -> &Self::Id {
+                &self.id
+            }
+            fn content_eq(&self, other: &Self) -> bool {
+                self.id == other.id
+            }
+        }
+
+        fn other_scene(item: &OtherItem) -> impl Scene + use<> {
+            let name = format!("other-{}", item.id);
+            bsn! {
+                Name(name)
+            }
+        }
+
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+        ))
+        .add_systems(
+            Update,
+            (
+                apply_diff::<DiffSlot>().with_scene(item_scene),
+                apply_diff::<DiffSlot>().with_scene(other_scene),
+            ),
+        );
+
+        let feed_a = app.world_mut().spawn(DiffFeed::<Item>::default()).id();
+        let feed_b = app.world_mut().spawn(DiffFeed::<OtherItem>::default()).id();
+
+        let c_a = app.world_mut().spawn_empty().id();
+        let slot_a = app
+            .world_mut()
+            .spawn((
+                DiffSlot::<ChildOf>::default(),
+                DiffSource(feed_a),
+                ChildOf(c_a),
+            ))
+            .id();
+        let c_b = app.world_mut().spawn_empty().id();
+        let slot_b = app
+            .world_mut()
+            .spawn((
+                DiffSlot::<ChildOf>::default(),
+                DiffSource(feed_b),
+                ChildOf(c_b),
+            ))
+            .id();
+
+        app.world_mut()
+            .get_mut::<DiffFeed<Item>>(feed_a)
+            .unwrap()
+            .publish(vec![Item::new(1, "a")]);
+        app.world_mut()
+            .get_mut::<DiffFeed<OtherItem>>(feed_b)
+            .unwrap()
+            .publish(vec![OtherItem { id: 10 }]);
+        app.update();
+
+        let rows_a = app.world().get::<DiffSlot>(slot_a).unwrap().rows().to_vec();
+        let rows_b = app.world().get::<DiffSlot>(slot_b).unwrap().rows().to_vec();
+        assert_eq!(rows_a.len(), 1);
+        assert_eq!(rows_b.len(), 1);
+
+        // Neither system should detach the other's rows across subsequent frames.
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(
+                app.world().get::<DiffSlot>(slot_a).unwrap().rows(),
+                rows_a.as_slice()
+            );
+            assert_eq!(
+                app.world().get::<DiffSlot>(slot_b).unwrap().rows(),
+                rows_b.as_slice()
+            );
+        }
+
+        // Despawning feed_a cleans up only slot_a; slot_b stays untouched.
+        app.world_mut().despawn(feed_a);
+        app.update();
+        assert!(app
+            .world()
+            .get::<DiffSlot>(slot_a)
+            .unwrap()
+            .rows()
+            .is_empty());
+        assert!(!app
+            .world()
+            .get::<DiffSlot>(slot_a)
+            .unwrap()
+            .is_initialized());
+        assert_eq!(
+            app.world().get::<DiffSlot>(slot_b).unwrap().rows(),
+            rows_b.as_slice()
+        );
     }
 }

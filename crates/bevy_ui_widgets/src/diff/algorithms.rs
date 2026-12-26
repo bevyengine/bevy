@@ -226,16 +226,34 @@ where
     // Read `R` and `DiffSource` per anchor so mutations from an earlier anchor are reflected here.
     let target_opt = world.get::<R>(anchor).map(Relationship::get);
     let source_opt = world.get::<DiffSource>(anchor).map(|s| s.0);
+    let has_snapshot = world.get::<SlotSnapshot<T>>(anchor).is_some();
+    let has_managed_state = has_snapshot && (slot.initialized || !slot.rows.is_empty());
 
     match (target_opt, source_opt.or(default_feed)) {
-        (None, _) => SlotAction::Detach,
-        (Some(_), None) => SlotAction::Skip,
+        (None, _) => {
+            if has_managed_state || (!slot.initialized && slot.rows.is_empty()) {
+                SlotAction::Detach
+            } else {
+                SlotAction::Skip
+            }
+        }
+        (Some(_), None) => {
+            if has_managed_state {
+                SlotAction::Detach
+            } else {
+                SlotAction::Skip
+            }
+        }
         (Some(target), Some(feed_entity)) => match world.get::<DiffFeed<T>>(feed_entity) {
             None => {
                 warn_once!(
-                    "DiffSource entity {feed_entity} on DiffSlot {anchor} does not have a matching DiffFeed."
+                    "Subscribed feed entity {feed_entity} for DiffSlot {anchor} does not have a matching DiffFeed."
                 );
-                SlotAction::Skip
+                if has_managed_state {
+                    SlotAction::Detach
+                } else {
+                    SlotAction::Skip
+                }
             }
             Some(feed) => {
                 let all_rows_alive = slot.rows.iter().all(|e| world.get_entity(e).is_ok());
@@ -277,10 +295,12 @@ where
         return;
     };
     if !has_rows {
-        warn_once!(
-            "DiffSlot entity {anchor} has no relationship target; \
-             relate DiffSlot to the target container."
-        );
+        if world.get::<R>(anchor).is_none() {
+            warn_once!(
+                "DiffSlot entity {anchor} has no relationship target; \
+                 relate DiffSlot to the target container."
+            );
+        }
         return;
     }
 
@@ -291,7 +311,8 @@ where
         .map(|mut s| core::mem::take(&mut s.bypass_change_detection().rows))
         .unwrap_or_default();
 
-    handler.detach(world, last_target, &mut rows);
+    let target = last_target.or_else(|| world.get::<R>(anchor).map(Relationship::get));
+    handler.detach(world, target, &mut rows);
 
     if let Some(mut slot_comp) = world.get_mut::<DiffSlot<R>>(anchor) {
         let slot = slot_comp.bypass_change_detection();
