@@ -1585,6 +1585,85 @@ mod tests {
     }
 
     #[test]
+    fn directional_shadow_lod_uses_the_associated_camera() {
+        use crate::{
+            renderer::{RenderDevice, RenderQueue},
+            view::{prepare_view_uniforms, RenderShadowLodOrigin, ViewUniform, ViewUniforms},
+        };
+        use bevy_diagnostic::FrameCount;
+        use bevy_math::Vec3;
+
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut world = World::new();
+        world.insert_resource(RenderDevice::from(device.clone()));
+        world.insert_resource(RenderQueue::new(queue.clone()));
+        world.init_resource::<FrameCount>();
+        world.init_resource::<ViewUniforms>();
+        world
+            .resource_mut::<ViewUniforms>()
+            .uniforms
+            .add_usages(wgpu::BufferUsages::COPY_SRC);
+        world.insert_resource(RenderShadowLodOrigin(Vec3::ZERO));
+
+        let view = |main, camera, position: Vec3| ExtractedView {
+            retained_view_entity: RetainedViewEntity::new(main, camera, 0),
+            clip_from_view: Mat4::IDENTITY,
+            world_from_view: GlobalTransform::from_translation(position),
+            clip_from_world: None,
+            target_format: OUTPUT_FORMAT,
+            viewport: UVec4::new(0, 0, 1, 1),
+            color_grading: ColorGrading::default(),
+            invert_culling: false,
+        };
+
+        // One main-world camera ID collides with a shadow view in the render
+        // world. The other doesn't exist in the render world at all.
+        let first_cascade = world.spawn_empty().id();
+        let first = MainEntity::from(first_cascade);
+        let second = MainEntity::from(Entity::from_raw_u32(100).unwrap());
+        let light = MainEntity::from(Entity::from_raw_u32(101).unwrap());
+        let left = Vec3::new(-200.0, 0.0, 0.0);
+        let right = Vec3::new(200.0, 0.0, 0.0);
+        for (main, position) in [(first, left), (second, right)] {
+            world.spawn((
+                extracted_camera(0, false, window_target()),
+                view(main, None, position),
+            ));
+        }
+        world
+            .entity_mut(first_cascade)
+            .insert(view(light, Some(first), Vec3::Y));
+        let second_cascade = world.spawn(view(light, Some(second), Vec3::Z)).id();
+        let shared_shadow = world.spawn(view(light, None, Vec3::X)).id();
+
+        world.run_system_once(prepare_view_uniforms).unwrap();
+
+        // Read back the actual view uniforms using wgpu's noop backend.
+        let buffer = world.resource::<ViewUniforms>().uniforms.buffer().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        wgpu::util::DownloadBuffer::read_buffer(
+            &device,
+            &queue,
+            &buffer.slice(..),
+            move |result| tx.send(result.unwrap().to_vec()).unwrap(),
+        );
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let bytes = rx.try_recv().unwrap();
+        let lod_position = |entity| {
+            let offset = world.get::<ViewUniformOffset>(entity).unwrap().offset;
+            encase::UniformBuffer::new(&bytes[offset as usize..])
+                .create::<ViewUniform>()
+                .unwrap()
+                .lod_view_world_position
+        };
+        assert_eq!(lod_position(shared_shadow), Vec3::ZERO);
+        assert_eq!(
+            [lod_position(first_cascade), lod_position(second_cascade)],
+            [left, right]
+        );
+    }
+
+    #[test]
     fn sort_cameras_assigns_sequential_indices_for_mixed_hdr_shared_target() {
         let mut world = World::new();
         world.init_resource::<SortedCameras>();
