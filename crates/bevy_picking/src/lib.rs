@@ -425,6 +425,7 @@ impl Plugin for InteractionPlugin {
             .init_resource::<hover::PreviousHoverMap>()
             .init_resource::<PickingSettings>()
             .init_resource::<hover::PointerCaptureMap>()
+            .init_resource::<hover::PreviousPointerCaptureMap>()
             .init_resource::<PointerState>()
             .add_message::<PointerCancel>()
             .add_message::<PointerClick>()

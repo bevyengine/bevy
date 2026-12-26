@@ -11,7 +11,7 @@ use bevy::{
     ui::{Expanded, Selected},
     ui_widgets::{
         tree_view_expand_self_update, tree_view_self_update, SelectedTreeItem, TreeItem,
-        TreeItemChildren, TreeItemExpandChange, TreeItemToggle, TreeView,
+        TreeItemChildren, TreeItemExpandChange, TreeItemHeader, TreeItemToggle, TreeView,
     },
 };
 
@@ -133,6 +133,7 @@ fn row_header(label: &'static str, expandable: bool) -> impl Scene {
     let toggle = if expandable { "+" } else { " " };
     bsn! {
         ShowcaseHeader
+        TreeItemHeader
         Hovered
         Node {
             display: Display::Flex,

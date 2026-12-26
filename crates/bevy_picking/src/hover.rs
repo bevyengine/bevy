@@ -108,6 +108,27 @@ impl PointerCaptureMap {
     }
 }
 
+/// The pointer capture state at the start of the current frame, before button releases or
+/// cancellations automatically clear captures in [`generate_hovermap`].
+///
+/// This allows [`pointer_events`](crate::events::pointer_events) to know whether a pointer was
+/// captured when a [`PointerAction::Release`] occurred so [`PointerClick`](crate::events::PointerClick)
+/// can be dispatched to the capturing entity.
+#[derive(Debug, Default, Resource)]
+pub struct PreviousPointerCaptureMap(pub HashMap<PointerId, (Entity, HitData)>);
+
+impl PreviousPointerCaptureMap {
+    /// Return the previously captured `(Entity, &HitData)` for `pointer`, or `None` if not captured.
+    pub fn get(&self, pointer: &PointerId) -> Option<(Entity, &HitData)> {
+        self.0.get(pointer).map(|(e, h)| (*e, h))
+    }
+
+    /// Returns `true` if `pointer` was captured before releases/cancellations were processed.
+    pub fn is_captured(&self, pointer: &PointerId) -> bool {
+        self.0.contains_key(pointer)
+    }
+}
+
 /// Gets the hovered entities for a `pointer_id` from a provided `HoverMap` inner map
 pub(crate) fn get_hovered_entities(
     hover_map: &HashMap<PointerId, EntityHashMap<HitData>>,
@@ -145,12 +166,16 @@ pub fn generate_hovermap(
     mut pointer_hits_reader: MessageReader<backend::PointerHits>,
     mut pointer_input_reader: MessageReader<PointerInput>,
     mut capture_map: ResMut<PointerCaptureMap>,
+    mut previous_capture_map: Option<ResMut<PreviousPointerCaptureMap>>,
     // Local
     mut over_map: Local<OverMap>,
     // Output
     mut hover_map: ResMut<HoverMap>,
     mut previous_hover_map: ResMut<PreviousHoverMap>,
 ) {
+    if let Some(previous_capture_map) = previous_capture_map.as_deref_mut() {
+        previous_capture_map.0.clone_from(&capture_map.0);
+    }
     reset_maps(
         &mut hover_map,
         &mut previous_hover_map,
@@ -844,6 +869,7 @@ mod tests {
         app.init_resource::<HoverMap>()
             .init_resource::<PreviousHoverMap>()
             .init_resource::<PointerCaptureMap>()
+            .init_resource::<PreviousPointerCaptureMap>()
             .add_message::<PointerInput>()
             .add_message::<backend::PointerHits>();
         // No pointer entity is spawned, so `PointerId::Mouse` is not active.
@@ -856,11 +882,29 @@ mod tests {
             make_hit(camera),
         );
 
+        // Frame 1: removed pointer is pruned from `PointerCaptureMap`, while
+        // `PreviousPointerCaptureMap` preserves it for same-frame release click dispatch.
         assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
 
         assert!(!app
             .world()
             .resource::<PointerCaptureMap>()
             .is_captured(&PointerId::Mouse));
+        assert_eq!(
+            app.world()
+                .resource::<PreviousPointerCaptureMap>()
+                .get(&PointerId::Mouse)
+                .map(|(entity, _)| entity),
+            Some(captured_entity)
+        );
+
+        // Frame 2: `PreviousPointerCaptureMap` is now empty for the removed pointer.
+        assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
+
+        assert!(app
+            .world()
+            .resource::<PreviousPointerCaptureMap>()
+            .get(&PointerId::Mouse)
+            .is_none());
     }
 }
