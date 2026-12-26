@@ -367,7 +367,7 @@ fn setup(
             CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
             SolariLighting::default(),
         ),
-        || !args.no_solari,
+        !args.no_solari,
     );
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
     if dlss_rr_supported.is_some() && !args.no_solari {
