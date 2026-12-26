@@ -536,7 +536,7 @@ impl<'a> UiLayoutTree<'a, '_, '_> {
         })
     }
 
-    /// `round_layout` misses out-of-flow nodes in hidden subtrees (DioxusLabs/taffy#1357).
+    // TODO: Remove once DioxusLabs/taffy#1378 fixes `round_layout` for hidden subtrees.
     fn compute_hidden_layout(&mut self, node_id: NodeId) -> LayoutOutput {
         let output = compute_hidden_layout(self, node_id);
         self.layout_mut(node_id).set_rounded(Layout::with_order(0));
