@@ -11,6 +11,7 @@ use bevy_render::{
 use crate::prepass::DepthPrepass;
 
 use super::{OitResolveBindGroup, OitResolvePipeline, OitResolvePipelineId};
+use crate::oit::OitBuffers;
 
 pub fn oit_resolve(
     view: ViewQuery<(
@@ -25,6 +26,7 @@ pub fn oit_resolve(
     resolve_pipeline: Option<Res<OitResolvePipeline>>,
     bind_group: Option<Res<OitResolveBindGroup>>,
     pipeline_cache: Res<PipelineCache>,
+    buffers: Option<Res<OitBuffers>>,
     mut ctx: RenderContext,
 ) {
     let (
@@ -51,6 +53,12 @@ pub fn oit_resolve(
     let Some(pipeline) = pipeline_cache.get_render_pipeline(oit_resolve_pipeline_id.0) else {
         return;
     };
+    let Some(buffers) = buffers else {
+        return;
+    };
+    let Some(atomic_counter) = buffers.atomic_counter.buffer() else {
+        return;
+    };
 
     let depth_bind_group = if !depth_prepass {
         Some(ctx.render_device().create_bind_group(
@@ -64,6 +72,10 @@ pub fn oit_resolve(
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
+
+    // Reset the node counter after the transparent pass so the next pass starts from zero.
+    ctx.command_encoder()
+        .clear_buffer(atomic_counter, 0, Some(size_of::<u32>() as u64));
 
     let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
         label: Some("oit_resolve"),
