@@ -81,6 +81,15 @@ fn continue_background(position: vec2<f32>, nearness: f32, turn: f32, jitter: f3
     return sum.rgb / sum.a;
 }
 
+/// How much shrinking the image and stretching it back blur it, as four times their variance along each
+/// axis, in small pixels: 1/12 for the average of each texel, and 1/3 for the cubic B-spline.
+const RESAMPLING_BLUR: f32 = 4.0 * (1.0 / 12.0 + 1.0 / 3.0);
+
+/// The radius that gives a disc of this one together with the resampling.
+fn without_resampling(radius: f32) -> f32 {
+    return sqrt(max(radius * radius - RESAMPLING_BLUR, 0.0));
+}
+
 /// A point of a spiral that is spread evenly over the aperture.
 struct AperturePoint {
     /// From the aperture's center, with y down as on screen.
@@ -103,14 +112,15 @@ fn aperture_point(i: u32, samples: u32, turn: f32, jitter: f32) -> AperturePoint
 fn gather_background(position: vec2<f32>, center: vec4<f32>, turn: f32, jitter: f32) -> vec3<f32> {
     var sum = vec4(center.rgb, 1.0) / max(center.a * center.a, 0.5);
     let samples = sample_count(center.a);
+    let reach = without_resampling(center.a);
     for (var i = 0u; i < samples; i++) {
         let point = aperture_point(i, samples, turn, jitter);
         // The image of the aperture is upright beyond the focus, and upside down nearer than it.
-        let s = image_at(position - point.offset * center.a);
+        let s = image_at(position - point.offset * reach);
         // Light from something beyond this pixel is cut off by this pixel's own surface, so it
         // spreads here only as wide as this pixel's blur does.
-        let radius = min(max(s.a, 0.0), center.a);
-        let weight = disc_coverage(radius, point.along * center.a) / max(radius * radius, 0.5);
+        let radius = min(without_resampling(max(s.a, 0.0)), reach);
+        let weight = disc_coverage(radius, point.along * reach) / max(radius * radius, 0.5);
         sum += vec4(s.rgb, 1.0) * weight * point.share * (1.0 - in_foreground(settings, s.a));
     }
     return sum.rgb / sum.a;
@@ -125,18 +135,18 @@ struct Foreground {
 
 fn gather_foreground(position: vec2<f32>, largest: f32, turn: f32, jitter: f32) -> Foreground {
     // To the outside of the half pixel that a disc's edge fades over.
-    let reach = largest + 0.5;
+    let reach = without_resampling(largest) + 0.5;
     var out: Foreground;
     let samples = sample_count(reach);
     for (var i = 0u; i < samples; i++) {
         let point = aperture_point(i, samples, turn, jitter);
         let s = image_at(position + point.offset * reach);
-        let radius = max(-s.a, 0.5);
+        let radius = max(without_resampling(max(-s.a, 0.0)), 0.5);
         let reaches = disc_coverage(radius, point.along * reach) * in_foreground(settings, s.a);
         // Its light is spread over its disc, and this point stands for a part of the kernel's.
         let spread = reach * reach / (radius * radius * f32(samples));
         let light = vec4(s.rgb, 1.0) * reaches * point.share * spread;
-        let near = is_nearer(radius, largest);
+        let near = is_nearer(-s.a, largest);
         out.nearer += light * near;
         out.farther += light * (1.0 - near);
     }

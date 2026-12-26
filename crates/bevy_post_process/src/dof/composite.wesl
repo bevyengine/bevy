@@ -24,6 +24,9 @@ import package::dof::utils::{
 /// The largest blur radius, in full size pixels, that stays within a pixel.
 const UNNOTICED_RADIUS: f32 = 0.5;
 
+/// From this blur radius, in pixels of the small image, linear interpolation doesn't show its texels.
+const SMOOTH_RADIUS: f32 = 4.0;
+
 /// Turns an offset by this many quarters of a turn.
 fn quarter_turns(offset: vec2<i32>, turns: i32) -> vec2<i32> {
     let turned = select(offset, vec2(-offset.y, offset.x), (turns & 1) == 1);
@@ -156,14 +159,43 @@ fn wide_slight_blur(pixel: vec2<i32>, radius: f32, reach: f32) -> vec3<f32> {
     return blur_average(blur);
 }
 
+/// Samples a small image with a cubic B-spline, in four samples, after Sigg and Hadwiger, "Fast
+/// Third-Order Texture Filtering" (GPU Gems 2). Linear interpolation would show its texels where the
+/// blur is only a few of them wide.
+fn sample_smoothly(image: texture_2d<f32>, position: vec2<f32>) -> vec4<f32> {
+    let corner = floor(position - 0.5);
+    let f = position - 0.5 - corner;
+    let g = 1.0 - f;
+    let w0 = g * g * g / 6.0;
+    let w1 = 2.0 / 3.0 - f * f * (2.0 - f) / 2.0;
+    let w3 = f * f * f / 6.0;
+    let w2 = 1.0 - w0 - w1 - w3;
+    // Each pair of texels is one linear sample between them.
+    let size = vec2<f32>(textureDimensions(image));
+    let before = (corner - 0.5 + w1 / (w0 + w1)) / size;
+    let after = (corner + 1.5 + w3 / (w2 + w3)) / size;
+    let above = textureSampleLevel(image, linear_sampler, before, 0.0) * (w0.x + w1.x)
+        + textureSampleLevel(image, linear_sampler, vec2(after.x, before.y), 0.0) * (w2.x + w3.x);
+    let below = textureSampleLevel(image, linear_sampler, vec2(before.x, after.y), 0.0) * (w0.x + w1.x)
+        + textureSampleLevel(image, linear_sampler, after, 0.0) * (w2.x + w3.x);
+    return above * (w0.y + w1.y) + below * (w2.y + w3.y);
+}
+
 /// The background at a position in the small image, interpolated without the texels that aren't
 /// blurred: those are of something in focus.
 fn blurred_background(position: vec2<f32>) -> vec3<f32> {
-    // Where all four are, which is most often, the sampler can do it.
-    let uv = position / vec2<f32>(textureDimensions(background));
-    let blurs = textureGather(3, background, linear_sampler, uv);
-    if all(blurs >= vec4(layers_start(settings))) {
-        return textureSampleLevel(background, linear_sampler, uv, 0.0).rgb;
+    // Where all around are, which is most often, the sampler can do it.
+    let size = vec2<f32>(textureDimensions(background));
+    if all(textureGather(3, background, linear_sampler, position / size) >= vec4(SMOOTH_RADIUS)) {
+        return textureSampleLevel(background, linear_sampler, position / size, 0.0).rgb;
+    }
+    var smallest = vec4(settings.max_radius);
+    for (var i = 0; i < 4; i++) {
+        let at = position + vec2(f32(i & 1), f32(i >> 1)) * 2.0 - 1.0;
+        smallest = min(smallest, textureGather(3, background, linear_sampler, at / size));
+    }
+    if all(smallest >= vec4(layers_start(settings))) {
+        return sample_smoothly(background, position).rgb;
     }
     let last = vec2<i32>(textureDimensions(background)) - 1;
     let corner = position - 0.5;
@@ -194,7 +226,10 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // needed.
     let start = layers_start(settings);
     if tile.z >= 2.0 * start && tile.w <= start {
-        return vec4(finite(textureSampleLevel(background, linear_sampler, small_uv, 0.0).rgb), 1.0);
+        if tile.z >= SMOOTH_RADIUS {
+            return vec4(finite(textureSampleLevel(background, linear_sampler, small_uv, 0.0).rgb), 1.0);
+        }
+        return vec4(finite(sample_smoothly(background, small_position).rgb), 1.0);
     }
 
     let radius = blur_radius(settings, textureLoad(depth, vec2<i32>(in.position.xy), 0));
@@ -211,7 +246,10 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if blurred > 0.0 {
         color = mix(color, blurred_background(small_position), blurred);
     }
-    let front = textureSampleLevel(foreground, linear_sampler, small_uv, 0.0);
+    var front = vec4(0.0);
+    if tile.w > start {
+        front = sample_smoothly(foreground, small_position);
+    }
     // Opaque, as in Bevy's: what blurs past an object's edge would be lost where a camera's image is
     // blended over another's.
     return vec4(finite(color * (1.0 - front.a) + front.rgb), 1.0);

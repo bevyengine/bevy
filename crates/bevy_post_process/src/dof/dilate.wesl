@@ -10,7 +10,7 @@ import package::dof::utils::{DepthOfField, TILE_SIZE};
 
 /// How far past what the gather writes the foreground gets, in pixels of the small image, as it
 /// is smoothed and then interpolated.
-const SMOOTHING_REACH: f32 = 2.0;
+const SMOOTHING_REACH: f32 = 3.0;
 
 @compute @workgroup_size(8, 8, 1)
 fn dilate(@builtin(global_invocation_id) id: vec3<u32>) {
