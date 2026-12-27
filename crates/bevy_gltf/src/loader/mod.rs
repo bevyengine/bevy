@@ -257,7 +257,7 @@ pub struct GltfLoaderSettings {
     ///
     /// Otherwise, nodes will be loaded and retained in RAM/VRAM according to the active flags.
     pub load_meshes: RenderAssetUsages,
-    /// If empty, the gltf materials will be skipped.
+    /// If empty, glTF materials and their textures will be skipped.
     ///
     /// Otherwise, materials will be loaded and retained in RAM/VRAM according to the active flags.
     pub load_materials: RenderAssetUsages,
@@ -353,8 +353,6 @@ impl GltfLoader {
             .to_string();
         let buffer_data = load_buffers(&gltf, load_context).await?;
 
-        let linear_textures = get_linear_textures(&gltf.document);
-
         let convert_coordinates = match settings.convert_coordinates {
             Some(convert_coordinates) => convert_coordinates,
             None => loader.default_convert_coordinates,
@@ -427,10 +425,11 @@ impl GltfLoader {
             }
         }
 
-        let default_sampler = match settings.default_sampler.as_ref() {
-            Some(sampler) => sampler,
-            None => &loader.default_sampler.lock().unwrap().clone(),
-        };
+        let load_materials = !settings.load_materials.is_empty();
+
+        let mut materials = vec![];
+        let mut named_materials = <HashMap<_, _>>::default();
+
         // We collect handles to ensure loaded images from paths are not unloaded before they are used elsewhere
         // in the loader. This prevents "reloads", but it also prevents dropping the is_srgb context on reload.
         //
@@ -438,65 +437,65 @@ impl GltfLoader {
         // later in the loader when looking up handles for materials. However this would mean
         // that the material's load context would no longer track those images as dependencies.
         let mut texture_handles = Vec::new();
-        if gltf.textures().len() == 1 || cfg!(target_family = "wasm") {
-            for texture in gltf.textures() {
-                let image = load_image(
-                    texture.clone(),
-                    &buffer_data,
-                    &linear_textures,
-                    load_context.path(),
-                    loader.supported_compressed_formats,
-                    default_sampler,
-                    settings,
-                )
-                .await?;
-                image.process_loaded_texture(load_context, &mut texture_handles);
-                // let extensions handle texture data
-                for extension in extensions.iter_mut() {
-                    extension.on_texture(&texture, texture_handles.last().unwrap().clone());
-                }
-            }
-        } else {
-            // This cfg is redundant, but if we don't explicitly cfg it out, Wasm will compile it
-            // and fail.
-            #[cfg(not(target_family = "wasm"))]
-            {
-                let textures = IoTaskPool::get().scope(|scope| {
-                    gltf.textures().for_each(|gltf_texture| {
-                        let asset_path = load_context.path().clone();
-                        let linear_textures = &linear_textures;
-                        let buffer_data = &buffer_data;
-                        scope.spawn(async move {
-                            load_image(
-                                gltf_texture,
-                                buffer_data,
-                                linear_textures,
-                                &asset_path,
-                                loader.supported_compressed_formats,
-                                default_sampler,
-                                settings,
-                            )
-                            .await
-                        });
-                    });
-                });
-                // order is preserved if the futures are only spawned from the root scope
-                for (result, texture) in textures.into_iter().zip(gltf.textures()) {
-                    result?.process_loaded_texture(load_context, &mut texture_handles);
+        if load_materials {
+            let linear_textures = get_linear_textures(&gltf.document);
+            let default_sampler = match settings.default_sampler.as_ref() {
+                Some(sampler) => sampler,
+                None => &loader.default_sampler.lock().unwrap().clone(),
+            };
+            if gltf.textures().len() == 1 || cfg!(target_family = "wasm") {
+                for texture in gltf.textures() {
+                    let image = load_image(
+                        texture.clone(),
+                        &buffer_data,
+                        &linear_textures,
+                        load_context.path(),
+                        loader.supported_compressed_formats,
+                        default_sampler,
+                        settings,
+                    )
+                    .await?;
+                    image.process_loaded_texture(load_context, &mut texture_handles);
                     // let extensions handle texture data
                     for extension in extensions.iter_mut() {
                         extension.on_texture(&texture, texture_handles.last().unwrap().clone());
                     }
                 }
+            } else {
+                // This cfg is redundant, but if we don't explicitly cfg it out, Wasm will compile it
+                // and fail.
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    let textures = IoTaskPool::get().scope(|scope| {
+                        gltf.textures().for_each(|gltf_texture| {
+                            let asset_path = load_context.path().clone();
+                            let linear_textures = &linear_textures;
+                            let buffer_data = &buffer_data;
+                            scope.spawn(async move {
+                                load_image(
+                                    gltf_texture,
+                                    buffer_data,
+                                    linear_textures,
+                                    &asset_path,
+                                    loader.supported_compressed_formats,
+                                    default_sampler,
+                                    settings,
+                                )
+                                .await
+                            });
+                        });
+                    });
+                    // order is preserved if the futures are only spawned from the root scope
+                    for (result, texture) in textures.into_iter().zip(gltf.textures()) {
+                        result?.process_loaded_texture(load_context, &mut texture_handles);
+                        // let extensions handle texture data
+                        for extension in extensions.iter_mut() {
+                            extension.on_texture(&texture, texture_handles.last().unwrap().clone());
+                        }
+                    }
+                }
             }
-        }
 
-        let load_materials = !settings.load_materials.is_empty();
-
-        let mut materials = vec![];
-        let mut named_materials = <HashMap<_, _>>::default();
-        // Only include materials in the output if they're set to be retained in the MAIN_WORLD and/or RENDER_WORLD by the load_materials flag
-        if load_materials {
             // NOTE: materials must be loaded after textures because image load() calls will happen
             // before load_builder().with_settings().load(), preventing is_srgb from being set
             // properly.
@@ -2081,16 +2080,24 @@ pub struct MorphTargetNames {
 
 #[cfg(test)]
 mod test {
-    use std::path::Path;
+    use alloc::sync::Arc;
+    use std::{
+        path::Path,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Mutex,
+        },
+    };
 
     use crate::{material::GltfMaterialKey, Gltf, GltfLoaderSettings};
     use bevy_app::{App, TaskPoolPlugin};
     use bevy_asset::{
         io::{
             memory::{Dir, MemoryAssetReader},
-            AssetSourceBuilder, AssetSourceId,
+            AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceId, PathStream, Reader,
         },
-        AssetApp, AssetLoader, AssetPlugin, AssetServer, Assets, Handle, LoadContext, LoadState,
+        AssetApp, AssetLoader, AssetPlugin, AssetServer, Assets, CowArc, Handle, LoadContext,
+        LoadState, RenderAssetUsages,
     };
     use bevy_ecs::{resource::Resource, world::World};
     use bevy_image::{Image, ImageLoaderSettings};
@@ -2101,8 +2108,11 @@ mod test {
     use bevy_world_serialization::WorldSerializationPlugin;
 
     fn test_app(dir: Dir) -> App {
+        test_app_with_reader(MemoryAssetReader { root: dir })
+    }
+
+    fn test_app_with_reader(reader: impl AssetReader + Clone) -> App {
         let mut app = App::new();
-        let reader = MemoryAssetReader { root: dir };
         app.register_asset_source(
             AssetSourceId::Default,
             AssetSourceBuilder::new(move || Box::new(reader.clone())),
@@ -2575,6 +2585,29 @@ mod test {
         });
     }
 
+    /// A fake loader to avoid actually loading any image data and just return an image.
+    #[derive(TypePath)]
+    struct FakePngLoader;
+
+    impl AssetLoader for FakePngLoader {
+        type Asset = Image;
+        type Error = std::io::Error;
+        type Settings = ImageLoaderSettings;
+
+        async fn load(
+            &self,
+            _reader: &mut dyn Reader,
+            _settings: &Self::Settings,
+            _load_context: &mut LoadContext<'_>,
+        ) -> Result<Self::Asset, Self::Error> {
+            Ok(Image::default())
+        }
+
+        fn extensions(&self) -> &[&str] {
+            &["png"]
+        }
+    }
+
     #[test]
     fn reads_images_in_custom_asset_source() {
         let (mut app, dir) = test_app_custom_asset_source();
@@ -2622,29 +2655,6 @@ mod test {
         // We don't care that the image contains reasonable info since we won't actually use it.
         dir.insert_asset_text(Path::new("abc.png"), "Sup");
 
-        /// A fake loader to avoid actually loading any image data and just return an image.
-        #[derive(TypePath)]
-        struct FakePngLoader;
-
-        impl AssetLoader for FakePngLoader {
-            type Asset = Image;
-            type Error = std::io::Error;
-            type Settings = ImageLoaderSettings;
-
-            async fn load(
-                &self,
-                _reader: &mut dyn bevy_asset::io::Reader,
-                _settings: &Self::Settings,
-                _load_context: &mut LoadContext<'_>,
-            ) -> Result<Self::Asset, Self::Error> {
-                Ok(Image::default())
-            }
-
-            fn extensions(&self) -> &[&str] {
-                &["png"]
-            }
-        }
-
         app.init_asset::<Image>()
             .register_asset_loader(FakePngLoader);
 
@@ -2657,6 +2667,192 @@ mod test {
                 .is_loaded_with_dependencies(&handle)
                 .then_some(())
         });
+    }
+
+    #[derive(Clone)]
+    struct CountingReader {
+        inner: MemoryAssetReader,
+        png_reads: Arc<AtomicUsize>,
+    }
+
+    impl AssetReader for CountingReader {
+        async fn read<'a>(
+            &'a self,
+            path: CowArc<'a, Path>,
+        ) -> Result<impl Reader + 'a, AssetReaderError> {
+            if path.extension().is_some_and(|ext| ext == "png") {
+                self.png_reads.fetch_add(1, Ordering::Relaxed);
+            }
+            self.inner.read(path).await
+        }
+
+        async fn read_meta<'a>(
+            &'a self,
+            path: CowArc<'a, Path>,
+        ) -> Result<impl Reader + 'a, AssetReaderError> {
+            self.inner.read_meta(path).await
+        }
+
+        async fn read_directory<'a>(
+            &'a self,
+            path: &'a Path,
+        ) -> Result<Box<PathStream>, AssetReaderError> {
+            self.inner.read_directory(path).await
+        }
+
+        async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
+            self.inner.is_directory(path).await
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct TextureLog(Arc<Mutex<Vec<usize>>>);
+
+    impl super::extensions::GltfExtensionHandler for TextureLog {
+        fn dyn_clone(&self) -> Box<dyn super::extensions::ErasedGltfExtensionHandler> {
+            Box::new(self.clone())
+        }
+
+        fn on_texture(&mut self, texture: &gltf::Texture, _: Handle<Image>) {
+            self.0.lock().unwrap().push(texture.index());
+        }
+    }
+
+    fn load_without_materials(app: &mut App, path: &'static str) -> Handle<Gltf> {
+        let server = app.world().resource::<AssetServer>().clone();
+        let handle: Handle<Gltf> = server
+            .load_builder()
+            .with_settings(|s: &mut GltfLoaderSettings| {
+                s.load_materials = RenderAssetUsages::empty();
+            })
+            .load(path);
+        run_app_until(app, |_| {
+            if let LoadState::Failed(err) = server.load_state(&handle) {
+                panic!("{err}");
+            }
+            if let bevy_asset::RecursiveDependencyLoadState::Failed(err) =
+                server.recursive_dependency_load_state(&handle)
+            {
+                panic!("Unexpected dependency failure: {err}");
+            }
+            server.is_loaded_with_dependencies(&handle).then_some(())
+        });
+        handle
+    }
+
+    #[test]
+    fn texture_loading_follows_material_settings() {
+        use bevy_mesh::Mesh;
+
+        // Two images exercise the task-pool path. Omit both files when
+        // skipping materials so any accidental dependency is observable.
+        for skip in [false, true] {
+            let dir = Dir::default();
+            dir.insert_asset_text(Path::new("mesh.gltf"), r#"{
+                "asset": {"version": "2.0"},
+                "buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+                "bufferViews": [{"buffer": 0, "byteLength": 36}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]}],
+                "images": [{"uri": "color.png"}, {"uri": "metal.png"}],
+                "textures": [{"source": 0}, {"source": 1}],
+                "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicRoughnessTexture": {"index": 1}}}],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+                "nodes": [{"mesh": 0}],
+                "scenes": [{"nodes": [0]}],
+                "scene": 0
+            }"#);
+            if !skip {
+                dir.insert_asset_text(Path::new("color.png"), "color");
+                dir.insert_asset_text(Path::new("metal.png"), "metal");
+            }
+            let png_reads = Arc::new(AtomicUsize::new(0));
+            let mut app = test_app_with_reader(CountingReader {
+                inner: MemoryAssetReader { root: dir },
+                png_reads: png_reads.clone(),
+            });
+            app.init_asset::<Image>()
+                .register_asset_loader(FakePngLoader);
+            let callbacks = TextureLog::default();
+            app.world()
+                .resource::<super::extensions::GltfExtensionHandlers>()
+                .0
+                .write_blocking()
+                .push(Box::new(callbacks.clone()));
+            let server = app.world().resource::<AssetServer>().clone();
+            let handle = if skip {
+                load_without_materials(&mut app, "mesh.gltf")
+            } else {
+                let handle = server.load::<Gltf>("mesh.gltf");
+                run_app_until(&mut app, |_| {
+                    server.is_loaded_with_dependencies(&handle).then_some(())
+                });
+                handle
+            };
+
+            let gltf = app.world().resource::<Assets<Gltf>>().get(&handle).unwrap();
+            let primitive = &gltf.meshes[0].primitives[0];
+            let mesh = app
+                .world()
+                .resource::<Assets<Mesh>>()
+                .get(&primitive.mesh)
+                .unwrap();
+            assert_eq!(mesh.count_vertices(), 3);
+            let images = app.world().resource::<Assets<Image>>();
+            if skip {
+                assert_eq!(png_reads.load(Ordering::Relaxed), 0);
+                assert!(callbacks.0.lock().unwrap().is_empty());
+                assert!(images.is_empty());
+                assert!(gltf.materials.is_empty());
+                assert!(primitive.material.is_none());
+                assert!(server.get_path_id("color.png").is_none());
+                assert!(server.get_path_id("metal.png").is_none());
+            } else {
+                assert_eq!(png_reads.load(Ordering::Relaxed), 2);
+                assert_eq!(*callbacks.0.lock().unwrap(), [0, 1]);
+                assert_eq!(images.len(), 2);
+                let material = &gltf.materials[primitive.material.unwrap()];
+                assert!(images.contains(material.base_color_texture.as_ref().unwrap()));
+                assert!(images.contains(material.metallic_roughness_texture.as_ref().unwrap()));
+            }
+        }
+    }
+
+    #[test]
+    fn skipping_materials_avoids_decoding_embedded_images() {
+        // Neither source is a valid PNG. Attempting to decode either one
+        // would fail the entire glTF load.
+        let dir = Dir::default();
+        dir.insert_asset_text(
+            Path::new("data.gltf"),
+            r#"{
+            "asset": {"version":"2.0"},
+            "textures": [{"source":0}],
+            "images": [{"uri":"data:image/png;base64,AAAA"}]
+        }"#,
+        );
+        let glb = gltf::binary::Glb {
+            header: gltf::binary::Header {
+                magic: *b"glTF",
+                version: 2,
+                length: 0,
+            },
+            json: br#"{
+                "asset":{"version":"2.0"},
+                "buffers":[{"byteLength":4}],
+                "bufferViews":[{"buffer":0,"byteLength":4}],
+                "textures":[{"source":0}],
+                "images":[{"bufferView":0,"mimeType":"image/png"}]
+            }"#[..]
+                .into(),
+            bin: Some(vec![0; 4].into()),
+        };
+        dir.insert_asset(Path::new("embedded.glb"), glb.to_vec().unwrap());
+        let mut app = test_app(dir);
+        app.init_asset::<Image>();
+        for path in ["data.gltf", "embedded.glb"] {
+            let _handle = load_without_materials(&mut app, path);
+            assert!(app.world().resource::<Assets<Image>>().is_empty());
+        }
     }
 
     #[test]
