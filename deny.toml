@@ -4,13 +4,6 @@ all-features = true
 [advisories]
 version = 2
 ignore = [
-  # zvariant, zbus_names, and zvariant_derive were merged into zbus 6.
-  # Ignore their unmaintained advisories until AccessKit and AT-SPI migrate.
-  # See: https://github.com/z-galaxy/zbus/issues/2043
-  # https://github.com/AccessKit/accesskit/pull/834
-  "RUSTSEC-2026-0370",
-  "RUSTSEC-2026-0371",
-  "RUSTSEC-2026-0372",
   # Fixed in zbus 6.9, waiting on accesskit update
   # Risk is a screenreader stop working
   # See: https://rustsec.org/advisories/RUSTSEC-2026-0724
@@ -22,17 +15,6 @@ ignore = [
   # https://rustsec.org/advisories/RUSTSEC-2026-0195
   "RUSTSEC-2026-0194",
   "RUSTSEC-2026-0195",
-  # ttf-parser was announced as unmaintained.
-  # See: https://rustsec.org/advisories/RUSTSEC-2026-0192
-  # Ignoring to unblock ci
-  "RUSTSEC-2026-0192",
-  # paste was announced as unmaintained with no explanation or replacement
-  # See: https://rustsec.org/advisories/RUSTSEC-2024-0436
-  # Bevy relies on this in multiple indirect ways, so ignoring it is the only feasible current solution
-  "RUSTSEC-2024-0436",
-  # unmaintained: postcard -> heapless -> atomic-polyfill
-  # See https://github.com/jamesmunns/postcard/issues/223
-  "RUSTSEC-2023-0089",
 ]
 
 [licenses]
