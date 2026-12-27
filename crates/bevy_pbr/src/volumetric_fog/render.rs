@@ -717,7 +717,7 @@ pub fn prepare_volumetric_fog_uniforms(
                     exterior: !interior,
                     density_texture: fog_volume.density_texture.as_ref().map(Handle::id),
                 },
-                view_from_local.translation.length(),
+                fog_volume_sort_key(&view_from_local),
             ));
         }
 
@@ -811,6 +811,11 @@ fn fog_volume_reaches_near_plane(view_from_local: &Affine3A, clip_from_view: &Ma
     })
 }
 
+/// Calculates the farthest depth of the fog volume in view space.
+fn fog_volume_sort_key(view_from_local: &Affine3A) -> f32 {
+    -view_from_local.translation.z + 0.5 * view_from_local.matrix3.row(2).abs().element_sum()
+}
+
 /// Given the local transforms, returns the matrix that transforms model space
 /// to clip space.
 fn calculate_fog_volume_clip_from_local_transforms(
@@ -892,5 +897,39 @@ mod tests {
             &world_from_local,
             &clip_from_view
         ));
+    }
+
+    #[test]
+    fn nested_fog_volumes_ordering() {
+        let inner_volume = Affine3A::from_scale_rotation_translation(
+            Vec3::splat(2.0),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 0.0, -3.0),
+        );
+        let outer_volume = Affine3A::from_scale_rotation_translation(
+            Vec3::splat(20.0),
+            Quat::IDENTITY,
+            Vec3::ZERO,
+        );
+        let inner_volume_sort_key = fog_volume_sort_key(&inner_volume);
+        let outer_volume_sort_key = fog_volume_sort_key(&outer_volume);
+        assert!(outer_volume_sort_key > inner_volume_sort_key);
+    }
+
+    #[test]
+    fn wide_fog_volume_ordering() {
+        let wide_volume = Affine3A::from_scale_rotation_translation(
+            Vec3::new(20.0, 8.0, 0.5),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 0.0, -8.0),
+        );
+        let small_volume = Affine3A::from_scale_rotation_translation(
+            Vec3::splat(2.5),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 0.0, -16.0),
+        );
+        let wide_volume_sort_key = fog_volume_sort_key(&wide_volume);
+        let small_volume_sort_key = fog_volume_sort_key(&small_volume);
+        assert!(small_volume_sort_key > wide_volume_sort_key);
     }
 }
