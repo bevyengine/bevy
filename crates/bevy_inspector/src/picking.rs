@@ -502,6 +502,8 @@ pub(crate) fn pick_for_inspector(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bevy_app::Update;
     use bevy_app::{App, PreUpdate, TaskPoolPlugin};
     use bevy_asset::{AssetApp, AssetPlugin, Assets};
@@ -1400,6 +1402,7 @@ mod tests {
             window: Entity::PLACEHOLDER,
             force: None,
             id: 0,
+            timestamp: Duration::default(),
         });
         write_pointer_hits(app, PointerId::Touch(0), hits);
         send_pointer(app, PointerId::Touch(0), action);
