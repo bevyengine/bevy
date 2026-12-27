@@ -108,7 +108,8 @@ fn evaluate_mirror_brdf(wo: vec3<f32>, wi: vec3<f32>, world_normal: vec3<f32>, m
     if distance(mirror_wi, wi) >= 0.0001 { return vec3(0.0); }
 
     let F0 = mix(calculate_F0_dielectric(vec3(material.reflectance)), material.base_color, material.metallic);
-    return F0 + (1.0 - F0) * pow5(saturate(1.0 - LdotH));
+    let F90 = mix(calculate_F90_dielectric(material.reflectance), 1.0, material.metallic);
+    return F0 + (F90 - F0) * pow5(saturate(1.0 - LdotH));
 }
 
 /// The parts of `evaluate_brdf` that only depend on the shading point, meant for RIS.
@@ -141,7 +142,8 @@ fn brdf_eval_context(wo: vec3<f32>, world_normal: vec3<f32>, material: ResolvedM
     let c_metal = 1.0 + F0_metal * multiscattering_factor;
     let c_dielectric = 1.0 + F0_dielectric * multiscattering_factor;
     let specular_a = mix(c_dielectric * F0_dielectric, c_metal * F0_metal, material.metallic);
-    let specular_b = mix(c_dielectric * (1.0 - F0_dielectric), c_metal * (1.0 - F0_metal), material.metallic);
+    let F90_dielectric = calculate_F90_dielectric(material.reflectance);
+    let specular_b = mix(c_dielectric * (F90_dielectric - F0_dielectric), c_metal * (1.0 - F0_metal), material.metallic);
     let a2 = material.roughness * material.roughness;
     return BrdfEvalContext(
         wo,
@@ -194,7 +196,8 @@ fn lobe_reflectances(material: ResolvedMaterial, F_ab: vec2<f32>) -> LobeReflect
     let F0_dielectric = calculate_F0_dielectric(vec3(material.reflectance));
     let multiscattering_factor = 1.0 / (F_ab.x + F_ab.y) - 1.0;
     let rho_specular_metallic = (F0_metal * F_ab.x + F_ab.y) * (1.0 + F0_metal * multiscattering_factor);
-    let rho_specular_dielectric = (F0_dielectric * F_ab.x + F_ab.y) * (1.0 + F0_dielectric * multiscattering_factor);
+    let F90_dielectric = calculate_F90_dielectric(material.reflectance);
+    let rho_specular_dielectric = (F0_dielectric * F_ab.x + F90_dielectric * F_ab.y) * (1.0 + F0_dielectric * multiscattering_factor);
     return LobeReflectances(
         mix(rho_specular_dielectric, rho_specular_metallic, material.metallic),
         (1.0 - material.metallic) * (1.0 - rho_specular_dielectric) * material.base_color,
@@ -214,6 +217,22 @@ fn specular_lobe_sampling_probability(material: ResolvedMaterial, F_ab: vec2<f32
     // Give smooth dielectric reflections more specular samples to prevent undersampling
     let roughness_biased_probability = mix(0.5, energy_probability, material.perceptual_roughness);
     return max(energy_probability, roughness_biased_probability);
+}
+
+/// Reflectance at grazing angles.
+///
+/// Schlick's approximation reflects too much light when F0 is low, so lower F90 to match the average of the exact
+/// Fresnel equations.
+/// See https://blog.selfshadow.com/publications/s2017-shading-course/imageworks/s2017_pbs_imageworks_slides_v2.pdf#page=23.
+fn calculate_F90_dielectric(reflectance: f32) -> f32 {
+    // F0 = 0.16 * reflectance^2, see calculate_F0_dielectric
+    let F0_sqrt = 0.4 * saturate(reflectance);
+    let F0 = F0_sqrt * F0_sqrt;
+    // Fit for the average of the exact Fresnel equations (page 23): (ior - 1) / (4.08567 + 1.00071 * ior)
+    // Plugging in ior = (1 + F0_sqrt) / (1 - F0_sqrt) and simplifying gives:
+    let F_average = 2.0 * F0_sqrt / (5.08638 - 3.08496 * F0_sqrt);
+    // The average of Schlick's approximation is F0 + (F90 - F0) / 21 (page 28). Set it equal to F_average and solve for F90.
+    return saturate(F0 + 21.0 * (F_average - F0));
 }
 
 /// Scale/bias approximation
