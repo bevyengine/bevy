@@ -1,7 +1,5 @@
 //! The touch input functionality.
 
-use core::time::Duration;
-
 #[cfg(feature = "bevy_reflect")]
 use bevy_ecs::prelude::ReflectMessage;
 use bevy_ecs::{
@@ -66,8 +64,6 @@ pub struct TouchInput {
     pub force: Option<ForceTouch>,
     /// The unique identifier of the finger.
     pub id: u64,
-    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
-    pub timestamp: Duration,
 }
 
 /// A force description of a [`Touch`] input.
@@ -464,8 +460,6 @@ pub fn touch_screen_input_system(
 
 #[cfg(test)]
 mod test {
-    use core::time::Duration;
-
     use super::Touches;
     use bevy_ecs::{entity::Entity, world::World};
 
@@ -519,7 +513,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 4,
-            timestamp: Duration::default(),
         };
 
         clear_all(&mut touches);
@@ -536,7 +529,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: touch_event.id,
-            timestamp: Duration::default(),
         };
 
         clear_all(&mut touches);
@@ -559,7 +551,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: touch_event.id,
-            timestamp: Duration::default(),
         };
 
         clear_all(&mut touches);
@@ -576,7 +567,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: touch_event.id,
-            timestamp: Duration::default(),
         };
 
         clear_all(&mut touches);
@@ -605,7 +595,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 4,
-            timestamp: Duration::default(),
         };
 
         let moved_touch_event1 = TouchInput {
@@ -614,7 +603,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: started_touch_event.id,
-            timestamp: Duration::default(),
         };
 
         let moved_touch_event2 = TouchInput {
@@ -623,7 +611,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: started_touch_event.id,
-            timestamp: Duration::default(),
         };
 
         // tick 1: touch is started during frame
@@ -669,7 +656,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 4,
-            timestamp: Duration::default(),
         };
 
         // Register the touch and test that it was registered correctly
@@ -696,7 +682,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 4,
-            timestamp: Duration::default(),
         };
 
         // Register the touch and test that it was registered correctly
@@ -723,7 +708,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 4,
-            timestamp: Duration::default(),
         };
 
         // Register the touch and test that it was registered correctly
@@ -749,7 +733,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 4,
-            timestamp: Duration::default(),
         };
 
         // Register the touch and test that it was registered correctly
@@ -775,7 +758,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 4,
-            timestamp: Duration::default(),
         };
 
         let touch_moved_event = TouchInput {
@@ -784,7 +766,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 4,
-            timestamp: Duration::default(),
         };
 
         touches.process_touch_event(&touch_pressed_event);
@@ -814,7 +795,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 4,
-            timestamp: Duration::default(),
         };
 
         let touch_canceled_event = TouchInput {
@@ -823,7 +803,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 5,
-            timestamp: Duration::default(),
         };
 
         let touch_released_event = TouchInput {
@@ -832,7 +811,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 6,
-            timestamp: Duration::default(),
         };
 
         // Register the touches and test that it was registered correctly
@@ -866,7 +844,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 4,
-            timestamp: Duration::default(),
         };
 
         let touch_canceled_event = TouchInput {
@@ -875,7 +852,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 5,
-            timestamp: Duration::default(),
         };
 
         let touch_released_event = TouchInput {
@@ -884,7 +860,6 @@ mod test {
             window: dummy_window_entity(),
             force: None,
             id: 6,
-            timestamp: Duration::default(),
         };
 
         // Register the touches and test that it was registered correctly

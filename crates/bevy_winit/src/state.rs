@@ -375,9 +375,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                             .location
                             .to_logical(win.resolution.scale_factor() as f64);
                         self.bevy_window_events
-                            .send(converters::convert_touch_input(
-                                touch, location, window, timestamp,
-                            ));
+                            .send(converters::convert_touch_input(touch, location, window));
                     }
                     WindowEvent::Focused(focused) => {
                         win.focused = focused;
