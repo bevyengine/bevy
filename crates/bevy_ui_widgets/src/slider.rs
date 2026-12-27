@@ -250,8 +250,33 @@ pub struct SliderPrecision(pub i32);
 
 impl SliderPrecision {
     fn round(&self, value: f32) -> f32 {
-        let factor = ops::powf(10.0_f32, self.0 as f32);
-        (value * factor).round() / factor
+        if !value.is_finite() {
+            return value;
+        }
+
+        match self.0 {
+            0 => ops::round(value),
+            1.. => {
+                let factor = ops::powf(10.0_f32, self.0 as f32);
+                let scaled = value * factor;
+                // Past the range where `f32` holds integers exactly, scaling and unscaling
+                // loses more precision than rounding gains (e.g. 1_000_001.0 at precision 2).
+                const LARGEST_EXACT_INTEGER: f32 = (1u32 << f32::MANTISSA_DIGITS) as f32;
+                if !scaled.is_finite() || scaled.abs() > LARGEST_EXACT_INTEGER {
+                    value
+                } else {
+                    ops::round(scaled) / factor
+                }
+            }
+            ..0 => {
+                let factor = ops::powf(10.0_f32, -(self.0 as f32));
+                if factor.is_finite() {
+                    ops::round(value / factor) * factor
+                } else {
+                    0.0
+                }
+            }
+        }
     }
 }
 
@@ -988,13 +1013,39 @@ mod tests {
         let precision_2dp = SliderPrecision(2);
         assert_eq!(precision_2dp.round(1.234567), 1.23);
         assert_eq!(precision_2dp.round(1.235), 1.24);
+        assert_eq!(precision_2dp.round(5.32), 5.32);
+        assert_eq!(precision_2dp.round(-5.324), -5.32);
 
         // Test zero precision (rounds to integers)
         let precision_0dp = SliderPrecision(0);
         assert_eq!(precision_0dp.round(1.4), 1.0);
+        assert_eq!(precision_0dp.round(1.5), 2.0);
+        assert_eq!(precision_0dp.round(-1.5), -2.0);
 
-        // Test negative precision (rounds to tens, hundreds, etc.)
+        // Test negative precision (rounds to tens, hundreds, thousands, etc.)
         let precision_neg1 = SliderPrecision(-1);
         assert_eq!(precision_neg1.round(14.0), 10.0);
+        assert_eq!(precision_neg1.round(15.0), 20.0);
+
+        let precision_neg2 = SliderPrecision(-2);
+        assert_eq!(precision_neg2.round(400.0), 400.0);
+
+        // Regression cases for negative exponents (#20921)
+        let precision_neg3 = SliderPrecision(-3);
+        assert_eq!(precision_neg3.round(1000.0), 1000.0);
+        assert_eq!(precision_neg3.round(3500.0_f32.next_down()), 3000.0);
+        assert_eq!(precision_neg3.round(3600.0), 4000.0);
+        assert_eq!(precision_neg3.round(4000.0), 4000.0);
+        assert_eq!(precision_neg3.round(-4000.0), -4000.0);
+
+        // Extreme precision and non-finite edge cases
+        assert_eq!(SliderPrecision(2).round(1_000_001.0), 1_000_001.0);
+        assert_eq!(SliderPrecision(1).round(16_777_215.0), 16_777_215.0);
+        assert_eq!(SliderPrecision(40).round(1.23), 1.23);
+        assert_eq!(SliderPrecision(40).round(0.0), 0.0);
+        assert_eq!(SliderPrecision(-40).round(4000.0), 0.0);
+        assert_eq!(SliderPrecision(i32::MIN).round(4000.0), 0.0);
+        assert_eq!(SliderPrecision(2).round(f32::INFINITY), f32::INFINITY);
+        assert!(SliderPrecision(2).round(f32::NAN).is_nan());
     }
 }
