@@ -19,7 +19,7 @@ use core::time::Duration;
 use futures_util::{future, pin_mut};
 use std::path::Path;
 
-use super::{is_directory, listed_path, FileAssetReader, FileAssetWriter};
+use super::{convert_path_to_directory_path, is_directory, FileAssetReader, FileAssetWriter};
 
 impl Reader for File {
     fn seekable(&mut self) -> Result<&mut dyn SeekableReader, ReaderNotSeekableError> {
@@ -114,8 +114,9 @@ impl AssetReader for FileAssetReader {
         match read_dir(&full_path).await {
             Ok(read_dir) => {
                 let root_path = self.root_path.clone();
-                let mapped_stream =
-                    read_dir.filter_map(move |f| listed_path(&f.ok()?.path(), &root_path));
+                let mapped_stream = read_dir.filter_map(move |f| {
+                    convert_path_to_directory_path(&f.ok()?.path(), &root_path)
+                });
                 let read_dir: Box<PathStream> = Box::new(mapped_stream);
                 Ok(read_dir)
             }

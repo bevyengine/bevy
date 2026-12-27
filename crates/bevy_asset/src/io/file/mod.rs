@@ -35,7 +35,7 @@ pub(crate) fn get_base_path() -> PathBuf {
     }
 }
 
-fn listed_path(path: &Path, root_path: &Path) -> Option<PathBuf> {
+fn convert_path_to_directory_path(path: &Path, root_path: &Path) -> Option<PathBuf> {
     // filter out meta files as they are not considered assets
     if let Some(ext) = path.extension().and_then(|e| e.to_str())
         && ext.eq_ignore_ascii_case("meta")

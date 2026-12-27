@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{is_directory, listed_path, FileAssetReader, FileAssetWriter};
+use super::{convert_path_to_directory_path, is_directory, FileAssetReader, FileAssetWriter};
 
 pub(crate) struct FileReader(pub(crate) File);
 
@@ -131,8 +131,9 @@ impl AssetReader for FileAssetReader {
         match read_dir(&full_path) {
             Ok(read_dir) => {
                 let root_path = self.root_path.clone();
-                let mapped_stream =
-                    read_dir.filter_map(move |f| listed_path(&f.ok()?.path(), &root_path));
+                let mapped_stream = read_dir.filter_map(move |f| {
+                    convert_path_to_directory_path(&f.ok()?.path(), &root_path)
+                });
                 let read_dir: Box<PathStream> = Box::new(DirReader(mapped_stream.collect()));
                 Ok(read_dir)
             }
