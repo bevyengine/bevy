@@ -16,7 +16,7 @@ use crate::{
     },
     resource::{Resource, ResourceEntities, IS_RESOURCE},
     system::{Query, Single, SkipIfAny, SystemAccess, SystemMeta, SystemState},
-    world::{unsafe_world_cell::UnsafeWorldCell, DeferredWorld, FromWorld, World},
+    world::{unsafe_world_cell::UnsafeWorldCell, CommandQueue, DeferredWorld, FromWorld, World},
 };
 
 use alloc::{borrow::Cow, boxed::Box, vec::Vec};
@@ -297,6 +297,11 @@ pub unsafe trait SystemParam: Sized {
         system_meta: &mut SystemMeta,
         system_access: &mut SystemAccess,
     ) -> Result<(), SystemParamAccessConflict>;
+
+    #[doc(hidden)]
+    fn empty_command_queues(_state: &mut Self::State) -> usize {
+        0
+    }
 
     /// Applies any deferred mutations stored in this [`SystemParam`]'s state.
     /// This is used to apply [`Commands`] during [`ApplyDeferred`](crate::prelude::ApplyDeferred).
@@ -1533,6 +1538,15 @@ unsafe impl<T: SystemBuffer> SystemParam for Deferred<'_, T> {
         Ok(())
     }
 
+    #[inline]
+    fn empty_command_queues(state: &mut Self::State) -> usize {
+        usize::from(
+            (state.as_mut() as &dyn Any)
+                .downcast_ref::<CommandQueue>()
+                .is_some_and(CommandQueue::is_empty),
+        )
+    }
+
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
         state.as_mut().apply(system_meta, world);
     }
@@ -2378,6 +2392,11 @@ macro_rules! impl_system_param_tuple {
                 Ok(())
             }
 
+
+            #[inline]
+            fn empty_command_queues(($($param,)*): &mut Self::State) -> usize {
+                0 $(+ $param::empty_command_queues($param))*
+            }
 
             #[inline]
             fn apply(($($param,)*): &mut Self::State, system_meta: &SystemMeta, world: &mut World) {

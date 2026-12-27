@@ -16,7 +16,7 @@ use crate::{
     schedule::{
         is_apply_deferred, ConditionWithAccess, SystemExecutor, SystemSchedule, SystemWithAccess,
     },
-    system::{BoxedSystem, RunSystemError, ScheduleSystem},
+    system::{BoxedSystem, RunSystemError, ScheduleSystem, SystemAccess},
     world::{unsafe_world_cell::UnsafeWorldCell, World},
 };
 #[cfg(feature = "hotpatching")]
@@ -75,11 +75,14 @@ struct SystemTaskMetadata {
     is_send: bool,
     /// Is `true` if the system is exclusive.
     is_exclusive: bool,
+    has_deferred: bool,
+    writes_world_queue: bool,
 }
 
 /// The result of running a system that is sent across a channel.
 struct SystemResult {
     system_index: usize,
+    pending_deferred: bool,
 }
 
 /// Runs the schedule using a thread pool. Non-conflicting systems can run in parallel.
@@ -127,6 +130,8 @@ pub struct ExecutorState {
     completed_systems: FixedBitSet,
     /// Systems that have run but have not had their buffers applied.
     unapplied_systems: FixedBitSet,
+    pending_deferred: bool,
+    running_deferred: usize,
 }
 
 /// References to data required by the executor.
@@ -162,6 +167,7 @@ impl SystemExecutor for MultiThreadedExecutor {
         state.completed_systems = FixedBitSet::with_capacity(sys_count);
         state.skipped_systems = FixedBitSet::with_capacity(sys_count);
         state.unapplied_systems = FixedBitSet::with_capacity(sys_count);
+        state.pending_deferred = false;
 
         state.system_task_metadata = Vec::with_capacity(sys_count);
         for index in 0..sys_count {
@@ -171,6 +177,10 @@ impl SystemExecutor for MultiThreadedExecutor {
                 dependents: schedule.system_dependents[index].clone(),
                 is_send: schedule.systems[index].system.is_send(),
                 is_exclusive: schedule.systems[index].access.is_exclusive(),
+                has_deferred: schedule.systems[index].system.has_deferred(),
+                // DeferredWorld can append directly to the world queue.
+                writes_world_queue: matches!(&schedule.systems[index].access,
+                    SystemAccess::Shared(set) if set.combined_access().has_write_all()),
             });
             // A system with no dependencies is a starting system.
             if schedule.system_dependencies[index] == 0 {
@@ -243,6 +253,9 @@ impl SystemExecutor for MultiThreadedExecutor {
             return;
         }
         state.num_running_systems = 0;
+        state.running_deferred = 0;
+        // Even an empty CommandQueue::apply flushes the world's own queue.
+        state.pending_deferred |= !world.command_queue_is_empty();
         state
             .num_dependencies_remaining
             .clone_from(&schedule.system_dependencies);
@@ -300,6 +313,7 @@ impl SystemExecutor for MultiThreadedExecutor {
                 *panic_payload = Some(payload);
             }
             state.unapplied_systems.clear();
+            state.pending_deferred = false;
         }
 
         // check to see if there was a panic
@@ -321,12 +335,20 @@ impl SystemExecutor for MultiThreadedExecutor {
 }
 
 impl<'scope, 'env: 'scope, 'sys> Context<'scope, 'env, 'sys> {
-    fn system_completed(&self, system_index: usize, res: Result<(), Box<dyn Any + Send>>) {
+    fn system_completed(
+        &self,
+        system_index: usize,
+        res: Result<(), Box<dyn Any + Send>>,
+        pending_deferred: bool,
+    ) {
         // tell the executor that the system finished
         self.environment
             .executor
             .system_completion
-            .push(SystemResult { system_index })
+            .push(SystemResult {
+                system_index,
+                pending_deferred,
+            })
             .unwrap_or_else(|error| unreachable!("{}", error));
         if let Err(payload) = res {
             // set the payload to propagate the error
@@ -401,6 +423,8 @@ impl ExecutorState {
             skipped_systems: FixedBitSet::new(),
             completed_systems: FixedBitSet::new(),
             unapplied_systems: FixedBitSet::new(),
+            pending_deferred: false,
+            running_deferred: 0,
         }
     }
 
@@ -473,7 +497,11 @@ impl ExecutorState {
                     system.refresh_hotpatch();
                 }
 
-                if !self.can_run(system_index, conditions) {
+                let empty_apply = self.system_task_metadata[system_index].is_exclusive
+                    && !self.pending_deferred
+                    && self.running_deferred == 0
+                    && is_apply_deferred(&**system);
+                if !self.can_run(system_index, conditions, empty_apply) {
                     // NOTE: exclusive systems with ambiguities are susceptible to
                     // being significantly displaced here (compared to single-threaded order)
                     // if systems after them in topological order can run
@@ -500,8 +528,18 @@ impl ExecutorState {
                     continue;
                 }
 
+                if empty_apply {
+                    self.unapplied_systems.clear();
+                    self.skip_system_and_signal_dependents(system_index);
+                    check_for_new_ready_systems = true;
+                    continue;
+                }
+
                 self.running_systems.insert(system_index);
                 self.num_running_systems += 1;
+                let meta = &self.system_task_metadata[system_index];
+                self.running_deferred += usize::from(meta.has_deferred);
+                self.pending_deferred |= meta.writes_world_queue;
 
                 if self.system_task_metadata[system_index].is_exclusive {
                     // SAFETY: `can_run` returned true for this system,
@@ -528,9 +566,14 @@ impl ExecutorState {
         self.ready_systems_copy = ready_systems;
     }
 
-    fn can_run(&mut self, system_index: usize, conditions: &mut Conditions) -> bool {
+    fn can_run(
+        &mut self,
+        system_index: usize,
+        conditions: &mut Conditions,
+        empty_apply: bool,
+    ) -> bool {
         let system_meta = &self.system_task_metadata[system_index];
-        if system_meta.is_exclusive && self.num_running_systems > 0 {
+        if system_meta.is_exclusive && self.num_running_systems > 0 && !empty_apply {
             return false;
         }
 
@@ -554,7 +597,8 @@ impl ExecutorState {
             return false;
         }
 
-        if !self.skipped_systems.contains(system_index)
+        if !empty_apply
+            && !self.skipped_systems.contains(system_index)
             && !system_meta
                 .conflicting_systems
                 .is_disjoint(&self.running_systems)
@@ -641,8 +685,10 @@ impl ExecutorState {
         let context = *context;
 
         let system_meta = &self.system_task_metadata[system_index];
+        let has_deferred = system_meta.has_deferred;
 
         let task = async move {
+            let mut pending = has_deferred;
             let res = handle_errors(
                 |system| {
                     // SAFETY:
@@ -653,15 +699,21 @@ impl ExecutorState {
                         __rust_begin_short_backtrace::run_unsafe(
                             system,
                             context.environment.world_cell,
-                        )
+                        )?;
                     }
+                    // Still owned by this task. Publish the result before
+                    // releasing dependencies through the completion queue.
+                    if has_deferred {
+                        pending = system.has_pending_deferred();
+                    }
+                    Ok(())
                 },
                 // SAFETY: this system is not running, no other reference exists
                 unsafe { &mut (*system.get()).system },
                 context.error_handler,
                 "System panicked",
             );
-            context.system_completed(system_index, res);
+            context.system_completed(system_index, res, pending);
         };
 
         if system_meta.is_send {
@@ -684,6 +736,7 @@ impl ExecutorState {
             // TODO: avoid allocation
             let unapplied_systems = self.unapplied_systems.clone();
             self.unapplied_systems.clear();
+            self.pending_deferred = false;
             let task = async move {
                 // SAFETY: `can_run` returned true for this system, which means
                 // that no other systems currently have access to the world.
@@ -694,7 +747,7 @@ impl ExecutorState {
                     world,
                     context.error_handler,
                 );
-                context.system_completed(system_index, res);
+                context.system_completed(system_index, res, !world.command_queue_is_empty());
             };
 
             context.scope.spawn_on_scope(task);
@@ -710,7 +763,7 @@ impl ExecutorState {
                     context.error_handler,
                     "Exclusive system panicked",
                 );
-                context.system_completed(system_index, res);
+                context.system_completed(system_index, res, true);
             };
 
             context.scope.spawn_on_scope(task);
@@ -721,7 +774,12 @@ impl ExecutorState {
     }
 
     fn finish_system_and_handle_dependents(&mut self, result: SystemResult) {
-        let SystemResult { system_index, .. } = result;
+        let SystemResult {
+            system_index,
+            pending_deferred,
+        } = result;
+        self.running_deferred -= usize::from(self.system_task_metadata[system_index].has_deferred);
+        self.pending_deferred |= pending_deferred;
 
         if self.system_task_metadata[system_index].is_exclusive {
             self.exclusive_running = false;

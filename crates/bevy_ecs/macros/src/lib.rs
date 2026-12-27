@@ -515,6 +515,10 @@ fn derive_system_param_impl(
                         #map_access_conflict
                 }
 
+                fn empty_command_queues(state: &mut Self::State) -> usize {
+                    <#fields_alias::<'_, '_, #punctuated_generic_idents> as #path::system::SystemParam>::empty_command_queues(&mut state.state)
+                }
+
                 fn apply(state: &mut Self::State, system_meta: &#path::system::SystemMeta, world: &mut #path::world::World) {
                     <#fields_alias::<'_, '_, #punctuated_generic_idents> as #path::system::SystemParam>::apply(&mut state.state, system_meta, world);
                 }

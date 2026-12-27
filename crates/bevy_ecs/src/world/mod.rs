@@ -3238,7 +3238,7 @@ impl World {
     ///
     /// This must be used instead of [`CommandQueue::is_empty`]
     /// to ignore any commands earlier than [`Self::command_queue_start`].
-    fn command_queue_is_empty(&mut self) -> bool {
+    pub(crate) fn command_queue_is_empty(&mut self) -> bool {
         self.command_queue_start >= self.command_queue.get_mut().len()
     }
 
