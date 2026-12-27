@@ -1,5 +1,3 @@
-use std::time::{Duration, SystemTime};
-
 use crate::{
     converter::{convert_axis, convert_button},
     Gilrs, GilrsGamepads,
