@@ -255,11 +255,7 @@ pub fn keyboard_input(
     mut keyboard_input_reader: MessageReader<KeyboardInput>,
     mut unified_input: MessageWriter<InputMessage>,
 ) {
-    unified_input.write_batch(
-        keyboard_input_reader
-            .read()
-            .map(InputMessage::from),
-    );
+    unified_input.write_batch(keyboard_input_reader.read().map(InputMessage::from));
 }
 
 impl From<&KeyboardInput> for InputMessage {
@@ -292,11 +288,7 @@ pub fn mouse_input(
     mut unified_input: MessageWriter<InputMessage>,
 ) {
     unified_input.write_batch(mouse_button.read().map(|button| InputMessage::from(button)));
-    unified_input.write_batch(
-        mouse_movement
-            .read()
-            .map(InputMessage::from),
-    );
+    unified_input.write_batch(mouse_movement.read().map(InputMessage::from));
     unified_input.write_batch(mouse_scroll.read().map(|scroll| InputMessage::from(scroll)));
 }
 
@@ -354,16 +346,8 @@ pub fn gamepad_input(
     mut unified_input: MessageWriter<InputMessage>,
 ) {
     unified_input.write_batch(axis.read().map(|axis| InputMessage::from(axis)));
-    unified_input.write_batch(
-        analog_button
-            .read()
-            .map(InputMessage::from),
-    );
-    unified_input.write_batch(
-        digital_button
-            .read()
-            .map(InputMessage::from),
-    );
+    unified_input.write_batch(analog_button.read().map(InputMessage::from));
+    unified_input.write_batch(digital_button.read().map(InputMessage::from));
 }
 
 impl From<&GamepadAxisChangedEvent> for InputMessage {
@@ -402,7 +386,10 @@ impl From<&GamepadAxisChangedEvent> for InputMessage {
 impl From<&GamepadButtonChangedEvent> for InputMessage {
     fn from(value: &GamepadButtonChangedEvent) -> Self {
         let (button, data) = match value.button {
-            GamepadButton::LeftTrigger | GamepadButton::LeftTrigger2 | GamepadButton::RightTrigger | GamepadButton::RightTrigger2 => (
+            GamepadButton::LeftTrigger
+            | GamepadButton::LeftTrigger2
+            | GamepadButton::RightTrigger
+            | GamepadButton::RightTrigger2 => (
                 Control::Throttle(ThrottleControl::Gamepad(value.button)),
                 InputValue::Throttle(value.value),
             ),
