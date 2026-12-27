@@ -210,7 +210,7 @@ impl AsAssetId for ImageNode {
 }
 
 /// Controls how the image is altered to fit within the layout and how the layout algorithm determines the space in the layout for the image
-#[derive(Default, Debug, Clone, PartialEq, Reflect)]
+#[derive(Default, Debug, Copy, Clone, PartialEq, Reflect)]
 #[reflect(Clone, Default, PartialEq)]
 pub enum NodeImageMode {
     /// The image will be sized automatically by taking the size of the source image and applying any layout constraints.
