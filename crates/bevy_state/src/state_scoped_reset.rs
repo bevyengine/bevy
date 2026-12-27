@@ -14,7 +14,7 @@ use crate::state::{
     runnable_transition, ResetSystems, StateTransition, StateTransitionEvent, States,
 };
 
-/// The reset systems of one component type. Used entirely for `ambiguous_with`.
+/// The reset systems of one component and state type. Used entirely for `ambiguous_with`.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 struct ResetOf(TypeId);
 
@@ -42,8 +42,8 @@ fn add_reset_system<C: Component, S: States>(
             .in_set(phase)
             // Skips dispatching the system on frames without a transition.
             .run_if(on_message::<StateTransitionEvent<S>>)
-            .in_set(ResetOf(TypeId::of::<C>()))
-            .ambiguous_with(ResetOf(TypeId::of::<C>())),
+            .in_set(ResetOf(TypeId::of::<(C, S)>()))
+            .ambiguous_with(ResetOf(TypeId::of::<(C, S)>())),
     );
 }
 
@@ -67,7 +67,8 @@ fn add_reset_with<C: Component<Mutability = Mutable>, S: States>(
 /// Resets run in [`StateTransitionSystems::Reset`](crate::state::StateTransitionSystems::Reset), exit resets before enter resets.
 /// The initial state counts as entered, so its resets replace values inserted while building the app.
 /// Entities with [`Disabled`] are reset too.
-/// Resets of the same type in the same phase are ambiguous.
+/// Resets of one type in the same phase have no defined order. Ambiguity detection reports them only
+/// if their state types differ.
 ///
 /// # Panics
 ///
@@ -229,28 +230,39 @@ mod tests {
     /// The executor can happen to run unordered systems correctly, so this checks the schedule.
     #[test]
     fn resets_add_no_ambiguities() {
+        let mut app = App::new();
+        app.add_plugins(StatesPlugin)
+            .init_state::<Screen>()
+            .reset_on_enter_with(Screen::Game, |score: &mut Score| score.0 = 1)
+            .reset_on_enter_with(Screen::Menu, |score: &mut Score| score.0 = 2);
+        // Conflicting probes, ambiguous unless exit resets are ordered before enter resets.
+        app.add_systems(
+            StateTransition,
+            (
+                (|_: ResMut<Seen>| {}).in_set(ResetSystems::Exit),
+                (|_: ResMut<Seen>| {}).in_set(ResetSystems::Enter),
+            ),
+        );
+
+        assert_eq!(state_transition_ambiguities(&mut app), vec![]);
+    }
+
+    #[test]
+    fn resets_from_different_state_types_are_ambiguous() {
         let ambiguities = |resets: bool| {
             let mut app = App::new();
             app.add_plugins(StatesPlugin)
                 .init_state::<Screen>()
                 .add_sub_state::<Phase>();
             if resets {
-                app.reset_on_enter_with(Phase::Playing, |score: &mut Score| score.0 = 1)
-                    .reset_on_enter_with(Screen::Menu, |score: &mut Score| score.0 = 2);
-                // Conflicting probes, ambiguous unless exit resets are ordered before enter resets.
-                app.add_systems(
-                    StateTransition,
-                    (
-                        (|_: ResMut<Seen>| {}).in_set(ResetSystems::Exit),
-                        (|_: ResMut<Seen>| {}).in_set(ResetSystems::Enter),
-                    ),
-                );
+                app.reset_on_enter::<Score>(Screen::Game)
+                    .reset_on_enter::<Score>(Phase::Playing);
             }
             state_transition_ambiguities(&mut app).len()
         };
 
         // Sub states have ambiguities of their own.
-        assert_eq!(ambiguities(true), ambiguities(false));
+        assert_eq!(ambiguities(true), ambiguities(false) + 1);
     }
 
     #[test]
