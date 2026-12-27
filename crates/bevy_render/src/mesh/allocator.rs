@@ -21,12 +21,16 @@ use bevy_mesh::morph::MorphAttributes;
 
 use crate::{
     mesh::{Mesh, MeshMetadata, MeshVertexBufferLayouts, RenderMesh},
-    render_asset::{prepare_assets, ExtractedAssets},
+    render_asset::{
+        prepare_assets, ExtractedAssets, PrepareNextFrameAssets, RenderAsset,
+        RenderAssetBytesPerFrameLimiter, RenderAssets,
+    },
     renderer::{RenderAdapter, RenderDevice, RenderQueue},
     slab_allocator::{
         Slab, SlabAllocationBufferSlice, SlabAllocator, SlabAllocatorSettings, SlabId, SlabItem,
         SlabItemLayout,
     },
+    texture::GpuImage,
     GpuResourceAppExt, Render, RenderApp, RenderSystems,
 };
 
@@ -204,8 +208,10 @@ impl Plugin for MeshAllocatorPlugin {
             .init_resource::<MeshAllocatorSettings>()
             .add_systems(
                 Render,
-                allocate_and_free_meshes
+                (queue_mesh_uploads, allocate_and_free_meshes)
+                    .chain()
                     .in_set(RenderSystems::PrepareAssets)
+                    .after(prepare_assets::<GpuImage>)
                     .before(prepare_assets::<RenderMesh>),
             );
     }
@@ -241,6 +247,47 @@ impl FromWorld for MeshAllocator {
             slab_allocator,
             general_vertex_slabs_supported,
         }
+    }
+}
+
+/// Select a batch before the allocator stages any GPU work. Downstream
+/// systems such as BLAS construction must see exactly the meshes with slabs.
+fn queue_mesh_uploads(
+    mut extracted: ResMut<ExtractedAssets<RenderMesh>>,
+    mut deferred: ResMut<PrepareNextFrameAssets<RenderMesh>>,
+    mut render_meshes: ResMut<RenderAssets<RenderMesh>>,
+    limiter: Res<RenderAssetBytesPerFrameLimiter>,
+) {
+    let pending = deferred.reserve_uploads();
+    if limiter.max_bytes.is_none() && pending.is_empty() {
+        return;
+    }
+
+    // A re-extraction need not be marked modified, and changing asset usage
+    // can modify a mesh without producing a replacement in the render world.
+    if !extracted.added.is_empty()
+        || !extracted.removed.is_empty()
+        || !extracted.modified.is_empty()
+    {
+        pending.retain(|(id, _)| {
+            !extracted.removed.contains(id)
+                && !extracted.added.contains(id)
+                && !extracted.modified.contains(id)
+        });
+    }
+    // The allocator frees old slabs even if a replacement has to wait.
+    // Do not leave a visible mesh referring to those slabs.
+    for id in extracted.added.iter().chain(&extracted.modified) {
+        render_meshes.remove(*id);
+    }
+
+    pending.extend(extracted.extracted.drain(..));
+    while !limiter.exhausted()
+        && let Some((id, mesh)) = pending.pop_front()
+    {
+        // Like prepare_assets, admit an entire mesh while any budget remains.
+        limiter.write_bytes(RenderMesh::byte_len(&mesh).unwrap_or_default());
+        extracted.extracted.push((id, mesh));
     }
 }
 
@@ -633,9 +680,9 @@ impl MeshAllocator {
         // TODO: Consider explicitly reusing allocations for changed meshes of
         // the same size
 
-        // Free every mesh that `allocate_meshes` is about to reallocate. Despite
-        // its name, `added` holds every mesh extracted this frame rather than only
-        // the new ones, so it's exactly that set. This catches a mesh
+        // Free old allocations on extraction, even if upload is deferred.
+        // Despite its name, `added` holds every mesh extracted this frame
+        // rather than only the new ones. This catches a mesh
         // removed from `Assets` and reinserted under the same ID, which arrives as
         // `Removed` then `Added` and so never appears in `modified`.
         let meshes_to_free = extracted_meshes
@@ -849,6 +896,165 @@ mod tests {
         let mut extracted_meshes = extracted_mesh(id, mesh);
         extracted_meshes.modified.insert(id);
         extracted_meshes
+    }
+
+    fn upload_app(limit: Option<usize>) -> App {
+        use crate::{render_resource::DefaultImageSamplerDescriptor, texture::DefaultImageSampler};
+
+        let (device, queue) = create_dummy_device();
+        let mut app = App::new();
+        app.insert_sub_app(RenderApp, bevy_app::SubApp::new());
+        MeshAllocatorPlugin.build(&mut app);
+        let render_app = app.sub_app_mut(RenderApp);
+        render_app
+            .insert_resource(device)
+            .insert_resource(queue)
+            .insert_resource(mesh_allocator(true))
+            .insert_resource(DefaultImageSamplerDescriptor(Default::default()))
+            .init_resource::<DefaultImageSampler>()
+            .init_resource::<MeshVertexBufferLayouts>()
+            .init_resource::<RenderAssets<RenderMesh>>()
+            .init_resource::<PrepareNextFrameAssets<RenderMesh>>()
+            .init_resource::<RenderAssets<GpuImage>>()
+            .init_resource::<PrepareNextFrameAssets<GpuImage>>()
+            .insert_resource(RenderAssetBytesPerFrameLimiter {
+                max_bytes: limit,
+                ..Default::default()
+            })
+            .add_systems(
+                Render,
+                (prepare_assets::<GpuImage>, prepare_assets::<RenderMesh>).chain(),
+            );
+        #[cfg(feature = "morph")]
+        render_app.init_resource::<crate::mesh::morph::RenderMorphTargetAllocator>();
+        app
+    }
+
+    fn batch(meshes: impl IntoIterator<Item = (u128, Mesh)>) -> ExtractedAssets<RenderMesh> {
+        let mut changes = ExtractedAssets::default();
+        for (id, mesh) in meshes {
+            changes.added.insert(mesh_id(id));
+            changes.extracted.push((mesh_id(id), mesh));
+        }
+        changes
+    }
+
+    // Run the actual allocator and preparation systems against wgpu's noop
+    // device. Check residency independently from visibility after each frame.
+    fn upload_frame(
+        app: &mut App,
+        changes: ExtractedAssets<RenderMesh>,
+        image: bool,
+        ready: &[u128],
+        mesh_bytes: usize,
+    ) {
+        let world = app.sub_app_mut(RenderApp).world_mut();
+        world
+            .resource_mut::<RenderAssetBytesPerFrameLimiter>()
+            .reset();
+        let mut images = ExtractedAssets::<GpuImage>::default();
+        let mut expected_bytes = mesh_bytes;
+        if image {
+            let image = bevy_image::Image::default();
+            expected_bytes += GpuImage::byte_len(&image).unwrap();
+            images.added.insert(AssetId::default());
+            images.extracted.push((AssetId::default(), image));
+        }
+        world.insert_resource(images);
+        world.insert_resource(changes);
+        world.run_schedule(Render);
+        let allocator = world.resource::<MeshAllocator>();
+        let assets = world.resource::<RenderAssets<RenderMesh>>();
+        for n in 1..=4 {
+            let id = mesh_id(n);
+            let expected = ready.contains(&n);
+            assert_eq!(
+                allocator.mesh_slabs(&id).is_some(),
+                expected,
+                "GPU residency of mesh {n}"
+            );
+            assert_eq!(allocator.mesh_vertex_slice(&id).is_some(), expected);
+            assert_eq!(assets.get(id).is_some(), expected, "visibility of mesh {n}");
+        }
+        assert_eq!(assets.len(), ready.len());
+        let budget = world.resource::<RenderAssetBytesPerFrameLimiter>();
+        assert_eq!(
+            budget
+                .bytes_written
+                .load(core::sync::atomic::Ordering::Relaxed),
+            expected_bytes
+        );
+    }
+
+    #[test]
+    fn mesh_upload_budget_allows_one_oversized_mesh_per_frame() {
+        let mut app = upload_app(Some(1));
+        let meshes = batch([(1, full_mesh()), (2, full_mesh()), (3, full_mesh())]);
+        upload_frame(&mut app, meshes, false, &[1], 1024);
+        upload_frame(&mut app, Default::default(), false, &[1, 2], 1024);
+        upload_frame(&mut app, Default::default(), false, &[1, 2, 3], 1024);
+        upload_frame(&mut app, Default::default(), false, &[1, 2, 3], 0);
+        assert_eq!(
+            app.sub_app(RenderApp)
+                .world()
+                .resource::<MeshAllocator>()
+                .index_allocation_count(),
+            3
+        );
+    }
+
+    #[test]
+    fn mesh_upload_budget_handles_exact_fit_and_unlimited_uploads() {
+        for limit in [Some(1536), None] {
+            let mut app = upload_app(limit);
+            let meshes = batch([(1, test_mesh()), (2, test_mesh()), (3, test_mesh())]);
+            if limit.is_some() {
+                upload_frame(&mut app, meshes, false, &[1, 2], 1536);
+                upload_frame(&mut app, Default::default(), false, &[1, 2, 3], 768);
+            } else {
+                upload_frame(&mut app, meshes, false, &[1, 2, 3], 0);
+            }
+        }
+    }
+
+    #[test]
+    fn mesh_upload_budget_discards_removed_modified_and_replaced_backlog() {
+        let mut app = upload_app(Some(1));
+        let meshes = batch([
+            (1, full_mesh()),
+            (2, test_mesh()),
+            (3, test_mesh()),
+            (4, test_mesh()),
+        ]);
+        upload_frame(&mut app, meshes, false, &[1], 1024);
+        // Re-extract a resident mesh and a waiting mesh. Another waiting
+        // mesh changed its usage and no longer enters the render world.
+        let mut changes = batch([(1, test_mesh()), (4, wider_vertex_mesh())]);
+        changes.removed.insert(mesh_id(2));
+        changes.modified.insert(mesh_id(3));
+        changes.modified.insert(mesh_id(4));
+        upload_frame(&mut app, changes, true, &[], 0);
+        assert_eq!(
+            app.sub_app(RenderApp)
+                .world()
+                .resource::<MeshAllocator>()
+                .slab_count(),
+            0
+        );
+        upload_frame(&mut app, Default::default(), false, &[1], 768);
+        upload_frame(&mut app, Default::default(), false, &[1, 4], 1536);
+        upload_frame(&mut app, Default::default(), false, &[1, 4], 0);
+    }
+
+    #[test]
+    fn mesh_upload_budget_accounts_for_images_without_delaying_uploaded_meshes() {
+        let mut app = upload_app(Some(5));
+        let meshes = batch([(1, test_mesh()), (2, test_mesh())]);
+        // A four-byte image leaves room to begin one mesh. Its full size
+        // is charged once and the mesh becomes visible in the same frame.
+        upload_frame(&mut app, meshes, true, &[1], 768);
+        upload_frame(&mut app, batch([(3, test_mesh())]), true, &[1, 2], 768);
+        upload_frame(&mut app, Default::default(), true, &[1, 2, 3], 768);
     }
 
     /// `free_meshes` must release meshes that are merely being re-extracted, not

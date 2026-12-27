@@ -2,6 +2,7 @@ use crate::{
     render_resource::AsBindGroupError, Extract, ExtractSchedule, MainWorld, Render, RenderApp,
     RenderStartup, RenderSystems, Res,
 };
+use alloc::collections::VecDeque;
 use bevy_app::{App, Plugin, SubApp};
 use bevy_asset::{Asset, AssetEvent, AssetId, Assets, RenderAssetUsages};
 use bevy_ecs::{
@@ -291,6 +292,7 @@ fn collect_render_assets_to_reextract<A: RenderAsset>(
 ) {
     let ids: Vec<_> = render_assets.0.drain().map(|(id, _)| id).collect();
     prepare_next_frame.assets.clear();
+    prepare_next_frame.uploads_reserved = false;
     if !ids.is_empty() {
         commands.insert_resource(RenderAssetsToReExtract::<A> { ids });
     }
@@ -385,14 +387,29 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
 /// All assets that should be prepared next frame.
 #[derive(Resource)]
 pub struct PrepareNextFrameAssets<A: RenderAsset> {
-    assets: Vec<(AssetId<A::SourceAsset>, A::SourceAsset)>,
+    assets: VecDeque<(AssetId<A::SourceAsset>, A::SourceAsset)>,
+    // When a separate upload system admits a batch, only that system
+    // touches the backlog and charges the limiter for this frame.
+    uploads_reserved: bool,
 }
 
 impl<A: RenderAsset> Default for PrepareNextFrameAssets<A> {
     fn default() -> Self {
         Self {
             assets: Default::default(),
+            uploads_reserved: false,
         }
+    }
+}
+
+impl<A: RenderAsset> PrepareNextFrameAssets<A> {
+    /// Hand the backlog to an earlier upload stage. That stage must leave
+    /// only admitted assets in `ExtractedAssets::extracted` for preparation.
+    pub(crate) fn reserve_uploads(
+        &mut self,
+    ) -> &mut VecDeque<(AssetId<A::SourceAsset>, A::SourceAsset)> {
+        self.uploads_reserved = true;
+        &mut self.assets
     }
 }
 
@@ -408,7 +425,12 @@ pub fn prepare_assets<A: RenderAsset>(
     let mut wrote_asset_count = 0;
 
     let mut param = param.into_inner();
-    let queued_assets = core::mem::take(&mut prepare_next_frame.assets);
+    let uploads_reserved = core::mem::take(&mut prepare_next_frame.uploads_reserved);
+    let queued_assets = if uploads_reserved {
+        VecDeque::new()
+    } else {
+        core::mem::take(&mut prepare_next_frame.assets)
+    };
     for (id, extracted_asset) in queued_assets {
         if extracted_assets.removed.contains(&id) || extracted_assets.added.contains(&id) {
             // skip previous frame's assets that have been removed or updated
@@ -421,7 +443,7 @@ pub fn prepare_assets<A: RenderAsset>(
             // this way we always write at least one (sized) asset per frame.
             // in future we could also consider partial asset uploads.
             if bpf.exhausted() {
-                prepare_next_frame.assets.push((id, extracted_asset));
+                prepare_next_frame.assets.push_back((id, extracted_asset));
                 continue;
             }
             size
@@ -437,7 +459,7 @@ pub fn prepare_assets<A: RenderAsset>(
                 wrote_asset_count += 1;
             }
             Err(PrepareAssetError::RetryNextUpdate(extracted_asset)) => {
-                prepare_next_frame.assets.push((id, extracted_asset));
+                prepare_next_frame.assets.push_back((id, extracted_asset));
             }
             Err(PrepareAssetError::AsBindGroupError(e)) => {
                 error!(
@@ -459,9 +481,9 @@ pub fn prepare_assets<A: RenderAsset>(
         // even if the new asset is not yet ready or we are out of bytes to write.
         let previous_asset = render_assets.remove(id);
 
-        let write_bytes = if let Some(size) = A::byte_len(&extracted_asset) {
+        let write_bytes = if !uploads_reserved && let Some(size) = A::byte_len(&extracted_asset) {
             if bpf.exhausted() {
-                prepare_next_frame.assets.push((id, extracted_asset));
+                prepare_next_frame.assets.push_back((id, extracted_asset));
                 continue;
             }
             size
@@ -476,7 +498,7 @@ pub fn prepare_assets<A: RenderAsset>(
                 wrote_asset_count += 1;
             }
             Err(PrepareAssetError::RetryNextUpdate(extracted_asset)) => {
-                prepare_next_frame.assets.push((id, extracted_asset));
+                prepare_next_frame.assets.push_back((id, extracted_asset));
             }
             Err(PrepareAssetError::AsBindGroupError(e)) => {
                 error!(
