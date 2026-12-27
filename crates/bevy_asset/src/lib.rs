@@ -932,13 +932,13 @@ mod tests {
         async fn read_meta<'a>(
             &'a self,
             path: CowArc<'a, Path>,
-        ) -> Result<impl Reader + 'a, AssetReaderError> {
+        ) -> Result<impl Reader + 'static, AssetReaderError> {
             self.memory_reader.read_meta(path).await
         }
         async fn read<'a>(
             &'a self,
             path: CowArc<'a, Path>,
-        ) -> Result<impl Reader + 'a, AssetReaderError> {
+        ) -> Result<impl Reader + 'static, AssetReaderError> {
             let attempt_number = {
                 let mut attempt_counters = self.attempt_counters.lock().unwrap();
                 if let Some(existing) = attempt_counters.get_mut(path.as_ref()) {

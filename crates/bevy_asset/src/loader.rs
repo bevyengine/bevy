@@ -633,7 +633,7 @@ impl<'a> LoadContext<'a> {
     pub async fn read_asset<'b>(
         &'b mut self,
         path: impl Into<AssetPath<'b>>,
-    ) -> Result<Box<dyn Reader + 'b>, ReadAssetError> {
+    ) -> Result<Box<dyn Reader>, ReadAssetError> {
         let path = path.into();
         if path.path() == Path::new("") {
             error!("Attempted to load an asset with an empty path \"{path}\"!");
