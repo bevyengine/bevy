@@ -345,9 +345,6 @@ impl<A: Asset> AssetContainer for A {
 /// An error that occurs when attempting an async load using [`NestedLoadBuilder`].
 #[derive(Error, Debug)]
 pub enum LoadDirectError {
-    /// The asset path was empty.
-    #[error("Attempted to load an asset with an empty path \"{0}\"")]
-    EmptyPath(AssetPath<'static>),
     /// Loading an asset path with a subasset at the end is unsupported. See issue [#18291].
     ///
     /// [#18291]: https://github.com/bevyengine/bevy/issues/18291
