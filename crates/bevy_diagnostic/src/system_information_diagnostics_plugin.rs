@@ -72,6 +72,7 @@ pub struct SystemInfo {
 mod internal {
     use core::{
         pin::Pin,
+        sync::SyncView,
         task::{Context, Poll},
     };
     use std::sync::mpsc::{self, Receiver, Sender};
@@ -85,7 +86,7 @@ mod internal {
     use bevy_app::{App, First, Startup, Update};
     use bevy_ecs::resource::Resource;
     use bevy_ecs::{prelude::ResMut, system::Commands};
-    use bevy_platform::{cell::SyncCell, time::Instant};
+    use bevy_platform::time::Instant;
     use bevy_tasks::{AsyncComputeTaskPool, Task};
     use log::info;
     use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
@@ -111,12 +112,15 @@ mod internal {
 
     fn setup_system(mut diagnostics: ResMut<DiagnosticsStore>, mut commands: Commands) {
         let (tx, rx) = mpsc::channel();
-        let diagnostic_task = DiagnosticTask::new(tx);
+        let Some(diagnostic_task) = DiagnosticTask::new(tx) else {
+            info!("Unsupported system for diagnostic");
+            return;
+        };
         let waker = Arc::clone(&diagnostic_task.waker);
         let task = AsyncComputeTaskPool::get().spawn(diagnostic_task);
         commands.insert_resource(SysinfoTask {
             _task: task,
-            receiver: SyncCell::new(rx),
+            receiver: SyncView::new(rx),
             waker,
         });
 
@@ -147,7 +151,7 @@ mod internal {
             let pid = sysinfo::get_current_pid().expect("Failed to get current process ID");
             system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
 
-            system.refresh_cpu_specifics(CpuRefreshKind::nothing().with_cpu_usage());
+            system.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
             system.refresh_memory();
 
             let system_cpu_usage = system.global_cpu_usage().into();
@@ -177,7 +181,7 @@ mod internal {
     #[derive(Resource)]
     struct SysinfoTask {
         _task: Task<()>,
-        receiver: SyncCell<Receiver<SysinfoRefreshData>>,
+        receiver: SyncView<Receiver<SysinfoRefreshData>>,
         waker: Arc<AtomicWaker>,
     }
 
@@ -189,18 +193,19 @@ mod internal {
     }
 
     impl DiagnosticTask {
-        fn new(sender: Sender<SysinfoRefreshData>) -> Self {
-            Self {
+        fn new(sender: Sender<SysinfoRefreshData>) -> Option<Self> {
+            Some(Self {
                 system: System::new_with_specifics(
                     RefreshKind::nothing()
-                        .with_cpu(CpuRefreshKind::nothing().with_cpu_usage())
+                        .with_cpu(CpuRefreshKind::nothing().with_usage())
                         .with_memory(MemoryRefreshKind::everything()),
-                ),
+                )
+                .ok()?,
                 // Avoids initial delay on first refresh
                 last_refresh: Instant::now() - sysinfo::MINIMUM_CPU_UPDATE_INTERVAL,
                 sender,
                 waker: Arc::default(),
-            }
+            })
         }
     }
 
@@ -214,7 +219,9 @@ mod internal {
                 self.last_refresh = Instant::now();
 
                 let sysinfo_refresh_data = SysinfoRefreshData::new(&mut self.system);
-                self.sender.send(sysinfo_refresh_data).unwrap();
+                if self.sender.send(sysinfo_refresh_data).is_err() {
+                    return Poll::Ready(());
+                }
             }
 
             // Always reschedules
@@ -227,7 +234,7 @@ mod internal {
     }
 
     fn read_diagnostic_task(mut diagnostics: Diagnostics, mut task: ResMut<SysinfoTask>) {
-        while let Ok(data) = task.receiver.get().try_recv() {
+        while let Ok(data) = task.receiver.as_mut().try_recv() {
             diagnostics.add_measurement(
                 &SystemInformationDiagnosticsPlugin::SYSTEM_CPU_USAGE,
                 || data.system_cpu_usage,
@@ -249,29 +256,63 @@ mod internal {
 
     impl Default for SystemInfo {
         fn default() -> Self {
-            let sys = System::new_with_specifics(
+            let os = System::long_os_version().unwrap_or_else(|_| String::from("not available"));
+            let core_count = System::physical_core_count()
+                .map(|x| x.to_string())
+                .unwrap_or_else(|_| String::from("not available"));
+            let system_info = if let Ok(sys) = System::new_with_specifics(
                 RefreshKind::nothing()
                     .with_cpu(CpuRefreshKind::nothing())
                     .with_memory(MemoryRefreshKind::nothing().with_ram()),
-            );
-
-            let system_info = SystemInfo {
-                os: System::long_os_version().unwrap_or_else(|| String::from("not available")),
-                kernel: System::kernel_version().unwrap_or_else(|| String::from("not available")),
-                cpu: sys
-                    .cpus()
-                    .first()
-                    .map(|cpu| cpu.brand().trim().to_string())
-                    .unwrap_or_else(|| String::from("not available")),
-                core_count: System::physical_core_count()
-                    .map(|x| x.to_string())
-                    .unwrap_or_else(|| String::from("not available")),
-                // Convert from Bytes to GibiBytes since it's probably what people expect most of the time
-                memory: format!("{:.1} GiB", sys.total_memory() as f64 * BYTES_TO_GIB),
+            ) {
+                SystemInfo {
+                    os,
+                    kernel: System::kernel_version()
+                        .unwrap_or_else(|_| String::from("not available")),
+                    cpu: sys
+                        .cpus()
+                        .first()
+                        .map(|cpu| cpu.brand().trim().to_string())
+                        .unwrap_or_else(|| String::from("not available")),
+                    core_count,
+                    // Convert from Bytes to GibiBytes since it's probably what people expect most of the time
+                    memory: format!("{:.1} GiB", sys.total_memory() as f64 * BYTES_TO_GIB),
+                }
+            } else {
+                SystemInfo {
+                    os,
+                    kernel: String::from("not available"),
+                    cpu: String::from("not available"),
+                    core_count,
+                    memory: String::from("not available"),
+                }
             };
 
             info!("{system_info:?}");
             system_info
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use core::{
+            future::Future,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+        use std::sync::mpsc;
+
+        use super::DiagnosticTask;
+
+        #[test]
+        fn poll_after_receiver_dropped() {
+            let (tx, rx) = mpsc::channel();
+            let Some(task) = DiagnosticTask::new(tx) else {
+                return;
+            };
+            drop(rx);
+            let mut cx = Context::from_waker(Waker::noop());
+            assert_eq!(pin!(task).poll(&mut cx), Poll::Ready(()));
         }
     }
 }

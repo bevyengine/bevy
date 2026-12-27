@@ -77,6 +77,12 @@ pub trait List: PartialReflect {
     /// Panics if `index` is out of bounds.
     fn remove(&mut self, index: usize) -> Box<dyn PartialReflect>;
 
+    /// Swaps two elements in place.
+    ///
+    /// # Panics
+    /// Panics if `a` or `b` are out of bounds.
+    fn swap(&mut self, a: usize, b: usize);
+
     /// Appends an element to the _back_ of the list.
     fn push(&mut self, value: Box<dyn PartialReflect>) {
         self.insert(self.len(), value);
@@ -254,6 +260,10 @@ impl List for DynamicList {
 
     fn drain(&mut self) -> Vec<Box<dyn PartialReflect>> {
         core::mem::take(&mut self.values)
+    }
+
+    fn swap(&mut self, a: usize, b: usize) {
+        self.values.swap(a, b);
     }
 }
 
@@ -434,8 +444,8 @@ pub fn list_hash<L: List>(list: &L) -> Option<u64> {
 
 /// Applies the elements of `b` to the corresponding elements of `a`.
 ///
-/// If the length of `b` is greater than that of `a`, the excess elements of `b`
-/// are cloned and appended to `a`.
+/// If `b` is longer than `a`, the excess elements of `b` are cloned and appended to `a`.
+/// If `b` is shorter, the excess elements of `a` are removed.
 ///
 /// # Panics
 ///
@@ -450,8 +460,8 @@ pub fn list_apply<L: List>(a: &mut L, b: &dyn PartialReflect) {
 /// Tries to apply the elements of `b` to the corresponding elements of `a` and
 /// returns a Result.
 ///
-/// If the length of `b` is greater than that of `a`, the excess elements of `b`
-/// are cloned and appended to `a`.
+/// If `b` is longer than `a`, the excess elements of `b` are cloned and appended to `a`.
+/// If `b` is shorter, the excess elements of `a` are removed.
 ///
 /// # Errors
 ///
@@ -470,6 +480,7 @@ pub fn list_try_apply<L: List>(a: &mut L, b: &dyn PartialReflect) -> Result<(), 
             List::push(a, value.to_dynamic()?);
         }
     }
+    while a.len() > list_value.len() && a.pop().is_some() {}
 
     Ok(())
 }
@@ -557,7 +568,7 @@ pub fn list_debug(dyn_list: &dyn List, f: &mut Formatter<'_>) -> core::fmt::Resu
 #[cfg(test)]
 mod tests {
     use super::DynamicList;
-    use crate::Reflect;
+    use crate::{PartialReflect, Reflect};
     use alloc::{boxed::Box, vec};
     use core::assert_eq;
 
@@ -597,5 +608,35 @@ mod tests {
         assert!(iter.index == SIZE);
         assert!(iter.next().is_none());
         assert!(iter.index == SIZE);
+    }
+
+    #[test]
+    fn test_swap() {
+        let mut list = DynamicList::default();
+        list.push(0usize);
+        list.push(1usize);
+        let list = list.reflect_mut().as_list().unwrap();
+        list.swap(0, 1);
+        assert_eq!(list.get(0).unwrap().try_downcast_ref(), Some(&1usize));
+        assert_eq!(list.get(1).unwrap().try_downcast_ref(), Some(&0usize));
+    }
+
+    #[test]
+    fn apply_resizes_list() {
+        let mut list = vec![1, 2, 3];
+        list.apply(&vec![4, 5]);
+        assert_eq!(list, vec![4, 5]);
+        list.apply(&vec![6, 7, 8]);
+        assert_eq!(list, vec![6, 7, 8]);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_swap_oob() {
+        let mut list = DynamicList::default();
+        list.push(0usize);
+        list.push(1usize);
+        let list = list.reflect_mut().as_list().unwrap();
+        list.swap(0, 10);
     }
 }

@@ -9,7 +9,7 @@ use crate::{
     },
     world::{
         error::EntityComponentError, unsafe_world_cell::UnsafeEntityCell, DynamicComponentFetch,
-        EntityRef, FilteredEntityMut, FilteredEntityRef, Mut, Ref,
+        EntityRef, FilteredEntityMut, FilteredEntityRef, Mut, Ref, WorldId,
     },
 };
 
@@ -106,6 +106,12 @@ impl<'w> EntityMut<'w> {
     #[must_use = "Omit the .id() call if you do not need to store the `Entity` identifier."]
     pub fn id(&self) -> Entity {
         self.cell.id()
+    }
+
+    /// Returns the [ID](WorldId) of the world that the current entity belongs to.
+    #[inline]
+    pub fn world_id(&self) -> WorldId {
+        self.cell.world_id()
     }
 
     /// Gets metadata indicating the location where the current entity is stored.
@@ -461,6 +467,29 @@ impl<'w> EntityMut<'w> {
         component_ids: F,
     ) -> Result<F::Ref<'_>, EntityComponentError> {
         self.as_readonly().get_by_id(component_ids)
+    }
+
+    /// Returns the target entity of the [`Relationship`](crate::relationship::Relationship)
+    /// component with the given [`ComponentId`].
+    ///
+    /// See [`EntityRef::related_by_id`] for the cases that return `None` and for examples.
+    #[inline]
+    pub fn related_by_id(&self, component_id: ComponentId) -> Option<Entity> {
+        self.as_readonly().related_by_id(component_id)
+    }
+
+    /// Returns an iterator over the source entities of the
+    /// [`RelationshipTarget`](crate::relationship::RelationshipTarget) component with the given
+    /// [`ComponentId`].
+    ///
+    /// See [`EntityRef::relationship_sources_by_id`] for the cases that return `None`, the
+    /// iterator and examples.
+    #[inline]
+    pub fn relationship_sources_by_id(
+        &self,
+        component_id: ComponentId,
+    ) -> Option<impl Iterator<Item = Entity> + use<'_>> {
+        self.as_readonly().relationship_sources_by_id(component_id)
     }
 
     /// Consumes `self` and returns untyped read-only reference(s) to

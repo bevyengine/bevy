@@ -29,13 +29,13 @@ pub enum ApplyError {
         to_kind: ReflectKind,
     },
 
-    #[error("enum variant `{variant_name}` doesn't have a field named `{field_name}`")]
-    /// Enum variant that we tried to apply to was missing a field.
-    MissingEnumField {
+    #[error("enum variant `{variant_name}` was unable to be converted to an enum value through `FromReflect`")]
+    /// Enum variant that we tried to apply could not be converted using the enum's [`FromReflect`].
+    ///
+    /// [`FromReflect`]: crate::FromReflect
+    InvalidEnumVariant {
         /// Name of the enum variant.
         variant_name: Box<str>,
-        /// Name of the missing field.
-        field_name: Box<str>,
     },
 
     #[error("`{from_type}` is not `{to_type}`")]
@@ -169,9 +169,11 @@ where
     ///   the variant of `value`. The corresponding fields of that variant are
     ///   applied from `value` onto `self`. Fields which are not present in both
     ///   values are ignored.
-    /// - If `Self` is a [`List`] or [`Array`], then each element of `value` is applied
-    ///   to the corresponding element of `self`. Up to `self.len()` items are applied,
-    ///   and excess elements in `value` are appended to `self`.
+    /// - If `Self` is a [`List`], then each element of `value` is applied to the
+    ///   corresponding element of `self`. Excess elements in `value` are appended to
+    ///   `self`, and excess elements in `self` are removed.
+    /// - If `Self` is an [`Array`], then each element of `value` is applied to the
+    ///   corresponding element of `self`. Both must have the same length.
     /// - If `Self` is a [`Map`], then for each key in `value`, the associated
     ///   value is applied to the value associated with the same key in `self`.
     ///   Keys which are not present in `self` are inserted, and keys from `self` which are not present in `value` are removed.

@@ -128,7 +128,7 @@ pub trait WorldSceneExt {
     ///     Blue,
     /// }
     ///
-    /// world.spawn_scene_list(bsn! {
+    /// world.spawn_scene_list(bsn_list! {
     ///     #Player1
     ///     Team::Red
     ///     --
@@ -165,7 +165,7 @@ pub trait WorldSceneExt {
     /// }
     /// // This scene list includes the "player.bsn" asset (note that the `.bsn` file format is not yet released). It will be spawned on the frame that "player.bsn"
     /// // is loaded.
-    /// world.queue_spawn_scene_list(bsn! {
+    /// world.queue_spawn_scene_list(bsn_list! {
     ///     :"player.bsn"
     ///     #Player1
     ///     Team::Red
@@ -313,7 +313,7 @@ pub trait CommandsSceneExt {
     /// }
     ///
     /// // Note that the .bsn file format is not yet released.
-    /// commands.spawn_scene_list(bsn! {
+    /// commands.spawn_scene_list(bsn_list! {
     ///     :"player.bsn"
     ///     #Player1
     ///     Team::Red
@@ -344,7 +344,7 @@ pub trait CommandsSceneExt {
     ///
     /// // This scene list includes the "player.bsn" asset (note that the `.bsn` file format is not yet released). It will be spawned on the frame that "player.bsn"
     /// // is loaded.
-    /// commands.queue_spawn_scene_list(bsn! {
+    /// commands.queue_spawn_scene_list(bsn_list! {
     ///     :"player.bsn"
     ///     #Player1
     ///     Team::Red
@@ -426,7 +426,7 @@ pub trait EntityWorldMutSceneExt {
     ///     Blue,
     /// }
     ///
-    /// world.spawn_empty().queue_spawn_related_scenes::<Children>(bsn! {
+    /// world.spawn_empty().queue_spawn_related_scenes::<Children>(bsn_list! {
     ///     #Player1
     ///     Team::Red
     ///     --
@@ -527,7 +527,7 @@ pub trait EntityCommandsSceneExt {
     ///     Blue,
     /// }
     ///
-    /// commands.spawn_empty().queue_spawn_related_scenes::<Children>(bsn! {
+    /// commands.spawn_empty().queue_spawn_related_scenes::<Children>(bsn_list! {
     ///     #Player1
     ///     Team::Red
     ///     --
@@ -603,7 +603,9 @@ pub fn resolve_scene_patches(
                             let mut patch = patches.get_mut(id).unwrap();
                             patch.resolved = Some(Arc::new(resolved));
                         }
-                        Err(err) => error!("Failed to resolve scene {id}: {err}"),
+                        Err(err) => {
+                            error!("Failed to resolve scene {id}: {err}");
+                        }
                     }
                 }
             }
@@ -733,7 +735,7 @@ pub fn spawn_queued(
                                     });
 
                                     if let Err(err) = result {
-                                        error!("Failed to spawn scene list (id: {}): {}", id, err);
+                                        error!("Failed to spawn scene list (id: {id}): {err}");
                                     }
                                 }
                             }
@@ -743,7 +745,7 @@ pub fn spawn_queued(
                                 for _ in 0..waiting_list_spawns {
                                     let result = list_patch.spawn(world);
                                     if let Err(err) = result {
-                                        error!("Failed to spawn scene list (id: {}): {}", id, err);
+                                        error!("Failed to spawn scene list (id: {id}): {err}");
                                     }
                                 }
                             }
@@ -815,10 +817,9 @@ impl QueuedScenes {
 
                 if let Err(err) = result {
                     error!(
-                        "Failed to spawn scene list (id: {}, path: {:?}): {}",
+                        "Failed to spawn scene list (id: {}, path: {:?}): {err}",
                         handle.id(),
-                        handle.path(),
-                        err
+                        handle.path()
                     );
                 }
             } else {
@@ -835,10 +836,9 @@ impl QueuedScenes {
                 let result = list_patch.spawn(world);
                 if let Err(err) = result {
                     error!(
-                        "Failed to spawn scene list (id: {}, path: {:?}): {}",
+                        "Failed to spawn scene list (id: {}, path: {:?}): {err}",
                         handle.id(),
-                        handle.path(),
-                        err
+                        handle.path()
                     );
                 }
             } else {

@@ -122,7 +122,9 @@ struct Immediates {
 @group(0) @binding(13) var<storage, read> late_preprocess_work_item_indirect_parameters:
     array<LatePreprocessWorkItemIndirectParameters>;
 
-@if(OCCLUSION_CULLING)
+@if(OCCLUSION_CULLING && UNIFORM_IMMEDIATES)
+@group(1) @binding(0) var<uniform> immediates: Immediates;
+@elif(OCCLUSION_CULLING)
 var<immediate> immediates: Immediates;
 
 @if(FRUSTUM_CULLING)
@@ -237,7 +239,7 @@ fn main(@builtin(global_invocation_id) global_invocation_id: vec3<u32>) {
     // See whether the `MeshInputUniform` was updated on this frame. If it
     // wasn't, then we know the transforms of this mesh must be identical to
     // those on the previous frame, and therefore we don't need to access the
-    // `previous_input_index` (in fact, we can't; that index are only valid for
+    // `previous_input_index` (in fact, we can't; that index is only valid for
     // one frame and will be invalid).
     let timestamp = current_input[input_index].timestamp;
     let mesh_changed_this_frame = timestamp == view.frame_count;
@@ -265,10 +267,10 @@ fn main(@builtin(global_invocation_id) global_invocation_id: vec3<u32>) {
     let aabb_half_extents = mesh_culling_data[input_index].aabb_half_extents.xyz;
 
     // Initialize the AABB and the maximum depth.
-    let infinity = bitcast<f32>(0x7f800000u);
-    let neg_infinity = bitcast<f32>(0xff800000u);
-    var aabb = vec4(infinity, infinity, neg_infinity, neg_infinity);
-    var max_depth_view = neg_infinity;
+    // WebGPU rejects non-finite constant expressions.
+    let max_f32 = bitcast<f32>(0x7f7fffffu);
+    var aabb = vec4(max_f32, max_f32, -max_f32, -max_f32);
+    var max_depth_view = -max_f32;
 
     // Build up the AABB by taking each corner of this mesh's OBB, transforming
     // it, and updating the AABB and depth accordingly.

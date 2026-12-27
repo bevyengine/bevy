@@ -4,6 +4,7 @@ use bevy_camera::{Camera, Camera3d};
 use bevy_core_pipeline::{
     prepass::{DepthPrepass, MotionVectorPrepass, ViewPrepassTextures},
     schedule::{Core3d, Core3dSystems},
+    tonemapping::Tonemapping,
     FullscreenShader,
 };
 use bevy_diagnostic::FrameCount;
@@ -406,6 +407,7 @@ fn prepare_taa_history_textures(
                 format: view.target_format,
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             };
 
             texture_descriptor.label = Some("taa_history_1_texture");
@@ -443,12 +445,17 @@ fn prepare_taa_pipelines(
         &ExtractedCamera,
         &ExtractedView,
         &TemporalAntiAliasing,
+        Option<&Tonemapping>,
     )>,
 ) -> Result<(), BevyError> {
-    for (entity, camera, view, taa_settings) in &cameras {
+    for (entity, camera, view, taa_settings, tonemapping) in &cameras {
         let mut pipeline_key = TaaPipelineKey {
             target_format: view.target_format,
-            tonemap: camera.hdr,
+            // TAA blends in tonemapped space because that gives better quality. `TONEMAP`
+            // tonemaps TAA's input and reverses it on the output. Cameras that tonemap in
+            // their material shaders give TAA values that are already tonemapped.
+            tonemap: camera.hdr
+                || (tonemapping.is_some_and(Tonemapping::is_enabled) && !camera.tonemap_in_shader),
             reset: taa_settings.reset,
         };
         let pipeline_id = pipeline

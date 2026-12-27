@@ -42,3 +42,10 @@ macro_rules! bench {
         ::core::concat!(::core::module_path!(), "::", $name)
     };
 }
+
+// Used by the benchmarks, which are separate targets.
+#[cfg(feature = "bench_render")]
+use bevy_render as _;
+#[cfg(feature = "bench_scene")]
+use {bevy_scene as _, bevy_ui_widgets as _};
+use {criterion as _, glam as _, nonmax as _, seq_macro as _};

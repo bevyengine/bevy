@@ -24,6 +24,7 @@ mod tests {
     use crate::change_detection::Tick;
     use crate::lifecycle::HookContext;
     use crate::query::QueryAccessError;
+    use crate::world::error::ModifyComponentError;
     use crate::{
         change_detection::{MaybeLocation, MutUntyped},
         component::ComponentId,
@@ -99,22 +100,20 @@ mod tests {
 
     #[test]
     fn entity_ref_get_by_id_invalid_component_id() {
-        let invalid_component_id = ComponentId::new(usize::MAX);
-
         let mut world = World::new();
+        let component_id = world.register_component::<TestComponent>();
         let entity = world.spawn_empty().id();
         let entity = world.entity(entity);
-        assert!(entity.get_by_id(invalid_component_id).is_err());
+        assert!(entity.get_by_id(component_id).is_err());
     }
 
     #[test]
     fn entity_mut_get_by_id_invalid_component_id() {
-        let invalid_component_id = ComponentId::new(usize::MAX);
-
         let mut world = World::new();
+        let component_id = world.register_component::<TestComponent>();
         let mut entity = world.spawn_empty();
-        assert!(entity.get_by_id(invalid_component_id).is_err());
-        assert!(entity.get_mut_by_id(invalid_component_id).is_err());
+        assert!(entity.get_by_id(component_id).is_err());
+        assert!(entity.get_mut_by_id(component_id).is_err());
     }
 
     #[derive(Resource)]
@@ -1520,6 +1519,26 @@ mod tests {
     }
 
     #[test]
+    fn modify_component_errors() {
+        #[derive(Component)]
+        #[component(immutable)]
+        struct Foo;
+
+        let mut world = World::new();
+        let entity = world.spawn_empty().id();
+        let foo = world.register_component::<Foo>();
+        assert_eq!(
+            world.modify_component(entity, |_: &mut Foo| {}),
+            Err(ModifyComponentError::MissingComponent(foo))
+        );
+        world.despawn(entity);
+        assert!(matches!(
+            world.modify_component(entity, |_: &mut Foo| {}),
+            Err(ModifyComponentError::EntityFetch(_))
+        ));
+    }
+
+    #[test]
     fn with_component_activates_hooks() {
         use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -1585,10 +1604,12 @@ mod tests {
 
         assert_eq!(entity.get::<Foo>(), Some(&Foo(false)));
 
-        entity.modify_component(|foo: &mut Foo| {
-            foo.0 = true;
-            EXPECTED_VALUE.store(foo.0, Ordering::Relaxed);
-        });
+        entity
+            .modify_component(|foo: &mut Foo| {
+                foo.0 = true;
+                EXPECTED_VALUE.store(foo.0, Ordering::Relaxed);
+            })
+            .unwrap();
 
         let archetype_pointer_after = &raw const *entity.archetype();
 

@@ -9,6 +9,7 @@
 //! A UI-centric focus system for Bevy.
 //!
 //! This crate provides a system for managing input focus in Bevy applications, including:
+//! * [`Focusable`], a component marking entities that may receive input focus.
 //! * [`InputFocus`], a resource for tracking which entity has input focus.
 //! * Methods for getting and setting input focus via [`InputFocus`] and [`IsFocusedHelper`].
 //! * Events for when entities gain or lose focus: [`FocusGained`] and [`FocusLost`].
@@ -60,6 +61,15 @@ use core::fmt::Debug;
 
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::{prelude::*, Reflect};
+
+/// Marks an entity as able to receive input focus.
+#[derive(Component, Default, Debug, Clone, Copy)]
+#[cfg_attr(
+    feature = "bevy_reflect",
+    derive(Reflect),
+    reflect(Component, Default, Debug, Clone)
+)]
+pub struct Focusable;
 
 /// Resource representing which entity has input focus, if any. Input events (other than pointer-like inputs) will be
 /// dispatched to the current focus entity, or to the primary window if no entity has focus.
@@ -184,7 +194,8 @@ pub struct InputFocusVisible(pub bool);
 /// A bubble-able user input event that starts at the currently focused entity.
 ///
 /// This event is normally dispatched to the current input focus entity, if any.
-/// If no entity has input focus, then the event is dispatched to the main window.
+/// If no entity has input focus, then the event is dispatched to the window that
+/// received it, or to the primary window if the input does not record one.
 ///
 /// To set up your own bubbling input event, add the [`dispatch_focused_input::<MyEvent>`](dispatch_focused_input) system to your app,
 /// in the [`InputFocusSystems::Dispatch`] system set during [`PreUpdate`].
@@ -201,7 +212,8 @@ pub struct FocusedInput<M: Message + Clone> {
     pub focused_entity: Entity,
     /// The underlying input message.
     pub input: M,
-    /// The primary window entity.
+    /// The window that received the input, or the primary window if the input
+    /// does not record one.
     window: Entity,
 }
 
@@ -279,14 +291,9 @@ impl Traversal<AcquireFocus> for WindowTraversal {
 /// Observer which clears input focus when an [`AcquireFocus`] request bubbles all the way up
 /// to a [`Window`] without finding a focusable target.
 ///
-/// This is the generalized half of focus acquisition: it has no knowledge of any specific
-/// focus-navigation scheme. It is what makes "click outside to unfocus" work even when no
-/// navigation framework (e.g. [`tab_navigation`]) is installed — an [`AcquireFocus`] triggered
-/// on a non-focusable entity bubbles via [`WindowTraversal`] until it reaches the window, where
-/// this observer clears focus. Actually *focusing* a target is the responsibility of a
-/// navigation module: for tab navigation, that is
-/// [`acquire_focus_tab_index`](tab_navigation::acquire_focus_tab_index), which stops the request
-/// (and focuses the target) before it can reach the window.
+/// This makes "click outside to unfocus" work even when no navigation framework is installed: an
+/// [`AcquireFocus`] triggered on a non-focusable entity bubbles via [`WindowTraversal`] until it
+/// reaches the window, where this observer clears focus.
 ///
 /// Clearing focus relies on the request actually *reaching* the window via [`WindowTraversal`].
 /// That traversal walks up [`ChildOf`] relationships, and — as a fallback — routes to
@@ -311,6 +318,20 @@ pub fn on_window_acquire_focus_clear(
     }
 }
 
+/// Observer which focuses the first [`Focusable`] target of an [`AcquireFocus`] request.
+pub fn acquire_focus(
+    mut acquire_focus: On<AcquireFocus>,
+    focusable: Query<(), (With<Focusable>, Without<Window>)>,
+    mut focus: ResMut<InputFocus>,
+) {
+    if focusable.contains(acquire_focus.focused_entity) {
+        acquire_focus.propagate(false);
+        if focus.get() != Some(acquire_focus.focused_entity) {
+            focus.set(acquire_focus.focused_entity, FocusCause::Navigated);
+        }
+    }
+}
+
 /// Plugin which sets up the core input focus system.
 ///
 /// This includes the[`InputFocus`] and [`InputFocusVisible`] resources,
@@ -324,6 +345,7 @@ impl Plugin for InputFocusPlugin {
         app.add_systems(PostStartup, set_initial_focus)
             .init_resource::<InputFocus>()
             .init_resource::<InputFocusVisible>()
+            .add_observer(acquire_focus)
             .add_observer(on_window_acquire_focus_clear)
             .add_systems(
                 PostUpdate,
@@ -348,11 +370,11 @@ impl Plugin for InputDispatchPlugin {
             PreUpdate,
             (
                 #[cfg(feature = "keyboard")]
-                dispatch_focused_input::<KeyboardInput>,
+                dispatch_windowed_focused_input::<KeyboardInput>,
                 #[cfg(feature = "gamepad")]
                 dispatch_focused_input::<GamepadButtonChangedEvent>,
                 #[cfg(feature = "mouse")]
-                dispatch_focused_input::<MouseWheel>,
+                dispatch_windowed_focused_input::<MouseWheel>,
             )
                 .chain()
                 .in_set(InputFocusSystems::Dispatch)
@@ -399,7 +421,7 @@ pub fn dispatch_focused_input<M: Message + Clone>(
     mut commands: Commands,
 ) {
     if let Ok(window) = windows.single() {
-        // If an element has keyboard focus, then dispatch the input event to that element.
+        // If an element has input focus, then dispatch the input event to that element.
         if let Some(focused_entity) = focus.get() {
             // Check if the focused entity is still alive
             if entities.contains(focused_entity) {
@@ -432,6 +454,66 @@ pub fn dispatch_focused_input<M: Message + Clone>(
                 });
             }
         }
+    }
+}
+
+/// An input message that records the window which received it.
+///
+/// Such messages are dispatched by [`dispatch_windowed_focused_input`], which
+/// does not need a [`PrimaryWindow`].
+pub trait WindowedInput: Message + Clone {
+    /// The window that received this input.
+    fn window(&self) -> Entity;
+}
+
+#[cfg(feature = "keyboard")]
+impl WindowedInput for KeyboardInput {
+    fn window(&self) -> Entity {
+        self.window
+    }
+}
+
+#[cfg(feature = "mouse")]
+impl WindowedInput for MouseWheel {
+    fn window(&self) -> Entity {
+        self.window
+    }
+}
+
+/// System which dispatches bubbled input events to the focused entity, or to the
+/// window that received them if no entity has focus.
+///
+/// Unlike [`dispatch_focused_input`], this works without a [`PrimaryWindow`],
+/// and with several windows: each event bubbles up to the window that received it.
+///
+/// If the currently focused entity no longer exists (has been despawned), this
+/// system will automatically clear the focus and dispatch events to the window
+/// that received them instead.
+pub fn dispatch_windowed_focused_input<M: WindowedInput>(
+    mut input_reader: MessageReader<M>,
+    mut focus: ResMut<InputFocus>,
+    entities: &Entities,
+    mut commands: Commands,
+) {
+    for ev in input_reader.read() {
+        let window = ev.window();
+        let focused_entity = match focus.get() {
+            // If an element has input focus, and it still exists, use it.
+            Some(focused_entity) if entities.contains(focused_entity) => focused_entity,
+            // If the focused entity no longer exists, clear the focus and
+            // dispatch to the window.
+            Some(_) => {
+                focus.clear();
+                window
+            }
+            // If no element has input focus, dispatch to the window.
+            None => window,
+        };
+        commands.trigger(FocusedInput {
+            focused_entity,
+            input: ev.clone(),
+            window,
+        });
     }
 }
 
@@ -538,6 +620,8 @@ impl IsFocused for World {
 
 #[cfg(test)]
 mod tests {
+    use core::time::Duration;
+
     use super::*;
 
     use alloc::string::String;
@@ -570,6 +654,7 @@ mod tests {
             text: Some("A".into()),
             repeat: false,
             window,
+            timestamp: Duration::default(),
         }
     }
 
@@ -808,6 +893,57 @@ mod tests {
         assert_eq!(app.world().resource::<InputFocus>().get(), None);
     }
 
+    #[test]
+    fn dispatch_keyboard_input_without_primary_window() {
+        let mut app = App::new();
+        app.add_plugins((InputPlugin, InputFocusPlugin, InputDispatchPlugin));
+
+        let window = app.world_mut().spawn(Window::default()).id();
+        let entity = app.world_mut().spawn(ChildOf(window)).id();
+        app.world_mut()
+            .insert_resource(InputFocus::from_entity(entity));
+
+        #[derive(Resource, Default)]
+        struct Received(Vec<Entity>);
+        app.init_resource::<Received>();
+        app.add_observer(
+            |input: On<FocusedInput<KeyboardInput>>, mut received: ResMut<Received>| {
+                received.0.push(input.event_target());
+            },
+        );
+
+        app.world_mut().write_message(key_a_message(window));
+        app.update();
+
+        // The event reaches the focused entity, then bubbles up to its window.
+        assert_eq!(app.world().resource::<Received>().0, vec![entity, window]);
+    }
+
+    #[test]
+    fn dispatch_keyboard_input_without_primary_window_or_focus() {
+        let mut app = App::new();
+        app.add_plugins((InputPlugin, InputFocusPlugin, InputDispatchPlugin));
+
+        let window = app.world_mut().spawn(Window::default()).id();
+        app.world_mut().spawn(ChildOf(window));
+        assert_eq!(app.world().resource::<InputFocus>().get(), None);
+
+        #[derive(Resource, Default)]
+        struct Received(Vec<Entity>);
+        app.init_resource::<Received>();
+        app.add_observer(
+            |input: On<FocusedInput<KeyboardInput>>, mut received: ResMut<Received>| {
+                received.0.push(input.event_target());
+            },
+        );
+
+        app.world_mut().write_message(key_a_message(window));
+        app.update();
+
+        // With nothing focused, the event goes only to the window that received it.
+        assert_eq!(app.world().resource::<Received>().0, vec![window]);
+    }
+
     /// Sets up an app with a primary window and the input-focus plugins, with initial focus resolved.
     fn acquire_focus_app() -> (App, Entity) {
         let mut app = App::new();
@@ -842,5 +978,32 @@ mod tests {
         app.update();
 
         assert_eq!(app.world().resource::<InputFocus>().get(), None);
+    }
+
+    #[test]
+    fn acquire_focus_focuses_focusable_without_navigation_plugin() {
+        let (mut app, window) = acquire_focus_app();
+        let focusable = app.world_mut().spawn(Focusable).id();
+
+        app.world_mut().trigger(AcquireFocus {
+            focused_entity: focusable,
+            window,
+        });
+
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(focusable));
+    }
+
+    #[test]
+    fn acquire_focus_on_child_focuses_focusable_parent() {
+        let (mut app, window) = acquire_focus_app();
+        let parent = app.world_mut().spawn(Focusable).id();
+        let child = app.world_mut().spawn(ChildOf(parent)).id();
+
+        app.world_mut().trigger(AcquireFocus {
+            focused_entity: child,
+            window,
+        });
+
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(parent));
     }
 }

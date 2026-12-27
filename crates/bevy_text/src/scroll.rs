@@ -4,7 +4,7 @@
 //!   the user's view of the text layout.
 //! - Coordinates are in text layout space, increasing right and downwards.
 //! - If the text layout is smaller than the viewport on an axis, the viewport is
-//!   given an offset of zero on that the axis.
+//!   given an offset of zero on that axis.
 //! - An origin-size representation is used because the size is generally fixed.
 //!   This avoids floating point error accumulation that might happen with min-max coords.
 //!
@@ -124,14 +124,22 @@ impl TextViewport {
             caret.min.y,
             caret.max.y,
         ) - margin.y;
-        if line_bounds.peek().is_none() {
+        // Use a small epsilon threshold to prevent micro-oscillations
+        // caused by floating-point rounding errors at specific resolutions.
+        let epsilon = 0.001;
+
+        // A caret taller than the reveal region is centered on it. Snapping that offset
+        // to a line start would move it off center on every reveal.
+        if line_bounds.peek().is_none() || caret_reveal_region.height() < caret.height() {
             self.offset.y = vertical_offset;
-        } else if vertical_offset < self.offset.y {
+        } else if vertical_offset + epsilon < self.offset.y {
+            // Only update offset if the difference exceeds the epsilon threshold
             self.offset.y = line_bounds
                 .filter(|line| line.min <= vertical_offset)
                 .last()
                 .map_or(0.0, |line| line.min);
-        } else if self.offset.y < vertical_offset {
+        } else if self.offset.y + epsilon < vertical_offset {
+            // Only update offset if the difference exceeds the epsilon threshold
             self.offset.y = line_bounds
                 .find(|line| vertical_offset <= line.min)
                 .map_or((caret_max - self.size).max(Vec2::ZERO).y, |line| line.min);
@@ -759,6 +767,27 @@ mod tests {
             lines,
         );
         assert_eq!(view.offset, Vec2::splat(100.0));
+    }
+
+    #[test]
+    fn text_view_reveal_caret_keeps_tall_line_centered() {
+        // A 22px font gives a 26.4px line in a 24px tall text input (#26718).
+        let mut view = TextViewport {
+            size: Vec2::new(296.0, 24.0),
+            ..default()
+        };
+        let content_size = Vec2::new(296.0, 26.4);
+        let lines = make_lines(1, 26.4);
+
+        for _ in 0..3 {
+            view.reveal_caret(
+                Rect::new(40.0, 0.0, 42.0, 26.4),
+                content_size,
+                Vec2::splat(0.2),
+                lines.iter().cloned(),
+            );
+            assert!((view.offset.y - 1.2).abs() < 1e-4, "{view:?}");
+        }
     }
 
     #[test]

@@ -15,6 +15,7 @@ use bevy_math::{Vec2, Vec3};
 use bevy_picking::{
     cursor::EntityCursor,
     events::{PointerCancel, PointerDrag, PointerDragEnd, PointerDragStart, PointerPress},
+    hover::PointerCaptureMap,
     Pickable,
 };
 use bevy_reflect::{prelude::ReflectDefault, Reflect, TypePath};
@@ -24,12 +25,12 @@ use bevy_shader::{ShaderDefVal, ShaderRef};
 use bevy_ui::{
     percent, px, AlignSelf, BorderColor, BorderRadius, ComputedNode, ComputedUiRenderTargetInfo,
     Display, InteractionDisabled, Node, Outline, PositionType, UiGlobalTransform, UiRect, UiScale,
-    UiSystems, UiTransform, Val2,
+    UiTransform, Val2,
 };
 use bevy_ui_render::{prelude::UiMaterial, ui_material::MaterialNode, UiMaterialPlugin};
 use bevy_ui_widgets::ValueChange;
 
-use crate::{palette, theme::ThemeBackgroundColor, tokens};
+use crate::{palette, theme::ThemeBackgroundColor, tokens, FeathersSystems};
 
 const COLOR_PLANE_THUMB_SIZE: f32 = 10.0;
 
@@ -106,7 +107,7 @@ struct ColorPlaneMaterial {
     #[uniform(0)]
     fixed_channel: f32,
 
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     #[uniform(0)]
     _webgl2_padding_12b: Vec3,
 }
@@ -217,7 +218,7 @@ fn update_plane_color(
             let material = r_materials.add(ColorPlaneMaterial {
                 plane: *plane,
                 fixed_channel: plane_value.0.z,
-                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
                 _webgl2_padding_12b: Default::default(),
             });
             commands.entity(*inner_ent).insert(MaterialNode(material));
@@ -328,6 +329,7 @@ fn on_pointer_press(
 
 fn on_drag_start(
     mut drag_start: On<PointerDragStart>,
+    mut capture_map: ResMut<PointerCaptureMap>,
     mut q_color_planes: Query<
         (&mut ColorPlaneDragState, Has<InteractionDisabled>),
         With<FeathersColorPlane>,
@@ -340,6 +342,11 @@ fn on_drag_start(
         drag_start.propagate(false);
         if !disabled {
             state.0 = true;
+            capture_map.capture(
+                drag_start.pointer.id,
+                drag_start.entity,
+                drag_start.hit.clone(),
+            );
         }
     }
 }
@@ -383,6 +390,7 @@ fn on_drag(
 
 fn on_drag_end(
     mut drag_end: On<PointerDragEnd>,
+    mut capture_map: ResMut<PointerCaptureMap>,
     mut q_color_planes: Query<
         (&mut ColorPlaneDragState, Has<InteractionDisabled>),
         With<FeathersColorPlane>,
@@ -416,6 +424,7 @@ fn on_drag_end(
             );
         }
         state.0 = false;
+        capture_map.release(drag_end.pointer.id);
     }
 }
 
@@ -436,10 +445,11 @@ pub struct ColorPlanePlugin;
 
 impl Plugin for ColorPlanePlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        app.register_type::<ValueChange<Vec2>>();
         app.add_plugins(UiMaterialPlugin::<ColorPlaneMaterial>::default());
         app.add_systems(
             PostUpdate,
-            (update_plane_color, update_plane_thumb_position).before(UiSystems::Layout),
+            (update_plane_color, update_plane_thumb_position).in_set(FeathersSystems),
         );
         app.add_observer(on_pointer_press)
             .add_observer(on_drag_start)

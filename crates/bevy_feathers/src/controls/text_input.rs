@@ -8,7 +8,6 @@ use bevy_ecs::{
     schedule::IntoScheduleConfigs,
     system::{Commands, Query, Res},
 };
-use bevy_input_focus::tab_navigation::TabIndex;
 use bevy_picking::{cursor::EntityCursor, PickingSystems};
 use bevy_reflect::std_traits::ReflectDefault;
 use bevy_reflect::Reflect;
@@ -62,7 +61,7 @@ impl FeathersTextInputContainer {
             ThemeBackgroundColor(tokens::TEXT_INPUT_BG)
             InheritableThemeTextColor(tokens::TEXT_INPUT_TEXT)
             InheritableFont {
-                font: fonts::REGULAR,
+                font: FontSourceTemplate::Families(fonts::SANS),
                 font_size: size::COMPACT_FONT,
                 weight: FontWeight::NORMAL,
             }
@@ -118,9 +117,8 @@ impl FeathersTextInput {
             TextLayout {
                 linebreak: LineBreak::NoWrap,
             }
-            TabIndex(0)
             TextFont {
-                font: FontSourceTemplate::Handle(fonts::REGULAR),
+                font: FontSourceTemplate::Families(fonts::SANS),
                 font_size: size::COMPACT_FONT,
                 weight: FontWeight::NORMAL,
             }
@@ -144,6 +142,21 @@ fn update_text_cursor_color(
             cursor_style.unfocused_selection_color =
                 theme.context_color(&tokens::TEXT_INPUT_SELECTION_UNFOCUSED, context);
         }
+    }
+}
+fn update_text_cursor_color_spawned(
+    mut q_text_input: Query<
+        (&mut TextCursorStyle, Option<&ThemeContext>),
+        Added<FeathersTextInput>,
+    >,
+    theme: Res<UiTheme>,
+) {
+    for (mut cursor_style, theme_context) in q_text_input.iter_mut() {
+        let context = theme_context.map(|tc| tc.0).unwrap_or(SurfaceLevel::Base);
+        cursor_style.color = theme.context_color(&tokens::TEXT_INPUT_CURSOR, context);
+        cursor_style.selection_color = theme.context_color(&tokens::TEXT_INPUT_SELECTION, context);
+        cursor_style.unfocused_selection_color =
+            theme.context_color(&tokens::TEXT_INPUT_SELECTION_UNFOCUSED, context);
     }
 }
 
@@ -217,7 +230,7 @@ impl Plugin for TextInputPlugin {
         app.add_systems(
             PreUpdate,
             (
-                update_text_cursor_color,
+                (update_text_cursor_color, update_text_cursor_color_spawned).chain(),
                 update_text_input_styles,
                 update_text_input_styles_remove,
             )

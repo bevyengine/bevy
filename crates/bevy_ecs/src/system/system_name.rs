@@ -2,7 +2,8 @@ use crate::{
     change_detection::Tick,
     prelude::World,
     system::{
-        ReadOnlySystemParam, SystemAccess, SystemMeta, SystemParam, SystemParamValidationError,
+        ReadOnlySystemParam, SystemAccess, SystemMeta, SystemParam, SystemParamAccessConflict,
+        SystemParamExclusivity, SystemParamValidationError,
     },
     world::unsafe_world_cell::UnsafeWorldCell,
 };
@@ -54,6 +55,7 @@ impl SystemName {
 unsafe impl SystemParam for SystemName {
     type State = ();
     type Item<'w, 's> = SystemName;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
@@ -61,8 +63,8 @@ unsafe impl SystemParam for SystemName {
         _state: &Self::State,
         _system_meta: &mut SystemMeta,
         _system_access: &mut SystemAccess,
-        _world: &mut World,
-    ) {
+    ) -> Result<(), SystemParamAccessConflict> {
+        Ok(())
     }
 
     #[inline]

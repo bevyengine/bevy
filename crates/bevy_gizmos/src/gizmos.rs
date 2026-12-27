@@ -13,7 +13,7 @@ use bevy_ecs::{
     resource::Resource,
     system::{
         Deferred, ReadOnlySystemParam, Res, SystemAccess, SystemBuffer, SystemMeta, SystemParam,
-        SystemParamValidationError,
+        SystemParamAccessConflict, SystemParamExclusivity, SystemParamValidationError,
     },
     world::{unsafe_world_cell::UnsafeWorldCell, DeferredWorld, World},
 };
@@ -199,6 +199,7 @@ where
 {
     type State = GizmosFetchState<Config, Clear>;
     type Item<'w, 's> = Gizmos<'w, 's, Config, Clear>;
+    const EXCLUSIVITY: SystemParamExclusivity = GizmosState::<Config, Clear>::EXCLUSIVITY;
 
     fn init_state(world: &mut World) -> Self::State {
         GizmosFetchState {
@@ -210,9 +211,8 @@ where
         state: &Self::State,
         system_meta: &mut SystemMeta,
         system_access: &mut SystemAccess,
-        world: &mut World,
-    ) {
-        GizmosState::<Config, Clear>::init_access(&state.state, system_meta, system_access, world);
+    ) -> Result<(), SystemParamAccessConflict> {
+        GizmosState::<Config, Clear>::init_access(&state.state, system_meta, system_access)
     }
 
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {

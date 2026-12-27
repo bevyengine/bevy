@@ -1,6 +1,7 @@
 use crate::{
-    init_mesh_2d_pipeline, DrawMesh2d, Mesh2d, Mesh2dPipeline, Mesh2dPipelineKey,
-    RenderMesh2dInstances, SetMesh2dBindGroup, SetMesh2dViewBindGroup, ViewKeyCache,
+    extract_2d_meshes, init_mesh_2d_pipeline, load_mesh2d_bindings, DrawMesh2d, Mesh2d,
+    Mesh2dPipeline, Mesh2dPipelineKey, RenderMesh2dInstances, SetMesh2dBindGroup,
+    SetMesh2dViewBindGroup, ViewKeyCache,
 };
 use alloc::sync::Arc;
 use bevy_app::{App, Plugin, PostUpdate};
@@ -61,7 +62,6 @@ use bevy_render::{
     Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
 };
 use bevy_shader::{Shader, ShaderDefVal, ShaderRef};
-use bevy_utils::Parallel;
 use core::{hash::Hash, marker::PhantomData};
 use derive_more::derive::From;
 use smallvec::SmallVec;
@@ -212,6 +212,7 @@ pub trait Material2d: AsBindGroup + Asset + Clone + Sized {
 ///
 /// [`MeshMaterial2d`]: crate::MeshMaterial2d
 #[derive(Component, FromTemplate, Clone, Debug, Deref, DerefMut, Reflect, From)]
+#[component(summary_tick)]
 #[reflect(Component, Default, Clone)]
 pub struct MeshMaterial2d<M: Material2d>(pub Handle<M>);
 
@@ -351,12 +352,18 @@ where
             );
 
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
-            let shaders = initialize_material2d_shaders::<M>(render_app.world());
             render_app
-                .insert_resource(Material2dShaders::<M>::with_shader_cache(shaders))
                 .init_resource::<PendingMeshMaterial2dQueues>()
                 .allow_ambiguous_resource::<PendingMeshMaterial2dQueues>()
-                .add_systems(RenderStartup, add_material2d_bind_group_allocator::<M>)
+                .add_systems(
+                    RenderStartup,
+                    (
+                        // mesh2d_bindings depends on runtime values so we need to load material2d
+                        // shaders after it's already loaded
+                        initialize_material2d_shaders::<M>.after(load_mesh2d_bindings),
+                        add_material2d_bind_group_allocator::<M>,
+                    ),
+                )
                 .add_systems(
                     ExtractSchedule,
                     (
@@ -364,7 +371,7 @@ where
                             .in_set(DirtySpecializationSystems::CheckForChanges),
                         extract_entities_that_need_specializations_removed::<M>
                             .in_set(DirtySpecializationSystems::CheckForRemovals),
-                        extract_mesh_materials_2d::<M>,
+                        extract_mesh_materials_2d::<M>.before(extract_2d_meshes),
                     ),
                 );
         }
@@ -721,7 +728,6 @@ pub fn check_entities_needing_specialization<M>(
             With<MeshMaterial2d<M>>,
         ),
     >,
-    mut par_local: Local<Parallel<Vec<Entity>>>,
     mut entities_needing_specialization: ResMut<EntitiesNeedingSpecialization<M>>,
     mut removed_mesh_2d_components: RemovedComponents<Mesh2d>,
     mut removed_mesh_material_2d_components: RemovedComponents<MeshMaterial2d<M>>,
@@ -732,10 +738,9 @@ pub fn check_entities_needing_specialization<M>(
     entities_needing_specialization.removed.clear();
 
     // Gather all entities that need their specializations regenerated.
-    needs_specialization
-        .par_iter()
-        .for_each(|entity| par_local.borrow_local_mut().push(entity));
-    par_local.drain_into(&mut entities_needing_specialization.changed);
+    entities_needing_specialization
+        .changed
+        .extend(needs_specialization.iter());
 
     // All entities that removed their `Mesh2d` or `MeshMaterial2d` components
     // need to have their specializations removed as well.
@@ -909,6 +914,10 @@ pub fn specialize_material2d_meshes(
                 mesh_instance.material_bindings_index = material_2d.binding;
 
                 let Some(mesh) = render_meshes.get(mesh_instance.mesh_asset_id) else {
+                    // Retry specialization once the mesh is ready.
+                    view_pending_mesh_material2d_queues
+                        .current_frame
+                        .insert((*render_entity, *visible_entity));
                     continue;
                 };
 
@@ -1307,6 +1316,15 @@ where
             }),
         })
     }
+
+    fn unload_asset(
+        source_asset: AssetId<Self::SourceAsset>,
+        (_, _, _, _, bind_group_allocators, render_material_bindings, ..): &mut SystemParamItem<
+            Self::Param,
+        >,
+    ) {
+        render_material_bindings.unload_material(source_asset, bind_group_allocators);
+    }
 }
 
 /// Creates a [`Material2dPipelineSpecializer`] and uses it to specialize a
@@ -1415,13 +1433,10 @@ where
 }
 
 /// Initializes the vertex and fragment shaders for a single 2D material.
-fn initialize_material2d_shaders<M>(
-    render_world: &World,
-) -> SmallVec<[(InternedShaderLabel, Handle<Shader>); 6]>
+fn initialize_material2d_shaders<M>(mut commands: Commands, asset_server: Res<AssetServer>)
 where
     M: Material2d,
 {
-    let asset_server = render_world.resource::<AssetServer>();
     let mut shaders = SmallVec::new();
 
     let mut add_shader = |label: InternedShaderLabel, shader_ref: ShaderRef| {
@@ -1438,7 +1453,7 @@ where
     add_shader(Material2dVertexShader.intern(), M::vertex_shader());
     add_shader(Material2dFragmentShader.intern(), M::fragment_shader());
 
-    shaders
+    commands.insert_resource(Material2dShaders::<M>::with_shader_cache(shaders));
 }
 
 /// A system that ensures that [`super::mesh::extract_2d_meshes`] re-extracts
@@ -1452,7 +1467,7 @@ where
 /// [`RenderMesh2dInstances`] might not be updated properly.  The easiest way to
 /// ensure that [`super::mesh::extract_2d_meshes`] re-extracts a mesh is to mark
 /// its [`Mesh2d`] as changed, so that's what this system does.
-fn mark_2d_meshes_as_changed_if_their_materials_changed<M>(
+pub fn mark_2d_meshes_as_changed_if_their_materials_changed<M>(
     mut queries: ParamSet<(
         Query<&mut Mesh2d, Or<(Changed<MeshMaterial2d<M>>, AssetChanged<MeshMaterial2d<M>>)>>,
         Query<&mut Mesh2d>,
@@ -1462,9 +1477,9 @@ fn mark_2d_meshes_as_changed_if_their_materials_changed<M>(
     M: Material2d,
 {
     // Mark meshes corresponding to changed materials.
-    queries.p0().par_iter_mut().for_each(|mut mesh| {
+    for mut mesh in &mut queries.p0() {
         mesh.set_changed();
-    });
+    }
 
     // Mark meshes corresponding to removed materials.
     let mut all_meshes_query = queries.p1();

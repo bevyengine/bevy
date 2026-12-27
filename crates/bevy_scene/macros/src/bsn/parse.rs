@@ -47,15 +47,7 @@ macro_rules! parse_punctuated_vec_autocomplete_friendly {
 
 impl Parse for BsnRoot {
     fn parse(input: ParseStream) -> Result<Self> {
-        let bsn = input.parse::<Bsn>()?;
-        Ok(if input.peek(TwoMinus) || input.peek(Comma) {
-            let _ = input.parse::<CommaOrTwoMinus>()?;
-            let mut items = input.parse::<BsnSceneListItems>()?;
-            items.0.insert(0, BsnSceneListItem::Scene(bsn));
-            BsnRoot::BsnList(items)
-        } else {
-            BsnRoot::Bsn(bsn)
-        })
+        Ok(BsnRoot(input.parse::<Bsn>()?))
     }
 }
 
@@ -69,7 +61,6 @@ impl Parse for Bsn {
     fn parse(input: ParseStream) -> Result<Self> {
         let mut entries = Vec::new();
         let mut used_parens = None;
-        // TODO: remove this case when parens are fully deprecated
         if input.peek(Paren) {
             used_parens = Some(input.span());
             let content;
@@ -175,11 +166,19 @@ impl BsnEntry {
                 }
                 PathType::Const => BsnEntry::TemplateValue(path.to_token_stream()),
                 PathType::TypeFunction => {
-                    let function = take_last_path_ident(&mut path).unwrap();
+                    let syn::PathSegment {
+                        ident: function,
+                        arguments,
+                    } = take_last_path_segment(&mut path).unwrap();
+                    let function_generics = match arguments {
+                        syn::PathArguments::AngleBracketed(args) => Some(args),
+                        _ => None,
+                    };
                     let args = input.parse::<BsnFnArgs>()?;
                     let constructor = BsnConstructor {
                         type_path: path,
                         function,
+                        function_generics,
                         args,
                     };
                     let dot_expression = if input.peek(Dot) {
@@ -487,7 +486,7 @@ impl Parse for BsnNamedField {
 /// fully parsing Rust expressions, which makes this less strict and cheaper to parse.
 /// This also allows autocomplete to work, even if the tokens aren't a valid rust expression.
 ///
-/// This will accept anything "tuple-like" in the form (X1, ..., XY), where XY is a TokenStream.
+/// This will accept anything "tuple-like" in the form (X1, ..., XY), where XY is a `TokenStream`.
 fn parse_tuple_loose(input: &ParseBuffer) -> Result<Vec<TokenStream>> {
     let content;
     parenthesized!(content in input);
@@ -503,7 +502,7 @@ fn parse_tuple_loose(input: &ParseBuffer) -> Result<Vec<TokenStream>> {
                     args.push(TokenStream::from_iter(current_tokens.drain(..)));
                 }
                 '|' => {
-                    in_closure_args = !in_closure_args;
+                    in_closure_args.toggle();
                     current_tokens.push(tt);
                 }
                 '<' => {
@@ -576,13 +575,6 @@ fn braced_tokens(input: &ParseBuffer) -> Result<TokenStream> {
     content.parse::<TokenStream>()
 }
 
-// Used to parse parenthesized tokens "loosely" without caring about the content in `(...)`. This ensures autocomplete works.
-fn parenthesized_tokens(input: &ParseBuffer) -> Result<TokenStream> {
-    let content;
-    parenthesized!(content in input);
-    content.parse::<TokenStream>()
-}
-
 fn group_tokens(input: &ParseBuffer, delimiter: Delimiter) -> Result<TokenStream> {
     let tree = input.parse::<TokenTree>()?;
     if let TokenTree::Group(group) = &tree
@@ -592,13 +584,6 @@ fn group_tokens(input: &ParseBuffer, delimiter: Delimiter) -> Result<TokenStream
     } else {
         Err(input.error(format!("Expected {:?}", delimiter)))
     }
-}
-
-// Used to parse bracketed tokens "loosely" without caring about the content in `[...]`. This ensures autocomplete works.
-fn bracketed_tokens(input: &ParseBuffer) -> Result<TokenStream> {
-    let content;
-    bracketed!(content in input);
-    content.parse::<TokenStream>()
 }
 
 fn tokens_between(begin: Cursor, end: Cursor) -> TokenStream {
@@ -640,17 +625,11 @@ impl Parse for BsnValue {
                 PathType::TypeFunction | PathType::Function => {
                     input.parse::<Path>()?;
                     let maybe_macro = input.parse::<Token![!]>().ok();
-                    if input.peek(Paren) {
-                        let token_stream = parenthesized_tokens(input)?;
-                        BsnValue::Expr(quote! { #path #maybe_macro (#token_stream) })
-                    } else if input.peek(Bracket) {
-                        let token_stream = bracketed_tokens(input)?;
-                        BsnValue::Expr(quote! { #path #maybe_macro [#token_stream] })
-                    } else if input.peek(Brace) {
-                        let token_stream = braced_tokens(input)?;
-                        BsnValue::Expr(quote! { #path #maybe_macro { #token_stream } })
-                    } else {
-                        return Err(input.error("Unexpected input after function name"));
+                    match input.parse::<TokenTree>()? {
+                        TokenTree::Group(group) if group.delimiter() != Delimiter::None => {
+                            BsnValue::Expr(quote! { #path #maybe_macro #group })
+                        }
+                        _ => return Err(input.error("Unexpected input after function name")),
                     }
                 }
                 PathType::Const => {
@@ -696,7 +675,7 @@ impl Parse for BsnFnArgs {
     fn parse(input: ParseStream) -> Result<Self> {
         let mut fn_args = Vec::new();
         for tokens in parse_tuple_loose(input)? {
-            fn_args.push(syn::parse2::<BsnFnArg>(tokens)?)
+            fn_args.push(syn::parse2::<BsnFnArg>(tokens)?);
         }
         Ok(BsnFnArgs(fn_args))
     }
@@ -712,6 +691,31 @@ impl Parse for BsnFnArg {
             } else {
                 BsnFnArg::Tokens(input.parse::<TokenStream>()?)
             }
+        } else if input.peek(Bracket) {
+            let forked = input.fork();
+            let content;
+            bracketed!(content in forked);
+            let parse_punctuated_bsn_values = || -> Result<Vec<BsnValue>> {
+                let mut values = Vec::new();
+                parse_punctuated_vec_autocomplete_friendly!(values, content, BsnValue, Comma);
+                Ok(values)
+            };
+            let values = match parse_punctuated_bsn_values() {
+                Ok(values)
+                // For now, we're only considering arrays that consist entirely of entity names.
+                // Everything else is passed through unchanged.
+                if forked.is_empty()
+                    && values.iter()
+                    .all(|value| matches!(value, BsnValue::Name(_))) =>
+                {
+                    values
+                }
+                _ => {
+                    return input.parse().map(BsnFnArg::Tokens);
+                }
+            };
+            input.advance_to(&forked);
+            BsnFnArg::Array(values)
         } else {
             BsnFnArg::Tokens(input.parse::<TokenStream>()?)
         })
@@ -727,8 +731,12 @@ impl Parse for EntityNameIdent {
     }
 }
 
-fn take_last_path_ident(path: &mut Path) -> Option<Ident> {
-    let ident = path.segments.pop().map(|s| s.into_value().ident);
+fn take_last_path_segment(path: &mut Path) -> Option<syn::PathSegment> {
+    let segment = path.segments.pop();
     path.segments.pop_punct();
-    ident
+    segment
+}
+
+fn take_last_path_ident(path: &mut Path) -> Option<Ident> {
+    take_last_path_segment(path).map(|segment| segment.ident)
 }

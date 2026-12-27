@@ -20,7 +20,7 @@ use {
 #[cfg(all(feature = "serialize", feature = "bevy_reflect"))]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 
-use crate::VideoMode;
+use crate::{DisplayTarget, VideoMode};
 
 /// Default string used for the window title.
 ///
@@ -160,7 +160,7 @@ impl ContainsEntity for NormalizedWindowRef {
     all(feature = "serialize", feature = "bevy_reflect"),
     reflect(Serialize, Deserialize)
 )]
-#[require(CursorOptions)]
+#[require(CursorOptions, DisplayTarget)]
 pub struct Window {
     /// What presentation mode to give the window.
     pub present_mode: PresentMode,
@@ -219,10 +219,8 @@ pub struct Window {
     ///
     /// ## Platform-specific
     /// - iOS / Android / Web: Unsupported.
-    /// - macOS: Not working as expected.
-    ///
-    /// macOS transparent works with winit out of the box, so this issue might be related to: <https://github.com/gfx-rs/wgpu/issues/687>.
-    /// You should also set the window `composite_alpha_mode` to `CompositeAlphaMode::PostMultiplied`.
+    /// - macOS / Linux (Wayland): Requires [`Window::composite_alpha_mode`] to be set to
+    ///   [`CompositeAlphaMode::PreMultiplied`]. The default, `Auto`, is opaque.
     pub transparent: bool,
     /// Get/set whether the window is focused.
     ///
@@ -251,9 +249,9 @@ pub struct Window {
     pub canvas: Option<String>,
     /// Whether or not to fit the canvas element's size to its parent element's size.
     ///
-    /// **Warning**: this will not behave as expected for parents that set their size according to the size of their
-    /// children. This creates a "feedback loop" that will result in the canvas growing on each resize. When using this
-    /// feature, ensure the parent's size is not affected by its children.
+    /// This is enabled by default, but should be disabled if the canvas needs to belong to a parent that sets
+    /// its size according to the size of its children, as this can create a "feedback loop" that will result in the
+    /// canvas growing infinitely.
     ///
     /// This value has no effect on non-web platforms.
     pub fit_canvas_to_parent: bool,
@@ -497,7 +495,7 @@ impl Default for Window {
             transparent: false,
             focused: true,
             window_level: Default::default(),
-            fit_canvas_to_parent: false,
+            fit_canvas_to_parent: true,
             prevent_default_event_handling: true,
             canvas: None,
             window_theme: None,
@@ -649,8 +647,9 @@ impl Window {
     ///
     /// See [`WindowResolution`] for an explanation about logical/physical sizes.
     pub fn set_cursor_position(&mut self, position: Option<Vec2>) {
-        self.internal.physical_cursor_position =
-            position.map(|p| p.as_dvec2() * self.scale_factor() as f64);
+        self.set_physical_cursor_position(
+            position.map(|p| p.as_dvec2() * self.scale_factor() as f64),
+        );
     }
 
     /// Set the cursor position in this window in physical pixels.
@@ -658,6 +657,7 @@ impl Window {
     /// See [`WindowResolution`] for an explanation about logical/physical sizes.
     pub fn set_physical_cursor_position(&mut self, position: Option<DVec2>) {
         self.internal.physical_cursor_position = position;
+        self.internal.cursor_position_request = position;
     }
 }
 
@@ -1108,8 +1108,11 @@ pub struct InternalWindowState {
     drag_move_request: bool,
     /// If this is `Some` then the next frame we will ask to drag-resize the window.
     drag_resize_request: Option<CompassOctant>,
-    /// Unscaled cursor position.
-    physical_cursor_position: Option<DVec2>,
+    /// Unscaled cursor position, as last reported by the window backend or by
+    /// [`Window::set_physical_cursor_position`].
+    pub(crate) physical_cursor_position: Option<DVec2>,
+    /// If this is `Some` then next frame we will ask to move the cursor to this position.
+    cursor_position_request: Option<DVec2>,
 }
 
 impl InternalWindowState {
@@ -1121,6 +1124,11 @@ impl InternalWindowState {
     /// Consumes the current minimize request, if it exists. This should only be called by window backends.
     pub fn take_minimize_request(&mut self) -> Option<bool> {
         self.minimize_request.take()
+    }
+
+    /// Consumes the current cursor position request, if it exists. This should only be called by window backends.
+    pub fn take_cursor_position_request(&mut self) -> Option<DVec2> {
+        self.cursor_position_request.take()
     }
 
     /// Consumes the current move request, if it exists. This should only be called by window backends.
@@ -1495,6 +1503,15 @@ pub enum ScreenEdge {
     All,
 }
 
+/// Represents the relationship between a Window and the Monitor it is currently on.
+///
+/// # Note
+/// This component is inserted after window creation, this means that there is a small period of
+/// time when the Window exists, but does not know the monitor it is on.
+#[derive(Component, Debug)]
+#[relationship(relationship_target=crate::monitor::HasWindows)]
+pub struct OnMonitor(pub Entity);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1549,12 +1566,3 @@ mod tests {
         assert!(window.physical_cursor_position().is_none());
     }
 }
-
-/// Represents the relationship between a Window and the Monitor it is currently on.
-///
-/// # Note
-/// This component is inserted after window creation, this means that there is a small period of
-/// time when the Window exists, but does not know the monitor it is on.
-#[derive(Component, Debug)]
-#[relationship(relationship_target=crate::monitor::HasWindows)]
-pub struct OnMonitor(pub Entity);

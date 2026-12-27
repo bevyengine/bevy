@@ -16,9 +16,10 @@ use bevy_input::{
 use bevy_log::{trace, warn};
 use bevy_math::{ivec2, DVec2, Vec2};
 use bevy_platform::time::Instant;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 use bevy_tasks::tick_global_task_pools_on_main_thread;
-#[cfg(target_arch = "wasm32")]
+use bevy_time::{Real, Time};
+#[cfg(target_family = "wasm")]
 use winit::platform::web::EventLoopExtWebSys;
 use winit::{
     application::ApplicationHandler,
@@ -31,7 +32,7 @@ use winit::{
 };
 
 use bevy_window::{
-    AppLifecycle, CursorEntered, CursorLeft, CursorMoved, FileDragAndDrop, Ime, RequestRedraw,
+    AppLifecycle, CursorEntered, CursorLeft, FileDragAndDrop, Ime, RawCursorMoved, RequestRedraw,
     Window, WindowBackendScaleFactorChanged, WindowCloseRequested, WindowDestroyed,
     WindowEvent as BevyWindowEvent, WindowFocused, WindowMoved, WindowOccluded, WindowResized,
     WindowScaleFactorChanged, WindowThemeChanged,
@@ -154,7 +155,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
 
         if self.app.plugins_state() != PluginsState::Cleaned {
             if self.app.plugins_state() != PluginsState::Ready {
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(target_family = "wasm"))]
                 tick_global_task_pools_on_main_thread();
             } else {
                 self.app.finish();
@@ -220,13 +221,21 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
 
         WINIT_WINDOWS.with_borrow(|winit_windows| {
             ACCESS_KIT_ADAPTERS.with_borrow_mut(|access_kit_adapters| {
+                let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+
                 let mut windows = self
                     .windows_system_state
                     .get_mut(self.app.world_mut())
                     .unwrap();
 
                 let Some(window) = winit_windows.get_window_entity(window_id) else {
-                    warn!("Skipped event {event:?} for unknown winit Window Id {window_id:?}");
+                    // `despawn_windows` removes a window before dropping it, and dropping it is what
+                    // makes winit send `Destroyed`, so that event always arrives for an unknown window.
+                    if matches!(event, WindowEvent::Destroyed) {
+                        trace!("Window {window_id:?} destroyed after it was removed");
+                    } else {
+                        warn!("Skipped event {event:?} for unknown winit Window Id {window_id:?}");
+                    }
                     return;
                 };
 
@@ -277,7 +286,8 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                         is_synthetic: false,
                         ..
                     } => {
-                        let keyboard_input = converters::convert_keyboard_input(event, window);
+                        let keyboard_input =
+                            converters::convert_keyboard_input(event, window, timestamp);
                         if event.state.is_pressed() {
                             pressed_keys.0.insert(
                                 keyboard_input.key_code,
@@ -301,27 +311,15 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                         }
                     }
                     WindowEvent::CursorMoved { position, .. } => {
-                        let physical_position = DVec2::new(position.x, position.y);
-
-                        let last_position = win.physical_cursor_position();
-                        let delta = last_position.map(|last_pos| {
-                            (physical_position.as_vec2() - last_pos) / win.resolution.scale_factor()
-                        });
-
-                        win.set_physical_cursor_position(Some(physical_position));
-                        let position =
-                            (physical_position / win.resolution.scale_factor() as f64).as_vec2();
-                        self.bevy_window_events.send(CursorMoved {
+                        self.bevy_window_events.send(RawCursorMoved {
                             window,
-                            position,
-                            delta,
+                            physical_position: DVec2::new(position.x, position.y),
                         });
                     }
                     WindowEvent::CursorEntered { .. } => {
                         self.bevy_window_events.send(CursorEntered { window });
                     }
                     WindowEvent::CursorLeft { .. } => {
-                        win.set_physical_cursor_position(None);
                         self.bevy_window_events.send(CursorLeft { window });
                     }
                     WindowEvent::MouseInput { state, button, .. } => {
@@ -329,6 +327,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                             button: converters::convert_mouse_button(button),
                             state: converters::convert_element_state(state),
                             window,
+                            timestamp,
                         });
                     }
                     WindowEvent::PinchGesture { delta, .. } => {
@@ -356,6 +355,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                                     y,
                                     window,
                                     phase,
+                                    timestamp,
                                 });
                             }
                             event::MouseScrollDelta::PixelDelta(p) => {
@@ -365,6 +365,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                                     y: p.y as f32,
                                     window,
                                     phase,
+                                    timestamp,
                                 });
                             }
                         }
@@ -466,11 +467,14 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
         _device_id: DeviceId,
         event: DeviceEvent,
     ) {
+        let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+
         self.device_event_received = true;
 
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event {
             let delta = Vec2::new(x as f32, y as f32);
-            self.bevy_window_events.send(MouseMotion { delta });
+            self.bevy_window_events
+                .send(MouseMotion { delta, timestamp });
         }
     }
 
@@ -693,7 +697,7 @@ impl WinitAppRunnerState {
                 // so we cannot discern whether to beneficially use `Poll` or not?
                 cfg_select! {
                     not(any(
-                        target_arch = "wasm32",
+                        target_family = "wasm",
                         target_os = "android",
                         target_os = "ios",
                         all(target_os = "linux", any(feature = "x11", feature = "wayland"))
@@ -813,6 +817,8 @@ impl WinitAppRunnerState {
     /// already been applied to `WinitWindowPressedKeys`, so ordinary
     /// modifier presses and releases synthesize nothing.
     fn reconcile_pending_modifiers(&mut self) {
+        let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+
         if self.pending_modifiers.is_empty() {
             return;
         }
@@ -887,6 +893,7 @@ impl WinitAppRunnerState {
                             repeat: false,
                             window,
                             text: None,
+                            timestamp,
                         });
                     } else if recorded && known_released {
                         // this side is provably up but we never saw its keyup
@@ -902,6 +909,7 @@ impl WinitAppRunnerState {
                             repeat: false,
                             window,
                             text: None,
+                            timestamp,
                         });
                     }
                 }
@@ -930,92 +938,6 @@ impl WinitAppRunnerState {
                 .write_batch(raw_winit_events);
         }
 
-        for window_event in window_events.iter() {
-            match window_event.clone() {
-                BevyWindowEvent::AppLifecycle(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::CursorEntered(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::CursorLeft(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::CursorMoved(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::FileDragAndDrop(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::Ime(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::RequestRedraw(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::WindowBackendScaleFactorChanged(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::WindowCloseRequested(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::WindowCreated(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::WindowDestroyed(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::WindowFocused(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::WindowMoved(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::WindowOccluded(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::WindowResized(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::WindowScaleFactorChanged(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::WindowThemeChanged(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::MouseButtonInput(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::MouseMotion(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::MouseWheel(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::PinchGesture(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::RotationGesture(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::DoubleTapGesture(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::PanGesture(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::TouchInput(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::KeyboardInput(e) => {
-                    world.write_message(e);
-                }
-                BevyWindowEvent::KeyboardFocusLost(e) => {
-                    world.write_message(e);
-                }
-            }
-        }
-
         if !window_events.is_empty() {
             world
                 .resource_mut::<Messages<BevyWindowEvent>>()
@@ -1040,7 +962,7 @@ pub fn winit_runner(mut app: App, event_loop: EventLoop<WinitUserEvent>) -> AppE
     // The winit docs mention using `spawn` instead of `run` on Wasm.
     // https://docs.rs/winit/latest/winit/platform/web/trait.EventLoopExtWebSys.html#tymethod.spawn_app
     cfg_select! {
-        target_arch = "wasm32" => {
+        target_family = "wasm" => {
             event_loop.spawn_app(runner_state);
             AppExit::Success
         }

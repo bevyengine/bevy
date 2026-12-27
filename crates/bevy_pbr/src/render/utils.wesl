@@ -16,14 +16,13 @@ fn rand_u(state: ptr<function, u32>) -> u32 {
     return (word >> 22u) ^ word;
 }
 
-/// Generates a random f32 in range [0, 1.0].
+/// Generates a random f32 in range [0, 1).
 fn rand_f(state: ptr<function, u32>) -> f32 {
-    *state = *state * 747796405u + 2891336453u;
-    let word = ((*state >> ((*state >> 28u) + 4u)) ^ *state) * 277803737u;
-    return f32((word >> 22u) ^ word) * bitcast<f32>(0x2f800004u);
+    // https://marc-b-reynolds.github.io/distribution/2017/01/17/DenseFloat.html
+    return f32(rand_u(state) >> 8u) * (1.0 / 16777216.0);
 }
 
-/// Generates a random vec2<f32> where each value is in range [0, 1.0].
+/// Generates a random vec2<f32> where each value is in range [0, 1).
 fn rand_vec2f(state: ptr<function, u32>) -> vec2<f32> {
     return vec2(rand_f(state), rand_f(state));
 }
@@ -33,10 +32,8 @@ fn rand_range_u(n: u32, state: ptr<function, u32>) -> u32 {
     return rand_u(state) % n;
 }
 
-/// returns the (0-1, 0-1) position within the given viewport for the current buffer coords .
-/// buffer coords can be obtained from `@builtin(position).xy`.
-/// the view uniform struct contains the current camera viewport in `view.viewport`.
-/// topleft = 0,0
+/// Converts `@builtin(position).xy` to viewport UVs, with (0, 0) at the top left.
+/// Use `view.main_pass_viewport` before upscaling and `view.viewport` after.
 fn coords_to_viewport_uv(position: vec2<f32>, viewport: vec4<f32>) -> vec2<f32> {
     return (position - viewport.xy) / viewport.zw;
 }
@@ -69,8 +66,14 @@ const SPIRAL_OFFSET_7_ = vec2<f32>( 0.1250,  0.0000);
 
 /// https://www.realtimerendering.com/raytracinggems/unofficial_RayTracingGems_v1.9.pdf#0004286901.INDD%3ASec28%3A303
 fn sample_cosine_hemisphere(normal: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> {
-    let cos_theta = 1.0 - 2.0 * rand_f(rng);
-    let phi = PI_2 * rand_f(rng);
+    return square_to_cosine_hemisphere(rand_vec2f(rng), normal);
+}
+
+/// Maps a point on the unit square to a direction in the hemisphere around the normal.
+/// Uniformly distributed points give cosine-weighted directions.
+fn square_to_cosine_hemisphere(point: vec2<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let cos_theta = 1.0 - 2.0 * point.x;
+    let phi = PI_2 * point.y;
     let sin_theta = sqrt(max(1.0 - cos_theta * cos_theta, 0.0));
     let direction = normal + vec3(sin_theta * cos(phi), sin_theta * sin(phi), cos_theta);
     let len_sq = dot(direction, direction);
@@ -91,6 +94,19 @@ fn sample_uniform_hemisphere(normal: vec3<f32>, rng: ptr<function, u32>) -> vec3
 
 fn uniform_hemisphere_inverse_pdf() -> f32 {
     return PI_2;
+}
+
+/// https://www.realtimerendering.com/raytracinggems/unofficial_RayTracingGems_v1.9.pdf#0004286901.INDD%3ASec26%3A301
+fn sample_uniform_sphere(rng: ptr<function, u32>) -> vec3<f32> {
+    let u = 2.0 * rand_vec2f(rng) - 1.0;
+    let d = 1.0 - (abs(u.x) + abs(u.y));
+    let r = 1.0 - abs(d);
+    let phi = select((PI / 4.0) * ((abs(u.y) - abs(u.x)) / r + 1.0), 0.0, r == 0.0);
+    let f = r * sqrt(2.0 - r * r);
+    let x = f * sign(u.x) * cos(phi);
+    let y = f * sign(u.y) * sin(phi);
+    let z = sign(d) * (1.0 - r * r);
+    return vec3(x, y, z);
 }
 
 /// https://www.realtimerendering.com/raytracinggems/unofficial_RayTracingGems_v1.9.pdf#0004286901.INDD%3ASec19%3A294

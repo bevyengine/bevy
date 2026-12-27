@@ -13,7 +13,7 @@ use bevy_ecs::{prelude::*, reflect::ReflectComponent};
 use bevy_input::keyboard::{Key, KeyCode, KeyboardInput};
 use bevy_input::{ButtonInput, InputSystems};
 use bevy_input_focus::{
-    FocusCause, FocusGained, FocusLost, FocusedInput, InputFocus, InputFocusSystems,
+    FocusCause, FocusGained, FocusLost, Focusable, FocusedInput, InputFocus, InputFocusSystems,
 };
 use bevy_math::Vec2;
 use bevy_picking::events::{PointerDrag, PointerPress, PointerRelease, PointerState};
@@ -41,14 +41,14 @@ const SHIFT_SUPER: u8 = SHIFT | SUPER;
 const SHIFT_ALT: u8 = SHIFT | ALT;
 
 /// Whether shortcuts follow the macOS layout (Cmd as the command key, Option
-/// for word navigation). Compile-time everywhere except wasm32, where one
+/// for word navigation). Compile-time everywhere except Wasm, where one
 /// binary serves every host OS and the browser has to be asked at runtime.
 fn mac_host() -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     {
         cfg!(target_os = "macos")
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     {
         use bevy_platform::sync::OnceLock;
         static MAC: OnceLock<bool> = OnceLock::new();
@@ -68,7 +68,11 @@ fn mac_host() -> bool {
 
 /// Editable text widget.
 #[derive(Component, Clone, Default, Reflect)]
-#[require(EditableText, AccessibilityNode(accesskit::Node::new(Role::TextInput)))]
+#[require(
+    EditableText,
+    AccessibilityNode(accesskit::Node::new(Role::TextInput)),
+    Focusable
+)]
 #[reflect(Component)]
 pub struct TextInput;
 
@@ -621,6 +625,10 @@ fn update_ime_position(
 /// changes. Because [`TextReadWriteMode`] is an optional component, such a change can happen when the
 /// component is overwritten, inserted, or removed; removal reverts the effective mode to the
 /// [`Editable`](TextReadWriteMode::Editable) default and is detected via [`RemovedComponents`].
+///
+/// IME is kept disabled while the focused field is [masked](EditableText::mask) to prevent the OS
+/// candidate window from showing the text (except on iOS and Android where disabling it would
+/// hide the soft keyboard).
 fn listen_for_ime_input_when_text_input_focused(
     input_focus: Res<InputFocus>,
     mut editable_text_query: Query<(&mut EditableText, Ref<TextReadWriteMode>), With<TextInput>>,
@@ -635,18 +643,20 @@ fn listen_for_ime_input_when_text_input_focused(
     // Fetch the focused editable text field (if any).
     let focused = focused_entity.and_then(|e| editable_text_query.get_mut(e).ok());
 
-    let editable_text_focused = focused.is_some_and(|(mut editable_text, rwmode)| {
+    let ime_wanted = focused.is_some_and(|(mut editable_text, rwmode)| {
         let rwmode_changed = rwmode.is_changed();
         if rwmode_changed && *rwmode != TextReadWriteMode::Editable {
             editable_text.queue_edit(TextEdit::clear_ime_compose());
         }
-        *rwmode == TextReadWriteMode::Editable
+        let concealed =
+            editable_text.mask.is_some() && !cfg!(any(target_os = "android", target_os = "ios"));
+        *rwmode == TextReadWriteMode::Editable && !concealed
     });
 
-    // The IME should be enabled whenever an EditableText is focused and editable,
+    // The IME should be enabled whenever an EditableText is focused, not masked and editable,
     // even if the IME isn't currently composing (i.e. there's no preedit text).
     // The field here is about "should" we accept IME input, not "are we currently" accepting IME input
-    window.ime_enabled = editable_text_focused;
+    window.ime_enabled = ime_wanted;
 }
 
 /// Observer that clears in-progress IME composition and
@@ -860,6 +870,7 @@ mod tests {
                 text: Some(text.into()),
                 repeat,
                 window,
+                timestamp: Duration::default(),
             });
         }
         app.update();
@@ -1091,7 +1102,44 @@ mod tests {
             text: None,
             repeat: false,
             window: World::default().spawn_empty().id(),
+            timestamp: Duration::default(),
         }
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn ime_is_disabled_while_a_masked_field_is_focused() {
+        let mut app = App::new();
+        app.init_resource::<InputFocus>()
+            .add_systems(Update, listen_for_ime_input_when_text_input_focused);
+
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let editable_text = app
+            .world_mut()
+            .spawn((EditableText::default(), TextInput))
+            .id();
+        app.insert_resource(InputFocus::from_entity(editable_text));
+        let ime_enabled = |app: &App| app.world().get::<Window>(window).unwrap().ime_enabled;
+        let set_mask = |app: &mut App, mask| {
+            app.world_mut()
+                .get_mut::<EditableText>(editable_text)
+                .unwrap()
+                .mask = mask;
+            app.update();
+        };
+
+        app.update();
+        assert!(ime_enabled(&app));
+
+        set_mask(&mut app, Some('*'));
+        assert!(!ime_enabled(&app));
+
+        // Revealing the text while the field stays focused brings IME back.
+        set_mask(&mut app, None);
+        assert!(ime_enabled(&app));
     }
 
     #[test]
@@ -1167,6 +1215,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
 

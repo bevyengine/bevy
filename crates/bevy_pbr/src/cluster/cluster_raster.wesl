@@ -5,7 +5,7 @@
 //! viewport of size WxH. It draws each *Z slice* as an axis aligned quad such
 //! that each fragment shader invocation represents a single cluster-object pair
 //! in the froxel grid. The fragment shader performs a finer test to see if the
-//! object might intersects the cluster and, if it succeeds, records the result.
+//! object might intersect the cluster and, if it succeeds, records the result.
 //! Because the result is written to storage buffers, color writes are disabled
 //! for this shader invocation.
 //!
@@ -399,11 +399,11 @@ fn cull_spot_light(
     );
     let world_light_direction_rev = vec3(
         world_light_direction_rev_xz.x,
-        world_light_direction_rev_y_sign * sqrt(
+        world_light_direction_rev_y_sign * sqrt(max(0.0,
             1.0 -
                 world_light_direction_rev_xz.x * world_light_direction_rev_xz.x -
                 world_light_direction_rev_xz.y * world_light_direction_rev_xz.y
-        ),
+        )),
         world_light_direction_rev_xz.y
     );
     let world_light_direction = -world_light_direction_rev;

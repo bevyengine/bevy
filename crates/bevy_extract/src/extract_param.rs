@@ -3,8 +3,8 @@ use bevy_ecs::{
     change_detection::Tick,
     prelude::*,
     system::{
-        ReadOnlySystemParam, SystemAccess, SystemMeta, SystemParam, SystemParamItem,
-        SystemParamValidationError, SystemState,
+        ReadOnlySystemParam, SystemAccess, SystemMeta, SystemParam, SystemParamAccessConflict,
+        SystemParamExclusivity, SystemParamItem, SystemParamValidationError, SystemState,
     },
     world::unsafe_world_cell::UnsafeWorldCell,
 };
@@ -72,6 +72,7 @@ where
 {
     type State = ExtractState<P>;
     type Item<'w, 's> = Extract<'w, 's, P>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         let mut main_world = world.resource_mut::<MainWorld>();
@@ -85,9 +86,8 @@ where
         state: &Self::State,
         system_meta: &mut SystemMeta,
         system_access: &mut SystemAccess,
-        world: &mut World,
-    ) {
-        Res::<MainWorld>::init_access(&state.main_world_state, system_meta, system_access, world);
+    ) -> Result<(), SystemParamAccessConflict> {
+        Res::<MainWorld>::init_access(&state.main_world_state, system_meta, system_access)
     }
 
     #[inline]

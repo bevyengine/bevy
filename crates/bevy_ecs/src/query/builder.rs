@@ -183,7 +183,7 @@ impl<'w, D: QueryData, F: QueryFilter> QueryBuilder<'w, D, F> {
 
     /// Takes a function over mutable access to a [`QueryBuilder`], calls that function
     /// on an empty builder and then adds all accesses from that builder to self as optional.
-    pub fn optional(&mut self, f: impl Fn(&mut QueryBuilder)) -> &mut Self {
+    pub fn optional(&mut self, f: impl FnOnce(&mut QueryBuilder)) -> &mut Self {
         let mut builder = QueryBuilder::new(self.world);
         f(&mut builder);
         self.access.extend_access(builder.access());
@@ -194,7 +194,7 @@ impl<'w, D: QueryData, F: QueryFilter> QueryBuilder<'w, D, F> {
     /// on an empty builder and then adds all accesses from that builder to self.
     ///
     /// Primarily used when inside a [`Self::or`] closure to group several terms.
-    pub fn and(&mut self, f: impl Fn(&mut QueryBuilder)) -> &mut Self {
+    pub fn and(&mut self, f: impl FnOnce(&mut QueryBuilder)) -> &mut Self {
         let mut builder = QueryBuilder::new(self.world);
         f(&mut builder);
         let access = builder.access().clone();
@@ -223,7 +223,7 @@ impl<'w, D: QueryData, F: QueryFilter> QueryBuilder<'w, D, F> {
     /// // is equivalent to
     /// QueryBuilder::<Entity>::new(&mut world).filter::<Or<(With<A>, With<B>)>>();
     /// ```
-    pub fn or(&mut self, f: impl Fn(&mut QueryBuilder)) -> &mut Self {
+    pub fn or(&mut self, f: impl FnOnce(&mut QueryBuilder)) -> &mut Self {
         let mut builder = QueryBuilder::new(self.world);
         builder.or = true;
         builder.first = true;
@@ -255,7 +255,10 @@ impl<'w, D: QueryData, F: QueryFilter> QueryBuilder<'w, D, F> {
 
         let mut access = FilteredAccess::default();
         NewD::update_component_access(&fetch_state, &mut access);
-        NewF::update_component_access(&filter_state, &mut access);
+
+        let mut filter_access = FilteredAccess::default();
+        NewF::update_component_access(&filter_state, &mut filter_access);
+        access.extend(&filter_access);
 
         self.extend_access(access);
         // SAFETY:
@@ -379,6 +382,35 @@ mod tests {
             .build();
 
         query.iter(&world).for_each(|a| assert_eq!(a.0, 1));
+    }
+
+    #[test]
+    fn builder_transmute_filtered_mut_with_changed() {
+        let mut world = World::new();
+        let entity = world.spawn(A(0)).id();
+        world.spawn(A(1));
+        world.clear_trackers();
+        world.get_mut::<A>(entity).unwrap().0 = 10;
+
+        let mut query = QueryBuilder::<()>::new(&mut world)
+            .transmute_filtered::<&mut A, Changed<A>>()
+            .build();
+
+        assert_eq!(query.single_mut(&mut world).unwrap().0, 10);
+    }
+
+    #[test]
+    fn builder_transmute_filtered_mut_with_added() {
+        let mut world = World::new();
+        world.spawn(A(0));
+        world.clear_trackers();
+        world.spawn(A(1));
+
+        let mut query = QueryBuilder::<()>::new(&mut world)
+            .transmute_filtered::<&mut A, Added<A>>()
+            .build();
+
+        assert_eq!(query.single_mut(&mut world).unwrap().0, 1);
     }
 
     #[test]

@@ -13,7 +13,6 @@ use std::{
     io::{BufReader, Read},
     path::{Path, PathBuf},
 };
-use tracing::warn;
 
 /// A watcher for assets stored in the `embedded` asset source. Embedded assets are assets whose
 /// bytes have been embedded into the Rust binary using the [`embedded_asset`](crate::embedded_asset) macro.
@@ -64,21 +63,20 @@ impl FilesystemEventHandler for EmbeddedEventHandler {
 
     fn get_path(&self, absolute_path: &Path) -> Option<(PathBuf, bool)> {
         let (_local_path, is_meta) = get_asset_path(&self.root, absolute_path);
+        // For a `.meta` file, this is the path of the asset it describes.
         let final_path = self
             .root_paths
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(absolute_path)?
             .clone();
-        if is_meta {
-            warn!("Meta file asset hot-reloading is not supported yet: {final_path:?}");
-        }
-        Some((final_path, false))
+        Some((final_path, is_meta))
     }
 
     fn handle(&mut self, absolute_paths: &[PathBuf], event: AssetSourceEvent) {
         if self.last_event.as_ref() != Some(&event) {
-            if let AssetSourceEvent::ModifiedAsset(path) = &event
+            if let AssetSourceEvent::ModifiedAsset(path) | AssetSourceEvent::ModifiedMeta(path) =
+                &event
                 && let Ok(file) = File::open(&absolute_paths[0])
             {
                 let mut reader = BufReader::new(file);
@@ -86,7 +84,11 @@ impl FilesystemEventHandler for EmbeddedEventHandler {
 
                 // Read file into vector.
                 if reader.read_to_end(&mut buffer).is_ok() {
-                    self.dir.insert_asset(path, buffer);
+                    if matches!(event, AssetSourceEvent::ModifiedMeta(_)) {
+                        self.dir.insert_meta(path, buffer);
+                    } else {
+                        self.dir.insert_asset(path, buffer);
+                    }
                 }
             }
             self.last_event = Some(event.clone());

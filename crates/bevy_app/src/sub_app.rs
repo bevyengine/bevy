@@ -392,10 +392,7 @@ impl SubApp {
     where
         T: Message,
     {
-        if !self.world.contains_resource::<Messages<T>>() {
-            MessageRegistry::register_message::<T>(self.world_mut());
-        }
-
+        MessageRegistry::register_message::<T>(self.world_mut());
         self
     }
 
@@ -420,7 +417,7 @@ impl SubApp {
     {
         self.plugin_registry
             .iter()
-            .filter_map(|p| p.downcast_ref())
+            .filter_map(|p| (&**p as &dyn core::any::Any).downcast_ref())
             .collect()
     }
 

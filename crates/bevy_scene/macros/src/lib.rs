@@ -1,3 +1,8 @@
+//! Macros for [`bevy_scene`], including the `bsn!` scene notation macros and the
+//! `SceneComponent` derive.
+//!
+//! [`bevy_scene`]: https://docs.rs/bevy/latest/bevy/scene/index.html
+
 // work around Rust-Analyzer issue where it prefers the module highlighting and docs over the macro, even for private modules, if both share a name
 // https://github.com/rust-lang/rust-analyzer/issues/19421
 // done this way to avoid the large diff of renaming the folder
@@ -34,7 +39,6 @@ use syn::{parse_macro_input, DeriveInput};
 /// | `CompA { name }`                           | Component with Rust's "field assignment shorthand". Evaluates to `CompA { name: name.into() }`                 |
 /// | `MyEnum::Variant`                          | Enum Component `MyEnum` with the `Variant` variant                                                             |
 /// | `component`                                | Insert the component value from a variable `component`                                                         |
-/// | `template_value(CompA::from_str("foo"))`   | Insert the component value by immediately calling the constructor                                              |
 /// | `template(\|context\| { ... })`            | Register a function/closure returning a Template (eg. Component). Its passed [`context`] allowing World access |
 /// | `~MyType`<br>`~MyType {name: var}`         | Type implementing [`Template`], the prefix is used to distinguish it from Components which use [`FromTemplate`]|
 /// | **Including Scenes**                       |                                                                                                                |
@@ -58,15 +62,16 @@ use syn::{parse_macro_input, DeriveInput};
 /// | `Children []`                              | Spawns each entry as a child of this entity, see **Scene Lists** below for details                             |
 /// | `ChildOf(entity)`                          | Makes **this** entity a child of `entity`, accepts an [`Entity`] or a `#Name` reference ([`EntityTemplate`])   |
 /// | `MyRel []`                                 | Like [`Children`], but uses any [`RelationshipTarget`] component                                               |
+/// | `asset_value(val)`                         | Constructs an `Asset` value (e.g. a custom material) via `HandleTemplate`                                  |
 ///
 /// ### Scene Lists
 ///
-/// Scene list syntax appears in Relationships (surrounded by []) and the [`bsn!`] macro.
+/// Scene list syntax appears inside "relationship" syntax (ex: `Relationship []`) and the [`bsn_list!`] macro.
 ///
 /// Unlike parts of a scene, which are whitespace-separated, the scenes in a scene list are `--` separated.
 /// Each `--` separated single-entity scene uses the same syntax as a single [`bsn!`] macro call.
 ///
-/// Note: The examples below omit the relationship or macro call, `Children [<scene list>]` or `bsn!{<scene list>}`
+/// Note: The examples below omit the relationship or macro call, `Children [<scene list>]` or `bsn_list! { <scene list> }`
 ///
 /// | Example                      | Meaning                                                                                                               |
 /// | ---------------------------- | --------------------------------------------------------------------------------------------------------------------- |
@@ -139,7 +144,7 @@ use syn::{parse_macro_input, DeriveInput};
 ///         }
 ///         ComponentB({some_var + 3.})   // values can be expressions, when wrapped in {}
 ///         @Container {
-///             @items: bsn! {        // sometimes you may need to nest macro calls
+///             @items: bsn_list! {       // sometimes you may need to nest macro calls
 ///                 #Item1 SomeComponent  // note: the name #Item1 here is in its own scope
 ///                 --
 ///                 #Item2 @some_scene()
@@ -169,8 +174,9 @@ use syn::{parse_macro_input, DeriveInput};
 /// [`Vec`]: https://doc.rust-lang.org/std/vec/struct.Vec.html
 ///
 #[proc_macro]
+#[rust_analyzer::macro_style(braces)]
 pub fn bsn(input: TokenStream) -> TokenStream {
-    crate::_bsn::bsn(input)
+    _bsn::bsn(input)
 }
 
 /// Creates a [`SceneList`] using BSN (Bevy Scene Notation) syntax.
@@ -190,15 +196,16 @@ pub fn bsn(input: TokenStream) -> TokenStream {
 ///
 /// [`SceneList`]: https://docs.rs/bevy/latest/bevy/prelude/trait.SceneList.html
 /// [`bevy_scene`]: https://docs.rs/bevy/latest/bevy/scene/index.html
-#[deprecated(
-    since = "0.20.0",
-    note = "use bsn! {} instead, which now supports lists"
-)]
 #[proc_macro]
+#[rust_analyzer::macro_style(braces)]
 pub fn bsn_list(input: TokenStream) -> TokenStream {
-    crate::_bsn::bsn_list(input)
+    _bsn::bsn_list(input)
 }
 
+/// Derives [`SceneComponent`], registering which components the annotated type carries and how
+/// they are constructed from BSN.
+///
+/// [`SceneComponent`]: https://docs.rs/bevy/latest/bevy/scene/trait.SceneComponent.html
 #[proc_macro_derive(
     SceneComponent,
     attributes(component, require, relationship, relationship_target, entities, scene)

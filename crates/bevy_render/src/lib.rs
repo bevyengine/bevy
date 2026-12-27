@@ -59,13 +59,14 @@ pub mod extract_resource {
 
     pub use bevy_extract::extract_resource::{extract_resource, ExtractResource};
 }
+pub mod framepace;
 pub mod globals;
 pub mod gpu_component_array_buffer;
 pub mod gpu_readback;
 pub mod material_bind_groups;
 pub mod mesh;
 pub mod occlusion_culling;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 pub mod pipelined_rendering;
 pub mod render_asset;
 pub mod render_phase;
@@ -92,6 +93,7 @@ pub mod sync_world {
 #[cfg(test)]
 pub(crate) mod test_utils;
 pub mod texture;
+pub mod transfer_functions;
 pub mod uniform;
 pub mod view;
 
@@ -137,7 +139,7 @@ use bevy_extract::ExtractPlugin;
 use bevy_platform::time::Instant;
 use bevy_shader::{load_shader_library, Shader, ShaderLoader};
 use bevy_time::TimeSender;
-use bevy_window::{PrimaryWindow, RawHandleWrapperHolder};
+use bevy_window::{DisplayHandleResource, PrimaryWindow, RawHandleWrapperHolder, Window};
 use bitflags::bitflags;
 use globals::GlobalsPlugin;
 use occlusion_culling::OcclusionCullingPlugin;
@@ -174,7 +176,7 @@ bitflags! {
         /// so that they can be read back to CPU.
         ///
         /// This is a debugging feature that may reduce performance. It
-        /// primarily exists for the `occlusion_culling` example.
+        /// primarily exists for the [`occlusion_culling` example](https://github.com/bevyengine/bevy/blob/latest/examples/3d/occlusion_culling.rs).
         const ALLOW_COPIES_FROM_INDIRECT_PARAMETERS = 1;
     }
 }
@@ -388,6 +390,7 @@ impl Plugin for RenderPlugin {
         load_shader_library!(app, "view.wesl");
         load_shader_library!(app, "maths.wesl");
         load_shader_library!(app, "color_operations.wesl");
+        load_shader_library!(app, "transfer_functions.wesl");
         load_shader_library!(app, "bindless.wesl");
 
         if insert_future_resources(&self.render_creation, app.world_mut()) {
@@ -540,11 +543,18 @@ fn send_time(time_sender: Res<TimeSender>) {
 ///
 /// Returns true if creation was successful, false otherwise.
 fn insert_future_resources(render_creation: &RenderCreation, main_world: &mut World) -> bool {
+    let display = main_world.get_resource::<DisplayHandleResource>().cloned();
+
     let primary_window = main_world
         .query_filtered::<&RawHandleWrapperHolder, With<PrimaryWindow>>()
         .single(main_world)
         .ok()
         .cloned();
+
+    let primary_window_transparent = main_world
+        .query_filtered::<&Window, With<PrimaryWindow>>()
+        .single(main_world)
+        .is_ok_and(|window| window.transparent);
 
     #[cfg(feature = "raw_vulkan_init")]
     let raw_vulkan_init_settings = main_world
@@ -556,6 +566,8 @@ fn insert_future_resources(render_creation: &RenderCreation, main_world: &mut Wo
     let success = render_creation.create_render(
         future_resources.clone(),
         primary_window,
+        primary_window_transparent,
+        display,
         #[cfg(feature = "raw_vulkan_init")]
         raw_vulkan_init_settings,
     );

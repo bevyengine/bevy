@@ -2,10 +2,7 @@ use proc_macro2::{Span, TokenStream};
 use syn::{Ident, Lit, LitStr, Member, Path};
 
 #[derive(Debug)]
-pub enum BsnRoot {
-    Bsn(Bsn),
-    BsnList(BsnSceneListItems),
-}
+pub struct BsnRoot(pub Bsn);
 
 #[derive(Debug)]
 pub struct BsnListRoot(pub BsnSceneListItems);
@@ -84,6 +81,7 @@ pub enum BsnScene {
 pub struct BsnConstructor {
     pub type_path: Path,
     pub function: Ident,
+    pub function_generics: Option<syn::AngleBracketedGenericArguments>,
     pub args: BsnFnArgs,
 }
 
@@ -146,6 +144,7 @@ pub enum BsnValue {
 
 #[derive(Debug)]
 pub enum BsnFnArg {
+    Array(Vec<BsnValue>),
     EntityName(Ident),
     Tokens(TokenStream),
 }

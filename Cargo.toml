@@ -10,7 +10,7 @@ keywords = ["game", "engine", "gamedev", "graphics", "bevy"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/bevyengine/bevy"
 documentation = "https://docs.rs/bevy"
-rust-version = "1.96.0"
+rust-version = "1.101.0"
 
 [workspace]
 resolver = "3"
@@ -34,6 +34,7 @@ members = [
   "examples/large_scenes/bistro",
   "examples/large_scenes/caldera_hotel",
   "examples/large_scenes/bevy_city",
+  "examples/large_scenes/zero_day",
   # Mipmap generator for testing large bevy scenes with mips and texture compression.
   "examples/large_scenes/mipmap_generator",
   # Benchmarks
@@ -46,6 +47,8 @@ members = [
 exclude = [
   # Integration tests are not part of the workspace
   "tests-integration",
+  # Fuzz testing crates
+  "crates/bevy_ecs/fuzz",
 ]
 
 [workspace.lints.clippy]
@@ -158,6 +161,7 @@ dev = [
   "bevy_dev_tools",
   "render_dev_tools",
   "file_watcher",
+  "inspector",
 ]
 
 # COLLECTION: Features used to build audio Bevy apps.
@@ -334,6 +338,9 @@ bevy_world_serialization = ["bevy_internal/bevy_world_serialization"]
 # Provides scene functionality
 bevy_scene = ["bevy_internal/bevy_scene"]
 
+# Provides BSN AST / parsing functionality
+bevy_bsn = ["bevy_internal/bevy_bsn"]
+
 # Provides raytraced lighting (experimental)
 bevy_solari = ["bevy_internal/bevy_solari"]
 
@@ -354,6 +361,9 @@ bevy_ui_render = ["bevy_internal/bevy_ui_render"]
 
 # Windowing layer
 bevy_window = ["bevy_internal/bevy_window"]
+
+# Adds frame pacing diagnostics and logs
+framepace_debug = ["bevy_render", "bevy_internal/framepace_debug"]
 
 # winit window and input backend
 bevy_winit = ["bevy_internal/bevy_winit"]
@@ -400,8 +410,14 @@ pan_camera = ["bevy_internal/pan_camera"]
 # Enables the pan orbit camera from bevy_camera_controller
 pan_orbit_camera = ["bevy_internal/pan_orbit_camera"]
 
+# Enables the pan orbit camera anchor indicator gizmo
+pan_orbit_gizmo = ["bevy_internal/pan_orbit_gizmo"]
+
 # Enable the Bevy Remote Protocol
 bevy_remote = ["bevy_internal/bevy_remote"]
+
+# Enable a native client for calling a running app over the Bevy Remote Protocol, used by in-engine tools like the inspector and by the remote examples
+bevy_remote_client = ["bevy_remote", "bevy_internal/bevy_remote_client"]
 
 # Enable integration with `tracing` and `log`
 bevy_log = ["bevy_internal/bevy_log"]
@@ -424,6 +440,22 @@ bevy_settings = ["bevy_internal/bevy_settings"]
 
 # Feathers widget collection.
 bevy_feathers = ["bevy_internal/bevy_feathers", "bevy_ui_widgets"]
+
+# Entity inspector built on bevy_ui and bevy_feathers.
+bevy_inspector = [
+  "bevy_internal/bevy_inspector",
+  "bevy_feathers",
+  "debug",
+  "system_clipboard",
+]
+
+# Adds an entity inspector to `DefaultPlugins`, hidden until F12 is pressed.
+inspector = [
+  "bevy_internal/inspector",
+  "bevy_inspector",
+  "ui_bevy_render",
+  "picking",
+]
 
 # Enable passthrough loading for SPIR-V shaders (Only supported on Vulkan, shader capabilities and extensions must agree with the platform implementation)
 spirv_shader_passthrough = ["bevy_internal/spirv_shader_passthrough"]
@@ -459,6 +491,9 @@ compressed_image_saver_universal = [
 
 # Texture compression asset processor (BCn for desktop, ASTC for mobile via env var)
 compressed_image_saver = ["bevy_internal/compressed_image_saver"]
+
+# Equirectangular (lat-long) panorama to cubemap conversion
+equirectangular_cubemap = ["bevy_internal/equirectangular_cubemap"]
 
 # Enables system-level clipboard support.
 system_clipboard = ["bevy_clipboard", "bevy_internal/system_clipboard"]
@@ -501,6 +536,9 @@ pnm = ["bevy_internal/pnm"]
 
 # QOI image format support
 qoi = ["bevy_internal/qoi"]
+
+# SVG image support, rasterized to an `Image` when loaded. Enabled by `bevy_feathers`.
+svg = ["bevy_internal/svg"]
 
 # TGA image format support
 tga = ["bevy_internal/tga"]
@@ -577,6 +615,9 @@ render_dev_tools = ["bevy_internal/render_dev_tools"]
 # Enable glTF animation loading
 gltf_animation = ["bevy_internal/gltf_animation"]
 
+# Enables loading glTF files that use KHR_meshopt_compression or EXT_meshopt_compression
+gltf_meshopt = ["bevy_internal/gltf_meshopt"]
+
 # Enables support for morph target weights in bevy_mesh
 morph = ["bevy_internal/morph"]
 
@@ -609,6 +650,9 @@ force_disable_dlss = ["bevy_internal/force_disable_dlss"]
 
 # Enable AccessKit on Unix backends (currently only works with experimental screen readers and forks.)
 accesskit_unix = ["bevy_internal/accesskit_unix"]
+
+# Enable Feral Interactive's `GameMode` integration on Linux
+linux_game_mode = ["bevy_internal/linux_game_mode"]
 
 # Enable assertions to check the validity of parameters passed to glam
 glam_assert = ["bevy_internal/glam_assert"]
@@ -711,9 +755,6 @@ reflect_auto_register_static = ["bevy_internal/reflect_auto_register_static"]
 # Enable winit custom cursor support
 custom_cursor = ["bevy_internal/custom_cursor"]
 
-# Experimental support for nodes that are ignored for UI layouting
-ghost_nodes = ["bevy_internal/ghost_nodes"]
-
 # Uses `async-executor` as a task execution backend.
 async_executor = ["std", "bevy_internal/async_executor"]
 
@@ -726,7 +767,7 @@ critical-section = ["bevy_internal/critical-section"]
 # Uses the `libm` maths library instead of the one provided in `std` and `core`.
 libm = ["bevy_internal/libm"]
 
-# Enables use of browser APIs. Note this is currently only applicable on `wasm32` architectures.
+# Enables use of browser APIs when built for Wasm.
 web = ["bevy_internal/web"]
 
 # Mouse support. Automatically enabled by `bevy_window`.
@@ -743,6 +784,9 @@ touch = ["bevy_internal/touch"]
 
 # Gestures support. Automatically enabled by `bevy_window`.
 gestures = ["bevy_internal/gestures"]
+
+# Unified input providing support for all device types supported by `bevy_input`.
+unified = ["bevy_internal/unified"]
 
 # Enable hotpatching of Bevy systems
 hotpatching = ["bevy_internal/hotpatching"]
@@ -786,7 +830,7 @@ argh = "0.1.12"
 thiserror = "2.0"
 event-listener = "5.3.0"
 anyhow = "1"
-accesskit = "0.24"
+accesskit = "0.25"
 nonmax = "0.5"
 gltf = "1.4"
 indexmap = "2"
@@ -794,7 +838,7 @@ indexmap = "2"
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 ureq = { version = "3.0.8", features = ["json"] }
 
-[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
 getrandom = { version = "0.4", default-features = false, features = [
   "wasm_js",
 ] }
@@ -1418,6 +1462,18 @@ category = "3D Rendering"
 wasm = true
 
 [[example]]
+name = "billboard"
+path = "examples/3d/billboard.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers", "pan_orbit_camera"]
+
+[package.metadata.example.billboard]
+name = "Billboard"
+description = "Meshes that always face the camera"
+category = "3D Rendering"
+wasm = true
+
+[[example]]
 name = "decal"
 path = "examples/3d/decal.rs"
 doc-scrape-examples = true
@@ -1658,6 +1714,18 @@ category = "3D Rendering"
 wasm = true
 
 [[example]]
+name = "blur"
+path = "examples/3d/blur.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.blur]
+name = "Blur"
+description = "Demonstrates blurring selected UI panels over a live 3D scene"
+category = "3D Rendering"
+wasm = true
+
+[[example]]
 name = "vertex_colors"
 path = "examples/3d/vertex_colors.rs"
 doc-scrape-examples = true
@@ -1689,9 +1757,7 @@ doc-scrape-examples = true
 name = "Irradiance Volumes"
 description = "Demonstrates irradiance volumes"
 category = "3D Rendering"
-# On WebGL and WebGPU, the number of texture bindings is too low
-# See <https://github.com/bevyengine/bevy/issues/11885>
-wasm = false
+wasm = true
 
 [[example]]
 name = "meshlet"
@@ -1782,13 +1848,13 @@ category = "Animation"
 wasm = true
 
 [[example]]
-name = "animation_graph"
-path = "examples/animation/animation_graph.rs"
+name = "blend_graph"
+path = "examples/animation/blend_graph.rs"
 doc-scrape-examples = true
 required-features = ["bevy_feathers"]
 
-[package.metadata.example.animation_graph]
-name = "Animation Graph"
+[package.metadata.example.blend_graph]
+name = "Blend Graph"
 description = "Blends multiple animations together with a graph"
 category = "Animation"
 wasm = true
@@ -2154,6 +2220,17 @@ doc-scrape-examples = true
 
 [package.metadata.example.custom_asset]
 name = "Custom Asset"
+description = "Implements a custom asset, with a default loader"
+category = "Assets"
+wasm = true
+
+[[example]]
+name = "custom_asset_loader"
+path = "examples/asset/custom_asset_loader.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.custom_asset_loader]
+name = "Custom Asset Loader"
 description = "Implements a custom asset loader"
 category = "Assets"
 wasm = true
@@ -3084,6 +3161,17 @@ category = "Reflection"
 wasm = false
 
 [[example]]
+name = "annotations"
+path = "examples/reflection/annotations.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.annotations]
+name = "Annotations"
+description = "Annotating reflected types with tooltips, ranges and units for tools"
+category = "Reflection"
+wasm = false
+
+[[example]]
 name = "dynamic_types"
 path = "examples/reflection/dynamic_types.rs"
 doc-scrape-examples = true
@@ -3517,6 +3605,17 @@ category = "Stress Tests"
 wasm = true
 
 [[example]]
+name = "many_quads"
+path = "examples/stress_tests/many_quads.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.many_quads]
+name = "Many Quads"
+description = "Moves many quads every frame, drawn as one batch or as one sprite each. Used for performance testing."
+category = "Stress Tests"
+wasm = true
+
+[[example]]
 name = "many_animated_sprites"
 path = "examples/stress_tests/many_animated_sprites.rs"
 doc-scrape-examples = true
@@ -3721,7 +3820,7 @@ wasm = false
 name = "scene_viewer"
 path = "examples/tools/scene_viewer/main.rs"
 doc-scrape-examples = true
-required-features = ["free_camera", "bevy_dev_tools"]
+required-features = ["free_camera", "bevy_dev_tools", "render_dev_tools"]
 
 [package.metadata.example.scene_viewer]
 name = "Scene Viewer"
@@ -3931,6 +4030,18 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "fuzzy_search"
+path = "examples/usage/fuzzy_search.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.fuzzy_search]
+name = "Fuzzy Search"
+description = "Demonstrates how to use the `bevy_fuzzy` crate to implement a fuzzy search feature."
+category = "Usage"
+wasm = true
+
+[[example]]
 name = "window_fallthrough"
 path = "examples/ui/window_fallthrough.rs"
 doc-scrape-examples = true
@@ -4004,17 +4115,6 @@ doc-scrape-examples = true
 [package.metadata.example.overflow_transform]
 name = "Overflow Transform"
 description = "Demonstrates nested transformed UI clipping"
-category = "UI (User Interface)"
-wasm = true
-
-[[example]]
-name = "relative_cursor_position"
-path = "examples/ui/relative_cursor_position.rs"
-doc-scrape-examples = true
-
-[package.metadata.example.relative_cursor_position]
-name = "Relative Cursor Position"
-description = "Showcases the RelativeCursorPosition component"
 category = "UI (User Interface)"
 wasm = true
 
@@ -4144,7 +4244,6 @@ wasm = true
 name = "ghost_nodes"
 path = "examples/ui/layout/ghost_nodes.rs"
 doc-scrape-examples = true
-required-features = ["ghost_nodes"]
 
 [package.metadata.example.ghost_nodes]
 name = "Ghost Nodes"
@@ -4160,6 +4259,17 @@ doc-scrape-examples = true
 [package.metadata.example.grid]
 name = "CSS Grid"
 description = "An example for CSS Grid layout"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "named_grid"
+path = "examples/ui/layout/named_grid.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.named_grid]
+name = "Named CSS Grid"
+description = "An example demonstrating named CSS Grid template areas and grid lines"
 category = "UI (User Interface)"
 wasm = true
 
@@ -4365,6 +4475,18 @@ category = "Window"
 wasm = true
 
 [[example]]
+name = "framepace"
+path = "examples/window/framepace.rs"
+doc-scrape-examples = true
+required-features = ["framepace_debug"]
+
+[package.metadata.example.framepace]
+name = "Framepace"
+description = "Demonstrates frame pacing"
+category = "Window"
+wasm = false
+
+[[example]]
 name = "low_power"
 path = "examples/window/low_power.rs"
 doc-scrape-examples = true
@@ -4470,7 +4592,7 @@ hidden = true
 name = "desktop_request_redraw"
 path = "tests/window/desktop_request_redraw.rs"
 doc-scrape-examples = true
-required-features = ["bevy_dev_tools"]
+required-features = ["bevy_dev_tools", "render_dev_tools"]
 
 [package.metadata.example.desktop_request_redraw]
 hidden = true
@@ -4754,13 +4876,13 @@ category = "glTF"
 wasm = true
 
 [[example]]
-name = "gltf_extension_animation_graph"
-path = "examples/gltf/gltf_extension_animation_graph.rs"
+name = "gltf_extension_blend_graph"
+path = "examples/gltf/gltf_extension_blend_graph.rs"
 doc-scrape-examples = true
 
-[package.metadata.example.gltf_extension_animation_graph]
-name = "glTF extension AnimationGraph"
-description = "Uses glTF data to build an AnimationGraph via extension processing"
+[package.metadata.example.gltf_extension_blend_graph]
+name = "glTF extension BlendGraph"
+description = "Uses glTF data to build a BlendGraph via extension processing"
 category = "glTF"
 wasm = true
 
@@ -4801,11 +4923,23 @@ wasm = true
 name = "fps_overlay"
 path = "examples/dev_tools/fps_overlay.rs"
 doc-scrape-examples = true
-required-features = ["bevy_dev_tools"]
+required-features = ["bevy_dev_tools", "render_dev_tools"]
 
 [package.metadata.example.fps_overlay]
 name = "FPS overlay"
 description = "Demonstrates FPS overlay"
+category = "Dev tools"
+wasm = true
+
+[[example]]
+name = "diagnostics_overlay"
+path = "examples/dev_tools/diagnostics_overlay.rs"
+doc-scrape-examples = true
+required-features = ["bevy_dev_tools", "render_dev_tools"]
+
+[package.metadata.example.diagnostics_overlay]
+name = "Diagnostics overlay"
+description = "Demonstrates diagnostics overlay"
 category = "Dev tools"
 wasm = true
 
@@ -4825,13 +4959,61 @@ wasm = false
 name = "infinite_grid"
 path = "examples/dev_tools/infinite_grid.rs"
 doc-scrape-examples = true
-required-features = ["bevy_dev_tools", "free_camera"]
+required-features = ["bevy_dev_tools", "free_camera", "render_dev_tools"]
 
 [package.metadata.example.infinite_grid]
 name = "Infinite grid"
 description = "Demonstrates Bevy's infinite grid, suitable as a ground plane for editors"
 category = "Dev tools"
 wasm = true
+
+[[example]]
+name = "infinite_grid_2d"
+path = "examples/dev_tools/infinite_grid_2d.rs"
+doc-scrape-examples = true
+required-features = ["bevy_dev_tools", "render_dev_tools"]
+
+[package.metadata.example.infinite_grid_2d]
+name = "Infinite grid 2D"
+description = "Demonstrates Bevy's infinite grid in a 2D scene"
+category = "Dev tools"
+wasm = true
+
+[[example]]
+name = "custom_inspector_panel"
+path = "examples/inspector/custom_inspector_panel.rs"
+doc-scrape-examples = true
+required-features = ["inspector"]
+
+[package.metadata.example.custom_inspector_panel]
+name = "Custom Inspector Panel"
+description = "Adds a custom panel to the inspector overlay"
+category = "Dev tools"
+wasm = false
+
+[[example]]
+name = "local_inspector"
+path = "examples/inspector/local_inspector.rs"
+doc-scrape-examples = true
+required-features = ["bevy_inspector"]
+
+[package.metadata.example.local_inspector]
+name = "Local Inspector"
+description = "Inspects the app's own world with the bevy_inspector entity tree panel"
+category = "Dev tools"
+wasm = true
+
+[[example]]
+name = "remote_inspector"
+path = "examples/inspector/remote_inspector.rs"
+doc-scrape-examples = true
+required-features = ["bevy_inspector", "bevy_remote_client"]
+
+[package.metadata.example.remote_inspector]
+name = "Remote Inspector"
+description = "Inspects a separate running app with the bevy_inspector panels over the Bevy Remote Protocol"
+category = "Dev tools"
+wasm = false
 
 [[example]]
 name = "2d_top_down_camera"
@@ -5042,7 +5224,7 @@ wasm = false
 name = "integration_test"
 path = "examples/remote/integration_test.rs"
 doc-scrape-examples = true
-required-features = ["bevy_remote", "bevy_feathers"]
+required-features = ["bevy_remote_client", "bevy_feathers"]
 
 [package.metadata.example.integration_test]
 name = "Integration Test"
@@ -5298,6 +5480,17 @@ doc-scrape-examples = true
 [package.metadata.example.test_skinned_mesh_bounds]
 hidden = true
 
+[[example]]
+name = "test_meshlet"
+path = "tests/3d/test_meshlet.rs"
+doc-scrape-examples = true
+required-features = ["meshlet", "meshlet_processor", "free_camera"]
+
+[package.metadata.example.test_meshlet]
+hidden = true
+# Requires compute shaders and WGPU extensions, not supported by WebGL nor WebGPU.
+wasm = false
+
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"
@@ -5370,11 +5563,20 @@ doc-scrape-examples = true
 hidden = true
 
 [[example]]
-name = "testbed_full_ui"
-path = "examples/testbed/full_ui.rs"
+name = "testbed_text"
+path = "examples/testbed/text.rs"
 doc-scrape-examples = true
 
-[package.metadata.example.testbed_full_ui]
+[package.metadata.example.testbed_text]
+hidden = true
+
+[[example]]
+name = "testbed_feathers"
+path = "examples/testbed/feathers.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.testbed_feathers]
 hidden = true
 
 [[example]]
@@ -5515,6 +5717,17 @@ category = "Usage"
 wasm = true
 
 [[example]]
+name = "headless_split_pane"
+path = "examples/ui/widgets/headless_split_pane.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.headless_split_pane]
+name = "Headless Split Pane"
+description = "Demonstrates nested headless split panes with draggable handles"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
 name = "headless_tabs"
 path = "examples/ui/widgets/headless_tabs.rs"
 doc-scrape-examples = true
@@ -5522,6 +5735,28 @@ doc-scrape-examples = true
 [package.metadata.example.headless_tabs]
 name = "Headless Tabs"
 description = "Demonstrates controlled and self-updating headless tab lists"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "dock"
+path = "examples/ui/widgets/dock.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.dock]
+name = "Dock"
+description = "Builds split panes and tab groups from a dock tree and edits the tree at runtime"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "headless_tree"
+path = "examples/ui/widgets/headless_tree.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.headless_tree]
+name = "Headless Tree"
+description = "Demonstrates the headless tree view with lazy population and keyboard navigation"
 category = "UI (User Interface)"
 wasm = true
 
@@ -5596,6 +5831,42 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "feathers_fallback_fonts"
+path = "examples/ui/widgets/feathers_fallback_fonts.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.feathers_fallback_fonts]
+name = "Feathers Fallback Fonts"
+description = "Adds fallback fonts for scripts that the feathers font does not cover"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "feathers_system_fonts"
+path = "examples/ui/widgets/feathers_system_fonts.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers", "system_font_discovery"]
+
+[package.metadata.example.feathers_system_fonts]
+name = "Feathers System Fonts"
+description = "Uses system fonts for scripts that the feathers font does not cover"
+category = "UI (User Interface)"
+wasm = false
+
+[[example]]
+name = "feathers_dock"
+path = "examples/ui/widgets/feathers_dock.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.feathers_dock]
+name = "Feathers Dock"
+description = "A dock layout styled with Feathers"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
 name = "feathers_gallery"
 path = "examples/ui/widgets/feathers_gallery.rs"
 doc-scrape-examples = true
@@ -5646,7 +5917,13 @@ wasm = true
 name = "pan_orbit_camera_cad"
 path = "examples/camera/pan_orbit_camera_cad.rs"
 doc-scrape-examples = true
-required-features = ["pan_orbit_camera", "https", "3d_api", "jpeg"]
+required-features = [
+  "pan_orbit_camera",
+  "pan_orbit_gizmo",
+  "https",
+  "3d_api",
+  "jpeg",
+]
 
 [package.metadata.example.pan_orbit_camera_cad]
 name = "Pan Orbit Camera"
@@ -5658,7 +5935,13 @@ wasm = true
 name = "pan_orbit_camera_minimal"
 path = "examples/camera/pan_orbit_camera_minimal.rs"
 doc-scrape-examples = true
-required-features = ["pan_orbit_camera", "https", "3d_api", "jpeg"]
+required-features = [
+  "pan_orbit_camera",
+  "pan_orbit_gizmo",
+  "https",
+  "3d_api",
+  "jpeg",
+]
 
 [package.metadata.example.pan_orbit_camera_minimal]
 name = "Minimal Pan Orbit Camera"
@@ -5670,7 +5953,13 @@ wasm = true
 name = "pan_orbit_camera_ortho"
 path = "examples/camera/pan_orbit_camera_ortho.rs"
 doc-scrape-examples = true
-required-features = ["pan_orbit_camera", "https", "3d_api", "jpeg"]
+required-features = [
+  "pan_orbit_camera",
+  "pan_orbit_gizmo",
+  "https",
+  "3d_api",
+  "jpeg",
+]
 
 [package.metadata.example.pan_orbit_camera_ortho]
 name = "Orthographic Pan Orbit Camera"
@@ -5769,4 +6058,38 @@ doc-scrape-examples = true
 name = "GPU Component Array Buffer"
 description = "Shows how to expose per-mesh-instance data to the GPU"
 category = "Shaders"
+wasm = true
+
+[package.metadata.wgsl-analyzer]
+edition = "2026_pre"
+root = "assets/shaders"
+
+[package.metadata.wgsl-analyzer.dependencies]
+bevy_render = { path = "crates/bevy_render" }
+bevy_pbr = { path = "crates/bevy_pbr" }
+bevy_core_pipeline = { path = "crates/bevy_core_pipeline" }
+bevy_sprite_render = { path = "crates/bevy_sprite_render" }
+bevy_ui_render = { path = "crates/bevy_ui_render" }
+
+[[example]]
+name = "clipboard"
+path = "examples/ui/text/clipboard.rs"
+doc-scrape-examples = true
+required-features = ["system_clipboard", "clipboard_image"]
+
+[package.metadata.example.clipboard]
+name = "Clipboard"
+description = "Demonstrates reading and writing text and images with the system clipboard"
+category = "Usage"
+wasm = true
+
+[[example]]
+name = "input_timestamps"
+path = "examples/input/input_timestamps.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.input_timestamps]
+name = "Input Timestamps"
+description = "Prints out the timestamps that Bevy records for each input message"
+category = "Input"
 wasm = true

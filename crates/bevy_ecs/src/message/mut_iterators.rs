@@ -154,7 +154,7 @@ pub struct MessageMutParIter<'a, M: Message> {
     mutator: &'a mut MessageCursor<M>,
     slices: [&'a mut [MessageInstance<M>]; 2],
     batching_strategy: BatchingStrategy,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     unread: usize,
 }
 
@@ -178,7 +178,7 @@ impl<'a, M: Message> MessageMutParIter<'a, M> {
             mutator,
             slices: [a, b],
             batching_strategy: BatchingStrategy::default(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(target_family = "wasm"))]
             unread: unread_count,
         }
     }
@@ -216,19 +216,19 @@ impl<'a, M: Message> MessageMutParIter<'a, M> {
     ///
     /// [`ComputeTaskPool`]: bevy_tasks::ComputeTaskPool
     #[cfg_attr(
-        target_arch = "wasm32",
+        target_family = "wasm",
         expect(unused_mut, reason = "not mutated on this target")
     )]
     pub fn for_each_with_id<FN: Fn(&'a mut M, MessageId<M>) + Send + Sync + Clone>(
         mut self,
         func: FN,
     ) {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(target_family = "wasm")]
         {
             self.into_iter().for_each(|(e, i)| func(e, i));
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_family = "wasm"))]
         {
             let pool = bevy_tasks::ComputeTaskPool::get();
             let thread_count = pool.thread_num();

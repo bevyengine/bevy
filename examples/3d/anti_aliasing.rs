@@ -23,7 +23,8 @@ use bevy::{
 
 #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
 use bevy::anti_alias::dlss::{
-    Dlss, DlssPerfQualityMode, DlssProjectId, DlssSuperResolutionSupported,
+    Dlss, DlssPerfQualityMode, DlssProjectId, DlssSuperResolutionFeature,
+    DlssSuperResolutionSupported,
 };
 
 fn main() {
@@ -209,7 +210,7 @@ fn modify_aa(
             .remove::<Fxaa>()
             .remove::<Smaa>()
             .remove::<TaaComponents>()
-            .insert(Dlss::default());
+            .insert(Dlss::<DlssSuperResolutionFeature>::default());
     }
 
     // DLSS Settings
@@ -242,7 +243,7 @@ fn modify_sharpening(
 ) {
     for mut cas in &mut query {
         if keys.just_pressed(KeyCode::Digit0) {
-            cas.enabled = !cas.enabled;
+            cas.enabled.toggle();
         }
         if cas.enabled {
             if keys.just_pressed(KeyCode::Minus) {
@@ -254,7 +255,7 @@ fn modify_sharpening(
                 cas.sharpening_strength = cas.sharpening_strength.clamp(0.0, 1.0);
             }
             if keys.just_pressed(KeyCode::KeyD) {
-                cas.denoise = !cas.denoise;
+                cas.denoise.toggle();
             }
         }
     }

@@ -47,7 +47,7 @@ pub trait SystemExecutor: Send + Sync {
 /// [`SingleThreadedExecutor`]. Otherwise it returns a [`MultiThreadedExecutor`].
 pub fn default_executor() -> Box<dyn SystemExecutor> {
     #[cfg(all(
-        not(target_arch = "wasm32"),
+        not(target_family = "wasm"),
         feature = "std",
         feature = "multi_threaded"
     ))]
@@ -55,7 +55,7 @@ pub fn default_executor() -> Box<dyn SystemExecutor> {
         Box::new(MultiThreadedExecutor::new())
     }
     #[cfg(any(
-        target_arch = "wasm32",
+        target_family = "wasm",
         not(feature = "std"),
         not(feature = "multi_threaded")
     ))]
@@ -186,7 +186,6 @@ impl System for ApplyDeferred {
         Ok(())
     }
 
-    #[cfg(feature = "hotpatching")]
     #[inline]
     fn refresh_hotpatch(&mut self) {}
 
@@ -587,7 +586,7 @@ mod validation_tests {
         system::{
             DynParamBuilder, DynSystemParam, Local, ParamBuilder, ParamSet, Query, Res, ResMut,
             RunSystemError, RunSystemOnce, Single, SystemAccess, SystemMeta, SystemParam,
-            SystemParamBuilder, SystemParamValidationError,
+            SystemParamAccessConflict, SystemParamBuilder, SystemParamValidationError,
         },
         world::World,
     };
@@ -616,8 +615,8 @@ mod validation_tests {
             _state: &Self::State,
             _system_meta: &mut SystemMeta,
             _system_access: &mut SystemAccess,
-            _world: &mut World,
-        ) {
+        ) -> Result<(), SystemParamAccessConflict> {
+            Ok(())
         }
 
         unsafe fn get_param<'world, 'state>(

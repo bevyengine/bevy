@@ -89,8 +89,8 @@ use crate::resources::prepare_atmosphere_buffers;
 
 use self::resources::{
     prepare_atmosphere_bind_groups, prepare_atmosphere_textures, AtmosphereBindGroupLayouts,
-    AtmosphereBindGroups, AtmosphereLutPipelines, AtmosphereSampler, AtmosphereTextures,
-    AtmosphereTransformsOffset, RenderSkyPipelineId,
+    AtmosphereBindGroups, AtmosphereLutPipelines, AtmosphereTextures, AtmosphereTransformsOffset,
+    RenderSkyPipelineId,
 };
 
 #[doc(hidden)]
@@ -161,7 +161,6 @@ impl Plugin for AtmospherePlugin {
         render_app
             .insert_resource(AtmosphereBindGroupLayouts::new())
             .init_gpu_resource::<RenderSkyBindGroupLayouts>()
-            .init_gpu_resource::<AtmosphereSampler>()
             .init_gpu_resource::<AtmosphereLutPipelines>()
             .init_gpu_resource::<AtmosphereTransforms>()
             .init_gpu_resource::<SpecializedRenderPipelines<RenderSkyBindGroupLayouts>>()
@@ -273,8 +272,10 @@ pub struct ExtractedAtmosphere {
     pub world_to_atmosphere: Mat4,
 }
 
-/// This component controls the resolution of the atmosphere LUTs, and
-/// how many samples are used when computing them.
+/// This component controls the [`AtmosphereMode`], the resolution of the atmosphere LUTs, and how
+/// many samples are used when computing them.
+///
+/// This component must be attached to a [`Camera3d`] to render the nearest [`Atmosphere`] entity.
 ///
 /// The transmittance LUT stores the transmittance from a point in the
 /// atmosphere to the outer edge of the atmosphere in any direction,
