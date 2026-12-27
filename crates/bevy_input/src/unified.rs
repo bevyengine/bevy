@@ -258,7 +258,7 @@ pub fn keyboard_input(
     unified_input.write_batch(
         keyboard_input_reader
             .read()
-            .map(|key| InputMessage::from(key)),
+            .map(InputMessage::from),
     );
 }
 
@@ -266,7 +266,7 @@ impl From<&KeyboardInput> for InputMessage {
     fn from(value: &KeyboardInput) -> Self {
         InputMessage {
             control: Control::Button(ButtonControl::Keyboard {
-                code: value.key_code.clone(),
+                code: value.key_code,
                 value: value.logical_key.clone(),
             }),
             value: InputValue::Button(match value.state {
@@ -284,7 +284,7 @@ impl From<&KeyboardInput> for InputMessage {
     }
 }
 
-/// Creates a new [`InputMessage`] for every [`MouseButtonInput`], [`MouseMotion`], and [`MouseScroll`] message.
+/// Creates a new [`InputMessage`] for every [`MouseButtonInput`], [`MouseMotion`], and [`MouseWheel`] message.
 pub fn mouse_input(
     mut mouse_button: MessageReader<MouseButtonInput>,
     mut mouse_movement: MessageReader<MouseMotion>,
@@ -295,7 +295,7 @@ pub fn mouse_input(
     unified_input.write_batch(
         mouse_movement
             .read()
-            .map(|movement| InputMessage::from(movement)),
+            .map(InputMessage::from),
     );
     unified_input.write_batch(mouse_scroll.read().map(|scroll| InputMessage::from(scroll)));
 }
@@ -303,7 +303,7 @@ pub fn mouse_input(
 impl From<&MouseButtonInput> for InputMessage {
     fn from(value: &MouseButtonInput) -> Self {
         InputMessage {
-            control: Control::Button(ButtonControl::Mouse(value.button.clone())),
+            control: Control::Button(ButtonControl::Mouse(value.button)),
             value: InputValue::Button(value.state.is_pressed()),
             repeated: false,
             device: None,
@@ -357,39 +357,27 @@ pub fn gamepad_input(
     unified_input.write_batch(
         analog_button
             .read()
-            .map(|analog| InputMessage::from(analog)),
+            .map(InputMessage::from),
     );
     unified_input.write_batch(
         digital_button
             .read()
-            .map(|digital| InputMessage::from(digital)),
+            .map(InputMessage::from),
     );
 }
 
 impl From<&GamepadAxisChangedEvent> for InputMessage {
     fn from(value: &GamepadAxisChangedEvent) -> Self {
         let (stick, data) = match value.axis {
-            GamepadAxis::LeftStickX => (
+            GamepadAxis::LeftStickX | GamepadAxis::LeftStickY => (
                 Control::DualAxis(DualAxisControl::Joystick(GamepadStick::Left)),
                 InputValue::Axis(value.value),
             ),
-            GamepadAxis::LeftStickY => (
-                Control::DualAxis(DualAxisControl::Joystick(GamepadStick::Left)),
-                InputValue::Axis(value.value),
-            ),
-            GamepadAxis::RightStickX => (
+            GamepadAxis::RightStickX | GamepadAxis::RightStickY => (
                 Control::DualAxis(DualAxisControl::Joystick(GamepadStick::Right)),
                 InputValue::Axis(value.value),
             ),
-            GamepadAxis::RightStickY => (
-                Control::DualAxis(DualAxisControl::Joystick(GamepadStick::Right)),
-                InputValue::Axis(value.value),
-            ),
-            GamepadAxis::LeftZ => (
-                Control::Throttle(ThrottleControl::Gamepad(GamepadButton::Z)),
-                InputValue::Throttle(value.value),
-            ),
-            GamepadAxis::RightZ => (
+            GamepadAxis::LeftZ | GamepadAxis::RightZ => (
                 Control::Throttle(ThrottleControl::Gamepad(GamepadButton::Z)),
                 InputValue::Throttle(value.value),
             ),
@@ -414,19 +402,7 @@ impl From<&GamepadAxisChangedEvent> for InputMessage {
 impl From<&GamepadButtonChangedEvent> for InputMessage {
     fn from(value: &GamepadButtonChangedEvent) -> Self {
         let (button, data) = match value.button {
-            GamepadButton::LeftTrigger => (
-                Control::Throttle(ThrottleControl::Gamepad(value.button)),
-                InputValue::Throttle(value.value),
-            ),
-            GamepadButton::LeftTrigger2 => (
-                Control::Throttle(ThrottleControl::Gamepad(value.button)),
-                InputValue::Throttle(value.value),
-            ),
-            GamepadButton::RightTrigger => (
-                Control::Throttle(ThrottleControl::Gamepad(value.button)),
-                InputValue::Throttle(value.value),
-            ),
-            GamepadButton::RightTrigger2 => (
+            GamepadButton::LeftTrigger | GamepadButton::LeftTrigger2 | GamepadButton::RightTrigger | GamepadButton::RightTrigger2 => (
                 Control::Throttle(ThrottleControl::Gamepad(value.button)),
                 InputValue::Throttle(value.value),
             ),
@@ -469,7 +445,7 @@ pub fn touch_input(
     mut touch_input: MessageReader<TouchInput>,
     mut unified_input: MessageWriter<InputMessage>,
 ) {
-    unified_input.write_batch(touch_input.read().map(|touch| InputMessage::from(touch)));
+    unified_input.write_batch(touch_input.read().map(InputMessage::from));
 }
 
 impl From<&TouchInput> for InputMessage {
