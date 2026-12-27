@@ -66,6 +66,17 @@ pub enum AssetReaderError {
     HttpError(u16),
 }
 
+impl AssetReaderError {
+    /// Converts `error`, mapping a missing file to [`AssetReaderError::NotFound`] for `path`.
+    pub fn from_io_error(error: std::io::Error, path: PathBuf) -> Self {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Self::NotFound(path)
+        } else {
+            error.into()
+        }
+    }
+}
+
 impl PartialEq for AssetReaderError {
     /// Equality comparison for `AssetReaderError::Io` is not full (only through `ErrorKind` of inner error)
     #[inline]
