@@ -157,6 +157,9 @@ pub mod processor;
 pub mod saver;
 pub mod transformer;
 
+#[cfg(test)]
+mod test_utils;
+
 /// The asset prelude.
 ///
 /// This includes the most common types in this crate, re-exported for your convenience.
@@ -729,6 +732,11 @@ pub struct AssetEventSystems;
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utils::{
+        assert_no_event, load_states, test_loader, wait_for_event, wait_loaded,
+        State::{Failed, Loaded, Loading},
+    };
+    pub(crate) use crate::test_utils::{serialize_as_cool_text, CoolTextRon};
     use crate::{
         folder::LoadedFolder,
         handle::Handle,
@@ -771,7 +779,6 @@ mod tests {
     use crossbeam_channel::TryRecvError;
     use derive_more::derive::From;
     use futures_lite::{future::yield_now, AsyncReadExt};
-    use ron::ser::PrettyConfig;
     use serde::{Deserialize, Serialize};
     use std::path::{Path, PathBuf};
     use thiserror::Error;
@@ -825,14 +832,6 @@ mod tests {
         fn extensions(&self) -> &[&str] {
             &["untyped_dependent"]
         }
-    }
-
-    #[derive(Serialize, Deserialize, Default)]
-    pub struct CoolTextRon {
-        pub text: String,
-        pub dependencies: Vec<String>,
-        pub embedded_dependencies: Vec<String>,
-        pub sub_texts: Vec<String>,
     }
 
     #[derive(Default, TypePath)]
@@ -1136,68 +1135,28 @@ mod tests {
         storage.0.extend(reader.read().cloned());
     }
 
-    /// Serializes `text` into a `CoolText` that can be loaded.
-    ///
-    /// This doesn't support all the features of `CoolText`, so more complex scenarios may require
-    /// doing this manually.
-    pub(crate) fn serialize_as_cool_text(text: &str) -> String {
-        let cool_text_ron = CoolTextRon {
-            text: text.into(),
-            dependencies: vec![],
-            embedded_dependencies: vec![],
-            sub_texts: vec![],
-        };
-        ron::ser::to_string_pretty(&cool_text_ron, PrettyConfig::new().new_line("\n")).unwrap()
-    }
-
     #[test]
     fn load_dependencies() {
         let dir = Dir::default();
 
         let a_path = "a.cool.ron";
-        let a_ron = r#"
-(
-    text: "a",
-    dependencies: [
-        "foo/b.cool.ron",
-        "c.cool.ron",
-    ],
-    embedded_dependencies: [],
-    sub_texts: [],
-)"#;
         let b_path = "foo/b.cool.ron";
-        let b_ron = r#"
-(
-    text: "b",
-    dependencies: [],
-    embedded_dependencies: [],
-    sub_texts: [],
-)"#;
-
         let c_path = "c.cool.ron";
-        let c_ron = r#"
-(
-    text: "c",
-    dependencies: [
-        "d.cool.ron",
-    ],
-    embedded_dependencies: ["a.cool.ron", "foo/b.cool.ron"],
-    sub_texts: ["hello"],
-)"#;
-
         let d_path = "d.cool.ron";
-        let d_ron = r#"
-(
-    text: "d",
-    dependencies: [],
-    embedded_dependencies: [],
-    sub_texts: [],
-)"#;
 
-        dir.insert_asset_text(Path::new(a_path), a_ron);
-        dir.insert_asset_text(Path::new(b_path), b_ron);
-        dir.insert_asset_text(Path::new(c_path), c_ron);
-        dir.insert_asset_text(Path::new(d_path), d_ron);
+        dir.insert_cool(
+            a_path,
+            CoolTextRon::new("a").dependencies(["foo/b.cool.ron", "c.cool.ron"]),
+        );
+        dir.insert_cool(b_path, CoolTextRon::new("b"));
+        dir.insert_cool(
+            c_path,
+            CoolTextRon::new("c")
+                .dependencies(["d.cool.ron"])
+                .embedded_dependencies(["a.cool.ron", "foo/b.cool.ron"])
+                .sub_texts(["hello"]),
+        );
+        dir.insert_cool(d_path, CoolTextRon::new("d"));
 
         #[derive(Resource)]
         struct IdResults {
@@ -1220,11 +1179,11 @@ mod tests {
 
         {
             let a_text = get::<CoolText>(app.world(), a_id);
-            let (a_load, a_deps, a_rec_deps) = asset_server.get_load_states(a_id).unwrap();
+            assert_eq!(
+                load_states(&asset_server, a_id),
+                (Loading, Loading, Loading)
+            );
             assert!(a_text.is_none(), "a's asset should not exist yet");
-            assert!(a_load.is_loading());
-            assert!(a_deps.is_loading());
-            assert!(a_rec_deps.is_loading());
         }
 
         // Allow "a" to load ... wait for it to finish loading and validate results
@@ -1232,28 +1191,25 @@ mod tests {
         gate_opener.open(a_path);
         run_app_until(&mut app, |world| {
             let a_text = get::<CoolText>(world, a_id)?;
-            let (a_load, a_deps, a_rec_deps) = asset_server.get_load_states(a_id).unwrap();
+            assert_eq!(load_states(&asset_server, a_id), (Loaded, Loading, Loading));
             assert_eq!(a_text.text, "a");
             assert_eq!(a_text.dependencies.len(), 2);
-            assert!(a_load.is_loaded());
-            assert!(a_deps.is_loading());
-            assert!(a_rec_deps.is_loading());
 
             let b_id = a_text.dependencies[0].id();
             let b_text = get::<CoolText>(world, b_id);
-            let (b_load, b_deps, b_rec_deps) = asset_server.get_load_states(b_id).unwrap();
+            assert_eq!(
+                load_states(&asset_server, b_id),
+                (Loading, Loading, Loading)
+            );
             assert!(b_text.is_none(), "b component should not exist yet");
-            assert!(b_load.is_loading());
-            assert!(b_deps.is_loading());
-            assert!(b_rec_deps.is_loading());
 
             let c_id = a_text.dependencies[1].id();
             let c_text = get::<CoolText>(world, c_id);
-            let (c_load, c_deps, c_rec_deps) = asset_server.get_load_states(c_id).unwrap();
+            assert_eq!(
+                load_states(&asset_server, c_id),
+                (Loading, Loading, Loading)
+            );
             assert!(c_text.is_none(), "c component should not exist yet");
-            assert!(c_load.is_loading());
-            assert!(c_deps.is_loading());
-            assert!(c_rec_deps.is_loading());
             Some(())
         });
         assert_eq!(get_started_load_count(app.world()), 3);
@@ -1263,28 +1219,22 @@ mod tests {
         gate_opener.open(b_path);
         run_app_until(&mut app, |world| {
             let a_text = get::<CoolText>(world, a_id)?;
-            let (a_load, a_deps, a_rec_deps) = asset_server.get_load_states(a_id).unwrap();
+            assert_eq!(load_states(&asset_server, a_id), (Loaded, Loading, Loading));
             assert_eq!(a_text.text, "a");
             assert_eq!(a_text.dependencies.len(), 2);
-            assert!(a_load.is_loaded());
-            assert!(a_deps.is_loading());
-            assert!(a_rec_deps.is_loading());
 
             let b_id = a_text.dependencies[0].id();
             let b_text = get::<CoolText>(world, b_id)?;
-            let (b_load, b_deps, b_rec_deps) = asset_server.get_load_states(b_id).unwrap();
+            assert_eq!(load_states(&asset_server, b_id), (Loaded, Loaded, Loaded));
             assert_eq!(b_text.text, "b");
-            assert!(b_load.is_loaded());
-            assert!(b_deps.is_loaded());
-            assert!(b_rec_deps.is_loaded());
 
             let c_id = a_text.dependencies[1].id();
             let c_text = get::<CoolText>(world, c_id);
-            let (c_load, c_deps, c_rec_deps) = asset_server.get_load_states(c_id).unwrap();
+            assert_eq!(
+                load_states(&asset_server, c_id),
+                (Loading, Loading, Loading)
+            );
             assert!(c_text.is_none(), "c component should not exist yet");
-            assert!(c_load.is_loading());
-            assert!(c_deps.is_loading());
-            assert!(c_rec_deps.is_loading());
             Some(())
         });
         assert_eq!(get_started_load_count(app.world()), 3);
@@ -1306,45 +1256,33 @@ mod tests {
 
             let b_id = a_text.dependencies[0].id();
             let b_text = get::<CoolText>(world, b_id)?;
-            let (b_load, b_deps, b_rec_deps) = asset_server.get_load_states(b_id).unwrap();
+            assert_eq!(load_states(&asset_server, b_id), (Loaded, Loaded, Loaded));
             assert_eq!(b_text.text, "b");
             assert_eq!(b_text.embedded, "");
-            assert!(b_load.is_loaded());
-            assert!(b_deps.is_loaded());
-            assert!(b_rec_deps.is_loaded());
 
             let c_id = a_text.dependencies[1].id();
             let c_text = get::<CoolText>(world, c_id)?;
-            let (c_load, c_deps, c_rec_deps) = asset_server.get_load_states(c_id).unwrap();
+            // c's dependencies are still loading because d is.
+            assert_eq!(load_states(&asset_server, c_id), (Loaded, Loading, Loading));
             assert_eq!(c_text.text, "c");
             assert_eq!(c_text.embedded, "ab");
-            assert!(c_load.is_loaded());
-            assert!(
-                c_deps.is_loading(),
-                "c deps should not be loaded yet because d has not loaded"
-            );
-            assert!(
-                c_rec_deps.is_loading(),
-                "c rec deps should not be loaded yet because d has not loaded"
-            );
 
             let sub_text_id = c_text.sub_texts[0].id();
             let sub_text = get::<SubText>(world, sub_text_id)
                 .expect("subtext should exist if c exists. it came from the same loader");
             assert_eq!(sub_text.text, "hello");
-            let (sub_text_load, sub_text_deps, sub_text_rec_deps) =
-                asset_server.get_load_states(sub_text_id).unwrap();
-            assert!(sub_text_load.is_loaded());
-            assert!(sub_text_deps.is_loaded());
-            assert!(sub_text_rec_deps.is_loaded());
+            assert_eq!(
+                load_states(&asset_server, sub_text_id),
+                (Loaded, Loaded, Loaded)
+            );
 
             let d_id = c_text.dependencies[0].id();
             let d_text = get::<CoolText>(world, d_id);
-            let (d_load, d_deps, d_rec_deps) = asset_server.get_load_states(d_id).unwrap();
+            assert_eq!(
+                load_states(&asset_server, d_id),
+                (Loading, Loading, Loading)
+            );
             assert!(d_text.is_none(), "d component should not exist yet");
-            assert!(d_load.is_loading());
-            assert!(d_deps.is_loading());
-            assert!(d_rec_deps.is_loading());
 
             assert!(
                 a_deps.is_loaded(),
@@ -1371,17 +1309,13 @@ mod tests {
 
             let d_id = c_text.dependencies[0].id();
             let d_text = get::<CoolText>(world, d_id)?;
-            let (d_load, d_deps, d_rec_deps) = asset_server.get_load_states(d_id).unwrap();
+            assert_eq!(load_states(&asset_server, d_id), (Loaded, Loaded, Loaded));
             assert_eq!(d_text.text, "d");
             assert_eq!(d_text.embedded, "");
 
             assert!(c_load.is_loaded());
             assert!(c_deps.is_loaded());
             assert!(c_rec_deps.is_loaded());
-
-            assert!(d_load.is_loaded());
-            assert!(d_deps.is_loaded());
-            assert!(d_rec_deps.is_loaded());
 
             assert!(
                 a_rec_deps.is_loaded(),
@@ -1466,36 +1400,8 @@ mod tests {
         let dir = Dir::default();
 
         let a_path = "a.cool.ron";
-        let a_ron = r#"
-(
-    text: "a",
-    dependencies: [
-        "b.cool.ron",
-        "c.cool.ron",
-    ],
-    embedded_dependencies: [],
-    sub_texts: []
-)"#;
         let b_path = "b.cool.ron";
-        let b_ron = r#"
-(
-    text: "b",
-    dependencies: [],
-    embedded_dependencies: [],
-    sub_texts: []
-)"#;
-
         let c_path = "c.cool.ron";
-        let c_ron = r#"
-(
-    text: "c",
-    dependencies: [
-        "d.cool.ron",
-    ],
-    embedded_dependencies: [],
-    sub_texts: []
-)"#;
-
         let d_path = "d.cool.ron";
         let d_ron = r#"
 (
@@ -1506,9 +1412,12 @@ mod tests {
     sub_texts: []
 )"#;
 
-        dir.insert_asset_text(Path::new(a_path), a_ron);
-        dir.insert_asset_text(Path::new(b_path), b_ron);
-        dir.insert_asset_text(Path::new(c_path), c_ron);
+        dir.insert_cool(
+            a_path,
+            CoolTextRon::new("a").dependencies(["b.cool.ron", "c.cool.ron"]),
+        );
+        dir.insert_cool(b_path, CoolTextRon::new("b"));
+        dir.insert_cool(c_path, CoolTextRon::new("c").dependencies(["d.cool.ron"]));
         dir.insert_asset_text(Path::new(d_path), d_ron);
 
         let (mut app, gate_opener) = create_app_with_gate(dir);
@@ -1544,44 +1453,28 @@ mod tests {
 
         run_app_until(&mut app, |world| {
             let a_text = get::<CoolText>(world, a_id)?;
-            let (a_load, a_deps, a_rec_deps) = asset_server.get_load_states(a_id).unwrap();
-
             let b_id = a_text.dependencies[0].id();
             let b_text = get::<CoolText>(world, b_id)?;
-            let (b_load, b_deps, b_rec_deps) = asset_server.get_load_states(b_id).unwrap();
-
             let c_id = a_text.dependencies[1].id();
             let c_text = get::<CoolText>(world, c_id)?;
-            let (c_load, c_deps, c_rec_deps) = asset_server.get_load_states(c_id).unwrap();
-
             let d_id = c_text.dependencies[0].id();
-            let d_text = get::<CoolText>(world, d_id);
-            let (d_load, d_deps, d_rec_deps) = asset_server.get_load_states(d_id).unwrap();
 
-            if !d_load.is_failed() {
+            if !asset_server.load_state(d_id).is_failed() {
                 // wait until d has exited the loading state
                 return None;
             }
 
-            assert!(d_text.is_none());
-            assert!(d_load.is_failed());
-            assert!(d_deps.is_failed());
-            assert!(d_rec_deps.is_failed());
+            assert!(get::<CoolText>(world, d_id).is_none());
+            assert_eq!(load_states(&asset_server, d_id), (Failed, Failed, Failed));
 
             assert_eq!(a_text.text, "a");
-            assert!(a_load.is_loaded());
-            assert!(a_deps.is_loaded());
-            assert!(a_rec_deps.is_failed());
+            assert_eq!(load_states(&asset_server, a_id), (Loaded, Loaded, Failed));
 
             assert_eq!(b_text.text, "b");
-            assert!(b_load.is_loaded());
-            assert!(b_deps.is_loaded());
-            assert!(b_rec_deps.is_loaded());
+            assert_eq!(load_states(&asset_server, b_id), (Loaded, Loaded, Loaded));
 
             assert_eq!(c_text.text, "c");
-            assert!(c_load.is_loaded());
-            assert!(c_deps.is_failed());
-            assert!(c_rec_deps.is_failed());
+            assert_eq!(load_states(&asset_server, c_id), (Loaded, Failed, Failed));
 
             assert!(asset_server.load_state(a_id).is_loaded());
             assert!(asset_server.dependency_load_state(a_id).is_loaded());
@@ -1602,16 +1495,6 @@ mod tests {
     #[test]
     fn dependency_load_states() {
         let a_path = "a.cool.ron";
-        let a_ron = r#"
-(
-    text: "a",
-    dependencies: [
-        "b.cool.ron",
-        "c.cool.ron",
-    ],
-    embedded_dependencies: [],
-    sub_texts: []
-)"#;
         let b_path = "b.cool.ron";
         let b_ron = r#"
 (
@@ -1623,18 +1506,14 @@ mod tests {
 )"#;
 
         let c_path = "c.cool.ron";
-        let c_ron = r#"
-(
-    text: "c",
-    dependencies: [],
-    embedded_dependencies: [],
-    sub_texts: []
-)"#;
 
         let dir = Dir::default();
-        dir.insert_asset_text(Path::new(a_path), a_ron);
+        dir.insert_cool(
+            a_path,
+            CoolTextRon::new("a").dependencies(["b.cool.ron", "c.cool.ron"]),
+        );
         dir.insert_asset_text(Path::new(b_path), b_ron);
-        dir.insert_asset_text(Path::new(c_path), c_ron);
+        dir.insert_cool(c_path, CoolTextRon::new("c"));
 
         let (mut app, gate_opener) = create_app_with_gate(dir);
         app.init_asset::<CoolText>()
@@ -1649,10 +1528,7 @@ mod tests {
         gate_opener.open(a_path);
         run_app_until(&mut app, |world| {
             let _a_text = get::<CoolText>(world, a_id)?;
-            let (a_load, a_deps, a_rec_deps) = asset_server.get_load_states(a_id).unwrap();
-            assert!(a_load.is_loaded());
-            assert!(a_deps.is_loading());
-            assert!(a_rec_deps.is_loading());
+            assert_eq!(load_states(&asset_server, a_id), (Loaded, Loading, Loading));
             Some(())
         });
 
@@ -1669,10 +1545,7 @@ mod tests {
                 return None;
             }
 
-            let (a_load, a_deps, a_rec_deps) = asset_server.get_load_states(a_id).unwrap();
-            assert!(a_load.is_loaded());
-            assert!(a_deps.is_failed());
-            assert!(a_rec_deps.is_failed());
+            assert_eq!(load_states(&asset_server, a_id), (Loaded, Failed, Failed));
             Some(())
         });
 
@@ -1685,16 +1558,8 @@ mod tests {
             // wait until c loads
             let _c_text = get::<CoolText>(world, c_id)?;
 
-            let (a_load, a_deps, a_rec_deps) = asset_server.get_load_states(a_id).unwrap();
-            assert!(a_load.is_loaded());
-            assert!(
-                a_deps.is_failed(),
-                "Successful dependency load should not overwrite a previous failure"
-            );
-            assert!(
-                a_rec_deps.is_failed(),
-                "Successful dependency load should not overwrite a previous failure"
-            );
+            // c's success does not overwrite b's failure.
+            assert_eq!(load_states(&asset_server, a_id), (Loaded, Failed, Failed));
             Some(())
         });
 
@@ -1860,36 +1725,11 @@ mod tests {
         let dir = Dir::default();
 
         let a_path = "text/a.cool.ron";
-        let a_ron = r#"
-(
-    text: "a",
-    dependencies: [
-        "b.cool.ron",
-    ],
-    embedded_dependencies: [],
-    sub_texts: [],
-)"#;
         let b_path = "b.cool.ron";
-        let b_ron = r#"
-(
-    text: "b",
-    dependencies: [],
-    embedded_dependencies: [],
-    sub_texts: [],
-)"#;
-
         let c_path = "text/c.cool.ron";
-        let c_ron = r#"
-(
-    text: "c",
-    dependencies: [
-    ],
-    embedded_dependencies: [],
-    sub_texts: [],
-)"#;
-        dir.insert_asset_text(Path::new(a_path), a_ron);
-        dir.insert_asset_text(Path::new(b_path), b_ron);
-        dir.insert_asset_text(Path::new(c_path), c_ron);
+        dir.insert_cool(a_path, CoolTextRon::new("a").dependencies(["b.cool.ron"]));
+        dir.insert_cool(b_path, CoolTextRon::new("b"));
+        dir.insert_cool(c_path, CoolTextRon::new("c"));
 
         let (mut app, gate_opener) = create_app_with_gate(dir);
         app.init_asset::<CoolText>()
@@ -2333,7 +2173,7 @@ mod tests {
         assert_ne!(handle, Handle::default());
 
         // Make sure this asset actually loads.
-        run_app_until(&mut app, |_| asset_server.is_loaded(&handle).then_some(()));
+        wait_loaded(&mut app, &handle);
     }
 
     /// Regression test for [#21584](https://github.com/bevyengine/bevy/issues/21584).
@@ -2349,19 +2189,8 @@ mod tests {
         let asset_server = app.world().resource::<AssetServer>().clone();
         let handle = asset_server.load::<CoolText>("dependent.cool.ron");
 
-        run_app_until(&mut app, |_| {
-            matches!(
-                asset_server.load_state(&handle),
-                LoadState::Loaded | LoadState::Failed(_)
-            )
-            .then_some(())
-        });
-
-        assert!(
-            matches!(asset_server.load_state(&handle), LoadState::Loaded),
-            "an unapproved dependency should be rejected without failing the whole load, but got {:?}",
-            asset_server.load_state(&handle)
-        );
+        // The dependency is rejected without failing the whole load.
+        wait_loaded(&mut app, &handle);
 
         let cool_text = get::<CoolText>(app.world(), handle.id()).unwrap();
         assert_eq!(cool_text.text, "dependent");
@@ -2380,19 +2209,8 @@ mod tests {
         let asset_server = app.world().resource::<AssetServer>().clone();
         let handle = asset_server.load::<UntypedDependent>("dependent.untyped_dependent");
 
-        run_app_until(&mut app, |_| {
-            matches!(
-                asset_server.load_state(&handle),
-                LoadState::Loaded | LoadState::Failed(_)
-            )
-            .then_some(())
-        });
-
-        assert!(
-            matches!(asset_server.load_state(&handle), LoadState::Loaded),
-            "an unapproved untyped dependency should be rejected without failing the whole load, but got {:?}",
-            asset_server.load_state(&handle)
-        );
+        // The untyped dependency is rejected without failing the whole load.
+        wait_loaded(&mut app, &handle);
 
         let dependent = get::<UntypedDependent>(app.world(), handle.id()).unwrap();
         assert_eq!(dependent.dependency, Handle::default());
@@ -2407,7 +2225,7 @@ mod tests {
         assert_ne!(handle, Handle::default());
 
         // Make sure this asset actually loads.
-        run_app_until(&mut app, |_| asset_server.is_loaded(&handle).then_some(()));
+        wait_loaded(&mut app, &handle);
     }
 
     #[test]
@@ -2928,29 +2746,11 @@ mod tests {
         let (mut app, dir) = create_app();
         dir.insert_asset(Path::new("test.txt"), &[]);
 
-        #[derive(TypePath)]
-        struct TwoSubassetLoader;
-
-        impl AssetLoader for TwoSubassetLoader {
-            type Asset = TestAsset;
-            type Settings = ();
-            type Error = std::io::Error;
-
-            async fn load(
-                &self,
-                _reader: &mut dyn Reader,
-                _settings: &Self::Settings,
-                load_context: &mut LoadContext<'_>,
-            ) -> Result<Self::Asset, Self::Error> {
-                load_context.add_labeled_asset("A", TestAsset);
-                load_context.add_labeled_asset("B", TestAsset);
-                Ok(TestAsset)
-            }
-
-            fn extensions(&self) -> &[&str] {
-                &["txt"]
-            }
-        }
+        test_loader!(TwoSubassetLoader -> TestAsset, "txt", |_, context| {
+            context.add_labeled_asset("A", TestAsset);
+            context.add_labeled_asset("B", TestAsset);
+            Ok(TestAsset)
+        });
 
         app.init_asset::<TestAsset>()
             .register_asset_loader(TwoSubassetLoader);
@@ -3048,62 +2848,23 @@ mod tests {
         #[derive(Asset, TypePath)]
         struct DeferredNested(Handle<TestAsset>);
 
-        #[derive(TypePath)]
-        struct DeferredNestedLoader;
-
-        impl AssetLoader for DeferredNestedLoader {
-            type Asset = DeferredNested;
-            type Settings = ();
-            type Error = std::io::Error;
-
-            async fn load(
-                &self,
-                reader: &mut dyn Reader,
-                _: &Self::Settings,
-                load_context: &mut LoadContext<'_>,
-            ) -> Result<Self::Asset, Self::Error> {
-                let mut nested_path = String::new();
-                reader.read_to_string(&mut nested_path).await?;
-                Ok(DeferredNested(load_context.load(nested_path)))
-            }
-
-            fn extensions(&self) -> &[&str] {
-                &["defer"]
-            }
-        }
+        test_loader!(DeferredNestedLoader -> DeferredNested, "defer", |reader, context| {
+            let mut nested_path = String::new();
+            reader.read_to_string(&mut nested_path).await?;
+            Ok(DeferredNested(context.load(nested_path)))
+        });
 
         /// This asset holds a handle a dependency of one of its dependencies.
         #[derive(Asset, TypePath)]
         struct ImmediateNested(Handle<TestAsset>);
 
-        #[derive(TypePath)]
-        struct ImmediateNestedLoader;
-
-        impl AssetLoader for ImmediateNestedLoader {
-            type Asset = ImmediateNested;
-            type Settings = ();
-            type Error = std::io::Error;
-
-            async fn load(
-                &self,
-                reader: &mut dyn Reader,
-                _: &Self::Settings,
-                load_context: &mut LoadContext<'_>,
-            ) -> Result<Self::Asset, Self::Error> {
-                let mut nested_path = String::new();
-                reader.read_to_string(&mut nested_path).await?;
-                let deferred_nested: LoadedAsset<DeferredNested> = load_context
-                    .load_builder()
-                    .load_value(nested_path)
-                    .await
-                    .unwrap();
-                Ok(ImmediateNested(deferred_nested.get().0.clone()))
-            }
-
-            fn extensions(&self) -> &[&str] {
-                &["immediate"]
-            }
-        }
+        test_loader!(ImmediateNestedLoader -> ImmediateNested, "immediate", |reader, context| {
+            let mut nested_path = String::new();
+            reader.read_to_string(&mut nested_path).await?;
+            let deferred: LoadedAsset<DeferredNested> =
+                context.load_builder().load_value(nested_path).await?;
+            Ok(ImmediateNested(deferred.get().0.clone()))
+        });
 
         app.init_asset::<TestAsset>()
             .init_asset::<DeferredNested>()
@@ -3201,31 +2962,13 @@ mod tests {
             dep: Handle<TestAsset>,
         }
 
-        #[derive(TypePath)]
-        struct AssetWithDepLoader;
-
-        impl AssetLoader for AssetWithDepLoader {
-            type Asset = TestAsset;
-            type Settings = ();
-            type Error = std::io::Error;
-
-            async fn load(
-                &self,
-                _reader: &mut dyn Reader,
-                _settings: &Self::Settings,
-                load_context: &mut LoadContext<'_>,
-            ) -> Result<Self::Asset, Self::Error> {
-                // Load the asset in the root context, but then put the handle in the subasset. So
-                // the subasset's (internal) load context never loaded `dep`.
-                let dep = load_context.load::<TestAsset>("abc.ron");
-                load_context.add_labeled_asset("subasset", AssetWithDep { dep });
-                Ok(TestAsset)
-            }
-
-            fn extensions(&self) -> &[&str] {
-                &["with_deps"]
-            }
-        }
+        test_loader!(AssetWithDepLoader -> TestAsset, "with_deps", |_, context| {
+            // Load the asset in the root context, but then put the handle in the subasset. So
+            // the subasset's (internal) load context never loaded `dep`.
+            let dep = context.load::<TestAsset>("abc.ron");
+            context.add_labeled_asset("subasset", AssetWithDep { dep });
+            Ok(TestAsset)
+        });
 
         // Write some data so the loaders have something to load (even though they don't use the
         // data).
@@ -3246,9 +2989,7 @@ mod tests {
         let asset_server = app.world().resource::<AssetServer>().clone();
         let subasset_handle: Handle<AssetWithDep> = asset_server.load("blah.with_deps#subasset");
 
-        run_app_until(&mut app, |_| {
-            asset_server.is_loaded(&subasset_handle).then_some(())
-        });
+        wait_loaded(&mut app, &subasset_handle);
         // Even though the subasset is loaded, and its load context never loaded its dependency, it
         // still depends on its dependency, so that is tracked correctly here.
         assert!(!asset_server.is_loaded_with_dependencies(&subasset_handle));
@@ -3265,9 +3006,7 @@ mod tests {
         in_loader_receiver.recv_blocking().unwrap();
         gate_sender.send_blocking(()).unwrap();
 
-        run_app_until(&mut app, |_| {
-            asset_server.is_loaded(&dep_handle).then_some(())
-        });
+        wait_loaded(&mut app, &dep_handle);
         // Now that the dependency is loaded, the subasset is counted as loaded with dependencies!
         assert!(asset_server.is_loaded_with_dependencies(&subasset_handle));
     }
@@ -3594,19 +3333,12 @@ mod tests {
             .send_blocking(AssetSourceEvent::AddedAsset(ghi_path.to_path_buf()))
             .unwrap();
 
-        run_app_until(&mut app, |world| {
-            for event in world
-                .resource_mut::<Messages<AssetEvent<LoadedFolder>>>()
-                .drain()
-            {
-                if let AssetEvent::LoadedWithDependencies { id } = event
-                    && id == folder_handle.id()
-                {
-                    return Some(());
-                }
-            }
-            None
-        });
+        wait_for_event(
+            &mut app,
+            AssetEvent::LoadedWithDependencies {
+                id: folder_handle.id(),
+            },
+        );
 
         let folder = app
             .world()
@@ -3714,7 +3446,7 @@ mod tests {
         let asset_server = app.world().resource::<AssetServer>().clone();
 
         let handle = asset_server.load::<U8Asset>("hi.root");
-        run_app_until(&mut app, |_| asset_server.is_loaded(&handle).then_some(()));
+        wait_loaded(&mut app, &handle);
 
         assert_eq!(get(app.world(), handle.id()).unwrap().0, 1);
 
@@ -3729,19 +3461,7 @@ mod tests {
             .send_blocking(AssetSourceEvent::ModifiedAsset(PathBuf::from("blah.txt")))
             .unwrap();
 
-        run_app_until(&mut app, |world| {
-            for event in world
-                .resource_mut::<Messages<AssetEvent<U8Asset>>>()
-                .drain()
-            {
-                if let AssetEvent::Modified { id } = event
-                    && id == handle.id()
-                {
-                    return Some(());
-                }
-            }
-            None
-        });
+        wait_for_event(&mut app, AssetEvent::Modified { id: handle.id() });
 
         assert_eq!(get(app.world(), handle.id()).unwrap().0, 2);
     }
@@ -3800,7 +3520,7 @@ mod tests {
         let asset_server = app.world().resource::<AssetServer>().clone();
 
         let handle = asset_server.load::<U8Asset>("hi.root");
-        run_app_until(&mut app, |_| asset_server.is_loaded(&handle).then_some(()));
+        wait_loaded(&mut app, &handle);
 
         assert_eq!(get(app.world(), handle.id()).unwrap().0, 1);
 
@@ -3819,34 +3539,14 @@ mod tests {
         // the issue is fixed, here is the correct assertion. For now, we use an incorrect assertion
         // so we are notified if the behavior changes (i.e., gets fixed).
 
-        // run_app_until(&mut app, |world| {
-        //     for event in world
-        //         .resource_mut::<Messages<AssetEvent<U8Asset>>>()
-        //         .drain()
-        //     {
-        //         if let AssetEvent::Modified { id } = event
-        //             && id == handle.id()
-        //         {
-        //             return Some(());
-        //         }
-        //     }
-        //     None
-        // });
+        // wait_for_event(&mut app, AssetEvent::Modified { id: handle.id() });
         // assert_eq!(get(app.world(), handle.id()).unwrap().0, 2);
 
-        for _ in 0..10000 {
-            app.update();
-            for event in app
-                .world_mut()
-                .resource_mut::<Messages<AssetEvent<U8Asset>>>()
-                .drain()
-            {
-                if let AssetEvent::Modified { id } = event
-                    && id == handle.id()
-                {
-                    panic!("the issue is fixed! See the comment above");
-                }
-            }
-        }
+        // Panics once the issue is fixed: see the comment above.
+        assert_no_event(
+            &mut app,
+            LARGE_ITERATION_COUNT,
+            AssetEvent::Modified { id: handle.id() },
+        );
     }
 }
