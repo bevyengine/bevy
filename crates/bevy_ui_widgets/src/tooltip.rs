@@ -41,7 +41,7 @@ use bevy_picking::{
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_time::{Real, Time};
 use bevy_ui::{
-    ComputedNode, ComputedUiTargetCamera, DefaultUiCamera, GlobalZIndex, InteractionDisabled,
+    ComputedNode, ComputedUiTargetCamera, DefaultUiCamera, GlobalZ, InteractionDisabled,
     OverrideClip, UiScale,
 };
 use bevy_window::{PrimaryWindow, Window};
@@ -565,7 +565,7 @@ fn tooltip_shown(state: Res<TooltipState>) -> bool {
     state.shown.is_some()
 }
 
-/// The [`GlobalZIndex`] of tooltip popups. It is above dialogs, menus and drag proxies, which
+/// The [`GlobalZ`] of tooltip popups. It is above dialogs, menus and drag proxies, which
 /// use 200 and below.
 pub const TOOLTIP_Z_INDEX: i32 = 300;
 
@@ -580,7 +580,7 @@ const TOOLTIP_WINDOW_MARGIN: f32 = 4.0;
     Popover,
     PopoverAnchor,
     Pickable::IGNORE,
-    GlobalZIndex(TOOLTIP_Z_INDEX),
+    GlobalZ::Index(TOOLTIP_Z_INDEX),
     OverrideClip,
     AccessibilityNode(accesskit::Node::new(Role::Tooltip))
 )]

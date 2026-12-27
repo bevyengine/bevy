@@ -47,7 +47,7 @@ use bevy_picking::{cursor::EntityCursor, Pickable};
 use bevy_scene::prelude::*;
 use bevy_ui::{
     percent, px, AlignItems, BackgroundColor, BorderRadius, DefaultUiCamera, Display,
-    FlexDirection, FlexWrap, GlobalZIndex, Node, PositionType, UiRect,
+    FlexDirection, FlexWrap, GlobalZ, Node, PositionType, UiRect,
 };
 use bevy_ui_widgets::{
     dock_self_update, Activate, Dialog, DialogDragHandle, DockEdge, DockError, DockLeaf, DockNode,
@@ -751,7 +751,7 @@ fn overlay_scene() -> impl Scene {
         InspectorUi
         Name::new("Inspector")
         TabGroup
-        GlobalZIndex(OVERLAY_Z)
+        GlobalZ::Index(OVERLAY_Z)
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),

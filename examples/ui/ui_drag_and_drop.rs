@@ -55,7 +55,7 @@ fn setup(mut commands: Commands) {
                                 should_block_lower: false,
                                 is_hoverable: true,
                             },
-                            GlobalZIndex::default()
+                            GlobalZ::Index(0)
                         ))
                         .observe(move |on_over: On<PointerOver>, mut query: Query<(&mut BackgroundColor, &mut BorderColor)>| {
                             if let Ok((mut background_color, mut border_color)) = query.get_mut(on_over.event_target()) {
@@ -69,10 +69,10 @@ fn setup(mut commands: Commands) {
                                 border_color.set_all(tile_border_color);
                             }
                         })
-                        .observe(|on_drag_start: On<PointerDragStart>, mut query: Query<(&mut Outline, &mut GlobalZIndex)>| {
+                        .observe(|on_drag_start: On<PointerDragStart>, mut query: Query<(&mut Outline, &mut GlobalZ)>| {
                             if let Ok((mut outline, mut global_zindex, )) = query.get_mut(on_drag_start.event_target()) {
                                 outline.color = Color::WHITE;
-                                global_zindex.0 = 1;
+                                *global_zindex = GlobalZ::Index(1);
                             }
                         })
                         .observe(|on_drag: On<PointerDrag>, mut query: Query<&mut UiTransform>| {
@@ -80,11 +80,11 @@ fn setup(mut commands: Commands) {
                                 transform.translation = Val2::px(on_drag.distance.x, on_drag.distance.y);
                             }
                         })
-                        .observe(move |on_drag_end: On<PointerDragEnd>, mut query: Query<(&mut UiTransform, &mut Outline, &mut GlobalZIndex)>| {
+                        .observe(move |on_drag_end: On<PointerDragEnd>, mut query: Query<(&mut UiTransform, &mut Outline, &mut GlobalZ)>| {
                             if let Ok((mut transform, mut outline, mut global_zindex)) = query.get_mut(on_drag_end.event_target()) {
                                 transform.translation = Val2::ZERO;
                                 outline.color = Color::NONE;
-                                global_zindex.0 = 0;
+                                *global_zindex = GlobalZ::Index(0);
                             }
                         })
                         .observe(|on_drag_drop: On<PointerDragDrop>, mut query: Query<&mut Node>| {

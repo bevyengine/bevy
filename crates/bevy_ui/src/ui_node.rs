@@ -3593,12 +3593,12 @@ sure it's recognized as a markdown link."
 /// Nodes without this component will be treated as if they had a value of
 /// <code>[ZIndex][ZIndex]\(0\)</code>.
 ///
-/// Use [`GlobalZIndex`] if you need to order separate UI hierarchies or nodes that are
+/// Use [`GlobalZ`] if you need to order separate UI hierarchies or nodes that are
 /// not siblings in a given UI hierarchy.
 ///
 /// Changing or re-inserting the `ZIndex` on a root node also reorders the node's hierarchy against other
-/// hierarchies on the same [`GlobalZIndex`] layer and adding, changing or removing it brings
-/// the hierarchy to the front of the hierarchies that share its `ZIndex`. See [`GlobalZIndex`]
+/// hierarchies on the same [`GlobalZ`] layer and adding, changing or removing it brings
+/// the hierarchy to the front of the hierarchies that share its `ZIndex`. See [`GlobalZ`]
 /// for details.
 ///
 /// Children of a [`GhostNode`] with a `ZIndex` are stacked as a group.
@@ -3606,24 +3606,32 @@ sure it's recognized as a markdown link."
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 pub struct ZIndex(pub i32);
 
-/// `GlobalZIndex` allows a [`Node`] entity anywhere in the UI hierarchy to escape the implicit draw ordering of the UI's layout tree and
+/// `GlobalZ` allows a [`Node`] entity anywhere in the UI hierarchy to escape the implicit draw ordering of the UI's layout tree and
 /// be rendered above or below other UI nodes.
-/// Root UI nodes without a `GlobalZIndex` component receive an implicit global z-index of `0`.
-/// Nodes with a `GlobalZIndex` of greater than 0 will be drawn on top of nodes without a `GlobalZIndex` or nodes with a lower `GlobalZIndex`.
-/// Nodes with a `GlobalZIndex` of less than 0 will be drawn below nodes without a `GlobalZIndex` or nodes with a greater `GlobalZIndex`.
+/// Root UI nodes without a `GlobalZ` component receive an implicit global z-index of `0`.
+/// Nodes with a `GlobalZ::Index` of greater than 0 will be drawn on top of nodes without a `GlobalZ` or nodes with a lower `GlobalZ`.
+/// Nodes with a `GlobalZ::Index` of less than 0 will be drawn below nodes without a `GlobalZ` or nodes with a greater `GlobalZ`.
 ///
-/// If two root Nodes have the same `GlobalZIndex`, ties are decided in order by:
+/// If two root Nodes have the same `GlobalZ::Index`, ties are decided in order by:
 ///
 /// * The node with the higher `ZIndex`.
 /// * The node that was newly added this frame.
-/// * The node with a changed `GlobalZIndex` or `ZIndex`.
+/// * The node with a changed `GlobalZ::Index` or `ZIndex`.
 ///
 /// Otherwise the order is stable between frames.
 ///
 /// For a non-root node, ties are decided by its root.
 #[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
-pub struct GlobalZIndex(pub i32);
+pub enum GlobalZ {
+    /// Use the inherited index but draw above the rest of the nodes in the same tree.
+    ///
+    /// On a root node, this is equivalent to `GlobalZ::Index(0)`
+    #[default]
+    Lift,
+    /// Draw above all UI nodes with a lower index and the same target camera.
+    Index(i32),
+}
 
 /// Sets a color to fill the regions outside the Node's border created when a border radius is set.
 ///
@@ -4293,12 +4301,12 @@ pub struct FixedNode;
 /// - A root `GhostNode`'s children are UI root nodes each with their own implicit viewport node.
 /// - A `GhostNode` is never added to the [`UiStack`](crate::UiStack) and its `ComputedStackIndex` is
 ///   [`ComputedStackIndex::ABSENT`](crate::ComputedStackIndex::ABSENT).
-/// - During z-ordering a `GhostNode` without a `ZIndex` or `GlobalZIndex` is skipped: its children are stacked
+/// - During z-ordering a `GhostNode` without a `ZIndex` or `GlobalZ` is skipped: its children are stacked
 ///   as if they were children of the `GhostNode`'s parent.
-/// - A `GhostNode` with a `ZIndex` or `GlobalZIndex` stacks its descendants as a group. The group is ordered among
-///   the `GhostNode`'s siblings by its `ZIndex` and placed on its `GlobalZIndex`'s layer, while the descendants'
+/// - A `GhostNode` with a `ZIndex` or `GlobalZ` stacks its descendants as a group. The group is ordered among
+///   the `GhostNode`'s siblings by its `ZIndex` and placed on its `GlobalZ`'s layer, while the descendants'
 ///   own z-indices order them within the group.
-/// - For z-ordering, a root `GhostNode`'s children are treated as root nodes. See [`GlobalZIndex`].
+/// - For z-ordering, a root `GhostNode`'s children are treated as root nodes. See [`GlobalZ`].
 #[derive(Component, Debug, Copy, Clone, Reflect, Default)]
 #[reflect(Component, Debug, Clone)]
 #[require(Node)]

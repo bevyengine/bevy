@@ -21,7 +21,7 @@ use bevy_reflect::Reflect;
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight};
 use bevy_ui::{
-    px, AlignItems, AlignSelf, BoxShadow, Checked, Display, FlexDirection, GlobalZIndex,
+    px, AlignItems, AlignSelf, BoxShadow, Checked, Display, FlexDirection, GlobalZ,
     InteractionDisabled, JustifyContent, Node, OverrideClip, PositionType, Pressed, UiRect,
 };
 use bevy_ui_widgets::{
@@ -372,7 +372,7 @@ impl FeathersMenuPopup {
                 px(1),
                 px(4),
             )
-            GlobalZIndex(100)
+            GlobalZ::Index(100)
             Popover {
                 positions: vec![
                     PopoverPlacement {

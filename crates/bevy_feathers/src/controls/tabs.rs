@@ -26,7 +26,7 @@ use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::prelude::*;
 use bevy_text::{FontSourceTemplate, FontWeight, LineBreak, TextLayout};
 use bevy_ui::{
-    px, AlignItems, BorderRadius, BoxShadow, ComputedNode, Display, FlexDirection, GlobalZIndex,
+    px, AlignItems, BorderRadius, BoxShadow, ComputedNode, Display, FlexDirection, GlobalZ,
     InlineDirection, InteractionDisabled, Node, OuterColor, Outline, Overflow, PositionType,
     Selected, UiRect, UiSystems, Val,
 };
@@ -953,7 +953,7 @@ fn spawn_tab_drag_proxy(
             border_radius: tab_node.border_radius,
             ..Default::default()
         },
-        GlobalZIndex(DRAG_PROXY_Z),
+        GlobalZ::Index(DRAG_PROXY_Z),
         Outline::new(
             px(1),
             px(0),

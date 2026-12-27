@@ -23,7 +23,7 @@ use bevy_picking::{
 };
 use bevy_reflect::Reflect;
 use bevy_ui::{
-    px, ComputedNode, GlobalZIndex, Node, NodeEdge, PositionType, UiScale, UiTransform, Val, Val2,
+    px, ComputedNode, GlobalZ, Node, NodeEdge, PositionType, UiScale, UiTransform, Val, Val2,
     ZIndex,
 };
 use bevy_window::{PrimaryWindow, Window};
@@ -116,12 +116,12 @@ fn deregister_dialog(
     }
 }
 
-/// Give each floating dialog a `GlobalZIndex` from its stack position, so order
+/// Give each floating dialog a `GlobalZ` from its stack position, so order
 /// drives both draw order and pointer-pick order.
 fn sync_dialog_z(stack: Res<DialogStack>, mut commands: Commands) {
     for (index, &entity) in stack.0.iter().enumerate() {
         let z = (FLOATING_Z_BASE + index as i32).min(FLOATING_Z_MAX);
-        commands.entity(entity).insert(GlobalZIndex(z));
+        commands.entity(entity).insert(GlobalZ::Index(z));
     }
 }
 

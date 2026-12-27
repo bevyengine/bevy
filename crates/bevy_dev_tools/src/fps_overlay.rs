@@ -20,7 +20,7 @@ use bevy_text::{RemSize, TextColor, TextFont, TextSpan};
 use bevy_time::common_conditions::on_timer;
 use bevy_ui::{
     widget::{Text, TextUiWriter},
-    ComputedUiRenderTargetInfo, FlexDirection, GlobalZIndex, Node, PositionType, Val,
+    ComputedUiRenderTargetInfo, FlexDirection, GlobalZ, Node, PositionType, Val,
 };
 #[cfg(not(all(target_family = "wasm", not(feature = "webgpu"))))]
 use bevy_ui_render::prelude::MaterialNode;
@@ -31,7 +31,7 @@ use tracing::warn;
 use crate::frame_time_graph::FrameTimeGraphConfigUniform;
 use crate::frame_time_graph::{FrameTimeGraphPlugin, FrametimeGraphMaterial};
 
-/// [`GlobalZIndex`] used to render the fps overlay.
+/// [`GlobalZ`] used to render the fps overlay.
 ///
 /// We use a number slightly under `i32::MAX` so you can render on top of it if you really need to.
 pub const FPS_OVERLAY_ZINDEX: i32 = i32::MAX - 32;
@@ -197,7 +197,7 @@ fn setup(
                 ..Default::default()
             },
             // Render overlay on top of everything
-            GlobalZIndex(FPS_OVERLAY_ZINDEX),
+            GlobalZ::Index(FPS_OVERLAY_ZINDEX),
             Pickable::IGNORE,
         ))
         .with_children(|p| {

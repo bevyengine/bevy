@@ -26,7 +26,7 @@ const ROW_COLUMN_GAP: Val = Val::Px(4.);
 /// Padding for cels of the diagnostics overlay
 const DEFAULT_PADDING: UiRect = UiRect::all(Val::Px(4.));
 /// Initial Z-index for the [`DiagnosticsOverlayPlane`]
-pub const INITIAL_DIAGNOSTICS_OVERLAY_PLANE_Z_INDEX: GlobalZIndex = GlobalZIndex(1_000_000);
+pub const INITIAL_DIAGNOSTICS_OVERLAY_PLANE_Z_INDEX: GlobalZ = GlobalZ::Index(1_000_000);
 /// Alias to shorten the name
 type StandardMaterialAllocator = MaterialAllocatorDiagnosticPlugin<StandardMaterial>;
 
@@ -179,7 +179,7 @@ impl Default for DiagnosticsOverlayStyle {
 /// entities.
 ///
 /// Initially the [`DiagnosticsOverlayPlane`] will be positioned at the
-/// [`GlobalZIndex`] of [`INITIAL_DIAGNOSTICS_OVERLAY_PLANE_Z_INDEX`].
+/// [`GlobalZ`] of [`INITIAL_DIAGNOSTICS_OVERLAY_PLANE_Z_INDEX`].
 /// You are free to edit the z index of the plane or have your UI hierarchies
 /// be relative to it.
 #[derive(Component)]

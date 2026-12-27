@@ -862,7 +862,7 @@ fn spawn_menu(anchor: Entity, assets: Res<AssetServer>, mut commands: Commands) 
                 px(1),
                 px(4),
             ),
-            GlobalZIndex(100),
+            GlobalZ::Index(100),
             Popover {
                 positions: vec![
                     PopoverPlacement {
