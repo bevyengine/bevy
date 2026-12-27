@@ -68,6 +68,7 @@ pub fn convert_touch_input(
     touch_input: winit::event::Touch,
     location: winit::dpi::LogicalPosition<f64>,
     window_entity: Entity,
+    timestamp: Duration,
 ) -> TouchInput {
     TouchInput {
         phase: convert_touch_phase(touch_input.phase),
@@ -86,6 +87,7 @@ pub fn convert_touch_input(
             winit::event::Force::Normalized(x) => ForceTouch::Normalized(x),
         }),
         id: touch_input.id,
+        timestamp,
     }
 }
 
