@@ -287,9 +287,9 @@ pub fn mouse_input(
     mut mouse_scroll: MessageReader<MouseWheel>,
     mut unified_input: MessageWriter<InputMessage>,
 ) {
-    unified_input.write_batch(mouse_button.read().map(|button| InputMessage::from(button)));
+    unified_input.write_batch(mouse_button.read().map(InputMessage::from));
     unified_input.write_batch(mouse_movement.read().map(InputMessage::from));
-    unified_input.write_batch(mouse_scroll.read().map(|scroll| InputMessage::from(scroll)));
+    unified_input.write_batch(mouse_scroll.read().map(InputMessage::from));
 }
 
 impl From<&MouseButtonInput> for InputMessage {
@@ -345,7 +345,7 @@ pub fn gamepad_input(
     mut digital_button: MessageReader<GamepadButtonStateChangedEvent>,
     mut unified_input: MessageWriter<InputMessage>,
 ) {
-    unified_input.write_batch(axis.read().map(|axis| InputMessage::from(axis)));
+    unified_input.write_batch(axis.read().map(InputMessage::from));
     unified_input.write_batch(analog_button.read().map(InputMessage::from));
     unified_input.write_batch(digital_button.read().map(InputMessage::from));
 }
