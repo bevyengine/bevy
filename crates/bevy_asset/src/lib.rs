@@ -205,7 +205,10 @@ pub use uuid;
 pub mod common_loaders;
 
 use crate::{
-    io::{embedded::EmbeddedAssetRegistry, AssetSourceBuilder, AssetSourceBuilders, AssetSourceId},
+    io::{
+        embedded::{EmbeddedAssetRegistry, EMBEDDED},
+        AssetSourceBuilder, AssetSourceBuilders, AssetSourceId,
+    },
     processor::{AssetProcessor, Process},
 };
 use alloc::{
@@ -353,7 +356,10 @@ impl AssetPlugin {
 
 impl Plugin for AssetPlugin {
     fn build(&self, app: &mut App) {
-        let embedded = EmbeddedAssetRegistry::default();
+        let embedded = app
+            .world_mut()
+            .get_resource_or_init::<EmbeddedAssetRegistry>()
+            .source_builder();
         {
             let mut sources = app
                 .world_mut()
@@ -363,7 +369,10 @@ impl Plugin for AssetPlugin {
                 (!matches!(self.mode, AssetMode::Unprocessed))
                     .then_some(self.processed_file_path.as_str()),
             );
-            embedded.register_source(&mut sources);
+            // The app may have already registered a custom embedded asset source.
+            if sources.get_mut(EMBEDDED).is_none() {
+                sources.insert(EMBEDDED, embedded);
+            }
         }
         {
             let watch = self
@@ -414,8 +423,7 @@ impl Plugin for AssetPlugin {
                 }
             }
         }
-        app.insert_resource(embedded)
-            .init_asset::<LoadedFolder>()
+        app.init_asset::<LoadedFolder>()
             .init_asset::<LoadedUntypedAsset>()
             .init_asset::<()>()
             .add_message::<UntypedAssetLoadFailedEvent>()
@@ -732,6 +740,8 @@ mod tests {
     use crate::{
         folder::LoadedFolder,
         handle::Handle,
+        io::embedded::EmbeddedAssetRegistry,
+        io::layered::LayeredAssetReader,
         io::{
             gated::{GateOpener, GatedReader},
             memory::{Dir, MemoryAssetReader, MemoryAssetWriter},
@@ -1851,6 +1861,35 @@ mod tests {
             id: dep_handle.id(),
         }];
         assert_eq!(events, expected_events);
+    }
+
+    #[test]
+    fn layered_embedded_source() {
+        let overrides = MemoryAssetReader::default();
+        overrides.root.insert_asset_text(Path::new("a"), "top");
+        let mut app = App::new();
+        let registry = app
+            .world_mut()
+            .get_resource_or_init::<EmbeddedAssetRegistry>();
+        let mut base = registry.source_builder().reader;
+        let embedded = registry.source_builder().with_reader(move || {
+            Box::new(LayeredAssetReader::new(vec![
+                Box::new(overrides.clone()),
+                base(),
+            ]))
+        });
+        app.register_asset_source("embedded", embedded)
+            .add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()));
+        app.world()
+            .resource::<EmbeddedAssetRegistry>()
+            .insert_asset("b".into(), Path::new("b"), b"base");
+
+        let server = app.world().resource::<AssetServer>();
+        let reader = server.get_source("embedded").unwrap().reader();
+        for path in ["a", "b"] {
+            let path = CowArc::Borrowed(Path::new(path));
+            assert!(block_on(reader.read(path)).is_ok());
+        }
     }
 
     #[test]

@@ -119,6 +119,13 @@ impl EmbeddedAssetRegistry {
 
     /// Registers the [`EMBEDDED`] [`AssetSource`](crate::io::AssetSource) with the given [`AssetSourceBuilders`].
     pub fn register_source(&self, sources: &mut AssetSourceBuilders) {
+        sources.insert(EMBEDDED, self.source_builder());
+    }
+
+    /// Returns a builder for a source that reads this registry.
+    /// To override `embedded://` assets, give it a [`LayeredAssetReader`](crate::io::layered::LayeredAssetReader)
+    /// and register it as [`EMBEDDED`] before [`AssetPlugin`](crate::AssetPlugin).
+    pub fn source_builder(&self) -> AssetSourceBuilder {
         let dir = self.dir.clone();
         let processed_dir = self.dir.clone();
 
@@ -166,7 +173,7 @@ impl EmbeddedAssetRegistry {
                     )))
                 });
         }
-        sources.insert(EMBEDDED, source);
+        source
     }
 }
 

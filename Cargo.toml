@@ -2190,6 +2190,17 @@ category = "Assets"
 wasm = false
 
 [[example]]
+name = "layered_asset_source"
+path = "examples/asset/layered_asset_source.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.layered_asset_source]
+name = "Layered Asset Source"
+description = "Let files on disk override assets embedded in the binary"
+category = "Assets"
+wasm = false
+
+[[example]]
 name = "asset_decompression"
 path = "examples/asset/asset_decompression.rs"
 doc-scrape-examples = true
