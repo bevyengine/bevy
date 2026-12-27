@@ -24,8 +24,8 @@ impl Item {
 impl DiffItem for Item {
     type Id = u32;
 
-    fn id(&self) -> &Self::Id {
-        &self.id
+    fn id(&self) -> Self::Id {
+        self.id
     }
 
     fn content_eq(&self, other: &Self) -> bool {
@@ -403,8 +403,8 @@ fn custom_handler_updates_and_tracks_moves() {
 
     impl DiffItem for Card {
         type Id = u32;
-        fn id(&self) -> &u32 {
-            &self.id
+        fn id(&self) -> u32 {
+            self.id
         }
         fn content_eq(&self, other: &Self) -> bool {
             self.value == other.value
@@ -1757,8 +1757,8 @@ fn untyped_diff_slot_systems_of_different_item_types_stay_isolated() {
 
     impl DiffItem for OtherItem {
         type Id = u32;
-        fn id(&self) -> &Self::Id {
-            &self.id
+        fn id(&self) -> Self::Id {
+            self.id
         }
         fn content_eq(&self, other: &Self) -> bool {
             self.id == other.id

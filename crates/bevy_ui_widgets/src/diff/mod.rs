@@ -47,8 +47,8 @@ use core::{hash::Hash, marker::PhantomData};
 pub trait DiffItem: Clone + Send + Sync + 'static {
     /// `Id` should be a stable, unique key that is consistent across frames.
     type Id: Eq + Hash + Send + Sync + 'static;
-    /// Returns a reference to this value's unique identifier.
-    fn id(&self) -> &Self::Id;
+    /// Returns this value's unique identifier.
+    fn id(&self) -> Self::Id;
     /// Return `true` if this item and the previous item are similar enough to skip an update.
     ///
     /// Unlike implementing `PartialEq` or `Eq`, you can ignore certain fields here instead of

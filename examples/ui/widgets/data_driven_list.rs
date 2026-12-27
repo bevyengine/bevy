@@ -146,8 +146,8 @@ impl Player {
 
 impl DiffItem for Player {
     type Id = u32;
-    fn id(&self) -> &Self::Id {
-        &self.id
+    fn id(&self) -> Self::Id {
+        self.id
     }
     fn content_eq(&self, other: &Self) -> bool {
         self.age == other.age && self.elo == other.elo && self.name == other.name

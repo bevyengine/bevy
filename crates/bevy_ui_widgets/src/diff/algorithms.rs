@@ -63,7 +63,7 @@ pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
         }
         (old_mid_len, new_mid_len) => {
             // Stage 3: Index old middle items by ID for O(1) lookup.
-            let mut old_index_by_id: HashMap<&T::Id, usize> = HashMap::with_capacity(old_mid_len);
+            let mut old_index_by_id: HashMap<T::Id, usize> = HashMap::with_capacity(old_mid_len);
             for (offset, item) in old[start..old_end].iter().enumerate() {
                 if old_index_by_id.insert(item.id(), start + offset).is_some() {
                     warn_once!(
@@ -86,7 +86,7 @@ pub fn calculate_diff<T: DiffItem>(old: &[T], new: &[T]) -> Vec<DiffOp> {
                 let new_idx = start + offset;
                 // `remove` instead of `get` guards against duplicate IDs in `new`:
                 // only the first occurrence matches an old entity, preventing double-matching.
-                match old_index_by_id.remove(item.id()) {
+                match old_index_by_id.remove(&item.id()) {
                     Some(old_idx) => {
                         surviving_old[old_idx - start] = true;
                         if !survivors.is_empty() && old_idx < prev_old_idx {
@@ -524,8 +524,8 @@ mod tests {
 
     impl DiffItem for TestItem {
         type Id = u32;
-        fn id(&self) -> &Self::Id {
-            &self.0
+        fn id(&self) -> Self::Id {
+            self.0
         }
         fn content_eq(&self, other: &Self) -> bool {
             self.1 == other.1
