@@ -6,7 +6,7 @@ use crate::io::{
     PathStream, Reader, ReaderNotSeekableError, SeekableReader, Writer,
 };
 
-use alloc::{borrow::ToOwned, boxed::Box, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use atomicow::CowArc;
 use core::{pin::Pin, task::Poll};
 use std::{
@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{FileAssetReader, FileAssetWriter};
+use super::{is_directory, listed_path, FileAssetReader, FileAssetWriter};
 
 pub(crate) struct FileReader(pub(crate) File);
 
@@ -99,40 +99,28 @@ impl Stream for DirReader {
     }
 }
 
+impl FileAssetReader {
+    fn open(&self, path: &Path) -> Result<FileReader, AssetReaderError> {
+        let full_path = self.root_path.join(path);
+        File::open(&full_path)
+            .map(FileReader)
+            .map_err(|e| AssetReaderError::from_io_error(e, full_path))
+    }
+}
+
 impl AssetReader for FileAssetReader {
     async fn read<'a>(
         &'a self,
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
-        let full_path = self.root_path.join(&path);
-        match File::open(&full_path) {
-            Ok(file) => Ok(FileReader(file)),
-            Err(e) => {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    Err(AssetReaderError::NotFound(full_path))
-                } else {
-                    Err(e.into())
-                }
-            }
-        }
+        self.open(&path)
     }
 
     async fn read_meta<'a>(
         &'a self,
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
-        let meta_path = get_meta_path(&path);
-        let full_path = self.root_path.join(meta_path);
-        match File::open(&full_path) {
-            Ok(file) => Ok(FileReader(file)),
-            Err(e) => {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    Err(AssetReaderError::NotFound(full_path))
-                } else {
-                    Err(e.into())
-                }
-            }
-        }
+        self.open(&get_meta_path(&path))
     }
 
     async fn read_directory<'a>(
@@ -143,48 +131,17 @@ impl AssetReader for FileAssetReader {
         match read_dir(&full_path) {
             Ok(read_dir) => {
                 let root_path = self.root_path.clone();
-                let mapped_stream = read_dir.filter_map(move |f| {
-                    f.ok().and_then(|dir_entry| {
-                        let path = dir_entry.path();
-                        // filter out meta files as they are not considered assets
-                        if let Some(ext) = path.extension().and_then(|e| e.to_str())
-                            && ext.eq_ignore_ascii_case("meta")
-                        {
-                            return None;
-                        }
-                        // filter out hidden files. they are not listed by default but are directly targetable
-                        if path
-                            .file_name()
-                            .and_then(|file_name| file_name.to_str())
-                            .map(|file_name| file_name.starts_with('.'))
-                            .unwrap_or_default()
-                        {
-                            return None;
-                        }
-
-                        let relative_path = path.strip_prefix(&root_path).unwrap();
-                        Some(relative_path.to_owned())
-                    })
-                });
+                let mapped_stream =
+                    read_dir.filter_map(move |f| listed_path(&f.ok()?.path(), &root_path));
                 let read_dir: Box<PathStream> = Box::new(DirReader(mapped_stream.collect()));
                 Ok(read_dir)
             }
-            Err(e) => {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    Err(AssetReaderError::NotFound(full_path))
-                } else {
-                    Err(e.into())
-                }
-            }
+            Err(e) => Err(AssetReaderError::from_io_error(e, full_path)),
         }
     }
 
     async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
-        let full_path = self.root_path.join(path);
-        let metadata = full_path
-            .metadata()
-            .map_err(|_e| AssetReaderError::NotFound(path.to_owned()))?;
-        Ok(metadata.file_type().is_dir())
+        is_directory(&self.root_path, path)
     }
 }
 
