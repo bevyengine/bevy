@@ -196,7 +196,7 @@ impl From<Val> for Val2 {
 /// 1. It won't cause a Taffy relayout.
 /// 2. Sibling and parent nodes won't be affected.
 /// 3. It does not change [`ComputedNode::size`](crate::ComputedNode::size) or scrollable
-///   [`ComputedNode::content_size`](crate::ComputedNode::content_size).
+///    [`ComputedNode::content_size`](crate::ComputedNode::content_size).
 ///
 /// # Performance
 ///
@@ -209,9 +209,8 @@ impl From<Val> for Val2 {
 /// parent), [`UiTransform::translation`] resolves [`Val::Percent`] relative to the **node's own
 /// computed size**, matching CSS `transform: translate(...)`.
 ///
-/// Because a `GhostNode` always has zero size, its percentage translations resolve against its
+/// Because a [`GhostNode`](crate::GhostNode) always has zero size, its percentage translations resolve against its
 /// nearest non-ghost ancestor's size (or the target viewport size for a root `GhostNode`).
-///
 ///
 /// # Examples
 ///
@@ -354,7 +353,7 @@ impl Default for UiTransform {
 /// Unreachable UI nodes are reset to [`UiGlobalTransform::default`] by
 /// [`ui_layout_system`](crate::ui_layout_system).
 ///
-/// Modify [`UiTransform`] or layout properties on [`Node`](crate::Node)) instead of changing `UiGlobalTransform`.
+/// Modify [`UiTransform`] or layout properties on [`Node`](crate::Node) instead of changing `UiGlobalTransform`.
 ///
 /// To hit-test or convert viewport points into node space, see
 /// [`ComputedNode::contains_point`](crate::ComputedNode::contains_point) and
