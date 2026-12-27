@@ -3806,39 +3806,20 @@ mod tests {
             .send_blocking(AssetSourceEvent::ModifiedAsset(PathBuf::from("blah.txt")))
             .unwrap();
 
-        // Due to https://github.com/bevyengine/bevy/issues/27179, this test currently fails. Once
-        // the issue is fixed, here is the correct assertion. For now, we use an incorrect assertion
-        // so we are notified if the behavior changes (i.e., gets fixed).
-
-        // run_app_until(&mut app, |world| {
-        //     for event in world
-        //         .resource_mut::<Messages<AssetEvent<U8Asset>>>()
-        //         .drain()
-        //     {
-        //         if let AssetEvent::Modified { id } = event
-        //             && id == handle.id()
-        //         {
-        //             return Some(());
-        //         }
-        //     }
-        //     None
-        // });
-        // assert_eq!(get(app.world(), handle.id()).unwrap().0, 2);
-
-        for _ in 0..10000 {
-            app.update();
-            for event in app
-                .world_mut()
+        run_app_until(&mut app, |world| {
+            for event in world
                 .resource_mut::<Messages<AssetEvent<U8Asset>>>()
                 .drain()
             {
                 if let AssetEvent::Modified { id } = event
                     && id == handle.id()
                 {
-                    panic!("the issue is fixed! See the comment above");
+                    return Some(());
                 }
             }
-        }
+            None
+        });
+        assert_eq!(get(app.world(), handle.id()).unwrap().0, 2);
     }
 
     #[test]
