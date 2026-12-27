@@ -2,7 +2,7 @@ use crate::{
     meta::{AssetHash, MetaTransform},
     Asset, AssetHandleProvider, AssetIndex, AssetLoadError, AssetPath, DependencyLoadState,
     ErasedAssetIndex, ErasedLoadedAsset, Handle, InternalAssetEvent, LoadState,
-    RecursiveDependencyLoadState, StrongHandle, UntypedHandle,
+    RecursiveDependencyLoadState, StrongHandle, UntypedAssetLoadFailedEvent, UntypedHandle,
 };
 use alloc::{
     borrow::ToOwned,
@@ -134,7 +134,7 @@ pub(crate) struct AssetInfos {
     pub(crate) handle_providers: TypeIdHashMap<AssetHandleProvider>,
     pub(crate) dependency_loaded_event_sender: TypeIdHashMap<fn(&mut World, AssetIndex)>,
     pub(crate) dependency_failed_event_sender:
-        TypeIdHashMap<fn(&mut World, AssetIndex, AssetPath<'static>, AssetLoadError)>,
+        TypeIdHashMap<fn(&mut World, &UntypedAssetLoadFailedEvent)>,
     pub(crate) pending_tasks: HashMap<ErasedAssetIndex, Task<()>>,
     /// The stats that have collected during usage of the asset server.
     pub(crate) stats: AssetServerStats,
