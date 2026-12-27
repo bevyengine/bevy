@@ -76,7 +76,7 @@ impl AssetReader for FileAssetReader {
     async fn read<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         #[cfg(not(target_os = "windows"))]
         let _guard = maybe_get_semaphore().await;
 
@@ -102,7 +102,7 @@ impl AssetReader for FileAssetReader {
     async fn read_meta<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         #[cfg(not(target_os = "windows"))]
         let _guard = maybe_get_semaphore().await;
 

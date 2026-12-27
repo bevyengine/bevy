@@ -207,28 +207,6 @@ fn V_GGX_anisotropic(
     return saturate(v);
 }
 
-/// Probability-density function that matches the bounded VNDF sampler
-/// https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf (Listing 2)
-fn ggx_vndf_pdf(i: vec3<f32>, NdotH: f32, NxH: vec3<f32>, roughness: f32) -> f32 {
-    let ndf = D_GGX(roughness, NdotH, NxH);
-
-    // Common terms
-    let ai = roughness * i.xy;
-    let len2 = dot(ai, ai);
-    let t = sqrt(len2 + i.z * i.z);
-    if i.z >= 0.0 {
-        let a = roughness;
-        let s = 1.0 + length(i.xy);
-        let a2 = a * a;
-        let s2 = s * s;
-        let k = (1.0 - a2) * s2 / (s2 + a2 * i.z * i.z);
-        return ndf / (2.0 * (k * i.z + t));
-    }
-
-    // Backfacing case
-    return ndf * (t - i.z) / (2.0 * len2);
-}
-
 /// https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf (Listing 1)
 fn sample_visible_ggx(
     xi: vec2<f32>,
@@ -318,7 +296,7 @@ fn F_Schlick(f0: f32, f90: f32, VdotH: f32) -> f32 {
 
 fn fresnel(f0: vec3<f32>, LdotH: f32) -> vec3<f32> {
     // f_90 suitable for ambient occlusion
-    // see https://google.github.io/filament/Filament.md.html#lighting/occlusion
+    // see https://google.github.io/filament/Filament.md.html#lighting/occlusion/specularocclusion
     let f90 = saturate(dot(f0, vec3<f32>(50.0 * 0.33)));
     return F_Schlick_vec(f0, f90, LdotH);
 }

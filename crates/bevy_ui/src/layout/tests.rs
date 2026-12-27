@@ -4411,3 +4411,28 @@ fn repeated_grid_track_line_names_layout() {
     assert_eq!(top_left, Vec2::new(100.0, 0.0));
     assert_eq!(computed.size(), Vec2::new(200.0, 100.0));
 }
+
+#[test]
+fn hidden_absolute_nodes_are_laid_out() {
+    let mut app = setup_ui_test_app();
+    app.world_mut().resource_mut::<UiScale>().0 = 2.0;
+    let child = app
+        .world_mut()
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            ..default()
+        })
+        .id();
+    app.world_mut()
+        .spawn(Node {
+            display: Display::None,
+            position_type: PositionType::Absolute,
+            ..default()
+        })
+        .add_child(child);
+
+    app.update();
+
+    let child = app.world().get::<ComputedNode>(child).unwrap();
+    assert_eq!(child.inverse_scale_factor(), 0.5);
+}
