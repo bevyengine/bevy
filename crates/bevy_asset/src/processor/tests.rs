@@ -67,11 +67,7 @@ fn create_empty_asset_processor() -> AssetProcessor {
     let mut sources = AssetSourceBuilders::default();
     // Create an empty asset source so that AssetProcessor is happy.
     let dir = Dir::default();
-    let memory_reader = MemoryAssetReader { root: dir.clone() };
-    sources.insert(
-        AssetSourceId::Default,
-        AssetSourceBuilder::new(move || Box::new(memory_reader.clone())),
-    );
+    sources.insert(AssetSourceId::Default, AssetSourceBuilder::memory(dir));
 
     AssetProcessor::new(&mut sources, false).0
 }
@@ -317,9 +313,6 @@ fn create_app_with_asset_processor(extra_sources: &[String]) -> AppWithProcessor
                 root: source_dir.clone(),
             },
         );
-        let source_memory_writer = MemoryAssetWriter {
-            root: source_dir.clone(),
-        };
         let processed_memory_reader = MemoryAssetReader {
             root: processed_dir.clone(),
         };
@@ -335,8 +328,8 @@ fn create_app_with_asset_processor(extra_sources: &[String]) -> AppWithProcessor
 
         app.register_asset_source(
             source_id,
-            AssetSourceBuilder::new(move || Box::new(source_memory_reader.clone()))
-                .with_writer(move |_| Some(Box::new(source_memory_writer.clone())))
+            AssetSourceBuilder::memory(source_dir.clone())
+                .with_reader(move || Box::new(source_memory_reader.clone()))
                 .with_watcher(move |sender: async_channel::Sender<AssetSourceEvent>| {
                     source_event_sender_sender.send_blocking(sender).unwrap();
                     Some(Box::new(FakeWatcher))
@@ -1305,19 +1298,15 @@ fn nested_loads_of_processed_asset_reprocesses_on_reload() {
 
     // This test also checks that processing of nested assets can occur across asset sources.
     custom_source_dir.insert_asset_text(
-        Path::new("top.nest"),
+        "top.nest",
         &ron::ser::to_string(&NesterSerialized::Path("middle.nest".into())).unwrap(),
     );
     default_source_dir.insert_asset_text(
-        Path::new("middle.nest"),
+        "middle.nest",
         &ron::ser::to_string(&NesterSerialized::Path("custom://bottom.nest".into())).unwrap(),
     );
-    custom_source_dir
-        .insert_asset_text(Path::new("bottom.nest"), &serialize_as_leaf("leaf".into()));
-    default_source_dir.insert_asset_text(
-        Path::new("unrelated.nest"),
-        &serialize_as_leaf("unrelated".into()),
-    );
+    custom_source_dir.insert_asset_text("bottom.nest", &serialize_as_leaf("leaf".into()));
+    default_source_dir.insert_asset_text("unrelated.nest", &serialize_as_leaf("unrelated".into()));
 
     run_app_until_finished_processing(&mut app, guard);
 
@@ -1350,10 +1339,7 @@ fn nested_loads_of_processed_asset_reprocesses_on_reload() {
     // assets being reprocessed.
     let guard = source_gate.write_blocking();
 
-    custom_source_dir.insert_asset_text(
-        Path::new("bottom.nest"),
-        &serialize_as_leaf("leaf changed".into()),
-    );
+    custom_source_dir.insert_asset_text("bottom.nest", &serialize_as_leaf("leaf changed".into()));
     custom_source_events
         .send_blocking(AssetSourceEvent::ModifiedAsset("bottom.nest".into()))
         .unwrap();
@@ -1440,12 +1426,9 @@ fn clears_invalid_data_from_processed_dir() {
 
     let guard = source_gate.write_blocking();
 
-    default_source_dir.insert_asset_text(Path::new("a.cool.ron"), &serialize_as_cool_text("a"));
-    default_source_dir.insert_asset_text(Path::new("dir/b.cool.ron"), &serialize_as_cool_text("b"));
-    default_source_dir.insert_asset_text(
-        Path::new("dir/subdir/c.cool.ron"),
-        &serialize_as_cool_text("c"),
-    );
+    default_source_dir.insert_asset_text("a.cool.ron", &serialize_as_cool_text("a"));
+    default_source_dir.insert_asset_text("dir/b.cool.ron", &serialize_as_cool_text("b"));
+    default_source_dir.insert_asset_text("dir/subdir/c.cool.ron", &serialize_as_cool_text("c"));
 
     // This asset has the right data, but no meta, so it should be reprocessed.
     let a = Path::new("a.cool.ron");
@@ -1697,7 +1680,7 @@ fn writes_short_default_meta_for_processor() {
     .set_default_asset_processor::<CoolTextProcessor>("cool.ron");
 
     const ASSET_PATH: &str = "abc.cool.ron";
-    source.insert_asset_text(Path::new(ASSET_PATH), &serialize_as_cool_text("blah"));
+    source.insert_asset_text(ASSET_PATH, &serialize_as_cool_text("blah"));
 
     let processor = app.world().resource::<AssetProcessor>().clone();
     bevy_tasks::block_on(processor.write_default_meta_file_for_path(ASSET_PATH)).unwrap();
@@ -1769,7 +1752,7 @@ fn writes_long_default_meta_for_ambiguous_processor() {
     ));
 
     const ASSET_PATH: &str = "abc.cool.ron";
-    source.insert_asset_text(Path::new(ASSET_PATH), &serialize_as_cool_text("blah"));
+    source.insert_asset_text(ASSET_PATH, &serialize_as_cool_text("blah"));
 
     let processor = app.world().resource::<AssetProcessor>().clone();
     bevy_tasks::block_on(processor.write_default_meta_file_for_path(ASSET_PATH)).unwrap();
@@ -1810,9 +1793,9 @@ fn write_default_meta_does_not_overwrite() {
     >>("cool.ron");
 
     const ASSET_PATH: &str = "abc.cool.ron";
-    source.insert_asset_text(Path::new(ASSET_PATH), &serialize_as_cool_text("blah"));
+    source.insert_asset_text(ASSET_PATH, &serialize_as_cool_text("blah"));
     const META_TEXT: &str = "hey i'm walkin here!";
-    source.insert_meta_text(Path::new(ASSET_PATH), META_TEXT);
+    source.insert_meta_text(ASSET_PATH, META_TEXT);
 
     let processor = app.world().resource::<AssetProcessor>().clone();
     assert!(matches!(

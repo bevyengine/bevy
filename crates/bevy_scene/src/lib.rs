@@ -994,7 +994,7 @@ mod tests {
     };
     use alloc::sync::Arc;
     use bevy_app::{App, TaskPoolPlugin};
-    use bevy_asset::io::memory::{Dir, MemoryAssetReader};
+    use bevy_asset::io::memory::Dir;
     use bevy_asset::io::{AssetSourceBuilder, AssetSourceId};
     use bevy_asset::{Asset, AssetApp, AssetLoader, AssetPlugin, AssetServer, Assets, Handle};
     use bevy_ecs::lifecycle::HookContext;
@@ -1008,20 +1008,14 @@ mod tests {
     use core::assert_matches;
     use std::any::TypeId;
     use std::ops::Range;
-    use std::path::Path;
     use std::sync::Mutex;
 
     fn test_app_with_dir() -> (App, Dir) {
         let mut app = App::new();
         let dir = Dir::default();
-        let dir_clone = dir.clone();
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::new(move || {
-                Box::new(MemoryAssetReader {
-                    root: dir_clone.clone(),
-                })
-            }),
+            AssetSourceBuilder::memory(dir.clone()),
         );
         app.add_plugins((
             TaskPoolPlugin::default(),
@@ -1168,7 +1162,7 @@ mod tests {
         app.register_asset_loader(FakeSceneLoader::new(a));
 
         // Insert an asset that the fake loader can fake read.
-        dir.insert_asset_text(Path::new("a.bsn"), "");
+        dir.insert_asset_text("a.bsn", "");
         let asset_server = app.world().resource::<AssetServer>().clone();
         let handle = asset_server.load("a.bsn");
         assert!(app.world().get_resource::<Assets<ScenePatch>>().is_some());
@@ -3648,7 +3642,7 @@ mod tests {
         app.register_asset_loader(FakeSceneLoader::new(child));
 
         // Insert an asset that the fake loader can fake read.
-        dir.insert_asset_text(Path::new("child.bsn"), "");
+        dir.insert_asset_text("child.bsn", "");
         let asset_server = app.world().resource::<AssetServer>().clone();
         let handle = asset_server.load("child.bsn");
         assert!(app.world().get_resource::<Assets<ScenePatch>>().is_some());
@@ -3919,7 +3913,7 @@ mod tests {
 
         // Create a fake loader with an unused scene.
         app.register_asset_loader(FakeSceneLoader::new(|| ()));
-        dir.insert_asset_text(Path::new("blah.bsn"), "");
+        dir.insert_asset_text("blah.bsn", "");
         let asset_server = app.world().resource::<AssetServer>().clone();
 
         let cached_scene = asset_server.load::<ScenePatch>("blah.bsn");

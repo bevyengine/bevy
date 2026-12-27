@@ -2081,15 +2081,10 @@ pub struct MorphTargetNames {
 
 #[cfg(test)]
 mod test {
-    use std::path::Path;
-
     use crate::{material::GltfMaterialKey, Gltf, GltfLoaderSettings};
     use bevy_app::{App, TaskPoolPlugin};
     use bevy_asset::{
-        io::{
-            memory::{Dir, MemoryAssetReader},
-            AssetSourceBuilder, AssetSourceId,
-        },
+        io::{memory::Dir, AssetSourceBuilder, AssetSourceId},
         AssetApp, AssetLoader, AssetPlugin, AssetServer, Assets, Handle, LoadContext, LoadState,
     };
     use bevy_ecs::{resource::Resource, world::World};
@@ -2102,19 +2097,15 @@ mod test {
 
     fn test_app(dir: Dir) -> App {
         let mut app = App::new();
-        let reader = MemoryAssetReader { root: dir };
-        app.register_asset_source(
-            AssetSourceId::Default,
-            AssetSourceBuilder::new(move || Box::new(reader.clone())),
-        )
-        .add_plugins((
-            LogPlugin::default(),
-            TaskPoolPlugin::default(),
-            AssetPlugin::default(),
-            WorldSerializationPlugin,
-            MeshPlugin,
-            crate::GltfPlugin::default(),
-        ));
+        app.register_asset_source(AssetSourceId::Default, AssetSourceBuilder::memory(dir))
+            .add_plugins((
+                LogPlugin::default(),
+                TaskPoolPlugin::default(),
+                AssetPlugin::default(),
+                WorldSerializationPlugin,
+                MeshPlugin,
+                crate::GltfPlugin::default(),
+            ));
 
         app.finish();
         app.cleanup();
@@ -2156,7 +2147,7 @@ mod test {
         struct GltfHandle(Handle<Gltf>);
 
         let dir = Dir::default();
-        dir.insert_asset(Path::new(gltf_path), gltf);
+        dir.insert_asset(gltf_path, gltf);
         let mut app = test_app(dir);
         setup(&mut app);
         app.update();
@@ -2369,7 +2360,7 @@ mod test {
 "#;
 
         let dir = Dir::default();
-        dir.insert_asset_text(Path::new(gltf_path), gltf_str);
+        dir.insert_asset_text(gltf_path, gltf_str);
         let mut app = test_app(dir);
         app.update();
         let asset_server = app.world().resource::<AssetServer>().clone();
@@ -2411,7 +2402,7 @@ mod test {
 "#;
 
         let dir = Dir::default();
-        dir.insert_asset_text(Path::new(gltf_path), gltf_str);
+        dir.insert_asset_text(gltf_path, gltf_str);
         let mut app = test_app(dir);
         app.update();
         let asset_server = app.world().resource::<AssetServer>().clone();
@@ -2511,20 +2502,12 @@ mod test {
         let dir = Dir::default();
 
         let mut app = App::new();
-        let custom_reader = MemoryAssetReader { root: dir.clone() };
         // Create a default asset source so we definitely don't try to read from disk.
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::new(move || {
-                Box::new(MemoryAssetReader {
-                    root: Dir::default(),
-                })
-            }),
+            AssetSourceBuilder::memory(Dir::default()),
         )
-        .register_asset_source(
-            "custom",
-            AssetSourceBuilder::new(move || Box::new(custom_reader.clone())),
-        )
+        .register_asset_source("custom", AssetSourceBuilder::memory(dir.clone()))
         .add_plugins((
             LogPlugin::default(),
             TaskPoolPlugin::default(),
@@ -2545,7 +2528,7 @@ mod test {
         let (mut app, dir) = test_app_custom_asset_source();
 
         dir.insert_asset_text(
-            Path::new("abc.gltf"),
+            "abc.gltf",
             r#"
 {
     "asset": {
@@ -2561,7 +2544,7 @@ mod test {
 "#,
         );
         // We don't care that the buffer contains reasonable info since we won't actually use it.
-        dir.insert_asset_text(Path::new("abc.bin"), "Sup");
+        dir.insert_asset_text("abc.bin", "Sup");
 
         let asset_server = app.world().resource::<AssetServer>().clone();
         let handle: Handle<Gltf> = asset_server.load("custom://abc.gltf");
@@ -2583,7 +2566,7 @@ mod test {
         // can result in the image getting dropped leading to the gltf never being loaded with
         // dependencies.
         dir.insert_asset_text(
-            Path::new("abc.gltf"),
+            "abc.gltf",
             r#"
 {
     "asset": {
@@ -2620,7 +2603,7 @@ mod test {
 "#,
         );
         // We don't care that the image contains reasonable info since we won't actually use it.
-        dir.insert_asset_text(Path::new("abc.png"), "Sup");
+        dir.insert_asset_text("abc.png", "Sup");
 
         /// A fake loader to avoid actually loading any image data and just return an image.
         #[derive(TypePath)]
@@ -2664,7 +2647,7 @@ mod test {
         let (mut app, dir) = test_app_custom_asset_source();
 
         dir.insert_asset_text(
-            Path::new("abc.gltf"),
+            "abc.gltf",
             r#"
 {
     "asset": {
@@ -2833,7 +2816,7 @@ mod test {
     fn required_meshopt_extension_fails_to_load() {
         for extension in super::MESHOPT_COMPRESSION_EXTENSIONS {
             let (mut app, dir) = test_app_custom_asset_source();
-            dir.insert_asset_text(Path::new("meshopt.gltf"), &requires_meshopt(extension));
+            dir.insert_asset_text("meshopt.gltf", &requires_meshopt(extension));
 
             let asset_server = app.world().resource::<AssetServer>().clone();
             let handle: Handle<Gltf> = asset_server.load("custom://meshopt.gltf");
@@ -3172,7 +3155,7 @@ mod test {
             case(&mut gltf);
 
             let (mut app, dir) = test_app_custom_asset_source();
-            dir.insert_asset_text(Path::new("instanced.gltf"), &gltf.to_string());
+            dir.insert_asset_text("instanced.gltf", &gltf.to_string());
             let asset_server = app.world().resource::<AssetServer>().clone();
             let handle: Handle<Gltf> = asset_server.load("custom://instanced.gltf");
             run_app_until(&mut app, |_| match asset_server.load_state(&handle) {

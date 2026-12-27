@@ -112,10 +112,7 @@ mod tests {
     use super::*;
     use bevy_app::{App, TaskPoolPlugin};
     use bevy_asset::{
-        io::{
-            memory::{Dir, MemoryAssetReader},
-            AssetSourceBuilder, AssetSourceId,
-        },
+        io::{memory::Dir, AssetSourceBuilder, AssetSourceId},
         AssetApp, AssetPlugin, AssetServer, Assets, LoadState,
     };
     use std::{
@@ -174,23 +171,16 @@ mod tests {
         )"#
         ));
         let mut app = App::new();
-        app.register_asset_source(
-            AssetSourceId::Default,
-            AssetSourceBuilder::new(move || {
-                Box::new(MemoryAssetReader {
-                    root: source.clone(),
-                })
-            }),
-        )
-        .add_plugins((
-            TaskPoolPlugin::default(),
-            AssetPlugin {
-                watch_for_changes_override: Some(false),
-                use_asset_processor_override: Some(false),
-                ..Default::default()
-            },
-            crate::ImagePlugin::default(),
-        ));
+        app.register_asset_source(AssetSourceId::Default, AssetSourceBuilder::memory(source))
+            .add_plugins((
+                TaskPoolPlugin::default(),
+                AssetPlugin {
+                    watch_for_changes_override: Some(false),
+                    use_asset_processor_override: Some(false),
+                    ..Default::default()
+                },
+                crate::ImagePlugin::default(),
+            ));
         load_image(&mut app)
     }
 
@@ -300,32 +290,22 @@ mod tests {
         )"#,
         );
         let processed = Dir::default();
-        let source_writer = source.clone();
         let processed_reader = processed.clone();
         let processed_writer = processed.clone();
         let mut app = App::new();
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::new(move || {
-                Box::new(MemoryAssetReader {
-                    root: source.clone(),
+            AssetSourceBuilder::memory(source)
+                .with_processed_reader(move || {
+                    Box::new(MemoryAssetReader {
+                        root: processed_reader.clone(),
+                    })
                 })
-            })
-            .with_writer(move |_| {
-                Some(Box::new(MemoryAssetWriter {
-                    root: source_writer.clone(),
-                }))
-            })
-            .with_processed_reader(move || {
-                Box::new(MemoryAssetReader {
-                    root: processed_reader.clone(),
-                })
-            })
-            .with_processed_writer(move |_| {
-                Some(Box::new(MemoryAssetWriter {
-                    root: processed_writer.clone(),
-                }))
-            }),
+                .with_processed_writer(move |_| {
+                    Some(Box::new(MemoryAssetWriter {
+                        root: processed_writer.clone(),
+                    }))
+                }),
         )
         .add_plugins((
             TaskPoolPlugin::default(),
@@ -378,14 +358,12 @@ mod tests {
             Some(TextureViewDimension::Cube)
         );
         assert_eq!(image.asset_usage, RenderAssetUsages::RENDER_WORLD);
-        let file = processed.get_asset(Path::new("environment.hdr")).unwrap();
+        let file = processed.get_asset("environment.hdr").unwrap();
         let reader = ktx2::Reader::new(file.value()).unwrap();
         assert_eq!(reader.header().face_count, 6);
         assert_eq!(reader.header().level_count, 4);
         assert_eq!(reader.header().pixel_width, 8);
-        let meta = processed
-            .get_metadata(Path::new("environment.hdr"))
-            .unwrap();
+        let meta = processed.get_metadata("environment.hdr").unwrap();
         let meta = str::from_utf8(meta.value()).unwrap();
         assert!(
             meta.contains("bevy_image::image_loader::ImageLoader"),

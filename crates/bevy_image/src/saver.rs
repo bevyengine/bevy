@@ -156,10 +156,7 @@ mod tests {
 
     use bevy_app::{App, TaskPoolPlugin};
     use bevy_asset::{
-        io::{
-            memory::{Dir, MemoryAssetReader, MemoryAssetWriter},
-            AssetSourceBuilder, AssetSourceId,
-        },
+        io::{memory::Dir, AssetSourceBuilder, AssetSourceId},
         saver::{save_using_saver, SavedAsset},
         AssetApp, AssetPath, AssetPlugin, AssetServer, Assets, RenderAssetUsages,
     };
@@ -177,20 +174,9 @@ mod tests {
     fn create_app() -> (App, Dir) {
         let mut app = App::new();
         let dir = Dir::default();
-        let dir_clone_1 = dir.clone();
-        let dir_clone_2 = dir.clone();
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::new(move || {
-                Box::new(MemoryAssetReader {
-                    root: dir_clone_1.clone(),
-                })
-            })
-            .with_writer(move |_| {
-                Some(Box::new(MemoryAssetWriter {
-                    root: dir_clone_2.clone(),
-                }))
-            }),
+            AssetSourceBuilder::memory(dir.clone()),
         )
         .add_plugins((
             TaskPoolPlugin::default(),
@@ -355,8 +341,8 @@ mod tests {
             )
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-            dir.insert_asset(Path::new("gray.png"), png.clone());
-            dir.insert_asset(Path::new("gray_r8.png"), png);
+            dir.insert_asset("gray.png", png.clone());
+            dir.insert_asset("gray_r8.png", png);
 
             let expanded = asset_server.load::<Image>("gray.png");
             let r8 = asset_server
