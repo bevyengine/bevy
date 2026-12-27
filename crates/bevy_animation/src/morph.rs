@@ -212,16 +212,13 @@ impl AnimationCurveEvaluator for WeightsCurveEvaluator {
         let index_of_first_morph_target =
             self.stack_morph_target_weights.len() - self.morph_target_count.unwrap() as usize;
 
-        for (dest, src) in entity
-            .get_mut::<MorphWeights>()
-            .ok_or_else(|| {
-                AnimationEvaluationError::ComponentNotPresent(TypeId::of::<MorphWeights>())
-            })?
-            .weights_mut()
-            .iter_mut()
-            .zip(self.stack_morph_target_weights[index_of_first_morph_target..].iter())
-        {
-            *dest = *src;
+        let mut weights = entity.get_mut::<MorphWeights>().ok_or_else(|| {
+            AnimationEvaluationError::ComponentNotPresent(TypeId::of::<MorphWeights>())
+        })?;
+        let values = &self.stack_morph_target_weights[index_of_first_morph_target..];
+        let len = weights.weights().len().min(values.len());
+        if weights.weights()[..len] != values[..len] {
+            weights.weights_mut()[..len].copy_from_slice(&values[..len]);
         }
         self.stack_morph_target_weights.clear();
         self.stack_blend_weights_and_graph_nodes.clear();
@@ -232,6 +229,34 @@ impl AnimationCurveEvaluator for WeightsCurveEvaluator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commit_only_marks_changes_to_the_morph_weights_being_animated() {
+        use bevy_ecs::prelude::{DetectChanges, World};
+        let mut world = World::new();
+        let id = world
+            .spawn(MorphWeights::new(vec![0., 0.5, 1.], None).unwrap())
+            .id();
+        let mut query = world.query::<AnimationEntityMut>();
+        let mut evaluator = WeightsCurveEvaluator {
+            stack_morph_target_weights: vec![],
+            stack_blend_weights_and_graph_nodes: vec![],
+            blend_register_morph_target_weights: vec![],
+            blend_register_blend_weight: None,
+            morph_target_count: Some(2),
+        };
+        for (value, changed) in [(0., false), (0.25, true), (0.25, false)] {
+            world.clear_trackers();
+            evaluator.stack_morph_target_weights.extend([value, 0.5]);
+            evaluator
+                .commit(query.get_mut(&mut world, id).unwrap())
+                .unwrap();
+            let weights = world.entity(id).get_ref::<MorphWeights>().unwrap();
+            assert_eq!(weights.is_changed(), changed);
+            assert_eq!(weights.weights(), &[value, 0.5, 1.]);
+            assert!(evaluator.stack_morph_target_weights.is_empty());
+        }
+    }
 
     #[test]
     fn blend_node_with_zero_weight_inputs_is_skipped() {
