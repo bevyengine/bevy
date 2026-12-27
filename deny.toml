@@ -11,6 +11,10 @@ ignore = [
   "RUSTSEC-2026-0370",
   "RUSTSEC-2026-0371",
   "RUSTSEC-2026-0372",
+  # Fixed in zbus 6.9, waiting on accesskit update
+  # Risk is a screenreader stop working
+  # See: https://rustsec.org/advisories/RUSTSEC-2026-0724
+  "RUSTSEC-2026-0724",
   # quick-xml advisory is low priority, and will be resolved
   # whenever the accesskit and winit dependencies
   # are updated with the fix.
