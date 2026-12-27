@@ -14,7 +14,7 @@ import package::{
 @if(BINDLESS)
 import package::render::pbr_bindings::material_indices;
 
-/// Cutoff used for the premultiplied alpha modes BLEND, ADD, and ALPHA_TO_COVERAGE.
+/// Cutoff for blended materials and alpha-to-coverage shadow casters.
 const PREMULTIPLIED_ALPHA_CUTOFF = 0.05;
 
 /// Reusable alpha discard logic suitable for use by custom materials in the prepass.
@@ -25,9 +25,21 @@ fn prepass_alpha_discard(material_flags: u32, alpha_cutoff: f32, output_color: v
         if output_color.a < alpha_cutoff {
             discard;
         }
+    } else if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ALPHA_TO_COVERAGE {
+        // With MSAA, only fully opaque fragments can safely occlude every
+        // sample. Leave partial coverage to the main pass. Without MSAA,
+        // the main pass falls back to the material's alpha mask.
+        @if(ALPHA_TO_COVERAGE_PREPASS)
+        let cutoff = 1.0;
+        @elif(ALPHA_TO_COVERAGE_AS_MASK)
+        let cutoff = alpha_cutoff;
+        @else
+        let cutoff = PREMULTIPLIED_ALPHA_CUTOFF;
+        if output_color.a < cutoff {
+            discard;
+        }
     } else if (alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND ||
-            alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD ||
-            alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ALPHA_TO_COVERAGE) {
+            alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD) {
         if output_color.a < PREMULTIPLIED_ALPHA_CUTOFF {
             discard;
         }
@@ -54,6 +66,9 @@ fn prepass_sample_color_and_alpha_discard(in: VertexOutput) {
     let flags = pbr_bindings::material.flags;
     let alpha_cutoff = pbr_bindings::material.alpha_cutoff;
 }
+
+@if(VERTEX_COLORS && (ALPHA_TO_COVERAGE_PREPASS || ALPHA_TO_COVERAGE_AS_MASK))
+    output_color *= in.color;
 
 @if(VERTEX_UVS) {
 @if(VERTEX_UVS_B && (STANDARD_MATERIAL_BASE_COLOR_UV_B || !VERTEX_UVS_A))
