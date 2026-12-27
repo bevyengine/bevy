@@ -736,34 +736,23 @@ fn reset_view_visibility(mut reset_query: Query<&mut ViewVisibility, Without<NoC
     });
 }
 
-/// A view as [`check_visibility_cpu_culling`] tests entities against it.
-struct CheckedView<'a> {
-    entity: Entity,
-    mask: &'a RenderLayers,
-    frustum: &'a Frustum,
-    no_cpu_culling: bool,
-}
-
-/// An entity as [`check_visibility_cpu_culling`]'s query yields it.
-type CheckedEntity<'w> = (
-    Entity,
-    &'w InheritedVisibility,
-    Mut<'w, ViewVisibility>,
-    Option<&'w VisibilityClass>,
-    Option<&'w RenderLayers>,
-    Option<&'w Aabb>,
-    Option<&'w Sphere>,
-    &'w GlobalTransform,
-    bool,
-    bool,
-);
-
 /// Tests one entity against each of `views` and queues it for the views that see it;
 /// `queues` holds one map per view.
 fn check_entity_against_views(
     queues: &mut [TypeIdHashMap<Vec<Entity>>],
-    query_item: CheckedEntity,
-    views: &[CheckedView],
+    query_item: (
+        Entity,
+        &InheritedVisibility,
+        Mut<ViewVisibility>,
+        Option<&VisibilityClass>,
+        Option<&RenderLayers>,
+        Option<&Aabb>,
+        Option<&Sphere>,
+        &GlobalTransform,
+        bool,
+        bool,
+    ),
+    views: &[(Entity, &Frustum, &RenderLayers, bool)],
     visible_entity_ranges: Option<&VisibleEntityRanges>,
 ) {
     let (
@@ -800,36 +789,33 @@ fn check_entity_against_views(
         })
     };
 
-    for (index, view) in views.iter().enumerate() {
-        if !view.mask.intersects(entity_mask) {
+    for (index, &(view, frustum, view_mask, no_cpu_culling)) in views.iter().enumerate() {
+        if !view_mask.intersects(entity_mask) {
             continue;
         }
 
         // If outside of the visibility range, cull.
         if has_visibility_range
             && visible_entity_ranges.is_some_and(|visible_entity_ranges| {
-                !visible_entity_ranges.entity_is_in_range_of_view(entity, view.entity)
+                !visible_entity_ranges.entity_is_in_range_of_view(entity, view)
             })
         {
             continue;
         }
 
         // If we have an aabb or a bounding sphere, do frustum culling
-        if !no_frustum_culling && !view.no_cpu_culling {
+        if !no_frustum_culling && !no_cpu_culling {
             if let Some((model_aabb, world_from_local, model_sphere)) = &world_bounds {
                 // Do quick sphere-based frustum culling
-                if !view.frustum.intersects_sphere(model_sphere, false) {
+                if !frustum.intersects_sphere(model_sphere, false) {
                     continue;
                 }
                 // Do aabb-based frustum culling
-                if !view
-                    .frustum
-                    .intersects_obb(model_aabb, world_from_local, true, false)
-                {
+                if !frustum.intersects_obb(model_aabb, world_from_local, true, false) {
                     continue;
                 }
             } else if let Some(model_sphere) = maybe_model_sphere
-                && !view.frustum.intersects_sphere(model_sphere, false)
+                && !frustum.intersects_sphere(model_sphere, false)
             {
                 // Do sphere-based frustum culling in this case
                 continue;
@@ -898,22 +884,22 @@ pub fn check_visibility_cpu_culling(
     // camera does not cost a second pass over the world.
     let mut view_entities: SmallVec<[Entity; 8]> = SmallVec::new();
     {
-        let views: SmallVec<[CheckedView; 8]> = view_query
+        let views: SmallVec<[(Entity, &Frustum, &RenderLayers, bool); 8]> = view_query
             .iter()
             .filter(|(_, _, _, _, camera, _)| camera.is_active)
-            .map(
-                |(entity, _, frustum, maybe_view_mask, _, no_cpu_culling)| CheckedView {
+            .map(|(entity, _, frustum, maybe_view_mask, _, no_cpu_culling)| {
+                (
                     entity,
-                    mask: maybe_view_mask.unwrap_or_default(),
                     frustum,
+                    maybe_view_mask.unwrap_or_default(),
                     no_cpu_culling,
-                },
-            )
+                )
+            })
             .collect();
         if views.is_empty() {
             return;
         }
-        view_entities.extend(views.iter().map(|view| view.entity));
+        view_entities.extend(views.iter().map(|(entity, ..)| *entity));
         let view_count = views.len();
 
         let local_queues = || {
@@ -923,7 +909,7 @@ pub fn check_visibility_cpu_culling(
             }
             queues
         };
-        if let [view] = views.as_slice() {
+        if let &[(view, frustum, view_mask, no_cpu_culling)] = views.as_slice() {
             // The common case of one view keeps the straight test: sending it through
             // `check_entity_against_views` costs about 15 % more per entity.
             visible_aabb_query
@@ -949,21 +935,21 @@ pub fn check_visibility_cpu_culling(
                     }
 
                     let entity_mask = maybe_entity_mask.unwrap_or_default();
-                    if !view.mask.intersects(entity_mask) {
+                    if !view_mask.intersects(entity_mask) {
                         return;
                     }
 
                     // If outside of the visibility range, cull.
                     if has_visibility_range
                         && visible_entity_ranges.is_some_and(|visible_entity_ranges| {
-                            !visible_entity_ranges.entity_is_in_range_of_view(entity, view.entity)
+                            !visible_entity_ranges.entity_is_in_range_of_view(entity, view)
                         })
                     {
                         return;
                     }
 
                     // If we have an aabb or a bounding sphere, do frustum culling
-                    if !no_frustum_culling && !view.no_cpu_culling {
+                    if !no_frustum_culling && !no_cpu_culling {
                         if let Some(model_aabb) = maybe_model_aabb {
                             let world_from_local = transform.affine();
                             let model_sphere = Sphere {
@@ -971,20 +957,15 @@ pub fn check_visibility_cpu_culling(
                                 radius: transform.radius_vec3a(model_aabb.half_extents),
                             };
                             // Do quick sphere-based frustum culling
-                            if !view.frustum.intersects_sphere(&model_sphere, false) {
+                            if !frustum.intersects_sphere(&model_sphere, false) {
                                 return;
                             }
                             // Do aabb-based frustum culling
-                            if !view.frustum.intersects_obb(
-                                model_aabb,
-                                &world_from_local,
-                                true,
-                                false,
-                            ) {
+                            if !frustum.intersects_obb(model_aabb, &world_from_local, true, false) {
                                 return;
                             }
                         } else if let Some(model_sphere) = maybe_model_sphere
-                            && !view.frustum.intersects_sphere(model_sphere, false)
+                            && !frustum.intersects_sphere(model_sphere, false)
                         {
                             // Do sphere-based frustum culling in this case
                             return;
