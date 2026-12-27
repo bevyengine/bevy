@@ -21,6 +21,7 @@ use crate::entity::UniqueEntityEquivalentSlice;
 #[cfg(feature = "trace")]
 use alloc::format;
 use alloc::vec::Vec;
+use bevy_platform::collections::hash_map::Keys;
 use bevy_utils::prelude::DebugName;
 #[cfg(feature = "trace")]
 use bevy_utils::prelude::ShortName;
@@ -639,16 +640,28 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
 
         // if there are required components, we can optimize by only iterating through archetypes
         // that contain at least one of the required components
-        let potential_archetypes = required_components
-            .filter_map(|component_id| {
-                world
-                    .archetypes()
-                    .component_index()
-                    .get(&component_id)
-                    .map(|index| index.keys())
-            })
-            // select the component with the fewest archetypes
-            .min_by_key(ExactSizeIterator::len);
+        let mut potential_archetypes: Option<Keys<_, _>> = None;
+        for component_id in required_components {
+            let Some(component_archetypes) = world
+                .archetypes()
+                .component_index()
+                .get(&component_id)
+                .map(|index| index.keys())
+            else {
+                // At least 1 of the required components isn't in any of the archetypes
+                // so we know no archetypes will match this query
+                return;
+            };
+            if potential_archetypes.is_none()
+                || potential_archetypes
+                    .as_ref()
+                    .is_some_and(|potential_archetypes| {
+                        potential_archetypes.len() > component_archetypes.len()
+                    })
+            {
+                potential_archetypes = Some(component_archetypes);
+            }
+        }
 
         if let Some(potential_archetypes) = potential_archetypes
             && potential_archetypes.len() < new_archetypes.len()
