@@ -68,9 +68,14 @@ fn vertex(
     // on every side, and one more pixel keeps it clear of the anti-aliasing ramp at the
     // boundary. Inverted nodes draw the region outside the rounded box instead, so they have no
     // interior and `inside` is set to 2.0.
-    let corner = vec2(
-        max(max(radius_x.x, radius_x.y), max(radius_x.z, radius_x.w)),
-        max(max(radius_y.x, radius_y.y), max(radius_y.z, radius_y.w)),
+    // Outline radii (node radius plus outline width and offset) can be negative, drawn as square
+    // corners by `sd_rounded_box`, so clamp at 0 to keep the interior from reaching the outline.
+    let corner = max(
+        vec2(
+            max(max(radius_x.x, radius_x.y), max(radius_x.z, radius_x.w)),
+            max(max(radius_y.x, radius_y.y), max(radius_y.z, radius_y.w)),
+        ),
+        vec2(0.0),
     );
     let edge = max(max(border.x, border.y), max(border.z, border.w));
     let inner = 0.5 * size - corner - vec2(edge + 1.0);
