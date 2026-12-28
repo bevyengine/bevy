@@ -666,6 +666,26 @@ mod tests {
     }
 
     #[test]
+    fn navigate_recovers_focus_from_hidden_auto_navigable_focus() {
+        let (mut app, hidden_camera) = setup_nav_app();
+        let visible_camera = app.world_mut().spawn_empty().id();
+        let visible = spawn_nav_node(app.world_mut(), visible_camera, Vec2::new(100.0, 100.0));
+        let hidden = spawn_nav_node(app.world_mut(), hidden_camera, Vec2::new(100.0, 100.0));
+        app.world_mut()
+            .entity_mut(hidden)
+            .insert(InheritedVisibility::HIDDEN);
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(hidden, FocusCause::Navigated);
+
+        assert_eq!(
+            navigate_once(app.world_mut(), CompassOctant::East),
+            Ok(visible)
+        );
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(visible));
+    }
+
+    #[test]
     fn navigate_without_focus_stays_on_default_ui_camera() {
         let (mut app, _) = setup_nav_app();
         let world = app.world_mut();

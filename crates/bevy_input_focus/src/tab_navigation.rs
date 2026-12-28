@@ -581,6 +581,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn tab_navigation_skips_child_without_visibility_under_hidden_entity() {
+        let mut world = World::new();
+        let tab_group = world.spawn(TabGroup::new(0)).id();
+        let hidden = world
+            .spawn((TabIndex(0), InheritedVisibility::HIDDEN, ChildOf(tab_group)))
+            .id();
+        world.spawn((TabIndex(0), ChildOf(hidden)));
+        let visible_sibling = world
+            .spawn((
+                TabIndex(0),
+                InheritedVisibility::VISIBLE,
+                ChildOf(tab_group),
+            ))
+            .id();
+
+        let mut system_state: SystemState<TabNavigation> = SystemState::new(&mut world);
+        let nav = system_state.get(&world).unwrap();
+        assert_eq!(
+            nav.navigate(&InputFocus::default(), NavAction::First),
+            Ok(visible_sibling)
+        );
+        assert_eq!(
+            nav.navigate(&InputFocus::default(), NavAction::Last),
+            Ok(visible_sibling)
+        );
+    }
+
     /// Sets up an app with a primary window and both the input-focus and tab-navigation plugins.
     fn acquire_focus_app() -> (App, Entity) {
         use crate::InputFocusPlugin;
