@@ -742,106 +742,75 @@ fn reset_view_visibility(mut reset_query: Query<&mut ViewVisibility, Without<NoC
     });
 }
 
-/// Tests one entity against each of `views` and queues it for the views that see it;
-/// `queues` holds one map per view.
-fn check_entity_against_views(
-    queues: &mut [TypeIdHashMap<Vec<Entity>>],
-    query_item: (
-        Entity,
-        &InheritedVisibility,
-        Mut<ViewVisibility>,
-        Option<&VisibilityClass>,
-        Option<&RenderLayers>,
-        Option<&Aabb>,
-        Option<&Sphere>,
-        &GlobalTransform,
-        bool,
-        bool,
-    ),
-    views: &[(Entity, &Frustum, &RenderLayers, bool)],
+/// Whether `view` sees an entity that is not hidden: they must share a render layer, and the entity
+/// must be in its visibility range and inside the frustum.
+///
+/// Always inlined: [`check_visibility_cpu_culling`] calls this for every entity and view.
+#[inline(always)]
+fn view_sees_entity(
+    &(view, frustum, view_mask, no_cpu_culling): &(Entity, &Frustum, &RenderLayers, bool),
+    entity: Entity,
+    entity_mask: &RenderLayers,
+    maybe_model_aabb: Option<&Aabb>,
+    maybe_model_sphere: Option<&Sphere>,
+    transform: &GlobalTransform,
+    no_frustum_culling: bool,
     visible_entity_ranges: Option<&VisibleEntityRanges>,
-) {
-    let (
-        entity,
-        inherited_visibility,
-        mut view_visibility,
-        visibility_class,
-        maybe_entity_mask,
-        maybe_model_aabb,
-        maybe_model_sphere,
-        transform,
-        no_frustum_culling,
-        has_visibility_range,
-    ) = query_item;
-
-    // Skip computing visibility for entities that are configured to be hidden.
-    // ViewVisibility has already been reset in `reset_view_visibility`.
-    if !inherited_visibility.get() {
-        return;
+) -> bool {
+    if !view_mask.intersects(entity_mask) {
+        return false;
     }
 
-    let entity_mask = maybe_entity_mask.unwrap_or_default();
-    // The entity's bounds in world space, the same for every view.
-    let world_bounds = if no_frustum_culling {
-        None
-    } else {
-        maybe_model_aabb.map(|model_aabb| {
+    // If outside of the visibility range, cull.
+    if visible_entity_ranges.is_some_and(|visible_entity_ranges| {
+        !visible_entity_ranges.entity_is_in_range_of_view(entity, view)
+    }) {
+        return false;
+    }
+
+    // If we have an aabb or a bounding sphere, do frustum culling
+    if !no_frustum_culling && !no_cpu_culling {
+        if let Some(model_aabb) = maybe_model_aabb {
             let world_from_local = transform.affine();
             let model_sphere = Sphere {
                 center: world_from_local.transform_point3a(model_aabb.center),
                 radius: transform.radius_vec3a(model_aabb.half_extents),
             };
-            (model_aabb, world_from_local, model_sphere)
-        })
-    };
-
-    for (index, &(view, frustum, view_mask, no_cpu_culling)) in views.iter().enumerate() {
-        if !view_mask.intersects(entity_mask) {
-            continue;
-        }
-
-        // If outside of the visibility range, cull.
-        if has_visibility_range
-            && visible_entity_ranges.is_some_and(|visible_entity_ranges| {
-                !visible_entity_ranges.entity_is_in_range_of_view(entity, view)
-            })
+            // Do quick sphere-based frustum culling
+            if !frustum.intersects_sphere(&model_sphere, false) {
+                return false;
+            }
+            // Do aabb-based frustum culling
+            if !frustum.intersects_obb(model_aabb, &world_from_local, true, false) {
+                return false;
+            }
+        } else if let Some(model_sphere) = maybe_model_sphere
+            && !frustum.intersects_sphere(model_sphere, false)
         {
-            continue;
+            // Do sphere-based frustum culling in this case
+            return false;
         }
+    }
 
-        // If we have an aabb or a bounding sphere, do frustum culling
-        if !no_frustum_culling && !no_cpu_culling {
-            if let Some((model_aabb, world_from_local, model_sphere)) = &world_bounds {
-                // Do quick sphere-based frustum culling
-                if !frustum.intersects_sphere(model_sphere, false) {
-                    continue;
-                }
-                // Do aabb-based frustum culling
-                if !frustum.intersects_obb(model_aabb, world_from_local, true, false) {
-                    continue;
-                }
-            } else if let Some(model_sphere) = maybe_model_sphere
-                && !frustum.intersects_sphere(model_sphere, false)
-            {
-                // Do sphere-based frustum culling in this case
-                continue;
-            }
-        }
+    true
+}
 
-        view_visibility.set_visible();
-
-        // The visibility class may be None here because AABB gizmos can be enabled via
-        // config without a renderable component being added to the entity. This workaround
-        // allows view visibility to be set for entities without a renderable component, but
-        // still need to render gizmos.
-        if let Some(visibility_class) = visibility_class {
-            // Add the entity to the queue for all visibility classes the entity is in.
-            for visibility_class_id in visibility_class.iter() {
-                queues[index]
-                    .entry(*visibility_class_id)
-                    .or_default()
-                    .push(entity);
-            }
+/// Adds a visible entity to a view's `queue`, once for each visibility class it is in.
+///
+/// Always inlined, for the same reason as [`view_sees_entity`].
+#[inline(always)]
+fn queue_visible_entity(
+    queue: &mut TypeIdHashMap<Vec<Entity>>,
+    entity: Entity,
+    visibility_class: Option<&VisibilityClass>,
+) {
+    // The visibility class may be None here because AABB gizmos can be enabled via
+    // config without a renderable component being added to the entity. This workaround
+    // allows view visibility to be set for entities without a renderable component, but
+    // still need to render gizmos.
+    if let Some(visibility_class) = visibility_class {
+        for visibility_class_id in visibility_class.iter() {
+            queue.entry(*visibility_class_id).or_default().push(entity);
         }
     }
 }
@@ -886,127 +855,115 @@ pub fn check_visibility_cpu_culling(
 ) {
     let visible_entity_ranges = visible_entity_ranges.as_deref();
 
-    // The active views. Every entity is tested against all of them in one pass, so a second
-    // camera does not cost a second pass over the world.
-    let mut view_entities: SmallVec<[Entity; 8]> = SmallVec::new();
-    {
-        let views: SmallVec<[(Entity, &Frustum, &RenderLayers, bool); 8]> = view_query
-            .iter()
-            .filter(|(_, _, _, _, camera, _)| camera.is_active)
-            .map(|(entity, _, frustum, maybe_view_mask, _, no_cpu_culling)| {
+    // The active views, and the lists to fill for them.
+    let (mut outputs, views): (
+        SmallVec<[Mut<VisibleEntities>; 8]>,
+        SmallVec<[(Entity, &Frustum, &RenderLayers, bool); 8]>,
+    ) = view_query
+        .iter_mut()
+        .filter(|(_, _, _, _, camera, _)| camera.is_active)
+        .map(
+            |(entity, visible_entities, frustum, maybe_view_mask, _, no_cpu_culling)| {
+                let view_mask = maybe_view_mask.unwrap_or_default();
                 (
-                    entity,
-                    frustum,
-                    maybe_view_mask.unwrap_or_default(),
-                    no_cpu_culling,
+                    visible_entities,
+                    (entity, frustum, view_mask, no_cpu_culling),
                 )
-            })
-            .collect();
-        if views.is_empty() {
-            return;
+            },
+        )
+        .unzip();
+
+    let local_queues = || {
+        let mut queues = thread_queues.borrow_local_mut();
+        if queues.len() < views.len() {
+            queues.resize_with(views.len(), Default::default);
         }
-        view_entities.extend(views.iter().map(|(entity, ..)| *entity));
-        let view_count = views.len();
-
-        let local_queues = || {
-            let mut queues = thread_queues.borrow_local_mut();
-            if queues.len() < view_count {
-                queues.resize_with(view_count, Default::default);
-            }
-            queues
-        };
-        if let &[(view, frustum, view_mask, no_cpu_culling)] = views.as_slice() {
-            // The common case of one view keeps the straight test: sending it through
-            // `check_entity_against_views` costs about 15 % more per entity.
-            visible_aabb_query
-                .par_iter_mut()
-                .for_each_init(local_queues, |queues, query_item| {
-                    let (
-                        entity,
-                        inherited_visibility,
-                        mut view_visibility,
-                        visibility_class,
-                        maybe_entity_mask,
-                        maybe_model_aabb,
-                        maybe_model_sphere,
-                        transform,
-                        no_frustum_culling,
-                        has_visibility_range,
-                    ) = query_item;
-
+        queues
+    };
+    match views.as_slice() {
+        [] => return,
+        // The common case of one view, without a loop over the views.
+        [view] => {
+            visible_aabb_query.par_iter_mut().for_each_init(
+                local_queues,
+                |queues,
+                 (
+                    entity,
+                    inherited_visibility,
+                    mut view_visibility,
+                    visibility_class,
+                    maybe_entity_mask,
+                    maybe_model_aabb,
+                    maybe_model_sphere,
+                    transform,
+                    no_frustum_culling,
+                    has_visibility_range,
+                )| {
                     // Skip computing visibility for entities that are configured to be hidden.
                     // ViewVisibility has already been reset in `reset_view_visibility`.
                     if !inherited_visibility.get() {
                         return;
                     }
-
-                    let entity_mask = maybe_entity_mask.unwrap_or_default();
-                    if !view_mask.intersects(entity_mask) {
+                    if view_sees_entity(
+                        view,
+                        entity,
+                        maybe_entity_mask.unwrap_or_default(),
+                        maybe_model_aabb,
+                        maybe_model_sphere,
+                        transform,
+                        no_frustum_culling,
+                        visible_entity_ranges.filter(|_| has_visibility_range),
+                    ) {
+                        view_visibility.set_visible();
+                        queue_visible_entity(&mut queues[0], entity, visibility_class);
+                    }
+                },
+            );
+        }
+        // Every entity is tested against all views in one pass, so a second camera does not cost a
+        // second pass over the world.
+        views => {
+            visible_aabb_query.par_iter_mut().for_each_init(
+                local_queues,
+                |queues,
+                 (
+                    entity,
+                    inherited_visibility,
+                    mut view_visibility,
+                    visibility_class,
+                    maybe_entity_mask,
+                    maybe_model_aabb,
+                    maybe_model_sphere,
+                    transform,
+                    no_frustum_culling,
+                    has_visibility_range,
+                )| {
+                    // Skip computing visibility for entities that are configured to be hidden.
+                    // ViewVisibility has already been reset in `reset_view_visibility`.
+                    if !inherited_visibility.get() {
                         return;
                     }
-
-                    // If outside of the visibility range, cull.
-                    if has_visibility_range
-                        && visible_entity_ranges.is_some_and(|visible_entity_ranges| {
-                            !visible_entity_ranges.entity_is_in_range_of_view(entity, view)
-                        })
-                    {
-                        return;
-                    }
-
-                    // If we have an aabb or a bounding sphere, do frustum culling
-                    if !no_frustum_culling && !no_cpu_culling {
-                        if let Some(model_aabb) = maybe_model_aabb {
-                            let world_from_local = transform.affine();
-                            let model_sphere = Sphere {
-                                center: world_from_local.transform_point3a(model_aabb.center),
-                                radius: transform.radius_vec3a(model_aabb.half_extents),
-                            };
-                            // Do quick sphere-based frustum culling
-                            if !frustum.intersects_sphere(&model_sphere, false) {
-                                return;
-                            }
-                            // Do aabb-based frustum culling
-                            if !frustum.intersects_obb(model_aabb, &world_from_local, true, false) {
-                                return;
-                            }
-                        } else if let Some(model_sphere) = maybe_model_sphere
-                            && !frustum.intersects_sphere(model_sphere, false)
-                        {
-                            // Do sphere-based frustum culling in this case
-                            return;
+                    for (index, view) in views.iter().enumerate() {
+                        if view_sees_entity(
+                            view,
+                            entity,
+                            maybe_entity_mask.unwrap_or_default(),
+                            maybe_model_aabb,
+                            maybe_model_sphere,
+                            transform,
+                            no_frustum_culling,
+                            visible_entity_ranges.filter(|_| has_visibility_range),
+                        ) {
+                            view_visibility.set_visible();
+                            queue_visible_entity(&mut queues[index], entity, visibility_class);
                         }
                     }
-
-                    view_visibility.set_visible();
-
-                    // The visibility class may be None here because AABB gizmos can be enabled via
-                    // config without a renderable component being added to the entity. This workaround
-                    // allows view visibility to be set for entities without a renderable component, but
-                    // still need to render gizmos.
-                    if let Some(visibility_class) = visibility_class {
-                        // Add the entity to the queue for all visibility classes the entity is in.
-                        for visibility_class_id in visibility_class.iter() {
-                            queues[0]
-                                .entry(*visibility_class_id)
-                                .or_default()
-                                .push(entity);
-                        }
-                    }
-                });
-        } else {
-            visible_aabb_query
-                .par_iter_mut()
-                .for_each_init(local_queues, |queues, query_item| {
-                    check_entity_against_views(queues, query_item, &views, visible_entity_ranges);
-                });
+                },
+            );
         }
     }
 
-    for (index, view) in view_entities.iter().enumerate() {
-        let Ok((_, mut visible_entities, ..)) = view_query.get_mut(*view) else {
-            continue;
-        };
+    for (index, visible_entities) in outputs.iter_mut().enumerate() {
         visible_entities.clear_all();
 
         // Drain all the thread queues into the `visible_entities` list.
@@ -1100,7 +1057,11 @@ pub fn add_visibility_class<C>(
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::{CameraProjection, OrthographicProjection};
     use bevy_app::prelude::*;
+    use bevy_ecs::system::RunSystemOnce;
+    use bevy_math::{Rect, Vec3};
+    use bevy_tasks::{ComputeTaskPool, TaskPool};
 
     #[test]
     fn visibility_propagation() {
@@ -1502,161 +1463,115 @@ mod test {
         }
     }
 
-    #[test]
-    fn each_view_gets_its_own_entities() {
-        use crate::{CameraProjection, OrthographicProjection};
-        use bevy_ecs::system::RunSystemOnce;
-        use bevy_math::{Rect, Vec3};
-        use bevy_tasks::{ComputeTaskPool, TaskPool};
-
-        ComputeTaskPool::get_or_init(TaskPool::default);
-        let mut world = World::new();
-
-        // Frusta looking down -Z, 10 deep: a 2 x 2 window and a 200 x 200 one.
-        let frustum = |half: f32| {
-            OrthographicProjection {
-                area: Rect::new(-half, -half, half, half),
-                near: 0.0,
-                far: 10.0,
-                ..OrthographicProjection::default_3d()
-            }
-            .compute_frustum(&GlobalTransform::IDENTITY)
-        };
-        let narrow = frustum(1.0);
-        let view = |world: &mut World, layer: usize, frustum: Frustum, is_active: bool| {
-            world
-                .spawn((
-                    VisibleEntities::default(),
-                    frustum,
-                    RenderLayers::layer(layer),
-                    Camera {
-                        is_active,
-                        ..Default::default()
-                    },
-                ))
-                .id()
-        };
-        let first = view(&mut world, 0, narrow, true);
-        let second = view(&mut world, 1, narrow, true);
-        // Sees both layers, and far to the sides.
-        let wide = world
-            .spawn((
-                VisibleEntities::default(),
-                frustum(100.0),
-                RenderLayers::from_layers(&[0, 1]),
-                Camera::default(),
-            ))
-            .id();
-        let inactive = view(&mut world, 0, narrow, false);
-
-        let thing = |world: &mut World, layer: usize, at: Vec3| {
-            world
-                .spawn((
-                    InheritedVisibility::VISIBLE,
-                    ViewVisibility::HIDDEN,
-                    VisibilityClass(smallvec::smallvec![TypeId::of::<Mesh3d>()]),
-                    RenderLayers::layer(layer),
-                    Aabb::from_min_max(Vec3::splat(-0.25), Vec3::splat(0.25)),
-                    GlobalTransform::from_translation(at),
-                ))
-                .id()
-        };
-        let inside = Vec3::new(0.0, 0.0, -5.0);
-        let outside = Vec3::new(50.0, 0.0, -5.0);
-        let on_first = thing(&mut world, 0, inside);
-        let on_second = thing(&mut world, 1, inside);
-        let off_first = thing(&mut world, 0, outside);
-        let hidden = thing(&mut world, 0, inside);
-        world.entity_mut(hidden).insert(InheritedVisibility::HIDDEN);
-
-        world.run_system_once(check_visibility_cpu_culling).unwrap();
-
-        let seen = |world: &World, view: Entity| {
-            world
-                .entity(view)
-                .get::<VisibleEntities>()
-                .unwrap()
-                .get(TypeId::of::<Mesh3d>())
-                .to_vec()
-        };
-        assert_eq!(seen(&world, first), vec![on_first]);
-        assert_eq!(seen(&world, second), vec![on_second]);
-        let mut all = vec![on_first, on_second, off_first];
-        all.sort_unstable();
-        assert_eq!(seen(&world, wide), all);
-        assert!(seen(&world, inactive).is_empty());
-
-        let visible = |world: &World, entity: Entity| {
-            world.entity(entity).get::<ViewVisibility>().unwrap().get()
-        };
-        assert!(visible(&world, on_first));
-        assert!(visible(&world, on_second));
-        // Only the wide view sees it.
-        assert!(visible(&world, off_first));
-        assert!(!visible(&world, hidden));
-    }
-
-    #[test]
-    fn a_single_view_gets_its_entities() {
-        use crate::{CameraProjection, OrthographicProjection};
-        use bevy_ecs::system::RunSystemOnce;
-        use bevy_math::{Rect, Vec3};
-        use bevy_tasks::{ComputeTaskPool, TaskPool};
-
-        ComputeTaskPool::get_or_init(TaskPool::default);
-        let mut world = World::new();
-
-        // A frustum looking down -Z over a 2 x 2 window, 10 deep.
-        let frustum = OrthographicProjection {
-            area: Rect::new(-1.0, -1.0, 1.0, 1.0),
+    /// A frustum looking down -Z, 10 deep, over a square window that reaches `half` to each side.
+    fn test_frustum(half: f32) -> Frustum {
+        OrthographicProjection {
+            area: Rect::new(-half, -half, half, half),
             near: 0.0,
             far: 10.0,
             ..OrthographicProjection::default_3d()
         }
-        .compute_frustum(&GlobalTransform::IDENTITY);
-        let view = world
-            .spawn((VisibleEntities::default(), frustum, Camera::default()))
-            .id();
+        .compute_frustum(&GlobalTransform::IDENTITY)
+    }
 
-        let thing = |world: &mut World, layer: usize, at: Vec3| {
-            world
-                .spawn((
-                    InheritedVisibility::VISIBLE,
-                    ViewVisibility::HIDDEN,
-                    VisibilityClass(smallvec::smallvec![TypeId::of::<Mesh3d>()]),
-                    RenderLayers::layer(layer),
-                    Aabb::from_min_max(Vec3::splat(-0.25), Vec3::splat(0.25)),
-                    GlobalTransform::from_translation(at),
-                ))
-                .id()
-        };
-        let inside = thing(&mut world, 0, Vec3::new(0.0, 0.0, -5.0));
-        let outside = thing(&mut world, 0, Vec3::new(50.0, 0.0, -5.0));
-        let other_layer = thing(&mut world, 1, Vec3::new(0.0, 0.0, -5.0));
-        let hidden = thing(&mut world, 0, Vec3::new(0.0, 0.0, -5.0));
-        world.entity_mut(hidden).insert(InheritedVisibility::HIDDEN);
+    fn spawn_test_view(
+        world: &mut World,
+        layers: &[usize],
+        frustum: Frustum,
+        is_active: bool,
+    ) -> Entity {
+        world
+            .spawn((
+                VisibleEntities::default(),
+                frustum,
+                RenderLayers::from_layers(layers),
+                Camera {
+                    is_active,
+                    ..Default::default()
+                },
+            ))
+            .id()
+    }
 
+    /// A mesh with a half-unit box at `x`, 5 in front of the test views.
+    fn spawn_test_mesh(
+        world: &mut World,
+        layer: usize,
+        x: f32,
+        inherited_visibility: InheritedVisibility,
+    ) -> Entity {
+        world
+            .spawn((
+                inherited_visibility,
+                ViewVisibility::HIDDEN,
+                VisibilityClass(smallvec::smallvec![TypeId::of::<Mesh3d>()]),
+                RenderLayers::layer(layer),
+                Aabb::from_min_max(Vec3::splat(-0.25), Vec3::splat(0.25)),
+                GlobalTransform::from_xyz(x, 0.0, -5.0),
+            ))
+            .id()
+    }
+
+    /// Runs the check and asserts which entities each view lists, and that exactly those of
+    /// `meshes` that some view lists are marked visible.
+    fn assert_views_see(world: &mut World, meshes: &[Entity], expected: &[(Entity, &[Entity])]) {
+        ComputeTaskPool::get_or_init(TaskPool::default);
         world.run_system_once(check_visibility_cpu_culling).unwrap();
 
-        assert_eq!(
-            world
-                .entity(view)
-                .get::<VisibleEntities>()
-                .unwrap()
-                .get(TypeId::of::<Mesh3d>()),
-            &[inside]
-        );
-        for (entity, seen) in [
-            (inside, true),
-            (outside, false),
-            (other_layer, false),
-            (hidden, false),
-        ] {
-            assert_eq!(
-                world.entity(entity).get::<ViewVisibility>().unwrap().get(),
-                seen
-            );
+        for &(view, seen) in expected {
+            let mut seen = seen.to_vec();
+            seen.sort_unstable();
+            let visible_entities = world.get::<VisibleEntities>(view).unwrap();
+            assert_eq!(visible_entities.get(TypeId::of::<Mesh3d>()), seen);
         }
+        for &mesh in meshes {
+            let seen_by_a_view = expected.iter().any(|(_, seen)| seen.contains(&mesh));
+            let view_visibility = world.get::<ViewVisibility>(mesh).unwrap();
+            assert_eq!(view_visibility.get(), seen_by_a_view);
+        }
+    }
+
+    #[test]
+    fn each_view_gets_its_own_entities() {
+        let mut world = World::new();
+        let first = spawn_test_view(&mut world, &[0], test_frustum(1.0), true);
+        let second = spawn_test_view(&mut world, &[1], test_frustum(1.0), true);
+        // Sees both layers, and far to the sides.
+        let wide = spawn_test_view(&mut world, &[0, 1], test_frustum(100.0), true);
+        let inactive = spawn_test_view(&mut world, &[0], test_frustum(1.0), false);
+
+        let on_first = spawn_test_mesh(&mut world, 0, 0.0, InheritedVisibility::VISIBLE);
+        let on_second = spawn_test_mesh(&mut world, 1, 0.0, InheritedVisibility::VISIBLE);
+        let off_first = spawn_test_mesh(&mut world, 0, 50.0, InheritedVisibility::VISIBLE);
+        let hidden = spawn_test_mesh(&mut world, 0, 0.0, InheritedVisibility::HIDDEN);
+
+        assert_views_see(
+            &mut world,
+            &[on_first, on_second, off_first, hidden],
+            &[
+                (first, &[on_first]),
+                (second, &[on_second]),
+                (wide, &[on_first, on_second, off_first]),
+                (inactive, &[]),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_single_view_gets_its_entities() {
+        let mut world = World::new();
+        let view = spawn_test_view(&mut world, &[0], test_frustum(1.0), true);
+
+        let inside = spawn_test_mesh(&mut world, 0, 0.0, InheritedVisibility::VISIBLE);
+        let outside = spawn_test_mesh(&mut world, 0, 50.0, InheritedVisibility::VISIBLE);
+        let other_layer = spawn_test_mesh(&mut world, 1, 0.0, InheritedVisibility::VISIBLE);
+        let hidden = spawn_test_mesh(&mut world, 0, 0.0, InheritedVisibility::HIDDEN);
+
+        assert_views_see(
+            &mut world,
+            &[inside, outside, other_layer, hidden],
+            &[(view, &[inside])],
+        );
     }
 
     #[test]
