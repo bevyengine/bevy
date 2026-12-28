@@ -169,6 +169,8 @@ impl AssetSourceBuilder {
     }
 
     /// Creates a new builder that reads from the in-memory `dir`.
+    ///
+    /// The source has no [`AssetWriter`](crate::io::AssetWriter), but `dir` can still be modified directly.
     pub fn memory_read_only(dir: Dir) -> AssetSourceBuilder {
         let reader = MemoryAssetReader { root: dir };
         Self::new(move || Box::new(reader.clone()))
