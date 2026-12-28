@@ -66,7 +66,7 @@ use bevy_render::{
 use core::{num::NonZero, ops::Deref};
 
 use crate::{
-    add_cubemap_texture_view, binding_arrays_are_usable, RenderLightProbeFlags,
+    add_light_probe_texture_view, binding_arrays_are_usable, RenderLightProbeFlags,
     MAX_VIEW_LIGHT_PROBES,
 };
 
@@ -190,19 +190,19 @@ impl<'a> RenderViewEnvironmentMapBindGroupEntries<'a> {
 
             if let Some(environment_maps) = render_view_environment_maps {
                 for &cubemap_id in &environment_maps.binding_index_to_textures {
-                    add_cubemap_texture_view(
+                    add_light_probe_texture_view(
                         &mut diffuse_texture_views,
                         &mut sampler,
                         cubemap_id.diffuse,
                         images,
-                        fallback_image,
+                        &fallback_image.cube,
                     );
-                    add_cubemap_texture_view(
+                    add_light_probe_texture_view(
                         &mut specular_texture_views,
                         &mut sampler,
                         cubemap_id.specular,
                         images,
-                        fallback_image,
+                        &fallback_image.cube,
                     );
                 }
             }
