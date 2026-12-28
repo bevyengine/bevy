@@ -819,7 +819,14 @@ mod tests {
         world
             .entity_mut(destination)
             .insert((Focusable, InheritedVisibility::HIDDEN));
-        assert!(world.run_system_once(navigate_east).unwrap().is_err());
+        assert_eq!(
+            world.run_system_once(navigate_east).unwrap(),
+            Err(DirectionalNavigationError::NoNeighborInDirection {
+                current_focus: current,
+                direction: CompassOctant::East,
+            })
+        );
+        assert_eq!(world.resource::<InputFocus>().get(), Some(current));
 
         world
             .entity_mut(destination)
