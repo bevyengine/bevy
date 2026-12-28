@@ -316,6 +316,9 @@ fn create_app_with_asset_processor(extra_sources: &[String]) -> AppWithProcessor
                 root: source_dir.clone(),
             },
         );
+        let source_memory_writer = MemoryAssetWriter {
+            root: source_dir.clone(),
+        };
         let processed_memory_reader = MemoryAssetReader {
             root: processed_dir.clone(),
         };
@@ -331,8 +334,8 @@ fn create_app_with_asset_processor(extra_sources: &[String]) -> AppWithProcessor
 
         app.register_asset_source(
             source_id,
-            AssetSourceBuilder::memory_read_write(source_dir.clone())
-                .with_reader(move || Box::new(source_memory_reader.clone()))
+            AssetSourceBuilder::new(move || Box::new(source_memory_reader.clone()))
+                .with_writer(move |_| Some(Box::new(source_memory_writer.clone())))
                 .with_watcher(move |sender: async_channel::Sender<AssetSourceEvent>| {
                     source_event_sender_sender.send_blocking(sender).unwrap();
                     Some(Box::new(FakeWatcher))

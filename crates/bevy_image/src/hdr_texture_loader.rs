@@ -271,7 +271,7 @@ mod tests {
     fn metadata_processes_and_reloads_a_compressed_cubemap() {
         use crate::{CompressedImageFormats, ImageLoader};
         use bevy_asset::{
-            io::memory::MemoryAssetWriter,
+            io::memory::{MemoryAssetReader, MemoryAssetWriter},
             processor::{AssetProcessor, FileTransactionLogFactory},
             AssetMode,
         };
