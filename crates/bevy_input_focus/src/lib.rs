@@ -66,6 +66,8 @@ use core::fmt::Debug;
 use bevy_reflect::{prelude::*, Reflect};
 
 /// Marks an entity as able to receive input focus.
+///
+/// See [`FocusCheck::can_focus`].
 #[derive(Component, Default, Debug, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
