@@ -152,6 +152,11 @@ where
     }
 
     #[inline]
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool {
+        self.system.has_pending_deferred(world_has_commands)
+    }
+
+    #[inline]
     fn apply_deferred(&mut self, world: &mut crate::prelude::World) {
         self.system.apply_deferred(world);
     }

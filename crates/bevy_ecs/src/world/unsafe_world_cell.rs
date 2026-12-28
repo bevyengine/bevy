@@ -791,6 +791,19 @@ impl<'w> UnsafeWorldCell<'w> {
             .get_with_ticks()
     }
 
+    /// Returns whether the world has commands outside the current flush.
+    ///
+    /// # Safety
+    /// The caller must have permission to read the world's command queue
+    /// and ensure there are no mutable borrows of it.
+    #[inline]
+    pub(crate) unsafe fn command_queue_is_empty(self) -> bool {
+        // SAFETY: The caller guarantees shared access to the queue.
+        let queue = unsafe { &*(*self.ptr.as_ptr()).command_queue.get() };
+        // SAFETY: Only exclusive world access can change the starting offset.
+        unsafe { (*self.ptr.as_ptr()).command_queue_start >= queue.len() }
+    }
+
     /// Creates a [`Commands`] instance that pushes to the world's command queue
     /// # Safety
     /// It is the caller's responsibility to ensure that

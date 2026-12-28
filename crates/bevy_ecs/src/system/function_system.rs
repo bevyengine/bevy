@@ -34,7 +34,9 @@ pub struct SystemMeta {
     // NOTE: this must be kept private. making a SystemMeta non-send is irreversible to prevent
     // SystemParams from overriding each other
     flags: SystemStateFlags,
-    deferred_count: usize,
+    /// Present when a `DeferredWorld` registered access to the world queue.
+    /// Stores whether the last run left commands in that queue.
+    pub(super) deferred_world: Option<bool>,
     pub(crate) last_run: Tick,
     #[cfg(feature = "trace")]
     pub(crate) system_span: Span,
@@ -54,7 +56,7 @@ impl SystemMeta {
             commands_span: info_span!(parent: None, "system_commands", name = name.clone().to_string()),
             name,
             flags: SystemStateFlags::empty(),
-            deferred_count: 0,
+            deferred_world: None,
             last_run: Tick::new(0),
         }
     }
@@ -122,7 +124,6 @@ impl SystemMeta {
     #[inline]
     pub fn set_has_deferred(&mut self) {
         self.flags |= SystemStateFlags::DEFERRED;
-        self.deferred_count += 1;
     }
 }
 
@@ -593,7 +594,7 @@ fn init_param_or_panic<P: SystemParam>(
     world: UnsafeWorldCell,
 ) -> SystemAccess {
     let mut access = SystemAccess::default();
-    system_meta.deferred_count = 0;
+    system_meta.deferred_world = None;
     P::init_access(state, system_meta, &mut access).unwrap_or_else(|err2| {
         if DebugName::ENABLED {
             // Find the other conflicting parameter.
@@ -881,6 +882,11 @@ where
         } else {
             self.system_meta.last_run = change_tick;
         }
+        if let Some(pending) = &mut self.system_meta.deferred_world {
+            // SAFETY: Only `DeferredWorld` sets this flag, after registering
+            // write access to the entire world. Its borrow has now ended.
+            *pending = !unsafe { world.command_queue_is_empty() };
+        }
         IntoResult::into_result(out)
     }
 
@@ -897,17 +903,23 @@ where
     }
 
     #[inline]
-    fn has_pending_deferred(&mut self) -> bool {
-        // Only skip when every registered buffer was positively identified
-        // as an empty command queue. Opaque parameters stay conservative.
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool {
+        if !self.system_meta.has_deferred() {
+            return false;
+        }
         let state = &mut self.state.as_mut().expect(Self::ERROR_UNINITIALIZED).param;
-        F::Param::empty_command_queues(state) != self.system_meta.deferred_count
+        let world_has_commands =
+            world_has_commands || self.system_meta.deferred_world == Some(true);
+        F::Param::has_pending_deferred(state, world_has_commands)
     }
 
     #[inline]
     fn apply_deferred(&mut self, world: &mut World) {
         let param_state = &mut self.state.as_mut().expect(Self::ERROR_UNINITIALIZED).param;
         F::Param::apply(param_state, &self.system_meta, world);
+        if let Some(pending) = &mut self.system_meta.deferred_world {
+            *pending = !world.command_queue_is_empty();
+        }
     }
 
     #[inline]

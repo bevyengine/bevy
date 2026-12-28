@@ -436,6 +436,17 @@ where
     }
 
     #[inline]
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool {
+        match &mut self.inner {
+            BuilderSystemInner::Initialized { system } => {
+                system.has_pending_deferred(world_has_commands)
+            }
+            BuilderSystemInner::Uninitialized { .. } => false,
+            BuilderSystemInner::Invalid => unreachable!(),
+        }
+    }
+
+    #[inline]
     fn apply_deferred(&mut self, world: &mut World) {
         match &mut self.inner {
             BuilderSystemInner::Initialized { system, .. } => system.apply_deferred(world),

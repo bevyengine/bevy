@@ -212,6 +212,13 @@ impl RenderContextState {
 }
 
 impl SystemBuffer for RenderContextState {
+    fn has_pending_deferred(&mut self, _world_has_commands: bool) -> bool {
+        // Applying also releases the device retained by this system.
+        self.0.command_encoder.is_some()
+            || !self.0.commands.is_empty()
+            || self.0.render_device.is_some()
+    }
+
     fn queue(&mut self, _system_meta: &SystemMeta, mut world: DeferredWorld) {
         #[cfg(feature = "trace")]
         let _span =
@@ -371,6 +378,10 @@ unsafe impl<'a, D: QueryData + 'static, F: QueryFilter + 'static> SystemParam
         Res::<CurrentView>::init_access(&state.resource_id, system_meta, system_access)?;
         Query::init_access(&state.query_state, system_meta, system_access)?;
         Ok(())
+    }
+
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
     }
 
     #[inline]

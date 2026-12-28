@@ -71,10 +71,33 @@ pub trait System: Send + Sync + 'static {
         self.flags().intersects(SystemStateFlags::DEFERRED)
     }
 
-    #[doc(hidden)]
-    fn has_pending_deferred(&mut self) -> bool {
-        self.has_deferred()
-    }
+    /// Returns whether this system has work for [`apply_deferred`](Self::apply_deferred).
+    ///
+    /// [`has_deferred`](Self::has_deferred) tells the scheduler where to insert
+    /// synchronization points. This method checks the actual buffers after a run.
+    /// The multithreaded executor samples `world_has_commands` when no
+    /// systems are running. It can check again with `true` if an earlier
+    /// buffer queued world commands at the same sync point. Forward the
+    /// value unchanged. If unsure whether the world has commands, use `true`.
+    ///
+    /// Return `false` if the system has no deferred state. Wrappers should forward
+    /// this check to each inner system and return `true` if any has pending work.
+    /// If applying has side effects even for an empty buffer, or checking would
+    /// cost more than applying it, return `true`. Do not drain any buffers here.
+    ///
+    /// ```
+    /// # use bevy_ecs::{prelude::*, system::System};
+    /// let mut world = World::new();
+    /// let mut system = IntoSystem::into_system(|mut commands: Commands| {
+    ///     commands.spawn_empty();
+    /// });
+    /// system.initialize(&mut world);
+    /// system.run_without_applying_deferred((), &mut world).unwrap();
+    /// assert!(system.has_pending_deferred(false));
+    /// system.apply_deferred(&mut world);
+    /// assert!(!system.has_pending_deferred(false));
+    /// ```
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool;
 
     /// Runs the system with the given input in the world. Unlike [`System::run`], this function
     /// can be called in parallel with other systems and may break Rust's aliasing rules

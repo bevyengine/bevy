@@ -67,6 +67,10 @@ unsafe impl SystemParam for SystemName {
         Ok(())
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         _state: &'s mut Self::State,

@@ -74,6 +74,10 @@ where
         self.system.refresh_hotpatch();
     }
 
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool {
+        self.system.has_pending_deferred(world_has_commands)
+    }
+
     fn apply_deferred(&mut self, world: &mut World) {
         self.system.apply_deferred(world);
     }
@@ -162,6 +166,10 @@ where
     #[inline]
     fn refresh_hotpatch(&mut self) {
         self.system.refresh_hotpatch();
+    }
+
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool {
+        self.system.has_pending_deferred(world_has_commands)
     }
 
     fn apply_deferred(&mut self, world: &mut World) {

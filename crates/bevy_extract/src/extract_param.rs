@@ -90,6 +90,10 @@ where
         Res::<MainWorld>::init_access(&state.main_world_state, system_meta, system_access)
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         state: &'s mut Self::State,

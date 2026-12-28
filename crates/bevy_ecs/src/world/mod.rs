@@ -3239,7 +3239,11 @@ impl World {
     /// This must be used instead of [`CommandQueue::is_empty`]
     /// to ignore any commands earlier than [`Self::command_queue_start`].
     pub(crate) fn command_queue_is_empty(&mut self) -> bool {
-        self.command_queue_start >= self.command_queue.get_mut().len()
+        // SAFETY: We have exclusive access to the world.
+        unsafe {
+            self.as_unsafe_world_cell_readonly()
+                .command_queue_is_empty()
+        }
     }
 
     /// Applies any queued component registration.

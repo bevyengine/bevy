@@ -38,9 +38,9 @@ fn empty_commands_do_not_wait_for_unrelated_systems() {
     let mut schedule = schedule();
     let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
     let timeout = Duration::from_secs(3);
-    for _ in 0..3 {
+    for index in 0..3 {
         let gate = gate.clone();
-        schedule.add_systems(move || {
+        let wait = move || {
             let (lock, wake) = &*gate;
             let mut state = lock.lock().unwrap();
             state.started += 1;
@@ -49,7 +49,17 @@ fn empty_commands_do_not_wait_for_unrelated_systems() {
                 .wait_timeout_while(state, timeout, |s| !s.resumed)
                 .unwrap();
             state.timed_out |= !state.resumed;
-        });
+        };
+        if index == 0 {
+            // This producer has no edge to the short chain. Its queue must
+            // stay private until the producer finishes.
+            schedule.add_systems(move |mut commands: Commands| {
+                commands.insert_resource(Applied);
+                wait();
+            });
+        } else {
+            schedule.add_systems(wait);
+        }
     }
 
     let enter = gate.clone();
@@ -63,15 +73,20 @@ fn empty_commands_do_not_wait_for_unrelated_systems() {
                     .unwrap();
                 assert_eq!(state.started, 3);
             },
-            |_: Commands, _: Local<bool>| {},
-            move |_: Commands| {
+            (|_: Commands| true)
+                .pipe(|_: In<bool>, _: Local<bool>, _: Commands| {})
+                .map(|()| ()),
+            move |applied: Option<Res<Applied>>| {
+                assert!(applied.is_none());
                 exit.0.lock().unwrap().resumed = true;
                 exit.1.notify_all();
             },
         )
             .chain(),
     );
-    schedule.run(&mut World::new());
+    let mut world = World::new();
+    schedule.run(&mut world);
+    assert!(world.contains_resource::<Applied>());
     let state = gate.0.lock().unwrap();
     assert!(state.resumed && !state.timed_out);
 }
@@ -102,11 +117,56 @@ fn commands_apply_before_dependents_and_at_schedule_end() {
 }
 
 #[test]
+fn pipes_forward_pending_work_from_either_side() {
+    for first in [false, true] {
+        let mut schedule = schedule();
+        let pipe = (move |mut commands: Commands| {
+            if first {
+                commands.insert_resource(Applied);
+            }
+            first
+        })
+        .pipe(|In(first): In<bool>, mut commands: Commands| {
+            if !first {
+                commands.insert_resource(Applied);
+            }
+        });
+        schedule
+            .add_systems((pipe, |value: Option<Res<Applied>>| assert!(value.is_some())).chain());
+        schedule.run(&mut World::new());
+    }
+}
+
+#[test]
+fn check_all_parallel_queues() {
+    let mut schedule = schedule();
+    schedule.add_systems(
+        (
+            |parallel: ParallelCommands| {
+                parallel.command_scope(|_| {});
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        parallel.command_scope(|mut commands| commands.insert_resource(Applied));
+                    });
+                });
+            },
+            |value: Option<Res<Applied>>| assert!(value.is_some()),
+        )
+            .chain(),
+    );
+    schedule.run(&mut World::new());
+}
+
+#[test]
 fn another_deferred_buffer_is_not_an_empty_command_queue() {
     #[derive(Default)]
     struct Other;
 
     impl SystemBuffer for Other {
+        fn has_pending_deferred(&mut self, _world_has_commands: bool) -> bool {
+            true
+        }
+
         fn apply(&mut self, _: &SystemMeta, world: &mut World) {
             world.insert_resource(Applied);
         }
@@ -144,14 +204,51 @@ fn empty_local_queue_still_flushes_world_commands() {
 }
 
 #[test]
-fn deferred_world_writes_are_visible_after_an_empty_local_queue() {
+fn empty_commands_flush_world_work_in_application_order() {
+    #[derive(Default)]
+    struct Enqueue;
+
+    impl SystemBuffer for Enqueue {
+        fn has_pending_deferred(&mut self, _: bool) -> bool {
+            true
+        }
+
+        fn queue(&mut self, _: &SystemMeta, mut world: DeferredWorld) {
+            world.commands().insert_resource(Applied);
+        }
+    }
+
+    fn enqueue(_: Deferred<Enqueue>) {}
+    fn empty(_: Commands) {}
+
+    for order in [None, Some(false), Some(true)] {
+        let mut schedule = schedule();
+        schedule.set_build_settings(ScheduleBuildSettings {
+            auto_insert_apply_deferred: false,
+            ..Default::default()
+        });
+        let check =
+            move |value: Option<Res<Applied>>| assert_eq!(value.is_some(), order == Some(true));
+        match order {
+            None => schedule.add_systems((enqueue, ApplyDeferred, check).chain()),
+            Some(false) => schedule.add_systems((empty, enqueue, ApplyDeferred, check).chain()),
+            Some(true) => schedule.add_systems((enqueue, empty, ApplyDeferred, check).chain()),
+        };
+        let mut world = World::new();
+        schedule.run(&mut world);
+        world.flush();
+        assert!(world.contains_resource::<Applied>());
+    }
+}
+
+#[test]
+fn deferred_world_registers_its_own_sync_point() {
     let mut schedule = schedule();
     schedule.add_systems(
         (
             |mut world: DeferredWorld| {
                 world.commands().insert_resource(Applied);
             },
-            |_: Commands| {},
             |value: Option<Res<Applied>>| assert!(value.is_some()),
         )
             .chain(),
@@ -162,10 +259,19 @@ fn deferred_world_writes_are_visible_after_an_empty_local_queue() {
 #[test]
 fn failed_system_still_applies_queued_work() {
     use bevy_ecs::error::{BevyError, ErrorContext, FallbackErrorHandler};
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Resource, Default)]
+    struct Observed(bool);
+
+    static ERRORS: AtomicUsize = AtomicUsize::new(0);
     let mut schedule = schedule();
     let mut world = World::new();
-    world.insert_resource(FallbackErrorHandler(|_, context| {
+    world.init_resource::<Observed>();
+    world.insert_resource(FallbackErrorHandler(|error, context| {
         assert!(matches!(context, ErrorContext::System { .. }));
+        assert_eq!(format!("{error:#}"), "test error");
+        ERRORS.fetch_add(1, Ordering::Relaxed);
     }));
     schedule.add_systems(
         (
@@ -173,11 +279,16 @@ fn failed_system_still_applies_queued_work() {
                 commands.insert_resource(Applied);
                 Err(BevyError::ignore("test error"))
             },
-            |value: Option<Res<Applied>>| assert!(value.is_some()),
+            |value: Option<Res<Applied>>, mut observed: ResMut<Observed>| {
+                observed.0 = value.is_some();
+            },
         )
             .chain(),
     );
     schedule.run(&mut world);
+    // The fallback handler also receives panics from systems in the schedule.
+    assert!(world.resource::<Observed>().0);
+    assert_eq!(ERRORS.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -199,6 +310,27 @@ fn empty_apply_still_evaluates_its_condition() {
             }),
             move || assert!(called.load(Ordering::Relaxed)),
         )
+            .chain(),
+    );
+    schedule.run(&mut World::new());
+}
+
+#[test]
+fn empty_apply_still_evaluates_its_set_condition() {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    #[derive(SystemSet, Clone, Debug, Hash, PartialEq, Eq)]
+    struct Flush;
+    let called = Arc::new(AtomicBool::new(false));
+    let check = called.clone();
+    let mut schedule = schedule();
+    schedule.configure_sets(Flush.run_if(move || {
+        check.store(true, Ordering::Relaxed);
+        true
+    }));
+    schedule.add_systems(
+        (ApplyDeferred.in_set(Flush), move || {
+            assert!(called.load(Ordering::Relaxed));
+        })
             .chain(),
     );
     schedule.run(&mut World::new());

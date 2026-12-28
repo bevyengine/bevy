@@ -100,6 +100,11 @@ impl System for SystemWithAccess {
     }
 
     #[inline]
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool {
+        self.system.has_pending_deferred(world_has_commands)
+    }
+
+    #[inline]
     fn apply_deferred(&mut self, world: &mut World) {
         self.system.apply_deferred(world);
     }
@@ -187,6 +192,11 @@ impl System for ConditionWithAccess {
     #[inline]
     fn refresh_hotpatch(&mut self) {
         self.condition.refresh_hotpatch();
+    }
+
+    #[inline]
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool {
+        self.condition.has_pending_deferred(world_has_commands)
     }
 
     #[inline]

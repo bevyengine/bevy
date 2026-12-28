@@ -230,6 +230,10 @@ impl Drop for CommandQueue {
 }
 
 impl SystemBuffer for CommandQueue {
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool {
+        world_has_commands || !self.is_empty()
+    }
+
     #[inline]
     fn apply(&mut self, _system_meta: &SystemMeta, world: &mut World) {
         #[cfg(feature = "trace")]

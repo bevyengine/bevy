@@ -57,6 +57,12 @@ pub struct ParallelCommands<'w, 's> {
 }
 
 impl SystemBuffer for ParallelCommandQueue {
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool {
+        self.thread_queues
+            .iter_mut()
+            .any(|queue| queue.has_pending_deferred(world_has_commands))
+    }
+
     #[inline]
     fn apply(&mut self, _system_meta: &SystemMeta, world: &mut World) {
         #[cfg(feature = "trace")]
