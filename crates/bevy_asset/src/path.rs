@@ -461,7 +461,7 @@ impl<'a> AssetPath<'a> {
         rlabel: Option<&str>,
     ) -> AssetPath<'static> {
         let mut base_path = PathBuf::from(self.path());
-      if replace && !self.path.to_str().is_some_and(|path| path.ends_with('/')) {
+        if replace && !self.path.to_str().is_some_and(|path| path.ends_with('/')) {
             // No error if base is empty (per RFC 1808).
             base_path.pop();
         }
