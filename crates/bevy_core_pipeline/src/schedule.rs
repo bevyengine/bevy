@@ -54,6 +54,14 @@ pub enum Core3dSystems {
     PostProcess,
 }
 
+/// System set for the passes that accumulate a view over several frames, such as temporal
+/// anti-aliasing and DLSS.
+///
+/// This lets other passes order themselves relative to temporal anti-aliasing without depending on
+/// `bevy_anti_alias`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TemporalAntiAliasSystems;
+
 impl Core3d {
     pub fn base_schedule() -> Schedule {
         use bevy_ecs::schedule::ScheduleBuildSettings;

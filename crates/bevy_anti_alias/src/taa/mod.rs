@@ -3,7 +3,7 @@ use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer};
 use bevy_camera::{Camera, Camera3d};
 use bevy_core_pipeline::{
     prepass::{DepthPrepass, MotionVectorPrepass, ViewPrepassTextures},
-    schedule::{Core3d, Core3dSystems},
+    schedule::{Core3d, Core3dSystems, TemporalAntiAliasSystems},
     tonemapping::Tonemapping,
     FullscreenShader,
 };
@@ -70,7 +70,9 @@ impl Plugin for TemporalAntiAliasPlugin {
 
         render_app.add_systems(
             Core3d,
-            temporal_anti_alias.in_set(Core3dSystems::EarlyPostProcess),
+            temporal_anti_alias
+                .in_set(TemporalAntiAliasSystems)
+                .in_set(Core3dSystems::EarlyPostProcess),
         );
     }
 }
