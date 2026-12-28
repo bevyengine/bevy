@@ -157,8 +157,6 @@ pub struct AutoDirectionalNavigator<'w, 's> {
     /// UI nodes that only navigate through manual edges: [`Focusable`] without
     /// [`AutoDirectionalNavigation`] (which are covered by `camera_and_focusable_area_query`).
     /// Windows are excluded, as they can hold focus without being navigable.
-    ///
-    /// Carries the node's visibility, when it has one.
     focusable_query:
         Query<'w, 's, Option<&'static InheritedVisibility>, (With<Focusable>, Without<Window>)>,
 }
