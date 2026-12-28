@@ -974,7 +974,7 @@ mod tests {
         let dir = Dir::default();
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::memory(dir.clone()),
+            AssetSourceBuilder::memory_read_write(dir.clone()),
         )
         .add_plugins((
             TaskPoolPlugin::default(),
@@ -2033,7 +2033,7 @@ mod tests {
             AssetSourceId::Default,
             // This source is unused, but we set it here so we don't accidentally use the
             // filesystem.
-            AssetSourceBuilder::memory(Dir::default()),
+            AssetSourceBuilder::memory_read_only(Dir::default()),
         )
         .register_asset_source(
             "unstable",
@@ -2259,16 +2259,19 @@ mod tests {
         dir.insert_asset_text("dependent.untyped_dependent", "");
 
         let mut app = App::new();
-        app.register_asset_source(AssetSourceId::Default, AssetSourceBuilder::memory(dir))
-            .add_plugins((
-                TaskPoolPlugin::default(),
-                AssetPlugin {
-                    unapproved_path_mode: mode,
-                    watch_for_changes_override: Some(false),
-                    use_asset_processor_override: Some(false),
-                    ..Default::default()
-                },
-            ));
+        app.register_asset_source(
+            AssetSourceId::Default,
+            AssetSourceBuilder::memory_read_only(dir),
+        )
+        .add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin {
+                unapproved_path_mode: mode,
+                watch_for_changes_override: Some(false),
+                use_asset_processor_override: Some(false),
+                ..Default::default()
+            },
+        ));
         app.init_asset::<CoolText>()
             .register_asset_loader(CoolTextLoader);
 
@@ -2662,7 +2665,7 @@ mod tests {
 
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::memory(dir.clone()).with_watcher(move |sender| {
+            AssetSourceBuilder::memory_read_only(dir.clone()).with_watcher(move |sender| {
                 sender_sender.send(sender).unwrap();
                 Some(Box::new(FakeWatcher))
             }),

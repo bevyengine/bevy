@@ -2097,15 +2097,18 @@ mod test {
 
     fn test_app(dir: Dir) -> App {
         let mut app = App::new();
-        app.register_asset_source(AssetSourceId::Default, AssetSourceBuilder::memory(dir))
-            .add_plugins((
-                LogPlugin::default(),
-                TaskPoolPlugin::default(),
-                AssetPlugin::default(),
-                WorldSerializationPlugin,
-                MeshPlugin,
-                crate::GltfPlugin::default(),
-            ));
+        app.register_asset_source(
+            AssetSourceId::Default,
+            AssetSourceBuilder::memory_read_only(dir),
+        )
+        .add_plugins((
+            LogPlugin::default(),
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            WorldSerializationPlugin,
+            MeshPlugin,
+            crate::GltfPlugin::default(),
+        ));
 
         app.finish();
         app.cleanup();
@@ -2505,9 +2508,9 @@ mod test {
         // Create a default asset source so we definitely don't try to read from disk.
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::memory(Dir::default()),
+            AssetSourceBuilder::memory_read_only(Dir::default()),
         )
-        .register_asset_source("custom", AssetSourceBuilder::memory(dir.clone()))
+        .register_asset_source("custom", AssetSourceBuilder::memory_read_only(dir.clone()))
         .add_plugins((
             LogPlugin::default(),
             TaskPoolPlugin::default(),

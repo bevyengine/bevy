@@ -168,12 +168,16 @@ impl AssetSourceBuilder {
         }
     }
 
-    /// Creates a new builder that reads from and writes to the in-memory `dir`.
-    pub fn memory(dir: Dir) -> AssetSourceBuilder {
-        let reader = MemoryAssetReader { root: dir.clone() };
-        let writer = MemoryAssetWriter { root: dir };
+    /// Creates a new builder that reads from the in-memory `dir`.
+    pub fn memory_read_only(dir: Dir) -> AssetSourceBuilder {
+        let reader = MemoryAssetReader { root: dir };
         Self::new(move || Box::new(reader.clone()))
-            .with_writer(move |_| Some(Box::new(writer.clone())))
+    }
+
+    /// Creates a new builder that reads from and writes to the in-memory `dir`.
+    pub fn memory_read_write(dir: Dir) -> AssetSourceBuilder {
+        let writer = MemoryAssetWriter { root: dir.clone() };
+        Self::memory_read_only(dir).with_writer(move |_| Some(Box::new(writer.clone())))
     }
 
     /// Builds a new [`AssetSource`] with the given `id`. If `watch` is true, the unprocessed source will watch for changes.

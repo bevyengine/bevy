@@ -1015,7 +1015,7 @@ mod tests {
         let dir = Dir::default();
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::memory(dir.clone()),
+            AssetSourceBuilder::memory_read_only(dir.clone()),
         );
         app.add_plugins((
             TaskPoolPlugin::default(),

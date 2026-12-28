@@ -67,7 +67,10 @@ fn create_empty_asset_processor() -> AssetProcessor {
     let mut sources = AssetSourceBuilders::default();
     // Create an empty asset source so that AssetProcessor is happy.
     let dir = Dir::default();
-    sources.insert(AssetSourceId::Default, AssetSourceBuilder::memory(dir));
+    sources.insert(
+        AssetSourceId::Default,
+        AssetSourceBuilder::memory_read_only(dir),
+    );
 
     AssetProcessor::new(&mut sources, false).0
 }
@@ -328,7 +331,7 @@ fn create_app_with_asset_processor(extra_sources: &[String]) -> AppWithProcessor
 
         app.register_asset_source(
             source_id,
-            AssetSourceBuilder::memory(source_dir.clone())
+            AssetSourceBuilder::memory_read_write(source_dir.clone())
                 .with_reader(move || Box::new(source_memory_reader.clone()))
                 .with_watcher(move |sender: async_channel::Sender<AssetSourceEvent>| {
                     source_event_sender_sender.send_blocking(sender).unwrap();

@@ -171,16 +171,19 @@ mod tests {
         )"#
         ));
         let mut app = App::new();
-        app.register_asset_source(AssetSourceId::Default, AssetSourceBuilder::memory(source))
-            .add_plugins((
-                TaskPoolPlugin::default(),
-                AssetPlugin {
-                    watch_for_changes_override: Some(false),
-                    use_asset_processor_override: Some(false),
-                    ..Default::default()
-                },
-                crate::ImagePlugin::default(),
-            ));
+        app.register_asset_source(
+            AssetSourceId::Default,
+            AssetSourceBuilder::memory_read_only(source),
+        )
+        .add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin {
+                watch_for_changes_override: Some(false),
+                use_asset_processor_override: Some(false),
+                ..Default::default()
+            },
+            crate::ImagePlugin::default(),
+        ));
         load_image(&mut app)
     }
 
@@ -295,7 +298,7 @@ mod tests {
         let mut app = App::new();
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::memory(source)
+            AssetSourceBuilder::memory_read_write(source)
                 .with_processed_reader(move || {
                     Box::new(MemoryAssetReader {
                         root: processed_reader.clone(),
