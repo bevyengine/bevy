@@ -234,31 +234,23 @@ fn interpolate_gradient(
     hint: f32,
     flags: u32,
 ) -> vec4<f32> {
-    if start_distance == end_distance {
-        if distance <= start_distance && enabled(flags, FILL_START) {
-            return convert_to_linear_rgba(start_color);
-        }
-        if start_distance <= distance && enabled(flags, FILL_END) {
-            return convert_to_linear_rgba(end_color);
-        }
-        return vec4(0.);
-    }
-
-    var t = (distance - start_distance) / (end_distance - start_distance);
-
-    if t < 0.0 {
+    // Non-final segments cover the half-open interval [start_distance, end_distance)
+    // so interior stops belong to exactly one segment and are never double-blended.
+    if distance < start_distance {
         if enabled(flags, FILL_START) {
             return convert_to_linear_rgba(start_color);
         }
         return vec4(0.0);
     }
 
-    if 1. < t {
+    if end_distance <= distance {
         if enabled(flags, FILL_END) {
             return convert_to_linear_rgba(end_color);
         }
         return vec4(0.0);
     }
+
+    var t = (distance - start_distance) / (end_distance - start_distance);
 
     if t < hint {
         t = 0.5 * t / hint;
