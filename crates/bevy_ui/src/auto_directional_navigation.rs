@@ -17,7 +17,7 @@
 //! manual overrides can be specified using the
 //! [`DirectionalNavigationMap`](bevy_input_focus::directional_navigation::DirectionalNavigationMap).
 
-use crate::{ComputedNode, ComputedUiTargetCamera, UiGlobalTransform};
+use crate::{ComputedNode, ComputedUiTargetCamera, DefaultUiCamera, UiGlobalTransform};
 use bevy_camera::visibility::InheritedVisibility;
 use bevy_ecs::{prelude::*, system::SystemParam};
 use bevy_math::{ops, CompassOctant, Dir2, Vec2};
@@ -150,7 +150,17 @@ pub struct AutoDirectionalNavigator<'w, 's> {
         ),
         With<AutoDirectionalNavigation>,
     >,
-    focusable_query: Query<'w, 's, (), (With<Focusable>, Without<Window>)>,
+    /// The default camera that root UI nodes without an explicit target camera are rendered by.
+    ///
+    /// Used to pick which camera's UI receives focus when it has to be recovered from scratch.
+    default_ui_camera: DefaultUiCamera<'w, 's>,
+    /// UI nodes that only navigate through manual edges: [`Focusable`] without
+    /// [`AutoDirectionalNavigation`] (which are covered by `camera_and_focusable_area_query`).
+    /// Windows are excluded, as they can hold focus without being navigable.
+    ///
+    /// Carries the node's visibility, when it has one.
+    focusable_query:
+        Query<'w, 's, Option<&'static InheritedVisibility>, (With<Focusable>, Without<Window>)>,
 }
 
 impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
@@ -186,7 +196,7 @@ impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
                             &self.get_navigable_nodes(target_camera),
                             &self.config,
                         )
-                    } else if !self.focusable_query.contains(current_focus) {
+                    } else if !self.is_visible_manual_focus(current_focus) {
                         self.find_fallback_focus(direction)
                     } else {
                         None
@@ -216,8 +226,28 @@ impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
         }
     }
 
+    /// Returns whether `entity` is a visible UI node that only navigates through manual edges.
+    ///
+    /// While such a node is visible, navigating away from it is left to the manual map.
+    /// A hidden one has nothing left to navigate to, so focus is recovered elsewhere.
+    /// Nodes without [`InheritedVisibility`] count as visible.
+    fn is_visible_manual_focus(&self, entity: Entity) -> bool {
+        self.focusable_query
+            .get(entity)
+            .is_ok_and(|visibility| visibility.is_none_or(|visibility| visibility.get()))
+    }
+
+    /// Searches for an entity to focus when navigation has no usable current focus to start from.
+    ///
+    /// Only entities rendered by the default UI camera are considered, so focus is recovered
+    /// into the main UI in split-screen setups. When there is no default UI camera, entities
+    /// rendered by any camera are considered.
+    ///
+    /// [`AutoFocus`] entities take priority. Otherwise, the entity farthest in `direction` wins,
+    /// with ties broken in reading order.
     fn find_fallback_focus(&self, direction: CompassOctant) -> Option<Entity> {
         let dir = Dir2::from(direction).as_vec2() * Vec2::new(1.0, -1.0);
+        let default_camera = self.default_ui_camera.get();
 
         self.navigable_entities_query
             .iter()
@@ -230,9 +260,10 @@ impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
                     inherited_visibility,
                     has_auto_focus,
                 )| {
+                    let camera = computed_target_camera.get()?;
                     if computed.is_empty()
                         || !inherited_visibility.get()
-                        || computed_target_camera.get().is_none()
+                        || default_camera.is_some_and(|default| camera != default)
                     {
                         return None;
                     }
@@ -340,12 +371,15 @@ fn get_rotated_bounds(size: Vec2, rotation: f32) -> Vec2 {
 mod tests {
     use super::*;
     use bevy_app::App;
+    use bevy_camera::{Camera, RenderTarget};
     use bevy_ecs::system::RunSystemOnce;
     use bevy_input_focus::{
         directional_navigation::DirectionalNavigationPlugin, AcquireFocus, FocusGained, InputFocus,
         InputFocusPlugin,
     };
-    use bevy_window::PrimaryWindow;
+    use bevy_window::{PrimaryWindow, WindowRef};
+
+    use crate::IsDefaultUiCamera;
 
     fn setup_nav_app() -> (App, Entity) {
         let mut app = App::new();
@@ -591,5 +625,80 @@ mod tests {
             Ok(west)
         );
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(west));
+    }
+
+    #[test]
+    fn navigate_recovers_focus_from_hidden_manual_only_focus() {
+        let (mut app, camera) = setup_nav_app();
+        let east = spawn_nav_node(app.world_mut(), camera, Vec2::new(200.0, 100.0));
+        let manual_only = app
+            .world_mut()
+            .spawn((Focusable, InheritedVisibility::VISIBLE))
+            .id();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(manual_only, FocusCause::Navigated);
+
+        // While visible, navigating away from a manual-only node is left to the manual map.
+        assert_eq!(
+            navigate_once(app.world_mut(), CompassOctant::East),
+            Err(DirectionalNavigationError::NoNeighborInDirection {
+                current_focus: manual_only,
+                direction: CompassOctant::East,
+            })
+        );
+        assert_eq!(
+            app.world().resource::<InputFocus>().get(),
+            Some(manual_only)
+        );
+
+        app.world_mut()
+            .entity_mut(manual_only)
+            .insert(InheritedVisibility::HIDDEN);
+        assert_eq!(
+            navigate_once(app.world_mut(), CompassOctant::East),
+            Ok(east)
+        );
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(east));
+    }
+
+    #[test]
+    fn navigate_without_focus_stays_on_default_ui_camera() {
+        let (mut app, _) = setup_nav_app();
+        let world = app.world_mut();
+        let primary = world
+            .spawn((
+                Camera::default(),
+                RenderTarget::Window(WindowRef::Primary),
+                IsDefaultUiCamera,
+            ))
+            .id();
+        let secondary = world
+            .spawn((Camera::default(), RenderTarget::Window(WindowRef::Primary)))
+            .id();
+        let farther_on_secondary = spawn_nav_node(world, secondary, Vec2::new(500.0, 100.0));
+        let on_primary = spawn_nav_node(world, primary, Vec2::new(100.0, 100.0));
+
+        // An explicit IsDefaultUiCamera wins.
+        world.resource_mut::<InputFocus>().clear();
+        assert_eq!(navigate_once(world, CompassOctant::East), Ok(on_primary));
+
+        // Without the marker, the camera with the highest order targeting the primary window is used.
+        world.entity_mut(primary).remove::<IsDefaultUiCamera>();
+        world.entity_mut(secondary).insert(Camera {
+            order: 1,
+            ..Default::default()
+        });
+        world.resource_mut::<InputFocus>().clear();
+        assert_eq!(
+            navigate_once(world, CompassOctant::East),
+            Ok(farther_on_secondary)
+        );
+
+        // Without any camera, nodes rendered by any camera are eligible.
+        world.entity_mut(primary).remove::<Camera>();
+        world.entity_mut(secondary).remove::<Camera>();
+        world.resource_mut::<InputFocus>().clear();
+        assert_eq!(navigate_once(world, CompassOctant::West), Ok(on_primary));
     }
 }
