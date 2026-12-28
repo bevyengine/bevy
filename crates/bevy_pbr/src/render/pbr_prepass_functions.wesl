@@ -97,6 +97,10 @@ fn prepass_sample_color_and_alpha_discard(in: VertexOutput) {
             uv,
             view.mip_bias
         );
+
+        // Match the main pass before testing for full sample coverage.
+@if(ALPHA_TO_COVERAGE_PREPASS)
+        output_color.a = (output_color.a - alpha_cutoff) / max(fwidth(output_color.a), 0.0001) + 0.5;
     }
 }
 
