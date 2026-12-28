@@ -27,13 +27,12 @@
 
 use alloc::vec::Vec;
 use bevy_app::{App, Plugin, Startup};
-use bevy_camera::visibility::InheritedVisibility;
 use bevy_ecs::{
     component::Component,
     entity::Entity,
     hierarchy::{ChildOf, Children},
     observer::On,
-    query::{Has, With, Without},
+    query::{With, Without},
     system::{Commands, Query, Res, ResMut, SystemParam},
 };
 use bevy_input::{
@@ -44,7 +43,7 @@ use bevy_window::PrimaryWindow;
 use log::warn;
 use thiserror::Error;
 
-use crate::{FocusCause, Focusable, FocusedInput, InputFocus, InputFocusVisible};
+use crate::{FocusCause, FocusCheck, Focusable, FocusedInput, InputFocus, InputFocusVisible};
 
 #[cfg(feature = "bevy_reflect")]
 use {
@@ -167,24 +166,19 @@ pub struct TabNavigation<'w, 's> {
     tabindex_query: Query<
         'w,
         's,
-        (
-            Entity,
-            Has<Focusable>,
-            Option<&'static TabIndex>,
-            Option<&'static Children>,
-            Option<&'static InheritedVisibility>,
-        ),
+        (Entity, Option<&'static TabIndex>, Option<&'static Children>),
         Without<TabGroup>,
     >,
     // Query for parents.
     parent_query: Query<'w, 's, &'static ChildOf>,
+    focus_check: FocusCheck<'w, 's>,
 }
 
 impl TabNavigation<'_, '_> {
     /// Navigate to the desired focusable entity, relative to the current focused entity.
     ///
     /// Change the [`NavAction`] to navigate in a different direction.
-    /// Focusable entities are determined by the presence of the [`Focusable`] component.
+    /// Focusable entities are determined by [`FocusCheck`].
     ///
     /// If there is no currently focused entity, then this function will return either the first
     /// or last focusable entity, depending on the direction of navigation. For example, if
@@ -220,7 +214,7 @@ impl TabNavigation<'_, '_> {
     /// depending on [`NavAction`]. This assumes that the parent entity has a [`TabGroup`]
     /// component.
     ///
-    /// Focusable entities are determined by the presence of the [`Focusable`] component.
+    /// Focusable entities are determined by [`FocusCheck`].
     pub fn initialize(
         &self,
         parent: Entity,
@@ -337,24 +331,19 @@ impl TabNavigation<'_, '_> {
         parent: Entity,
         tab_group_idx: usize,
     ) {
-        if let Ok((entity, focusable, tabindex, children, inherited_visibility)) =
-            self.tabindex_query.get(parent)
-        {
-            // Skip hidden entities and their entire subtree. An entity without an
-            // `InheritedVisibility` component (e.g. a non-UI entity) is treated as visible.
-            if inherited_visibility.is_none_or(|v| v.get()) {
-                if focusable {
-                    let tabindex = tabindex.copied().unwrap_or_default();
-                    if tabindex.0 >= 0 {
-                        out.push((entity, tabindex, tab_group_idx));
-                    }
+        if let Ok((entity, tabindex, children)) = self.tabindex_query.get(parent) {
+            if self.focus_check.can_focus(entity) {
+                let tabindex = tabindex.copied().unwrap_or_default();
+                if tabindex.0 >= 0 {
+                    out.push((entity, tabindex, tab_group_idx));
                 }
-                if let Some(children) = children {
-                    for child in children.iter() {
-                        // Don't traverse into tab groups, as they are handled separately.
-                        if self.tabgroup_query.get(*child).is_err() {
-                            self.gather_focusable(out, *child, tab_group_idx);
-                        }
+            }
+            // Hidden entities are still traversed: a child can override with `Visibility::Visible`.
+            if let Some(children) = children {
+                for child in children.iter() {
+                    // Don't traverse into tab groups, as they are handled separately.
+                    if self.tabgroup_query.get(*child).is_err() {
+                        self.gather_focusable(out, *child, tab_group_idx);
                     }
                 }
             }
@@ -444,6 +433,7 @@ mod tests {
 
     use super::*;
     use crate::AcquireFocus;
+    use bevy_camera::visibility::InheritedVisibility;
 
     #[test]
     fn test_tab_navigation() {
@@ -566,6 +556,29 @@ mod tests {
         let prev_entity_from_start_of_group =
             tab_navigation.navigate(&InputFocus::from_entity(tab_entity_3), NavAction::Previous);
         assert_eq!(prev_entity_from_start_of_group, Ok(tab_entity_2));
+    }
+
+    #[test]
+    fn tab_navigation_reaches_visible_child_of_hidden_entity() {
+        let mut world = World::new();
+        let tab_group = world.spawn(TabGroup::new(0)).id();
+        let hidden = world
+            .spawn((TabIndex(0), InheritedVisibility::HIDDEN, ChildOf(tab_group)))
+            .id();
+        let visible = world
+            .spawn((TabIndex(0), InheritedVisibility::VISIBLE, ChildOf(hidden)))
+            .id();
+
+        let mut system_state: SystemState<TabNavigation> = SystemState::new(&mut world);
+        let nav = system_state.get(&world).unwrap();
+        assert_eq!(
+            nav.navigate(&InputFocus::default(), NavAction::First),
+            Ok(visible)
+        );
+        assert_eq!(
+            nav.navigate(&InputFocus::default(), NavAction::Last),
+            Ok(visible)
+        );
     }
 
     /// Sets up an app with a primary window and both the input-focus and tab-navigation plugins.

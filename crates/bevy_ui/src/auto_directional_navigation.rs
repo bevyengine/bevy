@@ -18,7 +18,6 @@
 //! [`DirectionalNavigationMap`](bevy_input_focus::directional_navigation::DirectionalNavigationMap).
 
 use crate::{ComputedNode, ComputedUiTargetCamera, DefaultUiCamera, UiGlobalTransform};
-use bevy_camera::visibility::InheritedVisibility;
 use bevy_ecs::{prelude::*, system::SystemParam};
 use bevy_math::{ops, CompassOctant, Dir2, Vec2};
 use bevy_window::Window;
@@ -28,7 +27,7 @@ use bevy_input_focus::{
         AutoNavigationConfig, DirectionalNavigation, DirectionalNavigationError, FocusableArea,
     },
     navigator::find_best_candidate,
-    AutoFocus, FocusCause, Focusable,
+    AutoFocus, FocusCause, FocusCheck, Focusable,
 };
 
 use bevy_reflect::{prelude::*, Reflect};
@@ -124,6 +123,8 @@ pub struct AutoDirectionalNavigator<'w, 's> {
     pub manual_directional_navigation: DirectionalNavigation<'w, 's>,
     /// Configuration for the automated portion of the navigation algorithm.
     pub config: Res<'w, AutoNavigationConfig>,
+    /// Filters out entities which may not receive focus.
+    focus_check: FocusCheck<'w, 's>,
     /// The entities which can possibly be navigated to automatically.
     navigable_entities_query: Query<
         'w,
@@ -133,10 +134,9 @@ pub struct AutoDirectionalNavigator<'w, 's> {
             &'static ComputedUiTargetCamera,
             &'static ComputedNode,
             &'static UiGlobalTransform,
-            &'static InheritedVisibility,
             Has<AutoFocus>,
         ),
-        (With<AutoDirectionalNavigation>, With<Focusable>),
+        With<AutoDirectionalNavigation>,
     >,
     /// A query used to get the target camera and the [`FocusableArea`] for a given entity to be used in automatic navigation.
     camera_and_focusable_area_query: Query<
@@ -154,11 +154,7 @@ pub struct AutoDirectionalNavigator<'w, 's> {
     ///
     /// Used to prioritize which camera's UI receives focus when it has to be recovered from scratch.
     default_ui_camera: DefaultUiCamera<'w, 's>,
-    /// UI nodes that only navigate through manual edges: [`Focusable`] without
-    /// [`AutoDirectionalNavigation`] (which are covered by `camera_and_focusable_area_query`).
-    /// Windows are excluded, as they can hold focus without being navigable.
-    focusable_query:
-        Query<'w, 's, Option<&'static InheritedVisibility>, (With<Focusable>, Without<Window>)>,
+    windows: Query<'w, 's, (), With<Window>>,
 }
 
 impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
@@ -194,7 +190,9 @@ impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
                             &self.get_navigable_nodes(target_camera),
                             &self.config,
                         )
-                    } else if !self.is_visible_manual_focus(current_focus) {
+                    } else if !self.focus_check.can_focus(current_focus)
+                        || self.windows.contains(current_focus)
+                    {
                         self.find_fallback_focus(direction)
                     } else {
                         None
@@ -224,17 +222,6 @@ impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
         }
     }
 
-    /// Returns whether `entity` is a visible UI node that only navigates through manual edges.
-    ///
-    /// While such a node is visible, navigating away from it is left to the manual map.
-    /// A hidden one has nothing left to navigate to, so focus is recovered elsewhere.
-    /// Nodes without [`InheritedVisibility`] count as visible.
-    fn is_visible_manual_focus(&self, entity: Entity) -> bool {
-        self.focusable_query
-            .get(entity)
-            .is_ok_and(|visibility| visibility.is_none_or(|visibility| visibility.get()))
-    }
-
     /// Searches for an entity to focus when navigation has no usable current focus to start from.
     ///
     /// Entities rendered by the default UI camera are prioritized so focus is recovered into the
@@ -251,16 +238,9 @@ impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
         self.navigable_entities_query
             .iter()
             .filter_map(
-                |(
-                    entity,
-                    computed_target_camera,
-                    computed,
-                    transform,
-                    inherited_visibility,
-                    has_auto_focus,
-                )| {
+                |(entity, computed_target_camera, computed, transform, has_auto_focus)| {
                     let camera = computed_target_camera.get()?;
-                    if computed.is_empty() || !inherited_visibility.get() {
+                    if computed.is_empty() || !self.focus_check.can_focus(entity) {
                         return None;
                     }
                     let is_default_camera = default_camera == Some(camera);
@@ -303,30 +283,28 @@ impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
     fn get_navigable_nodes(&self, target_camera: Entity) -> Vec<FocusableArea> {
         self.navigable_entities_query
             .iter()
-            .filter_map(
-                |(entity, computed_target_camera, computed, transform, inherited_visibility, _)| {
-                    // Skip hidden or zero-size nodes
-                    if computed.is_empty() || !inherited_visibility.get() {
-                        return None;
-                    }
-                    // Accept nodes that have the same target camera as the desired target camera
-                    if let Some(tc) = computed_target_camera.get()
-                        && tc == target_camera
-                    {
-                        let (scale, rotation, translation) = transform.to_scale_angle_translation();
-                        let scaled_size = computed.size() * computed.inverse_scale_factor() * scale;
-                        let rotated_size = get_rotated_bounds(scaled_size, rotation);
-                        Some(FocusableArea {
-                            entity,
-                            position: translation * computed.inverse_scale_factor(),
-                            size: rotated_size,
-                        })
-                    } else {
-                        // The node either does not have a target camera or it is not the same as the desired one.
-                        None
-                    }
-                },
-            )
+            .filter_map(|(entity, computed_target_camera, computed, transform, _)| {
+                // Skip hidden or zero-size nodes
+                if computed.is_empty() || !self.focus_check.can_focus(entity) {
+                    return None;
+                }
+                // Accept nodes that have the same target camera as the desired target camera
+                if let Some(tc) = computed_target_camera.get()
+                    && tc == target_camera
+                {
+                    let (scale, rotation, translation) = transform.to_scale_angle_translation();
+                    let scaled_size = computed.size() * computed.inverse_scale_factor() * scale;
+                    let rotated_size = get_rotated_bounds(scaled_size, rotation);
+                    Some(FocusableArea {
+                        entity,
+                        position: translation * computed.inverse_scale_factor(),
+                        size: rotated_size,
+                    })
+                } else {
+                    // The node either does not have a target camera or it is not the same as the desired one.
+                    None
+                }
+            })
             .collect()
     }
 
@@ -382,7 +360,7 @@ fn get_rotated_bounds(size: Vec2, rotation: f32) -> Vec2 {
 mod tests {
     use super::*;
     use bevy_app::App;
-    use bevy_camera::{Camera, RenderTarget};
+    use bevy_camera::{visibility::InheritedVisibility, Camera, RenderTarget};
     use bevy_ecs::system::RunSystemOnce;
     use bevy_input_focus::{
         directional_navigation::DirectionalNavigationPlugin, AcquireFocus, FocusGained, InputFocus,

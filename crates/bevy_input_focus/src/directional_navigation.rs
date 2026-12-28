@@ -43,7 +43,7 @@
 //!
 //! Manually define your navigation using the [`DirectionalNavigationMap`], and use the
 //! [`DirectionalNavigation`] system parameter to navigate between components.
-//! Destinations must have the [`Focusable`] component when navigation occurs.
+//! Destinations must pass [`FocusCheck`] when navigation occurs.
 //! You can define navigation connections using methods like
 //! [`add_edge`](DirectionalNavigationMap::add_edge) and
 //! [`add_looping_edges`](DirectionalNavigationMap::add_looping_edges).
@@ -57,7 +57,7 @@
 //! - **Cross-layer navigation**: Connect elements across different UI layers or z-index levels
 //! - **Custom behavior**: Implement domain-specific navigation patterns (e.g., spreadsheet-style wrapping)
 
-use crate::{navigator::find_best_candidate, FocusCause, Focusable, InputFocus};
+use crate::{navigator::find_best_candidate, FocusCause, FocusCheck, InputFocus};
 use bevy_app::prelude::*;
 use bevy_ecs::{
     entity::{EntityHashMap, EntityHashSet},
@@ -399,8 +399,7 @@ pub struct DirectionalNavigation<'w, 's> {
     pub focus: ResMut<'w, InputFocus>,
     /// The directional navigation map containing manually defined connections between entities.
     pub map: Res<'w, DirectionalNavigationMap>,
-    /// Entities which may receive input focus.
-    focusable: Query<'w, 's, (), With<Focusable>>,
+    focus_check: FocusCheck<'w, 's>,
 }
 
 impl DirectionalNavigation<'_, '_> {
@@ -426,7 +425,7 @@ impl DirectionalNavigation<'_, '_> {
                     direction,
                 }),
                 NavNeighbor::Set(new_focus) => {
-                    if self.focusable.contains(new_focus) {
+                    if self.focus_check.can_focus(new_focus) {
                         self.focus.set(new_focus, FocusCause::Navigated);
                         Ok(new_focus)
                     } else {
@@ -570,7 +569,10 @@ pub fn auto_generate_navigation_edges(
 #[cfg(test)]
 mod tests {
     use alloc::vec;
+    use bevy_camera::visibility::InheritedVisibility;
     use bevy_ecs::system::RunSystemOnce;
+
+    use crate::Focusable;
 
     use super::*;
 
@@ -814,7 +816,14 @@ mod tests {
         );
         assert_eq!(world.resource::<InputFocus>().get(), Some(current));
 
-        world.entity_mut(destination).insert(Focusable);
+        world
+            .entity_mut(destination)
+            .insert((Focusable, InheritedVisibility::HIDDEN));
+        assert!(world.run_system_once(navigate_east).unwrap().is_err());
+
+        world
+            .entity_mut(destination)
+            .insert(InheritedVisibility::VISIBLE);
         assert_eq!(
             world.run_system_once(navigate_east).unwrap(),
             Ok(destination)

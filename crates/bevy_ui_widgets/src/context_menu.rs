@@ -365,6 +365,7 @@ mod tests {
     };
     use bevy_app::TaskPoolPlugin;
     use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_camera::visibility::InheritedVisibility;
     use bevy_camera::{
         ComputedCameraValues, NormalizedRenderTarget, RenderTarget, RenderTargetInfo, Viewport,
     };
@@ -539,6 +540,12 @@ mod tests {
             ))
             .id();
         let scene_owner = world.spawn(HasContextMenu).id();
+        // Nothing propagates visibility here, and hidden entities can't be focused.
+        for entity in [target, row, other, plain] {
+            world
+                .entity_mut(entity)
+                .insert(InheritedVisibility::VISIBLE);
+        }
         world
             .resource_mut::<InputFocus>()
             .set(target, FocusCause::Navigated);

@@ -39,6 +39,9 @@ pub mod tab_navigation;
 mod autofocus;
 pub use autofocus::*;
 
+mod focus_check;
+pub use focus_check::*;
+
 mod gained_and_lost;
 pub use gained_and_lost::*;
 
@@ -318,13 +321,16 @@ pub fn on_window_acquire_focus_clear(
     }
 }
 
-/// Observer which focuses the first [`Focusable`] target of an [`AcquireFocus`] request.
+/// Observer which focuses the first target of an [`AcquireFocus`] request that passes [`FocusCheck`].
 pub fn acquire_focus(
     mut acquire_focus: On<AcquireFocus>,
-    focusable: Query<(), (With<Focusable>, Without<Window>)>,
+    focus_check: FocusCheck,
+    windows: Query<(), With<Window>>,
     mut focus: ResMut<InputFocus>,
 ) {
-    if focusable.contains(acquire_focus.focused_entity) {
+    if focus_check.can_focus(acquire_focus.focused_entity)
+        && !windows.contains(acquire_focus.focused_entity)
+    {
         acquire_focus.propagate(false);
         if focus.get() != Some(acquire_focus.focused_entity) {
             focus.set(acquire_focus.focused_entity, FocusCause::Navigated);
@@ -626,6 +632,7 @@ mod tests {
 
     use alloc::string::String;
     use bevy_app::Startup;
+    use bevy_camera::visibility::InheritedVisibility;
     use bevy_ecs::{observer::On, system::RunSystemOnce, world::DeferredWorld};
     use bevy_input::{
         keyboard::{Key, KeyCode},
@@ -1001,6 +1008,23 @@ mod tests {
 
         app.world_mut().trigger(AcquireFocus {
             focused_entity: child,
+            window,
+        });
+
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(parent));
+    }
+
+    #[test]
+    fn acquire_focus_passes_over_hidden_entity() {
+        let (mut app, window) = acquire_focus_app();
+        let parent = app.world_mut().spawn(Focusable).id();
+        let hidden = app
+            .world_mut()
+            .spawn((Focusable, InheritedVisibility::HIDDEN, ChildOf(parent)))
+            .id();
+
+        app.world_mut().trigger(AcquireFocus {
+            focused_entity: hidden,
             window,
         });
 
