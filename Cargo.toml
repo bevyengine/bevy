@@ -1416,6 +1416,19 @@ category = "3D Rendering"
 wasm = true
 
 [[example]]
+name = "lens_flare"
+path = "examples/3d/lens_flare.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.lens_flare]
+name = "Lens Flare"
+description = "Shows the glare and ghosts that a camera's lens makes around the sun and lamps"
+category = "3D Rendering"
+# Needs compute shaders, which WebGL doesn't have
+wasm = false
+
+[[example]]
 name = "lines"
 path = "examples/3d/lines.rs"
 doc-scrape-examples = true
