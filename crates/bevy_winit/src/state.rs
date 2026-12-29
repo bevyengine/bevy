@@ -18,6 +18,7 @@ use bevy_math::{ivec2, DVec2, Vec2};
 use bevy_platform::time::Instant;
 #[cfg(not(target_family = "wasm"))]
 use bevy_tasks::tick_global_task_pools_on_main_thread;
+use bevy_time::{Real, Time};
 #[cfg(target_family = "wasm")]
 use winit::platform::web::EventLoopExtWebSys;
 use winit::{
@@ -220,13 +221,21 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
 
         WINIT_WINDOWS.with_borrow(|winit_windows| {
             ACCESS_KIT_ADAPTERS.with_borrow_mut(|access_kit_adapters| {
+                let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+
                 let mut windows = self
                     .windows_system_state
                     .get_mut(self.app.world_mut())
                     .unwrap();
 
                 let Some(window) = winit_windows.get_window_entity(window_id) else {
-                    warn!("Skipped event {event:?} for unknown winit Window Id {window_id:?}");
+                    // `despawn_windows` removes a window before dropping it, and dropping it is what
+                    // makes winit send `Destroyed`, so that event always arrives for an unknown window.
+                    if matches!(event, WindowEvent::Destroyed) {
+                        trace!("Window {window_id:?} destroyed after it was removed");
+                    } else {
+                        warn!("Skipped event {event:?} for unknown winit Window Id {window_id:?}");
+                    }
                     return;
                 };
 
@@ -277,7 +286,8 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                         is_synthetic: false,
                         ..
                     } => {
-                        let keyboard_input = converters::convert_keyboard_input(event, window);
+                        let keyboard_input =
+                            converters::convert_keyboard_input(event, window, timestamp);
                         if event.state.is_pressed() {
                             pressed_keys.0.insert(
                                 keyboard_input.key_code,
@@ -317,6 +327,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                             button: converters::convert_mouse_button(button),
                             state: converters::convert_element_state(state),
                             window,
+                            timestamp,
                         });
                     }
                     WindowEvent::PinchGesture { delta, .. } => {
@@ -344,6 +355,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                                     y,
                                     window,
                                     phase,
+                                    timestamp,
                                 });
                             }
                             event::MouseScrollDelta::PixelDelta(p) => {
@@ -353,6 +365,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                                     y: p.y as f32,
                                     window,
                                     phase,
+                                    timestamp,
                                 });
                             }
                         }
@@ -362,7 +375,9 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                             .location
                             .to_logical(win.resolution.scale_factor() as f64);
                         self.bevy_window_events
-                            .send(converters::convert_touch_input(touch, location, window));
+                            .send(converters::convert_touch_input(
+                                touch, location, window, timestamp,
+                            ));
                     }
                     WindowEvent::Focused(focused) => {
                         win.focused = focused;
@@ -454,11 +469,14 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
         _device_id: DeviceId,
         event: DeviceEvent,
     ) {
+        let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+
         self.device_event_received = true;
 
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event {
             let delta = Vec2::new(x as f32, y as f32);
-            self.bevy_window_events.send(MouseMotion { delta });
+            self.bevy_window_events
+                .send(MouseMotion { delta, timestamp });
         }
     }
 
@@ -801,6 +819,8 @@ impl WinitAppRunnerState {
     /// already been applied to `WinitWindowPressedKeys`, so ordinary
     /// modifier presses and releases synthesize nothing.
     fn reconcile_pending_modifiers(&mut self) {
+        let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+
         if self.pending_modifiers.is_empty() {
             return;
         }
@@ -875,6 +895,7 @@ impl WinitAppRunnerState {
                             repeat: false,
                             window,
                             text: None,
+                            timestamp,
                         });
                     } else if recorded && known_released {
                         // this side is provably up but we never saw its keyup
@@ -890,6 +911,7 @@ impl WinitAppRunnerState {
                             repeat: false,
                             window,
                             text: None,
+                            timestamp,
                         });
                     }
                 }

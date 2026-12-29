@@ -1,6 +1,6 @@
 //! Provides shadow cascade configuration and construction helpers.
 
-use bevy_camera::{Camera, Projection};
+use bevy_camera::{visibility::RenderLayers, Camera, Projection};
 use bevy_ecs::{entity::EntityHashMap, prelude::*};
 use bevy_math::{ops, Mat4, Vec3A, Vec4};
 use bevy_reflect::prelude::*;
@@ -165,10 +165,15 @@ impl From<CascadeShadowConfigBuilder> for CascadeShadowConfig {
 }
 
 /// A [`DirectionalLight`]'s per-view list of [`Cascade`]s.
+///
+/// Only views whose [`RenderLayers`] intersect the light's [`RenderLayers`] are included.
 #[derive(Component, Clone, Debug, Default, Reflect)]
 #[reflect(Component, Debug, Default, Clone)]
 pub struct Cascades {
     /// Map from a view to the configuration of each of its [`Cascade`]s.
+    ///
+    /// Views that do not share any [`RenderLayers`] with the light are absent, so indexing
+    /// this map by an arbitrary camera entity may panic.
     pub cascades: EntityHashMap<Vec<Cascade>>,
 }
 
@@ -193,32 +198,44 @@ pub struct Cascade {
 }
 
 /// Sets up [`Cascades`] for all shadow mapped [`DirectionalLight`]s.
+///
+/// Cascades are rebuilt in `PostUpdate` from the current `RenderLayers`. A layer change applied
+/// later in the same frame is not reflected here until the next frame; extraction tolerates the
+/// missing entries.
 pub fn build_directional_light_cascades(
     directional_light_shadow_map: Res<DirectionalLightShadowMap>,
-    views: Query<(Entity, &GlobalTransform, &Projection, &Camera)>,
+    views: Query<(
+        Entity,
+        &GlobalTransform,
+        &Projection,
+        &Camera,
+        Option<&RenderLayers>,
+    )>,
     mut lights: Query<(
         &GlobalTransform,
         &DirectionalLight,
         &CascadeShadowConfig,
         &mut Cascades,
+        Option<&RenderLayers>,
     )>,
 ) {
     let views = views
         .iter()
-        .filter_map(|(entity, transform, projection, camera)| {
+        .filter_map(|(entity, transform, projection, camera, layers)| {
             if camera.is_active {
-                Some((entity, projection, transform.to_matrix()))
+                Some((entity, projection, transform.to_matrix(), layers))
             } else {
                 None
             }
         })
         .collect::<Vec<_>>();
 
-    for (transform, directional_light, cascades_config, mut cascades) in &mut lights {
+    for (transform, directional_light, cascades_config, mut cascades, light_layers) in &mut lights {
+        let light_layers = light_layers.unwrap_or_default();
+        cascades.cascades.clear();
         if !directional_light.shadow_maps_enabled {
             continue;
         }
-        cascades.cascades.clear();
 
         // It is very important to the numerical and thus visual stability of shadows that
         // `world_from_light` has orthogonal upper-left 3x3 and zero translation.
@@ -230,7 +247,11 @@ pub fn build_directional_light_cascades(
         // The transpose is the inverse for orthogonal matrices.
         let light_from_world = world_from_light.transpose();
 
-        for (view_entity, projection, world_from_view) in views.iter().copied() {
+        for (view_entity, projection, world_from_view, view_layers) in views.iter().copied() {
+            if !light_layers.intersects(view_layers.unwrap_or_default()) {
+                continue;
+            }
+
             let light_view_from_camera = light_from_world * world_from_view;
             let overlap_factor = 1.0 - cascades_config.overlap_proportion;
             let far_bounds = cascades_config.bounds.iter();
@@ -332,5 +353,125 @@ fn calculate_cascade(
         clip_from_cascade,
         clip_from_world,
         texel_size: cascade_texel_size,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_app::{App, Update};
+    use bevy_camera::{
+        primitives::CascadesFrusta, visibility::ViewVisibility, PerspectiveProjection,
+    };
+
+    #[test]
+    fn cascades_only_include_matching_render_layers() {
+        let mut app = App::new();
+        app.insert_resource(DirectionalLightShadowMap::default());
+        app.add_systems(
+            Update,
+            (
+                build_directional_light_cascades,
+                crate::update_directional_light_frusta,
+            )
+                .chain(),
+        );
+
+        let camera_layer_1 = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::default(),
+                Projection::Perspective(PerspectiveProjection::default()),
+                Camera::default(),
+                RenderLayers::layer(1),
+            ))
+            .id();
+        let camera_layer_2 = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::default(),
+                Projection::Perspective(PerspectiveProjection::default()),
+                Camera::default(),
+                RenderLayers::layer(2),
+            ))
+            .id();
+
+        let light = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::default(),
+                DirectionalLight {
+                    shadow_maps_enabled: true,
+                    ..Default::default()
+                },
+                CascadeShadowConfigBuilder::default().build(),
+                Cascades::default(),
+                CascadesFrusta::default(),
+                ViewVisibility::VISIBLE,
+                RenderLayers::layer(1),
+            ))
+            .id();
+
+        app.update();
+
+        let cascades = app.world().get::<Cascades>(light).unwrap();
+        assert!(cascades.cascades.contains_key(&camera_layer_1));
+        assert!(!cascades.cascades.contains_key(&camera_layer_2));
+
+        let frusta = app.world().get::<CascadesFrusta>(light).unwrap();
+        assert!(frusta.frusta.contains_key(&camera_layer_1));
+        assert!(!frusta.frusta.contains_key(&camera_layer_2));
+    }
+
+    #[test]
+    fn default_render_layers_build_cascades_and_frusta() {
+        let mut app = App::new();
+        app.insert_resource(DirectionalLightShadowMap::default());
+        app.add_systems(
+            Update,
+            (
+                build_directional_light_cascades,
+                crate::update_directional_light_frusta,
+            )
+                .chain(),
+        );
+
+        let camera = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::default(),
+                Projection::Perspective(PerspectiveProjection::default()),
+                Camera::default(),
+            ))
+            .id();
+        let light = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::default(),
+                DirectionalLight {
+                    shadow_maps_enabled: true,
+                    ..Default::default()
+                },
+                CascadeShadowConfigBuilder::default().build(),
+                Cascades::default(),
+                CascadesFrusta::default(),
+                ViewVisibility::VISIBLE,
+            ))
+            .id();
+
+        app.update();
+
+        assert!(app
+            .world()
+            .get::<Cascades>(light)
+            .unwrap()
+            .cascades
+            .contains_key(&camera));
+        assert!(app
+            .world()
+            .get::<CascadesFrusta>(light)
+            .unwrap()
+            .frusta
+            .contains_key(&camera));
     }
 }

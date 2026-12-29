@@ -23,7 +23,8 @@ use bevy::{
 
 #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
 use bevy::anti_alias::dlss::{
-    Dlss, DlssPerfQualityMode, DlssProjectId, DlssSuperResolutionSupported,
+    Dlss, DlssPerfQualityMode, DlssProjectId, DlssSuperResolutionFeature,
+    DlssSuperResolutionSupported,
 };
 
 fn main() {
@@ -209,7 +210,7 @@ fn modify_aa(
             .remove::<Fxaa>()
             .remove::<Smaa>()
             .remove::<TaaComponents>()
-            .insert(Dlss::default());
+            .insert(Dlss::<DlssSuperResolutionFeature>::default());
     }
 
     // DLSS Settings

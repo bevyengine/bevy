@@ -271,6 +271,7 @@ mod tests {
     use super::*;
     use async_channel::Receiver;
     use bevy_diagnostic::FrameCount;
+    use bevy_time::{Real, Time};
     use bevy_ui::{ComputedUiTargetCamera, UiGlobalTransform};
     use bevy_window::{PrimaryWindow, Window};
     use serde_json::json;
@@ -281,6 +282,7 @@ mod tests {
         world.init_resource::<Messages<WindowEvent>>();
         world.init_resource::<InputQueue>();
         world.init_resource::<PendingInputResponses>();
+        world.init_resource::<Time<Real>>();
         let window = world.spawn((Window::default(), PrimaryWindow)).id();
         (world, window)
     }

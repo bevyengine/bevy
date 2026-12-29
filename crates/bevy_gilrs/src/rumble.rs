@@ -1,11 +1,13 @@
 //! Handle user specified rumble request events.
 use crate::{Gilrs, GilrsGamepads};
+use bevy_ecs::error::ErrorChain;
 use bevy_ecs::prelude::{MessageReader, Res, ResMut, Resource};
 use bevy_input::gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest};
-use bevy_platform::cell::SyncCell;
 use bevy_platform::collections::HashMap;
 use bevy_time::{Real, Time};
+use core::sync::SyncView;
 use core::time::Duration;
+use derive_more::derive::From;
 use gilrs::{
     ff::{self, BaseEffect, BaseEffectType, Repeat, Replay},
     GamepadId,
@@ -24,15 +26,16 @@ struct RunningRumble {
         dead_code,
         reason = "We don't need to read this field, as its purpose is to keep the rumble effect going until the field is dropped."
     )]
-    effect: SyncCell<ff::Effect>,
+    effect: SyncView<ff::Effect>,
 }
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 enum RumbleError {
     #[error("gamepad not found")]
     GamepadNotFound,
-    #[error("gilrs error while rumbling gamepad: {0}")]
-    GilrsError(#[from] ff::Error),
+    #[error("gilrs error while rumbling gamepad: {}", ErrorChain(.0))]
+    #[from(ff::Error)]
+    GilrsError(ff::Error),
 }
 
 /// Contains the gilrs rumble effects that are currently running for each gamepad
@@ -121,7 +124,7 @@ fn handle_rumble_request(
             let deadline = current_time + duration;
             gamepad_rumbles.push(RunningRumble {
                 deadline,
-                effect: SyncCell::new(effect),
+                effect: SyncView::new(effect),
             });
         }
     }

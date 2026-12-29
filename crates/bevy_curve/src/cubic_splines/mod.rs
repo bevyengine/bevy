@@ -14,7 +14,7 @@ use {alloc::vec, alloc::vec::Vec, core::iter::once, itertools::Itertools};
 /// A spline composed of a single cubic Bezier curve.
 ///
 /// Useful for user-drawn curves with local control, or animation easing. See
-/// [`CubicSegment::new_bezier_easing`] for use in easing.
+/// [`CubicBezierEasing`] for use in easing.
 ///
 /// ### Interpolation
 ///
@@ -1050,10 +1050,241 @@ impl<P: VectorSpace<Scalar = f32>> CubicSegment<P> {
     }
 }
 
-/// The `CubicSegment<Vec2>` can be used as a 2-dimensional easing curve for animation.
+/// A 0–1 cubic Bézier easing curve with fixed endpoints `p0 = (0, 0)` and `p3 = (1, 1)` and two
+/// interior control points `p1` and `p2`.
 ///
-/// The x-axis of the curve is time, and the y-axis is the output value. This struct provides
-/// methods for extremely fast solves for y given x.
+/// The x-axis represents normalized time in `[0, 1]` and the y-axis represents the eased output
+/// value. Control-point `x` coordinates are clamped to `0.0..=1.0` on construction, which guarantees that `x(t)`
+/// defines a single-valued function `y(x)`.
+/// Control-point `y` coordinates are unrestricted and may extend outside `0.0..=1.0`.
+///
+/// Implements [`Curve<f32>`](crate::Curve) over [`Interval::UNIT`](crate::Interval::UNIT).
+///
+/// # Usage
+///
+/// ```
+/// # use bevy_curve::prelude::*;
+/// let ease = CubicBezierEasing::new((0.25, 0.1), (0.25, 1.0));
+/// assert_eq!(ease.sample_clamped(0.0), 0.0);
+/// assert_eq!(ease.sample_clamped(1.0), 1.0);
+/// ```
+///
+/// # How cubic easing works
+///
+/// Easing is generally accomplished with the help of "shaping functions": curves that start at
+/// `(0, 0)` and end at `(1, 1)`. The x-axis is normalized `time` from `0` to `1`, and the y-axis
+/// is the eased progress (which may overshoot beyond `0..=1`).
+///
+/// Because a cubic Bézier is parametric, `B(t) = (x(t), y(t))`, evaluating `y` at a given `x`
+/// requires solving `x(t) = x` for `t ∈ [0, 1]` and evaluating `y(t)`. Since `p1.x, p2.x ∈ [0, 1]`
+/// ensures `dx/dt >= 0` everywhere on `[0, 1]`, this type solves `x(t) = x` using safeguarded
+/// Newton-Raphson iteration with a bisection fallback for steep or zero-slope regions.
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "bevy_reflect",
+    derive(Reflect),
+    reflect(Debug, Default, Clone, PartialEq)
+)]
+pub struct CubicBezierEasing {
+    p1: Vec2,
+    p2: Vec2,
+}
+
+impl CubicBezierEasing {
+    /// Linear easing `cubic-bezier(0.25, 0.25, 0.75, 0.75)`.
+    pub const LINEAR: Self = Self {
+        p1: Vec2::new(0.25, 0.25),
+        p2: Vec2::new(0.75, 0.75),
+    };
+
+    /// Standard CSS `ease`: `cubic-bezier(0.25, 0.1, 0.25, 1.0)`.
+    pub const EASE: Self = Self {
+        p1: Vec2::new(0.25, 0.1),
+        p2: Vec2::new(0.25, 1.0),
+    };
+
+    /// Standard CSS `ease-in`: `cubic-bezier(0.42, 0.0, 1.0, 1.0)`.
+    pub const EASE_IN: Self = Self {
+        p1: Vec2::new(0.42, 0.0),
+        p2: Vec2::new(1.0, 1.0),
+    };
+
+    /// Standard CSS `ease-out`: `cubic-bezier(0.0, 0.0, 0.58, 1.0)`.
+    pub const EASE_OUT: Self = Self {
+        p1: Vec2::new(0.0, 0.0),
+        p2: Vec2::new(0.58, 1.0),
+    };
+
+    /// Standard CSS `ease-in-out`: `cubic-bezier(0.42, 0.0, 0.58, 1.0)`.
+    pub const EASE_IN_OUT: Self = Self {
+        p1: Vec2::new(0.42, 0.0),
+        p2: Vec2::new(0.58, 1.0),
+    };
+
+    /// Creates a new cubic Bézier easing curve from interior control points `p1` and `p2`.
+    ///
+    /// `p1.x` and `p2.x` are clamped to `0.0..=1.0` (with `NaN` mapped to `0.0`) so that `x(t)`
+    /// is monotonically non-decreasing over `[0, 1]`. `p1.y` and `p2.y` are preserved as given,
+    /// allowing overshoot or anticipation outside `0.0..=1.0`.
+    #[inline]
+    pub fn new(p1: impl Into<Vec2>, p2: impl Into<Vec2>) -> Self {
+        let p1 = p1.into();
+        let p2 = p2.into();
+        Self {
+            p1: Vec2::new(clamp_unit_x(p1.x), p1.y),
+            p2: Vec2::new(clamp_unit_x(p2.x), p2.y),
+        }
+    }
+
+    /// Returns the first interior control point (`p1`, outgoing tangent from `(0, 0)`).
+    #[inline]
+    pub const fn p1(&self) -> Vec2 {
+        self.p1
+    }
+
+    /// Returns the second interior control point (`p2`, incoming tangent to `(1, 1)`).
+    #[inline]
+    pub const fn p2(&self) -> Vec2 {
+        self.p2
+    }
+
+    /// Returns a copy with `p1` replaced, clamping `p1.x` to `0.0..=1.0`.
+    #[inline]
+    pub fn with_p1(self, p1: impl Into<Vec2>) -> Self {
+        let p1 = p1.into();
+        Self {
+            p1: Vec2::new(clamp_unit_x(p1.x), p1.y),
+            p2: self.p2,
+        }
+    }
+
+    /// Returns a copy with `p2` replaced, clamping `p2.x` to `0.0..=1.0`.
+    #[inline]
+    pub fn with_p2(self, p2: impl Into<Vec2>) -> Self {
+        let p2 = p2.into();
+        Self {
+            p1: self.p1,
+            p2: Vec2::new(clamp_unit_x(p2.x), p2.y),
+        }
+    }
+
+    /// Returns all four cubic Bézier control points `[p0, p1, p2, p3]`.
+    #[inline]
+    pub const fn control_points(&self) -> [Vec2; 4] {
+        [Vec2::ZERO, self.p1, self.p2, Vec2::ONE]
+    }
+
+    /// Converts this easing curve into its underlying 2D parametric [`CubicSegment<Vec2>`].
+    #[inline]
+    pub fn to_cubic_segment(&self) -> CubicSegment<Vec2> {
+        CubicSegment::new_bezier(self.control_points())
+    }
+
+    /// Evaluates the eased `y` value for `time` clamped to `0.0..=1.0`.
+    ///
+    /// Always returns `0.0` at `time <= 0.0` and `1.0` at `time >= 1.0`. For interior values, the
+    /// result may lie outside `0.0..=1.0` when `p1.y` or `p2.y` overshoot.
+    ///
+    /// This is equivalent to [`Curve::sample_clamped`](crate::Curve::sample_clamped).
+    #[inline]
+    pub fn ease(&self, time: f32) -> f32 {
+        if time <= 0.0 {
+            return 0.0;
+        }
+        if time >= 1.0 {
+            return 1.0;
+        }
+        self.solve_y_given_x(time)
+    }
+
+    /// Maximum allowable error in `x` when solving `B_x(t) = x`.
+    const MAX_ERROR: f32 = 1e-5;
+
+    /// Maximum Newton-Raphson iterations before falling back to pure bisection.
+    const MAX_NEWTON_ITERS: u8 = 8;
+
+    /// Maximum bisection iterations after Newton-Raphson for steep or zero-slope curves.
+    const MAX_BISECT_ITERS: u8 = 20;
+
+    /// Solves `B_x(t) == x` for `t ∈ [0, 1]` and returns `B_y(t)`.
+    ///
+    /// Because `self.p1.x` and `self.p2.x` are constrained to `0.0..=1.0`, `B_x(t)` is guaranteed
+    /// to be monotonically non-decreasing from `0.0` to `1.0`, so bracketing `[lo, hi]` with
+    /// bisection fallback always converges.
+    #[inline]
+    fn solve_y_given_x(&self, x: f32) -> f32 {
+        let segment = self.to_cubic_segment();
+        let mut lo = 0.0_f32;
+        let mut hi = 1.0_f32;
+        let mut t_guess = x;
+        let mut pos_guess = Vec2::ZERO;
+        for _ in 0..Self::MAX_NEWTON_ITERS {
+            pos_guess = segment.position(t_guess);
+            let error = pos_guess.x - x;
+            if ops::abs(error) <= Self::MAX_ERROR {
+                return pos_guess.y;
+            }
+            if error < 0.0 {
+                lo = t_guess;
+            } else {
+                hi = t_guess;
+            }
+            let slope = segment.velocity(t_guess).x; // dx/dt
+            let next = if ops::abs(slope) > 1e-6 {
+                t_guess - error / slope
+            } else {
+                0.5 * (lo + hi)
+            };
+            t_guess = if next > lo && next < hi {
+                next
+            } else {
+                0.5 * (lo + hi)
+            };
+        }
+        for _ in 0..Self::MAX_BISECT_ITERS {
+            pos_guess = segment.position(t_guess);
+            let error = pos_guess.x - x;
+            if ops::abs(error) <= Self::MAX_ERROR || (hi - lo) <= Self::MAX_ERROR {
+                break;
+            }
+            if error < 0.0 {
+                lo = t_guess;
+            } else {
+                hi = t_guess;
+            }
+            t_guess = 0.5 * (lo + hi);
+        }
+        pos_guess.y
+    }
+}
+
+impl Default for CubicBezierEasing {
+    fn default() -> Self {
+        Self::EASE
+    }
+}
+
+impl From<CubicBezierEasing> for CubicSegment<Vec2> {
+    #[inline]
+    fn from(value: CubicBezierEasing) -> Self {
+        value.to_cubic_segment()
+    }
+}
+
+#[inline]
+fn clamp_unit_x(x: f32) -> f32 {
+    if x.is_nan() {
+        0.0
+    } else {
+        x.clamp(0.0, 1.0)
+    }
+}
+
+/// Deprecated 2D easing helpers on [`CubicSegment<Vec2>`].
+///
+/// Prefer [`CubicBezierEasing`], which enforces unit-interval `x` bounds and implements
+/// [`Curve<f32>`](crate::Curve).
 impl CubicSegment<Vec2> {
     /// Construct a cubic Bezier curve for animation easing, with control points `p1` and `p2`. A
     /// cubic Bezier easing curve has control point `p0` at (0, 0) and `p3` at (1, 1), leaving only
@@ -1061,7 +1292,11 @@ impl CubicSegment<Vec2> {
     /// fixed to ensure the animation begins at 0, and ends at 1.
     ///
     /// This is a very common tool for UI animations that accelerate and decelerate smoothly. For
-    /// example, the ubiquitous "ease-in-out" is defined as `(0.25, 0.1), (0.25, 1.0)`.
+    /// example, the ubiquitous "ease" is defined as `(0.25, 0.1), (0.25, 1.0)`.
+    #[deprecated(
+        since = "0.21.0",
+        note = "Use `CubicBezierEasing::new` instead, which enforces monotonic unit-interval x bounds and implements `Curve<f32>`."
+    )]
     #[cfg(feature = "alloc")]
     pub fn new_bezier_easing(p1: impl Into<Vec2>, p2: impl Into<Vec2>) -> Self {
         let (p0, p3) = (Vec2::ZERO, Vec2::ONE);
@@ -1078,64 +1313,26 @@ impl CubicSegment<Vec2> {
     /// of a straight line. This eased result may be outside the range `0..=1`, however it will
     /// always start at 0 and end at 1: `ease(0) = 0` and `ease(1) = 1`.
     ///
+    /// This method assumes the segment starts at `(0, 0)`, ends at `(1, 1)`, and is monotonically
+    /// non-decreasing in `x`. Prefer [`CubicBezierEasing`], which guarantees these invariants.
+    ///
     /// ```
     /// # use bevy_math::prelude::*;
     /// # use bevy_curve::prelude::*;
     /// # #[cfg(feature = "alloc")]
     /// # {
+    /// # #[expect(deprecated, reason = "doc example for deprecated method")]
+    /// # {
     /// let cubic_bezier = CubicSegment::new_bezier_easing((0.25, 0.1), (0.25, 1.0));
     /// assert_eq!(cubic_bezier.ease(0.0), 0.0);
     /// assert_eq!(cubic_bezier.ease(1.0), 1.0);
     /// # }
+    /// # }
     /// ```
-    ///
-    /// # How cubic easing works
-    ///
-    /// Easing is generally accomplished with the help of "shaping functions". These are curves that
-    /// start at (0,0) and end at (1,1). The x-axis of this plot is the current `time` of the
-    /// animation, from 0 to 1. The y-axis is how far along the animation is, also from 0 to 1. You
-    /// can imagine that if the shaping function is a straight line, there is a 1:1 mapping between
-    /// the `time` and how far along your animation is. If the `time` = 0.5, the animation is
-    /// halfway through. This is known as linear interpolation, and results in objects animating
-    /// with a constant velocity, and no smooth acceleration or deceleration at the start or end.
-    ///
-    /// ```text
-    /// y
-    /// │         ●
-    /// │       ⬈
-    /// │     ⬈
-    /// │   ⬈
-    /// │ ⬈
-    /// ●─────────── x (time)
-    /// ```
-    ///
-    /// Using cubic Beziers, we have a curve that starts at (0,0), ends at (1,1), and follows a path
-    /// determined by the two remaining control points (handles). These handles allow us to define a
-    /// smooth curve. As `time` (x-axis) progresses, we now follow the curve, and use the `y` value
-    /// to determine how far along the animation is.
-    ///
-    /// ```text
-    /// y
-    ///          ⬈➔●
-    /// │      ⬈
-    /// │     ↑
-    /// │     ↑
-    /// │    ⬈
-    /// ●➔⬈───────── x (time)
-    /// ```
-    ///
-    /// To accomplish this, we need to be able to find the position `y` on a curve, given the `x`
-    /// value. Cubic curves are implicit parametric functions like B(t) = (x,y). To find `y`, we
-    /// first solve for `t` that corresponds to the given `x` (`time`). We use the Newton-Raphson
-    /// root-finding method to quickly find a value of `t` that is very near the desired value of
-    /// `x`. Once we have this we can easily plug that `t` into our curve's `position` function, to
-    /// find the `y` component, which is how far along our animation should be. In other words:
-    ///
-    /// > Given `time` in `0..=1`
-    ///
-    /// > Use Newton's method to find a value of `t` that results in B(t) = (x,y) where `x == time`
-    ///
-    /// > Once a solution is found, use the resulting `y` value as the final result
+    #[deprecated(
+        since = "0.21.0",
+        note = "Use `CubicBezierEasing` (`Curve::sample_clamped` or `CubicBezierEasing::ease`) instead; `CubicSegment<Vec2>` does not guarantee a monotonic `[0, 1]` x-domain."
+    )]
     #[inline]
     pub fn ease(&self, time: f32) -> f32 {
         let x = time.clamp(0.0, 1.0);
@@ -1650,9 +1847,12 @@ impl<P: VectorSpace> From<CubicCurve<P>> for RationalCurve<P> {
 #[cfg(feature = "alloc")]
 #[cfg(test)]
 mod tests {
-    use crate::cubic_splines::{
-        CubicBSpline, CubicBezier, CubicGenerator, CubicNurbs, CubicSegment, RationalCurve,
-        RationalGenerator,
+    use crate::{
+        cubic_splines::{
+            CubicBSpline, CubicBezier, CubicBezierEasing, CubicGenerator, CubicNurbs, CubicSegment,
+            RationalCurve, RationalGenerator,
+        },
+        Curve, Interval,
     };
     use alloc::vec::Vec;
     use bevy_math::{
@@ -1693,20 +1893,74 @@ mod tests {
     #[test]
     fn easing_simple() {
         // A curve similar to ease-in-out, but symmetric
-        let bezier = CubicSegment::new_bezier_easing([1.0, 0.0], [0.0, 1.0]);
+        let bezier = CubicBezierEasing::new([1.0, 0.0], [0.0, 1.0]);
+        assert_eq!(bezier.domain(), Interval::UNIT);
         assert_eq!(bezier.ease(0.0), 0.0);
         assert!(bezier.ease(0.2) < 0.2); // tests curve
         assert_eq!(bezier.ease(0.5), 0.5); // true due to symmetry
         assert!(bezier.ease(0.8) > 0.8); // tests curve
         assert_eq!(bezier.ease(1.0), 1.0);
+        assert_eq!(bezier.sample(-0.1), None);
+        assert_eq!(bezier.sample(1.1), None);
+        assert_eq!(bezier.sample(0.5), Some(0.5));
+        assert_eq!(bezier.sample_clamped(-0.5), 0.0);
+        assert_eq!(bezier.sample_clamped(1.5), 1.0);
     }
 
-    /// A curve that forms an upside-down "U", that should extend below 0.0. Useful for animations
+    /// Control-point `x` coordinates are clamped to `[0, 1]` while `y` may overshoot.
+    #[test]
+    fn easing_clamps_x_and_preserves_y() {
+        let bezier = CubicBezierEasing::new((-0.5, -1.25), (1.75, 2.5));
+        assert_eq!(bezier.p1(), vec2(0.0, -1.25));
+        assert_eq!(bezier.p2(), vec2(1.0, 2.5));
+        assert_eq!(bezier.with_p1((2.0, 0.5)).p1(), vec2(1.0, 0.5));
+        assert_eq!(bezier.with_p2((-1.0, 0.5)).p2(), vec2(0.0, 0.5));
+        assert_eq!(
+            CubicBezierEasing::new((f32::NAN, 0.5), (0.5, 0.5)).p1().x,
+            0.0
+        );
+        assert_eq!(
+            CubicBezierEasing::LINEAR.control_points(),
+            [Vec2::ZERO, vec2(0.25, 0.25), vec2(0.75, 0.75), Vec2::ONE]
+        );
+        for i in 0..=10 {
+            let x = i as f32 / 10.0;
+            assert!(ops::abs(CubicBezierEasing::LINEAR.ease(x) - x) < 1e-4);
+        }
+    }
+
+    /// Curves with zero horizontal derivative (`dx/dt == 0`) must still converge cleanly without
+    /// diverging or returning `NaN`.
+    #[test]
+    fn easing_zero_slope_converges() {
+        // `dx/dt == 0` at `t = 0.5`
+        let inflection = CubicBezierEasing::new([1.0, 0.0], [0.0, 1.0]);
+        for i in 0..=100 {
+            let x = i as f32 / 100.0;
+            let y = inflection.ease(x);
+            assert!(y.is_finite(), "non-finite ease({x}) = {y}");
+            assert!(
+                (0.0..=1.0).contains(&y),
+                "unexpected out-of-range ease({x}) = {y}"
+            );
+        }
+        let near_mid = inflection.ease(0.501);
+        assert!(near_mid > 0.5 && near_mid < 0.65, "near_mid = {near_mid}");
+
+        // `x(t) = t^3`, so `dx/dt == 0` at `t = 0`
+        let cubic_x = CubicBezierEasing::new([0.0, 0.5], [0.0, 1.0]);
+        let y = cubic_x.ease(0.001);
+        assert!(y.is_finite());
+        // At x = 0.001, t = 0.1, y(0.1) = 3*(0.81)*(0.1)*0.5 + 3*(0.9)*(0.01)*1.0 + 0.001 = 0.1495
+        assert!(ops::abs(y - 0.1495) < 1e-3, "got {y}");
+    }
+
+    /// A curve that forms an upside-down "U", that should extend above 1.0. Useful for animations
     /// that go beyond the start and end positions, e.g. bouncing.
     #[test]
     fn easing_overshoot() {
         // A curve that forms an upside-down "U", that should extend above 1.0
-        let bezier = CubicSegment::new_bezier_easing([0.0, 2.0], [1.0, 2.0]);
+        let bezier = CubicBezierEasing::new([0.0, 2.0], [1.0, 2.0]);
         assert_eq!(bezier.ease(0.0), 0.0);
         assert!(bezier.ease(0.5) > 1.5);
         assert_eq!(bezier.ease(1.0), 1.0);
@@ -1716,10 +1970,24 @@ mod tests {
     /// the start and end positions, e.g. bouncing.
     #[test]
     fn easing_undershoot() {
-        let bezier = CubicSegment::new_bezier_easing([0.0, -2.0], [1.0, -2.0]);
+        let bezier = CubicBezierEasing::new([0.0, -2.0], [1.0, -2.0]);
         assert_eq!(bezier.ease(0.0), 0.0);
         assert!(bezier.ease(0.5) < -0.5);
         assert_eq!(bezier.ease(1.0), 1.0);
+    }
+
+    #[test]
+    #[expect(
+        deprecated,
+        reason = "verifies backwards compatibility of deprecated CubicSegment easing helpers"
+    )]
+    fn deprecated_cubic_segment_easing_still_works() {
+        let segment = CubicSegment::new_bezier_easing((0.25, 0.1), (0.25, 1.0));
+        let easing = CubicBezierEasing::EASE;
+        assert_eq!(segment, easing.to_cubic_segment());
+        assert_eq!(segment.ease(0.0), 0.0);
+        assert!(ops::abs(segment.ease(0.5) - easing.ease(0.5)) < 1e-5);
+        assert_eq!(segment.ease(1.0), 1.0);
     }
 
     /// Test that a simple cardinal spline passes through all of its control points with

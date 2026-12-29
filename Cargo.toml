@@ -10,7 +10,7 @@ keywords = ["game", "engine", "gamedev", "graphics", "bevy"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/bevyengine/bevy"
 documentation = "https://docs.rs/bevy"
-rust-version = "1.100.0"
+rust-version = "1.101.0"
 
 [workspace]
 resolver = "3"
@@ -784,6 +784,9 @@ touch = ["bevy_internal/touch"]
 
 # Gestures support. Automatically enabled by `bevy_window`.
 gestures = ["bevy_internal/gestures"]
+
+# Unified input providing support for all device types supported by `bevy_input`.
+unified = ["bevy_internal/unified"]
 
 # Enable hotpatching of Bevy systems
 hotpatching = ["bevy_internal/hotpatching"]
@@ -3601,6 +3604,17 @@ category = "Stress Tests"
 wasm = true
 
 [[example]]
+name = "many_quads"
+path = "examples/stress_tests/many_quads.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.many_quads]
+name = "Many Quads"
+description = "Moves many quads every frame, drawn as one batch or as one sprite each. Used for performance testing."
+category = "Stress Tests"
+wasm = true
+
+[[example]]
 name = "many_animated_sprites"
 path = "examples/stress_tests/many_animated_sprites.rs"
 doc-scrape-examples = true
@@ -4244,6 +4258,17 @@ doc-scrape-examples = true
 [package.metadata.example.grid]
 name = "CSS Grid"
 description = "An example for CSS Grid layout"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "named_grid"
+path = "examples/ui/layout/named_grid.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.named_grid]
+name = "Named CSS Grid"
+description = "An example demonstrating named CSS Grid template areas and grid lines"
 category = "UI (User Interface)"
 wasm = true
 
@@ -6055,4 +6080,15 @@ required-features = ["system_clipboard", "clipboard_image"]
 name = "Clipboard"
 description = "Demonstrates reading and writing text and images with the system clipboard"
 category = "Usage"
+wasm = true
+
+[[example]]
+name = "input_timestamps"
+path = "examples/input/input_timestamps.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.input_timestamps]
+name = "Input Timestamps"
+description = "Prints out the timestamps that Bevy records for each input message"
+category = "Input"
 wasm = true

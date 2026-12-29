@@ -2,7 +2,7 @@ use super::{instance_manager::InstanceManager, meshlet_mesh_manager::MeshletMesh
 use crate::ShadowView;
 use bevy_camera::{visibility::RenderLayers, Camera3d, MainPassResolutionOverride};
 use bevy_core_pipeline::{
-    mip_generation::experimental::depth::{self, ViewDepthPyramid},
+    mip_generation::experimental::depth::{self, ViewDepthPyramid, DEPTH_PYRAMID_MIP_COUNT},
     prepass::{PreviousViewData, PreviousViewUniforms},
 };
 use bevy_ecs::{
@@ -44,8 +44,8 @@ pub struct ResourceManager {
     second_pass_candidates: Option<Buffer>,
     /// Sampler for a depth pyramid
     depth_pyramid_sampler: Sampler,
-    /// Dummy texture view for binding depth pyramids with less than the maximum amount of mips
-    depth_pyramid_dummy_texture: TextureView,
+    /// Dummy texture views for binding depth pyramids with less than the maximum amount of mips
+    depth_pyramid_dummy_texture: [TextureView; DEPTH_PYRAMID_MIP_COUNT],
 
     // TODO
     previous_depth_pyramids: EntityHashMap<TextureView>,
@@ -607,6 +607,7 @@ pub fn prepare_meshlet_per_frame_resources(
                 format: TextureFormat::R8Uint,
                 usage: TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -625,6 +626,7 @@ pub fn prepare_meshlet_per_frame_resources(
                 },
                 usage: TextureUsages::STORAGE_ATOMIC | TextureUsages::STORAGE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -764,6 +766,7 @@ pub fn prepare_meshlet_per_frame_resources(
             format: TextureFormat::Depth16Unorm,
             usage: TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
 
         commands.entity(view_entity).insert(MeshletViewResources {
