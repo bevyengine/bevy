@@ -21,13 +21,17 @@ const CLONE: &str = "clone";
 /// - `#[reflect(ignore)]`
 /// - `#[reflect(ignore, default, clone)]`
 /// - `#[reflect(ignore, default(custom_default_fn), clone(|value| value.clone()))]`
+/// - `#[reflect(default)]` / `#[reflect(default(custom_default_fn))]` (on reflected fields)
 /// - `#[reflect(@Tooltip("hello"), @0.0..=1.0)]`
 /// - `#[meta(Tooltip("hello"), 0.0..=1.0)]`
 #[derive(Default)]
 pub(crate) struct FieldAttributes {
     /// Excludes the field from reflection.
     pub(crate) ignore: bool,
-    /// Initializes an ignored field when the value is constructed field-by-field.
+    /// The default value for the field.
+    /// - When constructing field-by-field using reflection, this is used to initialize ignored fields
+    /// - When deserializing, this defines a default value which will be used when a field a missing from
+    ///   the source.
     pub(crate) default: TraitImpl,
     /// Clones an ignored field when the value is cloned structurally.
     pub(crate) clone: TraitImpl,
@@ -60,17 +64,15 @@ impl FieldAttributes {
                 "metadata (`@expr` or `#[meta(...)]`) is not supported on ignored fields",
             ));
         }
-        if !attributes.ignore {
-            for (name, trait_impl) in [(DEFAULT, &attributes.default), (CLONE, &attributes.clone)] {
-                if let TraitImpl::Implemented(span) | TraitImpl::Custom(_, span) = trait_impl {
-                    return Err(syn::Error::new(
-                        *span,
-                        format_args!(
-                            "`{name}` is only supported on ignored fields (`#[{REFLECT_ATTRIBUTE_NAME}({IGNORE}, {name})]`)"
-                        ),
-                    ));
-                }
-            }
+        if !attributes.ignore
+            && let TraitImpl::Implemented(span) | TraitImpl::Custom(_, span) = attributes.clone
+        {
+            return Err(syn::Error::new(
+                span,
+                format_args!(
+                    "`{CLONE}` is only supported on ignored fields (`#[{REFLECT_ATTRIBUTE_NAME}({IGNORE}, {CLONE})]`)"
+                ),
+            ));
         }
         Ok(attributes)
     }
@@ -130,25 +132,32 @@ impl FieldAttributes {
         }
     }
 
-    /// Returns the `IgnoredFieldVTable` for an ignored field of type `field_ty`.
-    pub(crate) fn ignored_field_vtable(&self, field: &Field, bevy_reflect: &Path) -> TokenStream {
+    /// Returns an `Option<unsafe fn(*mut u8)>` expression that writes the default value of the
+    /// field (`IgnoredFieldVTable::default`, `StructField::default`, or `EnumField::default`).
+    pub(crate) fn default_fn(&self, field: &Field, bevy_reflect: &Path) -> TokenStream {
         let field_ty = &field.ty;
-        let exports = quote! {#bevy_reflect::__macro_exports};
-        let default = match &self.default {
+        match &self.default {
             &TraitImpl::Implemented(span) => quote_spanned! {span=>
                 #FQOption::Some(#bevy_reflect::type_vtable::set_default::<#field_ty>)
             },
             &TraitImpl::Custom(ref impl_fn, span) => quote_spanned! {span=>
                 #FQOption::Some(
                     (|ptr: *mut u8| {
-                        // SAFETY: only called through `IgnoredFieldVTable::default`, whose caller
+                        // SAFETY: only called through the field's `default` function, whose caller
                         // guarantees that `ptr` is a valid, unique allocation of the field's type
                         unsafe { #bevy_reflect::type_vtable::set_with::<#field_ty>(ptr, #impl_fn) }
                     }) as unsafe fn(*mut u8)
                 )
             },
             TraitImpl::NotImplemented => quote! {#FQOption::None},
-        };
+        }
+    }
+
+    /// Returns the `IgnoredFieldVTable` for an ignored field of type `field_ty`.
+    pub(crate) fn ignored_field_vtable(&self, field: &Field, bevy_reflect: &Path) -> TokenStream {
+        let field_ty = &field.ty;
+        let exports = quote! {#bevy_reflect::__macro_exports};
+        let default = self.default_fn(field, bevy_reflect);
         let clone = match &self.clone {
             &TraitImpl::Implemented(span) => quote_spanned! {span=>
                 #FQOption::Some(#bevy_reflect::type_vtable::clone_into::<#field_ty>)

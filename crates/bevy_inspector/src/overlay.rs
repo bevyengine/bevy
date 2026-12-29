@@ -307,6 +307,13 @@ impl InspectorPanels {
     /// The key of the observer list panel, which
     /// [`InspectorObserversPlugin`](crate::observer_list::InspectorObserversPlugin) registers.
     pub const OBSERVERS: &'static str = "inspector.observers";
+    /// The key of the query list panel, which
+    /// [`InspectorQueryPlugin`](crate::query_list::InspectorQueryPlugin) registers.
+    pub const QUERY: &'static str = "inspector.query";
+    /// The key of the diagnostic list panel, which
+    /// [`InspectorDiagnosticsPlugin`](crate::diagnostic_list::InspectorDiagnosticsPlugin)
+    /// registers.
+    pub const DIAGNOSTICS: &'static str = "inspector.diagnostics";
     /// The key of the group in the middle that shows the app. It is not a panel, so it cannot be
     /// registered or closed.
     pub const APP: &'static str = "inspector.app";
@@ -875,6 +882,7 @@ mod tests {
         FeathersSystems,
     };
     use bevy_math::Vec2;
+    use bevy_time::{Real, Time};
     use bevy_ui::{UiSystems, UiTransform, Val2};
     use bevy_ui_widgets::{
         DockChange, DockEdit, DockNodeId, DockPlugin, SelectedTreeItem, TabPlugin, ValueChange,
@@ -902,6 +910,7 @@ mod tests {
             InspectorPlugin,
         ));
         app.init_resource::<ButtonInput<KeyCode>>();
+        app.init_resource::<Time<Real>>();
         app.insert_resource(InspectorOverlayKey(KeyCode::F12));
         app.add_systems(
             Update,
@@ -1599,6 +1608,7 @@ mod tests {
             .spawn((Name::new("Subject"), ChildOf(root)))
             .id();
         let camera = app.world_mut().spawn_empty().id();
+        let timestamp = app.world().resource::<Time<Real>>().elapsed();
         for action in [
             PointerAction::Press(PointerButton::Primary),
             PointerAction::Release(PointerButton::Primary),
@@ -1618,6 +1628,7 @@ mod tests {
                     position: Vec2::ZERO,
                 },
                 action,
+                timestamp,
             ));
             app.update();
         }
@@ -2398,6 +2409,36 @@ mod tests {
     }
 
     #[test]
+    fn the_query_tab_follows_the_observers_and_lists_what_is_typed() {
+        use crate::observer_list::InspectorObserversPlugin;
+        use crate::query_list::{
+            InspectorQueryList, InspectorQueryPlugin, InspectorQueryRow, QueryListText,
+        };
+
+        let mut app = test_app();
+        app.add_plugins((InspectorObserversPlugin, InspectorQueryPlugin));
+        let probe = app.world_mut().spawn((Name::new("Probe"), Extra)).id();
+        press(&mut app);
+        let (tabs, _) = group_tabs(&mut app, ENTITIES);
+        let observers = InspectorPanels::OBSERVERS;
+        assert_eq!(
+            tabs,
+            [ENTITIES, RESOURCES, observers, InspectorPanels::QUERY]
+        );
+        assert_eq!(title(&mut app, InspectorPanels::QUERY), "Query");
+
+        activate(&mut app, InspectorPanels::QUERY);
+        let list = single::<With<InspectorQueryList>>(&mut app);
+        app.world_mut().get_mut::<QueryListText>(list).unwrap().0 = "Extra".into();
+        app.update();
+        let row = single::<With<InspectorQueryRow>>(&mut app);
+        assert_eq!(
+            app.world().get::<InspectorQueryRow>(row).unwrap().entity,
+            probe
+        );
+    }
+
+    #[test]
     fn a_saved_toolbar_offset_outside_the_window_is_pulled_back_in() {
         let mut app = test_app();
         app.world_mut().spawn((Window::default(), PrimaryWindow));
@@ -2459,5 +2500,27 @@ mod tests {
         assert!(active.iter().any(|key| key == ENTITIES));
         assert!(active.iter().any(|key| key == DETAILS));
         assert!(!active.iter().any(|key| key == RESOURCES));
+    }
+
+    #[test]
+    fn the_diagnostics_tab_follows_the_details_and_lists_when_activated() {
+        use crate::diagnostic_list::{DiagnosticRow, InspectorDiagnosticsPlugin};
+        use bevy_diagnostic::{Diagnostic, FrameTimeDiagnosticsPlugin, RegisterDiagnostic};
+
+        let mut app = test_app();
+        app.add_plugins(InspectorDiagnosticsPlugin::default());
+        app.register_diagnostic(Diagnostic::new(FrameTimeDiagnosticsPlugin::FPS));
+        press(&mut app);
+        let (tabs, active) = group_tabs(&mut app, DETAILS);
+        assert_eq!(tabs, [DETAILS, InspectorPanels::DIAGNOSTICS]);
+        assert_eq!(active.as_deref(), Some(DETAILS));
+        assert_eq!(title(&mut app, InspectorPanels::DIAGNOSTICS), "Diagnostics");
+
+        activate(&mut app, InspectorPanels::DIAGNOSTICS);
+        assert!(!shows(&mut app, DETAILS));
+        let world = app.world_mut();
+        let mut rows = world.query::<&DiagnosticRow>();
+        let fps = FrameTimeDiagnosticsPlugin::FPS;
+        assert!(rows.iter(world).any(|row| row.path == fps));
     }
 }

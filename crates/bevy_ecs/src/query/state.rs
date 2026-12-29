@@ -613,6 +613,10 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
         self.validate_world(world.id());
         D::update_archetypes(&mut self.fetch_state, world);
         F::update_archetypes(&mut self.filter_state, world);
+        // skip if we are already up to date
+        if self.archetype_generation == world.archetypes().generation() {
+            return;
+        }
         if self.component_access.required.is_clear() {
             let archetypes = world.archetypes();
             let old_generation =
@@ -626,10 +630,6 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
                 }
             }
         } else {
-            // skip if we are already up to date
-            if self.archetype_generation == world.archetypes().generation() {
-                return;
-            }
             // if there are required components, we can optimize by only iterating through archetypes
             // that contain at least one of the required components
             let potential_archetypes = self

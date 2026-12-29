@@ -862,7 +862,7 @@ mod tests {
     }
 
     mod system_ambiguity {
-        #[cfg(feature = "trace")]
+        #[cfg(any(feature = "trace", feature = "debug"))]
         use alloc::collections::BTreeSet;
 
         use super::*;

@@ -36,8 +36,8 @@ mod tests {
         component::Component,
         prelude::{AnyOf, Changed, Entity, Or, QueryState, With, Without},
         query::{
-            ArchetypeFilter, ArchetypeQueryData, Has, QueryCombinationIter, QueryData, QueryFilter,
-            ReadOnlyQueryData,
+            Added, ArchetypeFilter, ArchetypeQueryData, FilteredAccess, Has, QueryCombinationIter,
+            QueryData, QueryFilter, ReadOnlyQueryData, WorldQuery,
         },
         schedule::{IntoScheduleConfigs, Schedule},
         system::{IntoSystem, Query, System, SystemState},
@@ -74,6 +74,44 @@ mod tests {
         }
         let values = world.query::<&B>().iter(&world).collect::<Vec<&B>>();
         assert_eq!(values, vec![&B(3)]);
+    }
+
+    #[test]
+    fn nth_skips_matching_rows() {
+        fn check(iter: impl Iterator<Item = Entity> + Clone) {
+            let expected: Vec<_> = iter.clone().collect();
+            for n in (0..=expected.len()).chain([usize::MAX]) {
+                let mut actual = iter.clone();
+                assert_eq!(actual.nth(n), expected.get(n).copied());
+                // again, from partway through
+                assert_eq!(actual.nth(2), expected.get(n.saturating_add(3)).copied());
+                let rest = expected.iter().copied().skip(n.saturating_add(4));
+                assert!(actual.eq(rest));
+            }
+        }
+
+        let mut world = World::new();
+        for i in 0..8 {
+            let mut entity = world.spawn((A(i), Sparse(i)));
+            if i >= 4 {
+                entity.insert(B(i));
+            }
+        }
+        // an empty storage, then a third one
+        world.spawn((A(8), Sparse(8), C(8))).despawn();
+        for i in 9..12 {
+            world.spawn((A(i), Sparse(i), D(i)));
+        }
+        check(world.query_filtered::<Entity, With<A>>().iter(&world));
+        check(world.query_filtered::<Entity, With<Sparse>>().iter(&world));
+
+        world.clear_trackers();
+        for mut a in world.query::<&mut A>().iter_mut(&mut world) {
+            if a.0 % 2 == 0 {
+                a.0 += 1;
+            }
+        }
+        check(world.query_filtered::<Entity, Changed<A>>().iter(&world));
     }
 
     #[test]
@@ -211,6 +249,11 @@ mod tests {
             world.spawn((C(i), D(i)));
         }
         assert_all_sizes_equal::<Entity, (With<C>, With<D>)>(&mut world, 6);
+
+        // sparse sets iterate archetypes instead of tables
+        world.spawn_batch((0..7).map(Sparse));
+        world.spawn((A(20), Sparse(20)));
+        assert_all_sizes_equal::<Entity, With<Sparse>>(&mut world, 8);
     }
 
     // the order of the combinations is not guaranteed, but each unique combination is present
@@ -430,6 +473,26 @@ mod tests {
         assert!(values.contains(&(&A(2), false)));
         assert!(values.contains(&(&A(3), true)));
         assert!(values.contains(&(&A(4), false)));
+    }
+
+    #[test]
+    #[should_panic(expected = "Added<")]
+    fn added_access_conflict_panic_names_filter() {
+        let mut world = World::new();
+        let id = world.register_component::<A>();
+        let mut access = FilteredAccess::default();
+        access.add_write(id);
+        <Added<A> as WorldQuery>::update_component_access(&id, &mut access);
+    }
+
+    #[test]
+    #[should_panic(expected = "Changed<")]
+    fn changed_access_conflict_panic_names_filter() {
+        let mut world = World::new();
+        let id = world.register_component::<A>();
+        let mut access = FilteredAccess::default();
+        access.add_write(id);
+        <Changed<A> as WorldQuery>::update_component_access(&id, &mut access);
     }
 
     #[test]

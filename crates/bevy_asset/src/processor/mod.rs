@@ -64,6 +64,7 @@ use bevy_platform::{
     sync::{PoisonError, RwLock},
 };
 use bevy_tasks::IoTaskPool;
+use derive_more::derive::From;
 use futures_io::ErrorKind;
 use futures_lite::{AsyncWriteExt, StreamExt};
 use futures_util::{select_biased, FutureExt};
@@ -1826,14 +1827,15 @@ pub enum ProcessorState {
 }
 
 /// An error that occurs when initializing the [`AssetProcessor`].
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum InitializeError {
     #[error(transparent)]
     FailedToReadSourcePaths(AssetReaderError),
     #[error(transparent)]
     FailedToReadDestinationPaths(AssetReaderError),
     #[error("Failed to validate asset log: {0}")]
-    ValidateLogError(#[from] ValidateLogError),
+    #[from(ValidateLogError)]
+    ValidateLogError(ValidateLogError),
 }
 
 /// An error when attempting to set the transaction log factory.

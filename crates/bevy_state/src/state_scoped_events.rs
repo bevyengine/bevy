@@ -10,7 +10,7 @@ use bevy_ecs::{
 };
 use bevy_platform::collections::HashMap;
 
-use crate::state::{OnEnter, OnExit, StateTransitionEvent, States};
+use crate::state::{runnable_transition, OnEnter, OnExit, StateTransitionEvent, States};
 
 fn clear_message_queue<M: Message>(w: &mut World) {
     if let Some(mut queue) = w.get_resource_mut::<Messages<M>>() {
@@ -68,13 +68,7 @@ fn clear_messages_on_exit<S: States>(
     mut c: Commands,
     mut transitions: MessageReader<StateTransitionEvent<S>>,
 ) {
-    let Some(transition) = transitions.read().last() else {
-        return;
-    };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
-        return;
-    }
-    let Some(exited) = transition.exited.clone() else {
+    let Some(exited) = runnable_transition(&mut transitions).and_then(|t| t.exited.clone()) else {
         return;
     };
 
@@ -89,13 +83,8 @@ fn clear_messages_on_enter<S: States>(
     mut c: Commands,
     mut transitions: MessageReader<StateTransitionEvent<S>>,
 ) {
-    let Some(transition) = transitions.read().last() else {
-        return;
-    };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
-        return;
-    }
-    let Some(entered) = transition.entered.clone() else {
+    let Some(entered) = runnable_transition(&mut transitions).and_then(|t| t.entered.clone())
+    else {
         return;
     };
 

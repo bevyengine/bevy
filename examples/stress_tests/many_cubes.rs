@@ -43,10 +43,6 @@ struct Args {
     #[argh(option, default = "Layout::Sphere")]
     layout: Layout,
 
-    /// whether to step the camera animation by a fixed amount such that each frame is the same across runs.
-    #[argh(switch)]
-    benchmark: bool,
-
     /// whether to vary the material data in each instance.
     #[argh(switch)]
     vary_material_data_per_instance: bool,
@@ -607,18 +603,9 @@ fn spherical_polar_to_cartesian(p: DVec2) -> DVec3 {
     DVec3::new(cos_theta * sin_phi, sin_theta * sin_phi, cos_phi)
 }
 
-// System for rotating the camera
-fn move_camera(
-    time: Res<Time>,
-    args: Res<Args>,
-    mut camera_transform: Single<&mut Transform, With<Camera>>,
-) {
-    let delta = 0.15
-        * if args.benchmark {
-            1.0 / 60.0
-        } else {
-            time.delta_secs()
-        };
+// System for rotating the camera by a fixed amount each frame, so each frame is the same across runs
+fn move_camera(mut camera_transform: Single<&mut Transform, With<Camera>>) {
+    let delta = 0.15 / 60.0;
     camera_transform.rotate_z(delta);
     camera_transform.rotate_x(delta);
 }
