@@ -216,7 +216,7 @@ fn lex_int(input: Span) -> IResult<Span, SpannedToken> {
     };
     match integer {
         Ok(integer) => Ok((rest, Token::Int(integer).spanned(int_span))),
-        Err(_) => Err(nom::Err::Error(nom::error::Error::new(
+        Err(_) => Err(nom::Err::Failure(nom::error::Error::new(
             input,
             nom::error::ErrorKind::Digit,
         ))),
@@ -354,7 +354,7 @@ impl<'a> Iterator for Span<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::lex::{Span, Token};
+    use crate::lex::{LexError, Span, Token};
 
     #[test]
     fn lex() {
@@ -473,6 +473,70 @@ mod tests {
     fn floats_out_of_range_are_rejected() {
         assert!(Span::from("1e999").lex_all().is_err());
         assert!(Span::from("1.0e999").lex_all().is_err());
+    }
+
+    #[test]
+    fn numbers_out_of_range_are_not_split() {
+        for text in [
+            "170141183460469231731687303715884105728",
+            "-170141183460469231731687303715884105729",
+            "-0x80000000000000000000000000000001",
+            "-9999999999999999999999999999999999999999",
+            "-1e999",
+            "-1.0e999",
+            "-1e309",
+            "+1e309",
+        ] {
+            let first = text.chars().next().unwrap();
+            assert!(
+                matches!(
+                    Span::from(text).next(),
+                    Some(Err(LexError::UnexpectedChar(c))) if c == first
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn floats_too_small_are_zero() {
+        assert_eq!(
+            Span::from("1e-999 -1e-999").lex_all().unwrap(),
+            vec![Token::Float(0.0), Token::Float(0.0)]
+        );
+    }
+
+    #[test]
+    fn minus_before_an_identifier() {
+        assert_eq!(
+            Span::from("-a -foo").lex_all().unwrap(),
+            vec![
+                Token::Minus,
+                Token::Ident("a".to_string()),
+                Token::Minus,
+                Token::Ident("foo".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn integers_at_the_limits() {
+        for (text, value) in [
+            ("-0x80000000000000000000000000000000", i128::MIN),
+            ("0x7fffffffffffffffffffffffffffffff", i128::MAX),
+            ("170141183460469231731687303715884105727", i128::MAX),
+            ("-0x0", 0),
+            ("+0", 0),
+            ("+0x10", 16),
+            ("-0x1e5", -0x1e5),
+            ("-0X1E5", -0x1e5),
+        ] {
+            assert_eq!(
+                Span::from(text).lex_all().unwrap(),
+                vec![Token::Int(value)],
+                "{text}"
+            );
+        }
     }
 
     #[test]
