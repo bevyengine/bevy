@@ -2690,6 +2690,8 @@ impl World {
                         match cache.inserter.entities().get_spawned(entity) {
                             Ok(location) => {
                                 if location.archetype_id != cache.archetype_id {
+                                    // Re-read the change tick because observers triggered by previous inserts can advance it.
+                                    let change_tick = self.change_tick();
                                     cache = InserterArchetypeCache {
                                         // SAFETY: we initialized this bundle_id in `register_info`
                                         inserter: unsafe {
@@ -2853,6 +2855,8 @@ impl World {
             for (entity, bundle) in batch_iter {
                 if let Ok(location) = cache.inserter.entities().get_spawned(entity) {
                     if location.archetype_id != cache.archetype_id {
+                        // Re-read the change tick because observers triggered by previous inserts can advance it.
+                        let change_tick = self.change_tick();
                         cache = InserterArchetypeCache {
                             // SAFETY: we initialized this bundle_id in `register_info`
                             inserter: unsafe {
