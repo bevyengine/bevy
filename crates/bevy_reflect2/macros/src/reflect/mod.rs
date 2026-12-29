@@ -12,8 +12,8 @@ use bevy_macro_utils::{fq_std::FQOption, BevyManifest};
 use proc_macro2::TokenStream;
 use quote::{quote, ToTokens};
 use syn::{
-    spanned::Spanned, Attribute, DeriveInput, Expr, ExprLit, Generics, Ident, Lit, LitStr,
-    MacroDelimiter, Meta, Path,
+    ext::IdentExt, spanned::Spanned, Attribute, DeriveInput, Expr, ExprLit, Generics, Ident, Lit,
+    LitStr, MacroDelimiter, Meta, Path,
 };
 
 use crate::reflect::{
@@ -30,6 +30,7 @@ pub(crate) use auto_register::load_type_registrations;
 pub(crate) const REFLECT_ATTRIBUTE_NAME: &str = "reflect";
 pub(crate) const TYPE_PATH_ATTRIBUTE_NAME: &str = "type_path";
 pub(crate) const FULL_TYPE_PATH_ATTRIBUTE_NAME: &str = "full_type_path";
+pub(crate) const META_ATTRIBUTE_NAME: &str = "meta";
 
 /// Implements reflection for a type defined in the calling crate.
 pub(crate) fn derive_reflect(ast: DeriveInput) -> Result<TokenStream, syn::Error> {
@@ -144,7 +145,8 @@ fn reflect_impl(
     };
 
     let type_ident = &ast.ident;
-    let type_ident_str = type_ident.to_string();
+    // Raw identifiers are unprefixed, like in `core::any::type_name`
+    let type_ident_str = type_ident.unraw().to_string();
     let (impl_generics, type_generics, _) = &ast.generics.split_for_impl();
     let target = quote! {#type_ident #type_generics};
     let (generic_type_path_impl, full_type_path, short_type_path) = type_path_strings(
@@ -161,10 +163,12 @@ fn reflect_impl(
         &module_path,
         &full_type_path,
         &short_type_path,
-        type_ident_str.len(),
+        &type_ident_str,
+        &generic_type_path_impl,
     );
 
     let vtable = container_attributes.vtable(&bevy_reflect);
+    let metadata = container_attributes.metadata.to_tokens(&bevy_reflect);
     // Registering a type registers the types of its reflected fields, so the registration requires
     // the field types that depend on type parameters to be registrable (the type parameters
     // themselves only need to be `Typed`). Primitive types don't register their fields.
@@ -212,6 +216,7 @@ fn reflect_impl(
                 #definition_check
                 let kind = #kind;
                 let vtable = #vtable;
+                let metadata = #metadata;
                 unsafe {
                     #bevy_reflect::Type::new(
                         ::core::any::TypeId::of::<Self>(),
@@ -221,6 +226,7 @@ fn reflect_impl(
                         #type_path,
                     )
                 }
+                .with_metadata(metadata)
             };
         }
 
@@ -251,17 +257,21 @@ fn struct_kind(struct_fields: &ReflectFields, bevy_reflect: &Path) -> TokenStrea
             });
         } else {
             let field_ty = &field.field.ty;
+            let default = field.attributes.default_fn(field.field, bevy_reflect);
+            let metadata = field.attributes.metadata.to_tokens(bevy_reflect);
             fields.push(quote! {
                 #bevy_reflect::kind::StructField {
                     name: #name,
                     offset: ::core::mem::offset_of!(Self, #member),
                     ty: #bevy_reflect::TypeRef(#bevy_reflect::Type::of::<#field_ty>),
+                    default: #default,
+                    metadata: #metadata,
                 }
             });
         }
     }
-    // The field arrays are declared outside of the `unsafe` block, so that the custom functions in
-    // ignored field vtables are not unintentionally allowed to perform unsafe operations.
+    // The field arrays are declared outside of the `unsafe` block, so that the custom default and
+    // clone functions of fields are not unintentionally allowed to perform unsafe operations.
     //
     // SAFETY: `fields` and `ignored_fields` contain every field of `Self`, with offsets, types, and
     // vtables generated from its definition, so every other byte is padding.
@@ -289,7 +299,6 @@ fn enum_kind(
     let mut variants = Vec::with_capacity(reflect_variants.len());
     let mut variant_field_offsets = Vec::with_capacity(reflect_variants.len());
     let mut variant_indices = Vec::with_capacity(reflect_variants.len());
-    let mut variant_constructors = Vec::with_capacity(reflect_variants.len());
     for (index, variant) in reflect_variants.iter().enumerate() {
         let variant_ident = &variant.variant.ident;
 
@@ -328,18 +337,34 @@ fn enum_kind(
                 }
             } else {
                 let field_ty = &field.field.ty;
+                let default = field.attributes.default_fn(field.field, bevy_reflect);
+                let metadata = field.attributes.metadata.to_tokens(bevy_reflect);
                 fields.push(quote! {
                     #bevy_reflect::kind::EnumField {
                         name: #name,
                         ty: #bevy_reflect::TypeRef(#bevy_reflect::Type::of::<#field_ty>),
+                        default: #default,
+                        metadata: #metadata,
                     }
                 });
                 let field_index = field_offsets.len();
                 field_offsets.push(offset);
                 // Fields are initialized in declaration order, so `__fields` is called in the
                 // order of `Variant::fields`
+
+                // SAFETY: We gave the appropriate index for this field in this variant, and `func`
+                // expects to initialize the correct type. By the safety precondition of calling
+                // the `init` function, `func` satisfies `InitializeEnumVariant`'s safety
+                // requirements.
                 field_initializers.push(quote! {
-                    #member: <dyn #bevy_reflect::Reflect>::take::<#field_ty>(__fields(#field_index)?).ok()?
+                    #member: {
+                        let Some(__value) = (unsafe {
+                            #bevy_reflect::kind::create_enum_field_value_from_init(#field_index, __fields)
+                        }) else {
+                            return false;
+                        };
+                        __value
+                    }
                 });
             }
         }
@@ -357,25 +382,39 @@ fn enum_kind(
         variant_indices.push(quote! {
             Self::#variant_ident { .. } => #index
         });
-        variant_constructors.push(if constructible {
-            quote! { #index => #FQOption::Some(Self::#variant_ident { #(#field_initializers),* }) }
+        // SAFETY: By the safety precondition of `InitializeEnumVariantFn`, we know `__dst` is valid
+        // for writes of this enum type.
+        let init = if constructible {
+            quote! {
+                #FQOption::Some(|__fields, __dst| {
+                    let __value = Self::#variant_ident {
+                        #(#field_initializers,)*
+                    };
+                    unsafe { __dst.as_ptr().cast::<Self>().write(__value) };
+                    true
+                })
+            }
         } else {
-            quote! { #index => #FQOption::None }
-        });
+            quote! { #FQOption::None }
+        };
 
         let field_kind = variant.fields.field_kind(bevy_reflect);
-        let name = variant_ident.to_string();
+        // Raw identifiers are unprefixed (ex: `r#match` is named `match`), like in serde
+        let name = variant_ident.unraw().to_string();
+        let metadata = variant.metadata.to_tokens(bevy_reflect);
         variants.push(quote! {
             #bevy_reflect::kind::Variant {
                 name: #name,
                 field_kind: #field_kind,
                 fields: &[#(#fields),*],
                 ignored_fields: &[#(#ignored_fields),*],
+                metadata: #metadata,
+                init: #init,
             }
         });
     }
     // The variants and constructor are declared outside of the `unsafe` block, so that custom
-    // default functions of ignored fields are not unintentionally allowed to perform unsafe
+    // default functions of fields are not unintentionally allowed to perform unsafe
     // operations.
     //
     // SAFETY: `variants` is generated from the definition of `Self` in declaration order, with every
@@ -383,18 +422,8 @@ fn enum_kind(
     // with the requested variant
     let kind = quote! {{
         let variants = &[#(#variants),*];
-        let construct: #bevy_reflect::kind::ConstructEnumFn = |__variant, __fields| {
-            let value: #FQOption<Self> = match __variant {
-                #(#variant_constructors,)*
-                _ => #FQOption::None,
-            };
-            value.map(|value| {
-                #bevy_reflect::__macro_exports::Box::new(value)
-                    as #bevy_reflect::__macro_exports::Box<dyn #bevy_reflect::Reflect>
-            })
-        };
         #bevy_reflect::kind::Kind::Enum(unsafe {
-            #bevy_reflect::kind::Enum::new(variants, #bevy_reflect::kind::cast_enum_access::<Self>, construct)
+            #bevy_reflect::kind::Enum::new(variants, #bevy_reflect::kind::cast_enum_access::<Self>)
         })
     }};
     let self_access = if reflect_variants.is_empty() {
@@ -514,6 +543,9 @@ pub(crate) fn parse_container_attributes(
 ) -> Result<ContainerAttributes, syn::Error> {
     let mut container_attributes = ContainerAttributes::default();
     for attr in attrs {
+        if container_attributes.metadata.parse_meta_attribute(attr)? {
+            continue;
+        }
         match &attr.meta {
             Meta::List(meta_list) if meta_list.path.is_ident(REFLECT_ATTRIBUTE_NAME) => {
                 if let MacroDelimiter::Paren(_) = meta_list.delimiter {

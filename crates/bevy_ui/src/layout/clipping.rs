@@ -89,7 +89,8 @@ fn update_clipping(
     }
 
     // If `OverrideClip` or `Node::overflow` was changed, `tree_changed.is_changed` should be `true``
-    if !force_update
+    if !has_ghost_node
+        && !force_update
         && !tree_changed.is_changed()
         && !computed_layout.layout_dirty()
         && !computed_layout.subtree_dirty()

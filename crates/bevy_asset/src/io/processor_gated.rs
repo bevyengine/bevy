@@ -50,7 +50,7 @@ impl AssetReader for ProcessorGatedReader {
     async fn read<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         let asset_path = AssetPath::from(path.to_path_buf()).with_source(self.source.clone());
         trace!("Waiting for processing to finish before reading {asset_path}");
         let process_result = self
@@ -76,7 +76,7 @@ impl AssetReader for ProcessorGatedReader {
     async fn read_meta<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         let asset_path = AssetPath::from(path.to_path_buf()).with_source(self.source.clone());
         trace!("Waiting for processing to finish before reading meta for {asset_path}",);
         let process_result = self
@@ -126,13 +126,13 @@ impl AssetReader for ProcessorGatedReader {
 }
 
 /// An [`AsyncRead`] impl that will hold its asset's transaction lock until [`TransactionLockedReader`] is dropped.
-pub struct TransactionLockedReader<'a> {
-    reader: Box<dyn Reader + 'a>,
+pub struct TransactionLockedReader {
+    reader: Box<dyn Reader>,
     _file_transaction_lock: RwLockReadGuardArc<()>,
 }
 
-impl<'a> TransactionLockedReader<'a> {
-    fn new(reader: Box<dyn Reader + 'a>, file_transaction_lock: RwLockReadGuardArc<()>) -> Self {
+impl TransactionLockedReader {
+    fn new(reader: Box<dyn Reader>, file_transaction_lock: RwLockReadGuardArc<()>) -> Self {
         Self {
             reader,
             _file_transaction_lock: file_transaction_lock,
@@ -140,7 +140,7 @@ impl<'a> TransactionLockedReader<'a> {
     }
 }
 
-impl AsyncRead for TransactionLockedReader<'_> {
+impl AsyncRead for TransactionLockedReader {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut core::task::Context<'_>,
@@ -150,7 +150,7 @@ impl AsyncRead for TransactionLockedReader<'_> {
     }
 }
 
-impl Reader for TransactionLockedReader<'_> {
+impl Reader for TransactionLockedReader {
     fn read_to_end<'a>(
         &'a mut self,
         buf: &'a mut Vec<u8>,

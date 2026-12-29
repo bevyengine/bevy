@@ -157,7 +157,7 @@ pub trait WorldSummaryExt {
 
 impl WorldSummaryExt for World {
     fn summarize(&self, settings: SummarySettings) -> WorldSummary {
-        let total_entities = self.entities().count_spawned();
+        let total_entities = self.entity_count();
         let total_send_resources = self.resource_entities().iter().count();
         let total_non_send_resources = self.storages().non_sends.len();
         let total_archetypes = self.archetypes().len();

@@ -2,7 +2,7 @@ use crate::{
     archetype::{Archetype, ArchetypeId, Archetypes},
     bundle::Bundle,
     change_detection::{
-        AtomicTick, ComponentTicksMut, ComponentTicksRef, ContiguousComponentTicksMut,
+        AtomicSummaryTick, ComponentTicksMut, ComponentTicksRef, ContiguousComponentTicksMut,
         ContiguousComponentTicksRef, ContiguousMut, ContiguousRef, MaybeLocation, Tick,
     },
     component::{Component, ComponentId, Components, Mutable, StorageType},
@@ -19,7 +19,7 @@ use crate::{
         FilteredEntityMut, FilteredEntityRef, Mut, Ref, World,
     },
 };
-use bevy_ptr::{ThinSlicePtr, UnsafeCellDeref};
+use bevy_ptr::ThinSlicePtr;
 use bevy_utils::prelude::DebugName;
 use core::{cell::UnsafeCell, iter, marker::PhantomData, ops::Range, panic::Location};
 use nonmax::NonMaxU32;
@@ -2428,7 +2428,8 @@ unsafe impl<T: Component> QueryData for &T {
                 let table = unsafe { table.unwrap_unchecked() };
                 // SAFETY: Caller ensures `table_row` is in range.
                 let item = unsafe { table.get_unchecked(table_row.index()) };
-                item.deref()
+                // SAFETY: Read access was registered in `set_component_access`
+                unsafe { item.as_ref_unchecked() }
             },
             |sparse_set| {
                 // SAFETY: Caller ensures `entity` is in range.
@@ -2508,7 +2509,7 @@ pub struct RefFetch<'w, T: Component> {
             ThinSlicePtr<'w, UnsafeCell<T>>,
             ThinSlicePtr<'w, UnsafeCell<Tick>>,
             ThinSlicePtr<'w, UnsafeCell<Tick>>,
-            Option<&'w AtomicTick>,
+            Option<&'w AtomicSummaryTick>,
             MaybeLocation<ThinSlicePtr<'w, UnsafeCell<&'static Location<'static>>>>,
         )>,
         // T::STORAGE_TYPE = StorageType::SparseSet
@@ -2683,11 +2684,15 @@ unsafe impl<'__w, T: Component> QueryData for Ref<'__w, T> {
                     callers.map(|callers| unsafe { callers.get_unchecked(table_row.index()) });
 
                 Ref {
-                    value: component.deref(),
+                    // SAFETY: Read access was registered in `set_component_access`
+                    value: unsafe { component.as_ref_unchecked() },
                     ticks: ComponentTicksRef {
-                        added: added.deref(),
-                        changed: changed.deref(),
-                        changed_by: caller.map(|caller| caller.deref()),
+                        // SAFETY: Read access was registered in `set_component_access`
+                        added: unsafe { added.as_ref_unchecked() },
+                        // SAFETY: Read access was registered in `set_component_access`
+                        changed: unsafe { changed.as_ref_unchecked() },
+                        // SAFETY: Read access was registered in `set_component_access`
+                        changed_by: caller.map(|caller| unsafe { caller.as_ref_unchecked() }),
                         this_run: fetch.this_run,
                         last_run: fetch.last_run,
                     },
@@ -2797,7 +2802,7 @@ pub struct WriteFetch<'w, T: Component> {
             ThinSlicePtr<'w, UnsafeCell<T>>,
             ThinSlicePtr<'w, UnsafeCell<Tick>>,
             ThinSlicePtr<'w, UnsafeCell<Tick>>,
-            Option<&'w AtomicTick>,
+            Option<&'w AtomicSummaryTick>,
             MaybeLocation<ThinSlicePtr<'w, UnsafeCell<&'static Location<'static>>>>,
         )>,
         // T::STORAGE_TYPE = StorageType::SparseSet
@@ -2979,11 +2984,15 @@ unsafe impl<'__w, T: Component<Mutability = Mutable>> QueryData for &'__w mut T 
                 };
 
                 Mut {
-                    value: component.deref_mut(),
+                    // SAFETY: Write access was registered in `set_component_access`
+                    value: unsafe { component.as_mut_unchecked() },
                     ticks: ComponentTicksMut {
-                        added: added.deref_mut(),
-                        changed: changed.deref_mut(),
-                        changed_by: caller.map(|caller| caller.deref_mut()),
+                        // SAFETY: Write access was registered in `set_component_access`
+                        added: unsafe { added.as_mut_unchecked() },
+                        // SAFETY: Write access was registered in `set_component_access`
+                        changed: unsafe { changed.as_mut_unchecked() },
+                        // SAFETY: Write access was registered in `set_component_access`
+                        changed_by: caller.map(|caller| unsafe { caller.as_mut_unchecked() }),
                         this_run: fetch.this_run,
                         last_run: fetch.last_run,
                         summary_tick,
@@ -4091,10 +4100,6 @@ pub struct AnyOf<T>(PhantomData<T>);
 
 macro_rules! impl_tuple_query_data {
     ($(#[$meta:meta])* $(($name: ident, $item: ident, $state: ident)),*) => {
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such the lints below may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "The names of some variables are provided by the macro's caller, not by us."
@@ -4163,10 +4168,6 @@ macro_rules! impl_tuple_query_data {
         // SAFETY: each item in the tuple only accesses the current entity
         unsafe impl<$($name: SingleEntityQueryData),*> SingleEntityQueryData for ($($name,)*) {}
 
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such the lints below may not always apply."
-        )]
         #[allow(
             clippy::unused_unit,
             reason = "Zero-length tuples will generate some function bodies equivalent to `()`; however, this macro is meant for all applicable tuples, and as such it makes no sense to rewrite it just for that case."
@@ -4181,10 +4182,6 @@ macro_rules! impl_tuple_query_data {
         $(#[$meta])*
         impl<$($name: ArchetypeQueryData),*> ArchetypeQueryData for ($($name,)*) {}
 
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such the lints below may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "The names of some variables are provided by the macro's caller, not by us."
@@ -4221,10 +4218,6 @@ macro_rules! impl_tuple_query_data {
 macro_rules! impl_anytuple_fetch {
     ($(#[$meta:meta])* $(($name: ident, $state: ident, $item: ident)),*) => {
         $(#[$meta])*
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such the lints below may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "The names of some variables are provided by the macro's caller, not by us."
@@ -4351,10 +4344,6 @@ macro_rules! impl_anytuple_fetch {
             }
         }
 
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such the lints below may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "The names of some variables are provided by the macro's caller, not by us."
@@ -4427,10 +4416,6 @@ macro_rules! impl_anytuple_fetch {
         // SAFETY: each item in the tuple only accesses the current entity
         unsafe impl<$($name: SingleEntityQueryData),*> SingleEntityQueryData for AnyOf<($($name,)*)> {}
 
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such the lints below may not always apply."
-        )]
         #[allow(
             clippy::unused_unit,
             reason = "Zero-length tuples will generate some function bodies equivalent to `()`; however, this macro is meant for all applicable tuples, and as such it makes no sense to rewrite it just for that case."
@@ -4445,10 +4430,6 @@ macro_rules! impl_anytuple_fetch {
         impl<$($name: ArchetypeQueryData),*> ArchetypeQueryData for AnyOf<($($name,)*)> {}
 
 
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such the lints below may not always apply."
-        )]
         #[allow(
             non_snake_case,
             reason = "The names of some variables are provided by the macro's caller, not by us."
@@ -4799,17 +4780,20 @@ impl<C: Component, T: Copy, S: Copy> Copy for StorageSwitch<C, T, S> {}
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(all(feature = "multi_threaded", feature = "std"))]
     use std::sync::Mutex;
 
     use super::*;
+    #[cfg(all(feature = "multi_threaded", feature = "std"))]
     use crate::batching::BatchingStrategy;
     use crate::change_detection::DetectChanges;
-    use crate::query::{QueryNotDenseError, Without};
+    use crate::query::Without;
     use crate::system::{assert_is_system, Query};
-    use alloc::sync::Arc;
-    use alloc::{vec, vec::Vec};
+    #[cfg(all(feature = "multi_threaded", feature = "std"))]
+    use alloc::{sync::Arc, vec, vec::Vec};
     use bevy_ecs::prelude::Schedule;
     use bevy_ecs_macros::QueryData;
+    #[cfg(all(feature = "multi_threaded", feature = "std"))]
     use fixedbitset::FixedBitSet;
 
     #[derive(Component)]
@@ -5553,6 +5537,8 @@ mod tests {
     #[cfg(all(feature = "multi_threaded", feature = "std"))]
     #[test]
     fn contiguous_par_iter_failure_test() {
+        use crate::query::QueryNotDenseError;
+
         // Declare a couple of components, one of which is a sparse set.
 
         #[derive(Component, Clone, Copy)]

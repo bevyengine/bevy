@@ -10,7 +10,7 @@ keywords = ["game", "engine", "gamedev", "graphics", "bevy"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/bevyengine/bevy"
 documentation = "https://docs.rs/bevy"
-rust-version = "1.97.1"
+rust-version = "1.101.0"
 
 [workspace]
 resolver = "3"
@@ -444,7 +444,12 @@ bevy_settings = ["bevy_internal/bevy_settings"]
 bevy_feathers = ["bevy_internal/bevy_feathers", "bevy_ui_widgets"]
 
 # Entity inspector built on bevy_ui and bevy_feathers.
-bevy_inspector = ["bevy_internal/bevy_inspector", "bevy_feathers"]
+bevy_inspector = [
+  "bevy_internal/bevy_inspector",
+  "bevy_feathers",
+  "debug",
+  "system_clipboard",
+]
 
 # Adds an entity inspector to `DefaultPlugins`, hidden until F12 is pressed.
 inspector = [
@@ -533,6 +538,9 @@ pnm = ["bevy_internal/pnm"]
 
 # QOI image format support
 qoi = ["bevy_internal/qoi"]
+
+# SVG image support, rasterized to an `Image` when loaded. Enabled by `bevy_feathers`.
+svg = ["bevy_internal/svg"]
 
 # TGA image format support
 tga = ["bevy_internal/tga"]
@@ -761,7 +769,7 @@ critical-section = ["bevy_internal/critical-section"]
 # Uses the `libm` maths library instead of the one provided in `std` and `core`.
 libm = ["bevy_internal/libm"]
 
-# Enables use of browser APIs. Note this is currently only applicable on `wasm32` architectures.
+# Enables use of browser APIs when built for Wasm.
 web = ["bevy_internal/web"]
 
 # Mouse support. Automatically enabled by `bevy_window`.
@@ -778,6 +786,9 @@ touch = ["bevy_internal/touch"]
 
 # Gestures support. Automatically enabled by `bevy_window`.
 gestures = ["bevy_internal/gestures"]
+
+# Unified input providing support for all device types supported by `bevy_input`.
+unified = ["bevy_internal/unified"]
 
 # Enable hotpatching of Bevy systems
 hotpatching = ["bevy_internal/hotpatching"]
@@ -829,7 +840,7 @@ indexmap = "2"
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 ureq = { version = "3.0.8", features = ["json"] }
 
-[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
 getrandom = { version = "0.4", default-features = false, features = [
   "wasm_js",
 ] }
@@ -1452,6 +1463,18 @@ category = "3D Rendering"
 wasm = true
 
 [[example]]
+name = "billboard"
+path = "examples/3d/billboard.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers", "pan_orbit_camera"]
+
+[package.metadata.example.billboard]
+name = "Billboard"
+description = "Meshes that always face the camera"
+category = "3D Rendering"
+wasm = true
+
+[[example]]
 name = "decal"
 path = "examples/3d/decal.rs"
 doc-scrape-examples = true
@@ -1688,6 +1711,18 @@ doc-scrape-examples = true
 [package.metadata.example.two_passes]
 name = "Two Passes"
 description = "Renders two 3d passes to the same window from different perspectives"
+category = "3D Rendering"
+wasm = true
+
+[[example]]
+name = "blur"
+path = "examples/3d/blur.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.blur]
+name = "Blur"
+description = "Demonstrates blurring selected UI panels over a live 3D scene"
 category = "3D Rendering"
 wasm = true
 
@@ -3571,6 +3606,17 @@ category = "Stress Tests"
 wasm = true
 
 [[example]]
+name = "many_quads"
+path = "examples/stress_tests/many_quads.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.many_quads]
+name = "Many Quads"
+description = "Moves many quads every frame, drawn as one batch or as one sprite each. Used for performance testing."
+category = "Stress Tests"
+wasm = true
+
+[[example]]
 name = "many_animated_sprites"
 path = "examples/stress_tests/many_animated_sprites.rs"
 doc-scrape-examples = true
@@ -3985,6 +4031,18 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "fuzzy_search"
+path = "examples/usage/fuzzy_search.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.fuzzy_search]
+name = "Fuzzy Search"
+description = "Demonstrates how to use the `bevy_fuzzy` crate to implement a fuzzy search feature."
+category = "Usage"
+wasm = true
+
+[[example]]
 name = "window_fallthrough"
 path = "examples/ui/window_fallthrough.rs"
 doc-scrape-examples = true
@@ -4202,6 +4260,17 @@ doc-scrape-examples = true
 [package.metadata.example.grid]
 name = "CSS Grid"
 description = "An example for CSS Grid layout"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "named_grid"
+path = "examples/ui/layout/named_grid.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.named_grid]
+name = "Named CSS Grid"
+description = "An example demonstrating named CSS Grid template areas and grid lines"
 category = "UI (User Interface)"
 wasm = true
 
@@ -4912,6 +4981,18 @@ category = "Dev tools"
 wasm = true
 
 [[example]]
+name = "custom_inspector_panel"
+path = "examples/inspector/custom_inspector_panel.rs"
+doc-scrape-examples = true
+required-features = ["inspector"]
+
+[package.metadata.example.custom_inspector_panel]
+name = "Custom Inspector Panel"
+description = "Adds a custom panel to the inspector overlay"
+category = "Dev tools"
+wasm = false
+
+[[example]]
 name = "local_inspector"
 path = "examples/inspector/local_inspector.rs"
 doc-scrape-examples = true
@@ -5483,11 +5564,20 @@ doc-scrape-examples = true
 hidden = true
 
 [[example]]
-name = "testbed_full_ui"
-path = "examples/testbed/full_ui.rs"
+name = "testbed_text"
+path = "examples/testbed/text.rs"
 doc-scrape-examples = true
 
-[package.metadata.example.testbed_full_ui]
+[package.metadata.example.testbed_text]
+hidden = true
+
+[[example]]
+name = "testbed_feathers"
+path = "examples/testbed/feathers.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.testbed_feathers]
 hidden = true
 
 [[example]]
@@ -5650,6 +5740,17 @@ category = "UI (User Interface)"
 wasm = true
 
 [[example]]
+name = "dock"
+path = "examples/ui/widgets/dock.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.dock]
+name = "Dock"
+description = "Builds split panes and tab groups from a dock tree and edits the tree at runtime"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
 name = "headless_tree"
 path = "examples/ui/widgets/headless_tree.rs"
 doc-scrape-examples = true
@@ -5727,6 +5828,42 @@ required-features = ["bevy_feathers"]
 [package.metadata.example.feathers_counter]
 name = "Feathers Counter"
 description = "Simple counter using feathers"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "feathers_fallback_fonts"
+path = "examples/ui/widgets/feathers_fallback_fonts.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.feathers_fallback_fonts]
+name = "Feathers Fallback Fonts"
+description = "Adds fallback fonts for scripts that the feathers font does not cover"
+category = "UI (User Interface)"
+wasm = true
+
+[[example]]
+name = "feathers_system_fonts"
+path = "examples/ui/widgets/feathers_system_fonts.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers", "system_font_discovery"]
+
+[package.metadata.example.feathers_system_fonts]
+name = "Feathers System Fonts"
+description = "Uses system fonts for scripts that the feathers font does not cover"
+category = "UI (User Interface)"
+wasm = false
+
+[[example]]
+name = "feathers_dock"
+path = "examples/ui/widgets/feathers_dock.rs"
+doc-scrape-examples = true
+required-features = ["bevy_feathers"]
+
+[package.metadata.example.feathers_dock]
+name = "Feathers Dock"
+description = "A dock layout styled with Feathers"
 category = "UI (User Interface)"
 wasm = true
 
@@ -5934,3 +6071,26 @@ bevy_pbr = { path = "crates/bevy_pbr" }
 bevy_core_pipeline = { path = "crates/bevy_core_pipeline" }
 bevy_sprite_render = { path = "crates/bevy_sprite_render" }
 bevy_ui_render = { path = "crates/bevy_ui_render" }
+
+[[example]]
+name = "clipboard"
+path = "examples/ui/text/clipboard.rs"
+doc-scrape-examples = true
+required-features = ["system_clipboard", "clipboard_image"]
+
+[package.metadata.example.clipboard]
+name = "Clipboard"
+description = "Demonstrates reading and writing text and images with the system clipboard"
+category = "Usage"
+wasm = true
+
+[[example]]
+name = "input_timestamps"
+path = "examples/input/input_timestamps.rs"
+doc-scrape-examples = true
+
+[package.metadata.example.input_timestamps]
+name = "Input Timestamps"
+description = "Prints out the timestamps that Bevy records for each input message"
+category = "Input"
+wasm = true

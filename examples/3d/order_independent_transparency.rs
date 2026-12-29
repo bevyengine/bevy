@@ -681,7 +681,7 @@ fn spawn_custom_material(commands: &mut Commands, resources: &mut SceneResources
         Transform::from_rotation(Quat::from_rotation_z(0.4)),
     ));
 
-    // Spawn a torus with an custom material
+    // Spawn a torus with a custom material
     commands.spawn((
         Mesh3d(torus.clone()),
         MeshMaterial3d(custom_materials.add(NoisyOpacityMaterial {

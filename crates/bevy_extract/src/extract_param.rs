@@ -4,7 +4,7 @@ use bevy_ecs::{
     prelude::*,
     system::{
         ReadOnlySystemParam, SystemAccess, SystemMeta, SystemParam, SystemParamAccessConflict,
-        SystemParamItem, SystemParamValidationError, SystemState,
+        SystemParamExclusivity, SystemParamItem, SystemParamValidationError, SystemState,
     },
     world::unsafe_world_cell::UnsafeWorldCell,
 };
@@ -72,6 +72,7 @@ where
 {
     type State = ExtractState<P>;
     type Item<'w, 's> = Extract<'w, 's, P>;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(world: &mut World) -> Self::State {
         let mut main_world = world.resource_mut::<MainWorld>();

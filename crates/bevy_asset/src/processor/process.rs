@@ -17,7 +17,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use bevy_ecs::error::BevyError;
+use bevy_ecs::error::{BevyError, ErrorChain};
 use bevy_reflect::TypePath;
 use bevy_tasks::{BoxedFuture, ConditionalSendFuture};
 use serde::{Deserialize, Serialize};
@@ -189,7 +189,7 @@ pub enum ProcessError {
     #[from(ignore)]
     AssetSaveError(BevyError),
     /// Encountered an error while transforming the asset.
-    #[error("Encountered an error while transforming the asset: {0}")]
+    #[error("Encountered an error while transforming the asset: {}", ErrorChain(&**.0))]
     #[from(ignore)]
     AssetTransformError(Box<dyn core::error::Error + Send + Sync + 'static>),
     /// Assets without extensions are not supported.
@@ -285,7 +285,9 @@ impl<P: Process> ErasedProcessor for P {
         writer: &'a mut Writer,
     ) -> BoxedFuture<'a, Result<Box<dyn AssetMetaDyn>, ProcessError>> {
         Box::pin(async move {
-            let settings = settings.downcast_ref().ok_or(ProcessError::WrongMetaType)?;
+            let settings = (settings as &dyn core::any::Any)
+                .downcast_ref()
+                .ok_or(ProcessError::WrongMetaType)?;
             let loader_settings = <P as Process>::process(self, context, settings, writer).await?;
             let output_meta: Box<dyn AssetMetaDyn> =
                 Box::new(AssetMeta::<P::OutputLoader, ()>::new(AssetAction::Load {
@@ -344,14 +346,14 @@ pub struct ProcessContext<'a> {
     /// [`AssetServer`]: crate::server::AssetServer
     processor: &'a AssetProcessor,
     path: &'a AssetPath<'static>,
-    reader: Box<dyn Reader + 'a>,
+    reader: Box<dyn Reader>,
 }
 
 impl<'a> ProcessContext<'a> {
     pub(crate) fn new(
         processor: &'a AssetProcessor,
         path: &'a AssetPath<'static>,
-        reader: Box<dyn Reader + 'a>,
+        reader: Box<dyn Reader>,
         new_processed_info: &'a mut ProcessedInfo,
     ) -> Self {
         Self {

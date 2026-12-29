@@ -35,7 +35,7 @@ use bevy_platform::{
     time::Instant,
 };
 use bevy_reflect::prelude::*;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 use bevy_window::{Monitor, OnMonitor, Window};
 
 use core::time::Duration;
@@ -61,7 +61,7 @@ impl Plugin for FramepacePlugin {
             .insert_resource(stats.clone())
             .add_systems(Update, update_proxy_resources);
 
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_family = "wasm"))]
         app.add_systems(Update, get_display_refresh_rate);
 
         app.sub_app_mut(RenderApp)
@@ -106,7 +106,7 @@ struct FramepaceSettingsProxy {
     limiter: Arc<Mutex<Limiter>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 impl FramepaceSettingsProxy {
     fn is_enabled(&self) -> bool {
         self.limiter.try_lock().iter().any(|l| l.is_enabled())
@@ -174,7 +174,7 @@ impl Default for FrameTimer {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 fn get_display_refresh_rate(
     settings: Res<FramepaceSettings>,
     windows: Query<&OnMonitor, With<Window>>,
@@ -206,7 +206,7 @@ fn get_display_refresh_rate(
 }
 
 /// Autodetect frame time from the refresh rate of the [`Monitor`] that each [`Window`] is on.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 fn detect_frametime(
     windows: &Query<&OnMonitor, With<Window>>,
     monitors: &Query<&Monitor>,
@@ -244,11 +244,11 @@ fn framerate_limiter(
     mut timer: ResMut<FrameTimer>,
     target_frametime: Res<FrametimeLimit>,
     stats: Res<FramePaceStats>,
-    #[cfg(not(target_arch = "wasm32"))] settings: Res<FramepaceSettingsProxy>,
+    #[cfg(not(target_family = "wasm"))] settings: Res<FramepaceSettingsProxy>,
 ) {
     if let Ok(limit) = target_frametime.0.try_lock() {
         let frame_time = timer.sleep_end.elapsed();
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_family = "wasm"))]
         {
             let oversleep = stats
                 .oversleep

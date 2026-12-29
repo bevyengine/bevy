@@ -2,78 +2,246 @@
 
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::{rand_f, rand_u, sample_disk};
-import bevy_render::utils::octahedral_decode;
-import package::scene::brdf::{brdf_pdf, evaluate_brdf, F_AB};
+import bevy_render::maths::PI;
+import bevy_render::utils::{octahedral_decode, octahedral_encode};
+import package::scene::brdf::{brdf_eval_context, brdf_pdf, evaluate_brdf, EvaluateAndSampleBrdfResult, F_AB};
 import package::realtime::gbuffer_utils::{gpixel_resolve, permute_pixel, pixel_dissimilar};
-import package::realtime::initial_path::{generate_initial_path, InitialSamplingResult, nee_probability};
-import package::realtime::bindings::{depth_buffer, empty_reservoir, gbuffer, load_motion_vector, previous_depth_buffer, previous_gbuffer, previous_view, reservoirs_a, reservoirs_b, Reservoir, constants, view, view_output};
-import package::realtime::atmosphere::calculate_light_contribution;
-import package::scene::sampling::{balance_heuristic, isinf, isnan, LightSample, NULL_LIGHT_ID, power_heuristic, resolve_light_sample, ResolvedLightSample, trace_visibility, trace_visibility_previous_frame};
-import package::scene::bindings::{light_sources, LIGHT_NOT_PRESENT_THIS_FRAME, previous_frame_light_id_translations, RAY_T_MAX, RAY_T_MIN, ResolvedMaterial};
-import package::realtime::world_cache_query::{query_world_cache, WORLD_CACHE_CELL_LIFETIME};
+import package::realtime::light_candidates::sample_light_ris;
+import package::realtime::bindings::{depth_buffer, empty_reservoir, gbuffer, load_motion_vector, previous_depth_buffer, previous_gbuffer, previous_view, reservoirs_a, reservoirs_b, Reservoir, constants, view};
+import package::realtime::initial_path::{nee_probability, PathState};
+import package::scene::sampling::{area_to_solid_angle_pdf, balance_heuristic, calculate_resolved_light_contribution, isinf, isnan, LightSample, local_light_count, NULL_LIGHT_ID, power_heuristic, resolve_light_sample, ResolvedLightSample, trace_visibility, trace_visibility_previous_frame};
+import package::scene::bindings::{light_sources, LIGHT_NOT_PRESENT_THIS_FRAME, previous_frame_light_id_translations, RAY_T_MAX, RAY_T_MIN, ResolvedMaterial, ResolvedRayHitFull};
 
 enable wgpu_ray_query;
 
+const RECONNECTION_FOOTPRINT_KAPPA = 0.02;
+const RECONNECTION_ROUGHNESS_MIN = 0.6;
+const RECONNECTION_RELAX_DISTANCE = 1.0;
+
 const SPATIAL_REUSE_RADIUS_PIXELS = 30.0;
 
-@compute @workgroup_size(8, 8, 1)
-fn initial_and_temporal(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) global_id: vec3<u32>) {
-    if any(global_id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
-
-    let pixel_index = global_id.x + global_id.y * u32(view.main_pass_viewport.z);
-    var rng = pixel_index + constants.frame_rng;
-
-    let depth = textureLoad(depth_buffer, global_id.xy, 0);
-    if depth == 0.0 {
-        reservoirs_b[pixel_index] = empty_reservoir();
-        return;
-    }
-    let surface = gpixel_resolve(textureLoad(gbuffer, global_id.xy, 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
-
-    let initial = generate_initial_path(surface.world_position, surface.world_normal, surface.material, workgroup_id.xy, global_id.xy, &rng);
-    textureStore(view_output, global_id.xy, vec4(initial.radiance, 0.0));
-
-    let temporal = load_temporal_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal);
-    let previous_camera_homogeneous = previous_view.world_from_clip * (previous_view.clip_from_view * vec4(0.0, 0.0, 0.0, 1.0));
-    let previous_camera_world_position = previous_camera_homogeneous.xyz / previous_camera_homogeneous.w;
-    let merge_result = merge_reservoirs(initial.reservoir, surface.world_position, surface.world_normal, surface.material,
-        temporal.reservoir, temporal.world_position, temporal.world_normal, temporal.material, previous_camera_world_position, &rng);
-
-    reservoirs_b[pixel_index] = merge_result.merged_reservoir;
+fn init_restir_path_state(path: ptr<function, PathState>) {
+    (*path).x1_brdf = vec3(0.0);
+    (*path).x2_position = vec3(0.0);
+    (*path).x2_normal = vec3(0.0);
+    (*path).x2_reusable = false;
+    (*path).reservoir = empty_reservoir();
+    (*path).reservoir.confidence_weight = 1.0;
+    (*path).weight_sum = 0.0;
+    (*path).selected_target_function = 0.0;
 }
 
-@compute @workgroup_size(8, 8, 1)
-fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
-    if any(global_id.xy >= vec2u(view.main_pass_viewport.zw)) { return; }
-
-    let pixel_index = global_id.x + global_id.y * u32(view.main_pass_viewport.z);
-    var rng = pixel_index + constants.frame_rng + 0x6A09E667u;
-
-    let depth = textureLoad(depth_buffer, global_id.xy, 0);
-    if depth == 0.0 {
-        reservoirs_a[pixel_index] = empty_reservoir();
-        return;
-    }
-    let surface = gpixel_resolve(textureLoad(gbuffer, global_id.xy, 0), depth, global_id.xy, view.main_pass_viewport.zw, view.world_from_clip);
-
-    let input_reservoir = reservoirs_b[pixel_index];
-    let spatial = load_spatial_reservoir(global_id.xy, depth, surface.world_position, surface.world_normal, &rng);
-    let merge_result = merge_reservoirs(input_reservoir, surface.world_position, surface.world_normal, surface.material,
-        spatial.reservoir, spatial.world_position, spatial.world_normal, spatial.material, view.world_position, &rng);
-
-    reservoirs_a[pixel_index] = merge_result.merged_reservoir;
-
-    var pixel_color = merge_result.selected_sample_brdf_radiance * merge_result.merged_reservoir.unbiased_contribution_weight;
-    pixel_color += surface.material.emissive;
-    pixel_color += textureLoad(view_output, global_id.xy).rgb;
-    pixel_color *= view.exposure;
-    textureStore(view_output, global_id.xy, vec4(pixel_color, 1.0));
-
-    @if(VISUALIZE_WORLD_CACHE)
-    textureStore(view_output, global_id.xy, vec4(query_world_cache(surface.world_position, surface.world_normal, view.world_position, RAY_T_MAX, WORLD_CACHE_CELL_LIFETIME, &rng) * view.exposure, 1.0));
+/// Bounce 0 only. The brdf*cos at x1 is applied at shade time, so move it from the throughput into x1_brdf.
+/// This leaves 1/pdf in the throughput (or 1/specular_weight for mirrors, avoiding the 1/INF = 0 that would
+/// kill mirror GI). Later bounces keep the full brdf*cos/pdf for L_at_reconnection.
+fn factor_out_x1_brdf(path: ptr<function, PathState>, wi: vec3<f32>, F_ab: vec2<f32>) {
+    (*path).x1_brdf = evaluate_brdf((*path).wo, wi, (*path).normal, (*path).material, F_ab);
+    (*path).throughput_past_first_hit /= max((*path).x1_brdf, vec3(0.0001));
 }
 
-fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>) -> NeighborInfo {
+/// Bounce 0 only
+fn capture_x2(
+    path: ptr<function, PathState>,
+    next_bounce: EvaluateAndSampleBrdfResult,
+    ray_t: f32,
+    ray_hit: ResolvedRayHitFull,
+    world_position: vec3<f32>,
+    x1_perceptual_roughness: f32,
+    primary_NdotV: f32,
+) {
+    (*path).x2_position = ray_hit.world_position;
+    (*path).x2_normal = ray_hit.world_normal;
+    (*path).x2_reusable = reconnection_reusable(ray_t, next_bounce.pdf, next_bounce.wi, next_bounce.diffuse_selected, ray_hit, world_position, x1_perceptual_roughness, primary_NdotV);
+}
+
+fn finish_initial_reservoir(path: PathState) -> Reservoir {
+    var reservoir = path.reservoir;
+    if path.selected_target_function > 0.0 {
+        reservoir.unbiased_contribution_weight = path.weight_sum / path.selected_target_function;
+    }
+    return reservoir;
+}
+
+fn generate_nee_candidate(
+    path: ptr<function, PathState>,
+    F_ab: vec2<f32>,
+    di_samples: u32,
+    workgroup_id: vec2<u32>,
+    bounce: u32,
+    rng: ptr<function, u32>,
+) {
+    let p_nee = nee_probability((*path).material);
+    if p_nee == 0.0 { return; }
+
+    let brdf_ctx = brdf_eval_context((*path).wo, (*path).normal, (*path).material, F_ab);
+    var di = sample_light_ris((*path).ray_origin, brdf_ctx, di_samples, workgroup_id, bounce, rng);
+    let di_target_function = luminance(di.brdf_radiance);
+    if di_target_function <= 0.0 { return; }
+
+    // Only skip lights that can also be sampled by BRDF rays. NEE is the only way to find analytic lights like
+    // the sun, so skipping them would add a ton of variance.
+    let p_keep = select(1.0, p_nee, di.brdf_rays_can_hit);
+    if rand_f(rng) >= p_keep { return; }
+
+    // Trace visibility
+    di.unbiased_contribution_weight *= trace_visibility((*path).ray_origin, di.world_position, RAY_FLAG_NONE);
+    if di.unbiased_contribution_weight <= 0.0 { return; }
+
+    // MIS against the BRDF strategy. RIS over N candidates makes the effective NEE pdf at the
+    // winner roughly N * light_pdf(winner), which inverse_solid_angle_pdf already sums over the
+    // candidates, so scale by p_nee for the stochastic gate.
+    var nee_mis_weight = 1.0;
+    if di.brdf_rays_can_hit && di.inverse_solid_angle_pdf > 0.0 {
+        let p_nee_strategy = (1.0 / di.inverse_solid_angle_pdf) * p_nee;
+        let p_brdf_at_nee = brdf_pdf((*path).wo, di.wi, (*path).normal, (*path).material, F_ab);
+        nee_mis_weight = power_heuristic(p_nee_strategy, p_brdf_at_nee);
+    }
+
+    if bounce == 0u {
+        // Bounce 0: Candidate is the light sample, stored by reference and re-resolved each frame
+        // nee_mis_weight goes into the target function since it gets recomputed per-pixel during reuse
+        let target_function = di_target_function * nee_mis_weight;
+        let resampling_weight = target_function * di.unbiased_contribution_weight / p_keep;
+
+        (*path).weight_sum += resampling_weight;
+        if rand_f(rng) * (*path).weight_sum < resampling_weight {
+            (*path).reservoir.light_sample = di.light_sample;
+            (*path).selected_target_function = target_function;
+        }
+    } else {
+        // Deeper bounces: Candidate is the reconnection radiance at x2
+        let L_at_reconnection = (*path).throughput_past_first_hit * di.brdf_radiance * di.unbiased_contribution_weight * nee_mis_weight / p_keep;
+        resample_reconnection_candidate(path, L_at_reconnection, rng);
+    }
+}
+
+fn generate_environment_map_light_candidate(
+    path: ptr<function, PathState>,
+    next_bounce: EvaluateAndSampleBrdfResult,
+    environment_map_light_radiance: vec3<f32>,
+    bounce: u32,
+    rng: ptr<function, u32>,
+) {
+    if all(environment_map_light_radiance == vec3(0.0)) { return; }
+
+    if bounce == 0u {
+        // Bounce 0: Candidate is the sky direction
+        if !x1_lobe_reusable(next_bounce.pdf, next_bounce.diffuse_selected, (*path).material.perceptual_roughness) {
+            (*path).radiance += next_bounce.throughput * environment_map_light_radiance;
+            return;
+        }
+
+        // Publish the candidate as a point RAY_T_MAX along wi.
+        // Neighbors see almost the same direction, and the reconnection jacobian evaluates to ~1.
+        //
+        // TODO: Once the environment map light is a proper LightSource that we sample during NEE,
+        // store this as a LightSample instead.
+        let target_function = luminance((*path).x1_brdf * environment_map_light_radiance);
+        let resampling_weight = luminance(next_bounce.throughput * environment_map_light_radiance);
+
+        (*path).weight_sum += resampling_weight;
+        if rand_f(rng) * (*path).weight_sum < resampling_weight {
+            (*path).reservoir.light_sample = LightSample(NULL_LIGHT_ID, 0u);
+            (*path).reservoir.sample_point_world_position = (*path).ray_origin + next_bounce.wi * RAY_T_MAX;
+            (*path).reservoir.sample_point_world_normal = octahedral_encode(-next_bounce.wi);
+            (*path).reservoir.radiance = environment_map_light_radiance;
+            (*path).selected_target_function = target_function;
+        }
+    } else {
+        // Deeper bounces: Candidate is the reconnection radiance at x2
+        let L_at_reconnection = (*path).throughput_past_first_hit * environment_map_light_radiance;
+        resample_reconnection_candidate(path, L_at_reconnection, rng);
+    }
+}
+
+fn generate_emissive_candidate(
+    path: ptr<function, PathState>,
+    ray_hit: ResolvedRayHitFull,
+    area_pdf: f32,
+    emissive_mis_weight: f32,
+    bounce: u32,
+    rng: ptr<function, u32>,
+) {
+    if !(*path).x2_reusable {
+        // x1 -> x2 not reuse-safe (mirror/sharp lobe or failed gate): shade directly at this pixel
+        // instead of publishing, since a reuse shift would waste it or make a firefly. Mirror lobes
+        // always land here (p_brdf = INF, footprint 0), where emissive_mis_weight is 1.
+        (*path).radiance += (*path).x1_brdf * (*path).throughput_past_first_hit * ray_hit.material.emissive * emissive_mis_weight;
+    } else if bounce == 0u {
+        // Bounce 0: Candidate is the emissive hit
+        let target_function = luminance((*path).x1_brdf * ray_hit.material.emissive) * emissive_mis_weight;
+        let resampling_weight = luminance((*path).x1_brdf * (*path).throughput_past_first_hit * ray_hit.material.emissive) * emissive_mis_weight;
+
+        (*path).weight_sum += resampling_weight;
+        if rand_f(rng) * (*path).weight_sum < resampling_weight {
+            (*path).reservoir.light_sample = LightSample(NULL_LIGHT_ID, bitcast<u32>(area_pdf));
+            (*path).reservoir.sample_point_world_position = (*path).x2_position;
+            (*path).reservoir.sample_point_world_normal = octahedral_encode((*path).x2_normal);
+            (*path).reservoir.radiance = ray_hit.material.emissive;
+            (*path).selected_target_function = target_function;
+        }
+    } else {
+        // Deeper bounces: Candidate is the reconnection radiance at x2
+        let emissive_L_at_reconnection = (*path).throughput_past_first_hit * ray_hit.material.emissive * emissive_mis_weight;
+        resample_reconnection_candidate(path, emissive_L_at_reconnection, rng);
+    }
+}
+
+/// Resample radiance arriving at x1 through the reconnection vertex x2. `L_at_reconnection` excludes the
+/// brdf*cos at x1, which is re-applied at shade time from whichever pixel ends up reusing the candidate.
+fn resample_reconnection_candidate(path: ptr<function, PathState>, L_at_reconnection: vec3<f32>, rng: ptr<function, u32>) {
+    if !(*path).x2_reusable {
+        // x1 -> x2 not reuse-safe: shade directly at this pixel instead of publishing.
+        (*path).radiance += (*path).x1_brdf * L_at_reconnection;
+        return;
+    }
+
+    let target_function = luminance((*path).x1_brdf * L_at_reconnection);
+    let resampling_weight = target_function;
+
+    (*path).weight_sum += resampling_weight;
+    if rand_f(rng) * (*path).weight_sum < resampling_weight {
+        (*path).reservoir.light_sample = LightSample(NULL_LIGHT_ID, 0u);
+        (*path).reservoir.sample_point_world_position = (*path).x2_position;
+        (*path).reservoir.sample_point_world_normal = octahedral_encode((*path).x2_normal);
+        (*path).reservoir.radiance = L_at_reconnection;
+        (*path).selected_target_function = target_function;
+    }
+}
+
+/// ReSTIR PT Enhanced: Algorithmic Advances for Faster and More Robust ReSTIR Path Tracing
+/// Section 4 (sorta)
+/// https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/lin2026restirptenhanced.pdf
+fn reconnection_reusable(ray_t: f32, p_brdf: f32, wi: vec3<f32>, diffuse_selected: bool, ray_hit: ResolvedRayHitFull, world_position: vec3<f32>, x1_perceptual_roughness: f32, primary_NdotV: f32) -> bool {
+    // ray_footprint = t^2 / (p_brdf * cos_x2) is the area a sample represents at x2. It goes to 0 for
+    // mirror lobes (p_brdf = INF) and shrinks for sharp lobes or short segments. Compared against a
+    // uniform 1/(4*PI) primary footprint, so the test trades roughness against distance.
+    let cos_x2 = max(dot(ray_hit.world_normal, -wi), 0.0001);
+    let ray_footprint = (ray_t * ray_t) / (p_brdf * cos_x2);
+    let primary_dist = length(view.world_position - world_position);
+    let primary_footprint = 4.0 * PI * primary_dist * primary_dist / primary_NdotV;
+    let footprint_ok = ray_footprint >= (RECONNECTION_FOOTPRINT_KAPPA / 100.0) * primary_footprint;
+
+    let x1_lobe_ok = x1_lobe_reusable(p_brdf, diffuse_selected, x1_perceptual_roughness);
+
+    // Guard at x2. A sharp reflector there makes the stored radiance view-dependent and wrong to
+    // reuse from a neighbor's direction. The roughness floor relaxes with segment length: a distant
+    // glossy x2 is seen by neighbors from nearly the same direction, so the view-dependence washes out.
+    // Diffuse, rough, and emissive vertices are always reuse-safe.
+    let x2_is_light = any(ray_hit.material.emissive > vec3(0.0));
+    let x2_roughness = mix(1.0, ray_hit.material.perceptual_roughness, ray_hit.material.metallic);
+    let x2_roughness_floor = RECONNECTION_ROUGHNESS_MIN * saturate(RECONNECTION_RELAX_DISTANCE / ray_t);
+    let x2_end_ok = x2_is_light || x2_roughness >= x2_roughness_floor;
+
+    return footprint_ok && x1_lobe_ok && x2_end_ok;
+}
+
+/// Whether the lobe sampled at x1 is wide enough for its candidates to be reused by neighbors.
+fn x1_lobe_reusable(p_brdf: f32, diffuse_selected: bool, x1_perceptual_roughness: f32) -> bool {
+    return !isinf(p_brdf) && (diffuse_selected || x1_perceptual_roughness >= RECONNECTION_ROUGHNESS_MIN);
+}
+
+fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<f32>, world_normal: vec3<f32>, previous_camera_world_position: vec3<f32>) -> NeighborInfo {
     if bool(constants.reset) {
         return NeighborInfo(empty_reservoir(), vec3(0.0), vec3(0.0), empty_material());
     }
@@ -94,7 +262,7 @@ fn load_temporal_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3
 
     // Check if the pixel features have changed heavily between the current and previous frame
     let temporal_depth = textureLoad(previous_depth_buffer, permuted_temporal_pixel_id, 0);
-    let temporal_surface = gpixel_resolve(textureLoad(previous_gbuffer, permuted_temporal_pixel_id, 0), temporal_depth, permuted_temporal_pixel_id, view.main_pass_viewport.zw, previous_view.world_from_clip);
+    let temporal_surface = gpixel_resolve(textureLoad(previous_gbuffer, permuted_temporal_pixel_id, 0), temporal_depth, permuted_temporal_pixel_id, view.main_pass_viewport.zw, previous_view.world_from_clip, previous_camera_world_position);
     if pixel_dissimilar(depth, world_position, temporal_surface.world_position, world_normal, temporal_surface.world_normal, view) {
         return NeighborInfo(empty_reservoir(), vec3(0.0), vec3(0.0), empty_material());
     }
@@ -127,7 +295,7 @@ fn load_spatial_reservoir(pixel_id: vec2<u32>, depth: f32, world_position: vec3<
         }
 
         let spatial_depth = textureLoad(depth_buffer, spatial_pixel_id, 0);
-        let spatial_surface = gpixel_resolve(textureLoad(gbuffer, spatial_pixel_id, 0), spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip);
+        let spatial_surface = gpixel_resolve(textureLoad(gbuffer, spatial_pixel_id, 0), spatial_depth, spatial_pixel_id, view.main_pass_viewport.zw, view.world_from_clip, view.world_position);
         if pixel_dissimilar(depth, world_position, spatial_surface.world_position, world_normal, spatial_surface.world_normal, view) {
             continue;
         }
@@ -218,7 +386,7 @@ fn merge_reservoirs(
     let other_sample_at_other = reservoir_contribution(other_reservoir, other_resolved, other_world_position, other_world_normal, other_wo, other_material, other_F_ab);
 
     // Jacobians for resampling and MIS. Light samples don't need a reprojection jacobian,
-    // since calculate_light_contribution already accounts for the shading point's geometry.
+    // since calculate_resolved_light_contribution already accounts for the shading point's geometry.
     var other_sample_at_canonical_jacobian = 1.0;
     if other_reservoir.light_sample.light_id == NULL_LIGHT_ID {
         other_sample_at_canonical_jacobian = jacobian(
@@ -317,17 +485,16 @@ struct ReservoirContribution {
 
 fn reservoir_contribution(reservoir: Reservoir, resolved: ResolvedLightSample, world_position: vec3<f32>, world_normal: vec3<f32>, wo: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>) -> ReservoirContribution {
     if reservoir.light_sample.light_id != NULL_LIGHT_ID {
-        let light_contribution = calculate_light_contribution(resolved, world_position, world_normal);
+        let light_contribution = calculate_resolved_light_contribution(resolved, world_position, world_normal);
 
         // MIS weight against the bounce-0 BRDF-emissive strategy, recomputed from this surface's
         // brdf and material rather than baked into the unbiased contribution weight at generation. Mirrors the bounce-0
         // nee_mis_weight in generate_nee_candidate and generate_emissive_candidate, which puts the same factor in the target.
         var nee_mis_weight = 1.0;
         if light_contribution.brdf_rays_can_hit && light_contribution.inverse_solid_angle_pdf > 0.0 {
-            let light_count = arrayLength(&light_sources);
-            let inverse_solid_angle_pdf = light_contribution.inverse_solid_angle_pdf * f32(light_count);
+            let selection_pdf = f32(constants.primary_local_light_samples) / f32(local_light_count());
             let p_nee = nee_probability(material);
-            let p_nee_strategy = f32(constants.primary_di_samples) * (1.0 / inverse_solid_angle_pdf) * p_nee;
+            let p_nee_strategy = selection_pdf * (1.0 / light_contribution.inverse_solid_angle_pdf) * p_nee;
             let p_brdf_at_nee = brdf_pdf(wo, light_contribution.wi, world_normal, material, F_ab);
             nee_mis_weight = power_heuristic(p_nee_strategy, p_brdf_at_nee);
         }
@@ -343,7 +510,7 @@ fn reservoir_contribution(reservoir: Reservoir, resolved: ResolvedLightSample, w
         // Bounce-0 BRDF-emissive sample (directly-visible light). The seed field carries the light
         // triangle's bitcast area pdf, and the stored radiance is the raw emission. Rebuild the MIS
         // weight against this surface's NEE strategy, the dual of nee_mis_weight above and a mirror
-        // of the emissive candidate in generate_initial_path.
+        // of `emissive_hit_mis_weight` in initial_path.wesl.
         if reservoir.light_sample.seed != 0u {
             let area_pdf = bitcast<f32>(reservoir.light_sample.seed);
             let light_normal = octahedral_decode(reservoir.sample_point_world_normal);
@@ -351,10 +518,10 @@ fn reservoir_contribution(reservoir: Reservoir, resolved: ResolvedLightSample, w
             if cos_theta_light <= 0.0 {
                 brdf_radiance = vec3(0.0);
             } else {
-                let p_light = area_pdf * sample_distance * sample_distance / cos_theta_light;
+                let p_light = area_to_solid_angle_pdf(area_pdf, sample_distance, cos_theta_light);
                 let p_nee = nee_probability(material);
                 let p_brdf = brdf_pdf(wo, wi, world_normal, material, F_ab);
-                brdf_radiance *= power_heuristic(p_brdf, p_light * p_nee * f32(constants.primary_di_samples));
+                brdf_radiance *= power_heuristic(p_brdf, p_light * p_nee * f32(constants.primary_local_light_samples));
             }
         }
 

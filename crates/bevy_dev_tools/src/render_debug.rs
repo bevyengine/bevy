@@ -307,7 +307,7 @@ pub fn update_overlay(
 
     for (entity, existing_config, ..) in &cameras {
         if existing_config.is_none() || (changed && Some(&config_comp) != existing_config) {
-            commands.entity(entity).insert(config_comp.clone());
+            commands.entity(entity).try_insert(config_comp.clone());
         }
     }
 }

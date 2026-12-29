@@ -5,11 +5,13 @@ use bevy_asset::{embedded_asset, load_embedded_asset, AssetId, AssetServer, Hand
 use bevy_camera::{visibility::ViewVisibility, Camera2d, CompositingSpace};
 use bevy_platform::collections::HashMap;
 use bevy_render::{
-    camera::{DirtySpecializations, DirtyWireframeSpecializations, ExtractedCamera},
+    camera::{DirtySortKeys, DirtySpecializations, DirtyWireframeSpecializations, ExtractedCamera},
+    erased_render_asset::ErasedRenderAssets,
     material_bind_groups::{
         MaterialBindGroupIndex, MaterialBindGroupSlot, MaterialBindingId, RenderMaterialBindings,
     },
     mesh::{allocator::MeshSlabId, MeshMetadata, MeshMetadataFallbackBuffer},
+    render_phase::ViewSortedRenderPhases,
     render_resource::binding_types::{storage_buffer_read_only, uniform_buffer_sized},
     sync_world::MainEntityHashSet,
     RenderStartup,
@@ -33,7 +35,7 @@ use bevy_ecs::{
     query::ROQueryItem,
     system::{lifetimeless::*, SystemParamItem},
 };
-use bevy_math::{Affine3, Affine3Ext, Vec4};
+use bevy_math::{Affine3, Affine3Ext, FloatOrd, Vec4};
 use bevy_mesh::{
     BaseMeshPipelineKey, Mesh, Mesh2d, MeshAttributeCompressionFlags, MeshTag,
     MeshVertexBufferLayoutRef,
@@ -52,7 +54,8 @@ use bevy_render::{
     mesh::{allocator::MeshAllocator, RenderMesh, RenderMeshBufferInfo},
     render_asset::RenderAssets,
     render_phase::{
-        PhaseItem, PhaseItemExtraIndex, RenderCommand, RenderCommandResult, TrackedRenderPass,
+        sort_phase_system, PhaseItem, PhaseItemExtraIndex, RenderCommand, RenderCommandResult,
+        TrackedRenderPass,
     },
     render_resource::{binding_types::uniform_buffer, *},
     renderer::RenderDevice,
@@ -69,6 +72,8 @@ use bevy_utils::default;
 use nonmax::NonMaxU32;
 use static_assertions::const_assert_eq;
 use tracing::error;
+
+use super::PreparedMaterial2d;
 
 #[derive(Default)]
 pub struct Mesh2dRenderPlugin;
@@ -109,6 +114,9 @@ impl Plugin for Mesh2dRenderPlugin {
                     Render,
                     (
                         prepare_pending_mesh_material2d_queues.in_set(RenderSystems::Specialize),
+                        refresh_mesh2d_sort_keys
+                            .in_set(RenderSystems::PhaseSort)
+                            .before(sort_phase_system::<Transparent2d>),
                         check_views_need_specialization
                             .in_set(RenderSystems::CreateViews)
                             .after(ResolveCompositingSpaces),
@@ -326,6 +334,7 @@ pub fn extract_2d_meshes(
     ),
     mut reextract_entities: Local<MainEntityHashSet>,
     mut reextract_entities_temp: Local<MainEntityHashSet>,
+    mut dirty_sort_keys: ResMut<DirtySortKeys>,
 ) {
     mem::swap(&mut *reextract_entities, &mut *reextract_entities_temp);
 
@@ -355,6 +364,7 @@ pub fn extract_2d_meshes(
             &render_material_instances,
             &render_material_bindings,
             &mut reextract_entities,
+            &mut dirty_sort_keys,
         );
     }
 
@@ -373,6 +383,7 @@ pub fn extract_2d_meshes(
             &render_material_instances,
             &render_material_bindings,
             &mut reextract_entities,
+            &mut dirty_sort_keys,
         );
     }
 
@@ -407,6 +418,7 @@ fn extract_2d_mesh(
     render_material_instances: &RenderMaterial2dInstances,
     render_material_bindings: &RenderMaterialBindings,
     reextract_entities: &mut MainEntityHashSet,
+    dirty_sort_keys: &mut DirtySortKeys,
 ) {
     // If the mesh is invisible, we don't extract it. Remove it from the render
     // world too, if it's there.
@@ -432,7 +444,8 @@ fn extract_2d_mesh(
         .unwrap_or_default();
 
     // Go ahead and extract the mesh instance.
-    render_mesh_instances.insert(
+    let z = transform.translation().z;
+    let old = render_mesh_instances.insert(
         main_entity,
         RenderMesh2dInstance {
             transforms: Mesh2dTransforms {
@@ -445,6 +458,10 @@ fn extract_2d_mesh(
             tag: tag.map_or(0, |i| **i),
         },
     );
+    // A 2D sort key depends only on z, so moves in x/y don't need a refresh.
+    if old.is_some_and(|old| old.transforms.world_from_local.translation.z != z) {
+        dirty_sort_keys.insert(main_entity);
+    }
 }
 
 #[derive(Resource, Clone)]
@@ -1136,5 +1153,39 @@ impl<P: PhaseItem> RenderCommand<P> for DrawMesh2d {
             }
         }
         RenderCommandResult::Success
+    }
+}
+
+/// Sets the sort key of the retained `Transparent2d` item of every mesh in
+/// [`DirtySortKeys`] from the mesh's current `z`.
+pub fn refresh_mesh2d_sort_keys(
+    dirty_sort_keys: Res<DirtySortKeys>,
+    render_mesh_instances: Res<RenderMesh2dInstances>,
+    render_material_instances: Res<RenderMaterial2dInstances>,
+    render_materials: Res<ErasedRenderAssets<PreparedMaterial2d>>,
+    mut transparent_phases: ResMut<ViewSortedRenderPhases<Transparent2d>>,
+) {
+    for main_entity in dirty_sort_keys.iter() {
+        let mut items = transparent_phases
+            .values_mut()
+            .filter_map(|phase| phase.get_main_mut(*main_entity))
+            .peekable();
+        if items.peek().is_none() {
+            continue;
+        }
+
+        let Some(mesh_instance) = render_mesh_instances.get(main_entity) else {
+            continue;
+        };
+        let Some(material) = render_material_instances
+            .get(main_entity)
+            .and_then(|asset_id| render_materials.get(*asset_id))
+        else {
+            continue;
+        };
+        let mesh_z = mesh_instance.transforms.world_from_local.translation.z;
+        for item in items {
+            item.sort_key = FloatOrd(mesh_z + material.properties.depth_bias);
+        }
     }
 }

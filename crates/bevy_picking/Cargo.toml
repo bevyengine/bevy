@@ -36,7 +36,7 @@ crossbeam-channel = { version = "0.5", optional = true }
 uuid = { version = "1.21.0", features = ["v4"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[target.'cfg(target_family = "wasm")'.dependencies]
 # TODO: Assuming all wasm builds are for the browser. Require `no_std` support to break assumption.
 uuid = { version = "1.21.0", default-features = false, features = ["js"] }
 

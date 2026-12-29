@@ -218,7 +218,7 @@ impl URect {
     /// ```
     #[inline]
     pub fn center(&self) -> UVec2 {
-        (self.min + self.max) / 2
+        (self.min & self.max) + ((self.min ^ self.max) >> 1)
     }
 
     /// Check if a point lies within this rectangle, inclusive of its edges.
@@ -384,6 +384,14 @@ mod tests {
         assert!(r.contains(UVec2::new(6, 22)));
         assert!(r.contains(UVec2::new(14, 22)));
         assert!(!r.contains(UVec2::new(50, 5)));
+    }
+
+    #[test]
+    fn test_center_integer_limits() {
+        let rect = URect::new(u32::MAX - 3, 0, u32::MAX, 2);
+
+        assert_eq!(rect.center(), UVec2::new(u32::MAX - 2, 1));
+        assert_eq!(URect::new(0, 0, 3, 3).center(), UVec2::new(1, 1));
     }
 
     #[test]

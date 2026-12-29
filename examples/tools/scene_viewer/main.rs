@@ -86,9 +86,9 @@ impl Args {
 }
 
 fn main() {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     let args: Args = Args::from_args(&[], &[]).unwrap();
 
     let deferred = args.deferred;
@@ -265,7 +265,7 @@ fn setup_scene_after_load(
                     ..Default::default()
                 },
                 // MSAA and MotionBlur are not compatible on WebGL.
-                #[cfg(all(feature = "webgl2", target_arch = "wasm32", not(feature = "webgpu")))]
+                #[cfg(all(feature = "webgl2", target_family = "wasm", not(feature = "webgpu")))]
                 Msaa::Off,
             ));
         }

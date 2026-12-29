@@ -121,6 +121,7 @@ fn prepare_msaa_writeback_pipelines(
                 samples: msaa.samples(),
                 blend_state: None,
                 source_space: None,
+                display_color_space: None,
             };
 
             let pipeline = pipelines.specialize(&pipeline_cache, &blit_pipeline, key);

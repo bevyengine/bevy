@@ -37,7 +37,7 @@ import package::{
     render::mesh_view_bindings as view_bindings,
     atmosphere::functions::directional_light_transmittance,
 };
-import bevy_render::maths::{PI, orthonormalize, quat_rotate};
+import bevy_render::maths::{PI, orthonormalize, pow5, quat_rotate};
 
 const LAYER_BASE: u32 = 0;
 const LAYER_CLEARCOAT: u32 = 1;
@@ -140,10 +140,11 @@ fn getRangeFalloff(distanceSquare: f32, inverseRangeSquared: f32) -> f32 {
 ///
 /// D_GGX(h,α) = α^2 / { π ((n⋅h)^2 (α2−1) + 1)^2 }
 ///
-/// Simple implementation, has precision problems when using fp16 instead of fp32
+/// Uses |n⨯h|^2 = 1 - (n⋅h)^2, because the right side loses most of its precision at low roughness
 /// see https://google.github.io/filament/Filament.md.html#listing_speculardfp16
-fn D_GGX(roughness: f32, NdotH: f32) -> f32 {
-    let oneMinusNdotHSquared = 1.0 - NdotH * NdotH;
+fn D_GGX(roughness: f32, NdotH: f32, NxH: vec3<f32>) -> f32 {
+    // |n⨯h| is the same for h and -h, so don't use it when h is behind the surface
+    let oneMinusNdotHSquared = select(1.0, dot(NxH, NxH), NdotH > 0.0);
     let a = NdotH * roughness;
     let k = roughness / (oneMinusNdotHSquared + a * a);
     let d = k * k * (1.0 / PI);
@@ -204,28 +205,6 @@ fn V_GGX_anisotropic(
     let GGX_L = NdotV * length(vec3(at * TdotL, ab * BdotL, NdotL));
     let v = 0.5 / (GGX_V + GGX_L);
     return saturate(v);
-}
-
-/// Probability-density function that matches the bounded VNDF sampler
-/// https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf (Listing 2)
-fn ggx_vndf_pdf(i: vec3<f32>, NdotH: f32, roughness: f32) -> f32 {
-    let ndf = D_GGX(roughness, NdotH);
-
-    // Common terms
-    let ai = roughness * i.xy;
-    let len2 = dot(ai, ai);
-    let t = sqrt(len2 + i.z * i.z);
-    if i.z >= 0.0 {
-        let a = roughness;
-        let s = 1.0 + length(i.xy);
-        let a2 = a * a;
-        let s2 = s * s;
-        let k = (1.0 - a2) * s2 / (s2 + a2 * i.z * i.z);
-        return ndf / (2.0 * (k * i.z + t));
-    }
-
-    // Backfacing case
-    return ndf * (t - i.z) / (2.0 * len2);
 }
 
 /// https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf (Listing 1)
@@ -304,7 +283,7 @@ fn V_Kelemen(LdotH: f32) -> f32 {
 /// F_Schlick(v,h,f_0,f_90) = f_0 + (f_90 − f_0) (1 − v⋅h)^5
 fn F_Schlick_vec(f0: vec3<f32>, f90: f32, VdotH: f32) -> vec3<f32> {
     // not using mix to keep the vec3 and float versions identical
-    return f0 + (f90 - f0) * pow(1.0 - VdotH, 5.0);
+    return f0 + (f90 - f0) * pow5(1.0 - VdotH);
 }
 
 /// Fresnel function
@@ -312,12 +291,12 @@ fn F_Schlick_vec(f0: vec3<f32>, f90: f32, VdotH: f32) -> vec3<f32> {
 /// F_Schlick(v,h,f_0,f_90) = f_0 + (f_90 − f_0) (1 − v⋅h)^5
 fn F_Schlick(f0: f32, f90: f32, VdotH: f32) -> f32 {
     // not using mix to keep the vec3 and float versions identical
-    return f0 + (f90 - f0) * pow(1.0 - VdotH, 5.0);
+    return f0 + (f90 - f0) * pow5(1.0 - VdotH);
 }
 
 fn fresnel(f0: vec3<f32>, LdotH: f32) -> vec3<f32> {
     // f_90 suitable for ambient occlusion
-    // see https://google.github.io/filament/Filament.md.html#lighting/occlusion
+    // see https://google.github.io/filament/Filament.md.html#lighting/occlusion/specularocclusion
     let f90 = saturate(dot(f0, vec3<f32>(50.0 * 0.33)));
     return F_Schlick_vec(f0, f90, LdotH);
 }
@@ -412,10 +391,11 @@ fn specular(
     let F0 = mix((*input).F0_dielectric, (*input).F0_metallic, (*input).metallic);
     let NdotL = (*derived_input).NdotL;
     let NdotH = (*derived_input).NdotH;
+    let NxH = cross((*input).layers[LAYER_BASE].N, (*derived_input).H);
     let LdotH = (*derived_input).LdotH;
 
     // Calculate distribution.
-    let D = D_GGX(roughness, NdotH);
+    let D = D_GGX(roughness, NdotH, NxH);
     // Calculate visibility.
     let V = V_SmithGGXCorrelated(roughness, NdotV, NdotL);
     // Calculate the Fresnel term.
@@ -440,10 +420,11 @@ fn specular_clearcoat(
 ) -> vec2<f32> {
     // Unpack.
     let NdotH = (*derived_input).NdotH;
+    let NxH = cross((*input).layers[LAYER_CLEARCOAT].N, (*derived_input).H);
     let LdotH = (*derived_input).LdotH;
 
     // Calculate distribution.
-    let Dc = D_GGX(roughness, NdotH);
+    let Dc = D_GGX(roughness, NdotH, NxH);
     // Calculate visibility.
     let Vc = V_Kelemen(LdotH);
     // Calculate the Fresnel term.
@@ -524,8 +505,10 @@ fn Fd_Burley(
 
 // Scale/bias approximation
 fn F_AB(perceptual_roughness: f32, NdotV: f32) -> vec2<f32> {
-@if(DFG_LUT)
-    return textureSampleLevel(view_bindings::dfg_lut, view_bindings::linear_sampler, vec2<f32>(NdotV, perceptual_roughness), 0.0).rg;
+@if(DFG_LUT) {
+    let uv = (vec2(NdotV, perceptual_roughness) * 63.0 + 0.5) / 64.0;
+    return textureSampleLevel(view_bindings::dfg_lut, view_bindings::linear_sampler, uv, 0.0).rg;
+}
 @else {
     // Polynomial approximation, see https://www.unrealengine.com/en-US/blog/physically-based-shading-on-mobile
     let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
@@ -1046,6 +1029,9 @@ fn rect_light(
     let distance_square = dot(light_to_frag, light_to_frag);
     let inverse_range_squared = 1.0 / max((*light).range * (*light).range, 0.0001);
     let range_falloff = getRangeFalloff(distance_square, inverse_range_squared);
+    if range_falloff <= 0.0 {
+        return vec3<f32>(0.0);
+    }
 
     let light_normal = cross((*light).up, (*light).right);
     let hw = (*light).right * (*light).width  * 0.5;
@@ -1063,7 +1049,7 @@ fn rect_light(
 
     let LUT_SCALE = 63.0 / 64.0;
     let LUT_BIAS  =  0.5 / 64.0;
-    let uv = vec2<f32>(perceptual_roughness, sqrt(1.0 - NdotV)) * LUT_SCALE + LUT_BIAS;
+    let uv = vec2<f32>(perceptual_roughness, sqrt(saturate(1.0 - NdotV))) * LUT_SCALE + LUT_BIAS;
     let t1 = textureSampleLevel(view_bindings::area_light_luts, view_bindings::linear_sampler, uv, 0, 0.0);
     let t2 = textureSampleLevel(view_bindings::area_light_luts, view_bindings::linear_sampler, uv, 1, 0.0);
 
@@ -1094,7 +1080,7 @@ fn rect_light(
     let clearcoat_NdotV = (*input).layers[LAYER_CLEARCOAT].NdotV;
 
     // Sample LUTs for clearcoat layer
-    let cc_uv = vec2<f32>(clearcoat_perceptual_roughness, sqrt(1.0 - clearcoat_NdotV)) * LUT_SCALE + LUT_BIAS;
+    let cc_uv = vec2<f32>(clearcoat_perceptual_roughness, sqrt(saturate(1.0 - clearcoat_NdotV))) * LUT_SCALE + LUT_BIAS;
     let tc1 = textureSampleLevel(view_bindings::area_light_luts, view_bindings::linear_sampler, cc_uv, 0, 0.0);
     let tc2 = textureSampleLevel(view_bindings::area_light_luts, view_bindings::linear_sampler, cc_uv, 1, 0.0);
     let Minv_cc = mat3x3<f32>(
@@ -1102,7 +1088,10 @@ fn rect_light(
         vec3<f32>(0.0,   1.0, 0.0),
         vec3<f32>(tc1.z, 0.0, tc1.w),
     );
-    let spec_cc = ltc_integrate_quad(clearcoat_N, V, P, Minv_cc, corners);
+    var spec_cc = 0.0;
+    if clearcoat_strength > 0.0 {
+        spec_cc = ltc_integrate_quad(clearcoat_N, V, P, Minv_cc, corners);
+    }
 
     // Clearcoat has F0=0.04
     let spec_weight_cc = 0.04 * tc2.x + (1.0 - 0.04) * tc2.y;

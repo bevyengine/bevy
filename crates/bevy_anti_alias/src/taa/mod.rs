@@ -407,6 +407,7 @@ fn prepare_taa_history_textures(
                 format: view.target_format,
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             };
 
             texture_descriptor.label = Some("taa_history_1_texture");

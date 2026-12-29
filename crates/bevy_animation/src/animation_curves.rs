@@ -103,7 +103,6 @@ use bevy_curve::{
 use bevy_ecs::component::{Component, Mutable};
 use bevy_platform::hash::Hashed;
 use bevy_reflect::{FromReflect, Reflect, Reflectable, TypeInfo, Typed};
-use downcast_rs::{impl_downcast, Downcast};
 
 /// A trait for exposing a value in an entity so that it can be animated.
 ///
@@ -375,7 +374,7 @@ where
         weight: f32,
         graph_node: BlendNodeIndex,
     ) -> Result<(), AnimationEvaluationError> {
-        let curve_evaluator = curve_evaluator
+        let curve_evaluator = (curve_evaluator as &mut dyn Any)
             .downcast_mut::<BlendableCurveEvaluator<P::Property>>()
             .unwrap();
         let value = self.curve.sample_clamped(t);
@@ -502,7 +501,7 @@ where
                         ]
                         .into_iter(),
                     );
-                } else {
+                } else if current_weight != 0.0 {
                     current_value = B::interpolate(
                         &current_value,
                         &value_to_blend,
@@ -538,7 +537,9 @@ where
         weight: f32,
         graph_node: BlendNodeIndex,
     ) -> Result<(), AnimationEvaluationError> {
-        if let Some((value, _)) = self.blend_register.take() {
+        if let Some((value, blend_register_weight)) = self.blend_register.take()
+            && blend_register_weight != 0.0
+        {
             self.stack.push(BasicAnimationCurveEvaluatorStackElement {
                 value,
                 weight,
@@ -647,7 +648,7 @@ pub enum EvaluatorId<'a> {
 /// stores the result of a blend operation.
 ///
 /// [`Vec3`]: bevy_math::Vec3
-pub trait AnimationCurveEvaluator: Downcast + Send + Sync + 'static {
+pub trait AnimationCurveEvaluator: Any + Send + Sync {
     /// Blends the top element of the stack with the blend register.
     ///
     /// The semantics of this method are as follows:
@@ -688,8 +689,9 @@ pub trait AnimationCurveEvaluator: Downcast + Send + Sync + 'static {
     /// Otherwise, this method pushes the current value of the blend register
     /// onto the stack, alongside the weight and graph node supplied to this
     /// function. The weight present in the blend register is discarded; only
-    /// the weight parameter to this function is pushed onto the stack. The
-    /// blend register is emptied after this process.
+    /// the weight parameter to this function is pushed onto the stack. If the
+    /// weight in the blend register is zero, nothing is pushed. The blend
+    /// register is emptied after this process.
     fn push_blend_register(
         &mut self,
         weight: f32,
@@ -710,8 +712,6 @@ pub trait AnimationCurveEvaluator: Downcast + Send + Sync + 'static {
     /// the stack, not blended with it.
     fn commit(&mut self, entity: AnimationEntityMut) -> Result<(), AnimationEvaluationError>;
 }
-
-impl_downcast!(AnimationCurveEvaluator);
 
 /// A [curve] defined by keyframes with values in a [blendable] type.
 ///
@@ -842,5 +842,52 @@ mod tests {
             .downcast::<Vec3>()
             .unwrap();
         assert_eq!(*value, Vec3::new(1., 0., 0.));
+    }
+
+    #[test]
+    fn zero_weight_inputs_blend_without_nan() {
+        let mut evaluator = BasicAnimationCurveEvaluator::<f32>::default();
+        let nodes = [1, 2, 3].map(BlendNodeIndex::new);
+        // The stack pops last first, so both zero-weight inputs are combined
+        // before the weighted one.
+        for (value, weight, graph_node) in [
+            (3.0, 1.0, nodes[2]),
+            (2.0, 0.0, nodes[1]),
+            (1.0, 0.0, nodes[0]),
+        ] {
+            evaluator
+                .stack
+                .push(BasicAnimationCurveEvaluatorStackElement {
+                    value,
+                    weight,
+                    graph_node,
+                });
+        }
+        for node in nodes {
+            evaluator.combine(node, false).unwrap();
+        }
+
+        assert_eq!(evaluator.blend_register.map(|(value, _)| value), Some(3.0));
+    }
+
+    #[test]
+    fn blend_node_with_zero_weight_inputs_is_skipped() {
+        let mut evaluator = BasicAnimationCurveEvaluator::<f32>::default();
+        let [sibling, blend, blend_child] = [1, 2, 3].map(BlendNodeIndex::new);
+        for (value, weight, graph_node) in [(3.0, 1.0, sibling), (2.0, 0.0, blend_child)] {
+            evaluator
+                .stack
+                .push(BasicAnimationCurveEvaluatorStackElement {
+                    value,
+                    weight,
+                    graph_node,
+                });
+        }
+        evaluator.combine(blend_child, false).unwrap();
+        evaluator.push_blend_register(1.0, blend).unwrap();
+        evaluator.combine(blend, false).unwrap();
+        evaluator.combine(sibling, false).unwrap();
+
+        assert_eq!(evaluator.blend_register.map(|(value, _)| value), Some(3.0));
     }
 }

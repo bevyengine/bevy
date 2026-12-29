@@ -523,7 +523,7 @@ fn reset_inspected_world(world: &mut World, kind: &RemoteSource) {
                     sel.0 = None;
 
                     if let Some(mut collapsed) = world.get_resource_mut::<DetailsCollapsed>() {
-                        collapsed.toggled.clear();
+                        collapsed.chosen.clear();
                     }
                     if let Some(mut splits) = world.get_resource_mut::<DetailsColumnSplits>() {
                         splits.0.clear();
@@ -961,7 +961,7 @@ fn apply_rows(
 pub(crate) mod tests {
     use super::*;
     use crate::{
-        details_panel::{ComponentKey, DetailsCollapsed, DetailsColumnSplits},
+        details_panel::{CollapseState, ComponentKey, DetailsCollapsed, DetailsColumnSplits},
         WorldKind::Main,
     };
     use bevy_dev_tools::inspection::label_resolution::LabelDefinitionPriority;
@@ -1525,8 +1525,8 @@ pub(crate) mod tests {
         let key = ComponentKey::from("remote::Component");
         world
             .resource_mut::<DetailsCollapsed>()
-            .toggled
-            .insert(key.clone());
+            .chosen
+            .insert(key.clone(), CollapseState::Collapsed);
         world
             .resource_mut::<DetailsColumnSplits>()
             .0
@@ -1540,7 +1540,7 @@ pub(crate) mod tests {
             .main
             .entities()
             .is_empty());
-        assert!(world.resource::<DetailsCollapsed>().toggled.is_empty());
+        assert!(world.resource::<DetailsCollapsed>().chosen.is_empty());
         assert!(world.resource::<DetailsColumnSplits>().0.is_empty());
         assert_eq!(world.resource::<InspectorSelection>().0, None);
         assert!(world

@@ -6,7 +6,7 @@ use alloc::borrow::Cow;
 use core::time::Duration;
 
 use bevy_app::prelude::*;
-use bevy_color::{palettes, prelude::*};
+use bevy_color::palettes;
 use bevy_diagnostic::{Diagnostic, DiagnosticPath, DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy_ecs::{prelude::*, relationship::Relationship};
 use bevy_pbr::{diagnostic::MaterialAllocatorDiagnosticPlugin, StandardMaterial};
@@ -337,7 +337,7 @@ fn rebuild_diagnostics_list(
                 children![(
                     Text::new(diagnostic_overlay_item.path.to_string()),
                     TextFont {
-                        font_size: style.item_font_size,
+                        font_size: style.item_font_size.clone(),
                         ..Default::default()
                     },
                     Pickable::IGNORE,
@@ -354,7 +354,7 @@ fn rebuild_diagnostics_list(
                 children![(
                     Text::new(diagnostic),
                     TextFont {
-                        font_size: style.item_font_size,
+                        font_size: style.item_font_size.clone(),
                         ..Default::default()
                     },
                     Pickable::IGNORE,
@@ -401,7 +401,7 @@ fn build_overlay(
                 children![(
                     Text::new(diagnostics_overlay.title.as_ref()),
                     TextFont {
-                        font_size: style.title_font_size,
+                        font_size: style.title_font_size.clone(),
                         ..Default::default()
                     },
                     Pickable::IGNORE

@@ -61,7 +61,7 @@ use crate::{
     CLUSTERED_FORWARD_STORAGE_BUFFER_COUNT,
 };
 
-#[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+#[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
 use bevy_render::render_resource::binding_types::texture_cube;
 
 #[cfg(debug_assertions)]
@@ -297,14 +297,14 @@ fn layout_entries(
                     not(target_abi = "sim"),
                     any(
                         not(feature = "webgl"),
-                        not(target_arch = "wasm32"),
+                        not(target_family = "wasm"),
                         feature = "webgpu"
                     )
                 ))]
                 texture_cube_array(TextureSampleType::Depth),
                 #[cfg(any(
                     target_abi = "sim",
-                    all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu"))
+                    all(feature = "webgl", target_family = "wasm", not(feature = "webgpu"))
                 ))]
                 texture_cube(TextureSampleType::Depth),
             ),
@@ -315,11 +315,11 @@ fn layout_entries(
                 4,
                 #[cfg(any(
                     not(feature = "webgl"),
-                    not(target_arch = "wasm32"),
+                    not(target_family = "wasm"),
                     feature = "webgpu"
                 ))]
                 texture_2d_array(TextureSampleType::Depth),
-                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
                 texture_2d(TextureSampleType::Depth),
             ),
             // PointLights
@@ -423,7 +423,7 @@ fn layout_entries(
     }
 
     // Prepass
-    if cfg!(any(feature = "webgpu", not(target_arch = "wasm32")))
+    if cfg!(any(feature = "webgpu", not(target_family = "wasm")))
         || !layout_key.contains(MeshPipelineViewLayoutKey::MULTISAMPLED)
     {
         for (entry, binding) in prepass::get_bind_group_layout_entries(layout_key)
@@ -711,9 +711,9 @@ pub fn prepare_mesh_view_bind_groups(
     ),
     linear_sampler: Res<LinearSampler>,
     // TODO: Figure out how to reuse the memory. `BindGroupEntry` is non-send on wasm with atomics.
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "atomics")))]
+    #[cfg(not(all(target_family = "wasm", target_feature = "atomics")))]
     mut entries_cache: bevy_ecs::system::Local<Vec<BindGroupEntry>>,
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "atomics")))]
+    #[cfg(not(all(target_family = "wasm", target_feature = "atomics")))]
     mut entries_binding_array_cache: bevy_ecs::system::Local<Vec<BindGroupEntry>>,
 ) {
     if let (
@@ -761,7 +761,7 @@ pub fn prepare_mesh_view_bind_groups(
         {
             let mut entries = DynamicBindGroupEntries::new();
             let mut entries_binding_array = DynamicBindGroupEntries::new();
-            #[cfg(not(all(target_arch = "wasm32", target_feature = "atomics")))]
+            #[cfg(not(all(target_family = "wasm", target_feature = "atomics")))]
             {
                 // Take cache that has static lifetime for `DynamicBindGroupEntries`.
                 // See <https://users.rust-lang.org/t/how-to-cache-a-vectors-capacity/94478/10>.
@@ -889,7 +889,7 @@ pub fn prepare_mesh_view_bind_groups(
             // When using WebGL, we can't have a multisampled texture with `TEXTURE_BINDING`
             // See https://github.com/gfx-rs/wgpu/issues/5263
             let prepass_bindings;
-            if cfg!(any(feature = "webgpu", not(target_arch = "wasm32"))) || msaa.samples() == 1 {
+            if cfg!(any(feature = "webgpu", not(target_family = "wasm"))) || msaa.samples() == 1 {
                 prepass_bindings = prepass::get_bindings(prepass_textures);
                 for (binding, index) in prepass_bindings
                     .iter()
@@ -1040,7 +1040,7 @@ pub fn prepare_mesh_view_bind_groups(
                 ),
             },));
 
-            #[cfg(not(all(target_arch = "wasm32", target_feature = "atomics")))]
+            #[cfg(not(all(target_family = "wasm", target_feature = "atomics")))]
             {
                 entries.entries.clear();
                 entries_binding_array.entries.clear();

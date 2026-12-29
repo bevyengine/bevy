@@ -21,8 +21,9 @@ use crate::{
     storage::{ComponentSparseSet, Storages, Table},
     system::Commands,
 };
+use alloc::boxed::Box;
 use bevy_platform::sync::atomic::Ordering;
-use bevy_ptr::{Ptr, UnsafeCellDeref};
+use bevy_ptr::Ptr;
 use core::{any::TypeId, cell::UnsafeCell, fmt::Debug, marker::PhantomData, ptr::NonNull};
 use thiserror::Error;
 
@@ -715,6 +716,58 @@ impl<'w> UnsafeWorldCell<'w> {
         unsafe { get_component_and_ticks(self, component_id, storage_type, entity, location) }
     }
 
+    /// Gets the data and change ticks of the resource `R`.
+    ///
+    /// Unlike [`Self::get_resource_with_ticks`], this takes the storage type from `R` and so
+    /// does not read the resource's [`ComponentInfo`](crate::component::ComponentInfo).
+    ///
+    /// # Safety
+    /// It is the caller's responsibility to ensure that
+    /// - `component_id` is the [`ComponentId`] of `R`
+    /// - the [`UnsafeWorldCell`] has permission to access the resource
+    /// - no mutable reference to the resource exists at the same time, and no reference at all
+    ///   if the result is used for mutable access
+    #[inline]
+    pub(crate) unsafe fn get_typed_resource_with_ticks<R: Resource>(
+        self,
+        component_id: ComponentId,
+    ) -> Option<(Ptr<'w>, ComponentTickCells<'w>)> {
+        // SAFETY:
+        // - `component_id` is `R`'s, which was registered with `R::STORAGE_TYPE`
+        // - caller ensures that we have permission to access this resource and that the
+        //   aliasing rules are upheld
+        unsafe { self.get_resource_with_ticks_stored_as(component_id, R::STORAGE_TYPE) }
+    }
+
+    /// Gets the data and change ticks of the resource `component_id`, which is stored as
+    /// `storage_type`.
+    ///
+    /// This is neither generic nor inlined: the `Res` and `ResMut` parameters of every system
+    /// go through it, and they share one copy of it.
+    ///
+    /// # Safety
+    /// It is the caller's responsibility to ensure that
+    /// - `storage_type` is the storage type `component_id` was registered with
+    /// - the [`UnsafeWorldCell`] has permission to access the resource
+    /// - no mutable reference to the resource exists at the same time, and no reference at all
+    ///   if the result is used for mutable access
+    #[inline(never)]
+    unsafe fn get_resource_with_ticks_stored_as(
+        self,
+        component_id: ComponentId,
+        storage_type: StorageType,
+    ) -> Option<(Ptr<'w>, ComponentTickCells<'w>)> {
+        // SAFETY: We have permission to access the resource of `component_id`.
+        let entity = unsafe { self.resource_entities() }.get(component_id)?;
+        let location = self.get_entity(entity).ok()?.location();
+        // SAFETY:
+        // - caller ensures that we have permission to access this resource and that the
+        //   aliasing rules are upheld
+        // - caller ensures that `storage_type` is correct
+        // - location is valid
+        unsafe { get_component_and_ticks(self, component_id, storage_type, entity, location) }
+    }
+
     // Shorthand helper function for getting the data and change ticks for a resource.
     /// # Panics
     /// This function will panic if it isn't called from the same thread that the resource was inserted from.
@@ -1167,6 +1220,84 @@ impl<'w> UnsafeEntityCell<'w> {
         }
     }
 
+    /// Returns the target entity of the [`Relationship`](crate::relationship::Relationship)
+    /// component with the given [`ComponentId`].
+    ///
+    /// Returns `None` if the entity does not have the component, or the component has no
+    /// relationship accessor of the `Relationship` kind.
+    ///
+    /// # Safety
+    /// It is the caller's responsibility to ensure that
+    /// - the [`UnsafeEntityCell`] has permission to access the component
+    /// - no other mutable references to the component exist at the same time
+    #[inline]
+    pub unsafe fn related_by_id(self, component_id: ComponentId) -> Option<Entity> {
+        let info = self.world.components().get_info(component_id)?;
+        let entity_field_offset = info.maybe_relationship_accessor().entity_field_offset()?;
+        // SAFETY:
+        // - entity_location is valid, component_id is valid as checked above
+        // - the caller ensures aliasing rules
+        let ptr = unsafe {
+            get_component(
+                self.world,
+                component_id,
+                info.storage_type(),
+                self.entity,
+                self.location,
+            )
+        }?;
+        // SAFETY: `ptr` points to a value of the component described by `info`, and the offset was
+        // read from the same `info`. The `# Safety` contracts of
+        // `ComponentRelationshipAccessor::relationship` and `ComponentDescriptor::new_with_layout`
+        // require the offset to name a field within the component's layout, aligned for `Entity`,
+        // that holds a valid `Entity` in every value of the component.
+        Some(unsafe {
+            ptr.as_ptr()
+                .add(entity_field_offset)
+                .cast::<Entity>()
+                .read()
+        })
+    }
+
+    /// Returns an iterator over the source entities of the
+    /// [`RelationshipTarget`](crate::relationship::RelationshipTarget) component with the given
+    /// [`ComponentId`].
+    ///
+    /// Returns `None` if the entity does not have the component, or the component has no
+    /// relationship accessor of the `RelationshipTarget` kind.
+    ///
+    /// # Safety
+    /// It is the caller's responsibility to ensure that
+    /// - the [`UnsafeEntityCell`] has permission to access the component
+    /// - no other mutable references to the component exist while the returned iterator is alive
+    #[inline]
+    pub unsafe fn relationship_sources_by_id(
+        self,
+        component_id: ComponentId,
+    ) -> Option<Box<dyn Iterator<Item = Entity> + 'w>> {
+        let info = self.world.components().get_info(component_id)?;
+        let iter = info.maybe_relationship_accessor().sources_iter()?;
+        // SAFETY:
+        // - entity_location is valid, component_id is valid as checked above
+        // - the caller ensures aliasing rules
+        let ptr = unsafe {
+            get_component(
+                self.world,
+                component_id,
+                info.storage_type(),
+                self.entity,
+                self.location,
+            )
+        }?;
+        // SAFETY: `iter` requires a pointer to a value of the component its accessor was registered
+        // to. `ptr` points to a value of the component described by `info`, and `iter` was read from
+        // the same `info`. `ComponentRelationshipAccessor::relationship_target` builds `iter` for
+        // the component type itself, and the `# Safety` contract of
+        // `ComponentDescriptor::new_with_layout` requires any other `iter` to accept a pointer to any
+        // value of the component.
+        Some(unsafe { iter(ptr) })
+    }
+
     /// Retrieves a mutable untyped reference to the given `entity`'s [`Component`] of the given [`ComponentId`].
     /// Returns `None` if the `entity` does not have a [`Component`] of the given type,
     /// or if the component is immutable.
@@ -1457,7 +1588,7 @@ unsafe fn get_changed_by(
         caller
             .transpose()?
             // SAFETY: Caller ensures there are no mutable aliases
-            .map(|changed_by| unsafe { *changed_by.deref() }),
+            .map(|changed_by| unsafe { *changed_by.as_ref_unchecked() }),
     )
 }
 

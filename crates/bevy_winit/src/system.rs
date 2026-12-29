@@ -10,6 +10,7 @@ use bevy_ecs::{
     system::{Local, NonSendMarker, Query, SystemParamItem},
 };
 use bevy_input::keyboard::{Key, KeyCode, KeyboardFocusLost, KeyboardInput};
+use bevy_time::{Real, Time};
 use bevy_window::{
     ClosingWindow, CursorOptions, HasWindows, Monitor, OnMonitor, PrimaryMonitor, RawHandleWrapper,
     VideoMode, Window, WindowClosed, WindowClosing, WindowCreated, WindowEvent, WindowFocused,
@@ -38,7 +39,7 @@ use bevy_ecs::{prelude::MessageReader, query::With, system::Res};
 use bevy_math::{IVec2, UVec2};
 #[cfg(target_os = "ios")]
 use winit::platform::ios::WindowExtIOS;
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 use winit::platform::web::WindowExtWebSys;
 
 /// Creates new windows on the [`winit`] backend for each entity with a newly-added
@@ -98,7 +99,7 @@ pub fn create_windows(
                     }
                 }
 
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(target_family = "wasm")]
                 {
                     if window.fit_canvas_to_parent {
                         let canvas = winit_window
@@ -142,6 +143,7 @@ pub(crate) fn check_keyboard_focus_lost(
     mut window_focused_reader: MessageReader<WindowFocused>,
     mut window_event_writer: MessageWriter<WindowEvent>,
     mut q_windows: Query<&mut WinitWindowPressedKeys>,
+    time: Res<Time<Real>>,
 ) {
     let mut focus_lost = vec![];
     let mut focus_gained = false;
@@ -170,6 +172,7 @@ pub(crate) fn check_keyboard_focus_lost(
                     repeat: false,
                     window,
                     text: None,
+                    timestamp: time.elapsed(),
                 };
                 window_event_writer.write(WindowEvent::KeyboardInput(event));
             }
@@ -514,7 +517,7 @@ pub(crate) fn changed_windows(
                 warn!("Winit does not currently support updating transparency after window creation.");
             }
 
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(target_family = "wasm")]
             if window.canvas != cache.canvas {
                 window.canvas.clone_from(&cache.canvas);
                 warn!(

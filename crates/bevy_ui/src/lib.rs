@@ -8,7 +8,7 @@
 //! This crate contains Bevy's UI system, which can be used to create UI for both 2D and 3D games
 //! # Basic usage
 //! Spawn UI elements with [`ImageNode`](widget::ImageNode), [`Text`](prelude::Text) and [`Node`]
-//! This UI is laid out with the Flexbox and CSS Grid layout models (see <https://cssreference.io/flexbox/>)
+//! This UI is laid out with the Flexbox, CSS Grid, CSS Grid Lanes, and Block layout models (see <https://cssreference.io/flexbox/>)
 
 extern crate alloc;
 
@@ -77,7 +77,7 @@ pub mod prelude {
     };
 }
 
-use bevy_app::{prelude::*, AnimationSystems, HierarchyPropagatePlugin, PropagateSet};
+use bevy_app::{prelude::*, HierarchyPropagatePlugin, PropagateSet};
 use bevy_camera::CameraUpdateSystems;
 use bevy_ecs::prelude::*;
 use layout::clipping::update_clipping_system;
@@ -155,7 +155,7 @@ impl Plugin for UiPlugin {
                 PostUpdate,
                 (
                     CameraUpdateSystems,
-                    UiSystems::Prepare.after(AnimationSystems),
+                    UiSystems::Prepare,
                     UiSystems::Propagate,
                     UiSystems::Content,
                     UiSystems::Layout,
@@ -239,7 +239,8 @@ impl Plugin for UiPlugin {
             .add_observer(interaction_states::on_remove_selectable)
             .add_observer(interaction_states::on_add_selected)
             .add_observer(interaction_states::on_remove_selected)
-            .add_observer(scroll_into_view::on_scroll_into_view);
+            .add_observer(scroll_into_view::on_scroll_into_view)
+            .add_observer(scroll_into_view::on_navigated_focus);
 
         build_text_interop(app);
     }
