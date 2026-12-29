@@ -152,7 +152,7 @@ pub struct AutoDirectionalNavigator<'w, 's> {
     >,
     /// The default camera that root UI nodes without an explicit target camera are rendered by.
     ///
-    /// Used to pick which camera's UI receives focus when it has to be recovered from scratch.
+    /// Used to prioritize which camera's UI receives focus when it has to be recovered from scratch.
     default_ui_camera: DefaultUiCamera<'w, 's>,
     /// UI nodes that only navigate through manual edges: [`Focusable`] without
     /// [`AutoDirectionalNavigation`] (which are covered by `camera_and_focusable_area_query`).
@@ -237,12 +237,13 @@ impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
 
     /// Searches for an entity to focus when navigation has no usable current focus to start from.
     ///
-    /// Only entities rendered by the default UI camera are considered, so focus is recovered
-    /// into the main UI in split-screen setups. When there is no default UI camera, entities
-    /// rendered by any camera are considered.
+    /// Entities rendered by the default UI camera are prioritized so focus is recovered into the
+    /// main UI in split-screen setups. If the default UI camera has no eligible entities (or there
+    /// is no default UI camera), entities rendered by any camera are considered.
     ///
-    /// [`AutoFocus`] entities take priority. Otherwise, the entity farthest in `direction` wins,
-    /// with ties broken in reading order.
+    /// Within the chosen camera priority tier, [`AutoFocus`] entities take priority. Otherwise,
+    /// the entity whose oriented bounds extend farthest in `direction` wins, with ties broken in
+    /// reading order.
     fn find_fallback_focus(&self, direction: CompassOctant) -> Option<Entity> {
         let dir = Dir2::from(direction).as_vec2() * Vec2::new(1.0, -1.0);
         let default_camera = self.default_ui_camera.get();
@@ -259,23 +260,35 @@ impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
                     has_auto_focus,
                 )| {
                     let camera = computed_target_camera.get()?;
-                    if computed.is_empty()
-                        || !inherited_visibility.get()
-                        || default_camera.is_some_and(|default| camera != default)
-                    {
+                    if computed.is_empty() || !inherited_visibility.get() {
                         return None;
                     }
-                    let position = transform.affine().translation * computed.inverse_scale_factor();
-                    if !position.is_finite() {
+                    let is_default_camera = default_camera == Some(camera);
+                    let affine = transform.affine();
+                    let inv_scale = computed.inverse_scale_factor();
+                    let position = affine.translation * inv_scale;
+                    let half_size = computed.size() * (inv_scale * 0.5);
+                    let extent_x = (affine.matrix2.x_axis * half_size.x).dot(dir).abs();
+                    let extent_y = (affine.matrix2.y_axis * half_size.y).dot(dir).abs();
+                    let projection = position.dot(dir) + extent_x + extent_y;
+                    if !position.is_finite() || !projection.is_finite() {
                         return None;
                     }
-                    Some((entity, has_auto_focus, position.dot(dir), position))
+                    Some((
+                        entity,
+                        is_default_camera,
+                        has_auto_focus,
+                        projection,
+                        position,
+                    ))
                 },
             )
             .max_by(
-                |&(a_entity, a_auto, a_proj, a_pos), &(b_entity, b_auto, b_proj, b_pos)| {
-                    a_auto
-                        .cmp(&b_auto)
+                |&(a_entity, a_default, a_auto, a_proj, a_pos),
+                 &(b_entity, b_default, b_auto, b_proj, b_pos)| {
+                    a_default
+                        .cmp(&b_default)
+                        .then_with(|| a_auto.cmp(&b_auto))
                         .then_with(|| a_proj.total_cmp(&b_proj))
                         .then_with(|| b_pos.y.total_cmp(&a_pos.y))
                         .then_with(|| b_pos.x.total_cmp(&a_pos.x))
@@ -375,6 +388,7 @@ mod tests {
         directional_navigation::DirectionalNavigationPlugin, AcquireFocus, FocusGained, InputFocus,
         InputFocusPlugin,
     };
+    use bevy_math::Affine2;
     use bevy_window::{PrimaryWindow, WindowRef};
 
     use crate::IsDefaultUiCamera;
@@ -521,6 +535,19 @@ mod tests {
         ));
 
         spawn_nav_node(world, camera, Vec2::NAN);
+
+        world.spawn((
+            AutoDirectionalNavigation::default(),
+            ComputedUiTargetCamera {
+                camera: Some(camera),
+            },
+            ComputedNode {
+                size: Vec2::new(f32::INFINITY, 50.0),
+                ..Default::default()
+            },
+            UiGlobalTransform::from_translation(Vec2::new(100.0, 100.0)),
+            InheritedVisibility::VISIBLE,
+        ));
 
         let valid = spawn_nav_node(world, camera, Vec2::new(100.0, 100.0));
 
@@ -698,5 +725,116 @@ mod tests {
         world.entity_mut(secondary).remove::<Camera>();
         world.resource_mut::<InputFocus>().clear();
         assert_eq!(navigate_once(world, CompassOctant::West), Ok(on_primary));
+    }
+
+    #[test]
+    fn navigate_without_focus_falls_back_when_default_camera_has_no_nodes() {
+        let (mut app, _) = setup_nav_app();
+        let world = app.world_mut();
+        let primary = world
+            .spawn((
+                Camera::default(),
+                RenderTarget::Window(WindowRef::Primary),
+                IsDefaultUiCamera,
+            ))
+            .id();
+        let secondary = world
+            .spawn((Camera::default(), RenderTarget::Window(WindowRef::Primary)))
+            .id();
+        let on_primary = spawn_nav_node(world, primary, Vec2::new(100.0, 100.0));
+        let auto_on_secondary = spawn_nav_node(world, secondary, Vec2::new(500.0, 100.0));
+        world.entity_mut(auto_on_secondary).insert(AutoFocus);
+
+        // The default UI camera wins over an AutoFocus node on another camera.
+        world.resource_mut::<InputFocus>().clear();
+        assert_eq!(navigate_once(world, CompassOctant::East), Ok(on_primary));
+
+        // When the default UI camera has no eligible nodes, recover on the secondary camera.
+        world
+            .entity_mut(on_primary)
+            .insert(InheritedVisibility::HIDDEN);
+        world.resource_mut::<InputFocus>().clear();
+        assert_eq!(
+            navigate_once(world, CompassOctant::East),
+            Ok(auto_on_secondary)
+        );
+    }
+
+    #[test]
+    fn navigate_without_focus_uses_node_bounds_farthest_corner() {
+        let (mut app, camera) = setup_nav_app();
+        let world = app.world_mut();
+
+        // Small node centered at x=200 covers x in [175, 225].
+        let _small = spawn_nav_node(world, camera, Vec2::new(200.0, 100.0));
+        // Wide node centered at x=150 covers x in [50, 250].
+        let wide = world
+            .spawn((
+                AutoDirectionalNavigation::default(),
+                ComputedUiTargetCamera {
+                    camera: Some(camera),
+                },
+                ComputedNode {
+                    size: Vec2::new(200.0, 50.0),
+                    ..Default::default()
+                },
+                UiGlobalTransform::from_translation(Vec2::new(150.0, 100.0)),
+                InheritedVisibility::VISIBLE,
+            ))
+            .id();
+
+        world.resource_mut::<InputFocus>().clear();
+        assert_eq!(navigate_once(world, CompassOctant::East), Ok(wide));
+        world.resource_mut::<InputFocus>().clear();
+        assert_eq!(navigate_once(world, CompassOctant::West), Ok(wide));
+
+        // Wide bar rotated 90 degrees centered at (150, 150) covers y in [50, 250].
+        let rotated = world
+            .spawn((
+                AutoDirectionalNavigation::default(),
+                ComputedUiTargetCamera {
+                    camera: Some(camera),
+                },
+                ComputedNode {
+                    size: Vec2::new(200.0, 20.0),
+                    ..Default::default()
+                },
+                UiGlobalTransform::from(Affine2::from_angle_translation(
+                    core::f32::consts::FRAC_PI_2,
+                    Vec2::new(150.0, 150.0),
+                )),
+                InheritedVisibility::VISIBLE,
+            ))
+            .id();
+
+        world.resource_mut::<InputFocus>().clear();
+        assert_eq!(navigate_once(world, CompassOctant::South), Ok(rotated));
+        world.resource_mut::<InputFocus>().clear();
+        assert_eq!(navigate_once(world, CompassOctant::North), Ok(rotated));
+
+        // Negatively scaled node centered at x=150 with effective width 300 covers x in [0, 300].
+        let flipped = world
+            .spawn((
+                AutoDirectionalNavigation::default(),
+                ComputedUiTargetCamera {
+                    camera: Some(camera),
+                },
+                ComputedNode {
+                    size: Vec2::new(200.0, 50.0),
+                    ..Default::default()
+                },
+                UiGlobalTransform::from(Affine2::from_scale_angle_translation(
+                    Vec2::new(-1.5, 1.0),
+                    0.0,
+                    Vec2::new(150.0, 100.0),
+                )),
+                InheritedVisibility::VISIBLE,
+            ))
+            .id();
+
+        world.resource_mut::<InputFocus>().clear();
+        assert_eq!(navigate_once(world, CompassOctant::East), Ok(flipped));
+        world.resource_mut::<InputFocus>().clear();
+        assert_eq!(navigate_once(world, CompassOctant::West), Ok(flipped));
     }
 }
