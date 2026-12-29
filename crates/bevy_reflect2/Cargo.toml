@@ -34,14 +34,50 @@ auto_register_static = [
 # Allows access to the `std` crate. Enabling this feature will prevent compilation
 # on `no_std` targets, but provides access to certain additional features on
 # supported platforms.
-std = ["bevy_platform/std", "erased-serde?/std", "serde?/std"]
+std = [
+  "bevy_platform/std",
+  "erased-serde?/std",
+  "serde?/std",
+  "glam?/std",
+  "smol_str?/std",
+  "uuid?/std",
+  "wgpu-types?/std",
+]
 
-## Enables use of browser APIs when built for Wasm.
-web = ["bevy_platform/web"]
+## Enables use of browser APIs.
+## Note this is currently only applicable on `wasm32` architectures.
+web = ["bevy_platform/web", "uuid?/js"]
+
+# Reflection implementations for ecosystem crates
+
+## Implements reflection for `glam` types.
+glam = ["dep:glam"]
+## Implements reflection for `hashbrown` collections.
+hashbrown = ["dep:hashbrown"]
+## Implements reflection for `indexmap` collections.
+indexmap = ["dep:indexmap"]
+## Implements reflection for `petgraph` types.
+petgraph = ["dep:petgraph", "std"]
+## Implements reflection for `smallvec` types.
+smallvec = ["dep:smallvec"]
+## Implements reflection for `smol_str` types.
+smol_str = ["dep:smol_str"]
+## Implements reflection for `uuid` types.
+uuid = ["dep:uuid"]
+## Implements reflection for `wgpu-types` types.
+wgpu-types = ["dep:wgpu-types"]
 
 # Adds `serde` serialization and deserialization of reflected values (the `serde` module, and
 # `ReflectSerialize` / `ReflectDeserialize` type data for built-in types).
-serde = ["dep:serde", "dep:erased-serde"]
+serde = [
+  "dep:serde",
+  "dep:erased-serde",
+  "glam?/serde",
+  "petgraph?/serde-1",
+  "smol_str?/serde",
+  "uuid?/serde",
+  "wgpu-types?/serde",
+]
 
 # `critical-section` provides the building blocks for synchronization primitives
 # on all platforms, including `no_std`.
@@ -63,6 +99,19 @@ serde = { version = "1", default-features = false, features = [
   "alloc",
 ], optional = true }
 inventory = { version = "0.3", optional = true }
+
+foldhash = { version = "0.2.0", default-features = false }
+hashbrown = { version = "0.17.1", optional = true, default-features = false }
+glam = { version = "0.34.2", default-features = false, features = [
+  "float-types",
+  "integer-types",
+], optional = true }
+indexmap = { version = "2.5.0", default-features = false, optional = true }
+petgraph = { version = "0.8", optional = true }
+smallvec = { version = "1", default-features = false, optional = true }
+smol_str = { version = "0.2.0", default-features = false, optional = true }
+uuid = { version = "1.21.0", default-features = false, optional = true }
+wgpu-types = { version = "30", optional = true, default-features = false }
 
 [dev-dependencies]
 # Enable the serde feature when testing, so the serde tests run without it being a default feature.

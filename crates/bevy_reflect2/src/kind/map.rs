@@ -127,3 +127,146 @@ impl dyn MapAccess {
         self.get(key).is_some()
     }
 }
+
+/// Implements [`MapAccess`], [`Typed`](crate::Typed), and
+/// [`GetTypeRegistration`](crate::type_registry::GetTypeRegistration) for a map type.
+///
+/// The map must have inherent `len`, `get`, `get_mut`, `iter`, `iter_mut`, `insert`, `clear`,
+/// `retain`, and `$remove` methods, and implement [`Default`].
+macro_rules! impl_reflect_map {
+    (
+        impl<$($param:ident),*> for $ty:ty,
+        type_path: ($module:literal, $ident:literal),
+        key: $key:ty,
+        value: $value:ty,
+        remove: $remove:ident
+        $(, where $($bounds:tt)*)?
+    ) => {
+        $crate::type_path::impl_generic_type_path!(
+            impl<$($param),*> for $ty, $module, $ident $(, where $($bounds)*)?
+        );
+
+        // SAFETY: every key is a `$key` and every value is a `$value`. Inserted entries are type
+        // checked.
+        unsafe impl<$($param),*> $crate::kind::MapAccess for $ty
+        where
+            $($param: $crate::Typed,)*
+            $($($bounds)*)?
+        {
+            fn len(&self) -> usize {
+                <$ty>::len(self)
+            }
+
+            fn get(&self, key: &dyn $crate::Reflect) -> Option<&dyn $crate::Reflect> {
+                <$ty>::get(self, key.downcast_ref::<$key>()?)
+                    .map(|value| value as &dyn $crate::Reflect)
+            }
+
+            fn get_mut(&mut self, key: &dyn $crate::Reflect) -> Option<&mut dyn $crate::Reflect> {
+                <$ty>::get_mut(self, key.downcast_ref::<$key>()?)
+                    .map(|value| value as &mut dyn $crate::Reflect)
+            }
+
+            fn iter(
+                &self,
+            ) -> $crate::__macro_exports::Box<
+                dyn Iterator<Item = (&dyn $crate::Reflect, &dyn $crate::Reflect)> + '_,
+            > {
+                $crate::__macro_exports::Box::new(<$ty>::iter(self).map(|(key, value)| {
+                    (key as &dyn $crate::Reflect, value as &dyn $crate::Reflect)
+                }))
+            }
+
+            fn iter_mut(
+                &mut self,
+            ) -> $crate::__macro_exports::Box<
+                dyn Iterator<Item = (&dyn $crate::Reflect, &mut dyn $crate::Reflect)> + '_,
+            > {
+                $crate::__macro_exports::Box::new(<$ty>::iter_mut(self).map(|(key, value)| {
+                    (key as &dyn $crate::Reflect, value as &mut dyn $crate::Reflect)
+                }))
+            }
+
+            fn insert(
+                &mut self,
+                key: $crate::__macro_exports::Box<dyn $crate::Reflect>,
+                value: $crate::__macro_exports::Box<dyn $crate::Reflect>,
+            ) -> Result<Option<$crate::__macro_exports::Box<dyn $crate::Reflect>>, $crate::kind::RejectedEntry>
+            {
+                match (key.take::<$key>(), value.take::<$value>()) {
+                    (Ok(key), Ok(value)) => Ok(<$ty>::insert(self, key, value).map(|old| {
+                        $crate::__macro_exports::Box::new(old)
+                            as $crate::__macro_exports::Box<dyn $crate::Reflect>
+                    })),
+                    (key, value) => Err((
+                        key.map_or_else(|key| key, |key| $crate::__macro_exports::Box::new(key)),
+                        value.map_or_else(|value| value, |value| $crate::__macro_exports::Box::new(value)),
+                    )),
+                }
+            }
+
+            fn remove(
+                &mut self,
+                key: &dyn $crate::Reflect,
+            ) -> Option<$crate::__macro_exports::Box<dyn $crate::Reflect>> {
+                <$ty>::$remove(self, key.downcast_ref::<$key>()?).map(|value| {
+                    $crate::__macro_exports::Box::new(value)
+                        as $crate::__macro_exports::Box<dyn $crate::Reflect>
+                })
+            }
+
+            fn clear(&mut self) {
+                <$ty>::clear(self);
+            }
+
+            fn retain(
+                &mut self,
+                f: &mut dyn FnMut(&dyn $crate::Reflect, &mut dyn $crate::Reflect) -> bool,
+            ) {
+                <$ty>::retain(self, |key, value| f(key, value));
+            }
+        }
+
+        // SAFETY: `Self` implements `MapAccess` for `$key` keys and `$value` values, and the layout and
+        // vtable are derived from `Self`
+        unsafe impl<$($param),*> $crate::Typed for $ty
+        where
+            $($param: $crate::Typed,)*
+            $($($bounds)*)?
+        {
+            // SAFETY: `Self` implements `MapAccess` with these key and value types
+            const TYPE: &'static $crate::Type = &unsafe {
+                $crate::Type::new(
+                    ::core::any::TypeId::of::<Self>(),
+                    $crate::kind::Kind::Map($crate::kind::Map::new(
+                        $crate::TypeRef($crate::Type::of::<$key>),
+                        $crate::TypeRef($crate::Type::of::<$value>),
+                        $crate::kind::cast_map_access::<Self>,
+                    )),
+                    Some(::core::alloc::Layout::new::<Self>()),
+                    $crate::type_vtable::TypeVTable {
+                        set_default: Some($crate::type_vtable::set_default::<Self>),
+                        ..$crate::type_vtable::TypeVTable::new::<Self>()
+                    },
+                    $crate::type_path::TypePath::generic::<Self>($module, $ident),
+                )
+            };
+        }
+
+        impl<$($param),*> $crate::type_registry::GetTypeRegistration for $ty
+        where
+            $($param: $crate::Typed + $crate::type_registry::GetTypeRegistration,)*
+            $($($bounds)*)?
+        {
+            fn get_type_registration() -> $crate::type_registry::TypeRegistration {
+                $crate::type_registry::TypeRegistration::of::<Self>()
+            }
+
+            fn register_type_dependencies(registry: &mut $crate::type_registry::TypeRegistry) {
+                $(registry.register::<$param>();)*
+            }
+        }
+    };
+}
+
+pub(crate) use impl_reflect_map;
