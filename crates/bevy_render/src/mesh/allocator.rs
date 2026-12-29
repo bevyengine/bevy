@@ -12,6 +12,7 @@ use bevy_ecs::{
 };
 use bevy_log::warn;
 use bevy_mesh::Indices;
+use bevy_platform::collections::HashSet;
 use bevy_shape::{Aabb2d, BoundingVolume};
 use glam::Vec4;
 use wgpu::{BufferUsages, DownlevelFlags, COPY_BUFFER_ALIGNMENT};
@@ -20,7 +21,7 @@ use wgpu::{BufferUsages, DownlevelFlags, COPY_BUFFER_ALIGNMENT};
 use bevy_mesh::morph::MorphAttributes;
 
 use crate::{
-    mesh::{Mesh, MeshMetadata, MeshVertexBufferLayouts, RenderMesh},
+    mesh::{Mesh, MeshMetadata, MeshMetadataFallbackMesh, MeshVertexBufferLayouts, RenderMesh},
     render_asset::{
         prepare_assets, ExtractedAssets, PrepareNextFrameAssets, RenderAsset,
         RenderAssetBytesPerFrameLimiter, RenderAssets,
@@ -60,6 +61,9 @@ pub struct MeshAllocator {
     /// WebGL 2. On this platform, we must give each vertex array its own
     /// buffer, because we can't adjust the first vertex when we perform a draw.
     general_vertex_slabs_supported: bool,
+
+    /// IDs still waiting for this allocator's upload budget.
+    pending_uploads: HashSet<AssetId<Mesh>>,
 }
 
 /// Tunable parameters that customize the behavior of the allocator.
@@ -246,6 +250,7 @@ impl FromWorld for MeshAllocator {
         Self {
             slab_allocator,
             general_vertex_slabs_supported,
+            pending_uploads: HashSet::default(),
         }
     }
 }
@@ -257,6 +262,8 @@ fn queue_mesh_uploads(
     mut deferred: ResMut<PrepareNextFrameAssets<RenderMesh>>,
     mut render_meshes: ResMut<RenderAssets<RenderMesh>>,
     limiter: Res<RenderAssetBytesPerFrameLimiter>,
+    fallback: Option<Res<MeshMetadataFallbackMesh>>,
+    mut allocator: ResMut<MeshAllocator>,
 ) {
     let pending = deferred.reserve_uploads();
     if limiter.max_bytes.is_none() && pending.is_empty() {
@@ -281,13 +288,35 @@ fn queue_mesh_uploads(
         render_meshes.remove(*id);
     }
 
+    // Index the backlog so instance preparation doesn't scan the queue per entity.
+    for id in extracted.removed.iter().chain(&extracted.modified) {
+        allocator.pending_uploads.remove(id);
+    }
+    allocator
+        .pending_uploads
+        .extend(extracted.added.iter().copied());
     pending.extend(extracted.extracted.drain(..));
+
+    // The fallback bind group needs its metadata slab on the first frame,
+    // even if images exhausted the budget. Keep other uploads in FIFO order.
+    if let Some(fallback) = fallback
+        && extracted.added.contains(&fallback.0.id())
+        && let Some(index) = pending.iter().position(|(id, _)| *id == fallback.0.id())
+        && let Some((id, mesh)) = pending.remove(index)
+    {
+        limiter.write_bytes(RenderMesh::byte_len(&mesh).unwrap_or_default());
+        extracted.extracted.push((id, mesh));
+    }
+
     while !limiter.exhausted()
         && let Some((id, mesh)) = pending.pop_front()
     {
         // Like prepare_assets, admit an entire mesh while any budget remains.
         limiter.write_bytes(RenderMesh::byte_len(&mesh).unwrap_or_default());
         extracted.extracted.push((id, mesh));
+    }
+    for (id, _) in &extracted.extracted {
+        allocator.pending_uploads.remove(id);
     }
 }
 
@@ -318,6 +347,12 @@ pub fn allocate_and_free_meshes(
 }
 
 impl MeshAllocator {
+    /// Whether this mesh was extracted but its upload was deferred by the
+    /// frame budget. An empty mesh also has no vertex slice, but isn't pending.
+    pub fn mesh_upload_pending(&self, mesh_id: &AssetId<Mesh>) -> bool {
+        self.pending_uploads.contains(mesh_id)
+    }
+
     /// Returns the buffer and range within that buffer of the metadata for
     /// the mesh with the given ID.
     ///
@@ -840,6 +875,7 @@ mod tests {
         MeshAllocator {
             slab_allocator: SlabAllocator::new(),
             general_vertex_slabs_supported,
+            pending_uploads: HashSet::default(),
         }
     }
 
@@ -987,6 +1023,81 @@ mod tests {
     }
 
     #[test]
+    fn mesh_upload_budget_prioritizes_metadata_fallback() {
+        use crate::mesh::prepare_mesh_metadata_fallback_buffer;
+        use bevy_asset::Handle;
+
+        for (limit, image) in [(0, false), (1, false), (1024, false), (4, true)] {
+            let mut app = upload_app(Some(limit));
+            app.sub_app_mut(RenderApp)
+                .insert_resource(MeshMetadataFallbackMesh(Handle::Uuid(
+                    Uuid::from_u128(4),
+                    Default::default(),
+                )))
+                .add_systems(
+                    Render,
+                    prepare_mesh_metadata_fallback_buffer.after(prepare_assets::<RenderMesh>),
+                );
+
+            // The fallback must be resident even if another asset used the
+            // entire budget. Charge it once and keep the other meshes in order.
+            let meshes = batch([(1, full_mesh()), (2, full_mesh()), (4, full_mesh())]);
+            upload_frame(&mut app, meshes, image, &[4], 1024);
+            if limit > 0 {
+                upload_frame(&mut app, Default::default(), false, &[1, 4], 1024);
+                upload_frame(&mut app, Default::default(), false, &[1, 2, 4], 1024);
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_mesh_instances_retry_deferred_uploads() {
+        let mut app = upload_app(Some(1));
+        let changes = batch([(1, full_mesh()), (2, test_mesh()), (3, full_mesh())]);
+        upload_frame(&mut app, changes, false, &[1], 1024);
+        let pending = |app: &App, n| {
+            app.sub_app(RenderApp)
+                .world()
+                .resource::<MeshAllocator>()
+                .mesh_upload_pending(&mesh_id(n))
+        };
+        assert!(!pending(&app, 1));
+        assert!(pending(&app, 2));
+        assert!(pending(&app, 3));
+        upload_frame(&mut app, Default::default(), false, &[1, 2], 768);
+        assert!(!pending(&app, 2));
+        assert!(pending(&app, 3));
+        upload_frame(&mut app, Default::default(), false, &[1, 2, 3], 1024);
+        assert!(!pending(&app, 3));
+    }
+
+    #[test]
+    fn empty_mesh_without_a_vertex_slice_is_not_pending() {
+        let mut app = upload_app(Some(1));
+        let world = app.sub_app_mut(RenderApp).world_mut();
+        let mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        world.insert_resource(ExtractedAssets::<GpuImage>::default());
+        world.insert_resource(batch([(1, mesh)]));
+        world.run_schedule(Render);
+
+        let id = mesh_id(1);
+        let allocator = world.resource::<MeshAllocator>();
+        assert!(allocator.mesh_vertex_slice(&id).is_none());
+        assert!(!allocator.mesh_upload_pending(&id));
+        assert_eq!(
+            world
+                .resource::<RenderAssets<RenderMesh>>()
+                .get(id)
+                .unwrap()
+                .vertex_count,
+            0
+        );
+    }
+
+    #[test]
     fn mesh_upload_budget_allows_one_oversized_mesh_per_frame() {
         let mut app = upload_app(Some(1));
         let meshes = batch([(1, full_mesh()), (2, full_mesh()), (3, full_mesh())]);
@@ -1034,6 +1145,11 @@ mod tests {
         changes.modified.insert(mesh_id(3));
         changes.modified.insert(mesh_id(4));
         upload_frame(&mut app, changes, true, &[], 0);
+        let allocator = app.sub_app(RenderApp).world().resource::<MeshAllocator>();
+        assert!(allocator.mesh_upload_pending(&mesh_id(1)));
+        assert!(!allocator.mesh_upload_pending(&mesh_id(2)));
+        assert!(!allocator.mesh_upload_pending(&mesh_id(3)));
+        assert!(allocator.mesh_upload_pending(&mesh_id(4)));
         assert_eq!(
             app.sub_app(RenderApp)
                 .world()

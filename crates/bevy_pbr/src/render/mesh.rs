@@ -1127,12 +1127,29 @@ pub enum RenderMeshInstanceGpuQueue {
 #[derive(Resource, Default, Deref, DerefMut)]
 pub struct RenderMeshInstanceGpuQueues(Parallel<RenderMeshInstanceGpuQueue>);
 
-/// Holds a list of meshes that couldn't be extracted this frame because their
-/// materials weren't prepared yet.
+/// Holds mesh instances whose meshes or materials weren't prepared yet.
 ///
 /// On subsequent frames, we try to reextract those meshes.
 #[derive(Resource, Default, Deref, DerefMut)]
 pub struct MeshesToReextractNextFrame(MainEntityHashSet);
+
+impl MeshesToReextractNextFrame {
+    fn retry(
+        &mut self,
+        entity: MainEntity,
+        upload_pending: bool,
+        instances: &mut MainEntityHashMap<RenderMeshInstanceGpu>,
+        inputs: &mut InstanceInputUniformBuffer<MeshInputUniform>,
+        culled: &mut RenderGpuCulledEntities,
+    ) {
+        // A replacement can wait after its old slabs have been freed. Retire
+        // that instance now, even if the entity disappears before the retry.
+        if upload_pending && remove_mesh_input_uniform(entity, instances, inputs).is_some() {
+            culled.remove(entity);
+        }
+        self.insert(entity);
+    }
+}
 
 impl RenderMeshInstanceSharedFlat {
     /// A gpu builder will provide the mesh instance id
@@ -1492,6 +1509,11 @@ impl RenderMeshInstanceGpuBuilder {
                     mesh_vertex_slice.range.start,
                     mesh_vertex_slice.range.end - mesh_vertex_slice.range.start,
                 ),
+                // Missing slices are also valid for empty meshes. Only a
+                // deferred upload needs another extraction.
+                None if mesh_allocator.mesh_upload_pending(&self.shared.asset_id.into()) => {
+                    return None;
+                }
                 None => (0, 0),
             };
         let (mesh_is_indexed, first_index_index, index_count) =
@@ -2033,12 +2055,8 @@ pub fn extract_meshes_for_gpu_building(
         render_mesh_instance_queue.init(any_gpu_culling);
     }
 
-    // Process materials that `collect_meshes_for_gpu_building` marked as
-    // needing to be reextracted. This will happen when we extracted a mesh on
-    // some previous frame, but its material hadn't been prepared yet, perhaps
-    // because the material hadn't yet been loaded. We reextract such materials
-    // on subsequent frames so that `collect_meshes_for_gpu_building` will check
-    // to see if their materials have been prepared.
+    // Retry instances that were waiting for a mesh upload or material.
+    // Their components need not have changed when the asset became ready.
     potential_reextraction_set.clear();
     potential_reextraction_set.extend(
         meshes_to_reextract_next_frame
@@ -2586,6 +2604,7 @@ pub fn collect_meshes_for_gpu_building(
                             changed
                                 .drain(..)
                                 .for_each(|(entity, mesh_instance_builder)| {
+                                    let mesh_id = mesh_instance_builder.shared.asset_id;
                                     match mesh_instance_builder.prepare(
                                         entity,
                                         mesh_allocator,
@@ -2600,7 +2619,7 @@ pub fn collect_meshes_for_gpu_building(
                                             prepared_tx.send((entity, prepared, None)).ok();
                                         }
                                         None => {
-                                            reextract_tx.send(entity).ok();
+                                            reextract_tx.send((entity, mesh_id)).ok();
                                         }
                                     }
                                 });
@@ -2627,6 +2646,7 @@ pub fn collect_meshes_for_gpu_building(
                                     .drain(..)
                                     .chain(changed_gpu_culling.drain(..))
                             {
+                                let mesh_id = mesh_instance_builder.shared.asset_id;
                                 let Some(mut prepared) = mesh_instance_builder.prepare(
                                     entity,
                                     mesh_allocator,
@@ -2637,7 +2657,7 @@ pub fn collect_meshes_for_gpu_building(
                                     morph_indices,
                                     frame_count,
                                 ) else {
-                                    reextract_tx.send(entity).ok();
+                                    reextract_tx.send((entity, mesh_id)).ok();
                                     continue;
                                 };
 
@@ -2751,9 +2771,14 @@ pub fn collect_meshes_for_gpu_building(
         remove_mesh_input_uniform(entity, &mut *render_mesh_instances, current_input_buffer);
         render_gpu_culled_entities.remove(entity);
     }
-    while let Ok(batch) = reextract_rx.recv() {
-        let entity = batch;
-        meshes_to_reextract_next_frame.insert(entity);
+    while let Ok((entity, mesh_id)) = reextract_rx.recv() {
+        meshes_to_reextract_next_frame.retry(
+            entity,
+            mesh_allocator.mesh_upload_pending(&mesh_id.into()),
+            render_mesh_instances,
+            current_input_buffer,
+            &mut render_gpu_culled_entities,
+        );
     }
     // Buffers can't be empty. Make sure there's something in the previous input buffer.
     previous_input_buffer.ensure_nonempty();
@@ -4934,6 +4959,51 @@ mod tests {
     use core::sync::atomic::{AtomicU64, Ordering};
 
     use super::{AtomicU64ZeroBitIter, MeshPipelineKey};
+
+    #[test]
+    fn pending_mesh_upload_retires_the_previous_instance() {
+        use super::*;
+
+        let entity = MainEntity::from(World::new().spawn_empty().id());
+        let mut instances = MainEntityHashMap::default();
+        let mut inputs = InstanceInputUniformBuffer::new();
+        let previous = PreviousInstanceInputUniformBuffer::new();
+        let mut culled = RenderGpuCulledEntities::default();
+        let mut retries = MeshesToReextractNextFrame::default();
+        let prepared = || RenderMeshInstanceGpuPrepared {
+            shared: default(),
+            mesh_input_uniform: MeshInputUniform {
+                index_count: 3,
+                ..default()
+            },
+            render_layers: None,
+        };
+        let slot = prepared().update(entity, &mut instances, &mut inputs, &previous);
+        culled.update(entity, default(), true);
+
+        // A pending material alone doesn't invalidate the mesh allocation.
+        retries.retry(entity, false, &mut instances, &mut inputs, &mut culled);
+        assert!(retries.contains(&entity));
+        assert!(instances.contains_key(&entity));
+        assert_eq!(inputs.get(slot).unwrap().index_count, 3);
+        assert!(culled.entities.contains_key(&entity));
+
+        // Repeated retries must only release the old slot once.
+        retries.clear();
+        for _ in 0..2 {
+            retries.retry(entity, true, &mut instances, &mut inputs, &mut culled);
+            assert!(retries.contains(&entity));
+            assert!(!instances.contains_key(&entity));
+            assert!(inputs.get(slot).is_none());
+            assert!(!culled.entities.contains_key(&entity));
+        }
+        assert_eq!(culled.removed, [entity]);
+        assert_eq!(
+            prepared().update(entity, &mut instances, &mut inputs, &previous),
+            slot
+        );
+        assert_eq!(inputs.get(slot).unwrap().index_count, 3);
+    }
 
     #[test]
     fn mesh_key_msaa_samples() {
