@@ -68,20 +68,36 @@ pub(crate) fn check_is_part_of_cycle(
 }
 
 #[cfg(feature = "bevy_animation")]
-pub(crate) fn collect_path(
-    node: &Node,
-    current_path: &[Name],
-    paths: &mut HashMap<usize, (usize, Vec<Name>)>,
-    root_index: usize,
-    visited: &mut HashSet<usize>,
-) {
-    let mut path = current_path.to_owned();
-    path.push(node_name(node));
-    visited.insert(node.index());
-    for child in node.children() {
-        if !visited.contains(&child.index()) {
-            collect_path(&child, &path, paths, root_index, visited);
+pub(crate) fn collect_node_paths(gltf: &gltf::Gltf) -> HashMap<usize, (usize, Vec<Name>)> {
+    fn collect_path(
+        node: &Node,
+        current_path: &[Name],
+        paths: &mut HashMap<usize, (usize, Vec<Name>)>,
+        root_index: usize,
+        visited: &mut HashSet<usize>,
+    ) {
+        let mut path = current_path.to_owned();
+        path.push(node_name(node));
+        visited.insert(node.index());
+        for child in node.children() {
+            if !visited.contains(&child.index()) {
+                collect_path(&child, &path, paths, root_index, visited);
+            }
+        }
+        paths.insert(node.index(), (root_index, path));
+    }
+
+    // Store the visited set out here so we don't have to keep reallocating for every single node.
+    let mut visited = HashSet::default();
+
+    let mut paths = HashMap::<usize, (usize, Vec<Name>)>::default();
+    for scene in gltf.scenes() {
+        for node in scene.nodes() {
+            let root_index = node.index();
+            collect_path(&node, &[], &mut paths, root_index, &mut visited);
+            // Clear the visited set so the next node has a clean slate.
+            visited.clear();
         }
     }
-    paths.insert(node.index(), (root_index, path));
+    paths
 }

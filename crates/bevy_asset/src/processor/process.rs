@@ -17,7 +17,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use bevy_ecs::error::BevyError;
+use bevy_ecs::error::{BevyError, ErrorChain};
 use bevy_reflect::TypePath;
 use bevy_tasks::{BoxedFuture, ConditionalSendFuture};
 use serde::{Deserialize, Serialize};
@@ -189,7 +189,7 @@ pub enum ProcessError {
     #[from(ignore)]
     AssetSaveError(BevyError),
     /// Encountered an error while transforming the asset.
-    #[error("Encountered an error while transforming the asset: {0}")]
+    #[error("Encountered an error while transforming the asset: {}", ErrorChain(&**.0))]
     #[from(ignore)]
     AssetTransformError(Box<dyn core::error::Error + Send + Sync + 'static>),
     /// Assets without extensions are not supported.
@@ -346,14 +346,14 @@ pub struct ProcessContext<'a> {
     /// [`AssetServer`]: crate::server::AssetServer
     processor: &'a AssetProcessor,
     path: &'a AssetPath<'static>,
-    reader: Box<dyn Reader + 'a>,
+    reader: Box<dyn Reader>,
 }
 
 impl<'a> ProcessContext<'a> {
     pub(crate) fn new(
         processor: &'a AssetProcessor,
         path: &'a AssetPath<'static>,
-        reader: Box<dyn Reader + 'a>,
+        reader: Box<dyn Reader>,
         new_processed_info: &'a mut ProcessedInfo,
     ) -> Self {
         Self {

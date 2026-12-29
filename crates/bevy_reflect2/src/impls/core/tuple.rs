@@ -61,6 +61,7 @@ macro_rules! impl_reflect_tuple {
                         name: stringify!($index),
                         offset: offset_of!(Self, $index),
                         ty: TypeRef(Type::of::<$T>),
+                        default: None,
                         metadata: Metadata::EMPTY,
                     }
                 ),+];
@@ -82,7 +83,7 @@ macro_rules! impl_reflect_tuple {
                         TypePath::new(
                             TypePathStr::Lazy(<Self as GenericTypePath>::type_path),
                             TypePathStr::Lazy(<Self as GenericTypePath>::short_type_path),
-                            0..0,
+                            "",
                             None,
                             None,
                         ),

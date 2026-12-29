@@ -1498,6 +1498,7 @@ impl Mesh {
                 VertexAttributeValues::Float64x3(vec) => *vec = duplicate(vec, indices),
                 VertexAttributeValues::Float64x4(vec) => *vec = duplicate(vec, indices),
                 VertexAttributeValues::Unorm10_10_10_2(vec) => *vec = duplicate(vec, indices),
+                VertexAttributeValues::Snorm10_10_10_2(vec) => *vec = duplicate(vec, indices),
                 VertexAttributeValues::Unorm8x4Bgra(vec) => *vec = duplicate(vec, indices),
             }
         }
@@ -3215,7 +3216,7 @@ pub enum MeshAttributeCompressionError {
 pub enum MeshMergeDuplicateVerticesError {
     #[error("Index attribute already set.")]
     IndicesAlreadySet,
-    #[error("Mesh access error: {0}")]
+    #[error(transparent)]
     MeshAccessError(#[from] MeshAccessError),
 }
 
@@ -3236,7 +3237,7 @@ pub enum MeshMergeError {
         self_primitive_topology: PrimitiveTopology,
         other_primitive_topology: PrimitiveTopology,
     },
-    #[error("Mesh access error: {0}")]
+    #[error(transparent)]
     MeshAccessError(#[from] MeshAccessError),
 }
 

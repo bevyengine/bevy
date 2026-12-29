@@ -49,7 +49,7 @@ struct ImageCopy;
 enum ClipboardContents {
     Empty,
     Text(String),
-    Image(Image),
+    Image(Box<Image>),
 }
 
 const FONT_PATH: &str = "fonts/FiraSans-Bold.ttf";
@@ -274,7 +274,7 @@ fn update_clipboard(
                     && current.data == new_image.data
             });
             if !unchanged {
-                inline_image.image = images.add(new_image);
+                inline_image.image = images.add(*new_image);
             }
         }
         None => {
@@ -287,7 +287,7 @@ fn update_clipboard(
 
 fn read_clipboard(clipboard: &mut ResMut<Clipboard>) -> Result<ClipboardContents, ClipboardError> {
     match clipboard.fetch_image() {
-        Ok(image) => Ok(ClipboardContents::Image(image)),
+        Ok(image) => Ok(ClipboardContents::Image(Box::new(image))),
         Err(ClipboardError::ContentNotAvailable) => match clipboard.fetch_text().poll_result() {
             Some(Ok(new_text)) => Ok(ClipboardContents::Text(new_text)),
             Some(Err(ClipboardError::ContentNotAvailable)) | None => Ok(ClipboardContents::Empty),
@@ -330,7 +330,7 @@ fn handle_paste_box_input(
             if event.key_code == KeyCode::KeyV && !event.repeat {
                 match read_clipboard(&mut clipboard) {
                     Ok(ClipboardContents::Image(img)) => {
-                        let image = images.add(img);
+                        let image = images.add(*img);
                         // The trailing span lets typing continue after the image.
                         commands
                             .entity(box_entity)

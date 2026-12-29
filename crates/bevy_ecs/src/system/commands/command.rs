@@ -322,7 +322,7 @@ pub fn write_message<M: Message>(message: M) -> impl Command {
 
 /// A [`Command`] that [despawns](crate::system::entity_command::despawn) all entities matching a specific [`QueryFilter`].
 #[track_caller]
-pub fn despawn_all<F: QueryFilter>() -> impl Command {
+pub fn despawn_all<F: QueryFilter + 'static>() -> impl Command {
     let caller = MaybeLocation::caller();
     move |world: &mut World| {
         world.despawn_all_with_caller::<F>(caller);
@@ -331,7 +331,7 @@ pub fn despawn_all<F: QueryFilter>() -> impl Command {
 
 /// A [`Command`] that [despawns](crate::system::entity_command::despawn) all entities matching a specific [`QueryFilter`] and condition.
 #[track_caller]
-pub fn despawn_all_where<D: QueryData, F: QueryFilter>(
+pub fn despawn_all_where<D: QueryData + 'static, F: QueryFilter + 'static>(
     cond: impl FnMut(D::Item<'_, '_>) -> bool + Send + 'static,
 ) -> impl Command {
     let caller = MaybeLocation::caller();
