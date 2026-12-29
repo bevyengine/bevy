@@ -8,6 +8,8 @@ use bevy_reflect::{TypePath, TypeRegistryArc};
 use {
     crate::{serde::WorldDeserializer, DynamicWorld},
     bevy_asset::{io::Reader, AssetLoader, LoadContext},
+    bevy_ecs::error::ErrorChain,
+    derive_more::derive::From,
     serde::de::DeserializeSeed,
     thiserror::Error,
 };
@@ -36,14 +38,16 @@ impl FromWorld for WorldAssetLoader {
 /// Possible errors that can be produced by [`WorldAssetLoader`]
 #[cfg(feature = "serialize")]
 #[non_exhaustive]
-#[derive(Debug, Error)]
+#[derive(Debug, Error, From)]
 pub enum WorldAssetLoaderError {
     /// An [IO Error](std::io::Error)
-    #[error("Error while trying to read the world file: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("Error while trying to read the world file: {}", ErrorChain(.0))]
+    #[from(std::io::Error)]
+    Io(std::io::Error),
     /// A [RON Error](ron::error::SpannedError)
     #[error("Could not parse RON: {0}")]
-    RonSpannedError(#[from] ron::error::SpannedError),
+    #[from(ron::error::SpannedError)]
+    RonSpannedError(ron::error::SpannedError),
 }
 
 #[cfg(feature = "serialize")]

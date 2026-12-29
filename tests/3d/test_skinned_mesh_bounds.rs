@@ -78,9 +78,10 @@ fn spawn_scene(
     for (entity, PendingScene(asset)) in query.iter() {
         if let Some(gltf) = assets.get(asset)
             && let Some(scene_handle) = gltf.scenes.first()
-            && let Some(animation_handle) = gltf.named_animations.get("Run")
+            && let Some(animation_index) = gltf.named_animations.get("Run")
         {
-            let (graph, graph_node_index) = BlendGraph::from_clip(animation_handle.clone());
+            let animation = &gltf.animations[*animation_index];
+            let (graph, graph_node_index) = BlendGraph::from_clip(animation.clip.clone());
 
             commands
                 .entity(entity)

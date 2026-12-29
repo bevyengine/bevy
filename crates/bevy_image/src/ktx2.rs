@@ -295,6 +295,9 @@ pub fn ktx2_buffer_to_image(
     } else if depth > 1 {
         dimension = Some(TextureViewDimension::D3);
     }
+
+    image.texture_descriptor.texture_binding_view_dimension = dimension;
+
     if dimension.is_some() {
         image.texture_view_descriptor = Some(TextureViewDescriptor {
             dimension,

@@ -18,9 +18,12 @@ pub fn extract_dlss<F: DlssFeature>(
         let mut entity_commands = commands
             .get_entity(entity)
             .expect("Camera entity wasn't synced.");
-        if dlss.is_some() && camera.is_active && camera_projection.is_perspective() {
-            entity_commands.insert(dlss.as_deref().unwrap().clone());
-            dlss.as_mut().unwrap().reset = false;
+        if let Some(dlss) = &mut dlss
+            && camera.is_active
+            && camera_projection.is_perspective()
+        {
+            entity_commands.insert(Dlss::clone(dlss));
+            dlss.reset = false;
         } else if cleanup_query.get(entity) == Ok(true) {
             entity_commands.remove::<(Dlss<F>, DlssRenderContext<F>, MainPassResolutionOverride)>();
             F::remove_view_components(&mut entity_commands);

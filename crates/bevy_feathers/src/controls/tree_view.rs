@@ -23,7 +23,7 @@ use bevy_ui::{
 };
 use bevy_ui_widgets::{
     ControlOrientation, MenuFocusSystem, ScrollArea, SelectedTreeItem, TreeItem, TreeItemChildren,
-    TreeItemToggle, TreeView,
+    TreeItemHeader, TreeItemToggle, TreeView,
 };
 
 use crate::{
@@ -154,6 +154,7 @@ impl FeathersTreeItem {
                 expandable: {props.expandable},
             }
             Children [
+                TreeItemHeader
                 FeathersTreeItemHeader
                 Node {
                     min_height: size::ROW_HEIGHT,

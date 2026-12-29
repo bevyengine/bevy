@@ -169,7 +169,7 @@ impl<'w> BundleInserter<'w> {
                     archetype,
                     Some(new_archetype),
                     entity,
-                    &mut archetype_after_insert.existing(),
+                    archetype_after_insert.existing(),
                     caller,
                     relationship_hook_mode,
                 );
