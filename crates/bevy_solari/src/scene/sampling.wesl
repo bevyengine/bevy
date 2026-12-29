@@ -152,7 +152,7 @@ fn sample_random_light(ray_origin: vec3<f32>, origin_world_normal: vec3<f32>, rn
 }
 
 fn emissive_light_area_pdf(hit: ResolvedRayHitFull, light_count: u32) -> f32 {
-    return 1.0 / (f32(light_count) * f32(hit.triangle_count) * hit.triangle_area);
+    return 1.0 / (f32(light_count) * f32(hit.mesh_triangle_count) * hit.triangle_area);
 }
 
 fn area_to_solid_angle_pdf(area_pdf: f32, light_distance: f32, cos_theta_light: f32) -> f32 {
@@ -308,10 +308,10 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
 
         return ResolvedLightSample(
             vec4(triangle_data.world_position, 1.0),
-            triangle_data.world_normal,
+            triangle_data.geometric_world_normal,
             select(triangle_data.material.emissive, vec3(0.0), triangle_data.material.alpha_masked_out),
             f32(triangle_count) * triangle_data.triangle_area,
-            triangle_data.world_normal,
+            triangle_data.geometric_world_normal,
             NO_EMISSION_CONE,
             NO_EMISSION_CONE,
             1.0,

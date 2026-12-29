@@ -158,9 +158,10 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
         if bounce == 0u { capture_x2(&path, next_bounce, ray.t, ray_hit, world_position, material.perceptual_roughness, primary_NdotV); }
 
         // Emissive hits, MIS weighted against NEE
-        if any(ray_hit.material.emissive > vec3(0.0)) && dot(ray_hit.world_normal, -next_bounce.wi) > 0.0 {
+        let cos_theta_light = dot(ray_hit.geometric_world_normal, -next_bounce.wi);
+        if any(ray_hit.material.emissive > vec3(0.0)) && cos_theta_light > 0.0 {
             let area_pdf = emissive_light_area_pdf(ray_hit, local_light_count());
-            let emissive_mis_weight = emissive_hit_mis_weight(ray_hit, area_pdf, next_bounce.wi, p_brdf, p_nee, ray.t, di_samples);
+            let emissive_mis_weight = emissive_hit_mis_weight(area_pdf, cos_theta_light, p_brdf, p_nee, ray.t, di_samples);
             @if(RESTIR)
             generate_emissive_candidate(&path, ray_hit, area_pdf, emissive_mis_weight, bounce, rng);
             @else
@@ -173,11 +174,11 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
         }
 
         // Advance to the next vertex
-        path.ray_origin = ray_hit.world_position + (ray_hit.geometric_world_normal * RAY_T_MIN);
+        path.ray_origin = ray_hit.world_position + (ray_hit.vertex_world_normal * RAY_T_MIN);
         path.normal = ray_hit.world_normal;
         path.wo = -next_bounce.wi;
         path.material = ray_hit.material;
-        path.ray_cone = ray_cone_apply_curvature(ray_cone_at_hit, next_bounce.wi, ray_hit.geometric_world_normal, ray_hit.curvature);
+        path.ray_cone = ray_cone_apply_curvature(ray_cone_at_hit, next_bounce.wi, ray_hit.vertex_world_normal, ray_hit.curvature);
 
         // Russian roulette for early termination
         if bounce > 0u {
@@ -258,9 +259,8 @@ fn trace_nee_shadow_ray(ray_origin: vec3<f32>, nee: NeeSample) -> vec3<f32> {
 }
 
 /// MIS weight of a BRDF ray hitting an emissive surface, against NEE
-fn emissive_hit_mis_weight(ray_hit: ResolvedRayHitFull, area_pdf: f32, wi: vec3<f32>, p_brdf: f32, p_nee: f32, ray_t: f32, di_samples: u32) -> f32 {
-    let NdotV_hit = max(dot(ray_hit.world_normal, -wi), 0.0001);
-    let p_light = area_to_solid_angle_pdf(area_pdf, ray_t, NdotV_hit);
+fn emissive_hit_mis_weight(area_pdf: f32, cos_theta_light: f32, p_brdf: f32, p_nee: f32, ray_t: f32, di_samples: u32) -> f32 {
+    let p_light = area_to_solid_angle_pdf(area_pdf, ray_t, cos_theta_light);
     return power_heuristic(p_brdf, p_light * p_nee * f32(di_samples));
 }
 
@@ -289,7 +289,7 @@ fn terminate_into_cache(
     let world_cache_cell_size = get_cell_size(ray_hit.world_position, view.world_position, &rng_copy);
     if ray.t <= sqrt(3.0) * world_cache_cell_size { return false; }
 
-    let cached_radiance = query_world_cache(ray_hit.world_position, ray_hit.geometric_world_normal, view.world_position, WORLD_CACHE_CELL_LIFETIME, rng);
+    let cached_radiance = query_world_cache(ray_hit.world_position, ray_hit.vertex_world_normal, view.world_position, WORLD_CACHE_CELL_LIFETIME, rng);
 
     let cache_outgoing = (ray_hit.material.base_color / PI) * cached_radiance;
     let cache_L_at_reconnection = (*path).throughput_past_first_hit * cache_outgoing;
