@@ -126,9 +126,16 @@ where
 
 #[cfg(test)]
 mod tests {
+    use alloc::{vec, vec::Vec};
     use bevy_ecs_macros::Component;
 
     use super::*;
+    use crate::{
+        lifecycle::Add,
+        observer::On,
+        query::Added,
+        system::{Query, ResMut},
+    };
 
     #[derive(Clone, Copy, Component)]
     struct ComponentA;
@@ -142,5 +149,32 @@ mod tests {
         world.entity_allocator_mut().alloc();
         let reused = world.entity_allocator().inner.total_entity_indices() == total_allocated;
         assert!(reused);
+    }
+
+    #[test]
+    fn spawn_batch_updates_change_tick_between_observer_runs() {
+        #[derive(crate::resource::Resource, Default)]
+        struct Observed(Vec<(Entity, Vec<Entity>)>);
+
+        let mut world = World::new();
+        world.init_resource::<Observed>();
+        world.add_observer(
+            |event: On<Add<ComponentA>>,
+             added: Query<Entity, Added<ComponentA>>,
+             mut observed: ResMut<Observed>| {
+                observed
+                    .0
+                    .push((event.entity, added.iter().collect::<Vec<_>>()));
+            },
+        );
+
+        let spawned: Vec<Entity> = world
+            .spawn_batch([ComponentA, ComponentA, ComponentA])
+            .collect();
+
+        let observed = world.resource::<Observed>();
+        let expected: Vec<(Entity, Vec<Entity>)> =
+            spawned.into_iter().map(|e| (e, vec![e])).collect();
+        assert_eq!(observed.0, expected);
     }
 }

@@ -8,10 +8,10 @@ use taffy::style_helpers;
 
 use crate::{
     resolve_calc, AlignContent, AlignItems, AlignSelf, BoxSizing, CalcContext, Display,
-    FlexDirection, FlexWrap, GridAutoFlow, GridPlacement, GridTemplateArea, GridTemplateAreas,
-    GridTrack, GridTrackPlacement, GridTrackRepetition, InlineDirection, JustifyContent,
-    JustifyItems, JustifySelf, MaxTrackSizingFunction, MinTrackSizingFunction, Node, OverflowAxis,
-    PositionType, RepeatedGridTrack, UiRect, Val, ValContext,
+    FitTolerance, FlexDirection, FlexWrap, GridAutoFlow, GridPlacement, GridTemplateArea,
+    GridTemplateAreas, GridTrack, GridTrackPlacement, GridTrackRepetition, InlineDirection,
+    JustifyContent, JustifyItems, JustifySelf, MaxTrackSizingFunction, MinTrackSizingFunction,
+    Node, OverflowAxis, PositionType, RepeatedGridTrack, UiRect, Val, ValContext,
 };
 
 /// A calc function and the context needed to resolve it during layout.
@@ -140,6 +140,8 @@ static VIEWPORT_NODE_TAFFY_STYLE: LazyLock<TaffyStyle> = LazyLock::new(|| TaffyS
         grid_auto_rows: Vec::new(),
         grid_auto_columns: Vec::new(),
         grid_auto_flow: taffy::GridAutoFlow::Row,
+        grid_lanes_direction: taffy::GridLanesDirection::Normal,
+        fit_tolerance: taffy::FitTolerance::ZERO,
         grid_template_areas: None,
         grid_template_column_names: Vec::new(),
         grid_template_row_names: Vec::new(),
@@ -354,6 +356,8 @@ pub fn update_taffy_style_from_node(
         height: node.row_gap.into_length_percentage(context, calcs),
     };
     style.grid_auto_flow = node.grid_auto_flow.into();
+    style.grid_lanes_direction = taffy::GridLanesDirection::Normal;
+    style.fit_tolerance = node.fit_tolerance.into_taffy(context, calcs);
     style.grid_template_rows.clear();
     style.grid_template_rows.extend(
         node.grid_template_rows
@@ -551,6 +555,7 @@ impl From<Display> for taffy::style::Display {
         match value {
             Display::Flex => taffy::style::Display::Flex,
             Display::Grid => taffy::style::Display::Grid,
+            Display::GridLanes => taffy::style::Display::GridLanes,
             Display::Block => taffy::style::Display::Block,
             Display::None => taffy::style::Display::None,
         }
@@ -618,6 +623,37 @@ impl From<GridAutoFlow> for taffy::style::GridAutoFlow {
     }
 }
 
+impl FitTolerance {
+    pub(super) fn into_taffy(
+        self,
+        context: &ValContext,
+        calcs: &mut StyleCalcs,
+    ) -> taffy::style::FitTolerance {
+        match self {
+            FitTolerance::Normal => taffy::style::FitTolerance::length(
+                (context.scale_factor * context.em_size).max(0.0),
+            ),
+            FitTolerance::Infinite => taffy::style::FitTolerance::INFINITE,
+            FitTolerance::Val(val) => {
+                let length = val.into_length_percentage(context, calcs);
+                let raw = length.into_raw();
+                if matches!(
+                    raw.tag(),
+                    taffy::style::CompactLength::LENGTH_TAG
+                        | taffy::style::CompactLength::PERCENT_TAG
+                ) && raw.value() < 0.0
+                {
+                    warn_once!(
+                        "Negative `FitTolerance` values are not supported and will be treated as zero."
+                    );
+                    return taffy::style::FitTolerance::ZERO;
+                }
+                taffy::style::FitTolerance(length)
+            }
+        }
+    }
+}
+
 impl From<&GridTemplateArea> for taffy::style::GridTemplateArea<String> {
     fn from(value: &GridTemplateArea) -> Self {
         Self {
@@ -665,7 +701,6 @@ impl From<&GridPlacement> for taffy::geometry::Line<taffy::style::GridPlacement<
         }
     }
 }
-
 impl From<GridPlacement> for taffy::geometry::Line<taffy::style::GridPlacement<String>> {
     fn from(value: GridPlacement) -> Self {
         (&value).into()
@@ -938,6 +973,7 @@ mod tests {
             column_gap: Val::ZERO,
             row_gap: Val::ZERO,
             grid_auto_flow: GridAutoFlow::ColumnDense,
+            fit_tolerance: FitTolerance::Val(Val::Px(15.0)),
             grid_template_rows: vec![
                 GridTrack::px(10.0),
                 GridTrack::percent(50.0),
@@ -1103,6 +1139,14 @@ mod tests {
             taffy::style::GridAutoFlow::ColumnDense
         );
         assert_eq!(
+            taffy_style.grid_lanes_direction,
+            taffy::style::GridLanesDirection::Normal
+        );
+        assert_eq!(
+            taffy_style.fit_tolerance,
+            taffy::style::FitTolerance::length(15.0)
+        );
+        assert_eq!(
             taffy_style.grid_template_rows,
             vec![sh::length(10_f32), sh::percent(0.5_f32), sh::fr(1_f32)]
         );
@@ -1157,6 +1201,60 @@ mod tests {
                 (lhs - rhs).abs() < 0.0001
             });
         }
+    }
+
+    #[test]
+    fn test_grid_lanes_conversion() {
+        let context = ValContext::new(2.0, Vec2::new(800., 600.), EmSize(16.), RemSize(20.));
+        let mut calcs = StyleCalcs::default();
+
+        assert_eq!(
+            taffy::style::Display::from(Display::GridLanes),
+            taffy::style::Display::GridLanes
+        );
+
+        assert_eq!(
+            FitTolerance::Normal.into_taffy(&context, &mut calcs),
+            taffy::style::FitTolerance::length(32.0)
+        );
+        assert_eq!(
+            FitTolerance::Infinite.into_taffy(&context, &mut calcs),
+            taffy::style::FitTolerance::INFINITE
+        );
+        assert_eq!(
+            FitTolerance::ZERO.into_taffy(&context, &mut calcs),
+            taffy::style::FitTolerance::ZERO
+        );
+        assert_eq!(
+            FitTolerance::from(Val::Percent(25.0)).into_taffy(&context, &mut calcs),
+            taffy::style::FitTolerance::percent(0.25)
+        );
+        // Negative values are clamped to zero
+        assert_eq!(
+            FitTolerance::from(Val::Px(-10.0)).into_taffy(&context, &mut calcs),
+            taffy::style::FitTolerance::ZERO
+        );
+        assert_eq!(
+            FitTolerance::from(Val::Percent(-5.0)).into_taffy(&context, &mut calcs),
+            taffy::style::FitTolerance::ZERO
+        );
+        assert_eq!(
+            FitTolerance::Val(Val::calc(|ctx| -ctx.em(1.0))).into_taffy(&context, &mut calcs),
+            taffy::style::FitTolerance::ZERO
+        );
+        let calc_tolerance = FitTolerance::Val(Val::calc(|ctx| ctx.percent(10.0) + ctx.em(0.5)))
+            .into_taffy(&context, &mut calcs);
+        assert_eq!(calcs.0.len(), 1);
+        assert_eq!(
+            resolve_taffy_calc(
+                calc_tolerance
+                    .into_length_percentage()
+                    .into_raw()
+                    .calc_value(),
+                200.0
+            ),
+            36.0
+        );
     }
 
     #[test]

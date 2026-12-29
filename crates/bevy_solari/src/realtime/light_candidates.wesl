@@ -1,10 +1,10 @@
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::{rand_f, rand_range_u};
 import package::realtime::bindings::{light_tile_resolved_samples, light_tile_samples, view};
-import package::scene::bindings::directional_light_count;
+import package::scene::bindings::light_counts;
 import package::realtime::presample_light_tiles::unpack_resolved_light_sample;
 import package::scene::brdf::{BrdfEvalContext, evaluate_brdf_with_context};
-import package::scene::sampling::{calculate_resolved_light_contribution, generate_directional_light_sample, local_light_count, LightSample, NULL_LIGHT_ID, ResolvedLightSample};
+import package::scene::sampling::{calculate_resolved_light_contribution, generate_directional_light_sample, LightSample, NULL_LIGHT_ID, ResolvedLightSample};
 
 enable wgpu_ray_query;
 
@@ -105,8 +105,8 @@ struct LightCandidateSplit {
 }
 
 fn light_candidate_split(candidate_count: u32) -> LightCandidateSplit {
-    let directional = select(DIRECTIONAL_CANDIDATES, 0u, directional_light_count == 0u);
-    let local = select(candidate_count, 0u, local_light_count() == 0u);
+    let directional = select(DIRECTIONAL_CANDIDATES, 0u, light_counts.directional == 0u);
+    let local = select(candidate_count, 0u, light_counts.local == 0u);
     return LightCandidateSplit(directional, local);
 }
 
@@ -122,9 +122,9 @@ struct LightCandidate {
 
 /// A directional light candidate, picked uniformly. Only call this when `split.directional > 0`.
 fn generate_directional_light_candidate(split: LightCandidateSplit, rng: ptr<function, u32>) -> LightCandidate {
-    let light_id = rand_range_u(directional_light_count, rng);
+    let light_id = rand_range_u(light_counts.directional, rng);
     var sample = generate_directional_light_sample(light_id, rng);
-    sample.resolved_light_sample.inverse_pdf *= f32(directional_light_count) / f32(split.directional);
+    sample.resolved_light_sample.inverse_pdf *= f32(light_counts.directional) / f32(split.directional);
     return LightCandidate(sample.light_sample, NO_LIGHT_TILE_SLOT, sample.resolved_light_sample);
 }
 
@@ -137,7 +137,7 @@ fn generate_local_light_candidate(split: LightCandidateSplit, light_tile_start: 
 /// The local light candidate in a given light tile slot
 fn local_light_candidate(split: LightCandidateSplit, tile_sample: u32) -> LightCandidate {
     var resolved_light_sample = unpack_resolved_light_sample(light_tile_resolved_samples[tile_sample], view.exposure);
-    resolved_light_sample.inverse_pdf *= f32(local_light_count()) / f32(split.local);
+    resolved_light_sample.inverse_pdf *= f32(light_counts.local) / f32(split.local);
     return LightCandidate(LightSample(NULL_LIGHT_ID, 0u), tile_sample, resolved_light_sample);
 }
 

@@ -1,14 +1,11 @@
-use core::mem;
+use core::{cell::Cell, mem};
 
 use bevy_app::Plugin;
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetId, AssetServer, Handle};
 use bevy_camera::{visibility::ViewVisibility, Camera2d, CompositingSpace};
 use bevy_platform::collections::HashMap;
 use bevy_render::{
-    camera::{
-        extract_dirty_sort_keys, DirtySortKeys, DirtySpecializations,
-        DirtyWireframeSpecializations, ExtractedCamera,
-    },
+    camera::{DirtySortKeys, DirtySpecializations, DirtyWireframeSpecializations, ExtractedCamera},
     erased_render_asset::ErasedRenderAssets,
     material_bind_groups::{
         MaterialBindGroupIndex, MaterialBindGroupSlot, MaterialBindingId, RenderMaterialBindings,
@@ -34,9 +31,10 @@ use bevy_core_pipeline::{
 };
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
+    change_detection::Tick,
     prelude::*,
     query::ROQueryItem,
-    system::{lifetimeless::*, SystemParamItem},
+    system::{lifetimeless::*, SystemChangeTick, SystemParamItem},
 };
 use bevy_math::{Affine3, Affine3Ext, FloatOrd, Vec4};
 use bevy_mesh::{
@@ -111,10 +109,7 @@ impl Plugin for Mesh2dRenderPlugin {
                     ),
                 )
                 .allow_ambiguous_resource::<BatchedInstanceBuffer<Mesh2dUniform>>()
-                .add_systems(
-                    ExtractSchedule,
-                    (extract_2d_meshes, extract_dirty_sort_keys::<Mesh2d>),
-                )
+                .add_systems(ExtractSchedule, extract_2d_meshes)
                 .init_resource::<PendingMeshMaterial2dQueues>()
                 .add_systems(
                     Render,
@@ -340,6 +335,7 @@ pub fn extract_2d_meshes(
     ),
     mut reextract_entities: Local<MainEntityHashSet>,
     mut reextract_entities_temp: Local<MainEntityHashSet>,
+    mut dirty_sort_keys: ResMut<DirtySortKeys>,
 ) {
     mem::swap(&mut *reextract_entities, &mut *reextract_entities_temp);
 
@@ -369,6 +365,7 @@ pub fn extract_2d_meshes(
             &render_material_instances,
             &render_material_bindings,
             &mut reextract_entities,
+            &mut dirty_sort_keys,
         );
     }
 
@@ -387,6 +384,7 @@ pub fn extract_2d_meshes(
             &render_material_instances,
             &render_material_bindings,
             &mut reextract_entities,
+            &mut dirty_sort_keys,
         );
     }
 
@@ -421,6 +419,7 @@ fn extract_2d_mesh(
     render_material_instances: &RenderMaterial2dInstances,
     render_material_bindings: &RenderMaterialBindings,
     reextract_entities: &mut MainEntityHashSet,
+    dirty_sort_keys: &mut DirtySortKeys,
 ) {
     // If the mesh is invisible, we don't extract it. Remove it from the render
     // world too, if it's there.
@@ -446,7 +445,8 @@ fn extract_2d_mesh(
         .unwrap_or_default();
 
     // Go ahead and extract the mesh instance.
-    render_mesh_instances.insert(
+    let z = transform.translation().z;
+    let old = render_mesh_instances.insert(
         main_entity,
         RenderMesh2dInstance {
             transforms: Mesh2dTransforms {
@@ -459,6 +459,10 @@ fn extract_2d_mesh(
             tag: tag.map_or(0, |i| **i),
         },
     );
+    // A 2D sort key depends only on z, so moves in x/y don't need a refresh.
+    if old.is_some_and(|old| old.transforms.world_from_local.translation.z != z) {
+        dirty_sort_keys.insert(main_entity);
+    }
 }
 
 #[derive(Resource, Clone)]
@@ -514,23 +518,62 @@ pub fn init_mesh_2d_pipeline(
     });
 }
 
+/// Caches the last mesh's metadata index while batching, since consecutive items usually share a mesh.
+#[derive(Default)]
+pub struct LastMeshMetadata(Cell<Option<((Tick, u64), u32)>>);
+
+impl LastMeshMetadata {
+    fn metadata_index(
+        &self,
+        allocator: &MeshAllocator,
+        run: Tick,
+        mesh: &AssetId<Mesh>,
+    ) -> Option<u32> {
+        let lookup = || {
+            allocator
+                .mesh_metadata_slice(mesh)
+                .map(|slice| slice.range.start)
+        };
+        // `Uuid` ids are rare for 2D meshes and have no cheap key.
+        let AssetId::Index { index, .. } = mesh else {
+            return lookup();
+        };
+        let key = (run, index.to_bits());
+        if let Some((cached, metadata_index)) = self.0.get()
+            && cached == key
+        {
+            return Some(metadata_index);
+        }
+        let metadata_index = lookup()?;
+        self.0.set(Some((key, metadata_index)));
+        Some(metadata_index)
+    }
+}
+
 impl GetBatchData for Mesh2dPipeline {
-    type Param = (SRes<RenderMesh2dInstances>, SRes<MeshAllocator>);
+    type Param = (
+        SRes<RenderMesh2dInstances>,
+        SRes<MeshAllocator>,
+        SystemChangeTick,
+        Local<'static, LastMeshMetadata>,
+    );
     type BatchSetCompareData = AssetId<Mesh>;
     type BatchCompareData = MaterialBindGroupIndex;
     type BufferData = Mesh2dUniform;
 
     fn get_batch_data(
-        (mesh_instances, mesh_allocator): &SystemParamItem<Self::Param>,
+        (mesh_instances, mesh_allocator, tick, last): &SystemParamItem<Self::Param>,
         (_entity, main_entity): (Entity, MainEntity),
     ) -> Option<(
         Self::BufferData,
         Option<(Self::BatchSetCompareData, Self::BatchCompareData)>,
     )> {
         let mesh_instance = mesh_instances.get(&main_entity)?;
-        let metadata_index = mesh_allocator
-            .mesh_metadata_slice(&mesh_instance.mesh_asset_id)
-            .map(|mesh_metadata_slice| mesh_metadata_slice.range.start);
+        let metadata_index = last.metadata_index(
+            mesh_allocator,
+            tick.this_run(),
+            &mesh_instance.mesh_asset_id,
+        );
         let material_bind_group_index = mesh_instance.material_bindings_index;
 
         Some((
@@ -551,13 +594,15 @@ impl GetFullBatchData for Mesh2dPipeline {
     type BufferInputData = ();
 
     fn get_binned_batch_data(
-        (mesh_instances, mesh_allocator): &SystemParamItem<Self::Param>,
+        (mesh_instances, mesh_allocator, tick, last): &SystemParamItem<Self::Param>,
         main_entity: MainEntity,
     ) -> Option<Self::BufferData> {
         let mesh_instance = mesh_instances.get(&main_entity)?;
-        let metadata_index = mesh_allocator
-            .mesh_metadata_slice(&mesh_instance.mesh_asset_id)
-            .map(|mesh_metadata_slice| mesh_metadata_slice.range.start);
+        let metadata_index = last.metadata_index(
+            mesh_allocator,
+            tick.this_run(),
+            &mesh_instance.mesh_asset_id,
+        );
         let material_bind_group_index = mesh_instance.material_bindings_index;
 
         Some(Mesh2dUniform::from_components(
