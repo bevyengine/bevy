@@ -12,7 +12,7 @@ use bevy_asset::{
 use bevy_ecs::{
     name::Name,
     prelude::*,
-    template::{template, TemplateContext},
+    template::{template, FnTemplate, TemplateContext},
 };
 use bevy_platform::collections::HashMap;
 use bevy_reflect::TypePath;
@@ -336,4 +336,23 @@ fn observers_of_included_scenes_are_kept() {
         .id();
     world.trigger(Hit(entity));
     assert_eq!(world.resource::<Hits>().0, 2);
+}
+
+fn fail(_: &mut TemplateContext) -> Result<Marker> {
+    Err("no marker".into())
+}
+
+#[test]
+fn queued_scenes_that_cannot_be_applied_are_skipped() {
+    let (mut app, _handles) = test_app(&[("team.scene", team)]);
+    let world = app.world_mut();
+    let failed = world.queue_spawn_scene(FnTemplate(fail)).id();
+    let despawned = world.queue_spawn_scene(bsn! { :"team.scene" }).id();
+    let spawned = world.queue_spawn_scene(bsn! { :"team.scene" }).id();
+    world.despawn(despawned);
+    update(&mut app);
+    let world = app.world();
+    assert!(world.get_entity(failed).is_ok());
+    assert!(world.get_entity(despawned).is_err());
+    assert_eq!(world.get::<Team>(spawned), Some(&Team::Red));
 }
