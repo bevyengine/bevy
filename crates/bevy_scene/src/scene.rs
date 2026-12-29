@@ -159,6 +159,9 @@ pub enum ResolveSceneError {
     /// Caused when a dependency listed in [`Scene::register_dependencies`] is not available when calling [`Scene::resolve`]
     #[error("Cannot resolve scene because the asset dependency {0} is not present. This could be because it isn't loaded yet, or because the asset does not exist. Consider using `queue_spawn_scene()` if you would like to wait for scene dependencies before spawning.")]
     MissingSceneDependency(AssetPath<'static>),
+    /// Caused when a cached scene has not been resolved yet, or could not be resolved.
+    #[error("The cached scene {0} has not been resolved.")]
+    UnresolvedCachedScene(AssetPath<'static>),
     /// Caused when including a cached scene during [`Scene::resolve`] fails.
     #[error(transparent)]
     CachedSceneError(#[from] CachedSceneError),
@@ -173,8 +176,6 @@ pub struct ResolveContext<'a> {
     pub assets: &'a AssetServer,
     /// The current [`ScenePatch`] asset collection
     pub patches: &'a Assets<ScenePatch>,
-    /// The currently cached [`ScenePatch`], if there is one.
-    pub cached: Option<&'a ScenePatch>,
 }
 
 macro_rules! scene_impl {
@@ -410,8 +411,10 @@ impl Scene for CachedSceneAsset {
         if let Some(handle) = context.assets.get_handle::<ScenePatch>(&self.0)
             && let Some(scene_patch) = context.patches.get(&handle)
         {
-            scene.include_cached(handle)?;
-            context.cached = Some(scene_patch);
+            let Some(resolved) = scene_patch.resolved.clone() else {
+                return Err(ResolveSceneError::UnresolvedCachedScene(self.0));
+            };
+            scene.include_cached(handle, resolved)?;
             Ok(())
         } else {
             Err(ResolveSceneError::MissingSceneDependency(self.0))
