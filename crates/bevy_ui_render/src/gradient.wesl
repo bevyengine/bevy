@@ -254,6 +254,11 @@ fn interpolate_gradient(
 
     if t < hint {
         t = 0.5 * t / hint;
+    } else if hint == 1.0 {
+        // `(distance - start_distance)` and `(end_distance - start_distance)` can round to the
+        // same value for `distance` just below `end_distance`, making `t` exactly `1.0`. The
+        // branch below would then divide `0.0` by `0.0`, so keep the limit of `0.5 * t / hint`.
+        t = 0.5 * t;
     } else {
         t = 0.5 * (1 + (t - hint) / (1.0 - hint));
     }
