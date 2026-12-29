@@ -112,9 +112,9 @@ fn spawn_fox_asset_when_ready(
 
     // Build the blend graph
     let (graph, node_indices) = BlendGraph::from_clips([
-        fox.named_animations["Run"].clone(),
-        fox.named_animations["Walk"].clone(),
-        fox.named_animations["Survey"].clone(),
+        fox.animations[fox.named_animations["Run"]].clip.clone(),
+        fox.animations[fox.named_animations["Walk"]].clip.clone(),
+        fox.animations[fox.named_animations["Survey"]].clip.clone(),
     ]);
 
     // Keep our blend graph in a Resource so that it can be inserted onto

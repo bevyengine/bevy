@@ -19,6 +19,16 @@
 //! When enabled all types that derive [`Reflect`] on app startup are collected,
 //! and [`TypeRegistry::register_derived_types`](type_registry::TypeRegistry::register_derived_types) can be used to register them at any point in the program.
 //! However, this does not apply to types with generics: their desired monomorphized representations must be registered manually.
+//!
+//! ## `serde`
+//!
+//! | Default | Dependencies             |
+//! | :-----: | :----------------------: |
+//! | ❌      | `serde`, `erased-serde`  |
+//!
+//! This feature enables `serde` serialization and deserialization of reflected values (see the
+//! `serde` module), and registers `ReflectSerialize` / `ReflectDeserialize` type data for
+//! built-in types.
 
 #![expect(unsafe_code, reason = "This crate uses unsafe")]
 #![no_std]
@@ -29,11 +39,16 @@ extern crate std;
 extern crate alloc;
 
 pub mod impls;
+#[cfg(feature = "serde")]
+pub mod serde;
 
 /// The reflect prelude.
 ///
 /// This includes the most common types in this crate, re-exported for your convenience.
 pub mod prelude {
+    #[cfg(feature = "serde")]
+    #[doc(hidden)]
+    pub use crate::serde::{ReflectDeserialize, ReflectSerialize};
     #[doc(hidden)]
     pub use crate::Reflect;
 }
@@ -136,14 +151,14 @@ mod tests {
         // Non-generic type paths are readable in const contexts
         const FULL: Option<&str> = Foo::TYPE.type_path().try_full();
         const SHORT: Option<&str> = Foo::TYPE.type_path().try_short();
-        const TYPE_IDENT: Option<&str> = Foo::TYPE.type_path().try_type_ident();
-        const CRATE_NAME: Option<Option<&str>> = Foo::TYPE.type_path().try_crate_name();
-        const MODULE_PATH: Option<Option<&str>> = Foo::TYPE.type_path().try_module_path();
+        const TYPE_IDENT: &str = Foo::TYPE.type_path().type_ident();
+        const CRATE_NAME: Option<&str> = Foo::TYPE.type_path().crate_name();
+        const MODULE_PATH: Option<&str> = Foo::TYPE.type_path().module_path();
         assert_eq!(FULL, Some("bevy_reflect2::tests::Foo"));
         assert_eq!(SHORT, Some("Foo"));
-        assert_eq!(TYPE_IDENT, Some("Foo"));
-        assert_eq!(CRATE_NAME, Some(Some("bevy_reflect2")));
-        assert_eq!(MODULE_PATH, Some(Some("bevy_reflect2::tests")));
+        assert_eq!(TYPE_IDENT, "Foo");
+        assert_eq!(CRATE_NAME, Some("bevy_reflect2"));
+        assert_eq!(MODULE_PATH, Some("bevy_reflect2::tests"));
 
         let Kind::Struct(struct_kind) = reflect.ty().kind() else {
             panic!("Expected struct kind");
@@ -342,9 +357,11 @@ mod tests {
             "bevy_reflect2::tests::Foo<u32>"
         );
         assert_eq!(Foo::<Foo<u32>>::TYPE.type_path().short(), "Foo<Foo<u32>>");
-        // Generic type paths are only known at runtime
+        // Generic type paths are only known at runtime, but their other parts are known at
+        // compile time
         assert_eq!(Foo::<u32>::TYPE.type_path().try_full(), None);
-        assert_eq!(Foo::<u32>::TYPE.type_path().try_crate_name(), None);
+        const GENERIC_CRATE_NAME: Option<&str> = Foo::<u32>::TYPE.type_path().crate_name();
+        assert_eq!(GENERIC_CRATE_NAME, Some("bevy_reflect2"));
 
         #[derive(Reflect)]
         enum Bar<T> {

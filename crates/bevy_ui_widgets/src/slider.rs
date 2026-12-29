@@ -776,6 +776,8 @@ impl Plugin for SliderPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use bevy_camera::NormalizedRenderTarget;
     use bevy_ecs::hierarchy::ChildOf;
@@ -884,6 +886,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
     }

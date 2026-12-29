@@ -122,7 +122,7 @@ use crate::{
 };
 use alloc::vec::Vec;
 use core::{fmt, hash::Hash, mem, num::NonZero, panic::Location};
-use derive_more::derive::Display;
+use derive_more::derive::{Display, From};
 use log::warn;
 use nonmax::NonMaxU32;
 
@@ -1233,14 +1233,16 @@ impl fmt::Display for EntityValidButNotSpawnedError {
 
 /// An error that occurs when a specified [`Entity`] is expected to be valid and spawned but is not.
 /// Represents an error of either [`InvalidEntityError`] (when the entity is invalid) or [`EntityValidButNotSpawnedError`] (when the [`EntityGeneration`] is correct but the [`EntityIndex`] is not spawned).
-#[derive(thiserror::Error, Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(thiserror::Error, Copy, Clone, Debug, Eq, PartialEq, From)]
 pub enum EntityNotSpawnedError {
     /// The entity was invalid.
     #[error("Entity despawned: {0}\nNote that interacting with a despawned entity is the most common cause of this error but there are others")]
-    Invalid(#[from] InvalidEntityError),
+    #[from(InvalidEntityError)]
+    Invalid(InvalidEntityError),
     /// The entity was valid but was not spawned.
     #[error("Entity not yet spawned: {0}\nNote that interacting with a not-yet-spawned entity is the most common cause of this error but there are others")]
-    ValidButNotSpawned(#[from] EntityValidButNotSpawnedError),
+    #[from(EntityValidButNotSpawnedError)]
+    ValidButNotSpawned(EntityValidButNotSpawnedError),
 }
 
 impl EntityNotSpawnedError {

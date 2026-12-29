@@ -59,6 +59,10 @@ impl<T: Future + ConditionalSend> ConditionalSendFuture for T {}
 
 use alloc::boxed::Box;
 
+// Only used by the `edge_executor`, without `async_executor`.
+#[cfg(feature = "async_executor")]
+use {atomic_waker as _, crossbeam_queue as _};
+
 /// An owned and dynamically typed Future used when you can't statically type your result or need to add some indirection.
 pub type BoxedFuture<'a, T> = core::pin::Pin<Box<dyn ConditionalSendFuture<Output = T> + 'a>>;
 

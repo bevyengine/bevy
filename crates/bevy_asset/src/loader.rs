@@ -3,12 +3,15 @@ use crate::{
     loader_builders::NestedLoadBuilder,
     meta::{AssetHash, AssetMeta, AssetMetaDyn, ProcessedInfo, ProcessedInfoMinimal, Settings},
     path::AssetPath,
-    Asset, AssetIndex, AssetLoadError, AssetServer, AssetServerMode, Assets, ErasedAssetIndex,
-    Handle, UntypedAssetId, UntypedHandle,
+    validate_path, Asset, AssetIndex, AssetLoadError, AssetServer, AssetServerMode, Assets,
+    ErasedAssetIndex, Handle, UntypedAssetId, UntypedHandle,
 };
 use alloc::{boxed::Box, string::ToString, vec, vec::Vec};
 use atomicow::CowArc;
-use bevy_ecs::{error::BevyError, world::World};
+use bevy_ecs::{
+    error::{BevyError, ErrorChain},
+    world::World,
+};
 use bevy_platform::collections::{hash_map::Entry, HashMap, HashSet};
 use bevy_reflect::TypePath;
 use bevy_tasks::{BoxedFuture, ConditionalSendFuture};
@@ -16,11 +19,11 @@ use core::{
     any::{type_name, Any, TypeId},
     convert::Infallible,
 };
+use derive_more::derive::From;
 use ron::error::SpannedError;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use thiserror::Error;
-use tracing::error;
 
 /// Loads an [`Asset`] from a given byte [`Reader`]. This can accept [`AssetLoader::Settings`], which configure how the [`Asset`]
 /// should be loaded.
@@ -342,16 +345,13 @@ impl<A: Asset> AssetContainer for A {
 /// An error that occurs when attempting an async load using [`NestedLoadBuilder`].
 #[derive(Error, Debug)]
 pub enum LoadDirectError {
-    /// The asset path was empty.
-    #[error("Attempted to load an asset with an empty path \"{0}\"")]
-    EmptyPath(AssetPath<'static>),
     /// Loading an asset path with a subasset at the end is unsupported. See issue [#18291].
     ///
     /// [#18291]: https://github.com/bevyengine/bevy/issues/18291
     #[error("Requested to load an asset path ({0:?}) with a subasset, but this is unsupported. See issue #18291")]
     RequestedSubasset(AssetPath<'static>),
     /// A general [`AssetLoadError`] for an asset dependency.
-    #[error("Failed to load dependency {dependency:?} {error}")]
+    #[error("Failed to load dependency {dependency:?}: {error}")]
     LoadError {
         /// Which dependency failed.
         dependency: AssetPath<'static>,
@@ -361,13 +361,14 @@ pub enum LoadDirectError {
 }
 
 /// An error that occurs while deserializing [`AssetMeta`].
-#[derive(Error, Debug, Clone, PartialEq, Eq)]
+#[derive(Error, Debug, Clone, PartialEq, Eq, From)]
 pub enum DeserializeMetaError {
     /// Failed to deserialize the asset metadata.
-    #[error("Failed to deserialize asset meta: {0:?}")]
-    DeserializeSettings(#[from] SpannedError),
+    #[error("Failed to deserialize asset meta: {0}")]
+    #[from(SpannedError)]
+    DeserializeSettings(SpannedError),
     /// Failed to deserialize the minimal asset metadata.
-    #[error("Failed to deserialize minimal asset meta: {0:?}")]
+    #[error("Failed to deserialize minimal asset meta: {0}")]
     DeserializeMinimal(SpannedError),
 }
 
@@ -617,9 +618,9 @@ impl<'a> LoadContext<'a> {
         reader
             .read_to_end(&mut bytes)
             .await
-            .map_err(|source| ReadAssetBytesError::Io {
+            .map_err(|error| ReadAssetBytesError::Io {
                 path: path.path().to_path_buf(),
-                source,
+                error,
             })?;
         Ok(bytes)
     }
@@ -628,11 +629,20 @@ impl<'a> LoadContext<'a> {
     pub async fn read_asset<'b>(
         &'b mut self,
         path: impl Into<AssetPath<'b>>,
-    ) -> Result<Box<dyn Reader + 'b>, ReadAssetError> {
+    ) -> Result<Box<dyn Reader>, ReadAssetError> {
         let path = path.into();
-        if path.path() == Path::new("") {
-            error!("Attempted to load an asset with an empty path \"{path}\"!");
-            return Err(ReadAssetError::EmptyPath(path.into_owned()));
+        match validate_path(
+            &path,
+            /*override_unapproved=*/ false,
+            self.asset_server.data.unapproved_path_mode,
+        ) {
+            Ok(()) => {}
+            Err(AssetLoadError::EmptyPath(path)) => return Err(ReadAssetError::EmptyPath(path)),
+            Err(AssetLoadError::UnapprovedPath(path)) => {
+                return Err(ReadAssetError::UnapprovedPath(path))
+            }
+            // `validate_path` returns no other kinds of errors.
+            Err(_) => unreachable!(),
         }
 
         let source = self.asset_server.get_source(path.source())?;
@@ -742,6 +752,8 @@ impl<'a> LoadContext<'a> {
 pub enum ReadAssetError {
     #[error("Attempted to load an asset with an empty path \"{0}\"")]
     EmptyPath(AssetPath<'static>),
+    #[error("Asset path \"{0}\" is unapproved. See `UnapprovedPathMode` for details.")]
+    UnapprovedPath(AssetPath<'static>),
     #[error(transparent)]
     DeserializeMetaError(#[from] DeserializeMetaError),
     #[error(transparent)]
@@ -762,9 +774,9 @@ pub enum ReadAssetBytesError {
     #[error(transparent)]
     ReadAssetError(#[from] ReadAssetError),
     /// Encountered an I/O error while loading an asset.
-    #[error("Encountered an io error while loading asset at `{}`: {source}", path.display())]
+    #[error("Encountered an io error while loading asset at `{}`: {}", path.display(), ErrorChain(.error))]
     Io {
         path: PathBuf,
-        source: std::io::Error,
+        error: std::io::Error,
     },
 }

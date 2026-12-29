@@ -23,13 +23,14 @@ bevy_ecs = { path = "../bevy_ecs", version = "0.20.0-dev" }
 bevy_transform = { path = "../bevy_transform", version = "0.20.0-dev" }
 bevy_derive = { path = "../bevy_derive", version = "0.20.0-dev" }
 bevy_utils = { path = "../bevy_utils", version = "0.20.0-dev" }
+bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev" }
 bevy_color = { path = "../bevy_color", version = "0.20.0-dev", features = [
   "serialize",
 ] }
 bevy_window = { path = "../bevy_window", version = "0.20.0-dev" }
 
 # other
-wgpu-types = { version = "30", default-features = false }
+wgpu-types = { version = "31", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }
 thiserror = { version = "2", default-features = false }
 derive_more = { version = "2", default-features = false, features = ["from"] }

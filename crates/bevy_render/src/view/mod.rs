@@ -1482,6 +1482,7 @@ pub fn prepare_view_targets(
                     TextureFormat::Rgba8Unorm => &[TextureFormat::Rgba8UnormSrgb],
                     _ => &[],
                 },
+                texture_binding_view_dimension: None,
             };
             let a = texture_cache.get(
                 &render_device,
@@ -1509,6 +1510,7 @@ pub fn prepare_view_targets(
                         format: main_texture_format,
                         usage: TextureUsages::RENDER_ATTACHMENT,
                         view_formats: descriptor.view_formats,
+                        texture_binding_view_dimension: descriptor.texture_binding_view_dimension,
                     },
                 );
                 Some(sampled)
