@@ -659,10 +659,9 @@ pub struct RelatedResolvedScenes {
     /// The related resolved scenes. Each entry in the list corresponds to a new related entity that will be spawned with the given scene.
     pub scenes: Vec<ResolvedScene>,
     /// The function that will be called to add the relationship to the spawned related scene.
-    pub insert_relationship:
-        unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, target: Entity),
+    insert_relationship: unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, target: Entity),
     /// The function that will be called to add the relationship target to the spawned scene with the given capacity.
-    pub insert_relationship_target: unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, usize),
+    insert_relationship_target: unsafe fn(&mut BundleWriter, &mut ComponentsRegistrator, usize),
     /// The type name of the relationship. This is used for more helpful error message.
     pub relationship_name: &'static str,
 }
