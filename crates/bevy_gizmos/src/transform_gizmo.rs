@@ -22,6 +22,7 @@ use bevy_color::Color;
 use bevy_ecs::{
     component::Component,
     entity::Entity,
+    hierarchy::ChildOf,
     query::With,
     reflect::{ReflectComponent, ReflectResource},
     resource::Resource,
@@ -29,7 +30,7 @@ use bevy_ecs::{
     system::{Local, Query, Res, ResMut, Single},
 };
 use bevy_input::{mouse::MouseButton, ButtonInput};
-use bevy_math::{Quat, Vec2, Vec3};
+use bevy_math::{Mat3A, Quat, Vec2, Vec3};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_shape::Ray3d;
 use bevy_transform::components::{GlobalTransform, Transform};
@@ -409,6 +410,8 @@ fn transform_gizmo_drag(
     mut focus_query: Query<(Entity, &GlobalTransform, &mut Transform), With<TransformGizmoFocus>>,
     marked_cameras: Query<(&Camera, &GlobalTransform), With<TransformGizmoCamera>>,
     all_cameras: Query<(&Camera, &GlobalTransform)>,
+    parents: Query<&ChildOf>,
+    globals: Query<&GlobalTransform>,
     primary_window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mouse: Res<ButtonInput<MouseButton>>,
     settings: Res<TransformGizmoSettings>,
@@ -502,6 +505,10 @@ fn transform_gizmo_drag(
         let rotation = gizmo_rotation(global_tf, space);
         let axis_dir = axis_direction(axis, rotation, cam_tf);
         let gizmo_origin = state.gizmo_origin;
+        let world_to_parent = parents
+            .get(drag_entity)
+            .and_then(|child_of| globals.get(child_of.parent()))
+            .map_or(Mat3A::IDENTITY, world_to_local);
 
         let Ok(ray) = camera.viewport_to_world(cam_tf, cursor_pos) else {
             return;
@@ -516,9 +523,8 @@ fn transform_gizmo_drag(
                     else {
                         return;
                     };
-                    let delta = intersection - state.drag_start_world;
-                    let new_pos = state.start_transform.translation + delta;
-                    transform.translation = match settings.snap_translate {
+                    let new_pos = gizmo_origin + intersection - state.drag_start_world;
+                    let new_pos = match settings.snap_translate {
                         Some(inc) => Vec3::new(
                             snap_value(new_pos.x, inc),
                             snap_value(new_pos.y, inc),
@@ -526,6 +532,8 @@ fn transform_gizmo_drag(
                         ),
                         None => new_pos,
                     };
+                    transform.translation = state.start_transform.translation
+                        + world_to_parent * (new_pos - gizmo_origin);
                 } else {
                     let plane_normal = translation_plane_normal(ray, axis_dir);
                     let Some(intersection) = intersect_plane(ray, plane_normal, gizmo_origin)
@@ -537,13 +545,12 @@ fn transform_gizmo_drag(
                     let new_projected = cursor_vec.dot(axis_norm) * axis_norm + gizmo_origin;
                     let delta = new_projected - state.drag_start_world;
 
-                    transform.translation = match settings.snap_translate {
-                        Some(inc) => {
-                            state.start_transform.translation
-                                + axis_norm * snap_value(delta.dot(axis_norm), inc)
-                        }
-                        None => state.start_transform.translation + delta,
+                    let delta = match settings.snap_translate {
+                        Some(inc) => axis_norm * snap_value(delta.dot(axis_norm), inc),
+                        None => delta,
                     };
+                    transform.translation =
+                        state.start_transform.translation + world_to_parent * delta;
                 }
             }
             TransformGizmoMode::Rotate => {
@@ -565,7 +572,10 @@ fn transform_gizmo_drag(
                     Some(inc) => snap_value(raw_angle, inc),
                     None => raw_angle,
                 };
-                let rotation_delta = Quat::from_axis_angle(rot_axis, angle);
+                let rotation_delta = Quat::from_axis_angle(
+                    (world_to_parent * rot_axis).normalize(),
+                    angle * world_to_parent.determinant().signum(),
+                );
                 transform.rotation = rotation_delta * state.start_transform.rotation;
             }
             TransformGizmoMode::Scale => {
@@ -656,6 +666,17 @@ fn transform_gizmo_drag(
             cursor_opts.grab_mode = *saved_grab_mode;
         }
     }
+}
+
+/// The matrix that takes world-space vectors to the local space of `transform`, or the identity if
+/// a zero scale leaves it without an inverse.
+fn world_to_local(transform: &GlobalTransform) -> Mat3A {
+    transform
+        .affine()
+        .matrix3
+        .try_inverse()
+        .filter(Mat3A::is_finite)
+        .unwrap_or(Mat3A::IDENTITY)
 }
 
 /// Get the world-space direction for a given axis.
@@ -773,4 +794,180 @@ pub fn gizmo_rotation(global_tf: &GlobalTransform, space: &TransformGizmoSpace) 
 
 fn snap_value(value: f32, increment: f32) -> f32 {
     (value / increment).round() * increment
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_camera::{CameraProjection, PerspectiveProjection, RenderTargetInfo};
+    use bevy_math::{Affine3A, UVec2};
+    use bevy_transform::TransformPlugin;
+
+    const AXES: [TransformGizmoAxis; 4] = [
+        TransformGizmoAxis::X,
+        TransformGizmoAxis::Y,
+        TransformGizmoAxis::Z,
+        TransformGizmoAxis::View,
+    ];
+    const SPACES: [TransformGizmoSpace; 2] =
+        [TransformGizmoSpace::World, TransformGizmoSpace::Local];
+
+    type Mode = (TransformGizmoMode, TransformGizmoSpace, Option<f32>);
+
+    fn settings((mode, space, snap_translate): Mode) -> TransformGizmoSettings {
+        TransformGizmoSettings {
+            mode,
+            space,
+            snap_translate,
+            ..Default::default()
+        }
+    }
+
+    fn app(mode: Mode) -> App {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, TransformGizmoPlugin))
+            .init_resource::<ButtonInput<MouseButton>>()
+            .insert_resource(settings(mode));
+        let mut camera = Camera::default();
+        camera.computed.target_info = Some(RenderTargetInfo {
+            physical_size: UVec2::new(400, 300),
+            scale_factor: 1.0,
+        });
+        camera.computed.clip_from_view = PerspectiveProjection {
+            aspect_ratio: 4.0 / 3.0,
+            ..Default::default()
+        }
+        .get_clip_from_view();
+        app.world_mut().spawn((
+            camera,
+            Transform::from_xyz(3.0, 4.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        let window = Window {
+            resolution: (400, 300).into(),
+            ..Default::default()
+        };
+        app.world_mut().spawn((window, PrimaryWindow));
+        app
+    }
+
+    fn drag(
+        mode: Mode,
+        axis: TransformGizmoAxis,
+        transform: Transform,
+        parent: Option<Transform>,
+    ) -> [GlobalTransform; 2] {
+        let mut app = app(mode);
+        let entity = app.world_mut().spawn((transform, TransformGizmoFocus)).id();
+        if let Some(parent) = parent {
+            let parent = app.world_mut().spawn(parent).id();
+            app.world_mut().entity_mut(entity).insert(ChildOf(parent));
+        }
+        app.update();
+        let global = |app: &App| *app.world().get::<GlobalTransform>(entity).unwrap();
+        let before = global(&app);
+
+        let world = app.world_mut();
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        world.resource_mut::<TransformGizmoState>().hovered_axis = Some(axis);
+        for position in [Vec2::new(240.0, 170.0), Vec2::new(230.0, 185.0)] {
+            let world = app.world_mut();
+            world
+                .query::<&mut Window>()
+                .single_mut(world)
+                .unwrap()
+                .set_cursor_position(Some(position));
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .clear();
+        }
+        [before, global(&app)]
+    }
+
+    fn assert_moves_like_an_entity_without_a_parent(
+        mode: Mode,
+        child: Transform,
+        parent: Transform,
+    ) {
+        for axis in AXES {
+            let [before, after] = drag(mode, axis, child, Some(parent));
+            let alone = Transform::from_translation(before.translation())
+                .with_rotation(gizmo_rotation(&before, effective_space(&settings(mode))));
+            let [alone_before, alone_after] = drag(mode, axis, alone, None);
+            let motion = alone_after.affine() * alone_before.affine().inverse();
+            assert!(!motion.abs_diff_eq(Affine3A::IDENTITY, 1e-2), "{axis:?}");
+            assert!(
+                after.affine().abs_diff_eq(motion * before.affine(), 1e-3),
+                "{axis:?} {mode:?} {parent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_child_moves_in_world_space() {
+        let child = Transform::from_xyz(0.1, -0.1, 0.2);
+        for parent in [
+            Transform::from_rotation(Quat::from_rotation_x(1.0)).with_scale(Vec3::splat(2.0)),
+            Transform::from_xyz(0.3, 0.0, -0.2)
+                .with_rotation(Quat::from_rotation_y(0.7))
+                .with_scale(Vec3::new(0.5, 2.0, -3.0)),
+        ] {
+            for space in SPACES {
+                for snap_translate in [None, Some(0.1)] {
+                    let mode = (TransformGizmoMode::Translate, space, snap_translate);
+                    assert_moves_like_an_entity_without_a_parent(mode, child, parent);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_child_rotates_in_world_space() {
+        let child = Transform::from_rotation(Quat::from_rotation_z(0.3));
+        for space in SPACES {
+            for mirrored in 0..8 {
+                let sign = |bit: u32| if mirrored & bit == 0 { 2.0 } else { -2.0 };
+                let parent = Transform::from_rotation(Quat::from_rotation_x(1.0))
+                    .with_scale(Vec3::new(sign(1), sign(2), sign(4)));
+                assert_moves_like_an_entity_without_a_parent(
+                    (TransformGizmoMode::Rotate, space, None),
+                    child,
+                    parent,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_parent_scaled_to_zero_gives_a_finite_transform() {
+        for scale in [
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 1.0),
+            Vec3::ZERO,
+        ] {
+            for mode in [
+                TransformGizmoMode::Translate,
+                TransformGizmoMode::Rotate,
+                TransformGizmoMode::Scale,
+            ] {
+                for space in SPACES {
+                    for axis in AXES {
+                        let parent = Transform::from_scale(scale);
+                        let [_, after] = drag(
+                            (mode, space, None),
+                            axis,
+                            Transform::default(),
+                            Some(parent),
+                        );
+                        assert!(
+                            after.affine().is_finite(),
+                            "{axis:?} {mode:?} {space:?} {scale}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
