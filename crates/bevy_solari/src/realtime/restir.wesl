@@ -31,12 +31,18 @@ fn init_restir_path_state(path: ptr<function, PathState>) {
     (*path).selected_target_function = 0.0;
 }
 
-/// Bounce 0 only. The brdf*cos at x1 is applied at shade time, so move it from the throughput into x1_brdf.
-/// This leaves 1/pdf in the throughput (or 1/specular_weight for mirrors, avoiding the 1/INF = 0 that would
-/// kill mirror GI). Later bounces keep the full brdf*cos/pdf for L_at_reconnection.
-fn factor_out_x1_brdf(path: ptr<function, PathState>, wi: vec3<f32>, F_ab: vec2<f32>) {
-    (*path).x1_brdf = evaluate_brdf((*path).wo, wi, (*path).normal, (*path).material, F_ab);
-    (*path).throughput_past_first_hit /= max((*path).x1_brdf, vec3(0.0001));
+/// Bounce 0 only. Splits the throughput (brdf*cos/pdf) into two parts: brdf*cos goes in x1_brdf, and 1/pdf stays in
+/// throughput_past_first_hit. That way, when another pixel reuses the path, it can replace x1_brdf with its own.
+fn factor_out_x1_brdf(path: ptr<function, PathState>, next_bounce: EvaluateAndSampleBrdfResult) {
+    if isinf(next_bounce.pdf) {
+        // Mirrors have an infinite pdf, so we can't split the throughput. Keep all of it in x1_brdf.
+        // This is ok because mirror paths never go in the reservoir, so no other pixel needs to swap in its own brdf.
+        (*path).x1_brdf = next_bounce.throughput;
+        (*path).throughput_past_first_hit = vec3(1.0);
+    } else {
+        (*path).x1_brdf = next_bounce.throughput * next_bounce.pdf;
+        (*path).throughput_past_first_hit = vec3(1.0 / next_bounce.pdf);
+    }
 }
 
 /// Bounce 0 only
@@ -50,7 +56,7 @@ fn capture_x2(
     primary_NdotV: f32,
 ) {
     (*path).x2_position = ray_hit.world_position;
-    (*path).x2_normal = ray_hit.world_normal;
+    (*path).x2_normal = ray_hit.geometric_world_normal;
     (*path).x2_reusable = reconnection_reusable(ray_t, next_bounce.pdf, next_bounce.wi, next_bounce.diffuse_selected, ray_hit, world_position, x1_perceptual_roughness, primary_NdotV);
 }
 
@@ -216,7 +222,7 @@ fn reconnection_reusable(ray_t: f32, p_brdf: f32, wi: vec3<f32>, diffuse_selecte
     // ray_footprint = t^2 / (p_brdf * cos_x2) is the area a sample represents at x2. It goes to 0 for
     // mirror lobes (p_brdf = INF) and shrinks for sharp lobes or short segments. Compared against a
     // uniform 1/(4*PI) primary footprint, so the test trades roughness against distance.
-    let cos_x2 = max(dot(ray_hit.world_normal, -wi), 0.0001);
+    let cos_x2 = max(dot(ray_hit.geometric_world_normal, -wi), 0.0001);
     let ray_footprint = (ray_t * ray_t) / (p_brdf * cos_x2);
     let primary_dist = length(view.world_position - world_position);
     let primary_footprint = 4.0 * PI * primary_dist * primary_dist / primary_NdotV;
