@@ -292,6 +292,7 @@ fn lex_string(input: Span) -> IResult<Span, SpannedToken> {
                 '"' => out.push('"'),
                 'x' => {
                     if let Some(hex) = rest.get(..2)
+                        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
                         && let Ok(byte) = u8::from_str_radix(hex, 16)
                     {
                         out.push(byte as char);
@@ -399,6 +400,14 @@ mod tests {
         assert_eq!(
             Span::from("\"\\xa\u{e9}\"").lex_all().unwrap(),
             vec![Token::StringLit("\\xa\u{e9}".to_string())]
+        );
+    }
+
+    #[test]
+    fn hex_escape_with_a_sign_is_kept() {
+        assert_eq!(
+            Span::from(r#""\x+a \x0a""#).lex_all().unwrap(),
+            vec![Token::StringLit("\\x+a \n".to_string())]
         );
     }
 }
