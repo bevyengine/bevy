@@ -626,6 +626,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         f.app.update();
     }

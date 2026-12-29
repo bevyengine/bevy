@@ -241,7 +241,7 @@ pub fn extract_ui_texture_slices(
             continue;
         }
 
-        let image_scale_mode = match image.image_mode.clone() {
+        let image_scale_mode = match image.image_mode {
             NodeImageMode::Sliced(texture_slicer) => SpriteImageMode::Sliced(texture_slicer),
             NodeImageMode::Tiled {
                 tile_x,
@@ -385,6 +385,7 @@ pub fn queue_ui_slices(
             batch_range: 0..0,
             extra_index: PhaseItemExtraIndex::None,
             indexed: true,
+            batch_index: None,
         });
     }
 }

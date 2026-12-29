@@ -98,24 +98,25 @@ fn mesh_tangent_local_to_world(world_from_local: mat4x4<f32>, vertex_tangent: ve
     // and normal maps so that the exact inverse process is applied when shading. Blender, Unity,
     // Unreal Engine, Godot, and more all use the mikktspace method.
     // We only skip normalization for invalid tangents so that they don't become NaN.
+    // Check only xyz: mikktspace can generate a zero-length tangent with a non-zero w.
     // Do not change this code unless you really know what you are doing.
     // http://www.mikktspace.com/
-    if any(vertex_tangent != vec4<f32>(0.0)) {
-        return vec4<f32>(
-            normalize(
-                mat3x3<f32>(
-                    world_from_local[0].xyz,
-                    world_from_local[1].xyz,
-                    world_from_local[2].xyz,
-                ) * vertex_tangent.xyz
-            ),
-            // NOTE: Multiplying by the sign of the determinant of the 3x3 model matrix accounts for
-            // situations such as negative scaling.
-            vertex_tangent.w * sign_determinant_model_3x3m(mesh[instance_index].flags)
+    var world_tangent = vec3<f32>(0.0);
+    if any(vertex_tangent.xyz != vec3<f32>(0.0)) {
+        world_tangent = normalize(
+            mat3x3<f32>(
+                world_from_local[0].xyz,
+                world_from_local[1].xyz,
+                world_from_local[2].xyz,
+            ) * vertex_tangent.xyz
         );
-    } else {
-        return vertex_tangent;
     }
+    // NOTE: Multiplying by the sign of the determinant of the 3x3 model matrix accounts for
+    // situations such as negative scaling.
+    return vec4<f32>(
+        world_tangent,
+        vertex_tangent.w * sign_determinant_model_3x3m(mesh[instance_index].flags)
+    );
 }
 
 /// Returns an appropriate dither level for the current mesh instance.

@@ -108,10 +108,6 @@ macro_rules! scene_list_impl {
     ($($list: ident),*) => {
         impl<$($list: SceneList),*> SceneList for ($($list,)*) {
             fn resolve_list(self, _context: &mut ResolveContext, _scenes: &mut Vec<ResolvedScene>) -> Result<(), ResolveSceneError> {
-                #[expect(
-                    clippy::allow_attributes,
-                    reason = "This is inside a macro, and as such, may not trigger in all cases."
-                )]
                 #[allow(
                     non_snake_case,
                     reason = "The names of these variables are provided by the caller, not by us."
@@ -122,10 +118,6 @@ macro_rules! scene_list_impl {
             }
 
             fn register_dependencies(&self, _dependencies: &mut SceneDependencies) {
-                #[expect(
-                    clippy::allow_attributes,
-                    reason = "This is inside a macro, and as such, may not trigger in all cases."
-                )]
                 #[allow(
                     non_snake_case,
                     reason = "The names of these variables are provided by the caller, not by us."

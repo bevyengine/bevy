@@ -1084,6 +1084,7 @@ pub fn pointer_events(
         pointer_id,
         location,
         action,
+        timestamp: _,
     } in input_events.read().cloned()
     {
         let pointer = Pointer::new(pointer_id, location.clone());
@@ -1846,7 +1847,12 @@ mod tests {
     fn send_pointer_action(app: &mut App, action: PointerAction) {
         app.world_mut()
             .resource_mut::<Messages<PointerInput>>()
-            .write(PointerInput::new(POINTER_ID, STUB_LOCATION, action));
+            .write(PointerInput::new(
+                POINTER_ID,
+                STUB_LOCATION,
+                action,
+                Duration::default(),
+            ));
     }
 
     fn clear_click_and_release_messages(app: &mut App) {
@@ -2685,6 +2691,7 @@ mod tests {
                 touch_id,
                 STUB_LOCATION,
                 PointerAction::Press(PointerButton::Primary),
+                Duration::default(),
             ));
         assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
         assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
@@ -2711,6 +2718,7 @@ mod tests {
                 touch_id,
                 STUB_LOCATION,
                 PointerAction::Release(PointerButton::Primary),
+                Duration::default(),
             ));
         assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
         assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
@@ -2781,6 +2789,7 @@ mod tests {
                 touch_one,
                 STUB_LOCATION,
                 PointerAction::Press(PointerButton::Primary),
+                Duration::default(),
             ));
         assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
 
@@ -2794,6 +2803,7 @@ mod tests {
                 touch_one,
                 STUB_LOCATION,
                 PointerAction::Release(PointerButton::Primary),
+                Duration::default(),
             ));
         assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
 
@@ -2814,6 +2824,7 @@ mod tests {
                 touch_two,
                 STUB_LOCATION,
                 PointerAction::Press(PointerButton::Primary),
+                Duration::default(),
             ));
         app.world_mut()
             .resource_mut::<Messages<PointerInput>>()
@@ -2821,6 +2832,7 @@ mod tests {
                 touch_two,
                 STUB_LOCATION,
                 PointerAction::Release(PointerButton::Primary),
+                Duration::default(),
             ));
         assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
 

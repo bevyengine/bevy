@@ -122,7 +122,9 @@ struct Immediates {
 @group(0) @binding(13) var<storage, read> late_preprocess_work_item_indirect_parameters:
     array<LatePreprocessWorkItemIndirectParameters>;
 
-@if(OCCLUSION_CULLING)
+@if(OCCLUSION_CULLING && UNIFORM_IMMEDIATES)
+@group(1) @binding(0) var<uniform> immediates: Immediates;
+@elif(OCCLUSION_CULLING)
 var<immediate> immediates: Immediates;
 
 @if(FRUSTUM_CULLING)
