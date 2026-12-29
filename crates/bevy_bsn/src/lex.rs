@@ -291,13 +291,12 @@ fn lex_string(input: Span) -> IResult<Span, SpannedToken> {
                 '\\' => out.push('\\'),
                 '"' => out.push('"'),
                 'x' => {
-                    if rest.len() >= 2 {
-                        let hex = &rest[..2];
-                        if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                            out.push(byte as char);
-                            input = rest.take_from(2);
-                            continue;
-                        }
+                    if let Some(hex) = rest.get(..2)
+                        && let Ok(byte) = u8::from_str_radix(hex, 16)
+                    {
+                        out.push(byte as char);
+                        input = rest.take_from(2);
+                        continue;
                     }
                     out.push('\\');
                     out.push('x');
@@ -392,6 +391,14 @@ mod tests {
                 Token::Minus,
                 Token::DoubleMinus,
             ]
+        );
+    }
+
+    #[test]
+    fn incomplete_hex_escape_before_a_wide_character() {
+        assert_eq!(
+            Span::from("\"\\xa\u{e9}\"").lex_all().unwrap(),
+            vec![Token::StringLit("\\xa\u{e9}".to_string())]
         );
     }
 }
