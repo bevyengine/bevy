@@ -97,6 +97,9 @@ pub struct DirectionalLight {
 
     /// Whether soft shadows are enabled, and if so, the size of the light.
     ///
+    /// The size is the angular diameter of the light in radians, as observed from
+    /// the scene.
+    ///
     /// Soft shadows, also known as *percentage-closer soft shadows* or PCSS,
     /// cause shadows to become blurrier (i.e. their penumbra increases in
     /// radius) as they extend away from objects. The blurriness of the shadow

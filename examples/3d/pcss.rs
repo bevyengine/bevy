@@ -28,6 +28,9 @@ mod theme;
 /// The size of the light, which affects the size of the penumbras.
 const LIGHT_RADIUS: f32 = 10.0;
 
+// Matches `LIGHT_RADIUS` as seen from the light's distance of about 67 m.
+const DIRECTIONAL_LIGHT_ANGULAR_DIAMETER: f32 = 0.3;
+
 /// The intensity of the point and spot lights.
 const POINT_LIGHT_INTENSITY: f32 = 1_000_000_000.0;
 
@@ -446,7 +449,7 @@ fn create_directional_light(app_status: &AppStatus) -> DirectionalLight {
     DirectionalLight {
         shadow_maps_enabled: true,
         soft_shadow_size: if *app_status.soft_shadows {
-            Some(LIGHT_RADIUS)
+            Some(DIRECTIONAL_LIGHT_ANGULAR_DIAMETER)
         } else {
             None
         },
