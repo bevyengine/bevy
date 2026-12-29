@@ -66,7 +66,7 @@ fn ggx_vndf_pdf(wi_tangent: vec3<f32>, wo_tangent: vec3<f32>, roughness: f32) ->
     let i = wi_tangent;
     let o = wo_tangent;
     let m = normalize(i + o);
-    let ndf = D_GGX(roughness, saturate(m.z));
+    let ndf = D_GGX(roughness, saturate(m.z), vec3(m.xy, 0.0));
     let ai = roughness * i.xy;
     let len2 = dot(ai, ai);
     let t = sqrt(len2 + i.z * i.z);

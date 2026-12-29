@@ -1,4 +1,7 @@
-import bevy_sprite_render::{mesh2d::vertex_output::VertexOutput, sprite_mesh::functions as sprite_fn};
+import bevy_sprite_render::{
+    mesh2d::{functions::get_tag, vertex_output::VertexOutput},
+    sprite_mesh::functions as sprite_fn,
+};
 
 struct DissolveMaterial {
     burn_edge_color: vec4<f32>,
@@ -16,8 +19,10 @@ struct DissolveMaterial {
 
 @fragment
 fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
+    // The sprite's `MeshTag`, stays the same across frames, so we can pick a stable per-sprite burn pattern
+    let offset = f32(get_tag(input.instance_index)) * 10.0;
     // Sample some simplex noise with the UV coordinates scaled up by 2 to make the noise denser
-    var noise = fbm_simplex_2d(input.uv * 2.0);
+    var noise = fbm_simplex_2d(input.uv * 2.0 + offset);
     // Change the noise's range from 0..1 to burn_edge..1 - burn_edge
     // in order to avoid the burn edge showing up when the sprite is fully visible or fully hidden
     noise = mix(material.burn_edge, 1.0 - material.burn_edge, noise);
