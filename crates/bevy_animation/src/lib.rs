@@ -66,7 +66,7 @@ pub mod prelude {
 use crate::{
     animation_curves::AnimationCurve,
     graph::{BlendGraph, BlendGraphAssetLoader, BlendNodeIndex},
-    transition::{advance_transitions, expire_completed_transitions},
+    transition::{advance_transitions, apply_transitions, expire_completed_transitions},
 };
 use alloc::sync::Arc;
 
@@ -1374,6 +1374,7 @@ impl Plugin for AnimationPlugin {
                 AnimationApply,
                 (
                     graph::thread_blend_graphs.in_set(AnimationApplySystems::Prepare),
+                    apply_transitions.in_set(AnimationApplySystems::Apply),
                     animate_targets.in_set(AnimationApplySystems::Apply),
                     trigger_untargeted_animation_events.in_set(AnimationApplySystems::Apply),
                     expire_completed_transitions.in_set(AnimationApplySystems::Cleanup),
