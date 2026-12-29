@@ -2,7 +2,7 @@ import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::sample_cosine_hemisphere;
 import bevy_render::maths::PI;
 import package::realtime::light_candidates::{light_candidate_split, sample_light_ris};
-import package::scene::brdf::cosine_eval_context;
+import package::scene::brdf::{cosine_eval_context, F_AB, total_hemispherical_reflectance};
 import package::scene::sampling::{area_to_solid_angle_pdf, emissive_light_area_pdf, local_light_count, power_heuristic, trace_visibility, sample_environment_map_light};
 import package::scene::bindings::{trace_ray, resolve_ray_hit_full, RAY_T_MIN};
 import package::realtime::world_cache_query::query_world_cache;
@@ -93,6 +93,9 @@ fn trace_gi_ray(world_position: vec3<f32>, world_normal: vec3<f32>, cell_index: 
     var radiance = vec3(0.0);
 
     let NdotV_hit = dot(ray_hit.world_normal, -ray_direction);
+    // Compute before the emissive branch so ray_hit.material does not stay live across it
+    let F_ab = F_AB(ray_hit.material.perceptual_roughness, max(NdotV_hit, 0.0001));
+    let hit_reflectance = total_hemispherical_reflectance(ray_hit.material, F_ab);
     if any(ray_hit.material.emissive > vec3(0.0)) && NdotV_hit > 0.0 {
         let split = light_candidate_split(constants.world_cache_local_light_sample_count);
         let p_light = area_to_solid_angle_pdf(emissive_light_area_pdf(ray_hit, local_light_count()), ray.t, NdotV_hit);
@@ -104,7 +107,7 @@ fn trace_gi_ray(world_position: vec3<f32>, world_normal: vec3<f32>, cell_index: 
     if ray.front_face || ray_hit.double_sided {
         let cell_life = atomicLoad(&world_cache.life[cell_index]);
         let cached_radiance = query_world_cache(ray_hit.world_position, ray_hit.geometric_world_normal, view.world_position, cell_life, rng);
-        radiance += ray_hit.material.base_color * cached_radiance;
+        radiance += hit_reflectance * cached_radiance;
     }
 
     return radiance;

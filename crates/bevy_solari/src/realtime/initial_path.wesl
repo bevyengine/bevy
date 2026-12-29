@@ -1,7 +1,7 @@
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::rand_f;
 import bevy_render::maths::PI;
-import package::scene::brdf::{brdf_eval_context, brdf_pdf, evaluate_and_sample_brdf, F_AB};
+import package::scene::brdf::{brdf_eval_context, brdf_pdf, evaluate_and_sample_brdf, F_AB, total_hemispherical_reflectance};
 import package::realtime::light_candidates::sample_light_ris;
 import package::realtime::bindings::{Reservoir, constants, view};
 import package::scene::sampling::{area_to_solid_angle_pdf, emissive_light_area_pdf, isinf, local_light_count, power_heuristic, trace_visibility, sample_environment_map_light};
@@ -168,7 +168,7 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
         }
 
         // Try terminating into the world cache
-        if terminate_into_cache(&path, ray, ray_hit, p_brdf, bounce, rng) {
+        if terminate_into_cache(&path, ray, ray_hit, -next_bounce.wi, p_brdf, bounce, rng) {
             break;
         }
 
@@ -268,6 +268,7 @@ fn terminate_into_cache(
     path: ptr<function, PathState>,
     ray: RayIntersection,
     ray_hit: ResolvedRayHitFull,
+    wo: vec3<f32>,
     p_brdf: f32,
     bounce: u32,
     rng: ptr<function, u32>,
@@ -289,9 +290,12 @@ fn terminate_into_cache(
     let world_cache_cell_size = get_cell_size(ray_hit.world_position, view.world_position, &rng_copy);
     if ray.t <= sqrt(3.0) * world_cache_cell_size { return false; }
 
+    let NdotV = max(dot(ray_hit.world_normal, wo), 0.0001);
+    let F_ab = F_AB(ray_hit.material.perceptual_roughness, NdotV);
+    let hit_reflectance = total_hemispherical_reflectance(ray_hit.material, F_ab);
     let cached_radiance = query_world_cache(ray_hit.world_position, ray_hit.geometric_world_normal, view.world_position, WORLD_CACHE_CELL_LIFETIME, rng);
 
-    let cache_outgoing = (ray_hit.material.base_color / PI) * cached_radiance;
+    let cache_outgoing = (hit_reflectance / PI) * cached_radiance;
     let cache_L_at_reconnection = (*path).throughput_past_first_hit * cache_outgoing;
 
     @if(RESTIR) {
