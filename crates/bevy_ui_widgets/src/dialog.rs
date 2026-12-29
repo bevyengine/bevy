@@ -83,6 +83,9 @@ pub struct DialogDragState {
 /// Drags and resizes stop there. When the area shrinks the dialog moves back in and, with
 /// [`DialogResize`], shrinks to its minimum size. A dialog placed by px `left` and `top` follows
 /// the viewport in the same frame; other changes apply a frame later.
+///
+/// Shrinking writes the new size to `Node::width` and `Node::height` in pixels. A size set in
+/// `Auto`, `Vw`, `Vh` or another unit is lost, and does not come back when the area grows.
 #[derive(Component, Debug, Reflect, Clone, Copy, PartialEq, Default)]
 #[reflect(Component)]
 pub struct DialogKeepInView {
@@ -105,15 +108,18 @@ struct DialogBounds<'w, 's> {
 }
 
 impl DialogBounds<'_, '_> {
+    /// The border box of `dialog` in the viewport, or `None` before it has a size.
     fn rect(&self, dialog: Entity) -> Option<Rect> {
         self.box_rect(dialog, ComputedNode::border_box)
             .filter(|rect| rect.size().cmpgt(Vec2::ZERO).all())
     }
 
+    /// The part of the viewport `dialog` has to stay in, with `margin` taken off each edge.
     fn bounds(&self, dialog: Entity, margin: f32) -> Option<Rect> {
         self.area(dialog, margin).map(|(_, area)| area)
     }
 
+    /// The same as [`Self::bounds`], with the point that the `left` and `top` of `dialog` start from.
     fn area(&self, dialog: Entity, margin: f32) -> Option<(Vec2, Rect)> {
         let (target, parent, fixed) = self.q_container.get(dialog).ok()?;
         let viewport = Rect::from_corners(Vec2::ZERO, target.logical_size());
@@ -141,6 +147,7 @@ impl DialogBounds<'_, '_> {
         ))
     }
 
+    /// The padding box of `parent` in the viewport, and its top left corner after scrolling.
     fn container(&self, parent: Entity) -> Option<(Vec2, Rect)> {
         let (node, _) = self.q_geometry.get(parent).ok()?;
         let area = self.box_rect(parent, ComputedNode::padding_box)?;
@@ -148,17 +155,17 @@ impl DialogBounds<'_, '_> {
         Some((area.min - scroll, area))
     }
 
+    /// The box of `entity` that `area` returns, in the viewport.
     fn box_rect(&self, entity: Entity, area: fn(&ComputedNode) -> Rect) -> Option<Rect> {
         let (node, transform) = self.q_geometry.get(entity).ok()?;
-        let area = area(node);
-        let scale = node.inverse_scale_factor();
-        Some(Rect {
-            min: (transform.translation + area.min) * scale,
-            max: (transform.translation + area.max) * scale,
-        })
+        Some(node.logical_rect(transform, area(node)))
     }
 }
 
+/// Where a dialog with px `left` and `top` will be after layout, relative to its container.
+///
+/// `node` and `transform` are the values set for this frame. `computed` is from the last layout, and
+/// gives the size on an axis that is `Auto`. Returns `None` for a dialog placed any other way.
 fn placed_rect(node: &Node, transform: &UiTransform, computed: &ComputedNode) -> Option<Rect> {
     if node.position_type != PositionType::Absolute
         || node.right != Val::Auto
@@ -191,6 +198,7 @@ fn placed_rect(node: &Node, transform: &UiTransform, computed: &ComputedNode) ->
     })
 }
 
+/// Moves `rect` into `bounds`, and shrinks it down to `min_size` if it is larger than `bounds`.
 fn fit(rect: Rect, bounds: Rect, min_size: Vec2) -> Rect {
     let size = rect.size().min(bounds.size()).max(min_size);
     let min = rect.min.min(bounds.max - size).max(bounds.min);
@@ -202,6 +210,10 @@ fn fit(rect: Rect, bounds: Rect, min_size: Vec2) -> Rect {
 
 const FIT_TOLERANCE: f32 = 0.01;
 
+/// Changes `node` and `transform` so that a dialog that is at `rect` ends up inside `area`.
+///
+/// Both rectangles are in logical pixels of the viewport. The size only changes with `resize`, which
+/// has the minimum size. A changed size is written in pixels, whatever unit it was set in.
 fn fit_dialog(
     rect: Rect,
     area: Rect,

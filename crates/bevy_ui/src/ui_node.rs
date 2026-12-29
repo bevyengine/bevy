@@ -277,6 +277,24 @@ impl ComputedNode {
         clip_rect
     }
 
+    /// Returns the bounds of `local` in the logical coordinates of the UI viewport.
+    ///
+    /// `local` is in object-centered physical coordinates, like [`Self::border_box`]. If `transform`
+    /// rotates the node, the result encloses the rotated rectangle.
+    pub fn logical_rect(&self, transform: &UiGlobalTransform, local: Rect) -> Rect {
+        let corners = [
+            local.min,
+            Vec2::new(local.max.x, local.min.y),
+            local.max,
+            Vec2::new(local.min.x, local.max.y),
+        ]
+        .map(|corner| transform.transform_point2(corner) * self.inverse_scale_factor);
+        Rect {
+            min: corners.into_iter().fold(Vec2::INFINITY, Vec2::min),
+            max: corners.into_iter().fold(Vec2::NEG_INFINITY, Vec2::max),
+        }
+    }
+
     /// Returns the node's border-box in object-centered physical coordinates.
     /// This is the full rectangle enclosing the node.
     #[inline]
@@ -4378,9 +4396,34 @@ mod tests {
     use crate::Overflow;
     use crate::OverflowClipMargin;
     use crate::ResolvedBorderRadius;
+    use crate::UiGlobalTransform;
     use crate::VisualBox;
-    use bevy_math::{Rect, Vec2};
+    use bevy_math::{Affine2, Rect, Vec2};
     use bevy_sprite::BorderRect;
+
+    #[test]
+    fn logical_rect_encloses_the_transformed_box() {
+        let node = ComputedNode {
+            size: Vec2::new(40., 20.),
+            inverse_scale_factor: 0.5,
+            ..Default::default()
+        };
+        let center = Vec2::new(200., 100.);
+        for (scale, angle, size) in [
+            (1., 0., Vec2::new(20., 10.)),
+            (2., 0., Vec2::new(40., 20.)),
+            (1., core::f32::consts::FRAC_PI_2, Vec2::new(10., 20.)),
+        ] {
+            let transform = UiGlobalTransform::from(Affine2::from_scale_angle_translation(
+                Vec2::splat(scale),
+                angle,
+                center,
+            ));
+            let rect = node.logical_rect(&transform, node.border_box());
+            assert!(rect.center().abs_diff_eq(center * 0.5, 1e-3));
+            assert!(rect.size().abs_diff_eq(size, 1e-3));
+        }
+    }
 
     #[test]
     fn invalid_grid_placement_values() {
