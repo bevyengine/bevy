@@ -172,6 +172,7 @@ impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
         direction: CompassOctant,
     ) -> Result<Entity, DirectionalNavigationError> {
         if let Some(current_focus) = self.input_focus() {
+            let hidden = self.focus_check.is_hidden(current_focus);
             // Respect manual edges first
             match self.manual_directional_navigation.navigate(direction) {
                 Ok(new_focus) => {
@@ -180,8 +181,17 @@ impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
                         .set(new_focus, FocusCause::Navigated);
                     Ok(new_focus)
                 }
-                Err(DirectionalNavigationError::NoNeighborInDirection { .. }) => {
-                    let next_focus = if let Some((target_camera, origin)) =
+                // A blocked edge doesn't hold focus that can't be seen.
+                Err(err)
+                    if hidden
+                        || matches!(
+                            err,
+                            DirectionalNavigationError::NoNeighborInDirection { .. }
+                        ) =>
+                {
+                    let next_focus = if hidden || self.windows.contains(current_focus) {
+                        self.find_fallback_focus(direction)
+                    } else if let Some((target_camera, origin)) =
                         self.entity_to_camera_and_focusable_area(current_focus)
                     {
                         find_best_candidate(
@@ -190,9 +200,7 @@ impl<'w, 's> AutoDirectionalNavigator<'w, 's> {
                             &self.get_navigable_nodes(target_camera),
                             &self.config,
                         )
-                    } else if !self.focus_check.can_focus(current_focus)
-                        || self.windows.contains(current_focus)
-                    {
+                    } else if !self.focus_check.can_focus(current_focus) {
                         self.find_fallback_focus(direction)
                     } else {
                         None
@@ -363,8 +371,8 @@ mod tests {
     use bevy_camera::{visibility::InheritedVisibility, Camera, RenderTarget};
     use bevy_ecs::system::RunSystemOnce;
     use bevy_input_focus::{
-        directional_navigation::DirectionalNavigationPlugin, AcquireFocus, FocusGained, InputFocus,
-        InputFocusPlugin,
+        directional_navigation::{DirectionalNavigationMap, DirectionalNavigationPlugin},
+        AcquireFocus, FocusGained, InputFocus, InputFocusPlugin,
     };
     use bevy_math::Affine2;
     use bevy_window::{PrimaryWindow, WindowRef};
@@ -683,6 +691,27 @@ mod tests {
             Ok(visible)
         );
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(visible));
+    }
+
+    #[test]
+    fn blocked_edge_does_not_hold_hidden_focus() {
+        let (mut app, camera) = setup_nav_app();
+        let visible = spawn_nav_node(app.world_mut(), camera, Vec2::new(100.0, 100.0));
+        let hidden = spawn_nav_node(app.world_mut(), camera, Vec2::new(200.0, 100.0));
+        app.world_mut()
+            .entity_mut(hidden)
+            .insert(InheritedVisibility::HIDDEN);
+        app.world_mut()
+            .resource_mut::<DirectionalNavigationMap>()
+            .block_edge(hidden, CompassOctant::East);
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(hidden, FocusCause::Navigated);
+
+        assert_eq!(
+            navigate_once(app.world_mut(), CompassOctant::East),
+            Ok(visible)
+        );
     }
 
     #[test]

@@ -406,6 +406,7 @@ mod tests {
                 height: px(POPUP.y),
                 ..Default::default()
             },
+            InheritedVisibility::VISIBLE,
         ));
         if let Some(hit) = &request.hit {
             popup.insert(UiTargetCamera(hit.camera));
