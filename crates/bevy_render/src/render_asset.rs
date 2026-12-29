@@ -8,7 +8,7 @@ use bevy_ecs::{
     prelude::{Commands, IntoScheduleConfigs, Local, MessageReader, ResMut, Resource},
     schedule::{ScheduleConfigs, SystemSet},
     system::{ScheduleSystem, StaticSystemParam, SystemParam, SystemParamItem, SystemState},
-    world::{FromWorld, Mut},
+    world::World,
 };
 use bevy_log::{debug, error};
 use bevy_platform::collections::{HashMap, HashSet};
@@ -133,7 +133,6 @@ impl<A: RenderAsset, AFTER: RenderAssetDependency + 'static> Plugin
     for RenderAssetPlugin<A, AFTER>
 {
     fn build(&self, app: &mut App) {
-        app.init_resource::<CachedExtractRenderAssetSystemState<A>>();
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
                 .init_resource::<ExtractedAssets<A>>()
@@ -259,22 +258,12 @@ impl<A: RenderAsset> RenderAssets<A> {
     }
 }
 
-#[derive(Resource)]
-struct CachedExtractRenderAssetSystemState<A: RenderAsset> {
-    state: SystemState<(
-        MessageReader<'static, 'static, AssetEvent<A::SourceAsset>>,
-        ResMut<'static, Assets<A::SourceAsset>>,
-        Option<Res<'static, RenderAssets<A>>>,
-    )>,
-}
-
-impl<A: RenderAsset> FromWorld for CachedExtractRenderAssetSystemState<A> {
-    fn from_world(world: &mut bevy_ecs::world::World) -> Self {
-        Self {
-            state: SystemState::new(world),
-        }
-    }
-}
+/// The main world parameters [`extract_render_asset`] reads.
+type ExtractRenderAssetSystemState<A> = SystemState<(
+    MessageReader<'static, 'static, AssetEvent<<A as RenderAsset>::SourceAsset>>,
+    ResMut<'static, Assets<<A as RenderAsset>::SourceAsset>>,
+    Option<Res<'static, RenderAssets<A>>>,
+)>;
 
 /// Resource inserted during [`RenderStartup`] containing asset IDs that need
 /// re-extraction from the main world after device recovery.
@@ -303,6 +292,7 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
     mut extracted_assets: ResMut<ExtractedAssets<A>>,
     mut main_world: ResMut<MainWorld>,
     mut needs_extracting: Local<HashSet<AssetId<A::SourceAsset>>>,
+    mut cached_state: Local<Option<ExtractRenderAssetSystemState<A>>>,
 ) {
     extracted_assets.extracted.clear();
     extracted_assets.removed.clear();
@@ -315,70 +305,72 @@ pub(crate) fn extract_render_asset<A: RenderAsset>(
         .map(|r| core::mem::take(&mut r.ids))
         .filter(|ids| !ids.is_empty());
 
-    main_world.resource_scope(
-        |world, mut cached_state: Mut<CachedExtractRenderAssetSystemState<A>>| {
-            let (mut events, mut assets, maybe_render_assets) = cached_state.state.get_mut(world).unwrap();
+    // The state is kept by this system, not as a main world resource taken out with `resource_scope`:
+    // that moves the resource's entity to another archetype and back on every call.
+    let world: &mut World = &mut main_world;
+    let state = cached_state.get_or_insert_with(|| SystemState::new(world));
+    let (mut events, mut assets, maybe_render_assets) = state.get_mut(world).unwrap();
 
-            if let Some(reextract_ids) = reextract_ids {
-                needs_extracting.extend(reextract_ids);
+    if let Some(reextract_ids) = reextract_ids {
+        needs_extracting.extend(reextract_ids);
+    }
+
+    for event in events.read() {
+        #[expect(
+            clippy::match_same_arms,
+            reason = "LoadedWithDependencies is marked as a TODO, so it's likely this will no longer lint soon."
+        )]
+        match event {
+            AssetEvent::Added { id } => {
+                needs_extracting.insert(*id);
             }
-
-            for event in events.read() {
-                #[expect(
-                    clippy::match_same_arms,
-                    reason = "LoadedWithDependencies is marked as a TODO, so it's likely this will no longer lint soon."
-                )]
-                match event {
-                    AssetEvent::Added { id } => {
-                        needs_extracting.insert(*id);
-                    }
-                    AssetEvent::Modified { id } => {
-                        needs_extracting.insert(*id);
-                        extracted_assets.modified.insert(*id);
-                    }
-                    AssetEvent::Removed { .. } => {
-                        // We don't care that the asset was removed from Assets<T> in the main world.
-                        // An asset is only removed from RenderAssets<T> when its last handle is dropped (AssetEvent::Unused).
-                    }
-                    AssetEvent::Unused { id } => {
-                        needs_extracting.remove(id);
-                        extracted_assets.modified.remove(id);
-                        extracted_assets.removed.insert(*id);
-                    }
-                    AssetEvent::LoadedWithDependencies { .. } => {
-                        // TODO: handle this
-                    }
-                }
+            AssetEvent::Modified { id } => {
+                needs_extracting.insert(*id);
+                extracted_assets.modified.insert(*id);
             }
+            AssetEvent::Removed { .. } => {
+                // We don't care that the asset was removed from Assets<T> in the main world.
+                // An asset is only removed from RenderAssets<T> when its last handle is dropped (AssetEvent::Unused).
+            }
+            AssetEvent::Unused { id } => {
+                needs_extracting.remove(id);
+                extracted_assets.modified.remove(id);
+                extracted_assets.removed.insert(*id);
+            }
+            AssetEvent::LoadedWithDependencies { .. } => {
+                // TODO: handle this
+            }
+        }
+    }
 
-            for id in needs_extracting.drain() {
-                if let Some(asset) = assets.get(id) {
-                    let asset_usage = A::asset_usage(asset);
-                    if asset_usage.contains(RenderAssetUsages::RENDER_WORLD) {
-                        if asset_usage == RenderAssetUsages::RENDER_WORLD {
-                            if let Some(asset) = assets.get_mut_untracked(id) {
-                                let previous_asset = maybe_render_assets.as_ref().and_then(|render_assets| render_assets.get(id));
-                                match A::take_gpu_data(asset, previous_asset) {
-                                    Ok(gpu_data_asset) => {
-                                        extracted_assets.extracted.push((id, gpu_data_asset));
-                                        extracted_assets.added.insert(id);
-                                    }
-                                    Err(e) => {
-                                        error!("{} with RenderAssetUsages == RENDER_WORLD cannot be extracted: {e}", core::any::type_name::<A>());
-                                    }
-                                };
+    for id in needs_extracting.drain() {
+        if let Some(asset) = assets.get(id) {
+            let asset_usage = A::asset_usage(asset);
+            if asset_usage.contains(RenderAssetUsages::RENDER_WORLD) {
+                if asset_usage == RenderAssetUsages::RENDER_WORLD {
+                    if let Some(asset) = assets.get_mut_untracked(id) {
+                        let previous_asset = maybe_render_assets
+                            .as_ref()
+                            .and_then(|render_assets| render_assets.get(id));
+                        match A::take_gpu_data(asset, previous_asset) {
+                            Ok(gpu_data_asset) => {
+                                extracted_assets.extracted.push((id, gpu_data_asset));
+                                extracted_assets.added.insert(id);
                             }
-                        } else {
-                            extracted_assets.extracted.push((id, asset.clone()));
-                            extracted_assets.added.insert(id);
-                        }
+                            Err(e) => {
+                                error!("{} with RenderAssetUsages == RENDER_WORLD cannot be extracted: {e}", core::any::type_name::<A>());
+                            }
+                        };
                     }
+                } else {
+                    extracted_assets.extracted.push((id, asset.clone()));
+                    extracted_assets.added.insert(id);
                 }
             }
+        }
+    }
 
-            cached_state.state.apply(world);
-        },
-    );
+    state.apply(world);
 }
 
 // TODO: consider storing inside system?
