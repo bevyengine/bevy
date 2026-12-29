@@ -3,7 +3,7 @@ import bevy_pbr::render::pbr_lighting::D_GGX;
 import bevy_pbr::render::utils::{rand_vec2f, rand_u, rand_range_u, sample_uniform_sphere};
 import bevy_render::maths::{PI_2, orthonormalize};
 import package::scene::atmosphere::{atmosphere, atmosphere_transmittance_lut, atmosphere_transmittance_sampler};
-import package::scene::bindings::{trace_ray, trace_ray_previous_frame, RAY_T_MIN, RAY_T_MAX, light_sources, directional_light_count, directional_lights, point_lights, rect_lights, environment_map, environment_map_sampler, environment_map_light, LightSource, light_source_kind, emissive_mesh_triangle_count, LIGHT_SOURCE_KIND_EMISSIVE_MESH, LIGHT_SOURCE_KIND_DIRECTIONAL, LIGHT_SOURCE_KIND_POINT, LIGHT_SOURCE_KIND_RECT, resolve_triangle_data_full, ResolvedRayHitFull, MIRROR_ROUGHNESS_THRESHOLD};
+import package::scene::bindings::{trace_ray, trace_ray_previous_frame, RAY_T_MIN, RAY_T_MAX, light_sources, light_counts, directional_lights, point_lights, rect_lights, environment_map, environment_map_sampler, environment_map_light, LightSource, light_source_kind, emissive_mesh_triangle_count, LIGHT_SOURCE_KIND_EMISSIVE_MESH, LIGHT_SOURCE_KIND_DIRECTIONAL, LIGHT_SOURCE_KIND_POINT, LIGHT_SOURCE_KIND_RECT, resolve_triangle_data_full, ResolvedRayHitFull, MIRROR_ROUGHNESS_THRESHOLD};
 
 enable wgpu_ray_query;
 
@@ -169,9 +169,9 @@ fn sample_environment_map_light(world_direction: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(environment_map, environment_map_sampler, sample_direction, 0.0).rgb * environment_map_light.intensity;
 }
 
-/// The number of local (point, spot, rect, and emissive mesh) lights in the scene.
-fn local_light_count() -> u32 {
-    return arrayLength(&light_sources) - directional_light_count;
+/// The number of lights in the scene.
+fn total_light_count() -> u32 {
+    return light_counts.directional + light_counts.local;
 }
 
 fn generate_directional_light_sample(light_id: u32, rng: ptr<function, u32>) -> GenerateRandomLightSampleResult {
@@ -181,7 +181,7 @@ fn generate_directional_light_sample(light_id: u32, rng: ptr<function, u32>) -> 
 }
 
 fn generate_random_light_sample(rng: ptr<function, u32>) -> GenerateRandomLightSampleResult {
-    let light_count = arrayLength(&light_sources);
+    let light_count = total_light_count();
     let light_id = rand_range_u(light_count, rng);
 
     var sample = generate_light_sample(light_id, rng);
@@ -190,7 +190,7 @@ fn generate_random_light_sample(rng: ptr<function, u32>) -> GenerateRandomLightS
 }
 
 fn generate_random_local_light_sample(rng: ptr<function, u32>) -> GenerateRandomLightSampleResult {
-    let light_id = directional_light_count + rand_range_u(local_light_count(), rng);
+    let light_id = light_counts.directional + rand_range_u(light_counts.local, rng);
     return generate_light_sample(light_id, rng);
 }
 
