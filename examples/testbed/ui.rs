@@ -43,11 +43,13 @@ fn main() {
     .add_systems(OnEnter(Scene::FontLists), font_lists::setup)
     .add_systems(OnEnter(Scene::TextMeasurement), text_measurement::setup)
     .add_systems(OnEnter(Scene::Grid), grid::setup)
+    .add_systems(OnEnter(Scene::GridLanes), grid_lanes::scene.spawn())
     .add_systems(OnEnter(Scene::Borders), borders::setup)
     .add_systems(
         OnEnter(Scene::EllipticalBorderRadius),
         elliptical_border_radius::setup,
     )
+    .add_systems(OnEnter(Scene::Outlines), outlines::setup)
     .add_systems(OnEnter(Scene::BoxShadow), box_shadow::setup)
     .add_systems(OnEnter(Scene::TextWrap), text_wrap::setup)
     .add_systems(OnEnter(Scene::Overflow), overflow::setup)
@@ -118,8 +120,10 @@ enum Scene {
     FontLists,
     TextMeasurement,
     Grid,
+    GridLanes,
     Borders,
     EllipticalBorderRadius,
+    Outlines,
     BoxShadow,
     TextWrap,
     Overflow,
@@ -155,8 +159,10 @@ impl Scene {
         Scene::FontLists,
         Scene::TextMeasurement,
         Scene::Grid,
+        Scene::GridLanes,
         Scene::Borders,
         Scene::EllipticalBorderRadius,
+        Scene::Outlines,
         Scene::BoxShadow,
         Scene::TextWrap,
         Scene::Overflow,
@@ -1216,6 +1222,144 @@ mod grid {
     }
 }
 
+mod grid_lanes {
+    use super::Scene;
+    use bevy::{color::palettes::css::*, prelude::*};
+
+    const PANEL_BG: Color = Color::srgb(0.22, 0.22, 0.25);
+
+    fn col_item(height: f32, span: u16, color: Srgba) -> impl bevy::scene::Scene {
+        bsn! {
+            Node {
+                height: px(height),
+                grid_column: {GridPlacement::span(span)},
+            }
+            BackgroundColor(color)
+        }
+    }
+
+    fn row_item(width: f32, span: u16, color: Srgba) -> impl bevy::scene::Scene {
+        bsn! {
+            Node {
+                width: px(width),
+                grid_row: {GridPlacement::span(span)},
+            }
+            BackgroundColor(color)
+        }
+    }
+
+    fn tolerance_panel(fit_tolerance: FitTolerance) -> impl bevy::scene::Scene {
+        bsn! {
+            Node {
+                display: Display::GridLanes,
+                grid_template_columns: vec![RepeatedGridTrack::flex(2, 1.0)],
+                fit_tolerance: {fit_tolerance},
+                padding: {UiRect::all(px(12))},
+                row_gap: px(10),
+                column_gap: px(10),
+            }
+            BackgroundColor(PANEL_BG)
+            Children [
+                @col_item(110., 1, SALMON)
+                --
+                @col_item(40., 1, GOLD)
+                --
+                @col_item(50., 1, MEDIUM_PURPLE)
+                --
+                @col_item(50., 1, LIGHT_SEA_GREEN)
+            ]
+        }
+    }
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            Camera2d
+            DespawnOnExit<Scene>(Scene::GridLanes)
+            --
+            Node {
+                display: Display::Grid,
+                width: percent(100),
+                height: percent(100),
+                grid_template_columns: vec![RepeatedGridTrack::flex(2, 1.0)],
+                grid_template_rows: vec![RepeatedGridTrack::flex(2, 1.0)],
+                padding: {UiRect::all(px(16))},
+                row_gap: px(16),
+                column_gap: px(16),
+            }
+            BackgroundColor(Color::srgb(0.12, 0.12, 0.14))
+            DespawnOnExit<Scene>(Scene::GridLanes)
+            Children [
+                // Left panel: Column lanes with varied heights and a spanning item
+                Node {
+                    display: Display::GridLanes,
+                    grid_row: {GridPlacement::span(2)},
+                    grid_template_columns: vec![RepeatedGridTrack::flex(3, 1.0)],
+                    fit_tolerance: FitTolerance::ZERO,
+                    padding: {UiRect::all(px(12))},
+                    row_gap: px(10),
+                    column_gap: px(10),
+                }
+                BackgroundColor(PANEL_BG)
+                Children [
+                    @col_item(140., 1, ORANGE)
+                    --
+                    @col_item(60., 1, BISQUE)
+                    --
+                    @col_item(100., 1, BLUE)
+                    --
+                    @col_item(70., 1, CRIMSON)
+                    --
+                    @col_item(110., 1, AQUA)
+                    --
+                    @col_item(60., 2, YELLOW_GREEN)
+                    --
+                    @col_item(80., 1, DEEP_PINK)
+                    --
+                    @col_item(90., 1, TEAL)
+                ]
+                --
+                // Top-right panel: Row lanes with varied widths and a spanning item
+                Node {
+                    display: Display::GridLanes,
+                    grid_template_rows: vec![RepeatedGridTrack::flex(3, 1.0)],
+                    fit_tolerance: FitTolerance::ZERO,
+                    padding: {UiRect::all(px(12))},
+                    row_gap: px(10),
+                    column_gap: px(10),
+                }
+                BackgroundColor(PANEL_BG)
+                Children [
+                    @row_item(150., 1, ORANGE)
+                    --
+                    @row_item(70., 1, BISQUE)
+                    --
+                    @row_item(110., 1, BLUE)
+                    --
+                    @row_item(80., 1, CRIMSON)
+                    --
+                    @row_item(60., 2, YELLOW_GREEN)
+                    --
+                    @row_item(90., 1, AQUA)
+                    --
+                    @row_item(100., 1, DEEP_PINK)
+                ]
+                --
+                // Bottom-right panel: FitTolerance::ZERO (left) vs FitTolerance::Infinite (right)
+                Node {
+                    display: Display::Grid,
+                    grid_template_columns: vec![RepeatedGridTrack::flex(2, 1.0)],
+                    column_gap: px(12),
+                }
+                Children [
+                    @tolerance_panel(FitTolerance::ZERO)
+                    --
+                    @tolerance_panel(FitTolerance::Infinite)
+                ]
+            ]
+        }
+    }
+}
+
 mod borders {
     use bevy::{color::palettes::css::*, prelude::*};
 
@@ -1822,6 +1966,54 @@ mod elliptical_border_radius {
                         ..default()
                     }),
                 ));
+            });
+    }
+}
+
+mod outlines {
+    use bevy::{color::palettes::css::*, prelude::*};
+
+    pub fn setup(mut commands: Commands) {
+        commands.spawn((Camera2d, DespawnOnExit(super::Scene::Outlines)));
+        commands
+            .spawn((
+                Node {
+                    display: Display::Grid,
+                    grid_template_columns: RepeatedGridTrack::px(5, 160.),
+                    grid_template_rows: RepeatedGridTrack::px(5, 80.),
+                    column_gap: px(50),
+                    row_gap: px(40),
+                    margin: UiRect::AUTO,
+                    ..default()
+                },
+                DespawnOnExit(super::Scene::Outlines),
+            ))
+            .with_children(|builder| {
+                for (label, border_radius) in [
+                    ("0", BorderRadius::ZERO),
+                    ("2", BorderRadius::all(px(2))),
+                    ("10", BorderRadius::all(px(10))),
+                    ("left 10", BorderRadius::left(px(10))),
+                    ("max", BorderRadius::MAX),
+                ] {
+                    // Outlines inset by more than the border radius should have square corners.
+                    for offset in [8., 0., -4., -12., -24.] {
+                        builder.spawn((
+                            Node {
+                                border_radius,
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                ..default()
+                            },
+                            BackgroundColor(DARK_SLATE_GRAY.into()),
+                            Outline::new(px(4), px(offset), YELLOW.into()),
+                            children![(
+                                Text::new(format!("radius: {label}\noffset: {offset}")),
+                                TextFont::from_font_size(10.),
+                            )],
+                        ));
+                    }
+                }
             });
     }
 }

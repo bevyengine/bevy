@@ -1,5 +1,5 @@
 import bevy_pbr::deferred::types::unpack_24bit_normal;
-import bevy_pbr::render::pbr_functions::{calculate_diffuse_color, calculate_F0};
+import bevy_pbr::render::pbr_functions::calculate_diffuse_color;
 import bevy_render::utils::{octahedral_decode, octahedral_encode};
 import bevy_render::maths::affine3_to_square;
 import package::realtime::gbuffer_utils::{gpixel_resolve, ResolvedGPixel};
@@ -61,11 +61,11 @@ fn resolve_sky_defaults(pixel_id: vec2<u32>) {
 
 /// Write the guide buffers from the G-buffer, without primary surface replacement
 fn resolve_defaults(pixel_id: vec2<u32>, surface: ResolvedGPixel) {
-    let F0 = calculate_F0(surface.material.base_color, surface.material.metallic, vec3(surface.material.reflectance));
     let wo = normalize(view.world_position - surface.world_position);
+    let F_ab = F_AB(surface.material.perceptual_roughness, max(dot(surface.world_normal, wo), 0.0001));
 
     textureStore(diffuse_albedo, pixel_id, vec4(calculate_diffuse_color(surface.material.base_color, surface.material.metallic, 0.0, 0.0), 0.0));
-    textureStore(specular_albedo, pixel_id, vec4(env_brdf_approx2(F0, surface.material.roughness, surface.world_normal, wo), 0.0));
+    textureStore(specular_albedo, pixel_id, vec4(lobe_reflectances(surface.material, F_ab).specular, 0.0));
     textureStore(normal_roughness, pixel_id, vec4(surface.world_normal, surface.material.perceptual_roughness));
 
     // Smooth surfaces get their specular motion vector from the PSR record. On frames where the path took the
@@ -173,12 +173,11 @@ fn replace_primary_surface(
     textureStore(motion_vectors, pixel_id, vec4(specular_motion_vector, vec2(0.0)));
 
     let reflected_diffuse = calculate_diffuse_color(ray_hit.material.base_color, ray_hit.material.metallic, 0.0, 0.0);
-    let reflected_F0 = calculate_F0(ray_hit.material.base_color, ray_hit.material.metallic, vec3(ray_hit.material.reflectance));
-    let reflected_specular = env_brdf_approx2(reflected_F0, ray_hit.material.roughness, virtual_normal, wo);
+    let reflected_F_ab = F_AB(ray_hit.material.perceptual_roughness, max(dot(virtual_normal, wo), 0.0001));
+    let reflected_specular = lobe_reflectances(ray_hit.material, reflected_F_ab).specular;
 
     let own_diffuse = calculate_diffuse_color(primary_material.base_color, primary_material.metallic, 0.0, 0.0);
-    let own_F0 = calculate_F0(primary_material.base_color, primary_material.metallic, vec3(primary_material.reflectance));
-    let own_specular = env_brdf_approx2(own_F0, primary_material.roughness, primary_normal, primary_wo);
+    let own_specular = lobe_reflectances(primary_material, primary_F_ab).specular;
 
     let specular_fraction = specular_fraction(primary_material, primary_F_ab);
 
@@ -236,34 +235,6 @@ fn calculate_motion_vector(world_position: vec3<f32>, previous_world_position: v
     // A clip-space diagonal difference is in [-2, 2], so scale by 0.5, and flip y since V goes down
     // where clip-space y goes up.
     return (clip_position - previous_clip_position) * vec2(0.5, -0.5);
-}
-
-fn env_brdf_approx2(specular_color: vec3<f32>, alpha: f32, N: vec3<f32>, V: vec3<f32>) -> vec3<f32> {
-    let NoV = abs(dot(N, V));
-
-    var X: vec4<f32>;
-    X.x = 1.0;
-    X.y = NoV;
-    X.z = NoV * NoV;
-    X.w = NoV * X.z;
-
-    var Y: vec4<f32>;
-    Y.x = 1.0;
-    Y.y = alpha;
-    Y.z = alpha * alpha;
-    Y.w = alpha * Y.z;
-
-    let M1 = mat2x2<f32>(0.99044, 1.29678, -1.28514, -0.755907);
-    let M2 = mat3x3<f32>(1.0, 20.3225, 121.563, 2.92338, -27.0302, 626.13, 59.4188, 222.592, 316.627);
-    let M3 = mat2x2<f32>(0.0365463, 9.0632, 3.32707, -9.04756);
-    let M4 = mat3x3<f32>(1.0, 9.04401, 5.56589, 3.59685, -16.3174, 19.7886, -1.36772, 9.22949, -20.2123);
-
-    var bias = dot(M1 * X.xy, Y.xy) / dot(M2 * X.xyw, Y.xyw);
-    let scale = dot(M3 * X.xy, Y.xy) / dot(M4 * X.xzw, Y.xyw);
-
-    bias *= saturate(specular_color.g * 50.0);
-
-    return fma(specular_color, vec3(max(0.0, scale)), vec3(max(0.0, bias)));
 }
 
 /// Mirror chain state for the path loop. Values that come from the G-buffer aren't stored here, since

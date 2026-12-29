@@ -628,8 +628,14 @@ fn point_light(
     let light_to_frag = (*light).position_radius.xyz - P;
     let L = normalize(light_to_frag);
     let distance_square = dot(light_to_frag, light_to_frag);
-    let distance = sqrt(distance_square);
     let rangeAttenuation = getDistanceAttenuation(distance_square, (*light).color_inverse_square_range.w);
+
+    // A cluster may contain lights whose range does not reach this fragment.
+    if rangeAttenuation == 0.0 {
+        return vec3(0.0);
+    }
+
+    let distance = sqrt(distance_square);
 
     // Base layer
 
@@ -779,9 +785,6 @@ fn spot_light(
     input: ptr<function, LightingInput>,
     enable_diffuse: bool
 ) -> vec3<f32> {
-    // reuse the point light calculations
-    let point_light = point_light(light_id, input, enable_diffuse, false);
-
     let light = &view_bindings::clustered_lights.data[light_id];
 
     // reconstruct spot dir from x/z and y-direction flag
@@ -798,6 +801,12 @@ fn spot_light(
     let cd = dot(-spot_dir, normalize(light_to_frag));
     let attenuation = saturate(cd * (*light).light_custom_data.z + (*light).light_custom_data.w);
     let spot_attenuation = attenuation * attenuation;
+    // Skip the BRDF and projected texture outside the spotlight cone.
+    if spot_attenuation == 0.0 {
+        return vec3(0.0);
+    }
+
+    let point_light = point_light(light_id, input, enable_diffuse, false);
 
     var texture_sample = 1f;
 
@@ -935,6 +944,31 @@ fn ltc_integrate_edge(v1: vec3<f32>, v2: vec3<f32>) -> f32 {
     return cross(v1, v2).z * theta_sintheta;
 }
 
+// One edge of the quad clipped to the z >= 0 hemisphere. The endpoints are normalized: the
+// edge's crossing of z = 0 lies on the same great circle either way.
+fn ltc_integrate_clipped_edge(
+    a: vec3<f32>,
+    b: vec3<f32>,
+    exit: ptr<function, vec3<f32>>,
+    entry: ptr<function, vec3<f32>>,
+) -> f32 {
+    let a_up = a.z >= 0.0;
+    let b_up = b.z >= 0.0;
+    if a_up && b_up {
+        return ltc_integrate_edge(a, b);
+    }
+    if a_up == b_up {
+        return 0.0;
+    }
+    let crossing = normalize(mix(a, b, a.z / (a.z - b.z)));
+    if a_up {
+        *exit = crossing;
+        return ltc_integrate_edge(a, crossing);
+    }
+    *entry = crossing;
+    return ltc_integrate_edge(crossing, b);
+}
+
 fn ltc_integrate_quad(
     N: vec3<f32>,
     V: vec3<f32>,
@@ -954,40 +988,25 @@ fn ltc_integrate_quad(
     L[2] = Minv_local * (points[2] - P);
     L[3] = Minv_local * (points[3] - P);
 
-    // Clip against z >= 0 hemisphere (at most 5 verts output for a quad)
+    // Sum the edges of the quad clipped to the z >= 0 hemisphere directly, without a
+    // dynamically indexed polygon array. A convex quad leaves the hemisphere at most once, so
+    // the clipped polygon is closed by one edge along the horizon from exit to entry.
 
     // TODO: clipping could be made cheaper with a spherical proxy, see https://advances.realtimerendering.com/s2016/s2016_ltc_rnd.pdf slides 87-102
-    var clipped: array<vec3<f32>, 5>;
-    var n_clipped: i32 = 0;
-
-    for (var i = 0i; i < 4i; i++) {
-        let a = L[i];
-        let b = L[(i + 1) % 4];
-        if (a.z >= 0.0) {
-            clipped[n_clipped] = a;
-            n_clipped++;
-        }
-        if ((a.z >= 0.0) != (b.z >= 0.0)) {
-            let t = a.z / (a.z - b.z);
-            clipped[n_clipped] = mix(a, b, t);
-            n_clipped++;
-        }
+    let n0 = normalize(L[0]);
+    let n1 = normalize(L[1]);
+    let n2 = normalize(L[2]);
+    let n3 = normalize(L[3]);
+    var exit = vec3<f32>(0.0);
+    var entry = vec3<f32>(0.0);
+    var sum = ltc_integrate_clipped_edge(n0, n1, &exit, &entry)
+        + ltc_integrate_clipped_edge(n1, n2, &exit, &entry)
+        + ltc_integrate_clipped_edge(n2, n3, &exit, &entry)
+        + ltc_integrate_clipped_edge(n3, n0, &exit, &entry);
+    let up = vec4<bool>(n0.z >= 0.0, n1.z >= 0.0, n2.z >= 0.0, n3.z >= 0.0);
+    if any(up) && !all(up) {
+        sum += ltc_integrate_edge(exit, entry);
     }
-
-    if (n_clipped == 0) {
-        return 0.0;
-    }
-
-    for (var i = 0i; i < n_clipped; i++) {
-        clipped[i] = normalize(clipped[i]);
-    }
-
-    // Sum edge integrals over clipped polygon
-    var sum = 0.0;
-    for (var i = 0i; i < n_clipped; i++) {
-        sum += ltc_integrate_edge(clipped[i], clipped[(i + 1) % n_clipped]);
-    }
-
     return sum;
 }
 

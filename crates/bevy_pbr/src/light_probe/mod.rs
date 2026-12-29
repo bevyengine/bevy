@@ -25,7 +25,7 @@ use bevy_render::{
     renderer::{RenderAdapter, RenderAdapterInfo, RenderDevice, RenderQueue},
     settings::WgpuFeatures,
     sync_world::{MainEntity, MainEntityHashMap, RenderEntity},
-    texture::{FallbackImage, GpuImage},
+    texture::GpuImage,
     view::ExtractedView,
     Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderSystems,
 };
@@ -731,22 +731,19 @@ where
     }
 }
 
-/// Adds a diffuse or specular texture view to the `texture_views` list, and
-/// populates `sampler` if this is the first such view.
-pub(crate) fn add_cubemap_texture_view<'a>(
+/// Adds a light probe texture view, using the first loaded image for the sampler.
+pub(crate) fn add_light_probe_texture_view<'a>(
     texture_views: &mut Vec<&'a <TextureView as Deref>::Target>,
     sampler: &mut Option<&'a Sampler>,
     image_id: AssetId<Image>,
     images: &'a RenderAssets<GpuImage>,
-    fallback_image: &'a FallbackImage,
+    fallback_image: &'a GpuImage,
 ) {
     match images.get(image_id) {
         None => {
-            // Use the fallback image if the cubemap isn't loaded yet.
-            texture_views.push(&*fallback_image.cube.texture_view);
+            texture_views.push(&*fallback_image.texture_view);
         }
         Some(image) => {
-            // If this is the first texture view, populate `sampler`.
             if sampler.is_none() {
                 *sampler = Some(&image.sampler);
             }

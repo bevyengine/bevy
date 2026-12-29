@@ -69,6 +69,12 @@ const MIRROR_ROUGHNESS_THRESHOLD = 0.001f;
 
 const MIN_SHADING_NDOTV = 0.01f;
 
+struct LightCounts {
+    directional: u32,
+    /// Point, spot, rect, and emissive mesh lights
+    local: u32,
+}
+
 struct LightSource {
     kind: u32, // LIGHT_SOURCE_KIND_BITS bits for kind, rest of the bits for extra data
     id: u32,
@@ -146,7 +152,7 @@ const LIGHT_NOT_PRESENT_THIS_FRAME = 0xFFFFFFFFu;
 @group(0) @binding(18) var environment_map_sampler: sampler;
 @group(0) @binding(19) var<storage> environment_map_light: EnvironmentMapLight;
 @group(0) @binding(20) var<storage> previous_frame_light_id_translations: array<u32>;
-@group(0) @binding(21) var<storage> directional_light_count: u32;
+@group(0) @binding(21) var<storage> light_counts: LightCounts;
 
 const RAY_T_MIN = 0.001f;
 const RAY_T_MAX = 100000.0f;
@@ -207,13 +213,19 @@ struct ResolvedMaterial {
 
 struct ResolvedRayHitFull {
     world_position: vec3<f32>,
+    /// Shading normal: vertex normals blended across the triangle, with the normal map applied.
     world_normal: vec3<f32>,
+    /// Vertex normals blended across the triangle, without the normal map.
+    vertex_world_normal: vec3<f32>,
+    /// Normal of the triangle itself, ignoring vertex normals and the normal map. Use this for anything that depends on
+    /// the triangle's actual area, e.g. converting between area and solid angle.
     geometric_world_normal: vec3<f32>,
     world_tangent: vec4<f32>,
     uv: vec2<f32>,
     curvature: f32,
     triangle_area: f32,
-    triangle_count: u32,
+    /// Number of triangles in the whole mesh.
+    mesh_triangle_count: u32,
     material: ResolvedMaterial,
     double_sided: bool,
     instance_id: u32,
@@ -265,6 +277,7 @@ fn resolve_ray_hit_full(ray_hit: RayIntersection, wo: vec3<f32>, ray_cone_width:
     // Flip normals for backfacing hits of double sided materials
     if !ray_hit.front_face && resolved.double_sided {
         resolved.world_normal = -resolved.world_normal;
+        resolved.vertex_world_normal = -resolved.vertex_world_normal;
         resolved.geometric_world_normal = -resolved.geometric_world_normal;
 
         // Emissive surfaces only emit from their front side
@@ -343,18 +356,25 @@ fn resolve_triangle_data_full(instance_id: u32, triangle_id: u32, barycentrics: 
     );
     let world_tangent = vec4(world_tangents * barycentrics, vertices[0].tangent.w * determinant_sign);
 
+    // Calculate the triangle's area and geometric normal
+    let triangle_edge0 = world_vertices[0] - world_vertices[1];
+    let triangle_edge1 = world_vertices[0] - world_vertices[2];
+    let triangle_cross = cross(triangle_edge0, triangle_edge1);
+    let triangle_area = length(triangle_cross) / 2.0;
+    let geometric_world_normal = determinant_sign * normalize_or_zero(triangle_cross);
+
+    // Blend the vertex normals across the triangle
     let world_normals = mat3x3(
         normalize_or_zero(determinant_sign * (cofactor * vertices[0].normal)),
         normalize_or_zero(determinant_sign * (cofactor * vertices[1].normal)),
         normalize_or_zero(determinant_sign * (cofactor * vertices[2].normal)),
     );
-    let interpolated_world_normal = world_normals * barycentrics; // TODO: Use barycentric lerp, ray_hit.object_to_world, cross product geo normal
-    var world_normal = normalize(interpolated_world_normal);
-
-    let geometric_world_normal = world_normal;
-
+    let interpolated_world_normal = world_normals * barycentrics;
+    let vertex_world_normal = normalize(interpolated_world_normal);
     let curvature = triangle_curvature(world_vertices, array(world_normals[0], world_normals[1], world_normals[2]));
 
+    // Apply the normal map
+    var world_normal = vertex_world_normal;
     if material.normal_map_texture_id != TEXTURE_MAP_NONE {
         let TBN = calculate_tbn_mikktspace(interpolated_world_normal, world_tangent);
         let T = TBN[0];
@@ -369,15 +389,12 @@ fn resolve_triangle_data_full(instance_id: u32, triangle_id: u32, barycentrics: 
         world_normal = normalize(Nt.x * T + Nt.y * B + Nt.z * N);
     }
 
-    let triangle_edge0 = world_vertices[0] - world_vertices[1];
-    let triangle_edge1 = world_vertices[0] - world_vertices[2];
-    let triangle_area = length(cross(triangle_edge0, triangle_edge1)) / 2.0;
-
     let resolved_material = resolve_material(material, uv, texture_lod);
 
     return ResolvedRayHitFull(
         world_position,
         world_normal,
+        vertex_world_normal,
         geometric_world_normal,
         world_tangent,
         uv,

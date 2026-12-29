@@ -6,7 +6,7 @@ use crate::scene::extract::{
 use bevy_ecs::{entity::Entity, query::Changed, system::Query};
 use bevy_math::{ops::cos, Vec3};
 use bevy_platform::collections::{HashMap, HashSet};
-use bevy_render::render_resource::{AtomicSparseBufferVec, BufferUsages};
+use bevy_render::render_resource::{AtomicSparseBufferVec, BufferUsages, ShaderType};
 use bevy_render::{impl_atomic_pod, render_resource::AtomicPod};
 use bytemuck::{Pod, Zeroable};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -38,10 +38,16 @@ pub enum LightSourceId {
     RectLight(Entity),
 }
 
+#[derive(ShaderType, Default)]
+pub struct GpuLightCounts {
+    pub directional: u32,
+    pub local: u32,
+}
+
 /// The `light_sources` buffer, and where each light is in it.
 ///
-/// The buffer has no gaps, so that shaders can get the light count from `arrayLength`. Directional
-/// lights are stored first, followed by local (point, spot, rect, and emissive mesh) lights.
+/// The buffer has no gaps. Directional lights are stored first, followed by local (point, spot,
+/// rect, and emissive mesh) lights.
 pub struct LightTracker {
     /// Only changed through `insert` and `remove`, which keep it in step with `ids`.
     pub sources: AtomicSparseBufferVec<GpuLightSource>,
@@ -69,13 +75,11 @@ impl LightTracker {
         self.ids.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-    }
-
-    /// Directional lights have ids `0..directional_light_count`, and local lights the rest.
-    pub fn directional_light_count(&self) -> u32 {
-        self.directional_light_count
+    pub fn counts(&self) -> GpuLightCounts {
+        GpuLightCounts {
+            directional: self.directional_light_count,
+            local: self.len() as u32 - self.directional_light_count,
+        }
     }
 
     fn get(&self, id: &LightSourceId) -> Option<u32> {
@@ -537,7 +541,7 @@ mod tests {
         assert_eq!(tags(&lights), vec![1, 0, 2, 3, 4]);
         assert_eq!(lights.get(&directional), Some(0));
         assert_eq!(lights.get(&emissive), Some(1));
-        assert_eq!(lights.directional_light_count(), 1);
+        assert_eq!(lights.counts().directional, 1);
     }
 
     #[test]
@@ -558,7 +562,8 @@ mod tests {
         assert_eq!(lights.get(&moon), Some(1));
         assert_eq!(lights.get(&emissive), Some(2));
         assert_eq!(lights.get(&point), Some(3));
-        assert_eq!(lights.directional_light_count(), 2);
+        assert_eq!(lights.counts().directional, 2);
+        assert_eq!(lights.counts().local, 2);
     }
 
     #[test]
@@ -626,8 +631,8 @@ mod tests {
         lights.remove(emissive);
         lights.remove(directional);
 
-        assert!(lights.is_empty());
-        assert_eq!(lights.directional_light_count(), 0);
+        assert_eq!(lights.len(), 0);
+        assert_eq!(lights.counts().directional, 0);
     }
 
     #[test]
@@ -649,6 +654,6 @@ mod tests {
         assert_eq!(lights.get(&moon), Some(0));
         assert_eq!(lights.get(&emissive), Some(1));
         assert_eq!(lights.get(&point), Some(2));
-        assert_eq!(lights.directional_light_count(), 1);
+        assert_eq!(lights.counts().directional, 1);
     }
 }
