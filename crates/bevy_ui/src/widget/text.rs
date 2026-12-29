@@ -240,7 +240,6 @@ impl Measure for TextMeasure {
                 AvailableSpace::MinContent => self.info.min.x,
                 AvailableSpace::MaxContent => self.info.max.x,
             })
-            .ceil()
             .maybe_clamp(width.min, width.max);
 
         let size = height.effective.map_or_else(
@@ -248,7 +247,7 @@ impl Measure for TextMeasure {
                 if width.effective.is_some() || available_width.is_definite() {
                     if let Some(buffer) = buffer {
                         self.info
-                            .compute_size(TextBounds::new_horizontal(x), buffer)
+                            .compute_size(TextBounds::new_horizontal(x.ceil()), buffer)
                     } else {
                         error!("text measure failed, buffer is missing");
                         Vec2::default()
