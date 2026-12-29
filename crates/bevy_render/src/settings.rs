@@ -123,7 +123,7 @@ impl Default for WgpuSettings {
             limits
         };
 
-        // `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` is native only
+        // `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` is marked native only, though WebGL2 also supports it.
         let features = if cfg!(all(feature = "webgpu", target_family = "wasm")) {
             WgpuFeatures::empty()
         } else {
