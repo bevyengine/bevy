@@ -14,7 +14,7 @@ use bevy_ecs::{
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::prelude::*;
 
-use crate::state::{StateTransitionEvent, States};
+use crate::state::{runnable_transition, StateTransitionEvent, States};
 
 /// Entities marked with this component will be despawned
 /// when a [`StateTransitionEvent<S>`] matching the given predicate is sent.
@@ -86,15 +86,9 @@ pub fn despawn_entities_when_state<S: States>(
     mut transitions: MessageReader<StateTransitionEvent<S>>,
     query: Query<(Entity, &DespawnWhen<S>), Allow<Disabled>>,
 ) {
-    // We use the latest event, because state machine internals generate at most 1
-    // transition event (per type) each frame. No event means no change happened
-    // and we skip iterating all entities.
-    let Some(transition) = transitions.read().last() else {
+    let Some(transition) = runnable_transition(&mut transitions) else {
         return;
     };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
-        return;
-    }
     for (entity, when) in &query {
         if (when.state_transition_evaluator)(transition) {
             commands.entity(entity).try_despawn();
@@ -161,19 +155,9 @@ pub fn despawn_entities_on_exit_state<S: States>(
     mut commands: Commands,
     mut transitions: MessageReader<StateTransitionEvent<S>>,
 ) {
-    // We use the latest event, because state machine internals generate at most 1
-    // transition event (per type) each frame. No event means no change happened
-    // and we skip iterating all entities.
-    let Some(transition) = transitions.read().last() else {
+    let Some(exited) = runnable_transition(&mut transitions).and_then(|t| t.exited.clone()) else {
         return;
     };
-    if !transition.allow_same_state_transitions && transition.entered == transition.exited {
-        return;
-    }
-    let Some(exited) = &transition.exited else {
-        return;
-    };
-    let exited = exited.clone();
     commands.despawn_all_where::<&DespawnOnExit<S>, Allow<Disabled>>(move |exit| exit.0 == exited);
 }
 
@@ -233,20 +217,10 @@ pub fn despawn_entities_on_enter_state<S: States>(
     mut commands: Commands,
     mut transitions: MessageReader<StateTransitionEvent<S>>,
 ) {
-    // We use the latest event, because state machine internals generate at most 1
-    // transition event (per type) each frame. No event means no change happened
-    // and we skip iterating all entities.
-    let Some(transition) = transitions.read().last() else {
+    let Some(entered) = runnable_transition(&mut transitions).and_then(|t| t.entered.clone())
+    else {
         return;
     };
-    if !transition.allow_same_state_transitions && transition.entered == transition.exited {
-        return;
-    }
-    let Some(entered) = &transition.entered else {
-        return;
-    };
-
-    let entered = entered.clone();
     commands
         .despawn_all_where::<&DespawnOnEnter<S>, Allow<Disabled>>(move |enter| enter.0 == entered);
 }
@@ -319,15 +293,9 @@ pub fn disable_entities_when_state<S: States>(
     mut transitions: MessageReader<StateTransitionEvent<S>>,
     query: Query<(Entity, &DisableWhen<S>), Allow<Disabled>>,
 ) {
-    // We use the latest event, because state machine internals generate at most 1
-    // transition event (per type) each frame. No event means no change happened
-    // and we skip iterating all entities.
-    let Some(transition) = transitions.read().last() else {
+    let Some(transition) = runnable_transition(&mut transitions) else {
         return;
     };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
-        return;
-    }
     for (entity, when) in &query {
         if (when.state_transition_evaluator)(transition) {
             commands
@@ -395,16 +363,7 @@ pub fn disable_entities_on_exit_state<S: States>(
     mut transitions: MessageReader<StateTransitionEvent<S>>,
     query: Query<(Entity, &DisableOnExit<S>), Allow<Disabled>>,
 ) {
-    // We use the latest event, because state machine internals generate at most 1
-    // transition event (per type) each frame. No event means no change happened
-    // and we skip iterating all entities.
-    let Some(transition) = transitions.read().last() else {
-        return;
-    };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
-        return;
-    }
-    let Some(exited) = &transition.exited else {
+    let Some(exited) = runnable_transition(&mut transitions).and_then(|t| t.exited.as_ref()) else {
         return;
     };
     for (entity, exit) in &query {
@@ -471,16 +430,8 @@ pub fn disable_entities_on_enter_state<S: States>(
     mut transitions: MessageReader<StateTransitionEvent<S>>,
     query: Query<(Entity, &DisableOnEnter<S>), Allow<Disabled>>,
 ) {
-    // We use the latest event, because state machine internals generate at most 1
-    // transition event (per type) each frame. No event means no change happened
-    // and we skip iterating all entities.
-    let Some(transition) = transitions.read().last() else {
-        return;
-    };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
-        return;
-    }
-    let Some(entered) = &transition.entered else {
+    let Some(entered) = runnable_transition(&mut transitions).and_then(|t| t.entered.as_ref())
+    else {
         return;
     };
     for (entity, enter) in &query {
@@ -560,15 +511,9 @@ pub fn enable_entities_when_state<S: States>(
     mut transitions: MessageReader<StateTransitionEvent<S>>,
     query: Query<(Entity, &EnableWhen<S>), With<Disabled>>,
 ) {
-    // We use the latest event, because state machine internals generate at most 1
-    // transition event (per type) each frame. No event means no change happened
-    // and we skip iterating all entities.
-    let Some(transition) = transitions.read().last() else {
+    let Some(transition) = runnable_transition(&mut transitions) else {
         return;
     };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
-        return;
-    }
     for (entity, when) in &query {
         if (when.state_transition_evaluator)(transition) {
             commands
@@ -636,16 +581,7 @@ pub fn enable_entities_on_exit_state<S: States>(
     mut transitions: MessageReader<StateTransitionEvent<S>>,
     query: Query<(Entity, &EnableOnExit<S>), With<Disabled>>,
 ) {
-    // We use the latest event, because state machine internals generate at most 1
-    // transition event (per type) each frame. No event means no change happened
-    // and we skip iterating all entities.
-    let Some(transition) = transitions.read().last() else {
-        return;
-    };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
-        return;
-    }
-    let Some(exited) = &transition.exited else {
+    let Some(exited) = runnable_transition(&mut transitions).and_then(|t| t.exited.as_ref()) else {
         return;
     };
     for (entity, exit) in &query {
@@ -712,16 +648,8 @@ pub fn enable_entities_on_enter_state<S: States>(
     mut transitions: MessageReader<StateTransitionEvent<S>>,
     query: Query<(Entity, &EnableOnEnter<S>), With<Disabled>>,
 ) {
-    // We use the latest event, because state machine internals generate at most 1
-    // transition event (per type) each frame. No event means no change happened
-    // and we skip iterating all entities.
-    let Some(transition) = transitions.read().last() else {
-        return;
-    };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
-        return;
-    }
-    let Some(entered) = &transition.entered else {
+    let Some(entered) = runnable_transition(&mut transitions).and_then(|t| t.entered.as_ref())
+    else {
         return;
     };
     for (entity, enter) in &query {
