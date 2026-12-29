@@ -290,11 +290,11 @@ impl BsnEntry {
                     let path = &ty.path;
                     EntryResult::CombinedSceneFunction(if assigns.is_empty() {
                         quote! {
-                            let _ = _scene.get_or_insert_template::<#path>(_context);
+                            let _ = _scene.get_or_insert_template::<#path>();
                         }
                     } else {
                         quote! {
-                            let __value = _scene.get_or_insert_template::<#path>(_context);
+                            let __value = _scene.get_or_insert_template::<#path>();
                             #(#assigns)*
                         }
                     })
@@ -312,11 +312,11 @@ impl BsnEntry {
                     let path = &ty.path;
                     EntryResult::CombinedSceneFunction(if assigns.is_empty() {
                         quote! {
-                            let _ = _scene.get_or_insert_from_template::<#path>(_context);
+                            let _ = _scene.get_or_insert_from_template::<#path>();
                         }
                     } else {
                         quote! {
-                            let __value = _scene.get_or_insert_from_template::<#path>(_context);
+                            let __value = _scene.get_or_insert_from_template::<#path>();
                             #(#assigns)*
                         }
                     })
@@ -384,7 +384,7 @@ impl BsnEntry {
                         name: #bevy_ecs::name::Name(#name.into()),
                         reference: #bevy_ecs::template::SceneEntityReference::new(#invocation, #index, _call_id)
                     }
-                    .resolve_inline(_context, _scene);
+                    .resolve_inline(_scene);
                 })
             }
             BsnEntry::TemplateValue(token_stream) => EntryResult::CombinedSceneFunction(quote! {

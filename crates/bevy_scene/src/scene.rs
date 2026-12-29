@@ -323,7 +323,7 @@ impl<
         context: &mut ResolveContext,
         scene: &mut ResolvedScene,
     ) -> Result<(), ResolveSceneError> {
-        let template = scene.get_or_insert_template::<T>(context);
+        let template = scene.get_or_insert_template::<T>();
         (self.0)(template, context);
         Ok(())
     }
@@ -455,9 +455,9 @@ pub struct NameEntityReference {
 
 impl NameEntityReference {
     /// Resolves this reference "inline" without going through a [`Scene`] impl.
-    pub fn resolve_inline(self, context: &mut ResolveContext, scene: &mut ResolvedScene) {
+    pub fn resolve_inline(self, scene: &mut ResolvedScene) {
         scene.entity_references.push(self.reference);
-        let name = scene.get_or_insert_template::<Name>(context);
+        let name = scene.get_or_insert_template::<Name>();
         *name = self.name;
     }
 }
@@ -465,10 +465,10 @@ impl NameEntityReference {
 impl Scene for NameEntityReference {
     fn resolve(
         self,
-        context: &mut ResolveContext,
+        _context: &mut ResolveContext,
         scene: &mut ResolvedScene,
     ) -> Result<(), ResolveSceneError> {
-        self.resolve_inline(context, scene);
+        self.resolve_inline(scene);
         Ok(())
     }
 }
@@ -606,10 +606,10 @@ pub struct InitTemplate<T>(PhantomData<T>);
 impl<T: Template<Output: Component> + Default + Send + Sync + 'static> Scene for InitTemplate<T> {
     fn resolve(
         self,
-        context: &mut ResolveContext,
+        _context: &mut ResolveContext,
         scene: &mut ResolvedScene,
     ) -> Result<(), ResolveSceneError> {
-        let _ = scene.get_or_insert_template::<T>(context);
+        let _ = scene.get_or_insert_template::<T>();
         Ok(())
     }
 }

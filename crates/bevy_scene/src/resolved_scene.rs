@@ -372,9 +372,8 @@ impl ResolvedScene {
         T: Template<Output: SceneEffect> + Default + Send + Sync + 'static,
     >(
         &'a mut self,
-        context: &mut ResolveContext,
     ) -> &'a mut T {
-        (self.get_or_insert_erased_template(context, TypeId::of::<T>(), || Box::new(T::default()))
+        (self.get_or_insert_erased_template(TypeId::of::<T>(), || Box::new(T::default()))
             as &mut dyn Any)
             // PERF: this could be unchecked, given that we control what is stored here
             // The method isn't stable yet, and it would require making get_or_insert_erased_template unsafe
@@ -389,9 +388,8 @@ impl ResolvedScene {
         T: FromTemplate<Template: Template<Output: SceneEffect> + Default + Send + Sync + 'static>,
     >(
         &'a mut self,
-        context: &mut ResolveContext,
     ) -> &'a mut T::Template {
-        self.get_or_insert_template::<T::Template>(context)
+        self.get_or_insert_template::<T::Template>()
     }
 
     /// Inserts the given [`Template`]. This will overwrite the existing [`Template`] of that type if it already exists.
@@ -429,7 +427,6 @@ impl ResolvedScene {
     /// [`Template`] for a given [`TypeId`].
     pub fn get_or_insert_erased_template<'a>(
         &'a mut self,
-        _context: &mut ResolveContext,
         type_id: TypeId,
         default: fn() -> Box<dyn ErasedTemplate>,
     ) -> &'a mut dyn ErasedTemplate {
