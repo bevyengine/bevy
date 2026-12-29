@@ -1,6 +1,6 @@
 use alloc::{borrow::Cow, boxed::Box, vec::Vec};
-use bevy_platform::cell::SyncCell;
 use bevy_utils::prelude::DebugName;
+use core::sync::SyncView;
 use smallvec::SmallVec;
 use variadics_please::all_tuples;
 
@@ -614,10 +614,6 @@ unsafe impl<
 
 macro_rules! impl_system_param_builder_tuple {
     ($(#[$meta:meta])* $(($param: ident, $builder: ident)),*) => {
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is in a macro; as such, the below lints may not always apply."
-        )]
         #[allow(
             unused_variables,
             reason = "Zero-length tuples won't use any of the parameters."
@@ -746,10 +742,6 @@ pub struct ParamSetBuilder<T>(pub T);
 
 macro_rules! impl_param_set_builder_tuple {
     ($(($param: ident, $builder: ident)),*) => {
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is in a macro; as such, the below lints may not always apply."
-        )]
         #[allow(
             unused_variables,
             reason = "Zero-length tuples won't use any of the parameters."
@@ -832,7 +824,7 @@ unsafe impl<'s, T: FromWorld + Send + 'static> SystemParamBuilder<Local<'s, T>>
     for LocalBuilder<T>
 {
     fn build(self, _world: &mut World) -> <Local<'s, T> as SystemParam>::State {
-        SyncCell::new(self.0)
+        SyncView::new(self.0)
     }
 }
 

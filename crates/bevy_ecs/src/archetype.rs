@@ -162,6 +162,18 @@ impl ArchetypeAfterBundleInsert {
     }
 }
 
+/// Used in [`Edges`] to cache the result of removing a bundle from the source archetype.
+pub(crate) struct ArchetypeAfterBundleRemove {
+    /// The target archetype after the bundle is removed from the source archetype.
+    pub archetype_id: ArchetypeId,
+    /// If `Some`, the list of components removed from the source archetype.
+    /// This will not include components in the bundle that were not present in the source archetype.
+    ///
+    /// If `None`, then all components in the bundle were present,
+    /// and the components can be obtained from [`BundleInfo::explicit_components()`](`crate::bundle::BundleInfo::explicit_components`).
+    pub removed: Option<Box<[ComponentId]>>,
+}
+
 /// This trait is used to report the status of [`Bundle`](crate::bundle::Bundle) components
 /// being inserted into a given entity, relative to that entity's original archetype.
 /// See [`BundleInfo::write_components`](`crate::bundle::BundleInfo::write_components`) for more info.
@@ -209,7 +221,7 @@ impl BundleComponentStatus for SpawnBundleStatus {
 #[derive(Default)]
 pub struct Edges {
     insert_bundle: SparseArray<BundleId, ArchetypeAfterBundleInsert>,
-    remove_bundle: SparseArray<BundleId, Option<ArchetypeId>>,
+    remove_bundle: SparseArray<BundleId, ArchetypeAfterBundleRemove>,
     take_bundle: SparseArray<BundleId, Option<ArchetypeId>>,
 }
 
@@ -275,7 +287,18 @@ impl Edges {
         &self,
         bundle_id: BundleId,
     ) -> Option<Option<ArchetypeId>> {
-        self.remove_bundle.get(bundle_id).cloned()
+        self.get_archetype_after_bundle_remove_internal(bundle_id)
+            .map(|a| Some(a.archetype_id))
+    }
+
+    /// Internal version of `get_archetype_after_bundle_insert` that
+    /// fetches the full `ArchetypeAfterBundleInsert`.
+    #[inline]
+    pub(crate) fn get_archetype_after_bundle_remove_internal(
+        &self,
+        bundle_id: BundleId,
+    ) -> Option<&ArchetypeAfterBundleRemove> {
+        self.remove_bundle.get(bundle_id)
     }
 
     /// Caches the target archetype when removing a bundle from the source archetype.
@@ -283,9 +306,16 @@ impl Edges {
     pub(crate) fn cache_archetype_after_bundle_remove(
         &mut self,
         bundle_id: BundleId,
-        archetype_id: Option<ArchetypeId>,
+        archetype_id: ArchetypeId,
+        removed: Option<Vec<ComponentId>>,
     ) {
-        self.remove_bundle.insert(bundle_id, archetype_id);
+        self.remove_bundle.insert(
+            bundle_id,
+            ArchetypeAfterBundleRemove {
+                archetype_id,
+                removed: removed.map(Into::into),
+            },
+        );
     }
 
     /// Checks the cache for the target archetype when taking a bundle from the

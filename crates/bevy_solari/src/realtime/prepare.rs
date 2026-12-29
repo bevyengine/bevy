@@ -36,6 +36,10 @@ const LIGHT_SAMPLE_STRUCT_SIZE: u64 = 8;
 /// Size of the `ResolvedLightSamplePacked` shader struct in bytes.
 const RESOLVED_LIGHT_SAMPLE_STRUCT_SIZE: u64 = 32;
 
+/// (Label suffix, bytes per pixel) of `PsrRecordA`, `PsrRecordB` and `PsrRecordC`
+#[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+const PSR_RECORD_PLANES: [(&str, u64); 3] = [("a", 16), ("b", 16), ("c", 8)];
+
 /// Size of the `Reservoir` shader struct in bytes.
 const RESERVOIR_STRUCT_SIZE: u64 = 48;
 
@@ -124,6 +128,8 @@ pub struct SolariLightingResources {
     pub reservoirs: Option<SolariReservoirBuffers>,
     pub world_cache: Buffer,
     pub world_cache_active_cells_dispatch: Buffer,
+    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+    pub psr_records: Option<[Buffer; 3]>,
     pub view_size: UVec2,
 }
 
@@ -189,6 +195,10 @@ pub fn prepare_solari_lighting_resources(
         }
 
         let reusable = solari_lighting_resources.filter(|r| {
+            #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+            if r.psr_records.is_some() != has_dlss_rr {
+                return false;
+            }
             r.view_size == view_size && r.reservoirs.is_some() == solari_lighting.restir
         });
         let uniforms =
@@ -255,6 +265,18 @@ pub fn prepare_solari_lighting_resources(
             mapped_at_creation: false,
         });
 
+        #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+        let psr_records = has_dlss_rr.then(|| {
+            PSR_RECORD_PLANES.map(|(name, entry_size)| {
+                render_device.create_buffer(&BufferDescriptor {
+                    label: Some(&format!("solari_lighting_psr_records_{name}")),
+                    size: (view_size.x * view_size.y) as u64 * entry_size,
+                    usage: BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
+            })
+        });
+
         commands.entity(entity).insert(SolariLightingResources {
             constants,
             light_tile_samples,
@@ -262,6 +284,8 @@ pub fn prepare_solari_lighting_resources(
             reservoirs,
             world_cache,
             world_cache_active_cells_dispatch,
+            #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+            psr_records,
             view_size,
         });
     }
@@ -298,7 +322,7 @@ fn create_dlss_rr_textures(
             "solari_lighting_normal_roughness",
             TextureFormat::Rgba16Float,
         ),
-        depth: texture("solari_lighting_dlss_rr_depth", TextureFormat::R32Float),
+        depth: texture("solari_lighting_denoiser_depth", TextureFormat::R32Float),
         specular_motion_vectors: texture(
             "solari_lighting_specular_motion_vectors",
             TextureFormat::Rg16Float,

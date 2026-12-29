@@ -1099,6 +1099,7 @@ fn press_key(app: &mut App, window: Entity, key_code: bevy_input::keyboard::KeyC
         text: None,
         repeat: false,
         window,
+        timestamp: Duration::default(),
     });
     app.update();
 }

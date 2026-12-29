@@ -1,6 +1,9 @@
 //! The mouse input functionality.
 
-use core::ops::{Div, Mul};
+use core::{
+    ops::{Div, Mul},
+    time::Duration,
+};
 
 use crate::{touch::TouchPhase, ButtonInput, ButtonState};
 #[cfg(feature = "bevy_reflect")]
@@ -50,6 +53,9 @@ pub struct MouseButtonInput {
     pub state: ButtonState,
     /// Window that received the input.
     pub window: Entity,
+    // Timestamps should be obtained directly from winit instead of being taken from within Bevy, however such functionality does not currently exist within winit.
+    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
+    pub timestamp: Duration,
 }
 
 /// A button on a mouse device.
@@ -111,6 +117,9 @@ pub enum MouseButton {
 pub struct MouseMotion {
     /// The change in the position of the pointing device since the last event was sent.
     pub delta: Vec2,
+    // Timestamps should be obtained directly from winit instead of being taken from within Bevy, however such functionality does not currently exist within winit.
+    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
+    pub timestamp: Duration,
 }
 
 /// The scroll unit.
@@ -224,6 +233,9 @@ pub struct MouseWheel {
     ///
     /// When using a mouse, this will always be [`TouchPhase::Moved`].
     pub phase: TouchPhase,
+    // Timestamps should be obtained directly from winit instead of being taken from within Bevy, however such functionality does not currently exist within winit.
+    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
+    pub timestamp: Duration,
 }
 
 /// Updates the [`ButtonInput<MouseButton>`] resource with the latest [`MouseButtonInput`] events.

@@ -1589,6 +1589,9 @@ impl World {
     /// This counts despawning a not constructed entity as a success, and frees it to the allocator.
     /// See [entity](crate::entity) module docs for more about construction.
     ///
+    /// If the entity doesn't exist this function will log a warning. See [`try_despawn`](Self::try_despawn)
+    /// if you don't want to log anything.
+    ///
     /// # Note
     ///
     /// This will also despawn the entities in any [`RelationshipTarget`](crate::relationship::RelationshipTarget) that is configured
@@ -1623,7 +1626,8 @@ impl World {
     /// Despawns the given `entity`, if it exists. This will also remove all of the entity's
     /// [`Components`](Component).
     ///
-    /// Returns an [`EntityDespawnError`] if the entity is not spawned to be despawned.
+    /// This is equivalent to [`despawn`](Self::despawn) but does not log a warning on failure
+    /// and returns the reason for the failure.
     ///
     /// # Note
     ///
@@ -2690,6 +2694,8 @@ impl World {
                         match cache.inserter.entities().get_spawned(entity) {
                             Ok(location) => {
                                 if location.archetype_id != cache.archetype_id {
+                                    // Re-read the change tick because observers triggered by previous inserts can advance it.
+                                    let change_tick = self.change_tick();
                                     cache = InserterArchetypeCache {
                                         // SAFETY: we initialized this bundle_id in `register_info`
                                         inserter: unsafe {
@@ -2853,6 +2859,8 @@ impl World {
             for (entity, bundle) in batch_iter {
                 if let Ok(location) = cache.inserter.entities().get_spawned(entity) {
                     if location.archetype_id != cache.archetype_id {
+                        // Re-read the change tick because observers triggered by previous inserts can advance it.
+                        let change_tick = self.change_tick();
                         cache = InserterArchetypeCache {
                             // SAFETY: we initialized this bundle_id in `register_info`
                             inserter: unsafe {
@@ -3414,6 +3422,10 @@ impl World {
     ///
     /// Calling this method prevents [`Tick`]s overflowing and thus prevents false positives when comparing them.
     ///
+    /// The systems of every schedule stored in [`Schedules`] are checked. A schedule that
+    /// [`World::schedule_scope`] has taken out of it, such as one that is running, is checked
+    /// when the scope puts it back.
+    ///
     /// **Note:** Does nothing and returns `None` if the [`World`] counter has not been incremented at least [`CHECK_TICK_THRESHOLD`]
     /// times since the previous pass.
     // TODO: benchmark and optimize
@@ -3969,7 +3981,16 @@ impl World {
             return Err(TryRunScheduleError(label));
         };
 
+        let last_check_tick = self.last_check_tick;
+
         let value = f(self, &mut schedule);
+
+        // A check made during `f` could not see this schedule, which was not in `Schedules`,
+        // so its systems are checked now. They are checked against the current tick, since
+        // some of them may have run since that check.
+        if self.last_check_tick != last_check_tick {
+            schedule.check_change_ticks(CheckChangeTicks(self.change_tick()));
+        }
 
         let old = self.resource_mut::<Schedules>().reinsert(schedule);
         if old.is_some() {
