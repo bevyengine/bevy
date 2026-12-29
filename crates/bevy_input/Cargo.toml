@@ -19,6 +19,7 @@ keyboard = []
 gamepad = []
 touch = []
 gestures = []
+unified = ["mouse", "keyboard", "gamepad", "touch", "gestures"]
 
 ## Adds runtime reflection support using `bevy_reflect`.
 bevy_reflect = [
@@ -74,6 +75,7 @@ bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev", features = [
   "glam",
 ], default-features = false, optional = true }
 bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev", default-features = false }
+bevy_time = { path = "../bevy_time", version = "0.20.0-dev", default-features = false }
 
 # other
 serde = { version = "1", features = [

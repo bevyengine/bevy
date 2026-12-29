@@ -252,8 +252,10 @@ pub fn save_to_disk(path: impl AsRef<Path>) -> impl FnMut(On<ScreenshotCaptured>
     }
 }
 
-fn clear_screenshots(mut commands: Commands) {
-    commands.despawn_all::<With<Captured>>();
+fn clear_screenshots(mut commands: Commands, captured: Query<Entity, With<Captured>>) {
+    for entity in &captured {
+        commands.entity(entity).despawn();
+    }
 }
 
 pub fn trigger_screenshots(
@@ -433,6 +435,7 @@ fn prepare_screenshot_state(
             | TextureUsages::COPY_SRC
             | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let texture_view = texture.create_view(&Default::default());
     let buffer = render_device.create_buffer(&wgpu::BufferDescriptor {
@@ -554,6 +557,11 @@ impl SpecializedRenderPipeline for ScreenshotToScreenPipeline {
 
 pub(crate) type SubmitScreenshotCommandsState<'w, 's> =
     Query<'w, 's, (MainEntity, &'s ExtractedWindow)>;
+
+/// Returns `true` if a screenshot is pending this frame.
+pub(crate) fn has_screenshot_targets(world: &World) -> bool {
+    !world.resource::<RenderScreenshotTargets>().is_empty()
+}
 
 pub(crate) fn submit_screenshot_commands(
     world: &World,

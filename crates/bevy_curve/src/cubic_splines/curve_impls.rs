@@ -1,4 +1,4 @@
-use super::{CubicSegment, RationalSegment};
+use super::{CubicBezierEasing, CubicSegment, RationalSegment};
 use crate::{
     derivatives::{SampleDerivative, SampleTwoDerivatives},
     Curve, Interval,
@@ -7,6 +7,20 @@ use bevy_math::common_traits::{VectorSpace, WithDerivative, WithTwoDerivatives};
 
 #[cfg(feature = "alloc")]
 use super::{CubicCurve, RationalCurve};
+
+// -- CubicBezierEasing
+
+impl Curve<f32> for CubicBezierEasing {
+    #[inline]
+    fn domain(&self) -> Interval {
+        Interval::UNIT
+    }
+
+    #[inline]
+    fn sample_unchecked(&self, t: f32) -> f32 {
+        self.ease(t)
+    }
+}
 
 // -- CubicSegment
 

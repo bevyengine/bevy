@@ -40,9 +40,11 @@ use core::{
 pub struct TypePath {
     full: TypePathStr,
     short: TypePathStr,
-    type_ident: Range<usize>,
-    crate_name: Option<Range<usize>>,
-    module_path: Option<Range<usize>>,
+    // These are always known at compile time, even for generic types whose full and short paths
+    // are built at runtime. For non-generic types, they point into the full and short paths.
+    type_ident: &'static str,
+    crate_name: Option<&'static str>,
+    module_path: Option<&'static str>,
 }
 
 /// A type path string, which is either known at compile time or computed lazily at runtime.
@@ -92,14 +94,13 @@ impl Deref for TypePath {
     }
 }
 impl TypePath {
-    /// Creates a new instance of [`TypePath`]. Getting the ranges right is tricky, and this is
-    /// generally called by macros.
+    /// Creates a new instance of [`TypePath`]. This is generally called by macros.
     pub const fn new(
         full: TypePathStr,
         short: TypePathStr,
-        type_ident: Range<usize>,
-        crate_name: Option<Range<usize>>,
-        module_path: Option<Range<usize>>,
+        type_ident: &'static str,
+        crate_name: Option<&'static str>,
+        module_path: Option<&'static str>,
     ) -> Self {
         Self {
             full,
@@ -110,6 +111,31 @@ impl TypePath {
         }
     }
 
+    /// Creates the path of a type whose full and short paths are known at compile time. The other
+    /// parts are given as ranges: `type_ident` into `short`, and `crate_name` and `module_path`
+    /// into `full`. Getting the ranges right is tricky, and this is generally called by macros.
+    pub const fn new_static(
+        full: &'static str,
+        short: &'static str,
+        type_ident: Range<usize>,
+        crate_name: Option<Range<usize>>,
+        module_path: Option<Range<usize>>,
+    ) -> Self {
+        Self::new(
+            TypePathStr::Static(full),
+            TypePathStr::Static(short),
+            const_substring(short, &type_ident),
+            match &crate_name {
+                Some(range) => Some(const_substring(full, range)),
+                None => None,
+            },
+            match &module_path {
+                Some(range) => Some(const_substring(full, range)),
+                None => None,
+            },
+        )
+    }
+
     /// Creates the path of a generic type `T` named `type_ident`, defined in the module at
     /// `module_path` (which starts with the crate name). The path strings are computed by `T`'s
     /// [`GenericTypePath`] implementation.
@@ -117,16 +143,12 @@ impl TypePath {
         module_path: &'static str,
         type_ident: &'static str,
     ) -> Self {
-        let crate_len = match find_ascii_char(module_path, b':') {
-            Some(value) => value,
-            None => module_path.len(),
-        };
         Self::new(
             TypePathStr::Lazy(T::type_path),
             TypePathStr::Lazy(T::short_type_path),
-            0..type_ident.len(),
-            Some(0..crate_len),
-            Some(0..module_path.len()),
+            type_ident,
+            Some(crate_name_of(module_path)),
+            Some(module_path),
         )
     }
 
@@ -154,28 +176,22 @@ impl TypePath {
     /// Returns the name of the type.
     ///
     /// For `Option<Vec<usize>>`, this is `"Option"`.
-    pub fn type_ident(&self) -> &'static str {
-        const_substring(self.short(), &self.type_ident)
+    pub const fn type_ident(&self) -> &'static str {
+        self.type_ident
     }
 
     /// Returns the name of the crate the type is in, or [`None`] if it has no crate name.
     ///
     /// For `Option<Vec<usize>>`, this is `"core"`.
-    pub fn crate_name(&self) -> Option<&'static str> {
-        match &self.crate_name {
-            Some(range) => Some(const_substring(self.full(), range)),
-            None => None,
-        }
+    pub const fn crate_name(&self) -> Option<&'static str> {
+        self.crate_name
     }
 
     /// Returns the path to the module the type is in, or [`None`] if it has no module path.
     ///
     /// For `Option<Vec<usize>>`, this is `"core::option"`.
-    pub fn module_path(&self) -> Option<&'static str> {
-        match &self.module_path {
-            Some(range) => Some(const_substring(self.full(), range)),
-            None => None,
-        }
+    pub const fn module_path(&self) -> Option<&'static str> {
+        self.module_path
     }
 
     /// Returns [`TypePath::full`] if it is known at compile time (ex: the type is not generic).
@@ -187,35 +203,13 @@ impl TypePath {
     pub const fn try_short(&self) -> Option<&'static str> {
         self.short.get_static()
     }
+}
 
-    /// Returns [`TypePath::type_ident`] if it is known at compile time (ex: the type is not generic).
-    pub const fn try_type_ident(&self) -> Option<&'static str> {
-        match self.try_short() {
-            Some(short) => Some(const_substring(short, &self.type_ident)),
-            None => None,
-        }
-    }
-
-    /// Returns [`TypePath::crate_name`] if it is known at compile time (ex: the type is not generic).
-    pub const fn try_crate_name(&self) -> Option<Option<&'static str>> {
-        match self.try_full() {
-            Some(full) => Some(match &self.crate_name {
-                Some(range) => Some(const_substring(full, range)),
-                None => None,
-            }),
-            None => None,
-        }
-    }
-
-    /// Returns [`TypePath::module_path`] if it is known at compile time (ex: the type is not generic).
-    pub const fn try_module_path(&self) -> Option<Option<&'static str>> {
-        match self.try_full() {
-            Some(full) => Some(match &self.module_path {
-                Some(range) => Some(const_substring(full, range)),
-                None => None,
-            }),
-            None => None,
-        }
+/// Returns the crate name at the start of `module_path`.
+pub const fn crate_name_of(module_path: &'static str) -> &'static str {
+    match find_ascii_char(module_path, b':') {
+        Some(len) => module_path.split_at(len).0,
+        None => module_path,
     }
 }
 

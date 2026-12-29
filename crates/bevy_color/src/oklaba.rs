@@ -3,6 +3,7 @@ use crate::{
     okcolor_convert::libm_cbrtf, ColorToComponents, Gray, Hsla, Hsva, Hwba, Lcha, LinearRgba,
     Luminance, Srgba, StandardColor, Xyza,
 };
+use bevy_curve::EaseVectorSpace;
 use bevy_math::{FloatPow, Vec3, Vec4};
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::prelude::*;
@@ -333,6 +334,8 @@ impl From<Oklaba> for Xyza {
         LinearRgba::from(value).into()
     }
 }
+
+impl EaseVectorSpace for Oklaba {}
 
 #[cfg(test)]
 mod tests {

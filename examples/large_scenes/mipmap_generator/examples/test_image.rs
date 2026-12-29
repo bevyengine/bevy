@@ -85,6 +85,7 @@ fn create_test_image(size: u32, cx: f32, cy: f32) -> Image {
             sample_count: 1,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         },
         data: Some(data),
         ..Default::default()

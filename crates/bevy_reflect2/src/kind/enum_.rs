@@ -36,7 +36,8 @@ impl Enum {
     ///
     /// Together, [`Variant::fields`] and [`Variant::ignored_fields`] must contain every field of that
     /// variant exactly once, each with the correct type (see [`IgnoredFieldVTable`] for the
-    /// requirements of ignored fields).
+    /// requirements of ignored fields). The [`default`](EnumField::default) function of each
+    /// reflected field must write valid values of the field's type.
     pub const unsafe fn new(
         variants: &'static [Variant],
         cast_enum_access: fn(*const u8) -> *const dyn EnumAccess,
@@ -146,6 +147,14 @@ pub struct EnumField {
     pub name: &'static str,
     /// A reference to the [`Type`](crate::Type) of the field.
     pub ty: TypeRef,
+    /// Writes the default value of the field to the given (possibly uninitialized) pointer, without
+    /// dropping the previous value (see [`set_default`](crate::type_vtable::set_default)).
+    /// Registered with `#[reflect(default)]` or `#[reflect(default(custom_fn))]`.
+    ///
+    /// This is used to fill in the field when it is missing when deserializing, and takes
+    /// precedence over the default of the field's type (its
+    /// [`TypeVTable::set_default`](crate::type_vtable::TypeVTable::set_default)).
+    pub default: Option<unsafe fn(*mut u8)>,
     /// The metadata of the field (registered with `#[reflect(@expr)]`).
     pub metadata: Metadata,
 }

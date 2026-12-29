@@ -1,7 +1,7 @@
 ---
 title: Entity inspection tools
 authors: ["@jbuehler23", "@alice-i-cecile", "@Nilirad", "@Zeophlite"]
-pull_requests: [25818, 25822, 25823, 25824, 25826, 25837, 25845, 25866, 25883, 25884, 25885, 25923, 26014, 26063, 26172, 26171, 26163, 26201, 26184, 26200, 26327, 26395, 26113, 26452, 26519, 26543, 26559, 26570, 26613, 26655, 26743, 26698, 26679, 26744]
+pull_requests: [25818, 25822, 25823, 25824, 25826, 25837, 25845, 25866, 25883, 25884, 25885, 25923, 26014, 26063, 26172, 26171, 26163, 26201, 26184, 26200, 26327, 26395, 26113, 26452, 26519, 26543, 26559, 26570, 26613, 26655, 26743, 26698, 26679, 26744, 27003, 27005]
 ---
 
 `bevy_dev_tools::inspection` is gaining a backend for inspecting worlds, entities, components, and resources.
@@ -28,7 +28,7 @@ This note will be completed once the rest of the series lands.
 - `registry.schema` now includes `bevy_annotations` (range, step, unit, read-only, tooltip and display name) on types, fields and enum variants
 - Added `SchemaRegistry` to `bevy_remote`, an index over `registry.schema` schemas that resolves field, item and map types, so local and remote inspectors can read type structure the same way
 - Added stepping controls to the `bevy_inspector` remote source
-- The `bevy_inspector` details panel now honors `bevy_annotations` on fields and component types: display names, read-only values, value ranges, steps and units. Ranges, steps and units also apply to the items of a collection and to the payload of an `Option`. Number inputs with a step snap to multiples of it when dragged
+- The `bevy_inspector` details panel now honors `bevy_annotations` on fields and component types: display names, read-only values, value ranges, steps, precisions and units. Ranges, steps, precisions and units also apply to the items of a collection and to the payload of an `Option`. Number inputs with a step snap to multiples of it when dragged, and number inputs with a precision round dragged values to it
 - Added main and render subapp compatibility via `InspectorSources`
 - The `bevy_inspector` entity tree shows an eye on each local row with a `Visibility`, which hides or shows the entity when clicked. Rows in feathers tree views now indent with a margin, so the row highlight starts at the row's own indent
 - Added a Resources tab beside the `bevy_inspector` entity tree, listing the local world's resources so they can be viewed and edited in the details panel
@@ -38,3 +38,5 @@ This note will be completed once the rest of the series lands.
 - The `bevy_inspector` details panel has a collapsed Entity section above the components of a local selection, showing the entity's index and generation, archetype and table location, component count, spawn tick, spawn location (with the `track_location` feature) and whether it is disabled
 - The `bevy_inspector` details panel shows how long ago each expanded local component was added and changed, with its ticks, and marks the components and rows the app wrote with an accent bar, leaving out edits made in the panel
 - Added an Observers tab with a fuzzy filter beside the `bevy_inspector` Resources tab, listing the local world's observers and the events, components and entities they watch. Clicking a row selects the observer. System, event and component names and hiding the engine's observers need the `debug` cargo feature
+- Added a Query tab beside the `bevy_inspector` Observers tab, listing the local world's entities that have, or do not have, a set of components typed by name, as in `Transform !Camera3d`. Clicking a row selects the entity. Naming components that are not registered for reflection needs the `debug` cargo feature
+- Added a Diagnostics tab next to the `bevy_inspector` Details tab, listing the local world's diagnostics with their latest and smoothed values and a graph of the history each keeps. It adds `FrameTimeDiagnosticsPlugin` and `EntityCountDiagnosticsPlugin` unless the app already has them or `InspectorDiagnosticsPlugin::add_default_diagnostics` is `false`

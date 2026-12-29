@@ -743,6 +743,7 @@ fn prepare_blur_regions_passes<const N: usize>(
                                 usage: TextureUsages::RENDER_ATTACHMENT
                                     | TextureUsages::TEXTURE_BINDING,
                                 view_formats: &[],
+                                texture_binding_view_dimension: None,
                             },
                         )
                     })
@@ -768,6 +769,7 @@ fn prepare_blur_regions_passes<const N: usize>(
                     format: INTERMEDIATE_TEXTURE_FORMAT,
                     usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 };
 
                 BlurRegionPasses::Bokeh {

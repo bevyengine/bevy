@@ -83,6 +83,7 @@ pub fn prepare_core_3d_transmission_textures(
                     format: view.target_format,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 };
 
                 texture_cache.get(&render_device, descriptor)
