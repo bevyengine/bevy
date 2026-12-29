@@ -12,7 +12,11 @@ use crate::{
 
 impl Parse for BsnRoot {
     fn parse<'a>(input: &mut ParseStream<'a>) -> Result<Self, ParseError> {
-        Ok(BsnRoot(input.parse::<Bsn>()?))
+        let bsn = input.parse::<Bsn>()?;
+        match input.next_token()? {
+            Some(token) => Err(ParseError::UnexpectedToken(token.into())),
+            None => Ok(BsnRoot(bsn)),
+        }
     }
 }
 
@@ -187,13 +191,42 @@ impl Parse for PathSegment {
 #[cfg(test)]
 mod tests {
     use crate::{
-        parse_stream::ParseStream,
+        lex::LexError,
+        parse_stream::{ParseError, ParseStream},
         span::Span,
         types::{
             Bsn, BsnEntry, BsnFields, BsnNamedField, BsnRoot, BsnScene, BsnSceneList,
             BsnSceneListItems, BsnType, BsnValue, Path, StringLit,
         },
     };
+
+    fn parse(text: &str) -> Result<BsnRoot, ParseError> {
+        ParseStream::from(Span::from(text)).parse()
+    }
+
+    #[test]
+    fn input_after_the_scene_is_an_error() {
+        assert!(parse("A\nB").is_ok());
+        for text in ["A\n] B", "A }", "A -- B"] {
+            assert!(
+                matches!(parse(text), Err(ParseError::UnexpectedToken(_))),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn characters_that_cannot_be_lexed_are_errors() {
+        for text in ["$", "A\n$ B", "A { $ }", "A($)", "A [ $ ]"] {
+            assert!(
+                matches!(
+                    parse(text),
+                    Err(ParseError::LexError(LexError::UnexpectedChar('$')))
+                ),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn parse_bsn() {

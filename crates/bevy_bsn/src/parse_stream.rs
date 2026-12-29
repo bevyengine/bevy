@@ -87,9 +87,10 @@ impl<'a> ParseStream<'a> {
         P::peek(self)
     }
 
-    /// Returns true if the parse stream is empty (no more tokens).
+    /// Returns true if the parse stream is empty (no more tokens). Input that cannot be lexed is not empty.
     pub fn is_empty(&mut self) -> bool {
-        self.peek_token().is_none()
+        self.peek_token();
+        self.peek_buffer.is_empty()
     }
 
     /// Returns true if the parse stream is empty or [`Token::RBracket`], [`Token::RParen`], or [`Token::RBrace`]
@@ -98,7 +99,7 @@ impl<'a> ParseStream<'a> {
         if let Some(token) = self.peek_token() {
             matches!(token.token, Token::RBracket | Token::RParen | Token::RBrace)
         } else {
-            true
+            self.peek_buffer.is_empty()
         }
     }
 
@@ -127,8 +128,12 @@ impl<'a> ParseStream<'a> {
     }
 
     /// Returns a [`ParseError`] with the given `message`. If there is a next token in the stream,
-    /// its [`Span`] will be used.
+    /// its [`Span`] will be used. If the rest of the stream cannot be lexed, returns the lex error instead.
     pub fn error(&mut self, message: impl Into<String>) -> ParseError {
+        self.peek_token();
+        if let Some(error) = self.peek_buffer.pop_front_if(|next| next.is_err()) {
+            return error.unwrap_err().into();
+        }
         match self.peek_token() {
             Some(token) => ParseError::SpannedMessage {
                 message: message.into(),
