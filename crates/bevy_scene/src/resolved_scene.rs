@@ -9,7 +9,7 @@ use bevy_ecs::{
     template::{
         FromTemplate, SceneEntityReference, SceneEntityReferences, Template, TemplateContext,
     },
-    world::{EntityWorldMut, World},
+    world::{EntityWorldMut, World, WorldId},
 };
 use bevy_platform::collections::HashSet;
 use bevy_utils::{TypeIdHashMap, TypeIdIndexMap};
@@ -328,23 +328,23 @@ impl ResolvedScene {
         bundle_writer: &mut BundleWriter,
         skip_templates: impl SkipTemplate,
     ) -> Result<(), ApplySceneError> {
+        let world_id = context.entity.world().id();
         for template in &self.component_templates {
             if skip_templates.should_skip((**template).type_id()) {
                 continue;
             }
             // SAFETY: bundle_writer is used with the same World across all template.apply calls,
-            // and the next bundle_writer.write call
-            unsafe {
-                template
-                    .apply(context, bundle_writer)
-                    .map_err(ApplySceneError::TemplateBuildError)?;
-            }
+            // and the next bundle_writer.write call. If a template replaces the World, the assertion below
+            // panics before the components are written or dropped
+            let result = unsafe { template.apply(context, bundle_writer) };
+            assert_same_world(context, world_id);
+            result.map_err(ApplySceneError::TemplateBuildError)?;
         }
 
         for template in &self.bundle_templates {
-            template
-                .apply(context)
-                .map_err(ApplySceneError::TemplateBuildError)?;
+            let result = template.apply(context);
+            assert_same_world(context, world_id);
+            result.map_err(ApplySceneError::TemplateBuildError)?;
         }
         Ok(())
     }
@@ -586,6 +586,16 @@ pub(crate) struct CachedSceneInfo {
     pub(crate) duplicate_templates: HashSet<TypeId>,
 }
 
+/// Panics if a template has replaced the World of `context`. This must be checked before an error of the template is returned,
+/// as the components that are not written yet are dropped then.
+fn assert_same_world(context: &TemplateContext, world_id: WorldId) {
+    assert_eq!(
+        context.entity.world().id(),
+        world_id,
+        "a template must not replace the World"
+    );
+}
+
 /// The error returned by [`ResolvedScene::include_cached`].
 #[derive(Error, Debug)]
 pub enum CachedSceneError {
@@ -705,8 +715,12 @@ pub trait ErasedTemplate: Any + Send + Sync {
     ///
     /// # Safety
     ///
-    /// `bundle_writer` must always be used with the same World that is stored in `context`. This
-    /// is intended to be used by a scene system in a scoped / controlled / easily verifiable context.
+    /// `bundle_writer` must either be empty or only contain components registered with the World of `context`.
+    ///
+    /// Safe code can replace the World of `context`. If it is another one after this call, the components in `bundle_writer`
+    /// must not be written or dropped.
+    ///
+    /// This is intended to be used by a scene system in a scoped / controlled / easily verifiable context.
     /// If you are calling it outside of that context, you are almost certainly doing something wrong!
     unsafe fn apply(
         &self,
@@ -725,7 +739,8 @@ impl<T: Template<Output: SceneEffect> + Send + Sync + 'static> ErasedTemplate fo
         bundle_writer: &mut BundleWriter,
     ) -> Result<(), BevyError> {
         let output = self.build_template(context)?;
-        output.apply(context, bundle_writer);
+        // SAFETY: the caller follows the contract of this function, which is the same
+        unsafe { output.apply(context, bundle_writer) };
         Ok(())
     }
 
@@ -736,8 +751,13 @@ impl<T: Template<Output: SceneEffect> + Send + Sync + 'static> ErasedTemplate fo
 
 /// Something that has an effect on the final applied scene. This is usually a [`Component`].
 pub trait SceneEffect {
-    /// Applies the scene effect to the current context.
-    fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter);
+    /// Applies the scene effect to the current context. This must not replace the entity of `context`.
+    ///
+    /// # Safety
+    ///
+    /// `bundle_writer` must only contain components that were pushed for `context`. If the World of `context` is not the one
+    /// that they were registered with, before or after this call, they must not be written or dropped.
+    unsafe fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter);
 }
 
 /// A scene effect that does nothing.
@@ -745,14 +765,14 @@ pub struct EmptySceneEffect;
 
 impl SceneEffect for EmptySceneEffect {
     #[inline]
-    fn apply(self, _context: &mut TemplateContext, _bundle_writer: &mut BundleWriter) {}
+    unsafe fn apply(self, _context: &mut TemplateContext, _bundle_writer: &mut BundleWriter) {}
 }
 
 impl<C: Component> SceneEffect for C {
-    fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter) {
+    unsafe fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter) {
         // SAFETY: world_mut is only used to register components, which does not affect entity location
         let mut components = unsafe { context.entity.world_mut().components_registrator() };
-        // SAFETY: The caller verifies that `bundle_writer` is always used with the same World.
+        // SAFETY: The caller only uses the components in `bundle_writer` if they are all registered with the same World.
         unsafe { bundle_writer.push_component(&mut components, self) };
     }
 }
@@ -796,5 +816,92 @@ impl SkipTemplate for () {
     #[inline]
     fn should_skip(&self, _type_id: TypeId) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::template::template;
+
+    #[derive(Component)]
+    struct Number(u32);
+
+    fn other_entity() -> EntityWorldMut<'static> {
+        Box::leak(Box::new(World::new())).spawn_empty()
+    }
+
+    fn spawn(scene: ResolvedScene) {
+        let _ = ResolvedSceneRoot { scene }.spawn(&mut World::new());
+    }
+
+    #[test]
+    #[should_panic(expected = "a template must not replace the World")]
+    fn component_templates_cannot_replace_the_world() {
+        let mut scene = ResolvedScene::default();
+        scene.push_template(template(|context| {
+            *context.entity = other_entity();
+            Ok(Number(1))
+        }));
+        spawn(scene);
+    }
+
+    #[test]
+    #[should_panic(expected = "a template must not replace the World")]
+    fn failing_templates_cannot_replace_the_world() {
+        let mut scene = ResolvedScene::default();
+        scene.push_template(template(|_| Ok(Number(1))));
+        scene.push_template(template(|context| -> Result<Number> {
+            context.entity.world_scope(|world| *world = World::new());
+            Err("no number".into())
+        }));
+        spawn(scene);
+    }
+
+    #[test]
+    #[should_panic(expected = "a template must not replace the World")]
+    fn bundle_templates_cannot_replace_the_world() {
+        let mut scene = ResolvedScene::default();
+        scene.push_template(template(|_| Ok(Number(1))));
+        scene.push_bundle_template(template(|context| {
+            *context.entity = other_entity();
+            Ok(())
+        }));
+        spawn(scene);
+    }
+
+    #[test]
+    #[should_panic(expected = "a template must not replace the World")]
+    fn scene_effects_cannot_replace_the_world() {
+        struct Replace;
+
+        impl SceneEffect for Replace {
+            unsafe fn apply(self, context: &mut TemplateContext, _: &mut BundleWriter) {
+                *context.entity = other_entity();
+            }
+        }
+
+        let mut scene = ResolvedScene::default();
+        scene.push_template(template(|_| Ok(Number(1))));
+        scene.push_template(template(|_| Ok(Replace)));
+        spawn(scene);
+    }
+
+    #[test]
+    fn effects_can_add_other_components() {
+        struct Double(u32);
+
+        impl SceneEffect for Double {
+            unsafe fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter) {
+                // SAFETY: the arguments are the ones that were passed in by the caller
+                unsafe { Number(self.0 * 2).apply(context, bundle_writer) };
+            }
+        }
+
+        let mut scene = ResolvedScene::default();
+        scene.push_template(template(|_| Ok(Double(4))));
+        let mut world = World::new();
+        let entity = ResolvedSceneRoot { scene }.spawn(&mut world).unwrap();
+        assert_eq!(entity.get::<Number>().unwrap().0, 8);
     }
 }
