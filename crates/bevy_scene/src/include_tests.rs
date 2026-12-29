@@ -356,3 +356,32 @@ fn queued_scenes_that_cannot_be_applied_are_skipped() {
     assert!(world.get_entity(despawned).is_err());
     assert_eq!(world.get::<Team>(spawned), Some(&Team::Red));
 }
+
+#[test]
+fn scenes_that_include_themselves_are_not_spawned() {
+    let (mut app, handles) = test_app(&[
+        ("itself.scene", || {
+            Box::new(bsn! { Marker(1) Children [ :"itself.scene" ] })
+        }),
+        ("first.scene", || {
+            Box::new(bsn! { :"second.scene" Marker(1) })
+        }),
+        ("second.scene", || {
+            Box::new(bsn! { :"first.scene" Marker(2) })
+        }),
+    ]);
+    let world = app.world_mut();
+    for handle in &handles {
+        let patches = world.resource::<Assets<ScenePatch>>();
+        assert!(patches.get(handle).unwrap().resolved.is_none());
+    }
+    let error = world
+        .spawn_scene(bsn! { :"first.scene" })
+        .err()
+        .unwrap()
+        .to_string();
+    assert_eq!(error, "The cached scene first.scene has not been resolved.");
+    let queued = world.queue_spawn_scene(bsn! { :"itself.scene" }).id();
+    update(&mut app);
+    assert!(app.world().get::<Marker>(queued).is_none());
+}
