@@ -1,4 +1,6 @@
-use crate::{self as bevy_scene, prelude::*, ScenePatch, ScenePlugin};
+use crate::{
+    self as bevy_scene, prelude::*, CachedSceneAsset, PatchTemplate, ScenePatch, ScenePlugin,
+};
 use bevy_app::{App, TaskPoolPlugin};
 use bevy_asset::{
     io::{
@@ -7,7 +9,11 @@ use bevy_asset::{
     },
     AssetApp, AssetLoader, AssetPlugin, AssetServer, Assets, Handle, LoadContext,
 };
-use bevy_ecs::{name::Name, prelude::*};
+use bevy_ecs::{
+    name::Name,
+    prelude::*,
+    template::{template, TemplateContext},
+};
 use bevy_platform::collections::HashMap;
 use bevy_reflect::TypePath;
 use std::path::Path;
@@ -84,6 +90,12 @@ fn children(world: &World, entity: Entity) -> Vec<Entity> {
 struct Size {
     x: u32,
     y: u32,
+}
+
+impl Size {
+    fn square(x: u32) -> Self {
+        Self { x, y: x }
+    }
 }
 
 #[derive(Component, Clone, Default, Debug, PartialEq)]
@@ -183,4 +195,145 @@ fn scenes_included_by_an_included_scene_are_applied() {
         .unwrap()
         .id();
     assert_eq!(world.get::<Size>(entity), Some(&Size { x: 2, y: 5 }));
+}
+
+#[derive(Component, Clone, Default, Debug, PartialEq)]
+enum Team {
+    #[default]
+    Red,
+    Blue,
+}
+
+/// Produces a [`Size`], which is also its own template.
+#[derive(Default)]
+struct DoubleSize(u32);
+
+impl Template for DoubleSize {
+    type Output = Size;
+
+    fn build_template(&self, _context: &mut TemplateContext) -> Result<Size> {
+        Ok(Size::square(self.0 * 2))
+    }
+
+    fn clone_template(&self) -> Self {
+        Self(self.0)
+    }
+}
+
+fn team() -> Box<dyn Scene> {
+    Box::new(bsn! {
+        Size { x: 1, y: 10 }
+        Team::Red
+    })
+}
+
+#[test]
+fn values_replace_the_components_of_included_scenes() {
+    let (mut app, _handles) = test_app(&[
+        ("team.scene", team),
+        ("outer.scene", || Box::new(bsn! { :"team.scene" Marker(1) })),
+    ]);
+    let world = app.world_mut();
+    let entity = world
+        .spawn_scene(bsn! { :"team.scene" Team::Blue })
+        .unwrap()
+        .id();
+    assert_eq!(world.get::<Team>(entity), Some(&Team::Blue));
+    assert_eq!(world.get::<Size>(entity), Some(&Size { x: 1, y: 10 }));
+
+    let entity = world
+        .spawn_scene(bsn! { :"outer.scene" Team::Blue Size::square(8) Marker(2) })
+        .unwrap()
+        .id();
+    assert_eq!(world.get::<Team>(entity), Some(&Team::Blue));
+    assert_eq!(world.get::<Size>(entity), Some(&Size::square(8)));
+    assert_eq!(world.get::<Marker>(entity), Some(&Marker(2)));
+}
+
+#[test]
+fn templates_replace_the_same_component_of_another_template() {
+    let (mut app, _handles) = test_app(&[
+        ("team.scene", team),
+        ("double.scene", || {
+            Box::new((
+                DoubleSize::patch_template(|size, _| size.0 = 2),
+                bsn! { Team::Blue },
+            ))
+        }),
+    ]);
+    let world = app.world_mut();
+    let entity = world
+        .spawn_scene((
+            CachedSceneAsset::from("team.scene"),
+            DoubleSize::patch_template(|size, _| size.0 = 3),
+        ))
+        .unwrap()
+        .id();
+    assert_eq!(world.get::<Size>(entity), Some(&Size::square(6)));
+
+    let entity = world
+        .spawn_scene((
+            CachedSceneAsset::from("team.scene"),
+            template(|_| Ok(Size::square(7))),
+        ))
+        .unwrap()
+        .id();
+    assert_eq!(world.get::<Size>(entity), Some(&Size::square(7)));
+
+    let entity = world
+        .spawn_scene(bsn! { :"double.scene" Size { x: 9 } })
+        .unwrap()
+        .id();
+    assert_eq!(world.get::<Size>(entity), Some(&Size { x: 9, y: 0 }));
+    assert_eq!(world.get::<Team>(entity), Some(&Team::Blue));
+}
+
+#[test]
+fn values_that_an_included_scene_replaced_are_not_restored() {
+    let (mut app, _handles) = test_app(&[
+        ("base.scene", base),
+        ("middle.scene", || {
+            Box::new((
+                CachedSceneAsset::from("base.scene"),
+                template(|_| Ok(Size::square(7))),
+            ))
+        }),
+        ("outer.scene", || {
+            Box::new(bsn! { :"middle.scene" Marker(1) })
+        }),
+    ]);
+    let world = app.world_mut();
+    let entity = world.spawn_scene(bsn! { :"outer.scene" }).unwrap().id();
+    assert_eq!(world.get::<Size>(entity), Some(&Size::square(7)));
+    for scene in ["middle.scene", "outer.scene"] {
+        let entity = world
+            .spawn_scene((CachedSceneAsset::from(scene), bsn! { Size { x: 2 } }))
+            .unwrap()
+            .id();
+        assert_eq!(world.get::<Size>(entity), Some(&Size { x: 2, y: 0 }));
+    }
+}
+
+#[test]
+fn observers_of_included_scenes_are_kept() {
+    #[derive(EntityEvent)]
+    struct Hit(Entity);
+
+    #[derive(Resource, Default)]
+    struct Hits(u32);
+
+    fn count(_: On<Hit>, mut hits: ResMut<Hits>) {
+        hits.0 += 1;
+    }
+
+    let (mut app, _handles) =
+        test_app(&[("observed.scene", || Box::new(bsn! { Marker(1) on(count) }))]);
+    let world = app.world_mut();
+    world.init_resource::<Hits>();
+    let entity = world
+        .spawn_scene(bsn! { :"observed.scene" Marker(2) on(count) })
+        .unwrap()
+        .id();
+    world.trigger(Hit(entity));
+    assert_eq!(world.resource::<Hits>().0, 2);
 }

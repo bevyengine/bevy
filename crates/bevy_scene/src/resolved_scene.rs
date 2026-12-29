@@ -271,11 +271,11 @@ impl ResolvedScene {
                 cached.resolved.scene.apply_templates_without_bundle_write(
                     context,
                     bundle_writer,
-                    // this will skip building / inserting templates that
-                    // have local copies in the current scene
+                    // this will skip building / inserting templates of components that
+                    // the current scene has a template for
                     // (cached templates are copy-on-write)
                     Some(&SkipTemplates {
-                        types: &cached.duplicate_templates,
+                        types: &cached.overridden,
                         next: skip_templates,
                     }),
                 )
@@ -287,7 +287,7 @@ impl ResolvedScene {
         }
 
         for template in &self.component_templates {
-            if skip_templates.is_some_and(|skip| skip.should_skip((**template).type_id())) {
+            if skip_templates.is_some_and(|skip| skip.should_skip(override_id(&**template))) {
                 continue;
             }
             // SAFETY: bundle_writer is used with the same World across all template.apply calls,
@@ -410,6 +410,7 @@ impl ResolvedScene {
 
     /// Inserts the given [`Template`] with the given `type_id`. This will overwrite the existing [`Template`] of that type if it already exists.
     pub fn insert_erased_template(&mut self, type_id: TypeId, template: Box<dyn ErasedTemplate>) {
+        self.override_cached(&*template);
         match self.template_indices.entry(type_id) {
             bevy_utils::TypeIdHashMapEntry::Occupied(occupied_entry) => {
                 let index = *occupied_entry.get();
@@ -421,6 +422,15 @@ impl ResolvedScene {
                 vacant_entry.insert(self.component_templates.len());
                 self.component_templates.push(template);
             }
+        }
+    }
+
+    /// Prevents the cached scene from adding the component that `template` adds.
+    fn override_cached(&mut self, template: &dyn ErasedTemplate) {
+        if let Some(cached) = &mut self.cached
+            && let Some(component) = template.component_type_id()
+        {
+            cached.overridden.insert(component);
         }
     }
 
@@ -438,35 +448,25 @@ impl ResolvedScene {
         type_id: TypeId,
         default: fn() -> Box<dyn ErasedTemplate>,
     ) -> &'a mut dyn ErasedTemplate {
-        let mut is_cached = false;
         let index = self.template_indices.entry(type_id).or_insert_with(|| {
             let index = self.component_templates.len();
             let value = if let Some(cached) = &self.cached
                 && let Some(cached_template) = cached.resolved.scene.get_erased_template(type_id)
             {
-                is_cached = true;
                 cached_template.clone_template()
             } else {
                 default()
             };
+            if let Some(cached) = &mut self.cached {
+                cached.overridden.insert(override_id(&*value));
+            }
             self.component_templates.push(value);
             index
         });
-        let template = self
-            .component_templates
+        self.component_templates
             .get_mut(*index)
             .map(|value| &mut **value)
-            .unwrap();
-
-        if is_cached {
-            self.cached
-                .as_mut()
-                .unwrap()
-                .duplicate_templates
-                .insert(type_id);
-        }
-
-        template
+            .unwrap()
     }
 
     /// Returns the [`ErasedTemplate`] for the given `type_id`, if it exists in this [`ResolvedScene`]. This ignores cached scenes.
@@ -475,11 +475,13 @@ impl ResolvedScene {
         Some(&*self.component_templates[*index])
     }
 
-    /// Returns the [`ErasedTemplate`] for the given `type_id`, if it exists in this [`ResolvedScene`] or its cached scenes.
+    /// Returns the [`ErasedTemplate`] for the given `type_id`, if it exists in this [`ResolvedScene`] or its cached scenes. This
+    /// ignores the templates of cached scenes that are not applied.
     fn get_erased_template(&self, type_id: TypeId) -> Option<&dyn ErasedTemplate> {
         self.get_direct_erased_template(type_id).or_else(|| {
             let cached = self.cached.as_ref()?;
-            cached.resolved.scene.get_erased_template(type_id)
+            let template = cached.resolved.scene.get_erased_template(type_id)?;
+            (!cached.overridden.contains(&override_id(template))).then_some(template)
         })
     }
 
@@ -493,6 +495,7 @@ impl ResolvedScene {
 
     /// Adds the `template` to the "back" of the [`ResolvedScene`] (it will applied later than earlier [`Template`]s).
     pub fn push_template_erased(&mut self, template: Box<dyn ErasedTemplate>) {
+        self.override_cached(&*template);
         self.component_templates.push(template);
     }
 
@@ -544,7 +547,7 @@ impl ResolvedScene {
         self.cached = Some(CachedSceneInfo {
             handle,
             resolved,
-            duplicate_templates: HashSet::default(),
+            overridden: HashSet::default(),
         });
         Ok(())
     }
@@ -556,17 +559,16 @@ pub(crate) struct CachedSceneInfo {
     pub(crate) handle: Handle<ScenePatch>,
     /// The cached scene, as it was when the current scene was resolved.
     pub(crate) resolved: Arc<ResolvedSceneRoot>,
-    /// Template types that occur in _both_ the current scene and its cached scene.
-    /// This is used to skip insertion of these types when applying the cached
-    /// resolved scene.
-    pub(crate) duplicate_templates: HashSet<TypeId>,
+    /// The [`override_id`] of each template of the cached scene that is not applied, because the current scene has
+    /// a template for the same component or a copy of the template.
+    pub(crate) overridden: HashSet<TypeId>,
 }
 
 impl core::fmt::Debug for CachedSceneInfo {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CachedSceneInfo")
             .field("handle", &self.handle)
-            .field("duplicate_templates", &self.duplicate_templates)
+            .field("overridden", &self.overridden)
             .finish()
     }
 }
@@ -686,6 +688,9 @@ pub trait ErasedTemplate: Any + Send + Sync {
 
     /// Clones this template. See [`Clone`].
     fn clone_template(&self) -> Box<dyn ErasedTemplate>;
+
+    /// The type of the [`Component`] this template produces. See [`SceneEffect::component_type_id`].
+    fn component_type_id(&self) -> Option<TypeId>;
 }
 
 impl<T: Template<Output: SceneEffect> + Send + Sync + 'static> ErasedTemplate for T {
@@ -702,12 +707,25 @@ impl<T: Template<Output: SceneEffect> + Send + Sync + 'static> ErasedTemplate fo
     fn clone_template(&self) -> Box<dyn ErasedTemplate> {
         Box::new(Template::clone_template(self))
     }
+
+    fn component_type_id(&self) -> Option<TypeId> {
+        T::Output::component_type_id()
+    }
 }
 
 /// Something that has an effect on the final applied scene. This is usually a [`Component`].
 pub trait SceneEffect {
     /// Applies the scene effect to the current context.
     fn apply(self, context: &mut TemplateContext, bundle_writer: &mut BundleWriter);
+
+    /// The type of the [`Component`] this effect adds, if it is one. A scene that includes another scene uses this to
+    /// replace the components of that scene.
+    fn component_type_id() -> Option<TypeId>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 /// A scene effect that does nothing.
@@ -724,6 +742,10 @@ impl<C: Component> SceneEffect for C {
         let mut components = unsafe { context.entity.world_mut().components_registrator() };
         // SAFETY: The caller verifies that `bundle_writer` is always used with the same World.
         unsafe { bundle_writer.push_component(&mut components, self) };
+    }
+
+    fn component_type_id() -> Option<TypeId> {
+        Some(TypeId::of::<C>())
     }
 }
 
@@ -749,7 +771,14 @@ impl<T: Template<Output: Bundle> + Send + Sync + 'static> ErasedBundleTemplate f
     }
 }
 
-/// The types of the templates to skip in a cached scene, for each of the scenes that include it.
+/// Identifies what a template does to an entity: the component it adds, or the template itself if it does not add one.
+fn override_id(template: &dyn ErasedTemplate) -> TypeId {
+    template
+        .component_type_id()
+        .unwrap_or_else(|| template.type_id())
+}
+
+/// The [`override_id`]s to skip in a cached scene, for each of the scenes that include it.
 struct SkipTemplates<'a> {
     types: &'a HashSet<TypeId>,
     next: Option<&'a SkipTemplates<'a>>,
