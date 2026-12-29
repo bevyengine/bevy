@@ -1,6 +1,6 @@
 ---
 title: Included scenes are looked up when a scene is resolved
-pull_requests: []
+pull_requests: [27283]
 ---
 
 A scene that includes another scene (`bsn! { :"player.scene" }`) now keeps the resolved included scene. It was looked up again each time the scene was spawned. If an included scene asset changes, scenes that were already resolved keep the old one until they are loaded again.
