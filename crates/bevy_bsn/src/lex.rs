@@ -1,10 +1,7 @@
 use crate::span::Span;
 use nom::{
     branch::alt,
-    bytes::{
-        complete::{tag, take_while, take_while1},
-        tag_no_case,
-    },
+    bytes::complete::{tag, tag_no_case, take_while, take_while1},
     character::complete::{alpha1, alphanumeric1, char, digit1, multispace0, one_of},
     combinator::{opt, recognize},
     multi::many0_count,
@@ -82,9 +79,7 @@ impl<'a> Deref for SpannedToken<'a> {
 
 fn lex_token(input: Span) -> IResult<Span, SpannedToken> {
     alt((
-        lex_true,
-        lex_false,
-        lex_ident,
+        lex_ident_or_bool,
         lex_string,
         lex_l_brace,
         lex_r_brace,
@@ -95,33 +90,28 @@ fn lex_token(input: Span) -> IResult<Span, SpannedToken> {
         lex_comma,
         lex_double_colon,
         lex_colon,
+        lex_float,
+        lex_int,
         lex_double_minus,
         lex_minus,
         lex_hash,
         lex_at,
-        lex_float,
-        lex_int,
     ))
     .parse(input)
 }
 
-fn lex_true(input: Span) -> IResult<Span, SpannedToken> {
-    let (rest, value) = tag("true")(input)?;
-    Ok((rest, Token::Bool(true).spanned(value)))
-}
-
-fn lex_false(input: Span) -> IResult<Span, SpannedToken> {
-    let (rest, value) = tag("false")(input)?;
-    Ok((rest, Token::Bool(false).spanned(value)))
-}
-
-fn lex_ident(input: Span) -> IResult<Span, SpannedToken> {
+fn lex_ident_or_bool(input: Span) -> IResult<Span, SpannedToken> {
     let (rest, value) = recognize(pair(
         alt((alpha1, tag("_"))),
         many0_count(alt((alphanumeric1, tag("_")))),
     ))
     .parse(input)?;
-    Ok((rest, Token::Ident(value.fragment.to_owned()).spanned(value)))
+    let token = match value.fragment {
+        "true" => Token::Bool(true),
+        "false" => Token::Bool(false),
+        ident => Token::Ident(ident.to_owned()),
+    };
+    Ok((rest, token.spanned(value)))
 }
 
 fn lex_l_bracket(input: Span) -> IResult<Span, SpannedToken> {
@@ -219,8 +209,12 @@ fn lex_int(input: Span) -> IResult<Span, SpannedToken> {
     }
 
     let int_span = Input::take(&start, (digits.offset - start.offset) + digits.len());
-    match i128::from_str_radix(digits.fragment, radix) {
-        Ok(integer) if is_negative => Ok((rest, Token::Int(-integer).spanned(int_span))),
+    let integer = if is_negative {
+        i128::from_str_radix(&format!("-{}", digits.fragment), radix)
+    } else {
+        i128::from_str_radix(digits.fragment, radix)
+    };
+    match integer {
         Ok(integer) => Ok((rest, Token::Int(integer).spanned(int_span))),
         Err(_) => Err(nom::Err::Error(nom::error::Error::new(
             input,
@@ -232,10 +226,10 @@ fn lex_int(input: Span) -> IResult<Span, SpannedToken> {
 fn lex_float(input: Span) -> IResult<Span, SpannedToken> {
     let (rest, raw) = recognize((
         opt(one_of("+-")),
-        opt(digit1),
-        char('.'),
-        opt(digit1),
-        opt((one_of("eE"), opt(one_of("+-")), digit1)),
+        alt((
+            recognize((opt(digit1), char('.'), opt(digit1), opt(lex_exponent))),
+            recognize((digit1, lex_exponent)),
+        )),
     ))
     .parse(input.clone())?;
 
@@ -247,11 +241,21 @@ fn lex_float(input: Span) -> IResult<Span, SpannedToken> {
         )));
     }
 
-    let value: f64 = raw.fragment.parse().map_err(|_| {
-        nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Float))
-    })?;
+    match raw.fragment.parse::<f64>() {
+        Ok(value) if value.is_finite() => Ok((rest, Token::Float(value).spanned(raw))),
+        Ok(_) => Err(nom::Err::Failure(nom::error::Error::new(
+            input,
+            nom::error::ErrorKind::Float,
+        ))),
+        Err(_) => Err(nom::Err::Error(nom::error::Error::new(
+            input,
+            nom::error::ErrorKind::Float,
+        ))),
+    }
+}
 
-    Ok((rest, Token::Float(value).spanned(raw)))
+fn lex_exponent(input: Span) -> IResult<Span, Span> {
+    recognize((one_of("eE"), opt(one_of("+-")), digit1)).parse(input)
 }
 
 fn lex_whitespace(input: Span) -> IResult<Span, ()> {
@@ -391,6 +395,99 @@ mod tests {
                 Token::StringLit("a \" \t".to_string()),
                 Token::Minus,
                 Token::DoubleMinus,
+            ]
+        );
+    }
+
+    #[test]
+    fn negative_numbers() {
+        assert_eq!(
+            Span::from("-10 -0.5 -.5 -0x10 -- -1 --1 - 1 0")
+                .lex_all()
+                .unwrap(),
+            vec![
+                Token::Int(-10),
+                Token::Float(-0.5),
+                Token::Float(-0.5),
+                Token::Int(-16),
+                Token::DoubleMinus,
+                Token::Int(-1),
+                Token::DoubleMinus,
+                Token::Int(1),
+                Token::Minus,
+                Token::Int(1),
+                Token::Int(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn negative_numbers_beside_a_separator() {
+        assert_eq!(
+            Span::from("(-1)--A -2 -- -3").lex_all().unwrap(),
+            vec![
+                Token::LParen,
+                Token::Int(-1),
+                Token::RParen,
+                Token::DoubleMinus,
+                Token::Ident("A".to_string()),
+                Token::Int(-2),
+                Token::DoubleMinus,
+                Token::Int(-3),
+            ]
+        );
+    }
+
+    #[test]
+    fn smallest_integer() {
+        assert_eq!(
+            Span::from(i128::MIN.to_string().as_str())
+                .lex_all()
+                .unwrap(),
+            vec![Token::Int(i128::MIN)]
+        );
+    }
+
+    #[test]
+    fn numbers_and_signs_at_the_end_of_input() {
+        assert_eq!(Span::from("-").lex_all().unwrap(), vec![Token::Minus]);
+        assert_eq!(Span::from("0").lex_all().unwrap(), vec![Token::Int(0)]);
+        assert_eq!(Span::from("-0").lex_all().unwrap(), vec![Token::Int(0)]);
+    }
+
+    #[test]
+    fn exponents() {
+        assert_eq!(
+            Span::from("1e5 2E-3 1.5e+2 -1e5 0x1e5").lex_all().unwrap(),
+            vec![
+                Token::Float(1e5),
+                Token::Float(2e-3),
+                Token::Float(1.5e2),
+                Token::Float(-1e5),
+                Token::Int(0x1e5),
+            ]
+        );
+    }
+
+    #[test]
+    fn floats_out_of_range_are_rejected() {
+        assert!(Span::from("1e999").lex_all().is_err());
+        assert!(Span::from("1.0e999").lex_all().is_err());
+    }
+
+    #[test]
+    fn identifiers_that_start_with_a_bool() {
+        assert_eq!(
+            Span::from("true true_north falsehood::Foo false")
+                .lex_all()
+                .unwrap(),
+            vec![
+                Token::Bool(true),
+                Token::Ident("true_north".to_string()),
+                Token::Ident("falsehood".to_string()),
+                Token::DoubleColon,
+                Token::Ident("Foo".to_string()),
+                Token::Bool(false),
             ]
         );
     }
