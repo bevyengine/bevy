@@ -283,6 +283,7 @@ mod tests {
                     text: text.clone(),
                     repeat,
                     window: Entity::PLACEHOLDER,
+                    timestamp: core::time::Duration::ZERO,
                 });
             })
             .unwrap();

@@ -474,6 +474,7 @@ mod tests {
             text: None,
             repeat: false,
             window: Entity::PLACEHOLDER,
+            timestamp: Duration::ZERO,
         };
         app.world_mut().write_message(input(ButtonState::Pressed));
         app.update();

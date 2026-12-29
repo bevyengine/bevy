@@ -866,11 +866,11 @@ mod tests {
         theme::UiTheme,
         FeathersSystems,
     };
-    use bevy_time::{Real, Time};
     use bevy_input::{
         keyboard::{Key, KeyboardInput},
         ButtonState,
     };
+    use bevy_time::{Real, Time};
     use bevy_ui::UiSystems;
     use bevy_ui_widgets::{
         DockChange, DockEdit, DockNodeId, DockPlugin, SelectedTreeItem, TabPlugin, ValueChange,
@@ -896,9 +896,8 @@ mod tests {
             FeathersDockPlugin,
             InspectorPlugin,
         ));
-        app.init_resource::<ButtonInput<KeyCode>>();
         app.init_resource::<Time<Real>>();
-        app.init_resource::<Time<Real>>();
+        app.add_plugins(bevy_input::InputPlugin);
         app.insert_resource(InspectorOverlayKey(KeyCode::F12));
         app.insert_resource(TimeControlKeys {
             pause: Some(KeyCode::F9),
@@ -941,6 +940,7 @@ mod tests {
             },
             repeat: false,
             window: Entity::PLACEHOLDER,
+            timestamp: core::time::Duration::ZERO,
         };
         app.world_mut().write_message(input(ButtonState::Pressed));
         app.update();
