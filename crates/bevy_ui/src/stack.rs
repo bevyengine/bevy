@@ -373,6 +373,8 @@ fn update_uistack_recursive<'a, const LAYERS: bool>(
             child_root.layer = layer;
             child_root.global_z = 0;
             child_root.partition = None;
+            child_root.lift_pos = 0;
+            child_root.depth = 0;
         }
         if let Some(global_zindex) = global_zindex {
             child_root.global_z = global_zindex;
@@ -2792,10 +2794,31 @@ mod tests {
 
         type Key = (i32, i32, i32);
 
+        /// Where a lifted node was reached in tree order, and how many of its ancestors and itself
+        /// are lifted.
+        type Lift = (usize, u32);
+
+        #[derive(Clone, Copy)]
+        struct State {
+            layer: i32,
+            global_z: i32,
+            lift: Lift,
+        }
+
+        impl State {
+            fn new(layer: i32) -> Self {
+                Self {
+                    layer,
+                    global_z: 0,
+                    lift: (0, 0),
+                }
+            }
+        }
+
         /// Expected (layer, global z, local z) and stacking root of each UI node, in tree order.
         struct Model<'w> {
             world: &'w World,
-            out: Vec<(Entity, Key, Entity)>,
+            out: Vec<(Entity, Key, Lift, Entity)>,
         }
 
         impl Model<'_> {
@@ -2835,40 +2858,48 @@ mod tests {
             fn children(
                 &mut self,
                 parent: Entity,
-                state: (i32, i32),
+                state: State,
                 local_z: Option<i32>,
                 root: Entity,
+                lifts: bool,
             ) {
                 let mut buf = Vec::new();
                 self.collect(parent, None, &mut buf);
                 buf.sort_by_key(|(child, _)| self.world.get::<ZIndex>(*child).map_or(0, |z| z.0));
                 for (child, layer) in buf {
                     let child_z = self.world.get::<ZIndex>(child).map_or(0, |z| z.0);
-                    self.node(child, state, layer, local_z.unwrap_or(child_z), root);
+                    self.node(child, state, layer, local_z.unwrap_or(child_z), root, lifts);
                 }
             }
 
             fn node(
                 &mut self,
                 entity: Entity,
-                mut state: (i32, i32),
+                mut state: State,
                 layer: Option<i32>,
                 local_z: i32,
                 root: Entity,
+                lifts: bool,
             ) {
-                if let Some(layer) = layer {
-                    state = (layer, 0);
+                if let Some(layer) = layer
+                    && (layer, 0) != (state.layer, state.global_z)
+                {
+                    state = State::new(layer);
                 }
                 if let Some(global_z) = self.world.get::<GlobalZIndex>(entity) {
-                    state.1 = global_z.0;
+                    state.global_z = global_z.0;
+                    if lifts {
+                        state.lift = (self.out.len(), state.lift.1 + 1);
+                    }
                 }
                 if self.world.get::<GhostNode>(entity).is_none() {
-                    self.out.push((entity, (state.0, state.1, local_z), root));
+                    let key = (state.layer, state.global_z, local_z);
+                    self.out.push((entity, key, state.lift, root));
                 }
-                self.children(entity, state, Some(local_z), root);
+                self.children(entity, state, Some(local_z), root, true);
             }
 
-            fn build(world: &mut World) -> Vec<(Entity, Key, Entity)> {
+            fn build(world: &mut World) -> Vec<(Entity, Key, Lift, Entity)> {
                 let roots = world
                     .query_filtered::<Entity, (With<ComputedStackIndex>, Without<ChildOf>)>()
                     .iter(world)
@@ -2879,11 +2910,17 @@ mod tests {
                 };
                 for root in roots {
                     let layer = model.layer(root).unwrap_or(0);
+                    let mut state = State::new(layer);
                     if model.flattens(root) {
-                        model.children(root, (layer, 0), None, root);
+                        model.children(root, state, None, root, false);
+                        continue;
+                    }
+                    let local_z = world.get::<ZIndex>(root).map_or(0, |z| z.0);
+                    if world.get::<GhostNode>(root).is_some() {
+                        state.global_z = world.get::<GlobalZIndex>(root).map_or(0, |z| z.0);
+                        model.children(root, state, Some(local_z), root, false);
                     } else {
-                        let local_z = world.get::<ZIndex>(root).map_or(0, |z| z.0);
-                        model.node(root, (layer, 0), None, local_z, root);
+                        model.node(root, state, None, local_z, root, false);
                     }
                 }
                 model.out
@@ -2900,7 +2937,7 @@ mod tests {
                 .collect::<Vec<_>>();
             let info = expected
                 .iter()
-                .map(|(entity, key, root)| (*entity, (*key, *root)))
+                .map(|(entity, key, _, root)| (*entity, (*key, *root)))
                 .collect::<HashMap<_, _>>();
             if stack.len() != expected.len()
                 || stack.iter().collect::<HashSet<_>>().len() != stack.len()
@@ -2914,11 +2951,19 @@ mod tests {
             {
                 return Err("stack is not sorted by layer, global z and local z".into());
             }
-            let mut groups: HashMap<(Key, Entity), Vec<Entity>> = HashMap::new();
-            for (entity, key, root) in &expected {
-                groups.entry((*key, *root)).or_default().push(*entity);
+            let mut groups: HashMap<(Key, Entity), Vec<(Lift, Entity)>> = HashMap::new();
+            for (entity, key, lift, root) in &expected {
+                groups
+                    .entry((*key, *root))
+                    .or_default()
+                    .push((*lift, *entity));
             }
-            for (group, nodes) in groups {
+            for (group, mut nodes) in groups {
+                nodes.sort_by_key(|(lift, _)| *lift);
+                let nodes = nodes
+                    .into_iter()
+                    .map(|(_, entity)| entity)
+                    .collect::<Vec<_>>();
                 let actual = stack
                     .iter()
                     .copied()
