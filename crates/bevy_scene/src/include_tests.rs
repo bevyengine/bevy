@@ -7,7 +7,7 @@ use bevy_asset::{
     },
     AssetApp, AssetLoader, AssetPlugin, AssetServer, Assets, Handle, LoadContext,
 };
-use bevy_ecs::prelude::*;
+use bevy_ecs::{name::Name, prelude::*};
 use bevy_platform::collections::HashMap;
 use bevy_reflect::TypePath;
 use std::path::Path;
@@ -146,4 +146,41 @@ fn an_included_scene_does_not_change_after_it_is_resolved() {
         .unwrap()
         .to_string();
     assert_eq!(error, "The cached scene base.scene has not been resolved.");
+}
+
+fn middle() -> Box<dyn Scene> {
+    Box::new(bsn! {
+        :"base.scene"
+        Size { x: 2 }
+        Marker(2)
+        Children [ Marker(200) ]
+    })
+}
+
+#[test]
+fn scenes_included_by_an_included_scene_are_applied() {
+    let (mut app, _handles) = test_app(&[("base.scene", base), ("middle.scene", middle)]);
+    let world = app.world_mut();
+    let entity = world
+        .spawn_scene(bsn! {
+            :"middle.scene"
+            Marker(3)
+            Children [ Marker(300) ]
+        })
+        .unwrap()
+        .id();
+    assert_eq!(world.get::<Name>(entity).unwrap().as_str(), "Base");
+    assert_eq!(world.get::<Size>(entity), Some(&Size { x: 2, y: 10 }));
+    assert_eq!(world.get::<Marker>(entity), Some(&Marker(3)));
+    let markers = children(world, entity)
+        .iter()
+        .map(|child| world.get::<Marker>(*child).unwrap().0)
+        .collect::<Vec<_>>();
+    assert_eq!(markers, [100, 200, 300]);
+
+    let entity = world
+        .spawn_scene(bsn! { :"middle.scene" Size { y: 5 } })
+        .unwrap()
+        .id();
+    assert_eq!(world.get::<Size>(entity), Some(&Size { x: 2, y: 5 }));
 }

@@ -226,24 +226,7 @@ impl ResolvedScene {
         // SAFETY: bundle_writer is used with the same World across all template.apply calls,
         // and the next bundle_writer.write call
         unsafe {
-            if let Some(cached) = &self.cached {
-                cached
-                    .resolved
-                    .scene
-                    .apply_templates_without_bundle_write(
-                        context,
-                        &mut bundle_writer,
-                        // this will skip building / inserting templates that
-                        // have local copies in the current scene
-                        // (cached templates are copy-on-write)()
-                        &cached.duplicate_templates,
-                    )
-                    .map_err(|e| ApplySceneError::CachedSceneApplyError {
-                        cached: cached.handle.path().cloned(),
-                        error: Box::new(e),
-                    })?;
-            }
-            self.apply_templates_without_bundle_write(context, &mut bundle_writer, ())?;
+            self.apply_templates_without_bundle_write(context, &mut bundle_writer, None)?;
             // SAFETY: World is only used for component registration, which does not affect
             // the entity location
             let components = &mut context.entity.world_mut().components_registrator();
@@ -260,12 +243,6 @@ impl ResolvedScene {
             bundle_writer.write(context.entity);
         }
 
-        if let Some(cached) = &self.cached {
-            cached
-                .resolved
-                .scene
-                .apply_related(context, bundle_scratch)?;
-        }
         self.apply_related(context, bundle_scratch)?;
 
         let entity = context.entity.id();
@@ -276,6 +253,8 @@ impl ResolvedScene {
         Ok(())
     }
 
+    /// Applies the templates of the cached scene, if there is one, and then the templates of this scene.
+    ///
     /// # Safety
     ///
     /// `bundle_writer` must either be empty or only contain components registered with the given
@@ -284,10 +263,31 @@ impl ResolvedScene {
         &self,
         context: &mut TemplateContext,
         bundle_writer: &mut BundleWriter,
-        skip_templates: impl SkipTemplate,
+        skip_templates: Option<&SkipTemplates>,
     ) -> Result<(), ApplySceneError> {
+        if let Some(cached) = &self.cached {
+            // SAFETY: `bundle_writer` and `context` are the ones that were passed in by the caller
+            unsafe {
+                cached.resolved.scene.apply_templates_without_bundle_write(
+                    context,
+                    bundle_writer,
+                    // this will skip building / inserting templates that
+                    // have local copies in the current scene
+                    // (cached templates are copy-on-write)
+                    Some(&SkipTemplates {
+                        types: &cached.duplicate_templates,
+                        next: skip_templates,
+                    }),
+                )
+            }
+            .map_err(|e| ApplySceneError::CachedSceneApplyError {
+                cached: cached.handle.path().cloned(),
+                error: Box::new(e),
+            })?;
+        }
+
         for template in &self.component_templates {
-            if skip_templates.should_skip((**template).type_id()) {
+            if skip_templates.is_some_and(|skip| skip.should_skip((**template).type_id())) {
                 continue;
             }
             // SAFETY: bundle_writer is used with the same World across all template.apply calls,
@@ -307,11 +307,19 @@ impl ResolvedScene {
         Ok(())
     }
 
+    /// Spawns the related entities of the cached scene, if there is one, and then the related entities of this scene.
     fn apply_related(
         &self,
         context: &mut TemplateContext,
         bundle_scratch: &mut BundleScratch,
     ) -> Result<(), ApplySceneError> {
+        if let Some(cached) = &self.cached {
+            cached
+                .resolved
+                .scene
+                .apply_related(context, bundle_scratch)?;
+        }
+
         for related_resolved_scenes in self.related.values() {
             let target = context.entity.id();
             let TemplateContext {
@@ -434,8 +442,7 @@ impl ResolvedScene {
         let index = self.template_indices.entry(type_id).or_insert_with(|| {
             let index = self.component_templates.len();
             let value = if let Some(cached) = &self.cached
-                && let Some(cached_template) =
-                    cached.resolved.scene.get_direct_erased_template(type_id)
+                && let Some(cached_template) = cached.resolved.scene.get_erased_template(type_id)
             {
                 is_cached = true;
                 cached_template.clone_template()
@@ -466,6 +473,14 @@ impl ResolvedScene {
     pub fn get_direct_erased_template(&self, type_id: TypeId) -> Option<&dyn ErasedTemplate> {
         let index = self.template_indices.get(&type_id)?;
         Some(&*self.component_templates[*index])
+    }
+
+    /// Returns the [`ErasedTemplate`] for the given `type_id`, if it exists in this [`ResolvedScene`] or its cached scenes.
+    fn get_erased_template(&self, type_id: TypeId) -> Option<&dyn ErasedTemplate> {
+        self.get_direct_erased_template(type_id).or_else(|| {
+            let cached = self.cached.as_ref()?;
+            cached.resolved.scene.get_erased_template(type_id)
+        })
     }
 
     /// Adds the `template` to the "back" of the [`ResolvedScene`] (it will applied later than earlier [`Template`]s).
@@ -734,22 +749,14 @@ impl<T: Template<Output: Bundle> + Send + Sync + 'static> ErasedBundleTemplate f
     }
 }
 
-/// A filter to skip the template for a given `TypeId`
-trait SkipTemplate {
-    /// Returns true if the template with `type_id` should be skipped.
-    fn should_skip(&self, type_id: TypeId) -> bool;
+/// The types of the templates to skip in a cached scene, for each of the scenes that include it.
+struct SkipTemplates<'a> {
+    types: &'a HashSet<TypeId>,
+    next: Option<&'a SkipTemplates<'a>>,
 }
 
-impl SkipTemplate for &HashSet<TypeId> {
-    #[inline]
+impl SkipTemplates<'_> {
     fn should_skip(&self, type_id: TypeId) -> bool {
-        self.contains(&type_id)
-    }
-}
-
-impl SkipTemplate for () {
-    #[inline]
-    fn should_skip(&self, _type_id: TypeId) -> bool {
-        false
+        self.types.contains(&type_id) || self.next.is_some_and(|next| next.should_skip(type_id))
     }
 }
