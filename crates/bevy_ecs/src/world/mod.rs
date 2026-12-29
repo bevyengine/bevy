@@ -50,12 +50,12 @@ use crate::{
     },
     message::{Message, MessageId, Messages, WriteBatchIds},
     observer::Observers,
-    query::{QueryData, QueryFilter, QueryState},
+    query::{QueryBuilder, QueryData, QueryFilter, QueryState},
     relationship::RelationshipHookMode,
     resource::{IsResource, Resource, ResourceEntities, IS_RESOURCE},
     schedule::{Schedule, ScheduleLabel, Schedules},
     storage::{NonSendData, Storages, TableId},
-    system::Commands,
+    system::{Commands, Query},
     world::{
         command_queue::CommandQueueRunner,
         error::{
@@ -1758,57 +1758,135 @@ impl World {
         mut cond: impl FnMut(D::Item<'_, '_>) -> bool,
         caller: MaybeLocation,
     ) {
-        /// A cached query state resource so we're not constantly
-        /// recreating it.
-        #[derive(Resource, FromWorld)]
-        struct DespawnAllQueryCache<D: QueryData, F: QueryFilter>(QueryState<(Entity, D), F>);
+        let mut query = self.query_filtered_cached::<(Entity, D), F>().iter_inner();
 
-        self.init_resource::<DespawnAllQueryCache<D, F>>();
+        let mut entities_to_despawn = VecDeque::new();
 
-        self.resource_scope::<DespawnAllQueryCache<D, F>, _>(|world, mut state| {
-            let mut query = state.0.iter_mut(world);
-
-            let mut entities_to_despawn = VecDeque::new();
-
-            while let Some((entity, data)) = query.fetch_next() {
-                if cond(data) {
-                    // We want to despawn the entities backwards since we're
-                    // less likely to leave holes.
-                    entities_to_despawn.push_front(entity);
-                }
+        while let Some((entity, data)) = query.fetch_next() {
+            if cond(data) {
+                // We want to despawn the entities backwards since we're
+                // less likely to leave holes.
+                entities_to_despawn.push_front(entity);
             }
-            // We have to explicitly drop the query to release the world borrow.
-            drop(query);
+        }
+        // We have to explicitly drop the query to release the world borrow.
+        drop(query);
 
-            // This part of the closure does not need to be generic.
-            // Compiling it once saves a bit of compile time.
-            fn despawn_entities(
-                world: &mut World,
-                mut entities_to_despawn: VecDeque<Entity>,
-                caller: MaybeLocation,
-            ) {
-                entities_to_despawn.retain_mut(|entity| {
-                    let Ok(freed) = world.despawn_no_free_no_flush_with_caller(*entity, caller)
-                    else {
-                        return false;
-                    };
+        // This part of the closure does not need to be generic.
+        // Compiling it once saves a bit of compile time.
+        fn despawn_entities(
+            world: &mut World,
+            mut entities_to_despawn: VecDeque<Entity>,
+            caller: MaybeLocation,
+        ) {
+            entities_to_despawn.retain_mut(|entity| {
+                let Ok(freed) = world.despawn_no_free_no_flush_with_caller(*entity, caller) else {
+                    return false;
+                };
 
-                    *entity = freed;
+                *entity = freed;
 
-                    // Check if the entity wasn't already freed or reconstructed.
-                    matches!(world.entities.get(freed), Ok(None))
-                });
+                // Check if the entity wasn't already freed or reconstructed.
+                matches!(world.entities.get(freed), Ok(None))
+            });
 
-                let (head, tail) = entities_to_despawn.as_slices();
+            let (head, tail) = entities_to_despawn.as_slices();
 
-                world.entity_allocator.free_many(head);
-                world.entity_allocator.free_many(tail);
-            }
+            world.entity_allocator.free_many(head);
+            world.entity_allocator.free_many(tail);
+        }
 
-            despawn_entities(world, entities_to_despawn, caller);
-        });
+        despawn_entities(self, entities_to_despawn, caller);
 
         self.flush();
+    }
+
+    /// Creates a [`Query`], caching the state in the [`World`].
+    ///
+    /// ```
+    /// use bevy_ecs::{component::Component, entity::Entity, world::World};
+    ///
+    /// #[derive(Component, Debug, PartialEq)]
+    /// struct Position {
+    ///   x: f32,
+    ///   y: f32,
+    /// }
+    ///
+    /// #[derive(Component)]
+    /// struct Velocity {
+    ///   x: f32,
+    ///   y: f32,
+    /// }
+    ///
+    /// let mut world = World::new();
+    /// let entities = world.spawn_batch(vec![
+    ///     (Position { x: 0.0, y: 0.0}, Velocity { x: 1.0, y: 0.0 }),
+    ///     (Position { x: 0.0, y: 0.0}, Velocity { x: 0.0, y: 1.0 }),
+    /// ]).collect::<Vec<Entity>>();
+    ///
+    /// let mut query = world.query_cached::<(&mut Position, &Velocity)>();
+    /// for (mut position, velocity) in &mut query {
+    ///    position.x += velocity.x;
+    ///    position.y += velocity.y;
+    /// }
+    ///
+    /// assert_eq!(world.get::<Position>(entities[0]).unwrap(), &Position { x: 1.0, y: 0.0 });
+    /// assert_eq!(world.get::<Position>(entities[1]).unwrap(), &Position { x: 0.0, y: 1.0 });
+    /// ```
+    ///
+    /// # See also
+    /// - [`World::query`] to return a [`QueryState`] that can be cached elsewhere.
+    /// - [`World::query_filtered_cached`] to query with a [`QueryFilter`].
+    pub fn query_cached<D: QueryData + 'static>(&mut self) -> Query<'_, '_, D> {
+        self.query_filtered_cached()
+    }
+
+    /// Creates a [`Query`], caching the state in the [`World`].
+    ///
+    /// ```
+    /// use bevy_ecs::{component::Component, entity::Entity, world::World, query::With};
+    ///
+    /// #[derive(Component)]
+    /// struct A;
+    /// #[derive(Component)]
+    /// struct B;
+    ///
+    /// let mut world = World::new();
+    /// let e1 = world.spawn(A).id();
+    /// let e2 = world.spawn((A, B)).id();
+    ///
+    /// let mut query = world.query_filtered_cached::<Entity, With<B>>();
+    /// let matching_entities = query.into_iter().collect::<Vec<Entity>>();
+    ///
+    /// assert_eq!(matching_entities, vec![e2]);
+    /// ```
+    ///
+    /// # See also
+    /// - [`World::query_filtered`] to return a [`QueryState`] that can be cached elsewhere.
+    /// - [`World::query_cached`] to query with no [`QueryFilter`].
+    pub fn query_filtered_cached<D: QueryData + 'static, F: QueryFilter + 'static>(
+        &mut self,
+    ) -> Query<'_, '_, D, F> {
+        #[derive(Resource)]
+        struct QueryStateCache<D: QueryData, F: QueryFilter>(QueryState<D, F>);
+        impl<D: QueryData + 'static, F: QueryFilter + 'static> FromWorld for QueryStateCache<D, F> {
+            fn from_world(world: &mut World) -> Self {
+                // Ensure that the query can't access the resource entity storing the state
+                Self(QueryBuilder::new(world).without::<Self>().build())
+            }
+        }
+
+        let component_id = self.init_resource::<QueryStateCache<D, F>>();
+        let world = self.as_unsafe_world_cell();
+        // SAFETY: `world` has full access, and the `without` call prevents the query from accessing this resource
+        let state = unsafe { world.get_resource_mut_by_id(component_id) };
+        // The `unwrap` should succeed because `init_resource` was just called,
+        // but it's possible for a malicious observer to have removed it,
+        // so `unwrap_unchecked` would be unsound.
+        // SAFETY: `component_id` came from `init_resource`, so the type matches
+        let state = unsafe { state.unwrap().with_type::<QueryStateCache<D, F>>() };
+        // SAFETY: `world` has full access, and the `without` call prevents this query from accessing the resource
+        unsafe { state.into_inner().0.query_unchecked(world) }
     }
 
     /// Clears the internal component tracker state.
@@ -1917,6 +1995,10 @@ impl World {
     ///     (b, &Order(3), &Label("third")),
     /// ]);
     /// ```
+    ///
+    /// # See also
+    /// - [`World::query_cached`] to cache the [`QueryState`] in the [`World`].
+    /// - [`World::query_filtered`] to query with a [`QueryFilter`].
     #[inline]
     pub fn query<D: QueryData>(&mut self) -> QueryState<D, ()> {
         self.query_filtered::<D, ()>()
@@ -1941,6 +2023,10 @@ impl World {
     ///
     /// assert_eq!(matching_entities, vec![e2]);
     /// ```
+    ///
+    /// # See also
+    /// - [`World::query_filtered_cached`] to cache the [`QueryState`] in the [`World`].
+    /// - [`World::query`] to query with no [`QueryFilter`].
     #[inline]
     pub fn query_filtered<D: QueryData, F: QueryFilter>(&mut self) -> QueryState<D, F> {
         QueryState::new(self)
