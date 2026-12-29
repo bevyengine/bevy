@@ -273,6 +273,7 @@ Example | Description
 [Extra Asset Source](../examples/asset/extra_source.rs) | Load an asset from a non-standard asset source
 [Generated Assets](../examples/asset/generated_assets.rs) | Shows how to generate and store assets at runtime
 [Hot Reloading of Assets](../examples/asset/hot_asset_reloading.rs) | Demonstrates automatic reloading of assets when modified on disk
+[Layered Asset Source](../examples/asset/layered_asset_source.rs) | Let files on disk override assets embedded in the binary
 [Multi-asset synchronization](../examples/asset/multi_asset_sync.rs) | Demonstrates how to wait for multiple assets to be loaded.
 [Repeated texture configuration](../examples/asset/repeated_texture.rs) | How to configure the texture to repeat instead of the default clamp to edges
 [Web Asset](../examples/asset/web_asset.rs) | Load an asset from the web

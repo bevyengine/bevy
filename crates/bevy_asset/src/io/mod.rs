@@ -15,6 +15,7 @@ pub mod android;
 pub mod embedded;
 #[cfg(not(target_family = "wasm"))]
 pub mod file;
+pub mod layered;
 pub mod memory;
 pub mod processor_gated;
 #[cfg(target_family = "wasm")]
