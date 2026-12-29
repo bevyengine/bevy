@@ -65,6 +65,10 @@ fn main() {
         (sliders::setup, sliders::scene.spawn()),
     )
     .add_systems(OnExit(Scene::Sliders), sliders::teardown)
+    .add_systems(OnEnter(Scene::Panes), panes::scene.spawn())
+    .add_systems(OnEnter(Scene::Surfaces), surfaces::scene.spawn())
+    .add_systems(OnEnter(Scene::Labels), labels::scene.spawn())
+    .add_systems(OnEnter(Scene::Icons), icons::scene.spawn())
     // Picking updates `Hovered` in `PickingSystems::Hover`, and feathers restyles widgets in
     // `PickingSystems::Last`, so overriding it in between makes the override visible.
     .add_systems(PreUpdate, force_hovered.in_set(PickingSystems::PostHover))
@@ -95,6 +99,11 @@ enum Scene {
     ToggleSwitches,
     /// Inputs & Value Entry
     Sliders,
+    /// Containers, Surfaces & Display
+    Panes,
+    Surfaces,
+    Labels,
+    Icons,
 }
 
 impl Scene {
@@ -104,6 +113,10 @@ impl Scene {
         Scene::Radios,
         Scene::ToggleSwitches,
         Scene::Sliders,
+        Scene::Panes,
+        Scene::Surfaces,
+        Scene::Labels,
+        Scene::Icons,
     ];
 }
 
@@ -863,6 +876,450 @@ mod sliders {
                 Children [ @label(name) ]
                 --
                 {slider}
+            ]
+        }
+    }
+}
+
+/// Regression test for `pane`, `pane_header`, `pane_header_divider`, `pane_body` and `flex_spacer`
+mod panes {
+    use bevy::{
+        feathers::{
+            constants::icons,
+            containers::{flex_spacer, pane, pane_body, pane_header, pane_header_divider},
+            controls::{ButtonVariant, FeathersButton, FeathersToolButton},
+            display::{caption, icon, label, label_dim},
+            theme::ThemeBackgroundColor,
+            tokens,
+        },
+        prelude::*,
+    };
+
+    const BUTTON_WIDTH: Val = Val::Px(120.0);
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::Panes})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::Panes})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                // The same pane at two widths: the flex spacer should keep the
+                // tool button against the right edge in both.
+                @titled_pane(px(320))
+                --
+                @titled_pane(px(480))
+            ]
+        }
+    }
+
+    /// A pane with a title, a divider, a section caption and a trailing tool button in its
+    /// header, and some content in its body.
+    fn titled_pane(width: Val) -> impl Scene {
+        bsn! {
+            @pane()
+            Node { width: {width} }
+            Children [
+                @pane_header() Children [
+                    @caption("Pane Title")
+                    --
+                    @pane_header_divider()
+                    --
+                    @caption("Section")
+                    --
+                    @flex_spacer()
+                    --
+                    @FeathersToolButton {
+                        @variant: ButtonVariant::Plain,
+                        @caption: bsn! { @icon(icons::X) },
+                    }
+                ]
+                --
+                @pane_body() Children [
+                    @label("Pane body")
+                    --
+                    @label_dim("Child content")
+                    --
+                    @FeathersButton {
+                        @caption: bsn! { @caption("Button") },
+                    }
+                    Node { width: {BUTTON_WIDTH}, align_self: AlignSelf::Start }
+                ]
+            ]
+        }
+    }
+}
+
+/// Regression test for the surface levels of `pane`, `subpane` and `group`
+mod surfaces {
+    use bevy::{
+        feathers::{
+            containers::{
+                flex_spacer, group, group_body, group_header, pane, pane_body, pane_header,
+                subpane, subpane_body, subpane_header,
+            },
+            controls::{FeathersButton, FeathersSlider},
+            display::{caption, label_small},
+            theme::ThemeBackgroundColor,
+            tokens,
+        },
+        prelude::*,
+        ui_widgets::SliderValue,
+    };
+
+    const PANE_WIDTH: Val = Val::Px(560.0);
+    const LEVEL_WIDTH: Val = Val::Px(50.0);
+    const BUTTON_WIDTH: Val = Val::Px(80.0);
+    const SLIDER_WIDTH: Val = Val::Px(140.0);
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::Surfaces})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::Surfaces})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [ @nested_surfaces() ]
+        }
+    }
+
+    /// A pane holding a subpane holding a group. The same reference controls sit at every level,
+    /// so the colors each `ThemeContext` gives them can be compared at a glance.
+    fn nested_surfaces() -> impl Scene {
+        bsn! {
+            @pane()
+            Node { width: {PANE_WIDTH} }
+            Children [
+                @pane_header() Children [
+                    @caption("Pane")
+                    --
+                    @flex_spacer()
+                    --
+                    @reference_controls("Base")
+                ]
+                --
+                @pane_body() Children [
+                    @reference_controls("Higher")
+                    --
+                    @subpane() Children [
+                        @subpane_header() Children [
+                            @caption("Subpane")
+                            --
+                            @flex_spacer()
+                            --
+                            @reference_controls("Highest")
+                        ]
+                        --
+                        @subpane_body() Children [
+                            @reference_controls("Higher")
+                            --
+                            @group() Children [
+                                @group_header() Children [
+                                    @caption("Group")
+                                ]
+                                --
+                                @group_body() Children [
+                                    @reference_controls("Highest")
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        }
+    }
+
+    /// The surface level's name, a button and a half-filled slider.
+    fn reference_controls(level: &'static str) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LEVEL_WIDTH} }
+                Children [ @label_small(level) ]
+                --
+                @FeathersButton {
+                    @caption: bsn! { @caption("Button") },
+                }
+                Node { width: {BUTTON_WIDTH} }
+                --
+                @FeathersSlider { @max: 100.0 }
+                Node { width: {SLIDER_WIDTH}, flex_grow: 0.0 }
+                SliderValue(50.0)
+            ]
+        }
+    }
+}
+
+/// Regression test for `label`, `label_dim`, `label_small` and `caption`
+mod labels {
+    use bevy::{
+        feathers::{
+            controls::FeathersButton,
+            display::{caption, label, label_dim, label_small},
+            theme::ThemeBackgroundColor,
+            tokens,
+        },
+        prelude::*,
+        ui::InteractionDisabled,
+    };
+
+    const LABEL_WIDTH: Val = Val::Px(100.0);
+    const BUTTON_WIDTH: Val = Val::Px(140.0);
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::Labels})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::Labels})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                @specimens()
+                --
+                @inherited_captions()
+            ]
+        }
+    }
+
+    /// Each label style, one per row.
+    fn specimens() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @labeled_row("Main", bsn! { @label("Main Label") })
+                --
+                @labeled_row("Dimmed", bsn! { @label_dim("Dimmed Label") })
+                --
+                @labeled_row("Small", bsn! { @label_small("Small Label") })
+            ]
+        }
+    }
+
+    /// A caption takes its color from its parent, so the same caption is shown in an enabled
+    /// and a disabled button.
+    fn inherited_captions() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @labeled_row("Enabled", bsn! {
+                    @FeathersButton {
+                        @caption: bsn! { @caption("Inherited Caption") },
+                    }
+                    Node { width: {BUTTON_WIDTH} }
+                })
+                --
+                @labeled_row("Disabled", bsn! {
+                    @FeathersButton {
+                        @caption: bsn! { @caption("Inherited Caption") },
+                    }
+                    Node { width: {BUTTON_WIDTH} }
+                    InteractionDisabled
+                })
+            ]
+        }
+    }
+
+    /// A row with a fixed-width label and a specimen.
+    fn labeled_row(name: &'static str, specimen: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {specimen}
+            ]
+        }
+    }
+}
+
+/// Regression test for `icon` and `icon_untinted`
+mod icons {
+    use bevy::{
+        feathers::{
+            constants::icons,
+            controls::{ButtonVariant, FeathersToolButton},
+            display::{icon, icon_untinted, label},
+            theme::{InheritableThemeTextColor, ThemeBackgroundColor},
+            tokens,
+        },
+        prelude::*,
+        ui::InteractionDisabled,
+    };
+
+    const LABEL_WIDTH: Val = Val::Px(100.0);
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::Icons})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::Icons})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                @tinted()
+                --
+                @untinted()
+            ]
+        }
+    }
+
+    /// Every icon, tinted by the text color of the context it is in.
+    fn tinted() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @labeled_row("Default", bsn_list! {
+                    @icon_button(icons::CHEVRON_DOWN, ButtonVariant::Normal)
+                    --
+                    @icon_button(icons::CHEVRON_RIGHT, ButtonVariant::Normal)
+                    --
+                    @icon_button(icons::GRIP_VERTICAL, ButtonVariant::Normal)
+                    --
+                    @icon_button(icons::X, ButtonVariant::Normal)
+                })
+                --
+                @labeled_row("Disabled", bsn_list! {
+                    @icon_button(icons::CHEVRON_DOWN, ButtonVariant::Normal)
+                    InteractionDisabled
+                    --
+                    @icon_button(icons::CHEVRON_RIGHT, ButtonVariant::Normal)
+                    InteractionDisabled
+                    --
+                    @icon_button(icons::GRIP_VERTICAL, ButtonVariant::Normal)
+                    InteractionDisabled
+                    --
+                    @icon_button(icons::X, ButtonVariant::Normal)
+                    InteractionDisabled
+                })
+                --
+                @labeled_row("Primary", bsn_list! {
+                    @icon_button(icons::CHEVRON_DOWN, ButtonVariant::Primary)
+                    --
+                    @icon_button(icons::CHEVRON_RIGHT, ButtonVariant::Primary)
+                    --
+                    @icon_button(icons::GRIP_VERTICAL, ButtonVariant::Primary)
+                    --
+                    @icon_button(icons::X, ButtonVariant::Primary)
+                })
+                --
+                @labeled_row("Accent", bsn! {
+                    Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: px(8),
+                    }
+                    InheritableThemeTextColor(tokens::TEXT_ACCENT)
+                    Children [
+                        @icon(icons::CHEVRON_DOWN)
+                        --
+                        @icon(icons::CHEVRON_RIGHT)
+                        --
+                        @icon(icons::GRIP_VERTICAL)
+                        --
+                        @icon(icons::X)
+                    ]
+                })
+            ]
+        }
+    }
+
+    /// Untinted icons keep the colors of their document, even in a primary or disabled button.
+    fn untinted() -> impl Scene {
+        bsn! {
+            @labeled_row("Untinted", bsn_list! {
+                @untinted_icon_button(icons::X, ButtonVariant::Normal)
+                --
+                @untinted_icon_button(icons::X, ButtonVariant::Primary)
+                --
+                @untinted_icon_button(icons::X, ButtonVariant::Normal)
+                InteractionDisabled
+            })
+        }
+    }
+
+    /// A tool button showing an icon tinted by the button's text color.
+    fn icon_button(svg: &'static str, variant: ButtonVariant) -> impl Scene {
+        bsn! {
+            @FeathersToolButton {
+                @variant: {variant},
+                @caption: bsn! { @icon(svg) },
+            }
+        }
+    }
+
+    /// A tool button showing an icon that ignores the button's text color.
+    fn untinted_icon_button(svg: &'static str, variant: ButtonVariant) -> impl Scene {
+        bsn! {
+            @FeathersToolButton {
+                @variant: {variant},
+                @caption: bsn! { @icon_untinted(svg) },
+            }
+        }
+    }
+
+    /// A row with a fixed-width label and its icons.
+    fn labeled_row(name: &'static str, content: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {content}
             ]
         }
     }
