@@ -1765,7 +1765,7 @@ impl<'w> EntityWorldMut<'w> {
                 archetype,
                 None,
                 self.entity,
-                &mut archetype.components(),
+                archetype.components(),
                 caller,
                 RelationshipHookMode::Run,
             );
@@ -1773,7 +1773,7 @@ impl<'w> EntityWorldMut<'w> {
                 archetype,
                 None,
                 self.entity,
-                &mut archetype.components(),
+                archetype.components(),
                 caller,
             );
         }

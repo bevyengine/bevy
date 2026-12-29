@@ -438,9 +438,17 @@ pub enum CubemapLayout {
     SequenceHorizontal = 3,
 }
 
+/// A directional light's per-view list of cascade frusta.
+///
+/// Only views whose [`RenderLayers`](crate::visibility::RenderLayers) intersect the light's
+/// [`RenderLayers`](crate::visibility::RenderLayers) are included.
 #[derive(Component, Debug, Default, Reflect, Clone)]
 #[reflect(Component, Default, Debug, Clone)]
 pub struct CascadesFrusta {
+    /// Map from a view to its cascade frusta.
+    ///
+    /// Views that do not share any [`RenderLayers`](crate::visibility::RenderLayers) with the
+    /// light are absent, so indexing this map by an arbitrary camera entity may panic.
     pub frusta: EntityHashMap<Vec<Frustum>>,
 }
 
