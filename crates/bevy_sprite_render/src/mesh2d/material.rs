@@ -62,7 +62,6 @@ use bevy_render::{
     Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
 };
 use bevy_shader::{Shader, ShaderDefVal, ShaderRef};
-use bevy_utils::Parallel;
 use core::{hash::Hash, marker::PhantomData};
 use derive_more::derive::From;
 use smallvec::SmallVec;
@@ -213,6 +212,7 @@ pub trait Material2d: AsBindGroup + Asset + Clone + Sized {
 ///
 /// [`MeshMaterial2d`]: crate::MeshMaterial2d
 #[derive(Component, FromTemplate, Clone, Debug, Deref, DerefMut, Reflect, From)]
+#[component(summary_tick)]
 #[reflect(Component, Default, Clone)]
 pub struct MeshMaterial2d<M: Material2d>(pub Handle<M>);
 
@@ -728,7 +728,6 @@ pub fn check_entities_needing_specialization<M>(
             With<MeshMaterial2d<M>>,
         ),
     >,
-    mut par_local: Local<Parallel<Vec<Entity>>>,
     mut entities_needing_specialization: ResMut<EntitiesNeedingSpecialization<M>>,
     mut removed_mesh_2d_components: RemovedComponents<Mesh2d>,
     mut removed_mesh_material_2d_components: RemovedComponents<MeshMaterial2d<M>>,
@@ -739,10 +738,9 @@ pub fn check_entities_needing_specialization<M>(
     entities_needing_specialization.removed.clear();
 
     // Gather all entities that need their specializations regenerated.
-    needs_specialization
-        .par_iter()
-        .for_each(|entity| par_local.borrow_local_mut().push(entity));
-    par_local.drain_into(&mut entities_needing_specialization.changed);
+    entities_needing_specialization
+        .changed
+        .extend(needs_specialization.iter());
 
     // All entities that removed their `Mesh2d` or `MeshMaterial2d` components
     // need to have their specializations removed as well.
@@ -1479,9 +1477,9 @@ pub fn mark_2d_meshes_as_changed_if_their_materials_changed<M>(
     M: Material2d,
 {
     // Mark meshes corresponding to changed materials.
-    queries.p0().par_iter_mut().for_each(|mut mesh| {
+    for mut mesh in &mut queries.p0() {
         mesh.set_changed();
-    });
+    }
 
     // Mark meshes corresponding to removed materials.
     let mut all_meshes_query = queries.p1();

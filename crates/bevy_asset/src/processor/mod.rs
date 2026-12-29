@@ -57,12 +57,14 @@ use crate::{
     MissingAssetLoaderForExtensionError, UnapprovedPathMode, WriteDefaultMetaError,
 };
 use alloc::{borrow::ToOwned, boxed::Box, string::String, sync::Arc, vec, vec::Vec};
+use atomicow::CowArc;
 use bevy_ecs::prelude::*;
 use bevy_platform::{
     collections::{hash_map::Entry, HashMap, HashSet},
     sync::{PoisonError, RwLock},
 };
 use bevy_tasks::IoTaskPool;
+use derive_more::derive::From;
 use futures_io::ErrorKind;
 use futures_lite::{AsyncWriteExt, StreamExt};
 use futures_util::{select_biased, FutureExt};
@@ -1081,7 +1083,7 @@ impl AssetProcessor {
                     let meta = processor.default_meta(MetaTypePathKind::Long);
                     (meta, Some(processor))
                 } else {
-                    match server.get_path_asset_loader(asset_path.clone()).await {
+                    match server.get_asset_loader_with_path(asset_path.clone()).await {
                         Ok(loader) => (loader.default_meta(), None),
                         Err(MissingAssetLoaderForExtensionError { .. }) => {
                             let meta: Box<dyn AssetMetaDyn> =
@@ -1106,7 +1108,10 @@ impl AssetProcessor {
         let new_hash = {
             // Create a reader just for computing the hash. Keep this scoped here so that we drop it
             // as soon as the hash is computed.
-            let mut reader_for_hash = reader.read(path).await.map_err(reader_err)?;
+            let mut reader_for_hash = reader
+                .read(CowArc::Borrowed(path))
+                .await
+                .map_err(reader_err)?;
 
             get_asset_hash(&meta_bytes, &mut reader_for_hash)
                 .await
@@ -1174,7 +1179,10 @@ impl AssetProcessor {
             // it's not likely to be too big a deal. If in the future, we decide we want to avoid
             // this repeated read, we could "ask" the asset source if it prefers avoiding repeated
             // reads or not.
-            let reader_for_process = reader.read(path).await.map_err(reader_err)?;
+            let reader_for_process = reader
+                .read(CowArc::Borrowed(path))
+                .await
+                .map_err(reader_err)?;
 
             let mut writer = processed_writer.write(path).await.map_err(writer_err)?;
             let mut processed_meta = {
@@ -1222,7 +1230,10 @@ impl AssetProcessor {
                 .map_err(writer_err)?;
         } else {
             // See the reasoning for processing why it's ok to do a second read here.
-            let mut reader_for_copy = reader.read(path).await.map_err(reader_err)?;
+            let mut reader_for_copy = reader
+                .read(CowArc::Borrowed(path))
+                .await
+                .map_err(reader_err)?;
             let mut writer = processed_writer.write(path).await.map_err(writer_err)?;
             futures_lite::io::copy(&mut reader_for_copy, &mut writer)
                 .await
@@ -1816,14 +1827,15 @@ pub enum ProcessorState {
 }
 
 /// An error that occurs when initializing the [`AssetProcessor`].
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum InitializeError {
     #[error(transparent)]
     FailedToReadSourcePaths(AssetReaderError),
     #[error(transparent)]
     FailedToReadDestinationPaths(AssetReaderError),
     #[error("Failed to validate asset log: {0}")]
-    ValidateLogError(#[from] ValidateLogError),
+    #[from(ValidateLogError)]
+    ValidateLogError(ValidateLogError),
 }
 
 /// An error when attempting to set the transaction log factory.

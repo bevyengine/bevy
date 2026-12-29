@@ -85,6 +85,21 @@
 //! Please note that most often adding or subtracting colors is not what you may want.
 //! Please have a look at other operations like blending, lightening or mixing colors using e.g. [`Mix`] or [`Luminance`] instead.
 //!
+//! # Const Colors and Palettes
+//!
+//! Constructors, channel setters and hex parsing are `const`, as are the inherent alpha, hue
+//! and mixing methods ([`Color`] has only the alpha ones).
+//!
+//! ```
+//! use bevy_color::{srgba, Oklcha, Srgba};
+//!
+//! const ACCENT: Oklcha = Oklcha::lch(0.83, 0.12, 225.0);
+//! const HOVER: Oklcha = ACCENT.rotate_hue(15.0).with_alpha(0.6);
+//! const OCEAN: Srgba = srgba!("#2d4a7a");
+//! ```
+//!
+//! Trait methods and color space conversions are not `const`.
+//!
 //! # Example
 //!
 //! ```
@@ -116,6 +131,7 @@ mod interpolate;
 mod laba;
 mod lcha;
 mod linear_rgba;
+mod macros;
 mod okcolor_convert;
 mod okhsla;
 mod okhsva;
@@ -137,7 +153,7 @@ mod xyza;
 pub mod prelude {
     pub use crate::{
         color::*, color_ops::*, hsla::*, hsva::*, hwba::*, laba::*, lcha::*, linear_rgba::*,
-        okhsla::*, okhsva::*, okhwba::*, oklaba::*, oklcha::*, srgba::*, xyza::*,
+        okhsla::*, okhsva::*, okhwba::*, oklaba::*, oklcha::*, srgba, srgba::*, xyza::*,
     };
 }
 
@@ -194,105 +210,4 @@ where
 {
 }
 
-macro_rules! impl_componentwise_vector_space {
-    ($ty: ident, [$($element: ident),+]) => {
-        impl core::ops::Add<Self> for $ty {
-            type Output = Self;
-
-            fn add(self, rhs: Self) -> Self::Output {
-                Self::Output {
-                    $($element: self.$element + rhs.$element,)+
-                }
-            }
-        }
-
-        impl core::ops::AddAssign<Self> for $ty {
-            fn add_assign(&mut self, rhs: Self) {
-                *self = *self + rhs;
-            }
-        }
-
-        impl core::ops::Neg for $ty {
-            type Output = Self;
-
-            fn neg(self) -> Self::Output {
-                Self::Output {
-                    $($element: -self.$element,)+
-                }
-            }
-        }
-
-        impl core::ops::Sub<Self> for $ty {
-            type Output = Self;
-
-            fn sub(self, rhs: Self) -> Self::Output {
-                Self::Output {
-                    $($element: self.$element - rhs.$element,)+
-                }
-            }
-        }
-
-        impl core::ops::SubAssign<Self> for $ty {
-            fn sub_assign(&mut self, rhs: Self) {
-                *self = *self - rhs;
-            }
-        }
-
-        impl core::ops::Mul<f32> for $ty {
-            type Output = Self;
-
-            fn mul(self, rhs: f32) -> Self::Output {
-                Self::Output {
-                    $($element: self.$element * rhs,)+
-                }
-            }
-        }
-
-        impl core::ops::Mul<$ty> for f32 {
-            type Output = $ty;
-
-            fn mul(self, rhs: $ty) -> Self::Output {
-                Self::Output {
-                    $($element: self * rhs.$element,)+
-                }
-            }
-        }
-
-        impl core::ops::MulAssign<f32> for $ty {
-            fn mul_assign(&mut self, rhs: f32) {
-                *self = *self * rhs;
-            }
-        }
-
-        impl core::ops::Div<f32> for $ty {
-            type Output = Self;
-
-            fn div(self, rhs: f32) -> Self::Output {
-                Self::Output {
-                    $($element: self.$element / rhs,)+
-                }
-            }
-        }
-
-        impl core::ops::DivAssign<f32> for $ty {
-            fn div_assign(&mut self, rhs: f32) {
-                *self = *self / rhs;
-            }
-        }
-
-        impl bevy_math::VectorSpace for $ty {
-            type Scalar = f32;
-            const ZERO: Self = Self {
-                $($element: 0.0,)+
-            };
-        }
-
-        impl bevy_math::StableInterpolate for $ty {
-            fn interpolate_stable(&self, other: &Self, t: f32) -> Self {
-                bevy_math::VectorSpace::lerp(*self, *other, t)
-            }
-        }
-    };
-}
-
-pub(crate) use impl_componentwise_vector_space;
+pub(crate) use macros::{impl_componentwise_vector_space, impl_const_color_ops};

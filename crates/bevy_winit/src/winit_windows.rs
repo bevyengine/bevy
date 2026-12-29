@@ -262,11 +262,11 @@ impl WinitWindows {
         #[expect(clippy::allow_attributes, reason = "`unused_mut` is not always linted")]
         #[allow(
             unused_mut,
-            reason = "This variable needs to be mutable if `cfg(target_arch = \"wasm32\")`"
+            reason = "This variable needs to be mutable if `cfg(target_family = \"wasm\")`"
         )]
         let mut winit_window_attributes = winit_window_attributes.with_title(window.title.as_str());
 
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(target_family = "wasm")]
         {
             use wasm_bindgen::JsCast;
             use winit::platform::web::WindowAttributesExtWebSys;
@@ -417,7 +417,7 @@ fn get_current_videomode(monitor: &MonitorHandle) -> Option<VideoModeHandle> {
         .max_by_key(VideoModeHandle::bit_depth)
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 fn pointer_supported() -> Result<bool, ExternalError> {
     Ok(js_sys::Reflect::has(
         web_sys::window()
@@ -435,7 +435,7 @@ pub(crate) fn attempt_grab(
     grab_mode: CursorGrabMode,
 ) -> Result<(), ExternalError> {
     // Do not attempt to grab on web if unsupported (e.g. mobile)
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     if !pointer_supported()? {
         return Err(ExternalError::Ignored);
     }

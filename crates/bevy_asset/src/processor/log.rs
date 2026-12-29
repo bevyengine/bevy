@@ -6,9 +6,10 @@ use alloc::{
     vec::Vec,
 };
 use async_fs::File;
-use bevy_ecs::error::BevyError;
+use bevy_ecs::error::{BevyError, ErrorChain};
 use bevy_platform::collections::HashSet;
 use bevy_tasks::BoxedFuture;
+use derive_more::derive::From;
 use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use std::path::PathBuf;
 use thiserror::Error;
@@ -120,9 +121,9 @@ const LOG_PATH: &str = "imported_assets/log";
 
 impl Default for FileTransactionLogFactory {
     fn default() -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_family = "wasm"))]
         let base_path = crate::io::file::get_base_path();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(target_family = "wasm")]
         let base_path = PathBuf::new();
         let file_path = base_path.join(LOG_PATH);
         Self { file_path }
@@ -235,14 +236,15 @@ impl ProcessorTransactionLog for FileProcessorTransactionLog {
 }
 
 /// An error that occurs when reading from the [`ProcessorTransactionLog`] fails.
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum ReadLogError {
     /// An invalid log line was encountered, consisting of the contained string.
     #[error("Encountered an invalid log line: '{0}'")]
     InvalidLine(String),
     /// A file-system-based error occurred while reading the log file.
-    #[error("Failed to read log file: {0}")]
-    Io(#[from] futures_io::Error),
+    #[error("Failed to read log file: {}", ErrorChain(.0))]
+    #[from(futures_io::Error)]
+    Io(futures_io::Error),
 }
 
 /// An error that occurs when writing to the [`ProcessorTransactionLog`] fails.

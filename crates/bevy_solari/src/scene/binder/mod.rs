@@ -6,7 +6,7 @@ mod lights;
 mod tlas;
 mod tlas_build;
 
-use self::assets::{AssetState, MAX_TEXTURE_COUNT};
+use self::assets::{texture_capacity, AssetState};
 pub use self::bind_group::prepare_raytracing_scene_bind_group;
 use self::bind_group::{BindGroupCacheState, GpuEnvironmentMapLight};
 use self::instances::{
@@ -21,7 +21,7 @@ use super::{
         ExtractedRaytracingDirectionalLight, ExtractedRaytracingPointLight,
         ExtractedRaytracingRectLight, ExtractedRaytracingSpotLight, StandardMaterialAssets,
     },
-    RaytracingMesh3d,
+    RaytracingMaterial3d, RaytracingMesh3d,
 };
 use bevy_ecs::{
     entity::Entity,
@@ -32,7 +32,7 @@ use bevy_ecs::{
     world::{FromWorld, World},
 };
 use bevy_render::{
-    mesh::allocator::MeshAllocator,
+    mesh::{allocator::MeshAllocator, RenderMesh},
     render_asset::{ExtractedAssets, RenderAssets},
     render_resource::{binding_types::*, *},
     renderer::{RenderDevice, RenderQueue},
@@ -57,6 +57,7 @@ pub struct RaytracingSceneBindings {
     lights: LightState,
     environment_map_light_sampler: Sampler,
     environment_map_light_buffer: StorageBuffer<GpuEnvironmentMapLight>,
+    directional_light_count_buffer: StorageBuffer<u32>,
     tlas: TlasState,
     bind_groups: BindGroupCacheState,
 }
@@ -72,6 +73,7 @@ impl RaytracingSceneBindings {
 impl FromWorld for RaytracingSceneBindings {
     fn from_world(world: &mut World) -> Self {
         let render_device = world.resource::<RenderDevice>();
+        let texture_capacity = texture_capacity(&render_device.limits());
 
         let bind_group_layout = BindGroupLayoutDescriptor::new(
             "raytracing_scene_bind_group_layout",
@@ -81,8 +83,8 @@ impl FromWorld for RaytracingSceneBindings {
                     storage_buffer_read_only_sized(false, None).count(MAX_MESH_SLAB_COUNT),
                     storage_buffer_read_only_sized(false, None).count(MAX_MESH_SLAB_COUNT),
                     texture_2d(TextureSampleType::Float { filterable: true })
-                        .count(MAX_TEXTURE_COUNT),
-                    sampler(SamplerBindingType::Filtering).count(MAX_TEXTURE_COUNT),
+                        .count(texture_capacity),
+                    sampler(SamplerBindingType::Filtering).count(texture_capacity),
                     storage_buffer_read_only_sized(false, None),
                     acceleration_structure(),
                     acceleration_structure(),
@@ -100,6 +102,7 @@ impl FromWorld for RaytracingSceneBindings {
                     sampler(SamplerBindingType::Filtering),
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
+                    storage_buffer_read_only::<u32>(false),
                 ),
             ),
         );
@@ -118,14 +121,18 @@ impl FromWorld for RaytracingSceneBindings {
         let mut environment_map_light_buffer = StorageBuffer::<GpuEnvironmentMapLight>::default();
         environment_map_light_buffer.set_label(Some("solari_environment_map_light"));
 
+        let mut directional_light_count_buffer = StorageBuffer::<u32>::default();
+        directional_light_count_buffer.set_label(Some("solari_directional_light_count"));
+
         Self {
             bind_group: None,
             bind_group_layout,
-            assets: AssetState::new(),
+            assets: AssetState::new(texture_capacity),
             instances: InstanceState::new(),
             lights: LightState::new(),
             environment_map_light_sampler,
             environment_map_light_buffer,
+            directional_light_count_buffer,
             tlas: TlasState::new(render_device),
             bind_groups: BindGroupCacheState::new(render_device),
         }
@@ -161,6 +168,7 @@ pub fn prepare_raytracing_scene_resources(
     ),
     needs_previous_frame_data: Option<Res<RaytracingSceneNeedsPreviousFrameData>>,
     mesh_allocator: Res<MeshAllocator>,
+    render_meshes: Res<RenderAssets<RenderMesh>>,
     blas_manager: Res<BlasManager>,
     material_assets: Res<StandardMaterialAssets>,
     texture_assets: Res<RenderAssets<GpuImage>>,
@@ -197,6 +205,7 @@ pub fn prepare_raytracing_scene_resources(
         assets: &bindings.assets,
         blas_manager: &blas_manager,
         mesh_allocator: &mesh_allocator,
+        render_meshes: &render_meshes,
     };
     bindings.instances.refresh_instances(
         &inputs,
@@ -265,7 +274,10 @@ fn write_sparse_buffers(
     }
 
     let lights = &mut bindings.lights;
-    lights.sources.write_buffers_non_empty(device, queue);
+    lights
+        .tracker
+        .sources
+        .write_buffers_non_empty(device, queue);
     lights
         .directional_lights
         .write_buffers_non_empty(device, queue);

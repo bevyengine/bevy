@@ -1,6 +1,6 @@
+use crate::layout::convert::TaffyStyle;
 use crate::layout::{mark_dirty_ui_trees, update_ui_roots, UiRoots, UiTreeDirty};
 use crate::layout_tree::compute_layout;
-use crate::layout_tree::TaffyStyle;
 use crate::update_computed_nodes;
 use crate::UiSystems;
 use crate::{clear_transient_dirty_flags, update_border_radius};
@@ -89,6 +89,289 @@ fn setup_ui_test_app() -> App {
     ));
 
     app
+}
+
+#[test]
+fn calc_layout_resolves_percentages_and_updates_context() {
+    let mut app = setup_ui_test_app();
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(400.0),
+            height: Val::Px(100.0),
+            ..default()
+        })
+        .id();
+    let width = Val::calc(|ctx| ctx.percent(50.0) - ctx.em(1.) - ctx.rem(1.));
+    let child = app
+        .world_mut()
+        .spawn((
+            Node {
+                width,
+                height: Val::Px(20.0),
+                ..default()
+            },
+            EmSize(10.0),
+        ))
+        .id();
+    app.world_mut().entity_mut(root).add_child(child);
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(child).unwrap().size(),
+        Vec2::new(170.0, 20.0)
+    );
+
+    app.world_mut().get_mut::<Node>(root).unwrap().width = Val::Px(600.0);
+    app.world_mut().get_mut::<EmSize>(child).unwrap().0 = 30.0;
+    app.world_mut().resource_mut::<RemSize>().0 = 40.0;
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(child).unwrap().size(),
+        Vec2::new(230.0, 20.0)
+    );
+
+    let style = app.world().get::<TaffyStyle>(child).unwrap();
+    assert_eq!(
+        resolve_calc(style.calcs.0[0].function, &style.calcs.0[0].context, 600.0).0,
+        230.0
+    );
+    let measure_args = crate::MeasureArgs {
+        known_width: None,
+        known_height: None,
+        available_width: crate::AvailableSpace::Definite(600.0),
+        available_height: crate::AvailableSpace::Definite(100.0),
+        buffer: None,
+        style: &style.style,
+    };
+    assert_eq!(measure_args.resolve_width().preferred, Some(230.0));
+    app.world_mut().get_mut::<Node>(child).unwrap().width = Val::Px(90.0);
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(child).unwrap().size().x,
+        90.0
+    );
+    app.world_mut().get_mut::<Node>(child).unwrap().width = width;
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(child).unwrap().size().x,
+        230.0
+    );
+}
+
+#[test]
+fn calc_layout_handles_containers_and_parent_width_based_padding() {
+    let mut app = setup_ui_test_app();
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(400.0),
+            height: Val::Px(200.0),
+            ..default()
+        })
+        .id();
+    let child = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::calc(|ctx| ctx.percent(80.0).clamp(100.0, 300.0)),
+            height: Val::calc(|ctx| ctx.percent(50.0) - 10.0),
+            padding: UiRect::all(Val::calc(|ctx| ctx.percent(5.0) + 2.0)),
+            ..default()
+        })
+        .id();
+    let grandchild = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::calc(|ctx| ctx.percent(100.0) - 6.0),
+            height: Val::Px(10.0),
+            ..default()
+        })
+        .id();
+    app.world_mut().entity_mut(root).add_child(child);
+    app.world_mut().entity_mut(child).add_child(grandchild);
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(child).unwrap().size(),
+        Vec2::new(300.0, 90.0)
+    );
+    assert_eq!(
+        app.world()
+            .get::<ComputedNode>(child)
+            .unwrap()
+            .padding()
+            .min_inset
+            .y,
+        22.0
+    );
+    assert_eq!(
+        app.world()
+            .get::<ComputedNode>(grandchild)
+            .unwrap()
+            .size()
+            .x,
+        250.0
+    );
+}
+
+#[test]
+fn calc_without_percent_contributes_to_intrinsic_size() {
+    let mut app = setup_ui_test_app();
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(400.0),
+            height: Val::Px(100.0),
+            ..default()
+        })
+        .id();
+    let parent = app.world_mut().spawn(Node::default()).id();
+    let child = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::calc(|ctx| 10.0 + ctx.rem(1.)),
+            height: Val::Px(10.0),
+            ..default()
+        })
+        .id();
+    app.world_mut().entity_mut(root).add_child(parent);
+    app.world_mut().entity_mut(parent).add_child(child);
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(parent).unwrap().size().x,
+        30.0
+    );
+    assert!(app
+        .world()
+        .get::<TaffyStyle>(child)
+        .unwrap()
+        .calcs
+        .0
+        .is_empty());
+}
+
+#[test]
+fn calc_layout_margin_border_inset_gap_and_size_constraints() {
+    let mut app = setup_ui_test_app();
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(400.0),
+            height: Val::Px(200.0),
+            column_gap: Val::calc(|ctx| ctx.percent(5.0) - 10.0),
+            ..default()
+        })
+        .id();
+    let a = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(100.0),
+            min_width: Val::calc(|ctx| ctx.percent(50.0) - 20.0),
+            height: Val::Px(50.0),
+            max_height: Val::calc(|ctx| ctx.percent(10.0) + 5.0),
+            margin: UiRect::left(Val::calc(|ctx| ctx.percent(10.0) + 5.0)),
+            border: UiRect::all(Val::calc(|ctx| ctx.percent(1.) + 1.0)),
+            ..default()
+        })
+        .id();
+    let b = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(100.0),
+            height: Val::Px(50.0),
+            left: Val::calc(|ctx| ctx.percent(5.0) + 2.0),
+            // Without a percentage this is snapped like a `Val::Px` border.
+            border: UiRect::all(Val::calc(|_| 2.5)),
+            ..default()
+        })
+        .id();
+    app.world_mut().entity_mut(root).add_children(&[a, b]);
+    app.update();
+
+    let node_a = app.world().get::<ComputedNode>(a).unwrap();
+    assert_eq!(node_a.size(), Vec2::new(180.0, 25.0));
+    assert_eq!(node_a.border().min_inset.x, 5.0);
+    assert_eq!(
+        app.world()
+            .get::<UiGlobalTransform>(a)
+            .unwrap()
+            .translation
+            .x,
+        45.0 + 90.0
+    );
+    assert_eq!(
+        app.world()
+            .get::<ComputedNode>(b)
+            .unwrap()
+            .border()
+            .min_inset
+            .x,
+        2.0
+    );
+    assert_eq!(
+        app.world()
+            .get::<UiGlobalTransform>(b)
+            .unwrap()
+            .translation
+            .x,
+        45.0 + 180.0 + 10.0 + 22.0 + 50.0
+    );
+}
+
+#[test]
+fn calc_layout_grid_tracks() {
+    let mut app = setup_ui_test_app();
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            display: Display::Grid,
+            width: Val::Px(400.0),
+            height: Val::Px(100.0),
+            grid_template_columns: vec![
+                GridTrack::calc(|ctx| ctx.percent(50.0) - 20.0),
+                GridTrack::calc(|ctx| 10.0 + ctx.rem(1.)),
+                RepeatedGridTrack::calc(2, |ctx| ctx.percent(10.0) + 5.0),
+            ],
+            ..default()
+        })
+        .id();
+    let children = [(); 4].map(|_| app.world_mut().spawn(Node::default()).id());
+    app.world_mut().entity_mut(root).add_children(&children);
+    app.update();
+
+    let widths = children.map(|child| app.world().get::<ComputedNode>(child).unwrap().size().x);
+    assert_eq!(widths, [180.0, 30.0, 45.0, 45.0]);
+    // Only tracks using a percentage are left for layout to resolve, the min and max of each.
+    assert_eq!(
+        app.world().get::<TaffyStyle>(root).unwrap().calcs.0.len(),
+        4
+    );
+}
+
+#[test]
+fn calc_layout_applies_scale_factor() {
+    let mut app = setup_ui_test_app();
+    app.world_mut().resource_mut::<UiScale>().0 = 2.0;
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::Px(200.0),
+            height: Val::Px(50.0),
+            ..default()
+        })
+        .id();
+    let child = app
+        .world_mut()
+        .spawn(Node {
+            width: Val::calc(|ctx| ctx.percent(50.0) - 10.0),
+            height: Val::calc(|ctx| 10.0 + ctx.vh(10.0)),
+            ..default()
+        })
+        .id();
+    app.world_mut().entity_mut(root).add_child(child);
+    app.update();
+    assert_eq!(
+        app.world().get::<ComputedNode>(child).unwrap().size(),
+        Vec2::new(180.0, 30.0)
+    );
 }
 
 #[test]
@@ -507,7 +790,6 @@ fn compute_layout_uses_camera_viewport() {
         style_query: Query<&'static TaffyStyle>,
         mut node_queries: ParamSet<(Query<&mut ComputedLayout>,)>,
         mut buffer_query: Query<&mut bevy_text::ComputedTextBlock>,
-        mut font_system: ResMut<bevy_text::FontCx>,
         mut child_stack: Local<Vec<taffy::NodeId>>,
         mut ghost_stack: Local<Vec<Entity>>,
     ) {
@@ -520,7 +802,6 @@ fn compute_layout_uses_camera_viewport() {
             &mut node_queries.p0(),
             &EntityHashSet::default(),
             &mut buffer_query,
-            &mut font_system,
             &mut child_stack,
             true,
             &mut ghost_stack,
@@ -3824,4 +4105,586 @@ fn nodes_with_display_none_are_fully_clipped() {
     app.update();
 
     assert!(clips_qstate.iter(app.world()).all(|clip| clip.is_none()));
+}
+
+#[test]
+fn overflowing_root_aligns_right() {
+    let mut app = setup_ui_test_app();
+    let root = app
+        .world_mut()
+        .spawn(Node {
+            width: px(2. * TARGET_WIDTH as f32),
+            justify_self: JustifySelf::End,
+            ..default()
+        })
+        .id();
+
+    app.update();
+
+    assert_eq!(
+        app.world()
+            .get::<ComputedLayout>(root)
+            .unwrap()
+            .get_layout(true)
+            .unwrap()
+            .0
+            .location
+            .x,
+        -(TARGET_WIDTH as f32),
+    );
+}
+
+fn setup_ui_text_test_app() -> App {
+    let mut app = setup_ui_test_app();
+    app.init_resource::<bevy_asset::Assets<bevy_text::Font>>()
+        .init_resource::<bevy_asset::Assets<bevy_image::Image>>()
+        .init_resource::<bevy_text::FontAtlasSet>()
+        .init_resource::<bevy_text::LayoutCx>()
+        .init_resource::<bevy_text::DefaultFontSource>()
+        .add_systems(
+            PostUpdate,
+            (
+                crate::widget::measure_text_system
+                    .after(PropagateSet::<ComputedUiRenderTargetInfo>::default())
+                    .before(sync_taffy_styles_with_nodes),
+                crate::widget::text_system.after(update_computed_nodes),
+            ),
+        );
+    let font = bevy_text::Font::from_bytes(bevy_text::DEFAULT_FONT_DATA.to_vec());
+    app.world_mut()
+        .resource_mut::<bevy_text::FontCx>()
+        .collection
+        .register_fonts(font.data, None);
+    app
+}
+
+#[test]
+fn text_wraps_at_the_width_it_was_measured_at() {
+    let mut app = setup_ui_text_test_app();
+    let font = TextFont::default()
+        .with_family("Fira Mono")
+        .with_font_size(16.);
+
+    // Lay the text out on one line first. Its width is rounded up to a whole pixel.
+    let text = app
+        .world_mut()
+        .spawn((Text::new("ab abc"), font, Node::default()))
+        .id();
+    app.update();
+    let line = app
+        .world()
+        .get::<bevy_text::TextLayoutInfo>(text)
+        .unwrap()
+        .size;
+    assert!(line.x > 0.);
+
+    // Just under the rounded up width there is still room for the line. Offset by half a pixel,
+    // by a margin or by padding, rounding takes a whole pixel from the content box, leaving it
+    // narrower than the line.
+    let content_width = line.x - 0.01;
+    for node in [
+        Node {
+            width: px(content_width),
+            margin: UiRect::left(px(0.5)),
+            ..default()
+        },
+        Node {
+            width: px(content_width + 0.5),
+            padding: UiRect::left(px(0.5)),
+            ..default()
+        },
+    ] {
+        *app.world_mut().get_mut::<Node>(text).unwrap() = node;
+        app.update();
+
+        let computed = app.world().get::<ComputedNode>(text).unwrap();
+        let info = app.world().get::<bevy_text::TextLayoutInfo>(text).unwrap();
+        assert_eq!(
+            computed.content_box().size(),
+            Vec2::new(line.x - 1., line.y)
+        );
+        assert_eq!(info.size.y, line.y);
+    }
+}
+
+#[test]
+fn flattened_node_should_move_when_sibling_is_resized() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let sibling = world
+        .spawn(Node {
+            width: px(10.),
+            ..default()
+        })
+        .id();
+    let child = world
+        .spawn(Node {
+            width: px(10.),
+            ..default()
+        })
+        .id();
+    let ghost = world.spawn(GhostNode).add_child(child).id();
+    world
+        .spawn(Node {
+            width: px(100.),
+            ..default()
+        })
+        .add_children(&[sibling, ghost]);
+
+    app.update();
+    let x1 = app
+        .world()
+        .get::<UiGlobalTransform>(child)
+        .unwrap()
+        .translation
+        .x;
+
+    app.world_mut().get_mut::<Node>(sibling).unwrap().width = px(20.);
+    app.update();
+
+    let x2 = app
+        .world()
+        .get::<UiGlobalTransform>(child)
+        .unwrap()
+        .translation
+        .x;
+
+    assert!(x1 != x2);
+}
+
+#[test]
+fn grid_lanes_column_packing() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let item0 = world
+        .spawn(Node {
+            height: px(100.),
+            ..default()
+        })
+        .id();
+    let item1 = world
+        .spawn(Node {
+            height: px(40.),
+            ..default()
+        })
+        .id();
+    let item2 = world
+        .spawn(Node {
+            height: px(50.),
+            ..default()
+        })
+        .id();
+
+    let container = world
+        .spawn(Node {
+            display: Display::GridLanes,
+            grid_template_columns: RepeatedGridTrack::px(2, 100.),
+            fit_tolerance: FitTolerance::ZERO,
+            ..default()
+        })
+        .add_children(&[item0, item1, item2])
+        .id();
+
+    app.update();
+
+    let layout_of = |e| {
+        let layout = app
+            .world()
+            .get::<ComputedLayout>(e)
+            .unwrap()
+            .get_layout(true)
+            .unwrap()
+            .0;
+        (
+            layout.location.x,
+            layout.location.y,
+            layout.size.width,
+            layout.size.height,
+        )
+    };
+
+    assert_eq!(layout_of(container), (0., 0., 200., 100.));
+    assert_eq!(layout_of(item0), (0., 0., 100., 100.));
+    assert_eq!(layout_of(item1), (100., 0., 100., 40.));
+    // item2 packs into the shorter second column below item1
+    assert_eq!(layout_of(item2), (100., 40., 100., 50.));
+}
+
+#[test]
+fn grid_lanes_row_packing_and_direction() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let item0 = world
+        .spawn(Node {
+            width: px(100.),
+            ..default()
+        })
+        .id();
+    let item1 = world
+        .spawn(Node {
+            width: px(40.),
+            ..default()
+        })
+        .id();
+    let item2 = world
+        .spawn(Node {
+            width: px(50.),
+            ..default()
+        })
+        .id();
+
+    // Row tracks are selected when grid_template_columns is empty and grid_template_rows is non-empty
+    let container = world
+        .spawn(Node {
+            display: Display::GridLanes,
+            grid_template_rows: RepeatedGridTrack::px(2, 100.),
+            fit_tolerance: FitTolerance::ZERO,
+            ..default()
+        })
+        .add_children(&[item0, item1, item2])
+        .id();
+
+    app.update();
+
+    let pos = |app: &App, e| {
+        let layout = app
+            .world()
+            .get::<ComputedLayout>(e)
+            .unwrap()
+            .get_layout(true)
+            .unwrap()
+            .0;
+        (layout.location.x, layout.location.y)
+    };
+
+    assert_eq!(pos(&app, item0), (0., 0.));
+    assert_eq!(pos(&app, item1), (0., 100.));
+    // item2 packs into the shorter second row after item1
+    assert_eq!(pos(&app, item2), (40., 100.));
+
+    // Once grid_template_columns is set, column tracks are used instead
+    app.world_mut()
+        .get_mut::<Node>(container)
+        .unwrap()
+        .grid_template_columns = RepeatedGridTrack::px(2, 100.);
+    app.update();
+
+    assert_eq!(pos(&app, item0), (0., 0.));
+    assert_eq!(pos(&app, item1), (100., 0.));
+}
+
+#[test]
+fn grid_lanes_fit_tolerance_tie_breaking() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let item0 = world
+        .spawn(Node {
+            height: px(55.),
+            ..default()
+        })
+        .id();
+    let item1 = world
+        .spawn(Node {
+            height: px(50.),
+            ..default()
+        })
+        .id();
+    let item2 = world
+        .spawn(Node {
+            height: px(30.),
+            ..default()
+        })
+        .id();
+
+    let container = world
+        .spawn(Node {
+            display: Display::GridLanes,
+            grid_template_columns: RepeatedGridTrack::px(2, 100.),
+            fit_tolerance: FitTolerance::ZERO,
+            ..default()
+        })
+        .add_children(&[item0, item1, item2])
+        .id();
+
+    app.update();
+
+    let pos_item2 = |app: &App| {
+        let layout = app
+            .world()
+            .get::<ComputedLayout>(item2)
+            .unwrap()
+            .get_layout(true)
+            .unwrap()
+            .0;
+        (layout.location.x, layout.location.y)
+    };
+
+    // With ZERO tolerance, column 1 (50px) is strictly shorter than column 0 (55px)
+    assert_eq!(pos_item2(&app), (100., 50.));
+
+    // With 10px tolerance, column 0 (55px) is within 10px of shortest (50px), so cursor picks column 0
+    app.world_mut()
+        .get_mut::<Node>(container)
+        .unwrap()
+        .fit_tolerance = FitTolerance::Val(px(10.));
+    app.update();
+    assert_eq!(pos_item2(&app), (0., 55.));
+
+    // With FitTolerance::Normal (1em = DEFAULT_REM_SIZE_PX > 5px), column 0 is also within tolerance
+    app.world_mut()
+        .get_mut::<Node>(container)
+        .unwrap()
+        .fit_tolerance = FitTolerance::Normal;
+    app.update();
+    assert_eq!(pos_item2(&app), (0., 55.));
+
+    // With FitTolerance::Infinite, items are always placed strictly in cursor order even for large height differences
+    app.world_mut().get_mut::<Node>(item0).unwrap().height = px(200.);
+    app.world_mut()
+        .get_mut::<Node>(container)
+        .unwrap()
+        .fit_tolerance = FitTolerance::Infinite;
+    app.update();
+    assert_eq!(pos_item2(&app), (0., 200.));
+}
+
+#[test]
+fn grid_lanes_spanning_and_gaps() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let item0 = world
+        .spawn(Node {
+            height: px(60.),
+            ..default()
+        })
+        .id();
+    let item1 = world
+        .spawn(Node {
+            height: px(40.),
+            ..default()
+        })
+        .id();
+    let spanning = world
+        .spawn(Node {
+            height: px(30.),
+            grid_column: GridPlacement::span(2),
+            ..default()
+        })
+        .id();
+
+    world
+        .spawn(Node {
+            display: Display::GridLanes,
+            grid_template_columns: RepeatedGridTrack::px(2, 100.),
+            column_gap: px(10.),
+            row_gap: px(10.),
+            fit_tolerance: FitTolerance::ZERO,
+            ..default()
+        })
+        .add_children(&[item0, item1, spanning]);
+
+    app.update();
+
+    let layout = app
+        .world()
+        .get::<ComputedLayout>(spanning)
+        .unwrap()
+        .get_layout(true)
+        .unwrap()
+        .0;
+    assert_eq!(layout.location.x, 0.);
+    // Spanning item must clear the taller column (60px) plus the 10px row gap
+    assert_eq!(layout.location.y, 70.);
+    // Spans both 100px columns plus the 10px column gap
+    assert_eq!(layout.size.width, 210.);
+    assert_eq!(layout.size.height, 30.);
+}
+
+#[test]
+fn named_grid_template_areas_layout() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let areas =
+        GridTemplateAreas::parse(&["header  header", "sidebar main", "footer  footer"]).unwrap();
+
+    let area_node = |name: &'static str| Node {
+        grid_row: GridPlacement::area(name),
+        grid_column: GridPlacement::area(name),
+        ..default()
+    };
+    let header = world.spawn(area_node("header")).id();
+    let sidebar = world.spawn(area_node("sidebar")).id();
+    let main = world.spawn(area_node("main")).id();
+    let footer = world.spawn(area_node("footer")).id();
+
+    world
+        .spawn(Node {
+            display: Display::Grid,
+            width: px(400.0),
+            height: px(300.0),
+            grid_template_columns: vec![GridTrack::px(100.0), GridTrack::fr(1.0)],
+            grid_template_rows: vec![GridTrack::px(50.0), GridTrack::fr(1.0), GridTrack::px(40.0)],
+            grid_template_areas: Some(areas),
+            ..default()
+        })
+        .add_children(&[header, sidebar, main, footer]);
+
+    app.update();
+
+    let rect = |entity: Entity| {
+        let computed = app.world().get::<ComputedNode>(entity).unwrap();
+        let center = app
+            .world()
+            .get::<UiGlobalTransform>(entity)
+            .unwrap()
+            .translation;
+        let top_left = center - computed.size() / 2.0;
+        (top_left, computed.size())
+    };
+
+    assert_eq!(rect(header), (Vec2::new(0.0, 0.0), Vec2::new(400.0, 50.0)));
+    assert_eq!(
+        rect(sidebar),
+        (Vec2::new(0.0, 50.0), Vec2::new(100.0, 210.0))
+    );
+    assert_eq!(
+        rect(main),
+        (Vec2::new(100.0, 50.0), Vec2::new(300.0, 210.0))
+    );
+    assert_eq!(
+        rect(footer),
+        (Vec2::new(0.0, 260.0), Vec2::new(400.0, 40.0))
+    );
+}
+
+#[test]
+fn named_grid_lines_and_spans_layout() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let item_a = world
+        .spawn(Node {
+            grid_column: GridPlacement::named_start_end("content-start", "content-end"),
+            grid_row: GridPlacement::named_start("row-top").set_named_span("row-line", 2),
+            ..default()
+        })
+        .id();
+
+    world
+        .spawn(Node {
+            display: Display::Grid,
+            width: px(400.0),
+            height: px(300.0),
+            grid_template_columns: vec![
+                GridTrack::px(50.0),
+                GridTrack::px(200.0),
+                GridTrack::px(150.0),
+            ],
+            grid_template_rows: vec![
+                GridTrack::px(60.0),
+                GridTrack::px(90.0),
+                GridTrack::px(150.0),
+            ],
+            grid_template_column_names: vec![
+                vec!["outer-start".into()],
+                vec!["content-start".into()],
+                vec!["content-end".into()],
+                vec!["outer-end".into()],
+            ],
+            grid_template_row_names: vec![
+                vec!["row-top".into()],
+                vec!["row-line".into()],
+                vec!["row-line".into()],
+                vec!["row-bottom".into()],
+            ],
+            ..default()
+        })
+        .add_child(item_a);
+
+    app.update();
+
+    let computed = app.world().get::<ComputedNode>(item_a).unwrap();
+    let center = app
+        .world()
+        .get::<UiGlobalTransform>(item_a)
+        .unwrap()
+        .translation;
+    let top_left = center - computed.size() / 2.0;
+
+    // Columns: [50, 200, 150], content-start is line 2 (x=50), content-end is line 3 (x=250)
+    // Rows: [60, 90, 150], row-top is line 1 (y=0), 2nd row-line is line 3 (y=150)
+    assert_eq!(top_left, Vec2::new(50.0, 0.0));
+    assert_eq!(computed.size(), Vec2::new(200.0, 150.0));
+}
+
+#[test]
+fn repeated_grid_track_line_names_layout() {
+    let mut app = setup_ui_test_app();
+    let world = app.world_mut();
+
+    let item = world
+        .spawn(Node {
+            grid_column: GridPlacement::named_start_index("col-start", 2)
+                .set_named_end_index("col-end", 3),
+            grid_row: GridPlacement::start(1),
+            ..default()
+        })
+        .id();
+
+    world
+        .spawn(Node {
+            display: Display::Grid,
+            width: px(300.0),
+            height: px(100.0),
+            grid_template_columns: vec![RepeatedGridTrack::px::<RepeatedGridTrack>(3, 100.0)
+                .with_line_names([["col-start"], ["col-end"]])],
+            grid_template_rows: vec![GridTrack::px(100.0)],
+            ..default()
+        })
+        .add_child(item);
+
+    app.update();
+
+    let computed = app.world().get::<ComputedNode>(item).unwrap();
+    let center = app
+        .world()
+        .get::<UiGlobalTransform>(item)
+        .unwrap()
+        .translation;
+    let top_left = center - computed.size() / 2.0;
+
+    // 2nd col-start is line 2 (x=100), 3rd col-end is line 4 (x=300) -> width = 200
+    assert_eq!(top_left, Vec2::new(100.0, 0.0));
+    assert_eq!(computed.size(), Vec2::new(200.0, 100.0));
+}
+
+#[test]
+fn hidden_absolute_nodes_are_laid_out() {
+    let mut app = setup_ui_test_app();
+    app.world_mut().resource_mut::<UiScale>().0 = 2.0;
+    let child = app
+        .world_mut()
+        .spawn(Node {
+            position_type: PositionType::Absolute,
+            ..default()
+        })
+        .id();
+    app.world_mut()
+        .spawn(Node {
+            display: Display::None,
+            position_type: PositionType::Absolute,
+            ..default()
+        })
+        .add_child(child);
+
+    app.update();
+
+    let child = app.world().get::<ComputedNode>(child).unwrap();
+    assert_eq!(child.inverse_scale_factor(), 0.5);
 }

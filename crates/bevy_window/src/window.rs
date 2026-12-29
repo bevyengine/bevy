@@ -219,10 +219,8 @@ pub struct Window {
     ///
     /// ## Platform-specific
     /// - iOS / Android / Web: Unsupported.
-    /// - macOS: Not working as expected.
-    ///
-    /// macOS transparent works with winit out of the box, so this issue might be related to: <https://github.com/gfx-rs/wgpu/issues/687>.
-    /// You should also set the window `composite_alpha_mode` to `CompositeAlphaMode::PostMultiplied`.
+    /// - macOS / Linux (Wayland): Requires [`Window::composite_alpha_mode`] to be set to
+    ///   [`CompositeAlphaMode::PreMultiplied`]. The default, `Auto`, is opaque.
     pub transparent: bool,
     /// Get/set whether the window is focused.
     ///
@@ -251,9 +249,9 @@ pub struct Window {
     pub canvas: Option<String>,
     /// Whether or not to fit the canvas element's size to its parent element's size.
     ///
-    /// **Warning**: this will not behave as expected for parents that set their size according to the size of their
-    /// children. This creates a "feedback loop" that will result in the canvas growing on each resize. When using this
-    /// feature, ensure the parent's size is not affected by its children.
+    /// This is enabled by default, but should be disabled if the canvas needs to belong to a parent that sets
+    /// its size according to the size of its children, as this can create a "feedback loop" that will result in the
+    /// canvas growing infinitely.
     ///
     /// This value has no effect on non-web platforms.
     pub fit_canvas_to_parent: bool,
@@ -497,7 +495,7 @@ impl Default for Window {
             transparent: false,
             focused: true,
             window_level: Default::default(),
-            fit_canvas_to_parent: false,
+            fit_canvas_to_parent: true,
             prevent_default_event_handling: true,
             canvas: None,
             window_theme: None,
@@ -1505,6 +1503,15 @@ pub enum ScreenEdge {
     All,
 }
 
+/// Represents the relationship between a Window and the Monitor it is currently on.
+///
+/// # Note
+/// This component is inserted after window creation, this means that there is a small period of
+/// time when the Window exists, but does not know the monitor it is on.
+#[derive(Component, Debug)]
+#[relationship(relationship_target=crate::monitor::HasWindows)]
+pub struct OnMonitor(pub Entity);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1559,12 +1566,3 @@ mod tests {
         assert!(window.physical_cursor_position().is_none());
     }
 }
-
-/// Represents the relationship between a Window and the Monitor it is currently on.
-///
-/// # Note
-/// This component is inserted after window creation, this means that there is a small period of
-/// time when the Window exists, but does not know the monitor it is on.
-#[derive(Component, Debug)]
-#[relationship(relationship_target=crate::monitor::HasWindows)]
-pub struct OnMonitor(pub Entity);

@@ -8,6 +8,8 @@ mod message_registry;
 mod message_writer;
 mod messages;
 mod mut_iterators;
+#[cfg(feature = "std")]
+mod parallel_message_writer;
 mod update;
 
 pub use iterators::*;
@@ -18,6 +20,8 @@ pub use message_registry::*;
 pub use message_writer::*;
 pub use messages::*;
 pub use mut_iterators::*;
+#[cfg(feature = "std")]
+pub use parallel_message_writer::*;
 pub use update::*;
 
 pub use bevy_ecs_macros::Message;

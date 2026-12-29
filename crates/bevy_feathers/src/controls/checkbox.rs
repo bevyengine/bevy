@@ -23,7 +23,7 @@ use bevy_ui::{
 use bevy_ui_widgets::{ActivateOnPress, Checkbox};
 
 use crate::{
-    constants::{fonts, size},
+    constants::{border, font, fonts, radius, size, space},
     focus::FocusIndicator,
     font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
@@ -70,7 +70,7 @@ impl FeathersCheckbox {
                 flex_direction: FlexDirection::Row,
                 justify_content: JustifyContent::Start,
                 align_items: AlignItems::Center,
-                column_gap: px(4),
+                column_gap: {space::S},
             }
             Checkbox
             CheckboxFrame
@@ -79,41 +79,49 @@ impl FeathersCheckbox {
             InheritableThemeTextColor(tokens::CHECKBOX_TEXT)
             InheritableFont {
                 font: FontSourceTemplate::Families(fonts::SANS),
-                font_size: size::MEDIUM_FONT,
+                font_size: {font::M},
                 weight: FontWeight::NORMAL,
             }
             Children [
                 Node {
                     width: size::CHECKBOX_SIZE,
                     height: size::CHECKBOX_SIZE,
-                    border: px(2),
-                    border_radius: px(4),
+                    border: border::THICK,
+                    border_radius: {radius::M},
+                    flex_shrink: 0.,
                 }
                 CheckboxOutline
                 ThemeBackgroundColor(tokens::CHECKBOX_BG)
                 ThemeBorderColor(tokens::CHECKBOX_BORDER)
                 FocusIndicator
                 Children [
-                    // Cheesy checkmark: rotated node with L-shaped border.
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: px(4),
-                        top: px(0),
-                        width: px(6),
-                        height: px(11),
-                        border: UiRect {
-                            bottom: px(2),
-                            right: px(2),
-                        },
-                    }
-                    UiTransform::from_rotation(Rot2::FRAC_PI_4)
+                    @check_mark()
                     CheckboxMark
-                    ThemeBorderColor(tokens::CHECKBOX_MARK)
                 ]
                 --
                 {props.caption}
             ]
         }
+    }
+}
+
+/// Check mark drawn as a rotated node with an L-shaped border, placed inside an 18px box with
+/// a 2px border.
+pub(crate) fn check_mark() -> impl Scene {
+    bsn! {
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(4),
+            top: px(0),
+            width: px(6),
+            height: px(11),
+            border: UiRect {
+                bottom: border::THICK,
+                right: border::THICK,
+            },
+        }
+        UiTransform::from_rotation(Rot2::FRAC_PI_4)
+        ThemeBorderColor(tokens::CHECKBOX_MARK)
     }
 }
 

@@ -2,7 +2,8 @@
 //! See <https://github.com/bevyengine/bevy/pull/1492>
 //!
 //! This example sets up many sprites in different sizes, rotations, and scales in the world.
-//! It also moves the camera over them to see how well frustum culling works.
+//! It also moves the camera over them to see how well frustum culling works. The camera steps by
+//! 1/60 s each frame, so each frame does the same work whatever the frame rate.
 //!
 //! Add the `--colored` arg to run with color tinted sprites. This will cause the sprites to be rendered
 //! in multiple batches, reducing performance but useful for testing.
@@ -99,11 +100,13 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, color_tint: Res<Color
     commands.spawn_batch(sprites);
 }
 
-// System for rotating and translating the camera
-fn move_camera(time: Res<Time>, mut camera_transform: Single<&mut Transform, With<Camera>>) {
-    camera_transform.rotate_z(time.delta_secs() * 0.5);
-    **camera_transform = **camera_transform
-        * Transform::from_translation(Vec3::X * CAMERA_SPEED * time.delta_secs());
+// System for rotating and translating the camera by a fixed amount each frame, so each frame does
+// the same work whatever the frame rate
+fn move_camera(mut camera_transform: Single<&mut Transform, With<Camera>>) {
+    let step = 1.0 / 60.0;
+    camera_transform.rotate_z(step * 0.5);
+    **camera_transform =
+        **camera_transform * Transform::from_translation(Vec3::X * CAMERA_SPEED * step);
 }
 
 #[derive(Deref, DerefMut)]

@@ -39,7 +39,6 @@ use syn::{parse_macro_input, DeriveInput};
 /// | `CompA { name }`                           | Component with Rust's "field assignment shorthand". Evaluates to `CompA { name: name.into() }`                 |
 /// | `MyEnum::Variant`                          | Enum Component `MyEnum` with the `Variant` variant                                                             |
 /// | `component`                                | Insert the component value from a variable `component`                                                         |
-/// | `template_value(CompA::from_str("foo"))`   | Insert the component value by immediately calling the constructor                                              |
 /// | `template(\|context\| { ... })`            | Register a function/closure returning a Template (eg. Component). Its passed [`context`] allowing World access |
 /// | `~MyType`<br>`~MyType {name: var}`         | Type implementing [`Template`], the prefix is used to distinguish it from Components which use [`FromTemplate`]|
 /// | **Including Scenes**                       |                                                                                                                |
@@ -63,6 +62,7 @@ use syn::{parse_macro_input, DeriveInput};
 /// | `Children []`                              | Spawns each entry as a child of this entity, see **Scene Lists** below for details                             |
 /// | `ChildOf(entity)`                          | Makes **this** entity a child of `entity`, accepts an [`Entity`] or a `#Name` reference ([`EntityTemplate`])   |
 /// | `MyRel []`                                 | Like [`Children`], but uses any [`RelationshipTarget`] component                                               |
+/// | `asset_value(val)`                         | Constructs an `Asset` value (e.g. a custom material) via `HandleTemplate`                                  |
 ///
 /// ### Scene Lists
 ///
@@ -174,6 +174,7 @@ use syn::{parse_macro_input, DeriveInput};
 /// [`Vec`]: https://doc.rust-lang.org/std/vec/struct.Vec.html
 ///
 #[proc_macro]
+#[rust_analyzer::macro_style(braces)]
 pub fn bsn(input: TokenStream) -> TokenStream {
     _bsn::bsn(input)
 }
@@ -196,6 +197,7 @@ pub fn bsn(input: TokenStream) -> TokenStream {
 /// [`SceneList`]: https://docs.rs/bevy/latest/bevy/prelude/trait.SceneList.html
 /// [`bevy_scene`]: https://docs.rs/bevy/latest/bevy/scene/index.html
 #[proc_macro]
+#[rust_analyzer::macro_style(braces)]
 pub fn bsn_list(input: TokenStream) -> TokenStream {
     _bsn::bsn_list(input)
 }

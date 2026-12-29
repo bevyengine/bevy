@@ -5,11 +5,11 @@ use crate::{
     resource::Resource,
     world::World,
 };
-use alloc::vec::Vec;
+use bevy_platform::hash::FixedHasher;
+use indexmap::IndexMap;
 
 #[doc(hidden)]
 struct RegisteredMessage {
-    messages_component: ComponentId,
     // Required to flush the secondary buffer and drop messages even if left unchanged.
     previously_updated: bool,
     // SAFETY: The message's component ID and the function must be used to fetch the Messages<T> resource
@@ -25,7 +25,7 @@ pub struct MessageRegistry {
     ///
     /// This field is generally automatically updated by the [`signal_message_update_system`](crate::message::signal_message_update_system).
     pub should_update: ShouldUpdateMessages,
-    message_updates: Vec<RegisteredMessage>,
+    message_updates: IndexMap<ComponentId, RegisteredMessage, FixedHasher>,
 }
 
 /// Controls whether or not the messages in an [`MessageRegistry`] should be updated.
@@ -44,31 +44,31 @@ impl MessageRegistry {
     /// Registers a message type to be updated in a given [`World`]
     ///
     /// If no instance of the [`MessageRegistry`] exists in the world, this will add one - otherwise it will use
-    /// the existing instance.
+    /// the existing instance. Registering a type twice has no effect.
     pub fn register_message<T: Message>(world: &mut World) {
         // By initializing the resource here, we can be sure that it is present,
         // and receive the correct, up-to-date `ComponentId` even if it was previously removed.
         let component_id = world.init_resource::<Messages<T>>();
         let mut registry = world.get_resource_or_init::<Self>();
-        registry.message_updates.push(RegisteredMessage {
-            messages_component: component_id,
-            previously_updated: false,
-            update: |ptr| {
-                // SAFETY: The resource was initialized with the type Messages<T>.
-                unsafe { ptr.with_type::<Messages<T>>() }
-                    .bypass_change_detection()
-                    .update();
-            },
-        });
+        registry
+            .message_updates
+            .entry(component_id)
+            .or_insert_with(|| RegisteredMessage {
+                previously_updated: false,
+                update: |ptr| {
+                    // SAFETY: The resource was initialized with the type Messages<T>.
+                    unsafe { ptr.with_type::<Messages<T>>() }
+                        .bypass_change_detection()
+                        .update();
+                },
+            });
     }
 
     /// Updates all of the registered messages in the World.
     pub fn run_updates(&mut self, world: &mut World, last_change_tick: Tick) {
-        for registered_message in &mut self.message_updates {
+        for (&component_id, registered_message) in &mut self.message_updates {
             // Bypass the type ID -> Component ID lookup with the cached component ID.
-            if let Some(messages) =
-                world.get_resource_mut_by_id(registered_message.messages_component)
-            {
+            if let Some(messages) = world.get_resource_mut_by_id(component_id) {
                 let has_changed = messages.has_changed_since(last_change_tick);
                 if registered_message.previously_updated || has_changed {
                     // SAFETY: The update function pointer is called with the resource
@@ -87,9 +87,7 @@ impl MessageRegistry {
     pub fn deregister_messages<T: Message>(world: &mut World) {
         let component_id = world.init_resource::<Messages<T>>();
         let mut registry = world.get_resource_or_init::<Self>();
-        registry
-            .message_updates
-            .retain(|e| e.messages_component != component_id);
+        registry.message_updates.swap_remove(&component_id);
         world.remove_resource::<Messages<T>>();
     }
 }

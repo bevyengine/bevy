@@ -7,7 +7,7 @@ use bevy::{
     diagnostic::{Diagnostic, DiagnosticPath, DiagnosticsStore},
     gltf::GltfMaterialName,
     image::{ImageAddressMode, ImageLoaderSettings},
-    mesh::{Indices, VertexAttributeValues},
+    mesh::VertexAttributeValues,
     post_process::bloom::Bloom,
     prelude::*,
     render::{diagnostic::RenderDiagnosticsPlugin, render_resource::TextureUsages},
@@ -419,11 +419,6 @@ fn add_raytracing_meshes_on_scene_load(
             if mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1) {
                 mesh.remove_attribute(Mesh::ATTRIBUTE_UV_1);
             }
-            if let Some(indices) = mesh.indices_mut()
-                && let Indices::U16(_) = indices
-            {
-                *indices = Indices::U32(indices.iter().map(|i| i as u32).collect());
-            }
 
             // Prevent rasterization if using pathtracer
             if args.pathtracer == Some(true) {
@@ -479,7 +474,7 @@ fn toggle_restir(
     mut solari_lighting: Single<&mut SolariLighting>,
 ) {
     if key_input.just_pressed(KeyCode::KeyR) {
-        solari_lighting.restir = !solari_lighting.restir;
+        solari_lighting.restir.toggle();
     }
 }
 
@@ -643,9 +638,16 @@ fn update_performance_text(
     text.0.clear();
 
     let mut total = 0.0;
-    let mut add_diagnostic = |name: &str, path: &'static str| {
-        let path = DiagnosticPath::new(path);
-        if let Some(value) = diagnostics.get(&path).and_then(Diagnostic::smoothed) {
+    let mut add_diagnostic = |name: &str, paths: &[&'static str]| {
+        if let Some(value) = paths
+            .iter()
+            .filter_map(|path| {
+                diagnostics
+                    .get(&DiagnosticPath::new(*path))
+                    .and_then(Diagnostic::smoothed)
+            })
+            .reduce(|a, b| a + b)
+        {
             text.push_str(&format!("{name:17}  {value:.2} ms\n"));
             total += value;
         }
@@ -653,16 +655,22 @@ fn update_performance_text(
 
     (add_diagnostic)(
         "Light tiles",
-        "render/solari_lighting/presample_light_tiles/elapsed_gpu",
+        &["render/solari_lighting/presample_light_tiles/elapsed_gpu"],
     );
     (add_diagnostic)(
         "World cache",
-        "render/solari_lighting/world_cache/elapsed_gpu",
+        &["render/solari_lighting/world_cache/elapsed_gpu"],
     );
-    (add_diagnostic)("Lighting", "render/solari_lighting/lighting/elapsed_gpu");
+    (add_diagnostic)("Lighting", &["render/solari_lighting/lighting/elapsed_gpu"]);
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
     if matches!(dlss_camera.single(), Ok(true)) {
-        (add_diagnostic)("DLSS-RR", "render/dlss_ray_reconstruction/elapsed_gpu");
+        (add_diagnostic)(
+            "DLSS-RR",
+            &[
+                "render/solari_lighting/resolve_denoiser_guides/elapsed_gpu",
+                "render/dlss_ray_reconstruction/elapsed_gpu",
+            ],
+        );
     }
     text.push_str(&format!("{:17}  {total:.2} ms\n", "Total"));
 

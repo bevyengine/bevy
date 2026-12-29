@@ -127,6 +127,16 @@ pub struct SparseBufferUpdatePipelines {
     shader: Option<Handle<Shader>>,
 }
 
+impl SparseBufferUpdatePipelines {
+    /// The number of storage buffers the sparse buffer update shader binds
+    pub const STORAGE_BUFFER_COUNT: u32 = 3;
+
+    /// Returns true if the render device supports sparse buffer updates.
+    pub fn is_supported(render_device: &RenderDevice) -> bool {
+        render_device.limits().max_storage_buffers_per_shader_stage >= Self::STORAGE_BUFFER_COUNT
+    }
+}
+
 /// A resource, part of the render world, that stores the bind groups for each
 /// sparse buffer.
 #[derive(Resource)]
@@ -256,11 +266,11 @@ pub fn init_sparse_buffer_update_pipelines(
     asset_server: Res<AssetServer>,
     render_device: Res<RenderDevice>,
 ) {
-    let limit = render_device.limits().max_storage_buffers_per_shader_stage;
-    if limit < 3 {
+    if !SparseBufferUpdatePipelines::is_supported(&render_device) {
         info!(
-            "Sparse buffer updates disabled. RenderDevice lacks support: max_storage_buffers_per_shader_stage ({}) < 3.",
-            limit
+            "Sparse buffer updates disabled. RenderDevice lacks support: max_storage_buffers_per_shader_stage ({}) < {}.",
+            render_device.limits().max_storage_buffers_per_shader_stage,
+            SparseBufferUpdatePipelines::STORAGE_BUFFER_COUNT,
         );
         commands.insert_resource(SparseBufferUpdatePipelines {
             bind_group_layout: None,
@@ -654,9 +664,7 @@ where
     /// because it was resized or because too much data changed for a sparse
     /// update to be worthwhile.
     fn should_perform_full_reupload(&self, render_device: &RenderDevice) -> bool {
-        if self.needs_full_reupload
-            || render_device.limits().max_storage_buffers_per_shader_stage < 3
-        {
+        if self.needs_full_reupload || !SparseBufferUpdatePipelines::is_supported(render_device) {
             return true;
         }
 

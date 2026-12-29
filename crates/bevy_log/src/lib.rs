@@ -56,7 +56,7 @@ use tracing_subscriber::{layer::Layered, prelude::*, registry::Registry, EnvFilt
 #[cfg(feature = "tracing-chrome")]
 use {
     bevy_ecs::resource::Resource,
-    bevy_platform::cell::SyncCell,
+    core::sync::SyncView,
     tracing_subscriber::fmt::{format::DefaultFields, FormattedFields},
 };
 
@@ -68,7 +68,7 @@ use {
     reason = "`FlushGuard` never needs to be read, it just needs to be kept alive for the `App`'s lifetime."
 )]
 #[derive(Resource)]
-pub(crate) struct FlushGuard(SyncCell<tracing_chrome::FlushGuard>);
+pub(crate) struct FlushGuard(SyncView<tracing_chrome::FlushGuard>);
 
 /// Adds logging to Apps. This plugin is part of the `DefaultPlugins`. Adding
 /// this plugin will setup a collector appropriate to your target platform:
@@ -327,7 +327,7 @@ impl Plugin for LogPlugin {
         #[cfg(feature = "trace")]
         let subscriber = subscriber.with(tracing_error::ErrorLayer::default());
 
-        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios")))]
+        #[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
         {
             #[cfg(all(feature = "tracing-chrome", not(target_os = "android")))]
             let chrome_layer = {
@@ -349,7 +349,7 @@ impl Plugin for LogPlugin {
                         }
                     }))
                     .build();
-                app.insert_resource(FlushGuard(SyncCell::new(guard)));
+                app.insert_resource(FlushGuard(SyncView::new(guard)));
                 chrome_layer
             };
 
@@ -386,7 +386,7 @@ impl Plugin for LogPlugin {
             finished_subscriber = subscriber;
         }
 
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(target_family = "wasm")]
         {
             finished_subscriber = subscriber.with(tracing_wasm::WASMLayer::new(
                 tracing_wasm::WASMLayerConfig::default(),

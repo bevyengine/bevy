@@ -181,10 +181,6 @@ macro_rules! scene_impl {
     ($($patch: ident),*) => {
         impl<$($patch: Scene),*> Scene for ($($patch,)*) {
             fn resolve(self, _context: &mut ResolveContext, _scene: &mut ResolvedScene) -> Result<(), ResolveSceneError> {
-                #[expect(
-                    clippy::allow_attributes,
-                    reason = "This is inside a macro, and as such, may not trigger in all cases."
-                )]
                 #[allow(
                     non_snake_case,
                     reason = "The names of these variables are provided by the caller, not by us."
@@ -195,10 +191,6 @@ macro_rules! scene_impl {
             }
 
             fn register_dependencies(&self, _dependencies: &mut SceneDependencies) {
-                #[expect(
-                    clippy::allow_attributes,
-                    reason = "This is inside a macro, and as such, may not trigger in all cases."
-                )]
                 #[allow(
                     non_snake_case,
                     reason = "The names of these variables are provided by the caller, not by us."
@@ -283,21 +275,6 @@ where
 /// // applying patch to position would result in { x: 10, y: 0 }
 /// ```
 pub struct TemplatePatch<F: FnOnce(&mut T, &mut ResolveContext), T>(pub F, pub PhantomData<T>);
-
-/// Returns a [`Scene`] that completely overwrites the current value of a [`Template`] `T` with the given `value`.
-/// The `value` is cloned each time the [`Template`] is built.
-#[deprecated(
-    since = "0.20.0",
-    note = "You can generally just remove the template_value wrapper function now. If that doesn't work, wrap it in `~{}`"
-)]
-pub fn template_value<T: Template<Output: Component> + Send + Sync + 'static>(
-    value: T,
-) -> InsertTemplate {
-    InsertTemplate {
-        type_id: TypeId::of::<T>(),
-        template: Box::new(value),
-    }
-}
 
 /// A helper function that returns a [`TemplatePatch`] [`Scene`] for something that implements [`FromTemplate`].
 /// It will use [`FromTemplate::Template`] as the "patched template".

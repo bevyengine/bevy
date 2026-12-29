@@ -7,8 +7,7 @@ use crate::{
     bundle::{Bundle, BundleId, BundleInfo, DynamicBundle, InsertMode},
     change_detection::{MaybeLocation, Tick},
     entity::{Entity, EntityAllocator, EntityLocation},
-    event::{EntityComponentsTrigger, GlobalTrigger},
-    lifecycle::{AddEvent, InsertEvent, ADD, INSERT},
+    event::GlobalTrigger,
     relationship::RelationshipHookMode,
     storage::Table,
     world::{unsafe_world_cell::UnsafeWorldCell, World},
@@ -53,6 +52,7 @@ impl<'w> BundleSpawner<'w> {
                 &world.components,
                 &world.observers,
                 ArchetypeId::EMPTY,
+                change_tick,
             )
         };
 
@@ -163,44 +163,20 @@ impl<'w> BundleSpawner<'w> {
         // as they must be initialized before creating the BundleInfo.
         unsafe {
             deferred_world.trigger_on_add(
+                None,
                 archetype,
                 entity,
-                bundle_info.iter_contributed_components(),
+                bundle_info.contributed_components(),
                 caller,
             );
-            if archetype.has_add_observer() {
-                // SAFETY: the ADD event_key corresponds to the Add event's type
-                deferred_world.trigger_raw(
-                    ADD,
-                    &mut AddEvent { entity },
-                    &mut EntityComponentsTrigger {
-                        components: bundle_info.contributed_components(),
-                        old_archetype: None,
-                        new_archetype: Some(archetype),
-                    },
-                    caller,
-                );
-            }
             deferred_world.trigger_on_insert(
+                None,
                 archetype,
                 entity,
-                bundle_info.iter_contributed_components(),
+                bundle_info.contributed_components(),
                 caller,
                 RelationshipHookMode::Run,
             );
-            if archetype.has_insert_observer() {
-                // SAFETY: the INSERT event_key corresponds to the Insert event's type
-                deferred_world.trigger_raw(
-                    INSERT,
-                    &mut InsertEvent { entity },
-                    &mut EntityComponentsTrigger {
-                        components: bundle_info.contributed_components(),
-                        old_archetype: None,
-                        new_archetype: Some(archetype),
-                    },
-                    caller,
-                );
-            }
         };
 
         location

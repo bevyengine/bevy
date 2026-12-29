@@ -45,6 +45,7 @@ fn main() {
                 explode,
                 switch_direction,
                 toggle_zoom,
+                toggle_camera_enabled,
             )
                 .chain(),
         )
@@ -108,7 +109,7 @@ fn toggle_projection(
     mut toggled: Local<bool>,
 ) {
     if keys.just_pressed(KeyCode::KeyP) {
-        *toggled = !*toggled;
+        toggled.toggle();
         let target_projection = if *toggled {
             Projection::Orthographic(OrthographicProjection::default_3d())
         } else {
@@ -135,7 +136,7 @@ fn toggle_zoom(
 ) {
     if keys.just_pressed(KeyCode::KeyZ) {
         let mut editor = cam.single_mut().unwrap();
-        editor.zoom_limits.zoom_through_objects = !editor.zoom_limits.zoom_through_objects;
+        editor.zoom_limits.zoom_through_objects.toggle();
         text.single_mut().unwrap().0 = zoom_status(editor.zoom_limits.zoom_through_objects);
     }
 }
@@ -222,6 +223,25 @@ fn switch_direction(
     }
 }
 
+#[derive(Component)]
+struct CameraEnabledIndicator;
+
+fn camera_enabled_status(camera_enabled: bool) -> String {
+    format!("Camera enabled: {camera_enabled}")
+}
+
+fn toggle_camera_enabled(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut cam: Query<&mut PanOrbitCamera>,
+    mut text: Query<&mut Text, With<CameraEnabledIndicator>>,
+) {
+    if keys.just_pressed(KeyCode::KeyB) {
+        let mut camera = cam.single_mut().unwrap();
+        camera.enabled.toggle();
+        text.single_mut().unwrap().0 = camera_enabled_status(camera.enabled);
+    }
+}
+
 fn setup_ui(mut commands: Commands, camera: Entity) {
     let text = "\
 Left Mouse  - Pan
@@ -231,11 +251,16 @@ Z           - Toggle passing through surface on minimal zoom
 P           - Toggle projection
 C           - Toggle orbit constraint
 E           - Toggle explode
+B           - Enable/Disable pan orbit camera
 1-6         - Switch direction";
     commands.spawn((
         children![
             Text::new(text),
             (Text::new(zoom_status(false)), ZoomStatusIndicator),
+            (
+                Text::new(camera_enabled_status(true)),
+                CameraEnabledIndicator,
+            ),
         ],
         TextFont {
             font_size: FontSize::Px(20.0),
@@ -275,7 +300,7 @@ fn explode(
     if let Some((toggled, start, start_amount)) = *toggle {
         let goal_amount = toggled as usize as f32;
         let t = (start.elapsed().as_secs_f32() / animation.as_secs_f32()).clamp(0.0, 1.0);
-        let progress = CubicSegment::new_bezier_easing((0.25, 0.1), (0.25, 1.0)).ease(t);
+        let progress = CubicBezierEasing::EASE.ease(t);
         *explode_amount = start_amount + (goal_amount - start_amount) * progress;
         for (part, mut transform, aabb, start) in &mut parts {
             let start = if let Some(start) = start {

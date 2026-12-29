@@ -47,7 +47,7 @@ pub trait SystemExecutor: Send + Sync {
 /// [`SingleThreadedExecutor`]. Otherwise it returns a [`MultiThreadedExecutor`].
 pub fn default_executor() -> Box<dyn SystemExecutor> {
     #[cfg(all(
-        not(target_arch = "wasm32"),
+        not(target_family = "wasm"),
         feature = "std",
         feature = "multi_threaded"
     ))]
@@ -55,7 +55,7 @@ pub fn default_executor() -> Box<dyn SystemExecutor> {
         Box::new(MultiThreadedExecutor::new())
     }
     #[cfg(any(
-        target_arch = "wasm32",
+        target_family = "wasm",
         not(feature = "std"),
         not(feature = "multi_threaded")
     ))]

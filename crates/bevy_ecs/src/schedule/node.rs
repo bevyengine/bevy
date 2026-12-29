@@ -1,11 +1,12 @@
-use alloc::{boxed::Box, collections::BTreeSet, string::String, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, format, string::String, vec::Vec};
+use core::fmt::Write as _;
 use core::{
     any::TypeId,
     fmt::{self, Debug},
     ops::{Deref, Index, IndexMut, Range},
 };
 
-use bevy_platform::collections::{HashMap, HashSet};
+use bevy_platform::collections::{hash_map::Entry, HashMap, HashSet};
 use bevy_utils::prelude::DebugName;
 use slotmap::{new_key_type, Key, KeyData, SecondaryMap, SlotMap};
 use thiserror::Error;
@@ -674,9 +675,115 @@ impl ConflictingSystems {
         }
     }
 
+    /// Converts all system ambiguities into a nicely formatted string.
+    pub(crate) fn to_string(&self, graph: &ScheduleGraph, components: &Components) -> String {
+        #[derive(Default)]
+        struct Conflicts {
+            indices: Vec<usize>,
+            already_reported: usize,
+        }
+        // Note: We intentionally **are not** using `slotmap::SecondaryMap` since we expect **few**
+        // systems to conflict. There's no reason to potentially allocate enough space for all the
+        // system keys if we only have to deal with two system keys. Also
+        // `slotmap::SparseSecondaryMap` is irrelevant since the keys won't go out of date while we
+        // use this.
+        let mut system_to_conflicts = HashMap::<SystemKey, Conflicts>::new();
+        for (index, (a, b, _)) in self.0.iter().enumerate() {
+            system_to_conflicts
+                .entry(*a)
+                .or_default()
+                .indices
+                .push(index);
+            system_to_conflicts
+                .entry(*b)
+                .or_default()
+                .indices
+                .push(index);
+        }
+
+        let n_ambiguities = self.0.len();
+        let mut message = format!(
+            "{n_ambiguities} pairs of systems with conflicting data access have indeterminate execution order. \
+            Consider adding `before`, `after`, or `ambiguous_with` relationships between these:\n",
+        );
+        while let Some((&system_a, _)) = system_to_conflicts
+            .iter()
+            .max_by_key(|(_, conflicts)| (conflicts.indices.len(), conflicts.already_reported))
+        {
+            let Conflicts {
+                indices,
+                already_reported,
+            } = system_to_conflicts.remove(&system_a).unwrap();
+
+            let name_a = graph.get_node_name(&NodeId::System(system_a));
+            writeln!(message, " -- {name_a} conflicts with:").unwrap();
+            for conflict_index in indices {
+                let (system_left, system_right, conflicts) = &self.0[conflict_index];
+                let system_b = if *system_left == system_a {
+                    *system_right
+                } else {
+                    *system_left
+                };
+
+                // Remove this conflict from the other system's map.
+                let Entry::Occupied(mut system_b_conflicts) = system_to_conflicts.entry(system_b)
+                else {
+                    // We always add systems in pairs, and we always remove the opposing side when
+                    // removing an entry, so the other side has to exist.
+                    panic!("other side must exist")
+                };
+                if system_b_conflicts.get().indices.len() == 1 {
+                    // There's only one index left. It must be the one for this conflict.
+                    let mut system_b_conflicts = system_b_conflicts.remove();
+                    assert_eq!(system_b_conflicts.indices.pop().unwrap(), conflict_index);
+                } else {
+                    // There's more than one index left, so find the right index and remove it.
+                    let index_in_system_b_conflicts = system_b_conflicts
+                        .get()
+                        .indices
+                        .iter()
+                        .position(|i| *i == conflict_index)
+                        .unwrap();
+                    system_b_conflicts
+                        .get_mut()
+                        .indices
+                        .remove(index_in_system_b_conflicts);
+                    system_b_conflicts.get_mut().already_reported += 1;
+                }
+
+                let name_b = graph.get_node_name(&NodeId::System(system_b));
+                if conflicts.is_empty() {
+                    // one or both systems must be exclusive
+                    let world = core::any::type_name::<World>();
+                    writeln!(message, "    {name_b} conflict on: {world}").unwrap();
+                } else {
+                    let conflict_names: Box<[_]> = conflicts
+                        .iter()
+                        .map(|id| components.get_name(*id).unwrap())
+                        .collect();
+                    writeln!(message, "    {name_b} conflict on: {conflict_names:?}").unwrap();
+                }
+            }
+            if already_reported > 0 {
+                writeln!(
+                    message,
+                    "    ... skipping {already_reported} previously reported conflicts."
+                )
+                .unwrap();
+            }
+            writeln!(message).unwrap();
+        }
+        // Remove the trailing new-line, since users are likely to call println!() with this.
+        if message.ends_with('\n') {
+            message.pop();
+        }
+
+        message
+    }
+
     /// Converts the conflicting systems into an iterator of their system names
     /// and the names of the components they conflict on.
-    pub fn to_string(
+    pub fn iter_pair_strings(
         &self,
         graph: &ScheduleGraph,
         components: &Components,

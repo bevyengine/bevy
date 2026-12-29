@@ -1,9 +1,10 @@
 mod iter;
+mod parallel_write;
 mod write;
 
 use criterion::{criterion_group, Criterion};
 
-criterion_group!(benches, send, iter);
+criterion_group!(benches, send, iter, parallel_write::parallel_send);
 
 fn send(c: &mut Criterion) {
     let mut group = c.benchmark_group("events_send");

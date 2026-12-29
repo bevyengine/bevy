@@ -1,9 +1,14 @@
-use bevy_app::Propagate;
-use bevy_color::{Alpha, Srgba};
+use bevy_app::{App, Plugin, Propagate};
+use bevy_color::Srgba;
 use bevy_ecs::{
-    event::EntityEvent, hierarchy::Children, observer::On, reflect::ReflectComponent,
-    system::Commands,
+    event::EntityEvent,
+    hierarchy::Children,
+    lifecycle::Add,
+    observer::On,
+    reflect::ReflectComponent,
+    system::{Commands, Query},
 };
+use bevy_picking::cursor::EntityCursor;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, SceneComponent, SceneList};
 use bevy_text::{FontSourceTemplate, FontWeight};
@@ -12,7 +17,8 @@ use bevy_ui::{
     FlexDirection, GlobalZIndex, JustifyContent, Node, OverrideClip, PositionType, UiRect, Val,
 };
 use bevy_ui_widgets::{
-    Activate, Dialog, DialogDragHandle, ModalDialog, ModalDialogBarrier, RequestClose,
+    Activate, Dialog, DialogDragHandle, DialogResizeHandle, ModalDialog, ModalDialogBarrier,
+    RequestClose,
 };
 
 use crate::{
@@ -291,4 +297,26 @@ impl FeathersDialogFooter {
             }
         }
     }
+}
+
+/// Shows a resize cursor over each [`DialogResizeHandle`], pointing along the edge it moves.
+pub struct FeathersDialogPlugin;
+
+impl Plugin for FeathersDialogPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_observer(resize_handle_cursor);
+    }
+}
+
+fn resize_handle_cursor(
+    add: On<Add<DialogResizeHandle>>,
+    q_handles: Query<&DialogResizeHandle>,
+    mut commands: Commands,
+) {
+    let Ok(DialogResizeHandle(edge)) = q_handles.get(add.event_target()) else {
+        return;
+    };
+    commands
+        .entity(add.event_target())
+        .insert(EntityCursor::System(edge.resize_cursor()));
 }

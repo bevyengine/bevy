@@ -355,10 +355,11 @@ impl MeshAllocator {
     /// Returns the number of index allocations that this mesh allocator
     /// manages.
     pub fn index_allocation_count(&self) -> usize {
-        self.key_to_slab
-            .keys()
-            .filter(|key| key.class == ElementClass::Index)
-            .count()
+        self.slabs
+            .values()
+            .filter(|slab| slab.element_layout().class == ElementClass::Index)
+            .map(Slab::allocation_count)
+            .sum()
     }
 
     /// Given the ID of a mesh, returns the ID of the slab that contains the
@@ -955,6 +956,7 @@ mod tests {
             mesh_id,
             ElementClass::MorphTarget
         ));
+        assert_eq!(mesh_allocator.index_allocation_count(), 1);
 
         mesh_allocator.free_meshes(&extracted_meshes);
 

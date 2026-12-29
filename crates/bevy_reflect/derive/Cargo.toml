@@ -35,7 +35,7 @@ uuid = { version = "1.21.0", default-features = false, features = [
   "v4",
 ], optional = true }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[target.'cfg(target_family = "wasm")'.dependencies]
 # TODO: Assuming all wasm builds are for the browser. Require `no_std` support to break assumption.
 uuid = { version = "1.21.0", default-features = false, features = ["js"] }
 
