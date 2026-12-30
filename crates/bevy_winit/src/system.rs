@@ -9,7 +9,10 @@ use bevy_ecs::{
     prelude::{Changed, Commands, Component},
     system::{Local, NonSendMarker, Query, SystemParamItem},
 };
-use bevy_input::keyboard::{Key, KeyCode, KeyboardFocusLost, KeyboardInput};
+use bevy_input::{
+    keyboard::{Key, KeyCode, KeyboardFocusLost, KeyboardInput},
+    timestamp::InputTimestamp,
+};
 use bevy_time::{Real, Time};
 use bevy_window::{
     ClosingWindow, CursorOptions, HasWindows, Monitor, OnMonitor, PrimaryMonitor, RawHandleWrapper,
@@ -172,7 +175,7 @@ pub(crate) fn check_keyboard_focus_lost(
                     repeat: false,
                     window,
                     text: None,
-                    timestamp: time.elapsed(),
+                    timestamp: InputTimestamp::frame(&time),
                 };
                 window_event_writer.write(WindowEvent::KeyboardInput(event));
             }

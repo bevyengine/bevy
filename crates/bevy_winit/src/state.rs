@@ -12,6 +12,7 @@ use bevy_input::{
     gestures::*,
     keyboard::{Key, KeyCode, KeyboardInput},
     mouse::{MouseButtonInput, MouseMotion, MouseScrollUnit, MouseWheel},
+    timestamp::InputTimestamp,
 };
 use bevy_log::{trace, warn};
 use bevy_math::{ivec2, DVec2, Vec2};
@@ -221,7 +222,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
 
         WINIT_WINDOWS.with_borrow(|winit_windows| {
             ACCESS_KIT_ADAPTERS.with_borrow_mut(|access_kit_adapters| {
-                let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+                let timestamp = InputTimestamp::frame(self.app.world().resource::<Time<Real>>());
 
                 let mut windows = self
                     .windows_system_state
@@ -469,7 +470,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
         _device_id: DeviceId,
         event: DeviceEvent,
     ) {
-        let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+        let timestamp = InputTimestamp::frame(self.app.world().resource::<Time<Real>>());
 
         self.device_event_received = true;
 
@@ -819,7 +820,7 @@ impl WinitAppRunnerState {
     /// already been applied to `WinitWindowPressedKeys`, so ordinary
     /// modifier presses and releases synthesize nothing.
     fn reconcile_pending_modifiers(&mut self) {
-        let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+        let timestamp = InputTimestamp::frame(self.app.world().resource::<Time<Real>>());
 
         if self.pending_modifiers.is_empty() {
             return;

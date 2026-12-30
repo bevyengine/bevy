@@ -1084,6 +1084,7 @@ fn focus_with_keyboard(app: &mut App, entity: Entity) {
 fn press_key(app: &mut App, window: Entity, key_code: bevy_input::keyboard::KeyCode) {
     use bevy_input::{
         keyboard::{Key, KeyCode, KeyboardInput, NativeKey},
+        timestamp::InputTimestamp,
         ButtonState,
     };
     let logical_key = match key_code {
@@ -1099,7 +1100,7 @@ fn press_key(app: &mut App, window: Entity, key_code: bevy_input::keyboard::KeyC
         text: None,
         repeat: false,
         window,
-        timestamp: Duration::default(),
+        timestamp: InputTimestamp::default(),
     });
     app.update();
 }

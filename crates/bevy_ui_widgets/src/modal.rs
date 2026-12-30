@@ -159,7 +159,7 @@ impl Plugin for ModalDialogPlugin {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use bevy_input::timestamp::InputTimestamp;
 
     use super::*;
     use bevy_ecs::{entity::Entity, resource::Resource, system::ResMut};
@@ -204,7 +204,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
-            timestamp: Duration::default(),
+            timestamp: InputTimestamp::default(),
         });
         app.update();
     }

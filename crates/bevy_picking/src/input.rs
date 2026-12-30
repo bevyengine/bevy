@@ -154,7 +154,7 @@ pub fn mouse_pick_events(
                     PointerAction::Move {
                         delta: position - *cursor_last,
                     },
-                    time.elapsed(),
+                    InputTimestamp::frame(&time),
                 ));
                 *cursor_last = position;
             }
@@ -254,7 +254,7 @@ pub fn touch_pick_events(
                         pointer,
                         location,
                         PointerAction::Press(PointerButton::Primary),
-                        time.elapsed(),
+                        InputTimestamp::frame(&time),
                     ));
 
                     touch_cache.insert(touch.id, *touch);
@@ -271,7 +271,7 @@ pub fn touch_pick_events(
                             PointerAction::Move {
                                 delta: touch.position - last_touch.position,
                             },
-                            time.elapsed(),
+                            InputTimestamp::frame(&time),
                         ));
                     }
                     touch_cache.insert(touch.id, *touch);
@@ -281,7 +281,7 @@ pub fn touch_pick_events(
                         pointer,
                         location,
                         PointerAction::Release(PointerButton::Primary),
-                        time.elapsed(),
+                        InputTimestamp::frame(&time),
                     ));
                     touch_cache.remove(&touch.id);
                 }
@@ -290,7 +290,7 @@ pub fn touch_pick_events(
                         pointer,
                         location,
                         PointerAction::Cancel,
-                        time.elapsed(),
+                        InputTimestamp::frame(&time),
                     ));
                     touch_cache.remove(&touch.id);
                 }

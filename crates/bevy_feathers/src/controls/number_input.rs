@@ -2720,7 +2720,7 @@ impl Plugin for NumberInputPlugin {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use bevy_input::timestamp::InputTimestamp;
 
     use super::*;
     use bevy_app::App;
@@ -3850,7 +3850,7 @@ mod tests {
                 text: None,
                 repeat: false,
                 window,
-                timestamp: Duration::default(),
+                timestamp: InputTimestamp::default(),
             },
             window,
         ));

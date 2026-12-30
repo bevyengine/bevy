@@ -20,6 +20,8 @@ use bevy_ecs::{
     system::{Commands, Res},
 };
 use bevy_image::{Image, ToExtents};
+#[cfg(feature = "bevy_picking")]
+use bevy_input::timestamp::InputTimestamp;
 use bevy_log::warn_once;
 use bevy_math::UVec2;
 #[cfg(feature = "bevy_picking")]
@@ -180,7 +182,7 @@ pub fn viewport_picking(
                 location,
                 pointer_id: viewport_pointer_id,
                 action: input.action,
-                timestamp: time.elapsed(),
+                timestamp: InputTimestamp::frame(&time),
             });
         }
     }

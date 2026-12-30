@@ -232,7 +232,7 @@ fn cleanup_drag_proxies_on_escape(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use bevy_input::timestamp::InputTimestamp;
 
     use super::*;
     use bevy_app::PreUpdate;
@@ -660,7 +660,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
-            timestamp: Duration::default(),
+            timestamp: InputTimestamp::default(),
         });
         app.update();
 

@@ -542,7 +542,7 @@ pub fn update_is_directly_hovered(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use bevy_input::timestamp::InputTimestamp;
 
     use bevy_camera::Camera;
 
@@ -829,7 +829,7 @@ mod tests {
                 position: Vec2::ZERO,
             },
             action,
-            Duration::default(),
+            InputTimestamp::default(),
         )
     }
 

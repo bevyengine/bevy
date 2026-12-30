@@ -836,6 +836,7 @@ impl Plugin for TextInputPlugin {
 mod tests {
     use super::*;
     use bevy_app::Update;
+    use bevy_input::timestamp::InputTimestamp;
     use bevy_input::{
         keyboard::{KeyCode, NativeKey, NativeKeyCode},
         ButtonState, InputPlugin,
@@ -870,7 +871,7 @@ mod tests {
                 text: Some(text.into()),
                 repeat,
                 window,
-                timestamp: Duration::default(),
+                timestamp: InputTimestamp::default(),
             });
         }
         app.update();
@@ -1102,7 +1103,7 @@ mod tests {
             text: None,
             repeat: false,
             window: World::default().spawn_empty().id(),
-            timestamp: Duration::default(),
+            timestamp: InputTimestamp::default(),
         }
     }
 
@@ -1215,7 +1216,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
-            timestamp: Duration::default(),
+            timestamp: InputTimestamp::default(),
         });
         app.update();
 

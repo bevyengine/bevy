@@ -620,7 +620,7 @@ impl IsFocused for World {
 
 #[cfg(test)]
 mod tests {
-    use core::time::Duration;
+    use bevy_input::timestamp::InputTimestamp;
 
     use super::*;
 
@@ -654,7 +654,7 @@ mod tests {
             text: Some("A".into()),
             repeat: false,
             window,
-            timestamp: Duration::default(),
+            timestamp: InputTimestamp::default(),
         }
     }
 

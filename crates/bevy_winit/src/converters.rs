@@ -1,10 +1,9 @@
 //! Helpers for mapping between winit and bevy types
-use std::time::Duration;
-
 use bevy_ecs::entity::Entity;
 use bevy_input::{
     keyboard::{KeyCode, KeyboardInput, NativeKeyCode},
     mouse::MouseButton,
+    timestamp::InputTimestamp,
     touch::{ForceTouch, TouchInput, TouchPhase},
     ButtonState,
 };
@@ -20,7 +19,7 @@ use bevy_window::ScreenEdge;
 pub fn convert_keyboard_input(
     keyboard_input: &winit::event::KeyEvent,
     window: Entity,
-    timestamp: Duration,
+    timestamp: InputTimestamp,
 ) -> KeyboardInput {
     KeyboardInput {
         state: convert_element_state(keyboard_input.state),
@@ -68,7 +67,7 @@ pub fn convert_touch_input(
     touch_input: winit::event::Touch,
     location: winit::dpi::LogicalPosition<f64>,
     window_entity: Entity,
-    timestamp: Duration,
+    timestamp: InputTimestamp,
 ) -> TouchInput {
     TouchInput {
         phase: convert_touch_phase(touch_input.phase),

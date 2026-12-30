@@ -737,6 +737,7 @@ fn update_tree_view_derived_state(
 
 #[cfg(test)]
 mod tests {
+    use bevy_input::timestamp::InputTimestamp;
     use std::time::Duration;
 
     use super::*;
@@ -813,7 +814,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
-            timestamp: Duration::default(),
+            timestamp: InputTimestamp::default(),
         });
         app.update();
     }
@@ -1709,7 +1710,7 @@ mod tests {
                 PointerId::Mouse,
                 location.clone(),
                 PointerAction::Press(PointerButton::Primary),
-                Duration::default(),
+                InputTimestamp::default(),
             ));
             assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
 
@@ -1721,7 +1722,7 @@ mod tests {
                 PointerId::Mouse,
                 location.clone(),
                 PointerAction::Release(PointerButton::Primary),
-                Duration::default(),
+                InputTimestamp::default(),
             ));
             assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
         };

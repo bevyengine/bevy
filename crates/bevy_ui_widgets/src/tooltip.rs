@@ -794,6 +794,7 @@ mod tests {
     use bevy_camera::{ComputedCameraValues, RenderTargetInfo, Viewport};
     use bevy_ecs::{change_detection::DetectChanges, world::Ref};
     use bevy_input::keyboard::Key;
+    use bevy_input::timestamp::InputTimestamp;
     use bevy_input_focus::FocusCause;
     use bevy_math::UVec2;
     use bevy_picking::{
@@ -942,7 +943,7 @@ mod tests {
     }
 
     fn pointer(app: &mut App, action: PointerAction) {
-        let timestamp = app.world().resource::<Time<Real>>().elapsed();
+        let timestamp = InputTimestamp::synthetic(app.world().resource::<Time<Real>>().elapsed());
         let location = location(no_target(), Vec2::new(40.0, 30.0));
         app.world_mut().write_message(PointerInput::new(
             PointerId::Mouse,
@@ -976,7 +977,7 @@ mod tests {
             text: None,
             repeat: false,
             window: Entity::PLACEHOLDER,
-            timestamp: Duration::default(),
+            timestamp: InputTimestamp::default(),
         });
     }
 

@@ -1,8 +1,10 @@
 //! Timing information for input messages.
 use core::time::Duration;
 
+use bevy_time::{Real, Time};
+
 #[cfg(feature = "bevy_reflect")]
-use bevy_reflect::Reflect;
+use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 
 #[cfg(all(feature = "serialize", feature = "bevy_reflect"))]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
@@ -15,7 +17,7 @@ use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 #[cfg_attr(
     feature = "bevy_reflect",
     derive(Reflect),
-    reflect(Debug, PartialEq, PartialOrd, Hash, Clone)
+    reflect(Debug, Default, PartialEq, PartialOrd, Hash, Clone)
 )]
 #[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
@@ -31,6 +33,33 @@ pub struct InputTimestamp {
     pub elapsed_time: Duration,
     /// How the timing was measured.
     pub source: TimestampSource,
+}
+
+/// A [`TimestampSource::Synthetic`] timestamp with an elapsed time of zero.
+///
+/// This is useful for tests and other virtual input, where the exact time is unimportant.
+impl Default for InputTimestamp {
+    fn default() -> Self {
+        Self::synthetic(Duration::ZERO)
+    }
+}
+
+impl InputTimestamp {
+    /// Creates a [`TimestampSource::Frame`] timestamp at the current [`Time<Real>::elapsed`](Time::elapsed).
+    pub fn frame(time: &Time<Real>) -> Self {
+        Self {
+            elapsed_time: time.elapsed(),
+            source: TimestampSource::Frame,
+        }
+    }
+
+    /// Creates a [`TimestampSource::Synthetic`] timestamp at `elapsed_time`.
+    pub const fn synthetic(elapsed_time: Duration) -> Self {
+        Self {
+            elapsed_time,
+            source: TimestampSource::Synthetic,
+        }
+    }
 }
 
 /// How an [`InputTimestamp`] was measured.

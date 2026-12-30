@@ -11,13 +11,12 @@
 use crate::backend::HitData;
 use bevy_camera::{Camera, NormalizedRenderTarget, RenderTarget};
 use bevy_ecs::{lifecycle::HookContext, prelude::*, world::DeferredWorld};
-use bevy_input::{mouse::MouseScrollUnit, touch::TouchPhase};
+use bevy_input::{mouse::MouseScrollUnit, timestamp::InputTimestamp, touch::TouchPhase};
 use bevy_math::Vec2;
 use bevy_platform::collections::HashMap;
 use bevy_reflect::prelude::*;
 use bevy_window::PrimaryWindow;
 use core::{fmt::Debug, ops::Deref};
-use std::time::Duration;
 use uuid::Uuid;
 
 /// Identifies a unique pointer entity. `Mouse` and `Touch` pointers are automatically spawned.
@@ -289,8 +288,8 @@ pub struct PointerInput {
     pub location: Location,
     /// The action that the event describes.
     pub action: PointerAction,
-    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
-    pub timestamp: Duration,
+    /// When this input occurred.
+    pub timestamp: InputTimestamp,
 }
 
 impl PointerInput {
@@ -301,7 +300,7 @@ impl PointerInput {
         pointer_id: PointerId,
         location: Location,
         action: PointerAction,
-        timestamp: Duration,
+        timestamp: InputTimestamp,
     ) -> PointerInput {
         PointerInput {
             pointer_id,
