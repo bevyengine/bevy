@@ -662,7 +662,6 @@ impl LoadContextBackend for ProcessLoadBackend<'_> {
                 let meta = loader.default_meta();
                 (meta, loader, ReaderRef::Borrowed(reader))
             } else {
-                // TODO: Check override unapproved here.
                 let (meta, loader, reader) = AssetServer::get_meta_loader_and_reader_internal(
                     &path,
                     self.processor.sources(),

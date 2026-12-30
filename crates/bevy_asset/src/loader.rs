@@ -843,7 +843,6 @@ impl LoadContextBackend for AssetServerLoadBackend<'_> {
                 let meta = loader.default_meta();
                 (meta, loader, ReaderRef::Borrowed(reader))
             } else {
-                // TODO: Check override unapproved here.
                 let (meta, loader, reader) = self
                     .server
                     .get_meta_loader_and_reader(&path)
