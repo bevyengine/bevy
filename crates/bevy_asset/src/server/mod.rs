@@ -1,5 +1,5 @@
 mod info;
-mod loaders;
+pub(crate) mod loaders;
 
 use crate::{
     folder::LoadedFolder,
@@ -15,9 +15,9 @@ use crate::{
     },
     path::AssetPath,
     Asset, AssetEvent, AssetHandleProvider, AssetId, AssetIndex, AssetLoadFailedEvent,
-    AssetMetaCheck, Assets, DeserializeMetaError, ErasedAssetIndex, ErasedLoadedAsset, Handle,
-    LoadedUntypedAsset, UnapprovedPathMode, UntypedAssetId, UntypedAssetLoadFailedEvent,
-    UntypedHandle, VisitAssetDependencies,
+    AssetMetaCheck, AssetServerLoadBackend, Assets, DeserializeMetaError, ErasedAssetIndex,
+    ErasedLoadedAsset, Handle, LoadedUntypedAsset, UnapprovedPathMode, UntypedAssetId,
+    UntypedAssetLoadFailedEvent, UntypedHandle, VisitAssetDependencies,
 };
 use alloc::{borrow::ToOwned, boxed::Box, vec, vec::Vec};
 use alloc::{
@@ -37,12 +37,11 @@ use bevy_tasks::IoTaskPool;
 use core::{
     any::{type_name, TypeId},
     future::Future,
-    panic::AssertUnwindSafe,
     task::Poll,
 };
 use crossbeam_channel::{Receiver, Sender};
 use derive_more::derive::From;
-use futures_lite::{FutureExt, StreamExt};
+use futures_lite::StreamExt;
 use info::*;
 use loaders::*;
 use std::path::{Path, PathBuf};
@@ -267,15 +266,7 @@ impl AssetServer {
         &self,
         type_name: &str,
     ) -> Result<Arc<dyn ErasedAssetLoader>, MissingAssetLoaderForTypeNameError> {
-        let error = || MissingAssetLoaderForTypeNameError {
-            type_name: type_name.to_string(),
-        };
-
-        let loader = self
-            .read_loaders()
-            .get_by_name(type_name)
-            .ok_or_else(error)?;
-        loader.get().await.map_err(|_| error())
+        AssetLoaders::get_by_name_async(self.read_loaders(), type_name).await
     }
 
     /// This method has been renamed to [`AssetServer::get_asset_loader_with_path`]
@@ -295,23 +286,7 @@ impl AssetServer {
     ) -> Result<Arc<dyn ErasedAssetLoader>, MissingAssetLoaderForExtensionError> {
         let path = path.into();
 
-        let error = || {
-            let Some(full_extension) = path.get_full_extension() else {
-                return MissingAssetLoaderForExtensionError {
-                    extensions: Vec::new(),
-                };
-            };
-
-            let mut extensions = vec![full_extension.to_string()];
-            extensions.extend(
-                AssetPath::iter_secondary_extensions(full_extension).map(ToString::to_string),
-            );
-
-            MissingAssetLoaderForExtensionError { extensions }
-        };
-
-        let loader = self.read_loaders().get_by_path(&path).ok_or_else(error)?;
-        loader.get().await.map_err(|_| error())
+        AssetLoaders::get_by_path_async(self.read_loaders(), &path).await
     }
 
     /// Begins loading an [`Asset`] of type `A` stored at `path`. This will not block on the asset load. Instead,
@@ -496,6 +471,10 @@ impl AssetServer {
                     index,
                     loaded_asset: LoadedAsset::new_with_dependencies(LoadedUntypedAsset { handle })
                         .into(),
+                    // We don't need to track loader dependencies for untyped assets. Their typed
+                    // counterpart will track the dependencies and reload when appropriate. We don't
+                    // need to reload the untyped handle at all.
+                    loader_dependencies: Default::default(),
                 }),
                 Err(err) => {
                     error!("{err}");
@@ -676,16 +655,18 @@ impl AssetServer {
             (asset_id.unwrap(), None, path.clone())
         };
 
-        match self
-            .load_with_settings_loader_and_reader(
-                &base_path,
-                meta.loader_settings().expect("meta is set to Load"),
-                &*loader,
-                &mut *reader,
-                true,
-                false,
-            )
-            .await
+        let backend = AssetServerLoadBackend {
+            server: self,
+            loader_dependencies: Default::default(),
+        };
+        match LoadContext::load_with_settings_loader_and_reader(
+            &backend,
+            &base_path,
+            meta.loader_settings().expect("meta is set to Load"),
+            &*loader,
+            &mut *reader,
+        )
+        .await
         {
             Ok(loaded_asset) => {
                 let final_handle = if let Some(label) = path.label_cow() {
@@ -746,6 +727,10 @@ impl AssetServer {
                 self.send_asset_event(InternalAssetEvent::Loaded {
                     index: base_asset_id,
                     loaded_asset,
+                    loader_dependencies: backend
+                        .loader_dependencies
+                        .into_inner()
+                        .unwrap_or_else(PoisonError::into_inner),
                 });
                 Ok(final_handle)
             }
@@ -856,6 +841,7 @@ impl AssetServer {
             // `get_or_create_path_handle_erased` always returns Strong variant, so this is safe.
             index: (&handle).try_into().unwrap(),
             loaded_asset,
+            loader_dependencies: Default::default(),
         });
         handle
     }
@@ -893,6 +879,7 @@ impl AssetServer {
                         .send(InternalAssetEvent::Loaded {
                             index,
                             loaded_asset,
+                            loader_dependencies: Default::default(),
                         })
                         .unwrap();
                 }
@@ -1025,6 +1012,7 @@ impl AssetServer {
                             LoadedFolder { handles },
                         )
                         .into(),
+                        loader_dependencies: Default::default(),
                     }),
                     Err(err) => {
                         error!("Failed to load folder. {err}");
@@ -1353,21 +1341,6 @@ impl AssetServer {
         .typed()
     }
 
-    /// Retrieve a handle for the given path. This will create a handle (and [`AssetInfo`]) if it does not exist
-    pub(crate) fn get_or_create_path_handle<'a, A: Asset>(
-        &self,
-        path: impl Into<AssetPath<'a>>,
-        meta_transform: Option<MetaTransform>,
-    ) -> Handle<A> {
-        self.get_or_create_path_handle_erased(
-            path.into().into_owned(),
-            TypeId::of::<A>(),
-            Some(type_name::<A>()),
-            meta_transform,
-        )
-        .typed_unchecked()
-    }
-
     /// Retrieve a handle for the given path, where the asset type ID and name
     /// are not known statically.
     ///
@@ -1401,12 +1374,36 @@ impl AssetServer {
         ),
         AssetLoadError,
     > {
-        let source = self.get_source(asset_path.source())?;
-        let asset_reader = match self.data.mode {
+        Self::get_meta_loader_and_reader_internal(
+            asset_path,
+            &self.data.sources,
+            &self.data.loaders,
+            self.data.mode,
+            &self.data.meta_check,
+        )
+        .await
+    }
+
+    pub(crate) async fn get_meta_loader_and_reader_internal<'a>(
+        asset_path: &'a AssetPath<'_>,
+        sources: &'a AssetSources,
+        loaders: &RwLock<AssetLoaders>,
+        mode: AssetServerMode,
+        meta_check: &AssetMetaCheck,
+    ) -> Result<
+        (
+            Box<dyn AssetMetaDyn>,
+            Arc<dyn ErasedAssetLoader>,
+            Box<dyn Reader + 'a>,
+        ),
+        AssetLoadError,
+    > {
+        let source = sources.get(asset_path.source())?;
+        let asset_reader = match mode {
             AssetServerMode::Unprocessed => source.reader(),
             AssetServerMode::Processed => source.processed_reader()?,
         };
-        let read_meta = match &self.data.meta_check {
+        let read_meta = match meta_check {
             AssetMetaCheck::Always => true,
             AssetMetaCheck::Paths(paths) => paths.contains(asset_path),
             AssetMetaCheck::Never => false,
@@ -1448,7 +1445,11 @@ impl AssetServer {
                             })
                         }
                     };
-                    let loader = self.get_asset_loader_with_type_name(&loader_name).await?;
+                    let loader = AssetLoaders::get_by_name_async(
+                        loaders.read().unwrap_or_else(PoisonError::into_inner),
+                        &loader_name,
+                    )
+                    .await?;
                     let meta = loader.deserialize_meta(&meta_bytes).map_err(|e| {
                         AssetLoadError::DeserializeMeta {
                             path: asset_path.clone_owned(),
@@ -1460,7 +1461,12 @@ impl AssetServer {
                 }
                 Err(AssetReaderError::NotFound(_)) => {
                     // TODO: Handle error transformation
-                    let loader = { self.read_loaders().find(asset_path) };
+                    let loader = {
+                        loaders
+                            .read()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .find(asset_path)
+                    };
 
                     let error = || AssetLoadError::MissingAssetLoader(asset_path.to_string());
 
@@ -1472,7 +1478,12 @@ impl AssetServer {
                 Err(err) => return Err(err.into()),
             }
         } else {
-            let loader = { self.read_loaders().find(asset_path) };
+            let loader = {
+                loaders
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .find(asset_path)
+            };
 
             let error = || AssetLoadError::MissingAssetLoader(asset_path.to_string());
 
@@ -1483,45 +1494,6 @@ impl AssetServer {
         };
         let reader = asset_reader.read(asset_path.path_cow()).await?;
         Ok((meta, loader, reader))
-    }
-
-    pub(crate) async fn load_with_settings_loader_and_reader(
-        &self,
-        asset_path: &AssetPath<'_>,
-        settings: &dyn Settings,
-        loader: &dyn ErasedAssetLoader,
-        reader: &mut dyn Reader,
-        load_dependencies: bool,
-        populate_hashes: bool,
-    ) -> Result<ErasedLoadedAsset, AssetLoadError> {
-        // TODO: experiment with this
-        let asset_path = asset_path.clone_owned();
-        let load_context =
-            LoadContext::new(self, asset_path.clone(), load_dependencies, populate_hashes);
-        let load = AssertUnwindSafe(loader.load(reader, settings, load_context)).catch_unwind();
-        #[cfg(feature = "trace")]
-        let load = {
-            use tracing::Instrument;
-
-            let span = tracing::info_span!(
-                "asset loading",
-                loader = loader.type_path(),
-                asset = asset_path.to_string()
-            );
-            load.instrument(span)
-        };
-        load.await
-            .map_err(|_| AssetLoadError::AssetLoaderPanic {
-                path: asset_path.clone_owned(),
-                loader_name: loader.type_path(),
-            })?
-            .map_err(|e| {
-                AssetLoadError::AssetLoaderError(AssetLoaderError {
-                    path: asset_path.clone_owned(),
-                    loader_name: loader.type_path(),
-                    error: e.into(),
-                })
-            })
     }
 
     /// Returns a future that will suspend until the specified asset and its dependencies finish
@@ -1668,12 +1640,29 @@ impl AssetServer {
         path: impl Into<AssetPath<'_>>,
     ) -> Result<(), WriteDefaultMetaError> {
         let path = path.into();
-        let loader = self.get_asset_loader_with_path(&path).await?;
+        Self::write_default_loader_meta_file_for_path_internal(
+            path,
+            &self.data.loaders,
+            &self.data.sources,
+        )
+        .await
+    }
+
+    pub(crate) async fn write_default_loader_meta_file_for_path_internal(
+        path: AssetPath<'_>,
+        loaders: &RwLock<AssetLoaders>,
+        sources: &AssetSources,
+    ) -> Result<(), WriteDefaultMetaError> {
+        let loader = AssetLoaders::get_by_path_async(
+            loaders.read().unwrap_or_else(PoisonError::into_inner),
+            &path,
+        )
+        .await?;
 
         let meta = loader.default_meta();
         let serialized_meta = meta.serialize();
 
-        let source = self.get_source(path.source())?;
+        let source = sources.get(path.source())?;
 
         let reader = source.reader();
         match reader.read_meta_bytes(path.path()).await {
@@ -1881,10 +1870,12 @@ pub fn handle_internal_asset_events(world: &mut World) {
                 InternalAssetEvent::Loaded {
                     index,
                     loaded_asset,
+                    loader_dependencies,
                 } => {
                     infos.process_asset_load(
                         index,
                         loaded_asset,
+                        loader_dependencies,
                         world,
                         &server.data.asset_event_sender,
                     );
@@ -2082,6 +2073,7 @@ pub(crate) enum InternalAssetEvent {
     Loaded {
         index: ErasedAssetIndex,
         loaded_asset: ErasedLoadedAsset,
+        loader_dependencies: HashSet<AssetPath<'static>>,
     },
     LoadedWithDependencies {
         index: ErasedAssetIndex,
@@ -2278,9 +2270,9 @@ pub enum AssetLoadError {
 #[derive(Error, Debug, Clone)]
 #[error("Failed to load asset '{path}' with asset loader '{loader_name}': {error}")]
 pub struct AssetLoaderError {
-    path: AssetPath<'static>,
-    loader_name: &'static str,
-    error: Arc<BevyError>,
+    pub(crate) path: AssetPath<'static>,
+    pub(crate) loader_name: &'static str,
+    pub(crate) error: Arc<BevyError>,
 }
 
 impl AssetLoaderError {
