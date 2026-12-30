@@ -86,7 +86,7 @@ fn format_files(files: Vec<PathBuf>, check: bool) {
                     // reset color
                     print!("\x1b[0m");
                 }
-                print!("\n");
+                println!();
             }
         } else {
             fs::write(path, out).expect("Failed to write to file");

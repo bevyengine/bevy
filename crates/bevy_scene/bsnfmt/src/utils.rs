@@ -105,7 +105,7 @@ pub(crate) fn fmt_bevy_dot_expr(dot_expr: &TokenStream, base: usize, level: usiz
         out.push('\n');
         out.push_str(&indent(base, level));
         out.push('.');
-        out.push_str(&formatted.join("").trim());
+        out.push_str(formatted.join("").trim());
     }
     out
 }

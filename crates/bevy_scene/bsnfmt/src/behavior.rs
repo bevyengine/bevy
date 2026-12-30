@@ -17,7 +17,7 @@ impl<'ast, 'a> Visit<'ast> for BsnVisitor<'a> {
         let is_bsn_list = mac.path.is_ident("bsn_list");
         if !is_bsn && !is_bsn_list {
             return visit_macro(self, mac);
-        };
+        }
 
         let mac_span = mac.span();
         let (start_line, start_column) = (mac_span.start().line, mac_span.start().column);

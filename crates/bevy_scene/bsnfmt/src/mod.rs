@@ -174,7 +174,8 @@ Transform::from_xyz(10.,10.,  10.,)     .looking_at( Vec3::ZERO , Vec3::Y)
     "#,
         r#"
     #Name
-    Transform::from_xyz(10., 10., 10.).looking_at(Vec3::ZERO, Vec3::Y)
+    Transform::from_xyz(10., 10., 10.)
+        .looking_at(Vec3::ZERO, Vec3::Y)
     Mesh3d(asset_value(Cuboid::from_length(1.0)))
     MeshMaterial3d<StandardMaterial>(asset_value(Color::srgb_u8(255, 0, 0)))
     "#
@@ -183,7 +184,7 @@ Transform::from_xyz(10.,10.,  10.,)     .looking_at( Vec3::ZERO , Vec3::Y)
     test_fmt!(
         ui_root_node,
         BsnRoot,
-        r#"{
+        r#"
             #Name
     Node {
                 width: Val:: Percent(100.0 ) ,
@@ -204,7 +205,7 @@ Children [
         })
         BackgroundColor(Color::srgb(0.4, 0.15, 0.15))
 ]
-        }"#,
+        "#,
         r#"
     #Name
     Node {
@@ -232,7 +233,6 @@ Children [
         button_with_complex_template,
         BsnRoot,
         r#"
-        {
             #Button
         Button
         Node {
@@ -259,7 +259,6 @@ Children [
                 TextColor(Color::srgb(0.9, 0.9, 0.9))
             TextShadow
         )]
-    }
         "#,
         r#"
     #Button
@@ -295,7 +294,7 @@ Children [
     test_fmt!(
         patching_and_inheritance,
         BsnRoot,
-        r#"{
+        r#"
             : "scenes/player.bsn"
     @Transform {
         translation: Vec3:: new (0.0, 1.0, 0.0),
@@ -304,7 +303,7 @@ Children [
             @Sprite::default()
                 @Visibility::Visible
                     #my_entity
-        }"#,
+        "#,
         r#"
     : "scenes/player.bsn"
     @Transform {
@@ -320,7 +319,7 @@ Children [
     test_fmt!(
         nested_patches_in_children,
         BsnRoot,
-        r#"{
+        r#"
             Node {
                     width: Val ::
                     Percent(100.0),
@@ -334,7 +333,7 @@ Children [
     }
                 ),
             ]
-        }"#,
+        "#,
         r#"
     Node {
         width: Val::Percent(100.0),
