@@ -96,7 +96,7 @@ wgpu-types = "31"
 
 [dev-dependencies]
 # noop backend used by render system tests
-wgpu = { version = "30", default-features = false, features = ["noop"] }
+wgpu = { version = "31", default-features = false, features = ["noop"] }
 
 [lints]
 workspace = true
