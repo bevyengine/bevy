@@ -43,7 +43,7 @@ const LAYER_BASE: u32 = 0;
 const LAYER_CLEARCOAT: u32 = 1;
 
 // Fog volumes with `surface_shadows`: the fog between a surface and a light, as
-// an optical depth (metres of the segment inside each volume times its
+// an optical depth (meters of the segment inside each volume times its
 // extinction), dims the light by `exp(-optical_depth)`. The segment goes from
 // `P` along `L` for `distance_to_light`, within `segment_min` and `segment_max`.
 @if(FOG_VOLUME_SHADOWS)
