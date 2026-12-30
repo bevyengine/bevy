@@ -345,7 +345,9 @@ pub struct RadioGroupPlugin;
 
 impl Plugin for RadioGroupPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(radio_group_on_key_input)
+        app.register_type::<ValueChange<bool>>()
+            .register_type::<ValueChange<Entity>>()
+            .add_observer(radio_group_on_key_input)
             .add_observer(radio_button_on_click)
             .add_observer(radio_button_on_key_input)
             .add_observer(radio_button_on_pointer_down)
@@ -382,6 +384,8 @@ pub fn radio_self_update(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use bevy_app::App;
     use bevy_input::keyboard::Key;
@@ -432,7 +436,7 @@ mod tests {
             pointer: Pointer::new(PointerId::Mouse, window_location(window)),
             button: PointerButton::Primary,
             hit: HitData::new(window, 0.0, None, None),
-            duration: core::time::Duration::from_millis(10),
+            duration: Duration::from_millis(10),
             count: 1,
         });
         app.update();
@@ -482,6 +486,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
 

@@ -1,10 +1,11 @@
 use core::f32::consts::PI;
 
-use super::{RaytracingMesh3d, RaytracingSceneBindings};
+use super::{RaytracingMaterial3d, RaytracingMesh3d, RaytracingSceneBindings};
 use bevy_asset::{AssetEvent, AssetId, Assets, Handle};
 use bevy_camera::{visibility::InheritedVisibility, Camera};
 use bevy_color::{ColorToComponents, LinearRgba};
 use bevy_ecs::{
+    change_detection::DetectChangesMut,
     component::Component,
     lifecycle::RemovedComponents,
     message::MessageReader,
@@ -31,7 +32,8 @@ pub fn extract_raytracing_scene_structural(
             (
                 RenderEntity,
                 &RaytracingMesh3d,
-                &MeshMaterial3d<StandardMaterial>,
+                Option<&RaytracingMaterial3d>,
+                Option<&MeshMaterial3d<StandardMaterial>>,
                 &GlobalTransform,
                 Option<&PreviousGlobalTransform>,
                 Option<&InheritedVisibility>,
@@ -53,7 +55,8 @@ pub fn extract_raytracing_scene_structural(
     for (
         render_entity,
         mesh,
-        material,
+        raytracing_material,
+        mesh_material,
         transform,
         previous_frame_transform,
         inherited_visibility,
@@ -68,7 +71,7 @@ pub fn extract_raytracing_scene_structural(
 
         commands.entity(render_entity).insert((
             mesh.clone(),
-            material.clone(),
+            RaytracingMaterial3d::resolve(raytracing_material, mesh_material),
             *transform,
             previous_frame_transform
                 .cloned()
@@ -106,27 +109,45 @@ pub fn extract_raytracing_scene_transforms(
         });
 }
 
+/// A raytracing instance's mesh, and the components needed to resolve its raytracing material.
+type InstanceMeshAndMaterials<'w> = (
+    RenderEntity,
+    &'w RaytracingMesh3d,
+    Option<&'w RaytracingMaterial3d>,
+    Option<&'w MeshMaterial3d<StandardMaterial>>,
+);
+
 /// Updates the mesh and material of existing raytracing instances in the render world.
 pub fn extract_raytracing_scene_meshes_and_materials(
-    main_instances: Extract<
+    changed_instances: Extract<
         Query<
-            (
-                RenderEntity,
-                &RaytracingMesh3d,
-                &MeshMaterial3d<StandardMaterial>,
-            ),
+            InstanceMeshAndMaterials,
             Or<(
                 Changed<RaytracingMesh3d>,
+                Changed<RaytracingMaterial3d>,
                 Changed<MeshMaterial3d<StandardMaterial>>,
             )>,
         >,
     >,
-    mut render_instances: Query<(&mut RaytracingMesh3d, &mut MeshMaterial3d<StandardMaterial>)>,
+    instances: Extract<Query<InstanceMeshAndMaterials>>,
+    mut removed_raytracing_materials: Extract<RemovedComponents<RaytracingMaterial3d>>,
+    mut removed_mesh_materials: Extract<RemovedComponents<MeshMaterial3d<StandardMaterial>>>,
+    mut render_instances: Query<(&mut RaytracingMesh3d, &mut RaytracingMaterial3d)>,
 ) {
-    for (render_entity, new_mesh, new_material) in &main_instances {
+    let material_removed = removed_raytracing_materials
+        .read()
+        .chain(removed_mesh_materials.read())
+        .filter_map(|main_entity| instances.get(main_entity).ok());
+
+    for (render_entity, new_mesh, raytracing_material, mesh_material) in
+        changed_instances.iter().chain(material_removed)
+    {
         if let Ok((mut mesh, mut material)) = render_instances.get_mut(render_entity) {
-            *mesh = new_mesh.clone();
-            *material = new_material.clone();
+            mesh.set_if_neq(new_mesh.clone());
+            material.set_if_neq(RaytracingMaterial3d::resolve(
+                raytracing_material,
+                mesh_material,
+            ));
         }
     }
 }

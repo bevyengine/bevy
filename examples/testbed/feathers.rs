@@ -12,7 +12,6 @@ use bevy::{
 };
 
 use helpers::Next;
-
 #[derive(FromArgs)]
 /// feathers testbed
 pub struct Args {
@@ -21,9 +20,9 @@ pub struct Args {
 }
 
 fn main() {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     let args: Args = Args::from_args(&[], &[]).unwrap();
 
     let mut app = App::new();
@@ -46,10 +45,36 @@ fn main() {
     )
     .add_systems(OnExit(Scene::Buttons), buttons::teardown)
     .add_systems(
+        OnEnter(Scene::Checkboxes),
+        (checkboxes::setup, checkboxes::scene.spawn()),
+    )
+    .add_systems(OnExit(Scene::Checkboxes), checkboxes::teardown)
+    .add_systems(
+        OnEnter(Scene::Radios),
+        (radios::setup, radios::scene.spawn()),
+    )
+    .add_systems(OnExit(Scene::Radios), radios::teardown)
+    .add_systems(
+        OnEnter(Scene::ToggleSwitches),
+        (toggle_switches::setup, toggle_switches::scene.spawn()),
+    )
+    .add_systems(OnExit(Scene::ToggleSwitches), toggle_switches::teardown)
+    .add_systems(
+        OnEnter(Scene::DisclosureToggles),
+        (disclosure_toggles::setup, disclosure_toggles::scene.spawn()),
+    )
+    .add_systems(
+        OnExit(Scene::DisclosureToggles),
+        disclosure_toggles::teardown,
+    )
+    .add_systems(
         OnEnter(Scene::Sliders),
         (sliders::setup, sliders::scene.spawn()),
     )
     .add_systems(OnExit(Scene::Sliders), sliders::teardown)
+    .add_systems(OnEnter(Scene::Tabs), (tabs::setup, tabs::scene.spawn()))
+    .add_systems(OnExit(Scene::Tabs), tabs::teardown)
+    .add_systems(Update, tabs::stage_drag.run_if(in_state(Scene::Tabs)))
     // Picking updates `Hovered` in `PickingSystems::Hover`, and feathers restyles widgets in
     // `PickingSystems::Last`, so overriding it in between makes the override visible.
     .add_systems(PreUpdate, force_hovered.in_set(PickingSystems::PostHover))
@@ -61,7 +86,11 @@ fn main() {
     };
 
     #[cfg(feature = "bevy_ci_testing")]
-    app.add_systems(Update, helpers::switch_scene_in_ci::<Scene>);
+    app.insert_resource(bevy::picking::input::PointerInputSettings {
+        is_mouse_enabled: false,
+        is_touch_enabled: false,
+    })
+    .add_systems(Update, helpers::switch_scene_in_ci::<Scene>);
 
     app.run();
 }
@@ -69,13 +98,28 @@ fn main() {
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, States, Default)]
 enum Scene {
     #[default]
+    /// Actions and Toggles
     Buttons,
+    Checkboxes,
+    Radios,
+    ToggleSwitches,
+    DisclosureToggles,
     /// Inputs & Value Entry
     Sliders,
+    /// Workspace & Navigation
+    Tabs,
 }
 
 impl Scene {
-    const ALL_ORDERED: &'static [Scene] = &[Scene::Buttons, Scene::Sliders];
+    const ALL_ORDERED: &'static [Scene] = &[
+        Scene::Buttons,
+        Scene::Checkboxes,
+        Scene::Radios,
+        Scene::ToggleSwitches,
+        Scene::DisclosureToggles,
+        Scene::Sliders,
+        Scene::Tabs,
+    ];
 }
 
 impl std::str::FromStr for Scene {
@@ -287,6 +331,527 @@ mod buttons {
     }
 }
 
+/// Regression test for [`FeathersCheckbox`]
+mod checkboxes {
+    use bevy::{
+        feathers::{
+            controls::FeathersCheckbox,
+            display::{caption, label},
+            theme::ThemeBackgroundColor,
+            tokens,
+        },
+        input_focus::{AutoFocus, InputFocusVisible},
+        prelude::*,
+        ui::{Checked, InteractionDisabled, Pressed},
+    };
+
+    use super::ForceHovered;
+
+    const LABEL_WIDTH: Val = Val::Px(100.0);
+
+    pub fn setup(mut focus_visible: ResMut<InputFocusVisible>) {
+        // Needed so that the `AutoFocus` checkbox displays its focus ring.
+        focus_visible.0 = true;
+    }
+
+    pub fn teardown(mut focus_visible: ResMut<InputFocusVisible>) {
+        focus_visible.0 = false;
+    }
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::Checkboxes})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::Checkboxes})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                @interaction_states()
+                --
+                @focus_ring()
+            ]
+        }
+    }
+
+    /// Every interaction state for both checked and unchecked checkboxes.
+    fn interaction_states() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @labeled_row("Default", bsn_list! {
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Unchecked") }
+                    }
+                    --
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Checked") }
+                    }
+                    Checked
+                })
+                --
+                @labeled_row("Hovered", bsn_list! {
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Unchecked") }
+                    }
+                    ForceHovered
+                    --
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Checked") }
+                    }
+                    Checked
+                    ForceHovered
+                })
+                --
+                @labeled_row("Pressed", bsn_list! {
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Unchecked") }
+                    }
+                    Pressed
+                    --
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Checked") }
+                    }
+                    Checked
+                    Pressed
+                })
+                --
+                @labeled_row("Disabled", bsn_list! {
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Unchecked") }
+                    }
+                    InteractionDisabled
+                    --
+                    @FeathersCheckbox {
+                        @caption: bsn! { @caption("Checked") }
+                    }
+                    Checked
+                    InteractionDisabled
+                })
+            ]
+        }
+    }
+
+    /// A checkbox displaying its focus ring.
+    fn focus_ring() -> impl Scene {
+        bsn! {
+            @labeled_row("Focused", bsn! {
+                @FeathersCheckbox
+                AutoFocus
+            })
+        }
+    }
+
+    /// A row with a fixed-width label and a checkbox widget.
+    fn labeled_row(name: &'static str, checkboxes: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {checkboxes}
+            ]
+        }
+    }
+}
+
+/// Regression test for [`FeathersRadio`]
+mod radios {
+    use bevy::{
+        feathers::{
+            controls::FeathersRadio,
+            display::{caption, label},
+            theme::ThemeBackgroundColor,
+            tokens,
+        },
+        input_focus::{AutoFocus, InputFocusVisible},
+        prelude::*,
+        ui::{Checked, InteractionDisabled, Pressed},
+    };
+
+    use super::ForceHovered;
+
+    const LABEL_WIDTH: Val = Val::Px(100.0);
+
+    pub fn setup(mut focus_visible: ResMut<InputFocusVisible>) {
+        // Needed so that the `AutoFocus` radio displays its focus ring.
+        focus_visible.0 = true;
+    }
+
+    pub fn teardown(mut focus_visible: ResMut<InputFocusVisible>) {
+        focus_visible.0 = false;
+    }
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::Radios})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::Radios})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                @interaction_states()
+                --
+                @focus_ring()
+            ]
+        }
+    }
+
+    /// Every interaction state for both checked and unchecked radios.
+    fn interaction_states() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @labeled_row("Default", bsn_list! {
+                    @FeathersRadio {
+                        @caption: bsn! { @caption("Unchecked") }
+                    }
+                    --
+                    @FeathersRadio {
+                        @caption: bsn! { @caption("Checked") }
+                    }
+                    Checked
+                })
+                --
+                @labeled_row("Hovered", bsn_list! {
+                    @FeathersRadio {
+                        @caption: bsn! { @caption("Unchecked") }
+                    }
+                    ForceHovered
+                    --
+                    @FeathersRadio {
+                        @caption: bsn! { @caption("Checked") }
+                    }
+                    Checked
+                    ForceHovered
+                })
+                --
+                @labeled_row("Pressed", bsn_list! {
+                    @FeathersRadio {
+                        @caption: bsn! { @caption("Unchecked") }
+                    }
+                    Pressed
+                    --
+                    @FeathersRadio {
+                        @caption: bsn! { @caption("Checked") }
+                    }
+                    Checked
+                    Pressed
+                })
+                --
+                @labeled_row("Disabled", bsn_list! {
+                    @FeathersRadio {
+                        @caption: bsn! { @caption("Unchecked") }
+                    }
+                    InteractionDisabled
+                    --
+                    @FeathersRadio {
+                        @caption: bsn! { @caption("Checked") }
+                    }
+                    Checked
+                    InteractionDisabled
+                })
+            ]
+        }
+    }
+
+    /// A radio button displaying its focus ring.
+    fn focus_ring() -> impl Scene {
+        bsn! {
+            @labeled_row("Focused", bsn! {
+                @FeathersRadio
+                AutoFocus
+            })
+        }
+    }
+
+    /// A row with a fixed-width label and a radios widget.
+    fn labeled_row(name: &'static str, radios: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {radios}
+            ]
+        }
+    }
+}
+
+/// Regression test for [`FeathersToggleSwitch`]
+mod toggle_switches {
+    use bevy::{
+        feathers::{
+            controls::FeathersToggleSwitch, display::label, theme::ThemeBackgroundColor, tokens,
+        },
+        input_focus::{AutoFocus, InputFocusVisible},
+        prelude::*,
+        ui::{Checked, InteractionDisabled, Pressed},
+    };
+
+    use super::ForceHovered;
+
+    const LABEL_WIDTH: Val = Val::Px(100.0);
+
+    pub fn setup(mut focus_visible: ResMut<InputFocusVisible>) {
+        // Needed so that the `AutoFocus` toggle switch displays its focus ring.
+        focus_visible.0 = true;
+    }
+
+    pub fn teardown(mut focus_visible: ResMut<InputFocusVisible>) {
+        focus_visible.0 = false;
+    }
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::ToggleSwitches})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::ToggleSwitches})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                @interaction_states()
+                --
+                @focus_ring()
+            ]
+        }
+    }
+
+    /// Every interaction state for both checked and unchecked toggle switches.
+    fn interaction_states() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @labeled_row("Default", bsn_list! {
+                    @FeathersToggleSwitch
+                    --
+                    @FeathersToggleSwitch
+                    Checked
+                })
+                --
+                @labeled_row("Hovered", bsn_list! {
+                    @FeathersToggleSwitch
+                    ForceHovered
+                    --
+                    @FeathersToggleSwitch
+                    Checked
+                    ForceHovered
+                })
+                --
+                @labeled_row("Pressed", bsn_list! {
+                    @FeathersToggleSwitch
+                    Pressed
+                    --
+                    @FeathersToggleSwitch
+                    Checked
+                    Pressed
+                })
+                --
+                @labeled_row("Disabled", bsn_list! {
+                    @FeathersToggleSwitch
+                    InteractionDisabled
+                    --
+                    @FeathersToggleSwitch
+                    Checked
+                    InteractionDisabled
+                })
+            ]
+        }
+    }
+
+    /// A toggle switch displaying its focus ring.
+    fn focus_ring() -> impl Scene {
+        bsn! {
+            @labeled_row("Focused", bsn! {
+                @FeathersToggleSwitch
+                AutoFocus
+            })
+        }
+    }
+
+    /// A row with a fixed-width label and a toggle switch widget.
+    fn labeled_row(name: &'static str, toggle_switches: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {toggle_switches}
+            ]
+        }
+    }
+}
+
+/// Regression test for [`FeathersDisclosureToggle`]
+mod disclosure_toggles {
+    use bevy::{
+        feathers::{
+            controls::FeathersDisclosureToggle, display::label, theme::ThemeBackgroundColor, tokens,
+        },
+        input_focus::{AutoFocus, InputFocusVisible},
+        prelude::*,
+        ui::{Checked, InteractionDisabled, Pressed},
+    };
+
+    use super::ForceHovered;
+
+    const LABEL_WIDTH: Val = Val::Px(100.0);
+
+    pub fn setup(mut focus_visible: ResMut<InputFocusVisible>) {
+        // Needed so that the `AutoFocus` disclosure toggle displays its focus ring.
+        focus_visible.0 = true;
+    }
+
+    pub fn teardown(mut focus_visible: ResMut<InputFocusVisible>) {
+        focus_visible.0 = false;
+    }
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::DisclosureToggles})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::DisclosureToggles})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                @interaction_states()
+                --
+                @focus_ring()
+            ]
+        }
+    }
+
+    /// Every interaction state for both checked and unchecked disclosure toggles.
+    ///
+    /// The disclosure toggle has no hover or pressed styling, so those rows are expected to look
+    /// the same as the default row.
+    fn interaction_states() -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+            }
+            Children [
+                @labeled_row("Default", bsn_list! {
+                    @FeathersDisclosureToggle
+                    --
+                    @FeathersDisclosureToggle
+                    Checked
+                })
+                --
+                @labeled_row("Hovered", bsn_list! {
+                    @FeathersDisclosureToggle
+                    ForceHovered
+                    --
+                    @FeathersDisclosureToggle
+                    Checked
+                    ForceHovered
+                })
+                --
+                @labeled_row("Pressed", bsn_list! {
+                    @FeathersDisclosureToggle
+                    Pressed
+                    --
+                    @FeathersDisclosureToggle
+                    Checked
+                    Pressed
+                })
+                --
+                @labeled_row("Disabled", bsn_list! {
+                    @FeathersDisclosureToggle
+                    InteractionDisabled
+                    --
+                    @FeathersDisclosureToggle
+                    Checked
+                    InteractionDisabled
+                })
+            ]
+        }
+    }
+
+    /// A disclosure toggle displaying its focus ring.
+    fn focus_ring() -> impl Scene {
+        bsn! {
+            @labeled_row("Focused", bsn! {
+                @FeathersDisclosureToggle
+                AutoFocus
+            })
+        }
+    }
+
+    /// A row with a fixed-width label and a disclosure toggle widget.
+    fn labeled_row(name: &'static str, disclosure_toggles: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {disclosure_toggles}
+            ]
+        }
+    }
+}
+
 /// Regression test for [`FeathersSlider`]
 mod sliders {
     use bevy::{
@@ -436,6 +1001,308 @@ mod sliders {
                 Children [ @label(name) ]
                 --
                 {slider}
+            ]
+        }
+    }
+}
+
+/// Regression test for [`FeathersTabList`] and [`FeathersTab`]
+mod tabs {
+    use bevy::{
+        ecs::template::OptionTemplate,
+        feathers::{
+            constants::icons,
+            controls::{
+                ButtonVariant, FeathersTab, FeathersTabList, FeathersTabListEndAdornment,
+                FeathersTabListStartAdornment, FeathersToolButton, TabFillets,
+            },
+            display::{caption, icon, label},
+            theme::{ThemeBackgroundColor, ThemeBorderColor},
+            tokens,
+        },
+        input_focus::{AutoFocus, InputFocusVisible},
+        picking::pointer::PointerId,
+        prelude::*,
+        ui::InteractionDisabled,
+        ui_widgets::{ControlOrientation, TabDragging, TabInsertionPoint, TabInsertionPreview},
+    };
+
+    use super::ForceHovered;
+
+    const LABEL_WIDTH: Val = Val::Px(100.0);
+
+    pub fn setup(mut focus_visible: ResMut<InputFocusVisible>) {
+        // Needed so that the `AutoFocus` tab displays its focus ring.
+        focus_visible.0 = true;
+    }
+
+    pub fn teardown(mut focus_visible: ResMut<InputFocusVisible>) {
+        focus_visible.0 = false;
+    }
+
+    pub fn scene() -> impl SceneList {
+        bsn_list! {
+            DespawnOnExit<super::Scene>({super::Scene::Tabs})
+            Camera2d
+            --
+            DespawnOnExit<super::Scene>({super::Scene::Tabs})
+            Node {
+                width: percent(100),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: px(24),
+            }
+            ThemeBackgroundColor(tokens::WINDOW_BG)
+            Children [
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(24),
+                }
+                Children [
+                    @horizontal()
+                    --
+                    @vertical()
+                    --
+                    @focus_ring()
+                    --
+                    @adornments()
+                    --
+                    @fillets()
+                    --
+                    @dragging()
+                ]
+            ]
+        }
+    }
+
+    /// A horizontal tab list showing every tab state.
+    fn horizontal() -> impl Scene {
+        bsn! {
+            @labeled_row("Horizontal", bsn! {
+                @FeathersTabList {
+                    @selected: OptionTemplate::Some(#selected_tab),
+                }
+                Children [
+                    @tab("Default")
+                    --
+                    @tab("Hovered")
+                    ForceHovered
+                    --
+                    #selected_tab
+                    @tab("Selected")
+                    --
+                    @tab("Disabled")
+                    InteractionDisabled
+                ]
+            })
+        }
+    }
+
+    /// A vertical tab list showing every tab state.
+    fn vertical() -> impl Scene {
+        bsn! {
+            @labeled_row("Vertical", bsn! {
+                @FeathersTabList {
+                    @orientation: ControlOrientation::Vertical,
+                    @selected: OptionTemplate::Some(#selected_tab),
+                }
+                Children [
+                    @tab("Default")
+                    --
+                    @tab("Hovered")
+                    ForceHovered
+                    --
+                    #selected_tab
+                    @tab("Selected")
+                    --
+                    @tab("Disabled")
+                    InteractionDisabled
+                ]
+            })
+        }
+    }
+
+    /// A tab list with controls before and after its tabs.
+    fn adornments() -> impl Scene {
+        bsn! {
+            @labeled_row("Adornments", bsn! {
+                @FeathersTabList {
+                    @selected: OptionTemplate::Some(#selected_tab),
+                }
+                Children [
+                    @FeathersTabListStartAdornment
+                    Children [
+                        @FeathersToolButton {
+                            @variant: ButtonVariant::Plain,
+                            @caption: bsn! { @icon(icons::CHEVRON_DOWN) }
+                        }
+                    ]
+                    --
+                    #selected_tab
+                    @tab("First")
+                    --
+                    @tab("Second")
+                    --
+                    @FeathersTabListEndAdornment
+                    Children [
+                        @FeathersToolButton {
+                            @variant: ButtonVariant::Plain,
+                            @caption: bsn! { @icon(icons::X) }
+                        }
+                    ]
+                ]
+            })
+        }
+    }
+
+    /// Narrow tab lists that clip their captions, with the selected tab at the start or end of the list and the fillet on that side turned off.
+    fn fillets() -> impl Scene {
+        bsn! {
+            @labeled_row("Narrow", bsn_list! {
+                @strip_with_panel(bsn! {
+                    @FeathersTabList {
+                        @selected: OptionTemplate::Some(#first_tab),
+                        @fillets: TabFillets { start: false, end: true },
+                    }
+                    Children [
+                        #first_tab
+                        @tab("No start fillet")
+                        --
+                        @tab("Clipped caption")
+                    ]
+                })
+                --
+                @strip_with_panel(bsn! {
+                    @FeathersTabList {
+                        @selected: OptionTemplate::Some(#last_tab),
+                        @fillets: TabFillets { start: true, end: false },
+                    }
+                    Children [
+                        @tab("Clipped caption")
+                        --
+                        #last_tab
+                        @tab("No end fillet")
+                    ]
+                })
+            })
+        }
+    }
+
+    /// A narrow column with a tab list on top of a pane body, so that fillets are visible.
+    fn strip_with_panel(list: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                width: px(160),
+                flex_direction: FlexDirection::Column,
+            }
+            Children [
+                {list}
+                --
+                Node {
+                    height: px(24),
+                    border: UiRect {
+                        left: px(1),
+                        right: px(1),
+                        bottom: px(1),
+                    },
+                }
+                ThemeBackgroundColor(tokens::PANE_BODY_BG)
+                ThemeBorderColor(tokens::TAB_STRIP_BG)
+            ]
+        }
+    }
+
+    /// A tab list in the middle of a drag: the first tab is being dragged, and the list
+    /// previews dropping it between the second and third tabs.
+    fn dragging() -> impl Scene {
+        bsn! {
+            @labeled_row("Dragging", bsn! {
+                @FeathersTabList {
+                    @selected: OptionTemplate::Some(#selected_tab),
+                }
+                StagedDrag
+                Children [
+                    @tab("Dragging")
+                    --
+                    #selected_tab
+                    @tab("Second")
+                    --
+                    @tab("Third")
+                ]
+            })
+        }
+    }
+
+    /// Marks a tab list whose first tab should appear mid-drag, without a real pointer.
+    #[derive(Component, Default, Clone)]
+    pub struct StagedDrag;
+
+    /// Puts each list marked with [`StagedDrag`] into a dragging state: its first tab gets [`TabDragging`], and the list gets a [`TabInsertionPreview`] for dropping that tab just before its third tab.
+    /// Runs every frame because the tab drag systems remove previews that no real drag owns when they first run, which is the first frame if this scene is shown first.
+    pub fn stage_drag(
+        lists: Query<(Entity, &Children), (With<StagedDrag>, Without<TabInsertionPreview>)>,
+        tabs: Query<(), With<FeathersTab>>,
+        mut commands: Commands,
+    ) {
+        for (list, children) in &lists {
+            let tabs: Vec<Entity> = children
+                .iter()
+                .filter(|child| tabs.contains(*child))
+                .collect();
+            if tabs.len() < 3 {
+                continue;
+            }
+            commands.entity(tabs[0]).insert(TabDragging {
+                pointer_id: PointerId::Mouse,
+            });
+            commands.entity(list).insert(TabInsertionPreview {
+                entries: vec![TabInsertionPoint {
+                    pointer_id: PointerId::Mouse,
+                    tab: tabs[0],
+                    index: 1,
+                    slot: 2,
+                }],
+            });
+        }
+    }
+
+    /// A single tab with a text caption.
+    fn tab(text: &'static str) -> impl Scene {
+        bsn! {
+            @FeathersTab {
+                @caption: bsn! { @caption(text) },
+            }
+        }
+    }
+
+    /// A tab displaying its focus ring.
+    fn focus_ring() -> impl Scene {
+        bsn! {
+            @labeled_row("Focused", bsn! {
+                @FeathersTabList
+                Children [
+                    @tab("Focused")
+                    AutoFocus
+                ]
+            })
+        }
+    }
+
+    /// A row with a fixed-width label and a tabs widget.
+    fn labeled_row(name: &'static str, tabs: impl SceneList) -> impl Scene {
+        bsn! {
+            Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+            }
+            Children [
+                Node { width: {LABEL_WIDTH} }
+                Children [ @label(name) ]
+                --
+                {tabs}
             ]
         }
     }

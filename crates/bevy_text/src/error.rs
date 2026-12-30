@@ -17,9 +17,6 @@ pub enum TextError {
     /// Failed to get scaled glyph image for cache key
     #[error("failed to get scaled glyph image for cache key: {0:?}")]
     FailedToGetGlyphImage(u16),
-    /// Missing texture atlas layout for the font
-    #[error("missing texture atlas layout for the font")]
-    MissingAtlasLayout,
     /// Missing texture for the font atlas
     #[error("missing texture for the font atlas")]
     MissingAtlasTexture,

@@ -13,12 +13,12 @@ use bevy_ecs::{
     world::Ref,
 };
 use bevy_math::{UVec2, Vec2};
-use bevy_text::{ComputedTextBlock, FontCx};
+use bevy_text::ComputedTextBlock;
 use bevy_utils::default;
 use taffy::{
-    compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
-    compute_hidden_layout, compute_leaf_layout, compute_oof_layout, compute_root_layout,
-    round_layout,
+    compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_lanes_layout,
+    compute_grid_layout, compute_hidden_layout, compute_leaf_layout, compute_oof_layout,
+    compute_root_layout, round_layout,
     style::{AvailableSpace, Display, Style},
     Cache, CacheTree, Layout, LayoutBlockContainer, LayoutContainingBlock, LayoutFlexboxContainer,
     LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, RoundTree, RunMode,
@@ -252,7 +252,6 @@ pub fn compute_layout<'w, 's>(
     computed_layout_query: &mut Query<'w, 's, &'static mut ComputedLayout>,
     fixed_node_changes: &EntityHashSet,
     buffer_query: &mut Query<&mut ComputedTextBlock>,
-    font_system: &mut FontCx,
     child_stack: &mut Vec<NodeId>,
     needs_full_walk: bool,
     ghost_stack: &mut Vec<Entity>,
@@ -298,7 +297,6 @@ pub fn compute_layout<'w, 's>(
                 known_height: known_dimensions.height,
                 available_width: available_space.width,
                 available_height: available_space.height,
-                font_system,
                 buffer: None,
                 style,
             };
@@ -538,6 +536,13 @@ impl<'a> UiLayoutTree<'a, '_, '_> {
         })
     }
 
+    // TODO: Remove once DioxusLabs/taffy#1378 fixes `round_layout` for hidden subtrees.
+    fn compute_hidden_layout(&mut self, node_id: NodeId) -> LayoutOutput {
+        let output = compute_hidden_layout(self, node_id);
+        self.layout_mut(node_id).set_rounded(Layout::with_order(0));
+        output
+    }
+
     fn layout_mut(&mut self, node_id: NodeId) -> &mut ComputedLayout {
         entity_from_node_id(node_id).map_or(&mut self.viewport_layout, |entity| {
             self.computed_layout_query
@@ -569,7 +574,7 @@ impl<'a> UiLayoutTree<'a, '_, '_> {
         block_ctx: Option<&mut taffy::BlockContext<'_>>,
     ) -> LayoutOutput {
         if inputs.run_mode == RunMode::PerformHiddenLayout {
-            return compute_hidden_layout(self, node_id);
+            return self.compute_hidden_layout(node_id);
         }
 
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
@@ -577,10 +582,11 @@ impl<'a> UiLayoutTree<'a, '_, '_> {
             let style = tree.style(node_id);
 
             let mut output = match (style.display, has_children) {
-                (Display::None, _) => compute_hidden_layout(tree, node_id),
+                (Display::None, _) => tree.compute_hidden_layout(node_id),
                 (Display::Block, true) => compute_block_layout(tree, node_id, inputs, block_ctx),
                 (Display::Flex, true) => compute_flexbox_layout(tree, node_id, inputs),
                 (Display::Grid, true) => compute_grid_layout(tree, node_id, inputs),
+                (Display::GridLanes, true) => compute_grid_lanes_layout(tree, node_id, inputs),
                 // There's no matching `FlowRoot` variant for `bevy_ui::Display`, so this is unreachable.
                 (Display::FlowRoot, _) => unreachable!(),
                 (_, false) => compute_leaf_layout(
@@ -756,7 +762,8 @@ impl RoundTree for UiLayoutTree<'_, '_, '_> {
     }
 
     fn is_out_of_flow(&self, node_id: NodeId) -> bool {
-        self.style(node_id).position.is_out_of_flow()
+        let style = self.style(node_id);
+        style.display != Display::None && style.position.is_out_of_flow()
     }
 
     fn hoisted_child_count(&self, node_id: NodeId) -> usize {

@@ -203,7 +203,7 @@ fn save_world_system(world: &mut World) {
     // as they are blocking.
     //
     // This can't work in Wasm as there is no filesystem access.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     IoTaskPool::get()
         .spawn(async move {
             // Write the world RON data to file

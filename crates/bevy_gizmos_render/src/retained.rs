@@ -75,7 +75,7 @@ pub(crate) fn extract_linegizmos(
                 gap_scale,
                 line_scale,
                 animation_offset: gizmo.line_config.animation_offset,
-                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
                 _webgl2_padding: Default::default(),
             },
             #[cfg(any(feature = "bevy_pbr", feature = "bevy_sprite_render"))]

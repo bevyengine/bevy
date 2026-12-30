@@ -24,7 +24,7 @@ rodio = { version = "0.23", default-features = false, features = [
 ] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[target.'cfg(target_family = "wasm")'.dependencies]
 # TODO: Assuming all wasm builds are for the browser. Require `no_std` support to break assumption.
 rodio = { version = "0.23", default-features = false, features = [
   "wasm-bindgen",

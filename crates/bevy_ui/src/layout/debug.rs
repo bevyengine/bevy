@@ -44,6 +44,7 @@ fn print_node(
         (0, _) => "LEAF",
         (_, Display::Flex) => "FLEX",
         (_, Display::Grid) => "GRID",
+        (_, Display::GridLanes) => "GRID-LANES",
         (_, Display::Block) => "BLOCK",
     };
 
