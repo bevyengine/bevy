@@ -417,6 +417,8 @@ fn update_gizmo_meshes(
     else {
         return;
     };
+    let settings = settings.into_inner();
+    let state = state.into_inner();
 
     let Ok((mut root_tf, mut root_vis)) = root_query.single_mut() else {
         return;
@@ -426,6 +428,7 @@ fn update_gizmo_meshes(
         *root_vis = Visibility::Hidden;
         return;
     };
+    let global_tf = global_tf.into_inner();
     let Some((cam_tf, cam)) = bevy_gizmos::resolve_gizmo_camera!(marked_cameras, all_cameras)
     else {
         *root_vis = Visibility::Hidden;
@@ -441,8 +444,8 @@ fn update_gizmo_meshes(
     *root_vis = Visibility::Inherited;
     let pos = global_tf.translation();
 
-    let space = bevy_gizmos::transform_gizmo::effective_space(&settings);
-    let rotation = bevy_gizmos::transform_gizmo::gizmo_rotation(*global_tf, space);
+    let space = bevy_gizmos::transform_gizmo::effective_space(settings);
+    let rotation = bevy_gizmos::transform_gizmo::gizmo_rotation(global_tf, space);
 
     let scale = if settings.screen_scale_factor > 0.0 {
         (cam_tf.translation() - pos).length() * settings.screen_scale_factor
