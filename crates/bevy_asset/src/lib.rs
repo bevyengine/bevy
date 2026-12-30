@@ -3578,6 +3578,15 @@ mod tests {
             TestLoadState::Failed(TestAssetLoadError::MissingLabel),
         );
 
+        test_load_state::<SubText>(
+            "root asset is not requested type",
+            "test.cool.ron",
+            TestLoadState::Failed(TestAssetLoadError::RequestedHandleTypeMismatch {
+                requested: TypeId::of::<SubText>(),
+                actual_asset_name: "bevy_asset::tests::CoolText",
+            }),
+        );
+
         test_load_state::<CoolText>(
             "sub-asset is not requested type",
             "test.cool.ron#subasset",

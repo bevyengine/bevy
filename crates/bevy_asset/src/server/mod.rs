@@ -627,23 +627,30 @@ impl AssetServer {
             }
         }
         // Verify that the expected type matches the loader's type.
-        if let Some(asset_type_id) = asset_id.map(|id| id.type_id) {
-            // If we are loading a subasset, then the subasset's type almost certainly doesn't match
-            // the loader's type - and that's ok.
-            if path.label().is_none() && asset_type_id != loader.asset_type_id() {
-                error!(
-                    "Expected {:?}, got {:?}",
-                    asset_type_id,
-                    loader.asset_type_id()
-                );
-                return Err(Box::new(RequestedHandleTypeMismatchError {
-                    path: path.into_owned(),
-                    requested: asset_type_id,
-                    actual_asset_name: loader.asset_type_name(),
-                    loader_name: loader.type_path(),
-                })
-                .into());
-            }
+        // If we are loading a subasset, then the subasset's type almost certainly doesn't match
+        // the loader's type - and that's ok.
+        if let Some(asset_id) = asset_id
+            && path.label().is_none()
+            && asset_id.type_id != loader.asset_type_id()
+        {
+            error!(
+                "Expected {:?}, got {:?}",
+                asset_id.type_id,
+                loader.asset_type_id()
+            );
+            let error: AssetLoadError = Box::new(RequestedHandleTypeMismatchError {
+                path: path.clone(),
+                requested: asset_id.type_id,
+                actual_asset_name: loader.asset_type_name(),
+                loader_name: loader.type_path(),
+            })
+            .into();
+            self.send_asset_event(InternalAssetEvent::Failed {
+                index: asset_id,
+                error: error.clone(),
+                path,
+            });
+            return Err(error);
         }
         // Bail out earlier if we don't need to load the asset.
         if !should_load && !force {
