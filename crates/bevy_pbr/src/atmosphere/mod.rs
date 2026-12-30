@@ -85,12 +85,13 @@ use resources::{
 };
 use tracing::warn;
 
+use crate::render::{per_view_shadow_pass, shared_shadow_pass, LATE_SHADOW_PASS};
 use crate::resources::prepare_atmosphere_buffers;
 
 use self::resources::{
     prepare_atmosphere_bind_groups, prepare_atmosphere_textures, AtmosphereBindGroupLayouts,
-    AtmosphereBindGroups, AtmosphereLutPipelines, AtmosphereTextures, AtmosphereTransformsOffset,
-    RenderSkyPipelineId,
+    AtmosphereBindGroups, AtmosphereLutCache, AtmosphereLutPipelines, AtmosphereTextures,
+    AtmosphereTransformsOffset, RenderSkyPipelineId,
 };
 
 #[doc(hidden)]
@@ -192,6 +193,10 @@ impl Plugin for AtmospherePlugin {
                     (atmosphere_luts, atmosphere_environment)
                         .chain()
                         .after(Core3dSystems::Prepass)
+                        // Both late shadow passes take &World, which conflicts
+                        // with the AtmosphereLutCache that atmosphere_luts writes.
+                        .after(per_view_shadow_pass::<LATE_SHADOW_PASS>)
+                        .after(shared_shadow_pass::<LATE_SHADOW_PASS>)
                         .before(Core3dSystems::MainPass),
                     render_sky
                         .after(main_opaque_pass_3d)
@@ -221,6 +226,7 @@ pub fn extract_atmosphere(
                 GpuAtmosphereSettings,
                 GpuAtmosphere,
                 AtmosphereTextures,
+                AtmosphereLutCache,
                 AtmosphereTransformsOffset,
                 RenderSkyPipelineId,
                 AtmosphereBindGroups,
