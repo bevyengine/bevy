@@ -42,7 +42,12 @@ pub struct ContactShadows {
     /// know how thick surfaces are. We shall assume that the depth buffer
     /// fragments are cuboids with a constant thickness defined by this
     /// parameter.
-    pub thickness: f32,
+    ///
+    /// This is relative to the length of a step, which is [`length`](Self::length)
+    /// divided by [`linear_steps`](Self::linear_steps), so that it doesn't depend
+    /// on the scale of the scene. If it's too low, light leaks through objects. If
+    /// it's too high, the shadows of thin objects are too large.
+    pub thickness_in_steps: f32,
     /// The length of the contact shadow ray in world space.
     pub length: f32,
 }
@@ -51,7 +56,7 @@ impl Default for ContactShadows {
     fn default() -> Self {
         Self {
             linear_steps: 16,
-            thickness: 0.1,
+            thickness_in_steps: 2.0,
             length: 0.3,
         }
     }
@@ -71,7 +76,8 @@ impl From<ContactShadows> for ContactShadowsUniform {
     fn from(settings: ContactShadows) -> Self {
         Self {
             linear_steps: settings.linear_steps,
-            thickness: settings.thickness,
+            thickness: settings.thickness_in_steps * settings.length
+                / settings.linear_steps.max(1) as f32,
             length: settings.length,
             #[cfg(feature = "webgl")]
             _padding: 0.0,
