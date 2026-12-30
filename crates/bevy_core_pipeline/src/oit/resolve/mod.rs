@@ -1,5 +1,3 @@
-use core::num::NonZero;
-
 use super::OitBuffers;
 use crate::{oit::OrderIndependentTransparencySettings, prepass::DepthPrepass, FullscreenShader};
 use bevy_app::Plugin;
@@ -121,8 +119,6 @@ impl OitResolvePipeline {
                     storage_buffer_read_only_sized(false, None),
                     // heads
                     storage_buffer_sized(false, None),
-                    // atomic_counter
-                    storage_buffer_sized(false, NonZero::<u64>::new(size_of::<u32>() as u64)),
                 ),
             ),
         );
@@ -253,26 +249,15 @@ pub fn prepare_oit_resolve_bind_group(
     pipeline_cache: Res<PipelineCache>,
     buffers: Res<OitBuffers>,
 ) {
-    if let (
-        Some(view_binding),
-        Some(nodes_binding),
-        Some(heads_binding),
-        Some(atomic_counter_binding),
-    ) = (
+    if let (Some(view_binding), Some(nodes_binding), Some(heads_binding)) = (
         view_uniforms.uniforms.binding(),
         buffers.nodes.binding(),
         buffers.heads.binding(),
-        buffers.atomic_counter.binding(),
     ) {
         let bind_group = render_device.create_bind_group(
             "oit_resolve_bind_group",
             &pipeline_cache.get_bind_group_layout(&resolve_pipeline.view_bind_group_layout),
-            &BindGroupEntries::sequential((
-                view_binding,
-                nodes_binding,
-                heads_binding,
-                atomic_counter_binding,
-            )),
+            &BindGroupEntries::sequential((view_binding, nodes_binding, heads_binding)),
         );
         commands.insert_resource(OitResolveBindGroup(bind_group));
     }

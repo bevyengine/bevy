@@ -7,7 +7,6 @@ import bevy_pbr::render::mesh_view_types::OitFragmentNode;
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> nodes: array<OitFragmentNode>;
 @group(0) @binding(2) var<storage, read_write> heads: array<u32>; // No need to be atomic
-@group(0) @binding(3) var<storage, read_write> atomic_counter: u32; // No need to be atomic
 
 @if(!DEPTH_PREPASS)
 @group(1) @binding(0) var depth: texture_depth_2d;
@@ -27,7 +26,6 @@ const SORTED_FRAGMENT_MAX_COUNT: u32 = constants::SORTED_FRAGMENT_MAX_COUNT;
 
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    atomic_counter = 0u;
     let pixel = vec2<u32>(in.position.xy - view.main_pass_viewport.xy);
     let screen_index = pixel.x + pixel.y * u32(view.main_pass_viewport.z);
 
