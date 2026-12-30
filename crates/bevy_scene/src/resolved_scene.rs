@@ -623,7 +623,7 @@ pub enum ApplySceneError {
         /// The error that occurred while applying the cached scene.
         error: Box<ApplySceneError>,
     },
-    /// Caused when an cached scene is not present.
+    /// Caused when a cached scene is not present.
     #[error("The cached scene (id: {id:?}, path: \"{path:?}\") does not exist.")]
     MissingCachedScene {
         /// The path of the cached scene.
@@ -631,7 +631,7 @@ pub enum ApplySceneError {
         /// The asset id of the cached scene.
         id: AssetId<ScenePatch>,
     },
-    /// Caused when an cached scene has not been resolved yet.
+    /// Caused when a cached scene has not been resolved yet.
     #[error("The cached scene (id: {id:?}, path: \"{path:?}\") has not been resolved yet.")]
     UnresolvedCachedScene {
         /// The path of the cached scene.

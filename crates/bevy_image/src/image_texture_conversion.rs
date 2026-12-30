@@ -258,7 +258,7 @@ mod test {
 
     #[test]
     fn two_way_conversion() {
-        // Check to see if color is preserved through an rgba8 conversion and back.
+        // Check to see if color is preserved through a rgba8 conversion and back.
         let mut initial = DynamicImage::new_rgba8(1, 1);
         initial.put_pixel(0, 0, Rgba::from([132, 3, 7, 200]));
 

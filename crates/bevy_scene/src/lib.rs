@@ -272,7 +272,7 @@
 //!
 //! **Patching** avoids this. When you write `Button { width: 200 }` in [`bsn!`], it creates
 //! a *patch* that sets only the `width` field. Unmentioned fields keep their existing values
-//! (from a included scene, an earlier patch, or the type's defaults). Multiple patches to the
+//! (from an included scene, an earlier patch, or the type's defaults). Multiple patches to the
 //! same component and its values are applied in order, only overwriting the fields they changed.
 //!
 //! The following scenes all end up with a button which is 200 wide and 300 high.
