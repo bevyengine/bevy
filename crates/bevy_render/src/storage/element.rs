@@ -74,13 +74,11 @@ impl<T: NoUninit + AnyBitPattern> ShaderBufferView<'_, T> {
         self.buffer.extend_from_slice(values);
     }
 
-    /// Removes all records, keeping the allocation.
+    /// Removes all records, as [`ShaderBuffer::clear`] does.
+    ///
+    /// The buffer size is kept, so the GPU may still hold the old records.
     pub fn clear(&mut self) {
-        // Unlike `ShaderBuffer::clear`, shrinks `buffer_size` to match, as `push` does.
-        if let ShaderBufferData::Initialized { data, buffer_size } = &mut self.buffer.data {
-            data.clear();
-            *buffer_size = 0;
-        }
+        self.buffer.clear();
     }
 }
 
@@ -145,6 +143,7 @@ mod tests {
     fn view_survives_clear_and_resize() {
         let mut buffer = ShaderBuffer::from_elements(vec![record(0); 2], RenderAssetUsages::all());
         buffer.view::<Record>().unwrap().clear();
+        assert_eq!(buffer.buffer_size(), 32);
         let mut view = buffer.view::<Record>().unwrap();
         assert!(view.is_empty());
         view.push(record(1));
