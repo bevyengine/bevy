@@ -129,6 +129,8 @@ pbr_input.material.uv_transform = uv_transform;
 
 @if(VERTEX_UVS && VERTEX_UVS_A)
     var uv = (uv_transform * vec3(in.uv, 1.0)).xy;
+@elif(VERTEX_UVS)
+    var uv = (uv_transform * vec3(in.uv_b, 1.0)).xy;
 
 // TODO: Transforming UVs mean we need to apply derivative chain rule for meshlet mesh material pass
 @if(VERTEX_UVS && VERTEX_UVS_B)
@@ -188,6 +190,8 @@ pbr_input.material.uv_transform = uv_transform;
 }
 @else
         uv_b = uv;
+@if(!VERTEX_UVS_A)
+        uv = uv_b;
     }
 
 @if(VERTEX_UVS)
@@ -241,12 +245,15 @@ pbr_input.material.uv_transform = uv_transform;
                 pbr_bindings::material_array[material_indices[slot].material].attenuation_color;
         pbr_input.material.attenuation_distance =
                 pbr_bindings::material_array[material_indices[slot].material].attenuation_distance;
+        pbr_input.material.normal_map_scale =
+                pbr_bindings::material_array[material_indices[slot].material].normal_map_scale;
 }
 @else {
         pbr_input.material.ior = pbr_bindings::material.ior;
         pbr_input.material.dispersion = pbr_bindings::material.dispersion;
         pbr_input.material.attenuation_color = pbr_bindings::material.attenuation_color;
         pbr_input.material.attenuation_distance = pbr_bindings::material.attenuation_distance;
+        pbr_input.material.normal_map_scale = pbr_bindings::material.normal_map_scale;
 }
 
         // reflectance
@@ -583,6 +590,7 @@ pbr_input.material.uv_transform = uv_transform;
             double_sided,
             is_logically_front,
             Nt,
+            pbr_input.material.normal_map_scale,
         );
 
 }
@@ -622,6 +630,7 @@ pbr_input.material.uv_transform = uv_transform;
             double_sided,
             is_logically_front,
             clearcoat_Nt,
+            1.0,
         );
 
 }

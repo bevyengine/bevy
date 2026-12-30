@@ -29,6 +29,10 @@ pub mod sync;
 pub mod thread;
 pub mod time;
 
+// Only used without `std`.
+#[cfg(feature = "std")]
+use spin as _;
+
 /// Frequently used items which would typically be included in most contexts.
 ///
 /// When adding `no_std` support to a crate for the first time, often there's a substantial refactor

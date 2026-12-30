@@ -403,7 +403,7 @@ impl AssetReader for MemoryAssetReader {
     async fn read<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         self.root
             .get_asset(&path)
             .map(|data| DataReader {
@@ -416,7 +416,7 @@ impl AssetReader for MemoryAssetReader {
     async fn read_meta<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         self.root
             .get_metadata(&path)
             .map(|data| DataReader {

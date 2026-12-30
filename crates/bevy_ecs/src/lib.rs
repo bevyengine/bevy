@@ -389,8 +389,10 @@ mod tests {
         world.spawn_at(e3, (TableStored("def"), A(456))).unwrap();
 
         assert_eq!(world.entities.count_spawned(), start + 2);
+        assert_eq!(world.entity_count(), start + 2);
         assert!(world.despawn(e1));
         assert_eq!(world.entities.count_spawned(), start + 1);
+        assert_eq!(world.entity_count(), start + 1);
         assert!(world.get::<TableStored>(e1).is_none());
         assert!(world.get::<A>(e1).is_none());
         assert_eq!(world.get::<TableStored>(e3).unwrap().0, "def");
@@ -1798,6 +1800,41 @@ mod tests {
             component_values,
             [(Some(&A(0)), &B(1), &C), (Some(&A(0)), &B(2), &C), (None, &B(3), &C)],
             "all entities should have had their B component replaced, received C component, and had their A component (or lack thereof) unchanged"
+        );
+    }
+
+    #[test]
+    fn insert_batch_updates_change_tick_between_observer_runs() {
+        use crate::{
+            lifecycle::Add,
+            observer::On,
+            resource::Resource,
+            system::{Query, ResMut},
+        };
+
+        #[derive(Resource, Default)]
+        struct Observed(Vec<(Entity, Vec<Entity>)>);
+
+        let mut world = World::new();
+        world.init_resource::<Observed>();
+        world.add_observer(
+            |event: On<Add<A>>, added: Query<Entity, Added<A>>, mut observed: ResMut<Observed>| {
+                observed
+                    .0
+                    .push((event.entity, added.iter().collect::<Vec<_>>()));
+            },
+        );
+
+        let e0 = world.spawn_empty().id();
+        let e1 = world.spawn_empty().id();
+        let e2 = world.spawn(B(0)).id();
+
+        world.insert_batch([(e0, A(0)), (e1, A(1)), (e2, A(2))]);
+
+        let observed = world.resource::<Observed>();
+        assert_eq!(
+            observed.0,
+            vec![(e0, vec![e0]), (e1, vec![e1]), (e2, vec![e2])]
         );
     }
 

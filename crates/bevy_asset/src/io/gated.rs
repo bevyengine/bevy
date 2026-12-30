@@ -62,7 +62,7 @@ impl<R: AssetReader> AssetReader for GatedReader<R> {
     async fn read<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         let receiver = {
             let mut gates = self.gates.write().unwrap_or_else(PoisonError::into_inner);
             let gates = match gates.entry_ref(path.as_ref()) {
@@ -81,7 +81,7 @@ impl<R: AssetReader> AssetReader for GatedReader<R> {
     async fn read_meta<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         self.reader.read_meta(path).await
     }
 

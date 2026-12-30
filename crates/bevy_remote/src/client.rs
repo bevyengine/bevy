@@ -59,6 +59,7 @@
 use crate::{BrpError, BrpPayload, BrpRequest, BrpResponse};
 use alloc::sync::Arc;
 use async_io::Async;
+use bevy_ecs::error::ErrorChain;
 use bevy_tasks::{IoTaskPool, Task, TaskPool};
 use core::{
     net::SocketAddr,
@@ -211,8 +212,8 @@ impl From<serde_json::Error> for BrpClientError {
 impl core::fmt::Display for BrpClientError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Io(error) => write!(f, "I/O error: {error}"),
-            Self::Http(error) => write!(f, "HTTP error: {error}"),
+            Self::Io(error) => write!(f, "I/O error: {}", ErrorChain(error)),
+            Self::Http(error) => write!(f, "HTTP error: {}", ErrorChain(error)),
             Self::Json(error) => write!(f, "JSON error: {error}"),
             Self::Remote(error) => {
                 write!(f, "remote error {}: {}", error.code, error.message)
@@ -222,16 +223,7 @@ impl core::fmt::Display for BrpClientError {
     }
 }
 
-impl core::error::Error for BrpClientError {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        match self {
-            Self::Io(error) => Some(error),
-            Self::Http(error) => Some(error),
-            Self::Json(error) => Some(error),
-            Self::Remote(_) | Self::InvalidResponse(_) => None,
-        }
-    }
-}
+impl core::error::Error for BrpClientError {}
 
 #[cfg(all(test, feature = "http", feature = "client"))]
 mod tests {

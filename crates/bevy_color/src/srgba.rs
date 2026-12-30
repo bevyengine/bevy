@@ -4,9 +4,11 @@ use crate::{
 };
 #[cfg(feature = "alloc")]
 use alloc::{format, string::String};
+use bevy_curve::EaseVectorSpace;
 use bevy_math::{ops, Vec3, Vec4};
 #[cfg(feature = "bevy_reflect")]
 use bevy_reflect::prelude::*;
+use derive_more::derive::From;
 use thiserror::Error;
 
 /// Non-linear standard RGB with alpha.
@@ -159,6 +161,9 @@ impl Srgba {
         let mut bytes = hex.as_bytes();
         if let [b'#', rest @ ..] = bytes {
             bytes = rest;
+        }
+        if let [b'+', ..] = bytes {
+            return Err(HexColorError::Char('+'));
         }
         let Ok(hex) = core::str::from_utf8(bytes) else {
             unreachable!()
@@ -434,12 +439,16 @@ impl From<Srgba> for wgpu_types::Color {
     }
 }
 
+// Implementing EaseVectorSpace to add Ease trait, since all fields are just f32
+impl EaseVectorSpace for Srgba {}
+
 /// Error returned if a hex string could not be parsed as a color.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq, Eq, From)]
 pub enum HexColorError {
     /// Parsing error.
-    #[error("Invalid hex string")]
-    Parse(#[from] core::num::ParseIntError),
+    #[error("Invalid hex string: {0}")]
+    #[from(core::num::ParseIntError)]
+    Parse(core::num::ParseIntError),
     /// Invalid length.
     #[error("Unexpected length of hex string")]
     Length,
@@ -524,6 +533,11 @@ mod tests {
 
         assert!(matches!(Srgba::hex("yyy"), Err(HexColorError::Parse(_))));
         assert!(matches!(Srgba::hex("##fff"), Err(HexColorError::Parse(_))));
+        assert_eq!(Srgba::hex("+12345"), Err(HexColorError::Char('+')));
+        assert_eq!(Srgba::hex("#+12345"), Err(HexColorError::Char('+')));
+        assert_eq!(Srgba::hex("+FF"), Err(HexColorError::Char('+')));
+        assert_eq!(Srgba::hex("+FFF"), Err(HexColorError::Char('+')));
+        assert_eq!(Srgba::hex("+123456F"), Err(HexColorError::Char('+')));
     }
 
     #[test]

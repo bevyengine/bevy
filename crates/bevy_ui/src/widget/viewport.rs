@@ -29,6 +29,8 @@ use bevy_picking::{
     pointer::{Location, PointerId, PointerInput, PointerLocation},
 };
 use bevy_reflect::Reflect;
+#[cfg(feature = "bevy_picking")]
+use bevy_time::{Real, Time};
 
 /// Component used to render a [`RenderTarget`]  to a node.
 ///
@@ -87,6 +89,7 @@ pub fn viewport_picking(
     hover_map: Res<HoverMap>,
     pointer_state: Res<PointerState>,
     mut pointer_inputs: MessageReader<PointerInput>,
+    time: Res<Time<Real>>,
 ) {
     use bevy_camera::NormalizedRenderTarget;
     // Handle hovered entities.
@@ -177,6 +180,7 @@ pub fn viewport_picking(
                 location,
                 pointer_id: viewport_pointer_id,
                 action: input.action,
+                timestamp: time.elapsed(),
             });
         }
     }

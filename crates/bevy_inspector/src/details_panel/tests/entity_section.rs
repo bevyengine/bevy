@@ -5,8 +5,8 @@ use bevy_ecs::{change_detection::MaybeLocation, entity_disabling::Disabled};
 fn expand_section(app: &mut App) {
     app.world_mut()
         .resource_mut::<DetailsCollapsed>()
-        .toggled
-        .insert(SECTION_KEY.into());
+        .chosen
+        .insert(SECTION_KEY.into(), CollapseState::Expanded);
 }
 
 fn section_value(app: &App, path: &str) -> String {

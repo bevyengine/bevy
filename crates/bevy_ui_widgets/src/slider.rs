@@ -758,7 +758,8 @@ pub struct SliderPlugin;
 
 impl Plugin for SliderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(slider_on_pointer_down)
+        app.register_type::<ValueChange<f32>>()
+            .add_observer(slider_on_pointer_down)
             .add_observer(slider_on_pointer_up)
             .add_observer(slider_on_pointer_cancel)
             .add_observer(slider_on_drag_start)
@@ -775,6 +776,8 @@ impl Plugin for SliderPlugin {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use bevy_camera::NormalizedRenderTarget;
     use bevy_ecs::hierarchy::ChildOf;
@@ -883,6 +886,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
     }

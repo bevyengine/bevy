@@ -337,6 +337,11 @@
 //!
 //! Mutate a field in a component.
 //!
+//! Immutable components and relationships cannot be mutated in place: they are instead replaced with an edited
+//! copy, which triggers their `Discard` and `Insert` hooks and observers, and keeps relationship targets in sync.
+//! This requires every field to be copyable through reflection: for example, fields marked `#[reflect(ignore)]` need a
+//! `#[reflect(clone)]` attribute, so that they are not lost.
+//!
 //! `params`:
 //! - `entity`: The ID of the entity with the component to mutate.
 //! - `component`: The component's [fully-qualified type name].
