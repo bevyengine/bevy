@@ -126,6 +126,7 @@ impl<Marker, T> Plugins<Marker> for T where T: sealed::Plugins<Marker> {}
 
 mod sealed {
     use alloc::boxed::Box;
+    use log::debug;
     use variadics_please::all_tuples;
 
     use crate::{App, AppError, Plugin, PluginGroup};
@@ -141,12 +142,14 @@ mod sealed {
     impl<P: Plugin> Plugins<PluginMarker> for P {
         #[track_caller]
         fn add_to_app(self, app: &mut App) {
-            if let Err(AppError::DuplicatePlugin { plugin_name }) =
-                app.add_boxed_plugin(Box::new(self))
-            {
-                panic!(
+            match app.add_boxed_plugin(Box::new(self)) {
+                Err(AppError::DuplicatePlugin { plugin_name }) => panic!(
                     "Error adding plugin {plugin_name}: : plugin was already added in application"
-                )
+                ),
+                Err(AppError::Blocked { plugin_name }) => {
+                    debug!("Plugin {plugin_name} not added because it was blocked");
+                }
+                Ok(_) => {}
             }
         }
     }
