@@ -139,7 +139,8 @@ impl Plugin for CasPlugin {
                 (
                     prepare_cas_pipelines.in_set(RenderSystems::Prepare),
                     prepare_cas_bind_groups.in_set(RenderSystems::PrepareBindGroups),
-                ),
+                )
+                    .chain(),
             )
             .add_systems(
                 Core3d,

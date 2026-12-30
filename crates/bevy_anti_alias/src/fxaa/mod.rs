@@ -104,7 +104,8 @@ impl Plugin for FxaaPlugin {
                 (
                     prepare_fxaa_pipelines.in_set(RenderSystems::Prepare),
                     prepare_fxaa_bind_groups.in_set(RenderSystems::PrepareBindGroups),
-                ),
+                )
+                    .chain(),
             )
             .add_systems(
                 Core3d,

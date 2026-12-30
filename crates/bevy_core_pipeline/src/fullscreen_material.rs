@@ -68,7 +68,8 @@ impl<T: FullscreenMaterial> Plugin for FullscreenMaterialPlugin<T> {
                 (
                     prepare_fullscreen_material_pipelines::<T>.in_set(RenderSystems::Prepare),
                     prepare_bind_groups::<T>.in_set(RenderSystems::PrepareBindGroups),
-                ),
+                )
+                    .chain(),
             );
 
         let system = T::schedule_configs(fullscreen_material_system::<T>.into_configs());
