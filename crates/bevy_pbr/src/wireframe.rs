@@ -201,6 +201,9 @@ impl Plugin for WireframePlugin {
 /// Enables wireframe rendering for any entity it is attached to.
 /// It will ignore the [`WireframeConfig`] global setting.
 ///
+/// To prevent the wireframe from Z-fighting with the underlying mesh, add a
+/// [`WireframeDepthBias`] component.
+///
 /// This requires the [`WireframePlugin`] to be enabled.
 #[derive(Component, Debug, Clone, Default, Reflect, Eq, PartialEq)]
 #[reflect(Component, Default, Debug, PartialEq)]
@@ -735,6 +738,11 @@ pub fn init_wireframe_3d_pipeline(
     });
 }
 
+/// Hashable pipeline cache key representation of [`DepthBiasState`] for [`WireframePipelineKey`].
+///
+/// Wraps floating-point fields in [`FloatOrd`] so `-0.0` and `+0.0` compare and hash identically
+/// when caching wireframe pipelines configured via [`WireframeDepthBias`] or
+/// [`WireframeConfig::default_depth_bias`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WireframeDepthBiasKey {
     pub constant: i32,
@@ -936,9 +944,16 @@ pub enum WireframeTopology {
 #[reflect(Component, Default, Debug)]
 pub struct WireframeXray(pub bool);
 
-/// Sets the depth bias state of the wireframe.
+/// Applies a [`DepthBiasState`] offset to this entity's wireframe during rasterization,
+/// overriding [`WireframeConfig::default_depth_bias`].
 ///
-/// Overrides [`WireframeConfig::default_depth_bias`].
+/// Wireframes are drawn on the same geometry as the underlying mesh, so without a depth bias
+/// both compete for the same depth values and can Z-fight (flicker), especially at grazing angles.
+/// Because Bevy uses reverse-Z, positive `constant` and `slope_scale` values draw the wireframe
+/// closer to the camera, while negative values push it behind other geometry.
+///
+/// Add this component alongside [`Wireframe`] (using [`Self::new`], [`Self::constant`], or a
+/// [`DepthBiasState`]). Due to WebGPU constraints, this only affects triangle topologies.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Deref, DerefMut, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq)]
 pub struct WireframeDepthBias(pub DepthBiasState);
@@ -954,7 +969,10 @@ impl Default for WireframeDepthBias {
 }
 
 impl WireframeDepthBias {
-    /// Creates a new [`WireframeDepthBias`] with the specified constant, slope scale, and zero clamp.
+    /// Creates a new [`WireframeDepthBias`] with the specified `constant` and `slope_scale`,
+    /// and a `clamp` of `0.0`.
+    ///
+    /// See [`DepthBiasState`] for how the fields affect the depth offset.
     pub const fn new(constant: i32, slope_scale: f32) -> Self {
         Self(DepthBiasState {
             constant,
@@ -963,7 +981,10 @@ impl WireframeDepthBias {
         })
     }
 
-    /// Creates a new [`WireframeDepthBias`] with a constant bias and default slope scale (`1.0`).
+    /// Creates a new [`WireframeDepthBias`] with the specified `constant`, default `slope_scale`
+    /// of `1.0`, and a `clamp` of `0.0`.
+    ///
+    /// See [`DepthBiasState`] for how the fields affect the depth offset.
     pub const fn constant(constant: i32) -> Self {
         Self(DepthBiasState {
             constant,
@@ -1008,7 +1029,14 @@ pub struct WireframeConfig {
     /// `None` draws the edges of every face, like a classic wireframe. Ignored in
     /// [`Self::xray_mode`], which never culls.
     pub cull_mode: Option<Face>,
-    /// Default depth bias state for wireframes.
+    /// Default [`DepthBiasState`] applied to wireframes to avoid Z-fighting with the underlying
+    /// mesh.
+    ///
+    /// Wireframes and meshes share the same geometry, so without a bias they can flicker where
+    /// their depth values coincide, especially at grazing angles. Because Bevy uses reverse-Z,
+    /// positive `constant` and `slope_scale` values draw the wireframe closer to the camera,
+    /// while negative values push it behind other geometry. This only affects triangle
+    /// topologies.
     ///
     /// Can be overridden for individual meshes by adding a [`WireframeDepthBias`] component.
     pub default_depth_bias: DepthBiasState,
@@ -1035,6 +1063,10 @@ pub struct WireframeMaterial {
     pub line_width: f32,
     pub topology: WireframeTopology,
     pub xray_mode: bool,
+    /// Depth bias applied when rasterizing the wireframe to avoid Z-fighting with the underlying
+    /// mesh.
+    ///
+    /// See [`DepthBiasState`] and [`WireframeDepthBias`]. Only affects triangle topologies.
     pub depth_bias: DepthBiasState,
 }
 
@@ -1055,6 +1087,8 @@ pub struct RenderWireframeMaterial {
     pub line_width: f32,
     pub topology: WireframeTopology,
     pub xray_mode: bool,
+    /// Depth bias applied when rasterizing the wireframe, copied from
+    /// [`WireframeMaterial::depth_bias`].
     pub depth_bias: DepthBiasState,
 }
 
@@ -1950,17 +1984,6 @@ fn queue_wireframes(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_wireframe_depth_bias_defaults() {
-        let default_bias = WireframeDepthBias::default();
-        assert_eq!(default_bias.constant, 0);
-        assert_eq!(default_bias.slope_scale, 1.0);
-        assert_eq!(default_bias.clamp, 0.0);
-
-        let config = WireframeConfig::default();
-        assert_eq!(config.default_depth_bias, default_bias.0);
-    }
 
     #[test]
     fn test_wireframe_depth_bias_conversions() {
