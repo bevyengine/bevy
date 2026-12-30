@@ -1799,7 +1799,7 @@ mod tests {
         }
 
         assert_is_system(returning::<Result<u32, std::io::Error>>.map(Result::unwrap));
-        assert_is_system(returning::<Option<()>>.map(drop));
+        assert_is_system(returning::<Option<()>>.map(Option::unwrap));
         assert_is_system(returning::<&str>.map(u64::from_str).map(Result::unwrap));
         assert_is_system(static_system_param);
         assert_is_system(

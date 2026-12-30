@@ -747,6 +747,12 @@ impl<T> IntoResult<T> for Result<T, BevyError> {
     }
 }
 
+impl IntoResult<()> for Option<()> {
+    fn into_result(self) -> Result<(), RunSystemError> {
+        Ok(())
+    }
+}
+
 // The `!` impl can't be generic in `Out`, since that would overlap with
 // `impl<T> IntoResult<T> for T` when `T` = `!`.
 // Use explicit impls for `()` and `bool` so diverging functions
