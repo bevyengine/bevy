@@ -39,7 +39,6 @@ import package::render::shadows::{get_cascade_index, world_to_directional_light_
 import package::render::utils::interleaved_gradient_noise;
 import package::render::view_transformations::{
     direction_view_to_world,
-    direction_world_to_view,
     frag_coord_to_ndc,
     position_ndc_to_view,
     position_view_to_world
@@ -93,20 +92,22 @@ fn vertex(vertex: Vertex) -> @builtin(position) vec4<f32> {
     return volumetric_fog.clip_from_local * vec4<f32>(vertex.position, 1.0);
 }
 
-/// The distance from `P_view`, a point inside the fog volume, along the direction `d_view`
-/// to where that ray leaves the volume, both in view space. Light reaching `P_view` from
-/// that direction crosses at most this much fog.
-fn distance_to_volume_exit(P_view: vec3<f32>, d_view: vec3<f32>) -> f32 {
-    var t_exit = 3.402823e+38;
-    for (var plane_index = 0; plane_index < 6; plane_index += 1) {
-        let plane = volumetric_fog.far_planes[plane_index];
-        let denom = dot(plane.xyz, d_view);
-        if (denom < 0.0) {
-            let dist = dot(plane.xyz, P_view) + plane.w;
-            t_exit = min(t_exit, max(0.0, -dist / denom));
-        }
+/// How much of the way from `P_world`, a point of the fog volume, to a light is inside the volume,
+/// from 0 to 1.
+fn part_of_way_in_volume(P_world: vec3<f32>, light_position: vec3<f32>) -> f32 {
+    // In UVW space the volume is a unit cube. It is convex: if the light is inside, so is all of
+    // the way to it.
+    let light_uvw = (volumetric_fog.uvw_from_world * vec4(light_position, 1.0)).xyz;
+    let light_outside = abs(light_uvw - 0.5) > vec3(0.5);
+    if (!any(light_outside)) {
+        return 1.0;
     }
-    return t_exit;
+
+    // Otherwise the way leaves by the first face it meets on the axes where the light is outside.
+    let P_uvw = (volumetric_fog.uvw_from_world * vec4(P_world, 1.0)).xyz;
+    let to_faces = (saturate(light_uvw) - P_uvw) / (light_uvw - P_uvw);
+    let parts = select(vec3(1.0), to_faces, light_outside);
+    return saturate(min(parts.x, min(parts.y, parts.z)));
 }
 
 /// The common Henyey-Greenstein asymmetric phase function [1] [2].
@@ -226,10 +227,8 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // coming up with the same values each time.
     var background_alpha = 1.0;
 
-    // If we have a density texture, transform to its local space.
-    @if(DENSITY_TEXTURE)
+    // Transform the ray to the fog volume's UVW space, where the volume is a unit cube.
     let Ro_uvw = (uvw_from_world * vec4(Ro_world, 1.0)).xyz;
-    @if(DENSITY_TEXTURE)
     let Rd_step_uvw = mat3x3(uvw_from_world[0].xyz, uvw_from_world[1].xyz, uvw_from_world[2].xyz) *
         (Rd_world * step_size_world);
 
@@ -242,6 +241,13 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         }
 
         let L = (*light).direction_to_light.xyz;
+
+        // The distances along `L` from the start of the ray to the volume's three faces on the
+        // light's side, and how much they change in one step. The faces are taken slightly
+        // outside, or a sample on a face parallel to `L` could seem to have no fog before it.
+        let inv_L_uvw = 1.0 / ((uvw_from_world * vec4(L, 0.0)).xyz + 1e-20);
+        let to_faces_start = 0.5001 * abs(inv_L_uvw) - (Ro_uvw - 0.5) * inv_L_uvw;
+        let to_faces_step = -Rd_step_uvw * inv_L_uvw;
 
         // Offset the depth value by the bias.
         let depth_offset = (*light).shadow_depth_bias * L;
@@ -311,7 +317,8 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
             if (local_light_attenuation != 0.0) {
                 // Attenuate by the fog between the sample and where the light enters the
                 // volume. This assumes the density along that path is the sample's.
-                let fog_crossed = distance_to_volume_exit(P_view, direction_world_to_view(L));
+                let to_faces = to_faces_start + to_faces_step * f32(step);
+                let fog_crossed = max(0.0, min(to_faces.x, min(to_faces.y, to_faces.z)));
                 let light_attenuation = exp(-density * fog_crossed * (absorption + scattering));
                 var light_factors_per_step = fog_color * light_tint * light_attenuation *
                     scattering * density * step_size_world * light_intensity * exposure;
@@ -429,10 +436,8 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
             // Attenuate by the fog between the sample and the light, inside the volume. This
             // assumes the density along that path is the sample's.
-            let fog_crossed = min(
-                sqrt(distance_square),
-                distance_to_volume_exit(P_view, direction_world_to_view(L)),
-            );
+            let fog_crossed = sqrt(distance_square) *
+                part_of_way_in_volume(P_world, (*light).position_radius.xyz);
             let light_attenuation = exp(-density * fog_crossed * (absorption + scattering));
             let light_factors_per_step = fog_color * light_tint * light_attenuation *
                 scattering * density * step_size_world * light_intensity * exposure;
