@@ -512,7 +512,7 @@ fn main_pass_mesh_key(
         && matches!(properties.alpha_mode, AlphaMode::Mask(_))
         && !properties.reads_view_transmission_texture
         && properties.render_method == OpaqueRendererMethod::Forward
-        && key.contains(MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::MAY_DISCARD)
+        && key.contains(MeshPipelineKey::DEPTH_PREPASS)
         && key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS) == MeshPipelineKey::BLEND_OPAQUE
     {
         key.insert(MeshPipelineKey::READ_ONLY_DEPTH);
@@ -1904,10 +1904,7 @@ mod tests {
                     let mut key = MeshPipelineKey::BLEND_OPAQUE;
                     key.set(MeshPipelineKey::DEPTH_PREPASS, prepass);
                     key.set(MeshPipelineKey::MAY_DISCARD, discard);
-                    assert_eq!(
-                        depth_write(key, &material, true),
-                        !(enabled && prepass && discard)
-                    );
+                    assert_eq!(depth_write(key, &material, true), !(enabled && prepass));
                     for blend in [
                         MeshPipelineKey::BLEND_ALPHA,
                         MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA,
