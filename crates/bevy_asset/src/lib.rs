@@ -1966,20 +1966,19 @@ mod tests {
         assert!(asset_server.load_state(dep_id).is_loading());
 
         drop(dep_handle);
-        let mut loaded_event = false;
-        for _ in 0..100 {
-            app.update();
-            loaded_event |= collect_asset_events::<UnusedDependencyAsset>(app.world_mut())
+        run_app_until(&mut app, |world| {
+            let events = collect_asset_events::<UnusedDependencyAsset>(world);
+            events
                 .iter()
-                .any(|event| event.is_loaded_with_dependencies(parent_id));
-        }
+                .any(|event| event.is_loaded_with_dependencies(parent_id))
+                .then_some(())
+        });
 
         let (_load_state, dep_load_state, rec_dep_load_state) =
             asset_server.get_load_states(parent_id).unwrap();
         assert!(dep_load_state.is_loaded());
         assert!(rec_dep_load_state.is_loaded());
         assert!(asset_server.is_loaded_with_dependencies(&parent_handle));
-        assert!(loaded_event);
     }
 
     #[test]
@@ -2012,20 +2011,19 @@ mod tests {
         assert!(asset_server.load_state(parent_id).is_loading());
 
         parent_release_sender.send_blocking(()).unwrap();
-        let mut loaded_event = false;
-        for _ in 0..100 {
-            app.update();
-            loaded_event |= collect_asset_events::<UnusedDependencyAsset>(app.world_mut())
+        run_app_until(&mut app, |world| {
+            let events = collect_asset_events::<UnusedDependencyAsset>(world);
+            events
                 .iter()
-                .any(|event| event.is_loaded_with_dependencies(parent_id));
-        }
+                .any(|event| event.is_loaded_with_dependencies(parent_id))
+                .then_some(())
+        });
 
         let (_load_state, dep_load_state, rec_dep_load_state) =
             asset_server.get_load_states(parent_id).unwrap();
         assert!(dep_load_state.is_loaded());
         assert!(rec_dep_load_state.is_loaded());
         assert!(asset_server.is_loaded_with_dependencies(&parent_handle));
-        assert!(loaded_event);
     }
 
     #[test]
