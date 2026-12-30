@@ -17,7 +17,7 @@ use core::marker::PhantomData;
 use futures_lite::AsyncWriteExt;
 use ron::ser::PrettyConfig;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{path::Path, thread::yield_now};
 
 use bevy_app::{App, TaskPoolPlugin};
 use bevy_ecs::error::BevyError;
@@ -1831,12 +1831,9 @@ fn asset_processor_cancelled_if_world_is_dropped() {
     let AppWithProcessor {
         mut app,
         source_gate,
-        default_source_dirs:
-            ProcessingDirs {
-                source: source_dir,
-                processed: _,
-                source_event_sender,
-            },
+        default_source_dirs: ProcessingDirs {
+            source: source_dir, ..
+        },
         ..
     } = create_app_with_asset_processor(&[]);
 
@@ -1860,6 +1857,8 @@ fn asset_processor_cancelled_if_world_is_dropped() {
     app.register_asset_processor(DummyProcessor)
         .set_default_asset_processor::<DummyProcessor>("txt");
 
+    let processor_weak = Arc::downgrade(&app.world().resource::<AssetProcessor>().data);
+
     let guard = source_gate.write_blocking();
 
     source_dir.insert_asset_text(Path::new("blah.txt"), "");
@@ -1873,19 +1872,15 @@ fn asset_processor_cancelled_if_world_is_dropped() {
     // so we drop the task (if single-threaded).
     tick_global_task_pools_on_main_thread();
 
-    // Eventually the channel should be closed (since the processing task should get dropped).
-    // Note: on multi-threaded, we can't rely on the task being dropped instantly, so we just need
-    // to loop a bunch.
+    // Eventually the asset processing task should be dropped, which drops its copy of the
+    // AssetProcessor, resulting in `processor_weak` having a strong count of 0.
     'outer: {
         for _ in 0..10000 {
-            let result = block_on(
-                source_event_sender
-                    .send(AssetSourceEvent::ModifiedAsset(PathBuf::from("blah.txt"))),
-            );
-            match result {
-                Ok(()) => {}
-                Err(_) => break 'outer,
+            if processor_weak.strong_count() == 0 {
+                break 'outer;
             }
+            // Yield the thread to make sure the task pool gets a chance to run.
+            yield_now();
         }
         panic!("the processing task never got cancelled")
     }
