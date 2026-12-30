@@ -25,7 +25,22 @@ pub fn bindless_slot_count<B: AsBindGroup, E: AsBindGroup>() -> Option<BindlessS
     ))
 }
 
-/// Combines [`AsBindGroup::bindless_supported`] implementations from base `B` and extension `E`
+/// Returns whether the combined material `ExtendedMaterial<B, E>` can safely use bindless resources.
+///
+/// # Why
+///
+/// In WebGPU, a single bind group layout must be homogeneous. If either the base material `B`
+/// or the extension `E` cannot use bindless resources (for example, on DirectX 12 where the GPU
+/// supports texture binding arrays but lacks buffer binding arrays, as seen with custom data extensions),
+/// allowing one side to emit bindless entries while the other emits non-bindless uniforms causes a fatal
+/// `wgpu` validation error during `create_bind_group_layout`.
+///
+/// # How
+///
+/// This returns `true` only if both `B` and `E` report hardware capability on the current
+/// [`RenderDevice`], and both declare a valid [`bindless_slot_count`]. If any check fails,
+/// callers must enforce `force_no_bindless = true` so both base and extension fall back cleanly
+/// and synchronously to traditional non-bindless layouts.
 pub fn bindless_supported<B: AsBindGroup, E: AsBindGroup>(render_device: &RenderDevice) -> bool {
     bindless_slot_count::<B, E>().is_some()
         && B::bindless_supported(render_device)
