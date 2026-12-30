@@ -11,8 +11,13 @@ use bevy_reflect::std_traits::ReflectDefault;
 use bevy_reflect::Reflect;
 
 /// A component indicating that a widget is disabled and should be "grayed out".
-/// This is used to prevent user interaction with the widget. It should not, however, prevent
-/// the widget from being updated or rendered, or from acquiring keyboard focus.
+///
+/// Adding `InteractionDisabled` prevents a widget from activating or changing its externally
+/// visible value (the value it broadcasts to listeners). It does not block all interaction:
+/// disabled widgets can still update internal state like hover, tooltips, cursor position, and
+/// text selection, so a user can copy text from a disabled text input to the clipboard. It
+/// also does not prevent the widget from being updated or rendered, or from acquiring keyboard
+/// focus (a11y guidelines specify that disabled widgets should remain focusable).
 ///
 /// For apps which support a11y: if a widget (such as a slider) contains multiple entities,
 /// the `InteractionDisabled` component should be added to the root entity of the widget - the
@@ -22,10 +27,11 @@ use bevy_reflect::Reflect;
 /// For developers familiar with the web and HTML, the word "disabled" as used here should be
 /// interpreted as working more like the `aria-disabled` (which doesn't prevent input focus)
 /// than the `disabled` attribute (which does). However, unlike `aria-disabled`, which is purely
-/// advisory, this does make the widget non-operable.
+/// advisory, this prevents widgets from activating or emitting value changes.
 ///
-/// In particular, this marker currently has no effect on the "click-to-focus" observer which
-/// lives in [`bevy_input_focus`], as that is a lower-level crate that this one depends on.
+/// In particular, this marker has no effect on focusability or the "click-to-focus" observer
+/// which lives in [`bevy_input_focus`], as focus state is maintained externally in a lower-level
+/// crate that this one depends on.
 #[derive(Component, Debug, Clone, Copy, Default, Reflect, PartialEq)]
 #[reflect(Component, Default, Clone)]
 pub struct InteractionDisabled;

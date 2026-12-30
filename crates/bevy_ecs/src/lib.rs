@@ -1804,6 +1804,41 @@ mod tests {
     }
 
     #[test]
+    fn insert_batch_updates_change_tick_between_observer_runs() {
+        use crate::{
+            lifecycle::Add,
+            observer::On,
+            resource::Resource,
+            system::{Query, ResMut},
+        };
+
+        #[derive(Resource, Default)]
+        struct Observed(Vec<(Entity, Vec<Entity>)>);
+
+        let mut world = World::new();
+        world.init_resource::<Observed>();
+        world.add_observer(
+            |event: On<Add<A>>, added: Query<Entity, Added<A>>, mut observed: ResMut<Observed>| {
+                observed
+                    .0
+                    .push((event.entity, added.iter().collect::<Vec<_>>()));
+            },
+        );
+
+        let e0 = world.spawn_empty().id();
+        let e1 = world.spawn_empty().id();
+        let e2 = world.spawn(B(0)).id();
+
+        world.insert_batch([(e0, A(0)), (e1, A(1)), (e2, A(2))]);
+
+        let observed = world.resource::<Observed>();
+        assert_eq!(
+            observed.0,
+            vec![(e0, vec![e0]), (e1, vec![e1]), (e2, vec![e2])]
+        );
+    }
+
+    #[test]
     fn insert_batch_if_new() {
         let mut world = World::default();
         let e0 = world.spawn(A(0)).id();
