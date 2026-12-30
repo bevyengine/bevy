@@ -677,11 +677,15 @@ impl LoadContextBackend for ProcessLoadBackend<'_> {
                 self.loader_dependency_to_hash
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    // Unwrap is safe because we can only read a processed asset **after** it has
-                    // been processed.
                     .insert(
                         path.clone(),
-                        meta.processed_info().as_ref().unwrap().full_hash,
+                        meta.processed_info()
+                            .as_ref()
+                            .map(|info| info.full_hash)
+                            // The default here **should never** be hit since we only get to read
+                            // a file if it has been processed. But just in case, we will avoid
+                            // panicking.
+                            .unwrap_or_default(),
                     );
                 (meta, loader, ReaderRef::Boxed(reader))
             };
