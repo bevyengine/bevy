@@ -31,17 +31,25 @@ struct VertexPullParams {
 
 struct WireframeVertexOutput {
     @builtin(position) position: vec4<f32>,
-    @location(0) @interpolate(linear) edge_distance: vec4<f32>,
+    // the signed distance in pixels from each edge's line, scaled by the clip-space w. the
+    // product varies linearly across the triangle, so perspective-correct interpolation stays
+    // exact even after the GPU clips the triangle at the camera.
+    @location(0) @interpolate(perspective) edge_distance: vec4<f32>,
+    // the clip-space w, interpolated the same way, so each pixel can divide by its own w.
+    @location(1) @interpolate(perspective) clip_w: f32,
 }
 
-/// unsigned perpendicular distance from point p to the infinite line through a and b.
-fn point_line_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
-    let edge = b - a;
-    let len = length(edge);
-    if len < 0.001 {
-        return 1e6;
+/// returns the screen line through two homogeneous points (their cross product), scaled so its
+/// dot product with (x, y, 1) is the signed distance in pixels. with a homogeneous point, the
+/// dot product is that distance times the point's w. when the edge points straight at the
+/// camera there is no line, and it returns (0, 0, 1e6): 1e6 pixels away everywhere.
+fn line_through(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    let line = cross(a, b);
+    let len = length(line.xy);
+    if len <= 1e-6 * length(line) {
+        return vec3<f32>(0.0, 0.0, 1e6);
     }
-    return abs(edge.x * (p.y - a.y) - edge.y * (p.x - a.x)) / len;
+    return line / len;
 }
 
 /// finds the local-space vertex position for a given vertex index by reading from the vertex buffer using the provided
@@ -82,25 +90,19 @@ fn vertex(
     let clip1 = position_world_to_clip((world_from_local * vec4(p1, 1.0)).xyz);
     let clip2 = position_world_to_clip((world_from_local * vec4(p2, 1.0)).xyz);
 
+    // the corners stay as homogeneous points (x, y, w). dividing by w is what broke the old
+    // code: a corner with w zero or below lands in a wrong or infinite place. kept as (x, y, w),
+    // the corners still define the right screen line.
     let viewport_size = view.viewport.zw;
-    let screen0 = (clip0.xy / clip0.w) * viewport_size * 0.5;
-    let screen1 = (clip1.xy / clip1.w) * viewport_size * 0.5;
-    let screen2 = (clip2.xy / clip2.w) * viewport_size * 0.5;
+    let screen0 = vec3(clip0.xy * viewport_size * 0.5, clip0.w);
+    let screen1 = vec3(clip1.xy * viewport_size * 0.5, clip1.w);
+    let screen2 = vec3(clip2.xy * viewport_size * 0.5, clip2.w);
 
-    let area2 = abs((screen1.x - screen0.x) * (screen2.y - screen0.y)
-                   - (screen2.x - screen0.x) * (screen1.y - screen0.y));
-
-    let len01 = length(screen1 - screen0);
-    let len12 = length(screen2 - screen1);
-    let len20 = length(screen0 - screen2);
-
-    // altitudes: h_i = 2 * area / opposite_edge_length
-    // the altitude-based distance field follows Baerentzen et al., "Single-Pass
-    // Wireframe Rendering" (SIGGRAPH 2006) and the NVIDIA "Solid Wireframe"
-    // whitepaper (2007).
-    let h0 = area2 / max(len12, 0.001);
-    let h1 = area2 / max(len20, 0.001);
-    let h2 = area2 / max(len01, 0.001);
+    // each corner's signed distance from the opposite edge's line, times its w. measuring from
+    // the edges' screen lines works for triangles that reach behind the viewer.
+    let h0 = dot(line_through(screen1, screen2), screen0);
+    let h1 = dot(line_through(screen2, screen0), screen1);
+    let h2 = dot(line_through(screen0, screen1), screen2);
 
 @if(WIREFRAME_QUADS) {
     // detect and suppress the shared diagonal between two triangles forming a quad.
@@ -127,9 +129,11 @@ fn vertex(
     // this ensures each fragment sees all 4 quad perimeter edges, not just the 2
     // belonging to its own triangle. without this, pixels near the diagonal see the
     // wrong triangle's edges and the wireframe line appears to thin at vertices.
-    var other_d0 = vec2<f32>(1e6);
-    var other_d1 = vec2<f32>(1e6);
-    var other_d2 = vec2<f32>(1e6);
+    // the fragment divides by the pixel's w, so the "no edge" constant is premultiplied by each
+    // corner's w to interpolate back to the same constant at every pixel.
+    var other_d0 = vec2<f32>(1e6 * clip0.w);
+    var other_d1 = vec2<f32>(1e6 * clip1.w);
+    var other_d2 = vec2<f32>(1e6 * clip2.w);
 
     if has_diagonal {
         // identify the extra vertex index
@@ -144,7 +148,7 @@ fn vertex(
 
         let p_extra = read_local_position(first_vertex, extra_idx);
         let clip_extra = position_world_to_clip((world_from_local * vec4(p_extra, 1.0)).xyz);
-        let screen_extra = (clip_extra.xy / clip_extra.w) * viewport_size * 0.5;
+        let screen_extra = vec3(clip_extra.xy * viewport_size * 0.5, clip_extra.w);
 
         // the two "other" perimeter edges connect the extra vertex to each diagonal
         // endpoint. identify the diagonal endpoints from our triangle's vertices.
@@ -160,19 +164,15 @@ fn vertex(
 
         // other edge 1: extra_vertex → diag_a
         // other edge 2: extra_vertex → diag_b
-        // compute unsigned perpendicular distance at each of our three vertices.
-        other_d0 = vec2<f32>(
-            point_line_distance(screen0, screen_extra, diag_a),
-            point_line_distance(screen0, screen_extra, diag_b),
-        );
-        other_d1 = vec2<f32>(
-            point_line_distance(screen1, screen_extra, diag_a),
-            point_line_distance(screen1, screen_extra, diag_b),
-        );
-        other_d2 = vec2<f32>(
-            point_line_distance(screen2, screen_extra, diag_a),
-            point_line_distance(screen2, screen_extra, diag_b),
-        );
+        // each corner's signed distance from the other triangle's two outer edges, times its w.
+        // the values stay signed: a negative w, or a line running between the corners, flips the
+        // sign. taking the absolute value here would break the interpolation, so the fragment
+        // does it per pixel instead.
+        let other_edge_a = line_through(screen_extra, diag_a);
+        let other_edge_b = line_through(screen_extra, diag_b);
+        other_d0 = vec2<f32>(dot(other_edge_a, screen0), dot(other_edge_b, screen0));
+        other_d1 = vec2<f32>(dot(other_edge_a, screen1), dot(other_edge_b, screen1));
+        other_d2 = vec2<f32>(dot(other_edge_a, screen2), dot(other_edge_b, screen2));
     }
 
     let mask = vec3<f32>(
@@ -205,24 +205,27 @@ fn vertex(
     }
 } @else { // WIREFRAME_QUADS
     if corner == 0u {
-        out.edge_distance = vec4<f32>(h0, 0.0, 0.0, 1e6);
+        out.edge_distance = vec4<f32>(h0, 0.0, 0.0, 1e6 * clip0.w);
         out.position = clip0;
     } else if corner == 1u {
-        out.edge_distance = vec4<f32>(0.0, h1, 0.0, 1e6);
+        out.edge_distance = vec4<f32>(0.0, h1, 0.0, 1e6 * clip1.w);
         out.position = clip1;
     } else {
-        out.edge_distance = vec4<f32>(0.0, 0.0, h2, 1e6);
+        out.edge_distance = vec4<f32>(0.0, 0.0, h2, 1e6 * clip2.w);
         out.position = clip2;
     }
 }
 
+    out.clip_w = out.position.w;
     return out;
 }
 
 @fragment
 fn fragment(in: WireframeVertexOutput) -> @location(0) vec4<f32> {
-    let d = min(min(in.edge_distance.x, in.edge_distance.y),
-               min(in.edge_distance.z, in.edge_distance.w));
+    // dividing by the pixel's w turns the interpolated value into a signed distance in pixels;
+    // taking the absolute value makes it unsigned.
+    let distance = abs(in.edge_distance) / in.clip_w;
+    let d = min(min(distance.x, distance.y), min(distance.z, distance.w));
 
     let width = immediates.line_width;
     let smoothing = immediates.smoothing;
