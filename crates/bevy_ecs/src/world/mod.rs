@@ -50,7 +50,7 @@ use crate::{
     },
     message::{Message, MessageId, Messages, WriteBatchIds},
     observer::Observers,
-    query::{QueryBuilder, QueryData, QueryFilter, QueryState},
+    query::{FilteredAccessSet, QueryBuilder, QueryData, QueryFilter, QueryState},
     relationship::RelationshipHookMode,
     resource::{IsResource, Resource, ResourceEntities, IS_RESOURCE},
     schedule::{Schedule, ScheduleLabel, Schedules},
@@ -1872,20 +1872,34 @@ impl World {
         impl<D: QueryData + 'static, F: QueryFilter + 'static> FromWorld for QueryStateCache<D, F> {
             fn from_world(world: &mut World) -> Self {
                 // Ensure that the query can't access the resource entity storing the state
-                Self(QueryBuilder::new(world).without::<Self>().build())
+                // Build the query with a `Without` filter to avoid conflicts with the main query,
+                // but also call `init_access` to check nested queries.
+                let resource_id = world.register_component::<Self>();
+                let state = QueryBuilder::new(world).without_id(resource_id).build();
+                let mut component_access_set = FilteredAccessSet::new();
+                component_access_set.add_resource_read(resource_id);
+                state
+                    .init_access(&mut component_access_set)
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "`{}` has nested queries that mutably access the `QueryStateCache` resource",
+                            DebugName::type_name::<QueryState<D, F>>().shortname(),
+                        )
+                    });
+                Self(state)
             }
         }
 
         let component_id = self.init_resource::<QueryStateCache<D, F>>();
         let world = self.as_unsafe_world_cell();
-        // SAFETY: `world` has full access, and the `without` call prevents the query from accessing this resource
+        // SAFETY: `world` has full access, and the `init_access` call ensures the query does not access this resource
         let state = unsafe { world.get_resource_mut_by_id(component_id) };
         // The `unwrap` should succeed because `init_resource` was just called,
         // but it's possible for a malicious observer to have removed it,
         // so `unwrap_unchecked` would be unsound.
         // SAFETY: `component_id` came from `init_resource`, so the type matches
         let state = unsafe { state.unwrap().with_type::<QueryStateCache<D, F>>() };
-        // SAFETY: `world` has full access, and the `without` call prevents this query from accessing the resource
+        // SAFETY: `world` has full access, and the `init_access` call ensures this query does not access the resource
         unsafe { state.into_inner().0.query_unchecked(world) }
     }
 
@@ -4236,10 +4250,10 @@ mod tests {
         lifecycle::Despawn,
         prelude::{DetectChanges, Event, Mut, On, Res},
         ptr::OwningPtr,
-        query::With,
+        query::{NestedQuery, With},
         resource::{IsResource, Resource},
         system::Commands,
-        world::{error::EntityMutableFetchError, DeferredWorld},
+        world::{error::EntityMutableFetchError, DeferredWorld, EntityMut},
     };
     use alloc::{
         borrow::ToOwned,
@@ -5270,5 +5284,26 @@ mod tests {
 
         assert!(world.resource_entity::<R1>().is_some());
         assert!(world.resource_entity::<R2>().is_none());
+    }
+
+    #[test]
+    fn query_cached_entity_mut_valid() {
+        let mut world = World::new();
+        let mut state = world.query::<EntityMut>();
+        let cached_count = world.query_cached::<EntityMut>().into_iter().count();
+        let plain_count = state.query(&world).count();
+        assert_eq!(
+            cached_count,
+            plain_count - 1,
+            "The cached query must exclude the entity with its `QueryState` cache"
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn query_cached_nested_entity_mut_invalid() {
+        let mut world = World::new();
+        // This query would be able to access the resource with its own `QueryState` cache
+        world.query_cached::<NestedQuery<EntityMut>>();
     }
 }
