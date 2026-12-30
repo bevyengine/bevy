@@ -1,23 +1,18 @@
-use crate::fxaa::{CameraFxaaPipeline, Fxaa, FxaaPipeline};
+use crate::fxaa::{CameraFxaaPipeline, Fxaa, FxaaBindGroups};
 use bevy_ecs::prelude::*;
 use bevy_render::{
     diagnostic::RecordDiagnostics,
-    render_resource::{
-        BindGroup, BindGroupEntries, Operations, PipelineCache, RenderPassColorAttachment,
-        RenderPassDescriptor, TextureViewId,
-    },
+    render_resource::{Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor},
     renderer::{RenderContext, ViewQuery},
     view::ViewTarget,
 };
 
 pub fn fxaa(
-    view: ViewQuery<(&ViewTarget, &CameraFxaaPipeline, &Fxaa)>,
-    fxaa_pipeline: Res<FxaaPipeline>,
+    view: ViewQuery<(&ViewTarget, &CameraFxaaPipeline, &FxaaBindGroups, &Fxaa)>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
-    mut cached_bind_group: Local<Option<(TextureViewId, BindGroup)>>,
 ) {
-    let (target, pipeline, fxaa) = view.into_inner();
+    let (target, pipeline, bind_groups, fxaa) = view.into_inner();
 
     if !fxaa.enabled {
         return;
@@ -30,19 +25,7 @@ pub fn fxaa(
     let post_process = target.post_process_write();
     let source = post_process.source;
     let destination = post_process.destination;
-    let bind_group = match &mut *cached_bind_group {
-        Some((id, bind_group)) if source.id() == *id => bind_group,
-        cached => {
-            let bind_group = ctx.render_device().create_bind_group(
-                None,
-                &pipeline_cache.get_bind_group_layout(&fxaa_pipeline.texture_bind_group),
-                &BindGroupEntries::sequential((source, &fxaa_pipeline.sampler)),
-            );
-
-            let (_, bind_group) = cached.insert((source.id(), bind_group));
-            bind_group
-        }
-    };
+    let bind_group = bind_groups.0.get_current_bind_group(source);
 
     let pass_descriptor = RenderPassDescriptor {
         label: Some("fxaa"),

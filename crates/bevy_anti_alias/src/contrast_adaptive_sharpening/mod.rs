@@ -9,14 +9,18 @@ use bevy_core_pipeline::{
 use bevy_ecs::{prelude::*, query::QueryItem};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
-    extract_component::{ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin},
+    extract_component::{
+        ComponentUniforms, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin,
+    },
     render_resource::{
         binding_types::{sampler, texture_2d, uniform_buffer},
         *,
     },
     renderer::RenderDevice,
     sync_component::SyncComponent,
-    view::ExtractedView,
+    view::{
+        ExtractedView, PostProcessBindGroupCache, PostProcessBindGroupCacheBuilder, ViewTarget,
+    },
     Render, RenderApp, RenderStartup, RenderSystems,
 };
 
@@ -84,7 +88,7 @@ pub struct CasUniform {
 }
 
 impl SyncComponent<RenderApp> for ContrastAdaptiveSharpening {
-    type Target = (DenoiseCas, CasUniform);
+    type Target = (DenoiseCas, CasUniform, CasBindGroups);
 }
 
 impl ExtractComponent<RenderApp> for ContrastAdaptiveSharpening {
@@ -130,7 +134,13 @@ impl Plugin for CasPlugin {
         };
         render_app
             .add_systems(RenderStartup, init_cas_pipeline)
-            .add_systems(Render, prepare_cas_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(
+                Render,
+                (
+                    prepare_cas_pipelines.in_set(RenderSystems::Prepare),
+                    prepare_cas_bind_groups.in_set(RenderSystems::PrepareBindGroups),
+                ),
+            )
             .add_systems(
                 Core3d,
                 cas.after(fxaa)
@@ -266,3 +276,47 @@ fn prepare_cas_pipelines(
 
 #[derive(Component)]
 pub struct ViewCasPipeline(CachedRenderPipelineId);
+
+/// Keyed by the uniform buffer.
+#[derive(Component)]
+pub struct CasBindGroups(PostProcessBindGroupCache<BufferId>);
+
+fn prepare_cas_bind_groups(
+    mut commands: Commands,
+    mut views: Query<(Entity, &ViewTarget, Option<&mut CasBindGroups>), With<CasUniform>>,
+    sharpening_pipeline: Res<CasPipeline>,
+    pipeline_cache: Res<PipelineCache>,
+    uniforms: Res<ComponentUniforms<CasUniform>>,
+    render_device: Res<RenderDevice>,
+) {
+    let (Some(uniforms_binding), Some(uniforms_buffer)) =
+        (uniforms.binding(), uniforms.buffer().map(Buffer::id))
+    else {
+        return;
+    };
+
+    let builder = PostProcessBindGroupCacheBuilder::new(|texture: &TextureView| {
+        (
+            texture.id(),
+            render_device.create_bind_group(
+                "cas_bind_group",
+                &pipeline_cache.get_bind_group_layout(&sharpening_pipeline.layout),
+                &BindGroupEntries::sequential((
+                    texture,
+                    &sharpening_pipeline.sampler,
+                    uniforms_binding.clone(),
+                )),
+            ),
+        )
+    });
+
+    for (entity, view_target, bind_groups) in &mut views {
+        if let Some(mut bind_groups) = bind_groups {
+            bind_groups.0.update(view_target, uniforms_buffer, builder);
+        } else {
+            commands.entity(entity).insert(CasBindGroups(
+                builder.generate_bind_groups(view_target, uniforms_buffer),
+            ));
+        }
+    }
+}

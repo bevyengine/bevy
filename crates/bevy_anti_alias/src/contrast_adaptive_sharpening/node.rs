@@ -1,39 +1,28 @@
-use crate::contrast_adaptive_sharpening::ViewCasPipeline;
 use bevy_ecs::prelude::*;
 use bevy_render::{
     diagnostic::RecordDiagnostics,
-    extract_component::{ComponentUniforms, DynamicUniformIndex},
-    render_resource::{
-        BindGroup, BindGroupEntries, BufferId, Operations, PipelineCache,
-        RenderPassColorAttachment, RenderPassDescriptor, TextureViewId,
-    },
+    extract_component::DynamicUniformIndex,
+    render_resource::{Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor},
     renderer::{RenderContext, ViewQuery},
     view::{ExtractedView, ViewTarget},
 };
 
-use super::{CasPipeline, CasUniform};
+use super::{CasBindGroups, CasUniform, ViewCasPipeline};
 
 pub fn cas(
     view: ViewQuery<
         (
             &ViewTarget,
             &ViewCasPipeline,
+            &CasBindGroups,
             &DynamicUniformIndex<CasUniform>,
         ),
         With<ExtractedView>,
     >,
-    sharpening_pipeline: Res<CasPipeline>,
     pipeline_cache: Res<PipelineCache>,
-    uniforms: Res<ComponentUniforms<CasUniform>>,
     mut ctx: RenderContext,
-    mut cached_bind_group: Local<Option<(BufferId, TextureViewId, BindGroup)>>,
 ) {
-    let (target, pipeline, uniform_index) = view.into_inner();
-
-    let uniforms_id = uniforms.buffer().unwrap().id();
-    let Some(uniforms_binding) = uniforms.binding() else {
-        return;
-    };
+    let (target, pipeline, bind_groups, uniform_index) = view.into_inner();
 
     let Some(pipeline) = pipeline_cache.get_render_pipeline(pipeline.0) else {
         return;
@@ -43,27 +32,7 @@ pub fn cas(
     let source = view_target.source;
     let destination = view_target.destination;
 
-    let bind_group = match &mut *cached_bind_group {
-        Some((buffer_id, texture_id, bind_group))
-            if source.id() == *texture_id && uniforms_id == *buffer_id =>
-        {
-            bind_group
-        }
-        cached => {
-            let bind_group = ctx.render_device().create_bind_group(
-                "cas_bind_group",
-                &pipeline_cache.get_bind_group_layout(&sharpening_pipeline.layout),
-                &BindGroupEntries::sequential((
-                    view_target.source,
-                    &sharpening_pipeline.sampler,
-                    uniforms_binding,
-                )),
-            );
-
-            let (_, _, bind_group) = cached.insert((uniforms_id, source.id(), bind_group));
-            bind_group
-        }
-    };
+    let bind_group = bind_groups.0.get_current_bind_group(source);
 
     let pass_descriptor = RenderPassDescriptor {
         label: Some("contrast_adaptive_sharpening"),
