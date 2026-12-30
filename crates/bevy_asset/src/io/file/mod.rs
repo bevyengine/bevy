@@ -12,6 +12,7 @@ mod file_asset;
 #[cfg(not(feature = "multi_threaded"))]
 pub(crate) mod sync_file_asset;
 
+use crate::io::AssetReaderError;
 #[cfg(feature = "file_watcher")]
 pub use file_watcher::*;
 use tracing::{debug, error};
@@ -32,6 +33,33 @@ pub(crate) fn get_base_path() -> PathBuf {
             .map(|path| path.parent().map(ToOwned::to_owned).unwrap())
             .unwrap()
     }
+}
+
+fn convert_path_to_directory_path(path: &Path, root_path: &Path) -> Option<PathBuf> {
+    // filter out meta files as they are not considered assets
+    if let Some(ext) = path.extension().and_then(|e| e.to_str())
+        && ext.eq_ignore_ascii_case("meta")
+    {
+        return None;
+    }
+    // filter out hidden files. they are not listed by default but are directly targetable
+    if path
+        .file_name()
+        .and_then(|file_name| file_name.to_str())
+        .map(|file_name| file_name.starts_with('.'))
+        .unwrap_or_default()
+    {
+        return None;
+    }
+    Some(path.strip_prefix(root_path).unwrap().to_owned())
+}
+
+fn is_directory(root_path: &Path, path: &Path) -> Result<bool, AssetReaderError> {
+    let metadata = root_path
+        .join(path)
+        .metadata()
+        .map_err(|_e| AssetReaderError::NotFound(path.to_owned()))?;
+    Ok(metadata.file_type().is_dir())
 }
 
 /// I/O implementation for the local filesystem.

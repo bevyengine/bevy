@@ -127,7 +127,7 @@ fn setup(
                                 layout: atlas_layout_handle.clone(),
                             },
                         )
-                        .with_mode(NodeImageMode::Sliced(slicer.clone())),
+                        .with_mode(NodeImageMode::Sliced(slicer)),
                         Node {
                             width: px(w),
                             height: px(h),

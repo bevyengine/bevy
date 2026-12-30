@@ -806,6 +806,7 @@ fn get_mip_storage_view(
             base_array_layer: 0,
             array_layer_count: Some(1),
             usage: Some(TextureUsages::STORAGE_BINDING),
+            swizzle: Default::default(),
         });
     }
 
@@ -827,6 +828,7 @@ fn get_mip_storage_view(
         format: gpu_image.texture_descriptor.format,
         usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
 
     dummy_texture.create_view(&TextureViewDescriptor::default())

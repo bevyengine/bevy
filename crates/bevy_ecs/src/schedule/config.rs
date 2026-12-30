@@ -728,10 +728,6 @@ macro_rules! impl_node_type_collection {
         where
             $($sys: IntoScheduleConfigs<T, $param>),*
         {
-            #[expect(
-                clippy::allow_attributes,
-                reason = "We are inside a macro, and as such, `non_snake_case` is not guaranteed to apply."
-            )]
             #[allow(
                 non_snake_case,
                 reason = "Variable names are provided by the macro caller, not by us."

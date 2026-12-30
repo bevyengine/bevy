@@ -16,14 +16,13 @@ fn rand_u(state: ptr<function, u32>) -> u32 {
     return (word >> 22u) ^ word;
 }
 
-/// Generates a random f32 in range [0, 1.0].
+/// Generates a random f32 in range [0, 1).
 fn rand_f(state: ptr<function, u32>) -> f32 {
-    *state = *state * 747796405u + 2891336453u;
-    let word = ((*state >> ((*state >> 28u) + 4u)) ^ *state) * 277803737u;
-    return f32((word >> 22u) ^ word) * bitcast<f32>(0x2f800004u);
+    // https://marc-b-reynolds.github.io/distribution/2017/01/17/DenseFloat.html
+    return f32(rand_u(state) >> 8u) * (1.0 / 16777216.0);
 }
 
-/// Generates a random vec2<f32> where each value is in range [0, 1.0].
+/// Generates a random vec2<f32> where each value is in range [0, 1).
 fn rand_vec2f(state: ptr<function, u32>) -> vec2<f32> {
     return vec2(rand_f(state), rand_f(state));
 }
@@ -67,8 +66,14 @@ const SPIRAL_OFFSET_7_ = vec2<f32>( 0.1250,  0.0000);
 
 /// https://www.realtimerendering.com/raytracinggems/unofficial_RayTracingGems_v1.9.pdf#0004286901.INDD%3ASec28%3A303
 fn sample_cosine_hemisphere(normal: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> {
-    let cos_theta = 1.0 - 2.0 * rand_f(rng);
-    let phi = PI_2 * rand_f(rng);
+    return square_to_cosine_hemisphere(rand_vec2f(rng), normal);
+}
+
+/// Maps a point on the unit square to a direction in the hemisphere around the normal.
+/// Uniformly distributed points give cosine-weighted directions.
+fn square_to_cosine_hemisphere(point: vec2<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let cos_theta = 1.0 - 2.0 * point.x;
+    let phi = PI_2 * point.y;
     let sin_theta = sqrt(max(1.0 - cos_theta * cos_theta, 0.0));
     let direction = normal + vec3(sin_theta * cos(phi), sin_theta * sin(phi), cos_theta);
     let len_sq = dot(direction, direction);

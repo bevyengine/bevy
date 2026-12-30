@@ -346,14 +346,14 @@ pub struct ProcessContext<'a> {
     /// [`AssetServer`]: crate::server::AssetServer
     processor: &'a AssetProcessor,
     path: &'a AssetPath<'static>,
-    reader: Box<dyn Reader + 'a>,
+    reader: Box<dyn Reader>,
 }
 
 impl<'a> ProcessContext<'a> {
     pub(crate) fn new(
         processor: &'a AssetProcessor,
         path: &'a AssetPath<'static>,
-        reader: Box<dyn Reader + 'a>,
+        reader: Box<dyn Reader>,
         new_processed_info: &'a mut ProcessedInfo,
     ) -> Self {
         Self {

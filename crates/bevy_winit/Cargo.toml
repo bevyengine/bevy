@@ -49,6 +49,7 @@ bevy_math = { path = "../bevy_math", version = "0.20.0-dev" }
 bevy_reflect = { path = "../bevy_reflect", version = "0.20.0-dev" }
 bevy_window = { path = "../bevy_window", version = "0.20.0-dev" }
 bevy_tasks = { path = "../bevy_tasks", version = "0.20.0-dev" }
+bevy_time = { path = "../bevy_time", version = "0.20.0-dev", default-features = false }
 bevy_platform = { path = "../bevy_platform", version = "0.20.0-dev", default-features = false, features = [
   "std",
 ] }
@@ -59,7 +60,7 @@ bevy_asset = { path = "../bevy_asset", version = "0.20.0-dev", optional = true }
 ## used by custom_cursor
 bevy_image = { path = "../bevy_image", version = "0.20.0-dev", optional = true }
 ## used by custom_cursor
-wgpu-types = { version = "30", optional = true }
+wgpu-types = { version = "31", optional = true }
 ## used by custom_cursor
 bytemuck = { version = "1.5", optional = true }
 

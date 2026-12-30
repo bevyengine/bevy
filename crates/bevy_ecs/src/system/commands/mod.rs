@@ -495,7 +495,7 @@ impl<'w, 's> Commands<'w, 's> {
     ///
     /// # bevy_ecs::system::assert_is_system(despawn_entities);
     /// ```
-    pub fn despawn_all<F: QueryFilter>(&mut self) {
+    pub fn despawn_all<F: QueryFilter + 'static>(&mut self) {
         self.queue(command::despawn_all::<F>());
     }
 
@@ -517,7 +517,7 @@ impl<'w, 's> Commands<'w, 's> {
     ///
     /// # bevy_ecs::system::assert_is_system(despawn_dead);
     /// ```
-    pub fn despawn_all_where<D: QueryData, F: QueryFilter>(
+    pub fn despawn_all_where<D: QueryData + 'static, F: QueryFilter + 'static>(
         &mut self,
         cond: impl FnMut(D::Item<'_, '_>) -> bool + Send + 'static,
     ) {

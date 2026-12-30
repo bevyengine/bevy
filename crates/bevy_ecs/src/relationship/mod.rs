@@ -399,7 +399,7 @@ pub fn clone_relationship_target<T: RelationshipTarget>(
 }
 
 /// Configures the conditions under which the Relationship insert/discard hooks will be run.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RelationshipHookMode {
     /// Relationship insert/discard hooks will always run
     Run,

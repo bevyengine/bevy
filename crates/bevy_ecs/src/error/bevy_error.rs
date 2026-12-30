@@ -1,5 +1,5 @@
 use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
-use bevy_platform::cell::SyncCell;
+use core::sync::SyncView;
 use core::{
     any::Any,
     error::Error,
@@ -323,8 +323,8 @@ struct InnerBevyError {
     context: Vec<Cow<'static, str>>,
     severity: Severity,
     // The panic payload from `catch_unwind` is a `Box<dyn Any + Send>`. We need `BevyError` to be `Sync` so we store that
-    // in a `SyncCell`. We store it in an `Option` because we ownership of the payload to do things with it.
-    panic_payload: Option<SyncCell<Box<dyn Any + Send>>>,
+    // in a `SyncView`. We store it in an `Option` because we ownership of the payload to do things with it.
+    panic_payload: Option<SyncView<Box<dyn Any + Send>>>,
     #[cfg(feature = "backtrace")]
     backtrace: std::backtrace::Backtrace,
 }
@@ -381,14 +381,14 @@ impl BevyError {
     /// Adds a panic payload to the error.
     /// This allows the panic to be resumed with [`Self::take_payload`] in the error handler.
     pub fn with_payload(mut self, payload: Box<dyn Any + Send>) -> Self {
-        self.inner.panic_payload = Some(SyncCell::new(payload));
+        self.inner.panic_payload = Some(SyncView::new(payload));
         self
     }
 
     /// Use in an error handler to take the payload and use it to resume unwinding or
     /// add it to logging.
     pub fn take_payload(&mut self) -> Option<Box<dyn Any + Send>> {
-        self.inner.panic_payload.take().map(SyncCell::to_inner)
+        self.inner.panic_payload.take().map(SyncView::into_inner)
     }
 }
 

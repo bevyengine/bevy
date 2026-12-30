@@ -56,10 +56,6 @@ impl<C: Component> DynamicBundle for C {
 
 macro_rules! tuple_impl {
     ($(#[$meta:meta])* $(($index:tt, $name: ident, $alias: ident)),*) => {
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such, the lints below may not always apply."
-        )]
         #[allow(
             unused_mut,
             unused_variables,
@@ -82,10 +78,6 @@ macro_rules! tuple_impl {
             }
         }
 
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such, the lints below may not always apply."
-        )]
         #[allow(
             unused_mut,
             unused_variables,
@@ -117,10 +109,6 @@ macro_rules! tuple_impl {
             }
         }
 
-        #[expect(
-            clippy::allow_attributes,
-            reason = "This is a tuple-related macro; as such, the lints below may not always apply."
-        )]
         #[allow(
             unused_mut,
             unused_variables,
