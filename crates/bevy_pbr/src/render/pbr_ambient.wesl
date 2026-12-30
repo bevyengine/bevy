@@ -15,7 +15,9 @@ fn ambient_light(
     perceptual_roughness: f32,
     occlusion: vec3<f32>,
 ) -> vec3<f32> {
-    let diffuse_ambient = EnvBRDFApprox(diffuse_color, F_AB(1.0, NdotV));
+    // Match the polynomial F_AB(1.0, NdotV) scale factor (0.4524) instead of
+    // sampling the specular dfg_lut, which adds view-dependent reflectance.
+    let diffuse_ambient = diffuse_color * 0.4524;
     let specular_ambient = EnvBRDFApprox(specular_color, F_AB(perceptual_roughness, NdotV));
 
     // No real world material has specular values under 0.02, so we use this range as a
