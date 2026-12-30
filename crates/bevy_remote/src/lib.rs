@@ -761,9 +761,8 @@ pub struct RemotePlugin {
 }
 
 impl RemotePlugin {
-    /// Create a [`RemotePlugin`] with the default address and port but without
-    /// any associated methods.
-    fn empty() -> Self {
+    /// Create a [`RemotePlugin`] without any methods, for an app that only offers its own.
+    pub fn empty() -> Self {
         Self {
             methods: RwLock::new(vec![]),
             render_methods: RwLock::new(vec![]),
