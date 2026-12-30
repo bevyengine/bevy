@@ -262,8 +262,10 @@ pub fn trigger_screenshots(
 ) {
     let captured_screenshots = captured_screenshots.lock().unwrap();
     while let Ok((entity, image)) = captured_screenshots.try_recv() {
-        commands.entity(entity).insert(Captured);
-        commands.trigger(ScreenshotCaptured { image, entity });
+        if let Ok(mut screenshot) = commands.get_entity(entity) {
+            screenshot.try_insert(Captured);
+            commands.trigger(ScreenshotCaptured { image, entity });
+        }
     }
 }
 
@@ -769,5 +771,34 @@ pub(crate) fn collect_screenshots(world: &mut World) {
         };
 
         AsyncComputeTaskPool::get().spawn(finish).detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_app::App;
+
+    #[derive(Resource, Default)]
+    struct Seen(Vec<Entity>);
+
+    #[test]
+    fn a_screenshot_that_was_despawned_is_not_reported() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut app = App::new();
+        app.insert_resource(CapturedScreenshots(Arc::new(Mutex::new(receiver))))
+            .init_resource::<Seen>()
+            .add_systems(Update, trigger_screenshots)
+            .add_observer(|captured: On<ScreenshotCaptured>, mut seen: ResMut<Seen>| {
+                seen.0.push(captured.entity);
+            });
+        let kept = app.world_mut().spawn_empty().id();
+        let despawned = app.world_mut().spawn_empty().id();
+        app.world_mut().despawn(despawned);
+        for entity in [despawned, kept] {
+            sender.send((entity, Image::default())).unwrap();
+        }
+        app.update();
+        assert_eq!(app.world().resource::<Seen>().0, [kept]);
     }
 }
