@@ -343,6 +343,7 @@ fn prepare_bloom_textures(
                 format: BLOOM_TEXTURE_FORMAT,
                 usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             };
 
             #[cfg(any(

@@ -1,7 +1,4 @@
-use super::{
-    allocator::RetainedBindingArray, lights::GpuLightSource, RaytracingSceneBindings,
-    TlasInstanceSetupPipeline,
-};
+use super::{allocator::RetainedBindingArray, RaytracingSceneBindings, TlasInstanceSetupPipeline};
 use crate::scene::extract::ExtractedEnvironmentMapLight;
 use bevy_ecs::system::{Res, ResMut};
 use bevy_math::Mat3;
@@ -10,14 +7,14 @@ use bevy_render::{
     render_asset::RenderAssets,
     render_resource::{
         BindGroup, BindGroupEntries, BindGroupLayout, Buffer, BufferBinding, BufferDescriptor,
-        BufferId, BufferSize, BufferUsages, PipelineCache, Sampler, SamplerId, ShaderType,
+        BufferId, BufferUsages, PipelineCache, Sampler, SamplerId, ShaderType,
         SparseBufferUpdateBindGroups, SparseBufferUpdateJobs, SparseBufferUpdatePipelines,
         StorageBuffer, TextureView, TextureViewId,
     },
     renderer::{RenderDevice, RenderQueue},
     texture::{FallbackImage, GpuImage},
 };
-use core::{mem::size_of, ops::Deref};
+use core::ops::Deref;
 use tracing::info_span;
 
 pub struct BindGroupCacheState {
@@ -25,7 +22,6 @@ pub struct BindGroupCacheState {
     pub invalid: bool,
     last_buffer_ids: Option<[BufferId; 12]>,
     last_dfg_ids: Option<(TextureViewId, SamplerId)>,
-    last_light_count: u32,
     last_environment_map_light_id: Option<TextureViewId>,
     pub dummy_buffer: Buffer,
 }
@@ -45,7 +41,6 @@ impl BindGroupCacheState {
             invalid: true,
             last_buffer_ids: None,
             last_dfg_ids: None,
-            last_light_count: 0,
             last_environment_map_light_id: None,
             dummy_buffer,
         }
@@ -77,7 +72,7 @@ impl RaytracingSceneBindings {
             self.lights.rect_lights.buffer(),
             self.environment_map_light_buffer.buffer(),
             self.lights.previous_frame_id_translations.buffer(),
-            self.directional_light_count_buffer.buffer(),
+            self.light_counts_buffer.buffer(),
         ]
         .map(|buffer| {
             buffer
@@ -112,12 +107,6 @@ impl RaytracingSceneBindings {
         let dfg_ids = Some((dfg_view.id(), dfg_sampler.id()));
         if self.bind_groups.last_dfg_ids != dfg_ids {
             self.bind_groups.last_dfg_ids = dfg_ids;
-            invalid = true;
-        }
-
-        let light_count = self.lights.tracker.len() as u32;
-        if self.bind_groups.last_light_count != light_count {
-            self.bind_groups.last_light_count = light_count;
             invalid = true;
         }
 
@@ -162,14 +151,6 @@ impl RaytracingSceneBindings {
             samplers.push(fallback_texture.d2.sampler.deref());
         }
 
-        let light_sources = BufferBinding {
-            buffer: self.lights.tracker.sources.buffer().unwrap(),
-            offset: 0,
-            size: BufferSize::new(
-                self.lights.tracker.len() as u64 * size_of::<GpuLightSource>() as u64,
-            ),
-        };
-
         let current = self.tlas.structures[current_index].as_ref().unwrap();
         let previous = self.tlas.structures[current_index ^ 1]
             .as_ref()
@@ -193,7 +174,7 @@ impl RaytracingSceneBindings {
                 self.instances.material_ids.binding().unwrap(),
                 dfg_view,
                 dfg_sampler,
-                light_sources,
+                self.lights.tracker.sources.binding().unwrap(),
                 self.lights.directional_lights.binding().unwrap(),
                 self.lights.point_lights.binding().unwrap(),
                 self.lights.rect_lights.binding().unwrap(),
@@ -204,7 +185,7 @@ impl RaytracingSceneBindings {
                     .previous_frame_id_translations
                     .binding()
                     .unwrap(),
-                &self.directional_light_count_buffer,
+                &self.light_counts_buffer,
             )),
         )
     }
@@ -275,7 +256,7 @@ pub fn prepare_raytracing_scene_bind_group(
     );
     bindings.bind_group = None;
 
-    if bindings.instances.live_count == 0 || bindings.lights.tracker.is_empty() {
+    if bindings.instances.live_count == 0 {
         return;
     }
     if bindings.tlas.structures[bindings.tlas.current_index].is_none() {
@@ -300,10 +281,10 @@ pub fn prepare_raytracing_scene_bind_group(
     );
 
     bindings
-        .directional_light_count_buffer
-        .set(bindings.lights.tracker.directional_light_count());
+        .light_counts_buffer
+        .set(bindings.lights.tracker.counts());
     bindings
-        .directional_light_count_buffer
+        .light_counts_buffer
         .write_buffer(&render_device, &render_queue);
 
     if bindings.take_bind_group_invalidation(dfg_view, dfg_sampler, environment_map_light) {

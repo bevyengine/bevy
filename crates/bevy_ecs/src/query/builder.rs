@@ -255,7 +255,10 @@ impl<'w, D: QueryData, F: QueryFilter> QueryBuilder<'w, D, F> {
 
         let mut access = FilteredAccess::default();
         NewD::update_component_access(&fetch_state, &mut access);
-        NewF::update_component_access(&filter_state, &mut access);
+
+        let mut filter_access = FilteredAccess::default();
+        NewF::update_component_access(&filter_state, &mut filter_access);
+        access.extend(&filter_access);
 
         self.extend_access(access);
         // SAFETY:
@@ -379,6 +382,35 @@ mod tests {
             .build();
 
         query.iter(&world).for_each(|a| assert_eq!(a.0, 1));
+    }
+
+    #[test]
+    fn builder_transmute_filtered_mut_with_changed() {
+        let mut world = World::new();
+        let entity = world.spawn(A(0)).id();
+        world.spawn(A(1));
+        world.clear_trackers();
+        world.get_mut::<A>(entity).unwrap().0 = 10;
+
+        let mut query = QueryBuilder::<()>::new(&mut world)
+            .transmute_filtered::<&mut A, Changed<A>>()
+            .build();
+
+        assert_eq!(query.single_mut(&mut world).unwrap().0, 10);
+    }
+
+    #[test]
+    fn builder_transmute_filtered_mut_with_added() {
+        let mut world = World::new();
+        world.spawn(A(0));
+        world.clear_trackers();
+        world.spawn(A(1));
+
+        let mut query = QueryBuilder::<()>::new(&mut world)
+            .transmute_filtered::<&mut A, Added<A>>()
+            .build();
+
+        assert_eq!(query.single_mut(&mut world).unwrap().0, 1);
     }
 
     #[test]

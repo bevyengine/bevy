@@ -17,6 +17,7 @@ use bevy_camera::{
 use bevy_color::{Color, LinearRgba};
 use bevy_ecs::{
     entity::{Entity, EntityHashMap},
+    error::ErrorChain,
     hierarchy::ChildSpawner,
     name::Name,
     world::World,
@@ -41,6 +42,7 @@ use bevy_reflect::TypePath;
 use bevy_tasks::IoTaskPool;
 use bevy_transform::components::Transform;
 use bevy_world_serialization::WorldAsset;
+use derive_more::derive::From;
 use gltf::{
     accessor::Iter,
     image::Source,
@@ -60,13 +62,11 @@ use crate::{
     convert_coordinates::ConvertCoordinates as _,
     material::GltfMaterialKey,
     vertex_attributes::{convert_attribute, morph_targets, position_bounds},
-    Gltf, GltfAssetLabel, GltfExtras, GltfMaterial, GltfMaterialExtras, GltfMaterialName,
-    GltfMeshExtras, GltfMeshName, GltfNode, GltfSceneExtras, GltfSceneName, GltfSkin,
-    GltfSkinnedMeshBoundsPolicy,
+    Gltf, GltfAnimation, GltfAssetLabel, GltfExtras, GltfMaterial, GltfMaterialExtras,
+    GltfMaterialName, GltfMeshExtras, GltfMeshName, GltfNode, GltfSceneExtras, GltfSceneName,
+    GltfSkin, GltfSkinnedMeshBoundsPolicy,
 };
 
-#[cfg(feature = "bevy_animation")]
-use self::gltf_ext::scene::collect_path;
 use self::{
     extensions::{
         instance_transforms, AnisotropyExtension, ClearcoatExtension, DispersionExtension,
@@ -82,11 +82,14 @@ use self::{
 };
 use crate::convert_coordinates::GltfConvertCoordinates;
 
+#[cfg(feature = "bevy_animation")]
+mod animation;
+
 /// Must match [`MAX_JOINTS`](https://docs.rs/bevy/latest/bevy/pbr/constant.MAX_JOINTS.html)
 pub const MAX_JOINTS: usize = 256;
 
 /// An error that occurs when loading a glTF file.
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum GltfError {
     /// Unsupported primitive mode.
     #[error("unsupported primitive mode")]
@@ -96,13 +99,15 @@ pub enum GltfError {
     },
     /// Invalid glTF file.
     #[error("invalid glTF file: {0}")]
-    Gltf(#[from] gltf::Error),
+    #[from(gltf::Error)]
+    Gltf(gltf::Error),
     /// Binary blob is missing.
     #[error("binary blob is missing")]
     MissingBlob,
     /// Decoding the base64 mesh data failed.
-    #[error("failed to decode base64 mesh data")]
-    Base64Decode(#[from] base64::DecodeError),
+    #[error("failed to decode base64 mesh data: {0}")]
+    #[from(base64::DecodeError)]
+    Base64Decode(base64::DecodeError),
     /// Unsupported buffer format.
     #[error("unsupported buffer format")]
     BufferFormatUnsupported,
@@ -115,33 +120,39 @@ pub enum GltfError {
     InvalidImageMimeType(String),
     /// Error when loading a texture. Might be due to a disabled image file format feature.
     #[error("You may need to add the feature for the file format: {0}")]
-    ImageError(#[from] TextureError),
+    #[from(TextureError)]
+    ImageError(TextureError),
     /// The image URI was unable to be resolved with respect to the asset path.
     #[error("invalid image uri: {0}. asset path error={1}")]
     InvalidImageUri(String, ParseAssetPathError),
     /// Failed to read bytes from an asset path.
     #[error("failed to read from an asset path: {0}")]
-    ReadAssetError(#[from] ReadAssetError),
+    #[from(ReadAssetError)]
+    ReadAssetError(ReadAssetError),
     /// Failed to load asset from an asset path.
     #[error("failed to load asset from an asset path: {0}")]
-    AssetLoadError(#[from] AssetLoadError),
+    #[from(AssetLoadError)]
+    AssetLoadError(AssetLoadError),
     /// Missing sampler for an animation.
     #[error("Missing sampler for animation {0}")]
     #[from(ignore)]
     MissingAnimationSampler(usize),
     /// Failed to generate tangents.
     #[error("failed to generate tangents: {0}")]
-    GenerateTangentsError(#[from] bevy_mesh::GenerateTangentsError),
+    #[from(bevy_mesh::GenerateTangentsError)]
+    GenerateTangentsError(bevy_mesh::GenerateTangentsError),
     /// Failed to generate morph targets.
     #[error("failed to generate morph targets: {0}")]
-    MorphTarget(#[from] bevy_mesh::morph::MorphBuildError),
+    #[from(bevy_mesh::morph::MorphBuildError)]
+    MorphTarget(bevy_mesh::morph::MorphBuildError),
     /// Circular children in Nodes
     #[error("GLTF model must be a tree, found cycle instead at node indices: {0:?}")]
     #[from(ignore)]
     CircularChildren(String),
     /// Failed to load a file.
-    #[error("failed to load file: {0}")]
-    Io(#[from] Error),
+    #[error("failed to load file: {}", ErrorChain(.0))]
+    #[from(Error)]
+    Io(Error),
     /// A buffer view's meshopt compression data is malformed.
     #[error("invalid meshopt compression data on buffer view {buffer_view}: {message}")]
     InvalidMeshoptCompression {
@@ -344,20 +355,6 @@ impl GltfLoader {
 
         let linear_textures = get_linear_textures(&gltf.document);
 
-        #[cfg(feature = "bevy_animation")]
-        let paths = if settings.load_animations {
-            let mut paths = HashMap::<usize, (usize, Vec<Name>)>::default();
-            for scene in gltf.scenes() {
-                for node in scene.nodes() {
-                    let root_index = node.index();
-                    collect_path(&node, &[], &mut paths, root_index, &mut HashSet::default());
-                }
-            }
-            paths
-        } else {
-            Default::default()
-        };
-
         let convert_coordinates = match settings.convert_coordinates {
             Some(convert_coordinates) => convert_coordinates,
             None => loader.default_convert_coordinates,
@@ -367,299 +364,59 @@ impl GltfLoader {
             .skinned_mesh_bounds_policy
             .unwrap_or(loader.default_skinned_mesh_bounds_policy);
 
+        let mut animations = vec![];
+        let mut named_animations = HashMap::default();
         #[cfg(feature = "bevy_animation")]
-        let (animations, named_animations, animation_roots) = if settings.load_animations {
-            use bevy_animation::{
-                animated_field, animation_curves::*, gltf_curves::*, VariableCurve,
-            };
-            use bevy_curve::{ConstantCurve, Interval, UnevenSampleAutoCurve};
-            use bevy_math::{Quat, Vec4};
-            use gltf::animation::util::ReadOutputs;
-            let mut animations = vec![];
-            let mut named_animations = <HashMap<_, _>>::default();
-            let mut animation_roots = <HashSet<_>>::default();
+        let mut animation_roots = HashSet::default();
+
+        if settings.load_animations {
+            #[cfg(feature = "bevy_animation")]
+            use gltf_ext::scene::collect_node_paths;
+
+            #[cfg(feature = "bevy_animation")]
+            let paths = collect_node_paths(&gltf);
+
             for animation in gltf.animations() {
-                let mut animation_clip = AnimationClip::default();
-                for channel in animation.channels() {
-                    let node = channel.target().node();
-                    let interpolation = channel.sampler().interpolation();
-                    let reader = channel.reader(|buffer| Some(&buffer_data[buffer.index()]));
-                    let keyframe_timestamps: Vec<f32> = if let Some(inputs) = reader.read_inputs() {
-                        match inputs {
-                            Iter::Standard(times) => times.collect(),
-                            Iter::Sparse(_) => {
-                                warn!("Sparse accessor not supported for animation sampler input");
-                                continue;
-                            }
-                        }
-                    } else {
-                        warn!("Animations without a sampler input are not supported");
-                        return Err(GltfError::MissingAnimationSampler(animation.index()));
-                    };
-
-                    if keyframe_timestamps.is_empty() {
-                        warn!("Tried to load animation with no keyframe timestamps");
-                        continue;
-                    }
-
-                    let maybe_curve: Option<VariableCurve> = if let Some(outputs) =
-                        reader.read_outputs()
-                    {
-                        match outputs {
-                            ReadOutputs::Translations(tr) => {
-                                let translation_property = animated_field!(Transform::translation);
-                                let translations: Vec<Vec3> = tr.map(Vec3::from).collect();
-                                if keyframe_timestamps.len() == 1 {
-                                    Some(VariableCurve::new(BlendableCurve::new(
-                                        translation_property,
-                                        ConstantCurve::new(Interval::EVERYWHERE, translations[0]),
-                                    )))
-                                } else {
-                                    match interpolation {
-                                        gltf::animation::Interpolation::Linear => {
-                                            UnevenSampleAutoCurve::new(
-                                                keyframe_timestamps.into_iter().zip(translations),
-                                            )
-                                            .ok()
-                                            .map(
-                                                |curve| {
-                                                    VariableCurve::new(BlendableCurve::new(
-                                                        translation_property,
-                                                        curve,
-                                                    ))
-                                                },
-                                            )
-                                        }
-                                        gltf::animation::Interpolation::Step => {
-                                            SteppedKeyframeCurve::new(
-                                                keyframe_timestamps.into_iter().zip(translations),
-                                            )
-                                            .ok()
-                                            .map(
-                                                |curve| {
-                                                    VariableCurve::new(BlendableCurve::new(
-                                                        translation_property,
-                                                        curve,
-                                                    ))
-                                                },
-                                            )
-                                        }
-                                        gltf::animation::Interpolation::CubicSpline => {
-                                            CubicKeyframeCurve::new(
-                                                keyframe_timestamps,
-                                                translations,
-                                            )
-                                            .ok()
-                                            .map(
-                                                |curve| {
-                                                    VariableCurve::new(BlendableCurve::new(
-                                                        translation_property,
-                                                        curve,
-                                                    ))
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            ReadOutputs::Rotations(rots) => {
-                                let rotation_property = animated_field!(Transform::rotation);
-                                let rotations: Vec<Quat> =
-                                    rots.into_f32().map(Quat::from_array).collect();
-                                if keyframe_timestamps.len() == 1 {
-                                    Some(VariableCurve::new(BlendableCurve::new(
-                                        rotation_property,
-                                        ConstantCurve::new(Interval::EVERYWHERE, rotations[0]),
-                                    )))
-                                } else {
-                                    match interpolation {
-                                        gltf::animation::Interpolation::Linear => {
-                                            UnevenSampleAutoCurve::new(
-                                                keyframe_timestamps.into_iter().zip(rotations),
-                                            )
-                                            .ok()
-                                            .map(
-                                                |curve| {
-                                                    VariableCurve::new(BlendableCurve::new(
-                                                        rotation_property,
-                                                        curve,
-                                                    ))
-                                                },
-                                            )
-                                        }
-                                        gltf::animation::Interpolation::Step => {
-                                            SteppedKeyframeCurve::new(
-                                                keyframe_timestamps.into_iter().zip(rotations),
-                                            )
-                                            .ok()
-                                            .map(
-                                                |curve| {
-                                                    VariableCurve::new(BlendableCurve::new(
-                                                        rotation_property,
-                                                        curve,
-                                                    ))
-                                                },
-                                            )
-                                        }
-                                        gltf::animation::Interpolation::CubicSpline => {
-                                            CubicRotationCurve::new(
-                                                keyframe_timestamps,
-                                                rotations.into_iter().map(Vec4::from),
-                                            )
-                                            .ok()
-                                            .map(
-                                                |curve| {
-                                                    VariableCurve::new(BlendableCurve::new(
-                                                        rotation_property,
-                                                        curve,
-                                                    ))
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            ReadOutputs::Scales(scale) => {
-                                let scale_property = animated_field!(Transform::scale);
-                                let scales: Vec<Vec3> = scale.map(Vec3::from).collect();
-                                if keyframe_timestamps.len() == 1 {
-                                    Some(VariableCurve::new(BlendableCurve::new(
-                                        scale_property,
-                                        ConstantCurve::new(Interval::EVERYWHERE, scales[0]),
-                                    )))
-                                } else {
-                                    match interpolation {
-                                        gltf::animation::Interpolation::Linear => {
-                                            UnevenSampleAutoCurve::new(
-                                                keyframe_timestamps.into_iter().zip(scales),
-                                            )
-                                            .ok()
-                                            .map(
-                                                |curve| {
-                                                    VariableCurve::new(BlendableCurve::new(
-                                                        scale_property,
-                                                        curve,
-                                                    ))
-                                                },
-                                            )
-                                        }
-                                        gltf::animation::Interpolation::Step => {
-                                            SteppedKeyframeCurve::new(
-                                                keyframe_timestamps.into_iter().zip(scales),
-                                            )
-                                            .ok()
-                                            .map(
-                                                |curve| {
-                                                    VariableCurve::new(BlendableCurve::new(
-                                                        scale_property,
-                                                        curve,
-                                                    ))
-                                                },
-                                            )
-                                        }
-                                        gltf::animation::Interpolation::CubicSpline => {
-                                            CubicKeyframeCurve::new(keyframe_timestamps, scales)
-                                                .ok()
-                                                .map(|curve| {
-                                                    VariableCurve::new(BlendableCurve::new(
-                                                        scale_property,
-                                                        curve,
-                                                    ))
-                                                })
-                                        }
-                                    }
-                                }
-                            }
-                            ReadOutputs::MorphTargetWeights(weights) => {
-                                let weights: Vec<f32> = weights.into_f32().collect();
-                                if keyframe_timestamps.len() == 1 {
-                                    #[expect(
-                                        clippy::unnecessary_map_on_constructor,
-                                        reason = "While the mapping is unnecessary, it is much more readable at this level of indentation. Additionally, mapping makes it more consistent with the other branches."
-                                    )]
-                                    Some(ConstantCurve::new(Interval::EVERYWHERE, weights))
-                                        .map(WeightsCurve)
-                                        .map(VariableCurve::new)
-                                } else {
-                                    match interpolation {
-                                        gltf::animation::Interpolation::Linear => {
-                                            WideLinearKeyframeCurve::new(
-                                                keyframe_timestamps,
-                                                weights,
-                                            )
-                                            .ok()
-                                            .map(WeightsCurve)
-                                            .map(VariableCurve::new)
-                                        }
-                                        gltf::animation::Interpolation::Step => {
-                                            WideSteppedKeyframeCurve::new(
-                                                keyframe_timestamps,
-                                                weights,
-                                            )
-                                            .ok()
-                                            .map(WeightsCurve)
-                                            .map(VariableCurve::new)
-                                        }
-                                        gltf::animation::Interpolation::CubicSpline => {
-                                            WideCubicKeyframeCurve::new(
-                                                keyframe_timestamps,
-                                                weights,
-                                            )
-                                            .ok()
-                                            .map(WeightsCurve)
-                                            .map(VariableCurve::new)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        warn!("Animations without a sampler output are not supported");
-                        return Err(GltfError::MissingAnimationSampler(animation.index()));
-                    };
-
-                    let Some(curve) = maybe_curve else {
-                        warn!(
-                            "Invalid keyframe data for node {}; curve could not be constructed",
-                            node.index()
-                        );
-                        continue;
-                    };
-
-                    if let Some((root_index, path)) = paths.get(&node.index()) {
-                        animation_roots.insert(*root_index);
-                        animation_clip.add_variable_curve_to_target(
-                            AnimationTargetId::from_names(path.iter()),
-                            curve,
-                        );
-                    } else {
-                        warn!(
-                        "Animation ignored for node {}: part of its hierarchy is missing a name",
-                        node.index()
-                    );
-                    }
-                }
+                #[cfg(feature = "bevy_animation")]
+                let mut animation_clip = animation::load_animation(
+                    &animation,
+                    &buffer_data,
+                    &paths,
+                    &mut animation_roots,
+                )?;
 
                 // let extensions handle extension data placed on animations before creating
                 // the `Handle`
+                #[cfg(feature = "bevy_animation")]
                 for extension in extensions.iter_mut() {
                     extension.on_animation(load_context, &animation, &mut animation_clip);
                 }
 
+                #[cfg(feature = "bevy_animation")]
                 let handle = load_context.add_labeled_asset(
                     GltfAssetLabel::Animation(animation.index()).to_string(),
                     animation_clip,
                 );
                 if let Some(name) = animation.name() {
-                    named_animations.insert(name.into(), handle.clone());
+                    named_animations.insert(name.into(), animation.index());
                 }
 
-                animations.push(handle);
+                animations.push(GltfAnimation {
+                    name: if let Some(name) = animation.name() {
+                        name.to_string()
+                    } else {
+                        format!("GltfAnimation{}", animation.index())
+                    },
+                    #[cfg(feature = "bevy_animation")]
+                    clip: handle,
+                    extras: animation.extras().as_deref().map(GltfExtras::from),
+                });
             }
 
             // let extensions process the collection of animation data
             // this only happens once for each GltfExtensionHandler because
             // it is a hook for Bevy's finalized representation of the animations
+            #[cfg(feature = "bevy_animation")]
             for extension in extensions.iter_mut() {
                 extension.on_animations_collected(
                     load_context,
@@ -668,11 +425,7 @@ impl GltfLoader {
                     &animation_roots,
                 );
             }
-
-            (animations, named_animations, animation_roots)
-        } else {
-            Default::default()
-        };
+        }
 
         let default_sampler = match settings.default_sampler.as_ref() {
             Some(sampler) => sampler,
@@ -1214,9 +967,7 @@ impl GltfLoader {
             named_materials,
             nodes,
             named_nodes,
-            #[cfg(feature = "bevy_animation")]
             animations,
-            #[cfg(feature = "bevy_animation")]
             named_animations,
             source: if settings.include_source {
                 Some(gltf)
@@ -2964,7 +2715,8 @@ mod test {
                     // Depending on the `image` crate's feature flags, we may get different errors.
                     // Specifically, either the `image/png` mime type is warned about, or the buffer
                     // is not big enough to be valid PNG data.
-                    err.contains("failed to load an image: unexpected end of file")
+                    (err.contains("failed to load an image")
+                        && err.contains("unexpected end of file"))
                         || err.contains("invalid image mime type: image/png"),
                     "incorrect error message: {err}"
                 );

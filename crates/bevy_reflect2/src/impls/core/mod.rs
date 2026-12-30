@@ -1,5 +1,14 @@
+mod any;
 mod convert;
+mod hash;
 mod marker;
+mod net;
+mod num;
+mod ops;
 mod option;
+mod panic;
 mod primitives;
+mod result;
+mod sync;
+mod time;
 mod tuple;

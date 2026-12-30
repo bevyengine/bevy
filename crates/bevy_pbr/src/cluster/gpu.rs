@@ -1463,6 +1463,7 @@ fn prepare_cluster_dummy_textures(
                 format: TextureFormat::R8Unorm,
                 usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
         commands

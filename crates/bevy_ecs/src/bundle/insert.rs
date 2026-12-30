@@ -26,7 +26,6 @@ pub(crate) struct BundleInserter<'w> {
     archetype_after_insert: ConstNonNull<ArchetypeAfterBundleInsert>,
     archetype: NonNull<Archetype>,
     archetype_move_type: ArchetypeMoveType,
-    change_tick: Tick,
 }
 
 impl<'w> BundleInserter<'w> {
@@ -107,7 +106,6 @@ impl<'w> BundleInserter<'w> {
             archetype_after_insert,
             bundle_info: bundle_info.into(),
             archetype_move_type,
-            change_tick,
             world: world.as_unsafe_world_cell(),
         };
 
@@ -143,12 +141,12 @@ impl<'w> BundleInserter<'w> {
         archetype_after_insert: &ArchetypeAfterBundleInsert,
         world: &'a UnsafeWorldCell<'w>,
         archetype_move_type: &'a mut ArchetypeMoveType,
-        change_tick: Tick,
     ) -> (
         &'a Archetype,
         EntityLocation,
         &'a mut SparseSets,
         &'a mut Table,
+        Tick,
     ) {
         // SAFETY: All components in the bundle are guaranteed to exist in the World
         // as they must be initialized before creating the BundleInfo.
@@ -169,7 +167,7 @@ impl<'w> BundleInserter<'w> {
                     archetype,
                     Some(new_archetype),
                     entity,
-                    &mut archetype_after_insert.existing(),
+                    archetype_after_insert.existing(),
                     caller,
                     relationship_hook_mode,
                 );
@@ -183,28 +181,36 @@ impl<'w> BundleInserter<'w> {
 
         match archetype_move_type {
             ArchetypeMoveType::SameArchetype => {
-                let (sparse_sets, table) = {
+                let (sparse_sets, table, change_tick) = {
                     // SAFETY: has read+write perms, we do not use the `&mut World` to access archetypes, world ref will be dropped after this block
                     let world = unsafe { world.world_mut() };
+                    // Read the current change tick after `on_discard` observers run, as they
+                    // (or observers triggered during `new_with_id` / previous inserts) can advance it.
+                    let change_tick = world.change_tick();
                     (
                         &mut world.storages.sparse_sets,
                         &mut world.storages.tables[archetype.table_id()],
+                        change_tick,
                     )
                 };
 
-                (&*archetype, location, sparse_sets, table)
+                (&*archetype, location, sparse_sets, table, change_tick)
             }
             ArchetypeMoveType::NewArchetypeSameTable { new_archetype } => {
                 // SAFETY: Points to valid archetype, doesn't conflict with other references, will not outlive `BundleInserter::insert`
                 let new_archetype = unsafe { new_archetype.as_mut() };
 
-                let (sparse_sets, table, entities) = {
+                let (sparse_sets, table, entities, change_tick) = {
                     // SAFETY: has read+write perms, we do not use the `&mut World` to access archetypes, world ref will be dropped after this block
                     let world = unsafe { world.world_mut() };
+                    // Read the current change tick after `on_discard` observers run, as they
+                    // (or observers triggered during `new_with_id` / previous inserts) can advance it.
+                    let change_tick = world.change_tick();
                     (
                         &mut world.storages.sparse_sets,
                         &mut world.storages.tables[new_archetype.table_id()],
                         &mut world.entities,
+                        change_tick,
                     )
                 };
 
@@ -231,22 +237,32 @@ impl<'w> BundleInserter<'w> {
                 // SAFETY: Entity and therefore index already exists, location was just allocated
                 unsafe { entities.update_existing_location(entity.index(), Some(new_location)) };
 
-                (&*new_archetype, new_location, sparse_sets, table)
+                (
+                    &*new_archetype,
+                    new_location,
+                    sparse_sets,
+                    table,
+                    change_tick,
+                )
             }
             ArchetypeMoveType::NewArchetypeNewTable { new_archetype } => {
                 // SAFETY: Points to valid archetype, doesn't conflict with other references, will not outlive `BundleInserter::insert`
                 let new_archetype = unsafe { new_archetype.as_mut() };
 
                 // SAFETY: Mutable references do not alias and will be dropped after this block
-                let (archetypes_ptr, tables, sparse_sets, entities) = {
+                let (archetypes_ptr, tables, sparse_sets, entities, change_tick) = {
                     // SAFETY: has read+write perms, we do not use the `&mut World` to access archetypes, world ref will be dropped after this block
                     let world = unsafe { world.world_mut() };
+                    // Read the current change tick after `on_discard` observers run, as they
+                    // (or observers triggered during `new_with_id` / previous inserts) can advance it.
+                    let change_tick = world.change_tick();
                     let archetype_ptr: *mut Archetype = world.archetypes.archetypes.as_mut_ptr();
                     (
                         archetype_ptr,
                         &mut world.storages.tables,
                         &mut world.storages.sparse_sets,
                         &mut world.entities,
+                        change_tick,
                     )
                 };
                 let result = archetype.swap_remove(location.archetype_row);
@@ -333,6 +349,7 @@ impl<'w> BundleInserter<'w> {
                     new_location,
                     sparse_sets,
                     move_result.new_table,
+                    change_tick,
                 )
             }
         }
@@ -368,7 +385,7 @@ impl<'w> BundleInserter<'w> {
         let (new_archetype, new_location) = {
             // Non-generic prelude extracted to improve compile time by minimizing monomorphized code.
             // SAFETY: before_insert is functionally part of this function
-            let (new_archetype, new_location, sparse_sets, table) = unsafe {
+            let (new_archetype, new_location, sparse_sets, table, change_tick) = unsafe {
                 Self::before_insert(
                     entity,
                     location,
@@ -379,7 +396,6 @@ impl<'w> BundleInserter<'w> {
                     archetype_after_insert,
                     &self.world,
                     &mut self.archetype_move_type,
-                    self.change_tick,
                 )
             };
 
@@ -395,7 +411,7 @@ impl<'w> BundleInserter<'w> {
                     archetype_after_insert.required_components.iter(),
                     entity,
                     new_location.table_row,
-                    self.change_tick,
+                    change_tick,
                     bundle,
                     insert_mode,
                     caller,

@@ -1,5 +1,5 @@
 use crate::{
-    kind::Kind, kind::Pointer, kind::PointerVTable, kind::ReflectPointee,
+    self as bevy_reflect2, kind::Kind, kind::Pointer, kind::PointerVTable, kind::ReflectPointee,
     type_path::GenericTypePath, type_path::GenericTypePathCell, type_path::TypePath,
     type_registry::GetTypeRegistration, type_registry::TypeRegistration,
     type_registry::TypeRegistry, type_vtable, type_vtable::TypeVTable, Reflect, Type, TypeRef,
@@ -9,6 +9,9 @@ use alloc::boxed::Box;
 use bevy_platform::sync::Arc;
 use bevy_ptr::PtrMut;
 use core::{alloc::Layout, any::TypeId, ptr};
+
+// `Mutex` can't be accessed without locking it, so its value is not reflected
+crate::impl_reflect!(::bevy_platform::sync::Mutex<T>);
 
 // SAFETY: `Arc<T>` is described by `arc_vtable::<T>`, which is valid for `Arc<T>`.
 // `ReflectPointee::TYPE` is either `None` or the type of `T`, the value the `Arc` points to. The

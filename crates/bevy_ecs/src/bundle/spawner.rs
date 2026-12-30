@@ -20,7 +20,6 @@ pub(crate) struct BundleSpawner<'w> {
     bundle_info: ConstNonNull<BundleInfo>,
     table: NonNull<Table>,
     archetype: NonNull<Archetype>,
-    change_tick: Tick,
 }
 
 impl<'w> BundleSpawner<'w> {
@@ -62,7 +61,6 @@ impl<'w> BundleSpawner<'w> {
             bundle_info: bundle_info.into(),
             table: table.into(),
             archetype: archetype.into(),
-            change_tick,
             world: world.as_unsafe_world_cell(),
         };
         if is_new_created {
@@ -119,10 +117,17 @@ impl<'w> BundleSpawner<'w> {
             // SAFETY: exclusive world access; reference does not outlife this block
             let archetype = unsafe { self.archetype.as_mut() };
 
-            let (sparse_sets, entities) = {
+            let (sparse_sets, entities, change_tick) = {
                 // SAFETY: has read+write perms, not used to access tables or archetypes, will be dropped after this block
                 let world = unsafe { self.world.world_mut() };
-                (&mut world.storages.sparse_sets, &mut world.entities)
+                // Read the current change tick on each spawn because observers triggered during
+                // `new_with_id` or previous `spawn_at` calls can advance it.
+                let change_tick = world.change_tick();
+                (
+                    &mut world.storages.sparse_sets,
+                    &mut world.entities,
+                    change_tick,
+                )
             };
             // SAFETY: Component data will be written
             let table_row = unsafe { table.allocate(entity) };
@@ -140,7 +145,7 @@ impl<'w> BundleSpawner<'w> {
                     bundle_info.required_component_constructors.iter(),
                     entity,
                     table_row,
-                    self.change_tick,
+                    change_tick,
                     bundle,
                     InsertMode::Replace,
                     caller,
@@ -149,7 +154,7 @@ impl<'w> BundleSpawner<'w> {
             // SAFETY: Entity was just spawned at this location
             unsafe {
                 entities.set_location(entity.index(), Some(location));
-                entities.mark_spawned_or_despawned(entity.index(), caller, self.change_tick);
+                entities.mark_spawned_or_despawned(entity.index(), caller, change_tick);
             }
 
             location

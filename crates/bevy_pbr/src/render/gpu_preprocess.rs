@@ -58,7 +58,7 @@ use bevy_render::{
         PartialBufferVec, PipelineCache, RawBufferVec, ShaderStages, ShaderType,
         SparseBufferUpdateBindGroups, SparseBufferUpdateJobs, SparseBufferUpdatePipelines,
         SpecializedComputePipeline, SpecializedComputePipelines, TextureSampleType,
-        UninitBufferVec,
+        TinyU32Immediates, UninitBufferVec,
     },
     renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
     settings::WgpuFeatures,
@@ -100,6 +100,13 @@ pub struct GpuMeshPreprocessPlugin {
 /// parameter building passes.
 #[derive(Resource)]
 pub struct PreprocessPipelines {
+    /// Passes the late-preprocessing indirect-parameter offset to the mesh
+    /// preprocessing shader.
+    ///
+    /// Uses a four-byte immediate when supported by the render device.
+    /// Otherwise, selects a preinitialized uniform record containing the offset
+    /// through a dynamic buffer offset.
+    indirect_parameter_offset: TinyU32Immediates,
     /// The pipeline used for CPU culling. This pipeline doesn't populate
     /// indirect parameter metadata.
     pub direct_preprocess: PreprocessPipeline,
@@ -166,6 +173,8 @@ pub struct PreprocessPipeline {
     pub bind_group_layout: BindGroupLayoutDescriptor,
     /// The shader asset handle.
     pub shader: Handle<Shader>,
+    /// Parameter transport selected for this device.
+    parameters: TinyU32Immediates,
     /// The pipeline ID for the compute shader.
     ///
     /// This gets filled in `prepare_preprocess_pipelines`.
@@ -934,10 +943,9 @@ pub fn early_gpu_preprocess(
                             ..
                         } = *work_item_buffers
                         {
-                            compute_pass.set_immediates(
-                                0,
-                                bytemuck::bytes_of(&late_indirect_parameters_indexed_offset),
-                            );
+                            preprocess_pipelines
+                                .indirect_parameter_offset
+                                .set(&mut compute_pass, late_indirect_parameters_indexed_offset);
                         }
 
                         compute_pass.set_bind_group(0, indexed_bind_group, &dynamic_offsets);
@@ -958,9 +966,9 @@ pub fn early_gpu_preprocess(
                             ..
                         } = *work_item_buffers
                         {
-                            compute_pass.set_immediates(
-                                0,
-                                bytemuck::bytes_of(&late_indirect_parameters_non_indexed_offset),
+                            preprocess_pipelines.indirect_parameter_offset.set(
+                                &mut compute_pass,
+                                late_indirect_parameters_non_indexed_offset,
                             );
                         }
 
@@ -1105,10 +1113,9 @@ pub fn late_gpu_preprocess(
 
         // Transform and cull indexed meshes if there are any.
         if let Some(late_indexed_bind_group) = maybe_late_indexed_bind_group {
-            compute_pass.set_immediates(
-                0,
-                bytemuck::bytes_of(late_indirect_parameters_indexed_offset),
-            );
+            preprocess_pipelines
+                .indirect_parameter_offset
+                .set(&mut compute_pass, *late_indirect_parameters_indexed_offset);
 
             compute_pass.set_bind_group(0, late_indexed_bind_group, &dynamic_offsets);
             compute_pass.dispatch_workgroups_indirect(
@@ -1120,9 +1127,9 @@ pub fn late_gpu_preprocess(
 
         // Transform and cull non-indexed meshes if there are any.
         if let Some(late_non_indexed_bind_group) = maybe_late_non_indexed_bind_group {
-            compute_pass.set_immediates(
-                0,
-                bytemuck::bytes_of(late_indirect_parameters_non_indexed_offset),
+            preprocess_pipelines.indirect_parameter_offset.set(
+                &mut compute_pass,
+                *late_indirect_parameters_non_indexed_offset,
             );
 
             compute_pass.set_bind_group(0, late_non_indexed_bind_group, &dynamic_offsets);
@@ -1496,7 +1503,7 @@ impl SpecializedComputePipeline for PreprocessPipeline {
             }
         }
 
-        ComputePipelineDescriptor {
+        let mut descriptor = ComputePipelineDescriptor {
             label: Some(
                 format!(
                     "mesh preprocessing ({})",
@@ -1524,12 +1531,16 @@ impl SpecializedComputePipeline for PreprocessPipeline {
             shader: self.shader.clone(),
             shader_defs,
             ..default()
-        }
+        };
+        self.parameters.configure_pipeline(&mut descriptor);
+        descriptor
     }
 }
 
 impl FromWorld for PreprocessPipelines {
     fn from_world(world: &mut World) -> Self {
+        let device = world.resource::<RenderDevice>();
+        let indirect_parameter_offset = TinyU32Immediates::new(device);
         // GPU culling bind group parameters are a superset of those in the CPU
         // culling (direct) shader.
         let direct_bind_group_layout_entries = preprocess_direct_bind_group_layout_entries();
@@ -1644,21 +1655,25 @@ impl FromWorld for PreprocessPipelines {
                 bind_group_layout: direct_bind_group_layout,
                 shader: preprocess_shader.clone(),
                 pipeline_id: None,
+                parameters: TinyU32Immediates::new(device),
             },
             gpu_frustum_culling_preprocess: PreprocessPipeline {
                 bind_group_layout: gpu_frustum_culling_bind_group_layout,
                 shader: preprocess_shader.clone(),
                 pipeline_id: None,
+                parameters: TinyU32Immediates::new(device),
             },
             early_gpu_occlusion_culling_preprocess: PreprocessPipeline {
                 bind_group_layout: gpu_early_occlusion_culling_bind_group_layout,
                 shader: preprocess_shader.clone(),
                 pipeline_id: None,
+                parameters: TinyU32Immediates::new(device),
             },
             late_gpu_occlusion_culling_preprocess: PreprocessPipeline {
                 bind_group_layout: gpu_late_occlusion_culling_bind_group_layout,
                 shader: preprocess_shader,
                 pipeline_id: None,
+                parameters: TinyU32Immediates::new(device),
             },
             gpu_frustum_culling_build_indexed_indirect_params: BuildIndirectParametersPipeline {
                 bind_group_layout: build_indexed_indirect_params_bind_group_layout.clone(),
@@ -1696,6 +1711,7 @@ impl FromWorld for PreprocessPipelines {
                     pipeline_id_fan: None,
                 },
             },
+            indirect_parameter_offset,
         }
     }
 }
@@ -2231,7 +2247,7 @@ pub fn prepare_preprocess_bind_groups(
     visibility_ranges: Res<RenderVisibilityRanges>,
     view_uniforms: Res<ViewUniforms>,
     previous_view_uniforms: Res<PreviousViewUniforms>,
-    pipelines: Res<PreprocessPipelines>,
+    mut pipelines: ResMut<PreprocessPipelines>,
     mut bin_unpacking_bind_groups: ResMut<BinUnpackingBindGroups>,
     mut uniform_allocation_bind_groups: ResMut<UniformAllocationBindGroups>,
 ) {
@@ -2252,6 +2268,22 @@ pub fn prepare_preprocess_bind_groups(
     ) else {
         return;
     };
+
+    if pipelines.indirect_parameter_offset.is_uniform() {
+        let parameter_count = phase_instance_buffers
+            .values()
+            .map(|phase| {
+                phase
+                    .late_indexed_indirect_parameters_buffer
+                    .len()
+                    .max(phase.late_non_indexed_indirect_parameters_buffer.len())
+            })
+            .max()
+            .unwrap_or(0);
+        pipelines
+            .indirect_parameter_offset
+            .reserve(&render_device, parameter_count.max(1) as u32);
+    }
 
     // Record whether we have any meshes that are to be drawn indirectly. If we
     // don't, then we can skip building indirect parameters.
@@ -3371,13 +3403,21 @@ fn create_bin_unpacking_bind_groups(
         else {
             continue;
         };
-        let Some(view_phase_bin_unpacking_buffers) = scene_unpacking_buffers
-            .view_phase_buffers
-            .get(&SceneUnpackingBuffersKey {
-                phase: *phase_type_id,
-                view: *view_entity,
-            })
+        let key = SceneUnpackingBuffersKey {
+            phase: *phase_type_id,
+            view: *view_entity,
+        };
+        let Some(view_phase_bin_unpacking_buffers) =
+            scene_unpacking_buffers.view_phase_buffers.get(&key)
         else {
+            continue;
+        };
+
+        let (Some(instances_buffer), Some(bin_metadata_buffer), Some(bin_indices_buffer)) = (
+            view_phase_bin_unpacking_buffers.instances.buffer(),
+            view_phase_bin_unpacking_buffers.bin_metadata.buffer(),
+            view_phase_bin_unpacking_buffers.bin_indices.buffer(),
+        ) else {
             continue;
         };
 
@@ -3395,10 +3435,7 @@ fn create_bin_unpacking_bind_groups(
 
         // Create the actual bind groups.
         bin_unpacking_bind_groups.insert(
-            SceneUnpackingBuffersKey {
-                phase: *phase_type_id,
-                view: *view_entity,
-            },
+            key,
             ViewPhaseBinUnpackingBindGroups {
                 indexed: match maybe_indexed_work_item_buffer {
                     Some(indexed_work_item_buffer) => view_phase_bin_unpacking_buffers
@@ -3411,6 +3448,9 @@ fn create_bin_unpacking_bind_groups(
                                 pipeline_cache,
                                 job,
                                 bin_unpacking_metadata_buffer,
+                                instances_buffer,
+                                bin_metadata_buffer,
+                                bin_indices_buffer,
                                 indexed_work_item_buffer,
                                 true,
                             )
@@ -3429,6 +3469,9 @@ fn create_bin_unpacking_bind_groups(
                                 pipeline_cache,
                                 job,
                                 bin_unpacking_metadata_buffer,
+                                instances_buffer,
+                                bin_metadata_buffer,
+                                bin_indices_buffer,
                                 non_indexed_work_item_buffer,
                                 false,
                             )
@@ -3449,6 +3492,9 @@ fn create_bin_unpacking_bind_group(
     pipeline_cache: &PipelineCache,
     job: &SceneUnpackingJob,
     bin_unpacking_metadata_buffer: &Buffer,
+    instances_buffer: &Buffer,
+    bin_metadata_buffer: &Buffer,
+    bin_indices_buffer: &Buffer,
     work_item_buffer: &Buffer,
     indexed: bool,
 ) -> ViewPhaseBinUnpackingBindGroup {
@@ -3472,18 +3518,29 @@ fn create_bin_unpacking_bind_group(
             // @group(0) @binding(1) var<storage>
             // binned_mesh_instances:
             // array<BinnedMeshInstance>;
-            job.render_binned_mesh_instance_buffer.as_entire_binding(),
+            BindingResource::Buffer(BufferBinding {
+                buffer: instances_buffer,
+                offset: job.instances_range.start,
+                size: NonZeroU64::new(job.instances_range.end - job.instances_range.start),
+            }),
             // @group(0) @binding(2) var<storage,
             // read_write> preprocess_work_items:
             // array<PreprocessWorkItem>;
             work_item_buffer.as_entire_binding(),
             // @group(0) @binding(3) var<storage> bin_metadata:
             // array<BinMetadata>;
-            job.bin_metadata_buffer.as_entire_binding(),
+            BindingResource::Buffer(BufferBinding {
+                buffer: bin_metadata_buffer,
+                offset: job.bin_metadata_range.start,
+                size: NonZeroU64::new(job.bin_metadata_range.end - job.bin_metadata_range.start),
+            }),
             // @group(0) @binding(4) var<storage>
             // bin_index_to_bin_metadata_index: array<u32>;
-            job.bin_index_to_bin_metadata_index_buffer
-                .as_entire_binding(),
+            BindingResource::Buffer(BufferBinding {
+                buffer: bin_indices_buffer,
+                offset: job.bin_indices_range.start,
+                size: NonZeroU64::new(job.bin_indices_range.end - job.bin_indices_range.start),
+            }),
         )),
     );
     ViewPhaseBinUnpackingBindGroup {
@@ -3511,22 +3568,23 @@ fn create_uniform_allocation_bind_groups(
     };
 
     for (phase_type_id, phase_indirect_parameters_buffers) in indirect_parameters_buffers.iter() {
-        let Some(view_phase_bin_unpacking_buffers) = scene_unpacking_buffers
-            .view_phase_buffers
-            .get(&SceneUnpackingBuffersKey {
-                phase: *phase_type_id,
-                view: *view_entity,
-            })
+        let key = SceneUnpackingBuffersKey {
+            phase: *phase_type_id,
+            view: *view_entity,
+        };
+        let Some(view_phase_bin_unpacking_buffers) =
+            scene_unpacking_buffers.view_phase_buffers.get(&key)
+        else {
+            continue;
+        };
+        let Some(bin_metadata_buffer) = view_phase_bin_unpacking_buffers.bin_metadata.buffer()
         else {
             continue;
         };
 
         // Create the actual bind groups.
         uniform_allocation_bind_groups.insert(
-            SceneUnpackingBuffersKey {
-                phase: *phase_type_id,
-                view: *view_entity,
-            },
+            key,
             ViewPhaseUniformAllocationBindGroups {
                 indexed: match phase_indirect_parameters_buffers.indexed.metadata_buffer() {
                     None => vec![],
@@ -3541,6 +3599,7 @@ fn create_uniform_allocation_bind_groups(
                                     pipeline_cache,
                                     job,
                                     uniform_allocation_metadata_buffer,
+                                    bin_metadata_buffer,
                                     indexed_indirect_parameters_metadata_buffer,
                                     true,
                                 )
@@ -3564,6 +3623,7 @@ fn create_uniform_allocation_bind_groups(
                                     pipeline_cache,
                                     job,
                                     uniform_allocation_metadata_buffer,
+                                    bin_metadata_buffer,
                                     non_indexed_indirect_parameters_metadata_buffer,
                                     false,
                                 )
@@ -3584,6 +3644,7 @@ fn create_uniform_allocation_bind_group(
     pipeline_cache: &PipelineCache,
     job: &SceneUnpackingJob,
     uniform_allocation_metadata_buffer: &Buffer,
+    bin_metadata_buffer: &Buffer,
     indirect_parameters_metadata_buffer: &Buffer,
     indexed: bool,
 ) -> ViewPhaseUniformAllocationBindGroup {
@@ -3610,7 +3671,11 @@ fn create_uniform_allocation_bind_group(
             }),
             // @group(0) @binding(1) var<storage> bin_metadata:
             // array<BinMetadata>;
-            job.bin_metadata_buffer.as_entire_binding(),
+            BindingResource::Buffer(BufferBinding {
+                buffer: bin_metadata_buffer,
+                offset: job.bin_metadata_range.start,
+                size: NonZeroU64::new(job.bin_metadata_range.end - job.bin_metadata_range.start),
+            }),
             // @group(0) @binding(2) var<storage, read_write>
             // indirect_parameters_metadata: array<IndirectParametersMetadata>;
             indirect_parameters_metadata_buffer.as_entire_binding(),

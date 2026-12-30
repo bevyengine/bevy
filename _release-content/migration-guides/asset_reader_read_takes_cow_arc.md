@@ -40,14 +40,15 @@ impl AssetReader for MyReader {
     async fn read<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+        // Note: the returned Reader is now also 'static. See the other migration guide.
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         unimplemented!()
     }
 
     async fn read_meta<'a>(
       &'a self,
       path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         unimplemented!()
     }
 

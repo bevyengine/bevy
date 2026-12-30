@@ -692,7 +692,7 @@ pub fn extract_cameras(
             );
             let runs_tonemapping_pass = tonemapping_enabled && !in_shader;
             if view_display_target.is_hdr()
-                && target_texture_format.is_some_and(|format| format.is_srgb())
+                && target_texture_format.is_some_and(|format| format.has_srgb_suffix())
             {
                 warn_once!(
                     "A render target in ManualDisplayTargets uses the HDR color space {:?}, \

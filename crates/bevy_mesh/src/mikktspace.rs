@@ -1,6 +1,7 @@
 use crate::MeshAccessError;
 
 use super::{Indices, Mesh, VertexAttributeValues};
+use derive_more::derive::From;
 use thiserror::Error;
 use wgpu_types::{PrimitiveTopology, VertexFormat};
 
@@ -59,7 +60,7 @@ impl bevy_mikktspace::Geometry for MikktspaceGeometryHelper<'_> {
     }
 }
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 /// Failed to generate tangents for the mesh.
 pub enum GenerateTangentsError {
     #[error("cannot generate tangents for {0:?}")]
@@ -70,9 +71,10 @@ pub enum GenerateTangentsError {
     MissingVertexAttribute(&'static str),
     #[error("the '{0}' vertex attribute should have {1:?} format")]
     InvalidVertexAttributeFormat(&'static str, VertexFormat),
-    #[error("mesh not suitable for tangent generation")]
-    MikktspaceError(#[from] bevy_mikktspace::GenerateTangentSpaceError),
-    #[error("Mesh access error: {0}")]
+    #[error("mesh not suitable for tangent generation: {0}")]
+    #[from(bevy_mikktspace::GenerateTangentSpaceError)]
+    MikktspaceError(bevy_mikktspace::GenerateTangentSpaceError),
+    #[error(transparent)]
     MeshAccessError(#[from] MeshAccessError),
 }
 
