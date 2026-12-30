@@ -47,7 +47,7 @@ use crate::batching::gpu_preprocessing::{
     GpuBinMetadata, GpuPreprocessingMode, GpuPreprocessingSupport, PhaseBatchedInstanceBuffers,
     PhaseIndirectParametersBuffers,
 };
-use crate::render_resource::{RawBufferVec, UninitBufferVec};
+use crate::render_resource::UninitBufferVec;
 use crate::renderer::RenderDevice;
 use crate::sync_world::{MainEntity, MainEntityHashMap};
 use crate::view::{ExtractedView, RetainedViewEntity};
@@ -217,10 +217,11 @@ pub(crate) struct RenderBinnedMeshInstanceIndex(pub(crate) u32);
 #[derive(Clone, Copy, Debug, Deref, DerefMut)]
 pub(crate) struct RenderBinMetadataIndex(pub(crate) u32);
 
-/// The GPU buffers that go along with [`RenderMultidrawableBatchSet`].
+/// The CPU-side scene-unpacking inputs and GPU scratch buffer for a
+/// [`RenderMultidrawableBatchSet`].
 ///
-/// The bin unpacking shader uses these in order to produce
-/// `PreprocessWorkItem`s.
+/// The inputs are uploaded to shared per-view-phase GPU buffers for the bin
+/// unpacking and uniform allocation shaders.
 ///
 /// See the diagram in [`RenderMultidrawableBatchSet`] for a visual explanation
 /// of this data structure.
@@ -228,17 +229,17 @@ pub struct RenderMultidrawableBatchSetGpuBuffers {
     /// A mapping from each binned mesh instance
     /// (`RenderBinnedMeshInstanceIndex`) to its input uniform index
     /// ([`InputUniformIndex`]) and bin index (`RenderBinIndex`).
-    pub render_binned_mesh_instance_buffer: RawBufferVec<GpuRenderBinnedMeshInstance>,
+    pub render_binned_mesh_instance_buffer: Vec<GpuRenderBinnedMeshInstance>,
 
     /// A mapping from each `RenderBinMetadataIndex` to the offset of its indirect draw
     /// parameters.
-    pub bin_metadata_buffer: RawBufferVec<GpuBinMetadata>,
+    pub bin_metadata_buffer: Vec<GpuBinMetadata>,
 
     /// A mapping from each `RenderBinIndex` to the associated bin metadata
     /// index.
     ///
     /// This array isn't necessarily tightly packed (i.e. it can have holes).
-    pub bin_index_to_bin_metadata_index_buffer: RawBufferVec<u32>,
+    pub bin_index_to_bin_metadata_index_buffer: Vec<u32>,
 
     /// A temporary buffer used to store intermediate sums during the uniform
     /// allocation phase.
@@ -246,27 +247,20 @@ pub struct RenderMultidrawableBatchSetGpuBuffers {
 }
 
 impl RenderMultidrawableBatchSetGpuBuffers {
-    /// Creates a new set of GPU buffers for a multidrawable batch set.
+    /// Creates empty scene-unpacking inputs and a GPU scratch buffer container.
     fn new() -> RenderMultidrawableBatchSetGpuBuffers {
-        let mut render_bin_entry_buffer = RawBufferVec::new(BufferUsages::STORAGE);
-        render_bin_entry_buffer.set_label(Some("render bin entry buffer"));
-        let mut bin_metadata_buffer = RawBufferVec::new(BufferUsages::STORAGE);
-        bin_metadata_buffer.set_label(Some("bin metadata buffer"));
-        let mut bin_index_to_bin_metadata_index_buffer = RawBufferVec::new(BufferUsages::STORAGE);
-        bin_index_to_bin_metadata_index_buffer
-            .set_label(Some("bin-index-to-bin-metadata-index buffer"));
         let mut fan_buffer = UninitBufferVec::new(BufferUsages::STORAGE);
         fan_buffer.set_label(Some("fan buffer"));
 
         RenderMultidrawableBatchSetGpuBuffers {
-            render_binned_mesh_instance_buffer: render_bin_entry_buffer,
-            bin_metadata_buffer,
-            bin_index_to_bin_metadata_index_buffer,
+            render_binned_mesh_instance_buffer: Vec::new(),
+            bin_metadata_buffer: Vec::new(),
+            bin_index_to_bin_metadata_index_buffer: Vec::new(),
             fan_buffer,
         }
     }
 
-    /// Inserts an entity into the GPU buffers and returns its index.
+    /// Inserts an entity into the scene-unpacking inputs and returns its index.
     #[must_use]
     fn insert(
         &mut self,
@@ -282,10 +276,10 @@ impl RenderMultidrawableBatchSetGpuBuffers {
         };
 
         // Allocate a spot for this entity in the `render_mesh_instance_buffer`.
-        let render_binned_mesh_instance_buffer_index = RenderBinnedMeshInstanceIndex(
-            self.render_binned_mesh_instance_buffer
-                .push(GpuRenderBinnedMeshInstance::default()) as u32,
-        );
+        let render_binned_mesh_instance_buffer_index =
+            RenderBinnedMeshInstanceIndex(self.render_binned_mesh_instance_buffer.len() as u32);
+        self.render_binned_mesh_instance_buffer
+            .push(GpuRenderBinnedMeshInstance::default());
         let maybe_previous_binned_mesh_instance_buffer_index = bin
             .entity_to_binned_mesh_instance_index
             .insert(main_entity, render_binned_mesh_instance_buffer_index);
@@ -300,20 +294,19 @@ impl RenderMultidrawableBatchSetGpuBuffers {
         }
 
         // Place the entry in the instance buffer at the proper spot.
-        self.render_binned_mesh_instance_buffer.values_mut()
+        self.render_binned_mesh_instance_buffer
             [render_binned_mesh_instance_buffer_index.0 as usize] = gpu_render_bin_entry;
 
-        let bin_metadata_index =
-            self.bin_index_to_bin_metadata_index_buffer.values()[bin_index.0 as usize];
+        let bin_metadata_index = self.bin_index_to_bin_metadata_index_buffer[bin_index.0 as usize];
         // There should never be a previous binned mesh buffer index, because
         // it's illegal to bin a mesh instance that was already binned. But, if
         // that error case *does* happen due to a bug, then at least don't
         // corrupt the bins.
         if maybe_previous_binned_mesh_instance_buffer_index.is_none() {
-            self.bin_metadata_buffer.values_mut()[bin_metadata_index as usize].instance_count += 1;
+            self.bin_metadata_buffer[bin_metadata_index as usize].instance_count += 1;
         }
         debug_assert_eq!(
-            self.bin_metadata_buffer.values()[bin_metadata_index as usize].instance_count as usize,
+            self.bin_metadata_buffer[bin_metadata_index as usize].instance_count as usize,
             bin.entity_to_binned_mesh_instance_index.len()
         );
 
@@ -344,11 +337,10 @@ impl RenderMultidrawableBatchSetGpuBuffers {
             .remove(&entity_to_remove)
             .expect("Entity not in bin");
 
-        let bin_metadata_index =
-            self.bin_index_to_bin_metadata_index_buffer.values()[bin_index.0 as usize];
-        self.bin_metadata_buffer.values_mut()[bin_metadata_index as usize].instance_count -= 1;
+        let bin_metadata_index = self.bin_index_to_bin_metadata_index_buffer[bin_index.0 as usize];
+        self.bin_metadata_buffer[bin_metadata_index as usize].instance_count -= 1;
         debug_assert_eq!(
-            self.bin_metadata_buffer.values()[bin_metadata_index as usize].instance_count as usize,
+            self.bin_metadata_buffer[bin_metadata_index as usize].instance_count as usize,
             bin.entity_to_binned_mesh_instance_index.len()
         );
 
@@ -365,7 +357,6 @@ impl RenderMultidrawableBatchSetGpuBuffers {
             removed_instance_index,
             displaced_instance: self
                 .render_binned_mesh_instance_buffer
-                .values()
                 .get(removed_instance_index.0 as usize)
                 .map(|displaced_instance| {
                     (
@@ -666,11 +657,12 @@ where
         self.indirect_parameters_offset_to_bin_index.push(bin_index);
 
         let bin_metadata_index =
-            RenderBinMetadataIndex(self.gpu_buffers.bin_metadata_buffer.push(GpuBinMetadata {
-                indirect_parameters_offset,
-                instance_count: 0,
-                bin_index: bin_index.0,
-            }) as u32);
+            RenderBinMetadataIndex(self.gpu_buffers.bin_metadata_buffer.len() as u32);
+        self.gpu_buffers.bin_metadata_buffer.push(GpuBinMetadata {
+            indirect_parameters_offset,
+            instance_count: 0,
+            bin_index: bin_index.0,
+        });
 
         if bin_index.0
             == self
@@ -682,9 +674,8 @@ where
                 .bin_index_to_bin_metadata_index_buffer
                 .push(bin_metadata_index.0);
         } else {
-            self.gpu_buffers
-                .bin_index_to_bin_metadata_index_buffer
-                .set(bin_index.0, bin_metadata_index.0);
+            self.gpu_buffers.bin_index_to_bin_metadata_index_buffer[bin_index.0 as usize] =
+                bin_metadata_index.0;
         }
     }
 
@@ -703,13 +694,9 @@ where
 
         // Remove the bin index from the metadata list.
         let old_bin_metadata_index = RenderBinMetadataIndex(
-            self.gpu_buffers
-                .bin_index_to_bin_metadata_index_buffer
-                .values()[bin_index.0 as usize],
+            self.gpu_buffers.bin_index_to_bin_metadata_index_buffer[bin_index.0 as usize],
         );
-        self.gpu_buffers
-            .bin_index_to_bin_metadata_index_buffer
-            .values_mut()[bin_index.0 as usize] = u32::MAX;
+        self.gpu_buffers.bin_index_to_bin_metadata_index_buffer[bin_index.0 as usize] = u32::MAX;
 
         // Remove the metadata.
         let old_bin_metadata = self
@@ -720,11 +707,10 @@ where
         if let Some(displaced_metadata) = self
             .gpu_buffers
             .bin_metadata_buffer
-            .get(old_bin_metadata_index.0)
+            .get(old_bin_metadata_index.0 as usize)
         {
-            self.gpu_buffers
-                .bin_index_to_bin_metadata_index_buffer
-                .set(displaced_metadata.bin_index, old_bin_metadata_index.0);
+            self.gpu_buffers.bin_index_to_bin_metadata_index_buffer
+                [displaced_metadata.bin_index as usize] = old_bin_metadata_index.0;
         }
 
         // Remove the indirect parameters offset corresponding to the bin. Note
@@ -747,10 +733,8 @@ where
         {
             let displaced_bin_metadata_index = self
                 .gpu_buffers
-                .bin_index_to_bin_metadata_index_buffer
-                .values()[displaced_bin_index.0 as usize];
-            self.gpu_buffers.bin_metadata_buffer.values_mut()
-                [displaced_bin_metadata_index as usize]
+                .bin_index_to_bin_metadata_index_buffer[displaced_bin_index.0 as usize];
+            self.gpu_buffers.bin_metadata_buffer[displaced_bin_metadata_index as usize]
                 .indirect_parameters_offset = old_bin_metadata.indirect_parameters_offset;
         }
     }
@@ -2686,10 +2670,8 @@ mod tests {
                     else {
                         panic!("Buffer index not present");
                     };
-                    let render_bin_entry = batch_set
-                        .gpu_buffers
-                        .render_binned_mesh_instance_buffer
-                        .values()[render_bin_buffer_index.0 as usize];
+                    let render_bin_entry = batch_set.gpu_buffers.render_binned_mesh_instance_buffer
+                        [render_bin_buffer_index.0 as usize];
                     assert_eq!(render_bin_entry.bin_index, **render_bin_index);
                     assert_eq!(render_bin_entry.input_uniform_index, *input_uniform_index);
                 }
@@ -2714,7 +2696,6 @@ mod tests {
             for (render_bin_buffer_index, gpu_render_binned_mesh_instance) in batch_set
                 .gpu_buffers
                 .render_binned_mesh_instance_buffer
-                .values()
                 .iter()
                 .enumerate()
             {
@@ -2780,7 +2761,7 @@ mod tests {
         /// Ensures that the `BinMetadata` and
         /// indirect-parameters-offset-to-bin-index maps are correct.
         fn verify_bin_metadata(batch_set: &RenderMultidrawableBatchSet<MockBinnedPhaseItem>) {
-            for bin_metadata in batch_set.gpu_buffers.bin_metadata_buffer.values().iter() {
+            for bin_metadata in &batch_set.gpu_buffers.bin_metadata_buffer {
                 if bin_metadata.indirect_parameters_offset == u32::MAX {
                     continue;
                 }
@@ -2801,13 +2782,13 @@ mod tests {
                 let gpu_metadata_index = *batch_set
                     .gpu_buffers
                     .bin_index_to_bin_metadata_index_buffer
-                    .get(render_bin_index.0)
+                    .get(render_bin_index.0 as usize)
                     .unwrap();
 
                 let gpu_metadata = batch_set
                     .gpu_buffers
                     .bin_metadata_buffer
-                    .get(gpu_metadata_index)
+                    .get(gpu_metadata_index as usize)
                     .unwrap();
 
                 // Verify that the bidirectional indirect parameters offset ↔

@@ -17,6 +17,7 @@ bevy_camera = { path = "../bevy_camera", version = "0.20.0-dev" }
 bevy_clipboard = { path = "../bevy_clipboard", version = "0.20.0-dev", default-features = false }
 bevy_color = { path = "../bevy_color", version = "0.20.0-dev" }
 bevy_dev_tools = { path = "../bevy_dev_tools", version = "0.20.0-dev" }
+bevy_diagnostic = { path = "../bevy_diagnostic", version = "0.20.0-dev" }
 bevy_ecs = { path = "../bevy_ecs", version = "0.20.0-dev" }
 bevy_feathers = { path = "../bevy_feathers", version = "0.20.0-dev" }
 bevy_fuzzy = { path = "../bevy_fuzzy", version = "0.20.0-dev" }

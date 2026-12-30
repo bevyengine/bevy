@@ -21,14 +21,14 @@ impl AssetReader for CustomAssetReader {
     async fn read<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         info!("Reading {}", path.display());
         self.0.read(path).await
     }
     async fn read_meta<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         self.0.read_meta(path).await
     }
 

@@ -281,6 +281,81 @@ impl<'w> EntityRef<'w> {
         unsafe { component_ids.fetch_ref(self.cell) }
     }
 
+    /// Returns the target entity of the [`Relationship`](crate::relationship::Relationship)
+    /// component with the given [`ComponentId`].
+    ///
+    /// Returns `None` if:
+    /// - the entity does not have the component, or `component_id` is not registered in this world
+    /// - the component has no [`RelationshipAccessor`](crate::relationship::RelationshipAccessor)
+    ///   for a [`Relationship`](crate::relationship::Relationship). This is the case for a
+    ///   component that is not a relationship, or for a hand-written implementation of
+    ///   [`Relationship`](crate::relationship::Relationship) that does not provide
+    ///   [`Component::relationship_accessor`].
+    ///
+    /// **You should prefer to use the typed API
+    /// [`Relationship::get`](crate::relationship::Relationship::get) where possible and only
+    /// use this in cases where the actual component types are not known at compile time.**
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use bevy_ecs::prelude::*;
+    /// let mut world = World::new();
+    /// let parent = world.spawn_empty().id();
+    /// let child = world.spawn(ChildOf(parent)).id();
+    ///
+    /// let child_of = world.component_id::<ChildOf>().unwrap();
+    /// assert_eq!(world.entity(child).related_by_id(child_of), Some(parent));
+    /// ```
+    #[inline]
+    pub fn related_by_id(&self, component_id: ComponentId) -> Option<Entity> {
+        // SAFETY: We have read-only access to all components of this entity.
+        unsafe { self.cell.related_by_id(component_id) }
+    }
+
+    /// Returns an iterator over the source entities of the
+    /// [`RelationshipTarget`](crate::relationship::RelationshipTarget) component with the given
+    /// [`ComponentId`].
+    ///
+    /// Returns `None` if:
+    /// - the entity does not have the component, or `component_id` is not registered in this world
+    /// - the component has no [`RelationshipAccessor`](crate::relationship::RelationshipAccessor)
+    ///   for a [`RelationshipTarget`](crate::relationship::RelationshipTarget). This is the case
+    ///   for a component that is not a relationship target, or for a hand-written implementation
+    ///   of [`RelationshipTarget`](crate::relationship::RelationshipTarget) that does not provide
+    ///   [`Component::relationship_accessor`].
+    ///
+    /// The iterator is boxed, so each call allocates, and it is not [`Send`].
+    ///
+    /// **You should prefer to use the typed API
+    /// [`RelationshipTarget::iter`](crate::relationship::RelationshipTarget::iter) where possible and
+    /// only use this in cases where the actual component types are not known at compile time.**
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use bevy_ecs::prelude::*;
+    /// let mut world = World::new();
+    /// let parent = world.spawn_empty().id();
+    /// let child = world.spawn(ChildOf(parent)).id();
+    ///
+    /// let children = world.component_id::<Children>().unwrap();
+    /// let sources: Vec<Entity> = world
+    ///     .entity(parent)
+    ///     .relationship_sources_by_id(children)
+    ///     .unwrap()
+    ///     .collect();
+    /// assert_eq!(sources, [child]);
+    /// ```
+    #[inline]
+    pub fn relationship_sources_by_id(
+        &self,
+        component_id: ComponentId,
+    ) -> Option<impl Iterator<Item = Entity> + use<'w>> {
+        // SAFETY: We have read-only access to all components of this entity.
+        unsafe { self.cell.relationship_sources_by_id(component_id) }
+    }
+
     /// Returns read-only components for the current entity that match the query `Q`.
     ///
     /// # Panics

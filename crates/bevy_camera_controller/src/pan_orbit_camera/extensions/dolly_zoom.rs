@@ -10,7 +10,7 @@ use bevy_camera::{prelude::*, ScalingMode};
 use bevy_curve::prelude::*;
 use bevy_ecs::prelude::*;
 use bevy_log::error_once;
-use bevy_math::{prelude::*, DQuat, DVec3};
+use bevy_math::{DQuat, DVec3};
 use bevy_platform::collections::HashMap;
 use bevy_time::{Real, Time, Timer, TimerMode};
 use bevy_transform::components::Transform;
@@ -158,7 +158,7 @@ pub struct DollyZoom {
     pub animation_duration: Duration,
     /// The cubic curve used to animate the camera during a dolly zoom.
     #[cfg_attr(feature = "bevy_reflect", reflect(ignore))]
-    pub animation_curve: CubicSegment<Vec2>,
+    pub animation_curve: CubicBezierEasing,
     #[cfg_attr(feature = "bevy_reflect", reflect(ignore))]
     map: HashMap<Entity, ZoomEntry>,
 }
@@ -167,7 +167,7 @@ impl Default for DollyZoom {
     fn default() -> Self {
         Self {
             animation_duration: Duration::from_millis(300),
-            animation_curve: CubicSegment::new_bezier_easing((0.65, 0.0), (0.35, 1.0)),
+            animation_curve: CubicBezierEasing::new((0.65, 0.0), (0.35, 1.0)),
             map: Default::default(),
         }
     }

@@ -350,8 +350,11 @@ fn write_field_edit(world: &mut World, edit: &FieldEdit) {
         return;
     }
 
-    let component =
-        mutable.and_then(|_| reflect_component.reflect_mut(world.entity_mut(edit.entity)));
+    let component = mutable.and_then(|_| {
+        reflect_component
+            .reflect_mut(world.entity_mut(edit.entity))
+            .ok()
+    });
     let Some(mut component) = component else {
         warn!("`{}` is no longer on the entity", edit.component);
         refresh_details_panel(world);

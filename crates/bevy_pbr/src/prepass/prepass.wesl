@@ -17,6 +17,9 @@ import package::{
 @if(DEFERRED_PREPASS)
 import package::render::rgb9e5;
 
+@if(VISIBILITY_RANGE_DITHER)
+import package::render::pbr_functions::visibility_range_dither;
+
 @if(MORPH_TARGETS)
 // The instance_index parameter must match vertex_in.instance_index. This is a work around for a wgpu dx12 bug.
 // See https://github.com/gfx-rs/naga/issues/2416
@@ -175,6 +178,11 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 @if(PREPASS_FRAGMENT)
 @fragment
 fn fragment(in: VertexOutput) -> FragmentOutput {
+    // If we're in the crossfade section of a visibility range, conditionally
+    // discard the fragment according to the visibility pattern.
+@if(VISIBILITY_RANGE_DITHER)
+    visibility_range_dither(in.position, in.visibility_range_dither);
+
     var out: FragmentOutput;
 
 @if(NORMAL_PREPASS)
@@ -207,4 +215,11 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 }
 
     return out;
+}
+@elif(VISIBILITY_RANGE_DITHER)
+@fragment
+fn fragment(in: VertexOutput) {
+    // If we're in the crossfade section of a visibility range, conditionally
+    // discard the fragment according to the visibility pattern.
+    visibility_range_dither(in.position, in.visibility_range_dither);
 }

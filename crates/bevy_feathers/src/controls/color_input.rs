@@ -227,26 +227,7 @@ impl ColorInputState {
         if next_source != self.source {
             match self.source {
                 SourceColorSpace::Rgb => {
-                    let hsl = Hsla::from(self.rgb);
-
-                    // Copy `hsl` into `self.hsl`, but leave indeterminate channels unchanged from
-                    // the previous value. We only adopt a channel when the channels it depends on
-                    // are well-defined; otherwise we keep the old values.
-                    const EPSILON: f32 = 1e-6;
-
-                    // Lightness and alpha are always well-defined.
-                    self.hsl.lightness = hsl.lightness;
-                    self.hsl.alpha = hsl.alpha;
-
-                    // Saturation is indeterminate for pure black and pure white.
-                    if hsl.lightness > EPSILON && hsl.lightness < 1.0 - EPSILON {
-                        self.hsl.saturation = hsl.saturation;
-
-                        // Hue is indeterminate for grays (zero saturation).
-                        if hsl.saturation > EPSILON {
-                            self.hsl.hue = hsl.hue;
-                        }
-                    }
+                    self.set_hsl_preserving_indeterminate(Hsla::from(self.rgb));
                 }
 
                 SourceColorSpace::Hsl => {
@@ -255,6 +236,54 @@ impl ColorInputState {
                 }
             }
             self.source = next_source;
+        }
+    }
+
+    /// Update `self.hsl` from `color`, leaving indeterminate channels unchanged from the previous
+    /// value when converting from color spaces where they cannot be calculated.
+    fn set_hsl_from_color(&mut self, color: Color) {
+        const EPSILON: f32 = 1e-6;
+
+        match color {
+            Color::Hsla(hsla) => {
+                // All HSL channels are explicitly defined.
+                self.hsl = hsla;
+            }
+            Color::Hsva(_) | Color::Hwba(_) => {
+                // Hue is explicitly defined in HSV/HWB, while HSL saturation is indeterminate
+                // for pure black and pure white.
+                let hsl = Hsla::from(color);
+                self.hsl.hue = hsl.hue;
+                self.hsl.lightness = hsl.lightness;
+                self.hsl.alpha = hsl.alpha;
+                if hsl.lightness > EPSILON && hsl.lightness < 1.0 - EPSILON {
+                    self.hsl.saturation = hsl.saturation;
+                }
+            }
+            _ => {
+                self.set_hsl_preserving_indeterminate(Hsla::from(color));
+            }
+        }
+    }
+
+    /// Copy `hsl` into `self.hsl`, leaving indeterminate channels unchanged from the previous
+    /// value. We only adopt a channel when the channels it depends on are well-defined; otherwise
+    /// we keep the old values.
+    fn set_hsl_preserving_indeterminate(&mut self, hsl: Hsla) {
+        const EPSILON: f32 = 1e-6;
+
+        // Lightness and alpha are always well-defined.
+        self.hsl.lightness = hsl.lightness;
+        self.hsl.alpha = hsl.alpha;
+
+        // Saturation is indeterminate for pure black and pure white.
+        if hsl.lightness > EPSILON && hsl.lightness < 1.0 - EPSILON {
+            self.hsl.saturation = hsl.saturation;
+
+            // Hue is indeterminate for grays (zero saturation).
+            if hsl.saturation > EPSILON {
+                self.hsl.hue = hsl.hue;
+            }
         }
     }
 
@@ -751,7 +780,7 @@ fn color_wheel_value_change(
 ) {
     if let Some((root_id, mut state)) = color_input_state(&q_parent, &mut q_state, change.source) {
         let alpha = state.hsl.alpha;
-        state.hsl = change.value.to_hsla().with_alpha(alpha);
+        state.set_hsl_from_color(Color::Hwba(change.value.to_hwba().with_alpha(alpha)));
         let value: Color = state.hsl.into();
         commands.trigger(ValueChange {
             source: root_id,
@@ -928,7 +957,7 @@ fn color_input_value_change(
         // Update either the RGB or HSL value depending on what mode we are in.
         match state.source {
             SourceColorSpace::Rgb => state.rgb = value.into(),
-            SourceColorSpace::Hsl => state.hsl = value.into(),
+            SourceColorSpace::Hsl => state.set_hsl_from_color(value),
         }
 
         if let Some(refs) = children
@@ -1183,7 +1212,7 @@ fn popup_ready(
     match settings.mode {
         ColorInputMode::Wheel | ColorInputMode::HSPlane => {
             state.source = SourceColorSpace::Hsl;
-            state.hsl = (*value).into();
+            state.set_hsl_from_color(*value);
         }
         ColorInputMode::RGPlane => {
             state.source = SourceColorSpace::Rgb;
@@ -1376,4 +1405,250 @@ pub fn color_input_self_update(value_change: On<ValueChange<Color>>, mut command
     commands
         .entity(value_change.source)
         .insert(ColorInputValue(value_change.value));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_app::{App, TaskPoolPlugin};
+    use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_color::{Hwba, LinearRgba};
+    use bevy_ecs::observer::IntoEntityObserver;
+    use bevy_scene::ScenePlugin;
+    use bevy_text::Font;
+
+    fn color_input_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            ScenePlugin,
+            ColorInputPlugin,
+        ));
+        app.init_asset::<Font>();
+        app.init_asset::<bevy_image::Svg>();
+        app.init_resource::<InputFocus>();
+        app.init_resource::<crate::theme::UiTheme>();
+        app.init_resource::<crate::controls::UnitsRegistry>();
+        app
+    }
+
+    fn spawn_color_input_with_popup<M>(
+        app: &mut App,
+        initial: Color,
+        observer: impl IntoEntityObserver<M>,
+    ) -> (Entity, PopupEntityRefs) {
+        let root = app
+            .world_mut()
+            .spawn_scene(bsn! {
+                @FeathersColorInput
+                ColorInputValue(initial)
+            })
+            .unwrap()
+            .observe(observer)
+            .id();
+
+        let popup = app
+            .world_mut()
+            .spawn_scene(color_input_popup())
+            .unwrap()
+            .insert(ChildOf(root))
+            .id();
+
+        app.world_mut().trigger(Ready { entity: popup });
+        app.update();
+
+        let refs = app.world().get::<PopupEntityRefs>(popup).unwrap().clone();
+        (root, refs)
+    }
+
+    #[test]
+    fn set_hsl_from_color_preserves_indeterminate_channels() {
+        let mut state = ColorInputState {
+            source: SourceColorSpace::Hsl,
+            rgb: Srgba::WHITE,
+            hsl: Hsla::new(180.0, 0.75, 0.5, 1.0),
+        };
+
+        // Pure white (S = 0, L = 1) from RGB has indeterminate hue and saturation.
+        state.set_hsl_from_color(Color::Srgba(Srgba::new(1.0, 1.0, 1.0, 0.5)));
+        assert_eq!(state.hsl.hue, 180.0);
+        assert_eq!(state.hsl.saturation, 0.75);
+        assert_eq!(state.hsl.lightness, 1.0);
+        assert_eq!(state.hsl.alpha, 0.5);
+
+        // Pure white from LinearRgba also preserves hue and saturation.
+        state.set_hsl_from_color(Color::LinearRgba(LinearRgba::WHITE));
+        assert_eq!(state.hsl.hue, 180.0);
+        assert_eq!(state.hsl.saturation, 0.75);
+        assert!((state.hsl.lightness - 1.0).abs() < 1e-6);
+        assert_eq!(state.hsl.alpha, 1.0);
+
+        // Pure black from RGB preserves hue and saturation.
+        state.set_hsl_from_color(Color::Srgba(Srgba::BLACK));
+        assert_eq!(state.hsl.hue, 180.0);
+        assert_eq!(state.hsl.saturation, 0.75);
+        assert_eq!(state.hsl.lightness, 0.0);
+
+        // Neutral gray updates saturation to 0 while preserving hue.
+        state.set_hsl_from_color(Color::Srgba(Srgba::rgb(0.5, 0.5, 0.5)));
+        assert_eq!(state.hsl.hue, 180.0);
+        assert_eq!(state.hsl.saturation, 0.0);
+        assert!((state.hsl.lightness - 0.5).abs() < 1e-5);
+
+        // Explicit Hsla updates all channels, including hue = 0.0 at white.
+        state.set_hsl_from_color(Color::Hsla(Hsla::new(0.0, 0.0, 1.0, 1.0)));
+        assert_eq!(state.hsl, Hsla::new(0.0, 0.0, 1.0, 1.0));
+
+        // Hwba explicitly carries hue, while preserving saturation at white.
+        state.hsl.saturation = 0.6;
+        state.set_hsl_from_color(Color::Hwba(Hwba::hwb(240.0, 1.0, 0.0)));
+        assert_eq!(state.hsl.hue, 240.0);
+        assert_eq!(state.hsl.saturation, 0.6);
+        assert_eq!(state.hsl.lightness, 1.0);
+
+        // Saturated RGB color updates all channels including hue = 0.0.
+        state.set_hsl_from_color(Color::Srgba(Srgba::RED));
+        assert_eq!(state.hsl.hue, 0.0);
+        assert_eq!(state.hsl.saturation, 1.0);
+        assert_eq!(state.hsl.lightness, 0.5);
+    }
+
+    #[test]
+    fn color_wheel_hue_drag_not_locked_at_white_with_srgba_backing() {
+        let mut app = color_input_app();
+        let (root, refs) = spawn_color_input_with_popup(
+            &mut app,
+            Color::Srgba(Srgba::WHITE),
+            |change: On<ValueChange<Color>>, mut commands: Commands| {
+                // Convert to Srgba as apps storing RGB colors do.
+                let srgba = Srgba::from(change.value);
+                commands
+                    .entity(change.source)
+                    .insert(ColorInputValue(Color::Srgba(srgba)));
+            },
+        );
+
+        // Initial state is pure white (saturation = 0, lightness = 1).
+        let wheel = app.world().get::<ColorWheelValue>(refs.wheel).unwrap();
+        assert_eq!(wheel.whiteness, 1.0);
+        assert_eq!(wheel.blackness, 0.0);
+
+        // Dragging the wheel ring to 120° must not snap back to 0°.
+        app.world_mut().trigger(ValueChange {
+            source: refs.wheel,
+            value: ColorWheelValue {
+                hue: 120.0,
+                whiteness: 1.0,
+                blackness: 0.0,
+            },
+            is_final: false,
+        });
+        app.update();
+
+        assert_eq!(
+            app.world().get::<ColorWheelValue>(refs.wheel).unwrap().hue,
+            120.0
+        );
+        assert_eq!(
+            app.world().get::<SliderValue>(refs.h_slider).unwrap().0,
+            120.0
+        );
+        assert_eq!(
+            app.world().get::<ColorInputState>(root).unwrap().hsl.hue,
+            120.0
+        );
+
+        // Dragging further to 240° and then back to 0° must both work.
+        for hue in [240.0, 0.0] {
+            app.world_mut().trigger(ValueChange {
+                source: refs.wheel,
+                value: ColorWheelValue {
+                    hue,
+                    whiteness: 1.0,
+                    blackness: 0.0,
+                },
+                is_final: false,
+            });
+            app.update();
+
+            assert_eq!(
+                app.world().get::<ColorWheelValue>(refs.wheel).unwrap().hue,
+                hue
+            );
+        }
+    }
+
+    #[test]
+    fn color_wheel_hue_drag_not_locked_at_black_or_gray_with_srgba_backing() {
+        let mut app = color_input_app();
+        let (_root, refs) = spawn_color_input_with_popup(
+            &mut app,
+            Color::Srgba(Srgba::BLACK),
+            |change: On<ValueChange<Color>>, mut commands: Commands| {
+                let srgba = Srgba::from(change.value);
+                commands
+                    .entity(change.source)
+                    .insert(ColorInputValue(Color::Srgba(srgba)));
+            },
+        );
+
+        // Drag ring at pure black.
+        app.world_mut().trigger(ValueChange {
+            source: refs.wheel,
+            value: ColorWheelValue {
+                hue: 200.0,
+                whiteness: 0.0,
+                blackness: 1.0,
+            },
+            is_final: false,
+        });
+        app.update();
+        assert_eq!(
+            app.world().get::<ColorWheelValue>(refs.wheel).unwrap().hue,
+            200.0
+        );
+
+        // Drag ring at neutral gray (S = 0, L = 0.5).
+        app.world_mut().trigger(ValueChange {
+            source: refs.wheel,
+            value: ColorWheelValue {
+                hue: 310.0,
+                whiteness: 0.5,
+                blackness: 0.5,
+            },
+            is_final: false,
+        });
+        app.update();
+        assert_eq!(
+            app.world().get::<ColorWheelValue>(refs.wheel).unwrap().hue,
+            310.0
+        );
+    }
+
+    #[test]
+    fn color_wheel_hue_drag_preserves_saturation_at_max_lightness() {
+        let mut app = color_input_app();
+        let (root, refs) = spawn_color_input_with_popup(
+            &mut app,
+            Color::Hsla(Hsla::new(30.0, 0.8, 1.0, 1.0)),
+            color_input_self_update,
+        );
+
+        app.world_mut().trigger(ValueChange {
+            source: refs.wheel,
+            value: ColorWheelValue {
+                hue: 150.0,
+                whiteness: 1.0,
+                blackness: 0.0,
+            },
+            is_final: false,
+        });
+        app.update();
+
+        let hsl = app.world().get::<ColorInputState>(root).unwrap().hsl;
+        assert_eq!(hsl.hue, 150.0);
+        assert_eq!(hsl.saturation, 0.8);
+        assert_eq!(hsl.lightness, 1.0);
+    }
 }

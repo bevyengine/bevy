@@ -1,7 +1,9 @@
 use crate::{Image, TextureFormatPixelInfo};
 use bevy_asset::RenderAssetUsages;
 use bevy_asset::{io::Reader, AssetLoader, LoadContext};
+use bevy_ecs::error::ErrorChain;
 use bevy_reflect::TypePath;
+use derive_more::derive::From;
 use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -27,14 +29,16 @@ pub struct HdrTextureLoaderSettings {
 
 /// Possible errors that can be produced by [`HdrTextureLoader`]
 #[non_exhaustive]
-#[derive(Debug, Error)]
+#[derive(Debug, Error, From)]
 pub enum HdrTextureLoaderError {
     /// I/O Error.
-    #[error("Could load texture: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("Could not load texture: {}", ErrorChain(.0))]
+    #[from(std::io::Error)]
+    Io(std::io::Error),
     /// Failed to decode the texture.
     #[error("Could not extract image: {0}")]
-    Image(#[from] image::ImageError),
+    #[from(image::ImageError)]
+    Image(image::ImageError),
     /// Failed to convert the panorama to a cubemap.
     #[cfg(feature = "equirectangular_cubemap")]
     #[error(transparent)]

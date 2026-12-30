@@ -25,6 +25,8 @@ use bevy_platform::collections::HashMap;
 #[cfg(feature = "bevy_animation")]
 use {bevy_animation::AnimationClip, bevy_platform::collections::HashSet};
 
+#[cfg(feature = "bevy_animation")]
+use crate::GltfAnimation;
 use crate::{material::GltfMaterialKey, GltfLoaderSettings, GltfMaterial};
 
 pub(crate) use self::{
@@ -102,14 +104,14 @@ pub trait GltfExtensionHandler: Send + Sync + 'static {
         reason = "default trait implementations do not use the arguments because they are no-ops"
     )]
     /// Called when all animations have been collected.
-    /// `animations` is the glTF ordered list of `Handle<AnimationClip>`s
-    /// `named_animations` is a `HashMap` from animation name to `Handle<AnimationClip>`
-    /// `animation_roots` is the glTF index of the animation root object
+    /// `animations` is the glTF-ordered list of [`GltfAnimation`]s
+    /// `named_animations` is a `HashMap` from animation name to an index into `animations`.
+    /// `animation_roots` is the glTF index of the animation root node.
     fn on_animations_collected(
         &mut self,
         load_context: &mut LoadContext<'_>,
-        animations: &[Handle<AnimationClip>],
-        named_animations: &HashMap<Box<str>, Handle<AnimationClip>>,
+        animations: &[GltfAnimation],
+        named_animations: &HashMap<Box<str>, usize>,
         animation_roots: &HashSet<usize>,
     ) {
     }
@@ -303,8 +305,8 @@ pub trait ErasedGltfExtensionHandler: Send + Sync + 'static {
     fn on_animations_collected(
         &mut self,
         load_context: &mut LoadContext<'_>,
-        animations: &[Handle<AnimationClip>],
-        named_animations: &HashMap<Box<str>, Handle<AnimationClip>>,
+        animations: &[GltfAnimation],
+        named_animations: &HashMap<Box<str>, usize>,
         animation_roots: &HashSet<usize>,
     );
 
@@ -418,8 +420,8 @@ impl<H: GltfExtensionHandler> ErasedGltfExtensionHandler for H {
     fn on_animations_collected(
         &mut self,
         load_context: &mut LoadContext<'_>,
-        animations: &[Handle<AnimationClip>],
-        named_animations: &HashMap<Box<str>, Handle<AnimationClip>>,
+        animations: &[GltfAnimation],
+        named_animations: &HashMap<Box<str>, usize>,
         animation_roots: &HashSet<usize>,
     ) {
         Self::on_animations_collected(

@@ -18,7 +18,7 @@ use alloc::{
     vec::Vec,
 };
 
-use bevy_app::{App, Plugin, PostUpdate, Propagate, PropagateOver};
+use bevy_app::{App, Plugin, PostUpdate, Propagate};
 use bevy_camera::visibility::VisibilitySystems;
 use bevy_ecs::{
     change_detection::DetectChanges,
@@ -38,7 +38,7 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_feathers::{
-    constants::{fonts, size},
+    constants::size,
     containers::subpane_body,
     controls::{
         FeathersCheckbox, FeathersTextInput, FeathersTextInputContainer, FeathersTreeItem,
@@ -53,13 +53,9 @@ use bevy_log::warn;
 use bevy_platform::collections::HashMap;
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, on, Scene, WorldSceneExt};
-use bevy_text::{
-    EditableText, FontSize, FontSourceTemplate, FontWeight, LineBreak, Placeholder, TextEditChange,
-    TextFont, TextLayout,
-};
+use bevy_text::{EditableText, LineBreak, Placeholder, TextEditChange, TextFont, TextLayout};
 use bevy_ui::{
-    percent, px, widget::Text, AlignItems, Checked, Display, FlexDirection, FlexWrap, Node, UiRect,
-    UiSystems,
+    percent, px, AlignItems, Checked, Display, FlexDirection, FlexWrap, Node, UiRect, UiSystems,
 };
 use bevy_ui_widgets::{
     checkbox_self_update, tree_view_self_update, DockSystems, SelectedTreeItem, ValueChange,
@@ -68,6 +64,7 @@ use bevy_utils::DebugName;
 
 use crate::{
     entity_tree::{row_label, rows_container, write_label, InspectorRowLabel, FILTER_ICON},
+    list_helpers::{find_with, show_text, status_text},
     observers::{observer_records, ObserverOrigin, ObserverRecord},
     overlay::{InspectorPanel, InspectorPanelAppExt, InspectorPanelPlacement, InspectorPanels},
     panel_visible, sync_when_shown, InspectableEntity, InspectorPlugin, InspectorSelection,
@@ -264,19 +261,6 @@ pub fn observer_list_body() -> impl Scene {
             on(tree_view_self_update)
             on(inspector_observer_selected)
         ]
-    }
-}
-
-fn status_text() -> impl Scene {
-    bsn! {
-        Text(String::new())
-        TextFont {
-            font: FontSourceTemplate::Families(fonts::SANS),
-            font_size: FontSize::Px(13.0),
-            weight: FontWeight::NORMAL,
-        }
-        PropagateOver<TextFont>
-        ThemeTextColor(tokens::LISTROW_TEXT_DISABLED)
     }
 }
 
@@ -553,45 +537,6 @@ fn write_rows(world: &mut World, list: Entity, planned: &[Row]) {
     }
 }
 
-fn show_text<C: Component>(world: &mut World, list: Entity, text: Option<&str>) {
-    let Some(body) = world.get::<ChildOf>(list).map(ChildOf::parent) else {
-        return;
-    };
-    let Some(entity) = find_with::<C>(world, body, Some(list)) else {
-        return;
-    };
-    let display = if text.is_some() {
-        Display::Flex
-    } else {
-        Display::None
-    };
-    if let Some(mut node) = world.get_mut::<Node>(entity)
-        && node.display != display
-    {
-        node.display = display;
-    }
-    if let Some(text) = text
-        && let Some(mut shown) = world.get_mut::<Text>(entity)
-        && shown.0 != text
-    {
-        shown.0 = text.to_string();
-    }
-}
-
-fn find_with<C: Component>(world: &World, root: Entity, skip: Option<Entity>) -> Option<Entity> {
-    let mut stack = alloc::vec![root];
-    while let Some(entity) = stack.pop() {
-        if Some(entity) == skip {
-            continue;
-        }
-        if world.get::<C>(entity).is_some() {
-            return Some(entity);
-        }
-        stack.extend(world.get::<Children>(entity).into_iter().flatten());
-    }
-    None
-}
-
 fn observer_row() -> impl Scene {
     bsn! {
         @FeathersTreeItem {
@@ -640,6 +585,7 @@ mod tests {
     use bevy_asset::{AssetApp, AssetPlugin};
     use bevy_camera::visibility::Visibility;
     use bevy_ecs::{observer::Observer, world::Mut};
+    use bevy_ui::widget::Text;
 
     fn test_app() -> (App, Entity, Entity) {
         let mut app = App::new();
