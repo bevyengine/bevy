@@ -897,16 +897,17 @@ impl LoadContextBackend for AssetServerLoadBackend<'_> {
                 Err(_) => unreachable!(),
             }
 
-            self.loader_dependencies
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(path.clone_owned());
-
             let source = self.server.get_source(path.source())?;
             let asset_reader = match self.server.mode() {
                 AssetServerMode::Unprocessed => source.reader(),
                 AssetServerMode::Processed => source.processed_reader()?,
             };
+
+            self.loader_dependencies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(path.clone_owned());
+
             asset_reader
                 .read(path.path_cow())
                 .await
