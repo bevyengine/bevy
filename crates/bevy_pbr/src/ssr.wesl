@@ -145,6 +145,7 @@ fn is_self_intersection(hit_uv: vec2<f32>, R: vec3<f32>, P: vec3<f32>, N: vec3<f
     let depth = textureLoad(depth_prepass_texture, vec2<i32>(texel), 0);
     let to_hit = position_ndc_to_world(vec3(depth_uv_to_ndc(hit_uv), depth)) - P;
     let ray_height = length(to_hit) * dot(R, N);
+    // The depth is only exact at the texel's center.
     let texel_center = position_ndc_to_world(vec3(depth_uv_to_ndc((texel + 0.5) / depth_size), depth));
     let surface_height = dot(texel_center - P, N);
     return surface_height < 0.25 * ray_height;
@@ -219,6 +220,8 @@ fn environment_map_specular(
 
 fn reflected_color(uv: vec2<f32>, R_world: vec3<f32>) -> vec3<f32> {
     var color = textureSampleLevel(color_texture, color_sampler, uv, 0.0).rgb;
+    // The deferred lighting pass leaves out the environment map's specular light on
+    // surfaces that use SSR. Without it, metals would be black in reflections.
     @if(ENVIRONMENT_MAP) {
         let size = vec2<f32>(textureDimensions(depth_prepass_texture));
         let texel = vec2<i32>(clamp(uv * size, vec2(0.0), size - 1.0));

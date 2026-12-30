@@ -29,6 +29,7 @@ fn is_orthographic() -> bool {
 
 fn ndc_to_scaled_linear_z(ndc_depth: f32) -> f32 {
     if (is_orthographic()) {
+        // Starts at 1, not 0, so that the march's relative bias also works at the near plane.
         return 2.0 - ndc_depth;
     }
     return 1.0 / ndc_depth;
