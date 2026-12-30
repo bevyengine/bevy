@@ -10,7 +10,6 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::{self, VisibilityClass},
     core_pipeline::core_3d::{Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey, CORE_3D_DEPTH_FORMAT},
-    ecs::change_detection::Tick,
     math::{vec3, vec4},
     mesh::{
         Indices, MeshAttributeCompressionFlags, MeshCompressionArgs, MeshVertexBufferLayoutRef,
@@ -323,7 +322,6 @@ fn queue_custom_mesh_pipeline(
         Res<RenderAssets<RenderMesh>>,
         Res<RenderMeshInstances>,
     ),
-    mut change_tick: Local<Tick>,
     mesh_allocator: Res<MeshAllocator>,
     gpu_preprocessing_support: Res<GpuPreprocessingSupport>,
     dirty_specializations: Res<DirtySpecializations>,
@@ -413,10 +411,6 @@ fn queue_custom_mesh_pipeline(
                 // This should never happen with this example, but if your pipeline
                 // specialization can fail you need to handle the error here
                 .expect("Failed to specialize mesh pipeline");
-
-            // Bump the change tick so that Bevy is forced to rebuild the bin.
-            let next_change_tick = change_tick.get() + 1;
-            change_tick.set(next_change_tick);
 
             // Add the mesh with our specialized pipeline
             opaque_phase.add(
