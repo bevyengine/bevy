@@ -90,6 +90,7 @@ fn main() {
         ui_scale::setup(Scene::UiScale125, 1.25),
     )
     .add_systems(OnExit(Scene::UiScale125), ui_scale::reset)
+    .add_systems(OnEnter(Scene::GradientStops), gradient_stops::setup)
     .add_systems(Update, switch_scene);
 
     match args.scene {
@@ -145,6 +146,7 @@ enum Scene {
     UiScale70,
     UiScale100,
     UiScale125,
+    GradientStops,
 }
 
 impl Scene {
@@ -182,6 +184,7 @@ impl Scene {
         Scene::UiScale70,
         Scene::UiScale100,
         Scene::UiScale125,
+        Scene::GradientStops,
     ];
 }
 
@@ -4908,6 +4911,209 @@ mod val_keywords {
                             }
                         });
                 }
+            });
+    }
+}
+
+mod gradient_stops {
+    use core::f32::consts::{PI, TAU};
+
+    use bevy::prelude::*;
+    use bevy::ui::{
+        AngularColorStop, BackgroundGradient, ColorStop, ConicGradient, LinearGradient,
+        RadialGradient, UiPosition,
+    };
+
+    pub fn setup(mut commands: Commands) {
+        let shade = Color::srgba(0.039, 0.059, 0.118, 0.94);
+        let accent = Color::srgba(0.95, 0.7, 0.2, 0.85);
+
+        commands.spawn((Camera2d, DespawnOnExit(super::Scene::GradientStops)));
+        commands
+            .spawn((
+                Node {
+                    width: percent(100),
+                    height: percent(100),
+                    flex_direction: FlexDirection::Column,
+                    padding: px(20).all(),
+                    row_gap: px(14),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.2, 0.25, 0.4)),
+                DespawnOnExit(super::Scene::GradientStops),
+            ))
+            .with_children(|parent| {
+                // Odd width (1229 px): 50% stop falls on pixel center 614.5 (#27255 repro).
+                parent.spawn((
+                    Node {
+                        width: px(1229),
+                        height: px(112),
+                        padding: px(6).all(),
+                        ..default()
+                    },
+                    BackgroundGradient::from(LinearGradient::to_right(vec![
+                        ColorStop::percent(shade, 0.0),
+                        ColorStop::percent(shade.with_alpha(0.82), 50.0),
+                        ColorStop::percent(shade.with_alpha(0.0), 100.0),
+                    ])),
+                    children![(
+                        Text::new("Linear 1229px (odd, 50% at 614.5)"),
+                        TextFont::from_font_size(14.),
+                    )],
+                ));
+
+                // Even width (1024 px): 50% stop falls between pixels at 512.0 (negative control).
+                parent.spawn((
+                    Node {
+                        width: px(1024),
+                        height: px(112),
+                        padding: px(6).all(),
+                        ..default()
+                    },
+                    BackgroundGradient::from(LinearGradient::to_right(vec![
+                        ColorStop::percent(shade, 0.0),
+                        ColorStop::percent(shade.with_alpha(0.82), 50.0),
+                        ColorStop::percent(shade.with_alpha(0.0), 100.0),
+                    ])),
+                    children![(
+                        Text::new("Linear 1024px (even, 50% at 512.0)"),
+                        TextFont::from_font_size(14.),
+                    )],
+                ));
+
+                // Odd width with hint = 1.0 and hint = 0.0 around the interior stop.
+                parent.spawn((
+                    Node {
+                        width: px(1229),
+                        height: px(112),
+                        padding: px(6).all(),
+                        ..default()
+                    },
+                    BackgroundGradient::from(LinearGradient::to_right(vec![
+                        ColorStop::percent(shade, 0.0).with_hint(1.0),
+                        ColorStop::percent(shade.with_alpha(0.82), 50.0).with_hint(0.0),
+                        ColorStop::percent(shade.with_alpha(0.0), 100.0),
+                    ])),
+                    children![(
+                        Text::new("Linear 1229px (hint = 1.0 / 0.0)"),
+                        TextFont::from_font_size(14.),
+                    )],
+                ));
+
+                // Odd-width (395 px, midpoint 197.5) hard-stop cases.
+                parent
+                    .spawn(Node {
+                        height: px(112),
+                        flex_direction: FlexDirection::Row,
+                        column_gap: px(16),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        row.spawn((
+                            Node {
+                                width: px(395),
+                                height: px(112),
+                                padding: px(6).all(),
+                                ..default()
+                            },
+                            BackgroundGradient::from(LinearGradient::to_right(vec![
+                                ColorStop::percent(shade, 50.0),
+                                ColorStop::percent(accent, 50.0),
+                            ])),
+                            children![(
+                                Text::new("Standalone hard stop @ 50%"),
+                                TextFont::from_font_size(14.),
+                            )],
+                        ));
+
+                        row.spawn((
+                            Node {
+                                width: px(395),
+                                height: px(112),
+                                padding: px(6).all(),
+                                ..default()
+                            },
+                            BackgroundGradient::from(LinearGradient::to_right(vec![
+                                ColorStop::percent(shade, 0.0),
+                                ColorStop::percent(shade.with_alpha(0.82), 50.0),
+                                ColorStop::percent(accent, 50.0),
+                            ])),
+                            children![(
+                                Text::new("Trailing hard stop @ 50%"),
+                                TextFont::from_font_size(14.),
+                            )],
+                        ));
+
+                        row.spawn((
+                            Node {
+                                width: px(395),
+                                height: px(112),
+                                padding: px(6).all(),
+                                ..default()
+                            },
+                            BackgroundGradient::from(LinearGradient::to_right(vec![
+                                ColorStop::percent(shade, 0.0),
+                                ColorStop::percent(shade.with_alpha(0.82), 100.0),
+                                ColorStop::percent(accent, 100.0),
+                            ])),
+                            children![(
+                                Text::new("Trailing hard stop @ 100%"),
+                                TextFont::from_font_size(14.),
+                            )],
+                        ));
+                    });
+
+                // Odd-width (395 px) translucent radial and conic gradients.
+                parent
+                    .spawn(Node {
+                        height: px(112),
+                        flex_direction: FlexDirection::Row,
+                        column_gap: px(16),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        row.spawn((
+                            Node {
+                                width: px(395),
+                                height: px(112),
+                                padding: px(6).all(),
+                                ..default()
+                            },
+                            BackgroundGradient::from(RadialGradient {
+                                stops: vec![
+                                    ColorStop::percent(shade, 0.0),
+                                    ColorStop::percent(shade.with_alpha(0.82), 50.0),
+                                    ColorStop::percent(shade.with_alpha(0.0), 100.0),
+                                ],
+                                ..default()
+                            }),
+                            children![(
+                                Text::new("Radial 395px (translucent 50% stop)"),
+                                TextFont::from_font_size(14.),
+                            )],
+                        ));
+
+                        row.spawn((
+                            Node {
+                                width: px(395),
+                                height: px(112),
+                                padding: px(6).all(),
+                                ..default()
+                            },
+                            BackgroundGradient::from(ConicGradient::new(
+                                UiPosition::CENTER,
+                                vec![
+                                    AngularColorStop::new(shade, 0.0),
+                                    AngularColorStop::new(shade.with_alpha(0.82), PI),
+                                    AngularColorStop::new(shade.with_alpha(0.0), TAU),
+                                ],
+                            )),
+                            children![(
+                                Text::new("Conic 395px (translucent PI stop)"),
+                                TextFont::from_font_size(14.),
+                            )],
+                        ));
+                    });
             });
     }
 }
