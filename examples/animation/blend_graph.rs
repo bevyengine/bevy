@@ -20,7 +20,7 @@ use argh::FromArgs;
 
 use crate::number_input_f32::number_input_f32;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 use {
     bevy::{asset::io::file::FileAssetReader, tasks::IoTaskPool},
     ron::ser::PrettyConfig,
@@ -78,9 +78,9 @@ static VERTICAL_LINES: [Line; 2] = [
 
 /// Initializes the app.
 fn main() {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     let args: Args = argh::from_env();
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(target_family = "wasm")]
     let args = Args::from_args(&[], &[]).unwrap();
 
     App::new()
@@ -190,7 +190,7 @@ fn setup_assets_programmatically(
     );
 
     // If asked to save, do so.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_family = "wasm"))]
     if _save {
         let blend_graph = blend_graph.clone();
 

@@ -55,12 +55,23 @@ const SHADOW_MAP_NEAR_Z: f32 = 50.0;
 /// of PCSS).
 #[derive(Default, Resource)]
 struct AppStatus {
+    /// Which scene to use - the palm tree or one that clearly demonstrates the
+    /// contact hardening with uniform shapes.
+    scene: SceneType,
     /// The type of light presently in the scene: either directional or point.
     light_type: LightType,
     /// The type of shadow filter: Gaussian or temporal.
     shadow_filter: ShadowFilter,
     /// Whether soft shadows are enabled.
     soft_shadows: SoftShadows,
+}
+
+/// The available scenes for the example.
+#[derive(Clone, Copy, Component, Default, PartialEq)]
+enum SceneType {
+    #[default]
+    PalmTree,
+    ContactHardening,
 }
 
 /// The type of light presently in the scene: directional, point, or spot.
@@ -122,6 +133,7 @@ fn main() {
             FeathersPlugins,
         ))
         .add_systems(Startup, setup)
+        .add_observer(handle_scene_change)
         .add_observer(handle_light_type_change)
         .add_observer(handle_shadow_filter_change)
         .add_observer(handle_pcss_toggle)
@@ -142,9 +154,7 @@ fn spawn_camera(commands: &mut Commands, asset_server: &AssetServer) {
     commands
         .spawn((
             Camera3d::default(),
-            Transform::from_xyz(-12.912 * 0.7, 4.466 * 0.7, -10.624 * 0.7).with_rotation(
-                Quat::from_euler(EulerRot::YXZ, -134.76 / 180.0 * PI, -0.175, 0.0),
-            ),
+            camera_transform(SceneType::default()),
             #[cfg(feature = "free_camera")]
             FreeCamera::default(),
         ))
@@ -190,10 +200,73 @@ fn spawn_light(commands: &mut Commands, app_status: &AppStatus) {
         .insert(Frustum::default());
 }
 
+fn camera_transform(scene: SceneType) -> Transform {
+    match scene {
+        SceneType::PalmTree => {
+            Transform::from_xyz(-12.912 * 0.7, 4.466 * 0.7, -10.624 * 0.7).with_rotation(
+                Quat::from_euler(EulerRot::YXZ, -134.76 / 180.0 * PI, -0.175, 0.0),
+            )
+        }
+        SceneType::ContactHardening => {
+            Transform::from_xyz(-4.0, 18.0, -15.0).looking_at(vec3(-3.5, 0.0, 1.5), Vec3::Y)
+        }
+    }
+}
+
 /// Loads and spawns the glTF palm tree scene.
 fn spawn_gltf_scene(commands: &mut Commands, asset_server: &AssetServer) {
-    commands.spawn(WorldAssetRoot(
-        asset_server.load("models/PalmTree/PalmTree.gltf#Scene0"),
+    commands.spawn((
+        SceneType::PalmTree,
+        WorldAssetRoot(asset_server.load("models/PalmTree/PalmTree.gltf#Scene0")),
+    ));
+}
+
+/// Spawns the scene with basic shapes to clearly demonstrate contact hardening.
+fn spawn_contact_hardening_scene(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.7, 0.7, 0.7),
+        perceptual_roughness: 1.0,
+        ..default()
+    });
+    let slab = meshes.add(Cuboid::new(3.0, 0.2, 3.0));
+
+    commands.spawn((
+        SceneType::ContactHardening,
+        Transform::default(),
+        Visibility::default(),
+        children![
+            (
+                Mesh3d(meshes.add(Plane3d::default().mesh().size(100.0, 100.0))),
+                MeshMaterial3d(material.clone()),
+            ),
+            // The penumbra widens along the shadow of the pole.
+            (
+                Mesh3d(meshes.add(Cuboid::new(0.8, 6.0, 0.8))),
+                MeshMaterial3d(material.clone()),
+                Transform::from_xyz(4.0, 3.0, 7.0),
+            ),
+            // The same slab at two heights.
+            (
+                Mesh3d(slab.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_xyz(2.0, 1.0, -4.0),
+            ),
+            (
+                Mesh3d(slab),
+                MeshMaterial3d(material.clone()),
+                Transform::from_xyz(-1.0, 4.0, 0.5),
+            ),
+            // A curved surface that touches the ground and shadows itself.
+            (
+                Mesh3d(meshes.add(Sphere::new(1.0).mesh().uv(64, 32))),
+                MeshMaterial3d(material),
+                Transform::from_xyz(-5.0, 1.0, -4.5),
+            ),
+        ],
     ));
 }
 
@@ -202,6 +275,15 @@ fn spawn_buttons(commands: &mut Commands) {
     commands.spawn_scene(bsn! {
         @radio::main_ui_node_scene()
         Children [
+            @radio::feathers_option_buttons(
+                "Scene",
+                &[
+                    (SceneType::PalmTree, "Palm Tree"),
+                    (SceneType::ContactHardening, "Contact Hardening"),
+                ],
+                0,
+            )
+            --
             @radio::feathers_option_buttons(
                 "Light Type",
                 &[
@@ -234,6 +316,37 @@ fn spawn_buttons(commands: &mut Commands) {
             )
         ]
     });
+}
+
+fn handle_scene_change(
+    event: On<ValueChange<Entity>>,
+    new_value_query: Query<&radio::RadioButtonOptionValue<SceneType>>,
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    scenes: Query<Entity, With<SceneType>>,
+    mut camera: Single<&mut Transform, With<Camera3d>>,
+    mut app_status: ResMut<AppStatus>,
+) {
+    let Ok(radio::RadioButtonOptionValue(scene)) = new_value_query.get(event.value) else {
+        return;
+    };
+    if app_status.scene == *scene {
+        return;
+    }
+    app_status.scene = *scene;
+
+    for entity in &scenes {
+        commands.entity(entity).despawn();
+    }
+    match scene {
+        SceneType::PalmTree => spawn_gltf_scene(&mut commands, &asset_server),
+        SceneType::ContactHardening => {
+            spawn_contact_hardening_scene(&mut commands, &mut meshes, &mut materials);
+        }
+    }
+    **camera = camera_transform(*scene);
 }
 
 /// Handles requests from the user to change the type of light.

@@ -517,7 +517,7 @@ impl SpecializedRenderPipeline for ScreenSpaceReflectionsPipeline {
             shader_defs.push("AREA_LIGHT_LUTS".into());
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(target_family = "wasm"))]
         shader_defs.push("USE_DEPTH_SAMPLERS".into());
 
         RenderPipelineDescriptor {

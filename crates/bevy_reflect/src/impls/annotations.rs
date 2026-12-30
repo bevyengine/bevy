@@ -1,5 +1,5 @@
 use crate::{attributes::CustomAttributes, std_traits::ReflectDefault};
-use bevy_annotations::{DisplayName, ReadOnly, Step, Tooltip, Unit, ValueRange};
+use bevy_annotations::{DisplayName, Precision, ReadOnly, Step, Tooltip, Unit, ValueRange};
 use bevy_reflect_derive::{impl_reflect, impl_reflect_opaque};
 use core::ops::RangeInclusive;
 
@@ -12,6 +12,12 @@ impl_reflect!(
     #[reflect(Clone, Debug, PartialEq)]
     #[type_path = "bevy_annotations"]
     struct Step(f64);
+);
+
+impl_reflect!(
+    #[reflect(Clone, Debug, PartialEq)]
+    #[type_path = "bevy_annotations"]
+    struct Precision(i32);
 );
 impl_reflect!(
     #[reflect(Clone, Debug, PartialEq)]

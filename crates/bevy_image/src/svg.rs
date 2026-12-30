@@ -1,8 +1,10 @@
 use crate::{Image, ImageSampler};
 use alloc::sync::Arc;
 use bevy_asset::{io::Reader, Asset, AssetLoader, LoadContext, RenderAssetUsages};
+use bevy_ecs::error::ErrorChain;
 use bevy_math::{Affine2, Mat2, UVec2, Vec2};
 use bevy_reflect::TypePath;
+use derive_more::derive::From;
 use resvg::{tiny_skia, usvg};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -17,7 +19,21 @@ const MAX_DIMENSION: u32 = 8192;
 
 /// A parsed SVG document. Use this if you want to control rasterization yourself.
 ///
-/// Load it by asking the asset server for an `Svg` instead of an [`Image`]:
+/// To load an `.svg` file as an `Svg` document instead of an `Image`,
+/// specify [`SvgDocumentLoader`] in a `.meta` file alongside
+/// the asset (for example, `icons.svg.meta`):
+///
+/// ```ron
+/// (
+///     meta_format_version: "1.0",
+///     asset: Load(
+///         loader: "bevy_image::svg::SvgDocumentLoader",
+///         settings: (),
+///     ),
+/// )
+/// ```
+///
+/// Then load it as an `Svg` from the asset server:
 ///
 /// ```no_run
 /// # use bevy_asset::{AssetServer, Handle};
@@ -26,8 +42,6 @@ const MAX_DIMENSION: u32 = 8192;
 /// let icons: Handle<Svg> = asset_server.load("icons.svg");
 /// # }
 /// ```
-///
-/// Rasterize it to an [`Image`] with [`Svg::to_image`].
 #[derive(Asset, TypePath, Clone)]
 pub struct Svg {
     // Keep private: do not expose `usvg` types in the public API.
@@ -117,7 +131,7 @@ impl Svg {
 
     /// Like [`Svg::parse`], but names `path` in warnings when the SVG came from a file.
     fn parse_at(bytes: &[u8], path: Option<&Path>) -> Result<Self, SvgError> {
-        let tree = usvg::Tree::from_data(bytes, &usvg_options(path))
+        let tree = usvg::Tree::from_data(bytes, &usvg::Options::default(), &usvg_resolvers(path))
             .map_err(|error| SvgError::Parse(error.to_string()))?;
         if contains_text_element(bytes) {
             warn!(
@@ -371,11 +385,12 @@ pub enum SvgError {
 
 /// An error produced by [`SvgImageLoader`] or [`SvgDocumentLoader`].
 #[non_exhaustive]
-#[derive(Debug, Error)]
+#[derive(Debug, Error, From)]
 pub enum SvgLoaderError {
     /// The file could not be read.
-    #[error("failed to read SVG file: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("failed to read SVG file: {}", ErrorChain(.0))]
+    #[from(std::io::Error)]
+    Io(std::io::Error),
     /// The file could not be parsed or turned into an image.
     #[error("failed to load SVG file {path}: {error}")]
     Svg {
@@ -516,6 +531,19 @@ impl Default for SvgImageLoaderSettings {
 }
 
 /// Loads `.svg` files as [`Svg`] documents.
+///
+/// To load an `.svg` file as an [`Svg`] document, specify this loader
+/// in a `.meta` file alongside the asset:
+///
+/// ```ron
+/// (
+///     meta_format_version: "1.0",
+///     asset: Load(
+///         loader: "bevy_image::svg::SvgDocumentLoader",
+///         settings: (),
+///     ),
+/// )
+/// ```
 #[derive(Clone, Debug, Default, TypePath)]
 pub struct SvgDocumentLoader;
 
@@ -540,7 +568,7 @@ impl AssetLoader for SvgDocumentLoader {
     }
 
     fn extensions(&self) -> &[&str] {
-        &["svg"]
+        &[]
     }
 }
 
@@ -556,8 +584,8 @@ fn affine2_to_tiny_skia(a: Affine2) -> tiny_skia::Transform {
 }
 
 // Keep private: do not expose `usvg` types in the public API.
-fn usvg_options(path: Option<&Path>) -> usvg::Options<'_> {
-    let mut options = usvg::Options::default();
+fn usvg_resolvers(path: Option<&Path>) -> usvg::Resolvers<'_> {
+    let mut resolvers = usvg::Resolvers::default();
 
     let skip_image = move |href: &str| {
         let href: String = href.chars().take(64).collect();
@@ -568,10 +596,10 @@ fn usvg_options(path: Option<&Path>) -> usvg::Options<'_> {
         );
         None
     };
-    options.image_href_resolver.resolve_string = Box::new(move |href, _| skip_image(href));
-    options.image_href_resolver.resolve_data =
-        Box::new(move |mime, _, _| skip_image(&format!("data:{mime},...")));
-    options
+    resolvers.image_href.resolve_string = Box::new(move |href, _, _| skip_image(href));
+    resolvers.image_href.resolve_data =
+        Box::new(move |mime, _, _, _| skip_image(&format!("data:{mime},...")));
+    resolvers
 }
 
 /// Checks the SVG source for `<text>` elements, which are dropped without notice by the parser.
@@ -967,9 +995,11 @@ mod tests {
         red.save_png(&png_path).unwrap();
 
         let href = png_path.to_str().unwrap();
-        let options = usvg_options(Some(Path::new("test.svg")));
-        let resolved = (options.image_href_resolver.resolve_string)(href, &options);
-        let default_resolved = usvg::ImageHrefResolver::default_string_resolver()(href, &options);
+        let options = usvg::Options::default();
+        let resolvers = usvg_resolvers(Some(Path::new("test.svg")));
+        let resolved = (resolvers.image_href.resolve_string)(href, &options, &resolvers);
+        let default_resolved =
+            usvg::ImageHrefResolver::default_string_resolver()(href, &options, &resolvers);
         std::fs::remove_file(&png_path).ok();
 
         // The default resolver would have read the file; ours must not.
@@ -978,8 +1008,12 @@ mod tests {
 
         // Embedded data, including nested SVGs, is not resolved either.
         for mime in ["image/png", "image/svg+xml"] {
-            let resolved_data =
-                (options.image_href_resolver.resolve_data)(mime, Arc::new(Vec::new()), &options);
+            let resolved_data = (resolvers.image_href.resolve_data)(
+                mime,
+                Arc::new(Vec::new()),
+                &options,
+                &resolvers,
+            );
             assert!(resolved_data.is_none(), "{mime}");
         }
     }

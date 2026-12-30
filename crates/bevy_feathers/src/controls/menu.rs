@@ -1,7 +1,7 @@
 use alloc::sync::Arc;
 use bevy_app::{Plugin, PreUpdate, Propagate};
 use bevy_camera::visibility::Visibility;
-use bevy_color::{Alpha, Srgba};
+use bevy_color::Srgba;
 use bevy_ecs::{
     change_detection::DetectChanges,
     component::Component,
@@ -111,7 +111,7 @@ fn on_menu_event(
             }
             warn!("Menu popup not found");
         }
-        MenuAction::CloseAll => {
+        MenuAction::CloseAll | MenuAction::CloseSubmenu => {
             let Ok(children) = q_menu_children.get(ev.source) else {
                 return;
             };
@@ -224,7 +224,7 @@ fn on_lazy_menu_event(
                     });
             }
         }
-        MenuAction::CloseAll => {
+        MenuAction::CloseAll | MenuAction::CloseSubmenu => {
             let Ok(children) = q_menu_children.get(ev.source) else {
                 return;
             };

@@ -14,6 +14,10 @@ struct Rotation(Vec3);
 #[component(summary_tick)]
 struct Velocity(Vec3);
 
+#[derive(Component, Copy, Clone)]
+#[component(storage = "SparseSet")]
+struct Sparse;
+
 #[derive(Component, Copy, Clone, Default)]
 struct Data<const X: u16>(f32);
 
@@ -30,7 +34,7 @@ pub struct Benchmark<'w> {
 }
 
 impl<'w> Benchmark<'w> {
-    pub fn new(fragment: u16) -> Self {
+    pub fn new(fragment: u16, with_sparse: bool) -> Self {
         let mut world = World::new();
 
         let entities = world
@@ -44,6 +48,12 @@ impl<'w> Benchmark<'w> {
                 10_000,
             ))
             .collect::<Vec<_>>();
+
+        if with_sparse {
+            for &entity in &entities {
+                world.entity_mut(entity).insert(Sparse);
+            }
+        }
 
         for i in 0..fragment {
             let mut e = world.entity_mut(entities[i as usize]);
@@ -77,7 +87,15 @@ impl<'w> Benchmark<'w> {
 
         world.increment_change_tick();
 
-        let query = world.query_filtered::<(&Velocity, &mut Position), Changed<Velocity>>();
+        let mut builder =
+            QueryBuilder::<(&Velocity, &mut Position), Changed<Velocity>>::new(&mut world);
+
+        if with_sparse {
+            builder.with::<Sparse>();
+        }
+
+        let query = builder.build();
+
         Self {
             world,
             query,
@@ -92,6 +110,18 @@ impl<'w> Benchmark<'w> {
                 for (velocity, mut position) in self.query.iter_mut(world) {
                     position.0 += velocity.0;
                 }
+            });
+    }
+
+    #[inline(never)]
+    pub fn run_foreach(&mut self) {
+        self.world
+            .last_change_tick_scope(self.change_tick_after_spawn, |world| {
+                self.query
+                    .iter_mut(world)
+                    .for_each(|(velocity, mut position)| {
+                        position.0 += velocity.0;
+                    });
             });
     }
 }

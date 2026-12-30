@@ -1,3 +1,4 @@
+use crate::{MenuFocusSystem, ValueChange};
 use accesskit::Role;
 use bevy_a11y::AccessibilityNode;
 use bevy_app::{App, Plugin, PostUpdate};
@@ -41,11 +42,25 @@ pub enum TreeSelectionMode {
 
 /// Headless tree-view behavior and policy.
 ///
-/// A tree nests as `TreeView -> TreeItem -> TreeItemChildren -> TreeItem`. A [`TreeItemChildren`]
-/// placed directly in the tree, such as a scroll area, holds rows at the root level. Rows are
-/// never spawned by the widget. Selection lives in [`SelectedTreeItem`] and expansion in the [`Expanded`]
-/// marker; both only change when [`tree_view_self_update`] and [`tree_view_expand_self_update`]
-/// are added.
+/// A tree nests as `TreeView -> TreeItem -> TreeItemChildren -> TreeItem`, with each clickable
+/// row's visible line marked by a [`TreeItemHeader`] descendant (typically a direct child):
+///
+/// ```text
+/// TreeView
+/// ├── TreeItemChildren          (optional root wrapper, e.g. a scroll area)
+/// └── TreeItem                  (owns the row line and its child subtree)
+///     ├── TreeItemHeader        (clickable row line)
+///     │   ├── TreeItemToggle    (optional disclosure control; single-click expands/collapses)
+///     │   └── ...               (label, icon, etc.)
+///     └── TreeItemChildren      (optional direct child container for nested rows)
+///         └── TreeItem
+///             └── ...
+/// ```
+///
+/// A [`TreeItemChildren`] placed directly in the tree, such as a scroll area, holds rows at the
+/// root level. Rows are never spawned by the widget. Selection lives in [`SelectedTreeItem`] and
+/// expansion in the [`Expanded`] marker; both only change when [`tree_view_self_update`] and
+/// [`tree_view_expand_self_update`] are added.
 #[derive(Component, Debug, Default, Clone, PartialEq, Reflect)]
 #[require(AccessibilityNode(accesskit::Node::new(Role::Tree)), SelectedTreeItem)]
 #[reflect(Component, Default, Clone, PartialEq)]
@@ -65,6 +80,12 @@ pub struct SelectedTreeItem(#[template(built_in)] pub Option<Entity>);
 /// A headless tree row. Rows are focusable through a roving [`TabIndex`], and derive [`Selected`]
 /// from the containing tree's valid [`SelectedTreeItem`] value and [`Expandable`] from
 /// `expandable`. A row is expanded while it holds the [`Expanded`] marker.
+///
+/// To make a row clickable, place its visible line (label, icon, [`TreeItemToggle`], etc.) inside a
+/// descendant entity (typically a direct child) marked with [`TreeItemHeader`], rather than placing
+/// [`TreeItemHeader`] on the [`TreeItem`] entity itself. Clicks outside a [`TreeItemHeader`] or
+/// [`TreeItemToggle`]—or on a [`TreeItemHeader`] placed directly on [`TreeItem`]—do not select or
+/// activate the row.
 #[derive(Component, Debug, Default, Clone, Copy, PartialEq, Reflect)]
 #[require(
     AccessibilityNode(accesskit::Node::new(Role::TreeItem)),
@@ -86,14 +107,31 @@ pub struct TreeItem {
 #[reflect(Component, Default, Clone)]
 pub struct TreeItemChildren;
 
-/// Marker for a disclosure control inside a [`TreeItem`]. Clicking it requests expansion or
-/// collapse of the enclosing row instead of selecting it.
+/// Marker for a [`TreeItem`]'s clickable header line.
+///
+/// This marker must live on a descendant of [`TreeItem`] (typically a direct child), not on the
+/// [`TreeItem`] entity itself. Putting [`TreeItemHeader`] directly on [`TreeItem`] is ignored
+/// because click handling walks ancestors to locate the enclosing row.
+///
+/// Primary-button clicks select and activate the enclosing row (or toggle it on double-click when
+/// expandable) only when the click passes through a [`TreeItemHeader`] (or a [`TreeItemToggle`] for
+/// expansion). Keeping the header separate from [`TreeItem`] prevents clicks inside a row's
+/// [`TreeItemChildren`] subtree from targeting the parent row. Handled primary clicks stop
+/// propagating at the header.
+#[derive(Component, Debug, Default, Clone, Copy, Reflect)]
+#[reflect(Component, Default, Clone)]
+pub struct TreeItemHeader;
+
+/// Marker for a disclosure control that must be a descendant of [`TreeItem`] (typically inside
+/// its [`TreeItemHeader`]). Clicking it requests expansion or collapse of the enclosing row instead
+/// of selecting it, and stops propagation so the enclosing [`TreeItemHeader`] does not also select
+/// or activate the row. Double-clicking an expandable row's [`TreeItemHeader`] does the same.
 #[derive(Component, Debug, Default, Clone, Copy, Reflect)]
 #[reflect(Component, Default, Clone)]
 pub struct TreeItemToggle;
 
-/// Notification sent by a [`TreeView`] when the user commits a row by clicking it or by pressing
-/// Enter or Space. Sent even when the row was already selected.
+/// Sent by a [`TreeView`] when the user commits a row with a click, Enter or Space, even if it is
+/// already selected. On an expandable row, the second click of a double click toggles it instead.
 #[derive(Copy, Clone, Debug, PartialEq, EntityEvent, Reflect)]
 #[reflect(Event)]
 pub struct TreeItemActivate {
@@ -104,7 +142,8 @@ pub struct TreeItemActivate {
     pub item: Entity,
 }
 
-/// Notification sent by a [`TreeView`] when the user requests that a row be expanded or collapsed.
+/// Notification sent by a [`TreeView`] when the user requests that a row be expanded or collapsed,
+/// by clicking its [`TreeItemToggle`], double-clicking it, or pressing the arrow keys.
 #[derive(Copy, Clone, Debug, PartialEq, EntityEvent, Reflect)]
 #[reflect(Event)]
 pub struct TreeItemExpandChange {
@@ -122,7 +161,8 @@ pub struct TreePlugin;
 
 impl Plugin for TreePlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(tree_view_on_click)
+        app.register_type::<ValueChange<Option<Entity>>>()
+            .add_observer(tree_view_on_click)
             .add_observer(tree_item_on_key_input)
             .add_systems(
                 PostUpdate,
@@ -132,7 +172,7 @@ impl Plugin for TreePlugin {
                     update_tree_view_derived_state,
                 )
                     .chain()
-                    .after(crate::MenuFocusSystem)
+                    .after(MenuFocusSystem)
                     .before(InputFocusSystems::FocusChangeEvents)
                     .before(UiSystems::Content),
             );
@@ -141,7 +181,7 @@ impl Plugin for TreePlugin {
 
 /// Observer that applies row selection requests to [`SelectedTreeItem`].
 pub fn tree_view_self_update(
-    change: On<crate::ValueChange<Option<Entity>>>,
+    change: On<ValueChange<Option<Entity>>>,
     trees: Query<(), With<TreeView>>,
     mut commands: Commands,
 ) {
@@ -304,7 +344,7 @@ fn request_selection(
     commands: &mut Commands,
 ) {
     if view.selection == TreeSelectionMode::Single && selection.0 != Some(item) {
-        commands.trigger(crate::ValueChange::<Option<Entity>> {
+        commands.trigger(ValueChange::<Option<Entity>> {
             source: tree,
             value: Some(item),
             is_final: true,
@@ -316,6 +356,7 @@ fn tree_view_on_click(
     mut click: On<PointerClick>,
     trees: Query<(&TreeView, &SelectedTreeItem, Has<InteractionDisabled>)>,
     rows: RowQuery,
+    headers: Query<(), With<TreeItemHeader>>,
     toggles: Query<(), With<TreeItemToggle>>,
     parents: Query<&ChildOf>,
     mut commands: Commands,
@@ -323,27 +364,23 @@ fn tree_view_on_click(
     if click.button != PointerButton::Primary {
         return;
     }
-    let Ok((view, selection, tree_disabled)) = trees.get(click.entity) else {
-        return;
-    };
-
-    let target = click.original_event_target();
-    let mut toggle = toggles.contains(target);
-    let row = if rows.contains(target) {
-        Some(target)
-    } else {
-        parents
-            .iter_ancestors(target)
-            .take_while(|ancestor| *ancestor != click.entity)
-            .inspect(|ancestor| toggle |= toggles.contains(*ancestor))
-            .find(|ancestor| rows.contains(*ancestor))
-    };
-    let Some(row) = row else {
-        return;
-    };
-    if owning_tree(row, &parents, &trees) != Some(click.entity) {
+    let toggle = toggles.contains(click.entity);
+    if !toggle && !headers.contains(click.entity) {
         return;
     }
+
+    let Some(row) = parents
+        .iter_ancestors(click.entity)
+        .find(|ancestor| rows.contains(*ancestor))
+    else {
+        return;
+    };
+    let Some(tree) = owning_tree(row, &parents, &trees) else {
+        return;
+    };
+    let Ok((view, selection, tree_disabled)) = trees.get(tree) else {
+        return;
+    };
     let Ok((item, expanded, row_disabled)) = rows.get(row) else {
         return;
     };
@@ -352,21 +389,19 @@ fn tree_view_on_click(
     }
 
     click.propagate(false);
-    if toggle {
+    let double_click = click.count.is_multiple_of(2) && item.expandable;
+    if toggle || double_click {
         if item.expandable {
             commands.trigger(TreeItemExpandChange {
-                tree: click.entity,
+                tree,
                 item: row,
                 expanded: !expanded,
             });
         }
         return;
     }
-    request_selection(view, selection, click.entity, row, &mut commands);
-    commands.trigger(TreeItemActivate {
-        tree: click.entity,
-        item: row,
-    });
+    request_selection(view, selection, tree, row, &mut commands);
+    commands.trigger(TreeItemActivate { tree, item: row });
 }
 
 fn tree_item_on_key_input(
@@ -702,6 +737,8 @@ fn update_tree_view_derived_state(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use bevy_ecs::{resource::Resource, system::ResMut};
     use bevy_input::{keyboard::Key, InputPlugin};
@@ -735,8 +772,7 @@ mod tests {
         .init_resource::<ExpandRequests>()
         .init_resource::<Activations>()
         .add_observer(
-            |change: On<crate::ValueChange<Option<Entity>>>,
-             mut requests: ResMut<SelectionRequests>| {
+            |change: On<ValueChange<Option<Entity>>>, mut requests: ResMut<SelectionRequests>| {
                 requests.0.push((change.source, change.value));
             },
         )
@@ -777,15 +813,22 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
     }
 
     fn click(app: &mut App, target: Entity, window: Entity) {
-        click_with_button(app, target, window, PointerButton::Primary);
+        click_with_button(app, target, window, PointerButton::Primary, 1);
     }
 
-    fn click_with_button(app: &mut App, target: Entity, window: Entity, button: PointerButton) {
+    fn click_with_button(
+        app: &mut App,
+        target: Entity,
+        window: Entity,
+        button: PointerButton,
+        count: u8,
+    ) {
         let location = Location {
             target: bevy_camera::NormalizedRenderTarget::Window(
                 WindowRef::Entity(window).normalize(Some(window)).unwrap(),
@@ -797,8 +840,8 @@ mod tests {
             pointer: Pointer::new(PointerId::Mouse, location),
             button,
             hit: HitData::new(window, 0.0, None, None),
-            duration: core::time::Duration::from_millis(10),
-            count: 1,
+            duration: Duration::from_millis(10),
+            count,
         });
         app.update();
     }
@@ -807,9 +850,21 @@ mod tests {
         tree: Entity,
         first: Entity,
         parent: Entity,
+        container: Entity,
         child_a: Entity,
         child_b: Entity,
         last: Entity,
+    }
+
+    fn header_of(app: &App, row: Entity) -> Entity {
+        app.world()
+            .entity(row)
+            .get::<Children>()
+            .unwrap()
+            .iter()
+            .copied()
+            .find(|child| app.world().entity(*child).contains::<TreeItemHeader>())
+            .unwrap()
     }
 
     /// Builds `first`, `parent` (expanded, with `child_a` and `child_b`), and `last`.
@@ -822,6 +877,7 @@ mod tests {
             .world_mut()
             .spawn((TreeItem::default(), ChildOf(tree)))
             .id();
+        app.world_mut().spawn((TreeItemHeader, ChildOf(first)));
         let mut parent_entity = app.world_mut().spawn((
             TreeItem {
                 expandable: true,
@@ -833,6 +889,7 @@ mod tests {
             parent_entity.insert(Expanded);
         }
         let parent = parent_entity.id();
+        app.world_mut().spawn((TreeItemHeader, ChildOf(parent)));
         let container = app
             .world_mut()
             .spawn((TreeItemChildren, ChildOf(parent)))
@@ -841,19 +898,23 @@ mod tests {
             .world_mut()
             .spawn((TreeItem::default(), ChildOf(container)))
             .id();
+        app.world_mut().spawn((TreeItemHeader, ChildOf(child_a)));
         let child_b = app
             .world_mut()
             .spawn((TreeItem::default(), ChildOf(container)))
             .id();
+        app.world_mut().spawn((TreeItemHeader, ChildOf(child_b)));
         let last = app
             .world_mut()
             .spawn((TreeItem::default(), ChildOf(tree)))
             .id();
+        app.world_mut().spawn((TreeItemHeader, ChildOf(last)));
         app.update();
         Fixture {
             tree,
             first,
             parent,
+            container,
             child_a,
             child_b,
             last,
@@ -896,7 +957,8 @@ mod tests {
             .insert(SelectedTreeItem(Some(fixture.first)));
         app.update();
 
-        click(&mut app, fixture.last, window);
+        let last_header = header_of(&app, fixture.last);
+        click(&mut app, last_header, window);
 
         assert_eq!(
             app.world().resource::<SelectionRequests>().0,
@@ -921,7 +983,8 @@ mod tests {
             .observe(tree_view_self_update);
         app.update();
 
-        click(&mut app, fixture.child_b, window);
+        let child_b_header = header_of(&app, fixture.child_b);
+        click(&mut app, child_b_header, window);
 
         assert_eq!(
             app.world().entity(fixture.tree).get::<SelectedTreeItem>(),
@@ -947,9 +1010,10 @@ mod tests {
     fn clicking_toggle_requests_expansion_instead_of_selection() {
         let (mut app, window) = tree_app();
         let fixture = spawn_tree(&mut app, window, false);
+        let parent_header = header_of(&app, fixture.parent);
         let toggle = app
             .world_mut()
-            .spawn((TreeItemToggle, ChildOf(fixture.parent)))
+            .spawn((TreeItemToggle, ChildOf(parent_header)))
             .id();
         app.update();
 
@@ -960,6 +1024,82 @@ mod tests {
             [(fixture.tree, fixture.parent, true)]
         );
         assert!(app.world().resource::<SelectionRequests>().0.is_empty());
+    }
+
+    #[test]
+    fn double_clicking_an_expandable_row_requests_expansion() {
+        let (mut app, window) = tree_app();
+        let fixture = spawn_tree(&mut app, window, false);
+        let parent_header = header_of(&app, fixture.parent);
+
+        click(&mut app, parent_header, window);
+        click_with_button(&mut app, parent_header, window, PointerButton::Primary, 2);
+
+        assert_eq!(
+            app.world().resource::<ExpandRequests>().0,
+            [(fixture.tree, fixture.parent, true)]
+        );
+        assert_eq!(
+            app.world().resource::<SelectionRequests>().0,
+            [(fixture.tree, Some(fixture.parent))]
+        );
+    }
+
+    #[test]
+    fn double_clicking_a_leaf_row_activates_it_again() {
+        let (mut app, window) = tree_app();
+        let fixture = spawn_tree(&mut app, window, false);
+        let first_header = header_of(&app, fixture.first);
+
+        click(&mut app, first_header, window);
+        click_with_button(&mut app, first_header, window, PointerButton::Primary, 2);
+
+        assert!(app.world().resource::<ExpandRequests>().0.is_empty());
+        assert_eq!(
+            app.world().resource::<Activations>().0,
+            [(fixture.tree, fixture.first), (fixture.tree, fixture.first)]
+        );
+    }
+
+    #[test]
+    fn clicking_bare_row_or_children_container_is_ignored() {
+        let (mut app, window) = tree_app();
+        let fixture = spawn_tree(&mut app, window, true);
+
+        click(&mut app, fixture.parent, window);
+        click_with_button(&mut app, fixture.parent, window, PointerButton::Primary, 2);
+        click(&mut app, fixture.container, window);
+        click_with_button(
+            &mut app,
+            fixture.container,
+            window,
+            PointerButton::Primary,
+            2,
+        );
+
+        assert!(app.world().resource::<SelectionRequests>().0.is_empty());
+        assert!(app.world().resource::<Activations>().0.is_empty());
+        assert!(app.world().resource::<ExpandRequests>().0.is_empty());
+    }
+
+    #[test]
+    fn clicking_descendant_of_header_selects_and_activates_row() {
+        let (mut app, window) = tree_app();
+        let fixture = spawn_tree(&mut app, window, true);
+        let parent_header = header_of(&app, fixture.parent);
+        let label = app.world_mut().spawn(ChildOf(parent_header)).id();
+        app.update();
+
+        click(&mut app, label, window);
+
+        assert_eq!(
+            app.world().resource::<SelectionRequests>().0,
+            [(fixture.tree, Some(fixture.parent))]
+        );
+        assert_eq!(
+            app.world().resource::<Activations>().0,
+            [(fixture.tree, fixture.parent)]
+        );
     }
 
     #[test]
@@ -1140,7 +1280,8 @@ mod tests {
             .insert(InteractionDisabled);
         app.update();
 
-        click(&mut app, fixture.first, window);
+        let first_header = header_of(&app, fixture.first);
+        click(&mut app, first_header, window);
 
         assert!(app.world().resource::<SelectionRequests>().0.is_empty());
     }
@@ -1154,7 +1295,8 @@ mod tests {
             .insert(InteractionDisabled);
         focus(&mut app, fixture.first);
 
-        click(&mut app, fixture.last, window);
+        let last_header = header_of(&app, fixture.last);
+        click(&mut app, last_header, window);
         press_key(&mut app, KeyCode::ArrowDown, window);
         press_key(&mut app, KeyCode::Enter, window);
 
@@ -1169,9 +1311,10 @@ mod tests {
     fn secondary_click_does_not_change_selection() {
         let (mut app, window) = tree_app();
         let fixture = spawn_tree(&mut app, window, true);
+        let first_header = header_of(&app, fixture.first);
 
-        click_with_button(&mut app, fixture.first, window, PointerButton::Secondary);
-        click_with_button(&mut app, fixture.first, window, PointerButton::Middle);
+        click_with_button(&mut app, first_header, window, PointerButton::Secondary, 1);
+        click_with_button(&mut app, first_header, window, PointerButton::Middle, 1);
 
         assert!(app.world().resource::<SelectionRequests>().0.is_empty());
     }
@@ -1515,5 +1658,108 @@ mod tests {
         press_key(&mut app, KeyCode::ArrowDown, window);
 
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(child_b));
+    }
+
+    #[test]
+    fn pointer_drift_respects_tree_item_header_boundaries() {
+        use bevy_ecs::entity::EntityHashMap;
+        use bevy_picking::{
+            events::pointer_events,
+            hover::{HoverMap, PreviousHoverMap},
+            pointer::{PointerAction, PointerInput, PointerLocation},
+            InteractionPlugin, PickingPlugin,
+        };
+
+        let (mut app, window) = tree_app();
+        app.add_plugins((PickingPlugin, InteractionPlugin));
+
+        let location = Location {
+            target: bevy_camera::NormalizedRenderTarget::Window(
+                WindowRef::Entity(window).normalize(Some(window)).unwrap(),
+            ),
+            position: Vec2::ZERO,
+        };
+        app.world_mut()
+            .spawn((PointerId::Mouse, PointerLocation::new(location.clone())));
+
+        let fixture = spawn_tree(&mut app, window, true);
+        let parent_header = header_of(&app, fixture.parent);
+        let child_a_header = header_of(&app, fixture.child_a);
+        let child_b_header = header_of(&app, fixture.child_b);
+        let toggle = app
+            .world_mut()
+            .spawn((TreeItemToggle, ChildOf(parent_header)))
+            .id();
+        let label = app.world_mut().spawn(ChildOf(parent_header)).id();
+        app.update();
+
+        let set_hover = |app: &mut App, entity: Entity| {
+            let mut next = EntityHashMap::default();
+            next.insert(entity, HitData::new(window, 0.0, None, None));
+            let mut hover_map = HoverMap::default();
+            hover_map.insert(PointerId::Mouse, next);
+            let prev = app.world().resource::<HoverMap>().0.clone();
+            app.world_mut().insert_resource(PreviousHoverMap(prev));
+            app.world_mut().insert_resource(hover_map);
+        };
+
+        let drift_click = |app: &mut App, from: Entity, to: Entity| {
+            set_hover(app, from);
+            app.world_mut().write_message(PointerInput::new(
+                PointerId::Mouse,
+                location.clone(),
+                PointerAction::Press(PointerButton::Primary),
+                Duration::default(),
+            ));
+            assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+            set_hover(app, to);
+            assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+
+            set_hover(app, to);
+            app.world_mut().write_message(PointerInput::new(
+                PointerId::Mouse,
+                location.clone(),
+                PointerAction::Release(PointerButton::Primary),
+                Duration::default(),
+            ));
+            assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
+        };
+
+        // 1. Sibling row -> sibling row (once and twice within multi-click interval):
+        // LCA is `TreeItemChildren`, which never passes through a `TreeItemHeader`.
+        drift_click(&mut app, child_a_header, child_b_header);
+        drift_click(&mut app, child_a_header, child_b_header);
+        assert!(app.world().resource::<SelectionRequests>().0.is_empty());
+        assert!(app.world().resource::<Activations>().0.is_empty());
+        assert!(app.world().resource::<ExpandRequests>().0.is_empty());
+
+        // 2. Child row <-> parent's header:
+        // LCA is `parent` (`TreeItem`), above `parent_header`, so neither direction activates.
+        drift_click(&mut app, child_a_header, parent_header);
+        drift_click(&mut app, parent_header, child_a_header);
+        assert!(app.world().resource::<SelectionRequests>().0.is_empty());
+        assert!(app.world().resource::<Activations>().0.is_empty());
+        assert!(app.world().resource::<ExpandRequests>().0.is_empty());
+
+        // 3. Label -> toggle within one header (fresh click sequence, outside the previous
+        // gesture's multi-click interval):
+        // LCA is `parent_header` (`TreeItemHeader`), selecting and activating `parent` without
+        // toggling expansion.
+        app.world_mut()
+            .resource_mut::<bevy_picking::events::PointerState>()
+            .get_mut(PointerId::Mouse, PointerButton::Primary)
+            .clicking
+            .clear();
+        drift_click(&mut app, label, toggle);
+        assert_eq!(
+            app.world().resource::<SelectionRequests>().0,
+            vec![(fixture.tree, Some(fixture.parent))]
+        );
+        assert_eq!(
+            app.world().resource::<Activations>().0,
+            vec![(fixture.tree, fixture.parent)]
+        );
+        assert!(app.world().resource::<ExpandRequests>().0.is_empty());
     }
 }

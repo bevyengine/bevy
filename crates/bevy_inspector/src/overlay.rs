@@ -9,7 +9,7 @@
 //! on the left and the details on the right. The group between them has no tabs and shows the
 //! app, and the pointer reaches the app or picks for the inspector there, depending on the
 //! [`InspectorMode`]. Tabs can be dragged between groups or to the edge of one, and a draggable
-//! toolbar switches the mode.
+//! toolbar switches the mode and holds the [`time_controls`].
 //!
 //! The overlay shows the panels in [`InspectorPanels`]. The inspector registers its own panels
 //! there, and apps or other crates can add their own with
@@ -41,12 +41,13 @@ use bevy_feathers::{
     tokens, FeathersPlugins,
 };
 use bevy_input::{keyboard::KeyCode, ButtonInput, InputSystems};
+use bevy_input_focus::tab_navigation::TabGroup;
 use bevy_log::warn;
 use bevy_picking::{cursor::EntityCursor, Pickable};
 use bevy_scene::prelude::*;
 use bevy_ui::{
     percent, px, AlignItems, BackgroundColor, BorderRadius, DefaultUiCamera, Display,
-    FlexDirection, GlobalZIndex, Node, PositionType, UiRect,
+    FlexDirection, FlexWrap, GlobalZIndex, Node, PositionType, UiRect,
 };
 use bevy_ui_widgets::{
     dock_self_update, Activate, Dialog, DialogDragHandle, DockEdge, DockError, DockLeaf, DockNode,
@@ -56,25 +57,35 @@ use bevy_ui_widgets::{
 use bevy_window::SystemCursorIcon;
 
 use crate::{
-    details_panel::{details_body, DetailsCollapsed},
+    details_panel::{details_body, CollapseState, DetailsCollapsed},
     entity_tree::{entity_tree_body, InspectorUi},
     resource_list::resource_list_body,
+    time_controls::{time_control_keys, time_controls, TimeControlKeys},
     InspectorMode, InspectorPlugin,
 };
 
 /// Adds the inspector to an app as an overlay, hidden until [`toggle_key`](Self::toggle_key) is
 /// pressed.
 ///
-/// The inspector only walks the world while a view of it is showing.
+/// The inspector only walks the world while a view of it is showing. While it is shown, the pause
+/// and step keys act as the Play, Pause and Step buttons of the [`time_controls`].
 pub struct InspectorOverlayPlugin {
     /// The key that shows and hides the overlay.
     pub toggle_key: KeyCode,
+    /// The key that pauses and resumes virtual time while the overlay is shown, or `None` for no
+    /// key.
+    pub pause_key: Option<KeyCode>,
+    /// The key that runs one frame of paused virtual time while the overlay is shown, or `None`
+    /// for no key.
+    pub step_key: Option<KeyCode>,
 }
 
 impl Default for InspectorOverlayPlugin {
     fn default() -> Self {
         Self {
             toggle_key: KeyCode::F12,
+            pause_key: Some(KeyCode::F9),
+            step_key: Some(KeyCode::F10),
         }
     }
 }
@@ -83,9 +94,14 @@ impl Plugin for InspectorOverlayPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((FeathersPlugins, InspectorPlugin))
             .insert_resource(InspectorOverlayKey(self.toggle_key))
+            .insert_resource(TimeControlKeys {
+                pause: self.pause_key,
+                step: self.step_key,
+            })
             .add_systems(
                 PreUpdate,
-                toggle_inspector_overlay
+                (toggle_inspector_overlay, time_control_keys)
+                    .chain()
                     .after(InputSystems)
                     .before(bevy_picking::hover::generate_hovermap),
             )
@@ -102,7 +118,7 @@ impl Plugin for InspectorOverlayPlugin {
             );
         app.world_mut()
             .resource_mut::<DetailsCollapsed>()
-            .by_default = true;
+            .by_default = CollapseState::Collapsed;
     }
 }
 
@@ -266,6 +282,16 @@ impl InspectorPanels {
     pub const RESOURCES: &'static str = "inspector.resources";
     /// The key of the details panel.
     pub const DETAILS: &'static str = "inspector.details";
+    /// The key of the observer list panel, which
+    /// [`InspectorObserversPlugin`](crate::observer_list::InspectorObserversPlugin) registers.
+    pub const OBSERVERS: &'static str = "inspector.observers";
+    /// The key of the query list panel, which
+    /// [`InspectorQueryPlugin`](crate::query_list::InspectorQueryPlugin) registers.
+    pub const QUERY: &'static str = "inspector.query";
+    /// The key of the diagnostic list panel, which
+    /// [`InspectorDiagnosticsPlugin`](crate::diagnostic_list::InspectorDiagnosticsPlugin)
+    /// registers.
+    pub const DIAGNOSTICS: &'static str = "inspector.diagnostics";
     /// The key of the group in the middle that shows the app. It is not a panel, so it cannot be
     /// registered or closed.
     pub const APP: &'static str = "inspector.app";
@@ -724,6 +750,7 @@ fn overlay_scene() -> impl Scene {
         InspectorOverlay
         InspectorUi
         Name::new("Inspector")
+        TabGroup
         GlobalZIndex(OVERLAY_Z)
         Node {
             position_type: PositionType::Absolute,
@@ -762,9 +789,12 @@ fn toolbar() -> impl Scene {
             position_type: PositionType::Absolute,
             left: percent(20),
             top: px(8),
+            max_width: percent(78),
             flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::Wrap,
             align_items: AlignItems::Center,
             column_gap: px(6),
+            row_gap: px(3),
             padding: UiRect::all(px(3)),
             border: UiRect::all(px(1)),
             border_radius: BorderRadius::all(px(4)),
@@ -794,6 +824,8 @@ fn toolbar() -> impl Scene {
                 on(on_mode_toggle)
             ]
             --
+            @time_controls()
+            --
             DialogDragHandle
             EntityCursor::System(SystemCursorIcon::Grab)
             Node {
@@ -816,8 +848,6 @@ mod tests {
         resource_list::{InspectorResourceList, InspectorResourceRow, ResourceListSync},
         resource_list_visible, InspectableEntity, InspectorSelection, InspectorSource,
     };
-    use bevy_app::TaskPoolPlugin;
-    use bevy_asset::{AssetApp, AssetPlugin};
     use bevy_ecs::{
         entity::Entity, hierarchy::ChildOf, name::Name, prelude::*, system::RunSystemOnce,
     };
@@ -826,6 +856,7 @@ mod tests {
         theme::UiTheme,
         FeathersSystems,
     };
+    use bevy_time::{Real, Time};
     use bevy_ui::UiSystems;
     use bevy_ui_widgets::{
         DockChange, DockEdit, DockNodeId, DockPlugin, SelectedTreeItem, TabPlugin, ValueChange,
@@ -840,13 +871,10 @@ mod tests {
     }
 
     fn test_app_with(before_plugins: impl FnOnce(&mut App)) -> App {
-        let mut app = App::new();
+        let mut app = crate::inspector_test_app();
         before_plugins(&mut app);
         app.add_plugins((
-            TaskPoolPlugin::default(),
             bevy_time::TimePlugin,
-            AssetPlugin::default(),
-            bevy_scene::ScenePlugin,
             TabPlugin,
             DockPlugin,
             FeathersTabsPlugin,
@@ -854,10 +882,8 @@ mod tests {
             FeathersDockPlugin,
             InspectorPlugin,
         ));
-        app.init_asset::<bevy_image::Image>();
-        app.init_asset::<bevy_text::Font>();
-        app.init_resource::<UiTheme>();
         app.init_resource::<ButtonInput<KeyCode>>();
+        app.init_resource::<Time<Real>>();
         app.insert_resource(InspectorOverlayKey(KeyCode::F12));
         app.add_systems(
             Update,
@@ -1483,6 +1509,51 @@ mod tests {
         );
     }
 
+    #[derive(Component)]
+    struct Extra;
+
+    fn detail_sections(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world
+            .query::<&crate::details_panel::InspectorDetailsComponent>()
+            .iter(world)
+            .count()
+    }
+
+    #[test]
+    fn the_tree_and_details_keep_syncing_while_time_is_paused() {
+        use crate::time_controls::TimeControl;
+        use bevy_time::{Time, TimeUpdateStrategy, Virtual};
+
+        let mut app = test_app();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            core::time::Duration::from_millis(100),
+        ));
+        let subject = app.world_mut().spawn(Name::new("Subject")).id();
+        press(&mut app);
+        let world = app.world_mut();
+        let pause = world
+            .query::<(Entity, &TimeControl)>()
+            .iter(world)
+            .find(|(_, control)| **control == TimeControl::Pause)
+            .unwrap()
+            .0;
+        click(&mut app, pause);
+        assert!(app.world().resource::<Time<Virtual>>().is_paused());
+        app.world_mut().resource_mut::<InspectorSelection>().0 =
+            Some(InspectableEntity::new(subject, InspectorSource::Local));
+        app.update();
+        let sections = detail_sections(&mut app);
+
+        let late = app.world_mut().spawn(Name::new("Late")).id();
+        app.world_mut().entity_mut(subject).insert(Extra);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(row_count(&mut app, late), 1);
+        assert_eq!(detail_sections(&mut app), sections + 1);
+    }
+
     #[test]
     fn picking_from_the_resources_tab_selects_and_shows_the_entity_tree() {
         use bevy_picking::{
@@ -1500,6 +1571,7 @@ mod tests {
             .spawn((Name::new("Subject"), ChildOf(root)))
             .id();
         let camera = app.world_mut().spawn_empty().id();
+        let timestamp = app.world().resource::<Time<Real>>().elapsed();
         for action in [
             PointerAction::Press(PointerButton::Primary),
             PointerAction::Release(PointerButton::Primary),
@@ -1519,6 +1591,7 @@ mod tests {
                     position: bevy_math::Vec2::ZERO,
                 },
                 action,
+                timestamp,
             ));
             app.update();
         }
@@ -2248,5 +2321,79 @@ mod tests {
         assert_eq!(single::<With<InspectorTreeView>>(&mut app), tree_view);
         let (tabs, _) = group_tabs(&mut app, DETAILS);
         assert_eq!(tabs, [DETAILS, "app.stats"]);
+    }
+
+    #[test]
+    fn the_observers_tab_follows_the_resources_and_lists_when_activated() {
+        use crate::observer_list::{InspectorObserverRow, InspectorObserversPlugin};
+        use bevy_ecs::observer::Observer;
+
+        let mut app = test_app();
+        app.add_plugins(InspectorObserversPlugin);
+        let observer = Observer::with_dynamic_runner(|_, _, _, _, _| {});
+        let observer = app.world_mut().spawn(observer).id();
+        press(&mut app);
+        let (tabs, active) = group_tabs(&mut app, ENTITIES);
+        assert_eq!(tabs, [ENTITIES, RESOURCES, InspectorPanels::OBSERVERS]);
+        assert_eq!(active.as_deref(), Some(ENTITIES));
+        assert_eq!(title(&mut app, InspectorPanels::OBSERVERS), "Observers");
+
+        activate(&mut app, InspectorPanels::OBSERVERS);
+        assert!(!shows(&mut app, ENTITIES));
+        let row = single::<With<InspectorObserverRow>>(&mut app);
+        let shown = app.world().get::<InspectorObserverRow>(row).unwrap();
+        assert_eq!(shown.observer, observer);
+    }
+
+    #[test]
+    fn the_query_tab_follows_the_observers_and_lists_what_is_typed() {
+        use crate::observer_list::InspectorObserversPlugin;
+        use crate::query_list::{
+            InspectorQueryList, InspectorQueryPlugin, InspectorQueryRow, QueryListText,
+        };
+
+        let mut app = test_app();
+        app.add_plugins((InspectorObserversPlugin, InspectorQueryPlugin));
+        let probe = app.world_mut().spawn((Name::new("Probe"), Extra)).id();
+        press(&mut app);
+        let (tabs, _) = group_tabs(&mut app, ENTITIES);
+        let observers = InspectorPanels::OBSERVERS;
+        assert_eq!(
+            tabs,
+            [ENTITIES, RESOURCES, observers, InspectorPanels::QUERY]
+        );
+        assert_eq!(title(&mut app, InspectorPanels::QUERY), "Query");
+
+        activate(&mut app, InspectorPanels::QUERY);
+        let list = single::<With<InspectorQueryList>>(&mut app);
+        app.world_mut().get_mut::<QueryListText>(list).unwrap().0 = "Extra".into();
+        app.update();
+        let row = single::<With<InspectorQueryRow>>(&mut app);
+        assert_eq!(
+            app.world().get::<InspectorQueryRow>(row).unwrap().entity,
+            probe
+        );
+    }
+
+    #[test]
+    fn the_diagnostics_tab_follows_the_details_and_lists_when_activated() {
+        use crate::diagnostic_list::{DiagnosticRow, InspectorDiagnosticsPlugin};
+        use bevy_diagnostic::{Diagnostic, FrameTimeDiagnosticsPlugin, RegisterDiagnostic};
+
+        let mut app = test_app();
+        app.add_plugins(InspectorDiagnosticsPlugin::default());
+        app.register_diagnostic(Diagnostic::new(FrameTimeDiagnosticsPlugin::FPS));
+        press(&mut app);
+        let (tabs, active) = group_tabs(&mut app, DETAILS);
+        assert_eq!(tabs, [DETAILS, InspectorPanels::DIAGNOSTICS]);
+        assert_eq!(active.as_deref(), Some(DETAILS));
+        assert_eq!(title(&mut app, InspectorPanels::DIAGNOSTICS), "Diagnostics");
+
+        activate(&mut app, InspectorPanels::DIAGNOSTICS);
+        assert!(!shows(&mut app, DETAILS));
+        let world = app.world_mut();
+        let mut rows = world.query::<&DiagnosticRow>();
+        let fps = FrameTimeDiagnosticsPlugin::FPS;
+        assert!(rows.iter(world).any(|row| row.path == fps));
     }
 }

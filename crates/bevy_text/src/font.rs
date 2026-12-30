@@ -69,7 +69,11 @@ pub fn load_font_assets_into_font_collection(
         fonts.ids().filter(|id| loaded_fonts.insert(*id)).collect()
     };
 
-    if new_asset_ids.is_empty() && !font_removed && !default_font_source.is_changed() {
+    if new_asset_ids.is_empty()
+        && !font_removed
+        && !default_font_source.is_changed()
+        && !font_cx.fallbacks_added
+    {
         return;
     }
 
@@ -105,9 +109,12 @@ pub fn load_font_assets_into_font_collection(
     if font_removed {
         font_cx.restore_generic_families();
     }
+    // Text in any font may have been missing glyphs that a fallback family now provides.
+    let fallbacks_changed = font_cx.apply_fallback_families();
 
     for mut text_font in text_font_query.iter_mut() {
         if font_removed
+            || fallbacks_changed
             || text_font
                 .font
                 .flatten()
@@ -252,6 +259,74 @@ mod tests {
             .collection
             .family_id(&font_alias)
             .is_none());
+    }
+
+    #[test]
+    fn fallback_family_is_set_when_its_font_loads_and_after_cleanup() {
+        use parley::fontique::{FallbackKey, Script};
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Font>>()
+            .init_resource::<DefaultFontSource>()
+            .init_resource::<FontCx>()
+            .add_systems(Update, load_font_assets_into_font_collection);
+        app.world_mut()
+            .resource_mut::<FontCx>()
+            .add_fallback_family(*b"Cyrl", "Fira Mono");
+        let entity = app.world_mut().spawn(TextFont::from("Other")).id();
+        app.update();
+
+        let cyrillic = FallbackKey::new(Script::from_bytes(*b"Cyrl"), None);
+        let fallbacks = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<FontCx>()
+                .collection
+                .fallback_families(cyrillic)
+                .collect::<Vec<_>>()
+        };
+        assert!(fallbacks(&mut app).is_empty());
+
+        let add_font = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Assets<Font>>()
+                .add(Font::from_bytes(
+                    include_bytes!("FiraMono-subset.ttf").to_vec(),
+                ))
+        };
+        let font_handle = add_font(&mut app);
+        let tick = app
+            .world()
+            .entity(entity)
+            .get_ref::<TextFont>()
+            .unwrap()
+            .last_changed();
+        app.update();
+
+        let family_id = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<FontCx>()
+                .collection
+                .family_id("Fira Mono")
+                .unwrap()
+        };
+        assert_eq!(fallbacks(&mut app), [family_id(&mut app)]);
+        assert_ne!(
+            tick,
+            app.world()
+                .entity(entity)
+                .get_ref::<TextFont>()
+                .unwrap()
+                .last_changed()
+        );
+
+        // Removing a font rebuilds the collection, with new family ids.
+        let _other = add_font(&mut app);
+        app.update();
+        app.world_mut()
+            .resource_mut::<Assets<Font>>()
+            .remove(font_handle.id());
+        app.update();
+        assert_eq!(fallbacks(&mut app), [family_id(&mut app)]);
     }
 
     #[test]

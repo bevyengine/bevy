@@ -1,4 +1,5 @@
 use bevy_ecs::{change_detection::Tick, prelude::*};
+use core::hint::black_box;
 use glam::*;
 
 #[derive(Component, Copy, Clone)]
@@ -14,6 +15,10 @@ struct Rotation(Vec3);
 #[component(summary_tick)]
 struct Velocity(Vec3);
 
+#[derive(Component, Copy, Clone)]
+#[component(storage = "SparseSet")]
+struct Sparse;
+
 pub struct Benchmark<'w> {
     world: World,
     query: QueryState<(&'w Velocity, &'w mut Position), Changed<Velocity>>,
@@ -21,7 +26,7 @@ pub struct Benchmark<'w> {
 }
 
 impl<'w> Benchmark<'w> {
-    pub fn new(with_changed: bool) -> Self {
+    pub fn new(with_changed: bool, with_sparse: bool) -> Self {
         let mut world = World::new();
 
         let entities = world
@@ -35,6 +40,12 @@ impl<'w> Benchmark<'w> {
                 10_000,
             ))
             .collect::<Vec<_>>();
+
+        if with_sparse {
+            for &entity in &entities {
+                world.entity_mut(entity).insert(Sparse);
+            }
+        }
 
         world.increment_change_tick();
         let change_tick_after_spawn = world.change_tick();
@@ -50,7 +61,15 @@ impl<'w> Benchmark<'w> {
 
         world.increment_change_tick();
 
-        let query = world.query_filtered::<(&Velocity, &mut Position), Changed<Velocity>>();
+        let mut builder =
+            QueryBuilder::<(&Velocity, &mut Position), Changed<Velocity>>::new(&mut world);
+
+        if with_sparse {
+            builder.with::<Sparse>();
+        }
+
+        let query = builder.build();
+
         Self {
             world,
             query,
@@ -65,6 +84,34 @@ impl<'w> Benchmark<'w> {
                 for (velocity, mut position) in self.query.iter_mut(world) {
                     position.0 += velocity.0;
                 }
+            });
+    }
+
+    #[inline(never)]
+    pub fn run_count(&mut self) -> usize {
+        self.world
+            .last_change_tick_scope(self.change_tick_after_spawn, |world| {
+                self.query.iter(world).count()
+            })
+    }
+
+    #[inline(never)]
+    pub fn run_nth(&mut self) -> bool {
+        self.world
+            .last_change_tick_scope(self.change_tick_after_spawn, |world| {
+                self.query.iter(world).nth(black_box(5_000)).is_some()
+            })
+    }
+
+    #[inline(never)]
+    pub fn run_foreach(&mut self) {
+        self.world
+            .last_change_tick_scope(self.change_tick_after_spawn, |world| {
+                self.query
+                    .iter_mut(world)
+                    .for_each(|(velocity, mut position)| {
+                        position.0 += velocity.0;
+                    });
             });
     }
 }

@@ -1,6 +1,7 @@
 use alloc::{string::String, vec, vec::Vec};
 
 use bevy_app::{App, Plugin, PostUpdate};
+use bevy_camera::visibility::Visibility;
 use bevy_ecs::{
     component::Component,
     entity::Entity,
@@ -545,6 +546,7 @@ impl DockBuilder<'_, '_> {
                             display: Display::None,
                             ..Default::default()
                         },
+                        Visibility::Hidden,
                         ChildOf(entity),
                     ))
                     .id();
@@ -920,6 +922,10 @@ mod tests {
         assert_eq!(
             world.get::<Node>(leaf_parts[2]).unwrap().display,
             Display::None
+        );
+        assert_eq!(
+            world.get::<Visibility>(leaf_parts[2]),
+            Some(&Visibility::Hidden)
         );
         let panel = |entity| world.get::<DockPanelContent>(entity).unwrap().panel.clone();
         let shown_content = children(world, leaf_parts[1])[0];

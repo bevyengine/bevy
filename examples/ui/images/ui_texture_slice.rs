@@ -112,7 +112,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                     Hovered::default(),
                     ImageNode {
                         image: image.clone(),
-                        image_mode: NodeImageMode::Sliced(slicer.clone()),
+                        image_mode: NodeImageMode::Sliced(slicer),
                         ..default()
                     },
                     Node {

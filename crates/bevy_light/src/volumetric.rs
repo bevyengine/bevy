@@ -126,7 +126,7 @@ pub struct FogVolume {
     /// will fade into view as the camera focuses on them and fade away when the
     /// camera is pointing away.
     ///
-    /// The default value is 0.8.
+    /// The default value is 0.5.
     pub scattering_asymmetry: f32,
 
     /// Applies a nonphysical color to the light.

@@ -23,7 +23,7 @@ use bevy_sprite::BorderRect;
 use layout_tree::ComputedLayout;
 use thiserror::Error;
 
-use bevy_text::{ComputedTextBlock, EmSize, FontCx, RemSize, TextFont};
+use bevy_text::{ComputedTextBlock, EmSize, RemSize, TextFont};
 pub(crate) use convert::resolve_taffy_calc;
 pub use convert::TaffyStyle;
 
@@ -334,7 +334,6 @@ pub fn ui_layout_system(
         )>,
     )>,
     mut buffer_query: Query<&mut ComputedTextBlock>,
-    mut font_system: ResMut<FontCx>,
     added_fixed_node_query: Query<Entity, Added<FixedNode>>,
     mut removed_fixed_nodes: RemovedComponents<FixedNode>,
     (
@@ -402,7 +401,6 @@ pub fn ui_layout_system(
             &mut computed_layout_query,
             &fixed_node_changes,
             &mut buffer_query,
-            &mut font_system,
             &mut child_stack,
             needs_full_walk,
             &mut ghost_stack,
@@ -551,7 +549,8 @@ fn update_uinode_geometry_recursive(
             return;
         }
 
-        if !force_update
+        if !is_ghost_node
+            && !force_update
             && !tree_changed.is_changed()
             && !computed_layout.layout_dirty()
             && !computed_layout.subtree_dirty()

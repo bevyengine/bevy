@@ -449,7 +449,7 @@ impl PrepassPipeline {
                     .clone(),
             );
         }
-        #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+        #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
         shader_defs.push("WEBGL2".into());
         shader_defs.push("VERTEX_OUTPUT_INSTANCE_INDEX".into());
         let view_projection = mesh_key.intersection(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS);
@@ -620,11 +620,13 @@ impl PrepassPipeline {
             targets.clear();
         }
 
-        // The fragment shader is only used when the normal prepass or motion vectors prepass
-        // is enabled, the material uses alpha cutoff values and doesn't rely on the standard
-        // prepass shader, or we are emulating unclipped depth in the fragment shader.
+        // The fragment shader is only used when the normal, motion vector, or deferred prepass
+        // is enabled, visibility range dithering is enabled, the material uses alpha cutoff
+        // values and doesn't rely on the standard prepass shader, or we are emulating unclipped
+        // depth in the fragment shader.
         let fragment_required = !targets.is_empty()
             || emulate_unclipped_depth
+            || mesh_key.contains(MeshPipelineKey::VISIBILITY_RANGE_DITHER)
             || (mesh_key.contains(MeshPipelineKey::MAY_DISCARD)
                 && material_properties
                     .get_shader(PrepassFragmentShader)

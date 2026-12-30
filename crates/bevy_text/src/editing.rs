@@ -82,7 +82,7 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::sync::Arc;
 use bevy_clipboard::ClipboardRead;
-use bevy_color::{Alpha, Color};
+use bevy_color::Color;
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{prelude::*, reflect::ReflectComponent};
 use bevy_math::Vec2;
@@ -131,7 +131,7 @@ pub struct EditableText {
     pub pending_edits: Vec<TextEdit>,
     /// A paste operation that is awaiting clipboard I/O.
     ///
-    /// On platforms where system clipboard reads are asynchronous (currently wasm32), a
+    /// On platforms where system clipboard reads are asynchronous (currently Wasm), a
     /// [`TextEdit::Paste`] may not resolve in the same frame it was queued.
     ///
     /// While this field is `Some`, [`apply_pending_edits`](Self::apply_pending_edits) waits for this to resolve,
@@ -271,7 +271,7 @@ impl EditableText {
     ///
     /// [`FontContext`] should be gathered from the [`FontCx`] resource, and [`LayoutContext`] should be gathered from the [`LayoutCx`] resource.
     ///
-    /// On platforms with async clipboard reads (wasm32), a [`TextEdit::Paste`] whose
+    /// On platforms with async clipboard reads (Wasm), a [`TextEdit::Paste`] whose
     /// contents aren't yet available acts as a barrier: this call parks the in-flight
     /// read on [`EditableText`] and leaves the remaining edits queued in order. Each
     /// subsequent frame re-polls the read, and processing resumes once it resolves.

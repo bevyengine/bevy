@@ -20,7 +20,7 @@ use crate::{
     GlyphCacheKey, Justify, LetterSpacing, LineBreak, LineHeight, PositionedGlyph, TextBounds,
     TextEntity, TextFont, TextLayout,
 };
-use crate::{InlineBoxKind, RemSize, TextBrush};
+use crate::{RemSize, TextBrush};
 
 // Special character used to indicate embedded objects.
 const OBJECT_REPLACEMENT_CHARACTER: char = '\u{FFFC}';
@@ -100,14 +100,13 @@ impl TextPipeline {
             .collect();
 
         let result = {
-            // Font, font size, and line height for root entity
-            let mut root_style: Option<(&TextFont, f32, LineHeight)> = None;
+            // Font for root entity
+            let mut root_font: Option<&TextFont> = None;
             for (index, (entity, depth, item)) in text_spans.enumerate() {
                 match item {
                     TextElement::Text {
                         text,
                         font: text_font,
-                        line_height,
                         ..
                     } => {
                         match text_font.font_size {
@@ -123,18 +122,14 @@ impl TextPipeline {
                             _ => (),
                         }
 
-                        computed.entities.push(TextEntity {
-                            entity,
-                            depth,
-                            font_smoothing: text_font.font_smoothing,
-                        });
+                        computed.entities.push(TextEntity { entity, depth });
 
                         let logical_font_size = text_font
                             .font_size
                             .eval(logical_viewport_size, base_rem_size);
 
                         if index == 0 {
-                            root_style = Some((text_font, logical_font_size, line_height));
+                            root_font = Some(text_font);
                         }
 
                         if text.is_empty() {
@@ -176,11 +171,7 @@ impl TextPipeline {
                         });
                     }
                     TextElement::Box(_inline_box) => {
-                        computed.entities.push(TextEntity {
-                            entity,
-                            depth,
-                            font_smoothing: FontSmoothing::default(),
-                        });
+                        computed.entities.push(TextEntity { entity, depth });
 
                         sections.push(TextSectionView {
                             entity,
@@ -198,10 +189,8 @@ impl TextPipeline {
                     TextElement::Text { text, .. } => {
                         self.text_buffer.push_str(text);
                     }
-                    TextElement::Box(inline_box) => {
-                        if inline_box.kind == InlineBoxKind::InFlow {
-                            self.text_buffer.push(OBJECT_REPLACEMENT_CHARACTER);
-                        }
+                    TextElement::Box(_) => {
+                        self.text_buffer.push(OBJECT_REPLACEMENT_CHARACTER);
                     }
                 }
             }
@@ -228,8 +217,8 @@ impl TextPipeline {
                 }
             }
 
-            if let Ok(root_family) = root_style
-                .map_or(&FontSource::Default, |(f, ..)| &f.font)
+            if let Ok(root_family) = root_font
+                .map_or(&FontSource::Default, |f| &f.font)
                 .resolve_font_family(fonts, default_font_source)
             {
                 builder.push_default(StyleProperty::FontFamily(root_family));
@@ -251,10 +240,6 @@ impl TextPipeline {
                         let end = start + text.len();
                         let range = start..end;
                         start = end;
-
-                        if range.is_empty() {
-                            continue;
-                        }
 
                         let resolved_family = text_font
                             .font
@@ -302,16 +287,13 @@ impl TextPipeline {
                         let size = inline_box.size * scale_factor;
                         builder.push_inline_box(parley::InlineBox {
                             id: section.entity.to_bits(),
-                            kind: inline_box.kind.into(),
                             index: start,
                             width: size.x,
                             height: size.y,
                             baseline: None,
                             vertical_align: Default::default(),
                         });
-                        if inline_box.kind == InlineBoxKind::InFlow {
-                            start += OBJECT_REPLACEMENT_CHARACTER.len_utf8();
-                        }
+                        start += OBJECT_REPLACEMENT_CHARACTER.len_utf8();
                     }
                 };
             }
@@ -488,7 +470,6 @@ impl TextPipeline {
                         let min = Vec2::new(inline_box.x, inline_box.y);
                         layout_info.inline_boxes.push((
                             Entity::from_bits(inline_box.id),
-                            inline_box.kind.into(),
                             Rect {
                                 min,
                                 max: min + Vec2::new(inline_box.width, inline_box.height),
@@ -535,7 +516,7 @@ pub struct TextLayoutInfo {
     /// like [`glyphs`](Self::glyphs). Empty unless the placeholder is shown.
     pub placeholder_glyphs: Vec<PositionedGlyph>,
     /// inline boxes
-    pub inline_boxes: Vec<(Entity, InlineBoxKind, Rect)>,
+    pub inline_boxes: Vec<(Entity, Rect)>,
 }
 
 impl TextLayoutInfo {
@@ -631,12 +612,7 @@ pub struct TextMeasureInfo {
 
 impl TextMeasureInfo {
     /// Computes the size of the text area within the provided bounds.
-    pub fn compute_size(
-        &self,
-        bounds: TextBounds,
-        computed: &mut ComputedTextBlock,
-        _font_system: &mut FontCx,
-    ) -> Vec2 {
+    pub fn compute_size(&self, bounds: TextBounds, computed: &mut ComputedTextBlock) -> Vec2 {
         // Note that this arbitrarily adjusts the buffer layout. We assume the buffer is always 'refreshed'
         // whenever a canonical state is required.
         let layout = &mut computed.layout;

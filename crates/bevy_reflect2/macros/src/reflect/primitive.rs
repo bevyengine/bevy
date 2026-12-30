@@ -141,7 +141,8 @@ pub(crate) fn impl_reflect_primitive(input: TokenStream) -> Result<TokenStream, 
                         &module_path,
                         &full_type_path,
                         &short_type_path,
-                        type_ident_str.len(),
+                        &type_ident_str,
+                        &generic_type_path_impl,
                     );
                     (
                         target,
@@ -217,9 +218,9 @@ fn explicit_type_path(bevy_reflect: &Path, full_path: &LitStr) -> Result<TokenSt
             .find('<')
             .unwrap_or(short.len() - prefix_len);
     Ok(quote! {
-        #bevy_reflect::type_path::TypePath::new(
-            #bevy_reflect::type_path::TypePathStr::Static(#full),
-            #bevy_reflect::type_path::TypePathStr::Static(#short),
+        #bevy_reflect::type_path::TypePath::new_static(
+            #full,
+            #short,
             #prefix_len..#type_ident_end,
             #crate_name,
             #module_path,
