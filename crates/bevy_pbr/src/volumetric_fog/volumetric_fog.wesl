@@ -315,8 +315,7 @@ fn light_shadow_at(ray: RayToLight, Rd_world: vec3<f32>, distance: f32, inverse_
         let inverse_z = -1.0 / map_position.z;
         return sample_shadow_map_hardware(
             map_position.xy * inverse_z + vec2(0.5),
-            // 0.1 must match POINT_LIGHT_NEAR_Z
-            0.1 * inverse_z / bias_scale,
+            (*light).shadow_map_near_z * inverse_z / bias_scale,
             i32(ray.light_id) + lights.spot_light_shadowmap_offset,
         );
     }
