@@ -166,11 +166,19 @@ impl BsnEntry {
                 }
                 PathType::Const => BsnEntry::TemplateValue(path.to_token_stream()),
                 PathType::TypeFunction => {
-                    let function = take_last_path_ident(&mut path).unwrap();
+                    let syn::PathSegment {
+                        ident: function,
+                        arguments,
+                    } = take_last_path_segment(&mut path).unwrap();
+                    let function_generics = match arguments {
+                        syn::PathArguments::AngleBracketed(args) => Some(args),
+                        _ => None,
+                    };
                     let args = input.parse::<BsnFnArgs>()?;
                     let constructor = BsnConstructor {
                         type_path: path,
                         function,
+                        function_generics,
                         args,
                     };
                     let dot_expression = if input.peek(Dot) {
@@ -494,7 +502,7 @@ fn parse_tuple_loose(input: &ParseBuffer) -> Result<Vec<TokenStream>> {
                     args.push(TokenStream::from_iter(current_tokens.drain(..)));
                 }
                 '|' => {
-                    in_closure_args = !in_closure_args;
+                    in_closure_args.toggle();
                     current_tokens.push(tt);
                 }
                 '<' => {
@@ -567,13 +575,6 @@ fn braced_tokens(input: &ParseBuffer) -> Result<TokenStream> {
     content.parse::<TokenStream>()
 }
 
-// Used to parse parenthesized tokens "loosely" without caring about the content in `(...)`. This ensures autocomplete works.
-fn parenthesized_tokens(input: &ParseBuffer) -> Result<TokenStream> {
-    let content;
-    parenthesized!(content in input);
-    content.parse::<TokenStream>()
-}
-
 fn group_tokens(input: &ParseBuffer, delimiter: Delimiter) -> Result<TokenStream> {
     let tree = input.parse::<TokenTree>()?;
     if let TokenTree::Group(group) = &tree
@@ -583,13 +584,6 @@ fn group_tokens(input: &ParseBuffer, delimiter: Delimiter) -> Result<TokenStream
     } else {
         Err(input.error(format!("Expected {:?}", delimiter)))
     }
-}
-
-// Used to parse bracketed tokens "loosely" without caring about the content in `[...]`. This ensures autocomplete works.
-fn bracketed_tokens(input: &ParseBuffer) -> Result<TokenStream> {
-    let content;
-    bracketed!(content in input);
-    content.parse::<TokenStream>()
 }
 
 fn tokens_between(begin: Cursor, end: Cursor) -> TokenStream {
@@ -631,17 +625,11 @@ impl Parse for BsnValue {
                 PathType::TypeFunction | PathType::Function => {
                     input.parse::<Path>()?;
                     let maybe_macro = input.parse::<Token![!]>().ok();
-                    if input.peek(Paren) {
-                        let token_stream = parenthesized_tokens(input)?;
-                        BsnValue::Expr(quote! { #path #maybe_macro (#token_stream) })
-                    } else if input.peek(Bracket) {
-                        let token_stream = bracketed_tokens(input)?;
-                        BsnValue::Expr(quote! { #path #maybe_macro [#token_stream] })
-                    } else if input.peek(Brace) {
-                        let token_stream = braced_tokens(input)?;
-                        BsnValue::Expr(quote! { #path #maybe_macro { #token_stream } })
-                    } else {
-                        return Err(input.error("Unexpected input after function name"));
+                    match input.parse::<TokenTree>()? {
+                        TokenTree::Group(group) if group.delimiter() != Delimiter::None => {
+                            BsnValue::Expr(quote! { #path #maybe_macro #group })
+                        }
+                        _ => return Err(input.error("Unexpected input after function name")),
                     }
                 }
                 PathType::Const => {
@@ -743,8 +731,12 @@ impl Parse for EntityNameIdent {
     }
 }
 
-fn take_last_path_ident(path: &mut Path) -> Option<Ident> {
-    let ident = path.segments.pop().map(|s| s.ident);
+fn take_last_path_segment(path: &mut Path) -> Option<syn::PathSegment> {
+    let segment = path.segments.pop();
     path.segments.pop_punct();
-    ident
+    segment
+}
+
+fn take_last_path_ident(path: &mut Path) -> Option<Ident> {
+    take_last_path_segment(path).map(|segment| segment.ident)
 }

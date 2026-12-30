@@ -1,6 +1,6 @@
 use crate::{
-    ComputedUiRenderTargetInfo, ContentSize, Measure, MeasureArgs, Node, NodeMeasure, ResolvedAxis,
-    VisualBox,
+    resolve_taffy_calc, ComputedUiRenderTargetInfo, ContentSize, Measure, MeasureArgs, Node,
+    NodeMeasure, ResolvedAxis, VisualBox,
 };
 use bevy_asset::{AsAssetId, AssetId, Assets, Handle};
 use bevy_color::Color;
@@ -210,7 +210,7 @@ impl AsAssetId for ImageNode {
 }
 
 /// Controls how the image is altered to fit within the layout and how the layout algorithm determines the space in the layout for the image
-#[derive(Default, Debug, Clone, PartialEq, Reflect)]
+#[derive(Default, Debug, Copy, Clone, PartialEq, Reflect)]
 #[reflect(Clone, Default, PartialEq)]
 pub enum NodeImageMode {
     /// The image will be sized automatically by taking the size of the source image and applying any layout constraints.
@@ -277,20 +277,19 @@ impl Measure for ImageMeasure {
         let mut width = measure_args.resolve_width();
         let mut height = measure_args.resolve_height();
 
-        let calc = |_, _| 0.;
         let padding = measure_args.style.padding.resolve_or_zero(
             taffy::Size {
                 width: width.effective,
                 height: height.effective,
             },
-            calc,
+            resolve_taffy_calc,
         );
         let border = measure_args.style.border.resolve_or_zero(
             taffy::Size {
                 width: width.effective,
                 height: height.effective,
             },
-            calc,
+            resolve_taffy_calc,
         );
         let content_inset = Vec2::new(
             padding.left + padding.right + border.left + border.right,
@@ -342,7 +341,7 @@ impl Measure for ImageMeasure {
         let aspect_ratio = measure_args
             .style
             .aspect_ratio
-            .unwrap_or_else(|| self.size.x / self.size.y);
+            .unwrap_or(self.size.x / self.size.y);
 
         // Apply aspect ratio
         // If only one of width or height was determined at this point, then the other is set beyond this point using the aspect ratio.

@@ -52,7 +52,7 @@ pub struct GlobalsUniform {
     /// It wraps to zero when it reaches `u32::MAX`.
     frame_count: u32,
     /// WebGL2 structs must be 16 byte aligned.
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     _webgl2_padding: f32,
 }
 

@@ -56,7 +56,7 @@ fn prepass_sample_color_and_alpha_discard(in: VertexOutput) {
 }
 
 @if(VERTEX_UVS) {
-@if(STANDARD_MATERIAL_BASE_COLOR_UV_B)
+@if(VERTEX_UVS_B && (STANDARD_MATERIAL_BASE_COLOR_UV_B || !VERTEX_UVS_A))
     var uv = in.uv_b;
 @else   // STANDARD_MATERIAL_BASE_COLOR_UV_B
     var uv = in.uv;

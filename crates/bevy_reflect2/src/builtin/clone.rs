@@ -1,10 +1,9 @@
-use crate::{kind::IgnoredFieldVTable, kind::KindRef, kind::UncoveredBytes, Reflect, Type};
-use alloc::{alloc::dealloc, boxed::Box, vec::Vec};
-use core::{
-    alloc::Layout,
-    mem,
-    ptr::{self, NonNull},
+use crate::{
+    kind::IgnoredFieldVTable, kind::Kind, kind::KindRef, kind::PointerRef, kind::UncoveredBytes,
+    Reflect, Type,
 };
+use alloc::{alloc::dealloc, boxed::Box, vec::Vec};
+use core::{alloc::Layout, mem::DropGuard, ptr};
 use thiserror::Error;
 
 impl dyn Reflect {
@@ -130,6 +129,10 @@ impl dyn Reflect {
                 }
                 Ok(clone)
             }
+            KindRef::Pointer(value) => value
+                .pointer_type()
+                .wrap(value.get().reflect_clone()?)
+                .map_err(|_| error(WrapFailed)),
             // Primitives that don't have a reflected Clone impl cannot be cloned
             KindRef::Primitive(_) => Err(error(NotCloneable)),
         }
@@ -182,26 +185,53 @@ impl dyn Reflect {
             .alloc()
             .ok_or(ReflectCloneError::new(ty, ReflectCloneErrorReason::Unsized))?;
         // Drops the initialized fields and frees `dst` if a field fails to clone, or panics
-        let mut guard = PartialClone {
-            ty,
-            dst,
-            fields: fields.clone(),
-            initialized: 0,
-        };
+        // Cleans up a partially cloned value: drops the first
+        // `initialized` `fields`, which were cloned into `dst`, and frees `dst`.
+        let fields_clone = fields.clone();
+        let mut guard = DropGuard::new(0, |initialized| {
+            for (offset, field) in fields_clone.take(initialized) {
+                let field_ptr = field.ty().as_reflect_ptr(dst.as_ptr().wrapping_add(offset));
+                // SAFETY: the first `initialized` fields were moved into `dst` at their offset, with the
+                // type of the field they were cloned from, and are owned by `dst`
+                unsafe { ptr::drop_in_place(field_ptr.cast_mut()) };
+            }
+            // SAFETY: `dst` was allocated with `Type::alloc`, and its initialized fields were dropped
+            unsafe { ty.dealloc(dst) };
+        });
+
         init_uncovered(dst.as_ptr());
         for (offset, field) in fields {
+            let field_ty = field.ty();
+            // Pointers without a `Clone` impl are cloned by wrapping a clone of their value, which
+            // can be written directly to the field rather than allocated and moved. The kind is
+            // checked on the type, rather than with `kind_ref`, to avoid building an accessor for
+            // fields that aren't pointers.
+            if field_ty.vtable().clone.is_none()
+                && let Kind::Pointer(pointer_type) = field_ty.kind()
+            {
+                // SAFETY: `field` is a value of `field_ty`, which is described by `pointer_type`
+                let pointer = unsafe { PointerRef::new(field.ptr(), pointer_type) };
+                let pointee = pointer.get().reflect_clone()?;
+                // SAFETY: the caller guarantees that `offset` is the offset of `field` in `self`,
+                // which is the same in `dst`, so it is valid for writes of `pointer_type`'s type
+                unsafe { pointer_type.wrap_into(pointee, dst.as_ptr().add(offset)) }.map_err(
+                    |_| ReflectCloneError::new(field_ty, ReflectCloneErrorReason::WrapFailed),
+                )?;
+                *guard += 1;
+                continue;
+            }
             let clone = field.reflect_clone()?;
             // A clone of a different type can't be moved into the field
-            if clone.ty().type_id() != field.ty().type_id() {
+            if clone.ty().type_id() != field_ty.type_id() {
                 return Err(ReflectCloneError::new(
-                    field.ty(),
+                    field_ty,
                     ReflectCloneErrorReason::TypeMismatch { clone: clone.ty() },
                 ));
             }
             // SAFETY: the caller guarantees that `offset` is the offset of `field` in `self`, which
             // is the same in `dst`. `clone` was checked to have the same type as `field`.
             unsafe { move_box_into(clone, dst.as_ptr().add(offset)) };
-            guard.initialized += 1;
+            *guard += 1;
         }
         // If an ignored field's clone function panics, the ignored fields that were already cloned
         // are leaked, which is safe
@@ -212,7 +242,7 @@ impl dyn Reflect {
             // `self` and `dst`, and that `clone` is valid for its type
             unsafe { clone(self.ptr().byte_add(offset), dst.as_ptr().add(offset)) };
         }
-        mem::forget(guard);
+        DropGuard::dismiss(guard);
         // SAFETY: `dst` was allocated with `Type::alloc`. The caller guarantees that `fields` and
         // `ignored_fields` yielded every field of `self`, so every field was initialized above, and
         // that `init_uncovered` initialized every other byte (including the discriminant in the case
@@ -265,6 +295,10 @@ pub enum ReflectCloneErrorReason {
     /// The type is a list, map, or set that rejected one of its cloned items.
     #[error("a cloned item could not be inserted into it")]
     InsertFailed,
+    /// The type is a [`Pointer`](crate::kind::Pointer) that could not wrap a clone of the value it
+    /// points to (ex: a `Box<dyn MyTrait>`, which can't be created from a `Box<dyn Reflect>`).
+    #[error("it is a pointer that cannot wrap a clone of the value it points to")]
+    WrapFailed,
 }
 
 impl ReflectCloneError {
@@ -327,29 +361,5 @@ unsafe fn copy_uncovered_bytes(
         // SAFETY: the caller guarantees that `start..size` is in bounds of both `src` and `dst`,
         // which don't overlap
         unsafe { ptr::copy_nonoverlapping(src.add(start), dst.add(start), size - start) };
-    }
-}
-
-/// Cleans up a partially cloned value (see `<dyn Reflect>::clone_fields`): drops the first
-/// `initialized` `fields`, which were cloned into `dst`, and frees `dst`.
-struct PartialClone<'a, I: Iterator<Item = (usize, &'a dyn Reflect)>> {
-    ty: &'static Type,
-    dst: NonNull<u8>,
-    fields: I,
-    initialized: usize,
-}
-
-impl<'a, I: Iterator<Item = (usize, &'a dyn Reflect)>> Drop for PartialClone<'a, I> {
-    fn drop(&mut self) {
-        for (offset, field) in self.fields.by_ref().take(self.initialized) {
-            let field_ptr = field
-                .ty()
-                .as_reflect_ptr(self.dst.as_ptr().wrapping_add(offset));
-            // SAFETY: the first `initialized` fields were moved into `dst` at their offset, with the
-            // type of the field they were cloned from, and are owned by `dst`
-            unsafe { ptr::drop_in_place(field_ptr.cast_mut()) };
-        }
-        // SAFETY: `dst` was allocated with `Type::alloc`, and its initialized fields were dropped
-        unsafe { self.ty.dealloc(self.dst) };
     }
 }

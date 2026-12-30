@@ -2,13 +2,14 @@ use crate::{
     converter::{convert_axis, convert_button},
     Gilrs, GilrsGamepads,
 };
-use bevy_ecs::message::MessageWriter;
 use bevy_ecs::prelude::Commands;
 use bevy_ecs::system::ResMut;
+use bevy_ecs::{message::MessageWriter, system::Res};
 use bevy_input::gamepad::{
     GamepadConnection, GamepadConnectionEvent, RawGamepadAxisChangedEvent,
     RawGamepadButtonChangedEvent, RawGamepadEvent,
 };
+use bevy_time::{Real, Time};
 use gilrs::{ev::filter::axis_dpad_to_button, EventType, Filter};
 
 pub fn gilrs_event_startup_system(
@@ -16,6 +17,7 @@ pub fn gilrs_event_startup_system(
     mut gilrs: ResMut<Gilrs>,
     mut gamepads: ResMut<GilrsGamepads>,
     mut events: MessageWriter<GamepadConnectionEvent>,
+    time: Res<Time<Real>>,
 ) {
     gilrs.with(|gilrs| {
         for (id, gamepad) in gilrs.gamepads() {
@@ -30,6 +32,7 @@ pub fn gilrs_event_startup_system(
                     vendor_id: gamepad.vendor_id(),
                     product_id: gamepad.product_id(),
                 },
+                timestamp: time.elapsed(),
             });
         }
     });
@@ -43,6 +46,7 @@ pub fn gilrs_event_system(
     mut connection_events: MessageWriter<GamepadConnectionEvent>,
     mut button_events: MessageWriter<RawGamepadButtonChangedEvent>,
     mut axis_event: MessageWriter<RawGamepadAxisChangedEvent>,
+    time: Res<Time<Real>>,
 ) {
     gilrs.with(|gilrs| {
         while let Some(gilrs_event) = gilrs.next_event().filter_ev(&axis_dpad_to_button, gilrs) {
@@ -64,6 +68,9 @@ pub fn gilrs_event_system(
                             vendor_id: pad.vendor_id(),
                             product_id: pad.product_id(),
                         },
+                        // We want to eventually get this value from gilrs directly when/if they swap out their `event: SystemTime` to `event: Instant`.
+                        // This would allow us to compared against `Time<Real>`'s `startup` value.
+                        time.elapsed(),
                     );
                     events.write(event.clone().into());
                     connection_events.write(event);
@@ -74,8 +81,11 @@ pub fn gilrs_event_system(
                         .get(&gilrs_event.id)
                         .copied()
                         .expect("mapping should exist from connection");
-                    let event =
-                        GamepadConnectionEvent::new(gamepad, GamepadConnection::Disconnected);
+                    let event = GamepadConnectionEvent::new(
+                        gamepad,
+                        GamepadConnection::Disconnected,
+                        time.elapsed(),
+                    );
                     events.write(event.clone().into());
                     connection_events.write(event);
                 }
@@ -87,10 +97,19 @@ pub fn gilrs_event_system(
                         .copied()
                         .expect("mapping should exist from connection");
                     events.write(
-                        RawGamepadButtonChangedEvent::new(gamepad, button, raw_value).into(),
+                        RawGamepadButtonChangedEvent::new(
+                            gamepad,
+                            button,
+                            raw_value,
+                            time.elapsed(),
+                        )
+                        .into(),
                     );
                     button_events.write(RawGamepadButtonChangedEvent::new(
-                        gamepad, button, raw_value,
+                        gamepad,
+                        button,
+                        raw_value,
+                        time.elapsed(),
                     ));
                 }
                 EventType::AxisChanged(gilrs_axis, raw_value, code) => {
@@ -102,8 +121,16 @@ pub fn gilrs_event_system(
                         .get(&gilrs_event.id)
                         .copied()
                         .expect("mapping should exist from connection");
-                    events.write(RawGamepadAxisChangedEvent::new(gamepad, axis, raw_value).into());
-                    axis_event.write(RawGamepadAxisChangedEvent::new(gamepad, axis, raw_value));
+                    events.write(
+                        RawGamepadAxisChangedEvent::new(gamepad, axis, raw_value, time.elapsed())
+                            .into(),
+                    );
+                    axis_event.write(RawGamepadAxisChangedEvent::new(
+                        gamepad,
+                        axis,
+                        raw_value,
+                        time.elapsed(),
+                    ));
                 }
                 _ => (),
             };

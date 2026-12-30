@@ -38,18 +38,18 @@ use bevy_reflect::{
     TypeRegistration, TypeRegistry,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 mod store_fs;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 mod store_wasm;
 
 use bevy_time::{Real, Time, Timer, TimerMode};
 use serde::de::DeserializeSeed;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_family = "wasm"))]
 use store_fs::SettingsStore;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_family = "wasm")]
 use store_wasm::SettingsStore;
 
 /// Plugin to orchestrate loading and saving settings.
@@ -86,7 +86,7 @@ use store_wasm::SettingsStore;
 /// - macOS: `~/Library/Preferences/com.example.myapp/settings.toml`
 /// - Windows: `%LocalAppData%\com.example.myapp\settings.toml`
 ///
-/// On `wasm32`, settings are stored in browser `localStorage` under the key
+/// On Wasm, settings are stored in browser `localStorage` under the key
 /// `{app_name}-{filename}` as a TOML string.
 ///
 /// A file with one [`SettingsGroup`] named `counter` might look like:
@@ -588,8 +588,15 @@ fn apply_settings_to_world(
         if let Some(res_entity) = res_entity {
             // Resource already exists, so apply toml properties to it.
             let res_entity_mut = world.entity_mut(res_entity);
-            let Some(mut reflect) = reflect_component.reflect_mut(res_entity_mut) else {
-                continue;
+            let mut reflect = match reflect_component.reflect_mut(res_entity_mut) {
+                Ok(reflect) => reflect,
+                Err(error) => {
+                    warn!(
+                        "Cannot apply settings to `{}`: {error}",
+                        ty.type_info().type_path()
+                    );
+                    continue;
+                }
             };
 
             if let Some(toml) = toml

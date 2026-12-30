@@ -2,8 +2,9 @@ import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::{rand_f, rand_vec2f};
 import bevy_render::view::View;
 import package::scene::brdf::{evaluate_brdf, evaluate_and_sample_brdf, brdf_pdf, F_AB};
-import package::scene::sampling::{sample_random_light, random_emissive_light_pdf, power_heuristic, sample_environment_map_light};
+import package::scene::sampling::{sample_random_light, area_to_solid_angle_pdf, emissive_light_area_pdf, power_heuristic, sample_environment_map_light, total_light_count};
 import package::scene::bindings::{trace_ray, resolve_ray_hit_full, RAY_T_MIN, RAY_T_MAX, MIRROR_ROUGHNESS_THRESHOLD};
+import package::scene::ray_cone::{ray_cone_from_camera, ray_cone_propagate, ray_cone_scatter};
 
 enable wgpu_ray_query;
 
@@ -33,6 +34,7 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var ray_origin = view.world_position;
     var ray_direction = normalize((primary_ray_target.xyz / primary_ray_target.w) - ray_origin);
     var ray_t_min = 0.0;
+    var ray_cone = ray_cone_from_camera(view.clip_from_view, view.viewport.w, view.mip_bias);
 
     // Path trace
     var radiance = vec3(0.0);
@@ -41,24 +43,27 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
     loop {
         let ray = trace_ray(ray_origin, ray_direction, ray_t_min, RAY_T_MAX, RAY_FLAG_NONE);
         if ray.kind != RAY_QUERY_INTERSECTION_NONE {
-            let ray_hit = resolve_ray_hit_full(ray);
             let wo = -ray_direction;
+            ray_cone = ray_cone_propagate(ray_cone, ray.t);
+            let ray_hit = resolve_ray_hit_full(ray, wo, ray_cone.width);
             let NdotV = max(dot(ray_hit.world_normal, wo), 0.0001);
             let F_ab = F_AB(ray_hit.material.perceptual_roughness, NdotV);
 
             // Emissive contribution
             var mis_weight = 1.0;
-            if p_bounce != 0.0 { // Not first bounce
-                let p_light = random_emissive_light_pdf(ray_hit, ray.t, NdotV);
-                mis_weight = power_heuristic(p_bounce, p_light);
-            }
-            if dot(ray_hit.world_normal, wo) > 0.0 {
+            let cos_theta_light = dot(ray_hit.geometric_world_normal, wo);
+            if cos_theta_light > 0.0 {
+                if p_bounce != 0.0 { // Not first bounce
+                    let p_light = area_to_solid_angle_pdf(emissive_light_area_pdf(ray_hit, total_light_count()), ray.t, cos_theta_light);
+                    mis_weight = power_heuristic(p_bounce, p_light);
+                }
+                
                 radiance += mis_weight * throughput * ray_hit.material.emissive;
             }
 
             // Sample direct lighting, but only if the surface is not mirror-like
             let is_perfectly_specular = ray_hit.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD && ray_hit.material.metallic > 0.9999;
-            if !is_perfectly_specular {
+            if !is_perfectly_specular && total_light_count() > 0u {
                 let direct_lighting = sample_random_light(ray_hit.world_position, ray_hit.world_normal, &rng);
 
                 mis_weight = 1.0;
@@ -73,9 +78,10 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
             // Sample new ray direction from the material BRDF for next bounce and apply BRDF
             let next_bounce = evaluate_and_sample_brdf(wo, ray_hit.world_normal, ray_hit.material, F_ab, &rng);
-            if next_bounce.pdf == 0.0 { break; }
+            if next_bounce.pdf == 0.0 || dot(next_bounce.wi, ray_hit.geometric_world_normal) <= 0.0 { break; }
+            ray_cone = ray_cone_scatter(ray_cone, ray_direction, ray_hit.vertex_world_normal, ray_hit.curvature, ray_hit.material.roughness, next_bounce.diffuse_selected, p_bounce == 0.0);
             ray_direction = next_bounce.wi;
-            ray_origin = ray_hit.world_position + (ray_hit.geometric_world_normal * RAY_T_MIN);
+            ray_origin = ray_hit.world_position + (ray_hit.vertex_world_normal * RAY_T_MIN);
             ray_t_min = RAY_T_MIN;
             p_bounce = next_bounce.pdf;
             throughput *= next_bounce.throughput;

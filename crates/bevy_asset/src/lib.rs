@@ -740,8 +740,8 @@ mod tests {
         },
         loader::{AssetLoader, LoadContext},
         Asset, AssetApp, AssetEvent, AssetId, AssetLoadError, AssetLoadFailedEvent, AssetPath,
-        AssetPlugin, AssetServer, Assets, InvalidGenerationError, LoadState, LoadedAsset,
-        LoadedUntypedAsset, UnapprovedPathMode, UntypedHandle, VisitAssetDependencies,
+        AssetPlugin, AssetServer, Assets, InvalidGenerationError, LoadDirectError, LoadState,
+        LoadedAsset, LoadedUntypedAsset, UnapprovedPathMode, UntypedHandle, VisitAssetDependencies,
         WriteDefaultMetaError,
     };
     use alloc::{
@@ -763,12 +763,13 @@ mod tests {
     };
     use bevy_platform::{
         collections::{HashMap, HashSet},
-        sync::Mutex,
+        sync::{Mutex, PoisonError},
     };
     use bevy_reflect::{Reflect, TypePath};
     use bevy_tasks::{block_on, futures::check_ready, AsyncComputeTaskPool};
-    use core::{any::TypeId, assert_matches, time::Duration};
+    use core::{any::TypeId, assert_matches, mem::DropGuard, time::Duration};
     use crossbeam_channel::TryRecvError;
+    use derive_more::derive::From;
     use futures_lite::{future::yield_now, AsyncReadExt};
     use ron::ser::PrettyConfig;
     use serde::{Deserialize, Serialize};
@@ -837,14 +838,17 @@ mod tests {
     #[derive(Default, TypePath)]
     pub struct CoolTextLoader;
 
-    #[derive(Error, Debug)]
+    #[derive(Error, Debug, From)]
     pub enum CoolTextLoaderError {
-        #[error("Could not load dependency: {dependency}")]
-        CannotLoadDependency { dependency: AssetPath<'static> },
-        #[error("A RON error occurred during loading")]
-        RonSpannedError(#[from] ron::error::SpannedError),
-        #[error("An IO error occurred during loading")]
-        Io(#[from] std::io::Error),
+        #[error(transparent)]
+        #[from(LoadDirectError)]
+        CannotLoadDependency(LoadDirectError),
+        #[error("A RON error occurred during loading: {0}")]
+        #[from(ron::error::SpannedError)]
+        RonSpannedError(ron::error::SpannedError),
+        #[error("An IO error occurred during loading: {0}")]
+        #[from(std::io::Error)]
+        Io(std::io::Error),
     }
 
     impl AssetLoader for CoolTextLoader {
@@ -868,10 +872,7 @@ mod tests {
                 let loaded = load_context
                     .load_builder()
                     .load_value::<CoolText>(&dep)
-                    .await
-                    .map_err(|_| Self::Error::CannotLoadDependency {
-                        dependency: dep.into(),
-                    })?;
+                    .await?;
                 let cool = loaded.get();
                 embedded.push_str(&cool.text);
             }
@@ -929,13 +930,13 @@ mod tests {
         async fn read_meta<'a>(
             &'a self,
             path: CowArc<'a, Path>,
-        ) -> Result<impl Reader + 'a, AssetReaderError> {
+        ) -> Result<impl Reader + 'static, AssetReaderError> {
             self.memory_reader.read_meta(path).await
         }
         async fn read<'a>(
             &'a self,
             path: CowArc<'a, Path>,
-        ) -> Result<impl Reader + 'a, AssetReaderError> {
+        ) -> Result<impl Reader + 'static, AssetReaderError> {
             let attempt_number = {
                 let mut attempt_counters = self.attempt_counters.lock().unwrap();
                 if let Some(existing) = attempt_counters.get_mut(path.as_ref()) {
@@ -1040,6 +1041,87 @@ mod tests {
             .get_measurement(&AssetServer::STARTED_LOAD_COUNT)
             .map(|measurement| measurement.value as _)
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn preregistered_loader_notifies_pending_loads() {
+        let (mut app, _) = create_app();
+        app.preregister_asset_loader::<CoolTextLoader>(&["cool.ron"]);
+        let server = app.world().resource::<AssetServer>().clone();
+        let (waiting_sender, waiting_receiver) = std::sync::mpsc::channel();
+        let (result_sender, result_receiver) = std::sync::mpsc::channel();
+        let mut tasks = Vec::new();
+
+        for _ in 0..2 {
+            let server = server.clone();
+            let waiting_sender = waiting_sender.clone();
+            let result_sender = result_sender.clone();
+            tasks.push(bevy_tasks::IoTaskPool::get().spawn(async move {
+                let mut loader =
+                    Box::pin(server.get_asset_loader_with_type_name(CoolTextLoader::type_path()));
+                // Poll first so registration cannot race ahead of the pending lookup.
+                assert!(check_ready(&mut loader).is_none());
+                waiting_sender.send(()).unwrap();
+                loader.await.unwrap();
+                result_sender.send(()).unwrap();
+            }));
+        }
+
+        for _ in 0..2 {
+            waiting_receiver
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        }
+        app.register_asset_loader(CoolTextLoader);
+        bevy_tasks::IoTaskPool::get().with_local_executor(|executor| while executor.try_tick() {});
+        for _ in 0..2 {
+            result_receiver
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        }
+        for task in tasks {
+            block_on(task);
+        }
+    }
+
+    #[test]
+    fn preregistered_loader_loads_dependencies() {
+        let (mut app, dir) = create_app();
+        app.init_asset::<CoolText>()
+            .init_asset::<SubText>()
+            .preregister_asset_loader::<CoolTextLoader>(&["cool.ron"]);
+        dir.insert_asset_text(
+            Path::new("parent.cool.ron"),
+            r#"(
+                text: "parent",
+                dependencies: ["child.cool.ron"],
+                embedded_dependencies: [],
+                sub_texts: [],
+            )"#,
+        );
+        dir.insert_asset_text(
+            Path::new("child.cool.ron"),
+            r#"(
+                text: "child",
+                dependencies: [],
+                embedded_dependencies: [],
+                sub_texts: [],
+            )"#,
+        );
+        let server = app.world().resource::<AssetServer>().clone();
+        let parent: Handle<CoolText> = server.load("parent.cool.ron");
+        assert!(!server.is_loaded(&parent));
+
+        app.register_asset_loader(CoolTextLoader);
+        run_app_until(&mut app, |_| {
+            server.is_loaded_with_dependencies(&parent).then_some(())
+        });
+        let assets = app.world().resource::<Assets<CoolText>>();
+        let parent = assets.get(&parent).unwrap();
+        assert_eq!(parent.text, "parent");
+        assert_eq!(parent.dependencies.len(), 1);
+        let child = assets.get(&parent.dependencies[0]).unwrap();
+        assert_eq!(child.text, "child");
     }
 
     #[derive(Resource, Default)]
@@ -1771,6 +1853,181 @@ mod tests {
         assert_eq!(events, expected_events);
     }
 
+    #[derive(Asset, TypePath)]
+    struct BlockedDependencyAsset;
+
+    /// A loader that signals it started and then never finishes, so its asset stays loading.
+    #[derive(TypePath)]
+    struct BlockedDependencyLoader {
+        entered: Sender<()>,
+    }
+
+    impl AssetLoader for BlockedDependencyLoader {
+        type Asset = BlockedDependencyAsset;
+        type Settings = ();
+        type Error = std::io::Error;
+
+        async fn load(
+            &self,
+            _reader: &mut dyn Reader,
+            _settings: &Self::Settings,
+            _load_context: &mut LoadContext<'_>,
+        ) -> Result<Self::Asset, Self::Error> {
+            self.entered.send_blocking(()).unwrap();
+            core::future::pending::<()>().await;
+            Ok(BlockedDependencyAsset)
+        }
+
+        fn extensions(&self) -> &[&str] {
+            &["blocked_dep"]
+        }
+    }
+
+    #[derive(Asset, TypePath)]
+    struct UnusedDependencyAsset;
+
+    #[derive(TypePath)]
+    struct UnusedDependencyLoader {
+        handle: Arc<Mutex<Option<Handle<BlockedDependencyAsset>>>>,
+        release: Option<Receiver<()>>,
+    }
+
+    impl AssetLoader for UnusedDependencyLoader {
+        type Asset = UnusedDependencyAsset;
+        type Settings = ();
+        type Error = std::io::Error;
+
+        async fn load(
+            &self,
+            _reader: &mut dyn Reader,
+            _settings: &Self::Settings,
+            load_context: &mut LoadContext<'_>,
+        ) -> Result<Self::Asset, Self::Error> {
+            let handle = load_context.load::<BlockedDependencyAsset>("dep.blocked_dep");
+            *self.handle.lock().unwrap() = Some(handle);
+            if let Some(release) = &self.release {
+                release.recv().await.unwrap();
+            }
+            Ok(UnusedDependencyAsset)
+        }
+
+        fn extensions(&self) -> &[&str] {
+            &["unused_dep"]
+        }
+    }
+
+    fn create_unused_dependency_app(
+        handle: Arc<Mutex<Option<Handle<BlockedDependencyAsset>>>>,
+        parent_release: Option<Receiver<()>>,
+        dep_entered: Sender<()>,
+    ) -> App {
+        let (mut app, dir) = create_app();
+        dir.insert_asset_text(Path::new("dep.blocked_dep"), "");
+        dir.insert_asset_text(Path::new("parent.unused_dep"), "");
+        app.init_asset::<BlockedDependencyAsset>()
+            .init_asset::<UnusedDependencyAsset>()
+            .register_asset_loader(BlockedDependencyLoader {
+                entered: dep_entered,
+            })
+            .register_asset_loader(UnusedDependencyLoader {
+                handle,
+                release: parent_release,
+            });
+        app
+    }
+
+    #[test]
+    fn dropping_dependency_handle_during_load_releases_parent() {
+        let handle_slot = Arc::new(Mutex::new(None));
+        let (entered_sender, entered_receiver) = async_channel::unbounded();
+        let mut app = create_unused_dependency_app(handle_slot.clone(), None, entered_sender);
+        let asset_server = app.world().resource::<AssetServer>().clone();
+        let parent_handle = asset_server.load::<UnusedDependencyAsset>("parent.unused_dep");
+        let parent_id = parent_handle.id();
+
+        run_app_until(&mut app, |_| {
+            asset_server.load_state(parent_id).is_loaded().then_some(())
+        });
+        run_app_until(&mut app, |_| {
+            entered_receiver.try_recv().is_ok().then_some(())
+        });
+
+        let dep_handle = handle_slot
+            .lock()
+            .unwrap()
+            .take()
+            .expect("loader should have created the dependency handle");
+        let dep_id = dep_handle.id();
+        let (load_state, dep_load_state, rec_dep_load_state) =
+            asset_server.get_load_states(parent_id).unwrap();
+        assert!(load_state.is_loaded());
+        assert!(dep_load_state.is_loading());
+        assert!(rec_dep_load_state.is_loading());
+        assert!(asset_server.load_state(dep_id).is_loading());
+
+        drop(dep_handle);
+        let mut loaded_event = false;
+        for _ in 0..100 {
+            app.update();
+            loaded_event |= collect_asset_events::<UnusedDependencyAsset>(app.world_mut())
+                .iter()
+                .any(|event| event.is_loaded_with_dependencies(parent_id));
+        }
+
+        let (_load_state, dep_load_state, rec_dep_load_state) =
+            asset_server.get_load_states(parent_id).unwrap();
+        assert!(dep_load_state.is_loaded());
+        assert!(rec_dep_load_state.is_loaded());
+        assert!(asset_server.is_loaded_with_dependencies(&parent_handle));
+        assert!(loaded_event);
+    }
+
+    #[test]
+    fn dropping_dependency_handle_before_parent_finishes_load_releases_parent() {
+        let handle_slot = Arc::new(Mutex::new(None));
+        let (parent_release_sender, parent_release_receiver) = async_channel::unbounded();
+        let (entered_sender, entered_receiver) = async_channel::unbounded();
+        let mut app = create_unused_dependency_app(
+            handle_slot.clone(),
+            Some(parent_release_receiver),
+            entered_sender,
+        );
+        let asset_server = app.world().resource::<AssetServer>().clone();
+        let parent_handle = asset_server.load::<UnusedDependencyAsset>("parent.unused_dep");
+        let parent_id = parent_handle.id();
+
+        // Wait until the parent holds the dependency handle and the dependency's loader has started.
+        let mut dep_entered = false;
+        run_app_until(&mut app, |_| {
+            dep_entered |= entered_receiver.try_recv().is_ok();
+            (dep_entered && handle_slot.lock().unwrap().is_some()).then_some(())
+        });
+        let dep_handle = handle_slot.lock().unwrap().take().unwrap();
+        let dep_id = dep_handle.id();
+        assert!(asset_server.load_state(dep_id).is_loading());
+
+        drop(dep_handle);
+        app.update();
+        assert!(asset_server.get_load_states(dep_id).is_none());
+        assert!(asset_server.load_state(parent_id).is_loading());
+
+        parent_release_sender.send_blocking(()).unwrap();
+        let mut loaded_event = false;
+        for _ in 0..100 {
+            app.update();
+            loaded_event |= collect_asset_events::<UnusedDependencyAsset>(app.world_mut())
+                .iter()
+                .any(|event| event.is_loaded_with_dependencies(parent_id));
+        }
+
+        let (_load_state, dep_load_state, rec_dep_load_state) =
+            asset_server.get_load_states(parent_id).unwrap();
+        assert!(dep_load_state.is_loaded());
+        assert!(rec_dep_load_state.is_loaded());
+        assert!(asset_server.is_loaded_with_dependencies(&parent_handle));
+        assert!(loaded_event);
+    }
+
     #[test]
     fn load_folder() {
         let dir = Dir::default();
@@ -2051,7 +2308,7 @@ mod tests {
 
         impl AssetLoader for NestedLoadOfSubassetLoader {
             type Asset = TestAsset;
-            type Error = crate::loader::LoadDirectError;
+            type Error = LoadDirectError;
             type Settings = ();
 
             async fn load(
@@ -2435,18 +2692,11 @@ mod tests {
             _settings: &Self::Settings,
             _load_context: &mut LoadContext<'_>,
         ) -> Result<Self::Asset, Self::Error> {
-            struct SendOnDrop {
-                sender: crossbeam_channel::Sender<u32>,
-            }
-            impl Drop for SendOnDrop {
-                fn drop(&mut self) {
-                    let _ = self.sender.send(999);
-                }
-            }
-            let _on_drop = self
-                .finished_sender
-                .clone()
-                .map(|sender| SendOnDrop { sender });
+            let _on_drop = self.finished_sender.clone().map(|sender| {
+                DropGuard::new((), move |()| {
+                    let _ = sender.send(999);
+                })
+            });
 
             self.in_loader_sender.send_blocking(()).unwrap();
             let _ = self.gate_receiver.recv().await;
@@ -2773,7 +3023,7 @@ mod tests {
     impl AssetLoader for U8Loader {
         type Asset = U8Asset;
         type Settings = U8LoaderSettings;
-        type Error = crate::loader::LoadDirectError;
+        type Error = LoadDirectError;
 
         async fn load(
             &self,
@@ -3372,24 +3622,14 @@ mod tests {
         let asset_server = app.world().resource::<AssetServer>().clone();
 
         for path in ["", "no_path://#WithALabel"] {
-            // TODO: We have way too many "load" variants. We **need** to simplify this.
             assert_eq!(asset_server.load(path), Handle::<TestAsset>::default());
             assert_eq!(
-                asset_server.load_builder().with_guard(()).load(path),
+                asset_server.load_builder().override_unapproved().load(path),
                 Handle::<TestAsset>::default()
             );
             assert_eq!(
                 asset_server
                     .load_builder()
-                    .with_guard(())
-                    .override_unapproved()
-                    .load(path),
-                Handle::<TestAsset>::default()
-            );
-            assert_eq!(
-                asset_server
-                    .load_builder()
-                    .with_guard(())
                     .with_settings(boring_settings)
                     .load(path),
                 Handle::<TestAsset>::default()
@@ -3567,5 +3807,427 @@ mod tests {
         assert_eq!(cool_texts.get(&new_abc_handle).unwrap().text, "abc");
         assert_eq!(cool_texts.get(&new_def_handle).unwrap().text, "def");
         assert_eq!(cool_texts.get(&new_ghi_handle).unwrap().text, "ghi");
+    }
+
+    #[test]
+    fn add_asset_with_path() {
+        let mut app = create_app().0;
+
+        app.init_asset::<TestAsset>();
+
+        let asset_server = app.world().resource::<AssetServer>().clone();
+        let handle = asset_server.add_with_path("this_is_a_file_path", TestAsset);
+
+        assert_eq!(
+            handle.path().cloned(),
+            Some(AssetPath::from("this_is_a_file_path"))
+        );
+
+        app.update();
+
+        // The asset made it to the world.
+        assert!(app
+            .world()
+            .resource::<Assets<TestAsset>>()
+            .get(&handle)
+            .is_some());
+
+        let loaded_handle = asset_server.load::<TestAsset>("this_is_a_file_path");
+        assert_eq!(handle, loaded_handle);
+    }
+
+    #[test]
+    fn loader_dependencies_triggers_reload() {
+        let (mut app, dir, sender) = create_app_with_source_event_sender();
+
+        #[derive(TypePath)]
+        struct LoaderWithImmediateLoad(Mutex<u8>);
+
+        impl AssetLoader for LoaderWithImmediateLoad {
+            type Asset = U8Asset;
+            type Settings = ();
+            type Error = BevyError;
+
+            async fn load(
+                &self,
+                _reader: &mut dyn Reader,
+                _settings: &Self::Settings,
+                load_context: &mut LoadContext<'_>,
+            ) -> Result<Self::Asset, Self::Error> {
+                let value = {
+                    let mut value = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    *value += 1;
+                    U8Asset(*value)
+                };
+
+                // This load is now considered a loader dependency, since we could have used it to
+                // decide on the value of this asset.
+                load_context
+                    .load_builder()
+                    .load_value::<TestAsset>("blah.txt")
+                    .await
+                    .unwrap();
+                Ok(value)
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["root"]
+            }
+        }
+
+        // Insert some dummy text so there's something for the loader to load even though we don't
+        // read the bytes.
+        dir.insert_asset_text(Path::new("hi.root"), "");
+        dir.insert_asset_text(Path::new("blah.txt"), "");
+
+        app.init_asset::<TestAsset>()
+            .init_asset::<U8Asset>()
+            .register_asset_loader(TrivialLoader)
+            .register_asset_loader(LoaderWithImmediateLoad(Default::default()));
+        let asset_server = app.world().resource::<AssetServer>().clone();
+
+        let handle = asset_server.load::<U8Asset>("hi.root");
+        run_app_until(&mut app, |_| asset_server.is_loaded(&handle).then_some(()));
+
+        assert_eq!(get(app.world(), handle.id()).unwrap().0, 1);
+
+        // Clear out any messages so we only pay attention to new messages.
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<U8Asset>>>()
+            .clear();
+
+        // Send an event that the blah.txt asset changed. This should trigger our hi.root loader to
+        // load, since it's a loader dependency.
+        sender
+            .send_blocking(AssetSourceEvent::ModifiedAsset(PathBuf::from("blah.txt")))
+            .unwrap();
+
+        run_app_until(&mut app, |world| {
+            for event in world
+                .resource_mut::<Messages<AssetEvent<U8Asset>>>()
+                .drain()
+            {
+                if let AssetEvent::Modified { id } = event
+                    && id == handle.id()
+                {
+                    return Some(());
+                }
+            }
+            None
+        });
+
+        assert_eq!(get(app.world(), handle.id()).unwrap().0, 2);
+    }
+
+    #[test]
+    fn subasset_context_loader_dependencies_are_respected() {
+        let (mut app, dir, sender) = create_app_with_source_event_sender();
+
+        #[derive(TypePath)]
+        struct LoaderWithSubassetLoad(Mutex<u8>);
+
+        impl AssetLoader for LoaderWithSubassetLoad {
+            type Asset = U8Asset;
+            type Settings = ();
+            type Error = BevyError;
+
+            async fn load(
+                &self,
+                _reader: &mut dyn Reader,
+                _settings: &Self::Settings,
+                load_context: &mut LoadContext<'_>,
+            ) -> Result<Self::Asset, Self::Error> {
+                let value = {
+                    let mut value = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    *value += 1;
+                    U8Asset(*value)
+                };
+
+                let mut inner_context = load_context.begin_labeled_asset();
+                let inner_value = inner_context
+                    .load_builder()
+                    .load_value::<TestAsset>("blah.txt")
+                    .await
+                    .unwrap();
+                // Finish the context since all inner contexts should be marked finished and added.
+                let inner_value = inner_context.finish(inner_value.take());
+                load_context.add_loaded_labeled_asset("Blah", inner_value);
+
+                Ok(value)
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["root"]
+            }
+        }
+
+        // Insert some dummy text so there's something for the loader to load even though we don't
+        // read the bytes.
+        dir.insert_asset_text(Path::new("hi.root"), "");
+        dir.insert_asset_text(Path::new("blah.txt"), "");
+
+        app.init_asset::<TestAsset>()
+            .init_asset::<U8Asset>()
+            .register_asset_loader(TrivialLoader)
+            .register_asset_loader(LoaderWithSubassetLoad(Default::default()));
+        let asset_server = app.world().resource::<AssetServer>().clone();
+
+        let handle = asset_server.load::<U8Asset>("hi.root");
+        run_app_until(&mut app, |_| asset_server.is_loaded(&handle).then_some(()));
+
+        assert_eq!(get(app.world(), handle.id()).unwrap().0, 1);
+
+        // Clear out any messages so we only pay attention to new messages.
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<U8Asset>>>()
+            .clear();
+
+        // Send an event that the blah.txt asset changed. This should trigger our hi.root loader to
+        // load, since it's a loader dependency.
+        sender
+            .send_blocking(AssetSourceEvent::ModifiedAsset(PathBuf::from("blah.txt")))
+            .unwrap();
+
+        // Due to https://github.com/bevyengine/bevy/issues/27179, this test currently fails. Once
+        // the issue is fixed, here is the correct assertion. For now, we use an incorrect assertion
+        // so we are notified if the behavior changes (i.e., gets fixed).
+
+        // run_app_until(&mut app, |world| {
+        //     for event in world
+        //         .resource_mut::<Messages<AssetEvent<U8Asset>>>()
+        //         .drain()
+        //     {
+        //         if let AssetEvent::Modified { id } = event
+        //             && id == handle.id()
+        //         {
+        //             return Some(());
+        //         }
+        //     }
+        //     None
+        // });
+        // assert_eq!(get(app.world(), handle.id()).unwrap().0, 2);
+
+        for _ in 0..10000 {
+            app.update();
+            for event in app
+                .world_mut()
+                .resource_mut::<Messages<AssetEvent<U8Asset>>>()
+                .drain()
+            {
+                if let AssetEvent::Modified { id } = event
+                    && id == handle.id()
+                {
+                    panic!("the issue is fixed! See the comment above");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cannot_load_unapproved_through_load_value() {
+        let (mut app, dir) = create_app();
+
+        dir.insert_asset_text(
+            Path::new("parent.cool.ron"),
+            r#"(
+                text: "parent",
+                dependencies: [],
+                embedded_dependencies: ["../child.cool.ron"],
+                sub_texts: [],
+            )"#,
+        );
+        dir.insert_asset_text(
+            Path::new("../child.cool.ron"),
+            r#"(
+                text: "child",
+                dependencies: [],
+                embedded_dependencies: [],
+                sub_texts: [],
+            )"#,
+        );
+
+        app.init_asset::<CoolText>()
+            .init_asset::<SubText>()
+            // The CoolTextLoader uses load_value for its embedded_dependencies.
+            .register_asset_loader(CoolTextLoader);
+
+        let asset_server = app.world().resource::<AssetServer>().clone();
+        let handle = asset_server.load::<CoolText>("parent.cool.ron");
+
+        run_app_until(&mut app, |_| {
+            asset_server.load_state(&handle).is_failed().then_some(())
+        });
+
+        let LoadState::Failed(error) = asset_server.load_state(&handle) else {
+            unreachable!()
+        };
+
+        // We could try downcasting the error, but it's much easier (and more readable) to just
+        // print it and make sure the message is what we expect.
+        assert!(format!("{error}").contains("Asset path \"../child.cool.ron\" is unapproved."));
+    }
+
+    #[test]
+    fn cannot_load_unapproved_through_read_asset() {
+        #[derive(TypePath)]
+        struct ReadAssetLoader;
+
+        impl AssetLoader for ReadAssetLoader {
+            type Asset = SubText;
+            type Settings = ();
+            type Error = BevyError;
+
+            async fn load(
+                &self,
+                _reader: &mut dyn Reader,
+                _settings: &Self::Settings,
+                load_context: &mut LoadContext<'_>,
+            ) -> Result<Self::Asset, Self::Error> {
+                let path = AssetPath::from("../child.txt");
+                let mut reader = load_context.read_asset(path).await?;
+                let mut str = String::new();
+                reader.read_to_string(&mut str).await?;
+                Ok(SubText { text: str })
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["txt.ref"]
+            }
+        }
+
+        let (mut app, dir) = create_app();
+
+        dir.insert_asset_text(Path::new("parent.txt.ref"), "");
+        dir.insert_asset_text(Path::new("../child.txt"), "hi mom");
+
+        app.init_asset::<SubText>()
+            .register_asset_loader(ReadAssetLoader);
+
+        let asset_server = app.world().resource::<AssetServer>().clone();
+        let handle = asset_server.load::<SubText>("parent.txt.ref");
+
+        run_app_until(&mut app, |_| {
+            asset_server.load_state(&handle).is_failed().then_some(())
+        });
+
+        let LoadState::Failed(error) = asset_server.load_state(&handle) else {
+            unreachable!()
+        };
+
+        // We could try downcasting the error, but it's much easier (and more readable) to just
+        // print it and make sure the message is what we expect.
+        assert!(format!("{error}").contains("Asset path \"../child.txt\" is unapproved."));
+    }
+
+    #[test]
+    fn subasset_hot_reload_is_broken() {
+        let (mut app, dir) = create_app();
+
+        #[derive(Asset, TypePath)]
+        struct MyAsset {
+            value: u8,
+            subasset: Handle<U8Asset>,
+        }
+
+        #[derive(TypePath)]
+        struct MySettingsLoader;
+
+        #[derive(Default, Serialize, Deserialize)]
+        struct MySettings(u8);
+
+        impl AssetLoader for MySettingsLoader {
+            type Asset = MyAsset;
+            type Settings = MySettings;
+            type Error = BevyError;
+
+            async fn load(
+                &self,
+                _reader: &mut dyn Reader,
+                settings: &Self::Settings,
+                load_context: &mut LoadContext<'_>,
+            ) -> Result<Self::Asset, Self::Error> {
+                let subasset = load_context.add_labeled_asset("Blah", U8Asset(settings.0));
+                Ok(MyAsset {
+                    value: settings.0,
+                    subasset,
+                })
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["world"]
+            }
+        }
+
+        app.init_asset::<MyAsset>()
+            .init_asset::<U8Asset>()
+            .register_asset_loader(MySettingsLoader);
+
+        dir.insert_asset_text(Path::new("hello.world"), "");
+
+        let asset_server = app.world().resource::<AssetServer>().clone();
+        // Load the root asset.
+        let root_handle = asset_server
+            .load_builder()
+            .with_settings(|settings: &mut MySettings| {
+                settings.0 = 10;
+            })
+            .load::<MyAsset>("hello.world");
+        run_app_until(&mut app, |_| {
+            asset_server.is_loaded(&root_handle).then_some(())
+        });
+
+        let root_asset = app
+            .world()
+            .resource::<Assets<MyAsset>>()
+            .get(&root_handle)
+            .unwrap();
+        assert_eq!(root_asset.value, 10);
+        let subasset_handle = root_asset.subasset.clone();
+        let subasset = app
+            .world()
+            .resource::<Assets<U8Asset>>()
+            .get(&subasset_handle)
+            .unwrap();
+        assert_eq!(subasset.0, 10);
+
+        // Now stop keeping the root asset alive. The root asset is gone.
+        drop(root_handle);
+
+        // Clear all the messages so we only look for new messages.
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<U8Asset>>>()
+            .clear();
+
+        asset_server.reload("hello.world");
+        let modified = 'modified: {
+            for _ in 0..10000 {
+                app.update();
+                for message in app
+                    .world()
+                    .resource::<Messages<AssetEvent<U8Asset>>>()
+                    .iter_current_update_messages()
+                {
+                    if let AssetEvent::Modified { .. } = message {
+                        break 'modified true;
+                    }
+                }
+            }
+            false
+        };
+
+        // Due to https://github.com/bevyengine/bevy/issues/27102, this test fails. Here is the
+        // current assertion for when that bug is fixed.
+
+        // assert!(modified);
+        // let subasset = app
+        //     .world()
+        //     .resource::<Assets<U8Asset>>()
+        //     .get(&subasset_handle)
+        //     .unwrap();
+        // // This could also be 10 if we want the behavior to be that with_settings persists even
+        // // if the root handle is dropped.
+        // assert_eq!(subasset.0, 0);
+
+        assert!(!modified);
     }
 }

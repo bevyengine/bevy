@@ -10,7 +10,7 @@ use bevy_log::warn;
 use bevy_math::{AspectRatio, UVec2};
 use wgpu::{
     Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDimension,
-    TextureFormat, TextureUsages,
+    TextureFormat, TextureUsages, TextureViewDimension,
 };
 use wgpu_types::{TextureDataOrder, TextureDescriptor, TextureViewDescriptor};
 
@@ -64,12 +64,31 @@ impl RenderAsset for GpuImage {
 
     /// Converts the extracted image into a [`GpuImage`].
     fn prepare_asset(
-        image: Self::SourceAsset,
+        mut image: Self::SourceAsset,
         id: AssetId<Self::SourceAsset>,
         (render_device, render_queue, default_sampler): &mut SystemParamItem<Self::Param>,
         previous_asset: Option<&Self>,
     ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
         let had_data = image.data.is_some();
+
+        if image
+            .texture_descriptor
+            .texture_binding_view_dimension
+            .is_none()
+        {
+            let layers = image.texture_descriptor.array_layer_count();
+            image.texture_descriptor.texture_binding_view_dimension = image
+                .texture_view_descriptor
+                .as_ref()
+                .and_then(|descriptor| descriptor.dimension)
+                .filter(|dimension| match dimension {
+                    TextureViewDimension::D2 => layers == 1,
+                    TextureViewDimension::Cube => layers == 6,
+                    TextureViewDimension::CubeArray => false,
+                    _ => true,
+                });
+        }
+
         let texture = if let Some(prev) = previous_asset
             && prev.texture_descriptor == image.texture_descriptor
             && (!had_data

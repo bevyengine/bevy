@@ -235,25 +235,25 @@ fn run_pancamera_controller(
 
     // === Movement
     let mut movement = Vec2::ZERO;
-    if let Some(key) = controller.key_left {
-        if key_input.pressed(key) {
-            movement.x -= 1.0;
-        }
+    if let Some(key) = controller.key_left
+        && key_input.pressed(key)
+    {
+        movement.x -= 1.0;
     }
-    if let Some(key) = controller.key_right {
-        if key_input.pressed(key) {
-            movement.x += 1.0;
-        }
+    if let Some(key) = controller.key_right
+        && key_input.pressed(key)
+    {
+        movement.x += 1.0;
     }
-    if let Some(key) = controller.key_down {
-        if key_input.pressed(key) {
-            movement.y -= 1.0;
-        }
+    if let Some(key) = controller.key_down
+        && key_input.pressed(key)
+    {
+        movement.y -= 1.0;
     }
-    if let Some(key) = controller.key_up {
-        if key_input.pressed(key) {
-            movement.y += 1.0;
-        }
+    if let Some(key) = controller.key_up
+        && key_input.pressed(key)
+    {
+        movement.y += 1.0;
     }
 
     if movement != Vec2::ZERO {
@@ -267,30 +267,30 @@ fn run_pancamera_controller(
     }
 
     // === Rotation
-    if let Some(key) = controller.key_rotate_ccw {
-        if key_input.pressed(key) {
-            transform.rotate_z(controller.rotation_speed * dt);
-        }
+    if let Some(key) = controller.key_rotate_ccw
+        && key_input.pressed(key)
+    {
+        transform.rotate_z(controller.rotation_speed * dt);
     }
-    if let Some(key) = controller.key_rotate_cw {
-        if key_input.pressed(key) {
-            transform.rotate_z(-controller.rotation_speed * dt);
-        }
+    if let Some(key) = controller.key_rotate_cw
+        && key_input.pressed(key)
+    {
+        transform.rotate_z(-controller.rotation_speed * dt);
     }
 
     // === Zoom
     let mut zoom_amount = 0.0;
 
     // (with keys)
-    if let Some(key) = controller.key_zoom_in {
-        if key_input.pressed(key) {
-            zoom_amount -= controller.zoom_speed;
-        }
+    if let Some(key) = controller.key_zoom_in
+        && key_input.pressed(key)
+    {
+        zoom_amount -= controller.zoom_speed;
     }
-    if let Some(key) = controller.key_zoom_out {
-        if key_input.pressed(key) {
-            zoom_amount += controller.zoom_speed;
-        }
+    if let Some(key) = controller.key_zoom_out
+        && key_input.pressed(key)
+    {
+        zoom_amount += controller.zoom_speed;
     }
 
     // (with mouse wheel)
@@ -314,57 +314,93 @@ fn run_pancamera_controller(
     transform.scale = Vec3::splat(controller.zoom_factor);
 }
 
-/// A component attached to window entities that holds the id of an
-/// active `handle_mouse_pan` observer. It is None if there is no
-/// such observer.
+/// A component attached to window entities that holds the id of an active `handle_mouse_pan`
+/// observer.
 #[derive(Component)]
-struct HandleMousePanObserver(Option<Entity>);
+struct HandleMousePanObserver {
+    /// The observer watching the window entity for drag events.
+    observer: Entity,
+    /// The number of drags that have started for this window entity. This is the number of drags
+    /// that must complete before the observer is removed.
+    drags_started: usize,
+}
 
 fn add_window_observer(
     drag_start: On<PointerDragStart>,
     mut commands: Commands,
-    render_targets: Query<&RenderTarget, With<PanCamera>>,
-    primary_window: Single<Entity, With<PrimaryWindow>>,
+    pan_cameras: Query<&RenderTarget, With<PanCamera>>,
+    windows: Query<Has<PrimaryWindow>, With<Window>>,
+    mut handle_mouse_pan_observers: Query<&mut HandleMousePanObserver>,
 ) {
-    for render_target in render_targets.iter() {
-        if let RenderTarget::Window(window) = render_target {
-            let entity = match window {
-                WindowRef::Primary => primary_window.entity(),
-                WindowRef::Entity(entity) => *entity,
+    let Ok(is_primary) = windows.get(drag_start.entity) else {
+        // Bail out immediately if this entity isn't a window.
+        return;
+    };
+    let interested = 'interested: {
+        for render_target in pan_cameras.iter() {
+            let RenderTarget::Window(window) = render_target else {
+                continue;
             };
-            if entity == drag_start.entity {
-                let observer_id = commands
-                    .spawn(Observer::new(handle_mouse_pan).with_entity(entity))
-                    .id();
-                commands
-                    .entity(entity)
-                    .insert(HandleMousePanObserver(Some(observer_id)));
+            match window {
+                WindowRef::Primary => {
+                    if is_primary {
+                        break 'interested true;
+                    }
+                }
+                WindowRef::Entity(entity) => {
+                    if *entity == drag_start.entity {
+                        break 'interested true;
+                    }
+                }
             }
         }
+        false
+    };
+
+    if !interested {
+        // There's no PanCamera looking at this window. Don't add the observer.
+        return;
     }
+
+    if let Ok(mut existing_observer) = handle_mouse_pan_observers.get_mut(drag_start.entity) {
+        // There is already a drag observer for this window. Just track that there's an extra
+        // drag.
+        existing_observer.drags_started += 1;
+        return;
+    }
+    let observer = commands
+        .spawn(Observer::new(handle_mouse_pan).with_entity(drag_start.entity))
+        .id();
+    commands
+        .entity(drag_start.entity)
+        .insert(HandleMousePanObserver {
+            observer,
+            drags_started: 1,
+        });
 }
 
 fn remove_window_observer(
     drag_end: On<PointerDragEnd>,
     mut commands: Commands,
-    render_targets: Query<&RenderTarget, With<PanCamera>>,
     mut handle_mouse_pan_observer: Query<&mut HandleMousePanObserver>,
-    primary_window: Single<Entity, With<PrimaryWindow>>,
 ) {
-    for render_target in render_targets.iter() {
-        if let RenderTarget::Window(window) = render_target {
-            let entity = match window {
-                WindowRef::Primary => primary_window.entity(),
-                WindowRef::Entity(entity) => *entity,
-            };
-            if entity == drag_end.entity
-                && let Ok(mut observer) = handle_mouse_pan_observer.get_mut(entity)
-                && let Some(observer_entity) = observer.0.take()
-            {
-                commands.entity(observer_entity).despawn();
-            }
-        }
+    let Ok(mut handle_mouse_pan_observer) = handle_mouse_pan_observer.get_mut(drag_end.entity)
+    else {
+        // Bail out immediately if this entity doesn't have an observer we need to remove.
+        return;
+    };
+    if handle_mouse_pan_observer.drags_started != 1 {
+        // There's still a drag keeping this observer alive.
+        handle_mouse_pan_observer.drags_started -= 1;
+        return;
     }
+
+    commands
+        .entity(drag_end.entity)
+        .try_remove::<HandleMousePanObserver>();
+    commands
+        .entity(handle_mouse_pan_observer.observer)
+        .try_despawn();
 }
 
 fn handle_mouse_pan(

@@ -1,3 +1,4 @@
+use core::any::Any;
 use core::fmt::Debug;
 use core::ops::{Deref, DerefMut};
 
@@ -86,12 +87,10 @@ mod sealed {
     /// trait objects, without breaking object safety rules by making it `Sized`. Additional bounds
     /// are included for downcasting, and fulfilling the trait bounds on `Projection`.
     pub trait DynCameraProjection:
-        CameraProjection + core::fmt::Debug + Send + Sync + downcast_rs::Downcast
+        CameraProjection + core::fmt::Debug + Send + Sync + core::any::Any
     {
         fn clone_box(&self) -> Box<dyn DynCameraProjection>;
     }
-
-    downcast_rs::impl_downcast!(DynCameraProjection);
 
     impl<T> DynCameraProjection for T
     where
@@ -151,7 +150,7 @@ impl CustomProjection {
     where
         P: CameraProjection + Debug + Send + Sync + Clone + 'static,
     {
-        self.dyn_projection.downcast_ref()
+        (&*self.dyn_projection as &dyn Any).downcast_ref()
     }
 
     /// Returns a mutable  reference to the [`CameraProjection`] `P`.
@@ -175,7 +174,7 @@ impl CustomProjection {
     where
         P: CameraProjection + Debug + Send + Sync + Clone + 'static,
     {
-        self.dyn_projection.downcast_mut()
+        (&mut *self.dyn_projection as &mut dyn Any).downcast_mut()
     }
 }
 
@@ -215,8 +214,14 @@ impl DerefMut for CustomProjection {
 #[derive(Component, Debug, Clone, Reflect, From)]
 #[reflect(Component, Default, Debug, Clone)]
 pub enum Projection {
+    /// A 3D camera projection in which distant objects appear smaller than close objects.
+    /// See [`PerspectiveProjection`] for more information.
     Perspective(PerspectiveProjection),
+    /// A projection that uses parallel lines, so objects stay the same size regardless
+    /// of their distance from the camera. See [`OrthographicProjection`] for more information.
     Orthographic(OrthographicProjection),
+    /// A custom camera projection, defined by a type that implements [`CameraProjection`].
+    /// Use [`Projection::custom`] to create one.
     Custom(CustomProjection),
 }
 
@@ -330,7 +335,7 @@ pub struct PerspectiveProjection {
     /// camera.
     ///
     /// See the `calculate_mirror_camera_transform_and_projection` function in
-    /// the `mirror` example for an exhaustive example of usage.
+    /// the [`mirror` example](https://github.com/bevyengine/bevy/blob/latest/examples/3d/mirror.rs) for an exhaustive example of usage.
     pub near_clip_plane: Vec4,
 }
 
@@ -535,23 +540,44 @@ pub enum ScalingMode {
     /// Manually specify the projection's size, ignoring window resizing. The image will stretch.
     ///
     /// Arguments describe the area of the world that is shown (in world units).
-    Fixed { width: f32, height: f32 },
+    Fixed {
+        /// The width of the projection in world units, before [`OrthographicProjection::scale`] is applied.
+        width: f32,
+        /// The height of the projection in world units, before [`OrthographicProjection::scale`] is applied.
+        height: f32,
+    },
     /// Keeping the aspect ratio while the axes can't be smaller than given minimum.
     ///
     /// Arguments are in world units.
-    AutoMin { min_width: f32, min_height: f32 },
+    AutoMin {
+        /// The minimum width of the projection in world units, before [`OrthographicProjection::scale`] is applied.
+        min_width: f32,
+        /// The minimum height of the projection in world units, before [`OrthographicProjection::scale`] is applied.
+        min_height: f32,
+    },
     /// Keeping the aspect ratio while the axes can't be bigger than given maximum.
     ///
     /// Arguments are in world units.
-    AutoMax { max_width: f32, max_height: f32 },
+    AutoMax {
+        /// The maximum width of the projection in world units, before [`OrthographicProjection::scale`] is applied.
+        max_width: f32,
+        /// The maximum height of the projection in world units, before [`OrthographicProjection::scale`] is applied.
+        max_height: f32,
+    },
     /// Keep the projection's height constant; width will be adjusted to match aspect ratio.
     ///
     /// The argument is the desired height of the projection in world units.
-    FixedVertical { viewport_height: f32 },
+    FixedVertical {
+        /// The height of the projection in world units, before [`OrthographicProjection::scale`] is applied.
+        viewport_height: f32,
+    },
     /// Keep the projection's width constant; height will be adjusted to match aspect ratio.
     ///
     /// The argument is the desired width of the projection in world units.
-    FixedHorizontal { viewport_width: f32 },
+    FixedHorizontal {
+        /// The width of the projection in world units, before [`OrthographicProjection::scale`] is applied.
+        viewport_width: f32,
+    },
 }
 
 /// Project a 3D space onto a 2D surface using parallel lines, i.e., unlike [`PerspectiveProjection`],

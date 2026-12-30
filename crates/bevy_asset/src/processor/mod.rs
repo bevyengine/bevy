@@ -64,6 +64,7 @@ use bevy_platform::{
     sync::{PoisonError, RwLock},
 };
 use bevy_tasks::IoTaskPool;
+use derive_more::derive::From;
 use futures_io::ErrorKind;
 use futures_lite::{AsyncWriteExt, StreamExt};
 use futures_util::{select_biased, FutureExt};
@@ -413,7 +414,9 @@ impl AssetProcessor {
                     pending_tasks -= 1;
                     if pending_tasks == 0 {
                         // clean up metadata in asset server
-                        self.server.write_infos().consume_handle_drop_events();
+                        self.server
+                            .write_infos()
+                            .consume_handle_drop_events(self.server.asset_event_sender());
                         self.data
                             .processing_state
                             .set_state(ProcessorState::Finished)
@@ -1082,7 +1085,7 @@ impl AssetProcessor {
                     let meta = processor.default_meta(MetaTypePathKind::Long);
                     (meta, Some(processor))
                 } else {
-                    match server.get_path_asset_loader(asset_path.clone()).await {
+                    match server.get_asset_loader_with_path(asset_path.clone()).await {
                         Ok(loader) => (loader.default_meta(), None),
                         Err(MissingAssetLoaderForExtensionError { .. }) => {
                             let meta: Box<dyn AssetMetaDyn> =
@@ -1826,14 +1829,15 @@ pub enum ProcessorState {
 }
 
 /// An error that occurs when initializing the [`AssetProcessor`].
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum InitializeError {
     #[error(transparent)]
     FailedToReadSourcePaths(AssetReaderError),
     #[error(transparent)]
     FailedToReadDestinationPaths(AssetReaderError),
     #[error("Failed to validate asset log: {0}")]
-    ValidateLogError(#[from] ValidateLogError),
+    #[from(ValidateLogError)]
+    ValidateLogError(ValidateLogError),
 }
 
 /// An error when attempting to set the transaction log factory.

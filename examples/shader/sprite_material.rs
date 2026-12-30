@@ -1,8 +1,10 @@
-//! Demonstrates using `SpriteMaterial`s to create custom materials for sprites
+//! Demonstrates using `SpriteMaterial`s to create custom materials for sprites.
+//!
+//! The sprites share one material and use a `MeshTag` to vary the effect per sprite.
 
 use bevy::{
-    input::common_conditions::input_just_pressed, prelude::*, render::render_resource::AsBindGroup,
-    shader::ShaderRef,
+    input::common_conditions::input_just_pressed, mesh::MeshTag, prelude::*,
+    render::render_resource::AsBindGroup, shader::ShaderRef,
 };
 
 /// This example uses a shader source file from the assets subdirectory
@@ -80,17 +82,32 @@ enum DissolveState {
     Hidden,
 }
 
-fn setup(mut commands: Commands) {
+fn setup(mut commands: Commands, mut materials: ResMut<Assets<DissolveMaterial>>) {
     commands.spawn(Camera2d);
     commands.spawn(Text::new("Space to dissolve"));
 
-    commands.queue_spawn_scene(bsn! {
+    // One material for every sprite, so they all dissolve together.
+    let material = materials.add(DissolveMaterial::new(0.0));
+    for index in 0..3 {
+        commands.queue_spawn_scene(bird(index, material.clone()));
+    }
+}
+
+fn bird(index: u32, material: Handle<DissolveMaterial>) -> impl Scene {
+    let x = (index as f32 - 1.0) * 320.0;
+    bsn! {
         Sprite {
             image: "branding/bevy_bird_dark.png",
         }
+        Transform {
+            translation: Vec3::new(x, 0.0, 0.0),
+            scale: Vec3::splat(0.5),
+        }
         DissolveState::Visible
-        SpriteMaterial<DissolveMaterial>(asset_value(DissolveMaterial::new(0.0)))
-    });
+        SpriteMaterial<DissolveMaterial>(material)
+        // Read by the shader to give each sprite its own burn pattern.
+        MeshTag::new(index)
+    }
 }
 
 fn dissolve_on_input(dissolving: Query<(Entity, &DissolveState)>, mut commands: Commands) {

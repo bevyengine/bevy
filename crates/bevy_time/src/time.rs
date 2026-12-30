@@ -206,7 +206,7 @@ pub struct Time<T: Default = ()> {
 }
 
 impl<T: Default> Time<T> {
-    const DEFAULT_WRAP_PERIOD: Duration = Duration::from_secs(3600); // 1 hour
+    const DEFAULT_WRAP_PERIOD: Duration = Duration::from_hours(1);
 
     /// Create a new clock from context with [`Self::delta`] and [`Self::elapsed`] starting from
     /// zero.

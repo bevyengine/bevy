@@ -383,6 +383,16 @@ where
         }
     }
 
+    /// Returns the number of allocations in this slab.
+    pub(crate) fn allocation_count(&self) -> usize {
+        match self {
+            Slab::General(general_slab) => {
+                general_slab.resident_allocations.len() + general_slab.pending_allocations.len()
+            }
+            Slab::LargeObject(_) => 1,
+        }
+    }
+
     /// Returns the [`SlabItemLayout`] associated with this slab.
     pub fn element_layout(&self) -> &I::Layout {
         match self {
@@ -705,6 +715,12 @@ where
         slabs_to_grow: &mut HashMap<SlabId<I>, SlabToReallocate>,
         settings: &SlabAllocatorSettings,
     ) {
+        assert_eq!(
+            layout.slot_size() % wgpu::COPY_BUFFER_ALIGNMENT,
+            0,
+            "`SlabItemLayout::size() * elements_per_slot()` must be a multiple of `COPY_BUFFER_ALIGNMENT`"
+        );
+
         let candidate_slabs = self.slab_layouts.entry(layout.clone()).or_default();
 
         // Loop through the slabs that accept elements of the appropriate type
@@ -1044,6 +1060,7 @@ where
 
                 // Create the buffer and its data in one go.
                 let buffer_usages = large_object_slab.element_layout.buffer_usages()
+                    | BufferUsages::COPY_SRC
                     | BufferUsages::COPY_DST
                     | self.extra_buffer_usages;
                 let buffer = render_device.create_buffer(&BufferDescriptor {
@@ -1215,6 +1232,42 @@ mod tests {
         }
     }
 
+    struct UnalignedItem;
+
+    impl SlabItem for UnalignedItem {
+        type Key = u32;
+        type Layout = UnalignedLayout;
+
+        fn label() -> Cow<'static, str> {
+            "unaligned".into()
+        }
+    }
+
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    struct UnalignedLayout;
+
+    impl SlabItemLayout for UnalignedLayout {
+        fn size(&self) -> u64 {
+            2
+        }
+
+        fn elements_per_slot(&self) -> u32 {
+            1
+        }
+
+        fn buffer_usages(&self) -> BufferUsages {
+            BufferUsages::INDEX
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "elements_per_slot")]
+    fn unaligned_slot_size_panics() {
+        let mut allocator = SlabAllocator::<UnalignedItem>::new();
+        let mut stage = allocator.stage_allocation();
+        stage.allocate(&0, 6, UnalignedLayout, &test_settings());
+    }
+
     /// Small slabs, so that a leak shows up as slab growth within a few rounds.
     fn test_settings() -> SlabAllocatorSettings {
         SlabAllocatorSettings {
@@ -1336,6 +1389,22 @@ mod tests {
             "reallocating live keys left the previous dedicated slabs behind"
         );
         assert_eq!(allocator.key_to_slab.len(), 4);
+    }
+
+    #[test]
+    fn large_object_slab_buffer_has_copy_src() {
+        let (device, queue) = create_dummy_device();
+        let mut allocator = SlabAllocator::<TestItem>::new();
+
+        allocate_large_round(&mut allocator, 0..1, &device, &queue);
+        allocator.copy_element_data(&0, 4, |_| {}, &device, &queue);
+
+        let slab_id = allocator.key_to_slab[&0];
+        assert!(allocator
+            .buffer_for_slab(slab_id)
+            .unwrap()
+            .usage()
+            .contains(BufferUsages::COPY_SRC));
     }
 
     /// A slab genuinely emptied during an allocation stage must be reclaimed, or

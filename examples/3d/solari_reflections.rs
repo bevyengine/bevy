@@ -611,7 +611,7 @@ fn threshold_tick(roughness: f32) -> impl Bundle {
 
 fn pause_scene(key_input: Res<ButtonInput<KeyCode>>, mut state: ResMut<DemoState>) {
     if key_input.just_pressed(KeyCode::Space) {
-        state.paused = !state.paused;
+        state.paused.toggle();
     }
 }
 
@@ -631,7 +631,7 @@ fn toggle_metallic(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     if key_input.just_pressed(KeyCode::Digit1) {
-        state.metallic = !state.metallic;
+        state.metallic.toggle();
         set_metallic(
             &mut materials.get_mut(&test_material.0).unwrap(),
             state.metallic,
@@ -641,10 +641,10 @@ fn toggle_metallic(
 
 fn toggle_mirror_motion(key_input: Res<ButtonInput<KeyCode>>, mut state: ResMut<DemoState>) {
     if key_input.just_pressed(KeyCode::Digit8) {
-        state.pan_mirror = !state.pan_mirror;
+        state.pan_mirror.toggle();
     }
     if key_input.just_pressed(KeyCode::Digit9) {
-        state.slide_mirror = !state.slide_mirror;
+        state.slide_mirror.toggle();
     }
 }
 
@@ -890,9 +890,16 @@ fn update_performance_text(
     }
 
     let mut total = 0.0;
-    let mut add_diagnostic = |name: &str, path: &'static str| {
-        let path = DiagnosticPath::new(path);
-        if let Some(value) = diagnostics.get(&path).and_then(Diagnostic::smoothed) {
+    let mut add_diagnostic = |name: &str, paths: &[&'static str]| {
+        if let Some(value) = paths
+            .iter()
+            .filter_map(|path| {
+                diagnostics
+                    .get(&DiagnosticPath::new(*path))
+                    .and_then(Diagnostic::smoothed)
+            })
+            .reduce(|a, b| a + b)
+        {
             text.push_str(&format!("{name:17}  {value:.2} ms\n"));
             total += value;
         }
@@ -900,16 +907,22 @@ fn update_performance_text(
 
     (add_diagnostic)(
         "Light tiles",
-        "render/solari_lighting/presample_light_tiles/elapsed_gpu",
+        &["render/solari_lighting/presample_light_tiles/elapsed_gpu"],
     );
     (add_diagnostic)(
         "World cache",
-        "render/solari_lighting/world_cache/elapsed_gpu",
+        &["render/solari_lighting/world_cache/elapsed_gpu"],
     );
-    (add_diagnostic)("Lighting", "render/solari_lighting/lighting/elapsed_gpu");
+    (add_diagnostic)("Lighting", &["render/solari_lighting/lighting/elapsed_gpu"]);
     #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
     if matches!(dlss_camera.single(), Ok(true)) {
-        (add_diagnostic)("DLSS-RR", "render/dlss_ray_reconstruction/elapsed_gpu");
+        (add_diagnostic)(
+            "DLSS-RR",
+            &[
+                "render/solari_lighting/resolve_denoiser_guides/elapsed_gpu",
+                "render/dlss_ray_reconstruction/elapsed_gpu",
+            ],
+        );
     }
     text.push_str(&format!("{:17}  {total:.2} ms\n", "Total"));
 }

@@ -17,6 +17,7 @@ use bevy_platform::collections::HashMap;
 use bevy_reflect::prelude::*;
 use bevy_window::PrimaryWindow;
 use core::{fmt::Debug, ops::Deref};
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Identifies a unique pointer entity. `Mouse` and `Touch` pointers are automatically spawned.
@@ -288,17 +289,25 @@ pub struct PointerInput {
     pub location: Location,
     /// The action that the event describes.
     pub action: PointerAction,
+    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
+    pub timestamp: Duration,
 }
 
 impl PointerInput {
     /// Creates a new pointer input event.
     ///
     /// Note that `location` refers to the position of the pointer *after* the event occurred.
-    pub fn new(pointer_id: PointerId, location: Location, action: PointerAction) -> PointerInput {
+    pub fn new(
+        pointer_id: PointerId,
+        location: Location,
+        action: PointerAction,
+        timestamp: Duration,
+    ) -> PointerInput {
         PointerInput {
             pointer_id,
             location,
             action,
+            timestamp,
         }
     }
 

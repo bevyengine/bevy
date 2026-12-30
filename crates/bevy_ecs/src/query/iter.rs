@@ -336,21 +336,24 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
         let table_id = archetype.table_id();
         let table = self.tables.get(table_id).unwrap_unchecked();
 
-        // Note: we cannot use `filter_table` here because the table might have been accessed by another system.
-        // If that happens the summary_tick might have traveled backwards, and that would hide some updates from
-        // this system.
-
-        D::set_archetype(
-            &mut self.cursor.fetch,
-            &self.query_state.fetch_state,
+        F::set_archetype(
+            &mut self.cursor.filter,
+            &self.query_state.filter_state,
             archetype_id,
             archetype,
             table_id,
             table,
         );
-        F::set_archetype(
-            &mut self.cursor.filter,
-            &self.query_state.filter_state,
+        // SAFETY: set_archetype was called prior.
+        let fetched_table =
+            unsafe { F::filter_table(&self.query_state.filter_state, &mut self.cursor.filter) };
+        if !fetched_table {
+            return accum;
+        }
+
+        D::set_archetype(
+            &mut self.cursor.fetch,
+            &self.query_state.fetch_state,
             archetype_id,
             archetype,
             table_id,
@@ -425,23 +428,24 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> QueryIter<'w, 's, D, F> {
             "archetype and its table must have the same length. "
         );
 
-        // Note: we cannot use `filter_table` here because the table might have been accessed by another system.
-        // If that happens the summary_tick might have traveled backwards, and that would hide some updates from
-        // this system.
-        // This can happen even if this archetype is the only one currently having entities in the table,
-        // because there might previously have been another entity in the table that was in a different archetype.
-
-        D::set_archetype(
-            &mut self.cursor.fetch,
-            &self.query_state.fetch_state,
+        F::set_archetype(
+            &mut self.cursor.filter,
+            &self.query_state.filter_state,
             archetype_id,
             archetype,
             table_id,
             table,
         );
-        F::set_archetype(
-            &mut self.cursor.filter,
-            &self.query_state.filter_state,
+        // SAFETY: set_archetype was called prior.
+        let fetched_table =
+            unsafe { F::filter_table(&self.query_state.filter_state, &mut self.cursor.filter) };
+        if !fetched_table {
+            return accum;
+        }
+
+        D::set_archetype(
+            &mut self.cursor.fetch,
+            &self.query_state.fetch_state,
             archetype_id,
             archetype,
             table_id,
@@ -1097,11 +1101,38 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter> Iterator for QueryIter<'w, 's, D,
         }
     }
 
+    #[inline]
+    fn nth(&mut self, mut n: usize) -> Option<Self::Item> {
+        loop {
+            let item = self.next()?;
+            if n == 0 {
+                return Some(item);
+            }
+            n -= 1;
+            if D::IS_ARCHETYPAL && F::IS_ARCHETYPAL {
+                // Every remaining row is a match, so rows can be skipped without fetching them.
+                n -= self.cursor.skip_in_current_storage(n);
+                n -= self
+                    .cursor
+                    .skip_whole_storages(n, self.tables, self.archetypes);
+            }
+        }
+    }
+
     fn size_hint(&self) -> (usize, Option<usize>) {
         let max_size = self.cursor.max_remaining(self.tables, self.archetypes);
         let archetype_query = D::IS_ARCHETYPAL && F::IS_ARCHETYPAL;
         let min_size = if archetype_query { max_size } else { 0 };
         (min_size as usize, Some(max_size as usize))
+    }
+
+    fn count(self) -> usize {
+        if D::IS_ARCHETYPAL && F::IS_ARCHETYPAL {
+            // Every remaining row matches, including those in the current storage.
+            self.cursor.max_remaining(self.tables, self.archetypes) as usize
+        } else {
+            self.fold(0, |count, _| count + 1)
+        }
     }
 
     #[inline]
@@ -3177,19 +3208,62 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
         }
     }
 
+    /// Advances past up to `n` rows of the current storage without fetching them; returns how many
+    /// were skipped. Only valid when every row matches (`D::IS_ARCHETYPAL && F::IS_ARCHETYPAL`).
+    fn skip_in_current_storage(&mut self, n: usize) -> usize {
+        let skip = n.min((self.current_len - self.current_row) as usize);
+        self.current_row += skip as u32;
+        skip
+    }
+
+    /// Drops unvisited storages, in order, while they hold no more than `n` rows in total; returns
+    /// how many rows they held. Only valid when every row matches
+    /// (`D::IS_ARCHETYPAL && F::IS_ARCHETYPAL`).
+    fn skip_whole_storages(
+        &mut self,
+        n: usize,
+        tables: &'w Tables,
+        archetypes: &'w Archetypes,
+    ) -> usize {
+        let mut skipped = 0;
+        while let Some(len) = self
+            .remaining_storage_entity_counts(tables, archetypes)
+            .next() // peeks: this iterates a copy
+            && skipped + len as usize <= n
+        {
+            skipped += len as usize;
+            self.storage_id_iter.next(); // drops that same storage
+        }
+        skipped
+    }
+
+    /// Entity counts of the storages not yet visited.
+    fn remaining_storage_entity_counts(
+        &self,
+        tables: &'w Tables,
+        archetypes: &'w Archetypes,
+    ) -> impl Iterator<Item = u32> + use<'w, 's, D, F> {
+        let is_dense = self.is_dense;
+        self.storage_id_iter.clone().map(move |id| {
+            // SAFETY: `is_dense` says which id `storage_id_iter` holds.
+            unsafe {
+                if is_dense {
+                    tables[id.table_id].entity_count()
+                } else {
+                    archetypes[id.archetype_id].len()
+                }
+            }
+        })
+    }
+
     /// How many values will this cursor return at most?
     ///
     /// Note that if `D::IS_ARCHETYPAL && F::IS_ARCHETYPAL`, the return value
     /// will be **the exact count of remaining values**.
     fn max_remaining(&self, tables: &'w Tables, archetypes: &'w Archetypes) -> u32 {
-        let ids = self.storage_id_iter.clone();
-        let remaining_matched: u32 = if self.is_dense {
-            // SAFETY: The if check ensures that storage_id_iter stores TableIds
-            unsafe { ids.map(|id| tables[id.table_id].entity_count()).sum() }
-        } else {
-            // SAFETY: The if check ensures that storage_id_iter stores ArchetypeIds
-            unsafe { ids.map(|id| archetypes[id.archetype_id].len()).sum() }
-        };
+        let remaining_matched: u32 = self
+            .remaining_storage_entity_counts(tables, archetypes)
+            .sum();
         remaining_matched + self.current_len - self.current_row
     }
 
@@ -3258,12 +3332,12 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
             let table_id = archetype.table_id();
             let table = tables.get(table_id).unwrap_unchecked();
 
-            // SAFETY: `archetype` and `tables` are from the world that `fetch` was created for,
-            // `fetch_state` is the state that `fetch` was initialized with.
+            // SAFETY: `archetype` and `tables` are from the world that `filter` was created for.
+            // `filter_state` is the state that `filter` was initialized with.
             unsafe {
-                D::set_archetype(
-                    &mut self.fetch,
-                    &query_state.fetch_state,
+                F::set_archetype(
+                    &mut self.filter,
+                    &query_state.filter_state,
                     archetype_id,
                     archetype,
                     table_id,
@@ -3271,12 +3345,19 @@ impl<'w, 's, D: QueryData, F: QueryFilter> QueryIterationCursor<'w, 's, D, F> {
                 );
             }
 
-            // SAFETY: `archetype` and `tables` are from the world that `filter` was created for.
-            // `filter_state` is the state that `filter` was initialized with.
+            // SAFETY: set_archetype was called prior.
+            let fetched_table =
+                unsafe { F::filter_table(&query_state.filter_state, &mut self.filter) };
+            if !fetched_table {
+                continue;
+            }
+
+            // SAFETY: `archetype` and `tables` are from the world that `fetch` was created for,
+            // `fetch_state` is the state that `fetch` was initialized with.
             unsafe {
-                F::set_archetype(
-                    &mut self.filter,
-                    &query_state.filter_state,
+                D::set_archetype(
+                    &mut self.fetch,
+                    &query_state.fetch_state,
                     archetype_id,
                     archetype,
                     table_id,
