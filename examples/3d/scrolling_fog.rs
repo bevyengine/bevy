@@ -31,6 +31,7 @@ fn main() {
             }),
             ..default()
         }))
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(DirectionalLightShadowMap { size: 4096 })
         .add_systems(Startup, setup)
         .add_systems(Update, scroll_fog)

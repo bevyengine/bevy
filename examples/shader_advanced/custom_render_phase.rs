@@ -68,6 +68,7 @@ const SHADER_ASSET_PATH: &str = "shaders/custom_stencil.wesl";
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, MeshStencilPhasePlugin))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .run();
 }

@@ -151,6 +151,7 @@ fn main() {
                 }),
             FeathersPlugins,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .init_resource::<AppStatus>()
         .init_resource::<AppTextures>()
         .insert_resource(UiTheme(create_dark_theme()))

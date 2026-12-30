@@ -33,6 +33,7 @@ fn main() {
             unapproved_path_mode: UnapprovedPathMode::Allow,
             ..default()
         }))
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(MipmapGeneratorSettings {
             // Manually setting anisotropic filtering to 16x
             anisotropic_filtering: 16,

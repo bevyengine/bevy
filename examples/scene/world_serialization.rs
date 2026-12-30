@@ -36,6 +36,7 @@ use std::{fs::File, io::Write};
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(
             Startup,
             (save_world_system, load_world_system, infotext_system),

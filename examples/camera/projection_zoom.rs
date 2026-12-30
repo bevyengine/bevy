@@ -25,6 +25,7 @@ struct CameraSettings {
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(CameraSettings {
             orthographic_viewport_height: 5.,
             // In orthographic projections, we specify camera scale relative to a default value of 1,

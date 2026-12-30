@@ -119,6 +119,7 @@ fn main() {
             }),
             FeathersPlugins,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_plugins(MaterialPlugin::<
             ExtendedMaterial<StandardMaterial, CustomDecalExtension>,
         >::default())

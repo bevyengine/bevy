@@ -18,6 +18,7 @@ fn main() {
             // Make sure to add the plugin
             InfiniteGridPlugin,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup_system)
         .add_systems(Update, toggle_visibility)
         .run();

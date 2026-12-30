@@ -18,6 +18,7 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .register_inspector_panel(
             "example.spin",
             InspectorPanel::new(

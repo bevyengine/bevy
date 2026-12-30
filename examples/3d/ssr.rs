@@ -233,6 +233,7 @@ fn main() {
             }),
             FeathersPlugins,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_plugins(MaterialPlugin::<ExtendedMaterial<StandardMaterial, Water>>::default())
         .add_systems(Startup, setup)
         .add_systems(Update, rotate_model)

@@ -194,17 +194,16 @@ fn main() {
 
     let no_solari = args.no_solari;
 
+    // With `--no-solari`, nothing emits light, so a flat ambient substitute keeps
+    // the geometry visible.
+    if no_solari {
+        app.insert_resource(GlobalAmbientLight {
+            brightness: 5_000.0,
+            ..default()
+        });
+    }
+
     app.insert_resource(ClearColor(Color::BLACK))
-        // With `--no-solari`, nothing emits light, so a flat ambient substitute keeps
-        // the geometry visible.
-        .insert_resource(if no_solari {
-            GlobalAmbientLight {
-                brightness: 5_000.0,
-                ..default()
-            }
-        } else {
-            GlobalAmbientLight::NONE
-        })
         .insert_resource(args)
         .insert_resource(WinitSettings::continuous())
         .insert_resource(Cinematic { active: true })

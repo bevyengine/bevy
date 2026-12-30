@@ -55,7 +55,6 @@ fn main() {
             blue: 0.02,
             alpha: 1.0,
         })))
-        .insert_resource(GlobalAmbientLight::NONE)
         .init_resource::<AppSettings>()
         .add_systems(Startup, setup)
         .add_systems(Update, tweak_scene)

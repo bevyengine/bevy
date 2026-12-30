@@ -14,6 +14,7 @@ use std::{
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup_scene)
         .add_systems(Update, (update_bloom_settings, bounce_spheres))
         .run();

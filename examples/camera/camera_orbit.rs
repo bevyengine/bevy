@@ -36,6 +36,7 @@ impl Default for CameraSettings {
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .init_resource::<CameraSettings>()
         .add_systems(Startup, (setup, instructions))
         .add_systems(Update, orbit)

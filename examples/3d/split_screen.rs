@@ -17,6 +17,7 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, FeathersPlugins))
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(UiTheme(create_dark_theme()))
         .add_systems(Startup, setup)
         .add_systems(Update, set_camera_viewports)

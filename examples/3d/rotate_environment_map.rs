@@ -15,6 +15,7 @@ use bevy::{
 pub fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, rotate_skybox_and_environment_map)
         .run();

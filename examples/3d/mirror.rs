@@ -119,6 +119,7 @@ fn main() {
             }),
             ..default()
         }))
+        .init_resource::<GlobalAmbientLight>()
         .add_plugins(MaterialPlugin::<
             ExtendedMaterial<StandardMaterial, ScreenSpaceTextureExtension>,
         >::default())

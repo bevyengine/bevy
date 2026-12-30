@@ -33,6 +33,7 @@ fn main() {
             TransformGizmoPlugin,
             FeathersPlugins,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(UiTheme(theme::basic_example_theme(Color::WHITE)))
         .add_systems(Startup, setup)
         .add_systems(Update, toggle_scale_slider)

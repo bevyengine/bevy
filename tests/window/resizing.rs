@@ -30,6 +30,7 @@ fn main() {
                 ..default()
             }),
         )
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(Dimensions {
             width: MAX_WIDTH,
             height: MAX_HEIGHT,

@@ -15,6 +15,7 @@ const SHADER_ASSET_PATH: &str = "shaders/extended_material.wesl";
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_plugins(MaterialPlugin::<
             ExtendedMaterial<StandardMaterial, MyExtension>,
         >::default())

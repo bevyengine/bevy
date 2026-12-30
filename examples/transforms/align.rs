@@ -12,6 +12,7 @@ use rand::{RngExt, SeedableRng};
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, (draw_ship_axes, draw_random_axes))
         .add_systems(Update, (handle_keypress, handle_mouse, rotate_ship).chain())

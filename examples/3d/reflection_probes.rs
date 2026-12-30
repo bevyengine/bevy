@@ -71,6 +71,7 @@ fn main() {
     // Create the app.
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .init_resource::<AppStatus>()
         .init_resource::<Cubemaps>()
         .add_systems(Startup, setup)

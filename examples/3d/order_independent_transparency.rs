@@ -97,6 +97,7 @@ struct SceneResources<'w> {
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, FeathersPlugins))
+        .init_resource::<GlobalAmbientLight>()
         .add_plugins(MaterialPlugin::<NoisyOpacityMaterial>::default())
         .add_plugins(MaterialPlugin::<
             ExtendedMaterial<StandardMaterial, CheckeredMaterialExtension>,

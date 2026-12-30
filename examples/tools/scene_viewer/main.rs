@@ -126,6 +126,7 @@ fn main() {
         MorphViewerPlugin,
         InfiniteGridPlugin,
     ))
+    .init_resource::<GlobalAmbientLight>()
     .insert_resource(args)
     .add_systems(Startup, setup)
     .add_systems(PreUpdate, setup_scene_after_load);

@@ -70,6 +70,7 @@ fn main() {
             FreeCameraPlugin,
             FeathersPlugins,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .init_resource::<AppStatus>()
         .add_systems(Startup, setup)
         .add_observer(handle_pccm_enable_change)

@@ -111,6 +111,7 @@ fn main() {
             }),
             FeathersPlugins,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(UiTheme(theme::basic_example_theme(Color::WHITE)))
         .init_resource::<AppStatus>()
         .add_systems(Startup, setup)

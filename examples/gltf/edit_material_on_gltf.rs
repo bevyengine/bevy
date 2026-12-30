@@ -8,6 +8,7 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins.build().disable::<AudioPlugin>())
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup_scene)
         .add_observer(change_material)
         .run();

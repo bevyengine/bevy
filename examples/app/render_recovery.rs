@@ -23,6 +23,7 @@ fn main() {
         DefaultPlugins,
         ExtractResourcePlugin::<RenderError>::default(),
     ))
+    .init_resource::<GlobalAmbientLight>()
     .add_systems(Startup, setup)
     .add_systems(Update, (update_camera, input))
     .init_resource::<RenderError>()

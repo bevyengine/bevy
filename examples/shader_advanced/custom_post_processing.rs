@@ -30,6 +30,7 @@ const SHADER_ASSET_PATH: &str = "shaders/post_processing.wesl";
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, PostProcessPlugin))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, (rotate, update_settings))
         .run();

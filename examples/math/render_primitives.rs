@@ -307,8 +307,11 @@ fn setup_cameras(mut commands: Commands) {
     ));
 }
 
-fn setup_ambient_light(mut ambient_light: ResMut<GlobalAmbientLight>) {
-    ambient_light.brightness = 50.0;
+fn setup_ambient_light(mut commands: Commands) {
+    commands.insert_resource(GlobalAmbientLight {
+        brightness: 50.0,
+        ..default()
+    });
 }
 
 fn setup_lights(mut commands: Commands) {

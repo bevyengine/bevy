@@ -194,6 +194,7 @@ fn main() {
                 }),
             FeathersPlugins,
         ))
+        .init_resource::<GlobalAmbientLight>()
         .add_plugins(ReadbackIndirectParametersPlugin)
         .insert_resource(UiTheme(theme::basic_example_theme(Color::WHITE)))
         .init_resource::<AppStatus>()

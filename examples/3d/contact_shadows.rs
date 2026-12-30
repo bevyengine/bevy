@@ -108,7 +108,6 @@ fn main() {
         ))
         .insert_resource(UiTheme(basic_example_theme(Color::WHITE)))
         .init_resource::<AppStatus>()
-        .insert_resource(GlobalAmbientLight::NONE)
         .add_systems(Startup, setup)
         .add_systems(Update, rotate_light)
         .add_observer(handle_setting_change)

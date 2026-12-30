@@ -85,11 +85,6 @@ fn main() {
         .insert_resource(UiTheme(theme::basic_example_theme(Color::WHITE)))
         .init_resource::<AppAssets>()
         .init_resource::<AppStatus>()
-        .insert_resource(GlobalAmbientLight {
-            color: Color::BLACK,
-            brightness: 0.0,
-            ..default()
-        })
         .add_systems(Startup, setup)
         .add_systems(Update, rotate_camera)
         .add_observer(toggle_specular_map)

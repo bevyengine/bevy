@@ -10,6 +10,7 @@ const SHADER_ASSET_PATH: &str = "shaders/custom_material_screenspace_texture.wes
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, MaterialPlugin::<CustomMaterial>::default()))
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, rotate_camera)
         .run();

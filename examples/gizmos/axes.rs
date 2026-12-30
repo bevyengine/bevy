@@ -10,6 +10,7 @@ const TRANSITION_DURATION: f32 = 2.0;
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, (move_cubes, draw_axes).chain())
         .run();

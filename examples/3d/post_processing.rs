@@ -52,6 +52,7 @@ fn main() {
     App::new()
         .init_resource::<AppSettings>()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         .add_systems(Startup, setup)
         .add_systems(Update, handle_keyboard_input)
         .add_systems(

@@ -58,6 +58,7 @@ use bevy::{
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .init_resource::<GlobalAmbientLight>()
         // Plugin that enables FreeCamera functionality
         .add_plugins(FreeCameraPlugin)
         // Example code plugins

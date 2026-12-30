@@ -40,6 +40,7 @@ fn main() {
             // These are pretty verbose but can be useful to pinpoint performance issues.
             bevy::render::diagnostic::RenderDiagnosticsPlugin,
         ))
+        .init_resource::<GlobalAmbientLight>()
         // No rendering diagnostics are emitted unless something is drawn to the screen,
         // so we spawn a small scene.
         .add_systems(Startup, setup)

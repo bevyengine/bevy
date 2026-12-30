@@ -40,6 +40,7 @@ fn main() {
             ComputeShaderMeshGeneratorPlugin,
             ExtractComponentPlugin::<GenerateMesh>::default(),
         ))
+        .init_resource::<GlobalAmbientLight>()
         .insert_resource(ClearColor(Color::BLACK))
         .add_systems(Startup, setup)
         .run();
