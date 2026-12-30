@@ -309,7 +309,9 @@ impl<T: FromReflect + MaybeTyped + Clone + TypePath + GetTypeRegistration> GetTy
     for Cow<'static, [T]>
 {
     fn get_type_registration() -> TypeRegistration {
-        TypeRegistration::of::<Cow<'static, [T]>>()
+        let mut registration = TypeRegistration::of::<Self>();
+        registration.register_type_data::<ReflectFromPtr, Self>();
+        registration
     }
 
     fn register_type_dependencies(registry: &mut TypeRegistry) {

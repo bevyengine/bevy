@@ -645,7 +645,9 @@ impl<T: Reflect + MaybeTyped + TypePath + GetTypeRegistration, const N: usize> G
     for [T; N]
 {
     fn get_type_registration() -> TypeRegistration {
-        TypeRegistration::of::<[T; N]>()
+        let mut registration = TypeRegistration::of::<Self>();
+        registration.register_type_data::<ReflectFromPtr, Self>();
+        registration
     }
 
     fn register_type_dependencies(registry: &mut TypeRegistry) {
