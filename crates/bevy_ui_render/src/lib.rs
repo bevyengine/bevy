@@ -10,6 +10,7 @@
 mod blur;
 pub mod box_shadow;
 pub mod clipping;
+pub mod composite;
 mod gradient;
 mod image;
 pub use image::ImageNodeAssetChangedSystems;
@@ -96,7 +97,13 @@ pub mod prelude {
     pub use crate::debug_overlay::{GlobalUiDebugOptions, UiDebugOptions};
 
     pub use crate::{
-        ui_material::*, ui_material_pipeline::UiMaterialPlugin, BoxShadowSamples, UiAntiAlias,
+        composite::{
+            UiColorFilterMaterial, UiCompositeGroup, UiCompositeMaterial,
+            UiCompositeMaterialPlugin, UiCompositeNode,
+        },
+        ui_material::*,
+        ui_material_pipeline::UiMaterialPlugin,
+        BoxShadowSamples, UiAntiAlias,
     };
 }
 
@@ -299,6 +306,7 @@ impl Plugin for UiRenderPlugin {
         app.add_plugins(UiTextureSlicerPlugin);
         app.add_plugins(GradientPlugin);
         app.add_plugins(BoxShadowPlugin);
+        app.add_plugins(composite::UiCompositePlugin);
         app.add_plugins(BlurShaderPlugin::<DEFAULT_MAX_BLUR_REGIONS_COUNT>);
     }
 }

@@ -2,6 +2,7 @@ use core::ops::Range;
 
 use super::{ImageNodeBindGroups, UiMeta, UiViewTarget};
 
+use crate::composite::{DrawUiCompositeBegin, UiCompositeTarget};
 use crate::UiCameraView;
 use bevy_ecs::{
     entity::EntityHash,
@@ -13,7 +14,10 @@ use bevy_render::{
     camera::ExtractedCamera,
     diagnostic::RecordDiagnostics,
     render_phase::*,
-    render_resource::{CachedRenderPipelineId, RenderPassDescriptor},
+    render_resource::{
+        CachedRenderPipelineId, LoadOp, Operations, RenderPassColorAttachment,
+        RenderPassDescriptor, StoreOp,
+    },
     renderer::{RenderContext, ViewQuery},
     sync_world::MainEntity,
     view::*,
@@ -27,6 +31,8 @@ pub fn ui_pass(
     ui_view_query: Query<(&ExtractedView, &UiViewTarget)>,
     ui_view_target_query: Query<(&ViewTarget, &ExtractedCamera)>,
     transparent_render_phases: Res<ViewSortedRenderPhases<TransparentUi>>,
+    composite_targets: Query<&UiCompositeTarget>,
+    draw_functions: Res<DrawFunctions<TransparentUi>>,
     mut ctx: RenderContext,
 ) {
     let ui_camera_view = view.into_inner();
@@ -50,6 +56,61 @@ pub fn ui_pass(
         return;
     }
 
+    // Find the ranges of phase items belonging to each composite group. Groups are found in order
+    // of their end items, so inner groups come before the groups that contain them.
+    let begin_draw_function = draw_functions.read().id::<DrawUiCompositeBegin>();
+    let mut open_groups: Vec<(usize, &UiCompositeTarget)> = Vec::new();
+    let mut groups = Vec::new();
+    for (index, item) in transparent_phase.items.values().enumerate() {
+        if item.draw_function == begin_draw_function {
+            if let Ok(target) = composite_targets.get(item.entity.0) {
+                open_groups.push((index, target));
+            }
+        } else if let Some(&(begin, target)) = open_groups.last()
+            && item.entity.0 == target.end_entity
+        {
+            open_groups.pop();
+            groups.push((begin, index, target));
+        }
+    }
+    let mut group_ranges: Vec<Range<usize>> =
+        groups.iter().map(|&(begin, end, _)| begin..end).collect();
+    group_ranges.sort_by_key(|range| range.start);
+
+    for &(begin, end, composite_target) in &groups {
+        let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("ui_composite_group"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &composite_target.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Default::default()),
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        if let Some(viewport) = camera.viewport.as_ref() {
+            render_pass.set_camera_viewport(viewport);
+        }
+
+        if let Err(err) = render_range_excluding_groups(
+            transparent_phase,
+            &mut render_pass,
+            world,
+            ui_view_entity,
+            &group_ranges,
+            begin + 1..end,
+        ) {
+            error!("Error encountered while rendering a ui composite group {err:?}");
+        }
+    }
+
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
 
@@ -67,11 +128,39 @@ pub fn ui_pass(
         render_pass.set_camera_viewport(viewport);
     }
 
-    if let Err(err) = transparent_phase.render(&mut render_pass, world, ui_view_entity) {
+    if let Err(err) = render_range_excluding_groups(
+        transparent_phase,
+        &mut render_pass,
+        world,
+        ui_view_entity,
+        &group_ranges,
+        0..transparent_phase.items.len(),
+    ) {
         error!("Error encountered while rendering the ui phase {err:?}");
     }
 
     pass_span.end(&mut render_pass);
+}
+
+/// Renders the phase items in `range`, skipping the items of any composite groups inside it,
+/// which are replaced by the group's end item that draws the group's texture.
+fn render_range_excluding_groups<'w>(
+    phase: &SortedRenderPhase<TransparentUi>,
+    render_pass: &mut TrackedRenderPass<'w>,
+    world: &'w World,
+    view: Entity,
+    group_ranges: &[Range<usize>],
+    range: Range<usize>,
+) -> Result<(), DrawError> {
+    let mut start = range.start;
+    for group_range in group_ranges {
+        if group_range.start < start || range.end <= group_range.end {
+            continue;
+        }
+        phase.render_range(render_pass, world, view, start..group_range.start)?;
+        start = group_range.end;
+    }
+    phase.render_range(render_pass, world, view, start..range.end)
 }
 
 #[derive(Debug)]
