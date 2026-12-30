@@ -253,6 +253,10 @@ struct RayToLight {
     axis_rate: f32,
     map_start: vec3<f32>,
     map_rate: vec3<f32>,
+    map_near_z: f32,
+    light_custom_data: vec4<f32>,
+    inverse_square_range: f32,
+    shadow_depth_bias: f32,
 }
 
 fn ray_to_light(light_id: u32, is_spot: bool, P_start: vec3<f32>, Rd_world: vec3<f32>) -> RayToLight {
@@ -263,6 +267,9 @@ fn ray_to_light(light_id: u32, is_spot: bool, P_start: vec3<f32>, Rd_world: vec3
     ray.from_light = P_start - (*light).position_radius.xyz;
     ray.distance_square = dot(ray.from_light, ray.from_light);
     ray.distance_square_rate = 2.0 * dot(ray.from_light, Rd_world);
+    ray.light_custom_data = (*light).light_custom_data;
+    ray.inverse_square_range = (*light).color_inverse_square_range.w;
+    ray.shadow_depth_bias = (*light).shadow_depth_bias;
     if (is_spot) {
         // reconstruct spot dir from x/z and y-direction flag
         var spot_dir = vec3<f32>((*light).light_custom_data.x, 0.0, (*light).light_custom_data.y);
@@ -282,6 +289,7 @@ fn ray_to_light(light_id: u32, is_spot: bool, P_start: vec3<f32>, Rd_world: vec3
         let uv_scale = vec3(vec2(0.5, -0.5) / (*light).spot_light_tan_angle, 1.0);
         ray.map_start = (ray.from_light * light_inv_rot) * uv_scale;
         ray.map_rate = (Rd_world * light_inv_rot) * uv_scale;
+        ray.map_near_z = (*light).shadow_map_near_z;
     }
     return ray;
 }
@@ -290,32 +298,30 @@ fn ray_to_light(light_id: u32, is_spot: bool, P_start: vec3<f32>, Rd_world: vec3
 /// attenuation by distance and spot cone, without its shadow (`x`), and one
 /// over the distance to the light (`y`).
 fn light_attenuation_at(ray: RayToLight, distance: f32) -> vec2<f32> {
-    let light = &clustered_lights.data[ray.light_id];
     let distance_square = ray.distance_square + distance * (ray.distance_square_rate + distance);
     let inverse_distance = inverseSqrt(distance_square);
-    var attenuation = getDistanceAttenuation(distance_square, (*light).color_inverse_square_range.w);
+    var attenuation = getDistanceAttenuation(distance_square, ray.inverse_square_range);
     if (ray.is_spot) {
         // calculate attenuation based on filament formula https://google.github.io/filament/Filament.md.html#listing_glslpunctuallight
         // spot_scale and spot_offset have been precomputed
         // note we normalize here to get "l" from the filament listing. spot_dir is already normalized
         let cd = (ray.axis_distance + ray.axis_rate * distance) * inverse_distance;
-        let spot_attenuation = saturate(cd * (*light).light_custom_data.z + (*light).light_custom_data.w);
+        let spot_attenuation = saturate(cd * ray.light_custom_data.z + ray.light_custom_data.w);
         attenuation *= spot_attenuation * spot_attenuation;
     }
     return vec2(attenuation, inverse_distance);
 }
 
 fn light_shadow_at(ray: RayToLight, Rd_world: vec3<f32>, distance: f32, inverse_distance: f32) -> f32 {
-    let light = &clustered_lights.data[ray.light_id];
     // The depth bias moves a point toward the light, which only scales its
     // distance to the light: it is applied as a scale.
-    let bias_scale = abs(1.0 - (*light).shadow_depth_bias * inverse_distance);
+    let bias_scale = abs(1.0 - ray.shadow_depth_bias * inverse_distance);
     if (ray.is_spot) {
         let map_position = ray.map_start + ray.map_rate * distance;
         let inverse_z = -1.0 / map_position.z;
         return sample_shadow_map_hardware(
             map_position.xy * inverse_z + vec2(0.5),
-            (*light).shadow_map_near_z * inverse_z / bias_scale,
+            ray.map_near_z * inverse_z / bias_scale,
             i32(ray.light_id) + lights.spot_light_shadowmap_offset,
         );
     }
@@ -331,7 +337,7 @@ fn light_shadow_at(ray: RayToLight, Rd_world: vec3<f32>, distance: f32, inverse_
     // projection * vec4(0, 0, -major_axis_magnitude, 1.0)
     // and keeping only the terms that have any impact on the depth.
     // Projection-agnostic approach:
-    let zw = -major_axis_magnitude * (*light).light_custom_data.xy + (*light).light_custom_data.zw;
+    let zw = -major_axis_magnitude * ray.light_custom_data.xy + ray.light_custom_data.zw;
     let depth = zw.x / zw.y;
 
     // Do the lookup, using HW PCF and comparison. Cubemaps assume a left-handed coordinate space,
