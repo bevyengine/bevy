@@ -290,17 +290,19 @@ impl AssetProcessor {
             core::future::pending::<()>().await;
         });
 
-        // We hold this task in a resource so that A) the task stays alive while the world is
-        // active, B) the task is cancelled if the world is dropped.
+        /// Resource holding the task handle for the asset processing future.
+        ///
+        /// This resource is never used, but holding this handle A) keeps the future alive while the
+        /// app is running, and B) cancels the task if the world is ever dropped.
         #[derive(Resource)]
-        struct ProcessingTask(
+        struct AssetProcessingTask(
             #[expect(
                 dead_code,
                 reason = "we only hold this task to keep the underlying future alive"
             )]
             Task<()>,
         );
-        commands.insert_resource(ProcessingTask(processing_task));
+        commands.insert_resource(AssetProcessingTask(processing_task));
     }
 
     /// Sends start task events for all assets in all processed sources into `sender`.
