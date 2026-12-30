@@ -12,7 +12,7 @@ use bevy::{
     camera::Hdr,
     feathers::{theme::UiTheme, FeathersPlugins},
     light::NotShadowReceiver,
-    pbr::ContactShadows,
+    pbr::{ContactShadows, ContactShadowsMethod},
     post_process::bloom::Bloom,
     prelude::*,
     ui_widgets::{radio_self_update, ValueChange},
@@ -64,6 +64,7 @@ enum ReceiveShadows {
 #[derive(Clone, Copy, PartialEq)]
 enum ExampleSetting {
     ContactShadows(ContactShadowState),
+    Method(ContactShadowsMethod),
     ShadowMaps(ShadowMaps),
     LightRotation(LightRotation),
     LightType(LightType),
@@ -81,6 +82,7 @@ const LIGHT_ROTATION_SPEED: f32 = 0.002;
 #[derive(Resource, Default)]
 struct AppStatus {
     contact_shadows: ContactShadowState,
+    method: ContactShadowsMethod,
     shadow_maps: ShadowMaps,
     light_rotation: LightRotation,
     light_type: LightType,
@@ -309,6 +311,24 @@ fn spawn_buttons(commands: &mut Commands, app_status: &AppStatus) {
             )
             --
             @feathers_option_buttons(
+                "Method (Directional)",
+                &[
+                    (ExampleSetting::Method(ContactShadowsMethod::MainPass), "Main Pass"),
+                    (ExampleSetting::Method(ContactShadowsMethod::Compute), "Compute"),
+                    (ExampleSetting::Method(ContactShadowsMethod::ComputeHalfResolution), "Half Res"),
+                    (ExampleSetting::Method(ContactShadowsMethod::ComputeQuarterResolution), "Quarter Res"),
+                ],
+                {
+                    match app_status.method {
+                        ContactShadowsMethod::MainPass => 0,
+                        ContactShadowsMethod::Compute => 1,
+                        ContactShadowsMethod::ComputeHalfResolution => 2,
+                        ContactShadowsMethod::ComputeQuarterResolution => 3,
+                    }
+                },
+            )
+            --
+            @feathers_option_buttons(
                 "Shadow Maps",
                 &[
                     (ExampleSetting::ShadowMaps(ShadowMaps::Enabled), "On"),
@@ -399,6 +419,7 @@ fn handle_setting_change(
         ),
         Or<(With<DirectionalLight>, With<PointLight>, With<SpotLight>)>,
     >,
+    mut cameras: Query<&mut ContactShadows>,
     mut ground_plane: Query<Entity, With<GroundPlane>>,
     mut app_status: ResMut<AppStatus>,
     mut commands: Commands,
@@ -423,6 +444,12 @@ fn handle_setting_change(
                 if let Some(mut spot_light) = maybe_spot_light {
                     spot_light.contact_shadows_enabled = value == ContactShadowState::Enabled;
                 }
+            }
+        }
+        ExampleSetting::Method(value) => {
+            app_status.method = value;
+            for mut contact_shadows in cameras.iter_mut() {
+                contact_shadows.method = value;
             }
         }
         ExampleSetting::ShadowMaps(value) => {

@@ -32,8 +32,8 @@ pub mod gltf;
 use bevy_light::cluster::GlobalClusterSettings;
 use bevy_render::{sync_component::SyncComponent, view::RenderShadowLodOrigin};
 pub use contact_shadows::{
-    ContactShadows, ContactShadowsBuffer, ContactShadowsPlugin, ContactShadowsUniform,
-    ViewContactShadowsUniformOffset,
+    ContactShadows, ContactShadowsBuffer, ContactShadowsMethod, ContactShadowsPlugin,
+    ContactShadowsUniform, ViewContactShadowsUniformOffset,
 };
 pub mod billboard;
 pub mod decal;

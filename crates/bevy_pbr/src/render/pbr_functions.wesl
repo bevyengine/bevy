@@ -290,6 +290,28 @@ fn calculate_F0(base_color: vec3<f32>, metallic: f32, reflectance: vec3<f32>) ->
     return mix(calculate_F0_dielectric(reflectance), base_color, metallic);
 }
 
+@if(CONTACT_SHADOWS_MASK)
+fn load_contact_shadows_mask(frag_coord: vec2<f32>) -> f32 {
+    let scale = f32(constants::CONTACT_SHADOWS_MASK_SCALE);
+    let mask_size = vec2<f32>(textureDimensions(view_bindings::contact_shadows_mask));
+    if scale == 1.0 {
+        let pixel = min(floor(frag_coord), mask_size - 1.0);
+        return textureLoad(view_bindings::contact_shadows_mask, vec2<i32>(pixel), 0).r;
+    }
+
+    let position = (frag_coord - 0.5) / scale + 0.5;
+    let viewport = view_bindings::view.main_pass_viewport;
+    let first = floor(viewport.xy / scale) + 0.5;
+    let last = ceil((viewport.xy + viewport.zw) / scale) - 0.5;
+    let blurred = textureSampleLevel(
+        view_bindings::contact_shadows_mask,
+        view_bindings::linear_sampler,
+        clamp(position, first, last) / mask_size,
+        0.0
+    ).r;
+    return saturate((blurred - 0.5) * 2.0 + 0.5);
+}
+
 @if(CONTACT_SHADOWS && DEPTH_PREPASS)
 fn calculate_contact_shadow(
     world_position: vec3<f32>,
@@ -322,7 +344,7 @@ fn calculate_contact_shadow(
 
     let rm_result = raymarch::depth_ray_march_march(&rm);
     if rm_result.hit {
-        return clamp((rm_result.hit_penetration_frac - 0.5) / (1.0 - 0.5), 0.0, 1.0);
+        return raymarch::contact_shadow_from_penetration(rm_result.hit_penetration_frac);
     }
     return 1.0;
 }
@@ -331,6 +353,9 @@ fn calculate_contact_shadow(
 fn apply_pbr_lighting(
     in: pbr_types::PbrInput,
 ) -> vec4<f32> {
+    @if(CONTACT_SHADOWS_MASK)
+    let masked_contact_shadow = load_contact_shadows_mask(in.frag_coord.xy);
+
     var output_color: vec4<f32> = in.material.base_color;
 
     let emissive = in.material.emissive;
@@ -485,7 +510,7 @@ fn apply_pbr_lighting(
             shadow = shadows::fetch_point_shadow(light_id, in.world_position, in.world_normal, in.frag_coord.xy);
         }
 
-        @if(CONTACT_SHADOWS && DEPTH_PREPASS)
+        @if(CONTACT_SHADOWS && DEPTH_PREPASS && !CONTACT_SHADOWS_MASK_ONLY)
         if contact_shadow_enabled && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && shadow > 0.0 &&
                 (view_bindings::clustered_lights.data[light_id].flags &
                     mesh_view_types::POINT_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u {
@@ -546,7 +571,7 @@ fn apply_pbr_lighting(
             );
         }
 
-        @if(CONTACT_SHADOWS && DEPTH_PREPASS)
+        @if(CONTACT_SHADOWS && DEPTH_PREPASS && !CONTACT_SHADOWS_MASK_ONLY)
         if contact_shadow_enabled && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && shadow > 0.0 &&
                 (view_bindings::clustered_lights.data[light_id].flags &
                     mesh_view_types::POINT_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u {
@@ -615,7 +640,18 @@ fn apply_pbr_lighting(
                 (view_bindings::lights.directional_lights[i].flags &
                     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT) != 0u {
             let L = view_bindings::lights.directional_lights[i].direction_to_light;
-            shadow *= calculate_contact_shadow(in.world_position.xyz, in.frag_coord.xy, L, contact_shadow_steps);
+            @if(CONTACT_SHADOWS_MASK) {
+                if i == view_bindings::contact_shadows_settings.mask_light {
+                    shadow *= masked_contact_shadow;
+                }
+                @if(!CONTACT_SHADOWS_MASK_ONLY)
+                if i != view_bindings::contact_shadows_settings.mask_light {
+                    shadow *= calculate_contact_shadow(in.world_position.xyz, in.frag_coord.xy, L, contact_shadow_steps);
+                }
+            }
+            @else {
+                shadow *= calculate_contact_shadow(in.world_position.xyz, in.frag_coord.xy, L, contact_shadow_steps);
+            }
         }
 
         var light_contrib = lighting::directional_light(i, &lighting_input, enable_diffuse);
