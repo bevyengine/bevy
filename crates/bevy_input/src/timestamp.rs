@@ -7,7 +7,10 @@ use bevy_reflect::Reflect;
 #[cfg(all(feature = "serialize", feature = "bevy_reflect"))]
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
 
-/// A timestamp recording the time that an input message was created at.
+/// A timestamp recording the time that an input occurred, with provenance information.
+///
+/// This is a best effort timestamp; accuracy will vary based on the OS and input device used.
+/// See [`TimestampSource`] for more information.
 #[derive(Debug, Hash, Ord, PartialOrd, PartialEq, Eq, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
@@ -20,16 +23,25 @@ use bevy_reflect::{ReflectDeserialize, ReflectSerialize};
     reflect(Serialize, Deserialize)
 )]
 pub struct InputTimestamp {
-    /// The exact time that an input message was created at, measured from `Time::<Real>`.
-    pub time_since_startup: Duration,
-    /// The source of the input message.
+    /// The time the input event occurred at.
+    ///
+    /// This is measured on the same clock as [`Time<Real>::elapsed`](bevy_time::Time::elapsed),
+    /// so timestamps from every device and backend can be compared and ordered,
+    /// and compared directly against the current [`Time<Real>`](bevy_time::Real).
+    pub elapsed_time: Duration,
+    /// How the timing was measured.
     pub source: TimestampSource,
 }
 
-/// The source of an [`InputTimestamp`].
+/// How an [`InputTimestamp`] was measured.
 ///
-/// Even though different input sources may run in different schedules or at different rates, the timestamps produced by each input are all comparable.
-/// We differentiate the source of each timestamp to help identify where a particular input originated from.
+/// Every source is measured on the same clock as [`Time<Real>::elapsed`](bevy_time::Time::elapsed), so timestamps from different sources can be compared.
+/// Timing-sensitive games (such as rhythm games) can check the source to decide how far to trust a timestamp.
+///
+/// The variants are arranged in a most-to-least-precise order (hence the [`Ord`] impl).
+/// Generally speaking, libraries should attempt to use the most precise timestamp
+/// they have access to for any OS / device combination,
+/// falling back to less precise options as needed.
 #[derive(Debug, Hash, PartialOrd, Ord, PartialEq, Eq, Clone, Copy)]
 #[cfg_attr(
     feature = "bevy_reflect",
@@ -42,12 +54,12 @@ pub struct InputTimestamp {
     reflect(Serialize, Deserialize)
 )]
 pub enum TimestampSource {
-    /// An input device created the [`InputTimestamp`].
+    /// Reported by the operating system or input library when the input occurred.
     Device,
-    /// The [`InputTimestamp`] was received from a non-input device.
+    /// Measured when Bevy received the input from the operating system or input library.
     Received,
-    /// The [`InputTimestamp`] was created from a frame-specific event.
+    /// Measured as the [`Time<Real>`](bevy_time::Real) for the frame that the input was received.
     Frame,
-    /// The [`InputTimestamp`] was manually created.
+    /// Set by tests, replays, or other virtual input.
     Synthetic,
 }
