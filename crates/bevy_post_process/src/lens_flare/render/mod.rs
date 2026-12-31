@@ -9,8 +9,8 @@ mod uniforms;
 use crate::{
     bloom::bloom, dof::depth_of_field, effect_stack::post_processing, motion_blur::motion_blur,
 };
-use bevy_app::App;
-use bevy_asset::embedded_asset;
+use bevy_app::{App, PostUpdate};
+use bevy_asset::{embedded_asset, AssetEventSystems};
 use bevy_camera::{Camera3d, Projection};
 use bevy_core_pipeline::{
     schedule::{Core3d, Core3dSystems, TemporalAntiAliasSystems},
@@ -26,6 +26,7 @@ use bevy_ecs::{
 use bevy_math::Vec4;
 use bevy_render::{
     extract_component::{ExtractComponent, ExtractComponentPlugin},
+    extract_resource::ExtractResourcePlugin,
     render_resource::{
         DownlevelFlags, SpecializedComputePipelines, SpecializedRenderPipelines, TextureFormat,
         TextureUsages,
@@ -36,7 +37,10 @@ use bevy_render::{
 };
 use tracing::warn;
 
-use crate::lens_flare::LensFlare;
+use crate::lens_flare::{
+    mask::{update_aperture_masks, ApertureMasks},
+    LensFlare,
+};
 use kernels::{prepare_kernels, PendingKernels, ViewKernels};
 use passes::{add_lens_flare, make_lens_flare};
 use pipeline::{
@@ -95,6 +99,12 @@ pub(crate) fn build(app: &mut App) {
     embedded_asset!(app, "composite.wesl");
     embedded_asset!(app, "temporal.wesl");
     app.add_plugins(ExtractComponentPlugin::<LensFlare>::default());
+    if app.get_sub_app(RenderApp).is_some() {
+        app.init_resource::<ApertureMasks>()
+            // Before this frame's asset events, a new image would be read now and again next frame.
+            .add_systems(PostUpdate, update_aperture_masks.after(AssetEventSystems))
+            .add_plugins(ExtractResourcePlugin::<ApertureMasks>::default());
+    }
 }
 
 pub(crate) fn finish(app: &mut App) {

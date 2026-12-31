@@ -1,6 +1,7 @@
 //! Physically based lens glare and lens flare for Bevy.
 
 mod lens;
+mod mask;
 mod psf;
 mod render;
 mod settings;

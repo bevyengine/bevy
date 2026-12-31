@@ -1,5 +1,7 @@
 //! Builds the convolution kernels in the background, and uploads them.
 
+use alloc::sync::Arc;
+
 use bevy_ecs::{
     component::Component,
     entity::Entity,
@@ -19,6 +21,7 @@ use super::{
 };
 use crate::lens_flare::{
     lens::{GhostSetup, Ghosts},
+    mask::{ApertureMasks, MaskPixels},
     psf, LensFlare,
 };
 
@@ -77,6 +80,7 @@ pub(super) const BLUR_GRID_DIVISORS: [u32; 3] = [2, 4, 8];
 pub(super) fn prepare_kernels(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
+    masks: Res<ApertureMasks>,
     mut views: Query<(
         Entity,
         &ExtractedView,
@@ -90,9 +94,14 @@ pub(super) fn prepare_kernels(
         if !settings.is_on() {
             continue;
         }
+        let mask = settings
+            .aperture
+            .mask
+            .as_ref()
+            .and_then(|handle| masks.0.get(&handle.id()).cloned().flatten());
         let n = grid_size(settings.resolution, &render_device);
         let size = UVec2::new(view.viewport.z, view.viewport.w).max(UVec2::ONE);
-        let key = GlareKey::new(settings, n, image_region(n, size));
+        let key = GlareKey::new(settings, n, image_region(n, size), mask);
         if kernels.as_ref().is_some_and(|k| k.glare.key == key) {
             // Or a kernel for settings that were changed back would show up at the next change.
             pending.glare = None;
@@ -197,7 +206,7 @@ impl ViewKernels {
 }
 
 impl GlareKey {
-    fn new(settings: &LensFlare, n: u32, region: UVec2) -> Self {
+    fn new(settings: &LensFlare, n: u32, region: UVec2, mask: Option<Arc<MaskPixels>>) -> Self {
         let (share_at_full_intensity, halo_share_of_glare) = glare_and_halo_share(settings, region);
         Self {
             n,
@@ -207,6 +216,7 @@ impl GlareKey {
                 aperture: settings.aperture.clone(),
                 airy_radius: (settings.starburst_size * region.y as f32).max(0.0),
                 halo_share_of_glare,
+                mask,
             },
         }
     }

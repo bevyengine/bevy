@@ -1,11 +1,14 @@
 //! The lens's point spread function (PSF), and the convolution kernels built from it.
 
+use alloc::sync::Arc;
 use std::f32::consts::{PI, TAU};
 
+use bevy_asset::Handle;
+use bevy_image::Image;
 use bevy_math::{ops, FloatPow, Vec2};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 
-use crate::lens_flare::lens::BlurRadius;
+use crate::lens_flare::{lens::BlurRadius, mask::MaskPixels};
 
 pub(crate) const REFERENCE_WAVELENGTH_NM: f32 = 550.0;
 
@@ -24,6 +27,19 @@ pub struct Aperture {
     pub roundness: f32,
     /// What blocks light within the outline. This shapes the glare, but not the ghosts.
     pub obstructions: Vec<Obstruction>,
+    /// An image of the aperture, for shapes that [`obstructions`](Self::obstructions) can't draw.
+    /// It covers the square around the outline. This shapes the glare, but not the ghosts.
+    ///
+    /// The linear luminance times the alpha scales the amplitude of the light, so a middle gray in
+    /// an sRGB image lets about 5% of the light through. The image needs an uncompressed format,
+    /// and [`RenderAssetUsages::MAIN_WORLD`](bevy_asset::RenderAssetUsages::MAIN_WORLD). Until it
+    /// has loaded, or if it can't be read, the aperture is drawn without it. Large images can cause
+    /// a hitch on the frame where they load or change.
+    ///
+    /// The aperture is drawn at most half as wide as
+    /// [`LensFlare::resolution`](crate::lens_flare::LensFlare::resolution), and finer detail is
+    /// averaged away. An image more than 8 times as wide as that is undersampled.
+    pub mask: Option<Handle<Image>>,
 }
 
 /// Something that blocks light inside an [`Aperture`]. Lengths are relative to the radius of the
@@ -70,6 +86,7 @@ impl Aperture {
                 amount: 0.2,
                 seed: 0,
             }],
+            mask: None,
         }
     }
 
@@ -139,6 +156,7 @@ impl Aperture {
     pub(crate) fn outline(&self) -> Self {
         Self {
             obstructions: Vec::new(),
+            mask: None,
             ..self.clone()
         }
     }
@@ -378,7 +396,7 @@ fn sample_wrapped(image: &[f32], n: usize, x: f32, y: f32) -> f32 {
     bilinear(Vec2::new(x, y), |x, y| image[wrap(y) * n + wrap(x)])
 }
 
-fn bilinear(p: Vec2, at: impl Fn(f32, f32) -> f32) -> f32 {
+pub(crate) fn bilinear(p: Vec2, at: impl Fn(f32, f32) -> f32) -> f32 {
     let low = p.floor();
     let t = p - low;
     let top = at(low.x, low.y) * (1.0 - t.x) + at(low.x + 1.0, low.y) * t.x;
@@ -418,6 +436,7 @@ pub(crate) struct GlareSettings {
     /// In texels, at [`REFERENCE_WAVELENGTH_NM`].
     pub airy_radius: f32,
     pub halo_share_of_glare: f32,
+    pub mask: Option<Arc<MaskPixels>>,
 }
 
 /// In `wavelength / diameter`, from the [Airy pattern](https://en.wikipedia.org/wiki/Airy_disk).
@@ -463,7 +482,10 @@ fn diffraction_pattern(settings: &GlareSettings, n: usize) -> Vec<f32> {
     let radius = diameter * 0.5;
     let shapes = blockers(aperture, 1.0 / radius);
     let mut pupil = rasterize(n, radius, |p| {
-        f32::from(aperture.transmits(p) && !blocks(&shapes, p))
+        if !aperture.transmits(p) || blocks(&shapes, p) {
+            return 0.0;
+        }
+        settings.mask.as_ref().map_or(1.0, |mask| mask.sample(p))
     });
     pupil.fft();
     pupil.data.iter().map(|c| c.length_squared()).collect()
