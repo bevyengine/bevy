@@ -13,7 +13,7 @@ use bevy_ecs::{
     entity::Entity,
     query::With,
     resource::Resource,
-    system::{Commands, Local, Query, Res, ResMut},
+    system::{Commands, Query, Res, ResMut, Scratch},
 };
 use bevy_image::Image;
 use bevy_light::{FogVolume, VolumetricFog, VolumetricLight};
@@ -648,10 +648,9 @@ pub fn prepare_volumetric_fog_uniforms(
     fog_volumes: Query<(Entity, &FogVolume, &GlobalTransform)>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
-    mut local_from_world_matrices: Local<Vec<Affine3A>>,
+    mut local_from_world_matrices: Scratch<Vec<Affine3A>>,
 ) {
     // Do this up front to avoid O(n^2) matrix inversion.
-    local_from_world_matrices.clear();
     for (_, _, fog_transform) in fog_volumes.iter() {
         local_from_world_matrices.push(fog_transform.affine().inverse());
     }

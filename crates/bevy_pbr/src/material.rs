@@ -13,7 +13,7 @@ use bevy_core_pipeline::{
 };
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::change_detection::Tick;
-use bevy_ecs::system::SystemParam;
+use bevy_ecs::system::{Scratch, SystemParam};
 use bevy_ecs::{
     prelude::*,
     system::{
@@ -990,12 +990,9 @@ pub(crate) struct SpecializeMaterialMeshesSystemParam<'w, 's> {
 pub(crate) fn specialize_material_meshes(
     world: &mut World,
     state: &mut SystemState<SpecializeMaterialMeshesSystemParam>,
-    mut work_items: Local<Vec<SpecializationWorkItem>>,
-    mut all_views: Local<HashSet<RetainedViewEntity, FixedHasher>>,
+    mut work_items: Scratch<Vec<SpecializationWorkItem>>,
+    mut all_views: Scratch<HashSet<RetainedViewEntity, FixedHasher>>,
 ) {
-    work_items.clear();
-    all_views.clear();
-
     {
         let SpecializeMaterialMeshesSystemParam {
             render_meshes,

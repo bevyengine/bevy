@@ -7,7 +7,7 @@ use bevy_color::Color;
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::entity::EntityHashSet;
 use bevy_ecs::query::With;
-use bevy_ecs::system::Single;
+use bevy_ecs::system::{Scratch, Single};
 use bevy_ecs::{
     change_detection::{DetectChanges, Ref},
     component::Component,
@@ -163,7 +163,7 @@ impl Default for Text2dShadow {
 /// It does not modify or observe existing ones.
 pub fn update_text2d_layout(
     mut last_logical_viewport_size: Local<Vec2>,
-    mut target_scale_factors: Local<Vec<(f32, RenderLayers)>>,
+    mut target_scale_factors: Scratch<Vec<(f32, RenderLayers)>>,
     // Text2d entities from previous frames which need to be reprocessed, e.g. because the font hadn't loaded yet
     // or no active camera target was available when the text changed.
     mut reprocess_queue: Local<EntityHashSet>,
@@ -199,7 +199,6 @@ pub fn update_text2d_layout(
 
     *last_logical_viewport_size = logical_viewport_size;
 
-    target_scale_factors.clear();
     target_scale_factors.extend(
         camera_query
             .iter()

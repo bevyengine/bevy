@@ -5,7 +5,7 @@ use bevy_core_pipeline::core_3d::TransparentSortingInfo3d;
 use bevy_ecs::{
     entity::{Entity, EntityHash},
     query::With,
-    system::{Local, Query, ResMut},
+    system::{Query, ResMut, Scratch},
 };
 use bevy_material::{descriptor::CachedRenderPipelineId, labels::DrawFunctionId};
 use bevy_math::FloatOrd;
@@ -123,10 +123,8 @@ impl CachedRenderPipelinePhaseItem for Transmissive3d {
 pub fn extract_transmissive_camera_phases(
     mut transmissive_3d_phases: ResMut<ViewSortedRenderPhases<Transmissive3d>>,
     cameras: Extract<Query<(Entity, &Camera), With<Camera3d>>>,
-    mut live_entities: Local<HashSet<RetainedViewEntity>>,
+    mut live_entities: Scratch<HashSet<RetainedViewEntity>>,
 ) {
-    live_entities.clear();
-
     for (main_entity, camera) in &cameras {
         if !camera.is_active {
             continue;

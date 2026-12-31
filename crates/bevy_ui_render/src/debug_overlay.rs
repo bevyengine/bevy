@@ -13,6 +13,7 @@ use bevy_ecs::{
     prelude::*,
     query::Changed,
     resource::Resource,
+    system::Scratch,
 };
 
 use bevy_math::{Affine2, FloatOrd, Rect, Vec2};
@@ -126,13 +127,12 @@ pub fn extract_debug_overlay(
     ui_debug_outlines_query: Extract<Query<(Entity, &UiDebugOptions), Changed<UiDebugOptions>>>,
     mut removed_debug_options: Extract<RemovedComponents<UiDebugOptions>>,
     ui_stack: Extract<Res<UiStack>>,
-    mut live_camera_views: Local<EntityHashSet>,
+    mut live_camera_views: Scratch<EntityHashSet>,
 ) {
     extracted_debug_layer.changed_this_frame.clear();
     extracted_debug_layer.z_offset = ui_stack.len() as f32;
     extracted_debug_layer.default_outline = global_debug_options.0;
 
-    live_camera_views.clear();
     for (main_entity, extracted_camera_view) in camera_query.iter() {
         live_camera_views.insert(extracted_camera_view);
         extracted_debug_layer

@@ -19,7 +19,7 @@ use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
     prelude::*,
     query::ROQueryItem,
-    system::{lifetimeless::SRes, SystemParamItem},
+    system::{lifetimeless::SRes, Scratch, SystemParamItem},
 };
 use bevy_mesh::{Mesh, Mesh3d, MeshVertexBufferLayoutRef};
 use bevy_platform::{
@@ -1356,10 +1356,9 @@ fn get_wireframe_material(
 fn extract_wireframe_3d_camera(
     mut wireframe_3d_phases: ResMut<ViewBinnedRenderPhases<Wireframe3d>>,
     cameras: Extract<Query<(Entity, &Camera, Has<NoIndirectDrawing>), With<Camera3d>>>,
-    mut live_entities: Local<HashSet<RetainedViewEntity>>,
+    mut live_entities: Scratch<HashSet<RetainedViewEntity>>,
     gpu_preprocessing_support: Res<GpuPreprocessingSupport>,
 ) {
-    live_entities.clear();
     for (main_entity, camera, no_indirect_drawing) in &cameras {
         if !camera.is_active {
             continue;

@@ -42,7 +42,7 @@ use bevy_ecs::{
     reflect::ReflectComponent,
     resource::Resource,
     schedule::{InternedScheduleLabel, IntoScheduleConfigs, ScheduleLabel, SystemSet},
-    system::{Commands, Local, Query, Res, ResMut},
+    system::{Commands, Query, Res, ResMut, Scratch},
     world::DeferredWorld,
 };
 use bevy_image::Image;
@@ -531,7 +531,7 @@ pub fn extract_cameras(
     gpu_preprocessing_support: Res<GpuPreprocessingSupport>,
     visibility_extraction_system_param: VisibilityExtractionSystemParam,
     extracted_swap_chains: Query<(MainEntity, &ExtractedWindow)>,
-    mut active_cameras_per_target: Local<HashMap<NormalizedRenderTarget, usize>>,
+    mut active_cameras_per_target: Scratch<HashMap<NormalizedRenderTarget, usize>>,
 ) {
     for entity in removed_cameras.read() {
         if query.contains(entity) {
@@ -553,8 +553,6 @@ pub fn extract_cameras(
     let primary_window = primary_window.iter().next();
 
     // Count cameras per render target to make sure tonemapping isn't duplicated.
-    // The map is a `Local` so it keeps its allocation between frames.
-    active_cameras_per_target.clear();
     for (_, _, camera, render_target, ..) in query.iter() {
         if !camera.is_active {
             continue;
@@ -1112,7 +1110,7 @@ impl DirtySpecializations {
     /// `last_frame_view_pending_queues` should be the contents of the
     /// [`ViewPendingQueues::prev_frame`] list.
     /// `mesh_instances_queued_this_iteration_scratch_space` should be a
-    /// `Local<MainEntityHashSet>`; it's used internally to avoid yielding the
+    /// `Scratch<MainEntityHashSet>`; it's used internally to avoid yielding the
     /// same mesh instance multiple times.
     pub fn iter_to_queue<'a>(
         &'a self,

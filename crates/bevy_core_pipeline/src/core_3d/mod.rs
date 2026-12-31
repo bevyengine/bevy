@@ -50,7 +50,7 @@ pub use main_transparent_pass_3d_node::*;
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_asset::UntypedAssetId;
 use bevy_color::LinearRgba;
-use bevy_ecs::{entity::EntityHash, prelude::*};
+use bevy_ecs::{entity::EntityHash, prelude::*, system::Scratch};
 use bevy_image::ToExtents;
 use bevy_log::warn;
 use bevy_math::{FloatOrd, Vec3};
@@ -503,11 +503,9 @@ pub fn extract_core_3d_camera_phases(
     mut alpha_mask_3d_phases: ResMut<ViewBinnedRenderPhases<AlphaMask3d>>,
     mut transparent_3d_phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
     cameras_3d: Extract<Query<(Entity, &Camera, Has<NoIndirectDrawing>), With<Camera3d>>>,
-    mut live_entities: Local<HashSet<RetainedViewEntity>>,
+    mut live_entities: Scratch<HashSet<RetainedViewEntity>>,
     gpu_preprocessing_support: Res<GpuPreprocessingSupport>,
 ) {
-    live_entities.clear();
-
     for (main_entity, camera, no_indirect_drawing) in &cameras_3d {
         if !camera.is_active {
             continue;
@@ -561,11 +559,9 @@ pub fn extract_camera_prepass_phase(
             With<Camera3d>,
         >,
     >,
-    mut live_entities: Local<HashSet<RetainedViewEntity>>,
+    mut live_entities: Scratch<HashSet<RetainedViewEntity>>,
     gpu_preprocessing_support: Res<GpuPreprocessingSupport>,
 ) {
-    live_entities.clear();
-
     for (
         main_entity,
         entity,

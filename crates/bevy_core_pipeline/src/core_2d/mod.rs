@@ -5,7 +5,7 @@ use core::ops::Range;
 
 use bevy_asset::UntypedAssetId;
 use bevy_camera::{Camera, Camera2d};
-use bevy_ecs::entity::EntityHash;
+use bevy_ecs::{entity::EntityHash, system::Scratch};
 use bevy_image::ToExtents;
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_render::{
@@ -394,10 +394,8 @@ pub fn extract_core_2d_camera_phases(
     mut opaque_2d_phases: ResMut<ViewBinnedRenderPhases<Opaque2d>>,
     mut alpha_mask_2d_phases: ResMut<ViewBinnedRenderPhases<AlphaMask2d>>,
     cameras_2d: Extract<Query<(Entity, &Camera), With<Camera2d>>>,
-    mut live_entities: Local<HashSet<RetainedViewEntity>>,
+    mut live_entities: Scratch<HashSet<RetainedViewEntity>>,
 ) {
-    live_entities.clear();
-
     for (main_entity, camera) in &cameras_2d {
         if !camera.is_active {
             continue;

@@ -21,7 +21,10 @@ use bevy_camera::{ManualTextureViewHandle, NormalizedRenderTarget, RenderTarget}
 use bevy_color::{ColorToPacked, LinearRgba, Srgba};
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
-    entity::EntityHashMap, message::message_update_system, prelude::*, system::SystemState,
+    entity::EntityHashMap,
+    message::message_update_system,
+    prelude::*,
+    system::{Scratch, SystemState},
 };
 use bevy_image::{Image, TextureFormatPixelInfo, ToExtents};
 use bevy_log::{error, info, warn};
@@ -279,7 +282,7 @@ fn extract_screenshots(
             )>,
         >,
     >,
-    mut seen_targets: Local<HashSet<NormalizedRenderTarget>>,
+    mut seen_targets: Scratch<HashSet<NormalizedRenderTarget>>,
 ) {
     if system_state.is_none() {
         *system_state = Some(SystemState::new(&mut main_world));
@@ -289,7 +292,6 @@ fn extract_screenshots(
         system_state.get_mut(&mut main_world).unwrap();
 
     targets.clear();
-    seen_targets.clear();
 
     let primary_window = primary_window.iter().next();
 

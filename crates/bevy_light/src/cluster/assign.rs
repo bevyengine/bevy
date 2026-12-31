@@ -8,7 +8,7 @@ use bevy_camera::{
 use bevy_ecs::{
     entity::Entity,
     query::{Has, With},
-    system::{Local, Query, Res},
+    system::{Local, Query, Res, Scratch},
 };
 use bevy_math::{
     ops::{self, sin_cos},
@@ -177,7 +177,7 @@ pub(crate) fn assign_objects_to_clusters(
         With<LightProbe>,
     >,
     decals_query: Query<(Entity, &GlobalTransform, &ViewVisibility), With<ClusteredDecal>>,
-    mut clusterable_objects: Local<Vec<ClusterableObjectAssignmentData>>,
+    mut clusterable_objects: Scratch<Vec<ClusterableObjectAssignmentData>>,
     mut cluster_aabb_spheres: Local<Vec<Option<Sphere>>>,
     mut max_clusterable_objects_warning_emitted: Local<bool>,
     global_cluster_settings: Option<Res<GlobalClusterSettings>>,
@@ -185,8 +185,6 @@ pub(crate) fn assign_objects_to_clusters(
     let Some(global_cluster_settings) = global_cluster_settings else {
         return;
     };
-
-    clusterable_objects.clear();
 
     // Collect clusterable objects if GPU clustering is disabled.
     if global_cluster_settings.gpu_clustering.is_none() {

@@ -17,7 +17,7 @@ use bevy_core_pipeline::{
     tonemapping::Tonemapping,
 };
 use bevy_derive::{Deref, DerefMut};
-use bevy_ecs::system::{SystemParam, SystemState};
+use bevy_ecs::system::{Scratch, SystemParam, SystemState};
 use bevy_ecs::{
     prelude::*,
     system::{
@@ -823,8 +823,8 @@ pub struct SpecializeMaterial2dMeshesSystemParam<'w, 's> {
 pub fn specialize_material2d_meshes(
     world: &mut World,
     state: &mut SystemState<SpecializeMaterial2dMeshesSystemParam>,
-    mut work_items: Local<Vec<Specialization2dWorkItem>>,
-    mut all_views: Local<HashSet<RetainedViewEntity, FixedHasher>>,
+    mut work_items: Scratch<Vec<Specialization2dWorkItem>>,
+    mut all_views: Scratch<HashSet<RetainedViewEntity, FixedHasher>>,
 ) {
     work_items.clear();
     all_views.clear();
