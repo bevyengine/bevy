@@ -1,0 +1,28 @@
+[package]
+name = "bevy_cli"
+version = "0.20.0-dev"
+edition = "2024"
+description = "The command-line tool of Bevy"
+homepage = "https://bevy.org"
+repository = "https://github.com/bevyengine/bevy"
+license = "MIT OR Apache-2.0"
+publish = false
+default-run = "bevy"
+
+[[bin]]
+name = "bevy"
+path = "src/bin/main.rs"
+# The documentation of the `bevy` library has the same path.
+doc = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.0", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+ureq = { version = "3", default-features = false, features = [
+  "json",
+  "rustls",
+] }
+
+[lints]
+workspace = true
