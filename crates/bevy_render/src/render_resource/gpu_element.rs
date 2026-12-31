@@ -32,10 +32,10 @@ pub fn assert_std430_layout<T: GpuElement>() {
     );
 }
 
-/// Fails to compile if `T`'s size isn't its std430 size.
+/// Fails to compile if `T`'s size isn't its std430 array stride, e.g. for a bare `Vec3`.
 pub const fn assert_std430_size<T: GpuElement>() {
     assert!(
-        size_of::<T>() as u64 == T::SHADER_SIZE.get(),
+        size_of::<[T; 2]>() as u64 == <[T; 2]>::SHADER_SIZE.get(),
         "size differs from the std430 layout: add or remove padding"
     );
 }
