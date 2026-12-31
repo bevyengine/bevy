@@ -116,6 +116,13 @@ fn fft_bit_reversed_line(direction: f32, thread: u32, len: u32) {
     }
 }
 
+// The first downsample in bloom.wesl weights one group of taps by 1/2 and four by 1/8, then each
+// weighted group by 1 / (1 + luminance / 4).
+fn bloom_compress(color: vec3<f32>) -> vec3<f32> {
+    let l = luminance(color);
+    return color * (0.5 / (1.0 + l / 8.0) + 0.5 / (1.0 + l / 32.0));
+}
+
 // Rec. 709.
 fn luminance(color: vec3<f32>) -> f32 {
     return dot(color, vec3(0.2126, 0.7152, 0.0722));
@@ -168,7 +175,7 @@ fn read_source(p: vec2<f32>, rect: vec4<f32>) -> vec3<f32> {
 
 // A bilinear tap reads 2x2 pixels, which can overhang the area. With equal weights, small lights
 // flicker as they move.
-fn average_pixels(start: vec2<f32>, end: vec2<f32>, rect: vec4<f32>) -> vec3<f32> {
+fn average_pixels(start: vec2<f32>, end: vec2<f32>, rect: vec4<f32>, compress: bool) -> vec3<f32> {
     // The 0.01 absorbs rounding errors, which would add a tap.
     let first = floor(start + 0.01);
     let taps = max(vec2<u32>(ceil((ceil(end - 0.01) - first) * 0.5)), vec2(1u));
@@ -180,7 +187,10 @@ fn average_pixels(start: vec2<f32>, end: vec2<f32>, rect: vec4<f32>) -> vec3<f32
             let a = saturate(min(end, corner + 1.0) - max(start, corner));
             let b = saturate(min(end, corner + 2.0) - max(start, corner + 1.0));
             let width = max(a + b, vec2(1e-4));
-            let tap = read_source(corner + 0.5 + b / width, rect);
+            var tap = read_source(corner + 0.5 + b / width, rect);
+            if compress {
+                tap = bloom_compress(tap);
+            }
             let weight = width.x * width.y;
             color += tap * weight;
             total += weight;
@@ -197,15 +207,17 @@ fn downsample_columns(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let cell = vec2(1.0, rect.w / f32(params.region.y));
     let start = vec2<f32>(id.xy) * cell;
-    let color = average_pixels(start, start + cell, rect);
+    let color = average_pixels(start, start + cell, rect, params.fireflies == constants::FIREFLIES_BLOOM);
     textureStore(output, id.xy, vec4(color, 0.0));
 }
 
 fn downsample_cell(texel: vec2<u32>) -> vec4<f32> {
-    let rect = source_offset_and_size(params.source_is_screen != 0u);
+    let is_screen = params.source_is_screen != 0u;
+    let rect = source_offset_and_size(is_screen);
     let cell = rect.zw / vec2<f32>(params.region);
     let start = vec2<f32>(texel) * cell;
-    return vec4(average_pixels(start, start + cell, rect), 0.0);
+    let compress = is_screen && params.fireflies == constants::FIREFLIES_BLOOM;
+    return vec4(average_pixels(start, start + cell, rect, compress), 0.0);
 }
 
 @compute @workgroup_size(256, 1, 1)

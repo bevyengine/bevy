@@ -22,7 +22,7 @@ use super::{
 use crate::lens_flare::{
     lens::{GhostSetup, Ghosts},
     mask::{ApertureMasks, MaskPixels},
-    psf, LensFlare,
+    psf, Glare, LensFlare,
 };
 
 /// Not restarted when the inputs change, or they would never finish while a window is being resized.
@@ -49,7 +49,13 @@ pub(super) struct GlareKey {
     pub n: u32,
     pub region: UVec2,
     share_at_full_intensity: f32,
-    settings: psf::GlareSettings,
+    source: GlareSource,
+}
+
+#[derive(Clone, PartialEq)]
+enum GlareSource {
+    Lens(psf::GlareSettings),
+    Bloom,
 }
 
 pub(super) struct ViewGhosts {
@@ -207,17 +213,24 @@ impl ViewKernels {
 
 impl GlareKey {
     fn new(settings: &LensFlare, n: u32, region: UVec2, mask: Option<Arc<MaskPixels>>) -> Self {
-        let (share_at_full_intensity, halo_share_of_glare) = glare_and_halo_share(settings, region);
+        let (share_at_full_intensity, source) = match settings.glare {
+            Glare::Lens => {
+                let (glare_share, halo_share_of_glare) = glare_and_halo_share(settings, region);
+                let glare = psf::GlareSettings {
+                    aperture: settings.aperture.clone(),
+                    airy_radius: (settings.starburst_size * region.y as f32).max(0.0),
+                    halo_share_of_glare,
+                    mask,
+                };
+                (glare_share, GlareSource::Lens(glare))
+            }
+            Glare::Bloom => (psf::BLOOM_INTENSITY, GlareSource::Bloom),
+        };
         Self {
             n,
             region,
             share_at_full_intensity,
-            settings: psf::GlareSettings {
-                aperture: settings.aperture.clone(),
-                airy_radius: (settings.starburst_size * region.y as f32).max(0.0),
-                halo_share_of_glare,
-                mask,
-            },
+            source,
         }
     }
 
@@ -254,7 +267,12 @@ fn airy_radius_per_image_height(f_number: f32) -> f32 {
 impl ViewGlare {
     fn new(key: GlareKey, render_device: &RenderDevice) -> Self {
         let n = key.n as usize;
-        let spectrum = psf::glare_kernel(&key.settings, n);
+        let spectrum = match &key.source {
+            GlareSource::Lens(settings) => psf::glare_kernel(settings, n),
+            GlareSource::Bloom => {
+                psf::gaussian_kernel(&psf::BLOOM_GAUSSIANS, key.region.y as f32, n)
+            }
+        };
         Self {
             kernel: storage_buffer(render_device, &pack_glare(&spectrum, n)),
             grid: grid_buffer(render_device, key.n * key.n),

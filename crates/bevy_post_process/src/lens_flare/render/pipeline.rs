@@ -199,6 +199,7 @@ impl SpecializedComputePipeline for LensFlarePipeline {
             ShaderDefVal::UInt("MAX_BLURS".into(), MAX_BLURS as u32),
             ShaderDefVal::UInt("MAX_GHOSTS".into(), MAX_GHOSTS as u32),
             ShaderDefVal::UInt("FIREFLIES_CLAMP".into(), Fireflies::Clamp as u32),
+            ShaderDefVal::UInt("FIREFLIES_BLOOM".into(), Fireflies::Bloom as u32),
         ];
         shader_defs.extend(def.map(ShaderDefVal::from));
         ComputePipelineDescriptor {

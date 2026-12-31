@@ -10,7 +10,7 @@ use bevy_app::{App, Plugin};
 
 pub use lens::{Coating, LensDesign, LensSurface};
 pub use psf::{Aperture, Obstruction};
-pub use settings::{Fireflies, LensFlare};
+pub use settings::{Fireflies, Glare, LensFlare};
 
 /// Adds support for [`LensFlare`]. This is included in
 /// [`PostProcessPlugin`](crate::PostProcessPlugin).

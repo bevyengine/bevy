@@ -108,6 +108,8 @@ pub struct LensFlare {
     ///
     /// Other values are rounded down to one of the three, and those under `512` up to it.
     pub resolution: u32,
+    /// Chooses between the glare of a lens and the blur of `Bloom`.
+    pub glare: Glare,
     /// How to keep the glare of fireflies from flickering. Off by default, because the flare is
     /// averaged over frames when temporal anti-aliasing is used.
     pub fireflies: Fireflies,
@@ -125,6 +127,23 @@ pub enum Fireflies {
     /// A lone bright pixel loses most of its glare. A light several pixels across keeps nearly
     /// all of it. For rendering without temporal anti-aliasing.
     Clamp,
+    /// Dim bright pixels as Bevy's bloom does. Everything much brighter than a luminance of 20
+    /// makes about the same small glare, lamps and the sun included. For matching `Bloom`.
+    Bloom,
+}
+
+/// What spreads the light in a [`LensFlare`].
+#[derive(Reflect, Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[reflect(Default, Clone, PartialEq, Debug)]
+pub enum Glare {
+    /// A lens's diffraction through the [`aperture`](LensFlare::aperture), and the
+    /// [`halo`](LensFlare::halo) from scattering.
+    #[default]
+    Lens,
+    /// A close match to the blur of Bevy's `Bloom::NATURAL`. With [`Fireflies::Bloom`] and an
+    /// [`intensity`](LensFlare::intensity) of `1.0`, the glare matches Bloom.
+    /// The aperture, halo, starburst size and f-number don't affect this glare.
+    Bloom,
 }
 
 impl Default for LensFlare {
@@ -138,6 +157,7 @@ impl Default for LensFlare {
             lens: LensDesign::default(),
             ghost_intensity: 0.0,
             resolution: 1024,
+            glare: Glare::Lens,
             fireflies: Fireflies::Off,
         }
     }
@@ -146,6 +166,19 @@ impl Default for LensFlare {
 impl LensFlare {
     pub(super) fn is_on(&self) -> bool {
         self.intensity > 0.0 || self.ghost_intensity > 0.0
+    }
+
+    /// The look of [`Bloom::NATURAL`](crate::bloom::Bloom::NATURAL), for comparing the two effects.
+    ///
+    /// This uses the 512 grid, which is slightly softer than `Bloom` around small lights. The 1024
+    /// grid matches it more closely.
+    pub fn bevy_bloom() -> Self {
+        Self {
+            glare: Glare::Bloom,
+            fireflies: Fireflies::Bloom,
+            resolution: 512,
+            ..Self::default()
+        }
     }
 
     /// Glare as a human eye sees it, with [`Aperture::human_pupil`] and [`LensDesign::human_eye`].

@@ -8,7 +8,10 @@ use bevy_image::Image;
 use bevy_math::{ops, FloatPow, Vec2};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 
-use crate::lens_flare::{lens::BlurRadius, mask::MaskPixels};
+use crate::{
+    bloom::Bloom,
+    lens_flare::{lens::BlurRadius, mask::MaskPixels},
+};
 
 pub(crate) const REFERENCE_WAVELENGTH_NM: f32 = 550.0;
 
@@ -447,6 +450,61 @@ const MIN_AIRY_RADIUS: f32 = 2.0 * AIRY_ZERO;
 
 pub(crate) fn effective_airy_radius(airy_radius: f32) -> f32 {
     airy_radius.max(MIN_AIRY_RADIUS)
+}
+
+/// `(sigma, weight)`, with `sigma` relative to the image's height. Fitted to a simulation of the
+/// mip chain of [`Bloom::NATURAL`], within 2.4%.
+pub(crate) const BLOOM_GAUSSIANS: [(f32, f32); 14] = [
+    (0.002222, 0.295178),
+    (0.003143, 0.087321),
+    (0.006285, 0.164641),
+    (0.008889, 0.033751),
+    (0.012571, 0.055219),
+    (0.017778, 0.073206),
+    (0.025142, 0.020581),
+    (0.035556, 0.054771),
+    (0.050283, 0.025788),
+    (0.071111, 0.017536),
+    (0.100566, 0.048759),
+    (0.142222, 0.000286),
+    (0.284444, 0.117606),
+    (0.402265, 0.038663),
+];
+
+pub(crate) const BLOOM_INTENSITY: f32 = Bloom::NATURAL.intensity;
+
+pub(crate) fn gaussian_kernel(
+    gaussians: &[(f32, f32)],
+    texels_per_height: f32,
+    n: usize,
+) -> Vec<[f32; 3]> {
+    /// The narrowest Gaussians can be under a texel wide.
+    const SUBSAMPLES: usize = 8;
+    let total: f32 = gaussians.iter().map(|(_, weight)| weight).sum();
+    let mut spectrum = vec![0.0; n * n];
+    for &(sigma, weight) in gaussians {
+        let sigma = sigma * texels_per_height;
+        let mut row: Vec<Vec2> = (0..n)
+            .map(|x| {
+                let d = wrapped(x, n);
+                let sum: f32 = (0..SUBSAMPLES)
+                    .map(|s| {
+                        let t = d + (s as f32 + 0.5) / SUBSAMPLES as f32 - 0.5;
+                        ops::exp(-t * t / (2.0 * sigma * sigma))
+                    })
+                    .sum();
+                Vec2::new(sum, 0.0)
+            })
+            .collect();
+        normalize(&mut row, |c| &mut c.x);
+        fft_columns(&mut row, n);
+        for (y, values) in spectrum.chunks_exact_mut(n).enumerate() {
+            for (value, column) in values.iter_mut().zip(&row) {
+                *value += weight / total * row[y].x * column.x;
+            }
+        }
+    }
+    spectrum.into_iter().map(|v| [v; 3]).collect()
 }
 
 pub(crate) fn glare_kernel(settings: &GlareSettings, n: usize) -> Vec<[f32; 3]> {
