@@ -13,7 +13,7 @@ import package::{
 };
 
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import package::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
-@if(SCREEN_SPACE_AMBIENT_OCCLUSION) import package::ssao::utils::ssao_multibounce;
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) import package::ssao::utils::{ssao_multibounce, ssao_specular_occlusion};
 
 struct FullscreenVertexOutput {
     @builtin(position)
@@ -72,9 +72,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let NdotV = clamp(dot(pbr_input.N, pbr_input.V), 0.0001, 1.0);
         var perceptual_roughness: f32 = pbr_input.material.perceptual_roughness;
         let roughness = lighting::perceptualRoughnessToRoughness(perceptual_roughness);
-        // Use SSAO to estimate the specular occlusion.
-        // Lagarde and Rousiers 2014, "Moving Frostbite to Physically Based Rendering"
-        pbr_input.specular_occlusion =  saturate(pow(NdotV + ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ssao);
+        pbr_input.specular_occlusion = ssao_specular_occlusion(ssao, NdotV, roughness);
 }
 
         output_color = pbr_functions::apply_pbr_lighting(pbr_input);
