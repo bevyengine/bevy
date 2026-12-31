@@ -30,6 +30,7 @@ struct Params {
     region: vec2<u32>,
     ghost_count: u32,
     glare_share: f32,
+    fireflies: u32,
     source_is_screen: u32,
     // The offset and size in the screen texture, in pixels.
     viewport: vec4<u32>,
@@ -115,9 +116,43 @@ fn fft_bit_reversed_line(direction: f32, thread: u32, len: u32) {
     }
 }
 
+// Rec. 709.
+fn luminance(color: vec3<f32>) -> f32 {
+    return dot(color, vec3(0.2126, 0.7152, 0.0722));
+}
+
 // The FFT would spread a single infinite or NaN pixel over the entire screen.
 fn clamp_to_half_float(color: vec3<f32>) -> vec3<f32> {
     return clamp(color, vec3(0.0), vec3(MAX_HALF_FLOAT));
+}
+
+@compute @workgroup_size(16, 16, 1)
+fn clamp_fireflies(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= textureDimensions(output)) {
+        return;
+    }
+    let last = vec2<i32>(params.viewport.zw) - 1;
+    // The 2x2 pixels that are averaged, and those around them, with their luminance in `a`.
+    var pixels: array<vec4<f32>, 16>;
+    for (var i = 0; i < 16; i++) {
+        // Mirrored at the edges. Clamping would make a pixel there its own neighbor, and keep its
+        // firefly.
+        let p = 2 * vec2<i32>(id.xy) - 1 + vec2(i % 4, i / 4);
+        let q = clamp(last - abs(last - abs(p)), vec2(0), last);
+        let color = clamp_to_half_float(textureLoad(source, vec2<i32>(params.viewport.xy) + q, 0).rgb);
+        pixels[i] = vec4(color, luminance(color));
+    }
+    var sum = vec3(0.0);
+    for (var i = 0; i < 4; i++) {
+        let p = 5 + i % 2 + i / 2 * 4;
+        // Unrolled, because a loop over the neighbors is slower.
+        let above = max(max(pixels[p - 5].a, pixels[p - 4].a), pixels[p - 3].a);
+        let beside = max(pixels[p - 1].a, pixels[p + 1].a);
+        let below = max(max(pixels[p + 3].a, pixels[p + 4].a), pixels[p + 5].a);
+        let brightest = max(max(above, beside), below);
+        sum += pixels[p].rgb * min(1.0, brightest / max(pixels[p].a, 1e-6));
+    }
+    textureStore(output, id.xy, vec4(sum * 0.25, 1.0));
 }
 
 fn source_offset_and_size(is_screen: bool) -> vec4<f32> {
@@ -156,7 +191,7 @@ fn average_pixels(start: vec2<f32>, end: vec2<f32>, rect: vec4<f32>) -> vec3<f32
 
 @compute @workgroup_size(64, 1, 1)
 fn downsample_columns(@builtin(global_invocation_id) id: vec3<u32>) {
-    let rect = source_offset_and_size(true);
+    let rect = source_offset_and_size(params.fireflies != constants::FIREFLIES_CLAMP);
     if f32(id.x) >= rect.z || id.y >= params.region.y {
         return;
     }

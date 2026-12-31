@@ -108,6 +108,23 @@ pub struct LensFlare {
     ///
     /// Other values are rounded down to one of the three, and those under `512` up to it.
     pub resolution: u32,
+    /// How to keep the glare of fireflies from flickering. Off by default, because the flare is
+    /// averaged over frames when temporal anti-aliasing is used.
+    pub fireflies: Fireflies,
+}
+
+/// How a [`LensFlare`] treats fireflies: pixels much brighter than those around them, which
+/// specular aliasing makes appear and vanish from frame to frame.
+#[derive(Reflect, Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[reflect(Default, Clone, PartialEq, Debug)]
+pub enum Fireflies {
+    /// Spread the light of every pixel equally, as a real lens does.
+    #[default]
+    Off,
+    /// Before spreading, limit each pixel's brightness to the brightest of its eight neighbors.
+    /// A lone bright pixel loses most of its glare. A light several pixels across keeps nearly
+    /// all of it. For rendering without temporal anti-aliasing.
+    Clamp,
 }
 
 impl Default for LensFlare {
@@ -121,6 +138,7 @@ impl Default for LensFlare {
             lens: LensDesign::default(),
             ghost_intensity: 0.0,
             resolution: 1024,
+            fireflies: Fireflies::Off,
         }
     }
 }

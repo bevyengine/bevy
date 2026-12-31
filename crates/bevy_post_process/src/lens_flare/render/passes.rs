@@ -1,5 +1,6 @@
 //! Records the compute passes that make the flare, and the draw that adds it to the image.
 
+use bevy_camera::MainPassResolutionOverride;
 use bevy_ecs::system::Res;
 use bevy_render::{
     diagnostic::RecordDiagnostics,
@@ -21,6 +22,7 @@ use super::{
 
 pub(super) fn make_lens_flare(
     view: ViewQuery<(
+        &ExtractedView,
         &ViewTarget,
         &ExtractedLensFlare,
         &ViewKernels,
@@ -28,13 +30,23 @@ pub(super) fn make_lens_flare(
         &ViewUniforms,
         &ViewPipelines,
         &ViewBindGroups,
+        Option<&MainPassResolutionOverride>,
     )>,
     pipeline: Res<LensFlarePipeline>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (view_target, extracted, kernels, textures, uniforms, pipelines, groups) =
-        view.into_inner();
+    let (
+        extracted_view,
+        view_target,
+        extracted,
+        kernels,
+        textures,
+        uniforms,
+        pipelines,
+        groups,
+        resolution,
+    ) = view.into_inner();
     let n = kernels.glare.key.n;
     if !extracted.settings.is_on() || !pipelines.are_ready(&pipeline_cache, glare_passes(n)) {
         return;
@@ -52,6 +64,7 @@ pub(super) fn make_lens_flare(
         .filter(|(ghosts, _)| {
             pipelines.are_ready(&pipeline_cache, ghost_passes(n, ghosts.setup.n))
         });
+    let size = extracted_view.main_pass_viewport(resolution);
     let region = kernels.glare.key.region;
 
     let diagnostics = ctx.diagnostic_recorder();
@@ -77,9 +90,14 @@ pub(super) fn make_lens_flare(
         pass.dispatch_workgroups(x, y, 1);
     };
 
+    if let Some(output) = &groups.clamped_output {
+        let tiles = [size.z.div_ceil(32), size.w.div_ceil(32)];
+        dispatch(Pass::ClampFireflies, n, &image, Some(output), tiles);
+    }
     if let (Some(output), Some(texture)) = (&groups.columns_output, &textures.downsampled_columns) {
+        let input = groups.columns_input.as_ref().unwrap_or(&image);
         let tiles = [texture.texture.width().div_ceil(64), region.y];
-        dispatch(Pass::DownsampleColumns, n, &image, Some(output), tiles);
+        dispatch(Pass::DownsampleColumns, n, input, Some(output), tiles);
     }
     let mut input = groups.forward_input.as_ref().unwrap_or(&image);
     let image_output = ghosts.map(|(_, groups)| &groups.image_output);

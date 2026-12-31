@@ -37,7 +37,7 @@ use super::{
     uniforms::{Params, ViewUniforms, MAX_BLURS},
     ExtractedLensFlare, LAYER_FORMAT,
 };
-use crate::lens_flare::lens::MAX_GHOSTS;
+use crate::lens_flare::{lens::MAX_GHOSTS, Fireflies};
 
 #[derive(Resource)]
 pub struct LensFlarePipeline {
@@ -137,6 +137,7 @@ pub(super) fn init_pipeline(
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Pass {
+    ClampFireflies,
     DownsampleColumns,
     RowsForward { keep_image: bool },
     ColumnsForward,
@@ -161,6 +162,7 @@ impl SpecializedComputePipeline for LensFlarePipeline {
         let mut blur_grid_divisor = BLUR_GRID_DIVISORS[0];
         let mut def = None;
         let (entry_point, output) = match pass {
+            Pass::ClampFireflies => ("clamp_fireflies", Some(&self.output_layout)),
             Pass::DownsampleColumns => ("downsample_columns", Some(&self.output_layout)),
             Pass::RowsForward { keep_image } => {
                 def = keep_image.then_some("KEEP_IMAGE");
@@ -196,6 +198,7 @@ impl SpecializedComputePipeline for LensFlarePipeline {
             ShaderDefVal::UInt("BLUR_GRID_DIVISOR".into(), blur_grid_divisor),
             ShaderDefVal::UInt("MAX_BLURS".into(), MAX_BLURS as u32),
             ShaderDefVal::UInt("MAX_GHOSTS".into(), MAX_GHOSTS as u32),
+            ShaderDefVal::UInt("FIREFLIES_CLAMP".into(), Fireflies::Clamp as u32),
         ];
         shader_defs.extend(def.map(ShaderDefVal::from));
         ComputePipelineDescriptor {
@@ -244,6 +247,7 @@ impl SpecializedRenderPipeline for LensFlarePipeline {
 /// All variants are compiled up front, or the flare would disappear while a new one compiles.
 pub(super) fn glare_passes(n: u32) -> impl Iterator<Item = ComputeKey> {
     [
+        Pass::ClampFireflies,
         Pass::DownsampleColumns,
         Pass::RowsForward { keep_image: false },
         Pass::ColumnsGlare,
@@ -340,6 +344,8 @@ pub(super) fn prepare_pipelines(
 /// An input is `None` if it is the view's main texture, which is only known when the passes run.
 #[derive(Component)]
 pub struct ViewBindGroups {
+    pub(super) clamped_output: Option<BindGroup>,
+    pub(super) columns_input: Option<BindGroup>,
     pub(super) columns_output: Option<BindGroup>,
     pub(super) forward_input: Option<BindGroup>,
     pub(super) flare_output: BindGroup,
@@ -395,8 +401,8 @@ pub(super) fn prepare_bind_groups(
             )
         };
         let output = |view: &TextureView| output_to(&pipeline.output_layout, view);
-        let columns = textures.downsampled_columns.as_ref();
-        let columns = columns.map(|texture| &texture.default_view);
+        let [clamped, columns] = [&textures.clamped, &textures.downsampled_columns]
+            .map(|texture| texture.as_ref().map(|t| &t.default_view));
         let ghosts =
             kernels
                 .visible_ghosts()
@@ -450,8 +456,10 @@ pub(super) fn prepare_bind_groups(
         });
         let averaged = textures.history.as_ref().map(|h| &h.averaged.default_view);
         commands.entity(entity).insert(ViewBindGroups {
+            clamped_output: clamped.map(output),
+            columns_input: columns.and(clamped).map(glare_input),
             columns_output: columns.map(output),
-            forward_input: columns.map(glare_input),
+            forward_input: columns.or(clamped).map(glare_input),
             flare_output: output(flare),
             temporal,
             composite: render_device.create_bind_group(

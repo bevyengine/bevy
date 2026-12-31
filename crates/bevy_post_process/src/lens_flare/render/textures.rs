@@ -21,9 +21,11 @@ use super::{
     kernels::{ViewKernels, BLUR_GRID_DIVISORS},
     ExtractedLensFlare, LAYER_FORMAT,
 };
+use crate::lens_flare::Fireflies;
 
 #[derive(Component)]
 pub struct ViewTextures {
+    pub(super) clamped: Option<CachedTexture>,
     pub(super) downsampled_columns: Option<CachedTexture>,
     pub(super) ghosts: Option<GhostTextures>,
     pub(super) flare: CachedTexture,
@@ -78,7 +80,11 @@ pub(super) fn prepare_textures(
         };
         let region = kernels.glare.key.region;
         let screen = view.main_pass_viewport(resolution).zw().max(UVec2::ONE);
-        let downsampled_columns = downsampled_columns_size(region, screen)
+        let half = (screen + 1) / 2;
+        let clamped = (extracted.settings.fireflies == Fireflies::Clamp)
+            .then(|| layers("lens_flare_clamped", half, 1));
+        let source = if clamped.is_some() { half } else { screen };
+        let downsampled_columns = downsampled_columns_size(region, source)
             .map(|size| layers("lens_flare_downsampled_columns", size, 1));
         let flare = layers("lens_flare", region, 1);
         let ghosts = kernels.visible_ghosts().map(|ghosts| GhostTextures {
@@ -104,6 +110,7 @@ pub(super) fn prepare_textures(
             History { averaged, previous }
         });
         commands.entity(entity).insert(ViewTextures {
+            clamped,
             downsampled_columns,
             ghosts,
             flare,

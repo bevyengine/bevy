@@ -39,6 +39,7 @@ pub(super) struct Params {
     region: UVec2,
     ghost_count: u32,
     glare_share: f32,
+    fireflies: u32,
     source_is_screen: u32,
     viewport: UVec4,
     blurs: [BlurPlace; MAX_BLURS],
@@ -151,7 +152,9 @@ fn glare_params(
     Params {
         region: key.region,
         glare_share: key.glare_share(settings.intensity),
-        source_is_screen: textures.downsampled_columns.is_none() as u32,
+        fireflies: settings.fireflies as u32,
+        source_is_screen: (textures.clamped.is_none() && textures.downsampled_columns.is_none())
+            as u32,
         viewport,
         ..default()
     }
