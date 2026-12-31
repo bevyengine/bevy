@@ -14,13 +14,13 @@ use super::{
 
 /// The label of a [`Schedule`] that **only** runs whenever [`State<S>`] enters the provided state.
 ///
-/// This schedule ignores identity transitions.
+/// Identity transitions only run it if [`StateTransitionEvent::allow_same_state_transitions`] is set.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct OnEnter<S: States>(pub S);
 
 /// The label of a [`Schedule`] that **only** runs whenever [`State<S>`] exits the provided state.
 ///
-/// This schedule ignores identity transitions.
+/// Identity transitions only run it if [`StateTransitionEvent::allow_same_state_transitions`] is set.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct OnExit<S: States>(pub S);
 
@@ -78,6 +78,12 @@ impl<S: States> StateTransitionEvent<S> {
     /// Whether this is a same-state transition that isn't allowed to run.
     pub(crate) fn is_ignored(&self) -> bool {
         self.entered == self.exited && !self.allow_same_state_transitions
+    }
+
+    /// Whether the state exits and re-enters the same value.
+    /// Not the opposite of [`Self::is_ignored`]: both are false when the value changes.
+    pub(crate) fn is_reentry(&self) -> bool {
+        self.entered == self.exited && self.allow_same_state_transitions
     }
 }
 
