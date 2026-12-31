@@ -1,6 +1,7 @@
 //! Timing information for input messages.
 use core::time::Duration;
 
+use bevy_platform::time::Instant;
 use bevy_time::{Real, Time};
 
 #[cfg(feature = "bevy_reflect")]
@@ -28,8 +29,12 @@ pub struct InputTimestamp {
     /// The time the input event occurred at.
     ///
     /// This is measured on the same clock as [`Time<Real>::elapsed`](bevy_time::Time::elapsed),
-    /// so timestamps from every device and backend can be compared and ordered,
-    /// and compared directly against the current [`Time<Real>`](bevy_time::Real).
+    /// so timestamps from every device and backend can be compared and ordered.
+    ///
+    /// Inputs can arrive after [`Time<Real>`](bevy_time::Real) was last updated
+    /// or before [`Time<Real>`](bevy_time::Real) was first updated,
+    /// so this may be later than the current [`Time<Real>::elapsed`](bevy_time::Time::elapsed).
+    /// To avoid panics, use [`Duration::saturating_sub`] when measuring how long ago an input occurred.
     pub elapsed_time: Duration,
     /// How the timing was measured.
     pub source: TimestampSource,
@@ -50,6 +55,29 @@ impl InputTimestamp {
         Self {
             elapsed_time: time.elapsed(),
             source: TimestampSource::Frame,
+        }
+    }
+
+    /// Creates a timestamp at `instant`, measured by `source`.
+    ///
+    /// `first_update` should be [`Time<Real>::first_update`](Time::first_update), which never changes once set,
+    /// so backends can cache it rather than reading [`Time<Real>`] for every input.
+    /// Before the first update, or for instants before it, the elapsed time is zero.
+    ///
+    /// Inputs often arrive after [`Time<Real>`] was last updated,
+    /// so these timestamps are often later than [`Time<Real>::elapsed`](Time::elapsed) in the update that processes the input.
+    /// If [`Time<Real>`] is controlled manually (such as via [`TimeUpdateStrategy`](bevy_time::TimeUpdateStrategy)),
+    /// these timestamps will not be on the same clock as [`Time<Real>::elapsed`](Time::elapsed).
+    pub fn from_instant(
+        instant: Instant,
+        first_update: Option<Instant>,
+        source: TimestampSource,
+    ) -> Self {
+        Self {
+            elapsed_time: first_update.map_or(Duration::ZERO, |first_update| {
+                instant.saturating_duration_since(first_update)
+            }),
+            source,
         }
     }
 
@@ -86,8 +114,15 @@ pub enum TimestampSource {
     /// Reported by the operating system or input library when the input occurred.
     Device,
     /// Measured when Bevy received the input from the operating system or input library.
+    ///
+    /// Input from the devices (via e.g. winit) is typically received continuously,
+    /// but input events are recorded after [`Time<Real>`](bevy_time::Real)
+    /// has been updated for the frame.
     Received,
     /// Measured as the [`Time<Real>`](bevy_time::Real) for the frame that the input was received.
+    ///
+    /// This is usually earlier than the moment the input occurred,
+    /// so these timestamps may sort before more precise timestamps for inputs that happened first.
     Frame,
     /// Set by tests, replays, or other virtual input.
     Synthetic,
