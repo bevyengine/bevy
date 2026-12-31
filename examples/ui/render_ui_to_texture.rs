@@ -226,7 +226,7 @@ fn drive_diegetic_pointer(
                     position: *cursor_last,
                 },
                 action,
-                InputTimestamp::frame(&time),
+                input.timestamp,
             ));
         }
     }

@@ -230,8 +230,6 @@ pub fn touch_pick_events(
     // Output
     mut commands: Commands,
     mut pointer_inputs: MessageWriter<PointerInput>,
-    // Event Timestamp
-    time: Res<Time<Real>>,
 ) {
     for window_event in window_events.read() {
         if let WindowEvent::TouchInput(touch) = window_event {
@@ -254,7 +252,7 @@ pub fn touch_pick_events(
                         pointer,
                         location,
                         PointerAction::Press(PointerButton::Primary),
-                        InputTimestamp::frame(&time),
+                        touch.timestamp,
                     ));
 
                     touch_cache.insert(touch.id, *touch);
@@ -271,7 +269,7 @@ pub fn touch_pick_events(
                             PointerAction::Move {
                                 delta: touch.position - last_touch.position,
                             },
-                            InputTimestamp::frame(&time),
+                            touch.timestamp,
                         ));
                     }
                     touch_cache.insert(touch.id, *touch);
@@ -281,7 +279,7 @@ pub fn touch_pick_events(
                         pointer,
                         location,
                         PointerAction::Release(PointerButton::Primary),
-                        InputTimestamp::frame(&time),
+                        touch.timestamp,
                     ));
                     touch_cache.remove(&touch.id);
                 }
@@ -290,7 +288,7 @@ pub fn touch_pick_events(
                         pointer,
                         location,
                         PointerAction::Cancel,
-                        InputTimestamp::frame(&time),
+                        touch.timestamp,
                     ));
                     touch_cache.remove(&touch.id);
                 }
