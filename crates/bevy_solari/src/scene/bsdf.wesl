@@ -278,9 +278,9 @@ fn evaluate_specular_reflection(bsdf: Bsdf, wi: vec3<f32>) -> vec3<f32> {
     return D * V * F;
 }
 
-/// https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf (Listing 1)
-///
 /// The result can point below the surface. Discard it if `dot(bsdf.normal, wi) <= 0.0`.
+///
+/// https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf (Listing 1)
 fn sample_specular_reflection(bsdf: Bsdf, rng: ptr<function, u32>) -> vec3<f32> {
     // Perfectly smooth surfaces only reflect in one direction
     if is_specular_reflection_perfectly_smooth(bsdf) {
