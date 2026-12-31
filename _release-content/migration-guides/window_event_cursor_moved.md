@@ -4,7 +4,7 @@ pull_requests: [25890, TODO]
 ---
 
 `WindowEvent::CursorMoved` now wraps `RawCursorMoved` instead of `CursorMoved`. It's the raw
-event from the window backend, with a timeestamp, the window and the cursor position in physical pixels.
+event from the window backend, with a timestamp, the window and the cursor position in physical pixels.
 
 Reading the `CursorMoved` message is unchanged.
 
