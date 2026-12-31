@@ -1871,16 +1871,19 @@ impl World {
         struct QueryStateCache<D: QueryData, F: QueryFilter>(QueryState<D, F>);
         impl<D: QueryData + 'static, F: QueryFilter + 'static> FromWorld for QueryStateCache<D, F> {
             fn from_world(world: &mut World) -> Self {
-                // Ensure that the query can't access the resource entity storing the state
-                // Build the query with a `Without` filter to avoid conflicts with the main query,
-                // but also call `init_access` to check nested queries.
                 let resource_id = world.register_component::<Self>();
+                // Add a `without` filter so that `EntityMut` will not conflict on the resource.
                 let state = QueryBuilder::new(world).without_id(resource_id).build();
+                // Ensure that the query does not take conflicting access to the resource
+                // entity storing the query state.  The `without` filter prevents conflicts
+                // from the outer query, but nested queries could still conflict.
                 let mut component_access_set = FilteredAccessSet::new();
                 component_access_set.add_resource_read(resource_id);
                 state
                     .init_access(&mut component_access_set)
                     .unwrap_or_else(|_| {
+                        // `QueryBuilder::build` already ensured that there were no conflicts among any nested queries,
+                        // so any new failure must be a conflict on `resource_id`
                         panic!(
                             "`{}` has nested queries that mutably access the `QueryStateCache` resource",
                             DebugName::type_name::<QueryState<D, F>>().shortname(),
