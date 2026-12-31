@@ -1388,12 +1388,14 @@ fn prepare_uinodes(
         });
     }
 
-    for main_entity in dirty.iter() {
-        if !extracted_layout.layout.contains_key(main_entity) {
+    dirty.retain(|main_entity| {
+        let has_layout = extracted_layout.layout.contains_key(main_entity);
+        if !has_layout {
             arena.free((*main_entity, UiItemKind::Node));
             arena.free((*main_entity, UiItemKind::Text));
         }
-    }
+        has_layout
+    });
 
     for main_entity in dirty.iter() {
         for kind in [UiItemKind::Node, UiItemKind::Text] {
