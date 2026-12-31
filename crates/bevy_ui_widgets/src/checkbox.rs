@@ -279,7 +279,8 @@ pub struct CheckboxPlugin;
 
 impl Plugin for CheckboxPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(checkbox_on_key_input)
+        app.register_type::<ValueChange<bool>>()
+            .add_observer(checkbox_on_key_input)
             .add_observer(checkbox_on_pointer_click)
             .add_observer(checkbox_on_pointer_down)
             .add_observer(checkbox_on_pointer_up)
@@ -303,6 +304,8 @@ pub fn checkbox_self_update(value_change: On<ValueChange<bool>>, mut commands: C
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use bevy_ecs::hierarchy::ChildOf;
     use bevy_input::keyboard::Key;
@@ -384,7 +387,7 @@ mod tests {
             pointer: pointer.clone(),
             button,
             hit: stub_hit(window),
-            duration: core::time::Duration::from_millis(10),
+            duration: Duration::from_millis(10),
             count: 1,
         });
         app.update();
@@ -469,6 +472,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
 
@@ -499,6 +503,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
+            timestamp: Duration::default(),
         });
         app.update();
 

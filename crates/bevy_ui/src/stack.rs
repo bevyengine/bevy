@@ -78,6 +78,8 @@ pub(crate) struct StackRoot {
     new_or_changed: bool,
     previous_index: usize,
     partition: Option<Entity>,
+    lift_pos: u32,
+    depth: u32,
 }
 
 /// Generates the render stack for UI nodes.
@@ -128,6 +130,8 @@ pub fn ui_stack_system(
             new_or_changed: false,
             previous_index: 0,
             partition: None,
+            lift_pos: 0,
+            depth: 0,
         };
         let lists_start = stack_lists.len();
         if !is_ghost {
@@ -197,6 +201,8 @@ pub fn ui_stack_system(
             root.global_z,
             root.local_z,
             root.previous_index,
+            root.lift_pos,
+            root.depth,
             range.start,
         )
     });
@@ -308,6 +314,10 @@ fn update_uistack_recursive<'a>(
         if let Some(global_zindex) = global_zindex {
             child_root.global_z = global_zindex;
             child_root.partition = None;
+            if !children_are_roots {
+                child_root.lift_pos = nodes.len() as u32;
+                child_root.depth += 1;
+            }
         }
         if !is_ghost {
             child_root.partition.get_or_insert(child_entity);
@@ -776,6 +786,78 @@ mod tests {
     }
 
     #[test]
+    fn equal_global_zindex_lifts_node_above_its_tree() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let r = world.spawn((Node::default(), GlobalZIndex(0))).id();
+        let p = world.spawn((Node::default(), ChildOf(r))).id();
+        let a = world
+            .spawn((Node::default(), ChildOf(p), GlobalZIndex(0), ZIndex(1)))
+            .id();
+        let b = world.spawn((Node::default(), ChildOf(r))).id();
+
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([r, p, b, a]));
+
+        world.entity_mut(a).remove::<ZIndex>();
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([r, p, b, a]));
+    }
+
+    #[test]
+    fn nested_lifted_nodes_stay_grouped_with_their_lifted_ancestor() {
+        let mut world = World::default();
+        world.init_resource::<UiStack>();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(ui_stack_system);
+
+        let x = world.spawn((Node::default(), GlobalZIndex(0))).id();
+        let x_p = world.spawn((Node::default(), ChildOf(x))).id();
+        let x_a = world
+            .spawn((Node::default(), ChildOf(x_p), GlobalZIndex(0), ZIndex(2)))
+            .id();
+        let x_b = world.spawn((Node::default(), ChildOf(x))).id();
+        let y = world
+            .spawn((Node::default(), GlobalZIndex(0), ZIndex(1)))
+            .id();
+
+        schedule.run(&mut world);
+
+        assert!(world.resource::<UiStack>().iter().eq([x, x_p, x_b, x_a, y]));
+
+        let r = world.spawn((Node::default(), GlobalZIndex(0))).id();
+        let p = world.spawn((Node::default(), ChildOf(r))).id();
+        let d = world.spawn((Node::default(), ChildOf(p))).id();
+        let e = world
+            .spawn((Node::default(), ChildOf(d), GlobalZIndex(0), ZIndex(1)))
+            .id();
+        let e2 = world
+            .spawn((Node::default(), ChildOf(e), GlobalZIndex(0)))
+            .id();
+        let a = world
+            .spawn((Node::default(), ChildOf(p), GlobalZIndex(0), ZIndex(1)))
+            .id();
+        let c = world
+            .spawn((Node::default(), ChildOf(a), GlobalZIndex(0)))
+            .id();
+        let b = world.spawn((Node::default(), ChildOf(r))).id();
+
+        schedule.run(&mut world);
+
+        assert!(world
+            .resource::<UiStack>()
+            .iter()
+            .eq([x, x_p, x_b, x_a, r, p, d, b, e, e2, a, c, y]));
+    }
+
+    #[test]
     fn ghost_nodes_flatten_z_order() {
         let mut world = World::default();
         world.init_resource::<UiStack>();
@@ -1031,7 +1113,7 @@ mod tests {
     }
 
     #[test]
-    fn ghost_global_zindex_preserves_local_ordering_within_the_same_global_layer() {
+    fn equal_nested_global_zindex_is_lifted_within_the_same_global_layer() {
         let mut world = World::default();
         world.init_resource::<UiStack>();
 
@@ -1052,7 +1134,7 @@ mod tests {
 
         schedule.run(&mut world);
 
-        assert!(world.resource::<UiStack>().iter().eq([r, a, b, c, d]));
+        assert!(world.resource::<UiStack>().iter().eq([r, a, c, b, d]));
 
         world.entity_mut(b).insert(GlobalZIndex(2));
         schedule.run(&mut world);
@@ -1081,7 +1163,7 @@ mod tests {
         for _ in 0..2 {
             schedule.run(&mut world);
 
-            assert!(world.resource::<UiStack>().iter().eq([r, a, c, d, b]));
+            assert!(world.resource::<UiStack>().iter().eq([r, a, d, c, b]));
         }
     }
 

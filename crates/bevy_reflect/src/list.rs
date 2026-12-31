@@ -444,8 +444,8 @@ pub fn list_hash<L: List>(list: &L) -> Option<u64> {
 
 /// Applies the elements of `b` to the corresponding elements of `a`.
 ///
-/// If the length of `b` is greater than that of `a`, the excess elements of `b`
-/// are cloned and appended to `a`.
+/// If `b` is longer than `a`, the excess elements of `b` are cloned and appended to `a`.
+/// If `b` is shorter, the excess elements of `a` are removed.
 ///
 /// # Panics
 ///
@@ -460,8 +460,8 @@ pub fn list_apply<L: List>(a: &mut L, b: &dyn PartialReflect) {
 /// Tries to apply the elements of `b` to the corresponding elements of `a` and
 /// returns a Result.
 ///
-/// If the length of `b` is greater than that of `a`, the excess elements of `b`
-/// are cloned and appended to `a`.
+/// If `b` is longer than `a`, the excess elements of `b` are cloned and appended to `a`.
+/// If `b` is shorter, the excess elements of `a` are removed.
 ///
 /// # Errors
 ///
@@ -480,6 +480,7 @@ pub fn list_try_apply<L: List>(a: &mut L, b: &dyn PartialReflect) -> Result<(), 
             List::push(a, value.to_dynamic()?);
         }
     }
+    while a.len() > list_value.len() && a.pop().is_some() {}
 
     Ok(())
 }
@@ -618,6 +619,15 @@ mod tests {
         list.swap(0, 1);
         assert_eq!(list.get(0).unwrap().try_downcast_ref(), Some(&1usize));
         assert_eq!(list.get(1).unwrap().try_downcast_ref(), Some(&0usize));
+    }
+
+    #[test]
+    fn apply_resizes_list() {
+        let mut list = vec![1, 2, 3];
+        list.apply(&vec![4, 5]);
+        assert_eq!(list, vec![4, 5]);
+        list.apply(&vec![6, 7, 8]);
+        assert_eq!(list, vec![6, 7, 8]);
     }
 
     #[test]

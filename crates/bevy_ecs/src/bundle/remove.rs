@@ -1,4 +1,4 @@
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use bevy_ptr::ConstNonNull;
 use core::ptr::NonNull;
 
@@ -8,8 +8,7 @@ use crate::{
     change_detection::{MaybeLocation, Tick},
     component::{ComponentId, Components, StorageType},
     entity::{Entity, EntityLocation},
-    event::{EntityComponentsTrigger, GlobalTrigger},
-    lifecycle::{DiscardEvent, RemoveEvent, DISCARD, REMOVE},
+    event::GlobalTrigger,
     observer::Observers,
     relationship::RelationshipHookMode,
     storage::{SparseSets, Storages, Table, TableId},
@@ -25,6 +24,12 @@ pub(crate) struct BundleRemover<'w> {
     old_and_new_table: Option<(TableId, TableId)>,
     old_archetype: NonNull<Archetype>,
     new_archetype: NonNull<Archetype>,
+    /// If `Some`, the list of components removed from the source archetype.
+    /// This will not include components in the bundle that were not present in the source archetype.
+    ///
+    /// If `None`, then all components in the bundle were present,
+    /// and the components can be obtained from [`BundleInfo::explicit_components()`].
+    removed_components: Option<ConstNonNull<Box<[ComponentId]>>>,
     pub(crate) relationship_hook_mode: RelationshipHookMode,
     /// The current change tick of the executing system.
     change_tick: Tick,
@@ -98,9 +103,27 @@ impl<'w> BundleRemover<'w> {
         let tables = (old_archetype.table_id() != new_archetype.table_id())
             .then_some((old_archetype.table_id(), new_archetype.table_id()));
 
+        let removed_components = if require_all {
+            // `require_all` only removes if all components in the bundle were present,
+            // and `None` indicates that all components in the bundle were present.
+            None
+        } else {
+            let archetype_after_bundle_remove = old_archetype
+                .edges()
+                .get_archetype_after_bundle_remove_internal(bundle_id);
+            // SAFETY: The edge is assured to be initialized when we called remove_bundle_from_archetype
+            let archetype_after_bundle_remove =
+                unsafe { archetype_after_bundle_remove.unwrap_unchecked() };
+            archetype_after_bundle_remove
+                .removed
+                .as_ref()
+                .map(Into::into)
+        };
+
         let remover = Self {
             bundle_info: bundle_info.into(),
             new_archetype: new_archetype.into(),
+            removed_components,
             old_archetype: old_archetype.into(),
             old_and_new_table: tables,
             world: world.as_unsafe_world_cell(),
@@ -163,51 +186,23 @@ impl<'w> BundleRemover<'w> {
         unsafe {
             // SAFETY: We only keep access to archetype/bundle data.
             let mut deferred_world = self.world.into_deferred();
-            let bundle_components_in_archetype = || {
-                self.bundle_info
-                    .as_ref()
-                    .iter_explicit_components()
-                    .filter(|component_id| self.old_archetype.as_ref().contains(*component_id))
-            };
-            if self.old_archetype.as_ref().has_discard_observer() {
-                let components = bundle_components_in_archetype().collect::<Vec<_>>();
-                // SAFETY: the DISCARD event_key corresponds to the Discard event's type
-                deferred_world.trigger_raw(
-                    DISCARD,
-                    &mut DiscardEvent { entity },
-                    &mut EntityComponentsTrigger {
-                        components: &components,
-                        old_archetype: Some(self.old_archetype.as_ref()),
-                        new_archetype: Some(self.new_archetype.as_ref()),
-                    },
-                    caller,
-                );
-            }
+            let targets = self.removed_components.as_ref().map_or_else(
+                || self.bundle_info.as_ref().explicit_components(),
+                |removed| removed.as_ref(),
+            );
             deferred_world.trigger_on_discard(
                 self.old_archetype.as_ref(),
+                Some(self.new_archetype.as_ref()),
                 entity,
-                bundle_components_in_archetype(),
+                targets,
                 caller,
                 self.relationship_hook_mode,
             );
-            if self.old_archetype.as_ref().has_remove_observer() {
-                let components = bundle_components_in_archetype().collect::<Vec<_>>();
-                // SAFETY: the REMOVE event_key corresponds to the Remove event's type
-                deferred_world.trigger_raw(
-                    REMOVE,
-                    &mut RemoveEvent { entity },
-                    &mut EntityComponentsTrigger {
-                        components: &components,
-                        old_archetype: Some(self.old_archetype.as_ref()),
-                        new_archetype: Some(self.new_archetype.as_ref()),
-                    },
-                    caller,
-                );
-            }
             deferred_world.trigger_on_remove(
                 self.old_archetype.as_ref(),
+                Some(self.new_archetype.as_ref()),
                 entity,
-                bundle_components_in_archetype(),
+                targets,
                 caller,
             );
         }
@@ -401,89 +396,99 @@ impl BundleInfo {
                 edges.get_archetype_after_bundle_take(self.id())
             }
         };
-        let (result, is_new_created) = if let Some(result) = archetype_after_remove_result {
-            // This bundle removal result is cached. Just return that!
-            (result, false)
-        } else {
-            let mut next_table_components;
-            let mut next_sparse_set_components;
-            let next_table_id;
-            {
-                let current_archetype = &mut archetypes[archetype_id];
-                let mut removed_table_components = Vec::new();
-                let mut removed_sparse_set_components = Vec::new();
-                for component_id in self.iter_explicit_components() {
-                    if current_archetype.contains(component_id) {
-                        // SAFETY: bundle components were already initialized by bundles.get_info
-                        let component_info = unsafe { components.get_info_unchecked(component_id) };
-                        match component_info.storage_type() {
-                            StorageType::Table => removed_table_components.push(component_id),
-                            StorageType::SparseSet => {
-                                removed_sparse_set_components.push(component_id);
-                            }
-                        }
-                    } else if !intersection {
-                        // A component in the bundle was not present in the entity's archetype, so this
-                        // removal is invalid. Cache the result in the archetype graph.
-                        current_archetype
-                            .edges_mut()
-                            .cache_archetype_after_bundle_take(self.id(), None);
-                        return (None, false);
+        // This bundle removal result is cached. Just return that!
+        if let Some(result) = archetype_after_remove_result {
+            return (result, false);
+        }
+        let mut next_table_components;
+        let mut next_sparse_set_components;
+
+        let current_archetype = &mut archetypes[archetype_id];
+        let mut removed_table_components = Vec::new();
+        let mut removed_sparse_set_components = Vec::new();
+        for component_id in self.iter_explicit_components() {
+            if current_archetype.contains(component_id) {
+                // SAFETY: bundle components were already initialized by bundles.get_info
+                let component_info = unsafe { components.get_info_unchecked(component_id) };
+                match component_info.storage_type() {
+                    StorageType::Table => removed_table_components.push(component_id),
+                    StorageType::SparseSet => {
+                        removed_sparse_set_components.push(component_id);
                     }
                 }
-
-                // Sort removed components so we can do an efficient "sorted remove".
-                // Archetype components are already sorted.
-                removed_table_components.sort_unstable();
-                removed_sparse_set_components.sort_unstable();
-                next_table_components = current_archetype.table_components().collect();
-                next_sparse_set_components = current_archetype.sparse_set_components().collect();
-                sorted_remove(&mut next_table_components, &removed_table_components);
-                sorted_remove(
-                    &mut next_sparse_set_components,
-                    &removed_sparse_set_components,
-                );
-
-                next_table_id = if removed_table_components.is_empty() {
-                    current_archetype.table_id()
-                } else {
-                    // SAFETY: all components in next_table_components exist
-                    unsafe {
-                        storages.tables.get_id_or_insert(
-                            &next_table_components,
-                            components,
-                            change_tick,
-                        )
-                    }
-                };
+            } else if !intersection {
+                // A component in the bundle was not present in the entity's archetype, so this
+                // removal is invalid. Cache the result in the archetype graph.
+                current_archetype
+                    .edges_mut()
+                    .cache_archetype_after_bundle_take(self.id(), None);
+                return (None, false);
             }
+        }
 
-            // SAFETY:
-            // - table id was created if it doesn't exist
-            // - components exists as they are already part of the old archetype
-            let (new_archetype_id, is_new_created) = unsafe {
-                archetypes.get_id_or_insert(
-                    components,
-                    observers,
-                    next_table_id,
-                    next_table_components,
-                    next_sparse_set_components,
-                )
-            };
-            (Some(new_archetype_id), is_new_created)
+        // Sort removed components so we can do an efficient "sorted remove".
+        // Archetype components are already sorted.
+        removed_table_components.sort_unstable();
+        removed_sparse_set_components.sort_unstable();
+        next_table_components = current_archetype.table_components().collect();
+        next_sparse_set_components = current_archetype.sparse_set_components().collect();
+        sorted_remove(&mut next_table_components, &removed_table_components);
+        sorted_remove(
+            &mut next_sparse_set_components,
+            &removed_sparse_set_components,
+        );
+
+        let next_table_id = if removed_table_components.is_empty() {
+            current_archetype.table_id()
+        } else {
+            // SAFETY: all components in next_table_components exist
+            unsafe {
+                storages
+                    .tables
+                    .get_id_or_insert(&next_table_components, components, change_tick)
+            }
         };
+
+        // SAFETY:
+        // - table id was created if it doesn't exist
+        // - components exists as they are already part of the old archetype
+        let (new_archetype_id, is_new_created) = unsafe {
+            archetypes.get_id_or_insert(
+                components,
+                observers,
+                next_table_id,
+                next_table_components,
+                next_sparse_set_components,
+            )
+        };
+
         let current_archetype = &mut archetypes[archetype_id];
         // Cache the result in an edge.
         if intersection {
+            let removed_components = if removed_table_components.len()
+                + removed_sparse_set_components.len()
+                == self.explicit_components_len()
+            {
+                // All removed components exist in the source archetype,
+                // so it's not necessary to store another copy of the list
+                None
+            } else {
+                removed_table_components.append(&mut removed_sparse_set_components);
+                Some(removed_table_components)
+            };
             current_archetype
                 .edges_mut()
-                .cache_archetype_after_bundle_remove(self.id(), result);
+                .cache_archetype_after_bundle_remove(
+                    self.id(),
+                    new_archetype_id,
+                    removed_components,
+                );
         } else {
             current_archetype
                 .edges_mut()
-                .cache_archetype_after_bundle_take(self.id(), result);
+                .cache_archetype_after_bundle_take(self.id(), Some(new_archetype_id));
         }
-        (result, is_new_created)
+        (Some(new_archetype_id), is_new_created)
     }
 }
 

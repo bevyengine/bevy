@@ -149,7 +149,7 @@ use core::{num::NonZero, ops::Deref};
 use bevy_asset::AssetId;
 
 use crate::{
-    add_cubemap_texture_view, binding_arrays_are_usable, RenderLightProbeFlags,
+    add_light_probe_texture_view, binding_arrays_are_usable, RenderLightProbeFlags,
     RenderViewLightProbes, MAX_VIEW_LIGHT_PROBES,
 };
 
@@ -219,13 +219,13 @@ impl<'a> RenderViewIrradianceVolumeBindGroupEntries<'a> {
         let mut sampler = None;
 
         if let Some(irradiance_volumes) = render_view_irradiance_volumes {
-            for &cubemap_id in &irradiance_volumes.binding_index_to_textures {
-                add_cubemap_texture_view(
+            for &image_id in &irradiance_volumes.binding_index_to_textures {
+                add_light_probe_texture_view(
                     &mut texture_views,
                     &mut sampler,
-                    cubemap_id,
+                    image_id,
                     images,
-                    fallback_image,
+                    &fallback_image.d3,
                 );
             }
         }

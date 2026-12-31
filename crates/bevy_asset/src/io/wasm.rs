@@ -151,7 +151,7 @@ impl AssetReader for HttpWasmAssetReader {
     async fn read<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         let path = self.root_path.join(&path);
         self.fetch_bytes(path).await
     }
@@ -159,7 +159,7 @@ impl AssetReader for HttpWasmAssetReader {
     async fn read_meta<'a>(
         &'a self,
         path: CowArc<'a, Path>,
-    ) -> Result<impl Reader + 'a, AssetReaderError> {
+    ) -> Result<impl Reader + 'static, AssetReaderError> {
         let meta_path = get_meta_path(&self.root_path.join(path));
         self.fetch_bytes(meta_path).await
     }

@@ -436,6 +436,7 @@ mod tests {
             bevy_scene::ScenePlugin,
         ));
         app.init_asset::<bevy_image::Image>();
+        app.init_asset::<bevy_image::Svg>();
         app.init_asset::<bevy_text::Font>();
         app.init_resource::<SteppingStatus>();
         app.add_systems(bevy_app::Update, sync_stepping_controls);

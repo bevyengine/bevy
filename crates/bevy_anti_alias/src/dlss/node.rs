@@ -43,12 +43,12 @@ pub fn dlss_super_resolution(
 
     let render_resolution = resolution_override.0;
     let render_parameters = DlssSuperResolutionRenderParameters {
-        color: &view_target.source,
+        color: view_target.source,
         depth: &prepass_depth_texture.texture.default_view,
         motion_vectors: &prepass_motion_vectors_texture.texture.default_view,
         exposure: DlssSuperResolutionExposure::Automatic, // TODO
         bias: None,                                       // TODO
-        dlss_output: &view_target.destination,
+        dlss_output: view_target.destination,
         reset: dlss.reset,
         jitter_offset: (-temporal_jitter.offset).to_array(),
         partial_texture_size: Some(render_resolution.to_array()),
@@ -103,7 +103,7 @@ pub fn dlss_ray_reconstruction(
         specular_albedo: &ray_reconstruction_textures.specular_albedo.default_view,
         normals: &ray_reconstruction_textures.normal_roughness.default_view,
         roughness: None,
-        color: &view_target.source,
+        color: view_target.source,
         depth: &ray_reconstruction_textures.depth.default_view,
         motion_vectors: &prepass_motion_vectors_texture.texture.default_view,
         specular_guide: DlssRayReconstructionSpecularGuide::SpecularMotionVectors(
@@ -118,7 +118,7 @@ pub fn dlss_ray_reconstruction(
         responsivity_mask: None,
         alpha: None,
         dlss_output_alpha: None,
-        dlss_output: &view_target.destination,
+        dlss_output: view_target.destination,
         reset: dlss.reset,
         jitter_offset: (-temporal_jitter.offset).to_array(),
         partial_texture_size: Some(render_resolution.to_array()),

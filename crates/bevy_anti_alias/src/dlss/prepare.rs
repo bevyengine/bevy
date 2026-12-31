@@ -1,4 +1,5 @@
 use super::{Dlss, DlssFeature, DlssSdk};
+use alloc::sync::Arc;
 use bevy_camera::{Camera3d, CameraMainTextureUsages, MainPassResolutionOverride};
 use bevy_core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass};
 use bevy_diagnostic::FrameCount;
@@ -16,7 +17,7 @@ use bevy_render::{
     view::ExtractedView,
 };
 use dlss_wgpu::{DlssFeatureFlags, DlssPerfQualityMode};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 #[derive(Component)]
 pub struct DlssRenderContext<F: DlssFeature> {

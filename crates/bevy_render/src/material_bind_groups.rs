@@ -1461,79 +1461,62 @@ impl MaterialBindlessSlab {
         bind_group_slot: MaterialBindGroupSlot,
         bindless_index_table: &MaterialBindlessIndexTable,
     ) -> bool {
+        fn array_slot_references<K: Eq + Hash, R: GetBindingResourceId>(
+            arrays: &HashMap<K, MaterialBindlessBindingArray<R>>,
+            key: &K,
+            binding_index: u32,
+            binding_resource_id: BindingResourceId,
+        ) -> bool {
+            arrays.get(key).is_some_and(|binding_array| {
+                binding_array.slot_references(binding_index, binding_resource_id)
+            })
+        }
+
         for (bindless_index, unprepared_binding_resource) in binding_resources.iter() {
             let bindless_index = BindlessIndex(*bindless_index);
+            // Ignore this resource if it's not in our bindless index table.
+            let Some(binding_index) =
+                bindless_index_table.get_binding(bind_group_slot, bindless_index)
+            else {
+                continue;
+            };
             let binding_resource_id = BindingResourceId::from(unprepared_binding_resource);
 
-            match unprepared_binding_resource {
-                UnpreparedBindingResource::Buffer(_)
-                | UnpreparedBindingResource::ShaderBuffer(_) => {
-                    // Ignore this buffer if it's not in our bindless index
-                    // table.
-                    if bindless_index_table
-                        .get_binding(bind_group_slot, bindless_index)
-                        .is_some_and(|binding_index| {
-                            // Make sure that the slot references the correct
-                            // buffer.
-                            !self
-                                .buffers
-                                .get(&bindless_index)
-                                .is_some_and(|binding_array| {
-                                    binding_array
-                                        .slot_references(binding_index, binding_resource_id)
-                                })
-                        })
-                    {
-                        return false;
-                    }
-                }
-
+            let unchanged = match unprepared_binding_resource {
+                UnpreparedBindingResource::Buffer(_) => array_slot_references(
+                    &self.buffers,
+                    &bindless_index,
+                    binding_index,
+                    binding_resource_id,
+                ),
+                UnpreparedBindingResource::ShaderBuffer(_) => array_slot_references(
+                    &self.shader_buffers,
+                    &bindless_index,
+                    binding_index,
+                    binding_resource_id,
+                ),
                 UnpreparedBindingResource::TextureView(texture_view_dimension, _) => {
-                    let bindless_resource_type =
-                        BindlessResourceType::from(*texture_view_dimension);
-                    // Ignore this texture if it's not in our bindless index
-                    // table.
-                    if bindless_index_table
-                        .get_binding(bind_group_slot, bindless_index)
-                        .is_some_and(|binding_index| {
-                            // Make sure that the slot references the correct
-                            // texture.
-                            !self.textures.get(&bindless_resource_type).is_some_and(
-                                |binding_array| {
-                                    binding_array
-                                        .slot_references(binding_index, binding_resource_id)
-                                },
-                            )
-                        })
-                    {
-                        return false;
-                    }
+                    array_slot_references(
+                        &self.textures,
+                        &BindlessResourceType::from(*texture_view_dimension),
+                        binding_index,
+                        binding_resource_id,
+                    )
                 }
-
                 UnpreparedBindingResource::Sampler(sampler_binding_type, _) => {
-                    let bindless_resource_type = BindlessResourceType::from(*sampler_binding_type);
-                    // Ignore this sampler if it's not in our bindless index
-                    // table.
-                    if bindless_index_table
-                        .get_binding(bind_group_slot, bindless_index)
-                        .is_some_and(|binding_index| {
-                            // Make sure that the slot references the correct
-                            // sampler.
-                            !self.samplers.get(&bindless_resource_type).is_some_and(
-                                |binding_array| {
-                                    binding_array
-                                        .slot_references(binding_index, binding_resource_id)
-                                },
-                            )
-                        })
-                    {
-                        return false;
-                    }
+                    array_slot_references(
+                        &self.samplers,
+                        &BindlessResourceType::from(*sampler_binding_type),
+                        binding_index,
+                        binding_resource_id,
+                    )
                 }
+                // Ignore POD.
+                UnpreparedBindingResource::Data(_) => true,
+            };
 
-                UnpreparedBindingResource::Data(_) => {
-                    // Ignore POD.
-                }
+            if !unchanged {
+                return false;
             }
         }
 
@@ -2870,7 +2853,10 @@ impl RenderMaterialBindings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render_resource::{BindingNumber, BindlessIndexTableDescriptor};
+    use crate::render_resource::{
+        BindingNumber, BindlessBufferDescriptor, BindlessIndexTableDescriptor,
+    };
+    use bevy_asset::uuid::Uuid;
 
     #[test]
     fn get_bindless_index_table() {
@@ -2905,5 +2891,78 @@ mod tests {
         // Can find an actual entry.
         let table = slab.get_bindless_index_table(BindlessIndex(2)).unwrap();
         assert_eq!(table.binding_number, BindingNumber(1));
+    }
+
+    #[test]
+    fn try_update_data_with_shader_buffer() {
+        let descriptor = BindlessDescriptor {
+            resources: vec![
+                BindlessResourceType::DataBuffer,
+                BindlessResourceType::ShaderBuffer,
+            ]
+            .into(),
+            buffers: vec![
+                BindlessBufferDescriptor {
+                    binding_number: BindingNumber(10),
+                    bindless_index: BindlessIndex(0),
+                    size: Some(16),
+                },
+                BindlessBufferDescriptor {
+                    binding_number: BindingNumber(11),
+                    bindless_index: BindlessIndex(1),
+                    size: None,
+                },
+            ]
+            .into(),
+            index_tables: vec![BindlessIndexTableDescriptor {
+                indices: BindlessIndex(0)..BindlessIndex(2),
+                binding_number: BindingNumber(0),
+            }]
+            .into(),
+        };
+        let mut slab = MaterialBindlessSlab::new(&descriptor);
+
+        let shader_buffer_a = Handle::<ShaderBuffer>::from(Uuid::from_u128(1));
+        let shader_buffer_b = Handle::<ShaderBuffer>::from(Uuid::from_u128(2));
+
+        let make_builder = |fill: u8, shader_buffer: &Handle<ShaderBuffer>| {
+            let mut builder = BindGroupBuilder::default();
+            builder.data_buffer.extend_from_slice(&[fill; 16]);
+            builder
+                .binding_resources
+                .push((0, UnpreparedBindingResource::Data(0..16)));
+            builder.binding_resources.push((
+                1,
+                UnpreparedBindingResource::ShaderBuffer(shader_buffer.clone()),
+            ));
+            builder
+        };
+
+        let mut initial = make_builder(1, &shader_buffer_a);
+        let slot = slab
+            .try_allocate(&mut initial, 64)
+            .expect("initial allocation should succeed");
+
+        // Updating POD data with the same ShaderBuffer must take the in-place fast path.
+        let mut updated_data = make_builder(2, &shader_buffer_a);
+        assert!(
+            slab.try_update_data(slot, &mut updated_data),
+            "unchanged ShaderBuffer binding should not fail gpu_resources_are_unchanged"
+        );
+        let data_slot = slab
+            .get_bindless_index_table(BindlessIndex(0))
+            .unwrap()
+            .get_binding(slot, BindlessIndex(0))
+            .unwrap() as usize;
+        let data_buffer = &slab.data_buffers[&BindlessIndex(0)];
+        let start = data_slot * data_buffer.aligned_element_size as usize;
+        assert_eq!(&data_buffer.buffer.values()[start..start + 16], &[2; 16]);
+
+        // Changing the ShaderBuffer must fail the fast path so the caller reallocates.
+        let mut changed_buffer = make_builder(2, &shader_buffer_b);
+        assert!(
+            !slab.try_update_data(slot, &mut changed_buffer),
+            "changed ShaderBuffer binding should fail gpu_resources_are_unchanged"
+        );
     }
 }
