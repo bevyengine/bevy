@@ -5,7 +5,6 @@ use crate::{
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use async_broadcast::RecvError;
 use bevy_platform::collections::HashMap;
-use bevy_tasks::IoTaskPool;
 use thiserror::Error;
 use tracing::warn;
 
@@ -65,11 +64,8 @@ impl AssetLoaders {
             match maybe_loader {
                 MaybeAssetLoader::Ready(_) => unreachable!(),
                 MaybeAssetLoader::Pending { sender, .. } => {
-                    IoTaskPool::get()
-                        .spawn(async move {
-                            let _ = sender.broadcast(loader).await;
-                        })
-                        .detach();
+                    // The channel is empty and its original receiver is still alive.
+                    sender.try_broadcast(loader).unwrap();
                 }
             }
         }
@@ -293,6 +289,20 @@ mod tests {
 
         assert!(rx.try_recv().is_ok());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn preregistered_loader_without_pending_loads() {
+        let mut loaders = AssetLoaders::default();
+        loaders.reserve::<Loader<A, 1, 0>>(&[]);
+        let (loader, _rx) = Loader::<A, 1, 0>::new();
+
+        loaders.push(loader);
+
+        assert!(matches!(
+            loaders.get_by_name(<Loader<A, 1, 0> as TypePath>::type_path()),
+            Some(MaybeAssetLoader::Ready(_))
+        ));
     }
 
     /// Ensure that if multiple loaders have like types but differing extensions, they can be found

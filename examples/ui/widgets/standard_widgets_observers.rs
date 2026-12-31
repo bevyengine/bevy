@@ -62,6 +62,11 @@ struct DemoSlider;
 #[derive(Component, Default)]
 struct DemoSliderThumb;
 
+/// Marker which identifies the `100% x 100%` travel container translated via [`UiTransform`]
+/// to position the slider thumb without triggering layout recalculations.
+#[derive(Component, Default)]
+struct DemoSliderThumbTrack;
+
 /// Marker which identifies checkboxes with a particular style.
 #[derive(Component, Default)]
 struct DemoCheckbox;
@@ -215,6 +220,7 @@ fn button_on_interaction<E: EventPattern<Event: EntityEvent>>(
 
 /// Create a demo slider
 fn slider(min: f32, max: f32, value: f32) -> impl Bundle {
+    let range = SliderRange::new(min, max);
     (
         Node {
             display: Display::Flex,
@@ -232,7 +238,7 @@ fn slider(min: f32, max: f32, value: f32) -> impl Bundle {
         DemoSlider,
         Slider::default(),
         SliderValue(value),
-        SliderRange::new(min, max),
+        range,
         TabIndex(0),
         Children::spawn((
             // Slider background rail
@@ -244,9 +250,11 @@ fn slider(min: f32, max: f32, value: f32) -> impl Bundle {
                 },
                 BackgroundColor(SLIDER_TRACK), // Border color for the checkbox
             )),
-            // Invisible track to allow absolute placement of thumb entity. This is narrower than
-            // the actual slider, which allows us to position the thumb entity using simple
-            // percentages, without having to measure the actual width of the slider thumb.
+            // Invisible track spanning the thumb's travel range (short by 12px on the right to
+            // accommodate the 12px thumb). Inside it, a `100% x 100%` container is translated via
+            // `UiTransform::translation.x = percent(...)` so percentage translation resolves
+            // against the full travel width with zero layout recalculations, startup flash, or
+            // resize lag.
             Spawn((
                 Node {
                     display: Display::Flex,
@@ -259,19 +267,32 @@ fn slider(min: f32, max: f32, value: f32) -> impl Bundle {
                     ..default()
                 },
                 children![(
-                    // Thumb
-                    DemoSliderThumb,
-                    SliderThumb,
+                    DemoSliderThumbTrack,
                     Node {
-                        display: Display::Flex,
-                        width: px(12),
-                        height: px(12),
                         position_type: PositionType::Absolute,
-                        left: percent(0), // This will be updated by the slider's value
-                        border_radius: BorderRadius::MAX,
+                        left: px(0),
+                        right: px(0),
+                        top: px(0),
+                        bottom: px(0),
                         ..default()
                     },
-                    BackgroundColor(SLIDER_THUMB),
+                    Pickable::IGNORE,
+                    UiTransform::from_xy(percent(range.thumb_position(value) * 100.0), Val::ZERO),
+                    children![(
+                        // Thumb
+                        DemoSliderThumb,
+                        SliderThumb,
+                        Node {
+                            display: Display::Flex,
+                            width: px(12),
+                            height: px(12),
+                            position_type: PositionType::Absolute,
+                            left: px(0),
+                            border_radius: BorderRadius::MAX,
+                            ..default()
+                        },
+                        BackgroundColor(SLIDER_THUMB),
+                    )],
                 )],
             )),
         )),
@@ -303,14 +324,12 @@ fn slider_on_change_value<C: Component>(
     insert: On<Insert<C>>,
     sliders: Query<(Entity, &SliderValue, &SliderRange), With<DemoSlider>>,
     children: Query<&Children>,
-    mut thumbs: Query<(&mut Node, Has<DemoSliderThumb>), Without<DemoSlider>>,
+    mut thumb_tracks: Query<&mut UiTransform, With<DemoSliderThumbTrack>>,
 ) {
     if let Ok((slider_ent, value, range)) = sliders.get(insert.entity) {
         for child in children.iter_descendants(slider_ent) {
-            if let Ok((mut thumb_node, is_thumb)) = thumbs.get_mut(child)
-                && is_thumb
-            {
-                thumb_node.left = percent(range.thumb_position(value.0) * 100.0);
+            if let Ok(mut track_transform) = thumb_tracks.get_mut(child) {
+                track_transform.translation.x = percent(range.thumb_position(value.0) * 100.0);
             }
         }
     }

@@ -2,6 +2,8 @@
 
 use std::f32::consts::PI;
 
+#[cfg(feature = "bevy_animation")]
+use bevy::gltf::GltfAnimation;
 use bevy::{
     animation::{AnimationEvent, AnimationTargetId},
     asset::LoadContext,
@@ -231,14 +233,15 @@ impl GltfExtensionHandler for GltfExtensionHandlerAnimation {
     fn on_animations_collected(
         &mut self,
         _load_context: &mut LoadContext<'_>,
-        _animations: &[Handle<AnimationClip>],
-        named_animations: &HashMap<Box<str>, Handle<AnimationClip>>,
+        animations: &[GltfAnimation],
+        named_animations: &HashMap<Box<str>, usize>,
         animation_roots: &HashSet<usize>,
     ) {
         self.animation_root_indices = animation_roots.clone();
 
-        if let Some(handle) = named_animations.get("Run") {
-            self.clip = Some(handle.clone());
+        if let Some(animation_index) = named_animations.get("Run") {
+            let animation = &animations[*animation_index];
+            self.clip = Some(animation.clip.clone());
         }
     }
 

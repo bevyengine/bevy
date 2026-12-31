@@ -1,4 +1,5 @@
 use bevy_ecs::{change_detection::Tick, prelude::*};
+use core::hint::black_box;
 use glam::*;
 
 #[derive(Component, Copy, Clone)]
@@ -84,6 +85,22 @@ impl<'w> Benchmark<'w> {
                     position.0 += velocity.0;
                 }
             });
+    }
+
+    #[inline(never)]
+    pub fn run_count(&mut self) -> usize {
+        self.world
+            .last_change_tick_scope(self.change_tick_after_spawn, |world| {
+                self.query.iter(world).count()
+            })
+    }
+
+    #[inline(never)]
+    pub fn run_nth(&mut self) -> bool {
+        self.world
+            .last_change_tick_scope(self.change_tick_after_spawn, |world| {
+                self.query.iter(world).nth(black_box(5_000)).is_some()
+            })
     }
 
     #[inline(never)]

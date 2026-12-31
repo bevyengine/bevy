@@ -21,6 +21,7 @@ use bevy_color::{Color, ColorToComponents, Gray, LinearRgba, Srgba, Xyza};
 use bevy_ecs::resource::Resource;
 use bevy_math::{ops, AspectRatio, UVec2, UVec3, Vec2};
 use core::hash::Hash;
+use derive_more::derive::From;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use wgpu_types::{
@@ -1195,6 +1196,7 @@ impl Image {
                     | TextureUsages::COPY_DST
                     | TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             sampler: ImageSampler::Default,
             texture_view_descriptor: None,
@@ -1323,6 +1325,7 @@ impl Image {
                     Some(_) => format.srgb_view_formats(),
                     None => &[],
                 },
+                texture_binding_view_dimension: None,
             },
             sampler: ImageSampler::Default,
             texture_view_descriptor: view_format.map(|f| TextureViewDescriptor {
@@ -2321,7 +2324,7 @@ pub enum TextureAccessError {
 }
 
 /// An error that occurs when loading a texture.
-#[derive(Error, Debug)]
+#[derive(Error, Debug, From)]
 pub enum TextureError {
     /// Image MIME type is invalid.
     #[error("invalid image mime type: {0}")]
@@ -2331,7 +2334,8 @@ pub enum TextureError {
     InvalidImageExtension(String),
     /// Failed to load an image.
     #[error("failed to load an image: {0}")]
-    ImageError(#[from] image::ImageError),
+    #[from(image::ImageError)]
+    ImageError(image::ImageError),
     /// Texture format isn't supported.
     #[error("unsupported texture format: {0}")]
     UnsupportedTextureFormat(String),

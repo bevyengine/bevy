@@ -300,7 +300,7 @@ fn explode(
     if let Some((toggled, start, start_amount)) = *toggle {
         let goal_amount = toggled as usize as f32;
         let t = (start.elapsed().as_secs_f32() / animation.as_secs_f32()).clamp(0.0, 1.0);
-        let progress = CubicSegment::new_bezier_easing((0.25, 0.1), (0.25, 1.0)).ease(t);
+        let progress = CubicBezierEasing::EASE.ease(t);
         *explode_amount = start_amount + (goal_amount - start_amount) * progress;
         for (part, mut transform, aabb, start) in &mut parts {
             let start = if let Some(start) = start {

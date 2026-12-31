@@ -221,7 +221,9 @@ impl IRect {
     /// ```
     #[inline]
     pub fn center(&self) -> IVec2 {
-        (self.min + self.max) / 2
+        // Overflow-free average, rounded toward zero like (min + max) / 2.
+        let floor: IVec2 = (self.min & self.max) + ((self.min ^ self.max) >> 1);
+        floor + ((floor.as_uvec2() >> 31_u32).as_ivec2() & (self.min ^ self.max))
     }
 
     /// Check if a point lies within this rectangle, inclusive of its edges.
@@ -381,6 +383,21 @@ mod tests {
         assert!(r.contains(IVec2::new(7, -10)));
         assert!(r.contains(IVec2::new(7, 0)));
         assert!(!r.contains(IVec2::new(50, -5)));
+    }
+
+    #[test]
+    fn test_center_integer_limits() {
+        assert_eq!(
+            IRect::new(i32::MAX - 3, 0, i32::MAX, 2).center(),
+            IVec2::new(i32::MAX - 2, 1)
+        );
+        assert_eq!(
+            IRect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX).center(),
+            IVec2::new(0, 0)
+        );
+        assert_eq!(IRect::new(-3, -3, 0, 0).center(), IVec2::new(-1, -1));
+        assert_eq!(IRect::new(-3, -4, 0, 0).center(), IVec2::new(-1, -2));
+        assert_eq!(IRect::new(0, 0, 3, 3).center(), IVec2::new(1, 1));
     }
 
     #[test]

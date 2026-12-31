@@ -242,7 +242,7 @@ impl<A: hal::Api> RawTlasBackend for Hal<A> {
         use hal::Device as _;
 
         let device = render_device.wgpu_device();
-        let hal_buffer = {
+        let (hal_buffer, _allocated_size) = {
             // SAFETY: the handle is only read, and is dropped with the guard
             let hal_device = unsafe { device.as_hal::<A>() }?;
             // SAFETY: the descriptor is valid and the buffer is handed to `wgpu-core` below, which

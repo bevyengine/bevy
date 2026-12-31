@@ -36,6 +36,10 @@ const LIGHT_SAMPLE_STRUCT_SIZE: u64 = 8;
 /// Size of the `ResolvedLightSamplePacked` shader struct in bytes.
 const RESOLVED_LIGHT_SAMPLE_STRUCT_SIZE: u64 = 32;
 
+/// (Label suffix, bytes per pixel) of `PsrRecordA`, `PsrRecordB` and `PsrRecordC`
+#[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+const PSR_RECORD_PLANES: [(&str, u64); 3] = [("a", 16), ("b", 16), ("c", 8)];
+
 /// Size of the `Reservoir` shader struct in bytes.
 const RESERVOIR_STRUCT_SIZE: u64 = 48;
 
@@ -69,11 +73,11 @@ pub const WORLD_CACHE_BUFFER_SIZE: u64 =
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct SolariLightingUniforms {
     confidence_weight_cap: f32,
-    primary_di_samples: u32,
-    secondary_di_samples: u32,
+    primary_local_light_samples: u32,
+    secondary_local_light_samples: u32,
     max_bounces: u32,
     world_cache_max_temporal_samples: f32,
-    world_cache_direct_light_sample_count: u32,
+    world_cache_local_light_sample_count: u32,
     world_cache_max_gi_ray_distance: f32,
     world_cache_max_cell_updates_per_frame: u32,
     world_cache_position_base_cell_size: f32,
@@ -86,11 +90,11 @@ impl SolariLightingUniforms {
     fn new(settings: &SolariLighting, frame_count: u32, force_reset: bool) -> Self {
         Self {
             confidence_weight_cap: settings.confidence_weight_cap,
-            primary_di_samples: settings.primary_di_samples,
-            secondary_di_samples: settings.secondary_di_samples,
+            primary_local_light_samples: settings.primary_local_light_samples,
+            secondary_local_light_samples: settings.secondary_local_light_samples,
             max_bounces: settings.max_bounces,
             world_cache_max_temporal_samples: settings.world_cache_max_temporal_samples,
-            world_cache_direct_light_sample_count: settings.world_cache_direct_light_sample_count,
+            world_cache_local_light_sample_count: settings.world_cache_local_light_sample_count,
             world_cache_max_gi_ray_distance: settings.world_cache_max_gi_ray_distance,
             world_cache_max_cell_updates_per_frame: settings.world_cache_max_cell_updates_per_frame,
             world_cache_position_base_cell_size: settings.world_cache_position_base_cell_size,
@@ -124,6 +128,8 @@ pub struct SolariLightingResources {
     pub reservoirs: Option<SolariReservoirBuffers>,
     pub world_cache: Buffer,
     pub world_cache_active_cells_dispatch: Buffer,
+    #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+    pub psr_records: Option<[Buffer; 3]>,
     pub view_size: UVec2,
 }
 
@@ -189,6 +195,10 @@ pub fn prepare_solari_lighting_resources(
         }
 
         let reusable = solari_lighting_resources.filter(|r| {
+            #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+            if r.psr_records.is_some() != has_dlss_rr {
+                return false;
+            }
             r.view_size == view_size && r.reservoirs.is_some() == solari_lighting.restir
         });
         let uniforms =
@@ -255,6 +265,18 @@ pub fn prepare_solari_lighting_resources(
             mapped_at_creation: false,
         });
 
+        #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+        let psr_records = has_dlss_rr.then(|| {
+            PSR_RECORD_PLANES.map(|(name, entry_size)| {
+                render_device.create_buffer(&BufferDescriptor {
+                    label: Some(&format!("solari_lighting_psr_records_{name}")),
+                    size: (view_size.x * view_size.y) as u64 * entry_size,
+                    usage: BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
+            })
+        });
+
         commands.entity(entity).insert(SolariLightingResources {
             constants,
             light_tile_samples,
@@ -262,6 +284,8 @@ pub fn prepare_solari_lighting_resources(
             reservoirs,
             world_cache,
             world_cache_active_cells_dispatch,
+            #[cfg(all(feature = "dlss", not(feature = "force_disable_dlss")))]
+            psr_records,
             view_size,
         });
     }
@@ -282,6 +306,7 @@ fn create_dlss_rr_textures(
             format,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let default_view = texture.create_view(&TextureViewDescriptor::default());
         CachedTexture {
@@ -297,7 +322,7 @@ fn create_dlss_rr_textures(
             "solari_lighting_normal_roughness",
             TextureFormat::Rgba16Float,
         ),
-        depth: texture("solari_lighting_dlss_rr_depth", TextureFormat::R32Float),
+        depth: texture("solari_lighting_denoiser_depth", TextureFormat::R32Float),
         specular_motion_vectors: texture(
             "solari_lighting_specular_motion_vectors",
             TextureFormat::Rg16Float,

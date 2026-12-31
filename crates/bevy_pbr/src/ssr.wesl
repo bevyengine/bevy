@@ -175,6 +175,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
     var fade = saturate(min_fade) * saturate(max_fade);
 
+    // Edge fade-out depends only on the current pixel, so skip ray marching
+    // when this pixel cannot contribute an SSR hit.
     let ndc_position = frag_coord_to_ndc(vec4(in.position.xy, frag_coord.z, 1.0));
     let uv = ndc_to_uv(ndc_position.xy);
     let dist = min(uv, vec2(1.0) - uv);
@@ -240,7 +242,11 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let brdf_sample_value_over_pdf = brdf_sample.value_over_pdf;
 
     // Do the raymarching.
-    let ssr_specular = evaluate_ssr(R_stochastic, world_position, raymarch_jitter);
+    // A miss has alpha 1.0, preserving the environment-map fallback below.
+    var ssr_specular = vec4(0.0, 0.0, 0.0, 1.0);
+    if (fade != 0.0) {
+        ssr_specular = evaluate_ssr(R_stochastic, world_position, raymarch_jitter);
+    }
     var indirect_light = (ssr_specular.rgb * brdf_sample_value_over_pdf) * fade;
 
     // Sample the environment map if necessary.

@@ -167,6 +167,7 @@ fn drive_diegetic_pointer(
     manual_texture_views: Res<ManualTextureViews>,
     mut window_events: MessageReader<WindowEvent>,
     mut pointer_inputs: MessageWriter<PointerInput>,
+    time: Res<Time<Real>>,
 ) -> Result {
     // Get the size of the texture, so we can convert from dimensionless UV coordinates that span
     // from 0 to 1, to pixel coordinates.
@@ -198,6 +199,7 @@ fn drive_diegetic_pointer(
                     PointerAction::Move {
                         delta: position - *cursor_last,
                     },
+                    time.elapsed(),
                 ));
                 *cursor_last = position;
             }
@@ -224,6 +226,7 @@ fn drive_diegetic_pointer(
                     position: *cursor_last,
                 },
                 action,
+                time.elapsed(),
             ));
         }
     }

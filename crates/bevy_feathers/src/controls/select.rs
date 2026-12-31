@@ -314,10 +314,11 @@ pub struct SelectPlugin;
 
 impl Plugin for SelectPlugin {
     fn build(&self, app: &mut bevy_app::App) {
-        app.add_systems(
-            Update,
-            (sync_caption, focus_select_popup, sync_select_width),
-        )
-        .add_observer(select_on_set_selected);
+        app.register_type::<ValueChange<Entity>>()
+            .add_systems(
+                Update,
+                (sync_caption, focus_select_popup, sync_select_width),
+            )
+            .add_observer(select_on_set_selected);
     }
 }

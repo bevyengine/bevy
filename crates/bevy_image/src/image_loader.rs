@@ -3,7 +3,9 @@ use crate::{
     TextureReinterpretationError,
 };
 use bevy_asset::{io::Reader, AssetLoader, LoadContext, RenderAssetUsages};
+use bevy_ecs::error::ErrorChain;
 use bevy_reflect::TypePath;
+use derive_more::derive::From;
 use thiserror::Error;
 
 use super::{CompressedImageFormats, ImageSampler};
@@ -184,17 +186,20 @@ impl Default for ImageLoaderSettings {
 
 /// An error when loading an image using [`ImageLoader`].
 #[non_exhaustive]
-#[derive(Debug, Error)]
+#[derive(Debug, Error, From)]
 pub enum ImageLoaderError {
     /// An error occurred while trying to load the image bytes.
-    #[error("Failed to load image bytes: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("Failed to load image bytes: {}", ErrorChain(.0))]
+    #[from(std::io::Error)]
+    Io(std::io::Error),
     /// An error occurred while trying to decode the image bytes.
     #[error("Could not load texture file: {0}")]
-    FileTexture(#[from] FileTextureError),
+    #[from(FileTextureError)]
+    FileTexture(FileTextureError),
     /// An error occurred while trying to interpret the image bytes as an array texture.
     #[error("Invalid array layout: {0}")]
-    ArrayLayout(#[from] TextureReinterpretationError),
+    #[from(TextureReinterpretationError)]
+    ArrayLayout(TextureReinterpretationError),
 }
 
 impl AssetLoader for ImageLoader {

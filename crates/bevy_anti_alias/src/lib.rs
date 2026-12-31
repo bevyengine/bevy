@@ -5,6 +5,8 @@
     html_favicon_url = "https://bevy.org/assets/icon.png"
 )]
 
+extern crate alloc;
+
 use bevy_app::Plugin;
 use contrast_adaptive_sharpening::CasPlugin;
 use fxaa::FxaaPlugin;
