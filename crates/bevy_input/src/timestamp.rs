@@ -113,7 +113,7 @@ impl InputTimestamp {
 pub enum TimestampSource {
     /// Reported by the operating system or input library when the input occurred.
     Device,
-    /// Measured when Bevy received the input from the operating system or input library.
+    /// Measured when the input was received from the operating system, by Bevy or by an input library.
     ///
     /// Input from the devices (via e.g. winit) is typically received continuously,
     /// but input events are recorded after [`Time<Real>`](bevy_time::Real)
