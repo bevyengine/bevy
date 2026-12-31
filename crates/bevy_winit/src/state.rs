@@ -85,7 +85,8 @@ pub(crate) struct WinitAppRunnerState {
     /// this frame's updated winit modifier state per window, buffered for reconciliation
     /// against `WinitWindowPressedKeys` once all of this batch's key events
     /// have been seen (see `reconcile_pending_modifiers`).
-    pending_modifiers: Vec<(Entity, Modifiers)>,
+    /// The timestamp is when the latest modifier state was received.
+    pending_modifiers: Vec<(Entity, Modifiers, InputTimestamp)>,
 
     windows_system_state: SystemState<
         Query<
@@ -315,11 +316,12 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                         if let Some(entry) = self
                             .pending_modifiers
                             .iter_mut()
-                            .find(|(entity, _)| *entity == window)
+                            .find(|(entity, ..)| *entity == window)
                         {
                             entry.1 = mods;
+                            entry.2 = timestamp;
                         } else {
-                            self.pending_modifiers.push((window, mods));
+                            self.pending_modifiers.push((window, mods, timestamp));
                         }
                     }
                     WindowEvent::CursorMoved { position, .. } => {
@@ -832,8 +834,6 @@ impl WinitAppRunnerState {
     /// already been applied to `WinitWindowPressedKeys`, so ordinary
     /// modifier presses and releases synthesize nothing.
     fn reconcile_pending_modifiers(&mut self) {
-        let timestamp = InputTimestamp::frame(self.app.world().resource::<Time<Real>>());
-
         if self.pending_modifiers.is_empty() {
             return;
         }
@@ -841,7 +841,7 @@ impl WinitAppRunnerState {
         let pending = core::mem::take(&mut self.pending_modifiers);
         let mut synthesized = Vec::new();
 
-        for (window, mods) in pending {
+        for (window, mods, timestamp) in pending {
             let Some(mut pressed_keys) = self.world_mut().get_mut::<WinitWindowPressedKeys>(window)
             else {
                 continue;
