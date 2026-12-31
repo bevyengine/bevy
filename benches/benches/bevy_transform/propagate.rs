@@ -6,6 +6,7 @@ use bevy_math::ops::{cos, sin};
 use bevy_tasks::{ComputeTaskPool, TaskPool};
 use bevy_transform::{
     components::{GlobalTransform, Transform},
+    hierarchy::update_transform_hierarchy_system,
     systems::{propagate_transforms, sync_simple_transforms, StaticTransformOptimizations},
 };
 use criterion::{criterion_group, Criterion};
@@ -41,7 +42,11 @@ impl WorldBench {
         let movers = spawn_entities(&mut world);
 
         let mut schedule = Schedule::default();
-        schedule.add_systems((propagate_transforms, sync_simple_transforms));
+        schedule.add_systems((
+            update_transform_hierarchy_system,
+            propagate_transforms,
+            sync_simple_transforms,
+        ));
 
         // Warm steady-state caches / archetype paths once.
         schedule.run(&mut world);
@@ -219,7 +224,14 @@ impl ReparentBench {
         }
 
         let mut schedule = Schedule::default();
-        schedule.add_systems((propagate_transforms, sync_simple_transforms).chain());
+        schedule.add_systems(
+            (
+                update_transform_hierarchy_system,
+                propagate_transforms,
+                sync_simple_transforms,
+            )
+                .chain(),
+        );
 
         schedule.run(&mut world);
 

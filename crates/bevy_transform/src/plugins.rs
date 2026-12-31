@@ -1,4 +1,5 @@
 use crate::{
+    hierarchy::update_transform_hierarchy_system,
     prelude::GlobalTransform,
     systems::{propagate_transforms, sync_simple_transforms, StaticTransformOptimizations},
 };
@@ -23,13 +24,18 @@ impl Plugin for TransformPlugin {
             // add transform systems to startup so the first update is "correct"
             .add_systems(
                 PostStartup,
-                (propagate_transforms, sync_simple_transforms)
+                (
+                    update_transform_hierarchy_system,
+                    propagate_transforms,
+                    sync_simple_transforms,
+                )
                     .chain()
                     .in_set(TransformSystems::Propagate),
             )
             .add_systems(
                 PostUpdate,
                 (
+                    update_transform_hierarchy_system,
                     propagate_transforms,
                     // TODO: Adjust the internal parallel queries to make this system more efficiently share and fill CPU time.
                     sync_simple_transforms,
