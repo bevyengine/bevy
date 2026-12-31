@@ -14,10 +14,8 @@ pub struct NewArgs {
 
     /// The template to start from
     ///
-    /// This is a folder, the URL of a Git repository, a GitHub repository as `org/repo`, or a short name.
-    /// The short name `2d` stands for `TheBevyFlock/bevy_new_2d`. Write `./2d` for a folder with that
-    /// name.
-    #[arg(short, long, default_value = "minimal")]
+    /// This is a folder, the URL of a Git repository, or a GitHub repository as `org/repo`.
+    #[arg(short, long)]
     pub template: String,
 
     /// The branch of the template's repository
