@@ -1,6 +1,6 @@
 ---
 title: "`WindowEvent::CursorMoved` wraps `RawCursorMoved`"
-pull_requests: [25890, TODO]
+pull_requests: [25890, 27311]
 ---
 
 `WindowEvent::CursorMoved` now wraps `RawCursorMoved` instead of `CursorMoved`. It's the raw

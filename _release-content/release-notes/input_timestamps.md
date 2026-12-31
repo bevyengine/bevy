@@ -1,7 +1,7 @@
 ---
 title: Input Timestamps
 authors: ["@Based-A", "@alice-i-cecile", "@viridia"]
-pull_requests: [27116, 27239, TODO]
+pull_requests: [27116, 27239, 27311]
 ---
 
 TIMESTAMPS ARE USEFUL. RHYTHM, FIGHTING GAMES, DRAWING APPS.
