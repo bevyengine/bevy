@@ -5,7 +5,6 @@ import package::{
     render::{
         clustered_forward,
         pbr_lighting as lighting,
-        pbr_lighting::{LAYER_BASE, LAYER_CLEARCOAT},
         mesh_view_bindings::{
             view,
             globals,
@@ -14,12 +13,14 @@ import package::{
             ssr_settings
         },
         pbr_functions,
+        pbr_types,
         utils,
         view_transformations::{
             depth_ndc_to_view_z,
             frag_coord_to_ndc,
             ndc_to_frag_coord,
             ndc_to_uv,
+            position_ndc_to_world,
             position_view_to_ndc,
             position_world_to_ndc,
             position_world_to_view,
@@ -35,6 +36,7 @@ import package::{
         depth_ray_march_march,
         depth_ray_march_new_from_depth,
         depth_ray_march_to_ws_dir,
+        depth_uv_to_ndc,
     },
 };
 import bevy_render::{
@@ -53,6 +55,15 @@ import bevy_render::{
 // Group 1, bindings 2 and 3 are in `raymarch.wesl`.
 
 @group(2) @binding(4) var stbn_texture: texture_2d_array<f32>;
+
+const GBUFFER_CLEAR_VALUE: vec4<u32> = vec4(0u, 0u, 0u, 1u);
+
+fn is_reflective(gbuffer: vec4<u32>, pbr_input: pbr_types::PbrInput) -> bool {
+    let is_deferred = any(gbuffer != GBUFFER_CLEAR_VALUE);
+    return is_deferred
+        && (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u
+        && pbr_functions::uses_ssr(pbr_input.material.perceptual_roughness);
+}
 
 struct BrdfSample {
     wi: vec3<f32>,
@@ -99,7 +110,7 @@ fn sample_specular_brdf(wo: vec3<f32>, roughness: f32, F0: vec3<f32>, urand: vec
 ///   range.
 ///
 /// [1]: https://lettier.github.io/3d-game-shaders-for-beginners/screen-space-reflection.html
-fn evaluate_ssr(R_world: vec3<f32>, P_world: vec3<f32>, jitter: f32) -> vec4<f32> {
+fn evaluate_ssr(R_world: vec3<f32>, P_world: vec3<f32>, N_world: vec3<f32>, jitter: f32) -> vec4<f32> {
     let depth_size = vec2<f32>(textureDimensions(depth_prepass_texture));
 
     var raymarch = depth_ray_march_new_from_depth(depth_size);
@@ -112,15 +123,118 @@ fn evaluate_ssr(R_world: vec3<f32>, P_world: vec3<f32>, jitter: f32) -> vec4<f32
     raymarch.jitter = jitter;
     raymarch.march_behind_surfaces = false;
 
-    let raymarch_result = depth_ray_march_march(&raymarch);
+    var raymarch_result = depth_ray_march_march(&raymarch);
+    if (raymarch_result.hit && is_self_intersection(raymarch_result.hit_uv, R_world, P_world, N_world)) {
+        let delta_cs = raymarch.ray_end_cs - raymarch.ray_start_cs;
+        let delta_px = abs(delta_cs.xy) * 0.5 * view.main_pass_viewport.zw;
+        let one_texel_t = 1.0 / max(max(delta_px.x, delta_px.y), 1.0);
+        raymarch.ray_start_cs += delta_cs * min(raymarch_result.hit_t + one_texel_t, 1.0);
+        raymarch_result = depth_ray_march_march(&raymarch);
+        raymarch_result.hit = raymarch_result.hit && !is_self_intersection(raymarch_result.hit_uv, R_world, P_world, N_world);
+    }
     if (raymarch_result.hit) {
-        return vec4(
-            textureSampleLevel(color_texture, color_sampler, raymarch_result.hit_uv, 0.0).rgb,
-            0.0
-        );
+        return vec4(reflected_color(raymarch_result.hit_uv, R_world), 0.0);
     }
 
     return vec4(0.0, 0.0, 0.0, 1.0);
+}
+
+fn is_self_intersection(hit_uv: vec2<f32>, R: vec3<f32>, P: vec3<f32>, N: vec3<f32>) -> bool {
+    let depth_size = vec2<f32>(textureDimensions(depth_prepass_texture));
+    let texel = clamp(floor(hit_uv * depth_size), vec2(0.0), depth_size - 1.0);
+    let depth = textureLoad(depth_prepass_texture, vec2<i32>(texel), 0);
+    let to_hit = position_ndc_to_world(vec3(depth_uv_to_ndc(hit_uv), depth)) - P;
+    let ray_height = length(to_hit) * dot(R, N);
+    // The depth is only exact at the texel's center.
+    let texel_center = position_ndc_to_world(vec3(depth_uv_to_ndc((texel + 0.5) / depth_size), depth));
+    let surface_height = dot(texel_center - P, N);
+    return surface_height < 0.25 * ray_height;
+}
+
+fn clearcoat_fresnel(pbr_input: pbr_types::PbrInput) -> f32 {
+    let NdotV = clamp(dot(pbr_input.clearcoat_N, pbr_input.V), 0.0001, 1.0);
+    return lighting::clearcoat_fresnel(NdotV, pbr_input.material.clearcoat);
+}
+
+@if(ENVIRONMENT_MAP)
+fn environment_map_radiance(
+    pbr_input: pbr_types::PbrInput,
+    N: vec3<f32>,
+    perceptual_roughness: f32,
+    clusterable_object_index_ranges: ptr<function, clustered_forward::ClusterableObjectIndexRanges>,
+) -> vec3<f32> {
+    let layer = lighting::LayerLightingInput(
+        N,
+        reflect(-pbr_input.V, N),
+        clamp(dot(N, pbr_input.V), 0.0001, 1.0),
+        perceptual_roughness,
+        lighting::perceptualRoughnessToRoughness(perceptual_roughness),
+    );
+    // We pass `true` for `found_diffuse_indirect` here because we only want
+    // the specular part; the diffuse part was already accumulated in the
+    // main PBR pass.
+    return environment_map::compute_radiances(
+        layer, clusterable_object_index_ranges, pbr_input.world_position.xyz, true
+    ).radiance;
+}
+
+/// TODO: Merge this with the duplicated code in `apply_pbr_lighting`.
+@if(ENVIRONMENT_MAP)
+fn environment_map_specular(
+    frag_coord: vec4<f32>,
+    pbr_input: pbr_types::PbrInput,
+    base_visibility: f32,
+    clearcoat_visibility: f32,
+) -> vec3<f32> {
+    let material = pbr_input.material;
+
+    // Determine which cluster we're in. We'll need this to find the right
+    // reflection probe.
+    let view_z = position_world_to_view(pbr_input.world_position.xyz).z;
+    let cluster_index = clustered_forward::view_fragment_cluster_index(
+        frag_coord.xy, view_z, pbr_input.is_orthographic);
+    var clusterable_object_index_ranges =
+        clustered_forward::unpack_clusterable_object_index_ranges(cluster_index);
+
+    let Fc = clearcoat_fresnel(pbr_input);
+    var base = vec3(0.0);
+    var clearcoat = vec3(0.0);
+    if (base_visibility > 0.0) {
+        let F0 = pbr_functions::calculate_F0(material.base_color.rgb, material.metallic, material.reflectance);
+        let F_ab = lighting::F_AB(material.perceptual_roughness, clamp(dot(pbr_input.N, pbr_input.V), 0.0001, 1.0));
+        let albedo = environment_map::environment_specular_albedo(F0, F_ab);
+        base = albedo * base_visibility * environment_map_radiance(
+            pbr_input, pbr_input.N, material.perceptual_roughness, &clusterable_object_index_ranges);
+    }
+    if (Fc > 0.0 && clearcoat_visibility > 0.0) {
+        clearcoat = clearcoat_visibility * environment_map_radiance(
+            pbr_input,
+            pbr_input.clearcoat_N,
+            material.clearcoat_perceptual_roughness,
+            &clusterable_object_index_ranges,
+        );
+    }
+    let specular = lighting::composite_clearcoat_specular(base, clearcoat, Fc);
+    return specular * pbr_input.specular_occlusion * view.exposure;
+}
+
+fn reflected_color(uv: vec2<f32>, R_world: vec3<f32>) -> vec3<f32> {
+    var color = textureSampleLevel(color_texture, color_sampler, uv, 0.0).rgb;
+    // The deferred lighting pass leaves out the environment map's specular light on
+    // surfaces that use SSR. Without it, metals would be black in reflections.
+    @if(ENVIRONMENT_MAP) {
+        let size = vec2<f32>(textureDimensions(depth_prepass_texture));
+        let texel = vec2<i32>(clamp(uv * size, vec2(0.0), size - 1.0));
+        let depth = textureLoad(depth_prepass_texture, texel, 0);
+        let frag_coord = vec4(vec2<f32>(texel) + 0.5, depth, 1.0);
+        let gbuffer = textureLoad(deferred_prepass_texture, texel, 0);
+        var pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
+        if (is_reflective(gbuffer, pbr_input)) {
+            pbr_input.V = -R_world;
+            color += environment_map_specular(frag_coord, pbr_input, 1.0, 1.0);
+        }
+    }
+    return color;
 }
 
 @fragment
@@ -140,14 +254,9 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let gbuffer = textureLoad(deferred_prepass_texture, vec2<i32>(frag_coord.xy), 0);
     let pbr_input = pbr_input_from_deferred_gbuffer(frag_coord, gbuffer);
 
-    // Don't do anything if the surface is too rough or too smooth
     let perceptual_roughness = pbr_input.material.perceptual_roughness;
 
-    // The main pass already added the environment map's specular for these
-    // surfaces (see `use_ssr` in `pbr_functions.wesl`), so adding the
-    // fallback below would count it twice.
-    if (perceptual_roughness > ssr_settings.max_perceptual_roughness
-        || perceptual_roughness < ssr_settings.min_perceptual_roughness) {
+    if (!is_reflective(gbuffer, pbr_input)) {
         return fragment;
     }
 
@@ -193,7 +302,6 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     fade *= fade_xy.x * fade_xy.y;
 
     // Unpack the PBR input.
-    var specular_occlusion = pbr_input.specular_occlusion;
     let world_position = pbr_input.world_position.xyz;
     let N = pbr_input.N;
     let V = pbr_input.V;
@@ -244,98 +352,26 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // Do the raymarching.
     // A miss has alpha 1.0, preserving the environment-map fallback below.
     var ssr_specular = vec4(0.0, 0.0, 0.0, 1.0);
+    var clearcoat_ssr_specular = ssr_specular;
+    let Fc = clearcoat_fresnel(pbr_input);
     if (fade != 0.0) {
-        ssr_specular = evaluate_ssr(R_stochastic, world_position, raymarch_jitter);
-    }
-    var indirect_light = (ssr_specular.rgb * brdf_sample_value_over_pdf) * fade;
-
-    // Sample the environment map if necessary.
-    //
-    // This will take the specular part of the environment map into account.
-    //
-    // TODO: Merge this with the duplicated code in `apply_pbr_lighting`.
-@if(ENVIRONMENT_MAP) {
-    // Unpack values required for environment mapping.
-    let base_color = pbr_input.material.base_color.rgb;
-    let metallic = pbr_input.material.metallic;
-    let reflectance = pbr_input.material.reflectance;
-    let specular_transmission = pbr_input.material.specular_transmission;
-    let diffuse_transmission = pbr_input.material.diffuse_transmission;
-
-    // Do the above calculations again for the clearcoat layer. Remember that
-    // the clearcoat can have its own roughness and its own normal.
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat = pbr_input.material.clearcoat;
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_perceptual_roughness = pbr_input.material.clearcoat_perceptual_roughness;
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_roughness = lighting::perceptualRoughnessToRoughness(clearcoat_perceptual_roughness);
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_N = pbr_input.clearcoat_N;
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_NdotV = clamp(dot(clearcoat_N, pbr_input.V), 0.0001, 1.0);
-    @if(STANDARD_MATERIAL_CLEARCOAT)
-    let clearcoat_R = reflect(-pbr_input.V, clearcoat_N);
-
-    // Calculate various other values needed for environment mapping.
-    let env_roughness = lighting::perceptualRoughnessToRoughness(perceptual_roughness);
-    let diffuse_color = pbr_functions::calculate_diffuse_color(
-        base_color,
-        metallic,
-        specular_transmission,
-        diffuse_transmission
-    );
-    let NdotV = clamp(dot(N, V), 0.0001, 1.0);
-    let F_ab = lighting::F_AB(perceptual_roughness, NdotV);
-    let F0_dielectric = pbr_functions::calculate_F0_dielectric(reflectance);
-
-    // Don't add stochastic noise to hits that sample the prefiltered env map.
-    // The prefiltered env map already accounts for roughness.
-    let R = reflect(-V, N);
-
-    // Pack all the values into a structure.
-    var lighting_input: lighting::LightingInput;
-    lighting_input.layers[LAYER_BASE].NdotV = NdotV;
-    lighting_input.layers[LAYER_BASE].N = N;
-    lighting_input.layers[LAYER_BASE].R = R;
-    lighting_input.layers[LAYER_BASE].perceptual_roughness = perceptual_roughness;
-    lighting_input.layers[LAYER_BASE].roughness = env_roughness;
-    lighting_input.P = world_position.xyz;
-    lighting_input.V = V;
-    lighting_input.diffuse_color = diffuse_color;
-    lighting_input.metallic = metallic;
-    lighting_input.F0_dielectric = F0_dielectric;
-    lighting_input.F0_metallic = base_color;
-    lighting_input.F_ab = F_ab;
-    @if(STANDARD_MATERIAL_CLEARCOAT) {
-    lighting_input.layers[LAYER_CLEARCOAT].NdotV = clearcoat_NdotV;
-    lighting_input.layers[LAYER_CLEARCOAT].N = clearcoat_N;
-    lighting_input.layers[LAYER_CLEARCOAT].R = clearcoat_R;
-    lighting_input.layers[LAYER_CLEARCOAT].perceptual_roughness = clearcoat_perceptual_roughness;
-    lighting_input.layers[LAYER_CLEARCOAT].roughness = clearcoat_roughness;
-    lighting_input.clearcoat_strength = clearcoat;
+        ssr_specular = evaluate_ssr(R_stochastic, world_position, N, raymarch_jitter);
+        if (Fc > 0.0) {
+            let clearcoat_N = pbr_input.clearcoat_N;
+            let no_jitter = 1.0;
+            clearcoat_ssr_specular = evaluate_ssr(
+                reflect(-V, clearcoat_N), world_position, clearcoat_N, no_jitter);
+        }
     }
 
-    // Determine which cluster we're in. We'll need this to find the right
-    // reflection probe.
-    let cluster_index = clustered_forward::view_fragment_cluster_index(
-        frag_coord.xy, frag_coord.z, false);
-    var clusterable_object_index_ranges =
-        clustered_forward::unpack_clusterable_object_index_ranges(cluster_index);
+    var indirect_light = fade * lighting::composite_clearcoat_specular(
+        ssr_specular.rgb * brdf_sample_value_over_pdf, clearcoat_ssr_specular.rgb, Fc);
 
-    // Sample the environment map.
-    //
-    // We pass `true` for `found_diffuse_indirect` here because we only want
-    // the specular part; the diffuse part was already accumulated in the
-    // main PBR pass.
-    let environment_light = environment_map::environment_map_light(
-        &lighting_input, &clusterable_object_index_ranges, true);
-
-    // Accumulate the environment map light.
-    // Note that we multiply by (1.0 - ssr_specular.a * fade) to occlude the
-    // environment map if SSR hits.
-    indirect_light += (view.exposure * environment_light.specular * specular_occlusion) * (1.0 - (1.0 - ssr_specular.a) * fade);
-}
+    @if(ENVIRONMENT_MAP) {
+        let base_visibility = 1.0 - (1.0 - ssr_specular.a) * fade;
+        let clearcoat_visibility = 1.0 - (1.0 - clearcoat_ssr_specular.a) * fade;
+        indirect_light += environment_map_specular(frag_coord, pbr_input, base_visibility, clearcoat_visibility);
+    }
 
     // Write the results.
     return vec4(fragment.rgb + indirect_light, fragment.a);
