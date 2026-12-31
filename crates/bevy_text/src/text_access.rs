@@ -242,6 +242,14 @@ pub struct TextWriter<'w, 's, R: TextSection> {
     children: Query<'w, 's, &'static Children>,
 }
 
+#[track_caller]
+fn unwrap_span<T>(value: Option<T>, root_entity: Entity, index: usize) -> T {
+    match value {
+        Some(value) => value,
+        None => panic!("Text span {index} was not found in the text block with root entity {root_entity}; check that the span exists and that you passed the block's root entity"),
+    }
+}
+
 impl<'w, 's, R: TextSection> TextWriter<'w, 's, R> {
     /// Gets a mutable reference to a text span within a text block at a specific index in the flattened span list.
     pub fn get(
@@ -374,34 +382,43 @@ impl<'w, 's, R: TextSection> TextWriter<'w, 's, R> {
     /// Gets the text value of a text span within a text block at a specific index in the flattened span list.
     ///
     /// Panics if there is no span at the requested index.
+    #[track_caller]
     pub fn text(&mut self, root_entity: Entity, index: usize) -> Mut<'_, String> {
-        self.get_text(root_entity, index).unwrap()
+        unwrap_span(self.get_text(root_entity, index), root_entity, index)
     }
 
     /// Gets the [`TextFont`] of a text span within a text block at a specific index in the flattened span list.
     ///
     /// Panics if there is no span at the requested index.
+    #[track_caller]
     pub fn font(&mut self, root_entity: Entity, index: usize) -> Mut<'_, TextFont> {
-        self.get_font(root_entity, index).unwrap()
+        unwrap_span(self.get_font(root_entity, index), root_entity, index)
     }
 
     /// Gets the [`TextColor`] of a text span within a text block at a specific index in the flattened span list.
     ///
     /// Panics if there is no span at the requested index.
+    #[track_caller]
     pub fn color(&mut self, root_entity: Entity, index: usize) -> Mut<'_, TextColor> {
-        self.get_color(root_entity, index).unwrap()
+        unwrap_span(self.get_color(root_entity, index), root_entity, index)
     }
 
     /// Gets the [`LineHeight`] of a text span within a text block at a specific index in the flattened span list.
     ///
     /// Panics if there is no span at the requested index.
+    #[track_caller]
     pub fn line_height(&mut self, root_entity: Entity, index: usize) -> Mut<'_, LineHeight> {
-        self.get_line_height(root_entity, index).unwrap()
+        unwrap_span(self.get_line_height(root_entity, index), root_entity, index)
     }
 
     /// Gets the [`LetterSpacing`] of a text span within a text block at a specific index in the flattened span list.
+    #[track_caller]
     pub fn letter_spacing(&mut self, root_entity: Entity, index: usize) -> Mut<'_, LetterSpacing> {
-        self.get_letter_spacing(root_entity, index).unwrap()
+        unwrap_span(
+            self.get_letter_spacing(root_entity, index),
+            root_entity,
+            index,
+        )
     }
 
     /// Invokes a callback on each span in a text block, starting with the root entity.
@@ -558,5 +575,23 @@ impl<'w, 's, R: TextSection> TextWriter<'w, 's, R> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::system::SystemState;
+
+    #[test]
+    #[should_panic(
+        expected = "Text span 7 was not found in the text block with root entity PLACEHOLDER; check that the span exists and that you passed the block's root entity"
+    )]
+    fn missing_span_reports_index_and_root() {
+        let mut world = World::new();
+        world.init_resource::<TextIterScratch>();
+        let mut state = SystemState::<TextWriter<TextSpan>>::new(&mut world);
+        let mut writer = state.get_mut(&mut world).unwrap();
+        writer.text(Entity::PLACEHOLDER, 7);
     }
 }
