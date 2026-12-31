@@ -23,7 +23,6 @@ use bevy_input::{
 use bevy_math::Vec2;
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::prelude::*;
-use bevy_time::{Real, Time};
 use bevy_window::{PrimaryWindow, Window, WindowEvent, WindowRef};
 use tracing::debug;
 
@@ -128,8 +127,6 @@ pub fn mouse_pick_events(
     mut cursor_last: Local<Vec2>,
     // Output
     mut pointer_inputs: MessageWriter<PointerInput>,
-    // Event Timestamp
-    time: Res<Time<Real>>,
 ) {
     for window_event in window_events.read() {
         match window_event {
@@ -154,7 +151,7 @@ pub fn mouse_pick_events(
                     PointerAction::Move {
                         delta: position - *cursor_last,
                     },
-                    InputTimestamp::frame(&time),
+                    event.timestamp,
                 ));
                 *cursor_last = position;
             }

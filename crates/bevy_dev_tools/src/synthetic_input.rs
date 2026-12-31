@@ -443,6 +443,7 @@ pub fn write_due_input(
                 WindowEvent::CursorMoved(RawCursorMoved {
                     window,
                     physical_position: position.as_dvec2(),
+                    timestamp: InputTimestamp::synthetic(time.elapsed()),
                 })
             }
             QueuedInput::Button {

@@ -326,6 +326,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                         self.bevy_window_events.send(RawCursorMoved {
                             window,
                             physical_position: DVec2::new(position.x, position.y),
+                            timestamp,
                         });
                     }
                     WindowEvent::CursorEntered { .. } => {
