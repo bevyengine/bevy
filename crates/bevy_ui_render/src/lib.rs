@@ -1389,6 +1389,13 @@ fn prepare_uinodes(
     }
 
     for main_entity in dirty.iter() {
+        if !extracted_layout.layout.contains_key(main_entity) {
+            arena.free((*main_entity, UiItemKind::Node));
+            arena.free((*main_entity, UiItemKind::Text));
+        }
+    }
+
+    for main_entity in dirty.iter() {
         for kind in [UiItemKind::Node, UiItemKind::Text] {
             let key = (*main_entity, kind);
             match generate_item_vertices(
