@@ -169,11 +169,13 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
     let start_pos_view = Ro_view + Rd_view * t_enter;
 
+    // The ray ends where it leaves the volume or reaches the surface in the depth buffer,
+    // whichever comes first. `Rd_view` is normalized, so `ray_length_view` is a length along
+    // the ray: the difference of the two view depths would be short by the cosine of the
+    // ray's angle to the view axis, and the fog thinner toward the edges of the screen.
     // We assume world and view have the same scale here.
-    let start_depth_view = -start_pos_view.z;
-    let end_depth_view = min(-(Ro_view + Rd_view * t_exit).z, view_end_depth_from_buffer);
-
-    let ray_length_view = max(0.0, end_depth_view - start_depth_view);
+    let t_depth = (view_end_depth_from_buffer + Ro_view.z) / max(-Rd_view.z, 1e-6);
+    let ray_length_view = max(0.0, min(t_exit, t_depth) - t_enter);
     // If the end is behind the start of the first opaque pixel, then we know it
     // is occluded, and we don't need to render it
     if (ray_length_view == 0.0) {
@@ -276,23 +278,19 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
             // Prepare to sample the shadow map.
             let cascade_index = get_cascade_index(light_index, P_view.z);
-            let light_local = world_to_directional_light_local(
-                light_index,
-                cascade_index,
-                vec4(P_world + depth_offset, 1.0)
-            );
-
-            // If we're outside the shadow map entirely, local light attenuation
-            // is zero.
-            var local_light_attenuation = f32(light_local.w != 0.0);
-
-            // Otherwise, sample the shadow map to determine whether, and by how
-            // much, this sample is in the light.
-            if (local_light_attenuation != 0.0) {
-                let cascade = &(*light).cascades[cascade_index];
-                let array_index = i32((*light).depth_texture_base_index + cascade_index);
-                local_light_attenuation =
-                    sample_shadow_map_hardware(light_local.xy, light_local.z, array_index);
+            var local_light_attenuation = 1.0;
+            if (cascade_index < (*light).num_cascades) {
+                let light_local = world_to_directional_light_local(
+                    light_index,
+                    cascade_index,
+                    vec4(P_world + depth_offset, 1.0)
+                );
+                local_light_attenuation = 0.0;
+                if (light_local.w != 0.0) {
+                    let array_index = i32((*light).depth_texture_base_index + cascade_index);
+                    local_light_attenuation =
+                        sample_shadow_map_hardware(light_local.xy, light_local.z, array_index);
+                }
             }
 
             if (local_light_attenuation != 0.0) {

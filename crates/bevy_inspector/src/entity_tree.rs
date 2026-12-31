@@ -68,8 +68,8 @@ const ROW_HEIGHT: f32 = 21.0;
 /// The width of an [`InspectorTreeGuide`], in logical pixels.
 const GUIDE_WIDTH: f32 = 3.0;
 
-const EYE: &str = "embedded://bevy_inspector/assets/icons/eye.png";
-const EYE_CLOSED: &str = "embedded://bevy_inspector/assets/icons/eye-closed.png";
+const EYE: &str = "embedded://bevy_inspector/assets/icons/eye.svg";
+const EYE_CLOSED: &str = "embedded://bevy_inspector/assets/icons/eye-closed.svg";
 
 /// Marker for root entities spawned by the inspector. An `InspectorUi` entity and its descendants
 /// are hidden from the entity tree, and clicks on them do not select entities.
@@ -113,7 +113,7 @@ pub struct EntityTreeFilterNote;
 /// The maximum number of matching entities the filtered entity tree lists.
 pub const MAX_FILTER_RESULTS: usize = 500;
 
-pub(crate) const FILTER_ICON: &str = "embedded://bevy_inspector/assets/icons/filter.png";
+pub(crate) const FILTER_ICON: &str = "embedded://bevy_inspector/assets/icons/filter.svg";
 
 /// The query filtering the entity tree.
 ///
@@ -1875,6 +1875,7 @@ mod tests {
             InspectorPlugin,
         ));
         app.init_asset::<bevy_image::Image>();
+        app.init_asset::<bevy_image::Svg>();
         app.init_asset::<bevy_text::Font>();
         app
     }

@@ -10,6 +10,7 @@ use bevy_ecs::{
     system::{Local, NonSendMarker, Query, SystemParamItem},
 };
 use bevy_input::keyboard::{Key, KeyCode, KeyboardFocusLost, KeyboardInput};
+use bevy_time::{Real, Time};
 use bevy_window::{
     ClosingWindow, CursorOptions, HasWindows, Monitor, OnMonitor, PrimaryMonitor, RawHandleWrapper,
     VideoMode, Window, WindowClosed, WindowClosing, WindowCreated, WindowEvent, WindowFocused,
@@ -142,6 +143,7 @@ pub(crate) fn check_keyboard_focus_lost(
     mut window_focused_reader: MessageReader<WindowFocused>,
     mut window_event_writer: MessageWriter<WindowEvent>,
     mut q_windows: Query<&mut WinitWindowPressedKeys>,
+    time: Res<Time<Real>>,
 ) {
     let mut focus_lost = vec![];
     let mut focus_gained = false;
@@ -170,6 +172,7 @@ pub(crate) fn check_keyboard_focus_lost(
                     repeat: false,
                     window,
                     text: None,
+                    timestamp: time.elapsed(),
                 };
                 window_event_writer.write(WindowEvent::KeyboardInput(event));
             }

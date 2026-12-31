@@ -445,6 +445,7 @@ pub struct ColorPlanePlugin;
 
 impl Plugin for ColorPlanePlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        app.register_type::<ValueChange<Vec2>>();
         app.add_plugins(UiMaterialPlugin::<ColorPlaneMaterial>::default());
         app.add_systems(
             PostUpdate,

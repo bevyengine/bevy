@@ -472,7 +472,8 @@ fn remap_for_wave_reduction(a: u32) -> vec2u {
 
 @if(ARRAY_TEXTURE)
 fn spd_reduce_load_source_image(uv: vec2u, slice: u32) -> vec4f {
-    let texture_coord = (vec2f(uv) + 0.5) * constants.inverse_input_size;
+    // Sample the corner shared by 4 texels, so that the linear sampler averages them
+    let texture_coord = (vec2f(uv) + 1.0) * constants.inverse_input_size;
 
     @if(COMBINE_BIND_GROUP)
     let result = textureSampleLevel(mip_0, sampler_linear_clamp, texture_coord, slice, 0.0);
@@ -495,7 +496,8 @@ fn spd_reduce_load_source_image(uv: vec2u, slice: u32) -> vec4f {
 
 @else   // ARRAY_TEXTURE
 fn spd_reduce_load_source_image(uv: vec2u, slice: u32) -> vec4f {
-    let texture_coord = (vec2f(uv) + 0.5) * constants.inverse_input_size;
+    // Sample the corner shared by 4 texels, so that the linear sampler averages them
+    let texture_coord = (vec2f(uv) + 1.0) * constants.inverse_input_size;
 
     @if(COMBINE_BIND_GROUP)
     let result = textureSampleLevel(mip_0, sampler_linear_clamp, texture_coord, 0.0);

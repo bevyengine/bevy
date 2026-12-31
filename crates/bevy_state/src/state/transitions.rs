@@ -74,6 +74,13 @@ pub struct StateTransitionEvent<S: States> {
     pub allow_same_state_transitions: bool,
 }
 
+impl<S: States> StateTransitionEvent<S> {
+    /// Whether this is a same-state transition that isn't allowed to run.
+    pub(crate) fn is_ignored(&self) -> bool {
+        self.entered == self.exited && !self.allow_same_state_transitions
+    }
+}
+
 /// Applies state transitions and runs transitions schedules in order.
 ///
 /// These system sets are run sequentially, in the order of the enum variants.
@@ -233,6 +240,17 @@ pub fn setup_state_transitions_in_world(world: &mut World) {
     schedules.insert(schedule);
 }
 
+/// The last unread transition of `S`, unless it's a same-state one that isn't allowed to run.
+pub(crate) fn runnable_transition<'a, S: States>(
+    reader: &'a mut MessageReader<StateTransitionEvent<S>>,
+) -> Option<&'a StateTransitionEvent<S>> {
+    // State machine internals generate at most 1 transition event (per type) each frame.
+    reader
+        .read()
+        .last()
+        .filter(|transition| !transition.is_ignored())
+}
+
 /// Returns the latest state transition event of type `S`, if any are available.
 pub fn last_transition<S: States>(
     mut reader: MessageReader<StateTransitionEvent<S>>,
@@ -247,7 +265,7 @@ pub(crate) fn run_enter<S: States>(
     let Some(transition) = transition.0 else {
         return;
     };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
+    if transition.is_ignored() {
         return;
     }
     let Some(entered) = transition.entered else {
@@ -264,7 +282,7 @@ pub(crate) fn run_exit<S: States>(
     let Some(transition) = transition.0 else {
         return;
     };
-    if transition.entered == transition.exited && !transition.allow_same_state_transitions {
+    if transition.is_ignored() {
         return;
     }
     let Some(exited) = transition.exited else {
