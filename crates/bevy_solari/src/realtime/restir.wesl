@@ -4,12 +4,12 @@ import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::{rand_f, rand_u, sample_disk};
 import bevy_render::maths::PI;
 import bevy_render::utils::{octahedral_decode, octahedral_encode};
-import package::scene::bsdf::{LOBE_DIFFUSE, NextBounce, bsdf_eval_context, evaluate_bsdf, bsdf_pdf, F_AB};
+import package::scene::bsdf::{Bsdf, LOBE_DIFFUSE, NextBounce, evaluate_bsdf, new_bsdf, bsdf_pdf};
 import package::realtime::gbuffer_utils::{gpixel_resolve, permute_pixel, pixel_dissimilar};
 import package::realtime::light_candidates::sample_light_ris;
 import package::realtime::bindings::{depth_buffer, empty_reservoir, gbuffer, load_motion_vector, previous_depth_buffer, previous_gbuffer, previous_view, reservoirs_a, reservoirs_b, Reservoir, constants, view};
 import package::realtime::initial_path::{nee_probability, PathState};
-import package::scene::light_sampling::{area_to_solid_angle_pdf, balance_heuristic, calculate_resolved_light_contribution, isinf, isnan, LightSample, NULL_LIGHT_ID, power_heuristic, resolve_light_sample, ResolvedLightSample, trace_visibility, trace_visibility_previous_frame};
+import package::scene::light_sampling::{area_to_solid_angle_pdf, balance_heuristic, calculate_resolved_light_contribution, emissive_light_area_pdf, isinf, isnan, LightSample, NULL_LIGHT_ID, power_heuristic, resolve_light_sample, ResolvedLightSample, trace_visibility, trace_visibility_previous_frame};
 import package::scene::bindings::{light_counts, light_sources, LIGHT_NOT_PRESENT_THIS_FRAME, previous_frame_light_id_translations, RAY_T_MAX, RAY_T_MIN, ResolvedMaterial, ResolvedRayHitFull};
 
 enable wgpu_ray_query;
@@ -70,7 +70,7 @@ fn finish_initial_reservoir(path: PathState) -> Reservoir {
 
 fn generate_nee_candidate(
     path: ptr<function, PathState>,
-    F_ab: vec2<f32>,
+    bsdf: Bsdf,
     di_samples: u32,
     workgroup_id: vec2<u32>,
     bounce: u32,
@@ -79,8 +79,7 @@ fn generate_nee_candidate(
     let p_nee = nee_probability((*path).material);
     if p_nee == 0.0 { return; }
 
-    let bsdf_ctx = bsdf_eval_context((*path).wo, (*path).normal, (*path).material, F_ab);
-    var di = sample_light_ris((*path).ray_origin, bsdf_ctx, di_samples, workgroup_id, bounce, rng);
+    var di = sample_light_ris((*path).ray_origin, bsdf, di_samples, workgroup_id, bounce, rng);
     let di_target_function = luminance(di.bsdf_radiance);
     if di_target_function <= 0.0 { return; }
 
@@ -99,7 +98,7 @@ fn generate_nee_candidate(
     var nee_mis_weight = 1.0;
     if di.bsdf_rays_can_hit && di.inverse_solid_angle_pdf > 0.0 {
         let p_nee_strategy = (1.0 / di.inverse_solid_angle_pdf) * p_nee;
-        let p_bsdf_at_nee = bsdf_pdf((*path).wo, di.wi, (*path).normal, (*path).material, F_ab);
+        let p_bsdf_at_nee = bsdf_pdf(bsdf, di.wi);
         nee_mis_weight = power_heuristic(p_nee_strategy, p_bsdf_at_nee);
     }
 
@@ -163,7 +162,6 @@ fn generate_environment_map_light_candidate(
 fn generate_emissive_candidate(
     path: ptr<function, PathState>,
     ray_hit: ResolvedRayHitFull,
-    area_pdf: f32,
     emissive_mis_weight: f32,
     bounce: u32,
     rng: ptr<function, u32>,
@@ -180,6 +178,7 @@ fn generate_emissive_candidate(
 
         (*path).weight_sum += resampling_weight;
         if rand_f(rng) * (*path).weight_sum < resampling_weight {
+            let area_pdf = emissive_light_area_pdf(ray_hit, light_counts.local);
             (*path).reservoir.light_sample = LightSample(NULL_LIGHT_ID, bitcast<u32>(area_pdf));
             (*path).reservoir.sample_point_world_position = (*path).x2_position;
             (*path).reservoir.sample_point_world_normal = octahedral_encode((*path).x2_normal);
@@ -327,7 +326,7 @@ struct NeighborInfo {
 }
 
 fn empty_material() -> ResolvedMaterial {
-    return ResolvedMaterial(vec3(0.0), vec3(0.0), 0.0, 0.0, 0.0, 0.0, false);
+    return ResolvedMaterial(vec3(0.0), vec3(0.0), 1.0, 0.0, 0.0, 0.0, false);
 }
 
 fn jacobian(
@@ -369,9 +368,8 @@ fn merge_reservoirs(
     }
 
     let canonical_wo = normalize(view.world_position - canonical_world_position);
-    let canonical_NdotV = max(dot(canonical_world_normal, canonical_wo), 0.0001);
-    let canonical_F_ab = F_AB(canonical_material.perceptual_roughness, canonical_NdotV);
-    let canonical_sample_at_canonical = reservoir_contribution(canonical_reservoir, canonical_resolved, canonical_world_position, canonical_world_normal, canonical_wo, canonical_material, canonical_F_ab);
+    let canonical_bsdf = new_bsdf(canonical_wo, canonical_world_normal, canonical_material);
+    let canonical_sample_at_canonical = reservoir_contribution(canonical_reservoir, canonical_resolved, canonical_world_position, canonical_material, canonical_bsdf);
 
     // Skip resampling empty reservoirs
     if other_reservoir.confidence_weight == 0.0 {
@@ -383,13 +381,12 @@ fn merge_reservoirs(
         other_resolved = resolve_light_sample(other_reservoir.light_sample, light_sources[other_reservoir.light_sample.light_id >> 16u]);
     }
     let other_wo = normalize(other_view_position - other_world_position);
-    let other_NdotV = max(dot(other_world_normal, other_wo), 0.0001);
-    let other_F_ab = F_AB(other_material.perceptual_roughness, other_NdotV);
+    let other_bsdf = new_bsdf(other_wo, other_world_normal, other_material);
 
     // Contributions for resampling and MIS
-    var other_sample_at_canonical = reservoir_contribution(other_reservoir, other_resolved, canonical_world_position, canonical_world_normal, canonical_wo, canonical_material, canonical_F_ab);
-    var canonical_sample_at_other = reservoir_contribution(canonical_reservoir, canonical_resolved, other_world_position, other_world_normal, other_wo, other_material, other_F_ab);
-    let other_sample_at_other = reservoir_contribution(other_reservoir, other_resolved, other_world_position, other_world_normal, other_wo, other_material, other_F_ab);
+    var other_sample_at_canonical = reservoir_contribution(other_reservoir, other_resolved, canonical_world_position, canonical_material, canonical_bsdf);
+    var canonical_sample_at_other = reservoir_contribution(canonical_reservoir, canonical_resolved, other_world_position, other_material, other_bsdf);
+    let other_sample_at_other = reservoir_contribution(other_reservoir, other_resolved, other_world_position, other_material, other_bsdf);
 
     // Jacobians for resampling and MIS. Light samples don't need a reprojection jacobian,
     // since calculate_resolved_light_contribution already accounts for the shading point's geometry.
@@ -489,9 +486,9 @@ struct ReservoirContribution {
     sample_world_position: vec4<f32>,
 }
 
-fn reservoir_contribution(reservoir: Reservoir, resolved: ResolvedLightSample, world_position: vec3<f32>, world_normal: vec3<f32>, wo: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>) -> ReservoirContribution {
+fn reservoir_contribution(reservoir: Reservoir, resolved: ResolvedLightSample, world_position: vec3<f32>, material: ResolvedMaterial, bsdf: Bsdf) -> ReservoirContribution {
     if reservoir.light_sample.light_id != NULL_LIGHT_ID {
-        let light_contribution = calculate_resolved_light_contribution(resolved, world_position, world_normal);
+        let light_contribution = calculate_resolved_light_contribution(resolved, world_position, bsdf.normal);
 
         // MIS weight against the bounce-0 BSDF-emissive strategy, recomputed from this surface's
         // bsdf and material rather than baked into the unbiased contribution weight at generation. Mirrors the bounce-0
@@ -501,17 +498,17 @@ fn reservoir_contribution(reservoir: Reservoir, resolved: ResolvedLightSample, w
             let selection_pdf = f32(constants.primary_local_light_samples) / f32(light_counts.local);
             let p_nee = nee_probability(material);
             let p_nee_strategy = selection_pdf * (1.0 / light_contribution.inverse_solid_angle_pdf) * p_nee;
-            let p_bsdf_at_nee = bsdf_pdf(wo, light_contribution.wi, world_normal, material, F_ab);
+            let p_bsdf_at_nee = bsdf_pdf(bsdf, light_contribution.wi);
             nee_mis_weight = power_heuristic(p_nee_strategy, p_bsdf_at_nee);
         }
 
-        let bsdf_radiance = light_contribution.radiance * evaluate_bsdf(wo, light_contribution.wi, world_normal, material, F_ab) * nee_mis_weight;
+        let bsdf_radiance = light_contribution.radiance * evaluate_bsdf(bsdf, light_contribution.wi) * nee_mis_weight;
         return ReservoirContribution(bsdf_radiance, luminance(bsdf_radiance), resolved.world_position);
     } else if any(reservoir.radiance != vec3(0.0)) {
-        let delta = reservoir.sample_point_world_position - (world_position + world_normal * RAY_T_MIN);
+        let delta = reservoir.sample_point_world_position - (world_position + bsdf.normal * RAY_T_MIN);
         let sample_distance = length(delta);
         let wi = delta / sample_distance;
-        var bsdf_radiance = reservoir.radiance * evaluate_bsdf(wo, wi, world_normal, material, F_ab);
+        var bsdf_radiance = reservoir.radiance * evaluate_bsdf(bsdf, wi);
 
         // A nonzero seed means that the bounce 0 BSDF ray hit a light. The seed is the light's area pdf, and the
         // radiance is its emission without a MIS weight, so calculate the weight against NEE for this surface.
@@ -524,7 +521,7 @@ fn reservoir_contribution(reservoir: Reservoir, resolved: ResolvedLightSample, w
             } else {
                 let p_light = area_to_solid_angle_pdf(area_pdf, sample_distance, cos_theta_light);
                 let p_nee = nee_probability(material);
-                let p_bsdf = bsdf_pdf(wo, wi, world_normal, material, F_ab);
+                let p_bsdf = bsdf_pdf(bsdf, wi);
                 bsdf_radiance *= power_heuristic(p_bsdf, p_light * p_nee * f32(constants.primary_local_light_samples));
             }
         }

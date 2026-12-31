@@ -59,7 +59,7 @@ pub struct GpuMaterial {
     perceptual_roughness: f32,
     emissive: Vec3,
     metallic: f32,
-    reflectance: f32,
+    ior: f32,
     flags: u32,
     uv_translation: Vec2,
     uv_transform: Mat2,
@@ -267,7 +267,7 @@ impl AssetState {
                 perceptual_roughness: material.perceptual_roughness.clamp(0.0, 1.0),
                 emissive,
                 metallic: material.metallic.clamp(0.0, 1.0),
-                reflectance: material.reflectance,
+                ior: ior_from_reflectance(material.reflectance),
                 flags,
                 uv_translation: material.uv_transform.translation,
                 uv_transform: material.uv_transform.matrix2,
@@ -341,9 +341,23 @@ impl AssetState {
     }
 }
 
+/// Index of refraction of a dielectric with the given [`StandardMaterial::reflectance`].
+fn ior_from_reflectance(reflectance: f32) -> f32 {
+    // F0 = 0.16 * reflectance^2
+    let f0_sqrt = 0.4 * reflectance.clamp(0.0, 1.0);
+    (1.0 + f0_sqrt) / (1.0 - f0_sqrt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ior_from_reflectance_matches_known_materials() {
+        for (reflectance, ior) in [(0.0, 1.0), (0.5, 1.5), (1.0, 7.0 / 3.0)] {
+            assert!((ior_from_reflectance(reflectance) - ior).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn texture_capacity_fits_device_limits() {

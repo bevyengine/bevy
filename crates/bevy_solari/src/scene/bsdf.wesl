@@ -1,12 +1,75 @@
+//! Solari's material model, loosely based on OpenPBR v1.1.2
+//! https://academysoftwarefoundation.github.io/OpenPBR
+//!
+//! When light hits a surface, some of it reflects off, and the rest enters the material:
+//! * Reflection: Light that bounces off the surface, without entering it.
+//! * Transmission: Light that enters the material, and comes back out.
+//! * Absorption: Light that enters the material, and never comes out. In reality this energy turns into heat, but
+//!   Solari throws it away, as we only care about modeling light.
+//!
+//! Reflection and transmission are both types of scattering. Scattered light leaves the surface in one of several
+//! patterns called lobes, each with its own sub-BSDF:
+//! * Specular reflection (`evaluate_specular_reflection`, GGX): Reflected. The rougher the surface, the blurrier it
+//!   gets.
+//! * Diffuse (`evaluate_diffuse`, Lambert): Transmitted, bounced around inside, exited the same side.
+//!
+//! Which lobes a material has depends on its type (see `bsdf_materials.svg` for a diagram):
+//! * Metals (`metallic = 1`)
+//!   * Reflection: Most of the light, tinted by the base color (specular reflection lobe).
+//!   * Transmission: None.
+//!   * Absorption: The rest of the light, which is thrown away.
+//! * Opaque dielectrics, like plastic or wood (`metallic = 0`)
+//!   * Reflection: Some of the light, without any tint (specular reflection lobe).
+//!   * Transmission: Some of the light, tinted by the base color (diffuse lobe).
+//!   * Absorption: The rest of the light, which is thrown away.
+//!
+//! Materials can also be a blend of these types (see https://academysoftwarefoundation.github.io/OpenPBR/index.html#formalism/mixing).
+//! Think of the surface as tiny patches of each type side by side, too small for the human eye to see:
+//! * Rusty iron (`metallic = 0.7`): 70% of the light hits iron (a metal), and 30% hits rust (an opaque dielectric).
+
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
-import bevy_pbr::render::pbr_lighting::D_GGX;
-import bevy_pbr::render::pbr_functions::calculate_F0_dielectric;
+import bevy_pbr::render::pbr_lighting::{D_GGX, V_SmithGGXCorrelated};
 import bevy_pbr::render::utils::{rand_f, rand_vec2f, sample_cosine_hemisphere};
 import bevy_render::maths::{PI, PI_2, orthonormalize, pow5};
-import package::scene::light_sampling::isnan;
 import package::scene::bindings::{ResolvedMaterial, PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD, brdf_dfg_lut, linear_sampler};
 
 enable wgpu_ray_query;
+
+// ---- BSDF ----
+
+/// How a material scatters light, when seen from a certain direction
+struct Bsdf {
+    // ---- Inputs ----
+
+    /// Direction pointing back to where the ray came from
+    wo: vec3<f32>,
+    /// Shading normal
+    normal: vec3<f32>,
+    /// GGX roughness, which is perceptual roughness squared
+    roughness: f32,
+
+    // ---- Precomputed by `new_bsdf`, so that evaluating many `wi` is cheap ----
+
+    /// Cosine of the angle between `normal` and `wo`, negative if `wo` is behind the surface
+    NdotV: f32,
+    /// Percent of the incoming light that each lobe scatters
+    lobe_strengths: LobeStrengths,
+    /// Chance that `sample_and_evaluate_bsdf` picks each lobe
+    lobe_probabilities: LobeProbabilities,
+}
+
+fn new_bsdf(wo: vec3<f32>, normal: vec3<f32>, material: ResolvedMaterial) -> Bsdf {
+    let NdotV = dot(normal, wo);
+    let lobe_strengths = lobe_strengths(material, NdotV);
+    return Bsdf(
+        wo,
+        normal,
+        material.roughness,
+        NdotV,
+        lobe_strengths,
+        lobe_probabilities(lobe_strengths, material.perceptual_roughness),
+    );
+}
 
 /// The next direction for a path to go in, picked by `sample_and_evaluate_bsdf`
 struct NextBounce {
@@ -24,291 +87,294 @@ struct NextBounce {
 const LOBE_DIFFUSE: u32 = 0u;
 const LOBE_SPECULAR_REFLECTION: u32 = 1u;
 
-fn sample_and_evaluate_bsdf(
-    wo: vec3<f32>,
-    world_normal: vec3<f32>,
-    material: ResolvedMaterial,
-    F_ab: vec2<f32>,
-    rng: ptr<function, u32>,
-) -> NextBounce {
-    let NdotV = dot(world_normal, wo);
-    if NdotV < 0.0001 { return NextBounce(vec3(0.0), vec3(0.0), 0.0, LOBE_SPECULAR_REFLECTION); }
-    let specular_weight = specular_lobe_sampling_probability(material, F_ab);
-    let diffuse_weight = 1.0 - specular_weight;
+/// Randomly pick the next direction for a path to go in, and evaluate the BSDF for it
+fn sample_and_evaluate_bsdf(bsdf: Bsdf, rng: ptr<function, u32>) -> NextBounce {
+    let invalid_sample = NextBounce(vec3(0.0), vec3(0.0), 0.0, LOBE_SPECULAR_REFLECTION);
+    if bsdf.NdotV <= 0.0 { return invalid_sample; }
 
-    let TBN = orthonormalize(world_normal);
-    let T = TBN[0];
-    let B = TBN[1];
-    let N = TBN[2];
-
-    let wo_tangent = vec3(dot(wo, T), dot(wo, B), dot(wo, N));
-
+    // Pick a lobe, and then a direction from that lobe
+    var lobe: u32;
     var wi: vec3<f32>;
-    var wi_tangent: vec3<f32>;
-    let diffuse_selected = rand_f(rng) < diffuse_weight;
-    if diffuse_selected {
-        wi = sample_cosine_hemisphere(world_normal, rng);
-        wi_tangent = vec3(dot(wi, T), dot(wi, B), dot(wi, N));
+    let rand = rand_f(rng);
+    if rand < bsdf.lobe_probabilities.diffuse {
+        lobe = LOBE_DIFFUSE;
+        wi = sample_diffuse(bsdf, rng);
     } else {
-        wi_tangent = sample_ggx_vndf(wo_tangent, material.roughness, rng);
-        if ggx_vndf_sample_invalid(wi_tangent) {
-            return NextBounce(vec3(0.0), vec3(0.0), 0.0, LOBE_SPECULAR_REFLECTION);
-        }
-        wi = wi_tangent.x * T + wi_tangent.y * B + wi_tangent.z * N;
-
-        // Mirror specular is a delta function
-        if material.roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD {
-            return NextBounce(
-                wi,
-                evaluate_mirror_bsdf(wo, wi, world_normal, material) / specular_weight,
-                bitcast<f32>(0x7F800000u), // INF
-                LOBE_SPECULAR_REFLECTION,
-            );
-        }
+        lobe = LOBE_SPECULAR_REFLECTION;
+        wi = sample_specular_reflection(bsdf, rng);
     }
 
-    let diffuse_pdf = wi_tangent.z / PI;
-    let specular_pdf = ggx_vndf_pdf(wo_tangent, wi_tangent, material.roughness);
-    let pdf = (diffuse_weight * diffuse_pdf) + (specular_weight * specular_pdf);
-    let throughput = evaluate_bsdf(wo, wi, world_normal, material, F_ab) / pdf;
-    return NextBounce(wi, throughput, pdf, select(LOBE_SPECULAR_REFLECTION, LOBE_DIFFUSE, diffuse_selected));
+    // Discard directions that point below the surface
+    if dot(bsdf.normal, wi) <= 0.0 { return invalid_sample; }
+
+    // Perfectly smooth surfaces only reflect in one direction, so the pdf is infinite
+    let INFINITY = bitcast<f32>(0x7F800000u);
+    if lobe == LOBE_SPECULAR_REFLECTION && is_specular_reflection_perfectly_smooth(bsdf) {
+        return NextBounce(wi, perfectly_smooth_specular_reflection_strength(bsdf) / bsdf.lobe_probabilities.specular_reflection, INFINITY, lobe);
+    }
+
+    let pdf = bsdf_pdf(bsdf, wi);
+    return NextBounce(wi, evaluate_bsdf(bsdf, wi) / pdf, pdf, lobe);
 }
 
-fn evaluate_bsdf(
-    wo: vec3<f32>,
-    wi: vec3<f32>,
-    world_normal: vec3<f32>,
-    material: ResolvedMaterial,
-    F_ab: vec2<f32>,
-) -> vec3<f32> {
-    let bsdf = evaluate_bsdf_with_context(bsdf_eval_context(wo, world_normal, material, F_ab), wi);
-    if material.roughness > PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD { return bsdf; }
-    return bsdf + evaluate_mirror_bsdf(wo, wi, world_normal, material);
-}
-
-fn bsdf_pdf(wo: vec3<f32>, wi: vec3<f32>, world_normal: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>) -> f32 {
-    let specular_weight = specular_lobe_sampling_probability(material, F_ab);
-    let diffuse_weight = 1.0 - specular_weight;
-
-    let TBN = orthonormalize(world_normal);
-    let T = TBN[0];
-    let B = TBN[1];
-    let N = TBN[2];
-
-    let wo_tangent = vec3(dot(wo, T), dot(wo, B), dot(wo, N));
-    let wi_tangent = vec3(dot(wi, T), dot(wi, B), dot(wi, N));
-
-    let diffuse_pdf = wi_tangent.z / PI;
-    let specular_pdf = ggx_vndf_pdf(wo_tangent, wi_tangent, material.roughness);
-    return (diffuse_weight * diffuse_pdf) + (specular_weight * specular_pdf);
-}
-
-/// Specular delta lobe of a mirror. Only call this when `material.roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD`.
-fn evaluate_mirror_bsdf(wo: vec3<f32>, wi: vec3<f32>, world_normal: vec3<f32>, material: ResolvedMaterial) -> vec3<f32> {
-    let H = normalize(wi + wo);
-    let NdotL = dot(world_normal, wi);
-    let NdotH = min(dot(world_normal, H), 1.0);
-    let LdotH = dot(wi, H);
-    let NdotV = dot(world_normal, wo);
-    if NdotL < 0.0001 || NdotH < 0.0001 || LdotH < 0.0001 || NdotV < 0.0001 { return vec3(0.0); }
-
-    // Delta function, so only the exact mirror direction is nonzero
-    let mirror_wi = 2.0 * NdotV * world_normal - wo;
-    if distance(mirror_wi, wi) >= 0.0001 { return vec3(0.0); }
-
-    let F0 = mix(calculate_F0_dielectric(vec3(material.reflectance)), material.base_color, material.metallic);
-    let F90 = mix(calculate_F90_dielectric(material.reflectance), 1.0, material.metallic);
-    return F0 + (F90 - F0) * pow5(saturate(1.0 - LdotH));
-}
-
-/// The parts of `evaluate_bsdf` that only depend on the shading point, meant for RIS.
+/// BSDF * cos(theta) for light arriving from `wi`.
 ///
-/// `evaluate_bsdf_with_context` skips the mirror specular delta lobe, which light sampling can't hit.
-struct BsdfEvalContext {
-    wo: vec3<f32>,
-    world_normal: vec3<f32>,
-    NdotV: f32,
-    /// rho.diffuse / PI
-    diffuse: vec3<f32>,
-    /// mix(F_dielectric * c_dielectric, F_metal * c_metal, metallic) = specular_a + specular_b * pow5(1 - LdotH),
-    /// where c is the multiscattering energy compensation
-    specular_a: vec3<f32>,
-    specular_b: vec3<f32>,
-    roughness: f32,
-    a2: f32,
-    /// The NdotV-only factor of lambdaV in V_SmithGGXCorrelated
-    lambda_v_sqrt: f32,
-    /// False for mirrors, since light sampling can't hit a delta lobe
-    specular_enabled: bool,
+/// Does not include specular reflections from perfectly smooth surfaces, use `sample_and_evaluate_bsdf` for those.
+fn evaluate_bsdf(bsdf: Bsdf, wi: vec3<f32>) -> vec3<f32> {
+    let NdotL = dot(bsdf.normal, wi);
+    if NdotL <= 0.0 || bsdf.NdotV <= 0.0 { return vec3(0.0); }
+
+    return (evaluate_diffuse(bsdf) + evaluate_specular_reflection(bsdf, wi)) * NdotL;
 }
 
-fn bsdf_eval_context(wo: vec3<f32>, world_normal: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>) -> BsdfEvalContext {
-    let NdotV = dot(world_normal, wo);
-    let F0_metal = material.base_color;
-    let F0_dielectric = calculate_F0_dielectric(vec3(material.reflectance));
-    let rho = lobe_reflectances(material, F_ab);
-    let multiscattering_factor = 1.0 / (F_ab.x + F_ab.y) - 1.0;
-    let c_metal = 1.0 + F0_metal * multiscattering_factor;
-    let c_dielectric = 1.0 + F0_dielectric * multiscattering_factor;
-    let specular_a = mix(c_dielectric * F0_dielectric, c_metal * F0_metal, material.metallic);
-    let F90_dielectric = calculate_F90_dielectric(material.reflectance);
-    let specular_b = mix(c_dielectric * (F90_dielectric - F0_dielectric), c_metal * (1.0 - F0_metal), material.metallic);
-    let a2 = material.roughness * material.roughness;
-    return BsdfEvalContext(
-        wo,
-        world_normal,
-        NdotV,
-        rho.diffuse / PI,
-        specular_a,
-        specular_b,
-        material.roughness,
-        a2,
-        sqrt((NdotV - a2 * NdotV) * NdotV + a2),
-        material.roughness > PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD,
-    );
+/// Probability density of `sample_and_evaluate_bsdf` picking `wi`, for use in MIS.
+///
+/// Does not include specular reflections from perfectly smooth surfaces, same as `evaluate_bsdf`.
+fn bsdf_pdf(bsdf: Bsdf, wi: vec3<f32>) -> f32 {
+    let NdotL = dot(bsdf.normal, wi);
+    if NdotL <= 0.0 || bsdf.NdotV <= 0.0 { return 0.0; }
+
+    return bsdf.lobe_probabilities.diffuse * diffuse_pdf(bsdf, wi)
+        + bsdf.lobe_probabilities.specular_reflection * specular_reflection_pdf(bsdf, wi);
 }
 
-/// Evaluates to `dot(world_normal, wi)`, for weighting light by cosine alone
-fn cosine_eval_context(world_normal: vec3<f32>) -> BsdfEvalContext {
-    return BsdfEvalContext(world_normal, world_normal, 1.0, vec3(1.0), vec3(0.0), vec3(0.0), 0.0, 0.0, 0.0, false);
+// ---- Lobe strengths ----
+
+/// Percent of the incoming light that each lobe of a material scatters
+struct LobeStrengths {
+    // ---- Strength of each lobe ----
+
+    /// Total percent of light that the diffuse lobe scatters back out.
+    /// For opaque dielectrics, this is the base color times the percent of light that the specular reflection lobe
+    /// didn't reflect.
+    /// For metals, it's 0.
+    diffuse_strength: vec3<f32>,
+    /// Total percent of light that the specular reflection lobe reflects, with all microfacets combined
+    specular_reflection_strength: vec3<f32>,
+
+    // ---- Used by `fresnel` ----
+
+    /// Percent of light that a microfacet reflects when light hits it head-on (0 degrees from its normal).
+    /// Scaled up to make up for `evaluate_specular_reflection` only simulating a single bounce, which can make it go
+    /// above 1.
+    specular_reflection_F0: vec3<f32>,
+    /// Percent of light that a microfacet reflects when light hits it edge-on (90 degrees from its normal).
+    /// Scaled up to make up for `evaluate_specular_reflection` only simulating a single bounce, which can make it go
+    /// above 1.
+    specular_reflection_F90: vec3<f32>,
 }
 
-fn evaluate_bsdf_with_context(ctx: BsdfEvalContext, wi: vec3<f32>) -> vec3<f32> {
-    let NdotL = dot(ctx.world_normal, wi);
-    if NdotL < 0.0001 || ctx.NdotV < 0.0001 { return vec3(0.0); }
-    var bsdf = ctx.diffuse * NdotL;
+fn lobe_strengths(material: ResolvedMaterial, NdotV: f32) -> LobeStrengths {
+    let F_ab = F_AB(material.perceptual_roughness, max(NdotV, 0.0001));
 
-    if ctx.specular_enabled {
-        let H = normalize(wi + ctx.wo);
-        let NdotH = min(dot(ctx.world_normal, H), 1.0);
-        let LdotH = dot(wi, H);
-        if NdotH >= 0.0001 && LdotH >= 0.0001 {
-            let D = D_GGX(ctx.roughness, NdotH, cross(ctx.world_normal, H));
-            let lambdaV = NdotL * ctx.lambda_v_sqrt;
-            let lambdaL = ctx.NdotV * sqrt((NdotL - ctx.a2 * NdotL) * NdotL + ctx.a2);
-            let V = 0.5 / (lambdaV + lambdaL);
-            let s = pow5(saturate(1.0 - LdotH));
-            bsdf += (D * V * NdotL) * (ctx.specular_a + ctx.specular_b * s);
-        }
-    }
-    return bsdf;
+    // Each type of material adds its lobes, based on how much of the surface is made out of it
+    var strengths = LobeStrengths();
+    add_metal_lobe_strengths(&strengths, material, F_ab);
+    add_opaque_dielectric_lobe_strengths(&strengths, material, F_ab);
+    return strengths;
 }
 
-struct LobeReflectances {
-    specular: vec3<f32>,
-    diffuse: vec3<f32>,
+fn add_metal_lobe_strengths(strengths: ptr<function, LobeStrengths>, material: ResolvedMaterial, F_ab: vec2<f32>) {
+    let weight = material.metallic;
+
+    let multiscattering = 1.0 + material.base_color * multiscattering_factor(material, F_ab);
+    let F0 = material.base_color * multiscattering;
+    let F90 = multiscattering;
+
+    (*strengths).specular_reflection_F0 += weight * F0;
+    (*strengths).specular_reflection_F90 += weight * F90;
+    (*strengths).specular_reflection_strength += weight * (F0 * F_ab.x + F90 * F_ab.y);
 }
 
-/// Hemispherical reflectance of each lobe
-fn lobe_reflectances(material: ResolvedMaterial, F_ab: vec2<f32>) -> LobeReflectances {
-    let F0_metal = material.base_color;
-    let F0_dielectric = calculate_F0_dielectric(vec3(material.reflectance));
-    let multiscattering_factor = 1.0 / (F_ab.x + F_ab.y) - 1.0;
-    let rho_specular_metallic = (F0_metal * F_ab.x + F_ab.y) * (1.0 + F0_metal * multiscattering_factor);
-    let F90_dielectric = calculate_F90_dielectric(material.reflectance);
-    let rho_specular_dielectric = (F0_dielectric * F_ab.x + F90_dielectric * F_ab.y) * (1.0 + F0_dielectric * multiscattering_factor);
-    return LobeReflectances(
-        mix(rho_specular_dielectric, rho_specular_metallic, material.metallic),
-        (1.0 - material.metallic) * (1.0 - rho_specular_dielectric) * material.base_color,
-    );
+fn add_opaque_dielectric_lobe_strengths(strengths: ptr<function, LobeStrengths>, material: ResolvedMaterial, F_ab: vec2<f32>) {
+    let weight = 1.0 - material.metallic;
+
+    let F0_sqrt = (material.ior - 1.0) / (material.ior + 1.0);
+    let single_bounce_F0 = F0_sqrt * F0_sqrt;
+    let multiscattering = 1.0 + single_bounce_F0 * multiscattering_factor(material, F_ab);
+    let F0 = single_bounce_F0 * multiscattering;
+    let F90 = calculate_F90_dielectric(material.ior, single_bounce_F0) * multiscattering;
+    let specular_reflection_strength = F0 * F_ab.x + F90 * F_ab.y;
+
+    (*strengths).specular_reflection_F0 += weight * F0;
+    (*strengths).specular_reflection_F90 += weight * F90;
+    (*strengths).specular_reflection_strength += weight * specular_reflection_strength;
+    (*strengths).diffuse_strength += weight * layer(material.base_color, specular_reflection_strength);
 }
 
-/// Share of a surface's total reflectance that leaves through the specular lobe, in 0..1.
-fn specular_fraction(material: ResolvedMaterial, F_ab: vec2<f32>) -> f32 {
-    let rho = lobe_reflectances(material, F_ab);
-    let specular_luminance = luminance(rho.specular);
-    return specular_luminance / max(specular_luminance + luminance(rho.diffuse), 0.0001);
+/// For the specular reflection lobe, F_ab only counts light that bounces off of the microfacets once.
+/// Scaling up the lobe's F0 and F90 by `1 + F0 * multiscattering_factor` adds back the energy from light that bounces
+/// multiple times.
+///
+/// Perfectly smooth surfaces don't have microfacets for light to bounce between, so this returns 0.
+///
+/// https://google.github.io/filament/Filament.md.html#materialsystem/improvingthebrdfs/energylossinspecularreflectance
+fn multiscattering_factor(material: ResolvedMaterial, F_ab: vec2<f32>) -> f32 {
+    let is_perfectly_smooth = material.roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD;
+    return select(1.0 / (F_ab.x + F_ab.y) - 1.0, 0.0, is_perfectly_smooth);
 }
 
-fn specular_lobe_sampling_probability(material: ResolvedMaterial, F_ab: vec2<f32>) -> f32 {
-    let energy_probability = specular_fraction(material, F_ab);
+/// Strength of a lobe after layering another lobe on top of it.
+///
+/// Instead of fully simulating how light bounces between the two layers, we use the albedo-scaling approximation: the
+/// bottom lobe gets the percent of light that the top lobe didn't reflect.
+/// https://academysoftwarefoundation.github.io/OpenPBR/index.html#formalism/layering
+fn layer(bottom_strength: vec3<f32>, top_strength: f32) -> vec3<f32> {
+    return bottom_strength * (1.0 - top_strength);
+}
 
-    // Give smooth dielectric reflections more specular samples to prevent undersampling
-    let roughness_biased_probability = mix(0.5, energy_probability, material.perceptual_roughness);
-    return max(energy_probability, roughness_biased_probability);
+/// How the scattered energy is split between the two lobes for a given view direction,
+/// from 0 (all of it goes to the diffuse lobe) to 1 (all of it goes to the specular reflection lobe)
+fn specular_reflection_lobe_fraction(lobe_strengths: LobeStrengths) -> f32 {
+    let specular_reflection_luminance = luminance(lobe_strengths.specular_reflection_strength);
+    return specular_reflection_luminance / max(specular_reflection_luminance + luminance(lobe_strengths.diffuse_strength), 0.0001);
+}
+
+/// Chance of picking each lobe when sampling a material, summing to 1
+struct LobeProbabilities {
+    diffuse: f32,
+    specular_reflection: f32,
+}
+
+fn lobe_probabilities(lobe_strengths: LobeStrengths, perceptual_roughness: f32) -> LobeProbabilities {
+    // Pick each lobe based on the percent of the scattered light that it's responsible for
+    let total = max(luminance(lobe_strengths.diffuse_strength + lobe_strengths.specular_reflection_strength), 0.0001);
+    let diffuse = luminance(lobe_strengths.diffuse_strength) / total;
+    let specular_reflection = 1.0 - diffuse;
+
+    // Smooth dielectric reflections need more samples to prevent undersampling, so take some from the diffuse lobe.
+    let extra_specular_reflection = 0.5 * max(diffuse - specular_reflection, 0.0) * (1.0 - perceptual_roughness);
+
+    return LobeProbabilities(diffuse - extra_specular_reflection, specular_reflection + extra_specular_reflection);
+}
+
+// ---- Diffuse lobe: Lambert ----
+
+/// https://en.wikipedia.org/wiki/Lambertian_reflectance
+fn evaluate_diffuse(bsdf: Bsdf) -> vec3<f32> {
+    return bsdf.lobe_strengths.diffuse_strength / PI;
+}
+
+fn sample_diffuse(bsdf: Bsdf, rng: ptr<function, u32>) -> vec3<f32> {
+    return sample_cosine_hemisphere(bsdf.normal, rng);
+}
+
+fn diffuse_pdf(bsdf: Bsdf, wi: vec3<f32>) -> f32 {
+    return dot(bsdf.normal, wi) / PI;
+}
+
+// ---- Specular reflection lobe: GGX ----
+
+/// https://google.github.io/filament/Filament.md.html#materialsystem/specularbrdf
+fn evaluate_specular_reflection(bsdf: Bsdf, wi: vec3<f32>) -> vec3<f32> {
+    // Perfectly smooth surfaces only reflect in one direction, which `sample_and_evaluate_bsdf` handles separately
+    if is_specular_reflection_perfectly_smooth(bsdf) { return vec3(0.0); }
+
+    let NdotL = dot(bsdf.normal, wi);
+    let H = normalize(wi + bsdf.wo);
+    let D = D_GGX(bsdf.roughness, dot(bsdf.normal, H), cross(bsdf.normal, H));
+    let V = V_SmithGGXCorrelated(bsdf.roughness, bsdf.NdotV, NdotL);
+    let F = fresnel(bsdf, dot(wi, H));
+    return D * V * F;
 }
 
 /// https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf (Listing 1)
-/// Result is invalid when output.z <= 0.0, and must be discarded
-fn sample_ggx_vndf(wi_tangent: vec3<f32>, roughness: f32, rng: ptr<function, u32>) -> vec3<f32> {
-    // Mirror BSDF case
-    if roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD {
-        return vec3(-wi_tangent.xy, wi_tangent.z);
+///
+/// The result can point below the surface. Discard it if `dot(bsdf.normal, wi) <= 0.0`.
+fn sample_specular_reflection(bsdf: Bsdf, rng: ptr<function, u32>) -> vec3<f32> {
+    // Perfectly smooth surfaces only reflect in one direction
+    if is_specular_reflection_perfectly_smooth(bsdf) {
+        return 2.0 * bsdf.NdotV * bsdf.normal - bsdf.wo;
     }
 
-    let i = wi_tangent;
-    let rand = rand_vec2f(rng);
-    let i_std = normalize(vec3(i.xy * roughness, i.z));
-    let phi = PI_2 * rand.x;
-    let a = roughness;
-    let s = 1.0 + length(vec2(i.xy));
-    let a2 = a * a;
+    // Skip most of the microfacets that would reflect light below the surface
+    let a2 = bsdf.roughness * bsdf.roughness;
+    let s = 1.0 + sqrt(saturate(1.0 - bsdf.NdotV * bsdf.NdotV));
     let s2 = s * s;
-    let k = (1.0 - a2) * s2 / (s2 + a2 * i.z * i.z);
-    let b = select(i_std.z, k * i_std.z, i.z > 0.0);
-    let z = fma(1.0 - rand.y, 1.0 + b, -b);
-    let sin_theta = sqrt(saturate(1.0 - z * z));
-    let o_std = vec3(sin_theta * cos(phi), sin_theta * sin(phi), z);
-    let m_std = i_std + o_std;
-    let m = normalize(vec3(m_std.xy * roughness, m_std.z));
-    return 2.0 * dot(i, m) * m - i;
+    let k = (1.0 - a2) * s2 / (s2 + a2 * bsdf.NdotV * bsdf.NdotV);
+
+    let H = sample_microfacet_normal(bsdf, k, rng);
+    return 2.0 * dot(bsdf.wo, H) * H - bsdf.wo;
 }
 
 /// https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf (Listing 2)
-fn ggx_vndf_pdf(wi_tangent: vec3<f32>, wo_tangent: vec3<f32>, roughness: f32) -> f32 {
-    // Mirror BSDF case
-    if roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD {
-        let mirror_wo = vec3(-wi_tangent.xy, wi_tangent.z);
-        if distance(mirror_wo, wo_tangent) < 0.0001 {
-            return bitcast<f32>(0x7F800000u); // INF
-        } else {
-            return 0.0;
-        }
-    }
+fn specular_reflection_pdf(bsdf: Bsdf, wi: vec3<f32>) -> f32 {
+    // Perfectly smooth surfaces only reflect in one direction, which `sample_and_evaluate_bsdf` handles separately
+    if is_specular_reflection_perfectly_smooth(bsdf) { return 0.0; }
 
-    let i = wi_tangent;
-    let o = wo_tangent;
-    let m = normalize(i + o);
-    let ndf = D_GGX(roughness, saturate(m.z), vec3(m.xy, 0.0));
-    let ai = roughness * i.xy;
-    let len2 = dot(ai, ai);
-    let t = sqrt(len2 + i.z * i.z);
-    var pdf: f32;
-    if i.z >= 0.0 {
-        let a = roughness;
-        let s = 1.0 + length(i.xy);
-        let a2 = a * a;
-        let s2 = s * s;
-        let k = (1.0 - a2) * s2 / (s2 + a2 * i.z * i.z);
-        pdf = ndf / (2.0 * (k * i.z + t));
-    } else {
-        pdf = ndf * (t - i.z) / (2.0 * len2);
-    }
-
-    return select(pdf, 0.0, isnan(pdf));
+    let H = normalize(wi + bsdf.wo);
+    let D = D_GGX(bsdf.roughness, dot(bsdf.normal, H), cross(bsdf.normal, H));
+    let a2 = bsdf.roughness * bsdf.roughness;
+    let s = 1.0 + sqrt(saturate(1.0 - bsdf.NdotV * bsdf.NdotV));
+    let s2 = s * s;
+    let k = (1.0 - a2) * s2 / (s2 + a2 * bsdf.NdotV * bsdf.NdotV);
+    let lambda_v = sqrt((bsdf.NdotV - a2 * bsdf.NdotV) * bsdf.NdotV + a2);
+    return D / (2.0 * (k * bsdf.NdotV + lambda_v));
 }
 
-fn ggx_vndf_sample_invalid(ray_tangent: vec3<f32>) -> bool {
-    return !(ray_tangent.z > 0.0);
+/// Whether the lobe only reflects light in one direction, which `sample_and_evaluate_bsdf` handles separately
+fn is_specular_reflection_perfectly_smooth(bsdf: Bsdf) -> bool {
+    return bsdf.roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD;
 }
 
-/// Reflectance at grazing angles.
+/// Percent of light that the specular reflection lobe of a perfectly smooth surface reflects.
+/// Only call this when `is_specular_reflection_perfectly_smooth` is true.
+fn perfectly_smooth_specular_reflection_strength(bsdf: Bsdf) -> vec3<f32> {
+    return fresnel(bsdf, bsdf.NdotV);
+}
+
+/// The Fresnel term of GGX. Percent of light that a microfacet reflects, combining every type of material that the
+/// surface is made out of.
+fn fresnel(bsdf: Bsdf, cos_theta: f32) -> vec3<f32> {
+    // F0 and F90 are already scaled by how much of the surface is a metal or an opaque dielectric
+    return fresnel_schlick(bsdf.lobe_strengths.specular_reflection_F0, bsdf.lobe_strengths.specular_reflection_F90, cos_theta);
+}
+
+/// Pick a random microfacet that's visible from `wo`, and return its normal.
+///
+/// `k` is how much to limit which microfacets can get picked, where 1 is no limit.
+fn sample_microfacet_normal(bsdf: Bsdf, k: f32, rng: ptr<function, u32>) -> vec3<f32> {
+    let TBN = orthonormalize(bsdf.normal);
+    let wo = bsdf.wo * TBN;
+
+    let rand = rand_vec2f(rng);
+    let wo_std = normalize(vec3(wo.xy * bsdf.roughness, wo.z));
+    let phi = PI_2 * rand.x;
+    let b = k * wo_std.z;
+    let z = fma(1.0 - rand.y, 1.0 + b, -b);
+    let sin_theta = sqrt(saturate(1.0 - z * z));
+    let H_std = wo_std + vec3(sin_theta * cos(phi), sin_theta * sin(phi), z);
+    return TBN * normalize(vec3(H_std.xy * bsdf.roughness, H_std.z));
+}
+
+// ---- Fresnel ----
+
+/// Schlick's approximation
+fn fresnel_schlick(F0: vec3<f32>, F90: vec3<f32>, cos_theta: f32) -> vec3<f32> {
+    return F0 + (F90 - F0) * pow5(saturate(1.0 - cos_theta));
+}
+
+/// Percent of light that a dielectric reflects at 90 degrees from the microfacet normal.
 ///
 /// Schlick's approximation reflects too much light when F0 is low, so lower F90 to match the average of the exact
 /// Fresnel equations.
 /// See https://blog.selfshadow.com/publications/s2017-shading-course/imageworks/s2017_pbs_imageworks_slides_v2.pdf#page=23.
-fn calculate_F90_dielectric(reflectance: f32) -> f32 {
-    // F0 = 0.16 * reflectance^2, see calculate_F0_dielectric
-    let F0_sqrt = 0.4 * saturate(reflectance);
-    let F0 = F0_sqrt * F0_sqrt;
-    // Fit for the average of the exact Fresnel equations (page 23): (ior - 1) / (4.08567 + 1.00071 * ior)
-    // Plugging in ior = (1 + F0_sqrt) / (1 - F0_sqrt) and simplifying gives:
-    let F_average = 2.0 * F0_sqrt / (5.08638 - 3.08496 * F0_sqrt);
+fn calculate_F90_dielectric(ior: f32, F0: f32) -> f32 {
+    // Fit for the average of the exact Fresnel equations (page 23)
+    let F_average = (ior - 1.0) / (4.08567 + 1.00071 * ior);
     // The average of Schlick's approximation is F0 + (F90 - F0) / 21 (page 28). Set it equal to F_average and solve for F90.
     return saturate(F0 + 21.0 * (F_average - F0));
 }
 
-/// Scale/bias approximation
+// ---- Lookup tables ----
+
+/// Looks up how much F0 (x) and F90 (y) each add to the total energy that the specular reflection lobe reflects for a
+/// given view direction. Get the total with `F0 * F_ab.x + F90 * F_ab.y`.
+///
+/// This only counts light that bounces off of the microfacets once. `lobe_strengths` adds back the energy from light
+/// that bounces multiple times.
+///
+/// https://google.github.io/filament/Filament.md.html#lighting/imagebasedlights/distantlightprobes/specularbrdfintegration/discretedomain
 fn F_AB(perceptual_roughness: f32, NdotV: f32) -> vec2<f32> {
     let uv = (vec2(NdotV, perceptual_roughness) * 63.0 + 0.5) / 64.0;
     return textureSampleLevel(brdf_dfg_lut, linear_sampler, uv, 0.0).rg;

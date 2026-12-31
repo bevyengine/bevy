@@ -1,8 +1,8 @@
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::{rand_f, rand_vec2f};
 import bevy_render::view::View;
-import package::scene::bsdf::{evaluate_bsdf, bsdf_pdf, sample_and_evaluate_bsdf, F_AB};
-import package::scene::light_sampling::{sample_random_light, area_to_solid_angle_pdf, emissive_light_area_pdf, power_heuristic, sample_environment_map_light, total_light_count};
+import package::scene::bsdf::{evaluate_bsdf, new_bsdf, bsdf_pdf, sample_and_evaluate_bsdf};
+import package::scene::light_sampling::{sample_random_light, emissive_light_solid_angle_pdf, power_heuristic, sample_environment_map_light, total_light_count};
 import package::scene::bindings::{trace_ray, resolve_ray_hit_full, RAY_T_MIN, RAY_T_MAX, PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD};
 import package::scene::ray_cone::{ray_cone_from_camera, ray_cone_propagate, ray_cone_scatter};
 
@@ -46,15 +46,13 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
             let wo = -ray_direction;
             ray_cone = ray_cone_propagate(ray_cone, ray.t);
             let ray_hit = resolve_ray_hit_full(ray, wo, ray_cone.width);
-            let NdotV = max(dot(ray_hit.world_normal, wo), 0.0001);
-            let F_ab = F_AB(ray_hit.material.perceptual_roughness, NdotV);
+            let bsdf = new_bsdf(wo, ray_hit.world_normal, ray_hit.material);
 
             // Emissive contribution
             var mis_weight = 1.0;
-            let cos_theta_light = dot(ray_hit.geometric_world_normal, wo);
-            if cos_theta_light > 0.0 {
+            if ray_hit.mesh_projected_area > 0.0 {
                 if p_bounce != 0.0 { // Not first bounce
-                    let p_light = area_to_solid_angle_pdf(emissive_light_area_pdf(ray_hit, total_light_count()), ray.t, cos_theta_light);
+                    let p_light = emissive_light_solid_angle_pdf(ray_hit, ray.t, total_light_count());
                     mis_weight = power_heuristic(p_bounce, p_light);
                 }
 
@@ -68,16 +66,16 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
                 mis_weight = 1.0;
                 if direct_lighting.bsdf_rays_can_hit {
-                    let pdf_of_bounce = bsdf_pdf(wo, direct_lighting.wi, ray_hit.world_normal, ray_hit.material, F_ab);
+                    let pdf_of_bounce = bsdf_pdf(bsdf, direct_lighting.wi);
                     mis_weight = power_heuristic(1.0 / direct_lighting.inverse_solid_angle_pdf, pdf_of_bounce);
                 }
 
-                let direct_lighting_bsdf = evaluate_bsdf(wo, direct_lighting.wi, ray_hit.world_normal, ray_hit.material, F_ab);
+                let direct_lighting_bsdf = evaluate_bsdf(bsdf, direct_lighting.wi);
                 radiance += mis_weight * throughput * direct_lighting.radiance * direct_lighting.inverse_pdf * direct_lighting_bsdf;
             }
 
             // Sample new ray direction from the material BSDF for next bounce and apply the BSDF
-            let next_bounce = sample_and_evaluate_bsdf(wo, ray_hit.world_normal, ray_hit.material, F_ab, &rng);
+            let next_bounce = sample_and_evaluate_bsdf(bsdf, &rng);
             if next_bounce.pdf == 0.0 || dot(next_bounce.wi, ray_hit.geometric_world_normal) <= 0.0 { break; }
             ray_cone = ray_cone_scatter(ray_cone, ray_direction, ray_hit.vertex_world_normal, ray_hit.curvature, ray_hit.material.roughness, next_bounce.lobe, p_bounce == 0.0);
             ray_direction = next_bounce.wi;

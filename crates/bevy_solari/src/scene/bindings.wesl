@@ -50,7 +50,7 @@ struct Material {
     perceptual_roughness: f32,
     emissive: vec3<f32>,
     metallic: f32,
-    reflectance: f32,
+    ior: f32,
     flags: u32,
     uv_translation: vec2<f32>,
     uv_transform: mat2x2<f32>,
@@ -203,7 +203,7 @@ fn sample_texture(id: u32, uv: vec2<f32>, texture_lod: f32) -> vec4<f32> {
 struct ResolvedMaterial {
     base_color: vec3<f32>,
     emissive: vec3<f32>,
-    reflectance: f32,
+    ior: f32,
     perceptual_roughness: f32,
     roughness: f32,
     metallic: f32,
@@ -216,12 +216,14 @@ struct ResolvedRayHitFull {
     world_normal: vec3<f32>,
     /// Vertex normals blended across the triangle, without the normal map.
     vertex_world_normal: vec3<f32>,
-    /// Normal of the triangle itself, ignoring vertex normals and the normal map. Use this for anything that depends on
-    /// the triangle's actual area, e.g. converting between area and solid angle.
+    /// Normal of the triangle itself, ignoring vertex normals and the normal map.
     geometric_world_normal: vec3<f32>,
     uv: vec2<f32>,
     curvature: f32,
     triangle_area: f32,
+    /// `mesh_triangle_count * triangle_area * cos_theta`, where `cos_theta` is the cosine of the angle between the triangle's
+    /// normal and the direction back along the ray. Negative when hitting the back side.
+    mesh_projected_area: f32,
     /// Number of triangles in the whole mesh.
     mesh_triangle_count: u32,
     material: ResolvedMaterial,
@@ -248,7 +250,7 @@ fn resolve_material(material: Material, uv: vec2<f32>, texture_lod: f32) -> Reso
         m.emissive *= sample_texture(material.emissive_texture_id, uv, texture_lod).rgb;
     }
 
-    m.reflectance = material.reflectance;
+    m.ior = material.ior;
 
     m.perceptual_roughness = material.perceptual_roughness;
     m.metallic = material.metallic;
@@ -322,59 +324,82 @@ fn transform_positions(transform: mat4x4<f32>, vertices: array<Vertex, 3>) -> ar
     );
 }
 
+fn load_normal(vertex_buffer_id: u32, index: u32) -> vec3<f32> {
+    let vertex = &vertex_buffers[vertex_buffer_id].vertices[index];
+    return vec3((*vertex).a.w, (*vertex).b.x, (*vertex).b.y);
+}
+
+// Be careful changing this function - it is very easy to bloat register usage!
 fn resolve_triangle_data_full(instance_id: u32, triangle_id: u32, barycentrics: vec3<f32>, ray_direction: vec3<f32>, ray_cone_width: f32) -> ResolvedRayHitFull {
-    let material_id = material_ids[instance_id];
-    let material = materials[material_id];
+    let instance_geometry_ids = geometry_ids[instance_id];
+    let indices = load_indices(instance_geometry_ids, triangle_id);
+    let vertices = &vertex_buffers[instance_geometry_ids.vertex_buffer_id].vertices;
 
     let transform = affine3_to_square(transforms[instance_id]);
+    let transform_3x3 = mat3x3(transform[0].xyz, transform[1].xyz, transform[2].xyz);
 
-    let instance_geometry_ids = geometry_ids[instance_id];
-    let vertices = load_vertices(instance_geometry_ids, triangle_id);
-
-    let world_vertices = transform_positions(transform, vertices);
+    // Positions
+    let world_vertices = array<vec3<f32>, 3>(
+        (transform * vec4((*vertices)[indices.x].a.xyz, 1.0)).xyz,
+        (transform * vec4((*vertices)[indices.y].a.xyz, 1.0)).xyz,
+        (transform * vec4((*vertices)[indices.z].a.xyz, 1.0)).xyz,
+    );
     let world_position = mat3x3(world_vertices[0], world_vertices[1], world_vertices[2]) * barycentrics;
 
+    let transform_determinant = determinant(transform_3x3);
+    let determinant_sign = select(sign(transform_determinant), 1.0, transform_determinant == 0.0);
+
+    // Calculate the triangle's area and geometric normal
     let edge01 = world_vertices[1] - world_vertices[0];
     let edge02 = world_vertices[2] - world_vertices[0];
     let triangle_cross = cross(edge01, edge02);
+    let triangle_area = length(triangle_cross) / 2.0;
+    let mesh_projected_area = -0.5 * f32(instance_geometry_ids.triangle_count) * determinant_sign * dot(triangle_cross, ray_direction);
+    let geometric_world_normal = determinant_sign * normalize_or_zero(triangle_cross);
 
-    let mesh_uv = mat3x2(vertices[0].uv, vertices[1].uv, vertices[2].uv) * barycentrics;
+    // Mesh UVs
+    let uvs = array(
+        vec2((*vertices)[indices.x].b.z, (*vertices)[indices.x].b.w),
+        vec2((*vertices)[indices.y].b.z, (*vertices)[indices.y].b.w),
+        vec2((*vertices)[indices.z].b.z, (*vertices)[indices.z].b.w),
+    );
+    let mesh_uv = mat3x2(uvs[0], uvs[1], uvs[2]) * barycentrics;
+    var texture_lod = ray_cone_texture_lod(triangle_cross, uvs, ray_direction, ray_cone_width);
+
+    // Tangents
+    let material_id = material_ids[instance_id];
+    var world_tangent = vec4(0.0);
+    if materials[material_id].normal_map_texture_id != TEXTURE_MAP_NONE {
+        let tangent0 = (*vertices)[indices.x].tangent;
+        let world_tangents = mat3x3(
+            normalize_or_zero(transform_3x3 * tangent0.xyz),
+            normalize_or_zero(transform_3x3 * (*vertices)[indices.y].tangent.xyz),
+            normalize_or_zero(transform_3x3 * (*vertices)[indices.z].tangent.xyz),
+        );
+        world_tangent = vec4(world_tangents * barycentrics, tangent0.w * determinant_sign);
+    }
+
+    // Blend the vertex normals across the triangle. Normalize per vertex before interpolating, like the raster vertex shader does.
+    let cofactor = mat3x3(cross(transform_3x3[1], transform_3x3[2]), cross(transform_3x3[2], transform_3x3[0]), cross(transform_3x3[0], transform_3x3[1]));
+    let world_normals = mat3x3(
+        normalize_or_zero(determinant_sign * (cofactor * load_normal(instance_geometry_ids.vertex_buffer_id, indices.x))),
+        normalize_or_zero(determinant_sign * (cofactor * load_normal(instance_geometry_ids.vertex_buffer_id, indices.y))),
+        normalize_or_zero(determinant_sign * (cofactor * load_normal(instance_geometry_ids.vertex_buffer_id, indices.z))),
+    );
+    let interpolated_world_normal = world_normals * barycentrics;
+    let curvature = triangle_curvature(edge01, edge02, array(world_normals[0], world_normals[1], world_normals[2]));
+
+    // Material pointer (make sure to keep this as a pointer to reduce register bloat)
+    let material = &materials[material_id];
+
+    // Material UVs
     let uv = material.uv_transform * mesh_uv + material.uv_translation;
-
-    var texture_lod = ray_cone_texture_lod(triangle_cross, array(vertices[0].uv, vertices[1].uv, vertices[2].uv), ray_direction, ray_cone_width);
     if texture_lod > TEXTURE_LOD_MIP_0 {
         texture_lod += 0.5 * log2(max(abs(determinant(material.uv_transform)), 1e-12));
     }
 
-    let transform_3x3 = mat3x3(transform[0].xyz, transform[1].xyz, transform[2].xyz);
-
-    let cofactor = mat3x3(cross(transform_3x3[1], transform_3x3[2]), cross(transform_3x3[2], transform_3x3[0]), cross(transform_3x3[0], transform_3x3[1]));
-    let determinant = dot(transform_3x3[0], cofactor[0]);
-    let determinant_sign = select(sign(determinant), 1.0, determinant == 0.0);
-
-    // Normalize per vertex before interpolating, as the raster vertex shader does.
-    let world_tangents = mat3x3(
-        normalize_or_zero(transform_3x3 * vertices[0].tangent.xyz),
-        normalize_or_zero(transform_3x3 * vertices[1].tangent.xyz),
-        normalize_or_zero(transform_3x3 * vertices[2].tangent.xyz),
-    );
-    let world_tangent = vec4(world_tangents * barycentrics, vertices[0].tangent.w * determinant_sign);
-
-    // Calculate the triangle's area and geometric normal
-    let triangle_area = length(triangle_cross) / 2.0;
-    let geometric_world_normal = determinant_sign * normalize_or_zero(triangle_cross);
-
-    // Blend the vertex normals across the triangle
-    let world_normals = mat3x3(
-        normalize_or_zero(determinant_sign * (cofactor * vertices[0].normal)),
-        normalize_or_zero(determinant_sign * (cofactor * vertices[1].normal)),
-        normalize_or_zero(determinant_sign * (cofactor * vertices[2].normal)),
-    );
-    let interpolated_world_normal = world_normals * barycentrics;
-    let vertex_world_normal = normalize(interpolated_world_normal);
-    let curvature = triangle_curvature(edge01, edge02, array(world_normals[0], world_normals[1], world_normals[2]));
-
     // Apply the normal map
+    let vertex_world_normal = normalize(interpolated_world_normal);
     var world_normal = vertex_world_normal;
     if material.normal_map_texture_id != TEXTURE_MAP_NONE {
         let TBN = calculate_tbn_mikktspace(interpolated_world_normal, world_tangent);
@@ -390,7 +415,8 @@ fn resolve_triangle_data_full(instance_id: u32, triangle_id: u32, barycentrics: 
         world_normal = normalize(Nt.x * T + Nt.y * B + Nt.z * N);
     }
 
-    let resolved_material = resolve_material(material, uv, texture_lod);
+    // Load the full material (kept last to reduce register bloat)
+    let resolved_material = resolve_material(*material, uv, texture_lod);
 
     return ResolvedRayHitFull(
         world_position,
@@ -400,12 +426,70 @@ fn resolve_triangle_data_full(instance_id: u32, triangle_id: u32, barycentrics: 
         uv,
         curvature,
         triangle_area,
+        mesh_projected_area,
         instance_geometry_ids.triangle_count,
         resolved_material,
         (material.flags & MATERIAL_FLAG_DOUBLE_SIDED) != 0u,
         instance_id,
         triangle_id,
         barycentrics,
+    );
+}
+
+struct ResolvedEmissiveTriangle {
+    world_position: vec3<f32>,
+    /// Normal of the triangle itself, ignoring vertex normals and the normal map.
+    geometric_world_normal: vec3<f32>,
+    triangle_area: f32,
+    /// Zero if masked out by alpha testing.
+    emissive: vec3<f32>,
+}
+
+/// Like `resolve_triangle_data_full`, but only loads data needed for light sampling.
+fn resolve_emissive_triangle(instance_id: u32, triangle_id: u32, barycentrics: vec3<f32>) -> ResolvedEmissiveTriangle {
+    let instance_geometry_ids = geometry_ids[instance_id];
+    let indices = load_indices(instance_geometry_ids, triangle_id);
+    let vertices = &vertex_buffers[instance_geometry_ids.vertex_buffer_id].vertices;
+
+    // Positions
+    let transform = affine3_to_square(transforms[instance_id]);
+    let world_vertices = array<vec3<f32>, 3>(
+        (transform * vec4((*vertices)[indices.x].a.xyz, 1.0)).xyz,
+        (transform * vec4((*vertices)[indices.y].a.xyz, 1.0)).xyz,
+        (transform * vec4((*vertices)[indices.z].a.xyz, 1.0)).xyz,
+    );
+    let world_position = mat3x3(world_vertices[0], world_vertices[1], world_vertices[2]) * barycentrics;
+
+    // Calculate the triangle's area and geometric normal
+    let transform_determinant = determinant(mat3x3(transform[0].xyz, transform[1].xyz, transform[2].xyz));
+    let determinant_sign = select(sign(transform_determinant), 1.0, transform_determinant == 0.0);
+    let triangle_cross = cross(world_vertices[1] - world_vertices[0], world_vertices[2] - world_vertices[0]);
+    let triangle_area = length(triangle_cross) / 2.0;
+    let geometric_world_normal = determinant_sign * normalize_or_zero(triangle_cross);
+
+    // UVs
+    let material = &materials[material_ids[instance_id]];
+    let mesh_uv = mat3x2((*vertices)[indices.x].b.zw, (*vertices)[indices.y].b.zw, (*vertices)[indices.z].b.zw) * barycentrics;
+    let uv = material.uv_transform * mesh_uv + material.uv_translation;
+
+    // Alpha test
+    var alpha = material.alpha;
+    if material.base_color_texture_id != TEXTURE_MAP_NONE {
+        alpha *= sample_texture(material.base_color_texture_id, uv, TEXTURE_LOD_MIP_0).a;
+    }
+    let alpha_masked_out = alpha < material.alpha_cutoff;
+
+    // Emissive
+    var emissive = material.emissive.rgb;
+    if material.emissive_texture_id != TEXTURE_MAP_NONE {
+        emissive *= sample_texture(material.emissive_texture_id, uv, TEXTURE_LOD_MIP_0).rgb;
+    }
+
+    return ResolvedEmissiveTriangle(
+        world_position,
+        geometric_world_normal,
+        triangle_area,
+        select(emissive, vec3(0.0), alpha_masked_out),
     );
 }
 

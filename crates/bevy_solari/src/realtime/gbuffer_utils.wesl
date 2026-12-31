@@ -20,12 +20,16 @@ fn gpixel_resolve(gpixel: vec4<u32>, depth: f32, pixel_id: vec2<u32>, view_size:
     let perceptual_roughness = base_rough.a;
     let roughness = perceptual_roughness * perceptual_roughness;
     let props = unpack4x8unorm(gpixel.b);
-    let reflectance = props.r;
+    let ior = ior_from_F0_sqrt(0.4 * props.r); // F0 = 0.16 * reflectance^2, see calculate_F0_dielectric
     let metallic = props.g;
     let emissive = rgb9e5_to_vec3_(gpixel.g);
-    let material = ResolvedMaterial(base_color, emissive, reflectance, perceptual_roughness, roughness, metallic, false);
+    let material = ResolvedMaterial(base_color, emissive, ior, perceptual_roughness, roughness, metallic, false);
 
     return ResolvedGPixel(world_position, world_normal, material);
+}
+
+fn ior_from_F0_sqrt(F0_sqrt: f32) -> f32 {
+    return (1.0 + F0_sqrt) / (1.0 - F0_sqrt);
 }
 
 fn reconstruct_world_position(pixel_id: vec2<u32>, depth: f32, view_size: vec2<f32>, world_from_clip: mat4x4<f32>) -> vec3<f32> {

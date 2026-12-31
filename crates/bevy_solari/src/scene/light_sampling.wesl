@@ -2,7 +2,7 @@ import bevy_pbr::atmosphere::functions::directional_light_transmittance;
 import bevy_pbr::render::utils::{rand_vec2f, rand_u, rand_range_u, sample_uniform_sphere};
 import bevy_render::maths::{PI_2, orthonormalize};
 import package::scene::atmosphere::{atmosphere, atmosphere_transmittance_lut, atmosphere_transmittance_sampler};
-import package::scene::bindings::{trace_ray, trace_ray_previous_frame, RAY_T_MIN, RAY_T_MAX, light_sources, light_counts, directional_lights, point_lights, rect_lights, environment_map, environment_map_light, linear_sampler, LightSource, light_source_kind, emissive_mesh_triangle_count, LIGHT_SOURCE_KIND_EMISSIVE_MESH, LIGHT_SOURCE_KIND_DIRECTIONAL, LIGHT_SOURCE_KIND_POINT, LIGHT_SOURCE_KIND_RECT, resolve_triangle_data_full, ResolvedRayHitFull};
+import package::scene::bindings::{trace_ray, trace_ray_previous_frame, RAY_T_MIN, RAY_T_MAX, light_sources, light_counts, directional_lights, point_lights, rect_lights, environment_map, environment_map_light, linear_sampler, LightSource, light_source_kind, emissive_mesh_triangle_count, LIGHT_SOURCE_KIND_EMISSIVE_MESH, LIGHT_SOURCE_KIND_DIRECTIONAL, LIGHT_SOURCE_KIND_POINT, LIGHT_SOURCE_KIND_RECT, resolve_emissive_triangle, ResolvedRayHitFull};
 
 enable wgpu_ray_query;
 
@@ -169,12 +169,12 @@ fn resolve_light_sample(light_sample: LightSample, light_source: LightSource) ->
         let triangle_count = emissive_mesh_triangle_count(light_source);
         let triangle_id = light_sample.light_id & 0xFFFFu;
         let barycentrics = triangle_barycentrics(light_sample.seed);
-        let triangle_data = resolve_triangle_data_full(light_source.id, triangle_id, barycentrics, vec3(0.0), 0.0);
+        let triangle_data = resolve_emissive_triangle(light_source.id, triangle_id, barycentrics);
 
         return ResolvedLightSample(
             vec4(triangle_data.world_position, 1.0),
             triangle_data.geometric_world_normal,
-            select(triangle_data.material.emissive, vec3(0.0), triangle_data.material.alpha_masked_out),
+            triangle_data.emissive,
             f32(triangle_count) * triangle_data.triangle_area,
             triangle_data.geometric_world_normal,
             NO_EMISSION_CONE,
@@ -322,6 +322,11 @@ fn sample_environment_map_light(world_direction: vec3<f32>) -> vec3<f32> {
 }
 
 // ---- PDFs and MIS ----
+
+/// Only valid when hitting the front side of the light (`hit.mesh_projected_area > 0`).
+fn emissive_light_solid_angle_pdf(hit: ResolvedRayHitFull, light_distance: f32, light_count: u32) -> f32 {
+    return (light_distance * light_distance) / (f32(light_count) * hit.mesh_projected_area);
+}
 
 fn emissive_light_area_pdf(hit: ResolvedRayHitFull, light_count: u32) -> f32 {
     return 1.0 / (f32(light_count) * f32(hit.mesh_triangle_count) * hit.triangle_area);

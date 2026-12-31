@@ -1,10 +1,10 @@
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::rand_f;
 import bevy_render::maths::PI;
-import package::scene::bsdf::{LOBE_DIFFUSE, LOBE_SPECULAR_REFLECTION, bsdf_eval_context, bsdf_pdf, sample_and_evaluate_bsdf, F_AB};
+import package::scene::bsdf::{Bsdf, LOBE_DIFFUSE, LOBE_SPECULAR_REFLECTION, perfectly_smooth_specular_reflection_strength, new_bsdf, bsdf_pdf, sample_and_evaluate_bsdf};
 import package::realtime::light_candidates::sample_light_ris;
 import package::realtime::bindings::{Reservoir, constants, view};
-import package::scene::light_sampling::{area_to_solid_angle_pdf, emissive_light_area_pdf, isinf, power_heuristic, trace_visibility, sample_environment_map_light};
+import package::scene::light_sampling::{emissive_light_solid_angle_pdf, power_heuristic, trace_visibility, sample_environment_map_light};
 import package::scene::bindings::{light_counts, PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD, RAY_T_MAX, RAY_T_MIN, resolve_ray_hit_full, ResolvedMaterial, ResolvedRayHitFull, trace_ray};
 import package::realtime::world_cache_query::{get_cell_size, query_world_cache, WORLD_CACHE_CELL_LIFETIME};
 import package::scene::ray_cone::{RayCone, ray_cone_apply_curvature, ray_cone_apply_roughness, ray_cone_from_camera, ray_cone_propagate};
@@ -12,7 +12,7 @@ import package::scene::ray_cone::{RayCone, ray_cone_apply_curvature, ray_cone_ap
 @if(RESTIR)
 import package::realtime::restir::{capture_x2, factor_out_x1_bsdf, finish_initial_reservoir, generate_emissive_candidate, generate_environment_map_light_candidate, generate_nee_candidate, init_restir_path_state, resample_reconnection_candidate};
 @if(DENOISER_GUIDE_BUFFERS)
-import package::realtime::resolve_denoiser_guides::{is_mirror, psr_bounce_reflectance, psr_chain_mirror, psr_chain_throughput, psr_record_environment_miss, psr_init, psr_record_hit};
+import package::realtime::resolve_denoiser_guides::{is_mirror, psr_chain_mirror, psr_chain_throughput, psr_record_environment_miss, psr_init, psr_record_hit};
 
 enable wgpu_ray_query;
 
@@ -77,31 +77,32 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
     let primary_ray_cone = ray_cone_propagate(camera_ray_cone, distance(view.world_position, world_position));
 
     var path = new_path_state(world_position, world_normal, wo, material, primary_ray_cone);
+    path.radiance = material.emissive;
 
     @if(DENOISER_GUIDE_BUFFERS)
     var psr = psr_init(material);
 
     for (var bounce = 0u; bounce < constants.max_bounces; bounce++) {
-        let NdotV = max(dot(path.normal, path.wo), 0.0001);
-        let F_ab = F_AB(path.material.perceptual_roughness, NdotV);
+        let bsdf = new_bsdf(path.wo, path.normal, path.material);
 
         // Sample lights via NEE
         let di_samples = select(constants.secondary_local_light_samples, constants.primary_local_light_samples, bounce == 0u);
         @if(RESTIR)
-        generate_nee_candidate(&path, F_ab, di_samples, workgroup_id, bounce, rng);
+        generate_nee_candidate(&path, bsdf, di_samples, workgroup_id, bounce, rng);
         @else
-        let nee = sample_nee(&path, F_ab, di_samples, workgroup_id, bounce, rng);
+        let nee = sample_nee(&path, bsdf, di_samples, workgroup_id, bounce, rng);
 
         // Sample the BSDF and trace the next ray
-        let next_bounce = sample_and_evaluate_bsdf(path.wo, path.normal, path.material, F_ab, rng);
+        let next_bounce = sample_and_evaluate_bsdf(bsdf, rng);
         let ray_cone = ray_cone_apply_roughness(path.ray_cone, path.material.roughness, next_bounce.lobe, bounce == 0u);
 
         // Do everything that needs the current path vertex before tracing the next bounce, so it doesn't have to be
         // kept in registers during traversal
         let p_nee = nee_probability(path.material);
+        let nee_sample_count = p_nee * f32(di_samples);
         @if(DENOISER_GUIDE_BUFFERS)
         if psr.chained && !psr.finished && next_bounce.lobe == LOBE_SPECULAR_REFLECTION {
-            psr_chain_throughput(pixel_id, psr_bounce_reflectance(path.wo, next_bounce.wi, path.normal, path.material, F_ab, isinf(next_bounce.pdf)));
+            psr_chain_throughput(pixel_id, perfectly_smooth_specular_reflection_strength(bsdf));
         }
         @if(!RESTIR)
         path.radiance += trace_nee_shadow_ray(path.ray_origin, nee);
@@ -158,12 +159,11 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
         if bounce == 0u { capture_x2(&path, next_bounce, ray.t, ray_hit, world_position, material.perceptual_roughness, primary_NdotV); }
 
         // Emissive hits, MIS weighted against NEE
-        let cos_theta_light = dot(ray_hit.geometric_world_normal, -next_bounce.wi);
-        if any(ray_hit.material.emissive > vec3(0.0)) && cos_theta_light > 0.0 {
-            let area_pdf = emissive_light_area_pdf(ray_hit, light_counts.local);
-            let emissive_mis_weight = emissive_hit_mis_weight(area_pdf, cos_theta_light, p_bsdf, p_nee, ray.t, di_samples);
+        if any(ray_hit.material.emissive > vec3(0.0)) && ray_hit.mesh_projected_area > 0.0 {
+            let p_light = emissive_light_solid_angle_pdf(ray_hit, ray.t, light_counts.local);
+            let emissive_mis_weight = power_heuristic(p_bsdf, p_light * nee_sample_count);
             @if(RESTIR)
-            generate_emissive_candidate(&path, ray_hit, area_pdf, emissive_mis_weight, bounce, rng);
+            generate_emissive_candidate(&path, ray_hit, emissive_mis_weight, bounce, rng);
             @else
             path.radiance += path.throughput_past_first_hit * ray_hit.material.emissive * emissive_mis_weight;
         }
@@ -220,7 +220,7 @@ struct NeeSample {
 /// NEE without ReSTIR. The shadow ray is traced later by `trace_nee_shadow_ray`.
 fn sample_nee(
     path: ptr<function, PathState>,
-    F_ab: vec2<f32>,
+    bsdf: Bsdf,
     di_samples: u32,
     workgroup_id: vec2<u32>,
     bounce: u32,
@@ -233,8 +233,7 @@ fn sample_nee(
     let p_nee = nee_probability((*path).material);
     if p_nee == 0.0 { return out; }
 
-    let bsdf_ctx = bsdf_eval_context((*path).wo, (*path).normal, (*path).material, F_ab);
-    let di = sample_light_ris((*path).ray_origin, bsdf_ctx, di_samples, workgroup_id, bounce, rng);
+    let di = sample_light_ris((*path).ray_origin, bsdf, di_samples, workgroup_id, bounce, rng);
     if luminance(di.bsdf_radiance) <= 0.0 { return out; }
 
     let p_keep = select(1.0, p_nee, di.bsdf_rays_can_hit);
@@ -244,7 +243,7 @@ fn sample_nee(
     var nee_mis_weight = 1.0;
     if di.bsdf_rays_can_hit && di.inverse_solid_angle_pdf > 0.0 {
         let p_nee_strategy = (1.0 / di.inverse_solid_angle_pdf) * p_nee;
-        let p_bsdf_at_nee = bsdf_pdf((*path).wo, di.wi, (*path).normal, (*path).material, F_ab);
+        let p_bsdf_at_nee = bsdf_pdf(bsdf, di.wi);
         nee_mis_weight = power_heuristic(p_nee_strategy, p_bsdf_at_nee);
     }
 
@@ -256,12 +255,6 @@ fn sample_nee(
 fn trace_nee_shadow_ray(ray_origin: vec3<f32>, nee: NeeSample) -> vec3<f32> {
     if all(nee.contribution == vec3(0.0)) { return vec3(0.0); }
     return nee.contribution * trace_visibility(ray_origin, nee.light_point, RAY_FLAG_NONE);
-}
-
-/// MIS weight of a BSDF ray hitting an emissive surface, against NEE
-fn emissive_hit_mis_weight(area_pdf: f32, cos_theta_light: f32, p_bsdf: f32, p_nee: f32, ray_t: f32, di_samples: u32) -> f32 {
-    let p_light = area_to_solid_angle_pdf(area_pdf, ray_t, cos_theta_light);
-    return power_heuristic(p_bsdf, p_light * p_nee * f32(di_samples));
 }
 
 fn terminate_into_cache(
