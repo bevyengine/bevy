@@ -1,8 +1,13 @@
-use crate::{kind::impl_reflect_list, kind::ListAccess, Reflect, Typed};
+use crate::{kind::impl_reflect_list, kind::ListAccess, Reflect, Type, Typed};
 use alloc::{boxed::Box, vec::Vec};
+use core::ptr::NonNull;
 
 // SAFETY: every item is a `T`, and inserted values are type checked
 unsafe impl<T: Typed> ListAccess for Vec<T> {
+    fn item(&self) -> &'static Type {
+        T::TYPE
+    }
+
     fn len(&self) -> usize {
         Vec::len(self)
     }
@@ -20,9 +25,20 @@ unsafe impl<T: Typed> ListAccess for Vec<T> {
         Ok(())
     }
 
-    fn push(&mut self, value: Box<dyn Reflect>) -> Result<(), Box<dyn Reflect>> {
-        Vec::push(self, value.take::<T>()?);
-        Ok(())
+    unsafe fn push_with(&mut self, func: &mut dyn FnMut(NonNull<u8>) -> bool) -> bool {
+        Vec::reserve(self, 1);
+        let slot = NonNull::from(&mut Vec::spare_capacity_mut(self)[0]).cast::<u8>();
+        if !func(slot) {
+            return false;
+        }
+        // SAFETY: the caller guarantees that `func` only returns `true` if it initialized `slot`,
+        // the first item of the spare capacity, with a `T`
+        unsafe { Vec::set_len(self, Vec::len(self) + 1) };
+        true
+    }
+
+    fn reserve(&mut self, additional: usize) {
+        Vec::reserve(self, additional);
     }
 
     fn remove(&mut self, index: usize) -> Option<Box<dyn Reflect>> {
@@ -107,6 +123,23 @@ mod tests {
     }
 
     #[test]
+    fn vec_push_moves_value() {
+        // A heap-allocated item is moved into the list without being dropped
+        let mut strings = vec![String::from("a")];
+        let list = (&mut strings as &mut dyn Reflect).list_mut().unwrap();
+        list.push(Box::new(String::from("b"))).unwrap();
+        let rejected = list.push(Box::new(1u32)).unwrap_err();
+        assert_eq!(rejected.downcast_ref::<u32>(), Some(&1));
+        assert_eq!(strings, ["a", "b"]);
+
+        // Zero-sized items have no allocation to free
+        let mut units = vec![(), ()];
+        let list = (&mut units as &mut dyn Reflect).list_mut().unwrap();
+        list.push(Box::new(())).unwrap();
+        assert_eq!(units.len(), 3);
+    }
+
+    #[test]
     fn vec_builtins() {
         let a = &vec![1, 2, 3] as &dyn Reflect;
         let b = &vec![1, 2, 3] as &dyn Reflect;
@@ -153,5 +186,29 @@ mod tests {
             .list_mut()
             .unwrap()
             .swap(3, 0);
+    }
+
+    #[test]
+    fn vec_push_with() {
+        let mut value: Vec<String> = vec![String::from("a")];
+        let list = (&mut value as &mut dyn Reflect).list_mut().unwrap();
+
+        // SAFETY: the slot is initialized with a `String`, the item type
+        let pushed = unsafe {
+            list.push_with(&mut |slot| {
+                slot.cast::<String>().write(String::from("b"));
+                true
+            })
+        };
+        assert!(pushed);
+
+        // Declining to initialize the slot leaves the list unchanged
+        // SAFETY: the slot is not initialized, and `false` is returned
+        let pushed = unsafe { list.push_with(&mut |_| false) };
+        assert!(!pushed);
+
+        list.reserve(10);
+        assert_eq!(value, [String::from("a"), String::from("b")]);
+        assert!(value.capacity() >= 12);
     }
 }

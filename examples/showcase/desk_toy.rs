@@ -23,7 +23,7 @@ fn main() {
                 title: "Bevy Desk Toy".into(),
                 transparent: true,
                 #[cfg(target_os = "macos")]
-                composite_alpha_mode: CompositeAlphaMode::PostMultiplied,
+                composite_alpha_mode: CompositeAlphaMode::PreMultiplied,
                 ..default()
             }),
             ..default()

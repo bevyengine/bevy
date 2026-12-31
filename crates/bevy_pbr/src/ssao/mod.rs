@@ -330,6 +330,7 @@ impl FromWorld for SsaoPipelines {
                     format: TextureFormat::R16Uint,
                     usage: TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 }),
                 TextureDataOrder::default(),
                 bytemuck::cast_slice(&generate_hilbert_index_lut()),
@@ -565,6 +566,7 @@ fn prepare_ssao_textures(
                 format: pipelines.depth_format,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -579,6 +581,7 @@ fn prepare_ssao_textures(
                 format: pipelines.depth_format,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -593,6 +596,7 @@ fn prepare_ssao_textures(
                 format: pipelines.depth_format,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 
@@ -607,6 +611,7 @@ fn prepare_ssao_textures(
                 format: TextureFormat::R32Uint,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
         );
 

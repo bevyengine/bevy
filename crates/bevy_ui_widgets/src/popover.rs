@@ -2,6 +2,7 @@
 
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_ecs::{
+    change_detection::DetectChangesMut,
     component::Component,
     entity::Entity,
     hierarchy::{ChildOf, Children},
@@ -11,7 +12,8 @@ use bevy_ecs::{
     system::{ParamSet, Query},
     template::FromTemplate,
 };
-use bevy_math::{Affine2, Mat2, Rect, Vec2};
+use bevy_math::{Affine2, Mat2, Rect, Rot2, Vec2};
+use bevy_picking::Pickable;
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_ui::{
     ComputedNode, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, FixedNode, Node,
@@ -102,8 +104,9 @@ impl Clone for Popover {
     }
 }
 
-/// What a [`Popover`] is positioned against. Without this component it is positioned against its
-/// parent. With an entity or a point it may have any parent, as long as that parent is not rotated.
+/// The anchor of a [`Popover`]: its parent, another UI node or a point. Without this component the
+/// anchor is the parent. With an entity or a point the popover may have any parent, as long as that
+/// parent is not rotated.
 ///
 /// A popover is left where it is while its anchor entity is missing or targets another camera.
 /// Clipping and scrolling of the anchor are not taken into account.
@@ -120,6 +123,97 @@ pub enum PopoverAnchor {
     Point(Vec2),
 }
 
+/// Marks a direct child of a [`Popover`] as its arrow. The arrow is placed outside the edge facing
+/// the anchor, with the bottom of its node on that edge, and rotated to point at the anchor.
+/// Draw the arrow pointing up, filling its node.
+///
+/// While the arrow cannot point at the anchor without entering the corner margin, it and its
+/// descendants are hidden by collapsing their transforms to a point.
+/// Its node is positioned absolutely and ignores picking. On a rotated or scaled popover the arrow
+/// stays on the edge, but it is aimed from the untransformed popover and may miss the anchor.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component, Default, Clone, Debug, PartialEq)]
+#[require(PopoverArrowPosition, Pickable = Pickable::IGNORE)]
+pub struct PopoverArrow {
+    /// Smallest allowed distance between a side of the arrow and a corner of the popover, in
+    /// logical pixels. This keeps the arrow clear of rounded corners.
+    pub corner_margin: f32,
+}
+
+/// Where a [`PopoverArrow`] was placed, written in the same pass that positions the popover.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component, Default, Clone, Debug, PartialEq)]
+pub struct PopoverArrowPosition {
+    /// The edge of the popover the arrow sits on, which is the edge facing the anchor.
+    pub edge: PopoverSide,
+    /// Distance along that edge from its left or top end to the arrow's center, in logical pixels.
+    pub offset: f32,
+    /// Whether the arrow points at the anchor. The arrow is hidden when it does not.
+    pub points_at_anchor: bool,
+}
+
+const ARROW_TOLERANCE: f32 = 0.5;
+
+impl PopoverArrowPosition {
+    fn compute(
+        popover: Rect,
+        anchor: Rect,
+        side: PopoverSide,
+        corner_margin: f32,
+        arrow_width: f32,
+    ) -> Self {
+        let edge = side.mirror();
+        let (start, length, anchor_min, anchor_max) = match edge {
+            PopoverSide::Top | PopoverSide::Bottom => {
+                (popover.min.x, popover.width(), anchor.min.x, anchor.max.x)
+            }
+            PopoverSide::Left | PopoverSide::Right => {
+                (popover.min.y, popover.height(), anchor.min.y, anchor.max.y)
+            }
+        };
+        let target = (anchor_min + anchor_max) * 0.5 - start;
+        let min_offset = corner_margin + arrow_width * 0.5;
+        let offset = if length <= 2.0 * min_offset {
+            length * 0.5
+        } else {
+            target.clamp(min_offset, length - min_offset)
+        };
+        let tip = start + offset;
+        let points_at_anchor =
+            tip >= anchor_min - ARROW_TOLERANCE && tip <= anchor_max + ARROW_TOLERANCE;
+        Self {
+            edge,
+            offset,
+            points_at_anchor,
+        }
+    }
+
+    fn center(&self, popover: Rect, arrow_height: f32) -> Vec2 {
+        let half_height = arrow_height * 0.5;
+        match self.edge {
+            PopoverSide::Top => Vec2::new(popover.min.x + self.offset, popover.min.y - half_height),
+            PopoverSide::Bottom => {
+                Vec2::new(popover.min.x + self.offset, popover.max.y + half_height)
+            }
+            PopoverSide::Left => {
+                Vec2::new(popover.min.x - half_height, popover.min.y + self.offset)
+            }
+            PopoverSide::Right => {
+                Vec2::new(popover.max.x + half_height, popover.min.y + self.offset)
+            }
+        }
+    }
+
+    fn rotation(&self) -> Rot2 {
+        match self.edge {
+            PopoverSide::Top => Rot2::IDENTITY,
+            PopoverSide::Right => Rot2::FRAC_PI_2,
+            PopoverSide::Bottom => Rot2::PI,
+            PopoverSide::Left => Rot2::FRAC_PI_2.inverse(),
+        }
+    }
+}
+
 type AnchorQuery<'w, 's> = Query<
     'w,
     's,
@@ -127,6 +221,22 @@ type AnchorQuery<'w, 's> = Query<
         &'static ComputedNode,
         &'static UiGlobalTransform,
         Option<&'static ComputedUiTargetCamera>,
+    ),
+    Without<Popover>,
+>;
+
+type ChildTransformQuery<'w, 's> = Query<'w, 's, &'static mut UiGlobalTransform, Without<Popover>>;
+
+type ArrowQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static PopoverArrow,
+        &'static mut PopoverArrowPosition,
+        &'static mut Node,
+        &'static mut UiTransform,
+        &'static mut UiGlobalTransform,
+        &'static ComputedNode,
     ),
     Without<Popover>,
 >;
@@ -144,7 +254,7 @@ pub(crate) fn position_popover(
         Option<&ChildOf>,
         Option<&ComputedUiTargetCamera>,
     )>,
-    mut qs_transform: ParamSet<(AnchorQuery, Query<&mut UiGlobalTransform, Without<Popover>>)>,
+    mut qs_transform: ParamSet<(AnchorQuery, ChildTransformQuery, ArrowQuery)>,
     q_children: Query<&Children>,
 ) {
     for (
@@ -189,6 +299,7 @@ pub(crate) fn position_popover(
 
         let mut best_occluded = f32::MAX;
         let mut best_rect = Rect::default();
+        let mut best_side = PopoverSide::default();
 
         // Loop through all the potential positions and find a good one.
         for position in &popover.positions {
@@ -271,6 +382,7 @@ pub(crate) fn position_popover(
             if occlusion < best_occluded {
                 best_occluded = occlusion;
                 best_rect = rect;
+                best_side = position.side;
             }
         }
 
@@ -312,13 +424,28 @@ pub(crate) fn position_popover(
 
                 if let Ok(children) = q_children.get(popover_entity) {
                     for child in children.iter() {
-                        translate_ui_children_recursive(
+                        transform_ui_children_recursive(
                             *child,
-                            physical_translation,
+                            Affine2::from_translation(physical_translation),
                             &q_children,
                             &mut qs_transform.p1(),
                         );
                     }
+                }
+            }
+
+            if let Ok(children) = q_children.get(popover_entity) {
+                for child in children.iter() {
+                    position_arrow(
+                        *child,
+                        best_rect,
+                        anchor_rect,
+                        best_side,
+                        ui_global_transform.affine(),
+                        computed_target,
+                        &q_children,
+                        &mut qs_transform,
+                    );
                 }
             }
         }
@@ -344,22 +471,112 @@ fn anchor_rect(
     ))
 }
 
-fn translate_ui_children_recursive(
+fn position_arrow(
     entity: Entity,
-    translation: Vec2,
+    popover_rect: Rect,
+    anchor_rect: Rect,
+    side: PopoverSide,
+    popover_transform: Affine2,
+    computed_target: &ComputedUiRenderTargetInfo,
     q_children: &Query<&Children>,
-    q_transform: &mut Query<&mut UiGlobalTransform, Without<Popover>>,
+    qs_transform: &mut ParamSet<(AnchorQuery, ChildTransformQuery, ArrowQuery)>,
+) {
+    let mut q_arrow = qs_transform.p2();
+    let Ok((
+        arrow,
+        mut arrow_position,
+        mut node,
+        mut transform,
+        mut ui_global_transform,
+        computed_node,
+    )) = q_arrow.get_mut(entity)
+    else {
+        return;
+    };
+    let popover_matrix = popover_transform.matrix2;
+    if popover_matrix.determinant() == 0.0 {
+        return;
+    }
+
+    let arrow_size =
+        computed_node.size() * computed_node.inverse_scale_factor * transform.scale.abs();
+    let position = PopoverArrowPosition::compute(
+        popover_rect,
+        anchor_rect,
+        side,
+        arrow.corner_margin,
+        arrow_size.x,
+    );
+    arrow_position.set_if_neq(position);
+    if node.position_type != PositionType::Absolute {
+        node.position_type = PositionType::Absolute;
+    }
+
+    let scale_factor = computed_target.scale_factor();
+    let target = popover_transform.transform_point2(
+        (position.center(popover_rect, arrow_size.y) - popover_rect.center()) * scale_factor,
+    );
+    let rotation = position.rotation();
+    let current = ui_global_transform.affine();
+    let resolved_translation = transform.translation.resolve(
+        &ValContext::new(
+            scale_factor,
+            computed_target.physical_size().as_vec2(),
+            computed_node.em_size,
+            computed_node.rem_size,
+        ),
+        computed_node.size(),
+    );
+    let logical_translation = (resolved_translation
+        + popover_matrix.inverse() * (target - current.translation))
+        / scale_factor;
+    transform.set_if_neq(UiTransform {
+        translation: Val2::px(logical_translation.x, logical_translation.y),
+        rotation,
+        ..*transform
+    });
+
+    let matrix = if position.points_at_anchor {
+        popover_matrix * Mat2::from(rotation) * Mat2::from_diagonal(transform.scale)
+    } else {
+        Mat2::ZERO
+    };
+    let updated = Affine2::from_mat2_translation(matrix, target);
+    if updated == current {
+        return;
+    }
+    if !position.points_at_anchor {
+        transform.set_changed();
+    }
+    *ui_global_transform = updated.into();
+
+    let delta = if current.matrix2.determinant() == 0.0 {
+        Affine2::from_translation(updated.translation - current.translation)
+    } else {
+        updated * current.inverse()
+    };
+    if let Ok(children) = q_children.get(entity) {
+        for child in children.iter() {
+            transform_ui_children_recursive(*child, delta, q_children, &mut qs_transform.p1());
+        }
+    }
+}
+
+fn transform_ui_children_recursive(
+    entity: Entity,
+    delta: Affine2,
+    q_children: &Query<&Children>,
+    q_transform: &mut ChildTransformQuery,
 ) {
     let Ok(mut ui_global_transform) = q_transform.get_mut(entity) else {
         return;
     };
 
-    *ui_global_transform =
-        (Affine2::from_translation(translation) * ui_global_transform.affine()).into();
+    *ui_global_transform = (delta * ui_global_transform.affine()).into();
 
     if let Ok(children) = q_children.get(entity) {
         for child in children.iter() {
-            translate_ui_children_recursive(*child, translation, q_children, q_transform);
+            transform_ui_children_recursive(*child, delta, q_children, q_transform);
         }
     }
 }
@@ -391,9 +608,15 @@ fn scale_rect(rect: Rect, factor: f32) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_app::Update;
+    use bevy_app::{TaskPoolPlugin, Update};
+    use bevy_asset::{AssetApp, AssetPlugin};
+    use bevy_image::{Image, TextureAtlasLayout};
     use bevy_math::UVec2;
+    use bevy_picking::{InteractionPlugin, PickingPlugin};
     use bevy_reflect::structs::GetField;
+    use bevy_text::TextPlugin;
+    use bevy_time::{Real, Time};
+    use bevy_ui::{px, UiPlugin};
 
     #[test]
     fn moving_popover_translates_scaled_child() {
@@ -778,5 +1001,545 @@ mod tests {
             app.world().get::<UiTransform>(popover).unwrap().translation,
             Val2::px(local.x, local.y)
         );
+    }
+
+    const MARGIN: f32 = 10.0;
+    const ARROW_SIZES: [Vec2; 2] = [Vec2::new(12.0, 6.0), Vec2::new(20.0, 9.0)];
+
+    struct ArrowTest {
+        app: App,
+        scale: f32,
+        popover: Entity,
+        arrow: Entity,
+        arrow_child: Entity,
+    }
+
+    impl ArrowTest {
+        fn new(anchor_center: Vec2, positions: Vec<PopoverPlacement>) -> Self {
+            Self::build(anchor_center, ANCHOR_SIZE, ARROW_SIZES[0], 1.0, positions)
+        }
+
+        fn build(
+            anchor_center: Vec2,
+            anchor_size: Vec2,
+            arrow_size: Vec2,
+            scale: f32,
+            positions: Vec<PopoverPlacement>,
+        ) -> Self {
+            let mut app = App::new();
+            app.add_systems(Update, position_popover);
+            let world = app.world_mut();
+            let start = anchor_center * scale;
+            let anchor = world
+                .spawn((
+                    ComputedNode {
+                        size: anchor_size * scale,
+                        inverse_scale_factor: scale.recip(),
+                        ..Default::default()
+                    },
+                    UiGlobalTransform::from_translation(start),
+                ))
+                .id();
+            let popover = world
+                .spawn((
+                    Popover {
+                        positions,
+                        window_margin: 0.0,
+                    },
+                    Node::default(),
+                    ComputedNode {
+                        size: POPOVER_SIZE * scale,
+                        inverse_scale_factor: scale.recip(),
+                        ..Default::default()
+                    },
+                    scaled_target_info(scale),
+                    UiGlobalTransform::from_translation(start),
+                    ChildOf(anchor),
+                ))
+                .id();
+            let arrow = world
+                .spawn((
+                    PopoverArrow {
+                        corner_margin: MARGIN,
+                    },
+                    Node::default(),
+                    ComputedNode {
+                        size: arrow_size * scale,
+                        inverse_scale_factor: scale.recip(),
+                        ..Default::default()
+                    },
+                    UiGlobalTransform::from_translation(start),
+                    ChildOf(popover),
+                ))
+                .id();
+            let arrow_child = world
+                .spawn((
+                    UiGlobalTransform::from_translation(start + Vec2::new(0.0, -5.0)),
+                    ChildOf(arrow),
+                ))
+                .id();
+            app.update();
+            Self {
+                app,
+                scale,
+                popover,
+                arrow,
+                arrow_child,
+            }
+        }
+
+        fn is_hidden(&self) -> bool {
+            self.global(self.arrow).matrix2 == Mat2::ZERO
+                && self.global(self.arrow_child).matrix2 == Mat2::ZERO
+        }
+
+        fn position(&self) -> PopoverArrowPosition {
+            *self
+                .app
+                .world()
+                .get::<PopoverArrowPosition>(self.arrow)
+                .unwrap()
+        }
+
+        fn global(&self, entity: Entity) -> Affine2 {
+            self.app
+                .world()
+                .get::<UiGlobalTransform>(entity)
+                .unwrap()
+                .affine()
+        }
+
+        fn popover_rect(&self) -> Rect {
+            Rect::from_center_size(
+                self.global(self.popover).translation / self.scale,
+                POPOVER_SIZE,
+            )
+        }
+
+        fn assert_arrow_at(&self, expected_point: Vec2, expected_rotation: Rot2) {
+            let arrow = self.global(self.arrow);
+            assert!(arrow
+                .translation
+                .abs_diff_eq(expected_point * self.scale, 1e-3));
+            assert!(arrow
+                .matrix2
+                .abs_diff_eq(Mat2::from(expected_rotation), 1e-5));
+            let offset_from_arrow = arrow.inverse() * self.global(self.arrow_child);
+            assert!(offset_from_arrow
+                .translation
+                .abs_diff_eq(Vec2::new(0.0, -5.0), 1e-4));
+        }
+    }
+
+    #[test]
+    fn arrow_sits_outside_each_edge_with_its_base_on_the_edge() {
+        let anchor_center = WINDOW * 0.5;
+        let anchor = Rect::from_center_size(anchor_center, ANCHOR_SIZE);
+        for arrow_size in ARROW_SIZES {
+            let half_height = arrow_size.y * 0.5;
+            let cases = [
+                (
+                    PopoverSide::Top,
+                    Vec2::new(anchor_center.x, anchor.min.y - GAP + half_height),
+                    Rot2::PI,
+                ),
+                (
+                    PopoverSide::Bottom,
+                    Vec2::new(anchor_center.x, anchor.max.y + GAP - half_height),
+                    Rot2::IDENTITY,
+                ),
+                (
+                    PopoverSide::Left,
+                    Vec2::new(anchor.min.x - GAP + half_height, anchor_center.y),
+                    Rot2::FRAC_PI_2,
+                ),
+                (
+                    PopoverSide::Right,
+                    Vec2::new(anchor.max.x + GAP - half_height, anchor_center.y),
+                    Rot2::FRAC_PI_2.inverse(),
+                ),
+            ];
+            for (side, expected_center, expected_rotation) in cases {
+                let test = ArrowTest::build(
+                    anchor_center,
+                    ANCHOR_SIZE,
+                    arrow_size,
+                    1.0,
+                    vec![placement(side, PopoverAlign::Center)],
+                );
+                let position = test.position();
+                assert_eq!(position.edge, side.mirror());
+                let length = match side {
+                    PopoverSide::Top | PopoverSide::Bottom => POPOVER_SIZE.x,
+                    PopoverSide::Left | PopoverSide::Right => POPOVER_SIZE.y,
+                };
+                assert_eq!(position.offset, length * 0.5);
+                test.assert_arrow_at(expected_center, expected_rotation);
+            }
+        }
+    }
+
+    #[test]
+    fn arrow_keeps_its_sides_clear_of_the_corners() {
+        let anchor_center = WINDOW * 0.5;
+        let anchor_size = Vec2::new(30.0, 30.0);
+        let anchor = Rect::from_center_size(anchor_center, anchor_size);
+        for arrow_size in ARROW_SIZES {
+            let half_width = arrow_size.x * 0.5;
+            let half_height = arrow_size.y * 0.5;
+
+            let test = ArrowTest::build(
+                anchor_center,
+                anchor_size,
+                arrow_size,
+                1.0,
+                vec![placement(PopoverSide::Bottom, PopoverAlign::Start)],
+            );
+            assert_eq!(test.popover_rect().min.x, anchor.min.x);
+            assert_eq!(test.position().offset, MARGIN + half_width);
+            assert!(test.position().points_at_anchor);
+            test.assert_arrow_at(
+                Vec2::new(
+                    anchor.min.x + MARGIN + half_width,
+                    anchor.max.y + GAP - half_height,
+                ),
+                Rot2::IDENTITY,
+            );
+
+            let test = ArrowTest::build(
+                anchor_center,
+                anchor_size,
+                arrow_size,
+                1.0,
+                vec![placement(PopoverSide::Right, PopoverAlign::End)],
+            );
+            assert_eq!(test.popover_rect().max.y, anchor.max.y);
+            assert_eq!(test.position().offset, POPOVER_SIZE.y - MARGIN - half_width);
+            assert!(test.position().points_at_anchor);
+            test.assert_arrow_at(
+                Vec2::new(
+                    anchor.max.x + GAP - half_height,
+                    anchor.max.y - MARGIN - half_width,
+                ),
+                Rot2::FRAC_PI_2.inverse(),
+            );
+        }
+    }
+
+    #[test]
+    fn arrow_follows_a_flipped_popover() {
+        let anchor_center = Vec2::new(WINDOW.x * 0.5, 30.0);
+        let test = ArrowTest::new(
+            anchor_center,
+            vec![
+                placement(PopoverSide::Top, PopoverAlign::Center),
+                placement(PopoverSide::Bottom, PopoverAlign::Center),
+            ],
+        );
+        let position = test.position();
+        assert_eq!(position.edge, PopoverSide::Top);
+        let anchor_bottom = anchor_center.y + ANCHOR_SIZE.y * 0.5;
+        test.assert_arrow_at(
+            Vec2::new(
+                anchor_center.x,
+                anchor_bottom + GAP - ARROW_SIZES[0].y * 0.5,
+            ),
+            Rot2::IDENTITY,
+        );
+    }
+
+    #[test]
+    fn arrow_keeps_clear_of_the_corner_while_it_still_points_at_the_anchor() {
+        let test = ArrowTest::build(
+            Vec2::new(9.0, 300.0),
+            Vec2::new(14.0, 8.0),
+            Vec2::ZERO,
+            1.0,
+            vec![
+                placement(PopoverSide::Bottom, PopoverAlign::Center),
+                placement(PopoverSide::Bottom, PopoverAlign::Start),
+            ],
+        );
+        assert_eq!(test.popover_rect().min.x, 2.0);
+        let position = test.position();
+        assert_eq!(position.offset, MARGIN);
+        assert!(position.points_at_anchor);
+        test.assert_arrow_at(Vec2::new(2.0 + MARGIN, 304.0 + GAP), Rot2::IDENTITY);
+        assert!(!test.is_hidden());
+    }
+
+    #[test]
+    fn arrow_is_hidden_when_a_start_aligned_anchor_is_narrower_than_the_corner_margin() {
+        let test = ArrowTest::build(
+            Vec2::new(6.0, 300.0),
+            Vec2::new(8.0, 8.0),
+            Vec2::ZERO,
+            1.0,
+            vec![
+                placement(PopoverSide::Bottom, PopoverAlign::Center),
+                placement(PopoverSide::Bottom, PopoverAlign::Start),
+            ],
+        );
+        assert_eq!(test.popover_rect().min.x, 2.0);
+        assert!(!test.position().points_at_anchor);
+        assert!(test.is_hidden());
+    }
+
+    #[test]
+    fn arrow_is_hidden_when_an_end_aligned_anchor_is_narrower_than_the_corner_margin() {
+        let test = ArrowTest::build(
+            Vec2::new(WINDOW.x - 6.0, 6.0),
+            Vec2::new(8.0, 8.0),
+            Vec2::ZERO,
+            1.0,
+            vec![
+                placement(PopoverSide::Top, PopoverAlign::Center),
+                placement(PopoverSide::Top, PopoverAlign::End),
+                placement(PopoverSide::Bottom, PopoverAlign::End),
+            ],
+        );
+        assert_eq!(test.popover_rect().max.x, WINDOW.x - 2.0);
+        assert_eq!(test.position().edge, PopoverSide::Top);
+        assert!(!test.position().points_at_anchor);
+        assert!(test.is_hidden());
+    }
+
+    #[test]
+    fn hidden_arrow_shows_again_when_the_popover_is_centered_on_its_anchor() {
+        let mut test = ArrowTest::build(
+            Vec2::new(6.0, 300.0),
+            Vec2::new(8.0, 8.0),
+            Vec2::ZERO,
+            1.0,
+            vec![placement(PopoverSide::Bottom, PopoverAlign::Start)],
+        );
+        assert!(test.is_hidden());
+        test.app
+            .world_mut()
+            .get_mut::<Popover>(test.popover)
+            .unwrap()
+            .positions = vec![placement(PopoverSide::Bottom, PopoverAlign::Center)];
+        test.app.update();
+        assert!(test.position().points_at_anchor);
+        assert!(!test.is_hidden());
+    }
+
+    #[test]
+    fn arrow_hides_and_shows_in_the_frame_its_anchor_is_resized() {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            AssetPlugin::default(),
+            TextPlugin,
+            PickingPlugin,
+            InteractionPlugin,
+            UiPlugin,
+            PopoverPlugin,
+        ));
+        app.init_asset::<Image>()
+            .init_asset::<TextureAtlasLayout>()
+            .init_resource::<Time<Real>>();
+        let world = app.world_mut();
+        let anchor = world
+            .spawn(Node {
+                position_type: PositionType::Absolute,
+                left: px(100),
+                top: px(300),
+                width: px(40),
+                height: px(8),
+                ..Default::default()
+            })
+            .id();
+        let popover = world
+            .spawn((
+                Node {
+                    width: px(120),
+                    height: px(40),
+                    ..Default::default()
+                },
+                Popover {
+                    positions: vec![placement(PopoverSide::Bottom, PopoverAlign::Start)],
+                    window_margin: 0.0,
+                },
+                ChildOf(anchor),
+            ))
+            .id();
+        let arrow = world
+            .spawn((
+                Node {
+                    width: px(12),
+                    height: px(6),
+                    ..Default::default()
+                },
+                PopoverArrow {
+                    corner_margin: MARGIN,
+                },
+                ChildOf(popover),
+            ))
+            .id();
+        let arrow_child = world
+            .spawn((
+                Node {
+                    width: px(4),
+                    height: px(4),
+                    ..Default::default()
+                },
+                ChildOf(arrow),
+            ))
+            .id();
+        let global = |app: &App, entity| {
+            app.world()
+                .get::<UiGlobalTransform>(entity)
+                .unwrap()
+                .affine()
+        };
+        let set_anchor_width = |app: &mut App, width| {
+            app.world_mut().get_mut::<Node>(anchor).unwrap().width = px(width);
+        };
+
+        app.update();
+        let shown_arrow = global(&app, arrow);
+        let shown_child = global(&app, arrow_child);
+        assert_ne!(shown_arrow.matrix2, Mat2::ZERO);
+        assert_ne!(shown_child.matrix2, Mat2::ZERO);
+
+        set_anchor_width(&mut app, 8.0);
+        app.update();
+        assert!(
+            !app.world()
+                .get::<PopoverArrowPosition>(arrow)
+                .unwrap()
+                .points_at_anchor
+        );
+        assert_eq!(global(&app, arrow).matrix2, Mat2::ZERO);
+        assert_eq!(global(&app, arrow_child).matrix2, Mat2::ZERO);
+        app.update();
+        assert_eq!(global(&app, arrow).matrix2, Mat2::ZERO);
+        assert_eq!(global(&app, arrow_child).matrix2, Mat2::ZERO);
+
+        set_anchor_width(&mut app, 40.0);
+        app.update();
+        assert!(
+            app.world()
+                .get::<PopoverArrowPosition>(arrow)
+                .unwrap()
+                .points_at_anchor
+        );
+        assert_eq!(global(&app, arrow), shown_arrow);
+        assert_eq!(global(&app, arrow_child), shown_child);
+    }
+
+    #[test]
+    fn arrow_with_zero_scale_keeps_finite_transforms() {
+        let mut test = ArrowTest::new(
+            WINDOW * 0.5,
+            vec![placement(PopoverSide::Bottom, PopoverAlign::Center)],
+        );
+        let start = test.global(test.arrow).translation;
+        let world = test.app.world_mut();
+        world.get_mut::<UiTransform>(test.arrow).unwrap().scale = Vec2::ZERO;
+        world.entity_mut(test.arrow).insert(UiGlobalTransform::from(
+            Affine2::from_mat2_translation(Mat2::ZERO, start + Vec2::new(30.0, 0.0)),
+        ));
+        world
+            .entity_mut(test.arrow_child)
+            .insert(UiGlobalTransform::from(Affine2::from_mat2_translation(
+                Mat2::ZERO,
+                start + Vec2::new(30.0, 0.0),
+            )));
+        test.app.update();
+
+        let arrow = test.global(test.arrow);
+        assert!(arrow.is_finite());
+        assert_ne!(arrow.translation, start + Vec2::new(30.0, 0.0));
+        assert_eq!(test.global(test.arrow_child), arrow);
+    }
+
+    #[test]
+    fn arrow_is_placed_in_physical_pixels_at_a_scale_factor_of_two() {
+        let anchor_center = WINDOW * 0.5;
+        let arrow_size = ARROW_SIZES[1];
+        let test = ArrowTest::build(
+            anchor_center,
+            ANCHOR_SIZE,
+            arrow_size,
+            2.0,
+            vec![placement(PopoverSide::Left, PopoverAlign::Center)],
+        );
+        let anchor_left = anchor_center.x - ANCHOR_SIZE.x * 0.5;
+        let arrow_center = Vec2::new(anchor_left - GAP + arrow_size.y * 0.5, anchor_center.y);
+        assert_eq!(test.position().edge, PopoverSide::Right);
+        assert_eq!(test.position().offset, POPOVER_SIZE.y * 0.5);
+        test.assert_arrow_at(arrow_center, Rot2::FRAC_PI_2);
+        let arrow_transform = test.app.world().get::<UiTransform>(test.arrow).unwrap();
+        let arrow_start = test.global(test.popover).translation;
+        let expected = (arrow_center * 2.0 - arrow_start) / 2.0;
+        assert_eq!(
+            arrow_transform.translation,
+            Val2::px(expected.x, expected.y)
+        );
+    }
+
+    #[test]
+    fn arrow_stays_on_the_edge_of_a_rotated_and_scaled_popover() {
+        let arrow_size = ARROW_SIZES[1];
+        let mut test = ArrowTest::build(
+            WINDOW * 0.5,
+            ANCHOR_SIZE,
+            arrow_size,
+            1.0,
+            vec![placement(PopoverSide::Bottom, PopoverAlign::Center)],
+        );
+        let center = test.global(test.popover).translation;
+        let popover_matrix = Mat2::from(Rot2::FRAC_PI_2) * Mat2::from_diagonal(Vec2::splat(0.5));
+        let world = test.app.world_mut();
+        let mut transform = world.get_mut::<UiTransform>(test.popover).unwrap();
+        transform.rotation = Rot2::FRAC_PI_2;
+        transform.scale = Vec2::splat(0.5);
+        world
+            .entity_mut(test.popover)
+            .insert(UiGlobalTransform::from(Affine2::from_mat2_translation(
+                popover_matrix,
+                center,
+            )));
+        test.app.update();
+
+        let center_to_arrow = Vec2::new(0.0, -(POPOVER_SIZE.y + arrow_size.y) * 0.5);
+        let arrow = test.global(test.arrow);
+        assert!(arrow
+            .translation
+            .abs_diff_eq(center + popover_matrix * center_to_arrow, 1e-3));
+        assert!(arrow.matrix2.abs_diff_eq(popover_matrix, 1e-5));
+    }
+
+    #[test]
+    fn arrow_is_positioned_absolutely_and_ignores_picking() {
+        let test = ArrowTest::new(
+            WINDOW * 0.5,
+            vec![placement(PopoverSide::Bottom, PopoverAlign::Center)],
+        );
+        let arrow = test.app.world().entity(test.arrow);
+        assert_eq!(
+            arrow.get::<Node>().unwrap().position_type,
+            PositionType::Absolute
+        );
+        assert_eq!(arrow.get::<Pickable>(), Some(&Pickable::IGNORE));
+    }
+
+    #[test]
+    fn arrow_centers_on_a_popover_too_small_for_its_margins() {
+        let anchor = Rect::from_center_size(Vec2::ZERO, Vec2::new(4.0, 4.0));
+        let popover = Rect::from_corners(Vec2::new(100.0, 10.0), Vec2::new(116.0, 30.0));
+        let position =
+            PopoverArrowPosition::compute(popover, anchor, PopoverSide::Bottom, MARGIN, 0.0);
+        assert_eq!(position.offset, 8.0);
+
+        let popover = Rect::from_corners(Vec2::new(100.0, 10.0), Vec2::new(140.0, 30.0));
+        let position =
+            PopoverArrowPosition::compute(popover, anchor, PopoverSide::Bottom, MARGIN, 0.0);
+        assert_eq!(position.offset, MARGIN);
+        let position =
+            PopoverArrowPosition::compute(popover, anchor, PopoverSide::Bottom, MARGIN, 24.0);
+        assert_eq!(position.offset, 20.0);
     }
 }

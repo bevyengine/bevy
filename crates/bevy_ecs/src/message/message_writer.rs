@@ -1,3 +1,4 @@
+use super::messages::write_batch_if_nonempty;
 use crate::{
     message::{Message, MessageId, Messages, WriteBatchIds},
     system::{ResMut, SystemAccess, SystemParam, SystemParamAccessConflict},
@@ -98,7 +99,7 @@ impl<'w, M: Message> MessageWriter<'w, M> {
     #[doc(alias = "send_batch")]
     #[track_caller]
     pub fn write_batch(&mut self, messages: impl IntoIterator<Item = M>) -> WriteBatchIds<M> {
-        self.messages.write_batch(messages)
+        write_batch_if_nonempty(&mut self.messages, messages)
     }
 
     /// Writes the default value of the message. Useful when the message is an empty struct.

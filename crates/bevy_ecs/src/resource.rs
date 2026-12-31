@@ -47,9 +47,8 @@ use bevy_platform::cell::SyncUnsafeCell;
 ///
 /// # `!Sync` Resources
 /// A `!Sync` type cannot implement `Resource`. However, it is possible to wrap a `Send` but not `Sync`
-/// type in [`SyncCell`] or the currently unstable [`Exclusive`] to make it `Sync`. This forces only
-/// having mutable access (`&mut T` only, never `&T`), but makes it safe to reference across multiple
-/// threads.
+/// type in [`SyncView`] to make it `Sync`. This forces only having mutable access (`&mut T` only, never `&T`),
+/// but makes it safe to reference across multiple threads.
 ///
 /// This will fail to compile since `RefCell` is `!Sync`.
 /// ```compile_fail
@@ -62,23 +61,22 @@ use bevy_platform::cell::SyncUnsafeCell;
 /// }
 /// ```
 ///
-/// This will compile since the `RefCell` is wrapped with `SyncCell`.
+/// This will compile since the `RefCell` is wrapped with `SyncView`.
 /// ```
 /// # use std::cell::RefCell;
 /// # use bevy_ecs::resource::Resource;
-/// use bevy_platform::cell::SyncCell;
+/// use core::sync::SyncView;
 ///
 /// #[derive(Resource)]
 /// struct ActuallySync {
-///    counter: SyncCell<RefCell<usize>>,
+///    counter: SyncView<RefCell<usize>>,
 /// }
 /// ```
 ///
-/// [`Exclusive`]: https://doc.rust-lang.org/nightly/std/sync/struct.Exclusive.html
 /// [`World`]: crate::world::World
 /// [`Res`]: crate::system::Res
 /// [`ResMut`]: crate::system::ResMut
-/// [`SyncCell`]: bevy_platform::cell::SyncCell
+/// [`SyncView`]: core::sync::SyncView
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a `Resource`",
     label = "invalid `Resource`",

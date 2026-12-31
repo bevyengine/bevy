@@ -174,6 +174,7 @@ use syn::{parse_macro_input, DeriveInput};
 /// [`Vec`]: https://doc.rust-lang.org/std/vec/struct.Vec.html
 ///
 #[proc_macro]
+#[rust_analyzer::macro_style(braces)]
 pub fn bsn(input: TokenStream) -> TokenStream {
     _bsn::bsn(input)
 }
@@ -196,6 +197,7 @@ pub fn bsn(input: TokenStream) -> TokenStream {
 /// [`SceneList`]: https://docs.rs/bevy/latest/bevy/prelude/trait.SceneList.html
 /// [`bevy_scene`]: https://docs.rs/bevy/latest/bevy/scene/index.html
 #[proc_macro]
+#[rust_analyzer::macro_style(braces)]
 pub fn bsn_list(input: TokenStream) -> TokenStream {
     _bsn::bsn_list(input)
 }

@@ -2,8 +2,8 @@ use bevy_macro_utils::terminated_parser;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    parse::ParseStream, spanned::Spanned, Data, DeriveInput, Field, Fields, Ident, Member, Path,
-    Result, Token, Type, Variant,
+    ext::IdentExt, parse::ParseStream, spanned::Spanned, Data, DeriveInput, Field, Fields, Ident,
+    Member, Path, Result, Token, Type, Variant,
 };
 
 use crate::reflect::{
@@ -143,10 +143,11 @@ pub(crate) struct ReflectField<'a> {
 }
 
 impl ReflectField<'_> {
-    /// Returns the name of the field in reflected type information (ex: `value` or `0`).
+    /// Returns the name of the field in reflected type information (ex: `value` or `0`). Raw
+    /// identifiers are unprefixed (ex: `r#type` is named `type`), like in serde.
     pub(crate) fn name(&self) -> String {
         match &self.member {
-            Member::Named(ident) => ident.to_string(),
+            Member::Named(ident) => ident.unraw().to_string(),
             Member::Unnamed(index) => index.index.to_string(),
         }
     }

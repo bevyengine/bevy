@@ -12,30 +12,76 @@ publish = false
 
 [features]
 default = ["std", "auto_register_inventory"]
+
 # Enables automatic reflect registration. Does nothing by itself,
 # must select `auto_register_inventory` or `auto_register_static` to make it work.
 auto_register = []
-## Enables automatic reflect registration using inventory. Not supported on all platforms.
+
+# Enables automatic reflect registration using inventory. Not supported on all platforms.
 auto_register_inventory = [
   "auto_register",
   "bevy_reflect2_macros/auto_register_inventory",
   "dep:inventory",
 ]
-## Enable automatic reflect registration without inventory. This feature has precedence over `auto_register_inventory`.
-## See `load_type_registrations` for more info.
+
+# Enable automatic reflect registration without inventory. This feature has precedence over `auto_register_inventory`.
+# See `load_type_registrations` for more info.
 auto_register_static = [
   "auto_register",
   "bevy_reflect2_macros/auto_register_static",
 ]
-std = ["bevy_platform/std"]
 
-## `critical-section` provides the building blocks for synchronization primitives
-## on all platforms, including `no_std`.
-critical-section = ["bevy_platform/critical-section"]
+# Allows access to the `std` crate. Enabling this feature will prevent compilation
+# on `no_std` targets, but provides access to certain additional features on
+# supported platforms.
+std = [
+  "bevy_platform/std",
+  "erased-serde?/std",
+  "serde?/std",
+  "glam?/std",
+  "smol_str?/std",
+  "uuid?/std",
+  "wgpu-types?/std",
+]
 
 ## Enables use of browser APIs.
 ## Note this is currently only applicable on `wasm32` architectures.
-web = ["bevy_platform/web"]
+web = ["bevy_platform/web", "uuid?/js"]
+
+# Reflection implementations for ecosystem crates
+
+## Implements reflection for `glam` types.
+glam = ["dep:glam"]
+## Implements reflection for `hashbrown` collections.
+hashbrown = ["dep:hashbrown"]
+## Implements reflection for `indexmap` collections.
+indexmap = ["dep:indexmap"]
+## Implements reflection for `petgraph` types.
+petgraph = ["dep:petgraph", "std"]
+## Implements reflection for `smallvec` types.
+smallvec = ["dep:smallvec"]
+## Implements reflection for `smol_str` types.
+smol_str = ["dep:smol_str"]
+## Implements reflection for `uuid` types.
+uuid = ["dep:uuid"]
+## Implements reflection for `wgpu-types` types.
+wgpu-types = ["dep:wgpu-types"]
+
+# Adds `serde` serialization and deserialization of reflected values (the `serde` module, and
+# `ReflectSerialize` / `ReflectDeserialize` type data for built-in types).
+serde = [
+  "dep:serde",
+  "dep:erased-serde",
+  "glam?/serde",
+  "petgraph?/serde-1",
+  "smol_str?/serde",
+  "uuid?/serde",
+  "wgpu-types?/serde",
+]
+
+# `critical-section` provides the building blocks for synchronization primitives
+# on all platforms, including `no_std`.
+critical-section = ["bevy_platform/critical-section"]
 
 [dependencies]
 bevy_reflect2_macros = { path = "macros", version = "0.20.0-dev" }
@@ -46,7 +92,34 @@ bevy_ptr = { path = "../bevy_ptr", version = "0.20.0-dev" }
 bevy_utils = { path = "../bevy_utils", version = "0.20.0-dev", default-features = false }
 
 thiserror = { version = "2", default-features = false }
+erased-serde = { version = "0.4", default-features = false, features = [
+  "alloc",
+], optional = true }
+serde = { version = "1", default-features = false, features = [
+  "alloc",
+], optional = true }
 inventory = { version = "0.3", optional = true }
+
+foldhash = { version = "0.2.0", default-features = false }
+hashbrown = { version = "0.17.1", optional = true, default-features = false }
+glam = { version = "0.34.2", default-features = false, features = [
+  "float-types",
+  "integer-types",
+], optional = true }
+indexmap = { version = "2.5.0", default-features = false, optional = true }
+petgraph = { version = "0.8", optional = true }
+smallvec = { version = "1", default-features = false, optional = true }
+smol_str = { version = "0.2.0", default-features = false, optional = true }
+uuid = { version = "1.21.0", default-features = false, optional = true }
+wgpu-types = { version = "30", optional = true, default-features = false }
+
+[dev-dependencies]
+# Enable the serde feature when testing, so the serde tests run without it being a default feature.
+bevy_reflect2 = { path = ".", default-features = false, features = ["serde"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+ron = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.140"
 
 [lints]
 workspace = true

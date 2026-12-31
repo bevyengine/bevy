@@ -364,6 +364,11 @@ fn prepare_buffers(
     }
 }
 
+/// Returns `true` if a readback was requested this frame.
+pub(crate) fn has_requested_readbacks(world: &World) -> bool {
+    !world.resource::<GpuReadbacks>().requested.is_empty()
+}
+
 pub(crate) fn submit_readback_commands(world: &World, command_encoder: &mut CommandEncoder) {
     let readbacks = world.resource::<GpuReadbacks>();
     for readback in &readbacks.requested {

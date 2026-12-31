@@ -21,9 +21,9 @@ use core::cell::RefCell;
 use winit::{event_loop::EventLoop, window::WindowId};
 
 use bevy_a11y::AccessibilityRequested;
-use bevy_app::{App, Last, OnAppExitSystems, Plugin};
+use bevy_app::{App, AppExit, Last, OnAppExitSystems, Plugin};
 use bevy_ecs::prelude::*;
-use bevy_window::{CursorOptions, Window, WindowCreated};
+use bevy_window::{CursorOptions, DisplayHandleResource, Window, WindowCreated};
 use system::{changed_cursor_options, changed_windows, check_keyboard_focus_lost, despawn_windows};
 pub use system::{create_monitors, create_windows};
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
@@ -53,7 +53,7 @@ mod winit_monitors;
 mod winit_windows;
 
 thread_local! {
-    /// Temporary storage of WinitWindows data to replace usage of `!Send` resources. This will be replaced with proper
+    /// Temporary storage of `WinitWindows` data to replace usage of `!Send` resources. This will be replaced with proper
     /// storage of `!Send` data after issue #17667 is complete.
     pub static WINIT_WINDOWS: RefCell<WinitWindows> = const { RefCell::new(WinitWindows::new()) };
 }
@@ -134,9 +134,16 @@ impl Plugin for WinitPlugin {
                 .with_android_app(bevy_android::ANDROID_APP.get().expect(msg).clone());
         }
 
-        let event_loop = event_loop_builder
-            .build()
-            .expect("Failed to build event loop");
+        let event_loop = match event_loop_builder.build() {
+            Ok(event_loop) => event_loop,
+            Err(err) => {
+                tracing::error!(
+                    "Failed to build the winit event loop, so no window can be opened: {err}"
+                );
+                app.set_runner(|_| AppExit::error());
+                return;
+            }
+        };
 
         let event_loop_proxy = event_loop.create_proxy();
 
@@ -150,9 +157,14 @@ impl Plugin for WinitPlugin {
             });
         }
 
+        let owned_display = event_loop.owned_display_handle();
+
         app.init_resource::<WinitMonitors>()
             .init_resource::<WinitSettings>()
-            .insert_resource(DisplayHandleWrapper(event_loop.owned_display_handle()))
+            .insert_resource(DisplayHandleWrapper(owned_display.clone()))
+            .insert_resource(DisplayHandleResource::new(
+                event_loop.owned_display_handle(),
+            ))
             .insert_resource(EventLoopProxyWrapper(event_loop_proxy))
             .add_message::<RawWinitWindowEvent>()
             .set_runner(|app| winit_runner(app, event_loop))

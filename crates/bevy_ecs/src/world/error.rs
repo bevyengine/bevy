@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 use bevy_utils::prelude::DebugName;
+use derive_more::derive::From;
 
 use crate::{
     component::ComponentId,
@@ -31,9 +32,9 @@ pub struct TryInsertBatchError {
 }
 
 /// An error that occurs when a specified [`Entity`] could not be despawned.
-#[derive(thiserror::Error, Debug, Clone, Copy)]
+#[derive(thiserror::Error, Debug, Clone, Copy, From)]
 #[error("Could not despawn entity: {0}")]
-pub struct EntityDespawnError(#[from] pub EntityNotSpawnedError);
+pub struct EntityDespawnError(pub EntityNotSpawnedError);
 
 /// An error that occurs when dynamically retrieving components from an entity.
 #[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,18 +48,31 @@ pub enum EntityComponentError {
 }
 
 /// An error that occurs when fetching entities mutably from a world.
-#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq, From)]
 pub enum EntityMutableFetchError {
     /// The entity is not spawned.
     #[error(
-        "{0}\n
-    If you were attempting to apply a command to this entity,
-    and want to handle this error gracefully, consider using `EntityCommands::queue_handled` or `queue_silenced`."
+        "{0}\n\nIf you were attempting to apply a command to this entity, and want to handle this \
+        error gracefully, consider using `EntityCommands::queue_handled` or `queue_silenced`."
     )]
-    NotSpawned(#[from] EntityNotSpawnedError),
+    #[from(EntityNotSpawnedError)]
+    NotSpawned(EntityNotSpawnedError),
     /// The entity with the given ID was requested mutably more than once.
     #[error("The entity with ID {0} was requested mutably more than once")]
     AliasedMutability(Entity),
+}
+
+/// An error returned when modifying a component in place, as
+/// [`World::modify_component`](crate::world::World::modify_component) and
+/// [`EntityWorldMut::modify_component`](crate::world::EntityWorldMut::modify_component) do.
+#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModifyComponentError {
+    /// The entity could not be fetched.
+    #[error(transparent)]
+    EntityFetch(#[from] EntityMutableFetchError),
+    /// The entity does not have the component.
+    #[error("The component with ID {0:?} does not exist on the entity.")]
+    MissingComponent(ComponentId),
 }
 
 /// An error that occurs when getting a resource of a given type in a world.

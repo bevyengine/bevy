@@ -249,7 +249,7 @@ define_alias! {
         /// Indicates that a [`panic`] will lead to an abort, and cannot be caught.
         panic_abort
     }
-    #[cfg(all(target_arch = "wasm32", feature = "web"))] => {
+    #[cfg(all(target_family = "wasm", feature = "web"))] => {
         /// Indicates that this target has access to browser APIs.
         web
     }
