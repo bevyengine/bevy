@@ -36,17 +36,23 @@ use taffy::{MaybeMath, ResolveOrZero};
 ///
 /// ## With `Commands::spawn`
 /// ```rust
+/// # use bevy_asset::AssetServer;
+/// # use bevy_ecs::prelude::*;
+/// # use bevy_ui::prelude::*;
+/// # fn spawn_image(mut commands: Commands, asset_server: Res<AssetServer>) {
 /// commands.spawn(ImageNode::new(asset_server.load("branding/icon.png")));
+/// # }
 /// ```
 ///
 /// # Sizing and [`NodeImageMode`]
 ///
 /// By default, [`NodeImageMode::Auto`] preserves the image's aspect ratio.
 /// - If only one of `width` or `height` is set on [`Node`], the other axis is computed
-/// from the image's aspect ratio.
+///   from the image's aspect ratio.
 /// - If both axes are constrained to a different aspect ratio, the image is scaled to fit
-/// and centered within `visual_box` rather than stretched.
+///   and centered within `visual_box` rather than stretched.
 /// - If neither axis is constrained, the node sizes itself to the image's natural pixel dimensions.
+///
 /// If you use [`NodeImageMode::Stretch`], [`NodeImageMode::Sliced`], or [`NodeImageMode::Tiled`],
 /// the image will fill the node's `visual_box` without automatic intrinsic sizing, so the [`Node`]
 /// must be given explicit or layout-driven dimensions or it will collapse to `0x0`.
