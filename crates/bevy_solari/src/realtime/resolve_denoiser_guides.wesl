@@ -4,13 +4,13 @@ import bevy_render::utils::{octahedral_decode, octahedral_encode};
 import bevy_render::maths::affine3_to_square;
 import package::realtime::gbuffer_utils::{gpixel_resolve, ResolvedGPixel};
 import package::realtime::bindings::{gbuffer, depth_buffer, load_motion_vector, motion_vectors, previous_view, view, diffuse_albedo, specular_albedo, normal_roughness, denoiser_depth, specular_motion_vectors, psr_records_a, psr_records_b, psr_records_c, PsrRecordA, PsrRecordB, PsrRecordC};
-import package::scene::brdf::{evaluate_mirror_brdf, F_AB, lobe_reflectances, specular_fraction};
-import package::scene::bindings::{geometry_ids, load_vertices, previous_frame_transforms, transform_positions, transforms, MIRROR_ROUGHNESS_THRESHOLD, ResolvedMaterial, ResolvedRayHitFull};
+import package::scene::bsdf::{evaluate_mirror_bsdf, F_AB, lobe_reflectances, specular_fraction};
+import package::scene::bindings::{geometry_ids, load_vertices, previous_frame_transforms, transform_positions, transforms, PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD, ResolvedMaterial, ResolvedRayHitFull};
 
 enable wgpu_ray_query;
 
-/// A surface is replaced outright only when nearly all of its reflectance leaves through the delta
-/// lobe.
+/// A surface is replaced outright only when nearly all of its scattered light leaves through the specular
+/// reflection lobe.
 const FULL_REPLACEMENT_FRACTION = 0.9;
 
 /// How far a reflector's virtual image may shift between neighboring pixels, as a fraction of the
@@ -103,7 +103,7 @@ fn finalize_psr_pixel(pixel_id: vec2<u32>, x1: ResolvedGPixel) {
     // The record leaves out the primary surface, so add its reflection back from the G-buffer
     psr.mirror_rotor = quaternion_multiply(mirror_chain_rotor(x1.world_normal, false), vec4(unpack2x16float(b.mirror_rotor_xy), unpack2x16float(b.mirror_rotor_zw)));
     let x1_mirror_wi = 2.0 * dot(x1.world_normal, x1_wo) * x1.world_normal - x1_wo;
-    let x1_delta = has_delta_specular_lobe(x1.material);
+    let x1_delta = is_perfectly_smooth(x1.material);
     psr.throughput = psr_bounce_reflectance(x1_wo, x1_mirror_wi, x1.world_normal, x1.material, x1_F_ab, x1_delta) * unpack_unorm10x3(b.throughput);
 
     // Rebuild the parts of the hit that `replace_primary_surface` uses
@@ -130,7 +130,7 @@ fn psr_environment_miss(pixel_id: vec2<u32>, primary_wo: vec3<f32>) {
     textureStore(specular_motion_vectors, pixel_id, vec4(calculate_motion_vector(far_position, far_position), vec2(0.0)));
 }
 
-/// Primary surface replacement for perfect mirrors. The reflection chain has been followed to its
+/// Primary surface replacement for mirrors. The reflection chain has been followed to its
 /// first non-mirror hit; write that surface's attributes, reflected into the mirror's virtual space,
 /// to the denoiser guide buffers so the denoiser treats this pixel as directly seeing it.
 /// https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/#primary_surface_replacement
@@ -245,7 +245,7 @@ struct PsrState {
     /// vector is written. Set from the primary surface, and false for glossy surfaces.
     replace_fully: bool,
     /// Whether the chain can continue through mirrors past the primary surface
-    primary_has_delta_specular: bool,
+    primary_is_perfectly_smooth: bool,
     /// Product of the mirror reflections in the chain, as a rotor and whether the reflection count is odd.
     /// The rotor is only set in `resolve_denoiser_guides`. During the path loop, `PsrRecordB` holds it.
     mirror_rotor: vec4<f32>,
@@ -262,8 +262,8 @@ struct PsrState {
 fn psr_init(material: ResolvedMaterial) -> PsrState {
     var psr: PsrState;
     psr.finished = !needs_specular_motion_vector(material.roughness);
-    psr.replace_fully = is_delta_mirror(material);
-    psr.primary_has_delta_specular = has_delta_specular_lobe(material);
+    psr.replace_fully = is_mirror(material);
+    psr.primary_is_perfectly_smooth = is_perfectly_smooth(material);
 
     // The chain opens with the primary surface's own reflection, so parity starts odd.
     psr.mirror_parity_odd = true;
@@ -341,18 +341,19 @@ fn needs_specular_motion_vector(roughness: f32) -> bool {
     return roughness <= 0.0625;
 }
 
-fn has_delta_specular_lobe(material: ResolvedMaterial) -> bool {
-    return material.roughness <= MIRROR_ROUGHNESS_THRESHOLD;
+fn is_perfectly_smooth(material: ResolvedMaterial) -> bool {
+    return material.roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD;
 }
 
-fn is_delta_mirror(material: ResolvedMaterial) -> bool {
-    return material.roughness <= MIRROR_ROUGHNESS_THRESHOLD
+/// Whether a surface is perfectly smooth, and nearly all of its scattered light is in the specular reflection lobe
+fn is_mirror(material: ResolvedMaterial) -> bool {
+    return material.roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD
         && specular_fraction(material, F_AB(material.perceptual_roughness, 1.0)) >= FULL_REPLACEMENT_FRACTION;
 }
 
 fn psr_bounce_reflectance(wo: vec3<f32>, wi: vec3<f32>, normal: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>, delta: bool) -> vec3<f32> {
     if delta {
-        return evaluate_mirror_brdf(wo, wi, normal, material);
+        return evaluate_mirror_bsdf(wo, wi, normal, material);
     }
     return lobe_reflectances(material, F_ab).specular;
 }

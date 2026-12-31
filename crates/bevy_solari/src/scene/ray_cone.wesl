@@ -7,6 +7,7 @@
 //! https://doi.org/10.1007/978-1-4842-4427-2_20
 
 import bevy_render::maths::PI;
+import package::scene::bsdf::LOBE_DIFFUSE;
 
 /// Diffuse surfaces are treated as fully rough, but the roughness spread diverges at a roughness of 1.0.
 const RAY_CONE_MAX_ROUGHNESS = 0.99f;
@@ -48,11 +49,11 @@ fn ray_cone_scatter(
     normal: vec3<f32>,
     curvature: f32,
     roughness: f32,
-    diffuse_selected: bool,
+    lobe: u32,
     first_hit: bool,
 ) -> RayCone {
     let curved_ray_cone = ray_cone_apply_curvature(ray_cone, ray_direction, normal, curvature);
-    return ray_cone_apply_roughness(curved_ray_cone, roughness, diffuse_selected, first_hit);
+    return ray_cone_apply_roughness(curved_ray_cone, roughness, lobe, first_hit);
 }
 
 /// Change the spread of a cone reflecting off a curved surface. The cone must already be propagated to the hit point.
@@ -74,8 +75,8 @@ fn ray_cone_apply_curvature(ray_cone: RayCone, ray_direction: vec3<f32>, normal:
 /// to avoid overblurring, and is kept especially narrow at the first hit.
 ///
 /// Section 4 and appendix A.
-fn ray_cone_apply_roughness(ray_cone: RayCone, roughness: f32, diffuse_selected: bool, first_hit: bool) -> RayCone {
-    let clamped_roughness = select(min(roughness, RAY_CONE_MAX_ROUGHNESS), RAY_CONE_MAX_ROUGHNESS, diffuse_selected);
+fn ray_cone_apply_roughness(ray_cone: RayCone, roughness: f32, lobe: u32, first_hit: bool) -> RayCone {
+    let clamped_roughness = select(min(roughness, RAY_CONE_MAX_ROUGHNESS), RAY_CONE_MAX_ROUGHNESS, lobe == LOBE_DIFFUSE);
     let a2 = clamped_roughness * clamped_roughness;
 
     // Standard deviation of a Gaussian fitted to the GGX lobe, in the tangent plane of the reflected direction
@@ -97,20 +98,19 @@ const TEXTURE_LOD_MIP_0 = -1000.0f;
 ///
 /// The cone width is its full width rather than its radius, so that a camera ray picks the same mip level as the
 /// screen-space derivatives of rasterization would.
-fn ray_cone_texture_lod(world_vertices: array<vec3<f32>, 3>, uvs: array<vec2<f32>, 3>, ray_direction: vec3<f32>, ray_cone_width: f32) -> f32 {
+fn ray_cone_texture_lod(triangle_cross: vec3<f32>, uvs: array<vec2<f32>, 3>, ray_direction: vec3<f32>, ray_cone_width: f32) -> f32 {
     if ray_cone_width == 0.0 {
         return TEXTURE_LOD_MIP_0;
     }
 
-    let face_normal_unnormalized = cross(world_vertices[1] - world_vertices[0], world_vertices[2] - world_vertices[0]);
-    let world_double_area = length(face_normal_unnormalized);
+    let world_double_area = length(triangle_cross);
     let uv_e1 = uvs[1] - uvs[0];
     let uv_e2 = uvs[2] - uvs[0];
     let uv_double_area = abs(uv_e1.x * uv_e2.y - uv_e1.y * uv_e2.x);
     if world_double_area == 0.0 || uv_double_area == 0.0 {
         return TEXTURE_LOD_MIP_0;
     }
-    let NdotD = max(abs(dot(face_normal_unnormalized, ray_direction)) / world_double_area, 0.0001);
+    let NdotD = max(abs(dot(triangle_cross, ray_direction)) / world_double_area, 0.0001);
     return 0.5 * log2(uv_double_area / world_double_area) + log2(ray_cone_width / NdotD);
 }
 
@@ -120,14 +120,13 @@ fn ray_cone_texture_lod(world_vertices: array<vec3<f32>, 3>, uvs: array<vec2<f32
 /// https://jcgt.org/published/0010/01/01
 ///
 /// Positive for surfaces that are convex when viewed from the side the normals point towards.
-fn triangle_curvature(world_vertices: array<vec3<f32>, 3>, world_vertex_normals: array<vec3<f32>, 3>) -> f32 {
-    let k01 = edge_curvature(world_vertices[0], world_vertices[1], world_vertex_normals[0], world_vertex_normals[1]);
-    let k12 = edge_curvature(world_vertices[1], world_vertices[2], world_vertex_normals[1], world_vertex_normals[2]);
-    let k20 = edge_curvature(world_vertices[2], world_vertices[0], world_vertex_normals[2], world_vertex_normals[0]);
+fn triangle_curvature(edge01: vec3<f32>, edge02: vec3<f32>, world_vertex_normals: array<vec3<f32>, 3>) -> f32 {
+    let k01 = edge_curvature(edge01, world_vertex_normals[0], world_vertex_normals[1]);
+    let k12 = edge_curvature(edge02 - edge01, world_vertex_normals[1], world_vertex_normals[2]);
+    let k20 = edge_curvature(-edge02, world_vertex_normals[2], world_vertex_normals[0]);
     return (k01 + k12 + k20) / 3.0;
 }
 
-fn edge_curvature(p0: vec3<f32>, p1: vec3<f32>, n0: vec3<f32>, n1: vec3<f32>) -> f32 {
-    let edge = p1 - p0;
+fn edge_curvature(edge: vec3<f32>, n0: vec3<f32>, n1: vec3<f32>) -> f32 {
     return dot(n1 - n0, edge) / max(dot(edge, edge), 1e-12);
 }

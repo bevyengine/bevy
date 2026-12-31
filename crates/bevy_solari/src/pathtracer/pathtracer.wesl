@@ -1,9 +1,9 @@
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::{rand_f, rand_vec2f};
 import bevy_render::view::View;
-import package::scene::brdf::{evaluate_brdf, evaluate_and_sample_brdf, brdf_pdf, F_AB};
-import package::scene::sampling::{sample_random_light, area_to_solid_angle_pdf, emissive_light_area_pdf, power_heuristic, sample_environment_map_light, total_light_count};
-import package::scene::bindings::{trace_ray, resolve_ray_hit_full, RAY_T_MIN, RAY_T_MAX, MIRROR_ROUGHNESS_THRESHOLD};
+import package::scene::bsdf::{evaluate_bsdf, bsdf_pdf, sample_and_evaluate_bsdf, F_AB};
+import package::scene::light_sampling::{sample_random_light, area_to_solid_angle_pdf, emissive_light_area_pdf, power_heuristic, sample_environment_map_light, total_light_count};
+import package::scene::bindings::{trace_ray, resolve_ray_hit_full, RAY_T_MIN, RAY_T_MAX, PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD};
 import package::scene::ray_cone::{ray_cone_from_camera, ray_cone_propagate, ray_cone_scatter};
 
 enable wgpu_ray_query;
@@ -57,29 +57,29 @@ fn pathtrace(@builtin(global_invocation_id) global_id: vec3<u32>) {
                     let p_light = area_to_solid_angle_pdf(emissive_light_area_pdf(ray_hit, total_light_count()), ray.t, cos_theta_light);
                     mis_weight = power_heuristic(p_bounce, p_light);
                 }
-                
+
                 radiance += mis_weight * throughput * ray_hit.material.emissive;
             }
 
-            // Sample direct lighting, but only if the surface is not mirror-like
-            let is_perfectly_specular = ray_hit.material.roughness <= MIRROR_ROUGHNESS_THRESHOLD && ray_hit.material.metallic > 0.9999;
-            if !is_perfectly_specular && total_light_count() > 0u {
+            // Sample direct lighting, unless the surface is a perfectly smooth metal
+            let is_perfectly_smooth_metal = ray_hit.material.roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD && ray_hit.material.metallic > 0.9999;
+            if !is_perfectly_smooth_metal && total_light_count() > 0u {
                 let direct_lighting = sample_random_light(ray_hit.world_position, ray_hit.world_normal, &rng);
 
                 mis_weight = 1.0;
-                if direct_lighting.brdf_rays_can_hit {
-                    let pdf_of_bounce = brdf_pdf(wo, direct_lighting.wi, ray_hit.world_normal, ray_hit.material, F_ab);
+                if direct_lighting.bsdf_rays_can_hit {
+                    let pdf_of_bounce = bsdf_pdf(wo, direct_lighting.wi, ray_hit.world_normal, ray_hit.material, F_ab);
                     mis_weight = power_heuristic(1.0 / direct_lighting.inverse_solid_angle_pdf, pdf_of_bounce);
                 }
 
-                let direct_lighting_brdf = evaluate_brdf(wo, direct_lighting.wi, ray_hit.world_normal, ray_hit.material, F_ab);
-                radiance += mis_weight * throughput * direct_lighting.radiance * direct_lighting.inverse_pdf * direct_lighting_brdf;
+                let direct_lighting_bsdf = evaluate_bsdf(wo, direct_lighting.wi, ray_hit.world_normal, ray_hit.material, F_ab);
+                radiance += mis_weight * throughput * direct_lighting.radiance * direct_lighting.inverse_pdf * direct_lighting_bsdf;
             }
 
-            // Sample new ray direction from the material BRDF for next bounce and apply BRDF
-            let next_bounce = evaluate_and_sample_brdf(wo, ray_hit.world_normal, ray_hit.material, F_ab, &rng);
+            // Sample new ray direction from the material BSDF for next bounce and apply the BSDF
+            let next_bounce = sample_and_evaluate_bsdf(wo, ray_hit.world_normal, ray_hit.material, F_ab, &rng);
             if next_bounce.pdf == 0.0 || dot(next_bounce.wi, ray_hit.geometric_world_normal) <= 0.0 { break; }
-            ray_cone = ray_cone_scatter(ray_cone, ray_direction, ray_hit.vertex_world_normal, ray_hit.curvature, ray_hit.material.roughness, next_bounce.diffuse_selected, p_bounce == 0.0);
+            ray_cone = ray_cone_scatter(ray_cone, ray_direction, ray_hit.vertex_world_normal, ray_hit.curvature, ray_hit.material.roughness, next_bounce.lobe, p_bounce == 0.0);
             ray_direction = next_bounce.wi;
             ray_origin = ray_hit.world_position + (ray_hit.vertex_world_normal * RAY_T_MIN);
             ray_t_min = RAY_T_MIN;

@@ -1,6 +1,6 @@
 import bevy_render::view::View;
 import bevy_pbr::prepass::bindings::PreviousViewUniforms;
-import package::scene::sampling::{LightSample, NULL_LIGHT_ID};
+import package::scene::light_sampling::{LightSample, NULL_LIGHT_ID};
 import constants::WORLD_CACHE_SIZE;
 
 enable wgpu_ray_query;

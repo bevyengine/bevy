@@ -68,7 +68,7 @@ fn spatial_and_shade(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
     reservoirs_a[pixel_index] = merge_result.merged_reservoir;
 
-    var pixel_color = merge_result.selected_sample_brdf_radiance * merge_result.merged_reservoir.unbiased_contribution_weight;
+    var pixel_color = merge_result.selected_sample_bsdf_radiance * merge_result.merged_reservoir.unbiased_contribution_weight;
     pixel_color += surface.material.emissive;
     pixel_color *= view.exposure;
     pixel_color += textureLoad(view_output, global_id.xy).rgb;

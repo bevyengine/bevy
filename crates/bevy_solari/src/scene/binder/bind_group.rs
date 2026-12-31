@@ -7,9 +7,9 @@ use bevy_render::{
     render_asset::RenderAssets,
     render_resource::{
         BindGroup, BindGroupEntries, BindGroupLayout, Buffer, BufferBinding, BufferDescriptor,
-        BufferId, BufferUsages, PipelineCache, Sampler, SamplerId, ShaderType,
-        SparseBufferUpdateBindGroups, SparseBufferUpdateJobs, SparseBufferUpdatePipelines,
-        StorageBuffer, TextureView, TextureViewId,
+        BufferId, BufferUsages, PipelineCache, ShaderType, SparseBufferUpdateBindGroups,
+        SparseBufferUpdateJobs, SparseBufferUpdatePipelines, StorageBuffer, TextureView,
+        TextureViewId,
     },
     renderer::{RenderDevice, RenderQueue},
     texture::{FallbackImage, GpuImage},
@@ -21,7 +21,7 @@ pub struct BindGroupCacheState {
     cached: [Option<BindGroup>; 2],
     pub invalid: bool,
     last_buffer_ids: Option<[BufferId; 12]>,
-    last_dfg_ids: Option<(TextureViewId, SamplerId)>,
+    last_dfg_id: Option<TextureViewId>,
     last_environment_map_light_id: Option<TextureViewId>,
     pub dummy_buffer: Buffer,
 }
@@ -40,7 +40,7 @@ impl BindGroupCacheState {
             cached: [None, None],
             invalid: true,
             last_buffer_ids: None,
-            last_dfg_ids: None,
+            last_dfg_id: None,
             last_environment_map_light_id: None,
             dummy_buffer,
         }
@@ -84,7 +84,6 @@ impl RaytracingSceneBindings {
     fn take_bind_group_invalidation(
         &mut self,
         dfg_view: &TextureView,
-        dfg_sampler: &Sampler,
         environment_map_light: &TextureView,
     ) -> bool {
         let mut invalid = self.bind_groups.invalid;
@@ -104,9 +103,9 @@ impl RaytracingSceneBindings {
             invalid = true;
         }
 
-        let dfg_ids = Some((dfg_view.id(), dfg_sampler.id()));
-        if self.bind_groups.last_dfg_ids != dfg_ids {
-            self.bind_groups.last_dfg_ids = dfg_ids;
+        let dfg_id = Some(dfg_view.id());
+        if self.bind_groups.last_dfg_id != dfg_id {
+            self.bind_groups.last_dfg_id = dfg_id;
             invalid = true;
         }
 
@@ -126,7 +125,6 @@ impl RaytracingSceneBindings {
         layout: &BindGroupLayout,
         fallback_texture: &FallbackImage,
         dfg_view: &TextureView,
-        dfg_sampler: &Sampler,
         environment_map_light: &TextureView,
     ) -> BindGroup {
         let _span = info_span!("create_bind_group").entered();
@@ -172,20 +170,19 @@ impl RaytracingSceneBindings {
                 self.instances.previous_frame_transforms.binding().unwrap(),
                 self.instances.geometry_ids.binding().unwrap(),
                 self.instances.material_ids.binding().unwrap(),
-                dfg_view,
-                dfg_sampler,
                 self.lights.tracker.sources.binding().unwrap(),
                 self.lights.directional_lights.binding().unwrap(),
                 self.lights.point_lights.binding().unwrap(),
                 self.lights.rect_lights.binding().unwrap(),
                 environment_map_light,
-                &self.environment_map_light_sampler,
                 &self.environment_map_light_buffer,
                 self.lights
                     .previous_frame_id_translations
                     .binding()
                     .unwrap(),
                 &self.light_counts_buffer,
+                dfg_view,
+                &self.linear_sampler,
             )),
         )
     }
@@ -197,7 +194,6 @@ impl RaytracingSceneBindings {
         pipeline_cache: &PipelineCache,
         fallback_texture: &FallbackImage,
         dfg_view: &TextureView,
-        dfg_sampler: &Sampler,
         environment_map_light: &TextureView,
     ) -> BindGroup {
         if let Some(bind_group) = &self.bind_groups.cached[current_index] {
@@ -212,7 +208,6 @@ impl RaytracingSceneBindings {
             &layout,
             fallback_texture,
             dfg_view,
-            dfg_sampler,
             environment_map_light,
         );
         if self.tlas.previous_binding_is_stable() {
@@ -263,13 +258,10 @@ pub fn prepare_raytracing_scene_bind_group(
         return;
     }
 
-    let (dfg_view, dfg_sampler) = texture_assets
+    let dfg_view = texture_assets
         .get(&dfg_lut.texture)
-        .map(|image| (&image.texture_view, &image.sampler))
-        .unwrap_or((
-            &fallback_texture.d2.texture_view,
-            &fallback_texture.d2.sampler,
-        ));
+        .map(|image| &image.texture_view)
+        .unwrap_or(&fallback_texture.d2.texture_view);
 
     let environment_map_light = prepare_environment_map_light(
         &extracted_environment_map_light,
@@ -287,7 +279,7 @@ pub fn prepare_raytracing_scene_bind_group(
         .light_counts_buffer
         .write_buffer(&render_device, &render_queue);
 
-    if bindings.take_bind_group_invalidation(dfg_view, dfg_sampler, environment_map_light) {
+    if bindings.take_bind_group_invalidation(dfg_view, environment_map_light) {
         bindings.bind_groups.cached = [None, None];
     }
 
@@ -298,7 +290,6 @@ pub fn prepare_raytracing_scene_bind_group(
         &pipeline_cache,
         &fallback_texture,
         dfg_view,
-        dfg_sampler,
         environment_map_light,
     ));
 }

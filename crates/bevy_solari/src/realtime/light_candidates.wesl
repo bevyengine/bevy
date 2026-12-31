@@ -3,8 +3,8 @@ import bevy_pbr::render::utils::{rand_f, rand_range_u};
 import package::realtime::bindings::{light_tile_resolved_samples, light_tile_samples, view};
 import package::scene::bindings::light_counts;
 import package::realtime::presample_light_tiles::unpack_resolved_light_sample;
-import package::scene::brdf::{BrdfEvalContext, evaluate_brdf_with_context};
-import package::scene::sampling::{calculate_resolved_light_contribution, generate_directional_light_sample, LightSample, NULL_LIGHT_ID, ResolvedLightSample};
+import package::scene::bsdf::{BsdfEvalContext, evaluate_bsdf_with_context};
+import package::scene::light_sampling::{calculate_resolved_light_contribution, generate_directional_light_sample, LightSample, NULL_LIGHT_ID, ResolvedLightSample};
 
 enable wgpu_ray_query;
 
@@ -13,14 +13,14 @@ struct DiSample {
     light_sample: LightSample,
     world_position: vec4<f32>,
     wi: vec3<f32>,
-    brdf_radiance: vec3<f32>,
+    bsdf_radiance: vec3<f32>,
     inverse_solid_angle_pdf: f32,
-    brdf_rays_can_hit: bool,
+    bsdf_rays_can_hit: bool,
 }
 
 /// RIS over the directional and local light candidates, see `LightCandidateSplit`.
-/// Candidates are weighted by `brdf_ctx`, e.g. `cosine_eval_context` for cosine-weighted radiance.
-fn sample_light_ris(ray_origin: vec3<f32>, brdf_ctx: BrdfEvalContext, candidate_count: u32, workgroup_id: vec2<u32>, bounce: u32, rng: ptr<function, u32>) -> DiSample {
+/// Candidates are weighted by `bsdf_ctx`, e.g. `cosine_eval_context` for cosine-weighted radiance.
+fn sample_light_ris(ray_origin: vec3<f32>, bsdf_ctx: BsdfEvalContext, candidate_count: u32, workgroup_id: vec2<u32>, bounce: u32, rng: ptr<function, u32>) -> DiSample {
     let split = light_candidate_split(candidate_count);
     var workgroup_rng = (workgroup_id.x * 5782582u) + workgroup_id.y + bounce;
     let light_tile_start = rand_range_u(128u, &workgroup_rng) * 1024u;
@@ -31,7 +31,7 @@ fn sample_light_ris(ray_origin: vec3<f32>, brdf_ctx: BrdfEvalContext, candidate_
     for (var i = 0u; i < split.directional; i++) {
         let candidate_rng = *rng;
         let candidate = generate_directional_light_candidate(split, rng);
-        let target_function = ris_target_function(candidate.resolved_light_sample, ray_origin, brdf_ctx);
+        let target_function = ris_target_function(candidate.resolved_light_sample, ray_origin, bsdf_ctx);
         add_ris_candidate(&ris, target_function, candidate_rng, true, rng);
     }
 
@@ -39,7 +39,7 @@ fn sample_light_ris(ray_origin: vec3<f32>, brdf_ctx: BrdfEvalContext, candidate_
     let tile_offset = rand_range_u(1024u, rng);
     for (var i = 0u; i < split.local; i++) {
         let candidate = generate_local_light_candidate(split, light_tile_start, tile_offset, i);
-        let target_function = ris_target_function(candidate.resolved_light_sample, ray_origin, brdf_ctx);
+        let target_function = ris_target_function(candidate.resolved_light_sample, ray_origin, bsdf_ctx);
         add_ris_candidate(&ris, target_function, candidate.light_tile_slot, false, rng);
     }
 
@@ -51,19 +51,19 @@ fn sample_light_ris(ray_origin: vec3<f32>, brdf_ctx: BrdfEvalContext, candidate_
     let selected = recover_selected_candidate(ris, split);
 
     // Calculate sample contribution
-    let light_contribution = calculate_resolved_light_contribution(selected.resolved_light_sample, ray_origin, brdf_ctx.world_normal);
-    let brdf_radiance = evaluate_brdf_with_context(brdf_ctx, light_contribution.wi) * light_contribution.radiance;
+    let light_contribution = calculate_resolved_light_contribution(selected.resolved_light_sample, ray_origin, bsdf_ctx.world_normal);
+    let bsdf_radiance = evaluate_bsdf_with_context(bsdf_ctx, light_contribution.wi) * light_contribution.radiance;
     let unbiased_contribution_weight = ris.weight_sum / ris.selected_target_function;
     let light_sample = candidate_light_sample(selected.light_sample, selected.light_tile_slot);
 
-    return DiSample(unbiased_contribution_weight, light_sample, selected.resolved_light_sample.world_position, light_contribution.wi, brdf_radiance, light_contribution.inverse_solid_angle_pdf, light_contribution.brdf_rays_can_hit);
+    return DiSample(unbiased_contribution_weight, light_sample, selected.resolved_light_sample.world_position, light_contribution.wi, bsdf_radiance, light_contribution.inverse_solid_angle_pdf, light_contribution.bsdf_rays_can_hit);
 }
 
 /// Returns x: target function, y: inverse pdf of the candidate
-fn ris_target_function(resolved_light_sample: ResolvedLightSample, ray_origin: vec3<f32>, brdf_ctx: BrdfEvalContext) -> vec2<f32> {
-    let light_contribution = calculate_resolved_light_contribution(resolved_light_sample, ray_origin, brdf_ctx.world_normal);
-    let brdf_radiance = evaluate_brdf_with_context(brdf_ctx, light_contribution.wi) * light_contribution.radiance;
-    return vec2(luminance(brdf_radiance), light_contribution.inverse_pdf);
+fn ris_target_function(resolved_light_sample: ResolvedLightSample, ray_origin: vec3<f32>, bsdf_ctx: BsdfEvalContext) -> vec2<f32> {
+    let light_contribution = calculate_resolved_light_contribution(resolved_light_sample, ray_origin, bsdf_ctx.world_normal);
+    let bsdf_radiance = evaluate_bsdf_with_context(bsdf_ctx, light_contribution.wi) * light_contribution.radiance;
+    return vec2(luminance(bsdf_radiance), light_contribution.inverse_pdf);
 }
 
 /// RIS over light candidates. Only enough to generate the winner again is kept, and that's done

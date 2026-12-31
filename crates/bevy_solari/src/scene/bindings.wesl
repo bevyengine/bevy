@@ -65,7 +65,7 @@ const TEXTURE_MAP_NONE = 0xFFFFFFFFu;
 const MATERIAL_FLAG_DOUBLE_SIDED = 1u << 0u;
 const MATERIAL_FLAG_FLIP_NORMAL_MAP_Y = 1u << 1u;
 
-const MIRROR_ROUGHNESS_THRESHOLD = 0.001f;
+const PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD = 0.001f;
 
 const MIN_SHADING_NDOTV = 0.01f;
 
@@ -142,17 +142,16 @@ const LIGHT_NOT_PRESENT_THIS_FRAME = 0xFFFFFFFFu;
 @group(0) @binding(8) var<storage> previous_frame_transforms: array<mat3x4<f32>>;
 @group(0) @binding(9) var<storage> geometry_ids: array<InstanceGeometryIds>;
 @group(0) @binding(10) var<storage> material_ids: array<u32>;
-@group(0) @binding(11) var brdf_dfg_lut: texture_2d<f32>;
-@group(0) @binding(12) var brdf_dfg_lut_sampler: sampler;
-@group(0) @binding(13) var<storage> light_sources: array<LightSource>;
-@group(0) @binding(14) var<storage> directional_lights: array<DirectionalLight>;
-@group(0) @binding(15) var<storage> point_lights: array<PointLight>;
-@group(0) @binding(16) var<storage> rect_lights: array<RectLight>;
-@group(0) @binding(17) var environment_map: texture_cube<f32>;
-@group(0) @binding(18) var environment_map_sampler: sampler;
-@group(0) @binding(19) var<storage> environment_map_light: EnvironmentMapLight;
-@group(0) @binding(20) var<storage> previous_frame_light_id_translations: array<u32>;
-@group(0) @binding(21) var<storage> light_counts: LightCounts;
+@group(0) @binding(11) var<storage> light_sources: array<LightSource>;
+@group(0) @binding(12) var<storage> directional_lights: array<DirectionalLight>;
+@group(0) @binding(13) var<storage> point_lights: array<PointLight>;
+@group(0) @binding(14) var<storage> rect_lights: array<RectLight>;
+@group(0) @binding(15) var environment_map: texture_cube<f32>;
+@group(0) @binding(16) var<storage> environment_map_light: EnvironmentMapLight;
+@group(0) @binding(17) var<storage> previous_frame_light_id_translations: array<u32>;
+@group(0) @binding(18) var<storage> light_counts: LightCounts;
+@group(0) @binding(19) var brdf_dfg_lut: texture_2d<f32>;
+@group(0) @binding(20) var linear_sampler: sampler;
 
 const RAY_T_MIN = 0.001f;
 const RAY_T_MAX = 100000.0f;
@@ -220,7 +219,6 @@ struct ResolvedRayHitFull {
     /// Normal of the triangle itself, ignoring vertex normals and the normal map. Use this for anything that depends on
     /// the triangle's actual area, e.g. converting between area and solid angle.
     geometric_world_normal: vec3<f32>,
-    world_tangent: vec4<f32>,
     uv: vec2<f32>,
     curvature: f32,
     triangle_area: f32,
@@ -292,10 +290,8 @@ fn resolve_ray_hit_full(ray_hit: RayIntersection, wo: vec3<f32>, ray_cone_width:
     return resolved;
 }
 
-fn load_vertices(instance_geometry_ids: InstanceGeometryIds, triangle_id: u32) -> array<Vertex, 3> {
+fn load_indices(instance_geometry_ids: InstanceGeometryIds, triangle_id: u32) -> vec3<u32> {
     let index_buffer = &index_buffers[instance_geometry_ids.index_buffer_id].indices;
-    let vertex_buffer = &vertex_buffers[instance_geometry_ids.vertex_buffer_id].vertices;
-
     let index_offset = instance_geometry_ids.index_buffer_offset;
     let indices_i = (triangle_id * 3u) + vec3(0u, 1u, 2u) + (index_offset & ~INDEX_BUFFER_FLAG_U16);
     var indices: vec3<u32>;
@@ -305,8 +301,12 @@ fn load_vertices(instance_geometry_ids: InstanceGeometryIds, triangle_id: u32) -
     } else {
         indices = vec3((*index_buffer)[indices_i.x], (*index_buffer)[indices_i.y], (*index_buffer)[indices_i.z]);
     }
-    indices += instance_geometry_ids.vertex_buffer_offset;
+    return indices + instance_geometry_ids.vertex_buffer_offset;
+}
 
+fn load_vertices(instance_geometry_ids: InstanceGeometryIds, triangle_id: u32) -> array<Vertex, 3> {
+    let vertex_buffer = &vertex_buffers[instance_geometry_ids.vertex_buffer_id].vertices;
+    let indices = load_indices(instance_geometry_ids, triangle_id);
     return array<Vertex, 3>(
         unpack_vertex((*vertex_buffer)[indices.x]),
         unpack_vertex((*vertex_buffer)[indices.y]),
@@ -334,10 +334,14 @@ fn resolve_triangle_data_full(instance_id: u32, triangle_id: u32, barycentrics: 
     let world_vertices = transform_positions(transform, vertices);
     let world_position = mat3x3(world_vertices[0], world_vertices[1], world_vertices[2]) * barycentrics;
 
+    let edge01 = world_vertices[1] - world_vertices[0];
+    let edge02 = world_vertices[2] - world_vertices[0];
+    let triangle_cross = cross(edge01, edge02);
+
     let mesh_uv = mat3x2(vertices[0].uv, vertices[1].uv, vertices[2].uv) * barycentrics;
     let uv = material.uv_transform * mesh_uv + material.uv_translation;
 
-    var texture_lod = ray_cone_texture_lod(world_vertices, array(vertices[0].uv, vertices[1].uv, vertices[2].uv), ray_direction, ray_cone_width);
+    var texture_lod = ray_cone_texture_lod(triangle_cross, array(vertices[0].uv, vertices[1].uv, vertices[2].uv), ray_direction, ray_cone_width);
     if texture_lod > TEXTURE_LOD_MIP_0 {
         texture_lod += 0.5 * log2(max(abs(determinant(material.uv_transform)), 1e-12));
     }
@@ -357,9 +361,6 @@ fn resolve_triangle_data_full(instance_id: u32, triangle_id: u32, barycentrics: 
     let world_tangent = vec4(world_tangents * barycentrics, vertices[0].tangent.w * determinant_sign);
 
     // Calculate the triangle's area and geometric normal
-    let triangle_edge0 = world_vertices[0] - world_vertices[1];
-    let triangle_edge1 = world_vertices[0] - world_vertices[2];
-    let triangle_cross = cross(triangle_edge0, triangle_edge1);
     let triangle_area = length(triangle_cross) / 2.0;
     let geometric_world_normal = determinant_sign * normalize_or_zero(triangle_cross);
 
@@ -371,7 +372,7 @@ fn resolve_triangle_data_full(instance_id: u32, triangle_id: u32, barycentrics: 
     );
     let interpolated_world_normal = world_normals * barycentrics;
     let vertex_world_normal = normalize(interpolated_world_normal);
-    let curvature = triangle_curvature(world_vertices, array(world_normals[0], world_normals[1], world_normals[2]));
+    let curvature = triangle_curvature(edge01, edge02, array(world_normals[0], world_normals[1], world_normals[2]));
 
     // Apply the normal map
     var world_normal = vertex_world_normal;
@@ -396,7 +397,6 @@ fn resolve_triangle_data_full(instance_id: u32, triangle_id: u32, barycentrics: 
         world_normal,
         vertex_world_normal,
         geometric_world_normal,
-        world_tangent,
         uv,
         curvature,
         triangle_area,
@@ -409,7 +409,7 @@ fn resolve_triangle_data_full(instance_id: u32, triangle_id: u32, barycentrics: 
     );
 }
 
-/// The BRDF only reflects light toward viewers on the side the normal points to, and returns zero otherwise.
+/// The BSDF only scatters light toward viewers on the side the normal points to, and returns zero otherwise.
 /// At grazing angles, interpolated or normal-mapped normals can point away from the viewer even though
 /// the triangle faces the viewer, which renders as a black outline. Bend the normal just enough to face the viewer.
 fn bend_normal_towards_viewer(world_normal: vec3<f32>, wo: vec3<f32>) -> vec3<f32> {

@@ -1,18 +1,18 @@
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::rand_f;
 import bevy_render::maths::PI;
-import package::scene::brdf::{brdf_eval_context, brdf_pdf, evaluate_and_sample_brdf, F_AB};
+import package::scene::bsdf::{LOBE_DIFFUSE, LOBE_SPECULAR_REFLECTION, bsdf_eval_context, bsdf_pdf, sample_and_evaluate_bsdf, F_AB};
 import package::realtime::light_candidates::sample_light_ris;
 import package::realtime::bindings::{Reservoir, constants, view};
-import package::scene::sampling::{area_to_solid_angle_pdf, emissive_light_area_pdf, isinf, power_heuristic, trace_visibility, sample_environment_map_light};
-import package::scene::bindings::{light_counts, MIRROR_ROUGHNESS_THRESHOLD, RAY_T_MAX, RAY_T_MIN, resolve_ray_hit_full, ResolvedMaterial, ResolvedRayHitFull, trace_ray};
+import package::scene::light_sampling::{area_to_solid_angle_pdf, emissive_light_area_pdf, isinf, power_heuristic, trace_visibility, sample_environment_map_light};
+import package::scene::bindings::{light_counts, PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD, RAY_T_MAX, RAY_T_MIN, resolve_ray_hit_full, ResolvedMaterial, ResolvedRayHitFull, trace_ray};
 import package::realtime::world_cache_query::{get_cell_size, query_world_cache, WORLD_CACHE_CELL_LIFETIME};
 import package::scene::ray_cone::{RayCone, ray_cone_apply_curvature, ray_cone_apply_roughness, ray_cone_from_camera, ray_cone_propagate};
 
 @if(RESTIR)
-import package::realtime::restir::{capture_x2, factor_out_x1_brdf, finish_initial_reservoir, generate_emissive_candidate, generate_environment_map_light_candidate, generate_nee_candidate, init_restir_path_state, resample_reconnection_candidate};
+import package::realtime::restir::{capture_x2, factor_out_x1_bsdf, finish_initial_reservoir, generate_emissive_candidate, generate_environment_map_light_candidate, generate_nee_candidate, init_restir_path_state, resample_reconnection_candidate};
 @if(DENOISER_GUIDE_BUFFERS)
-import package::realtime::resolve_denoiser_guides::{is_delta_mirror, psr_bounce_reflectance, psr_chain_mirror, psr_chain_throughput, psr_record_environment_miss, psr_init, psr_record_hit};
+import package::realtime::resolve_denoiser_guides::{is_mirror, psr_bounce_reflectance, psr_chain_mirror, psr_chain_throughput, psr_record_environment_miss, psr_init, psr_record_hit};
 
 enable wgpu_ray_query;
 
@@ -29,7 +29,7 @@ struct InitialSamplingResult {
 }
 
 /// Path vertices use the following convention: x0 = camera, x1 = primary ray hit (the G-buffer
-/// surface), x2 = first BRDF-sampled hit (the reconnection vertex).
+/// surface), x2 = first BSDF-sampled hit (the reconnection vertex).
 struct PathState {
     ray_origin: vec3<f32>,
     normal: vec3<f32>,
@@ -37,16 +37,16 @@ struct PathState {
     material: ResolvedMaterial,
     /// Ray cone at the current vertex, used to filter textures.
     ray_cone: RayCone,
-    /// Throughput past x1. With ReSTIR the brdf*cos at x1 is factored out of it, see x1_brdf.
+    /// Throughput past x1. With ReSTIR the bsdf*cos at x1 is factored out of it, see x1_bsdf.
     throughput_past_first_hit: vec3<f32>,
-    /// Reconnection vertex x2, the first BRDF-sampled hit shared by every length >= 2 candidate
+    /// Reconnection vertex x2, the first BSDF-sampled hit shared by every length >= 2 candidate
     @if(RESTIR) x2_position: vec3<f32>,
     @if(RESTIR) x2_normal: vec3<f32>,
     /// If false, candidates built on x2 are shaded directly into radiance instead of
     /// published to the reservoir
     @if(RESTIR) x2_reusable: bool,
-    /// brdf*cos at x1 for the direction toward x2, applied at shade time
-    @if(RESTIR) x1_brdf: vec3<f32>,
+    /// bsdf*cos at x1 for the direction toward x2, applied at shade time
+    @if(RESTIR) x1_bsdf: vec3<f32>,
     /// Radiance shaded directly at this pixel
     radiance: vec3<f32>,
     @if(RESTIR) reservoir: Reservoir,
@@ -92,15 +92,15 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
         @else
         let nee = sample_nee(&path, F_ab, di_samples, workgroup_id, bounce, rng);
 
-        // Sample the BRDF and trace the next ray
-        let next_bounce = evaluate_and_sample_brdf(path.wo, path.normal, path.material, F_ab, rng);
-        let ray_cone = ray_cone_apply_roughness(path.ray_cone, path.material.roughness, next_bounce.diffuse_selected, bounce == 0u);
+        // Sample the BSDF and trace the next ray
+        let next_bounce = sample_and_evaluate_bsdf(path.wo, path.normal, path.material, F_ab, rng);
+        let ray_cone = ray_cone_apply_roughness(path.ray_cone, path.material.roughness, next_bounce.lobe, bounce == 0u);
 
         // Do everything that needs the current path vertex before tracing the next bounce, so it doesn't have to be
         // kept in registers during traversal
         let p_nee = nee_probability(path.material);
         @if(DENOISER_GUIDE_BUFFERS)
-        if psr.chained && !psr.finished && !next_bounce.diffuse_selected {
+        if psr.chained && !psr.finished && next_bounce.lobe == LOBE_SPECULAR_REFLECTION {
             psr_chain_throughput(pixel_id, psr_bounce_reflectance(path.wo, next_bounce.wi, path.normal, path.material, F_ab, isinf(next_bounce.pdf)));
         }
         @if(!RESTIR)
@@ -109,7 +109,7 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
 
         path.throughput_past_first_hit *= next_bounce.throughput;
         @if(RESTIR)
-        if bounce == 0u { factor_out_x1_brdf(&path, next_bounce); }
+        if bounce == 0u { factor_out_x1_bsdf(&path, next_bounce); }
 
         // Trace the next bounce
         let ray = trace_ray(path.ray_origin, next_bounce.wi, RAY_T_MIN, RAY_T_MAX, RAY_FLAG_NONE);
@@ -117,7 +117,7 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
         // Handle hitting the skybox
         if ray.kind == RAY_QUERY_INTERSECTION_NONE {
             @if(DENOISER_GUIDE_BUFFERS)
-            if !psr.finished && !next_bounce.diffuse_selected {
+            if !psr.finished && next_bounce.lobe == LOBE_SPECULAR_REFLECTION {
                 psr_record_environment_miss(pixel_id);
             }
 
@@ -132,18 +132,18 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
 
         let ray_cone_at_hit = ray_cone_propagate(ray_cone, ray.t);
         let ray_hit = resolve_ray_hit_full(ray, -next_bounce.wi, ray_cone_at_hit.width);
-        let p_brdf = next_bounce.pdf;
+        let p_bsdf = next_bounce.pdf;
 
         // Update PSR state
         @if(DENOISER_GUIDE_BUFFERS)
         if !psr.finished {
-            if next_bounce.diffuse_selected {
-                // Took the non-specular lobe, so not a mirror reflection. Keep the guide-buffer defaults.
+            if next_bounce.lobe == LOBE_DIFFUSE {
+                // Took the diffuse lobe, so not a mirror reflection. Keep the guide-buffer defaults.
                 psr.finished = true;
             } else {
                 psr.reflection_length += ray.t;
 
-                if psr.primary_has_delta_specular && is_delta_mirror(ray_hit.material) {
+                if psr.primary_is_perfectly_smooth && is_mirror(ray_hit.material) {
                     // Still in the mirror chain, fold this mirror's reflection into the chain.
                     psr = psr_chain_mirror(pixel_id, psr, ray_hit.world_normal);
                 } else {
@@ -153,7 +153,7 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
             }
         }
 
-        // With ReSTIR, capture x2 (the first BRDF-sampled hit)
+        // With ReSTIR, capture x2 (the first BSDF-sampled hit)
         @if(RESTIR)
         if bounce == 0u { capture_x2(&path, next_bounce, ray.t, ray_hit, world_position, material.perceptual_roughness, primary_NdotV); }
 
@@ -161,7 +161,7 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
         let cos_theta_light = dot(ray_hit.geometric_world_normal, -next_bounce.wi);
         if any(ray_hit.material.emissive > vec3(0.0)) && cos_theta_light > 0.0 {
             let area_pdf = emissive_light_area_pdf(ray_hit, light_counts.local);
-            let emissive_mis_weight = emissive_hit_mis_weight(area_pdf, cos_theta_light, p_brdf, p_nee, ray.t, di_samples);
+            let emissive_mis_weight = emissive_hit_mis_weight(area_pdf, cos_theta_light, p_bsdf, p_nee, ray.t, di_samples);
             @if(RESTIR)
             generate_emissive_candidate(&path, ray_hit, area_pdf, emissive_mis_weight, bounce, rng);
             @else
@@ -169,7 +169,7 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
         }
 
         // Try terminating into the world cache
-        if terminate_into_cache(&path, ray, ray_hit, p_brdf, bounce, rng) {
+        if terminate_into_cache(&path, ray, ray_hit, p_bsdf, bounce, rng) {
             break;
         }
 
@@ -182,13 +182,13 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
 
         // Russian roulette for early termination
         if bounce > 0u {
-            // With ReSTIR, throughput_past_first_hit has the primary brdf*cos divided out (so it can be
-            // re-applied at shade time), which inflates it. Multiply x1_brdf back in to get the true
+            // With ReSTIR, throughput_past_first_hit has the primary bsdf*cos divided out (so it can be
+            // re-applied at shade time), which inflates it. Multiply x1_bsdf back in to get the true
             // energy-bounded path throughput, which is the correct quantity for the RR survival
             // probability. Without ReSTIR it already is that quantity.
             var full_throughput = path.throughput_past_first_hit;
             @if(RESTIR)
-            full_throughput *= path.x1_brdf;
+            full_throughput *= path.x1_bsdf;
             let rr = saturate(luminance(full_throughput));
             if rand_f(rng) >= rr { break; }
             path.throughput_past_first_hit /= rr;
@@ -202,12 +202,12 @@ fn generate_initial_path(world_position: vec3<f32>, world_normal: vec3<f32>, mat
     return result;
 }
 
-/// Probability of running NEE for lights that BRDF rays can also hit, proportional to how diffuse the
-/// vertex is. On smooth metals BRDF samples find those lights well, so mostly skip NEE there to
-/// increase performance. Perfect mirrors skip NEE entirely, since NEE can't sample their delta lobe.
-/// Pure dielectrics always run NEE.
+/// Probability of running NEE for lights that BSDF rays can also hit, proportional to how rough the
+/// vertex is. On smooth metals BSDF samples find those lights well, so mostly skip NEE there to
+/// increase performance. Perfectly smooth metals skip NEE entirely, since they only reflect in one
+/// direction, which NEE can't sample. Pure dielectrics always run NEE.
 fn nee_probability(material: ResolvedMaterial) -> f32 {
-    if material.roughness <= MIRROR_ROUGHNESS_THRESHOLD && material.metallic > 0.9999 { return 0.0; }
+    if material.roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD && material.metallic > 0.9999 { return 0.0; }
     return mix(1.0, material.perceptual_roughness, material.metallic);
 }
 
@@ -233,22 +233,22 @@ fn sample_nee(
     let p_nee = nee_probability((*path).material);
     if p_nee == 0.0 { return out; }
 
-    let brdf_ctx = brdf_eval_context((*path).wo, (*path).normal, (*path).material, F_ab);
-    let di = sample_light_ris((*path).ray_origin, brdf_ctx, di_samples, workgroup_id, bounce, rng);
-    if luminance(di.brdf_radiance) <= 0.0 { return out; }
+    let bsdf_ctx = bsdf_eval_context((*path).wo, (*path).normal, (*path).material, F_ab);
+    let di = sample_light_ris((*path).ray_origin, bsdf_ctx, di_samples, workgroup_id, bounce, rng);
+    if luminance(di.bsdf_radiance) <= 0.0 { return out; }
 
-    let p_keep = select(1.0, p_nee, di.brdf_rays_can_hit);
+    let p_keep = select(1.0, p_nee, di.bsdf_rays_can_hit);
     if rand_f(rng) >= p_keep { return out; }
     if di.unbiased_contribution_weight <= 0.0 { return out; }
 
     var nee_mis_weight = 1.0;
-    if di.brdf_rays_can_hit && di.inverse_solid_angle_pdf > 0.0 {
+    if di.bsdf_rays_can_hit && di.inverse_solid_angle_pdf > 0.0 {
         let p_nee_strategy = (1.0 / di.inverse_solid_angle_pdf) * p_nee;
-        let p_brdf_at_nee = brdf_pdf((*path).wo, di.wi, (*path).normal, (*path).material, F_ab);
-        nee_mis_weight = power_heuristic(p_nee_strategy, p_brdf_at_nee);
+        let p_bsdf_at_nee = bsdf_pdf((*path).wo, di.wi, (*path).normal, (*path).material, F_ab);
+        nee_mis_weight = power_heuristic(p_nee_strategy, p_bsdf_at_nee);
     }
 
-    out.contribution = (*path).throughput_past_first_hit * di.brdf_radiance * di.unbiased_contribution_weight * nee_mis_weight / p_keep;
+    out.contribution = (*path).throughput_past_first_hit * di.bsdf_radiance * di.unbiased_contribution_weight * nee_mis_weight / p_keep;
     out.light_point = di.world_position;
     return out;
 }
@@ -258,27 +258,27 @@ fn trace_nee_shadow_ray(ray_origin: vec3<f32>, nee: NeeSample) -> vec3<f32> {
     return nee.contribution * trace_visibility(ray_origin, nee.light_point, RAY_FLAG_NONE);
 }
 
-/// MIS weight of a BRDF ray hitting an emissive surface, against NEE
-fn emissive_hit_mis_weight(area_pdf: f32, cos_theta_light: f32, p_brdf: f32, p_nee: f32, ray_t: f32, di_samples: u32) -> f32 {
+/// MIS weight of a BSDF ray hitting an emissive surface, against NEE
+fn emissive_hit_mis_weight(area_pdf: f32, cos_theta_light: f32, p_bsdf: f32, p_nee: f32, ray_t: f32, di_samples: u32) -> f32 {
     let p_light = area_to_solid_angle_pdf(area_pdf, ray_t, cos_theta_light);
-    return power_heuristic(p_brdf, p_light * p_nee * f32(di_samples));
+    return power_heuristic(p_bsdf, p_light * p_nee * f32(di_samples));
 }
 
 fn terminate_into_cache(
     path: ptr<function, PathState>,
     ray: RayIntersection,
     ray_hit: ResolvedRayHitFull,
-    p_brdf: f32,
+    p_bsdf: f32,
     bounce: u32,
     rng: ptr<function, u32>,
 ) -> bool {
     // Terminate the path if hitting the back face of a single-sided mesh
     if !ray.front_face && !ray_hit.double_sided { return true; }
 
-    // Only terminate into the world cache when the bounce was from a wide-enough BRDF sample
+    // Only terminate into the world cache when the bounce was from a wide-enough BSDF sample
     // because the cache is less noisy than continuing the path for rough surfaces,
     // but less accurate for smooth surfaces
-    let lobe_solid_angle = 1.0 / p_brdf;
+    let lobe_solid_angle = 1.0 / p_bsdf;
     let broad_enough_to_terminate = lobe_solid_angle >= CACHE_TERMINATION_MIN_SOLID_ANGLE;
     let forced_terminate = bounce == constants.max_bounces - 1u;
     if !(broad_enough_to_terminate || forced_terminate) { return false; }
@@ -302,4 +302,3 @@ fn terminate_into_cache(
 
     return true;
 }
-

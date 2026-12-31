@@ -1,29 +1,38 @@
 import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::pbr_lighting::D_GGX;
 import bevy_pbr::render::pbr_functions::calculate_F0_dielectric;
-import bevy_pbr::render::utils::{rand_f, sample_cosine_hemisphere};
-import bevy_render::maths::{PI, orthonormalize, pow5};
-import package::scene::sampling::{sample_ggx_vndf, ggx_vndf_pdf, ggx_vndf_sample_invalid};
-import package::scene::bindings::{ResolvedMaterial, MIRROR_ROUGHNESS_THRESHOLD, brdf_dfg_lut, brdf_dfg_lut_sampler};
+import bevy_pbr::render::utils::{rand_f, rand_vec2f, sample_cosine_hemisphere};
+import bevy_render::maths::{PI, PI_2, orthonormalize, pow5};
+import package::scene::light_sampling::isnan;
+import package::scene::bindings::{ResolvedMaterial, PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD, brdf_dfg_lut, linear_sampler};
 
 enable wgpu_ray_query;
 
-struct EvaluateAndSampleBrdfResult {
+/// The next direction for a path to go in, picked by `sample_and_evaluate_bsdf`
+struct NextBounce {
+    /// Direction to trace the next ray in
     wi: vec3<f32>,
+    /// What to multiply the path's throughput by, equal to BSDF * cos(theta) / pdf
     throughput: vec3<f32>,
+    /// Probability density of picking `wi`. 0 if the sample is invalid, and infinite for specular reflections from
+    /// perfectly smooth surfaces.
     pdf: f32,
-    diffuse_selected: bool,
+    /// Which lobe was picked, `LOBE_DIFFUSE` or `LOBE_SPECULAR_REFLECTION`
+    lobe: u32,
 }
 
-fn evaluate_and_sample_brdf(
+const LOBE_DIFFUSE: u32 = 0u;
+const LOBE_SPECULAR_REFLECTION: u32 = 1u;
+
+fn sample_and_evaluate_bsdf(
     wo: vec3<f32>,
     world_normal: vec3<f32>,
     material: ResolvedMaterial,
     F_ab: vec2<f32>,
     rng: ptr<function, u32>,
-) -> EvaluateAndSampleBrdfResult {
+) -> NextBounce {
     let NdotV = dot(world_normal, wo);
-    if NdotV < 0.0001 { return EvaluateAndSampleBrdfResult(vec3(0.0), vec3(0.0), 0.0, false); }
+    if NdotV < 0.0001 { return NextBounce(vec3(0.0), vec3(0.0), 0.0, LOBE_SPECULAR_REFLECTION); }
     let specular_weight = specular_lobe_sampling_probability(material, F_ab);
     let diffuse_weight = 1.0 - specular_weight;
 
@@ -43,17 +52,17 @@ fn evaluate_and_sample_brdf(
     } else {
         wi_tangent = sample_ggx_vndf(wo_tangent, material.roughness, rng);
         if ggx_vndf_sample_invalid(wi_tangent) {
-            return EvaluateAndSampleBrdfResult(vec3(0.0), vec3(0.0), 0.0, false);
+            return NextBounce(vec3(0.0), vec3(0.0), 0.0, LOBE_SPECULAR_REFLECTION);
         }
         wi = wi_tangent.x * T + wi_tangent.y * B + wi_tangent.z * N;
 
         // Mirror specular is a delta function
-        if material.roughness <= MIRROR_ROUGHNESS_THRESHOLD {
-            return EvaluateAndSampleBrdfResult(
+        if material.roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD {
+            return NextBounce(
                 wi,
-                evaluate_mirror_brdf(wo, wi, world_normal, material) / specular_weight,
+                evaluate_mirror_bsdf(wo, wi, world_normal, material) / specular_weight,
                 bitcast<f32>(0x7F800000u), // INF
-                false,
+                LOBE_SPECULAR_REFLECTION,
             );
         }
     }
@@ -61,11 +70,23 @@ fn evaluate_and_sample_brdf(
     let diffuse_pdf = wi_tangent.z / PI;
     let specular_pdf = ggx_vndf_pdf(wo_tangent, wi_tangent, material.roughness);
     let pdf = (diffuse_weight * diffuse_pdf) + (specular_weight * specular_pdf);
-    let throughput = evaluate_brdf(wo, wi, world_normal, material, F_ab) / pdf;
-    return EvaluateAndSampleBrdfResult(wi, throughput, pdf, diffuse_selected);
+    let throughput = evaluate_bsdf(wo, wi, world_normal, material, F_ab) / pdf;
+    return NextBounce(wi, throughput, pdf, select(LOBE_SPECULAR_REFLECTION, LOBE_DIFFUSE, diffuse_selected));
 }
 
-fn brdf_pdf(wo: vec3<f32>, wi: vec3<f32>, world_normal: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>) -> f32 {
+fn evaluate_bsdf(
+    wo: vec3<f32>,
+    wi: vec3<f32>,
+    world_normal: vec3<f32>,
+    material: ResolvedMaterial,
+    F_ab: vec2<f32>,
+) -> vec3<f32> {
+    let bsdf = evaluate_bsdf_with_context(bsdf_eval_context(wo, world_normal, material, F_ab), wi);
+    if material.roughness > PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD { return bsdf; }
+    return bsdf + evaluate_mirror_bsdf(wo, wi, world_normal, material);
+}
+
+fn bsdf_pdf(wo: vec3<f32>, wi: vec3<f32>, world_normal: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>) -> f32 {
     let specular_weight = specular_lobe_sampling_probability(material, F_ab);
     let diffuse_weight = 1.0 - specular_weight;
 
@@ -82,20 +103,8 @@ fn brdf_pdf(wo: vec3<f32>, wi: vec3<f32>, world_normal: vec3<f32>, material: Res
     return (diffuse_weight * diffuse_pdf) + (specular_weight * specular_pdf);
 }
 
-fn evaluate_brdf(
-    wo: vec3<f32>,
-    wi: vec3<f32>,
-    world_normal: vec3<f32>,
-    material: ResolvedMaterial,
-    F_ab: vec2<f32>,
-) -> vec3<f32> {
-    let brdf = evaluate_brdf_with_context(brdf_eval_context(wo, world_normal, material, F_ab), wi);
-    if material.roughness > MIRROR_ROUGHNESS_THRESHOLD { return brdf; }
-    return brdf + evaluate_mirror_brdf(wo, wi, world_normal, material);
-}
-
-/// Specular delta lobe of a mirror. Only call this when `material.roughness <= MIRROR_ROUGHNESS_THRESHOLD`.
-fn evaluate_mirror_brdf(wo: vec3<f32>, wi: vec3<f32>, world_normal: vec3<f32>, material: ResolvedMaterial) -> vec3<f32> {
+/// Specular delta lobe of a mirror. Only call this when `material.roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD`.
+fn evaluate_mirror_bsdf(wo: vec3<f32>, wi: vec3<f32>, world_normal: vec3<f32>, material: ResolvedMaterial) -> vec3<f32> {
     let H = normalize(wi + wo);
     let NdotL = dot(world_normal, wi);
     let NdotH = min(dot(world_normal, H), 1.0);
@@ -112,10 +121,10 @@ fn evaluate_mirror_brdf(wo: vec3<f32>, wi: vec3<f32>, world_normal: vec3<f32>, m
     return F0 + (F90 - F0) * pow5(saturate(1.0 - LdotH));
 }
 
-/// The parts of `evaluate_brdf` that only depend on the shading point, meant for RIS.
+/// The parts of `evaluate_bsdf` that only depend on the shading point, meant for RIS.
 ///
-/// `evaluate_brdf_with_context` skips the mirror specular delta lobe, which light sampling can't hit.
-struct BrdfEvalContext {
+/// `evaluate_bsdf_with_context` skips the mirror specular delta lobe, which light sampling can't hit.
+struct BsdfEvalContext {
     wo: vec3<f32>,
     world_normal: vec3<f32>,
     NdotV: f32,
@@ -133,7 +142,7 @@ struct BrdfEvalContext {
     specular_enabled: bool,
 }
 
-fn brdf_eval_context(wo: vec3<f32>, world_normal: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>) -> BrdfEvalContext {
+fn bsdf_eval_context(wo: vec3<f32>, world_normal: vec3<f32>, material: ResolvedMaterial, F_ab: vec2<f32>) -> BsdfEvalContext {
     let NdotV = dot(world_normal, wo);
     let F0_metal = material.base_color;
     let F0_dielectric = calculate_F0_dielectric(vec3(material.reflectance));
@@ -145,7 +154,7 @@ fn brdf_eval_context(wo: vec3<f32>, world_normal: vec3<f32>, material: ResolvedM
     let F90_dielectric = calculate_F90_dielectric(material.reflectance);
     let specular_b = mix(c_dielectric * (F90_dielectric - F0_dielectric), c_metal * (1.0 - F0_metal), material.metallic);
     let a2 = material.roughness * material.roughness;
-    return BrdfEvalContext(
+    return BsdfEvalContext(
         wo,
         world_normal,
         NdotV,
@@ -155,19 +164,19 @@ fn brdf_eval_context(wo: vec3<f32>, world_normal: vec3<f32>, material: ResolvedM
         material.roughness,
         a2,
         sqrt((NdotV - a2 * NdotV) * NdotV + a2),
-        material.roughness > MIRROR_ROUGHNESS_THRESHOLD,
+        material.roughness > PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD,
     );
 }
 
 /// Evaluates to `dot(world_normal, wi)`, for weighting light by cosine alone
-fn cosine_eval_context(world_normal: vec3<f32>) -> BrdfEvalContext {
-    return BrdfEvalContext(world_normal, world_normal, 1.0, vec3(1.0), vec3(0.0), vec3(0.0), 0.0, 0.0, 0.0, false);
+fn cosine_eval_context(world_normal: vec3<f32>) -> BsdfEvalContext {
+    return BsdfEvalContext(world_normal, world_normal, 1.0, vec3(1.0), vec3(0.0), vec3(0.0), 0.0, 0.0, 0.0, false);
 }
 
-fn evaluate_brdf_with_context(ctx: BrdfEvalContext, wi: vec3<f32>) -> vec3<f32> {
+fn evaluate_bsdf_with_context(ctx: BsdfEvalContext, wi: vec3<f32>) -> vec3<f32> {
     let NdotL = dot(ctx.world_normal, wi);
     if NdotL < 0.0001 || ctx.NdotV < 0.0001 { return vec3(0.0); }
-    var brdf = ctx.diffuse * NdotL;
+    var bsdf = ctx.diffuse * NdotL;
 
     if ctx.specular_enabled {
         let H = normalize(wi + ctx.wo);
@@ -179,10 +188,10 @@ fn evaluate_brdf_with_context(ctx: BrdfEvalContext, wi: vec3<f32>) -> vec3<f32> 
             let lambdaL = ctx.NdotV * sqrt((NdotL - ctx.a2 * NdotL) * NdotL + ctx.a2);
             let V = 0.5 / (lambdaV + lambdaL);
             let s = pow5(saturate(1.0 - LdotH));
-            brdf += (D * V * NdotL) * (ctx.specular_a + ctx.specular_b * s);
+            bsdf += (D * V * NdotL) * (ctx.specular_a + ctx.specular_b * s);
         }
     }
-    return brdf;
+    return bsdf;
 }
 
 struct LobeReflectances {
@@ -219,6 +228,70 @@ fn specular_lobe_sampling_probability(material: ResolvedMaterial, F_ab: vec2<f32
     return max(energy_probability, roughness_biased_probability);
 }
 
+/// https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf (Listing 1)
+/// Result is invalid when output.z <= 0.0, and must be discarded
+fn sample_ggx_vndf(wi_tangent: vec3<f32>, roughness: f32, rng: ptr<function, u32>) -> vec3<f32> {
+    // Mirror BSDF case
+    if roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD {
+        return vec3(-wi_tangent.xy, wi_tangent.z);
+    }
+
+    let i = wi_tangent;
+    let rand = rand_vec2f(rng);
+    let i_std = normalize(vec3(i.xy * roughness, i.z));
+    let phi = PI_2 * rand.x;
+    let a = roughness;
+    let s = 1.0 + length(vec2(i.xy));
+    let a2 = a * a;
+    let s2 = s * s;
+    let k = (1.0 - a2) * s2 / (s2 + a2 * i.z * i.z);
+    let b = select(i_std.z, k * i_std.z, i.z > 0.0);
+    let z = fma(1.0 - rand.y, 1.0 + b, -b);
+    let sin_theta = sqrt(saturate(1.0 - z * z));
+    let o_std = vec3(sin_theta * cos(phi), sin_theta * sin(phi), z);
+    let m_std = i_std + o_std;
+    let m = normalize(vec3(m_std.xy * roughness, m_std.z));
+    return 2.0 * dot(i, m) * m - i;
+}
+
+/// https://gpuopen.com/download/Bounded_VNDF_Sampling_for_Smith-GGX_Reflections.pdf (Listing 2)
+fn ggx_vndf_pdf(wi_tangent: vec3<f32>, wo_tangent: vec3<f32>, roughness: f32) -> f32 {
+    // Mirror BSDF case
+    if roughness <= PERFECTLY_SMOOTH_ROUGHNESS_THRESHOLD {
+        let mirror_wo = vec3(-wi_tangent.xy, wi_tangent.z);
+        if distance(mirror_wo, wo_tangent) < 0.0001 {
+            return bitcast<f32>(0x7F800000u); // INF
+        } else {
+            return 0.0;
+        }
+    }
+
+    let i = wi_tangent;
+    let o = wo_tangent;
+    let m = normalize(i + o);
+    let ndf = D_GGX(roughness, saturate(m.z), vec3(m.xy, 0.0));
+    let ai = roughness * i.xy;
+    let len2 = dot(ai, ai);
+    let t = sqrt(len2 + i.z * i.z);
+    var pdf: f32;
+    if i.z >= 0.0 {
+        let a = roughness;
+        let s = 1.0 + length(i.xy);
+        let a2 = a * a;
+        let s2 = s * s;
+        let k = (1.0 - a2) * s2 / (s2 + a2 * i.z * i.z);
+        pdf = ndf / (2.0 * (k * i.z + t));
+    } else {
+        pdf = ndf * (t - i.z) / (2.0 * len2);
+    }
+
+    return select(pdf, 0.0, isnan(pdf));
+}
+
+fn ggx_vndf_sample_invalid(ray_tangent: vec3<f32>) -> bool {
+    return !(ray_tangent.z > 0.0);
+}
+
 /// Reflectance at grazing angles.
 ///
 /// Schlick's approximation reflects too much light when F0 is low, so lower F90 to match the average of the exact
@@ -238,5 +311,5 @@ fn calculate_F90_dielectric(reflectance: f32) -> f32 {
 /// Scale/bias approximation
 fn F_AB(perceptual_roughness: f32, NdotV: f32) -> vec2<f32> {
     let uv = (vec2(NdotV, perceptual_roughness) * 63.0 + 0.5) / 64.0;
-    return textureSampleLevel(brdf_dfg_lut, brdf_dfg_lut_sampler, uv, 0.0).rg;
+    return textureSampleLevel(brdf_dfg_lut, linear_sampler, uv, 0.0).rg;
 }

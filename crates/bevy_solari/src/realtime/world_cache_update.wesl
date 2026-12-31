@@ -2,8 +2,8 @@ import bevy_core_pipeline::tonemapping::tonemapping_luminance as luminance;
 import bevy_pbr::render::utils::sample_cosine_hemisphere;
 import bevy_render::maths::PI;
 import package::realtime::light_candidates::{light_candidate_split, sample_light_ris};
-import package::scene::brdf::cosine_eval_context;
-import package::scene::sampling::{area_to_solid_angle_pdf, emissive_light_area_pdf, power_heuristic, trace_visibility, sample_environment_map_light};
+import package::scene::bsdf::cosine_eval_context;
+import package::scene::light_sampling::{area_to_solid_angle_pdf, emissive_light_area_pdf, power_heuristic, trace_visibility, sample_environment_map_light};
 import package::scene::bindings::{light_counts, trace_ray, resolve_ray_hit_full, RAY_T_MIN};
 import package::realtime::world_cache_query::query_world_cache;
 import package::realtime::bindings::{view, constants, world_cache};
@@ -66,17 +66,17 @@ fn sample_random_light_ris(world_position: vec3<f32>, world_normal: vec3<f32>, w
     var unbiased_contribution_weight = di.unbiased_contribution_weight;
     unbiased_contribution_weight *= trace_visibility(world_position + (world_normal * RAY_T_MIN), di.world_position, WORLD_CACHE_RAY_FLAG);
 
-    // MIS against the BRDF strategy
+    // MIS against the BSDF strategy
     let light_distance = distance(di.world_position.xyz, world_position);
-    let gi_ray_can_hit_light = di.brdf_rays_can_hit && light_distance < constants.world_cache_max_gi_ray_distance;
+    let gi_ray_can_hit_light = di.bsdf_rays_can_hit && light_distance < constants.world_cache_max_gi_ray_distance;
     if gi_ray_can_hit_light && di.inverse_solid_angle_pdf > 0.0 {
         let p_nee_strategy = 1.0 / di.inverse_solid_angle_pdf;
-        let p_brdf_at_nee = saturate(dot(world_normal, di.wi)) / PI;
-        let nee_mis_weight = power_heuristic(p_nee_strategy, p_brdf_at_nee);
+        let p_bsdf_at_nee = saturate(dot(world_normal, di.wi)) / PI;
+        let nee_mis_weight = power_heuristic(p_nee_strategy, p_bsdf_at_nee);
         unbiased_contribution_weight *= nee_mis_weight;
     }
 
-    return di.brdf_radiance * unbiased_contribution_weight;
+    return di.bsdf_radiance * unbiased_contribution_weight;
 }
 
 fn trace_gi_ray(world_position: vec3<f32>, world_normal: vec3<f32>, cell_index: u32, rng: ptr<function, u32>) -> vec3<f32> {
@@ -96,8 +96,8 @@ fn trace_gi_ray(world_position: vec3<f32>, world_normal: vec3<f32>, cell_index: 
     if any(ray_hit.material.emissive > vec3(0.0)) && cos_theta_light > 0.0 {
         let split = light_candidate_split(constants.world_cache_local_light_sample_count);
         let p_light = area_to_solid_angle_pdf(emissive_light_area_pdf(ray_hit, light_counts.local), ray.t, cos_theta_light);
-        let p_brdf = saturate(dot(world_normal, ray_direction)) / PI;
-        let emissive_mis_weight = power_heuristic(p_brdf, p_light * f32(split.local));
+        let p_bsdf = saturate(dot(world_normal, ray_direction)) / PI;
+        let emissive_mis_weight = power_heuristic(p_bsdf, p_light * f32(split.local));
         radiance += PI * ray_hit.material.emissive * emissive_mis_weight;
     }
 
