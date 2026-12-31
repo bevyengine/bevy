@@ -105,7 +105,8 @@ fn updateSectors(
     bitmask: u32,
 ) -> u32 {
     let start_horizon = u32(min_horizon * samples_per_slice);
-    let angle_horizon = u32(ceil((max_horizon - min_horizon) * samples_per_slice));
+    // A slice has few sectors. Without the bias, a sample that barely rises above a flat surface would cover a whole sector.
+    let angle_horizon = u32(ceil(max((max_horizon - min_horizon) * samples_per_slice - 0.12, 0.0)));
 
     return insertBits(bitmask, 0xFFFFFFFFu, start_horizon, angle_horizon);
 }
@@ -151,7 +152,8 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
     let noise = load_noise(pixel_coordinates);
     let safe_radius = max(settings.radius, 0.0001);
-    let sample_scale = (-0.5 * safe_radius * view.clip_from_view[0][0]) / pixel_position.z;
+    // Scale each axis on its own, so that the samples lie in the slice when the view isn't square.
+    let sample_scale = (-0.5 * safe_radius * vec2(view.clip_from_view[0][0], view.clip_from_view[1][1])) / pixel_position.z;
 
     var visibility = 0.0;
     var occluded_sample_count = 0u;
