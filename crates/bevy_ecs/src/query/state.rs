@@ -374,25 +374,35 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
 
     fn assert_no_conflicts_with_nested_queries(&self, world: UnsafeWorldCell<'_>) {
         self.init_access(&mut FilteredAccessSet::new())
-            .unwrap_or_else(|access2| {
-                // Find the other conflicting query.
-                // By initializing `access` with the access of the later query,
-                // the earlier one will detect the conflict instead.
-                let mut access = access2.clone();
-                let access1 = self.init_access(&mut access).expect_err(
-                    "Query with internal access conflict must always report a conflict",
-                );
-                let conflicts = access1.get_conflicts(&access2);
-                let mut accesses = conflicts.format_conflict_list(world);
-                // Access list may be empty (if access to all components requested)
-                if !accesses.is_empty() {
-                    accesses.insert_str(0, " on component(s) ");
-                }
-                panic!(
-                    "`{}` has access conflicts between nested queries{accesses}.",
-                    DebugName::type_name::<Self>().shortname()
-                );
-            });
+            .unwrap_or_else(|access2| self.panic_on_init_access_failure(world, access2));
+    }
+
+    /// Panics with a message explaining the access conflict.
+    ///
+    /// `access2` should be the [`FilteredAccessSet`] returned
+    /// in an [`Err`] from [`Self::init_access`].
+    pub(crate) fn panic_on_init_access_failure(
+        &self,
+        world: UnsafeWorldCell,
+        access2: FilteredAccessSet,
+    ) -> ! {
+        // Find the other conflicting query.
+        // By initializing `access` with the access of the later query,
+        // the earlier one will detect the conflict instead.
+        let mut access = access2.clone();
+        let access1 = self
+            .init_access(&mut access)
+            .expect_err("Query with internal access conflict must always report a conflict");
+        let conflicts = access1.get_conflicts(&access2);
+        let mut accesses = conflicts.format_conflict_list(world);
+        // Access list may be empty (if access to all components requested)
+        if !accesses.is_empty() {
+            accesses.insert_str(0, " on component(s) ");
+        }
+        panic!(
+            "`{}` has access conflicts between nested queries{accesses}.",
+            DebugName::type_name::<Self>().shortname()
+        );
     }
 
     /// Creates a [`Query`] from the given [`QueryState`] and [`World`].

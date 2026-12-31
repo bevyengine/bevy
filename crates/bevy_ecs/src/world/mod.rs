@@ -50,7 +50,7 @@ use crate::{
     },
     message::{Message, MessageId, Messages, WriteBatchIds},
     observer::Observers,
-    query::{FilteredAccessSet, QueryBuilder, QueryData, QueryFilter, QueryState},
+    query::{FilteredAccess, FilteredAccessSet, QueryData, QueryFilter, QueryState},
     relationship::RelationshipHookMode,
     resource::{IsResource, Resource, ResourceEntities, IS_RESOURCE},
     schedule::{Schedule, ScheduleLabel, Schedules},
@@ -1871,38 +1871,66 @@ impl World {
         struct QueryStateCache<D: QueryData, F: QueryFilter>(QueryState<D, F>);
         impl<D: QueryData + 'static, F: QueryFilter + 'static> FromWorld for QueryStateCache<D, F> {
             fn from_world(world: &mut World) -> Self {
+                // Temporarily add the resource to `DefaultQueryFilters`, then remove it afterwards.
+                // This will remove most access to the resource from the query and any nested queries.
                 let resource_id = world.register_component::<Self>();
-                // Add a `without` filter so that `EntityMut` will not conflict on the resource.
-                let state = QueryBuilder::new(world).without_id(resource_id).build();
-                // Ensure that the query does not take conflicting access to the resource
-                // entity storing the query state.  The `without` filter prevents conflicts
-                // from the outer query, but nested queries could still conflict.
+                world
+                    .get_resource_or_insert_with(DefaultQueryFilters::empty)
+                    .register_disabling_component(resource_id);
+                let mut guard = DropGuard::new(&mut *world, |world| {
+                    if let Some(mut default_query_filters) =
+                        world.get_resource_mut::<DefaultQueryFilters>()
+                    {
+                        default_query_filters.unregister_disabling_component(resource_id);
+                        // If `DefaultQueryFilters` is now empty, remove it again,
+                        // in case this is called from `resource_scope`.
+                        if default_query_filters.disabling_ids().next().is_none() {
+                            world.remove_resource::<DefaultQueryFilters>();
+                        }
+                    }
+                });
+
+                // SAFETY: We immediately call `init_access`
+                let state = unsafe { QueryState::new_unchecked(*guard) };
+
+                drop(guard);
+
                 let mut component_access_set = FilteredAccessSet::new();
-                component_access_set.add_resource_read(resource_id);
                 state
                     .init_access(&mut component_access_set)
-                    .unwrap_or_else(|_| {
-                        // `QueryBuilder::build` already ensured that there were no conflicts among any nested queries,
-                        // so any new failure must be a conflict on `resource_id`
-                        panic!(
-                            "`{}` has nested queries that mutably access the `QueryStateCache` resource",
-                            DebugName::type_name::<QueryState<D, F>>().shortname(),
-                        )
+                    .unwrap_or_else(|access| {
+                        state.panic_on_init_access_failure(world.into(), access)
                     });
+
+                // Ensure that the query does not access the `QueryStateCache` resource.
+                // Using `DefaultQueryFilters` will generally prevent this,
+                // but it's possible for a custom nested query to bypass that.
+                let mut resource_access = FilteredAccess::default();
+                resource_access.add_read(resource_id);
+                resource_access.and_with(IS_RESOURCE);
+
+                assert!(
+                    component_access_set
+                        .get_conflicts_single(&resource_access)
+                        .is_empty(),
+                    "`{}` mutably accesses the `QueryStateCache` resource",
+                    DebugName::type_name::<QueryState<D, F>>().shortname(),
+                );
+
                 Self(state)
             }
         }
 
         let component_id = self.init_resource::<QueryStateCache<D, F>>();
         let world = self.as_unsafe_world_cell();
-        // SAFETY: `world` has full access, and the `init_access` call ensures the query does not access this resource
+        // SAFETY: `world` has full access, and the `assert!` above ensures the query does not access this resource
         let state = unsafe { world.get_resource_mut_by_id(component_id) };
         // The `unwrap` should succeed because `init_resource` was just called,
         // but it's possible for a malicious observer to have removed it,
         // so `unwrap_unchecked` would be unsound.
         // SAFETY: `component_id` came from `init_resource`, so the type matches
         let state = unsafe { state.unwrap().with_type::<QueryStateCache<D, F>>() };
-        // SAFETY: `world` has full access, and the `init_access` call ensures this query does not access the resource
+        // SAFETY: `world` has full access, and the `assert!` above ensures this query does not access the resource
         unsafe { state.into_inner().0.query_unchecked(world) }
     }
 
@@ -5292,21 +5320,31 @@ mod tests {
     #[test]
     fn query_cached_entity_mut_valid() {
         let mut world = World::new();
-        let mut state = world.query::<EntityMut>();
+        let before_count = world.query::<EntityMut>().query(&world).count();
         let cached_count = world.query_cached::<EntityMut>().into_iter().count();
-        let plain_count = state.query(&world).count();
         assert_eq!(
-            cached_count,
-            plain_count - 1,
-            "The cached query must exclude the entity with its `QueryState` cache"
+            before_count, cached_count,
+            "The cached query must exclude the new entity with its `QueryState` cache"
+        );
+
+        let before_count = world
+            .query::<NestedQuery<EntityMut>>()
+            .query(&world)
+            .count();
+        let cached_count = world
+            .query_cached::<NestedQuery<EntityMut>>()
+            .into_iter()
+            .count();
+        assert_eq!(
+            before_count, cached_count,
+            "The cached query must exclude the new entity with its `QueryState` cache"
         );
     }
 
     #[test]
-    #[should_panic]
-    fn query_cached_nested_entity_mut_invalid() {
-        let mut world = World::new();
-        // This query would be able to access the resource with its own `QueryState` cache
-        world.query_cached::<NestedQuery<EntityMut>>();
+    fn query_cached_resource_scope() {
+        World::new().resource_scope::<DefaultQueryFilters, ()>(|world, _| {
+            world.query_cached::<()>();
+        });
     }
 }
