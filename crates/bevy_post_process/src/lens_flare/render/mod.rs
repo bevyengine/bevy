@@ -11,7 +11,7 @@ use crate::{
 };
 use bevy_app::App;
 use bevy_asset::embedded_asset;
-use bevy_camera::Camera3d;
+use bevy_camera::{Camera3d, Projection};
 use bevy_core_pipeline::{
     schedule::{Core3d, Core3dSystems, TemporalAntiAliasSystems},
     tonemapping::tonemapping,
@@ -58,6 +58,7 @@ fn workgroup_memory_bytes(n: u32) -> u32 {
 #[require(PendingKernels, ViewUniforms)]
 pub struct ExtractedLensFlare {
     settings: LensFlare,
+    vertical_fov: f32,
 }
 
 impl SyncComponent<RenderApp> for LensFlare {
@@ -73,13 +74,18 @@ impl SyncComponent<RenderApp> for LensFlare {
 }
 
 impl ExtractComponent<RenderApp> for LensFlare {
-    type QueryData = &'static Self;
+    type QueryData = (&'static Self, Option<&'static Projection>);
     type QueryFilter = With<Camera3d>;
     type Out = ExtractedLensFlare;
 
-    fn extract_component(settings: QueryItem<Self::QueryData>) -> Option<Self::Out> {
+    fn extract_component((settings, projection): QueryItem<Self::QueryData>) -> Option<Self::Out> {
+        let vertical_fov = match projection {
+            Some(Projection::Perspective(perspective)) => perspective.fov,
+            _ => 50f32.to_radians(),
+        };
         Some(ExtractedLensFlare {
             settings: settings.clone(),
+            vertical_fov,
         })
     }
 }

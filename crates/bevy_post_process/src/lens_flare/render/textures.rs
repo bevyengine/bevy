@@ -17,11 +17,15 @@ use bevy_render::{
     view::ExtractedView,
 };
 
-use super::{kernels::ViewKernels, ExtractedLensFlare, LAYER_FORMAT};
+use super::{
+    kernels::{ViewKernels, BLUR_GRID_DIVISORS},
+    ExtractedLensFlare, LAYER_FORMAT,
+};
 
 #[derive(Component)]
 pub struct ViewTextures {
     pub(super) downsampled_columns: Option<CachedTexture>,
+    pub(super) ghosts: Option<GhostTextures>,
     pub(super) flare: CachedTexture,
     pub(super) history: Option<History>,
 }
@@ -29,6 +33,12 @@ pub struct ViewTextures {
 pub(super) struct History {
     pub averaged: CachedTexture,
     pub previous: CachedTexture,
+}
+
+pub(super) struct GhostTextures {
+    pub downsampled_image: CachedTexture,
+    pub blur_layers: CachedTexture,
+    pub ghosts: CachedTexture,
 }
 
 pub(super) fn prepare_textures(
@@ -50,12 +60,12 @@ pub(super) fn prepare_textures(
         if !extracted.settings.is_on() {
             continue;
         }
-        let mut texture = |label, size: UVec2| {
+        let mut layers = |label, size: UVec2, layers| {
             texture_cache.get(
                 &render_device,
                 TextureDescriptor {
                     label: Some(label),
-                    size: size.to_extents(),
+                    size: size.extend(layers).to_extents(),
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: TextureDimension::D2,
@@ -69,13 +79,23 @@ pub(super) fn prepare_textures(
         let region = kernels.glare.key.region;
         let screen = view.main_pass_viewport(resolution).zw().max(UVec2::ONE);
         let downsampled_columns = downsampled_columns_size(region, screen)
-            .map(|size| texture("lens_flare_downsampled_columns", size));
-        let flare = texture("lens_flare", region);
+            .map(|size| layers("lens_flare_downsampled_columns", size, 1));
+        let flare = layers("lens_flare", region, 1);
+        let ghosts = kernels.visible_ghosts().map(|ghosts| GhostTextures {
+            downsampled_image: layers("lens_flare_downsampled", region, 1),
+            blur_layers: layers(
+                "lens_flare_blurs",
+                // The whole grid, or light blurred past the edges of the image would be cut off.
+                UVec2::splat(ghosts.setup.n / BLUR_GRID_DIVISORS[0]),
+                ghosts.traced.radii.len() as u32,
+            ),
+            ghosts: layers("lens_flare_ghosts", ghosts.setup.region, 1),
+        });
         // The flare is made from the jittered image, so the flares of small lights flicker unless it
         // is averaged over frames. This is cheap, because it runs at the resolution of the flare.
         let history = jittered.then(|| {
-            let first = texture("lens_flare_history_1", region);
-            let second = texture("lens_flare_history_2", region);
+            let first = layers("lens_flare_history_1", region, 1);
+            let second = layers("lens_flare_history_2", region, 1);
             let (averaged, previous) = if *is_odd_frame {
                 (first, second)
             } else {
@@ -85,6 +105,7 @@ pub(super) fn prepare_textures(
         });
         commands.entity(entity).insert(ViewTextures {
             downsampled_columns,
+            ghosts,
             flare,
             history,
         });

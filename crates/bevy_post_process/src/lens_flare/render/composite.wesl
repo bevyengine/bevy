@@ -34,7 +34,8 @@ fn sample_cubic(texture: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
 @fragment
 fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let flare = sample_cubic(flare_texture, in.uv);
-    // A sum past the largest half float is infinite, which tonemaps to black. This dims the image by less than one step of an 8-bit display.
+    // Ghosts without glare need headroom too. A sum past the largest half float is infinite, which
+    // tonemaps to black. This dims the image by less than one step of an 8-bit display.
     let headroom = max(flare.a, 1.0 / 1024.0);
     return vec4(min(flare.rgb, vec3(headroom * MAX_HALF_FLOAT)), headroom);
 }

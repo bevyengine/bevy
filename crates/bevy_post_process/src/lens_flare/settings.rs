@@ -2,17 +2,20 @@ use bevy_camera::Hdr;
 use bevy_ecs::{component::Component, reflect::ReflectComponent};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 
-use crate::lens_flare::Aperture;
+use crate::lens_flare::{Aperture, LensDesign};
 
-/// Lens glare: the light a camera lens spreads around bright sources.
+/// Lens glare and lens flare: the light a camera lens spreads around bright sources.
 ///
 /// The flare is made from the image itself, so everything bright flares, without sprites or
 /// per-light setup.
 ///
-/// Glare is the bloom and starburst around a light. The image is convolved with the lens's
-/// point spread function, which includes diffraction at the [`aperture`](Self::aperture), and
-/// scattering in the glass ([`halo`](Self::halo)). This uses an FFT, so the cost does not depend
-/// on how large the glare is.
+/// - **Glare** is the bloom and starburst around a light. The image is convolved with the lens's
+///   point spread function, which includes diffraction at the [`aperture`](Self::aperture), and
+///   scattering in the glass ([`halo`](Self::halo)). This uses an FFT, so the cost does not depend
+///   on how large the glare is.
+/// - **Ghosts** are light that reflects between surfaces of the [`lens`](Self::lens). Each is an
+///   out-of-focus copy of the image in the shape of the aperture. They are off until
+///   [`ghost_intensity`](Self::ghost_intensity) is above `0.0`.
 ///
 /// ```
 /// # use bevy_camera::Camera3d;
@@ -22,15 +25,15 @@ use crate::lens_flare::Aperture;
 /// commands.spawn((
 ///     Camera3d::default(),
 ///     LensFlare {
-///         intensity: 2.0,
+///         ghost_intensity: 1.0,
 ///         ..Default::default()
 ///     },
 /// ));
 /// # }
 /// ```
 ///
-/// Glare conserves energy. It is only visible around sources far brighter than the exposure, so use
-/// physical light units and exposure.
+/// Glare conserves energy, while ghosts are added to the image. Both are only visible around
+/// sources far brighter than the exposure, so use physical light units and exposure.
 ///
 /// This replaces [`Bloom`](crate::bloom::Bloom). Don't use both on the same camera.
 ///
@@ -40,15 +43,22 @@ use crate::lens_flare::Aperture;
 /// and depth of field. This means that the flare of a light that is moving or out of focus stays
 /// sharp.
 ///
-/// The pattern of the glare is computed on the CPU, which can take a few seconds with a
-/// [`resolution`](Self::resolution) of `2048`. This happens in the background, so the glare appears
-/// shortly after the camera is spawned. The pattern is recomputed when the window size or a setting
-/// that shapes it changes, and the old one is used until the new one is ready.
-/// [`intensity`](Self::intensity) can change every frame without recomputing anything.
+/// The patterns of the glare and the ghosts are computed on the CPU, which can take a few seconds
+/// with a [`resolution`](Self::resolution) of `2048`. This happens in the background, so the glare
+/// appears shortly after the camera is spawned, followed by the ghosts. The patterns are recomputed
+/// when the window size or a setting that shapes them changes, and the old ones are used until the
+/// new ones are ready. [`intensity`](Self::intensity) and
+/// [`ghost_intensity`](Self::ghost_intensity) can change every frame without recomputing anything,
+/// unless that turns the glare or the ghosts on. The ghosts also depend on the camera's field of
+/// view.
 ///
 /// # Limitations
 ///
-/// - Only what is on screen flares.
+/// - Only what is on screen flares: a light just outside the view casts no ghosts.
+/// - Ghosts are not clipped by the lens barrel, so they keep their full shape at the edges of the
+///   image.
+/// - Ghosts take the field of view from a perspective projection. With any other, they are placed
+///   as for a vertical field of view of 50 degrees.
 /// - Only [`Camera3d`](bevy_camera::Camera3d) is supported.
 /// - WebGL2 is not supported, because this needs compute shaders.
 /// - On the web, and without the `multi_threaded` feature, patterns can't be computed in the
@@ -63,7 +73,7 @@ pub struct LensFlare {
     /// `1.0` are stronger than a real lens, up to where all of the light is glare. `0.0` turns the
     /// glare off.
     pub intensity: f32,
-    /// Shapes the starburst.
+    /// Shapes the starburst and the ghosts.
     pub aperture: Aperture,
     /// The radius of the starburst's central disk, as a fraction of the image's height. For a real
     /// lens, this is usually smaller than a pixel.
@@ -77,11 +87,18 @@ pub struct LensFlare {
     /// [`intensity`](Self::intensity) of `1.0`. Unlike the starburst, it doesn't change with the
     /// [`aperture_f_stops`](Self::aperture_f_stops). From `0.0` to `1.0`.
     pub halo: f32,
-    /// The lens's f-number, at least `0.5`. A smaller f-number makes weaker diffraction spikes.
+    /// The lens's f-number, at least `0.5`. A smaller f-number makes larger, dimmer ghosts and
+    /// weaker diffraction spikes. The ghosts stop growing at the widest that the stop of the
+    /// [`lens`](Self::lens) opens, about f/2 for the default lens.
     ///
     /// The camera's exposure ([`PhysicalCameraParameters`](bevy_camera::PhysicalCameraParameters))
     /// and [`DepthOfField`](crate::dof::DepthOfField) each have an f-number of their own.
     pub aperture_f_stops: f32,
+    /// Sets the position, size and color of the ghosts.
+    pub lens: LensDesign,
+    /// Scales the ghosts' brightness. At `1.0` they are as bright as the lens's coatings make
+    /// them. Off by default (`0.0`), since they add to the cost.
+    pub ghost_intensity: f32,
     /// The side of the square FFT grid: `512`, `1024` (the default) or `2048`. The image fills up
     /// to half of its width, and the rest keeps the glare from wrapping around the screen. Each
     /// grid cell covers about a whole number of screen pixels: at 1080p, 2 x 2 with `2048`, 4 x 4
@@ -101,6 +118,8 @@ impl Default for LensFlare {
             starburst_size: 0.004,
             halo: 0.0044,
             aperture_f_stops: 8.0,
+            lens: LensDesign::default(),
+            ghost_intensity: 0.0,
             resolution: 1024,
         }
     }
@@ -108,16 +127,17 @@ impl Default for LensFlare {
 
 impl LensFlare {
     pub(super) fn is_on(&self) -> bool {
-        self.intensity > 0.0
+        self.intensity > 0.0 || self.ghost_intensity > 0.0
     }
 
-    /// Glare as a human eye sees it, with [`Aperture::human_pupil`].
+    /// Glare as a human eye sees it, with [`Aperture::human_pupil`] and [`LensDesign::human_eye`].
     /// The eye scatters more light than glass, so the halo is stronger. The pupil is about 4 mm
     /// across. Open it at night by lowering [`aperture_f_stops`](Self::aperture_f_stops): about
     /// f/2.4 for a 7 mm pupil.
     pub fn human_eye() -> Self {
         Self {
             aperture: Aperture::human_pupil(),
+            lens: LensDesign::human_eye(),
             aperture_f_stops: 4.0,
             halo: 0.0083,
             ..Self::default()

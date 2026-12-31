@@ -13,18 +13,26 @@ use bevy_render::{
 };
 use bevy_tasks::{futures::check_ready, AsyncComputeTaskPool, Task};
 
-use super::{workgroup_memory_bytes, ExtractedLensFlare, SMALLEST_GRID};
-use crate::lens_flare::{psf, LensFlare};
+use super::{
+    uniforms::{blur_image_rows, blur_margin},
+    workgroup_memory_bytes, ExtractedLensFlare, SMALLEST_GRID,
+};
+use crate::lens_flare::{
+    lens::{GhostSetup, Ghosts},
+    psf, LensFlare,
+};
 
 /// Not restarted when the inputs change, or they would never finish while a window is being resized.
 #[derive(Component, Default)]
 pub struct PendingKernels {
     glare: Option<Task<ViewGlare>>,
+    ghosts: Option<Task<ViewGhosts>>,
 }
 
 #[derive(Component)]
 pub struct ViewKernels {
     pub(super) glare: ViewGlare,
+    pub(super) ghosts: Option<ViewGhosts>,
 }
 
 pub(super) struct ViewGlare {
@@ -40,6 +48,31 @@ pub(super) struct GlareKey {
     share_at_full_intensity: f32,
     settings: psf::GlareSettings,
 }
+
+pub(super) struct ViewGhosts {
+    pub setup: GhostSetup,
+    pub traced: Ghosts,
+    pub disks: Vec<Disks>,
+    pub spectrum: Buffer,
+    pub blur_grids: Buffer,
+}
+
+pub(super) struct Disks {
+    pub divisor_index: usize,
+    pub count: u32,
+    pub max_rows: u32,
+    pub kernels: Buffer,
+}
+
+impl Disks {
+    pub fn size(&self, n: u32) -> u32 {
+        n / BLUR_GRID_DIVISORS[self.divisor_index]
+    }
+}
+
+/// Larger blurs have less detail, so they can use smaller, faster grids. Must match
+/// `blur_grid_size` in psf.rs.
+pub(super) const BLUR_GRID_DIVISORS: [u32; 3] = [2, 4, 8];
 
 pub(super) fn prepare_kernels(
     mut commands: Commands,
@@ -67,12 +100,26 @@ pub(super) fn prepare_kernels(
             if let Some(kernels) = &mut kernels {
                 kernels.glare = glare;
             } else {
-                commands.entity(entity).insert(ViewKernels { glare });
+                let ghosts = None;
+                commands
+                    .entity(entity)
+                    .insert(ViewKernels { glare, ghosts });
             }
         } else if pending.glare.is_none() && !has_nan(&key) {
             let device = render_device.clone();
             let build = async move { ViewGlare::new(key, &device) };
             pending.glare = Some(AsyncComputeTaskPool::get().spawn(build));
+        }
+        if let Some(mut kernels) = kernels {
+            let n = ghost_grid_size(n);
+            prepare_ghosts(
+                &mut pending.ghosts,
+                &mut kernels.ghosts,
+                extracted,
+                n,
+                size,
+                &render_device,
+            );
         }
     }
 }
@@ -86,6 +133,67 @@ fn take_finished<T>(pending: &mut Option<Task<T>>) -> Option<T> {
 /// A NaN never equals itself, so kernels made from one would be rebuilt forever.
 fn has_nan<K: Clone + PartialEq>(key: &K) -> bool {
     *key != key.clone()
+}
+
+/// Ghosts are faint and blurry, so half the resolution changes the image by at most 0.2/255 on
+/// average.
+pub(super) fn ghost_grid_size(glare_grid_size: u32) -> u32 {
+    glare_grid_size / 2
+}
+
+fn prepare_ghosts(
+    pending: &mut Option<Task<ViewGhosts>>,
+    ghosts: &mut Option<ViewGhosts>,
+    extracted: &ExtractedLensFlare,
+    n: u32,
+    size: UVec2,
+    render_device: &RenderDevice,
+) {
+    let settings = &extracted.settings;
+    if settings.ghost_intensity.is_nan() || settings.ghost_intensity <= 0.0 {
+        *ghosts = None;
+        *pending = None;
+        return;
+    }
+    let setup = GhostSetup {
+        lens: settings.lens.clone(),
+        f_number: settings.aperture_f_stops,
+        vertical_fov: extracted.vertical_fov,
+        n,
+        region: image_region(n, size),
+        outline: settings.aperture.outline(),
+    };
+    if ghosts.as_ref().is_some_and(|ghosts| ghosts.setup == setup) {
+        *pending = None;
+        return;
+    }
+    if let Some(finished) = take_finished(pending) {
+        *ghosts = Some(finished);
+        return;
+    }
+    if has_nan(&setup) {
+        return;
+    }
+    let traced = setup.ghosts();
+    if let Some(ghosts) = ghosts
+        && ghosts.traced.radii == traced.radii
+        && (ghosts.setup.n, ghosts.setup.region) == (setup.n, setup.region)
+        && ghosts.setup.outline == setup.outline
+    {
+        ghosts.setup = setup;
+        ghosts.traced = traced;
+        *pending = None;
+    } else if pending.is_none() {
+        let device = render_device.clone();
+        let build = async move { ViewGhosts::new(setup, traced, &device) };
+        *pending = Some(AsyncComputeTaskPool::get().spawn(build));
+    }
+}
+
+impl ViewKernels {
+    pub(super) fn visible_ghosts(&self) -> Option<&ViewGhosts> {
+        self.ghosts.as_ref().filter(|g| !g.disks.is_empty())
+    }
 }
 
 impl GlareKey {
@@ -141,6 +249,50 @@ impl ViewGlare {
             kernel: storage_buffer(render_device, &pack_glare(&spectrum, n)),
             grid: grid_buffer(render_device, key.n * key.n),
             key,
+        }
+    }
+}
+
+impl ViewGhosts {
+    /// The packing must match `disk_kernel` in `lens_flare.wesl`.
+    fn new(setup: GhostSetup, traced: Ghosts, render_device: &RenderDevice) -> Self {
+        let (n, region) = (setup.n, setup.region);
+        let kernels = psf::disk_kernels(&setup.outline, &traced.radii, n as usize);
+        let mut disks = Vec::new();
+        for (divisor_index, divisor) in BLUR_GRID_DIVISORS.into_iter().enumerate() {
+            let size = n / divisor;
+            let (mut packed, mut count, mut max_rows) = (Vec::new(), 0, 0);
+            for (layer, (kernel, blur)) in kernels.iter().zip(&traced.radii).enumerate() {
+                if kernel.grid_size as u32 != size {
+                    continue;
+                }
+                packed.extend(kernel.spectrum.iter().map(|c| {
+                    let [re, im] = c
+                        .to_array()
+                        .map(|v| half::f16::from_f32(v).to_bits() as u32);
+                    re | (im << 16)
+                }));
+                let margin = blur_margin(n, size, region, blur.texels);
+                packed.extend([margin, layer as u32]);
+                count += 1;
+                max_rows = max_rows.max((blur_image_rows(n, size, region) + 2 * margin).min(size));
+            }
+            if count > 0 {
+                disks.push(Disks {
+                    divisor_index,
+                    count,
+                    max_rows,
+                    kernels: storage_buffer(render_device, &packed),
+                });
+            }
+        }
+        let blur_texels = disks.iter().map(|d| d.size(n).pow(2) * d.count).max();
+        Self {
+            setup,
+            traced,
+            disks,
+            spectrum: grid_buffer(render_device, n * n),
+            blur_grids: grid_buffer(render_device, blur_texels.unwrap_or(1)),
         }
     }
 }

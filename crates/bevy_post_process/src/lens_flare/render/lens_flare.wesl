@@ -1,20 +1,40 @@
-//! Convolves the image with the lens's glare kernel.
+//! Convolves the image with the lens's glare kernel, and draws its ghosts.
 
 import bevy_render::maths::PI;
 
 const N: u32 = constants::FFT_SIZE;
 const LOG2_N: u32 = firstTrailingBit(N);
+const BLUR_N: u32 = N / constants::BLUR_GRID_DIVISOR;
+const LOG2_BLUR_N: u32 = firstTrailingBit(BLUR_N);
 const THREADS: u32 = 256u;
 const MAX_HALF_FLOAT: f32 = 65504.0;
 
-// Must match `Params` in uniforms.rs.
+// The structs must match those in uniforms.rs. Each `xyz` is one value per color channel.
+struct GhostDraw {
+    inverse_scale: vec4<f32>,
+    first_layer: vec4<u32>,
+    blend_to_next_layer: vec4<f32>,
+    gain: vec4<f32>,
+}
+
+struct BlurPlace {
+    @align(16) uv_offset: vec2<f32>,
+    uv_scale: f32,
+    // In grid texels from the center of the image. Texels past it can be left over from earlier
+    // frames.
+    half_extent: vec2<f32>,
+}
+
 struct Params {
     // In grid texels.
     region: vec2<u32>,
+    ghost_count: u32,
     glare_share: f32,
     source_is_screen: u32,
     // The offset and size in the screen texture, in pixels.
     viewport: vec4<u32>,
+    blurs: array<BlurPlace, constants::MAX_BLURS>,
+    ghosts: array<GhostDraw, constants::MAX_GHOSTS>,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -23,10 +43,17 @@ struct Params {
 
 // Two complex numbers per texel: R + iG, and B. Column-major, because row-major is slower.
 @group(0) @binding(3) var<storage, read_write> data: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> image_spectrum: array<vec4<f32>>;
 // 21 bits per channel, with blue split between the high bits of both words. Only columns 0 to N / 2
 // of the symmetric spectrum are stored. Must match `pack_glare` in kernels.rs.
-@group(0) @binding(4) var<storage, read> glare_kernel: array<vec2<u32>>;
+@group(0) @binding(5) var<storage, read> glare_kernel: array<vec2<u32>>;
+// Per blur: BLUR_N * BLUR_N complex half floats, the margin in rows, and the layer. Must match
+// `GhostBuild::disks` in kernels.rs.
+@group(0) @binding(6) var<storage, read> disk_kernel: array<u32>;
+@group(0) @binding(7) var blurs: texture_2d_array<f32>;
+
 @group(1) @binding(0) var output: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(0) var blur_layers: texture_storage_2d_array<rgba16float, write>;
 
 var<workgroup> line: array<vec4<f32>, N>;
 
@@ -153,6 +180,8 @@ fn fft_rows_forward(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invo
         var value = vec4(0.0);
         if x < params.region.x {
             value = downsample_cell(vec2(x, y));
+            @if(KEEP_IMAGE)
+            textureStore(output, vec2(x, y), value);
         }
         line[bit_reversed(x, LOG2_N)] = value;
     }
@@ -169,6 +198,16 @@ fn load_column(x: u32, thread: u32) {
             value = data[x * N + y];
         }
         line[bit_reversed(y, LOG2_N)] = value;
+    }
+}
+
+@compute @workgroup_size(256, 1, 1)
+fn fft_columns_forward(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) thread: u32) {
+    let x = group.x;
+    load_column(x, thread);
+    fft_bit_reversed_line(FORWARD, thread, N);
+    for (var y = thread; y < N; y += THREADS) {
+        data[x * N + y] = line[y];
     }
 }
 
@@ -245,8 +284,101 @@ fn fft_rows_inverse_glare(@builtin(workgroup_id) group: vec3<u32>, @builtin(loca
     fft_bit_reversed_line(INVERSE, thread, N);
     for (var x = thread; x < params.region.x; x += THREADS) {
         let value = line[x] * (1.0 / f32(N));
-        let color = max(value.xyz, vec3(0.0)) * params.glare_share;
+        var color = max(value.xyz, vec3(0.0)) * params.glare_share;
+        @if(GHOSTS) {
+            let uv = (vec2(f32(x), f32(y)) + 0.5) / vec2<f32>(params.region);
+            color += textureSampleLevel(source, linear_sampler, uv, 0.0).rgb;
+        }
         // An infinity would never leave the history in `temporal.wesl`.
         textureStore(output, vec2(x, y), vec4(min(color, vec3(MAX_HALF_FLOAT)), params.glare_share));
     }
+}
+
+fn full_grid_index(x: u32, y: u32) -> u32 {
+    let fx = select(x, x + N - BLUR_N, x >= BLUR_N / 2u);
+    let fy = select(y, y + N - BLUR_N, y >= BLUR_N / 2u);
+    return fx * N + fy;
+}
+
+const DISK_STRIDE: u32 = BLUR_N * BLUR_N + 2u;
+
+// Must match `blur_image_rows` in uniforms.rs.
+fn blur_image_rows() -> u32 {
+    return (params.region.y * BLUR_N + N - 1u) / N;
+}
+
+// Blurs of one size share a dispatch, because one is too small to keep the GPU busy.
+@compute @workgroup_size(256, 1, 1)
+fn fft_columns_inverse_disk(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) thread: u32) {
+    // The inverse FFTs divide by BLUR_N, but the forward FFTs were of size N.
+    const SCALE: f32 = f32(BLUR_N) / f32(N) * f32(BLUR_N) / f32(N);
+    let x = group.x;
+    let disk = group.y * DISK_STRIDE;
+    let grid = group.y * BLUR_N * BLUR_N;
+    for (var y = thread; y < BLUR_N; y += THREADS) {
+        let k = unpack2x16float(disk_kernel[disk + x * BLUR_N + y]) * SCALE;
+        let s = image_spectrum[full_grid_index(x, y)];
+        line[bit_reversed(y, LOG2_BLUR_N)] = complex_mul_both(k, s);
+    }
+    fft_bit_reversed_line(INVERSE, thread, BLUR_N);
+    let margin = disk_kernel[disk + BLUR_N * BLUR_N];
+    for (var y = thread; y < BLUR_N; y += THREADS) {
+        if y < blur_image_rows() + margin || y + margin >= BLUR_N {
+            data[grid + x * BLUR_N + y] = line[y] * (1.0 / f32(BLUR_N));
+        }
+    }
+}
+
+@compute @workgroup_size(256, 1, 1)
+fn fft_rows_inverse_blur(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) thread: u32) {
+    let disk = group.y * DISK_STRIDE;
+    let grid = group.y * BLUR_N * BLUR_N;
+    let margin = disk_kernel[disk + BLUR_N * BLUR_N];
+    let layer = disk_kernel[disk + BLUR_N * BLUR_N + 1u];
+    if group.x >= blur_image_rows() + 2u * margin {
+        return;
+    }
+    let y = (group.x + BLUR_N - margin) % BLUR_N;
+    for (var x = thread; x < BLUR_N; x += THREADS) {
+        line[bit_reversed(x, LOG2_BLUR_N)] = data[grid + x * BLUR_N + y];
+    }
+    fft_bit_reversed_line(INVERSE, thread, BLUR_N);
+    // Light blurred past the top and left edges has wrapped to the far side of the grid. Centering
+    // the image moves it back, so that bilinear reads don't cross the wrap. Must match
+    // `BlurPlace::new` in uniforms.rs.
+    let border = (vec2(N) - params.region) / 2u * BLUR_N / N;
+    for (var x = thread; x < BLUR_N; x += THREADS) {
+        let value = line[x] * (1.0 / f32(BLUR_N));
+        let color = clamp_to_half_float(value.xyz);
+        textureStore(blur_layers, (vec2(x, y) + border) % BLUR_N, layer, vec4(color, 1.0));
+    }
+}
+
+fn blur_sample(p: vec2<f32>, layer: u32) -> vec4<f32> {
+    let half_extent = params.blurs[layer].half_extent;
+    let uv = clamp(p, -half_extent, half_extent) * params.blurs[layer].uv_scale + params.blurs[layer].uv_offset;
+    return textureSampleLevel(blurs, linear_sampler, uv, layer, 0.0);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn ghosts(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= params.region) {
+        return;
+    }
+    let position = vec2<f32>(id.xy) + 0.5 - vec2<f32>(params.region) * 0.5;
+    var color = vec3(0.0);
+    for (var g = 0u; g < params.ghost_count; g++) {
+        let ghost = params.ghosts[g];
+        for (var c = 0u; c < 3u; c++) {
+            let p = position * ghost.inverse_scale[c];
+            let layer = ghost.first_layer[c];
+            if any(abs(p) > params.blurs[layer + 1u].half_extent) {
+                continue;
+            }
+            let a = blur_sample(p, layer)[c];
+            let b = blur_sample(p, layer + 1u)[c];
+            color[c] += ghost.gain[c] * mix(a, b, ghost.blend_to_next_layer[c]);
+        }
+    }
+    textureStore(output, id.xy, vec4(min(color, vec3(MAX_HALF_FLOAT)), 1.0));
 }

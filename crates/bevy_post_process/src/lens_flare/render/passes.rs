@@ -10,7 +10,10 @@ use bevy_render::{
 
 use super::{
     kernels::ViewKernels,
-    pipeline::{glare_passes, ComputeKey, LensFlarePipeline, Pass, ViewBindGroups, ViewPipelines},
+    pipeline::{
+        ghost_passes, glare_passes, ComputeKey, LensFlarePipeline, Pass, ViewBindGroups,
+        ViewPipelines,
+    },
     textures::ViewTextures,
     uniforms::ViewUniforms,
     ExtractedLensFlare,
@@ -43,6 +46,12 @@ pub(super) fn make_lens_flare(
         kernels,
         view_target.main_texture_view(),
     );
+    let ghosts = kernels
+        .visible_ghosts()
+        .zip(groups.ghosts.as_ref())
+        .filter(|(ghosts, _)| {
+            pipelines.are_ready(&pipeline_cache, ghost_passes(n, ghosts.setup.n))
+        });
     let region = kernels.glare.key.region;
 
     let diagnostics = ctx.diagnostic_recorder();
@@ -72,18 +81,52 @@ pub(super) fn make_lens_flare(
         let tiles = [texture.texture.width().div_ceil(64), region.y];
         dispatch(Pass::DownsampleColumns, n, &image, Some(output), tiles);
     }
-    let input = groups.forward_input.as_ref().unwrap_or(&image);
+    let mut input = groups.forward_input.as_ref().unwrap_or(&image);
+    let image_output = ghosts.map(|(_, groups)| &groups.image_output);
+    let keep_image = ghosts.is_some();
     let rows = [region.y, 1];
-    dispatch(Pass::RowsForward, n, input, None, rows);
-    dispatch(Pass::ColumnsGlare, n, input, None, [n / 2 + 1, 1]);
-
     dispatch(
-        Pass::RowsInverseGlare,
+        Pass::RowsForward { keep_image },
         n,
         input,
-        Some(&groups.flare_output),
+        image_output,
         rows,
     );
+    dispatch(Pass::ColumnsGlare, n, input, None, [n / 2 + 1, 1]);
+
+    if let Some((ghosts, groups)) = ghosts {
+        let (n, region) = (ghosts.setup.n, ghosts.setup.region);
+        let forward = Pass::RowsForward { keep_image: false };
+        dispatch(forward, n, &groups.forward_input, None, [region.y, 1]);
+        dispatch(Pass::ColumnsForward, n, &groups.forward_input, None, [n, 1]);
+        for (disks, input) in ghosts.disks.iter().zip(&groups.disks) {
+            let divisor_index = disks.divisor_index;
+            let columns = [disks.size(n), disks.count];
+            dispatch(
+                Pass::ColumnsInverseDisk { divisor_index },
+                n,
+                input,
+                None,
+                columns,
+            );
+            let output = Some(&groups.blurs_output);
+            let rows = [disks.max_rows, disks.count];
+            dispatch(
+                Pass::RowsInverseBlur { divisor_index },
+                n,
+                input,
+                output,
+                rows,
+            );
+        }
+        let output = Some(&groups.ghosts_output);
+        let tiles = [region.x.div_ceil(8), region.y.div_ceil(8)];
+        dispatch(Pass::Ghosts, n, &groups.ghosts_input, output, tiles);
+        input = &groups.add_to_glare;
+    }
+
+    let inverse = Pass::RowsInverseGlare { ghosts: keep_image };
+    dispatch(inverse, n, input, Some(&groups.flare_output), rows);
     if let Some(groups) = &groups.temporal {
         let tiles = [region.x.div_ceil(8), region.y.div_ceil(8)];
         dispatch(

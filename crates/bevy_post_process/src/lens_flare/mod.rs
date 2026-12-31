@@ -1,11 +1,13 @@
-//! Physically based lens glare for Bevy.
+//! Physically based lens glare and lens flare for Bevy.
 
+mod lens;
 mod psf;
 mod render;
 mod settings;
 
 use bevy_app::{App, Plugin};
 
+pub use lens::{Coating, LensDesign, LensSurface};
 pub use psf::{Aperture, Obstruction};
 pub use settings::LensFlare;
 

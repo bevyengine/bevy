@@ -5,10 +5,12 @@ use std::f32::consts::{PI, TAU};
 use bevy_math::{ops, FloatPow, Vec2};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 
+use crate::lens_flare::lens::BlurRadius;
+
 pub(crate) const REFERENCE_WAVELENGTH_NM: f32 = 550.0;
 
-/// The opening that light enters the lens through. Diffraction at its edges makes the
-/// starburst.
+/// The opening that light enters the lens through. Diffraction at its edges makes the starburst,
+/// and ghosts take the shape of its outline.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 #[reflect(Debug, Default, Clone, PartialEq)]
 pub struct Aperture {
@@ -20,7 +22,7 @@ pub struct Aperture {
     /// How curved the blades are, from `0.0` (straight edges: a regular polygon) to `1.0` (a
     /// circle).
     pub roundness: f32,
-    /// What blocks light within the outline.
+    /// What blocks light within the outline. This shapes the glare, but not the ghosts.
     pub obstructions: Vec<Obstruction>,
 }
 
@@ -127,6 +129,17 @@ impl Aperture {
         Self {
             obstructions,
             ..Self::iris(0)
+        }
+    }
+
+    pub(crate) fn outline_is_point_symmetric(&self) -> bool {
+        self.blades < 3 || self.blades.is_multiple_of(2) || self.roundness >= 1.0
+    }
+
+    pub(crate) fn outline(&self) -> Self {
+        Self {
+            obstructions: Vec::new(),
+            ..self.clone()
         }
     }
 
@@ -548,5 +561,58 @@ fn spectrum_of_symmetric(image: &[[f32; 3]], n: usize) -> Vec<[f32; 3]> {
         .iter()
         .zip(&b.data)
         .map(|(rg, b)| [rg.x, rg.y, b.x])
+        .collect()
+}
+
+/// The taper in [`disk_kernels`] softens edges by 0.8 texels of this grid. The thresholds keep that
+/// under 6% of the radius, for radii over 27. Must match `BLUR_GRID_DIVISORS` in kernels.rs.
+pub(crate) fn blur_grid_size(radius: f32, n: usize) -> usize {
+    if radius >= 108.0 {
+        n / 8
+    } else if radius >= 54.0 {
+        n / 4
+    } else {
+        n / 2
+    }
+}
+
+pub(crate) struct DiskKernel {
+    pub grid_size: usize,
+    /// Complex numbers, as `(real, imaginary)`, in columns.
+    pub spectrum: Vec<Vec2>,
+}
+
+pub(crate) fn disk_kernels(aperture: &Aperture, radii: &[BlurRadius], n: usize) -> Vec<DiskKernel> {
+    radii
+        .iter()
+        .map(|blur| {
+            let radius = blur.texels;
+            let mut disk = rasterize(n, radius, |p| f32::from(aperture.transmits(p)));
+            normalize(&mut disk.data, |c| &mut c.x);
+            disk.fft();
+            let h = blur_grid_size(radius, n);
+            // Without a taper, cutting off the spectrum adds ripples, which give ghosts dotted
+            // edges. Its width must match `SOFT_EDGE` in uniforms.rs.
+            let sigma = h as f32 / 5.0;
+            let taper = |k: f32| ops::exp(-0.5 * (k / sigma).squared());
+            let at = |i: usize| (if i < h / 2 { i } else { i + n - h }, taper(wrapped(i, h)));
+            let mut spectrum = Vec::with_capacity(h * h);
+            for x in 0..h {
+                let (fx, wx) = at(x);
+                for y in 0..h {
+                    let (fy, wy) = at(y);
+                    let value = disk.data[fy * n + fx] * wx * wy;
+                    spectrum.push(if blur.rotated_180 {
+                        Vec2::new(value.x, -value.y)
+                    } else {
+                        value
+                    });
+                }
+            }
+            DiskKernel {
+                grid_size: h,
+                spectrum,
+            }
+        })
         .collect()
 }
