@@ -150,9 +150,6 @@ pub struct VolumetricFogUniform {
     ambient_intensity: f32,
     step_count: u32,
 
-    /// The radius of a sphere that bounds the fog volume in view space.
-    bounding_radius: f32,
-
     absorption: f32,
     scattering: f32,
     density: f32,
@@ -686,11 +683,6 @@ pub fn prepare_volumetric_fog_uniforms(
                 &view_from_local,
             );
 
-            // Calculate the radius of the sphere that bounds the fog volume.
-            let bounding_radius = view_from_local
-                .transform_vector3a(Vec3A::splat(0.5))
-                .length();
-
             // Write out our uniform.
             let uniform_buffer_offset = writer.write(&VolumetricFogUniform {
                 clip_from_local: hull_clip_from_local,
@@ -701,7 +693,6 @@ pub fn prepare_volumetric_fog_uniforms(
                 ambient_color: volumetric_fog.ambient_color.to_linear().to_vec3(),
                 ambient_intensity: volumetric_fog.ambient_intensity,
                 step_count: volumetric_fog.step_count,
-                bounding_radius,
                 absorption: fog_volume.absorption,
                 scattering: fog_volume.scattering,
                 density: fog_volume.density_factor,
