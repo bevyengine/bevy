@@ -525,6 +525,16 @@ fn EnvBRDFApprox(F0: vec3<f32>, F_ab: vec2<f32>) -> vec3<f32> {
     return F0 * F_ab.x + F_ab.y;
 }
 
+fn clearcoat_fresnel(clearcoat_NdotV: f32, clearcoat_strength: f32) -> f32 {
+    // 0.04 is a hardcoded value for F0 from the Filament spec.
+    return F_Schlick(0.04, 1.0, clearcoat_NdotV) * clearcoat_strength;
+}
+
+fn composite_clearcoat_specular(base: vec3<f32>, clearcoat: vec3<f32>, Fc: f32) -> vec3<f32> {
+    let inv_Fc = 1.0 - Fc;
+    return base * inv_Fc * inv_Fc + clearcoat * Fc;
+}
+
 fn perceptualRoughnessToRoughness(perceptualRoughness: f32) -> f32 {
     // clamp perceptual roughness to prevent precision problems
     // According to Filament design 0.089 is recommended for mobile

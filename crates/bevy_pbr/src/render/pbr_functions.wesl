@@ -290,6 +290,12 @@ fn calculate_F0(base_color: vec3<f32>, metallic: f32, reflectance: vec3<f32>) ->
     return mix(calculate_F0_dielectric(reflectance), base_color, metallic);
 }
 
+@if(SCREEN_SPACE_REFLECTIONS)
+fn uses_ssr(perceptual_roughness: f32) -> bool {
+    return perceptual_roughness <= view_bindings::ssr_settings.max_perceptual_roughness
+        && perceptual_roughness >= view_bindings::ssr_settings.min_perceptual_roughness;
+}
+
 @if(CONTACT_SHADOWS && DEPTH_PREPASS)
 fn calculate_contact_shadow(
     world_position: vec3<f32>,
@@ -724,8 +730,7 @@ fn apply_pbr_lighting(
     // will accumulate the specular part (including the environment map fallback
     // if SSR misses).
     @if(SCREEN_SPACE_REFLECTIONS)
-    let use_ssr = perceptual_roughness <= view_bindings::ssr_settings.max_perceptual_roughness
-        && perceptual_roughness >= view_bindings::ssr_settings.min_perceptual_roughness;
+    let use_ssr = uses_ssr(perceptual_roughness);
     @else   // SCREEN_SPACE_REFLECTIONS
     let use_ssr = false;
 
