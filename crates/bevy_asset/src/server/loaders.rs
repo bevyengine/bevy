@@ -1,10 +1,11 @@
 use crate::{
     loader::{AssetLoader, ErasedAssetLoader},
     path::AssetPath,
+    MissingAssetLoaderForExtensionError, MissingAssetLoaderForTypeNameError,
 };
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, string::ToString, sync::Arc, vec, vec::Vec};
 use async_broadcast::RecvError;
-use bevy_platform::collections::HashMap;
+use bevy_platform::{collections::HashMap, sync::RwLockReadGuard};
 use thiserror::Error;
 use tracing::warn;
 
@@ -116,6 +117,23 @@ impl AssetLoaders {
         self.get_by_index(index)
     }
 
+    /// Gets the [`AssetLoader`] by its name, awaiting the loader if it is still pending.
+    ///
+    /// Note: this method can't be self, because we need to drop the [`RwLockReadGuard`] **before**
+    /// awaiting, otherwise the future won't be [`Send`].
+    pub(crate) fn get_by_name_async(
+        this: RwLockReadGuard<'_, Self>,
+        name: &str,
+    ) -> impl Future<Output = Result<Arc<dyn ErasedAssetLoader>, MissingAssetLoaderForTypeNameError>>
+    {
+        let error = || MissingAssetLoaderForTypeNameError {
+            type_name: name.to_string(),
+        };
+
+        let loader = this.get_by_name(name).ok_or_else(error);
+        async move { loader?.get().await.map_err(|_| error()) }
+    }
+
     /// Find an [`AssetLoader`] based on provided search criteria
     pub(crate) fn find(&self, asset_path: &AssetPath<'_>) -> Option<MaybeAssetLoader> {
         let try_extension = |extension| {
@@ -163,6 +181,32 @@ impl AssetLoaders {
             .find_map(|index| self.get_by_index(index))?;
 
         Some(result)
+    }
+
+    /// Gets the [`AssetLoader`] by the path of the asset we want to load, awaiting the loader if it
+    /// is still pending.
+    pub(crate) fn get_by_path_async(
+        this: RwLockReadGuard<'_, Self>,
+        path: &AssetPath<'_>,
+    ) -> impl Future<Output = Result<Arc<dyn ErasedAssetLoader>, MissingAssetLoaderForExtensionError>>
+    {
+        let error = || {
+            let Some(full_extension) = path.get_full_extension() else {
+                return MissingAssetLoaderForExtensionError {
+                    extensions: Vec::new(),
+                };
+            };
+
+            let mut extensions = vec![full_extension.to_string()];
+            extensions.extend(
+                AssetPath::iter_secondary_extensions(full_extension).map(ToString::to_string),
+            );
+
+            MissingAssetLoaderForExtensionError { extensions }
+        };
+
+        let loader = this.get_by_path(path).ok_or_else(error);
+        async move { loader?.get().await.map_err(|_| error()) }
     }
 }
 
