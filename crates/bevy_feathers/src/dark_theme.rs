@@ -346,6 +346,10 @@ pub fn create_dark_theme() -> ThemeProps {
             (tokens::MENUITEM_BG_FOCUSED, semantic::FILL_ITEM_PRESSED),
             (tokens::MENUITEM_TEXT, semantic::TEXT_ON_ACCENT),
             (tokens::MENUITEM_TEXT_DISABLED, semantic::TEXT_DISABLED),
+            // Tooltips
+            (tokens::TOOLTIP_BG, semantic::SURFACE_WINDOW),
+            (tokens::TOOLTIP_BORDER, semantic::BORDER_DEFAULT),
+            (tokens::TOOLTIP_TEXT, semantic::TEXT_DEFAULT),
             // Text Input
             (tokens::TEXT_INPUT_BG, semantic::FILL_FIELD_DEFAULT),
             (tokens::TEXT_INPUT_LABEL_BG, semantic::FILL_SOLID_DEFAULT),
