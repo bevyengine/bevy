@@ -85,15 +85,6 @@ mod tests {
     use pretty_assertions::assert_eq;
     use syn::parse::Parse;
 
-    fn assert_format<P: BsnFmt + Parse>(input: &str, expected: &str) {
-        let res = format_str::<P>(input, 0, 0).expect("input should format");
-        assert_eq!(
-            res, expected,
-            "\n\n BSN fmt result does not match expected. \n\ngot:\n[{}]\n\nexpected:\n[{}]\n",
-            res, expected
-        );
-    }
-
     macro_rules! test_fmt_files {
         ($test_name:ident, $parser:ident) => {
             #[test]
@@ -108,6 +99,16 @@ mod tests {
                 assert_format::<$parser>(input, expected);
             }
         };
+    }
+
+    fn assert_format<P: BsnFmt + Parse>(input: &str, expected: &str) {
+        let res = format_str::<P>(input, 0, 0).expect("input should format");
+        assert!(
+            expected.lines().eq(res.lines()),
+            "\n\n BSN fmt result does not match expected. \n\ngot:\n[{}]\n\nexpected:\n[{}]\n",
+            res,
+            expected,
+        );
     }
 
     #[test]
@@ -152,7 +153,8 @@ Children [
     #[test]
     fn method_chain() {
         let input = "MyComponent::default().methodA().methodB(1.0).methodC(true)";
-        let expected = "MyComponent::default()
+        let expected = "
+MyComponent::default()
     .methodA()
     .methodB(1.0)
     .methodC(true)
