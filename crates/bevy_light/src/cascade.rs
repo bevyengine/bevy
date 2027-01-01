@@ -206,36 +206,61 @@ pub fn build_directional_light_cascades(
     directional_light_shadow_map: Res<DirectionalLightShadowMap>,
     views: Query<(
         Entity,
-        &GlobalTransform,
-        &Projection,
+        Ref<GlobalTransform>,
+        Ref<Projection>,
         &Camera,
         Option<&RenderLayers>,
     )>,
+    mut previous: Local<Vec<Entity>>,
     mut lights: Query<(
-        &GlobalTransform,
+        Entity,
+        Ref<GlobalTransform>,
         &DirectionalLight,
-        &CascadeShadowConfig,
+        Ref<CascadeShadowConfig>,
         &mut Cascades,
         Option<&RenderLayers>,
     )>,
 ) {
-    let views = views
+    let active_views = views
         .iter()
         .filter_map(|(entity, transform, projection, camera, layers)| {
             if camera.is_active {
-                Some((entity, projection, transform.to_matrix(), layers))
+                let dirty = transform.is_changed()
+                    || projection.is_changed()
+                    || matches!(*projection, Projection::Custom(_));
+                Some((
+                    entity,
+                    projection.into_inner(),
+                    transform.to_matrix(),
+                    layers,
+                    dirty,
+                ))
             } else {
                 None
             }
         })
         .collect::<Vec<_>>();
 
-    for (transform, directional_light, cascades_config, mut cascades, light_layers) in &mut lights {
+    // A light absent from the last run may have missed input changes. Query reordering
+    // only causes a conservative rebuild, since reuse requires the same entity in the same slot.
+    let lights = lights.iter_mut();
+    previous.resize(lights.len(), Entity::PLACEHOLDER);
+    for ((id, transform, directional_light, cascades_config, mut cascades, light_layers), last) in
+        lights.zip(previous.iter_mut())
+    {
+        let reentered = core::mem::replace(last, id) != id;
         let light_layers = light_layers.unwrap_or_default();
-        cascades.cascades.clear();
         if !directional_light.shadow_maps_enabled {
+            if !cascades.cascades.is_empty() {
+                cascades.cascades.clear();
+            }
             continue;
         }
+        let rebuild = reentered
+            || transform.is_changed()
+            || cascades_config.is_changed()
+            || directional_light_shadow_map.is_changed()
+            || cascades.is_changed();
 
         // It is very important to the numerical and thus visual stability of shadows that
         // `world_from_light` has orthogonal upper-left 3x3 and zero translation.
@@ -247,31 +272,42 @@ pub fn build_directional_light_cascades(
         // The transpose is the inverse for orthogonal matrices.
         let light_from_world = world_from_light.transpose();
 
-        for (view_entity, projection, world_from_view, view_layers) in views.iter().copied() {
+        let mut matching_views = 0;
+        for &(view_entity, projection, world_from_view, view_layers, view_changed) in &active_views
+        {
             if !light_layers.intersects(view_layers.unwrap_or_default()) {
+                continue;
+            }
+
+            matching_views += 1;
+            if !rebuild && !view_changed && cascades.cascades.contains_key(&view_entity) {
                 continue;
             }
 
             let light_view_from_camera = light_from_world * world_from_view;
             let overlap_factor = 1.0 - cascades_config.overlap_proportion;
-            let far_bounds = cascades_config.bounds.iter();
-            let near_bounds = [cascades_config.minimum_distance]
-                .into_iter()
-                .chain(far_bounds.clone().map(|bound| overlap_factor * bound));
-            let view_cascades = near_bounds
-                .zip(far_bounds)
-                .map(|(near_bound, far_bound)| {
-                    // Negate bounds as -z is camera forward direction.
-                    let corners = projection.get_frustum_corners(-near_bound, -far_bound);
-                    calculate_cascade(
-                        corners,
-                        directional_light_shadow_map.size as f32,
-                        world_from_light,
-                        light_view_from_camera,
-                    )
+            let view_cascades = cascades.cascades.entry(view_entity).or_default();
+            view_cascades.clear();
+            let mut near_bound = cascades_config.minimum_distance;
+            for &far_bound in &cascades_config.bounds {
+                // Negate bounds as -z is camera forward direction.
+                let corners = projection.get_frustum_corners(-near_bound, -far_bound);
+                view_cascades.push(calculate_cascade(
+                    corners,
+                    directional_light_shadow_map.size as f32,
+                    world_from_light,
+                    light_view_from_camera,
+                ));
+                near_bound = overlap_factor * far_bound;
+            }
+        }
+
+        if matching_views != cascades.cascades.len() {
+            cascades.cascades.retain(|&entity, _| {
+                views.get(entity).is_ok_and(|(_, _, _, camera, layers)| {
+                    camera.is_active && light_layers.intersects(layers.unwrap_or_default())
                 })
-                .collect();
-            cascades.cascades.insert(view_entity, view_cascades);
+            });
         }
     }
 }
@@ -473,5 +509,174 @@ mod tests {
             .unwrap()
             .frusta
             .contains_key(&camera));
+    }
+
+    fn cascade_scene() -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.init_resource::<DirectionalLightShadowMap>();
+        app.add_systems(
+            Update,
+            (
+                build_directional_light_cascades,
+                crate::update_directional_light_frusta,
+            )
+                .chain(),
+        );
+        let view = app
+            .world_mut()
+            .spawn((
+                Camera::default(),
+                Projection::default(),
+                GlobalTransform::default(),
+            ))
+            .id();
+        let light = app
+            .world_mut()
+            .spawn((
+                DirectionalLight {
+                    shadow_maps_enabled: true,
+                    ..Default::default()
+                },
+                Cascades::default(),
+                CascadesFrusta::default(),
+                ViewVisibility::VISIBLE,
+                CascadeShadowConfig::default(),
+                GlobalTransform::default(),
+            ))
+            .id();
+        app.update();
+        (app, view, light)
+    }
+
+    #[test]
+    fn stationary_cascades_do_not_change_until_an_input_changes() {
+        let (mut app, camera, light) = cascade_scene();
+        let versions = |app: &App| {
+            let entity = app.world().entity(light);
+            (
+                entity.get_ref::<Cascades>().unwrap().last_changed(),
+                entity.get_ref::<CascadesFrusta>().unwrap().last_changed(),
+            )
+        };
+        let first = versions(&app);
+        app.update();
+        assert_eq!(first, versions(&app));
+        let before = app.world().get::<Cascades>(light).unwrap().cascades[&camera][0].clone();
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from_xyz(10.0, 0.0, 0.0));
+        app.update();
+        assert_ne!(first, versions(&app));
+        let after = &app.world().get::<Cascades>(light).unwrap().cascades[&camera][0];
+        assert_ne!(before.clip_from_world, after.clip_from_world);
+        app.world_mut()
+            .resource_mut::<DirectionalLightShadowMap>()
+            .size *= 2;
+        app.update();
+        assert_eq!(
+            app.world().get::<Cascades>(light).unwrap().cascades[&camera][0].texel_size,
+            before.texel_size * 0.5
+        );
+    }
+
+    #[test]
+    fn cascade_cache_tracks_view_membership_and_shadow_toggle() {
+        let (mut app, camera, light) = cascade_scene();
+        let check = |app: &App, expected: &[Entity]| {
+            let c = &app.world().get::<Cascades>(light).unwrap().cascades;
+            let f = &app.world().get::<CascadesFrusta>(light).unwrap().frusta;
+            assert_eq!((c.len(), f.len()), (expected.len(), expected.len()));
+            for view in expected {
+                assert!(c.contains_key(view) && f.contains_key(view));
+            }
+        };
+        let second = app
+            .world_mut()
+            .spawn((
+                Camera::default(),
+                Projection::default(),
+                GlobalTransform::default(),
+            ))
+            .id();
+        app.update();
+        check(&app, &[camera, second]);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(RenderLayers::layer(2));
+        app.update();
+        check(&app, &[second]);
+        app.world_mut().entity_mut(camera).remove::<RenderLayers>();
+        app.world_mut().get_mut::<Camera>(second).unwrap().is_active = false;
+        app.update();
+        check(&app, &[camera]);
+        app.world_mut()
+            .get_mut::<DirectionalLight>(light)
+            .unwrap()
+            .shadow_maps_enabled = false;
+        app.update();
+        check(&app, &[]);
+        app.world_mut()
+            .get_mut::<DirectionalLight>(light)
+            .unwrap()
+            .shadow_maps_enabled = true;
+        app.update();
+        check(&app, &[camera]);
+        app.world_mut().despawn(camera);
+        app.update();
+        check(&app, &[]);
+    }
+
+    #[test]
+    fn reattached_light_uses_camera_changes_while_detached() {
+        let (mut app, camera, light) = cascade_scene();
+        let before =
+            app.world().get::<Cascades>(light).unwrap().cascades[&camera][0].clip_from_world;
+        app.world_mut()
+            .entity_mut(light)
+            .remove::<DirectionalLight>();
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from_xyz(100.0, 0.0, 0.0));
+        app.update();
+        app.world_mut().entity_mut(light).insert(DirectionalLight {
+            shadow_maps_enabled: true,
+            ..Default::default()
+        });
+        app.update();
+        assert_ne!(
+            before,
+            app.world().get::<Cascades>(light).unwrap().cascades[&camera][0].clip_from_world
+        );
+    }
+
+    #[test]
+    fn cached_data_is_refreshed_after_leaving_a_system_query() {
+        use bevy_ecs::entity_disabling::Disabled;
+        let (mut app, camera, light) = cascade_scene();
+        let plane = |app: &App| {
+            app.world().get::<CascadesFrusta>(light).unwrap().frusta[&camera][0]
+                .0
+                .half_spaces[0]
+                .normal_d()
+        };
+        let initial = plane(&app);
+        app.world_mut().entity_mut(light).insert(Disabled);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from_xyz(100.0, 0.0, 0.0));
+        app.update();
+        app.world_mut().entity_mut(light).remove::<Disabled>();
+        app.update();
+        let moved = plane(&app);
+        assert_ne!(initial, moved);
+
+        app.world_mut().entity_mut(light).insert(Camera::default());
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::default());
+        app.update();
+        app.world_mut().entity_mut(light).remove::<Camera>();
+        app.update();
+        assert_eq!(plane(&app), initial);
     }
 }
