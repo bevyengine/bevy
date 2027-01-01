@@ -6,6 +6,7 @@ use bevy_input::{
     gestures::*,
     keyboard::{KeyboardFocusLost, KeyboardInput},
     mouse::{MouseButtonInput, MouseMotion, MouseWheel},
+    timestamp::InputTimestamp,
     touch::TouchInput,
 };
 use bevy_math::{DVec2, IVec2, Vec2};
@@ -200,6 +201,8 @@ pub struct CursorMoved {
     //  transformed by the OS to implement effects such as cursor acceleration, it should
     // not be used to implement non-cursor-like interactions such as 3D camera control.
     pub delta: Option<Vec2>,
+    /// When this input occurred.
+    pub timestamp: InputTimestamp,
 }
 
 /// An event reporting that the mouse cursor has moved inside a window, as reported by a window backend.
@@ -219,6 +222,8 @@ pub struct RawCursorMoved {
     pub window: Entity,
     /// The cursor position in physical pixels.
     pub physical_position: DVec2,
+    /// When this input occurred.
+    pub timestamp: InputTimestamp,
 }
 
 /// An event that is sent whenever the user's cursor enters a window.

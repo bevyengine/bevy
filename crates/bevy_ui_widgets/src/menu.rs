@@ -1225,6 +1225,7 @@ mod tests {
 
     fn press_key(app: &mut App, key_code: KeyCode, window: Entity) {
         use bevy_input::keyboard::{Key, NativeKey};
+        use bevy_input::timestamp::InputTimestamp;
         let logical_key = match key_code {
             KeyCode::ArrowLeft => Key::ArrowLeft,
             KeyCode::ArrowRight => Key::ArrowRight,
@@ -1240,7 +1241,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
-            timestamp: Duration::default(),
+            timestamp: InputTimestamp::default(),
         });
         app.update();
     }

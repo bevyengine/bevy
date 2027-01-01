@@ -21,7 +21,7 @@ mod axis;
 mod button_input;
 /// Common run conditions
 pub mod common_conditions;
-mod timestamp;
+pub mod timestamp;
 
 #[cfg(feature = "gamepad")]
 pub mod gamepad;

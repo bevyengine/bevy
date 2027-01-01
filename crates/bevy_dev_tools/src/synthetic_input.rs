@@ -27,6 +27,7 @@ use bevy_ecs::{
 use bevy_input::{
     keyboard::{Key, KeyCode, KeyboardInput, NativeKeyCode},
     mouse::{MouseButton, MouseButtonInput},
+    timestamp::InputTimestamp,
     ButtonState,
 };
 use bevy_math::Vec2;
@@ -442,6 +443,7 @@ pub fn write_due_input(
                 WindowEvent::CursorMoved(RawCursorMoved {
                     window,
                     physical_position: position.as_dvec2(),
+                    timestamp: InputTimestamp::synthetic(time.elapsed()),
                 })
             }
             QueuedInput::Button {
@@ -452,7 +454,7 @@ pub fn write_due_input(
                 button,
                 state,
                 window,
-                timestamp: time.elapsed(),
+                timestamp: InputTimestamp::synthetic(time.elapsed()),
             }),
             QueuedInput::Key {
                 window,
@@ -467,7 +469,7 @@ pub fn write_due_input(
                 text: text.map(|text| text.as_str().into()),
                 repeat: false,
                 window,
-                timestamp: time.elapsed(),
+                timestamp: InputTimestamp::synthetic(time.elapsed()),
             }),
         });
     }

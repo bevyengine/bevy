@@ -368,6 +368,7 @@ mod tests {
     use bevy_camera::{
         ComputedCameraValues, NormalizedRenderTarget, RenderTarget, RenderTargetInfo, Viewport,
     };
+    use bevy_input::timestamp::InputTimestamp;
     use bevy_input::{keyboard::Key, InputPlugin};
     use bevy_input_focus::{
         pointer_focus::PointerFocusPlugin, tab_navigation::TabIndex, InputDispatchPlugin,
@@ -626,7 +627,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
-            timestamp: Duration::default(),
+            timestamp: InputTimestamp::default(),
         });
         f.app.update();
     }

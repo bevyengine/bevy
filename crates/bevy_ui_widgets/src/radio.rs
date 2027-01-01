@@ -384,6 +384,7 @@ pub fn radio_self_update(
 
 #[cfg(test)]
 mod tests {
+    use bevy_input::timestamp::InputTimestamp;
     use std::time::Duration;
 
     use super::*;
@@ -486,7 +487,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
-            timestamp: Duration::default(),
+            timestamp: InputTimestamp::default(),
         });
         app.update();
 

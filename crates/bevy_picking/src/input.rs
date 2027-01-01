@@ -23,7 +23,6 @@ use bevy_input::{
 use bevy_math::Vec2;
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::prelude::*;
-use bevy_time::{Real, Time};
 use bevy_window::{PrimaryWindow, Window, WindowEvent, WindowRef};
 use tracing::debug;
 
@@ -128,8 +127,6 @@ pub fn mouse_pick_events(
     mut cursor_last: Local<Vec2>,
     // Output
     mut pointer_inputs: MessageWriter<PointerInput>,
-    // Event Timestamp
-    time: Res<Time<Real>>,
 ) {
     for window_event in window_events.read() {
         match window_event {
@@ -154,7 +151,7 @@ pub fn mouse_pick_events(
                     PointerAction::Move {
                         delta: position - *cursor_last,
                     },
-                    time.elapsed(),
+                    event.timestamp,
                 ));
                 *cursor_last = position;
             }
@@ -230,8 +227,6 @@ pub fn touch_pick_events(
     // Output
     mut commands: Commands,
     mut pointer_inputs: MessageWriter<PointerInput>,
-    // Event Timestamp
-    time: Res<Time<Real>>,
 ) {
     for window_event in window_events.read() {
         if let WindowEvent::TouchInput(touch) = window_event {
@@ -254,7 +249,7 @@ pub fn touch_pick_events(
                         pointer,
                         location,
                         PointerAction::Press(PointerButton::Primary),
-                        time.elapsed(),
+                        touch.timestamp,
                     ));
 
                     touch_cache.insert(touch.id, *touch);
@@ -271,7 +266,7 @@ pub fn touch_pick_events(
                             PointerAction::Move {
                                 delta: touch.position - last_touch.position,
                             },
-                            time.elapsed(),
+                            touch.timestamp,
                         ));
                     }
                     touch_cache.insert(touch.id, *touch);
@@ -281,7 +276,7 @@ pub fn touch_pick_events(
                         pointer,
                         location,
                         PointerAction::Release(PointerButton::Primary),
-                        time.elapsed(),
+                        touch.timestamp,
                     ));
                     touch_cache.remove(&touch.id);
                 }
@@ -290,7 +285,7 @@ pub fn touch_pick_events(
                         pointer,
                         location,
                         PointerAction::Cancel,
-                        time.elapsed(),
+                        touch.timestamp,
                     ));
                     touch_cache.remove(&touch.id);
                 }

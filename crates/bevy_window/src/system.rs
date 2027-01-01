@@ -45,6 +45,7 @@ pub fn send_typed_window_events(
                 WindowEvent::CursorMoved(RawCursorMoved {
                     window,
                     physical_position,
+                    timestamp,
                 }) => {
                     let Some(mut window_component) = world.get_mut::<Window>(window) else {
                         continue;
@@ -58,6 +59,7 @@ pub fn send_typed_window_events(
                         delta: last_position.map(|last_position| {
                             (physical_position.as_vec2() - last_position) / scale_factor
                         }),
+                        timestamp,
                     });
                 }
                 WindowEvent::FileDragAndDrop(e) => {

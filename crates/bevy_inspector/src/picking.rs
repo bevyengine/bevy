@@ -502,7 +502,7 @@ pub(crate) fn pick_for_inspector(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use bevy_input::timestamp::InputTimestamp;
 
     use bevy_app::Update;
     use bevy_app::{App, PreUpdate, TaskPoolPlugin};
@@ -596,7 +596,7 @@ mod tests {
     }
 
     fn send_pointer(app: &mut App, pointer: PointerId, action: PointerAction) {
-        let timestamp = app.world().resource::<Time<Real>>().elapsed();
+        let timestamp = InputTimestamp::synthetic(app.world().resource::<Time<Real>>().elapsed());
         app.world_mut()
             .write_message(PointerInput::new(pointer, location(), action, timestamp));
         app.update();
@@ -1284,7 +1284,7 @@ mod tests {
     }
 
     fn mouse_button(app: &mut App, state: ButtonState) {
-        let timestamp = app.world().resource::<Time<Real>>().elapsed();
+        let timestamp = InputTimestamp::synthetic(app.world().resource::<Time<Real>>().elapsed());
         app.world_mut().write_message(MouseButtonInput {
             button: MouseButton::Left,
             state,
@@ -1321,7 +1321,7 @@ mod tests {
         write_hits(&mut app, &[(subject, 1.0)]);
         mouse_button(&mut app, ButtonState::Pressed);
         mouse_button(&mut app, ButtonState::Released);
-        let timestamp = app.world().resource::<Time<Real>>().elapsed();
+        let timestamp = InputTimestamp::synthetic(app.world().resource::<Time<Real>>().elapsed());
         app.world_mut().write_message(PointerInput::new(
             PointerId::Mouse,
             location(),
@@ -1346,7 +1346,7 @@ mod tests {
         write_hits(&mut app, &[(tree, 0.0)]);
         mouse_button(&mut app, ButtonState::Released);
         mouse_button(&mut app, ButtonState::Pressed);
-        let timestamp = app.world().resource::<Time<Real>>().elapsed();
+        let timestamp = InputTimestamp::synthetic(app.world().resource::<Time<Real>>().elapsed());
         app.world_mut().write_message(PointerInput::new(
             PointerId::Mouse,
             location(),
@@ -1402,7 +1402,7 @@ mod tests {
             window: Entity::PLACEHOLDER,
             force: None,
             id: 0,
-            timestamp: Duration::default(),
+            timestamp: InputTimestamp::default(),
         });
         write_pointer_hits(app, PointerId::Touch(0), hits);
         send_pointer(app, PointerId::Touch(0), action);

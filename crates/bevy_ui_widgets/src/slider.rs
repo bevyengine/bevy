@@ -776,7 +776,7 @@ impl Plugin for SliderPlugin {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use bevy_input::timestamp::InputTimestamp;
 
     use super::*;
     use bevy_camera::NormalizedRenderTarget;
@@ -886,7 +886,7 @@ mod tests {
             text: None,
             repeat: false,
             window,
-            timestamp: Duration::default(),
+            timestamp: InputTimestamp::default(),
         });
         app.update();
     }

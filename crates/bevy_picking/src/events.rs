@@ -1548,6 +1548,7 @@ mod tests {
 
     use super::*;
     use crate::hover::PointerCaptureMap;
+    use bevy_input::timestamp::InputTimestamp;
 
     const POINTER_ID: PointerId = PointerId::Mouse;
     const STUB_LOCATION: Location = Location {
@@ -1851,7 +1852,7 @@ mod tests {
                 POINTER_ID,
                 STUB_LOCATION,
                 action,
-                Duration::default(),
+                InputTimestamp::default(),
             ));
     }
 
@@ -2691,7 +2692,7 @@ mod tests {
                 touch_id,
                 STUB_LOCATION,
                 PointerAction::Press(PointerButton::Primary),
-                Duration::default(),
+                InputTimestamp::default(),
             ));
         assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
         assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
@@ -2718,7 +2719,7 @@ mod tests {
                 touch_id,
                 STUB_LOCATION,
                 PointerAction::Release(PointerButton::Primary),
-                Duration::default(),
+                InputTimestamp::default(),
             ));
         assert!(app.world_mut().run_system_cached(generate_hovermap).is_ok());
         assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
@@ -2789,7 +2790,7 @@ mod tests {
                 touch_one,
                 STUB_LOCATION,
                 PointerAction::Press(PointerButton::Primary),
-                Duration::default(),
+                InputTimestamp::default(),
             ));
         assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
 
@@ -2803,7 +2804,7 @@ mod tests {
                 touch_one,
                 STUB_LOCATION,
                 PointerAction::Release(PointerButton::Primary),
-                Duration::default(),
+                InputTimestamp::default(),
             ));
         assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
 
@@ -2824,7 +2825,7 @@ mod tests {
                 touch_two,
                 STUB_LOCATION,
                 PointerAction::Press(PointerButton::Primary),
-                Duration::default(),
+                InputTimestamp::default(),
             ));
         app.world_mut()
             .resource_mut::<Messages<PointerInput>>()
@@ -2832,7 +2833,7 @@ mod tests {
                 touch_two,
                 STUB_LOCATION,
                 PointerAction::Release(PointerButton::Primary),
-                Duration::default(),
+                InputTimestamp::default(),
             ));
         assert!(app.world_mut().run_system_cached(pointer_events).is_ok());
 

@@ -2,7 +2,7 @@
 
 use core::{ops::RangeInclusive, time::Duration};
 
-use crate::{Axis, ButtonInput, ButtonState};
+use crate::{timestamp::InputTimestamp, Axis, ButtonInput, ButtonState};
 use alloc::string::String;
 #[cfg(feature = "bevy_reflect")]
 use bevy_ecs::prelude::ReflectComponent;
@@ -99,8 +99,8 @@ pub struct RawGamepadButtonChangedEvent {
     pub button: GamepadButton,
     /// The value of the button.
     pub value: f32,
-    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
-    pub timestamp: Duration,
+    /// When this input occurred.
+    pub timestamp: InputTimestamp,
 }
 
 impl RawGamepadButtonChangedEvent {
@@ -109,7 +109,7 @@ impl RawGamepadButtonChangedEvent {
         gamepad: Entity,
         button_type: GamepadButton,
         value: f32,
-        timestamp: Duration,
+        timestamp: InputTimestamp,
     ) -> Self {
         Self {
             gamepad,
@@ -139,13 +139,18 @@ pub struct RawGamepadAxisChangedEvent {
     pub axis: GamepadAxis,
     /// The value of the axis.
     pub value: f32,
-    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
-    pub timestamp: Duration,
+    /// When this input occurred.
+    pub timestamp: InputTimestamp,
 }
 
 impl RawGamepadAxisChangedEvent {
     /// Creates a [`RawGamepadAxisChangedEvent`].
-    pub fn new(gamepad: Entity, axis_type: GamepadAxis, value: f32, timestamp: Duration) -> Self {
+    pub fn new(
+        gamepad: Entity,
+        axis_type: GamepadAxis,
+        value: f32,
+        timestamp: InputTimestamp,
+    ) -> Self {
         Self {
             gamepad,
             axis: axis_type,
@@ -173,13 +178,13 @@ pub struct GamepadConnectionEvent {
     pub gamepad: Entity,
     /// The change in the gamepads connection.
     pub connection: GamepadConnection,
-    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
-    pub timestamp: Duration,
+    /// When this input occurred.
+    pub timestamp: InputTimestamp,
 }
 
 impl GamepadConnectionEvent {
     /// Creates a [`GamepadConnectionEvent`].
-    pub fn new(gamepad: Entity, connection: GamepadConnection, timestamp: Duration) -> Self {
+    pub fn new(gamepad: Entity, connection: GamepadConnection, timestamp: InputTimestamp) -> Self {
         Self {
             gamepad,
             connection,
@@ -217,8 +222,8 @@ pub struct GamepadButtonStateChangedEvent {
     pub button: GamepadButton,
     /// The pressed state of the button.
     pub state: ButtonState,
-    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
-    pub timestamp: Duration,
+    /// When this input occurred.
+    pub timestamp: InputTimestamp,
 }
 
 impl GamepadButtonStateChangedEvent {
@@ -227,7 +232,7 @@ impl GamepadButtonStateChangedEvent {
         entity: Entity,
         button: GamepadButton,
         state: ButtonState,
-        timestamp: Duration,
+        timestamp: InputTimestamp,
     ) -> Self {
         Self {
             entity,
@@ -259,8 +264,8 @@ pub struct GamepadButtonChangedEvent {
     pub state: ButtonState,
     /// The analog value of the button (rescaled to be in the 0.0..=1.0 range).
     pub value: f32,
-    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
-    pub timestamp: Duration,
+    /// When this input occurred.
+    pub timestamp: InputTimestamp,
 }
 
 impl GamepadButtonChangedEvent {
@@ -270,7 +275,7 @@ impl GamepadButtonChangedEvent {
         button: GamepadButton,
         state: ButtonState,
         value: f32,
-        timestamp: Duration,
+        timestamp: InputTimestamp,
     ) -> Self {
         Self {
             entity,
@@ -301,13 +306,13 @@ pub struct GamepadAxisChangedEvent {
     pub axis: GamepadAxis,
     /// The value of this axis (rescaled to account for axis settings).
     pub value: f32,
-    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
-    pub timestamp: Duration,
+    /// When this input occurred.
+    pub timestamp: InputTimestamp,
 }
 
 impl GamepadAxisChangedEvent {
     /// Creates a new [`GamepadAxisChangedEvent`].
-    pub fn new(entity: Entity, axis: GamepadAxis, value: f32, timestamp: Duration) -> Self {
+    pub fn new(entity: Entity, axis: GamepadAxis, value: f32, timestamp: InputTimestamp) -> Self {
         Self {
             entity,
             axis,
@@ -1861,8 +1866,6 @@ impl GamepadRumbleRequest {
 
 #[cfg(test)]
 mod tests {
-    use core::time::Duration;
-
     use super::{
         gamepad_connection_system, gamepad_event_processing_system, AxisSettings,
         AxisSettingsError, ButtonAxisSettings, ButtonSettings, ButtonSettingsError, Gamepad,
@@ -1872,7 +1875,7 @@ mod tests {
         GamepadConnectionEvent, GamepadEvent, GamepadSettings, RawGamepadAxisChangedEvent,
         RawGamepadButtonChangedEvent, RawGamepadEvent,
     };
-    use crate::ButtonState;
+    use crate::{timestamp::InputTimestamp, ButtonState};
     use alloc::string::ToString;
     use bevy_app::{App, PreUpdate};
     use bevy_ecs::entity::Entity;
@@ -2280,7 +2283,7 @@ mod tests {
                         vendor_id: None,
                         product_id: None,
                     },
-                    Duration::default(),
+                    InputTimestamp::default(),
                 ));
             gamepad
         }
@@ -2292,7 +2295,7 @@ mod tests {
                 .write(GamepadConnectionEvent::new(
                     gamepad,
                     Disconnected,
-                    Duration::default(),
+                    InputTimestamp::default(),
                 ));
         }
 
@@ -2509,25 +2512,25 @@ mod tests {
                     entity,
                     GamepadAxis::LeftStickY,
                     0.5,
-                    Duration::default(),
+                    InputTimestamp::default(),
                 )),
                 RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                     entity,
                     GamepadAxis::RightStickX,
                     0.6,
-                    Duration::default(),
+                    InputTimestamp::default(),
                 )),
                 RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                     entity,
                     GamepadAxis::RightZ,
                     -0.4,
-                    Duration::default(),
+                    InputTimestamp::default(),
                 )),
                 RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                     entity,
                     GamepadAxis::RightStickY,
                     -0.8,
-                    Duration::default(),
+                    InputTimestamp::default(),
                 )),
             ]);
         ctx.update();
@@ -2555,21 +2558,21 @@ mod tests {
                 entity,
                 GamepadAxis::LeftStickX,
                 base_value,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             // Event below threshold, should be filtered
             RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                 entity,
                 GamepadAxis::LeftStickX,
                 base_value + settings.threshold - 0.01,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             // Event above threshold
             RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                 entity,
                 GamepadAxis::LeftStickX,
                 base_value + settings.threshold + 0.01,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
         ];
         ctx.app
@@ -2601,14 +2604,14 @@ mod tests {
                 entity,
                 GamepadAxis::LeftStickX,
                 settings.deadzone_upperbound - 0.01,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             // Event above deadzone lowerbound should be filtered
             RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                 entity,
                 GamepadAxis::LeftStickX,
                 settings.deadzone_lowerbound + 0.01,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
         ];
         ctx.app
@@ -2639,27 +2642,27 @@ mod tests {
                 entity,
                 GamepadAxis::LeftStickX,
                 1.0,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             // Event below deadzone upperbound should be rounded to 0
             RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                 entity,
                 GamepadAxis::LeftStickX,
                 settings.deadzone_upperbound - 0.01,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                 entity,
                 GamepadAxis::LeftStickX,
                 1.0,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             // Event above deadzone lowerbound should be rounded to 0
             RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                 entity,
                 GamepadAxis::LeftStickX,
                 settings.deadzone_lowerbound + 0.01,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
         ];
         let results = [1.0, 0.0, 1.0, 0.0];
@@ -2700,27 +2703,27 @@ mod tests {
                 entity,
                 GamepadAxis::LeftStickX,
                 1.0,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             // Event above livezone upperbound should be filtered
             RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                 entity,
                 GamepadAxis::LeftStickX,
                 settings.livezone_upperbound + 0.01,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                 entity,
                 GamepadAxis::LeftStickX,
                 -1.0,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             // Event below livezone lowerbound should be filtered
             RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                 entity,
                 GamepadAxis::LeftStickX,
                 settings.livezone_lowerbound - 0.01,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
         ];
         ctx.app
@@ -2752,14 +2755,14 @@ mod tests {
                 entity,
                 GamepadAxis::LeftStickX,
                 settings.livezone_upperbound + 0.01,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             // Event below livezone lowerbound should be rounded to -1
             RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(
                 entity,
                 GamepadAxis::LeftStickX,
                 settings.livezone_lowerbound - 0.01,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
         ];
         let results = [1.0, -1.0];
@@ -2798,7 +2801,7 @@ mod tests {
             entity,
             GamepadButton::DPadDown,
             digital_settings.press_threshold,
-            Duration::default(),
+            InputTimestamp::default(),
         ))];
         ctx.app
             .world_mut()
@@ -2864,7 +2867,7 @@ mod tests {
             entity,
             GamepadButton::DPadDown,
             digital_settings.press_threshold,
-            Duration::default(),
+            InputTimestamp::default(),
         )));
         ctx.update();
 
@@ -2899,7 +2902,7 @@ mod tests {
             entity,
             GamepadButton::DPadDown,
             digital_settings.press_threshold,
-            Duration::default(),
+            InputTimestamp::default(),
         )));
         ctx.update();
 
@@ -2911,7 +2914,7 @@ mod tests {
             entity,
             GamepadButton::DPadDown,
             digital_settings.release_threshold - 0.01,
-            Duration::default(),
+            InputTimestamp::default(),
         )));
         ctx.update();
         assert_eq!(
@@ -2965,13 +2968,13 @@ mod tests {
                 entity,
                 GamepadButton::DPadDown,
                 digital_settings.press_threshold,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
                 entity,
                 GamepadButton::DPadDown,
                 digital_settings.release_threshold - 0.01,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
         ]);
         ctx.update();
@@ -3012,35 +3015,35 @@ mod tests {
                 entity,
                 GamepadButton::DPadDown,
                 digital_settings.press_threshold,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             // Should trigger event
             RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
                 entity,
                 GamepadButton::DPadDown,
                 digital_settings.release_threshold,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             // Shouldn't trigger a state changed event
             RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
                 entity,
                 GamepadButton::DPadDown,
                 digital_settings.release_threshold - analog_settings.threshold * 1.01,
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             // Shouldn't trigger any event
             RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
                 entity,
                 GamepadButton::DPadDown,
                 digital_settings.release_threshold - (analog_settings.threshold * 1.5),
-                Duration::default(),
+                InputTimestamp::default(),
             )),
             // Shouldn't trigger a state changed event
             RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
                 entity,
                 GamepadButton::DPadDown,
                 digital_settings.release_threshold - (analog_settings.threshold * 2.02),
-                Duration::default(),
+                InputTimestamp::default(),
             )),
         ];
         ctx.send_raw_gamepad_event_batch(events);

@@ -12,6 +12,7 @@ use bevy_input::{
     gestures::*,
     keyboard::{Key, KeyCode, KeyboardInput},
     mouse::{MouseButtonInput, MouseMotion, MouseScrollUnit, MouseWheel},
+    timestamp::{InputTimestamp, TimestampSource},
 };
 use bevy_log::{trace, warn};
 use bevy_math::{ivec2, DVec2, Vec2};
@@ -84,7 +85,8 @@ pub(crate) struct WinitAppRunnerState {
     /// this frame's updated winit modifier state per window, buffered for reconciliation
     /// against `WinitWindowPressedKeys` once all of this batch's key events
     /// have been seen (see `reconcile_pending_modifiers`).
-    pending_modifiers: Vec<(Entity, Modifiers)>,
+    /// The timestamp is when the latest modifier state was received.
+    pending_modifiers: Vec<(Entity, Modifiers, InputTimestamp)>,
 
     windows_system_state: SystemState<
         Query<
@@ -99,6 +101,8 @@ pub(crate) struct WinitAppRunnerState {
     >,
     /// time at which next tick is scheduled to run when `update_mode` is [`UpdateMode::Reactive`]
     scheduled_tick_start: Option<Instant>,
+    /// [`Time<Real>::first_update`], cached once set, for timestamping received input.
+    first_update: Option<Instant>,
 }
 
 impl WinitAppRunnerState {
@@ -126,7 +130,16 @@ impl WinitAppRunnerState {
             pending_modifiers: Vec::new(),
             windows_system_state,
             scheduled_tick_start: None,
+            first_update: None,
         }
+    }
+
+    /// Creates a [`TimestampSource::Received`] timestamp for input arriving now.
+    fn received_timestamp(&mut self) -> InputTimestamp {
+        if self.first_update.is_none() {
+            self.first_update = self.app.world().resource::<Time<Real>>().first_update();
+        }
+        InputTimestamp::from_instant(Instant::now(), self.first_update, TimestampSource::Received)
     }
 
     fn reset_on_update(&mut self) {
@@ -219,10 +232,10 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
         )]
         let mut manual_run_redraw_requested = false;
 
+        let timestamp = self.received_timestamp();
+
         WINIT_WINDOWS.with_borrow(|winit_windows| {
             ACCESS_KIT_ADAPTERS.with_borrow_mut(|access_kit_adapters| {
-                let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
-
                 let mut windows = self
                     .windows_system_state
                     .get_mut(self.app.world_mut())
@@ -303,17 +316,19 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                         if let Some(entry) = self
                             .pending_modifiers
                             .iter_mut()
-                            .find(|(entity, _)| *entity == window)
+                            .find(|(entity, ..)| *entity == window)
                         {
                             entry.1 = mods;
+                            entry.2 = timestamp;
                         } else {
-                            self.pending_modifiers.push((window, mods));
+                            self.pending_modifiers.push((window, mods, timestamp));
                         }
                     }
                     WindowEvent::CursorMoved { position, .. } => {
                         self.bevy_window_events.send(RawCursorMoved {
                             window,
                             physical_position: DVec2::new(position.x, position.y),
+                            timestamp,
                         });
                     }
                     WindowEvent::CursorEntered { .. } => {
@@ -469,7 +484,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
         _device_id: DeviceId,
         event: DeviceEvent,
     ) {
-        let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
+        let timestamp = self.received_timestamp();
 
         self.device_event_received = true;
 
@@ -819,8 +834,6 @@ impl WinitAppRunnerState {
     /// already been applied to `WinitWindowPressedKeys`, so ordinary
     /// modifier presses and releases synthesize nothing.
     fn reconcile_pending_modifiers(&mut self) {
-        let timestamp = self.app.world().resource::<Time<Real>>().elapsed();
-
         if self.pending_modifiers.is_empty() {
             return;
         }
@@ -828,7 +841,7 @@ impl WinitAppRunnerState {
         let pending = core::mem::take(&mut self.pending_modifiers);
         let mut synthesized = Vec::new();
 
-        for (window, mods) in pending {
+        for (window, mods, timestamp) in pending {
             let Some(mut pressed_keys) = self.world_mut().get_mut::<WinitWindowPressedKeys>(window)
             else {
                 continue;

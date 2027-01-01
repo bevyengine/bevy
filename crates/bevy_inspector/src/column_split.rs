@@ -394,7 +394,7 @@ impl Plugin for ColumnSplitPlugin {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use bevy_input::timestamp::InputTimestamp;
 
     use super::*;
     use bevy_app::PreUpdate;
@@ -583,7 +583,7 @@ mod tests {
             PointerId::Mouse,
             location,
             action,
-            Duration::default(),
+            InputTimestamp::default(),
         ));
     }
 

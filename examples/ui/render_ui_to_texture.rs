@@ -199,7 +199,7 @@ fn drive_diegetic_pointer(
                     PointerAction::Move {
                         delta: position - *cursor_last,
                     },
-                    time.elapsed(),
+                    InputTimestamp::frame(&time),
                 ));
                 *cursor_last = position;
             }
@@ -226,7 +226,7 @@ fn drive_diegetic_pointer(
                     position: *cursor_last,
                 },
                 action,
-                time.elapsed(),
+                input.timestamp,
             ));
         }
     }
