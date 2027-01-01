@@ -793,6 +793,9 @@ pub fn prepare_gradient(
                         }
                         let start_color = convert_color_to_space(start_stop.0, color_space);
                         let end_color = convert_color_to_space(end_stop.0, color_space);
+                        // Clamp below 1.0 so `(t - hint) / (1.0 - hint)` in the shader never divides by zero
+                        // if `t` rounds up to 1.0 for a fragment just below `end_distance`.
+                        let hint = start_stop.2.clamp(0.0, 1.0_f32.next_down());
                         let mut stop_flags = flags;
                         if 0. < start_stop.1 && (stop_index == 0 || segment_count == 0) {
                             stop_flags |= shader_flags::FILL_START;
@@ -821,7 +824,7 @@ pub fn prepare_gradient(
                                 start_len: start_stop.1,
                                 end_len: end_stop.1,
                                 end_color,
-                                hint: start_stop.2,
+                                hint,
                             });
                         }
 
