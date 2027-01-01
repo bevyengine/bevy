@@ -573,7 +573,8 @@ const TOOLTIP_WINDOW_MARGIN: f32 = 4.0;
 
 /// A popup placed next to its [`PopoverAnchor`], drawn above other popups and outside clipping
 /// containers, that describes the anchor's [`AccessibilityNode`]. Content without its own
-/// [`Pickable`] ignores the pointer.
+/// [`Pickable`] ignores the pointer. A popup spawned as a root is on [`UiLayer`](bevy_ui::UiLayer) `0`
+/// unless it is given one.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Clone, Debug, PartialEq)]
 #[require(
