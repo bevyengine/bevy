@@ -17,7 +17,7 @@ use bevy_ecs::{
 use bevy_ecs::{
     entity::EntityHashMap,
     message::MessageReader,
-    system::{Commands, Res},
+    system::{Commands, Local, Res},
 };
 use bevy_image::{Image, ToExtents};
 use bevy_log::warn_once;
@@ -26,7 +26,7 @@ use bevy_math::UVec2;
 use bevy_picking::{
     events::PointerState,
     hover::HoverMap,
-    pointer::{Location, PointerId, PointerInput, PointerLocation},
+    pointer::{Location, PointerAction, PointerId, PointerInput, PointerLocation},
 };
 use bevy_reflect::Reflect;
 #[cfg(feature = "bevy_picking")]
@@ -74,6 +74,8 @@ impl ViewportNode {
 /// Handles viewport picking logic.
 ///
 /// Viewport entities that are being hovered or dragged will have all pointer inputs sent to them.
+/// Hovering is known one frame after the input that caused it, so the inputs of a pointer that is
+/// on no viewport are kept for a frame.
 pub fn viewport_picking(
     mut commands: Commands,
     mut viewport_query: Query<(
@@ -89,6 +91,7 @@ pub fn viewport_picking(
     hover_map: Res<HoverMap>,
     pointer_state: Res<PointerState>,
     mut pointer_inputs: MessageReader<PointerInput>,
+    mut waiting_inputs: Local<Vec<PointerInput>>,
     time: Res<Time<Real>>,
 ) {
     use bevy_camera::NormalizedRenderTarget;
@@ -113,6 +116,14 @@ pub fn viewport_picking(
         }
     }
 
+    let mut inputs = core::mem::take(&mut *waiting_inputs);
+    for input in pointer_inputs.read() {
+        if !viewport_picks.values().any(|id| *id == input.pointer_id) {
+            waiting_inputs.push(input.clone());
+        }
+        inputs.push(input.clone());
+    }
+
     for (
         viewport_entity,
         mut viewport,
@@ -135,7 +146,7 @@ pub fn viewport_picking(
             viewport.camera = None;
             continue;
         };
-        let Some(cam_viewport_size) = camera.logical_viewport_size() else {
+        let Some(target_size) = camera.logical_target_size() else {
             continue;
         };
 
@@ -152,34 +163,41 @@ pub fn viewport_picking(
             continue;
         };
 
-        let Some(target) = render_target.as_image() else {
+        let Some(target @ NormalizedRenderTarget::Image(_)) = render_target.normalize(None) else {
             continue;
         };
 
-        for input in pointer_inputs
-            .read()
+        let window_to_node = global_transform.inverse();
+        let node_to_target = target_size / visual_box.size();
+        let scale_factor = ui_camera.target_scaling_factor().unwrap_or(1.);
+
+        for input in inputs
+            .iter()
             .filter(|input| &input.pointer_id == pick_pointer_id)
         {
-            let mut pointer_pos =
-                input.location.position * ui_camera.target_scaling_factor().unwrap_or(1.);
+            let mut pointer_pos = input.location.position * scale_factor;
             if let Some(ui_viewport) = ui_camera.physical_viewport_rect() {
                 pointer_pos -= ui_viewport.min.as_vec2();
             }
-            let position = (global_transform.inverse().transform_point2(pointer_pos)
-                - visual_box.min)
-                / visual_box.size()
-                * cam_viewport_size;
+            let position =
+                (window_to_node.transform_point2(pointer_pos) - visual_box.min) * node_to_target;
+            let action = match input.action {
+                PointerAction::Move { delta } => PointerAction::Move {
+                    delta: window_to_node.transform_vector2(delta * scale_factor) * node_to_target,
+                },
+                action => action,
+            };
 
             let location = Location {
                 position,
-                target: NormalizedRenderTarget::Image(target.clone().into()),
+                target: target.clone(),
             };
             viewport_pointer_location.location = Some(location.clone());
 
             commands.write_message(PointerInput {
                 location,
                 pointer_id: viewport_pointer_id,
-                action: input.action,
+                action,
                 timestamp: time.elapsed(),
             });
         }
@@ -290,6 +308,261 @@ mod tests {
                     .size(),
                 expected
             );
+        }
+    }
+
+    #[cfg(feature = "bevy_picking")]
+    mod picking {
+        use super::*;
+        use crate::{picking_backend::UiPickingPlugin, stack::ui_stack_system, UiStack};
+        use bevy_app::{App, First, PostUpdate, PreUpdate};
+        use bevy_camera::{
+            visibility::InheritedVisibility, ImageRenderTarget, RenderTargetInfo, Viewport,
+        };
+        use bevy_ecs::{query::With, resource::Resource, schedule::IntoScheduleConfigs};
+        use bevy_input::{
+            mouse::{MouseButton, MouseButtonInput},
+            touch::{TouchInput, TouchPhase},
+            ButtonState,
+        };
+        use bevy_picking::{
+            input::PointerInputPlugin, InteractionPlugin, PickingPlugin, PickingSystems,
+        };
+        use bevy_window::{PrimaryWindow, RawCursorMoved, Window, WindowEvent};
+
+        const SCALE: f32 = 2.0;
+
+        #[derive(Debug, PartialEq)]
+        enum Action {
+            Move(f32, f32),
+            Press,
+            Release,
+        }
+
+        #[derive(Resource, Default)]
+        struct Received(Vec<PointerInput>);
+
+        fn camera(size: UVec2) -> Camera {
+            let mut camera = Camera::default();
+            camera.computed.target_info = Some(RenderTargetInfo {
+                physical_size: size,
+                scale_factor: SCALE,
+            });
+            camera
+        }
+
+        /// An app with two viewports side by side, each 100 by 100 logical pixels.
+        fn app() -> (App, [Entity; 2]) {
+            let mut app = App::new();
+            app.add_plugins((
+                PickingPlugin,
+                PointerInputPlugin,
+                InteractionPlugin,
+                UiPickingPlugin,
+            ))
+            .init_resource::<UiStack>()
+            .init_resource::<Received>()
+            .init_resource::<Time<Real>>()
+            .add_message::<WindowEvent>()
+            .add_message::<TouchInput>()
+            .add_systems(First, viewport_picking.in_set(PickingSystems::PostInput))
+            .add_systems(
+                PreUpdate,
+                |mut inputs: MessageReader<PointerInput>, mut received: ResMut<Received>| {
+                    received.0.extend(inputs.read().cloned());
+                },
+            )
+            .add_systems(PostUpdate, ui_stack_system);
+            let mut window = Window::default();
+            window.resolution.set_scale_factor_override(Some(SCALE));
+            app.world_mut().spawn((window, PrimaryWindow));
+            let ui_camera = app.world_mut().spawn(camera(UVec2::new(400, 200))).id();
+            let viewports = [100.0, 300.0].map(|x| {
+                let target = ImageRenderTarget {
+                    handle: Handle::default(),
+                    scale_factor: SCALE,
+                };
+                let camera = app
+                    .world_mut()
+                    .spawn((camera(UVec2::new(200, 100)), RenderTarget::Image(target)))
+                    .id();
+                app.world_mut()
+                    .spawn((
+                        ViewportNode::new(camera),
+                        ComputedNode {
+                            size: Vec2::splat(200.0),
+                            ..Default::default()
+                        },
+                        UiGlobalTransform::from_xy(x, 100.0),
+                        InheritedVisibility::VISIBLE,
+                        ComputedUiTargetCamera {
+                            camera: Some(ui_camera),
+                        },
+                    ))
+                    .id()
+            });
+            app.update();
+            (app, viewports)
+        }
+
+        fn window(app: &mut App) -> Entity {
+            let world = app.world_mut();
+            world
+                .query_filtered::<Entity, With<Window>>()
+                .single(world)
+                .unwrap()
+        }
+
+        fn move_mouse(app: &mut App, position: Vec2) {
+            let event = WindowEvent::CursorMoved(RawCursorMoved {
+                window: window(app),
+                physical_position: (position * SCALE).as_dvec2(),
+            });
+            app.world_mut().write_message(event);
+        }
+
+        fn press_mouse(app: &mut App) {
+            let event = WindowEvent::MouseButtonInput(MouseButtonInput {
+                button: MouseButton::Left,
+                state: ButtonState::Pressed,
+                window: window(app),
+                timestamp: Default::default(),
+            });
+            app.world_mut().write_message(event);
+        }
+
+        fn touch(app: &mut App, id: u64, phase: TouchPhase, position: Vec2) {
+            let event = WindowEvent::TouchInput(TouchInput {
+                phase,
+                position,
+                window: window(app),
+                force: None,
+                id,
+                timestamp: Default::default(),
+            });
+            app.world_mut().write_message(event);
+        }
+
+        fn received(app: &App, viewport: Entity) -> Vec<(Action, Vec2)> {
+            let id = app.world().get::<PointerId>(viewport).unwrap();
+            app.world()
+                .resource::<Received>()
+                .0
+                .iter()
+                .filter(|input| input.pointer_id == *id)
+                .map(|input| {
+                    let action = match input.action {
+                        PointerAction::Move { delta } => {
+                            let delta = delta.round();
+                            Action::Move(delta.x, delta.y)
+                        }
+                        PointerAction::Press(_) => Action::Press,
+                        PointerAction::Release(_) => Action::Release,
+                        action => panic!("{action:?}"),
+                    };
+                    (action, input.location.position.round())
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_viewport_receives_a_touch_from_press_to_release() {
+            let (mut app, [viewport, _]) = app();
+            touch(&mut app, 1, TouchPhase::Started, Vec2::new(20.0, 40.0));
+            app.update();
+            touch(&mut app, 1, TouchPhase::Moved, Vec2::new(30.0, 40.0));
+            app.update();
+            touch(&mut app, 1, TouchPhase::Ended, Vec2::new(30.0, 40.0));
+            app.update();
+            app.update();
+            assert_eq!(
+                received(&app, viewport),
+                [
+                    (Action::Press, Vec2::new(20.0, 20.0)),
+                    (Action::Move(10.0, 0.0), Vec2::new(30.0, 20.0)),
+                    (Action::Release, Vec2::new(30.0, 20.0)),
+                ]
+            );
+        }
+
+        #[test]
+        fn two_viewports_receive_a_touch_each() {
+            let (mut app, viewports) = app();
+            for (id, x) in [(1, 20.0), (2, 120.0)] {
+                touch(&mut app, id, TouchPhase::Started, Vec2::new(x, 40.0));
+                app.update();
+            }
+            for (id, x) in [(1, 30.0), (2, 130.0)] {
+                touch(&mut app, id, TouchPhase::Moved, Vec2::new(x, 40.0));
+            }
+            app.update();
+            for viewport in viewports {
+                assert_eq!(
+                    received(&app, viewport),
+                    [
+                        (Action::Press, Vec2::new(20.0, 20.0)),
+                        (Action::Move(10.0, 0.0), Vec2::new(30.0, 20.0)),
+                    ]
+                );
+            }
+        }
+
+        #[test]
+        fn a_viewport_receives_a_press_from_the_frame_the_mouse_enters() {
+            let (mut app, [viewport, _]) = app();
+            move_mouse(&mut app, Vec2::new(20.0, 40.0));
+            press_mouse(&mut app);
+            app.update();
+            app.update();
+            app.update();
+            assert_eq!(
+                received(&app, viewport),
+                [
+                    (Action::Move(20.0, 20.0), Vec2::new(20.0, 20.0)),
+                    (Action::Press, Vec2::new(20.0, 20.0)),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_drag_into_another_viewport_reaches_both() {
+            let (mut app, viewports) = app();
+            move_mouse(&mut app, Vec2::new(20.0, 40.0));
+            press_mouse(&mut app);
+            for x in [40.0, 120.0, 130.0] {
+                app.update();
+                move_mouse(&mut app, Vec2::new(x, 40.0));
+            }
+            app.update();
+            app.update();
+            for (viewport, x) in viewports.into_iter().zip([130.0, 30.0]) {
+                assert_eq!(
+                    received(&app, viewport).last(),
+                    Some(&(Action::Move(10.0, 0.0), Vec2::new(x, 20.0)))
+                );
+            }
+        }
+
+        #[test]
+        fn a_viewport_is_picked_in_the_render_target_of_its_camera() {
+            let (mut app, [viewport, _]) = app();
+            let camera = app.world().get::<ViewportNode>(viewport).unwrap().camera;
+            let mut camera = app.world_mut().entity_mut(camera.unwrap());
+            camera.get_mut::<Camera>().unwrap().viewport = Some(Viewport {
+                physical_position: UVec2::new(100, 0),
+                physical_size: UVec2::new(100, 100),
+                ..Default::default()
+            });
+            let target = camera.get::<RenderTarget>().unwrap().normalize(None);
+            move_mouse(&mut app, Vec2::new(20.0, 40.0));
+            app.update();
+            app.update();
+            assert_eq!(
+                received(&app, viewport),
+                [(Action::Move(20.0, 20.0), Vec2::new(20.0, 20.0))]
+            );
+            let location = app.world().get::<PointerLocation>(viewport).unwrap();
+            assert_eq!(location.location().map(|l| l.target.clone()), target);
         }
     }
 }
