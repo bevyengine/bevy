@@ -293,6 +293,10 @@ impl SpecializedRenderPipeline for DeferredLightingLayout {
             shader_defs.push("CONTACT_SHADOWS".into());
         }
 
+        if key.contains(MeshPipelineKey::CONTACT_SHADOWS_MASK) {
+            shader_defs.extend(key.contact_shadows_mask_shader_defs());
+        }
+
         if key.contains(MeshPipelineKey::HAS_PREVIOUS_SKIN) {
             shader_defs.push("HAS_PREVIOUS_SKIN".into());
         }

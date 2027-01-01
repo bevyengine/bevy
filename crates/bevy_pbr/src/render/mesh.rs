@@ -1,4 +1,4 @@
-use crate::contact_shadows::ContactShadows;
+use crate::contact_shadows::{ContactShadows, ContactShadowsMethod, ContactShadowsPipeline};
 use crate::{resources::prepare_atmosphere_buffers, skin::skin_uniforms_from_world};
 use alloc::sync::Arc;
 use bevy_asset::uuid::Uuid;
@@ -366,6 +366,9 @@ pub struct ViewKeyCache(HashMap<RetainedViewEntity, MeshPipelineKey>);
 
 pub fn check_views_need_specialization(
     mut view_key_cache: ResMut<ViewKeyCache>,
+    contact_shadows_pipeline: Option<Res<ContactShadowsPipeline>>,
+    point_lights: Query<&ExtractedPointLight>,
+    directional_lights: Query<&ExtractedDirectionalLight>,
     mut dirty_specializations: ResMut<DirtySpecializations>,
     mut dirty_wireframe_specializations: ResMut<DirtyWireframeSpecializations>,
     mut views: Query<(
@@ -393,7 +396,7 @@ pub fn check_views_need_specialization(
             Has<OrderIndependentTransparencySettings>,
             Has<ExtractedAtmosphere>,
             Has<ScreenSpaceReflectionsUniform>,
-            Has<ContactShadows>,
+            Option<&ContactShadows>,
         ),
     )>,
     mut seen_views: Local<HashSet<RetainedViewEntity>>,
@@ -413,7 +416,7 @@ pub fn check_views_need_specialization(
         projection,
         distance_fog,
         (has_environment_maps, has_irradiance_volumes),
-        (has_oit, has_atmosphere, has_ssr, has_contact_shadows),
+        (has_oit, has_atmosphere, has_ssr, contact_shadows),
     ) in views.iter_mut()
     {
         seen_views.insert(view.retained_view_entity);
@@ -461,8 +464,31 @@ pub fn check_views_need_specialization(
             view_key |= MeshPipelineKey::ATMOSPHERE;
         }
 
-        if has_contact_shadows {
+        if let Some(contact_shadows) = contact_shadows {
             view_key |= MeshPipelineKey::CONTACT_SHADOWS;
+            if contact_shadows.uses_mask(*msaa, contact_shadows_pipeline.as_ref()) {
+                view_key |= MeshPipelineKey::CONTACT_SHADOWS_MASK;
+                match contact_shadows.method {
+                    ContactShadowsMethod::MainPass | ContactShadowsMethod::Compute => {}
+                    ContactShadowsMethod::ComputeHalfResolution => {
+                        view_key |= MeshPipelineKey::CONTACT_SHADOWS_MASK_HALF;
+                    }
+                    ContactShadowsMethod::ComputeQuarterResolution => {
+                        view_key |= MeshPipelineKey::CONTACT_SHADOWS_MASK_QUARTER;
+                    }
+                }
+                if !point_lights
+                    .iter()
+                    .any(|light| light.contact_shadows_enabled)
+                    && directional_lights
+                        .iter()
+                        .filter(|light| light.contact_shadows_enabled)
+                        .count()
+                        <= 1
+                {
+                    view_key |= MeshPipelineKey::CONTACT_SHADOWS_MASK_ONLY;
+                }
+            }
         }
 
         if view.invert_culling {
@@ -3135,7 +3161,12 @@ bitflags::bitflags! {
         const INVERT_CULLING                    = 1 << 22;
         const PREPASS_READS_MATERIAL            = 1 << 23;
         const CONTACT_SHADOWS                   = 1 << 24;
-        const LAST_FLAG                         = Self::CONTACT_SHADOWS.bits();
+        const CONTACT_SHADOWS_MASK              = 1 << 25;
+        const CONTACT_SHADOWS_MASK_HALF         = 1 << 26;
+        const CONTACT_SHADOWS_MASK_QUARTER      = 1 << 27;
+        const CONTACT_SHADOWS_MASK_ONLY         = 1 << 28;
+        const IN_DEPTH_PREPASS                  = 1 << 29;
+        const LAST_FLAG                         = Self::IN_DEPTH_PREPASS.bits();
 
         const ALL_PREPASS_BITS                  = Self::DEPTH_PREPASS.bits()
                                                 | Self::NORMAL_PREPASS.bits()
@@ -3217,6 +3248,27 @@ impl MeshPipelineKey {
     const COLOR_TARGET_FORMAT_SHIFT_BITS: u64 = Self::SCREEN_SPACE_SPECULAR_TRANSMISSION_MASK_BITS
         .count_ones() as u64
         + Self::SCREEN_SPACE_SPECULAR_TRANSMISSION_SHIFT_BITS;
+
+    pub(crate) fn contact_shadows_mask_shader_defs(self) -> impl Iterator<Item = ShaderDefVal> {
+        let scale = if self.contains(Self::CONTACT_SHADOWS_MASK_QUARTER) {
+            4
+        } else if self.contains(Self::CONTACT_SHADOWS_MASK_HALF) {
+            2
+        } else {
+            1
+        };
+        [
+            Some("CONTACT_SHADOWS_MASK".into()),
+            Some(ShaderDefVal::UInt(
+                "CONTACT_SHADOWS_MASK_SCALE".into(),
+                scale,
+            )),
+            self.contains(Self::CONTACT_SHADOWS_MASK_ONLY)
+                .then(|| "CONTACT_SHADOWS_MASK_ONLY".into()),
+        ]
+        .into_iter()
+        .flatten()
+    }
 
     pub fn from_msaa_samples(msaa_samples: u32) -> Self {
         let msaa_bits =
@@ -3522,6 +3574,10 @@ impl SpecializedMeshPipeline for MeshPipeline {
 
         if key.contains(MeshPipelineKey::CONTACT_SHADOWS) {
             shader_defs.push("CONTACT_SHADOWS".into());
+        }
+
+        if key.contains(MeshPipelineKey::CONTACT_SHADOWS_MASK | MeshPipelineKey::IN_DEPTH_PREPASS) {
+            shader_defs.extend(key.contact_shadows_mask_shader_defs());
         }
 
         if key.contains(MeshPipelineKey::OIT_ENABLED) {

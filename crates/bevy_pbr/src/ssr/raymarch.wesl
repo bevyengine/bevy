@@ -261,6 +261,30 @@ struct DistanceWithPenetration {
     penetration: f32,
 }
 
+const SELF_SHADOWING_BIAS: f32 = 0.000002;
+const FAR_PLANE_DEPTH: f32 = 0.0;
+
+fn further_and_nearer_depth(nearest: f32, interpolated: f32) -> vec2<f32> {
+    return vec2(min(interpolated, nearest), max(interpolated, nearest));
+}
+
+fn contact_shadow_from_penetration(penetration_frac: f32) -> f32 {
+    return clamp((penetration_frac - 0.5) / (1.0 - 0.5), 0.0, 1.0);
+}
+
+fn ray_length_before_near_plane(
+    max_length: f32,
+    start_depth: f32,
+    start_w: f32,
+    direction_clip: vec4<f32>,
+) -> f32 {
+    let speed_to_near_plane = direction_clip.z - direction_clip.w;
+    if speed_to_near_plane <= 0.0 {
+        return max_length;
+    }
+    return min(max_length, start_w * (1.0 - start_depth) / speed_to_near_plane);
+}
+
 struct DepthRaymarchDistanceFn {
     depth_tex_size: vec2<f32>,
 
@@ -314,10 +338,8 @@ fn depth_raymarch_distance_fn_evaluate(
         min_depth = min(linear_depth, unfiltered_depth);
     }
 
-    let bias = 0.000002;
-
     var res: DistanceWithPenetration;
-    res.distance = max_depth * (1.0 + bias) - ray_depth;
+    res.distance = max_depth * (1.0 + SELF_SHADOWING_BIAS) - ray_depth;
 
     // distance_fn will be used at the end of the ray march to potentially discard the hit.
     res.penetration = ray_depth - min_depth;
