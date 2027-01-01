@@ -17,8 +17,6 @@ use taffy::{MaybeMath, ResolveOrZero};
 /// controls layout.
 ///
 /// For inline images inside text spans, see [`InlineImage`](crate::widget::InlineImage).
-/// For displaying a camera's render target in the UI, see
-/// [`ViewportNode`](crate::widget::ViewportNode).
 ///
 /// # Basic usage
 ///
