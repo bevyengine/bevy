@@ -42,14 +42,19 @@ pub struct VolumetricFog {
     /// Defaults to 0.1.
     pub ambient_intensity: f32,
 
-    /// The maximum distance to offset the ray origin randomly by, in meters.
+    /// Turns jitter on when above 0, for use with temporal antialiasing.
     ///
-    /// This is intended for use with temporal antialiasing. It helps fog look
-    /// less blocky by varying the start position of the ray, using interleaved
-    /// gradient noise.
+    /// With jitter, each point where the fog looks up the lights moves inside
+    /// its own stretch of the ray, differently for each pixel and frame
+    /// (interleaved gradient noise), and temporal antialiasing averages them.
+    /// This smooths the banding in light shafts. Only whether the value is
+    /// above 0 matters.
     pub jitter: f32,
 
-    /// The number of raymarching steps to perform.
+    /// Sets how many times the fog looks up each light along a ray:
+    /// `2 * step_count` times, or `1.5 * step_count` with a density texture,
+    /// spread evenly over a fixed number of raymarching steps, at least once in
+    /// each.
     ///
     /// Higher values produce higher-quality results with less banding, but
     /// reduce performance.
