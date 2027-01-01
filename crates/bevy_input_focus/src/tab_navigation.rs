@@ -201,16 +201,21 @@ impl TabNavigation<'_, '_> {
         }
 
         // Start by identifying which tab group we are in. Mainly what we want to know is if
-        // we're in a modal group.
+        // we're in a modal group, which may be further up than the nearest group.
         let tabgroup = focus.get().and_then(|focus_ent| {
-            self.parent_query
-                .iter_ancestors(focus_ent)
-                .find_map(|entity| {
-                    self.tabgroup_query
-                        .get(entity)
-                        .ok()
-                        .map(|(_, tg, _)| (entity, tg))
-                })
+            let ancestor_groups = || {
+                self.parent_query
+                    .iter_ancestors(focus_ent)
+                    .filter_map(|entity| {
+                        self.tabgroup_query
+                            .get(entity)
+                            .ok()
+                            .map(|(_, tg, _)| (entity, tg))
+                    })
+            };
+            ancestor_groups()
+                .find(|(_, tg)| tg.modal)
+                .or_else(|| ancestor_groups().next())
         });
 
         self.navigate_internal(focus.get(), action, tabgroup)
@@ -278,7 +283,7 @@ impl TabNavigation<'_, '_> {
                 // We're in a modal tab group, then gather all tab indices in that group.
                 if let Ok((_, _, children)) = self.tabgroup_query.get(tg_entity) {
                     for child in children.iter() {
-                        self.gather_focusable(&mut focusable, *child, 0);
+                        self.gather_focusable(&mut focusable, *child, 0, true);
                     }
                 }
             }
@@ -298,7 +303,7 @@ impl TabNavigation<'_, '_> {
                     .iter()
                     .enumerate()
                     .for_each(|(idx, (tg_entity, _))| {
-                        self.gather_focusable(&mut focusable, *tg_entity, idx);
+                        self.gather_focusable(&mut focusable, *tg_entity, idx, false);
                     });
             }
         }
@@ -331,11 +336,14 @@ impl TabNavigation<'_, '_> {
     }
 
     /// Gather all focusable entities in tree order.
+    ///
+    /// If `enter_groups` is true, this also gathers from non-modal tab groups at any depth.
     fn gather_focusable(
         &self,
         out: &mut Vec<(Entity, TabIndex, usize)>,
         parent: Entity,
         tab_group_idx: usize,
+        enter_groups: bool,
     ) {
         if let Ok((entity, focusable, tabindex, children, inherited_visibility)) =
             self.tabindex_query.get(parent)
@@ -351,9 +359,9 @@ impl TabNavigation<'_, '_> {
                 }
                 if let Some(children) = children {
                     for child in children.iter() {
-                        // Don't traverse into tab groups, as they are handled separately.
-                        if self.tabgroup_query.get(*child).is_err() {
-                            self.gather_focusable(out, *child, tab_group_idx);
+                        // Outside of modal groups, tab groups are handled separately.
+                        if enter_groups || self.tabgroup_query.get(*child).is_err() {
+                            self.gather_focusable(out, *child, tab_group_idx, enter_groups);
                         }
                     }
                 }
@@ -362,7 +370,7 @@ impl TabNavigation<'_, '_> {
             && !tabgroup.modal
         {
             for child in children.iter() {
-                self.gather_focusable(out, *child, tab_group_idx);
+                self.gather_focusable(out, *child, tab_group_idx, enter_groups);
             }
         }
     }
@@ -566,6 +574,64 @@ mod tests {
         let prev_entity_from_start_of_group =
             tab_navigation.navigate(&InputFocus::from_entity(tab_entity_3), NavAction::Previous);
         assert_eq!(prev_entity_from_start_of_group, Ok(tab_entity_2));
+    }
+
+    #[test]
+    fn tab_navigation_stays_in_modal_group_from_nested_group() {
+        let mut world = World::new();
+        let outside_group = world.spawn(TabGroup::new(0)).id();
+        world.spawn((TabIndex(0), ChildOf(outside_group)));
+        let modal = world.spawn(TabGroup::modal()).id();
+        let in_modal = world.spawn((TabIndex(0), ChildOf(modal))).id();
+        let nested = world.spawn((TabGroup::new(0), ChildOf(modal))).id();
+        let in_nested = world.spawn((TabIndex(0), ChildOf(nested))).id();
+
+        let mut system_state: SystemState<TabNavigation> = SystemState::new(&mut world);
+        let nav = system_state.get(&world).unwrap();
+        assert_eq!(
+            nav.navigate(&InputFocus::from_entity(in_modal), NavAction::Next),
+            Ok(in_nested)
+        );
+        assert_eq!(
+            nav.navigate(&InputFocus::from_entity(in_nested), NavAction::Next),
+            Ok(in_modal)
+        );
+        assert_eq!(
+            nav.navigate(&InputFocus::from_entity(in_nested), NavAction::Previous),
+            Ok(in_modal)
+        );
+        assert_eq!(
+            nav.navigate(&InputFocus::from_entity(in_nested), NavAction::Last),
+            Ok(in_nested)
+        );
+    }
+
+    #[test]
+    fn tab_navigation_reaches_group_nested_deeper_in_modal_group() {
+        let mut world = World::new();
+        let modal = world.spawn(TabGroup::modal()).id();
+        let in_modal = world.spawn((TabIndex(0), ChildOf(modal))).id();
+        let container = world.spawn(ChildOf(modal)).id();
+        let nested = world.spawn((TabGroup::new(0), ChildOf(container))).id();
+        let in_nested_1 = world.spawn((TabIndex(0), ChildOf(nested))).id();
+        let in_nested_2 = world.spawn((TabIndex(0), ChildOf(nested))).id();
+
+        let mut system_state: SystemState<TabNavigation> = SystemState::new(&mut world);
+        let nav = system_state.get(&world).unwrap();
+        for (from, to) in [
+            (in_modal, in_nested_1),
+            (in_nested_1, in_nested_2),
+            (in_nested_2, in_modal),
+        ] {
+            assert_eq!(
+                nav.navigate(&InputFocus::from_entity(from), NavAction::Next),
+                Ok(to)
+            );
+            assert_eq!(
+                nav.navigate(&InputFocus::from_entity(to), NavAction::Previous),
+                Ok(from)
+            );
+        }
     }
 
     /// Sets up an app with a primary window and both the input-focus and tab-navigation plugins.
