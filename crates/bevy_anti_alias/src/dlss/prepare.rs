@@ -75,43 +75,46 @@ pub fn prepare_dlss<F: DlssFeature>(
             | DlssFeatureFlags::HighDynamicRange
             | DlssFeatureFlags::AutoExposure; // TODO
 
-        match dlss_context.as_deref_mut() {
+        // Reuse the existing DLSS context if it's still valid, otherwise create a new one
+        let mut new_dlss_context = None;
+        let dlss_context = match dlss_context.as_deref_mut() {
             Some(dlss_context)
                 if upscaled_resolution
                     == F::upscaled_resolution(&dlss_context.context.lock().unwrap())
                     && dlss.perf_quality_mode == dlss_context.perf_quality_mode
                     && dlss_feature_flags == dlss_context.feature_flags =>
             {
-                let dlss_context = dlss_context.context.lock().unwrap();
-                let render_resolution = F::render_resolution(&dlss_context);
-                temporal_jitter.offset =
-                    F::suggested_jitter(&dlss_context, frame_count.0, render_resolution);
+                dlss_context
             }
-            _ => {
-                let dlss_context = F::new_context(
-                    upscaled_resolution,
-                    dlss.perf_quality_mode,
-                    dlss_feature_flags,
-                    Arc::clone(&dlss_sdk.0),
-                    &render_device,
-                    &render_queue,
-                )
-                .expect("Failed to create DlssRenderContext");
+            _ => new_dlss_context.insert(DlssRenderContext::<F> {
+                context: Mutex::new(
+                    F::new_context(
+                        upscaled_resolution,
+                        dlss.perf_quality_mode,
+                        dlss_feature_flags,
+                        Arc::clone(&dlss_sdk.0),
+                        &render_device,
+                        &render_queue,
+                    )
+                    .expect("Failed to create DlssRenderContext"),
+                ),
+                perf_quality_mode: dlss.perf_quality_mode,
+                feature_flags: dlss_feature_flags,
+            }),
+        };
+        let dlss_context = dlss_context.context.get_mut().unwrap();
 
-                let render_resolution = F::render_resolution(&dlss_context);
-                temporal_jitter.offset =
-                    F::suggested_jitter(&dlss_context, frame_count.0, render_resolution);
-                mip_bias.0 = F::suggested_mip_bias(&dlss_context, render_resolution);
+        // Extraction overwrites these every frame, so they need to be set even when reusing a context
+        let render_resolution = F::render_resolution(dlss_context);
+        temporal_jitter.offset =
+            F::suggested_jitter(dlss_context, frame_count.0, render_resolution);
+        mip_bias.0 = F::suggested_mip_bias(dlss_context, render_resolution);
 
-                commands.entity(entity).insert((
-                    DlssRenderContext::<F> {
-                        context: Mutex::new(dlss_context),
-                        perf_quality_mode: dlss.perf_quality_mode,
-                        feature_flags: dlss_feature_flags,
-                    },
-                    MainPassResolutionOverride(render_resolution),
-                ));
-            }
+        if let Some(new_dlss_context) = new_dlss_context {
+            commands.entity(entity).insert((
+                new_dlss_context,
+                MainPassResolutionOverride(render_resolution),
+            ));
         }
     }
 }
