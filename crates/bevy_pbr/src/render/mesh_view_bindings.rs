@@ -39,6 +39,7 @@ use bevy_render::{
 use core::fmt::Write;
 use core::num::NonZero;
 
+use crate::volumetric_fog::surface_shadows::FogVolumeShadows;
 use crate::{
     contact_shadows::{
         ContactShadowsBuffer, ContactShadowsUniform, ViewContactShadowsUniformOffset,
@@ -117,6 +118,7 @@ bitflags::bitflags! {
         const DISTANCE_FOG                     = 1 << 14;
         const AREA_LIGHT_LUTS                  = 1 << 15;
         const VIEW_TRANSMISSION_TEXTURE        = 1 << 16;
+        const FOG_VOLUME_SHADOWS               = 1 << 17;
     }
 }
 
@@ -200,6 +202,9 @@ impl From<MeshPipelineKey> for MeshPipelineViewLayoutKey {
         if value.contains(MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE) {
             result |= MeshPipelineViewLayoutKey::VIEW_TRANSMISSION_TEXTURE;
         }
+        if value.contains(MeshPipelineKey::FOG_VOLUME_SHADOWS) {
+            result |= MeshPipelineViewLayoutKey::FOG_VOLUME_SHADOWS;
+        }
 
         result
     }
@@ -278,6 +283,7 @@ fn layout_entries(
         irradiance_volume_entries,
         clustered_decal_entries,
         is_oit_supported,
+        ..
     }: &MeshPipelineViewLayoutParams,
 ) -> [Vec<BindGroupLayoutEntry>; 2] {
     let mut entries = DynamicBindGroupLayoutEntries::new_with_indices(
@@ -489,6 +495,11 @@ fn layout_entries(
         ));
     }
 
+    // Fog volume shadows
+    if layout_key.contains(MeshPipelineViewLayoutKey::FOG_VOLUME_SHADOWS) {
+        entries = entries.extend_with_indices(((33, storage_buffer_read_only_sized(false, None)),));
+    }
+
     // Blue noise
     if layout_key.contains(MeshPipelineViewLayoutKey::STBN) {
         entries = entries.extend_with_indices(((
@@ -549,6 +560,7 @@ struct MeshPipelineViewLayoutParams {
     irradiance_volume_entries: [BindGroupLayoutEntryBuilder; 2],
     clustered_decal_entries: Option<[BindGroupLayoutEntryBuilder; 3]>,
     is_oit_supported: bool,
+    max_storage_buffers_per_shader_stage: u32,
 }
 
 /// Stores the view layouts entries for creating bind group layouts of pipeline keys.
@@ -588,6 +600,9 @@ pub fn init_mesh_pipeline_view_layouts(
                 &render_device,
                 false,
             ),
+            max_storage_buffers_per_shader_stage: render_device
+                .limits()
+                .max_storage_buffers_per_shader_stage,
         }),
     };
 
@@ -595,6 +610,31 @@ pub fn init_mesh_pipeline_view_layouts(
 }
 
 impl MeshPipelineViewLayouts {
+    /// Whether the storage buffer of fog volume shadows fits in the fragment
+    /// stage of mesh pipelines with this view layout: next to the layout's other
+    /// storage buffers and the mesh's own `model` buffer, within
+    /// `max_storage_buffers_per_shader_stage` (8 under WebGPU's default limits).
+    pub fn fog_volume_shadows_fit(&self, layout_key: MeshPipelineViewLayoutKey) -> bool {
+        let layout_key = layout_key | MeshPipelineViewLayoutKey::FOG_VOLUME_SHADOWS;
+        let view_storage_buffers = layout_entries(layout_key, &self.params)
+            .iter()
+            .flatten()
+            .filter(|entry| {
+                entry.visibility.contains(ShaderStages::FRAGMENT)
+                    && matches!(
+                        entry.ty,
+                        BindingType::Buffer {
+                            ty: BufferBindingType::Storage { .. },
+                            ..
+                        }
+                    )
+            })
+            .count();
+        let mesh_storage_buffers = 1;
+        view_storage_buffers + mesh_storage_buffers
+            <= self.params.max_storage_buffers_per_shader_stage as usize
+    }
+
     /// Get view bind group layout for the given key.
     pub fn get_view_layout(&self, layout_key: MeshPipelineViewLayoutKey) -> MeshPipelineViewLayout {
         let mut entries = layout_entries(layout_key, &self.params);
@@ -697,10 +737,11 @@ pub fn prepare_mesh_view_bind_groups(
     tonemapping_luts: Res<TonemappingLuts>,
     light_probes_buffer: Res<LightProbesBuffer>,
     visibility_ranges: Res<RenderVisibilityRanges>,
-    (ssr_buffer, contact_shadows_buffer, oit_buffers): (
+    (ssr_buffer, contact_shadows_buffer, oit_buffers, fog_volume_shadows): (
         Res<ScreenSpaceReflectionsBuffer>,
         Res<ContactShadowsBuffer>,
         Res<OitBuffers>,
+        Option<Res<FogVolumeShadows>>,
     ),
     (decals_buffer, render_decals, blue_noise, area_light_luts, dfg_lut): (
         Res<DecalsBuffer>,
@@ -1018,6 +1059,19 @@ pub fn prepare_mesh_view_bind_groups(
                     // `clustered_decal_sampler`
                     (7, render_view_decal_bind_group_entries.sampler),
                 ));
+            }
+
+            // Last, once the key holds every other binding: the same check as
+            // in `check_views_need_specialization`, on the same key.
+            if let Some(fog_volume_shadows_binding) = fog_volume_shadows
+                .as_ref()
+                .and_then(|fog_volume_shadows| fog_volume_shadows.binding())
+                && mesh_pipeline
+                    .view_layouts
+                    .fog_volume_shadows_fit(layout_key)
+            {
+                layout_key |= MeshPipelineViewLayoutKey::FOG_VOLUME_SHADOWS;
+                entries = entries.extend_with_indices(((33, fog_volume_shadows_binding),));
             }
 
             let layout = mesh_pipeline.get_view_layout(layout_key);
