@@ -201,7 +201,7 @@ impl<R: AssetReader> LockGatedReader<R> {
 
 impl<R: AssetReader> AssetReader for LockGatedReader<R> {
     async fn read<'a>(
-        &'a self,
+        &self,
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
         let _guard = self.gate.read().await;
@@ -209,22 +209,19 @@ impl<R: AssetReader> AssetReader for LockGatedReader<R> {
     }
 
     async fn read_meta<'a>(
-        &'a self,
+        &self,
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
         let _guard = self.gate.read().await;
         self.reader.read_meta(path).await
     }
 
-    async fn read_directory<'a>(
-        &'a self,
-        path: &'a Path,
-    ) -> Result<Box<PathStream>, AssetReaderError> {
+    async fn read_directory(&self, path: &Path) -> Result<Box<PathStream>, AssetReaderError> {
         let _guard = self.gate.read().await;
         self.reader.read_directory(path).await
     }
 
-    async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
+    async fn is_directory(&self, path: &Path) -> Result<bool, AssetReaderError> {
         let _guard = self.gate.read().await;
         self.reader.is_directory(path).await
     }

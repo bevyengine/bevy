@@ -401,7 +401,7 @@ impl Reader for DataReader {
 
 impl AssetReader for MemoryAssetReader {
     async fn read<'a>(
-        &'a self,
+        &self,
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
         self.root
@@ -414,7 +414,7 @@ impl AssetReader for MemoryAssetReader {
     }
 
     async fn read_meta<'a>(
-        &'a self,
+        &self,
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
         self.root
@@ -426,10 +426,7 @@ impl AssetReader for MemoryAssetReader {
             .ok_or_else(|| AssetReaderError::NotFound(path.to_path_buf()))
     }
 
-    async fn read_directory<'a>(
-        &'a self,
-        path: &'a Path,
-    ) -> Result<Box<PathStream>, AssetReaderError> {
+    async fn read_directory(&self, path: &Path) -> Result<Box<PathStream>, AssetReaderError> {
         self.root
             .get_dir(path)
             .map(|dir| {
@@ -439,7 +436,7 @@ impl AssetReader for MemoryAssetReader {
             .ok_or_else(|| AssetReaderError::NotFound(path.to_path_buf()))
     }
 
-    async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
+    async fn is_directory(&self, path: &Path) -> Result<bool, AssetReaderError> {
         Ok(self.root.get_dir(path).is_some())
     }
 }
@@ -491,7 +488,7 @@ impl AsyncWrite for DataWriter {
 }
 
 impl AssetWriter for MemoryAssetWriter {
-    async fn write<'a>(&'a self, path: &'a Path) -> Result<Box<super::Writer>, AssetWriterError> {
+    async fn write(&self, path: &Path) -> Result<Box<super::Writer>, AssetWriterError> {
         Ok(Box::new(DataWriter {
             dir: self.root.clone(),
             path: path.to_owned(),
@@ -500,10 +497,7 @@ impl AssetWriter for MemoryAssetWriter {
         }))
     }
 
-    async fn write_meta<'a>(
-        &'a self,
-        path: &'a Path,
-    ) -> Result<Box<super::Writer>, AssetWriterError> {
+    async fn write_meta(&self, path: &Path) -> Result<Box<super::Writer>, AssetWriterError> {
         Ok(Box::new(DataWriter {
             dir: self.root.clone(),
             path: path.to_owned(),
@@ -512,7 +506,7 @@ impl AssetWriter for MemoryAssetWriter {
         }))
     }
 
-    async fn remove<'a>(&'a self, path: &'a Path) -> Result<(), AssetWriterError> {
+    async fn remove(&self, path: &Path) -> Result<(), AssetWriterError> {
         if self.root.remove_asset(path).is_none() {
             return Err(AssetWriterError::Io(Error::new(
                 ErrorKind::NotFound,
@@ -522,16 +516,12 @@ impl AssetWriter for MemoryAssetWriter {
         Ok(())
     }
 
-    async fn remove_meta<'a>(&'a self, path: &'a Path) -> Result<(), AssetWriterError> {
+    async fn remove_meta(&self, path: &Path) -> Result<(), AssetWriterError> {
         self.root.remove_metadata(path);
         Ok(())
     }
 
-    async fn rename<'a>(
-        &'a self,
-        old_path: &'a Path,
-        new_path: &'a Path,
-    ) -> Result<(), AssetWriterError> {
+    async fn rename(&self, old_path: &Path, new_path: &Path) -> Result<(), AssetWriterError> {
         let Some(old_asset) = self.root.get_asset(old_path) else {
             return Err(AssetWriterError::Io(Error::new(
                 ErrorKind::NotFound,
@@ -546,11 +536,7 @@ impl AssetWriter for MemoryAssetWriter {
         Ok(())
     }
 
-    async fn rename_meta<'a>(
-        &'a self,
-        old_path: &'a Path,
-        new_path: &'a Path,
-    ) -> Result<(), AssetWriterError> {
+    async fn rename_meta(&self, old_path: &Path, new_path: &Path) -> Result<(), AssetWriterError> {
         let Some(old_meta) = self.root.get_metadata(old_path) else {
             return Err(AssetWriterError::Io(Error::new(
                 ErrorKind::NotFound,
@@ -565,14 +551,14 @@ impl AssetWriter for MemoryAssetWriter {
         Ok(())
     }
 
-    async fn create_directory<'a>(&'a self, path: &'a Path) -> Result<(), AssetWriterError> {
+    async fn create_directory(&self, path: &Path) -> Result<(), AssetWriterError> {
         // Just pretend we're on a file system that doesn't consider directory re-creation a
         // failure.
         self.root.get_or_insert_dir(path);
         Ok(())
     }
 
-    async fn remove_directory<'a>(&'a self, path: &'a Path) -> Result<(), AssetWriterError> {
+    async fn remove_directory(&self, path: &Path) -> Result<(), AssetWriterError> {
         if self.root.remove_dir(path).is_none() {
             return Err(AssetWriterError::Io(Error::new(
                 ErrorKind::NotFound,
@@ -582,7 +568,7 @@ impl AssetWriter for MemoryAssetWriter {
         Ok(())
     }
 
-    async fn remove_empty_directory<'a>(&'a self, path: &'a Path) -> Result<(), AssetWriterError> {
+    async fn remove_empty_directory(&self, path: &Path) -> Result<(), AssetWriterError> {
         let Some(dir) = self.root.get_dir(path) else {
             return Err(AssetWriterError::Io(Error::new(
                 ErrorKind::NotFound,
@@ -602,10 +588,7 @@ impl AssetWriter for MemoryAssetWriter {
         Ok(())
     }
 
-    async fn remove_assets_in_directory<'a>(
-        &'a self,
-        path: &'a Path,
-    ) -> Result<(), AssetWriterError> {
+    async fn remove_assets_in_directory(&self, path: &Path) -> Result<(), AssetWriterError> {
         let Some(dir) = self.root.get_dir(path) else {
             return Err(AssetWriterError::Io(Error::new(
                 ErrorKind::NotFound,

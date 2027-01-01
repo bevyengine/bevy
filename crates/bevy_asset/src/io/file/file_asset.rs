@@ -11,8 +11,6 @@ use futures_lite::StreamExt;
 
 use alloc::boxed::Box;
 use atomicow::CowArc;
-#[cfg(target_os = "windows")]
-use core::marker::PhantomData;
 #[cfg(not(target_os = "windows"))]
 use core::time::Duration;
 #[cfg(not(target_os = "windows"))]
@@ -36,7 +34,7 @@ static OPEN_FILE_LIMITER: Semaphore = Semaphore::new(128);
 static OPEN_FILE_LIMITER: Semaphore = Semaphore::new(512);
 
 #[cfg(not(target_os = "windows"))]
-async fn maybe_get_semaphore<'a>() -> Option<SemaphoreGuard<'a>> {
+async fn maybe_get_semaphore() -> Option<SemaphoreGuard<'static>> {
     let guard_future = OPEN_FILE_LIMITER.acquire();
     let timeout_future = Timer::after(Duration::from_millis(500));
     pin_mut!(guard_future);
@@ -48,15 +46,13 @@ async fn maybe_get_semaphore<'a>() -> Option<SemaphoreGuard<'a>> {
     }
 }
 
-struct GuardedFile<'a> {
+struct GuardedFile {
     file: File,
     #[cfg(not(target_os = "windows"))]
-    _guard: Option<SemaphoreGuard<'a>>,
-    #[cfg(target_os = "windows")]
-    _lifetime: PhantomData<&'a ()>,
+    _guard: Option<SemaphoreGuard<'static>>,
 }
 
-impl<'a> futures_io::AsyncRead for GuardedFile<'a> {
+impl futures_io::AsyncRead for GuardedFile {
     fn poll_read(
         mut self: core::pin::Pin<&mut Self>,
         cx: &mut core::task::Context<'_>,
@@ -66,14 +62,14 @@ impl<'a> futures_io::AsyncRead for GuardedFile<'a> {
     }
 }
 
-impl<'a> Reader for GuardedFile<'a> {
+impl Reader for GuardedFile {
     fn seekable(&mut self) -> Result<&mut dyn SeekableReader, ReaderNotSeekableError> {
         self.file.seekable()
     }
 }
 
 impl FileAssetReader {
-    async fn open(&self, path: &Path) -> Result<GuardedFile<'static>, AssetReaderError> {
+    async fn open(&self, path: &Path) -> Result<GuardedFile, AssetReaderError> {
         #[cfg(not(target_os = "windows"))]
         let _guard = maybe_get_semaphore().await;
 
@@ -85,31 +81,26 @@ impl FileAssetReader {
                 file,
                 #[cfg(not(target_os = "windows"))]
                 _guard,
-                #[cfg(target_os = "windows")]
-                _lifetime: PhantomData,
             })
     }
 }
 
 impl AssetReader for FileAssetReader {
     async fn read<'a>(
-        &'a self,
+        &self,
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
         self.open(&path).await
     }
 
     async fn read_meta<'a>(
-        &'a self,
+        &self,
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
         self.open(&get_meta_path(&path)).await
     }
 
-    async fn read_directory<'a>(
-        &'a self,
-        path: &'a Path,
-    ) -> Result<Box<PathStream>, AssetReaderError> {
+    async fn read_directory(&self, path: &Path) -> Result<Box<PathStream>, AssetReaderError> {
         let full_path = self.root_path.join(path);
         match read_dir(&full_path).await {
             Ok(read_dir) => {
@@ -124,13 +115,13 @@ impl AssetReader for FileAssetReader {
         }
     }
 
-    async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
+    async fn is_directory(&self, path: &Path) -> Result<bool, AssetReaderError> {
         is_directory(&self.root_path, path)
     }
 }
 
 impl AssetWriter for FileAssetWriter {
-    async fn write<'a>(&'a self, path: &'a Path) -> Result<Box<Writer>, AssetWriterError> {
+    async fn write(&self, path: &Path) -> Result<Box<Writer>, AssetWriterError> {
         let full_path = self.root_path.join(path);
         if let Some(parent) = full_path.parent() {
             async_fs::create_dir_all(parent).await?;
@@ -140,7 +131,7 @@ impl AssetWriter for FileAssetWriter {
         Ok(writer)
     }
 
-    async fn write_meta<'a>(&'a self, path: &'a Path) -> Result<Box<Writer>, AssetWriterError> {
+    async fn write_meta(&self, path: &Path) -> Result<Box<Writer>, AssetWriterError> {
         let meta_path = get_meta_path(path);
         let full_path = self.root_path.join(meta_path);
         if let Some(parent) = full_path.parent() {
@@ -151,24 +142,20 @@ impl AssetWriter for FileAssetWriter {
         Ok(writer)
     }
 
-    async fn remove<'a>(&'a self, path: &'a Path) -> Result<(), AssetWriterError> {
+    async fn remove(&self, path: &Path) -> Result<(), AssetWriterError> {
         let full_path = self.root_path.join(path);
         async_fs::remove_file(full_path).await?;
         Ok(())
     }
 
-    async fn remove_meta<'a>(&'a self, path: &'a Path) -> Result<(), AssetWriterError> {
+    async fn remove_meta(&self, path: &Path) -> Result<(), AssetWriterError> {
         let meta_path = get_meta_path(path);
         let full_path = self.root_path.join(meta_path);
         async_fs::remove_file(full_path).await?;
         Ok(())
     }
 
-    async fn rename<'a>(
-        &'a self,
-        old_path: &'a Path,
-        new_path: &'a Path,
-    ) -> Result<(), AssetWriterError> {
+    async fn rename(&self, old_path: &Path, new_path: &Path) -> Result<(), AssetWriterError> {
         let full_old_path = self.root_path.join(old_path);
         let full_new_path = self.root_path.join(new_path);
         if let Some(parent) = full_new_path.parent() {
@@ -178,11 +165,7 @@ impl AssetWriter for FileAssetWriter {
         Ok(())
     }
 
-    async fn rename_meta<'a>(
-        &'a self,
-        old_path: &'a Path,
-        new_path: &'a Path,
-    ) -> Result<(), AssetWriterError> {
+    async fn rename_meta(&self, old_path: &Path, new_path: &Path) -> Result<(), AssetWriterError> {
         let old_meta_path = get_meta_path(old_path);
         let new_meta_path = get_meta_path(new_path);
         let full_old_path = self.root_path.join(old_meta_path);
@@ -194,28 +177,25 @@ impl AssetWriter for FileAssetWriter {
         Ok(())
     }
 
-    async fn create_directory<'a>(&'a self, path: &'a Path) -> Result<(), AssetWriterError> {
+    async fn create_directory(&self, path: &Path) -> Result<(), AssetWriterError> {
         let full_path = self.root_path.join(path);
         async_fs::create_dir_all(full_path).await?;
         Ok(())
     }
 
-    async fn remove_directory<'a>(&'a self, path: &'a Path) -> Result<(), AssetWriterError> {
+    async fn remove_directory(&self, path: &Path) -> Result<(), AssetWriterError> {
         let full_path = self.root_path.join(path);
         async_fs::remove_dir_all(full_path).await?;
         Ok(())
     }
 
-    async fn remove_empty_directory<'a>(&'a self, path: &'a Path) -> Result<(), AssetWriterError> {
+    async fn remove_empty_directory(&self, path: &Path) -> Result<(), AssetWriterError> {
         let full_path = self.root_path.join(path);
         async_fs::remove_dir(full_path).await?;
         Ok(())
     }
 
-    async fn remove_assets_in_directory<'a>(
-        &'a self,
-        path: &'a Path,
-    ) -> Result<(), AssetWriterError> {
+    async fn remove_assets_in_directory(&self, path: &Path) -> Result<(), AssetWriterError> {
         let full_path = self.root_path.join(path);
         async_fs::remove_dir_all(&full_path).await?;
         async_fs::create_dir_all(&full_path).await?;

@@ -38,7 +38,8 @@ use bevy::asset::CowArc;
 
 impl AssetReader for MyReader {
     async fn read<'a>(
-        &'a self,
+        // Note: the self parameter is no longer `a.
+        &self,
         path: CowArc<'a, Path>,
         // Note: the returned Reader is now also 'static. See the other migration guide.
     ) -> Result<impl Reader + 'static, AssetReaderError> {
@@ -46,7 +47,7 @@ impl AssetReader for MyReader {
     }
 
     async fn read_meta<'a>(
-      &'a self,
+      &self,
       path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
         unimplemented!()
