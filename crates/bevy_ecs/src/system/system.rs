@@ -137,6 +137,9 @@ pub trait System: Send + Sync + 'static {
     /// Applies any [`Deferred`](crate::system::Deferred) system parameters (or other system buffers) of this system to the world.
     ///
     /// This is where [`Commands`](crate::system::Commands) get applied.
+    ///
+    /// The schedule executors only call this for a system whose
+    /// [`has_deferred`](System::has_deferred) is `true`.
     fn apply_deferred(&mut self, world: &mut World);
 
     /// Enqueues any [`Deferred`](crate::system::Deferred) system parameters (or other system buffers)

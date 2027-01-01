@@ -36,6 +36,12 @@ pub struct SingleThreadedExecutor {
     completed_systems: FixedBitSet,
     /// Systems that have run but have not had their buffers applied.
     unapplied_systems: FixedBitSet,
+    /// Systems that are an [`ApplyDeferred`](crate::schedule::ApplyDeferred) sync point.
+    // Read once in `init`, so that `run` does not ask each system through its vtable.
+    apply_deferred_systems: FixedBitSet,
+    /// Systems that have deferred buffers to apply.
+    // Read once in `init`, for the same reason.
+    systems_with_deferred: FixedBitSet,
     /// Setting when true applies deferred system buffers after all systems have run
     apply_final_deferred: bool,
 }
@@ -48,6 +54,16 @@ impl SystemExecutor for SingleThreadedExecutor {
         self.evaluated_sets = FixedBitSet::with_capacity(set_count);
         self.completed_systems = FixedBitSet::with_capacity(sys_count);
         self.unapplied_systems = FixedBitSet::with_capacity(sys_count);
+        self.apply_deferred_systems = FixedBitSet::with_capacity(sys_count);
+        self.systems_with_deferred = FixedBitSet::with_capacity(sys_count);
+        for (index, system) in schedule.systems.iter().enumerate() {
+            if is_apply_deferred(&*system.system) {
+                self.apply_deferred_systems.insert(index);
+            }
+            if system.system.has_deferred() {
+                self.systems_with_deferred.insert(index);
+            }
+        }
     }
 
     fn run(
@@ -129,7 +145,7 @@ impl SystemExecutor for SingleThreadedExecutor {
                 continue;
             }
 
-            if is_apply_deferred(&**system) {
+            if self.apply_deferred_systems.contains(system_index) {
                 self.apply_deferred(schedule, world, error_handler);
                 continue;
             }
@@ -159,7 +175,9 @@ impl SystemExecutor for SingleThreadedExecutor {
                 (f)(system);
             }
 
-            self.unapplied_systems.insert(system_index);
+            if self.systems_with_deferred.contains(system_index) {
+                self.unapplied_systems.insert(system_index);
+            }
         }
 
         if self.apply_final_deferred {
@@ -183,6 +201,8 @@ impl SingleThreadedExecutor {
             evaluated_sets: FixedBitSet::new(),
             completed_systems: FixedBitSet::new(),
             unapplied_systems: FixedBitSet::new(),
+            apply_deferred_systems: FixedBitSet::new(),
+            systems_with_deferred: FixedBitSet::new(),
             apply_final_deferred: true,
         }
     }
