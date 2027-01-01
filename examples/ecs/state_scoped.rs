@@ -7,6 +7,8 @@
 //! If the entity was already despawned then no error will be logged. This means
 //! that you don't have to worry about duplicate [`DespawnOnExit`] and
 //! [`DespawnOnEnter`] components deep in your hierarchy.
+//!
+//! Values that need to last longer than a state can use [`StateScopedResetAppExt::reset_on_enter`].
 
 use bevy::prelude::*;
 
@@ -21,7 +23,9 @@ fn main() {
         .add_systems(OnExit(GameState::B), on_b_exit)
         .add_systems(OnEnter(GameState::C(1)), on_c_1_enter)
         .add_systems(OnExit(GameState::C(1)), on_c_1_exit)
-        .add_systems(Update, toggle)
+        .add_systems(Update, (toggle, count_frames))
+        .init_resource::<FramesSinceA>()
+        .reset_on_enter::<FramesSinceA>(GameState::A)
         .insert_resource(TickTock(Timer::from_seconds(1.0, TimerMode::Repeating)))
         .run();
 }
@@ -36,6 +40,12 @@ enum GameState {
 
 #[derive(Resource)]
 struct TickTock(Timer);
+
+#[derive(Resource, Default)]
+struct FramesSinceA(u32);
+
+#[derive(Component)]
+struct FrameCounterText;
 
 fn on_a_enter(mut commands: Commands) {
     info!("on_a_enter");
@@ -168,6 +178,24 @@ fn on_c_1_exit(mut commands: Commands) {
 
 fn setup_camera(mut commands: Commands) {
     commands.spawn(Camera3d::default());
+    commands.spawn((
+        FrameCounterText,
+        Text::default(),
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: px(0),
+            left: px(0),
+            ..default()
+        },
+    ));
+}
+
+fn count_frames(
+    mut frames: ResMut<FramesSinceA>,
+    mut text: Single<&mut Text, With<FrameCounterText>>,
+) {
+    frames.0 += 1;
+    text.0 = format!("Frames since entering 'A': {}", frames.0);
 }
 
 fn toggle(
