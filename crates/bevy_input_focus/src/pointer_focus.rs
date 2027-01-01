@@ -56,7 +56,8 @@ fn click_to_focus(
 /// On a pointer press this hides the focus indicator ([`InputFocusVisible`]) and triggers a
 /// bubbling [`AcquireFocus`] on the clicked entity.
 /// [`InputFocusPlugin`](crate::InputFocusPlugin) resolves that request by focusing the first
-/// [`Focusable`](crate::Focusable) ancestor, or clearing focus when it reaches the window.
+/// ancestor that passes [`FocusCheck`](crate::FocusCheck),
+/// or clearing focus when it reaches the window.
 ///
 /// Because that [`AcquireFocus`] event is shared across widgets and focus
 /// schemes, be deliberate when changing anything in this pathway — a change here can have
