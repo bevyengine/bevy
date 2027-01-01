@@ -75,11 +75,17 @@ struct SystemTaskMetadata {
     is_send: bool,
     /// Is `true` if the system is exclusive.
     is_exclusive: bool,
+    /// Whether the system can produce deferred work.
+    has_deferred: bool,
+    /// An `ApplyDeferred` node with no system or set conditions to evaluate.
+    unconditional_apply_deferred: bool,
 }
 
 /// The result of running a system that is sent across a channel.
 struct SystemResult {
     system_index: usize,
+    /// Whether this completed run still needs its buffers applied.
+    pending_deferred: bool,
 }
 
 /// Runs the schedule using a thread pool. Non-conflicting systems can run in parallel.
@@ -125,8 +131,16 @@ pub struct ExecutorState {
     skipped_systems: FixedBitSet,
     /// Systems whose conditions have been evaluated and were run or skipped.
     completed_systems: FixedBitSet,
-    /// Systems that have run but have not had their buffers applied.
+    /// Completed systems with pending buffers. Retained between runs when
+    /// final application is disabled.
     unapplied_systems: FixedBitSet,
+    /// Completed deferred systems in application order. Even an empty
+    /// command queue may have to flush work queued by an earlier buffer
+    /// at the same sync point.
+    deferred_systems: FixedBitSet,
+    /// An empty local command queue can still flush commands left in the
+    /// world by a previous sync point. Only inspect it while no systems run.
+    world_has_commands: bool,
 }
 
 /// References to data required by the executor.
@@ -162,6 +176,7 @@ impl SystemExecutor for MultiThreadedExecutor {
         state.completed_systems = FixedBitSet::with_capacity(sys_count);
         state.skipped_systems = FixedBitSet::with_capacity(sys_count);
         state.unapplied_systems = FixedBitSet::with_capacity(sys_count);
+        state.deferred_systems = FixedBitSet::with_capacity(sys_count);
 
         state.system_task_metadata = Vec::with_capacity(sys_count);
         for index in 0..sys_count {
@@ -171,6 +186,10 @@ impl SystemExecutor for MultiThreadedExecutor {
                 dependents: schedule.system_dependents[index].clone(),
                 is_send: schedule.systems[index].system.is_send(),
                 is_exclusive: schedule.systems[index].access.is_exclusive(),
+                has_deferred: schedule.systems[index].system.has_deferred(),
+                unconditional_apply_deferred: is_apply_deferred(&*schedule.systems[index].system)
+                    && schedule.system_conditions[index].is_empty()
+                    && schedule.sets_with_conditions_of_systems[index].is_clear(),
             });
             // A system with no dependencies is a starting system.
             if schedule.system_dependencies[index] == 0 {
@@ -294,12 +313,19 @@ impl SystemExecutor for MultiThreadedExecutor {
         if self.apply_final_deferred {
             // Do one final apply buffers after all systems have completed
             // Commands should be applied while on the scope's thread, not the executor's thread
-            let res = apply_deferred(&state.unapplied_systems, systems, world, error_handler);
+            let res = apply_deferred(
+                &state.unapplied_systems,
+                &state.deferred_systems,
+                systems,
+                world,
+                error_handler,
+            );
             if let Err(payload) = res {
                 let panic_payload = self.panic_payload.get_mut().unwrap();
                 *panic_payload = Some(payload);
             }
             state.unapplied_systems.clear();
+            state.deferred_systems.clear();
         }
 
         // check to see if there was a panic
@@ -321,12 +347,20 @@ impl SystemExecutor for MultiThreadedExecutor {
 }
 
 impl<'scope, 'env: 'scope, 'sys> Context<'scope, 'env, 'sys> {
-    fn system_completed(&self, system_index: usize, res: Result<(), Box<dyn Any + Send>>) {
+    fn system_completed(
+        &self,
+        system_index: usize,
+        res: Result<(), Box<dyn Any + Send>>,
+        pending_deferred: bool,
+    ) {
         // tell the executor that the system finished
         self.environment
             .executor
             .system_completion
-            .push(SystemResult { system_index })
+            .push(SystemResult {
+                system_index,
+                pending_deferred,
+            })
             .unwrap_or_else(|error| unreachable!("{}", error));
         if let Err(payload) = res {
             // set the payload to propagate the error
@@ -401,6 +435,8 @@ impl ExecutorState {
             skipped_systems: FixedBitSet::new(),
             completed_systems: FixedBitSet::new(),
             unapplied_systems: FixedBitSet::new(),
+            deferred_systems: FixedBitSet::new(),
+            world_has_commands: false,
         }
     }
 
@@ -428,6 +464,13 @@ impl ExecutorState {
     unsafe fn spawn_system_tasks(&mut self, context: &Context, conditions: &mut Conditions) {
         if self.exclusive_running {
             return;
+        }
+
+        if self.num_running_systems == 0 {
+            // SAFETY: No system or condition is accessing the world. Any
+            // concurrent change after this point is reported by its producer.
+            self.world_has_commands =
+                !unsafe { context.environment.world_cell.command_queue_is_empty() };
         }
 
         #[cfg(feature = "hotpatching")]
@@ -471,6 +514,19 @@ impl ExecutorState {
                     context.environment.world_cell.change_tick(),
                 ) {
                     system.refresh_hotpatch();
+                }
+
+                // Each predecessor has published its result before making
+                // this node ready. Unrelated, still-running systems retain
+                // their buffers until their own completion.
+                if self.system_task_metadata[system_index].unconditional_apply_deferred
+                    && self.unapplied_systems.is_clear()
+                {
+                    self.deferred_systems.clear();
+                    self.ready_systems.remove(system_index);
+                    self.skip_system_and_signal_dependents(system_index);
+                    check_for_new_ready_systems = true;
+                    continue;
                 }
 
                 if !self.can_run(system_index, conditions) {
@@ -641,8 +697,12 @@ impl ExecutorState {
         let context = *context;
 
         let system_meta = &self.system_task_metadata[system_index];
+        let has_deferred = system_meta.has_deferred;
+        let world_has_commands = self.world_has_commands;
 
         let task = async move {
+            // On error or panic the system can have queued work before failing.
+            let mut pending = has_deferred;
             let res = handle_errors(
                 |system| {
                     // SAFETY:
@@ -653,15 +713,19 @@ impl ExecutorState {
                         __rust_begin_short_backtrace::run_unsafe(
                             system,
                             context.environment.world_cell,
-                        )
+                        )?;
                     }
+                    if has_deferred {
+                        pending = system.has_pending_deferred(world_has_commands);
+                    }
+                    Ok(())
                 },
                 // SAFETY: this system is not running, no other reference exists
                 unsafe { &mut (*system.get()).system },
                 context.error_handler,
                 "System panicked",
             );
-            context.system_completed(system_index, res);
+            context.system_completed(system_index, res, pending);
         };
 
         if system_meta.is_send {
@@ -683,34 +747,43 @@ impl ExecutorState {
         if is_apply_deferred(unsafe { &*(*system.get()).system }) {
             // TODO: avoid allocation
             let unapplied_systems = self.unapplied_systems.clone();
+            let deferred_systems = self.deferred_systems.clone();
             self.unapplied_systems.clear();
+            self.deferred_systems.clear();
             let task = async move {
                 // SAFETY: `can_run` returned true for this system, which means
                 // that no other systems currently have access to the world.
                 let world = unsafe { context.environment.world_cell.world_mut() };
                 let res = apply_deferred(
                     &unapplied_systems,
+                    &deferred_systems,
                     context.environment.systems,
                     world,
                     context.error_handler,
                 );
-                context.system_completed(system_index, res);
+                context.system_completed(system_index, res, false);
             };
 
             context.scope.spawn_on_scope(task);
         } else {
+            let mut pending = self.system_task_metadata[system_index].has_deferred;
             let task = async move {
                 // SAFETY: `can_run` returned true for this system, which means
                 // that no other systems currently have access to the world.
                 let world = unsafe { context.environment.world_cell.world_mut() };
                 let res = handle_errors(
-                    |system| __rust_begin_short_backtrace::run(system, world),
+                    |system| {
+                        // Exclusive systems apply their buffers inside `run`.
+                        __rust_begin_short_backtrace::run(system, world)?;
+                        pending = false;
+                        Ok(())
+                    },
                     // SAFETY: this system is not running, no other reference exists
                     unsafe { &mut (*system.get()).system },
                     context.error_handler,
                     "Exclusive system panicked",
                 );
-                context.system_completed(system_index, res);
+                context.system_completed(system_index, res, pending);
             };
 
             context.scope.spawn_on_scope(task);
@@ -721,7 +794,10 @@ impl ExecutorState {
     }
 
     fn finish_system_and_handle_dependents(&mut self, result: SystemResult) {
-        let SystemResult { system_index, .. } = result;
+        let SystemResult {
+            system_index,
+            pending_deferred,
+        } = result;
 
         if self.system_task_metadata[system_index].is_exclusive {
             self.exclusive_running = false;
@@ -737,7 +813,12 @@ impl ExecutorState {
         self.num_running_systems -= 1;
         self.running_systems.remove(system_index);
         self.completed_systems.insert(system_index);
-        self.unapplied_systems.insert(system_index);
+        if pending_deferred {
+            self.unapplied_systems.insert(system_index);
+        }
+        if self.system_task_metadata[system_index].has_deferred {
+            self.deferred_systems.insert(system_index);
+        }
 
         self.signal_dependents(system_index);
     }
@@ -763,6 +844,7 @@ impl ExecutorState {
 
 fn apply_deferred(
     unapplied_systems: &FixedBitSet,
+    deferred_systems: &FixedBitSet,
     systems: &[SyncUnsafeCell<SystemWithAccess>],
     world: &mut World,
     error_handler: ErrorHandler,
@@ -770,12 +852,25 @@ fn apply_deferred(
     #[cfg(feature = "trace")]
     let _span = info_span!("apply_deferred").entered();
 
-    for system_index in unapplied_systems.ones() {
+    if unapplied_systems.is_clear() {
+        return Ok(());
+    }
+
+    for system_index in deferred_systems.ones() {
+        let pending = unapplied_systems.contains(system_index);
+        if !pending && world.command_queue_is_empty() {
+            continue;
+        }
+
         // SAFETY: none of these systems are running, no other references exist
         let system = &mut unsafe { &mut *systems[system_index].get() }.system;
         handle_errors(
             |system| {
-                system.apply_deferred(world);
+                // A preceding buffer can add world commands during this very
+                // pass. Recheck only at the original position of a later buffer.
+                if pending || system.has_pending_deferred(true) {
+                    system.apply_deferred(world);
+                }
                 Ok(())
             },
             system,
@@ -922,6 +1017,169 @@ mod tests {
 
     #[derive(Resource)]
     struct R;
+
+    #[test]
+    fn a_manual_system_can_skip_empty_applies() {
+        use crate::{
+            change_detection::CheckChangeTicks,
+            system::{RunSystemError, System, SystemStateFlags},
+            world::DeferredWorld,
+        };
+        use bevy_utils::prelude::DebugName;
+
+        #[derive(Default)]
+        struct Manual {
+            ran: bool,
+            pending: bool,
+        }
+
+        impl System for Manual {
+            type In = ();
+            type Out = ();
+
+            fn name(&self) -> DebugName {
+                DebugName::type_name::<Self>()
+            }
+
+            fn flags(&self) -> SystemStateFlags {
+                SystemStateFlags::DEFERRED
+            }
+
+            fn initialize(&mut self, _: &mut World) -> SystemAccess {
+                SystemAccess::None
+            }
+
+            unsafe fn run_unsafe(
+                &mut self,
+                _: (),
+                _: UnsafeWorldCell,
+            ) -> Result<(), RunSystemError> {
+                self.pending = self.ran;
+                self.ran = true;
+                Ok(())
+            }
+
+            fn has_pending_deferred(&mut self, _: bool) -> bool {
+                self.pending
+            }
+
+            fn apply_deferred(&mut self, world: &mut World) {
+                assert!(core::mem::take(&mut self.pending));
+                world.insert_resource(R);
+            }
+
+            fn queue_deferred(&mut self, mut world: DeferredWorld) {
+                if core::mem::take(&mut self.pending) {
+                    world.commands().insert_resource(R);
+                }
+            }
+
+            fn refresh_hotpatch(&mut self) {}
+            fn check_change_tick(&mut self, _: CheckChangeTicks) {}
+            fn get_last_run(&self) -> Tick {
+                Tick::new(0)
+            }
+            fn set_last_run(&mut self, _: Tick) {}
+        }
+
+        let mut world = World::new();
+        let mut schedule = Schedule::default();
+        schedule.set_executor(MultiThreadedExecutor::new());
+        #[derive(Resource)]
+        struct External;
+        schedule.add_systems((Manual::default(), |_: Commands| {}));
+        schedule.initialize(&mut world).unwrap();
+        world.commands().insert_resource(External);
+        schedule.run(&mut world);
+        assert!(!world.contains_resource::<R>());
+        assert!(world.contains_resource::<External>());
+        schedule.run(&mut world);
+        assert!(world.contains_resource::<R>());
+    }
+
+    #[test]
+    fn manual_parameter_is_checked_inside_wrappers() {
+        use crate::system::{Local, ParamSet, Res};
+
+        struct Flag<'s>(&'s mut bool);
+
+        // SAFETY: Only accesses its own state. The world is touched only during application.
+        unsafe impl SystemParam for Flag<'_> {
+            type State = bool;
+            type Item<'w, 's> = Flag<'s>;
+
+            fn init_state(_: &mut World) -> bool {
+                false
+            }
+
+            fn init_access(
+                _: &bool,
+                meta: &mut SystemMeta,
+                _: &mut SystemAccess,
+            ) -> Result<(), SystemParamAccessConflict> {
+                meta.set_has_deferred();
+                Ok(())
+            }
+
+            unsafe fn get_param<'w, 's>(
+                state: &'s mut bool,
+                _: &SystemMeta,
+                _: UnsafeWorldCell<'w>,
+                _: Tick,
+            ) -> Result<Flag<'s>, SystemParamValidationError> {
+                Ok(Flag(state))
+            }
+
+            fn has_pending_deferred(state: &mut bool, _: bool) -> bool {
+                *state
+            }
+
+            fn apply(state: &mut bool, _: &SystemMeta, world: &mut World) {
+                assert!(core::mem::take(state));
+                world.insert_resource(R);
+            }
+        }
+
+        #[derive(SystemParam)]
+        struct Wrapped<'w, 's> {
+            flags: ParamSet<'w, 's, (Option<Flag<'s>>,)>,
+        }
+
+        let mut schedule = Schedule::default();
+        schedule.set_executor(MultiThreadedExecutor::new());
+        schedule.add_systems(
+            (
+                |mut params: Wrapped, mut ran: Local<bool>| {
+                    *params.flags.p0().unwrap().0 = *ran;
+                    *ran = true;
+                },
+                |applied: Option<Res<R>>, mut ran: Local<bool>| {
+                    assert_eq!(applied.is_some(), *ran);
+                    *ran = true;
+                },
+            )
+                .chain(),
+        );
+        let mut world = World::new();
+        schedule.run(&mut world);
+        schedule.run(&mut world);
+    }
+
+    #[test]
+    fn a_pipe_ignores_the_default_check_of_a_non_deferred_parameter() {
+        use crate::system::{In, IntoSystem, System};
+
+        let mut world = World::new();
+        // This manual parameter uses the conservative default but does
+        // not register any deferred work in its inner system.
+        let mut pipe = IntoSystem::into_system(
+            (|_: Commands| true).pipe(|_: In<bool>, _: ExclusiveMarker| {}),
+        );
+        pipe.initialize(&mut world);
+        pipe.run_without_applying_deferred((), &mut world).unwrap();
+        assert!(pipe.has_deferred());
+        assert!(!pipe.has_pending_deferred(false));
+    }
 
     struct ExclusiveMarker;
 

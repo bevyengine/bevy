@@ -89,6 +89,10 @@ impl<M: Message> Default for ParallelMessageBuffer<M> {
 }
 
 impl<M: Message> SystemBuffer for ParallelMessageBuffer<M> {
+    fn has_pending_deferred(&mut self, _world_has_commands: bool) -> bool {
+        self.queues.iter_mut().any(|queue| !queue.is_empty())
+    }
+
     fn queue(&mut self, _system_meta: &SystemMeta, mut world: DeferredWorld) {
         for queue in self.queues.iter_mut() {
             // Leave `Messages` unchanged when there is nothing to write.

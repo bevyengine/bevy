@@ -376,6 +376,10 @@ impl<'w, 's> Diagnostics<'w, 's> {
 struct DiagnosticsBuffer(HashMap<DiagnosticPath, DiagnosticMeasurement, PassHash>);
 
 impl SystemBuffer for DiagnosticsBuffer {
+    fn has_pending_deferred(&mut self, _world_has_commands: bool) -> bool {
+        !self.0.is_empty()
+    }
+
     fn queue(
         &mut self,
         _system_meta: &bevy_ecs::system::SystemMeta,

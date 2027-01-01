@@ -371,6 +371,12 @@ impl FromWorld for DeferredViewVisibility {
 }
 
 impl SystemBuffer for DeferredViewVisibility {
+    fn has_pending_deferred(&mut self, _world_has_commands: bool) -> bool {
+        self.entities
+            .iter_mut()
+            .any(|entities| !entities.is_empty())
+    }
+
     fn apply(&mut self, _system_meta: &SystemMeta, world: &mut World) {
         for entities in self.entities.iter_mut() {
             let mut iter = self

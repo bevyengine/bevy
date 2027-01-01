@@ -82,6 +82,10 @@ unsafe impl SystemParam for WorldId {
         })
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'world, 'state>(
         _: &'state mut Self::State,

@@ -186,6 +186,10 @@ unsafe impl<'w, 's, M: Message> SystemParam for PopulatedMessageReader<'w, 's, M
             .map_err(SystemParamAccessConflict::with_param::<Self>)
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     unsafe fn get_param<'world, 'state>(
         state: &'state mut Self::State,
         system_meta: &crate::system::SystemMeta,

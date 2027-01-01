@@ -215,6 +215,10 @@ where
         GizmosState::<Config, Clear>::init_access(&state.state, system_meta, system_access)
     }
 
+    fn has_pending_deferred(state: &mut Self::State, world_has_commands: bool) -> bool {
+        GizmosState::<Config, Clear>::has_pending_deferred(&mut state.state, world_has_commands)
+    }
+
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
         GizmosState::<Config, Clear>::apply(&mut state.state, system_meta, world);
     }
@@ -341,6 +345,13 @@ where
     Config: GizmoConfigGroup,
     Clear: 'static + Send + Sync,
 {
+    fn has_pending_deferred(&mut self, _world_has_commands: bool) -> bool {
+        !self.list_positions.is_empty()
+            || !self.list_colors.is_empty()
+            || !self.strip_positions.is_empty()
+            || !self.strip_colors.is_empty()
+    }
+
     fn queue(&mut self, _system_meta: &SystemMeta, mut world: DeferredWorld) {
         if let Some(mut storage) = world.get_resource_mut::<GizmoStorage<Config, Clear>>() {
             storage.list_positions.append(&mut self.list_positions);

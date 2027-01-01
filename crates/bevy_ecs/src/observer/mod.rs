@@ -1970,6 +1970,10 @@ mod tests {
 
             fn refresh_hotpatch(&mut self) {}
 
+            fn has_pending_deferred(&mut self, _world_has_commands: bool) -> bool {
+                false
+            }
+
             fn apply_deferred(&mut self, _world: &mut World) {}
 
             fn queue_deferred(&mut self, _world: DeferredWorld) {

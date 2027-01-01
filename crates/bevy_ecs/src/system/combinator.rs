@@ -218,6 +218,12 @@ where
     }
 
     #[inline]
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool {
+        self.a.has_pending_deferred(world_has_commands)
+            || self.b.has_pending_deferred(world_has_commands)
+    }
+
+    #[inline]
     fn apply_deferred(&mut self, world: &mut World) {
         self.a.apply_deferred(world);
         self.b.apply_deferred(world);
@@ -522,6 +528,12 @@ where
         self.b.refresh_hotpatch();
     }
 
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool {
+        self.a.has_pending_deferred(world_has_commands)
+            || self.b.has_pending_deferred(world_has_commands)
+    }
+
+    #[inline]
     fn apply_deferred(&mut self, world: &mut World) {
         self.a.apply_deferred(world);
         self.b.apply_deferred(world);

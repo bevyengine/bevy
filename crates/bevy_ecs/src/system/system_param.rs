@@ -298,6 +298,19 @@ pub unsafe trait SystemParam: Sized {
         system_access: &mut SystemAccess,
     ) -> Result<(), SystemParamAccessConflict>;
 
+    /// Returns whether [`apply`](Self::apply) has work to do.
+    ///
+    /// Parameters with deferred work must call [`SystemMeta::set_has_deferred`]
+    /// in [`init_access`](Self::init_access). Forward this check to any inner
+    /// parameters that you apply. Return `false` for parameters without deferred
+    /// state. The default keeps custom parameters conservative when combined
+    /// with another parameter that uses deferred buffers.
+    /// Forward `world_has_commands` unchanged so that empty command queues
+    /// still apply pending world commands.
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        true
+    }
+
     /// Applies any deferred mutations stored in this [`SystemParam`]'s state.
     /// This is used to apply [`Commands`] during [`ApplyDeferred`](crate::prelude::ApplyDeferred).
     ///
@@ -538,6 +551,10 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam for Qu
             })
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         state: &'s mut Self::State,
@@ -573,6 +590,10 @@ unsafe impl<'a, 'b, D: IterQueryData + 'static, F: QueryFilter + 'static> System
     ) -> Result<(), SystemParamAccessConflict> {
         Query::init_access(state, system_meta, system_access)
             .map_err(SystemParamAccessConflict::with_param::<Self>)
+    }
+
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
     }
 
     #[inline]
@@ -629,6 +650,10 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam
             .map_err(SystemParamAccessConflict::with_param::<Self>)
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         state: &'s mut Self::State,
@@ -672,6 +697,10 @@ unsafe impl<F: QueryFilter + 'static> SystemParam for SkipIfAny<F> {
     ) -> Result<(), SystemParamAccessConflict> {
         Query::init_access(state, system_meta, system_access)
             .map_err(SystemParamAccessConflict::with_param::<Self>)
+    }
+
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
     }
 
     #[inline]
@@ -864,6 +893,10 @@ macro_rules! impl_param_set {
                 Ok(())
             }
 
+            fn has_pending_deferred(state: &mut Self::State, world_has_commands: bool) -> bool {
+                <($($param,)*) as SystemParam>::has_pending_deferred(state, world_has_commands)
+            }
+
             fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
                 <($($param,)*) as SystemParam>::apply(state, system_meta, world);
             }
@@ -951,6 +984,10 @@ unsafe impl<'a, T: Resource> SystemParam for Res<'a, T> {
         })
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         &mut component_id: &'s mut Self::State,
@@ -1010,6 +1047,10 @@ unsafe impl<'a, T: Resource<Mutability = Mutable>> SystemParam for ResMut<'a, T>
                 .with_suggestion_if_exclusive(system_access, "Calling `World::resource_mut()`")
                 .with_code("B0002")
         })
+    }
+
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
     }
 
     #[inline]
@@ -1074,6 +1115,10 @@ unsafe impl SystemParam for &'_ World {
             .map_err(SystemParamAccessConflict::new::<Self>)
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         _state: &'s mut Self::State,
@@ -1112,6 +1157,10 @@ unsafe impl SystemParam for &'_ mut World {
         })
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'world, 'state>(
         _state: &'state mut Self::State,
@@ -1134,7 +1183,7 @@ unsafe impl<'w> SystemParam for DeferredWorld<'w> {
 
     fn init_access(
         _state: &Self::State,
-        _system_meta: &mut SystemMeta,
+        system_meta: &mut SystemMeta,
         system_access: &mut SystemAccess,
     ) -> Result<(), SystemParamAccessConflict> {
         let mut filtered_access = FilteredAccess::default();
@@ -1142,7 +1191,18 @@ unsafe impl<'w> SystemParam for DeferredWorld<'w> {
 
         system_access
             .try_extend_single(filtered_access)
-            .map_err(SystemParamAccessConflict::new::<Self>)
+            .map_err(SystemParamAccessConflict::new::<Self>)?;
+        system_meta.set_has_deferred();
+        system_meta.deferred_world = Some(false);
+        Ok(())
+    }
+
+    fn has_pending_deferred(_state: &mut Self::State, world_has_commands: bool) -> bool {
+        world_has_commands
+    }
+
+    fn apply(_state: &mut Self::State, _system_meta: &SystemMeta, world: &mut World) {
+        world.flush_commands();
     }
 
     unsafe fn get_param<'world, 'state>(
@@ -1336,6 +1396,10 @@ unsafe impl<'a, T: FromWorld + Send + 'static> SystemParam for Local<'a, T> {
         Ok(())
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         state: &'s mut Self::State,
@@ -1354,6 +1418,17 @@ unsafe impl<'a, T: FromWorld + Send + 'static> SystemParam for Local<'a, T> {
 /// computations up-front as possible. Buffers cannot be applied in parallel,
 /// so you should try to minimize the time spent in [`SystemBuffer::apply`].
 pub trait SystemBuffer: FromWorld + Send + 'static {
+    /// Returns whether applying this buffer has work to do.
+    ///
+    /// Return `false` only if skipping [`apply`](Self::apply) has no effect.
+    /// Include cleanup and all thread-local queues. If checking would be
+    /// expensive or the buffer always needs applying, return `true`.
+    /// This check must not consume or reorder queued work.
+    ///
+    /// Only buffers that flush the world's command queue should include
+    /// `world_has_commands` in their decision.
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool;
+
     /// Applies any deferred mutations to the [`World`].
     fn apply(&mut self, system_meta: &SystemMeta, world: &mut World) {
         self.queue(system_meta, world.into());
@@ -1417,6 +1492,10 @@ pub trait SystemBuffer: FromWorld + Send + 'static {
 /// }
 ///
 /// impl SystemBuffer for AlarmFlag {
+///     fn has_pending_deferred(&mut self, _world_has_commands: bool) -> bool {
+///         self.0
+///     }
+///
 ///     // When `AlarmFlag` is used in a system, this function will get
 ///     // called the next time buffers are applied via ApplyDeferred.
 ///     fn queue(&mut self, system_meta: &SystemMeta, mut world: DeferredWorld) {
@@ -1533,6 +1612,11 @@ unsafe impl<T: SystemBuffer> SystemParam for Deferred<'_, T> {
         Ok(())
     }
 
+    #[inline]
+    fn has_pending_deferred(state: &mut Self::State, world_has_commands: bool) -> bool {
+        state.as_mut().has_pending_deferred(world_has_commands)
+    }
+
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
         state.as_mut().apply(system_meta, world);
     }
@@ -1571,6 +1655,10 @@ unsafe impl SystemParam for NonSendMarker {
     ) -> Result<(), SystemParamAccessConflict> {
         system_meta.set_non_send();
         Ok(())
+    }
+
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
     }
 
     #[inline]
@@ -1620,6 +1708,10 @@ unsafe impl<'a, T: 'static> SystemParam for NonSend<'a, T> {
             })
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         &mut component_id: &'s mut Self::State,
@@ -1667,6 +1759,10 @@ unsafe impl<'a, T: 'static> SystemParam for NonSendMut<'a, T> {
             })
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         &mut component_id: &'s mut Self::State,
@@ -1706,6 +1802,10 @@ unsafe impl<'a> SystemParam for &'a Archetypes {
         })
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         _state: &'s mut Self::State,
@@ -1737,6 +1837,10 @@ unsafe impl<'a> SystemParam for &'a ResourceEntities {
             SystemParamAccessConflict::new::<Self>(access)
                 .with_suggestion_if_exclusive(system_access, "Calling `World::resource_entities()`")
         })
+    }
+
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
     }
 
     #[inline]
@@ -1772,6 +1876,10 @@ unsafe impl<'a> SystemParam for &'a Components {
         })
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         _state: &'s mut Self::State,
@@ -1803,6 +1911,10 @@ unsafe impl<'a> SystemParam for &'a Entities {
             SystemParamAccessConflict::new::<Self>(access)
                 .with_suggestion_if_exclusive(system_access, "Calling `World::entities()`")
         })
+    }
+
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
     }
 
     #[inline]
@@ -1838,6 +1950,10 @@ unsafe impl<'a> SystemParam for &'a EntityAllocator {
         })
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         _state: &'s mut Self::State,
@@ -1869,6 +1985,10 @@ unsafe impl<'a> SystemParam for &'a Bundles {
             SystemParamAccessConflict::new::<Self>(access)
                 .with_suggestion_if_exclusive(system_access, "Calling `World::bundles()`")
         })
+    }
+
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
     }
 
     #[inline]
@@ -1930,6 +2050,10 @@ unsafe impl SystemParam for SystemChangeTick {
         Ok(())
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'w, 's>(
         _state: &'s mut Self::State,
@@ -1975,6 +2099,10 @@ unsafe impl<T: SystemParam> SystemParam for Option<T> {
         Ok(unsafe { T::get_param(state, system_meta, world, change_tick) }.ok())
     }
 
+    fn has_pending_deferred(state: &mut Self::State, world_has_commands: bool) -> bool {
+        T::has_pending_deferred(state, world_has_commands)
+    }
+
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
         T::apply(state, system_meta, world);
     }
@@ -2016,6 +2144,10 @@ unsafe impl<T: SystemParam> SystemParam for Result<T, SystemParamValidationError
     ) -> Result<Self::Item<'world, 'state>, SystemParamValidationError> {
         // SAFETY: Upheld by caller
         Ok(unsafe { T::get_param(state, system_meta, world, change_tick) })
+    }
+
+    fn has_pending_deferred(state: &mut Self::State, world_has_commands: bool) -> bool {
+        T::has_pending_deferred(state, world_has_commands)
     }
 
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
@@ -2119,6 +2251,10 @@ unsafe impl<T: SystemParam> SystemParam for If<T> {
             })
     }
 
+    fn has_pending_deferred(state: &mut Self::State, world_has_commands: bool) -> bool {
+        T::has_pending_deferred(state, world_has_commands)
+    }
+
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
         T::apply(state, system_meta, world);
     }
@@ -2169,6 +2305,12 @@ unsafe impl<T: SystemParam> SystemParam for Vec<T> {
             // - The caller ensures this was the world used to initialize our state, and we used that world to initialize parameter states
             .map(|state| unsafe { T::get_param(state, system_meta, world, change_tick) })
             .collect()
+    }
+
+    fn has_pending_deferred(state: &mut Self::State, world_has_commands: bool) -> bool {
+        state
+            .iter_mut()
+            .any(|param| T::has_pending_deferred(param, world_has_commands))
     }
 
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
@@ -2241,6 +2383,12 @@ unsafe impl<T: SystemParam> SystemParam for ParamSet<'_, '_, Vec<T>> {
             world,
             change_tick,
         })
+    }
+
+    fn has_pending_deferred(state: &mut Self::State, world_has_commands: bool) -> bool {
+        state
+            .iter_mut()
+            .any(|param| T::has_pending_deferred(param, world_has_commands))
     }
 
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
@@ -2330,6 +2478,12 @@ unsafe impl<T: SystemParam, const N: usize> SystemParam for SmallVec<[T; N]> {
             .collect()
     }
 
+    fn has_pending_deferred(state: &mut Self::State, world_has_commands: bool) -> bool {
+        state
+            .iter_mut()
+            .any(|param| T::has_pending_deferred(param, world_has_commands))
+    }
+
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
         for state in state {
             T::apply(state, system_meta, world);
@@ -2378,6 +2532,10 @@ macro_rules! impl_system_param_tuple {
                 Ok(())
             }
 
+            #[inline]
+            fn has_pending_deferred(($($param,)*): &mut Self::State, world_has_commands: bool) -> bool {
+                false $(|| $param::has_pending_deferred($param, world_has_commands))*
+            }
 
             #[inline]
             fn apply(($($param,)*): &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
@@ -2553,6 +2711,10 @@ unsafe impl<P: SystemParam + 'static> SystemParam for StaticSystemParam<'_, '_, 
         P::init_access(state, system_meta, system_access)
     }
 
+    fn has_pending_deferred(state: &mut Self::State, world_has_commands: bool) -> bool {
+        P::has_pending_deferred(state, world_has_commands)
+    }
+
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
         P::apply(state, system_meta, world);
     }
@@ -2589,6 +2751,10 @@ unsafe impl<T: ?Sized> SystemParam for PhantomData<T> {
         Ok(())
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     #[inline]
     unsafe fn get_param<'world, 'state>(
         _state: &'state mut Self::State,
@@ -2623,6 +2789,10 @@ unsafe impl<D: QueryData + 'static, F: QueryFilter + 'static> SystemParam
         Ok(())
     }
 
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
+    }
+
     unsafe fn get_param<'world, 'state>(
         state: &'state mut Self::State,
         _system_meta: &SystemMeta,
@@ -2655,6 +2825,10 @@ unsafe impl<P: SystemParam + 'static> SystemParam for &'_ mut SystemState<P> {
         _system_access: &mut SystemAccess,
     ) -> Result<(), SystemParamAccessConflict> {
         Ok(())
+    }
+
+    fn has_pending_deferred(_state: &mut Self::State, _world_has_commands: bool) -> bool {
+        false
     }
 
     unsafe fn get_param<'world, 'state>(
@@ -2857,6 +3031,9 @@ impl DynSystemParamState {
 
 /// Allows a [`SystemParam::State`] to be used as a trait object for implementing [`DynSystemParam`].
 trait DynParamState: Sync + Send + Any {
+    /// See [`SystemParam::has_pending_deferred`].
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool;
+
     /// Applies any deferred mutations stored in this [`SystemParam`]'s state.
     /// This is used to apply [`Commands`] during [`ApplyDeferred`](crate::prelude::ApplyDeferred).
     ///
@@ -2893,6 +3070,10 @@ trait DynParamState: Sync + Send + Any {
 struct ParamState<T: SystemParam>(T::State);
 
 impl<T: SystemParam + 'static> DynParamState for ParamState<T> {
+    fn has_pending_deferred(&mut self, world_has_commands: bool) -> bool {
+        T::has_pending_deferred(&mut self.0, world_has_commands)
+    }
+
     fn apply(&mut self, system_meta: &SystemMeta, world: &mut World) {
         T::apply(&mut self.0, system_meta, world);
     }
@@ -2960,6 +3141,10 @@ unsafe impl SystemParam for DynSystemParam<'_, '_> {
         Ok(unsafe {
             DynSystemParam::new(state.0.as_mut(), world, system_meta.clone(), change_tick)
         })
+    }
+
+    fn has_pending_deferred(state: &mut Self::State, world_has_commands: bool) -> bool {
+        state.0.has_pending_deferred(world_has_commands)
     }
 
     fn apply(state: &mut Self::State, system_meta: &SystemMeta, world: &mut World) {
