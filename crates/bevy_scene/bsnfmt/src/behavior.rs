@@ -99,7 +99,7 @@ impl<'ast, 'a> Visit<'ast> for BsnVisitor<'a> {
 
 impl BsnFmt for BsnRoot {
     fn fmt(&self, base: usize, level: usize) -> String {
-        self.0.fmt_content(base, level + 1).trim_end().to_string()
+        self.0.fmt_content(base, level).trim_end().to_string()
     }
 }
 
