@@ -377,7 +377,10 @@ impl WorldInstanceSpawner {
                             continue;
                         }
                         Self::spawn_sync_internal(world, *id, &mut instance_info.entity_map)?;
-                        Self::set_instance_parent_sync(world, instance_info);
+                        if !Self::set_instance_parent_sync(world, instance_info) {
+                            orphaned_instances.push(*instance_id);
+                            continue;
+                        }
                         // We trigger `WorldInstanceReady` events after processing all world assets
                         // WorldInstanceSpawner may not be available in the observer.
                         self.instances_ready
@@ -419,7 +422,10 @@ impl WorldInstanceSpawner {
                             continue;
                         }
                         Self::spawn_dynamic_internal(world, *id, &mut instance_info.entity_map)?;
-                        Self::set_instance_parent_sync(world, instance_info);
+                        if !Self::set_instance_parent_sync(world, instance_info) {
+                            orphaned_instances.push(*instance_id);
+                            continue;
+                        }
                         // We trigger `WorldInstanceReady` events after processing all dynamic worlds
                         // WorldInstanceSpawner may not be available in the observer.
                         self.instances_ready
@@ -468,12 +474,18 @@ impl WorldInstanceSpawner {
         let dynamic_worlds_to_spawn = core::mem::take(&mut self.dynamic_worlds_to_spawn);
 
         for (handle, instance_id, parent) in dynamic_worlds_to_spawn {
+            if parent.is_some_and(|parent| world.get_entity(parent).is_err()) {
+                continue;
+            }
+
             let mut entity_map = EntityHashMap::default();
 
             match Self::spawn_dynamic_internal(world, handle.id(), &mut entity_map) {
                 Ok(_) => {
-                    let instance_info = InstanceInfo { entity_map, parent };
-                    Self::set_instance_parent_sync(world, &instance_info);
+                    let mut instance_info = InstanceInfo { entity_map, parent };
+                    if !Self::set_instance_parent_sync(world, &mut instance_info) {
+                        continue;
+                    }
 
                     self.spawned_instances.insert(instance_id, instance_info);
                     let spawned = self.spawned_dynamic_worlds.entry(handle.id()).or_default();
@@ -493,12 +505,18 @@ impl WorldInstanceSpawner {
         let world_assets_to_spawn = core::mem::take(&mut self.world_assets_to_spawn);
 
         for (world_asset_handle, instance_id, parent) in world_assets_to_spawn {
+            if parent.is_some_and(|parent| world.get_entity(parent).is_err()) {
+                continue;
+            }
+
             let mut entity_map = EntityHashMap::default();
 
             match Self::spawn_sync_internal(world, world_asset_handle.id(), &mut entity_map) {
                 Ok(_) => {
-                    let instance_info = InstanceInfo { entity_map, parent };
-                    Self::set_instance_parent_sync(world, &instance_info);
+                    let mut instance_info = InstanceInfo { entity_map, parent };
+                    if !Self::set_instance_parent_sync(world, &mut instance_info) {
+                        continue;
+                    }
 
                     self.spawned_instances.insert(instance_id, instance_info);
                     let spawned = self
@@ -522,25 +540,30 @@ impl WorldInstanceSpawner {
         Ok(())
     }
 
-    fn set_instance_parent_sync(world: &mut World, instance: &InstanceInfo) {
+    // Spawning or attaching a root can run observers that despawn the parent.
+    // Discard the instance in that case so it is never marked ready.
+    fn set_instance_parent_sync(world: &mut World, instance: &mut InstanceInfo) -> bool {
         let Some(parent) = instance.parent else {
-            return;
+            return true;
         };
         for &entity in instance.entity_map.values() {
-            // Add the `ChildOf` component to the world asset root, and update the `Children` component of
-            // the world asset parent
-            if !world
+            // Only attach roots that still exist.
+            if world
                 .get_entity(entity)
-                .ok()
-                // This will filter only the world asset root entity, as all other from the
-                // world asset have a parent
-                // Entities that wouldn't exist anymore are also skipped
-                // this case shouldn't happen anyway
-                .is_none_or(|entity| entity.contains::<ChildOf>())
+                .is_ok_and(|entity| !entity.contains::<ChildOf>())
             {
-                world.entity_mut(parent).add_child(entity);
+                let Ok(mut parent) = world.get_entity_mut(parent) else {
+                    break;
+                };
+                parent.add_child(entity);
             }
         }
+
+        if world.get_entity(parent).is_err() {
+            Self::despawn_instance_internal(world, instance);
+            return false;
+        }
+        true
     }
 
     fn trigger_instance_ready_events(&mut self, world: &mut World) {
@@ -588,19 +611,6 @@ impl WorldInstanceSpawner {
 /// System that handles scheduled world asset instance spawning and despawning through a [`WorldInstanceSpawner`].
 pub fn world_instance_spawner_system(world: &mut World) {
     world.resource_scope(|world, mut instance_spawner: Mut<WorldInstanceSpawner>| {
-        // remove any loading instances where parent is deleted
-        let is_parent_alive = |parent: &Option<Entity>| {
-            parent
-                .map(|parent| world.get_entity(parent).is_ok())
-                .unwrap_or(true) // If we don't have a parent, then consider the parent alive.
-        };
-        instance_spawner
-            .dynamic_worlds_to_spawn
-            .retain(|(_, _, parent)| is_parent_alive(parent));
-        instance_spawner
-            .world_assets_to_spawn
-            .retain(|(_, _, parent)| is_parent_alive(parent));
-
         let world_asset_events = world.resource::<Messages<AssetEvent<WorldAsset>>>();
         let dynamic_world_asset_events = world.resource::<Messages<AssetEvent<DynamicWorld>>>();
         let instance_spawner = &mut *instance_spawner;
@@ -749,6 +759,7 @@ mod tests {
     use bevy_ecs::{
         component::Component,
         hierarchy::Children,
+        lifecycle::Add,
         observer::On,
         prelude::{ReflectComponent, ReflectResource},
         query::With,
@@ -1173,6 +1184,40 @@ mod tests {
     }
 
     #[test]
+    fn queued_instance_parent_despawned_by_earlier_spawn() {
+        let mut world = World::new();
+        world.init_resource::<AppTypeRegistry>();
+        let registry = world.resource::<AppTypeRegistry>();
+        registry.write().register::<ComponentF>();
+        registry.write().register::<ComponentA>();
+
+        let mut first = World::new();
+        first.spawn(ComponentF);
+        let mut second = World::new();
+        second.spawn(ComponentA::default());
+        let mut assets = Assets::<WorldAsset>::default();
+        let first = assets.add(WorldAsset::new(first));
+        let second = assets.add(WorldAsset::new(second));
+        world.insert_resource(assets);
+
+        let parent = world.spawn_empty().id();
+        world.add_observer(move |_: On<Add<ComponentF>>, mut commands: Commands| {
+            commands.entity(parent).despawn();
+        });
+
+        let mut spawner = WorldInstanceSpawner::default();
+        let first_id = spawner.spawn(first);
+        let second_id = spawner.spawn_as_child(second, parent);
+        spawner.spawn_queued_instances(&mut world).unwrap();
+
+        assert!(world.get_entity(parent).is_err());
+        assert!(spawner.instance_is_ready(first_id));
+        assert!(!spawner.instance_is_ready(second_id));
+        assert_eq!(spawner.instances_ready, [(first_id, None)]);
+        assert_eq!(world.query::<&ComponentA>().iter(&world).count(), 0);
+    }
+
+    #[test]
     fn reload_instance_with_despawned_parent() {
         let mut asset_world = World::new();
         asset_world.spawn_empty();
@@ -1194,5 +1239,70 @@ mod tests {
             .unwrap();
 
         assert!(!spawner.instance_is_ready(instance));
+    }
+
+    #[test]
+    fn instance_parent_despawned_during_spawn() {
+        let mut world = World::new();
+        world.init_resource::<AppTypeRegistry>();
+        world
+            .resource::<AppTypeRegistry>()
+            .write()
+            .register::<ComponentF>();
+
+        let mut asset_world = World::new();
+        asset_world.spawn(ComponentF);
+        let mut assets = Assets::<WorldAsset>::default();
+        let handle = assets.add(WorldAsset::new(asset_world));
+        world.insert_resource(assets);
+
+        let parent = world.spawn_empty().id();
+        world.add_observer(move |_: On<Add<ComponentF>>, mut commands: Commands| {
+            commands.entity(parent).despawn();
+        });
+
+        let mut spawner = WorldInstanceSpawner::default();
+        let instance = spawner.spawn_as_child(handle, parent);
+        spawner.spawn_queued_instances(&mut world).unwrap();
+
+        assert!(world.get_entity(parent).is_err());
+        assert!(!spawner.instance_is_ready(instance));
+        assert!(spawner.instances_ready.is_empty());
+        assert_eq!(world.query::<&ComponentF>().iter(&world).count(), 0);
+    }
+
+    #[test]
+    fn reload_instance_parent_despawned_during_spawn() {
+        let mut world = World::new();
+        world.init_resource::<AppTypeRegistry>();
+        world
+            .resource::<AppTypeRegistry>()
+            .write()
+            .register::<ComponentF>();
+
+        let mut asset_world = World::new();
+        asset_world.spawn(ComponentF);
+        let mut assets = Assets::<WorldAsset>::default();
+        let handle = assets.add(WorldAsset::new(asset_world));
+        world.insert_resource(assets);
+
+        let parent = world.spawn_empty().id();
+        let mut spawner = WorldInstanceSpawner::default();
+        let instance = spawner.spawn_as_child(handle.clone(), parent);
+        spawner.spawn_queued_instances(&mut world).unwrap();
+        spawner.instances_ready.clear();
+
+        world.add_observer(move |_: On<Add<ComponentF>>, mut commands: Commands| {
+            commands.entity(parent).despawn();
+        });
+
+        spawner
+            .update_spawned_instances(&mut world, &[handle.id()])
+            .unwrap();
+
+        assert!(world.get_entity(parent).is_err());
+        assert!(!spawner.instance_is_ready(instance));
+        assert!(spawner.instances_ready.is_empty());
+        assert_eq!(world.query::<&ComponentF>().iter(&world).count(), 0);
     }
 }
