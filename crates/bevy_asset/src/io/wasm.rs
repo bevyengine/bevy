@@ -121,7 +121,7 @@ impl HttpWasmAssetReader {
 
 impl AssetReader for HttpWasmAssetReader {
     async fn read<'a>(
-        &'a self,
+        &self,
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
         let path = self.root_path.join(&path);
@@ -129,7 +129,7 @@ impl AssetReader for HttpWasmAssetReader {
     }
 
     async fn read_meta<'a>(
-        &'a self,
+        &self,
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
         let meta_path = get_meta_path(&self.root_path.join(path));
@@ -142,7 +142,7 @@ impl AssetReader for HttpWasmAssetReader {
         Ok(stream)
     }
 
-    async fn is_directory<'a>(&'a self, _path: &'a Path) -> Result<bool, AssetReaderError> {
+    async fn is_directory(&self, _path: &Path) -> Result<bool, AssetReaderError> {
         error!("Reading directories is not supported with the HttpWasmAssetReader");
         Ok(false)
     }
