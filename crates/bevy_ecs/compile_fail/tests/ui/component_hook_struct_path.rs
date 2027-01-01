@@ -7,8 +7,8 @@ use bevy_ecs::prelude::*;
 // Currently the error is thrown in the generated code and not while executing the proc macro
 // logic.
 #[derive(Component)]
+//~^ E0425
 #[component(
     on_add = Bar,
-    //~^ E0425
 )]
 pub struct FooWrongPath;

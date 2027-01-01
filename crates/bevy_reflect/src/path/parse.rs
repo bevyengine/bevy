@@ -1,8 +1,10 @@
+use alloc::{borrow::Cow, string::String};
 use core::{
     fmt::{self, Write},
     num::ParseIntError,
     str::from_utf8_unchecked,
 };
+use derive_more::derive::From;
 use thiserror::Error;
 
 use super::{Access, ReflectPathError};
@@ -13,7 +15,7 @@ use super::{Access, ReflectPathError};
 pub struct ParseError<'a>(Error<'a>);
 
 /// A parse error for a path string.
-#[derive(Debug, PartialEq, Eq, Error)]
+#[derive(Debug, PartialEq, Eq, Error, From)]
 enum Error<'a> {
     #[error("expected an identifier, but reached end of path string")]
     NoIdent,
@@ -21,8 +23,9 @@ enum Error<'a> {
     #[error("expected an identifier, got '{0}' instead")]
     ExpectedIdent(Token<'a>),
 
-    #[error("failed to parse index as integer")]
-    InvalidIndex(#[from] ParseIntError),
+    #[error("failed to parse index as integer: {0}")]
+    #[from(ParseIntError)]
+    InvalidIndex(ParseIntError),
 
     #[error("a '[' wasn't closed, reached end of path string before finding a ']'")]
     Unclosed,
@@ -32,6 +35,12 @@ enum Error<'a> {
 
     #[error("a ']' was found before an opening '['")]
     CloseBeforeOpen,
+
+    #[error("a '\"' wasn't closed, reached end of path string before finding a closing '\"'")]
+    UnclosedQuote,
+
+    #[error("invalid escape in key, only '\\\"' and '\\\\' are supported")]
+    InvalidEscape,
 }
 
 pub(super) struct PathParser<'a> {
@@ -90,14 +99,54 @@ impl<'a> PathParser<'a> {
             Token::Ident(ident) => Ok(ident.field()),
             Token::CloseBracket => Err(Error::CloseBeforeOpen),
             Token::OpenBracket => {
-                let index_ident = self.next_ident()?.list_index()?;
+                let access = match self.remaining.split_first() {
+                    Some((b'"', remaining)) => {
+                        self.remaining = remaining;
+                        self.key()?
+                    }
+                    _ => self.next_ident()?.list_index()?,
+                };
                 match self.next_token() {
-                    Some(Token::CloseBracket) => Ok(index_ident),
+                    Some(Token::CloseBracket) => Ok(access),
                     Some(other) => Err(Error::BadClose(other)),
                     None => Err(Error::Unclosed),
                 }
             }
         }
+    }
+
+    fn key(&mut self) -> Result<Access<'a>, Error<'a>> {
+        let start = self.offset();
+        let mut escaped = false;
+        let mut has_escape = false;
+        let len = self
+            .remaining
+            .iter()
+            .position(|&byte| {
+                let end = !escaped && byte == b'"';
+                escaped = !escaped && byte == b'\\';
+                has_escape |= escaped;
+                end
+            })
+            .ok_or(Error::UnclosedQuote)?;
+        let raw = &self.path[start..start + len];
+        self.remaining = &self.remaining[len + 1..];
+
+        if !has_escape {
+            return Ok(Access::Key(Cow::Borrowed(raw)));
+        }
+        let mut key = String::with_capacity(raw.len());
+        let mut chars = raw.chars();
+        while let Some(c) = chars.next() {
+            key.push(match c {
+                '\\' => match chars.next() {
+                    Some(c @ ('"' | '\\')) => c,
+                    _ => return Err(Error::InvalidEscape),
+                },
+                c => c,
+            });
+        }
+        Ok(Access::Key(Cow::Owned(key)))
     }
 
     fn offset(&self) -> usize {

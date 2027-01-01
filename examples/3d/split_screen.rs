@@ -51,7 +51,7 @@ fn setup(
         CascadeShadowConfigBuilder {
             num_cascades: if cfg!(all(
                 feature = "webgl2",
-                target_arch = "wasm32",
+                target_family = "wasm",
                 not(feature = "webgpu")
             )) {
                 // Limited to 1 cascade in WebGL
@@ -125,8 +125,9 @@ fn setup(
                 padding: UiRect::all(px(20)),
             }
             Children [
-                rotate_button("<", Direction::Left),
-                rotate_button(">", Direction::Right),
+                @rotate_button("<", Direction::Left)
+                --
+                @rotate_button(">", Direction::Right)
             ]
         }
     }
@@ -135,7 +136,7 @@ fn setup(
         bsn! {
             RotateCamera(direction)
             @FeathersButton {
-                @caption: bsn! { caption(text_caption) },
+                @caption: bsn! { @caption(text_caption) },
             }
             Node {
                 width: px(40),

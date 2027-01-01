@@ -1,9 +1,9 @@
 //! Demonstrates multiple text inputs
 //!
 //! This example arranges text inputs in a four-column grid layout. The first column shows the text justification, the second column is an
-//! [`EditableText`] text input node, the third column is a `Text` node that is kept synchronized with the [`EditableText`]'s contents by the
+//! [`TextInput`] text input node, the third column is a `Text` node that is kept synchronized with the [`TextInput`]'s contents by the
 //! [`synchronize_output_text`] system, and the fourth column is updated by the [`submit_text`] system when the user submits the
-//! [`EditableText`]'s text by pressing `Enter`.
+//! [`TextInput`]'s text by pressing `Enter`.
 
 use bevy::color::palettes::tailwind::SLATE_300;
 use bevy::input::keyboard::Key;
@@ -14,11 +14,12 @@ use bevy::input_focus::{
     InputFocus,
 };
 use bevy::prelude::*;
-use bevy::text::{EditableText, TextCursorStyle, TextEditChange};
+use bevy::text::{EditableText, TextCursorStyle, TextEditChange, TextReadWriteMode};
+use bevy::ui_widgets::TextInput;
 
 fn main() {
     App::new()
-        // `EditableTextInputPlugin` is part of `DefaultPlugins`
+        // `TextInputPlugin` is part of `DefaultPlugins`
         .add_plugins((DefaultPlugins, TabNavigationPlugin))
         .add_systems(Startup, setup)
         .add_systems(Update, (submit_text, update_row_border_colors))
@@ -113,6 +114,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                         padding: px(4.).all(),
                         ..default()
                     },
+                    TextInput,
                     EditableText::new(format!("Initial text {row}")),
                     TextCursorStyle::default(),
                     font.clone(),
@@ -174,6 +176,106 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                 ));
             }
 
+            let label_font = font.clone().with_font_size(14.);
+            for label in ["ReadWrite", "EditableText", "value", "submission"] {
+                parent.spawn((
+                    Text::new(label),
+                    label_font.clone(),
+                    Node {
+                        justify_self: JustifySelf::Center,
+                        margin: px(-4).bottom(),
+                        ..default()
+                    },
+                ));
+            }
+
+            for (row, rwmode) in [
+                TextReadWriteMode::Editable,
+                TextReadWriteMode::ReadOnly,
+                TextReadWriteMode::Static,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                parent.spawn((
+                    Node {
+                        border: px(4).all(),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BorderColor::all(Color::WHITE),
+                    children![(Text::new(format!("{rwmode:?}")), font.clone(),)],
+                ));
+
+                let mut input = parent.spawn((
+                    Node {
+                        border: px(4.).all(),
+                        padding: px(4.).all(),
+                        ..default()
+                    },
+                    TextInput,
+                    EditableText::new(format!("Initial text {row}")),
+                    TextCursorStyle::default(),
+                    font.clone(),
+                    BackgroundColor(bevy::color::palettes::css::DARK_GREY.into()),
+                    TextInputRow(row + 100),
+                    rwmode,
+                    TabIndex(row as i32 + 100),
+                    BorderColor::all(SLATE_300),
+                ));
+                if row == 0 {
+                    input.insert(AutoFocus);
+                }
+
+                parent.spawn((
+                    Node {
+                        border: px(4.).all(),
+                        padding: px(4.).all(),
+                        overflow: Overflow::clip_x(),
+                        overflow_clip_margin: OverflowClipMargin {
+                            visual_box: VisualBox::ContentBox,
+                            ..default()
+                        },
+                        ..default()
+                    },
+                    BackgroundColor(bevy::color::palettes::css::DARK_SLATE_BLUE.into()),
+                    BorderColor::all(Color::WHITE),
+                    children![(
+                        Text::default(),
+                        TextLayout::no_wrap(),
+                        font.clone(),
+                        BackgroundColor(bevy::color::palettes::css::DARK_SLATE_GRAY.into()),
+                        BorderColor::all(Color::WHITE),
+                        TextInputRow(row + 100),
+                        TextOutput,
+                    )],
+                ));
+
+                parent.spawn((
+                    Node {
+                        border: px(4.).all(),
+                        padding: px(4.).all(),
+                        overflow: Overflow::clip_x(),
+                        overflow_clip_margin: OverflowClipMargin {
+                            visual_box: VisualBox::ContentBox,
+                            ..default()
+                        },
+
+                        ..default()
+                    },
+                    BackgroundColor(bevy::color::palettes::css::DARK_SLATE_BLUE.into()),
+                    BorderColor::all(Color::WHITE),
+                    children![(
+                        Text::default(),
+                        TextLayout::no_wrap(),
+                        font.clone(),
+                        TextInputRow(row + 100),
+                        SubmitOutput,
+                    )],
+                ));
+            }
+
             parent.spawn((
                 Text::new("Press Enter to submit"),
                 Node {
@@ -197,18 +299,11 @@ fn synchronize_output_text(
     if let Ok((editable_text, input_row)) = &inputs.get(on.event_target()) {
         for (mut text, output_row) in &mut outputs {
             if output_row.0 == input_row.0 {
-                // `EditableText::value()` returns a `SplitString` because Parley may keep IME preedit text
-                // in a contiguous range of the editor’s internal `String` buffer during composition.
-                // The returned `SplitString` omits that preedit range, exposing only the text before and after it.
-                //
-                // To avoid allocating a new `String`, we reserve the total length of the `SplitString`'s slices,
-                // then append them to the output `Text`.
+                // Reuse the output string's allocation: `value()` borrows in
+                // the common case, so this copies the text without an
+                // intermediate `String`.
                 text.0.clear();
-                text.0
-                    .reserve(editable_text.value().into_iter().map(str::len).sum());
-                for sub_str in editable_text.value() {
-                    text.0.push_str(sub_str);
-                }
+                text.0.push_str(&editable_text.value());
             }
         }
     }
@@ -229,11 +324,7 @@ fn submit_text(
         for (mut text, output_row) in &mut text_output {
             if input_row.0 == output_row.0 {
                 text.0.clear();
-                text.0
-                    .reserve(editable_text.value().into_iter().map(str::len).sum());
-                for sub_str in editable_text.value() {
-                    text.0.push_str(sub_str);
-                }
+                text.0.push_str(&editable_text.value());
                 break;
             }
         }

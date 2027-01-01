@@ -41,7 +41,6 @@ pub mod label;
 pub mod lifecycle;
 pub mod message;
 pub mod name;
-pub mod never;
 pub mod observer;
 pub mod query;
 #[cfg(feature = "bevy_reflect")]
@@ -57,6 +56,7 @@ pub mod traversal;
 pub mod world;
 
 pub use bevy_ptr as ptr;
+pub use bevy_utils as utils;
 
 #[cfg(feature = "hotpatching")]
 use message::Message;
@@ -75,7 +75,7 @@ pub mod prelude {
         component::Component,
         entity::{ContainsEntity, Entity, EntityMapper},
         error::{BevyError, ContextExt, Result, ResultSeverityExt, Severity},
-        event::{EntityEvent, Event},
+        event::{EntityEvent, Event, EventPattern},
         hierarchy::{ChildOf, ChildSpawner, ChildSpawnerCommands, Children},
         lifecycle::{Add, Despawn, Discard, Insert, Remove, RemovedComponents},
         message::{
@@ -95,19 +95,16 @@ pub mod prelude {
         system::{
             Command, Commands, Deferred, EntityCommand, EntityCommands, If, In, InMut, InRef,
             IntoSystem, Local, NonSend, NonSendMut, ParamSet, Populated, Query, ReadOnlySystem,
-            Res, ResMut, Single, System, SystemIn, SystemInput, SystemParamBuilder,
+            Res, ResMut, Single, SkipIfAny, System, SystemIn, SystemInput, SystemParamBuilder,
             SystemParamFunction,
         },
         template::{template, FromTemplate, Template},
-        world::{
-            EntityMut, EntityRef, EntityWorldMut, FilteredResources, FilteredResourcesMut,
-            FromWorld, World,
-        },
+        world::{EntityMut, EntityRef, EntityWorldMut, FromWorld, World},
     };
 
     #[doc(hidden)]
     #[cfg(feature = "std")]
-    pub use crate::system::ParallelCommands;
+    pub use crate::{message::ParallelMessageWriter, system::ParallelCommands};
 
     #[doc(hidden)]
     #[cfg(feature = "bevy_reflect")]
@@ -121,8 +118,6 @@ pub mod prelude {
     pub use crate::reflect::AppFunctionRegistry;
 }
 
-pub use bevy_ecs_macros::VariantDefaults;
-
 /// Exports used by macros.
 ///
 /// These are not meant to be used directly and are subject to breaking changes.
@@ -131,7 +126,6 @@ pub mod __macro_exports {
     // Cannot directly use `alloc::vec::Vec` in macros, as a crate may not have
     // included `extern crate alloc;`. This re-export ensures we have access
     // to `Vec` in `no_std` and `std` contexts.
-    pub use crate::query::DebugCheckedUnwrap;
     pub use alloc::format;
     pub use alloc::vec::Vec;
 }
@@ -395,8 +389,10 @@ mod tests {
         world.spawn_at(e3, (TableStored("def"), A(456))).unwrap();
 
         assert_eq!(world.entities.count_spawned(), start + 2);
+        assert_eq!(world.entity_count(), start + 2);
         assert!(world.despawn(e1));
         assert_eq!(world.entities.count_spawned(), start + 1);
+        assert_eq!(world.entity_count(), start + 1);
         assert!(world.get::<TableStored>(e1).is_none());
         assert!(world.get::<A>(e1).is_none());
         assert_eq!(world.get::<TableStored>(e3).unwrap().0, "def");
@@ -1804,6 +1800,41 @@ mod tests {
             component_values,
             [(Some(&A(0)), &B(1), &C), (Some(&A(0)), &B(2), &C), (None, &B(3), &C)],
             "all entities should have had their B component replaced, received C component, and had their A component (or lack thereof) unchanged"
+        );
+    }
+
+    #[test]
+    fn insert_batch_updates_change_tick_between_observer_runs() {
+        use crate::{
+            lifecycle::Add,
+            observer::On,
+            resource::Resource,
+            system::{Query, ResMut},
+        };
+
+        #[derive(Resource, Default)]
+        struct Observed(Vec<(Entity, Vec<Entity>)>);
+
+        let mut world = World::new();
+        world.init_resource::<Observed>();
+        world.add_observer(
+            |event: On<Add<A>>, added: Query<Entity, Added<A>>, mut observed: ResMut<Observed>| {
+                observed
+                    .0
+                    .push((event.entity, added.iter().collect::<Vec<_>>()));
+            },
+        );
+
+        let e0 = world.spawn_empty().id();
+        let e1 = world.spawn_empty().id();
+        let e2 = world.spawn(B(0)).id();
+
+        world.insert_batch([(e0, A(0)), (e1, A(1)), (e2, A(2))]);
+
+        let observed = world.resource::<Observed>();
+        assert_eq!(
+            observed.0,
+            vec![(e0, vec![e0]), (e1, vec![e1]), (e2, vec![e2])]
         );
     }
 

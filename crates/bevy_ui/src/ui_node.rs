@@ -1,26 +1,29 @@
 use crate::{
+    layout::{layout_tree::ComputedLayout, TaffyStyle, UiTreeDirty},
     ui_transform::{UiGlobalTransform, UiTransform},
-    ComputedStackIndex, ContentSize, FocusPolicy, UiRect, Val, Val2,
+    CalcContext, CalcId, ComputedStackIndex, ContentSize, CornerRadius, UiRect, Val, ValContext,
 };
+use alloc::borrow::Cow;
 use bevy_camera::{visibility::Visibility, Camera, RenderTarget};
-use bevy_color::{Alpha, Color};
+use bevy_color::{Alpha, Color, LinearRgba};
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{prelude::*, system::SystemParam};
-use bevy_math::{BVec2, Rect, UVec2, Vec2, Vec4, Vec4Swizzles};
+use bevy_math::{Affine2, BVec2, Rect, UVec2, Vec2};
 use bevy_reflect::prelude::*;
 use bevy_sprite::BorderRect;
+use bevy_text::{EmSize, RemSize, DEFAULT_REM_SIZE_PX};
 use bevy_utils::once;
 use bevy_window::{PrimaryWindow, WindowRef};
-use core::{f32, num::NonZero};
+use core::{num::NonZero, ops::Range, str::FromStr};
 use derive_more::derive::From;
+use indexmap::IndexMap;
 use smallvec::SmallVec;
 use thiserror::Error;
 use tracing::warn;
 
 /// Provides the computed size and layout properties of a UI [`Node`].
 ///
-/// All of the fields are automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`)
-/// during `PostUpdate` in the [`UiSystems::Layout`](super::UiSystems) set.
+/// All of the fields are automatically calculated during `PostUpdate` in the [`UiSystems::Layout`](super::UiSystems) set.
 ///
 /// The fields are measured in physical pixels.
 /// You can multiply by the `inverse_scale_factor` field to convert back to logical pixels.
@@ -43,41 +46,36 @@ pub struct ComputedNode {
     pub scroll_position: Vec2,
     /// The width of this node's outline in physical pixels.
     /// If this value is negative or zero then no outline will be rendered.
-    ///
-    /// [`ui_layout_system`](`super::layout::ui_layout_system`) bypasses change detection
-    /// when updating this field.
     pub outline_width: f32,
     /// The amount of space between the outline and the edge of the node.
-    ///
-    /// [`ui_layout_system`](`super::layout::ui_layout_system`) bypasses change detection
-    /// when updating this field.
     pub outline_offset: f32,
     /// The unrounded size of the node as width and height in physical pixels.
     pub unrounded_size: Vec2,
     /// Resolved border values in physical pixels.
-    ///
-    /// [`ui_layout_system`](`super::layout::ui_layout_system`) bypasses change detection
-    /// when updating this field.
     pub border: BorderRect,
     /// Resolved border radius values in physical pixels.
-    ///
-    /// [`ui_layout_system`](`super::layout::ui_layout_system`) bypasses change detection
-    /// when updating this field.
     pub border_radius: ResolvedBorderRadius,
     /// Resolved padding values in physical pixels.
-    ///
-    /// [`ui_layout_system`](`super::layout::ui_layout_system`) bypasses change detection
-    /// when updating this field.
     pub padding: BorderRect,
     /// Inverse scale factor for this Node.
     /// Multiply physical coordinates by the inverse scale factor to give logical coordinates.
     pub inverse_scale_factor: f32,
+    /// The font size used to resolve this node's `Val::Em` lengths, in logical pixels.
+    ///
+    /// Copied from the node's [`EmSize`] component during layout.
+    pub em_size: EmSize,
+    /// The root font size used to resolve this node's `Val::Rem` lengths, in logical pixels.
+    ///
+    /// Copied from the [`RemSize`] resource during layout.
+    // Stored per node rather than read from the resource because `ComputedNode` is extracted
+    // to the render world and `RemSize` is not.
+    pub rem_size: RemSize,
 }
 
 impl ComputedNode {
     /// The calculated node size as width and height in physical pixels.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn size(&self) -> Vec2 {
         self.size
@@ -85,7 +83,7 @@ impl ComputedNode {
 
     /// The calculated node content size as width and height in physical pixels.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn content_size(&self) -> Vec2 {
         self.content_size
@@ -100,7 +98,7 @@ impl ComputedNode {
 
     /// The calculated node size as width and height in physical pixels before rounding.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn unrounded_size(&self) -> Vec2 {
         self.unrounded_size
@@ -109,7 +107,7 @@ impl ComputedNode {
     /// Returns the thickness of the UI node's outline in physical pixels.
     /// If this value is negative or zero then no outline will be rendered.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn outline_width(&self) -> f32 {
         self.outline_width
@@ -117,7 +115,7 @@ impl ComputedNode {
 
     /// Returns the amount of space between the outline and the edge of the node in physical pixels.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn outline_offset(&self) -> f32 {
         self.outline_offset
@@ -125,7 +123,7 @@ impl ComputedNode {
 
     /// Returns the size of the node when including its outline.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn outlined_node_size(&self) -> Vec2 {
         let offset = 2. * (self.outline_offset + self.outline_width);
@@ -136,7 +134,7 @@ impl ComputedNode {
     /// An outline's border radius is derived from the node's border-radius
     /// so that the outline wraps the border equally at all points.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn outline_radius(&self) -> ResolvedBorderRadius {
         let outer_distance = self.outline_width + self.outline_offset;
@@ -157,7 +155,7 @@ impl ComputedNode {
 
     /// Returns the thickness of the node's border on each edge in physical pixels.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn border(&self) -> BorderRect {
         self.border
@@ -165,7 +163,7 @@ impl ComputedNode {
 
     /// Returns the border radius for each of the node's corners in physical pixels.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_border_radius`](`super::layout::update_border_radius`).
     #[inline]
     pub const fn border_radius(&self) -> ResolvedBorderRadius {
         self.border_radius
@@ -173,22 +171,22 @@ impl ComputedNode {
 
     /// Returns the inner border radius for each of the node's corners in physical pixels.
     pub fn inner_radius(&self) -> ResolvedBorderRadius {
-        fn clamp_corner(r: Vec2, size: Vec2, offset: Vec2) -> Vec2 {
-            r.min(0.5 * size + offset)
-        }
-        let b = Vec4::from((self.border.min_inset, self.border.max_inset));
-        let s = self.size() - b.xy() - b.zw();
+        let radius = self.border_radius;
+        let inset = self.border;
+        let max = 0.5 * self.padding_box().size();
         ResolvedBorderRadius {
-            top_left: clamp_corner(self.border_radius.top_left, s, b.xy()),
-            top_right: clamp_corner(self.border_radius.top_right, s, b.zy()),
-            bottom_right: clamp_corner(self.border_radius.bottom_right, s, b.xw()),
-            bottom_left: clamp_corner(self.border_radius.bottom_left, s, b.zw()),
+            top_left: (radius.top_left - inset.min_inset).clamp(Vec2::ZERO, max),
+            top_right: (radius.top_right - Vec2::new(inset.max_inset.x, inset.min_inset.y))
+                .clamp(Vec2::ZERO, max),
+            bottom_right: (radius.bottom_right - inset.max_inset).clamp(Vec2::ZERO, max),
+            bottom_left: (radius.bottom_left - Vec2::new(inset.min_inset.x, inset.max_inset.y))
+                .clamp(Vec2::ZERO, max),
         }
     }
 
     /// Returns the thickness of the node's padding on each edge in physical pixels.
     ///
-    /// Automatically calculated by [`ui_layout_system`](`super::layout::ui_layout_system`).
+    /// Automatically calculated by [`update_computed_nodes`](`super::layout::update_computed_nodes`).
     #[inline]
     pub const fn padding(&self) -> BorderRect {
         self.padding
@@ -389,6 +387,8 @@ impl ComputedNode {
         border: BorderRect::ZERO,
         padding: BorderRect::ZERO,
         inverse_scale_factor: 1.,
+        em_size: EmSize(DEFAULT_REM_SIZE_PX),
+        rem_size: RemSize(DEFAULT_REM_SIZE_PX),
     };
 }
 
@@ -456,25 +456,23 @@ impl From<BVec2> for IgnoreScroll {
 /// - [MDN: Basic Concepts of Grid Layout](https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_Grid_Layout/Basic_Concepts_of_Grid_Layout)
 /// - [A Complete Guide To CSS Grid](https://css-tricks.com/snippets/css/complete-guide-grid/) by CSS Tricks. This is detailed guide with illustrations and comprehensive written explanation of the different CSS Grid properties and how they work.
 /// - [CSS Grid Garden](https://cssgridgarden.com/). An interactive tutorial/game that teaches the essential parts of CSS Grid in a fun engaging way.
-///
-/// # See also
-///
-/// - [`RelativeCursorPosition`](crate::RelativeCursorPosition) to obtain the cursor position relative to this node
 
 #[derive(Component, Clone, PartialEq, Debug, Reflect)]
 #[require(
+    TaffyStyle,
     ComputedNode,
     ComputedStackIndex,
+    ComputedLayout,
     ContentSize,
     ComputedUiTargetCamera,
     ComputedUiRenderTargetInfo,
     UiTransform,
     BackgroundColor,
     BorderColor,
-    FocusPolicy,
     ScrollPosition,
     Visibility,
-    ZIndex
+    EmSize,
+    UiTreeDirty
 )]
 #[reflect(Component, Default, PartialEq, Debug, Clone)]
 #[cfg_attr(
@@ -487,6 +485,8 @@ pub struct Node {
     /// Which layout algorithm to use when laying out this node's contents:
     ///   - [`Display::Flex`]: Use the Flexbox layout algorithm
     ///   - [`Display::Grid`]: Use the CSS Grid layout algorithm
+    ///   - [`Display::GridLanes`]: Use the CSS Grid Level 3 Grid Lanes layout algorithm
+    ///   - [`Display::Block`]: Use the CSS Block layout algorithm
     ///   - [`Display::None`]: Hide this node and perform layout as if it does not exist.
     ///
     /// <https://developer.mozilla.org/en-US/docs/Web/CSS/display>
@@ -693,12 +693,13 @@ pub struct Node {
     pub border: UiRect,
 
     /// Used to add rounded corners to a UI node. You can set a UI node to have uniformly
-    /// rounded corners or specify different radii for each corner. If a given radius exceeds half
-    /// the length of the smallest dimension between the node's height or width, the radius will
-    /// calculated as half the smallest dimension.
+    /// rounded corners, ellptical corners or specify different radii for each corner.
     ///
-    /// Elliptical nodes are not supported yet. Percentage values are based on the node's smallest
-    /// dimension, either width or height.
+    /// For circular corners, percentages are based on the node's smallest dimension and
+    /// the radius is clamped to half the node's smallest dimension.
+    ///
+    /// For elliptical corners, horizontal and vertical percentages are based on the node's
+    /// width or height respectively, and clamped to half the width or height.
     ///
     /// # Example
     /// ```rust
@@ -778,6 +779,16 @@ pub struct Node {
     /// <https://developer.mozilla.org/en-US/docs/Web/CSS/grid-auto-flow>
     pub grid_auto_flow: GridAutoFlow,
 
+    /// The tie threshold for [`Display::GridLanes`] auto-placement (`fit-tolerance`).
+    ///
+    /// Tracks whose running position is within this threshold of the shortest track are considered tied,
+    /// so the placement cursor picks the first qualifying track at or after the cursor instead of
+    /// backtracking for tiny differences.
+    /// Only affects Grid Lanes layouts.
+    ///
+    /// <https://drafts.csswg.org/css-grid-3/#fit-tolerance>
+    pub fit_tolerance: FitTolerance,
+
     /// Defines the number of rows a grid has and the sizes of those rows. If grid items are given explicit placements then more rows may
     /// be implicitly generated by items that are placed out of bounds. The sizes of those rows are controlled by `grid_auto_rows` property.
     ///
@@ -789,6 +800,38 @@ pub struct Node {
     ///
     /// <https://developer.mozilla.org/en-US/docs/Web/CSS/grid-template-columns>
     pub grid_template_columns: Vec<RepeatedGridTrack>,
+
+    /// Defines named grid areas on this grid container. Place children by area name using
+    /// [`GridPlacement::area`].
+    ///
+    /// <https://developer.mozilla.org/en-US/docs/Web/CSS/grid-template-areas>
+    pub grid_template_areas: Option<GridTemplateAreas>,
+
+    /// Defines names for the column grid lines of this grid container.
+    ///
+    /// Each outer entry corresponds to a grid line position **between components** in
+    /// [`grid_template_columns`](Self::grid_template_columns) (not between expanded tracks inside
+    /// a repetition) and may contain zero or more names for that line.
+    ///
+    /// For example, with `grid_template_columns: vec![RepeatedGridTrack::px(3, 100.0)]`, entry `0`
+    /// names line `1` (before the repetition) and entry `1` names line `4` (after all 3 repeated
+    /// tracks). To name lines inside a repetition, use [`RepeatedGridTrack::with_line_names`].
+    ///
+    /// <https://developer.mozilla.org/en-US/docs/Web/CSS/grid-template-columns>
+    pub grid_template_column_names: Vec<Vec<Cow<'static, str>>>,
+
+    /// Defines names for the row grid lines of this grid container.
+    ///
+    /// Each outer entry corresponds to a grid line position **between components** in
+    /// [`grid_template_rows`](Self::grid_template_rows) (not between expanded tracks inside a
+    /// repetition) and may contain zero or more names for that line.
+    ///
+    /// For example, with `grid_template_rows: vec![RepeatedGridTrack::px(3, 100.0)]`, entry `0`
+    /// names line `1` (before the repetition) and entry `1` names line `4` (after all 3 repeated
+    /// tracks). To name lines inside a repetition, use [`RepeatedGridTrack::with_line_names`].
+    ///
+    /// <https://developer.mozilla.org/en-US/docs/Web/CSS/grid-template-rows>
+    pub grid_template_row_names: Vec<Vec<Cow<'static, str>>>,
 
     /// Defines the size of implicitly created rows. Rows are created implicitly when grid items are given explicit placements that are out of bounds
     /// of the rows explicitly created using `grid_template_rows`.
@@ -823,12 +866,12 @@ impl Node {
         bottom: Val::Auto,
         flex_direction: FlexDirection::DEFAULT,
         flex_wrap: FlexWrap::DEFAULT,
-        align_items: AlignItems::DEFAULT,
-        justify_items: JustifyItems::DEFAULT,
+        align_items: AlignItems::Normal,
+        justify_items: JustifyItems::Normal,
         align_self: AlignSelf::DEFAULT,
         justify_self: JustifySelf::DEFAULT,
-        align_content: AlignContent::DEFAULT,
-        justify_content: JustifyContent::DEFAULT,
+        align_content: AlignContent::Normal,
+        justify_content: JustifyContent::Normal,
         direction: InlineDirection::Ltr,
         margin: UiRect::DEFAULT,
         padding: UiRect::DEFAULT,
@@ -850,8 +893,12 @@ impl Node {
         row_gap: Val::ZERO,
         column_gap: Val::ZERO,
         grid_auto_flow: GridAutoFlow::DEFAULT,
+        fit_tolerance: FitTolerance::DEFAULT,
         grid_template_rows: Vec::new(),
         grid_template_columns: Vec::new(),
+        grid_template_areas: None,
+        grid_template_column_names: Vec::new(),
+        grid_template_row_names: Vec::new(),
         grid_auto_rows: Vec::new(),
         grid_auto_columns: Vec::new(),
         grid_column: GridPlacement::DEFAULT,
@@ -885,8 +932,13 @@ pub enum InlineDirection {
 /// - For Flexbox containers, sets default cross axis alignment of the child items.
 /// - For CSS Grid containers, controls block (vertical) axis alignment of children of this grid container within their grid areas.
 ///
+/// # Safe alignments
+///
+/// Safe alignments will fall back to [`Self::Start`] if aligning the items would overflow the container, so
+/// the start of the content stays visible.
+///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/align-items>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -895,19 +947,30 @@ pub enum InlineDirection {
 )]
 pub enum AlignItems {
     /// The items are packed in their default position as if no alignment was applied.
-    Default,
+    #[default]
+    Normal,
     /// The items are packed towards the start of the axis.
     Start,
+    /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
+    StartSafe,
     /// The items are packed towards the end of the axis.
     End,
+    /// Like [`End`](Self::End) but safe [`safe`](Self#safe-alignments)
+    EndSafe,
     /// The items are packed towards the start of the axis, unless the flex direction is reversed;
     /// then they are packed towards the end of the axis.
     FlexStart,
+    /// Like [`FlexStart`](Self::FlexStart) but safe [`safe`](Self#safe-alignments)
+    FlexStartSafe,
     /// The items are packed towards the end of the axis, unless the flex direction is reversed;
     /// then they are packed towards the start of the axis.
     FlexEnd,
+    /// Like [`FlexEnd`](Self::FlexEnd) but safe [`safe`](Self#safe-alignments)
+    FlexEndSafe,
     /// The items are packed along the center of the axis.
     Center,
+    /// Like [`Center`](Self::Center) but safe [`safe`](Self#safe-alignments)
+    CenterSafe,
     /// The items are packed such that their baselines align.
     Baseline,
     /// The items are stretched to fill the space they're given.
@@ -915,12 +978,47 @@ pub enum AlignItems {
 }
 
 impl AlignItems {
-    pub const DEFAULT: Self = Self::Default;
-}
+    #[deprecated]
+    pub const NORMAL: Self = Self::Normal;
 
-impl Default for AlignItems {
-    fn default() -> Self {
-        Self::DEFAULT
+    /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
+    pub const fn is_safe(&self) -> bool {
+        match self {
+            AlignItems::StartSafe
+            | AlignItems::CenterSafe
+            | AlignItems::EndSafe
+            | AlignItems::FlexStartSafe
+            | AlignItems::FlexEndSafe => true,
+            // Explicitly enumerate variants so we don't forget to extend this when changing them.
+            AlignItems::Normal
+            | AlignItems::Start
+            | AlignItems::Center
+            | AlignItems::End
+            | AlignItems::FlexStart
+            | AlignItems::FlexEnd
+            | AlignItems::Baseline
+            | AlignItems::Stretch => false,
+        }
+    }
+
+    /// Converts `self` to a [`safe`](Self#safe-alignments) alignment if possible.
+    /// Returns `self` if there isn't a `safe` variant.
+    pub const fn to_safe(self) -> Self {
+        match self {
+            AlignItems::Start => AlignItems::StartSafe,
+            AlignItems::Center => AlignItems::CenterSafe,
+            AlignItems::End => AlignItems::EndSafe,
+            AlignItems::FlexStart => AlignItems::FlexStartSafe,
+            AlignItems::FlexEnd => AlignItems::FlexEndSafe,
+            AlignItems::Normal
+            | AlignItems::StartSafe
+            | AlignItems::EndSafe
+            | AlignItems::CenterSafe
+            | AlignItems::FlexStartSafe
+            | AlignItems::FlexEndSafe
+            | AlignItems::Baseline
+            | AlignItems::Stretch => self,
+        }
     }
 }
 
@@ -928,8 +1026,13 @@ impl Default for AlignItems {
 /// - For Flexbox containers, this property has no effect. See `justify_content` for main axis alignment of flex items.
 /// - For CSS Grid containers, sets default inline (horizontal) axis alignment of child items within their grid areas.
 ///
+/// # Safe alignments
+///
+/// Safe alignments will fall back to [`Self::Start`] if aligning the items would overflow the container, so
+/// the start of the content stays visible.
+///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/justify-items>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -938,13 +1041,20 @@ impl Default for AlignItems {
 )]
 pub enum JustifyItems {
     /// The items are packed in their default position as if no alignment was applied.
-    Default,
+    #[default]
+    Normal,
     /// The items are packed towards the start of the axis.
     Start,
+    /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
+    StartSafe,
     /// The items are packed towards the end of the axis.
     End,
+    /// Like [`End`](Self::End) but safe [`safe`](Self#safe-alignments)
+    EndSafe,
     /// The items are packed along the center of the axis
     Center,
+    /// Like [`Center`](Self::Center) but safe [`safe`](Self#safe-alignments)
+    CenterSafe,
     /// The items are packed such that their baselines align.
     Baseline,
     /// The items are stretched to fill the space they're given.
@@ -952,18 +1062,48 @@ pub enum JustifyItems {
 }
 
 impl JustifyItems {
-    pub const DEFAULT: Self = Self::Default;
-}
+    #[deprecated]
+    pub const NORMAL: Self = Self::Normal;
 
-impl Default for JustifyItems {
-    fn default() -> Self {
-        Self::DEFAULT
+    /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
+    pub const fn is_safe(&self) -> bool {
+        match self {
+            JustifyItems::StartSafe | JustifyItems::CenterSafe | JustifyItems::EndSafe => true,
+            // Explicitly enumerate variants so we don't forget to extend this when changing them.
+            JustifyItems::Normal
+            | JustifyItems::Start
+            | JustifyItems::Center
+            | JustifyItems::End
+            | JustifyItems::Baseline
+            | JustifyItems::Stretch => false,
+        }
+    }
+
+    /// Converts `self` to a [`safe`](Self#safe-alignments) alignment if possible.
+    /// Returns `self` if there isn't a `safe` variant.
+    pub const fn to_safe(self) -> Self {
+        match self {
+            JustifyItems::Start => JustifyItems::StartSafe,
+            JustifyItems::Center => JustifyItems::CenterSafe,
+            JustifyItems::End => JustifyItems::EndSafe,
+            JustifyItems::Normal
+            | JustifyItems::StartSafe
+            | JustifyItems::EndSafe
+            | JustifyItems::CenterSafe
+            | JustifyItems::Baseline
+            | JustifyItems::Stretch => self,
+        }
     }
 }
 
 /// Used to control how the specified item is aligned within the space it's given.
 /// - For Flexbox items, controls cross axis alignment of the item.
 /// - For CSS Grid items, controls block (vertical) axis alignment of a grid item within its grid area.
+///
+/// # Safe alignments
+///
+/// Safe alignments will fall back to [`Self::Start`] if aligning the items would overflow the container, so
+/// the start of the content stays visible.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/align-self>
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
@@ -978,16 +1118,26 @@ pub enum AlignSelf {
     Auto,
     /// This item will be aligned with the start of the axis.
     Start,
+    /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
+    StartSafe,
     /// This item will be aligned with the end of the axis.
     End,
+    /// Like [`End`](Self::End) but safe [`safe`](Self#safe-alignments)
+    EndSafe,
     /// This item will be aligned with the start of the axis, unless the flex direction is reversed;
     /// then it will be aligned with the end of the axis.
     FlexStart,
+    /// Like [`FlexStart`](Self::FlexStart) but safe [`safe`](Self#safe-alignments)
+    FlexStartSafe,
     /// This item will be aligned with the end of the axis, unless the flex direction is reversed;
     /// then it will be aligned with the start of the axis.
     FlexEnd,
+    /// Like [`FlexEnd`](Self::FlexEnd) but safe [`safe`](Self#safe-alignments)
+    FlexEndSafe,
     /// This item will be aligned along the center of the axis.
     Center,
+    /// Like [`Center`](Self::Center) but safe [`safe`](Self#safe-alignments)
+    CenterSafe,
     /// This item will be aligned at the baseline.
     Baseline,
     /// This item will be stretched to fill the container.
@@ -996,6 +1146,46 @@ pub enum AlignSelf {
 
 impl AlignSelf {
     pub const DEFAULT: Self = Self::Auto;
+
+    /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
+    pub const fn is_safe(&self) -> bool {
+        match self {
+            AlignSelf::StartSafe
+            | AlignSelf::CenterSafe
+            | AlignSelf::EndSafe
+            | AlignSelf::FlexStartSafe
+            | AlignSelf::FlexEndSafe => true,
+            // Explicitly enumerate variants so we don't forget to extend this when changing them.
+            AlignSelf::Start
+            | AlignSelf::Center
+            | AlignSelf::End
+            | AlignSelf::FlexStart
+            | AlignSelf::FlexEnd
+            | AlignSelf::Stretch
+            | AlignSelf::Auto
+            | AlignSelf::Baseline => false,
+        }
+    }
+
+    /// Converts `self` to a [`safe`](Self#safe-alignments) alignment if possible.
+    /// Returns `self` if there isn't a `safe` variant.
+    pub const fn to_safe(self) -> Self {
+        match self {
+            AlignSelf::Start => AlignSelf::StartSafe,
+            AlignSelf::Center => AlignSelf::CenterSafe,
+            AlignSelf::End => AlignSelf::EndSafe,
+            AlignSelf::FlexStart => AlignSelf::FlexStartSafe,
+            AlignSelf::FlexEnd => AlignSelf::FlexEndSafe,
+            AlignSelf::StartSafe
+            | AlignSelf::EndSafe
+            | AlignSelf::CenterSafe
+            | AlignSelf::FlexStartSafe
+            | AlignSelf::FlexEndSafe
+            | AlignSelf::Stretch
+            | AlignSelf::Auto
+            | AlignSelf::Baseline => self,
+        }
+    }
 }
 
 impl Default for AlignSelf {
@@ -1007,6 +1197,11 @@ impl Default for AlignSelf {
 /// Used to control how the specified item is aligned within the space it's given.
 /// - For children of flex nodes, this property has no effect. See `justify_content` for main axis alignment of flex items.
 /// - For CSS Grid items, controls inline (horizontal) axis alignment of a grid item within its grid area.
+///
+/// # Safe alignments
+///
+/// Safe alignments will fall back to [`Self::Start`] if aligning the items would overflow the container, so
+/// the start of the content stays visible.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/justify-self>
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
@@ -1021,10 +1216,16 @@ pub enum JustifySelf {
     Auto,
     /// This item will be aligned with the start of the axis.
     Start,
+    /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
+    StartSafe,
     /// This item will be aligned with the end of the axis.
     End,
+    /// Like [`End`](Self::End) but safe [`safe`](Self#safe-alignments)
+    EndSafe,
     /// This item will be aligned along the center of the axis.
     Center,
+    /// Like [`Center`](Self::Center) but safe [`safe`](Self#safe-alignments)
+    CenterSafe,
     /// This item will be aligned at the baseline.
     Baseline,
     /// This item will be stretched to fill the space it's given.
@@ -1033,6 +1234,36 @@ pub enum JustifySelf {
 
 impl JustifySelf {
     pub const DEFAULT: Self = Self::Auto;
+
+    /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
+    pub const fn is_safe(&self) -> bool {
+        match self {
+            JustifySelf::StartSafe | JustifySelf::CenterSafe | JustifySelf::EndSafe => true,
+            // Explicitly enumerate variants so we don't forget to extend this when changing them.
+            JustifySelf::Start
+            | JustifySelf::Center
+            | JustifySelf::End
+            | JustifySelf::Auto
+            | JustifySelf::Stretch
+            | JustifySelf::Baseline => false,
+        }
+    }
+
+    /// Converts `self` to a [`safe`](Self#safe-alignments) alignment if possible.
+    /// Returns `self` if there isn't a `safe` variant.
+    pub const fn to_safe(self) -> Self {
+        match self {
+            JustifySelf::Start => JustifySelf::StartSafe,
+            JustifySelf::Center => JustifySelf::CenterSafe,
+            JustifySelf::End => JustifySelf::EndSafe,
+            JustifySelf::StartSafe
+            | JustifySelf::EndSafe
+            | JustifySelf::CenterSafe
+            | JustifySelf::Auto
+            | JustifySelf::Stretch
+            | JustifySelf::Baseline => self,
+        }
+    }
 }
 
 impl Default for JustifySelf {
@@ -1045,8 +1276,13 @@ impl Default for JustifySelf {
 /// - For Flexbox containers, controls alignment of lines if `flex_wrap` is set to [`FlexWrap::Wrap`] and there are multiple lines of items.
 /// - For CSS Grid containers, controls alignment of grid rows.
 ///
+/// # Safe alignments
+///
+/// Safe alignments will fall back to [`Self::Start`] if aligning the items would overflow the container, so
+/// the start of the content stays visible.
+///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/align-content>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -1055,19 +1291,30 @@ impl Default for JustifySelf {
 )]
 pub enum AlignContent {
     /// The items are packed in their default position as if no alignment was applied.
-    Default,
+    #[default]
+    Normal,
     /// The items are packed towards the start of the axis.
     Start,
+    /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
+    StartSafe,
     /// The items are packed towards the end of the axis.
     End,
+    /// Like [`End`](Self::End) but safe [`safe`](Self#safe-alignments)
+    EndSafe,
     /// The items are packed towards the start of the axis, unless the flex direction is reversed;
     /// then the items are packed towards the end of the axis.
     FlexStart,
+    /// Like [`FlexStart`](Self::FlexStart) but safe [`safe`](Self#safe-alignments)
+    FlexStartSafe,
     /// The items are packed towards the end of the axis, unless the flex direction is reversed;
     /// then the items are packed towards the start of the axis.
     FlexEnd,
+    /// Like [`FlexEnd`](Self::FlexEnd) but safe [`safe`](Self#safe-alignments)
+    FlexEndSafe,
     /// The items are packed along the center of the axis.
     Center,
+    /// Like [`Center`](Self::Center) but safe [`safe`](Self#safe-alignments)
+    CenterSafe,
     /// The items are stretched to fill the container along the axis.
     Stretch,
     /// The items are distributed such that the gap between any two items is equal.
@@ -1079,12 +1326,51 @@ pub enum AlignContent {
 }
 
 impl AlignContent {
-    pub const DEFAULT: Self = Self::Default;
-}
+    #[deprecated]
+    pub const NORMAL: Self = Self::Normal;
 
-impl Default for AlignContent {
-    fn default() -> Self {
-        Self::DEFAULT
+    /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
+    pub const fn is_safe(&self) -> bool {
+        match self {
+            AlignContent::StartSafe
+            | AlignContent::CenterSafe
+            | AlignContent::EndSafe
+            | AlignContent::FlexStartSafe
+            | AlignContent::FlexEndSafe => true,
+            // Explicitly enumerate variants so we don't forget to extend this when changing them.
+            AlignContent::Normal
+            | AlignContent::Start
+            | AlignContent::Center
+            | AlignContent::End
+            | AlignContent::FlexStart
+            | AlignContent::FlexEnd
+            | AlignContent::Stretch
+            | AlignContent::SpaceBetween
+            | AlignContent::SpaceEvenly
+            | AlignContent::SpaceAround => false,
+        }
+    }
+
+    /// Converts `self` to a [`safe`](Self#safe-alignments) alignment if possible.
+    /// Returns `self` if there isn't a `safe` variant.
+    pub const fn to_safe(self) -> Self {
+        match self {
+            AlignContent::Start => AlignContent::StartSafe,
+            AlignContent::Center => AlignContent::CenterSafe,
+            AlignContent::End => AlignContent::EndSafe,
+            AlignContent::FlexStart => AlignContent::FlexStartSafe,
+            AlignContent::FlexEnd => AlignContent::FlexEndSafe,
+            AlignContent::Normal
+            | AlignContent::StartSafe
+            | AlignContent::EndSafe
+            | AlignContent::CenterSafe
+            | AlignContent::FlexStartSafe
+            | AlignContent::FlexEndSafe
+            | AlignContent::Stretch
+            | AlignContent::SpaceBetween
+            | AlignContent::SpaceEvenly
+            | AlignContent::SpaceAround => self,
+        }
     }
 }
 
@@ -1092,8 +1378,13 @@ impl Default for AlignContent {
 /// - For Flexbox containers, controls alignment of items in the main axis.
 /// - For CSS Grid containers, controls alignment of grid columns.
 ///
+/// # Safe alignments
+///
+/// Safe alignments will fall back to [`Self::Start`] if aligning the items would overflow the container, so
+/// the start of the content stays visible.
+///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/justify-content>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -1102,19 +1393,30 @@ impl Default for AlignContent {
 )]
 pub enum JustifyContent {
     /// The items are packed in their default position as if no alignment was applied.
-    Default,
+    #[default]
+    Normal,
     /// The items are packed towards the start of the axis.
     Start,
+    /// Like [`Start`](Self::Start) but safe [`safe`](Self#safe-alignments)
+    StartSafe,
     /// The items are packed towards the end of the axis.
     End,
+    /// Like [`End`](Self::End) but safe [`safe`](Self#safe-alignments)
+    EndSafe,
     /// The items are packed towards the start of the axis, unless the flex direction is reversed;
     /// then the items are packed towards the end of the axis.
     FlexStart,
+    /// Like [`FlexStart`](Self::FlexStart) but safe [`safe`](Self#safe-alignments)
+    FlexStartSafe,
     /// The items are packed towards the end of the axis, unless the flex direction is reversed;
     /// then the items are packed towards the start of the axis.
     FlexEnd,
+    /// Like [`FlexEnd`](Self::FlexEnd) but safe [`safe`](Self#safe-alignments)
+    FlexEndSafe,
     /// The items are packed along the center of the axis.
     Center,
+    /// Like [`Center`](Self::Center) but safe [`safe`](Self#safe-alignments)
+    CenterSafe,
     /// The items are stretched to fill the container along the axis.
     Stretch,
     /// The items are distributed such that the gap between any two items is equal.
@@ -1126,12 +1428,51 @@ pub enum JustifyContent {
 }
 
 impl JustifyContent {
-    pub const DEFAULT: Self = Self::Default;
-}
+    #[deprecated]
+    pub const NORMAL: Self = Self::Normal;
 
-impl Default for JustifyContent {
-    fn default() -> Self {
-        Self::DEFAULT
+    /// Returns `true` if this alignment is considered [`safe`](Self#safe-alignments).
+    pub const fn is_safe(&self) -> bool {
+        match self {
+            JustifyContent::StartSafe
+            | JustifyContent::CenterSafe
+            | JustifyContent::EndSafe
+            | JustifyContent::FlexStartSafe
+            | JustifyContent::FlexEndSafe => true,
+            // Explicitly enumerate variants so we don't forget to extend this when changing them.
+            JustifyContent::Normal
+            | JustifyContent::Start
+            | JustifyContent::Center
+            | JustifyContent::End
+            | JustifyContent::FlexStart
+            | JustifyContent::FlexEnd
+            | JustifyContent::Stretch
+            | JustifyContent::SpaceBetween
+            | JustifyContent::SpaceEvenly
+            | JustifyContent::SpaceAround => false,
+        }
+    }
+
+    /// Converts `self` to a [`safe`](Self#safe-alignments) alignment if possible.
+    /// Returns `self` if there isn't a `safe` variant.
+    pub const fn to_safe(self) -> Self {
+        match self {
+            JustifyContent::Start => JustifyContent::StartSafe,
+            JustifyContent::Center => JustifyContent::CenterSafe,
+            JustifyContent::End => JustifyContent::EndSafe,
+            JustifyContent::FlexStart => JustifyContent::FlexStartSafe,
+            JustifyContent::FlexEnd => JustifyContent::FlexEndSafe,
+            JustifyContent::Normal
+            | JustifyContent::StartSafe
+            | JustifyContent::EndSafe
+            | JustifyContent::CenterSafe
+            | JustifyContent::FlexStartSafe
+            | JustifyContent::FlexEndSafe
+            | JustifyContent::Stretch
+            | JustifyContent::SpaceBetween
+            | JustifyContent::SpaceEvenly
+            | JustifyContent::SpaceAround => self,
+        }
     }
 }
 
@@ -1150,6 +1491,13 @@ pub enum Display {
     Flex,
     /// Use CSS Grid layout model to determine the position of this [`Node`]'s children.
     Grid,
+    /// Use CSS Grid Level 3 Grid Lanes layout model to determine the position of this [`Node`]'s children.
+    ///
+    /// Tracks exist in one axis only (the "grid axis"); items are packed along the other axis
+    /// (the "stacking axis") into the shortest qualifying run of tracks.
+    ///
+    /// <https://drafts.csswg.org/css-grid-3/>
+    GridLanes,
     /// Use CSS Block layout model to determine the position of this [`Node`]'s children.
     Block,
     /// Use no layout, don't render this node and its children.
@@ -1531,6 +1879,53 @@ impl Default for GridAutoFlow {
     }
 }
 
+/// The tie threshold for [`Display::GridLanes`] auto-placement (`fit-tolerance`).
+///
+/// Tracks whose running position is within this threshold of the shortest track are considered tied,
+/// so the placement cursor picks the first qualifying track at or after the cursor instead of
+/// backtracking for tiny differences.
+///
+/// Defaults to [`FitTolerance::Normal`] (`1em`), matching the CSS Grid Layout Module Level 3 specification.
+///
+/// <https://drafts.csswg.org/css-grid-3/#fit-tolerance>
+#[derive(Copy, Clone, PartialEq, Debug, Reflect)]
+#[reflect(Default, PartialEq, Clone)]
+#[cfg_attr(
+    feature = "serialize",
+    derive(serde::Serialize, serde::Deserialize),
+    reflect(Serialize, Deserialize)
+)]
+pub enum FitTolerance {
+    /// Resolves to `1em` (the node's local font size), matching the CSS `fit-tolerance: normal` initial value.
+    Normal,
+    /// Infinite tie threshold (`fit-tolerance: infinite`), placing items strictly in cursor order.
+    Infinite,
+    /// An explicit length or percentage tie threshold.
+    ///
+    /// Note: Non-length/percentage [`Val`] variants (such as [`Val::Auto`]) are treated as zero.
+    Val(Val),
+}
+
+impl FitTolerance {
+    /// The default [`FitTolerance`] value ([`FitTolerance::Normal`], which resolves to `1em`).
+    pub const DEFAULT: Self = Self::Normal;
+
+    /// Zero tie threshold (only exact ties are considered equal).
+    pub const ZERO: Self = Self::Val(Val::ZERO);
+}
+
+impl Default for FitTolerance {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl From<Val> for FitTolerance {
+    fn from(val: Val) -> Self {
+        Self::Val(val)
+    }
+}
+
 #[derive(Default, Copy, Clone, PartialEq, Debug, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
@@ -1543,6 +1938,10 @@ pub enum MinTrackSizingFunction {
     Px(f32),
     /// Track minimum size should be a percentage value
     Percent(f32),
+    /// Track minimum size should be a multiple of the grid container's font size.
+    Em(f32),
+    /// Track minimum size should be a multiple of the root font size.
+    Rem(f32),
     /// Track minimum size should be content sized under a min-content constraint
     MinContent,
     /// Track minimum size should be content sized under a max-content constraint
@@ -1558,6 +1957,23 @@ pub enum MinTrackSizingFunction {
     Vh(f32),
     /// Track minimum size should be a percent of the viewport's width dimension.
     Vw(f32),
+    /// Track minimum size should be calculated by a function, see [`Val::calc`].
+    Calc(CalcId),
+}
+
+impl MinTrackSizingFunction {
+    /// Creates a `MinTrackSizingFunction` from a function.
+    ///
+    /// The function cannot capture its environment, and is lost if it is serialized.
+    ///
+    /// ```
+    /// # use bevy_ui::MinTrackSizingFunction;
+    /// // Scale the track's minimum size with the font size, but never below 120px.
+    /// let min = MinTrackSizingFunction::calc(|ctx| ctx.em(10.).max(120.));
+    /// ```
+    pub fn calc(f: fn(&CalcContext) -> f32) -> Self {
+        Self::Calc(CalcId::new(f))
+    }
 }
 
 #[derive(Default, Copy, Clone, PartialEq, Debug, Reflect)]
@@ -1572,6 +1988,10 @@ pub enum MaxTrackSizingFunction {
     Px(f32),
     /// Track maximum size should be a percentage value
     Percent(f32),
+    /// Track maximum size should be a multiple of the grid container's font size.
+    Em(f32),
+    /// Track maximum size should be a multiple of the root font size.
+    Rem(f32),
     /// Track maximum size should be content sized under a min-content constraint
     MinContent,
     /// Track maximum size should be content sized under a max-content constraint
@@ -1590,12 +2010,29 @@ pub enum MaxTrackSizingFunction {
     Fraction(f32),
     /// Track maximum size should be a percent of the viewport's smaller dimension.
     VMin(f32),
-    /// Track maximum size should be a percent of the viewport's smaller dimension.
+    /// Track maximum size should be a percent of the viewport's larger dimension.
     VMax(f32),
     /// Track maximum size should be a percent of the viewport's height dimension.
     Vh(f32),
     /// Track maximum size should be a percent of the viewport's width dimension.
     Vw(f32),
+    /// Track maximum size should be calculated by a function, see [`Val::calc`].
+    Calc(CalcId),
+}
+
+impl MaxTrackSizingFunction {
+    /// Creates a `MaxTrackSizingFunction` from a function.
+    ///
+    /// The function cannot capture its environment, and is lost if it is serialized.
+    ///
+    /// ```
+    /// # use bevy_ui::MaxTrackSizingFunction;
+    /// // Limit the track to half of the grid's size, minus 16px for a gap.
+    /// let max = MaxTrackSizingFunction::calc(|ctx| ctx.percent(50.) - 16.);
+    /// ```
+    pub fn calc(f: fn(&CalcContext) -> f32) -> Self {
+        Self::Calc(CalcId::new(f))
+    }
 }
 
 /// A [`GridTrack`] is a Row or Column of a CSS Grid. This struct specifies what size the track should be.
@@ -1632,6 +2069,24 @@ impl GridTrack {
         Self {
             min_sizing_function: MinTrackSizingFunction::Percent(value),
             max_sizing_function: MaxTrackSizingFunction::Percent(value),
+        }
+        .into()
+    }
+
+    /// Create a grid track with size as a multiple of the grid container's font size.
+    pub fn em<T: From<Self>>(value: f32) -> T {
+        Self {
+            min_sizing_function: MinTrackSizingFunction::Em(value),
+            max_sizing_function: MaxTrackSizingFunction::Em(value),
+        }
+        .into()
+    }
+
+    /// Create a grid track with size as a multiple of the root font size.
+    pub fn rem<T: From<Self>>(value: f32) -> T {
+        Self {
+            min_sizing_function: MinTrackSizingFunction::Rem(value),
+            max_sizing_function: MaxTrackSizingFunction::Rem(value),
         }
         .into()
     }
@@ -1751,6 +2206,16 @@ impl GridTrack {
         }
         .into()
     }
+
+    /// Create a grid track with a size calculated by a function, see [`Val::calc`].
+    pub fn calc<T: From<Self>>(f: fn(&CalcContext) -> f32) -> T {
+        let calc = CalcId::new(f);
+        Self {
+            min_sizing_function: MinTrackSizingFunction::Calc(calc),
+            max_sizing_function: MaxTrackSizingFunction::Calc(calc),
+        }
+        .into()
+    }
 }
 
 impl Default for GridTrack {
@@ -1824,6 +2289,7 @@ impl From<usize> for GridTrackRepetition {
 pub struct RepeatedGridTrack {
     pub(crate) repetition: GridTrackRepetition,
     pub(crate) tracks: SmallVec<[GridTrack; 1]>,
+    pub(crate) line_names: Vec<Vec<Cow<'static, str>>>,
 }
 
 impl RepeatedGridTrack {
@@ -1832,6 +2298,7 @@ impl RepeatedGridTrack {
         Self {
             repetition: repetition.into(),
             tracks: SmallVec::from_buf([GridTrack::px(value)]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1841,6 +2308,27 @@ impl RepeatedGridTrack {
         Self {
             repetition: repetition.into(),
             tracks: SmallVec::from_buf([GridTrack::percent(value)]),
+            line_names: Vec::new(),
+        }
+        .into()
+    }
+
+    /// Create a repeating set of grid tracks with size as a multiple of the grid container's font size.
+    pub fn em<T: From<Self>>(repetition: impl Into<GridTrackRepetition>, value: f32) -> T {
+        Self {
+            repetition: repetition.into(),
+            tracks: SmallVec::from_buf([GridTrack::em(value)]),
+            line_names: Vec::new(),
+        }
+        .into()
+    }
+
+    /// Create a repeating set of grid tracks with size as a multiple of the root font size.
+    pub fn rem<T: From<Self>>(repetition: impl Into<GridTrackRepetition>, value: f32) -> T {
+        Self {
+            repetition: repetition.into(),
+            tracks: SmallVec::from_buf([GridTrack::rem(value)]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1850,6 +2338,7 @@ impl RepeatedGridTrack {
         Self {
             repetition: GridTrackRepetition::Count(repetition),
             tracks: SmallVec::from_buf([GridTrack::auto()]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1861,6 +2350,7 @@ impl RepeatedGridTrack {
         Self {
             repetition: GridTrackRepetition::Count(repetition),
             tracks: SmallVec::from_buf([GridTrack::fr(value)]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1870,6 +2360,7 @@ impl RepeatedGridTrack {
         Self {
             repetition: GridTrackRepetition::Count(repetition),
             tracks: SmallVec::from_buf([GridTrack::flex(value)]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1879,6 +2370,7 @@ impl RepeatedGridTrack {
         Self {
             repetition: GridTrackRepetition::Count(repetition),
             tracks: SmallVec::from_buf([GridTrack::min_content()]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1888,6 +2380,7 @@ impl RepeatedGridTrack {
         Self {
             repetition: GridTrackRepetition::Count(repetition),
             tracks: SmallVec::from_buf([GridTrack::max_content()]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1897,6 +2390,7 @@ impl RepeatedGridTrack {
         Self {
             repetition: GridTrackRepetition::Count(repetition),
             tracks: SmallVec::from_buf([GridTrack::fit_content_px(limit)]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1906,6 +2400,7 @@ impl RepeatedGridTrack {
         Self {
             repetition: GridTrackRepetition::Count(repetition),
             tracks: SmallVec::from_buf([GridTrack::fit_content_percent(limit)]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1919,6 +2414,7 @@ impl RepeatedGridTrack {
         Self {
             repetition: repetition.into(),
             tracks: SmallVec::from_buf([GridTrack::minmax(min, max)]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1928,6 +2424,7 @@ impl RepeatedGridTrack {
         Self {
             repetition: repetition.into(),
             tracks: SmallVec::from_buf([GridTrack::vmin(value)]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1937,6 +2434,7 @@ impl RepeatedGridTrack {
         Self {
             repetition: repetition.into(),
             tracks: SmallVec::from_buf([GridTrack::vmax(value)]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1946,6 +2444,7 @@ impl RepeatedGridTrack {
         Self {
             repetition: repetition.into(),
             tracks: SmallVec::from_buf([GridTrack::vh(value)]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1955,6 +2454,20 @@ impl RepeatedGridTrack {
         Self {
             repetition: repetition.into(),
             tracks: SmallVec::from_buf([GridTrack::vw(value)]),
+            line_names: Vec::new(),
+        }
+        .into()
+    }
+
+    /// Create a repeating set of grid tracks with a size calculated by a function, see [`Val::calc`].
+    pub fn calc<T: From<Self>>(
+        repetition: impl Into<GridTrackRepetition>,
+        f: fn(&CalcContext) -> f32,
+    ) -> T {
+        Self {
+            repetition: repetition.into(),
+            tracks: SmallVec::from_buf([GridTrack::calc(f)]),
+            line_names: Vec::new(),
         }
         .into()
     }
@@ -1967,8 +2480,44 @@ impl RepeatedGridTrack {
         Self {
             repetition: repetition.into(),
             tracks: SmallVec::from_vec(tracks.into()),
+            line_names: Vec::new(),
         }
         .into()
+    }
+
+    /// Attach positional line names to this repeated track definition.
+    ///
+    /// Line name sets are positional: set `i` names the `i`th line of each repetition, including
+    /// both edge lines (`tracks.len() + 1` sets when non-empty).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `line_names` is non-empty and its length is not equal to `self.tracks.len() + 1`.
+    pub fn with_line_names<I, L, S>(mut self, line_names: I) -> Self
+    where
+        I: IntoIterator<Item = L>,
+        L: IntoIterator<Item = S>,
+        S: Into<Cow<'static, str>>,
+    {
+        let line_names: Vec<Vec<Cow<'static, str>>> = line_names
+            .into_iter()
+            .map(|set| set.into_iter().map(Into::into).collect())
+            .collect();
+        let expected_len = self.tracks.len() + 1;
+        assert!(
+            line_names.is_empty() || line_names.len() == expected_len,
+            "RepeatedGridTrack has {} tracks but {} line name sets (expected 0 or {}).",
+            self.tracks.len(),
+            line_names.len(),
+            expected_len,
+        );
+        self.line_names = line_names;
+        self
+    }
+
+    /// Returns the positional line names attached to this repeated track definition.
+    pub fn line_names(&self) -> &[Vec<Cow<'static, str>>] {
+        &self.line_names
     }
 }
 
@@ -1977,6 +2526,7 @@ impl Default for RepeatedGridTrack {
         Self {
             repetition: Default::default(),
             tracks: SmallVec::from_buf([GridTrack::default()]),
+            line_names: Vec::new(),
         }
     }
 }
@@ -1986,6 +2536,7 @@ impl From<GridTrack> for RepeatedGridTrack {
         Self {
             repetition: GridTrackRepetition::Count(1),
             tracks: SmallVec::from_buf([track]),
+            line_names: Vec::new(),
         }
     }
 }
@@ -2001,6 +2552,7 @@ impl From<GridTrack> for Vec<RepeatedGridTrack> {
         vec![RepeatedGridTrack {
             repetition: GridTrackRepetition::Count(1),
             tracks: SmallVec::from_buf([track]),
+            line_names: Vec::new(),
         }]
     }
 }
@@ -2011,7 +2563,335 @@ impl From<RepeatedGridTrack> for Vec<RepeatedGridTrack> {
     }
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+/// Defines a single named grid area within a [`GridTemplateAreas`] definition.
+///
+/// Line indices are 1-indexed CSS grid line coordinates (e.g., `row_start: 1, row_end: 2`
+/// spans the first row track).
+///
+/// <https://developer.mozilla.org/en-US/docs/Web/CSS/grid-template-areas>
+#[derive(Clone, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(Default, PartialEq, Clone)]
+#[cfg_attr(
+    feature = "serialize",
+    derive(serde::Serialize, serde::Deserialize),
+    reflect(Serialize, Deserialize)
+)]
+pub struct GridTemplateArea {
+    /// The name of the grid area.
+    pub name: Cow<'static, str>,
+    /// The 1-indexed row line at which the grid area starts.
+    pub row_start: u16,
+    /// The 1-indexed row line at which the grid area ends.
+    pub row_end: u16,
+    /// The 1-indexed column line at which the grid area starts.
+    pub column_start: u16,
+    /// The 1-indexed column line at which the grid area ends.
+    pub column_end: u16,
+}
+
+impl GridTemplateArea {
+    /// Creates a new [`GridTemplateArea`] from 1-indexed row and column line ranges.
+    pub fn new(name: impl Into<Cow<'static, str>>, rows: Range<u16>, columns: Range<u16>) -> Self {
+        Self {
+            name: name.into(),
+            row_start: rows.start,
+            row_end: rows.end,
+            column_start: columns.start,
+            column_end: columns.end,
+        }
+    }
+}
+
+/// Defines the `grid-template-areas` property for a grid container: the named areas together
+/// with the overall track dimensions of the area template.
+///
+/// The template dimensions may be larger than the extents of the named areas due to unnamed
+/// (`.`) cells.
+///
+/// <https://developer.mozilla.org/en-US/docs/Web/CSS/grid-template-areas>
+#[derive(Clone, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(Default, PartialEq, Clone)]
+#[cfg_attr(
+    feature = "serialize",
+    derive(serde::Serialize, serde::Deserialize),
+    reflect(Serialize, Deserialize)
+)]
+pub struct GridTemplateAreas {
+    /// The named grid areas.
+    pub areas: Vec<GridTemplateArea>,
+    /// The number of rows in the area template.
+    pub row_count: u16,
+    /// The number of columns in the area template.
+    pub column_count: u16,
+}
+
+impl GridTemplateAreas {
+    /// Constructs a [`GridTemplateAreas`] directly from a list of [`GridTemplateArea`]s,
+    /// inferring `row_count` and `column_count` from the maximum extents of the areas.
+    ///
+    /// Returns an error if any area has an empty name, invalid 1-indexed bounds
+    /// (`start == 0` or `end <= start`), or a duplicate name.
+    pub fn from_areas(
+        areas: impl Into<Vec<GridTemplateArea>>,
+    ) -> Result<Self, GridTemplateAreasError> {
+        let areas = areas.into();
+        for (i, area) in areas.iter().enumerate() {
+            if area.name.is_empty() {
+                return Err(GridTemplateAreasError::InvalidAreaName {
+                    name: String::new(),
+                });
+            }
+            if area.row_start == 0
+                || area.row_end <= area.row_start
+                || area.column_start == 0
+                || area.column_end <= area.column_start
+            {
+                return Err(GridTemplateAreasError::InvalidAreaBounds {
+                    name: area.name.as_ref().to_owned(),
+                });
+            }
+            if areas[..i].iter().any(|prev| prev.name == area.name) {
+                return Err(GridTemplateAreasError::DuplicateAreaName {
+                    name: area.name.as_ref().to_owned(),
+                });
+            }
+        }
+
+        let row_count = areas.iter().map(|area| area.row_end - 1).max().unwrap_or(0);
+        let column_count = areas
+            .iter()
+            .map(|area| area.column_end - 1)
+            .max()
+            .unwrap_or(0);
+        Ok(Self {
+            areas,
+            row_count,
+            column_count,
+        })
+    }
+
+    /// Parses CSS-style `grid-template-areas` row strings into a [`GridTemplateAreas`].
+    ///
+    /// Cells consisting solely of `.` characters (such as `.` or `...`) represent unnamed cells.
+    /// Every row must have the same number of columns, and every named area must form a single
+    /// contiguous rectangle.
+    /// <https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/grid-template-areas>
+    ///
+    /// # Example
+    /// ```
+    /// # use bevy_ui::GridTemplateAreas;
+    /// let areas = GridTemplateAreas::parse(&[
+    ///     "header header",
+    ///     "nav    main",
+    ///     "footer footer",
+    /// ]).unwrap();
+    /// assert_eq!(areas.row_count, 3);
+    /// assert_eq!(areas.column_count, 2);
+    /// ```
+    pub fn parse<S: AsRef<str>>(rows: &[S]) -> Result<Self, GridTemplateAreasError> {
+        if rows.is_empty() {
+            return Err(GridTemplateAreasError::EmptyTemplate);
+        }
+
+        let mut expected_cols: Option<usize> = None;
+        // Track (min_row, max_row, min_col, max_col, cell_count) per area name.
+        let mut bounds: IndexMap<&str, (usize, usize, usize, usize, usize)> = IndexMap::new();
+
+        for (row_idx, row) in rows.iter().enumerate() {
+            let tokens: Vec<&str> = row.as_ref().split_whitespace().collect();
+            if tokens.is_empty() {
+                return Err(GridTemplateAreasError::EmptyRow { row: row_idx });
+            }
+
+            if let Some(expected) = expected_cols {
+                if tokens.len() != expected {
+                    return Err(GridTemplateAreasError::InconsistentColumnCount {
+                        row: row_idx,
+                        expected,
+                        found: tokens.len(),
+                    });
+                }
+            } else {
+                expected_cols = Some(tokens.len());
+            }
+
+            for (col_idx, token) in tokens.into_iter().enumerate() {
+                if token.bytes().all(|b| b == b'.') {
+                    continue;
+                }
+
+                bounds
+                    .entry(token)
+                    .and_modify(|(min_r, max_r, min_c, max_c, count)| {
+                        *min_r = (*min_r).min(row_idx);
+                        *max_r = (*max_r).max(row_idx);
+                        *min_c = (*min_c).min(col_idx);
+                        *max_c = (*max_c).max(col_idx);
+                        *count += 1;
+                    })
+                    .or_insert((row_idx, row_idx, col_idx, col_idx, 1));
+            }
+        }
+
+        // 1-indexed end lines reach `count + 1`, so at most `u16::MAX - 1` tracks can be represented.
+        if rows.len() >= u16::MAX as usize || expected_cols.unwrap_or(0) >= u16::MAX as usize {
+            return Err(GridTemplateAreasError::TemplateTooLarge);
+        }
+        let row_count = rows.len() as u16;
+        let column_count = expected_cols.unwrap_or(0) as u16;
+
+        let mut areas = Vec::with_capacity(bounds.len());
+        for (name, (min_r, max_r, min_c, max_c, count)) in bounds {
+            let expected_cells = (max_r - min_r + 1) * (max_c - min_c + 1);
+            let name = name.to_owned();
+            if count != expected_cells {
+                return Err(GridTemplateAreasError::NonRectangularArea { name });
+            }
+            areas.push(GridTemplateArea {
+                name: Cow::Owned(name),
+                row_start: (min_r + 1) as u16,
+                row_end: (max_r + 2) as u16,
+                column_start: (min_c + 1) as u16,
+                column_end: (max_c + 2) as u16,
+            });
+        }
+
+        Ok(Self {
+            areas,
+            row_count,
+            column_count,
+        })
+    }
+}
+
+impl FromStr for GridTemplateAreas {
+    type Err = GridTemplateAreasError;
+
+    /// Parses either CSS-style double-quoted row strings (on one or multiple lines, e.g.
+    /// `"header header" "nav main"`) or bare newline-separated rows (when no `"` is present).
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Err(GridTemplateAreasError::EmptyTemplate);
+        }
+
+        if trimmed.contains('"') {
+            let mut rows = Vec::new();
+            let mut rest = trimmed;
+            while !rest.is_empty() {
+                rest = rest.trim_start();
+                if rest.is_empty() {
+                    break;
+                }
+                let Some(after_open) = rest.strip_prefix('"') else {
+                    return Err(GridTemplateAreasError::InvalidSyntax);
+                };
+                let Some(close_idx) = after_open.find('"') else {
+                    return Err(GridTemplateAreasError::InvalidSyntax);
+                };
+                rows.push(&after_open[..close_idx]);
+                rest = &after_open[close_idx + 1..];
+            }
+            Self::parse(&rows)
+        } else {
+            let rows: Vec<&str> = trimmed
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect();
+            Self::parse(&rows)
+        }
+    }
+}
+
+/// Errors returned when parsing a [`GridTemplateAreas`] definition.
+#[derive(Debug, Eq, PartialEq, Clone, Error)]
+pub enum GridTemplateAreasError {
+    /// The template contained no rows.
+    #[error("Grid template areas cannot be empty")]
+    EmptyTemplate,
+    /// A row in the template contained no cells.
+    #[error("Row {row} in grid template areas is empty")]
+    EmptyRow {
+        /// The 0-indexed row that was empty.
+        row: usize,
+    },
+    /// A row had a different number of columns than earlier rows.
+    #[error("Row {row} in grid template areas has {found} columns, expected {expected}")]
+    InconsistentColumnCount {
+        /// The 0-indexed row with a mismatched column count.
+        row: usize,
+        /// The expected number of columns from earlier rows.
+        expected: usize,
+        /// The number of columns found in this row.
+        found: usize,
+    },
+    /// A named area did not form a single contiguous rectangle.
+    #[error("Grid template area '{name}' is not a single contiguous rectangle")]
+    NonRectangularArea {
+        /// The name of the non-rectangular area.
+        name: String,
+    },
+    /// The template had malformed quote syntax.
+    #[error("Invalid quoted row syntax in grid template areas")]
+    InvalidSyntax,
+    /// An area had an empty name.
+    #[error("Grid template area name '{name}' is invalid")]
+    InvalidAreaName {
+        /// The invalid area name.
+        name: String,
+    },
+    /// An area had invalid 1-indexed line bounds (`start == 0` or `end <= start`).
+    #[error(
+        "Grid template area '{name}' has invalid 1-indexed bounds (expected 1 <= start < end)"
+    )]
+    InvalidAreaBounds {
+        /// The name of the area with invalid bounds.
+        name: String,
+    },
+    /// Two areas in the template shared the same name.
+    #[error("Duplicate grid template area name '{name}'")]
+    DuplicateAreaName {
+        /// The duplicated area name.
+        name: String,
+    },
+    /// The template exceeded the maximum supported dimensions (`u16::MAX - 1`).
+    #[error("Grid template areas dimensions exceed maximum supported track count")]
+    TemplateTooLarge,
+}
+
+/// A single grid line placement endpoint (`start` or `end`) used by [`GridPlacement`].
+///
+/// <https://developer.mozilla.org/en-US/docs/Web/CSS/grid-row-start>
+#[derive(Clone, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(Default, PartialEq, Clone)]
+#[cfg_attr(
+    feature = "serialize",
+    derive(serde::Serialize, serde::Deserialize),
+    reflect(Serialize, Deserialize)
+)]
+pub enum GridTrackPlacement {
+    /// Place according to the auto-placement algorithm.
+    #[default]
+    Auto,
+    /// Place at a specific 1-indexed grid line (negative values count backwards from the end).
+    Line(NonZero<i16>),
+    /// Place at a named grid line or named grid area edge.
+    ///
+    /// When the occurrence index is `None`, matches `<name>-start`/`<name>-end` for a named grid
+    /// area first, falling back to the 1st line named `<name>` (matching CSS `<custom-ident>`).
+    /// When `Some(n)`, matches the `n`th line named `<name>` (negative values count backwards).
+    NamedLine(Cow<'static, str>, Option<NonZero<i16>>),
+    /// Span a specific number of tracks.
+    Span(NonZero<u16>),
+    /// Span until the `n`th line named `<name>` when paired with a definite start or end line.
+    ///
+    /// Per CSS Grid, if the opposite endpoint is `Auto` (no definite line), a named span resolves
+    /// to a span of 1 track.
+    NamedSpan(Cow<'static, str>, NonZero<u16>),
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Reflect)]
 #[reflect(Default, PartialEq, Clone)]
 #[cfg_attr(
     feature = "serialize",
@@ -2020,43 +2900,34 @@ impl From<RepeatedGridTrack> for Vec<RepeatedGridTrack> {
 )]
 /// Represents the position of a grid item in a single axis.
 ///
-/// There are 3 fields which may be set:
-///   - `start`: which grid line the item should start at
-///   - `end`: which grid line the item should end at
-///   - `span`: how many tracks the item should span
+/// A placement consists of a `start` and `end` [`GridTrackPlacement`] (mirroring CSS
+/// `grid-row-start`/`grid-row-end` and `grid-column-start`/`grid-column-end`).
 ///
-/// The default `span` is 1. If neither `start` or `end` is set then the item will be placed automatically.
-///
-/// Generally, at most two fields should be set. If all three fields are specified then `span` will be ignored. If `end` specifies an earlier
-/// grid line than `start` then `end` will be ignored and the item will have a span of 1.
+/// Items can be placed by numeric line index, numeric span, named grid line, named span, or
+/// named grid area (via [`GridPlacement::area`]).
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_Grid_Layout/Line-based_Placement_with_CSS_Grid>
 pub struct GridPlacement {
-    /// The grid line at which the item should start.
-    /// Lines are 1-indexed.
-    /// Negative indexes count backwards from the end of the grid.
-    /// Zero is not a valid index.
-    pub(crate) start: Option<NonZero<i16>>,
-    /// How many grid tracks the item should span.
-    /// Defaults to 1.
-    pub(crate) span: Option<NonZero<u16>>,
-    /// The grid line at which the item should end.
-    /// Lines are 1-indexed.
-    /// Negative indexes count backwards from the end of the grid.
-    /// Zero is not a valid index.
-    pub(crate) end: Option<NonZero<i16>>,
+    /// The placement of the item's starting edge.
+    pub(crate) start: GridTrackPlacement,
+    /// The placement of the item's ending edge.
+    pub(crate) end: GridTrackPlacement,
 }
 
 impl GridPlacement {
     pub const DEFAULT: Self = Self {
-        start: None,
-        span: NonZero::<u16>::new(1),
-        end: None,
+        start: GridTrackPlacement::Auto,
+        end: GridTrackPlacement::Auto,
     };
 
     /// Place the grid item automatically (letting the `span` default to `1`).
     pub fn auto() -> Self {
         Self::DEFAULT
+    }
+
+    /// Construct a [`GridPlacement`] directly from explicit `start` and `end` placements.
+    pub fn from_start_end(start: GridTrackPlacement, end: GridTrackPlacement) -> Self {
+        Self { start, end }
     }
 
     /// Place the grid item automatically, specifying how many tracks it should `span`.
@@ -2066,9 +2937,10 @@ impl GridPlacement {
     /// Panics if `span` is `0`.
     pub fn span(span: u16) -> Self {
         Self {
-            start: None,
-            end: None,
-            span: try_into_grid_span(span).expect("Invalid span value of 0."),
+            start: GridTrackPlacement::Span(
+                try_into_grid_span(span).expect("Invalid span value of 0."),
+            ),
+            end: GridTrackPlacement::Auto,
         }
     }
 
@@ -2079,8 +2951,10 @@ impl GridPlacement {
     /// Panics if `start` is `0`.
     pub fn start(start: i16) -> Self {
         Self {
-            start: try_into_grid_index(start).expect("Invalid start value of 0."),
-            ..Self::DEFAULT
+            start: GridTrackPlacement::Line(
+                try_into_grid_index(start).expect("Invalid start value of 0."),
+            ),
+            end: GridTrackPlacement::Auto,
         }
     }
 
@@ -2091,8 +2965,10 @@ impl GridPlacement {
     /// Panics if `end` is `0`.
     pub fn end(end: i16) -> Self {
         Self {
-            end: try_into_grid_index(end).expect("Invalid end value of 0."),
-            ..Self::DEFAULT
+            start: GridTrackPlacement::Auto,
+            end: GridTrackPlacement::Line(
+                try_into_grid_index(end).expect("Invalid end value of 0."),
+            ),
         }
     }
 
@@ -2103,9 +2979,12 @@ impl GridPlacement {
     /// Panics if `start` or `span` is `0`.
     pub fn start_span(start: i16, span: u16) -> Self {
         Self {
-            start: try_into_grid_index(start).expect("Invalid start value of 0."),
-            end: None,
-            span: try_into_grid_span(span).expect("Invalid span value of 0."),
+            start: GridTrackPlacement::Line(
+                try_into_grid_index(start).expect("Invalid start value of 0."),
+            ),
+            end: GridTrackPlacement::Span(
+                try_into_grid_span(span).expect("Invalid span value of 0."),
+            ),
         }
     }
 
@@ -2116,9 +2995,12 @@ impl GridPlacement {
     /// Panics if `start` or `end` is `0`.
     pub fn start_end(start: i16, end: i16) -> Self {
         Self {
-            start: try_into_grid_index(start).expect("Invalid start value of 0."),
-            end: try_into_grid_index(end).expect("Invalid end value of 0."),
-            span: None,
+            start: GridTrackPlacement::Line(
+                try_into_grid_index(start).expect("Invalid start value of 0."),
+            ),
+            end: GridTrackPlacement::Line(
+                try_into_grid_index(end).expect("Invalid end value of 0."),
+            ),
         }
     }
 
@@ -2129,9 +3011,101 @@ impl GridPlacement {
     /// Panics if `end` or `span` is `0`.
     pub fn end_span(end: i16, span: u16) -> Self {
         Self {
-            start: None,
-            end: try_into_grid_index(end).expect("Invalid end value of 0."),
-            span: try_into_grid_span(span).expect("Invalid span value of 0."),
+            start: GridTrackPlacement::Span(
+                try_into_grid_span(span).expect("Invalid span value of 0."),
+            ),
+            end: GridTrackPlacement::Line(
+                try_into_grid_index(end).expect("Invalid end value of 0."),
+            ),
+        }
+    }
+
+    /// Place the grid item on a named grid area on this axis.
+    ///
+    /// The same as setting both `start` and `end` to `<name>`, which resolves to
+    /// `<name>-start` and `<name>-end` for a named area.
+    pub fn area(name: impl Into<Cow<'static, str>>) -> Self {
+        let name = name.into();
+        Self {
+            start: GridTrackPlacement::NamedLine(name.clone(), None),
+            end: GridTrackPlacement::NamedLine(name, None),
+        }
+    }
+
+    /// Place the grid item starting at the named grid line (or named area start edge).
+    pub fn named_start(name: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            start: GridTrackPlacement::NamedLine(name.into(), None),
+            end: GridTrackPlacement::Auto,
+        }
+    }
+
+    /// Place the grid item starting at the `index`th line with the given `name`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is `0`.
+    pub fn named_start_index(name: impl Into<Cow<'static, str>>, index: i16) -> Self {
+        Self {
+            start: GridTrackPlacement::NamedLine(
+                name.into(),
+                Some(try_into_grid_index(index).expect("Invalid start value of 0.")),
+            ),
+            end: GridTrackPlacement::Auto,
+        }
+    }
+
+    /// Place the grid item ending at the named grid line (or named area end edge).
+    pub fn named_end(name: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            start: GridTrackPlacement::Auto,
+            end: GridTrackPlacement::NamedLine(name.into(), None),
+        }
+    }
+
+    /// Place the grid item ending at the `index`th line with the given `name`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is `0`.
+    pub fn named_end_index(name: impl Into<Cow<'static, str>>, index: i16) -> Self {
+        Self {
+            start: GridTrackPlacement::Auto,
+            end: GridTrackPlacement::NamedLine(
+                name.into(),
+                Some(try_into_grid_index(index).expect("Invalid end value of 0.")),
+            ),
+        }
+    }
+
+    /// Place the grid item from the `start` named line to the `end` named line.
+    pub fn named_start_end(
+        start: impl Into<Cow<'static, str>>,
+        end: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        Self {
+            start: GridTrackPlacement::NamedLine(start.into(), None),
+            end: GridTrackPlacement::NamedLine(end.into(), None),
+        }
+    }
+
+    /// Place the grid item with a named span (`span <span_count> <name>`).
+    ///
+    /// To span until the `span`th line named `<name>`, pair this with a definite start or end line
+    /// (for example via [`set_start`](Self::set_start), [`set_end`](Self::set_end),
+    /// [`set_named_start`](Self::set_named_start), or [`set_named_end`](Self::set_named_end)).
+    /// Per CSS Grid, a named span with an `Auto` opposite endpoint resolves to a span of 1 track.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `span` is `0`.
+    pub fn named_span(name: impl Into<Cow<'static, str>>, span: u16) -> Self {
+        Self {
+            start: GridTrackPlacement::NamedSpan(
+                name.into(),
+                try_into_grid_span(span).expect("Invalid span value of 0."),
+            ),
+            end: GridTrackPlacement::Auto,
         }
     }
 
@@ -2141,7 +3115,18 @@ impl GridPlacement {
     ///
     /// Panics if `start` is `0`.
     pub fn set_start(mut self, start: i16) -> Self {
-        self.start = try_into_grid_index(start).expect("Invalid start value of 0.");
+        let new_start = GridTrackPlacement::Line(
+            try_into_grid_index(start).expect("Invalid start value of 0."),
+        );
+        if matches!(
+            self.start,
+            GridTrackPlacement::Span(_) | GridTrackPlacement::NamedSpan(_, _)
+        ) && matches!(self.end, GridTrackPlacement::Auto)
+        {
+            self.end = core::mem::replace(&mut self.start, new_start);
+        } else {
+            self.start = new_start;
+        }
         self
     }
 
@@ -2151,7 +3136,17 @@ impl GridPlacement {
     ///
     /// Panics if `end` is `0`.
     pub fn set_end(mut self, end: i16) -> Self {
-        self.end = try_into_grid_index(end).expect("Invalid end value of 0.");
+        let new_end =
+            GridTrackPlacement::Line(try_into_grid_index(end).expect("Invalid end value of 0."));
+        if matches!(
+            self.end,
+            GridTrackPlacement::Span(_) | GridTrackPlacement::NamedSpan(_, _)
+        ) && matches!(self.start, GridTrackPlacement::Auto)
+        {
+            self.start = core::mem::replace(&mut self.end, new_end);
+        } else {
+            self.end = new_end;
+        }
         self
     }
 
@@ -2161,23 +3156,173 @@ impl GridPlacement {
     ///
     /// Panics if `span` is `0`.
     pub fn set_span(mut self, span: u16) -> Self {
-        self.span = try_into_grid_span(span).expect("Invalid span value of 0.");
+        let span =
+            GridTrackPlacement::Span(try_into_grid_span(span).expect("Invalid span value of 0."));
+        match (&self.start, &self.end) {
+            (GridTrackPlacement::Line(_) | GridTrackPlacement::NamedLine(_, _), _) => {
+                self.end = span;
+            }
+            (_, GridTrackPlacement::Line(_) | GridTrackPlacement::NamedLine(_, _)) => {
+                self.start = span;
+            }
+            _ => {
+                self.start = span;
+                self.end = GridTrackPlacement::Auto;
+            }
+        }
         self
     }
 
-    /// Returns the grid line at which the item should start, or `None` if not set.
-    pub fn get_start(self) -> Option<i16> {
-        self.start.map(NonZero::<i16>::get)
+    /// Mutate the item, setting the `start` placement to a named grid line.
+    pub fn set_named_start(mut self, name: impl Into<Cow<'static, str>>) -> Self {
+        let new_start = GridTrackPlacement::NamedLine(name.into(), None);
+        if matches!(
+            self.start,
+            GridTrackPlacement::Span(_) | GridTrackPlacement::NamedSpan(_, _)
+        ) && matches!(self.end, GridTrackPlacement::Auto)
+        {
+            self.end = core::mem::replace(&mut self.start, new_start);
+        } else {
+            self.start = new_start;
+        }
+        self
     }
 
-    /// Returns the grid line at which the item should end, or `None` if not set.
-    pub fn get_end(self) -> Option<i16> {
-        self.end.map(NonZero::<i16>::get)
+    /// Mutate the item, setting the `start` placement to the `index`th line with the given `name`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is `0`.
+    pub fn set_named_start_index(mut self, name: impl Into<Cow<'static, str>>, index: i16) -> Self {
+        let new_start = GridTrackPlacement::NamedLine(
+            name.into(),
+            Some(try_into_grid_index(index).expect("Invalid start value of 0.")),
+        );
+        if matches!(
+            self.start,
+            GridTrackPlacement::Span(_) | GridTrackPlacement::NamedSpan(_, _)
+        ) && matches!(self.end, GridTrackPlacement::Auto)
+        {
+            self.end = core::mem::replace(&mut self.start, new_start);
+        } else {
+            self.start = new_start;
+        }
+        self
     }
 
-    /// Returns span for this grid item, or `None` if not set.
-    pub fn get_span(self) -> Option<u16> {
-        self.span.map(NonZero::<u16>::get)
+    /// Mutate the item, setting the `end` placement to a named grid line.
+    pub fn set_named_end(mut self, name: impl Into<Cow<'static, str>>) -> Self {
+        let new_end = GridTrackPlacement::NamedLine(name.into(), None);
+        if matches!(
+            self.end,
+            GridTrackPlacement::Span(_) | GridTrackPlacement::NamedSpan(_, _)
+        ) && matches!(self.start, GridTrackPlacement::Auto)
+        {
+            self.start = core::mem::replace(&mut self.end, new_end);
+        } else {
+            self.end = new_end;
+        }
+        self
+    }
+
+    /// Mutate the item, setting the `end` placement to the `index`th line with the given `name`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is `0`.
+    pub fn set_named_end_index(mut self, name: impl Into<Cow<'static, str>>, index: i16) -> Self {
+        let new_end = GridTrackPlacement::NamedLine(
+            name.into(),
+            Some(try_into_grid_index(index).expect("Invalid end value of 0.")),
+        );
+        if matches!(
+            self.end,
+            GridTrackPlacement::Span(_) | GridTrackPlacement::NamedSpan(_, _)
+        ) && matches!(self.start, GridTrackPlacement::Auto)
+        {
+            self.start = core::mem::replace(&mut self.end, new_end);
+        } else {
+            self.end = new_end;
+        }
+        self
+    }
+
+    /// Mutate the item, setting a named span (`span <span_count> <name>`).
+    ///
+    /// When `start` or `end` is a definite line, sets the opposite endpoint to span until the
+    /// `span`th line named `<name>`. If neither endpoint is a definite line, sets `start` to the
+    /// named span (which per CSS Grid resolves to a span of 1 track unless paired with a definite
+    /// end line).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `span` is `0`.
+    pub fn set_named_span(mut self, name: impl Into<Cow<'static, str>>, span: u16) -> Self {
+        let span = GridTrackPlacement::NamedSpan(
+            name.into(),
+            try_into_grid_span(span).expect("Invalid span value of 0."),
+        );
+        match (&self.start, &self.end) {
+            (GridTrackPlacement::Line(_) | GridTrackPlacement::NamedLine(_, _), _) => {
+                self.end = span;
+            }
+            (_, GridTrackPlacement::Line(_) | GridTrackPlacement::NamedLine(_, _)) => {
+                self.start = span;
+            }
+            _ => {
+                self.start = span;
+                self.end = GridTrackPlacement::Auto;
+            }
+        }
+        self
+    }
+
+    /// Mutate the item, setting the starting [`GridTrackPlacement`].
+    pub fn set_start_placement(mut self, start: GridTrackPlacement) -> Self {
+        self.start = start;
+        self
+    }
+
+    /// Mutate the item, setting the ending [`GridTrackPlacement`].
+    pub fn set_end_placement(mut self, end: GridTrackPlacement) -> Self {
+        self.end = end;
+        self
+    }
+
+    /// Returns the numeric grid line at which the item should start, or `None` if not set to a numeric line.
+    pub fn get_start(&self) -> Option<i16> {
+        match self.start {
+            GridTrackPlacement::Line(line) => Some(line.get()),
+            _ => None,
+        }
+    }
+
+    /// Returns the numeric grid line at which the item should end, or `None` if not set to a numeric line.
+    pub fn get_end(&self) -> Option<i16> {
+        match self.end {
+            GridTrackPlacement::Line(line) => Some(line.get()),
+            _ => None,
+        }
+    }
+
+    /// Returns the numeric span for this grid item, or `None` if not set to a numeric span.
+    pub fn get_span(&self) -> Option<u16> {
+        match (&self.start, &self.end) {
+            (GridTrackPlacement::Span(span), _) | (_, GridTrackPlacement::Span(span)) => {
+                Some(span.get())
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns the starting [`GridTrackPlacement`].
+    pub fn start_placement(&self) -> &GridTrackPlacement {
+        &self.start
+    }
+
+    /// Returns the ending [`GridTrackPlacement`].
+    pub fn end_placement(&self) -> &GridTrackPlacement {
+        &self.end
     }
 }
 
@@ -2188,17 +3333,13 @@ impl Default for GridPlacement {
 }
 
 /// Convert an `i16` to `NonZero<i16>`, fails on `0` and returns the `InvalidZeroIndex` error.
-fn try_into_grid_index(index: i16) -> Result<Option<NonZero<i16>>, GridPlacementError> {
-    Ok(Some(
-        NonZero::<i16>::new(index).ok_or(GridPlacementError::InvalidZeroIndex)?,
-    ))
+fn try_into_grid_index(index: i16) -> Result<NonZero<i16>, GridPlacementError> {
+    NonZero::<i16>::new(index).ok_or(GridPlacementError::InvalidZeroIndex)
 }
 
 /// Convert a `u16` to `NonZero<u16>`, fails on `0` and returns the `InvalidZeroSpan` error.
-fn try_into_grid_span(span: u16) -> Result<Option<NonZero<u16>>, GridPlacementError> {
-    Ok(Some(
-        NonZero::<u16>::new(span).ok_or(GridPlacementError::InvalidZeroSpan)?,
-    ))
+fn try_into_grid_span(span: u16) -> Result<NonZero<u16>, GridPlacementError> {
+    NonZero::<u16>::new(span).ok_or(GridPlacementError::InvalidZeroSpan)
 }
 
 /// Errors that occur when setting constraints for a `GridPlacement`
@@ -2306,6 +3447,17 @@ impl Default for BorderColor {
     }
 }
 
+impl From<BorderColor> for [LinearRgba; 4] {
+    fn from(value: BorderColor) -> Self {
+        [
+            value.left.to_linear(),
+            value.top.to_linear(),
+            value.right.to_linear(),
+            value.bottom.to_linear(),
+        ]
+    }
+}
+
 #[derive(Component, Copy, Clone, Debug, PartialEq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 #[cfg_attr(
@@ -2398,12 +3550,92 @@ impl Default for Outline {
     }
 }
 
-/// The calculated clip of the node
-#[derive(Component, Default, Copy, Clone, Debug, Reflect)]
-#[reflect(Component, Default, Debug, Clone)]
-pub struct CalculatedClip {
-    /// The rect of the clip
-    pub clip: Rect,
+/// A single local-space clipping rect.
+#[derive(Copy, Clone, Debug, PartialEq, Reflect)]
+#[reflect(Default, Debug, PartialEq, Clone)]
+pub struct CalculatedClipRect {
+    /// The clip rect in the clipping node's local space.
+    pub rect: Rect,
+    /// Transform from world space into the clipping node's local space.
+    pub world_to_clip_local: Affine2,
+}
+
+impl Default for CalculatedClipRect {
+    fn default() -> Self {
+        Self {
+            rect: Rect::default(),
+            world_to_clip_local: Affine2::IDENTITY,
+        }
+    }
+}
+
+/// The calculated clipping inherited by the node.
+#[derive(Component, Clone, Debug, PartialEq, Reflect)]
+#[reflect(Component, Default, Debug, PartialEq, Clone)]
+pub enum CalculatedClip {
+    /// Clip rects inherited from ancestors.
+    Rects(SmallVec<[CalculatedClipRect; 2]>),
+    /// The node and descendants are fully clipped.
+    FullyClipped,
+}
+
+impl Default for CalculatedClip {
+    fn default() -> Self {
+        Self::Rects(SmallVec::new())
+    }
+}
+
+impl CalculatedClip {
+    pub fn with_rect(&self, rect: Rect, transform: &UiGlobalTransform) -> Self {
+        if !self.is_fully_clipped()
+            && let Some(world_to_local_clip) = transform.try_inverse()
+        {
+            let mut clip = self.clone();
+            clip.push_rect(rect, world_to_local_clip);
+            clip
+        } else {
+            CalculatedClip::FullyClipped
+        }
+    }
+
+    /// Returns true if the node and descendants are fully clipped.
+    #[inline]
+    pub const fn is_fully_clipped(&self) -> bool {
+        matches!(self, Self::FullyClipped)
+    }
+
+    /// Returns the inherited clipping rects, if this node is not fully clipped.
+    #[inline]
+    pub fn rects(&self) -> Option<&[CalculatedClipRect]> {
+        match self {
+            Self::Rects(rects) => Some(rects),
+            Self::FullyClipped => None,
+        }
+    }
+
+    /// Returns true if the point is contained by all inherited clipping rects.
+    #[inline]
+    pub fn contains_point(&self, point: Vec2) -> bool {
+        match self {
+            Self::Rects(rects) => rects.iter().all(|clip_rect| {
+                clip_rect
+                    .rect
+                    .contains(clip_rect.world_to_clip_local.transform_point2(point))
+            }),
+            Self::FullyClipped => false,
+        }
+    }
+
+    /// Adds a clipping rect if this node is not fully clipped.
+    #[inline]
+    pub fn push_rect(&mut self, rect: Rect, world_to_clip_local: Affine2) {
+        if let Self::Rects(rects) = self {
+            rects.push(CalculatedClipRect {
+                rect,
+                world_to_clip_local,
+            });
+        }
+    }
 }
 
 /// UI node entities with this component will ignore any clipping rect they inherit,
@@ -2430,16 +3662,32 @@ sure it's recognized as a markdown link."
 ///
 /// Use [`GlobalZIndex`] if you need to order separate UI hierarchies or nodes that are
 /// not siblings in a given UI hierarchy.
+///
+/// Changing or re-inserting the `ZIndex` on a root node also reorders the node's hierarchy against other
+/// hierarchies on the same [`GlobalZIndex`] layer and adding, changing or removing it brings
+/// the hierarchy to the front of the hierarchies that share its `ZIndex`. See [`GlobalZIndex`]
+/// for details.
+///
+/// Children of a [`GhostNode`] with a `ZIndex` are stacked as a group.
 #[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 pub struct ZIndex(pub i32);
 
 /// `GlobalZIndex` allows a [`Node`] entity anywhere in the UI hierarchy to escape the implicit draw ordering of the UI's layout tree and
 /// be rendered above or below other UI nodes.
+/// Root UI nodes without a `GlobalZIndex` component receive an implicit global z-index of `0`.
 /// Nodes with a `GlobalZIndex` of greater than 0 will be drawn on top of nodes without a `GlobalZIndex` or nodes with a lower `GlobalZIndex`.
 /// Nodes with a `GlobalZIndex` of less than 0 will be drawn below nodes without a `GlobalZIndex` or nodes with a greater `GlobalZIndex`.
 ///
-/// If two Nodes have the same `GlobalZIndex`, the node with the greater [`ZIndex`] will be drawn on top.
+/// If two root Nodes have the same `GlobalZIndex`, ties are decided in order by:
+///
+/// * The node with the higher `ZIndex`.
+/// * The node that was newly added this frame.
+/// * The node with a changed `GlobalZIndex` or `ZIndex`.
+///
+/// Otherwise the order is stable between frames.
+///
+/// For a non-root node, ties are decided by its root.
 #[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Default, Debug, PartialEq, Clone)]
 pub struct GlobalZIndex(pub i32);
@@ -2494,11 +3742,11 @@ impl<T: Into<Color>> From<T> for OuterColor {
 ///             border: UiRect::all(Val::Px(2.)),
 ///             border_radius: BorderRadius {
 ///                 // rounded corners, x and y radii equal
-///                 top_left: Val2::all(px(10.)),
-///                 top_right: Val2::all(percent(20.)),
-///                 bottom_right: Val2::all(px(30.)),
+///                 top_left: CornerRadius::circular(px(10.)),
+///                 top_right: percent(20.).into(),
 ///                 // elliptical corner
-///                 bottom_left: Val2::px(10., 40.),
+///                 bottom_right: CornerRadius::new(px(30.), px(20.)),
+///                 bottom_left: CornerRadius { x: px(10.), y: px(40.) },
 ///             },
 ///             ..Default::default()
 ///         },
@@ -2516,14 +3764,14 @@ impl<T: Into<Color>> From<T> for OuterColor {
     reflect(Serialize, Deserialize)
 )]
 pub struct BorderRadius {
-    /// Border radii for top left corner
-    pub top_left: Val2,
-    /// Border radii for top right corner
-    pub top_right: Val2,
-    /// Border radii for bottom right corner
-    pub bottom_right: Val2,
-    /// Border radii for bottom left corner
-    pub bottom_left: Val2,
+    /// Border radius of the top left corner
+    pub top_left: CornerRadius,
+    /// Border radius of the top right corner
+    pub top_right: CornerRadius,
+    /// Border radius of the bottom right corner
+    pub bottom_right: CornerRadius,
+    /// Border radius of the bottom left corner
+    pub bottom_left: CornerRadius,
 }
 
 impl Default for BorderRadius {
@@ -2536,51 +3784,47 @@ impl BorderRadius {
     pub const DEFAULT: Self = Self::ZERO;
 
     /// Zero curvature. All the corners will be right-angled.
-    pub const ZERO: Self = Self::all_circular(Val::Px(0.));
+    pub const ZERO: Self = Self {
+        top_left: CornerRadius::ZERO,
+        top_right: CornerRadius::ZERO,
+        bottom_right: CornerRadius::ZERO,
+        bottom_left: CornerRadius::ZERO,
+    };
 
     /// Maximum curvature. The UI Node will take a capsule shape or circular if width and height are equal.
-    pub const MAX: Self = Self::all_circular(Val::Px(f32::MAX));
+    pub const MAX: Self = Self {
+        top_left: CornerRadius::MAX,
+        top_right: CornerRadius::MAX,
+        bottom_right: CornerRadius::MAX,
+        bottom_left: CornerRadius::MAX,
+    };
 
-    #[inline]
+    //// The node will be drawn as an ellipse with a horizontal radius of half its width and a vertical radius of half its height.
+    pub const MAX_ELLIPTICAL: Self = Self {
+        top_left: CornerRadius::MAX_ELLIPTICAL,
+        top_right: CornerRadius::MAX_ELLIPTICAL,
+        bottom_right: CornerRadius::MAX_ELLIPTICAL,
+        bottom_left: CornerRadius::MAX_ELLIPTICAL,
+    };
+
     /// Set all four corners to the same curvature.
-    pub fn all(radii: impl Into<Val2>) -> Self {
-        let radii = radii.into();
-        Self {
-            top_left: radii,
-            top_right: radii,
-            bottom_left: radii,
-            bottom_right: radii,
-        }
-    }
-
     #[inline]
-    /// Set all four circular corners to the same round corner radius.
-    pub const fn all_circular(radius: Val) -> Self {
+    pub fn all(radius: impl Into<CornerRadius>) -> Self {
+        let radius = radius.into();
         Self {
-            top_left: Val2::all(radius),
-            top_right: Val2::all(radius),
-            bottom_left: Val2::all(radius),
-            bottom_right: Val2::all(radius),
-        }
-    }
-
-    #[inline]
-    /// Set all four corners to the same elliptical radii.
-    pub const fn all_elliptical(radii: Val2) -> Self {
-        Self {
-            top_left: radii,
-            top_right: radii,
-            bottom_left: radii,
-            bottom_right: radii,
+            top_left: radius,
+            top_right: radius,
+            bottom_left: radius,
+            bottom_right: radius,
         }
     }
 
     #[inline]
     pub fn new(
-        top_left: impl Into<Val2>,
-        top_right: impl Into<Val2>,
-        bottom_right: impl Into<Val2>,
-        bottom_left: impl Into<Val2>,
+        top_left: impl Into<CornerRadius>,
+        top_right: impl Into<CornerRadius>,
+        bottom_right: impl Into<CornerRadius>,
+        bottom_left: impl Into<CornerRadius>,
     ) -> Self {
         Self {
             top_left: top_left.into(),
@@ -2590,34 +3834,19 @@ impl BorderRadius {
         }
     }
 
+    /// Sets each corner to a circular radius in logical pixels.
     #[inline]
-    pub const fn elliptical(
-        top_left: Val2,
-        top_right: Val2,
-        bottom_right: Val2,
-        bottom_left: Val2,
-    ) -> Self {
-        Self {
-            top_left,
-            top_right,
-            bottom_right,
-            bottom_left,
-        }
-    }
-
-    #[inline]
-    /// Sets the radii to logical pixel values.
     pub const fn px(top_left: f32, top_right: f32, bottom_right: f32, bottom_left: f32) -> Self {
         Self {
-            top_left: Val2::all(Val::Px(top_left)),
-            top_right: Val2::all(Val::Px(top_right)),
-            bottom_right: Val2::all(Val::Px(bottom_right)),
-            bottom_left: Val2::all(Val::Px(bottom_left)),
+            top_left: CornerRadius::circular(Val::Px(top_left)),
+            top_right: CornerRadius::circular(Val::Px(top_right)),
+            bottom_right: CornerRadius::circular(Val::Px(bottom_right)),
+            bottom_left: CornerRadius::circular(Val::Px(bottom_left)),
         }
     }
 
+    /// Sets each corners to a circular radius in percentage values.
     #[inline]
-    /// Sets the radii to percentage values.
     pub const fn percent(
         top_left: f32,
         top_right: f32,
@@ -2625,209 +3854,180 @@ impl BorderRadius {
         bottom_left: f32,
     ) -> Self {
         Self {
-            top_left: Val2::all(Val::Percent(top_left)),
-            top_right: Val2::all(Val::Percent(top_right)),
-            bottom_right: Val2::all(Val::Percent(bottom_right)),
-            bottom_left: Val2::all(Val::Percent(bottom_left)),
+            top_left: CornerRadius::circular(Val::Percent(top_left)),
+            top_right: CornerRadius::circular(Val::Percent(top_right)),
+            bottom_right: CornerRadius::circular(Val::Percent(bottom_right)),
+            bottom_left: CornerRadius::circular(Val::Percent(bottom_left)),
         }
     }
 
-    #[inline]
-    /// Sets the radii for the top left corner.
+    /// Sets the radius for the top left corner.
     /// Remaining corners will be right-angled.
-    pub fn top_left(radii: impl Into<Val2>) -> Self {
+    #[inline]
+    pub fn top_left(radius: impl Into<CornerRadius>) -> Self {
         Self {
-            top_left: radii.into(),
+            top_left: radius.into(),
             ..Self::DEFAULT
         }
     }
 
-    #[inline]
-    /// Sets the radii for the top right corner.
+    /// Sets the radius for the top right corner.
     /// Remaining corners will be right-angled.
-    pub fn top_right(radii: impl Into<Val2>) -> Self {
+    #[inline]
+    pub fn top_right(radius: impl Into<CornerRadius>) -> Self {
         Self {
-            top_right: radii.into(),
+            top_right: radius.into(),
             ..Self::DEFAULT
         }
     }
 
-    #[inline]
-    /// Sets the radii for the bottom right corner.
+    /// Sets the radius for the bottom right corner.
     /// Remaining corners will be right-angled.
-    pub fn bottom_right(radii: impl Into<Val2>) -> Self {
+    #[inline]
+    pub fn bottom_right(radius: impl Into<CornerRadius>) -> Self {
         Self {
-            bottom_right: radii.into(),
+            bottom_right: radius.into(),
             ..Self::DEFAULT
         }
     }
 
-    #[inline]
     /// Sets the radii for the bottom left corner.
     /// Remaining corners will be right-angled.
-    pub fn bottom_left(radii: impl Into<Val2>) -> Self {
+    #[inline]
+    pub fn bottom_left(radius: impl Into<CornerRadius>) -> Self {
         Self {
-            bottom_left: radii.into(),
+            bottom_left: radius.into(),
             ..Self::DEFAULT
         }
     }
 
-    #[inline]
     /// Sets the radii for the top left and bottom left corners.
     /// Remaining corners will be right-angled.
-    pub fn left<V: Copy + Into<Val2>>(radii: V) -> Self {
+    #[inline]
+    pub fn left(radius: impl Into<CornerRadius>) -> Self {
+        let radius = radius.into();
         Self {
-            top_left: radii.into(),
-            bottom_left: radii.into(),
+            top_left: radius,
+            bottom_left: radius,
             ..Self::DEFAULT
         }
     }
 
-    #[inline]
     /// Sets the radii for the top right and bottom right corners.
     /// Remaining corners will be right-angled.
-    pub fn right<V: Copy + Into<Val2>>(radii: V) -> Self {
+    #[inline]
+    pub fn right(radius: impl Into<CornerRadius>) -> Self {
+        let radius = radius.into();
         Self {
-            top_right: radii.into(),
-            bottom_right: radii.into(),
+            top_right: radius,
+            bottom_right: radius,
             ..Self::DEFAULT
         }
     }
 
-    #[inline]
     /// Sets the radii for the top left and top right corners.
     /// Remaining corners will be right-angled.
-    pub fn top<V: Copy + Into<Val2>>(radii: V) -> Self {
+    #[inline]
+    pub fn top(radius: impl Into<CornerRadius>) -> Self {
+        let radius = radius.into();
         Self {
-            top_left: radii.into(),
-            top_right: radii.into(),
+            top_left: radius,
+            top_right: radius,
             ..Self::DEFAULT
         }
     }
 
-    #[inline]
     /// Sets the radii for the bottom left and bottom right corners.
     /// Remaining corners will be right-angled.
-    pub fn bottom<V: Copy + Into<Val2>>(radii: V) -> Self {
+    #[inline]
+    pub fn bottom(radius: impl Into<CornerRadius>) -> Self {
+        let radius = radius.into();
         Self {
-            bottom_left: radii.into(),
-            bottom_right: radii.into(),
+            bottom_left: radius,
+            bottom_right: radius,
             ..Self::DEFAULT
         }
     }
 
     /// Returns the [`BorderRadius`] with its `top_left` field set to the given value.
     #[inline]
-    pub fn with_top_left(mut self, radii: impl Into<Val2>) -> Self {
-        self.top_left = radii.into();
+    pub fn with_top_left(mut self, radius: impl Into<CornerRadius>) -> Self {
+        self.top_left = radius.into();
         self
     }
 
     /// Returns the [`BorderRadius`] with its `top_right` field set to the given value.
     #[inline]
-    pub fn with_top_right(mut self, radii: impl Into<Val2>) -> Self {
-        self.top_right = radii.into();
+    pub fn with_top_right(mut self, radius: impl Into<CornerRadius>) -> Self {
+        self.top_right = radius.into();
         self
     }
 
     /// Returns the [`BorderRadius`] with its `bottom_right` field set to the given value.
     #[inline]
-    pub fn with_bottom_right(mut self, radii: impl Into<Val2>) -> Self {
-        self.bottom_right = radii.into();
+    pub fn with_bottom_right(mut self, radius: impl Into<CornerRadius>) -> Self {
+        self.bottom_right = radius.into();
         self
     }
 
     /// Returns the [`BorderRadius`] with its `bottom_left` field set to the given value.
     #[inline]
-    pub fn with_bottom_left(mut self, radii: impl Into<Val2>) -> Self {
-        self.bottom_left = radii.into();
+    pub fn with_bottom_left(mut self, radius: impl Into<CornerRadius>) -> Self {
+        self.bottom_left = radius.into();
         self
     }
 
     /// Returns the [`BorderRadius`] with its `top_left` and `bottom_left` fields set to the given value.
     #[inline]
-    pub fn with_left<V: Copy + Into<Val2>>(mut self, radii: V) -> Self {
-        self.top_left = radii.into();
-        self.bottom_left = radii.into();
+    pub fn with_left(mut self, radius: impl Into<CornerRadius>) -> Self {
+        let radius = radius.into();
+        self.top_left = radius;
+        self.bottom_left = radius;
         self
     }
 
     /// Returns the [`BorderRadius`] with its `top_right` and `bottom_right` fields set to the given value.
     #[inline]
-    pub fn with_right<V: Copy + Into<Val2>>(mut self, radii: V) -> Self {
-        self.top_right = radii.into();
-        self.bottom_right = radii.into();
+    pub fn with_right(mut self, radius: impl Into<CornerRadius>) -> Self {
+        let radius = radius.into();
+        self.top_right = radius;
+        self.bottom_right = radius;
         self
     }
 
     /// Returns the [`BorderRadius`] with its `top_left` and `top_right` fields set to the given value.
     #[inline]
-    pub fn with_top<V: Copy + Into<Val2>>(mut self, radii: V) -> Self {
-        self.top_left = radii.into();
-        self.top_right = radii.into();
+    pub fn with_top(mut self, radius: impl Into<CornerRadius>) -> Self {
+        let radius = radius.into();
+        self.top_left = radius;
+        self.top_right = radius;
         self
     }
 
     /// Returns the [`BorderRadius`] with its `bottom_left` and `bottom_right` fields set to the given value.
     #[inline]
-    pub fn with_bottom<V: Copy + Into<Val2>>(mut self, radii: V) -> Self {
-        self.bottom_left = radii.into();
-        self.bottom_right = radii.into();
+    pub fn with_bottom(mut self, radius: impl Into<CornerRadius>) -> Self {
+        let radius = radius.into();
+        self.bottom_left = radius;
+        self.bottom_right = radius;
         self
-    }
-
-    /// Resolve the border radius for a single corner from the given context values.
-    /// Returns the radius of the corner in physical pixels.
-    pub fn resolve_single_corner(
-        radius: Val2,
-        scale_factor: f32,
-        size: Vec2,
-        viewport_size: Vec2,
-    ) -> Vec2 {
-        let radius = radius.resolve(scale_factor, size, viewport_size);
-        radius.clamp(Vec2::ZERO, 0.5 * size)
     }
 
     /// Resolve the border radii for the corners from the given context values.
     /// Returns the radii of the each corner in physical pixels.
-    pub fn resolve(
-        &self,
-        scale_factor: f32,
-        node_size: Vec2,
-        viewport_size: Vec2,
-    ) -> ResolvedBorderRadius {
+    pub fn resolve(&self, context: &ValContext, node_size: Vec2) -> ResolvedBorderRadius {
         ResolvedBorderRadius {
-            top_left: Self::resolve_single_corner(
-                self.top_left,
-                scale_factor,
-                node_size,
-                viewport_size,
-            ),
-            top_right: Self::resolve_single_corner(
-                self.top_right,
-                scale_factor,
-                node_size,
-                viewport_size,
-            ),
-            bottom_left: Self::resolve_single_corner(
-                self.bottom_left,
-                scale_factor,
-                node_size,
-                viewport_size,
-            ),
-            bottom_right: Self::resolve_single_corner(
-                self.bottom_right,
-                scale_factor,
-                node_size,
-                viewport_size,
-            ),
+            top_left: self.top_left.resolve(context, node_size),
+            top_right: self.top_right.resolve(context, node_size),
+            bottom_left: self.bottom_left.resolve(context, node_size),
+            bottom_right: self.bottom_right.resolve(context, node_size),
         }
     }
 }
 
 impl<T> From<T> for BorderRadius
 where
-    T: Into<Val2>,
+    T: Into<CornerRadius>,
 {
     fn from(value: T) -> Self {
         Self::all(value)
@@ -2871,6 +4071,33 @@ impl From<ResolvedBorderRadius> for [[f32; 4]; 2] {
                 radius.bottom_left.y,
             ],
         ]
+    }
+}
+
+/// The border style of the UI node.
+#[derive(Component, Copy, Clone, PartialEq, Eq, Debug, Reflect)]
+#[reflect(Component, Default, PartialEq, Clone)]
+#[cfg_attr(
+    feature = "serialize",
+    derive(serde::Serialize, serde::Deserialize),
+    reflect(Serialize, Deserialize)
+)]
+pub enum BorderStyle {
+    Solid,
+    Double,
+    Inset,
+    Outset,
+    Groove,
+    Ridge,
+}
+
+impl BorderStyle {
+    pub const DEFAULT: Self = Self::Solid;
+}
+
+impl Default for BorderStyle {
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }
 
@@ -2979,7 +4206,7 @@ impl Default for LayoutConfig {
 /// Root node's without an explicit [`UiTargetCamera`] will be rendered to the default UI camera,
 /// which is either a single camera with the [`IsDefaultUiCamera`] marker component or the highest
 /// order camera targeting the primary window.
-#[derive(Component, Clone, Debug, Reflect, Eq, PartialEq)]
+#[derive(Component, FromTemplate, Clone, Debug, Reflect, Eq, PartialEq)]
 #[reflect(Component, Debug, PartialEq, Clone)]
 pub struct UiTargetCamera(pub Entity);
 
@@ -3025,7 +4252,7 @@ impl UiTargetCamera {
 #[reflect(Component, Default)]
 pub struct IsDefaultUiCamera;
 
-#[derive(SystemParam)]
+#[derive(SystemParam, Debug)]
 pub struct DefaultUiCamera<'w, 's> {
     cameras: Query<'w, 's, (Entity, &'static Camera, &'static RenderTarget)>,
     default_cameras: Query<'w, 's, Entity, (With<Camera>, With<IsDefaultUiCamera>)>,
@@ -3109,10 +4336,40 @@ impl ComputedUiRenderTargetInfo {
 /// A `FixedNode` UI entity is positioned relative to the target camera's viewport rather that its parent element.
 ///
 /// `FixedNode`s don't inherit their parent's layout, clipping or transform context.
-#[derive(Component, Clone, Default, Reflect)]
+/// `FixedNode` is ignored on a `GhostNode`.
+/// `FixedNode` on a parentless node is redundant.
+/// All of a `FixedNode`'s ancestors must be `Node` entities.
+#[derive(Component, Debug, Copy, Clone, Default, Reflect)]
 #[reflect(Component, Default, Clone)]
-#[require(Node, OverrideClip)]
+#[require(Node)]
 pub struct FixedNode;
+
+/// Marker component for `Node` entities that should be replaced by their children during UI layout.
+///
+/// - A `GhostNode` is a UI node entity, it requires `Node` but all the field's on its `Node` component are ignored.
+/// - A `GhostNode` is given zero size during layout.
+/// - Its position is the same as its parent (before `UiTransform`, is present, is applied).
+/// - Its `UiTransform` will be resolved and applied normally, except that instead of its own size, percentage
+///   values are based on the size of the `GhostNode`'s parent.
+/// - Events pass through normally.
+/// - `FixedNode` is ignored on a `GhostNode`.
+/// - `OverrideClip` is not ignored on a `GhostNode`.
+/// - Clipping propagates through `GhostNode`'s but their `Node::overflow` setting is ignored.
+/// - A `GhostNode`'s children's `Val::Percent` coords are resolved based on the the size of their nearest non-ghost ancestor,
+///   skipping any intermediate ghosts, or the size of the viewport if they have no non-ghost ancestors.
+/// - A root `GhostNode`'s children are UI root nodes each with their own implicit viewport node.
+/// - A `GhostNode` is never added to the [`UiStack`](crate::UiStack) and its `ComputedStackIndex` is
+///   [`ComputedStackIndex::ABSENT`](crate::ComputedStackIndex::ABSENT).
+/// - During z-ordering a `GhostNode` without a `ZIndex` or `GlobalZIndex` is skipped: its children are stacked
+///   as if they were children of the `GhostNode`'s parent.
+/// - A `GhostNode` with a `ZIndex` or `GlobalZIndex` stacks its descendants as a group. The group is ordered among
+///   the `GhostNode`'s siblings by its `ZIndex` and placed on its `GlobalZIndex`'s layer, while the descendants'
+///   own z-indices order them within the group.
+/// - For z-ordering, a root `GhostNode`'s children are treated as root nodes. See [`GlobalZIndex`].
+#[derive(Component, Debug, Copy, Clone, Reflect, Default)]
+#[reflect(Component, Debug, Clone)]
+#[require(Node)]
+pub struct GhostNode;
 
 #[cfg(test)]
 mod tests {
@@ -3120,6 +4377,7 @@ mod tests {
     use crate::GridPlacement;
     use crate::Overflow;
     use crate::OverflowClipMargin;
+    use crate::ResolvedBorderRadius;
     use crate::VisualBox;
     use bevy_math::{Rect, Vec2};
     use bevy_sprite::BorderRect;
@@ -3148,6 +4406,236 @@ mod tests {
         assert_eq!(GridPlacement::start_end(11, 21).get_span(), None);
         assert_eq!(GridPlacement::start_span(3, 5).get_end(), None);
         assert_eq!(GridPlacement::end_span(-4, 12).get_start(), None);
+    }
+
+    #[test]
+    fn grid_placement_named_constructors_and_panics() {
+        use crate::GridTrackPlacement;
+        use alloc::borrow::Cow;
+        use core::num::NonZero;
+
+        let area = GridPlacement::area("header");
+        assert_eq!(
+            area.start_placement(),
+            &GridTrackPlacement::NamedLine(Cow::Borrowed("header"), None)
+        );
+        assert_eq!(
+            area.end_placement(),
+            &GridTrackPlacement::NamedLine(Cow::Borrowed("header"), None)
+        );
+
+        let indexed = GridPlacement::named_start_index("col", 2).set_named_end_index("col", -1);
+        assert_eq!(
+            indexed.start_placement(),
+            &GridTrackPlacement::NamedLine(Cow::Borrowed("col"), Some(NonZero::new(2).unwrap()))
+        );
+        assert_eq!(
+            indexed.end_placement(),
+            &GridTrackPlacement::NamedLine(Cow::Borrowed("col"), Some(NonZero::new(-1).unwrap()))
+        );
+
+        let spanned = GridPlacement::named_start("main").set_named_span("col", 2);
+        assert_eq!(
+            spanned.start_placement(),
+            &GridTrackPlacement::NamedLine(Cow::Borrowed("main"), None)
+        );
+        assert_eq!(
+            spanned.end_placement(),
+            &GridTrackPlacement::NamedSpan(Cow::Borrowed("col"), NonZero::new(2).unwrap())
+        );
+
+        assert!(std::panic::catch_unwind(|| GridPlacement::named_start_index("col", 0)).is_err());
+        assert!(std::panic::catch_unwind(|| GridPlacement::named_end_index("col", 0)).is_err());
+        assert!(std::panic::catch_unwind(|| GridPlacement::named_span("col", 0)).is_err());
+        assert!(std::panic::catch_unwind(|| {
+            GridPlacement::default().set_named_start_index("col", 0)
+        })
+        .is_err());
+        assert!(std::panic::catch_unwind(|| {
+            GridPlacement::default().set_named_end_index("col", 0)
+        })
+        .is_err());
+        assert!(
+            std::panic::catch_unwind(|| { GridPlacement::default().set_named_span("col", 0) })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn grid_template_areas_parse_valid() {
+        use crate::{GridTemplateArea, GridTemplateAreas};
+
+        let parsed =
+            GridTemplateAreas::parse(&["header header ...", "nav    main   .", ".      .      ."])
+                .unwrap();
+
+        assert_eq!(parsed.row_count, 3);
+        assert_eq!(parsed.column_count, 3);
+        assert_eq!(
+            parsed.areas,
+            vec![
+                GridTemplateArea::new("header", 1..2, 1..3),
+                GridTemplateArea::new("nav", 2..3, 1..2),
+                GridTemplateArea::new("main", 2..3, 2..3),
+            ]
+        );
+
+        let from_str: GridTemplateAreas = r#"
+            "header header"
+            "nav    main"
+        "#
+        .parse()
+        .unwrap();
+        assert_eq!(from_str.row_count, 2);
+        assert_eq!(from_str.column_count, 2);
+        assert_eq!(from_str.areas.len(), 3);
+
+        // Single-line CSS-style quoted rows
+        let single_line: GridTemplateAreas = r#""a a" "b c""#.parse().unwrap();
+        assert_eq!(single_line.row_count, 2);
+        assert_eq!(single_line.column_count, 2);
+        assert_eq!(
+            single_line.areas,
+            vec![
+                GridTemplateArea::new("a", 1..2, 1..3),
+                GridTemplateArea::new("b", 2..3, 1..2),
+                GridTemplateArea::new("c", 2..3, 2..3),
+            ]
+        );
+
+        let from_areas = GridTemplateAreas::from_areas(vec![
+            GridTemplateArea::new("a", 1..2, 1..4),
+            GridTemplateArea::new("b", 2..4, 1..2),
+        ])
+        .unwrap();
+        assert_eq!(from_areas.row_count, 3);
+        assert_eq!(from_areas.column_count, 3);
+    }
+
+    #[test]
+    fn grid_template_areas_from_areas_validation() {
+        use crate::{GridTemplateArea, GridTemplateAreas, GridTemplateAreasError};
+
+        // Empty list is allowed
+        assert_eq!(
+            GridTemplateAreas::from_areas(Vec::new()),
+            Ok(GridTemplateAreas::default())
+        );
+        // Empty name
+        assert_eq!(
+            GridTemplateAreas::from_areas(vec![GridTemplateArea::new("", 1..2, 1..2)]),
+            Err(GridTemplateAreasError::InvalidAreaName {
+                name: String::new()
+            })
+        );
+        // Invalid bounds: zero start, empty range, inverted range
+        assert_eq!(
+            GridTemplateAreas::from_areas(vec![GridTemplateArea::new("a", 0..2, 1..2)]),
+            Err(GridTemplateAreasError::InvalidAreaBounds {
+                name: "a".to_owned()
+            })
+        );
+        assert_eq!(
+            GridTemplateAreas::from_areas(vec![GridTemplateArea::new("a", 1..2, 2..2)]),
+            Err(GridTemplateAreasError::InvalidAreaBounds {
+                name: "a".to_owned()
+            })
+        );
+        assert_eq!(
+            GridTemplateAreas::from_areas(vec![GridTemplateArea {
+                name: "a".into(),
+                row_start: 3,
+                row_end: 2,
+                column_start: 1,
+                column_end: 2,
+            }]),
+            Err(GridTemplateAreasError::InvalidAreaBounds {
+                name: "a".to_owned()
+            })
+        );
+        // Duplicate area name
+        assert_eq!(
+            GridTemplateAreas::from_areas(vec![
+                GridTemplateArea::new("a", 1..2, 1..2),
+                GridTemplateArea::new("a", 2..3, 1..2),
+            ]),
+            Err(GridTemplateAreasError::DuplicateAreaName {
+                name: "a".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn grid_template_areas_parse_errors() {
+        use crate::{GridTemplateAreas, GridTemplateAreasError};
+
+        assert_eq!(
+            GridTemplateAreas::parse::<&str>(&[]),
+            Err(GridTemplateAreasError::EmptyTemplate)
+        );
+        assert_eq!(
+            GridTemplateAreas::parse(&["header header", "   "]),
+            Err(GridTemplateAreasError::EmptyRow { row: 1 })
+        );
+        assert_eq!(
+            GridTemplateAreas::parse(&["header header", "nav"]),
+            Err(GridTemplateAreasError::InconsistentColumnCount {
+                row: 1,
+                expected: 2,
+                found: 1,
+            })
+        );
+        // L-shaped area
+        assert_eq!(
+            GridTemplateAreas::parse(&["a a", "a b"]),
+            Err(GridTemplateAreasError::NonRectangularArea {
+                name: "a".to_owned()
+            })
+        );
+        // Disconnected area
+        assert_eq!(
+            GridTemplateAreas::parse(&["a b a"]),
+            Err(GridTemplateAreasError::NonRectangularArea {
+                name: "a".to_owned()
+            })
+        );
+        // Malformed quote syntax
+        assert_eq!(
+            r#""a a" "b c"#.parse::<GridTemplateAreas>(),
+            Err(GridTemplateAreasError::InvalidSyntax)
+        );
+        assert_eq!(
+            r#"a "b c""#.parse::<GridTemplateAreas>(),
+            Err(GridTemplateAreasError::InvalidSyntax)
+        );
+    }
+
+    #[test]
+    fn repeated_grid_track_line_names_validation() {
+        use crate::RepeatedGridTrack;
+
+        // Valid: empty or tracks.len() + 1
+        let empty = RepeatedGridTrack::px::<RepeatedGridTrack>(2, 10.0)
+            .with_line_names(Vec::<Vec<&str>>::new());
+        assert!(empty.line_names().is_empty());
+
+        let valid = RepeatedGridTrack::px::<RepeatedGridTrack>(2, 10.0)
+            .with_line_names([["start"], ["end"]]);
+        assert_eq!(valid.line_names().len(), 2);
+
+        // Invalid: 1 track expects 0 or 2 line-name sets, not 1 or 3
+        assert!(std::panic::catch_unwind(|| {
+            RepeatedGridTrack::px::<RepeatedGridTrack>(2, 10.0).with_line_names([["only-one"]])
+        })
+        .is_err());
+        assert!(std::panic::catch_unwind(|| {
+            RepeatedGridTrack::px::<RepeatedGridTrack>(2, 10.0).with_line_names([
+                ["a"],
+                ["b"],
+                ["c"],
+            ])
+        })
+        .is_err());
     }
 
     #[test]
@@ -3290,6 +4778,34 @@ mod tests {
 
         assert_eq!(content_box.min, Vec2::new(-40.0 + 4.0, -20.0 + 2.0));
         assert_eq!(content_box.max, Vec2::new(40.0 - 6.0, 20.0 - 8.0));
+    }
+
+    #[test]
+    fn inner_radius_subtracts_border_widths() {
+        let node = ComputedNode {
+            size: Vec2::new(200.0, 100.0),
+            border: BorderRect {
+                min_inset: Vec2::new(5.0, 3.0),
+                max_inset: Vec2::new(7.0, 9.0),
+            },
+            border_radius: ResolvedBorderRadius {
+                top_left: Vec2::new(20.0, 20.0),
+                top_right: Vec2::new(21.0, 22.0),
+                bottom_right: Vec2::new(23.0, 24.0),
+                bottom_left: Vec2::new(25.0, 26.0),
+            },
+            ..Default::default()
+        };
+
+        assert_eq!(
+            node.inner_radius(),
+            ResolvedBorderRadius {
+                top_left: Vec2::new(20.0 - 5.0, 20.0 - 3.0),
+                top_right: Vec2::new(21.0 - 7.0, 22.0 - 3.0),
+                bottom_right: Vec2::new(23.0 - 7.0, 24.0 - 9.0),
+                bottom_left: Vec2::new(25.0 - 5.0, 26.0 - 9.0),
+            }
+        );
     }
 
     fn abs_diff_eq_rect(s: Rect, t: Rect) -> bool {

@@ -1,5 +1,6 @@
 use core::{hash::Hash, ops::Range};
 
+use crate::clipping::clip_polygon;
 use crate::*;
 use bevy_asset::*;
 use bevy_color::{ColorToComponents, LinearRgba};
@@ -28,7 +29,7 @@ use bevy_shader::Shader;
 use bevy_sprite::{SliceScaleMode, SpriteImageMode, TextureSlicer};
 use bevy_sprite_render::SpriteAssetEvents;
 use bevy_ui::widget::NodeImageMode;
-use bevy_ui::{ComputedStackIndex, VisualBox};
+use bevy_ui::VisualBox;
 use bevy_utils::default;
 use binding_types::{sampler, texture_2d};
 use bytemuck::{Pod, Zeroable};
@@ -37,7 +38,7 @@ pub struct UiTextureSlicerPlugin;
 
 impl Plugin for UiTextureSlicerPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "ui_texture_slice.wgsl");
+        embedded_asset!(app, "ui_texture_slice.wesl");
 
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
@@ -132,7 +133,7 @@ pub fn init_ui_texture_slice_pipeline(mut commands: Commands, asset_server: Res<
     commands.insert_resource(UiTextureSlicePipeline {
         view_layout,
         image_layout,
-        shader: load_embedded_asset!(asset_server.as_ref(), "ui_texture_slice.wgsl"),
+        shader: load_embedded_asset!(asset_server.as_ref(), "ui_texture_slice.wesl"),
     });
 }
 
@@ -191,28 +192,21 @@ impl SpecializedRenderPipeline for UiTextureSlicePipeline {
 }
 
 pub struct ExtractedUiTextureSlice {
-    pub stack_index: u32,
-    pub transform: Affine2,
-    pub rect: Rect,
     pub atlas_rect: Option<Rect>,
     pub image: AssetId<Image>,
-    pub clip: Option<Rect>,
     pub color: LinearRgba,
     pub image_scale_mode: SpriteImageMode,
     pub flip_x: bool,
     pub flip_y: bool,
-    pub inverse_scale_factor: f32,
+    pub visual_box: VisualBox,
 }
 
 /// A render-world resource that stores all texture slices in the scene.
 #[derive(Resource, Default)]
 pub struct ExtractedUiTextureSlices {
-    /// The list of texture slices grouped by their main-world entity, along with
-    /// each group's target camera entity.
-    ///
-    /// This is a two-level data structure so that we can quickly remove all
-    /// texture slices associated with a main-world entity when it changes.
-    pub slices: MainEntityHashMap<(Entity, EntityIndexMap<ExtractedUiTextureSlice>)>,
+    /// Map from main-world UI entity to render entity and texture slice.
+    pub slices: MainEntityHashMap<(Entity, ExtractedUiTextureSlice)>,
+    pub changed_this_frame: MainEntityHashSet,
 }
 
 pub fn extract_ui_texture_slices(
@@ -221,23 +215,8 @@ pub fn extract_ui_texture_slices(
     texture_atlases: Extract<Res<Assets<TextureAtlasLayout>>>,
     slicers_query: Extract<
         Query<
-            (
-                Entity,
-                &ComputedNode,
-                &ComputedStackIndex,
-                &UiGlobalTransform,
-                &InheritedVisibility,
-                Option<&CalculatedClip>,
-                &ComputedUiTargetCamera,
-                &ImageNode,
-            ),
+            (Entity, &ImageNode),
             Or<(
-                Changed<ComputedNode>,
-                Changed<ComputedStackIndex>,
-                Changed<UiGlobalTransform>,
-                Changed<InheritedVisibility>,
-                Changed<CalculatedClip>,
-                Changed<ComputedUiTargetCamera>,
                 Changed<ImageNode>,
                 // The `bevy_ui::widget::update_image_content_size_system` marks
                 // `ImageNodeSize` as changed to indicate that the image metrics
@@ -247,60 +226,22 @@ pub fn extract_ui_texture_slices(
             )>,
         >,
     >,
-    camera_map: Extract<UiCameraMap>,
-    (
-        mut removed_computed_node_query,
-        mut removed_computed_stack_index_query,
-        mut removed_ui_global_transform_query,
-        mut removed_inherited_visibility_query,
-        mut removed_calculated_clip_query,
-        mut removed_computed_ui_target_camera_query,
-        mut removed_image_node_query,
-    ): (
-        Extract<RemovedComponents<ComputedNode>>,
-        Extract<RemovedComponents<ComputedStackIndex>>,
-        Extract<RemovedComponents<UiGlobalTransform>>,
-        Extract<RemovedComponents<InheritedVisibility>>,
-        Extract<RemovedComponents<CalculatedClip>>,
-        Extract<RemovedComponents<ComputedUiTargetCamera>>,
-        Extract<RemovedComponents<ImageNode>>,
-    ),
-    mut nodes_processed_this_frame: Local<MainEntityHashSet>,
+    (mut removed_image_node_query,): (Extract<RemovedComponents<ImageNode>>,),
 ) {
-    nodes_processed_this_frame.clear();
-    let mut camera_mapper = camera_map.get_mapper();
+    extracted_ui_slicers.changed_this_frame.clear();
 
-    for (entity, uinode, stack_index, transform, inherited_visibility, clip, camera, image) in
-        &slicers_query
-    {
+    for (entity, image) in &slicers_query {
         let main_entity = MainEntity::from(entity);
+        extracted_ui_slicers.changed_this_frame.insert(main_entity);
 
-        // If there were any previous UI slices for this entity, despawn them.
-        for (render_entity, _) in extracted_ui_slicers
-            .slices
-            .get_mut(&main_entity)
-            .iter_mut()
-            .flat_map(|(_, slices)| slices.drain(..))
-        {
-            commands.entity(render_entity).despawn();
-        }
-
-        let visual_box = match image.visual_box {
-            VisualBox::ContentBox => uinode.content_box(),
-            VisualBox::PaddingBox => uinode.padding_box(),
-            VisualBox::BorderBox => uinode.border_box(),
-        };
-
-        // Skip invisible images
-        if !inherited_visibility.get()
-            || image.color.is_fully_transparent()
-            || image.image.id() == TRANSPARENT_IMAGE_HANDLE.id()
-            || visual_box.size().cmple(Vec2::ZERO).any()
-        {
+        if image.color.is_fully_transparent() || image.image.id() == TRANSPARENT_IMAGE_HANDLE.id() {
+            if let Some((render_entity, _)) = extracted_ui_slicers.slices.remove(&main_entity) {
+                commands.entity(render_entity).despawn();
+            }
             continue;
         }
 
-        let image_scale_mode = match image.image_mode.clone() {
+        let image_scale_mode = match image.image_mode {
             NodeImageMode::Sliced(texture_slicer) => SpriteImageMode::Sliced(texture_slicer),
             NodeImageMode::Tiled {
                 tile_x,
@@ -311,17 +252,13 @@ pub fn extract_ui_texture_slices(
                 tile_y,
                 stretch_value,
             },
-            _ => continue,
+            _ => {
+                if let Some((render_entity, _)) = extracted_ui_slicers.slices.remove(&main_entity) {
+                    commands.entity(render_entity).despawn();
+                }
+                continue;
+            }
         };
-
-        let Some(extracted_camera_entity) = camera_mapper.map(camera) else {
-            continue;
-        };
-        if let Some((camera_entity, _)) = extracted_ui_slicers.slices.get_mut(&main_entity) {
-            *camera_entity = extracted_camera_entity;
-        }
-
-        nodes_processed_this_frame.insert(main_entity);
 
         let atlas_rect = image
             .texture_atlas
@@ -340,56 +277,43 @@ pub fn extract_ui_texture_slices(
             }
         };
 
-        extracted_ui_slicers
-            .slices
-            .entry(main_entity)
-            .or_insert_with(|| (extracted_camera_entity, Default::default()))
-            .1
-            .insert(
-                commands.spawn_empty().id(),
-                ExtractedUiTextureSlice {
-                    stack_index: stack_index.0,
-                    transform: Affine2::from(*transform)
-                        * Affine2::from_translation(visual_box.center()),
-                    color: image.color.into(),
-                    rect: Rect {
-                        min: Vec2::ZERO,
-                        max: visual_box.size(),
-                    },
-                    clip: clip.map(|clip| clip.clip),
-                    image: image.image.id(),
-                    image_scale_mode,
-                    atlas_rect,
-                    flip_x: image.flip_x,
-                    flip_y: image.flip_y,
-                    inverse_scale_factor: uinode.inverse_scale_factor,
-                },
-            );
+        let texture_slice = ExtractedUiTextureSlice {
+            color: image.color.into(),
+            image: image.image.id(),
+            image_scale_mode,
+            atlas_rect,
+            flip_x: image.flip_x,
+            flip_y: image.flip_y,
+            visual_box: image.visual_box,
+        };
+
+        match extracted_ui_slicers.slices.entry(main_entity) {
+            Entry::Occupied(mut entry) => {
+                let (_, extracted_slice) = entry.get_mut();
+                *extracted_slice = texture_slice;
+            }
+            Entry::Vacant(entry) => {
+                let entity = commands.spawn_empty().id();
+                entry.insert((entity, texture_slice));
+            }
+        }
     }
 
     // Only remove the render-world data if we didn't handle the node above.
     // It's possible that a relevant component was removed and added in the same
     // frame.
-    for main_entity in removed_computed_node_query
-        .read()
-        .chain(removed_computed_stack_index_query.read())
-        .chain(removed_ui_global_transform_query.read())
-        .chain(removed_inherited_visibility_query.read())
-        .chain(removed_calculated_clip_query.read())
-        .chain(removed_computed_ui_target_camera_query.read())
-        .chain(removed_image_node_query.read())
-    {
+    for main_entity in removed_image_node_query.read() {
         let main_entity = MainEntity::from(main_entity);
-        if nodes_processed_this_frame.contains(&main_entity) {
+        if extracted_ui_slicers
+            .changed_this_frame
+            .contains(&main_entity)
+        {
             continue;
         }
-        let Some((_, mut extracted_nodes)) = extracted_ui_slicers.slices.remove(&main_entity)
-        else {
+        let Some((render_entity, _)) = extracted_ui_slicers.slices.remove(&main_entity) else {
             continue;
         };
-        for (render_entity, _) in extracted_nodes.drain(..) {
-            commands.entity(render_entity).despawn();
-        }
+        commands.entity(render_entity).despawn();
     }
 }
 
@@ -398,7 +322,8 @@ pub fn extract_ui_texture_slices(
     reason = "it's a system that needs a lot of them"
 )]
 pub fn queue_ui_slices(
-    extracted_ui_slicers: ResMut<ExtractedUiTextureSlices>,
+    extracted_ui_slicers: Res<ExtractedUiTextureSlices>,
+    extracted_geometry: Res<ExtractedUiLayout>,
     ui_slicer_pipeline: Res<UiTextureSlicePipeline>,
     mut pipelines: ResMut<SpecializedRenderPipelines<UiTextureSlicePipeline>>,
     mut transparent_render_phases: ResMut<ViewSortedRenderPhases<TransparentUi>>,
@@ -411,11 +336,21 @@ pub fn queue_ui_slices(
     let mut current_camera_entity = Entity::PLACEHOLDER;
     let mut current_phase = None;
 
-    for (main_entity, (extracted_camera_entity, subslices)) in extracted_ui_slicers.slices.iter() {
-        if current_camera_entity != *extracted_camera_entity {
+    for (main_entity, (render_entity, _)) in extracted_ui_slicers.slices.iter() {
+        let Some(layout) = extracted_geometry.layout.get(main_entity) else {
+            continue;
+        };
+
+        if !layout.visible {
+            continue;
+        }
+
+        let extracted_camera_entity = layout.extracted_camera;
+
+        if current_camera_entity != extracted_camera_entity {
             current_phase =
                 render_views
-                    .get(*extracted_camera_entity)
+                    .get(extracted_camera_entity)
                     .ok()
                     .and_then(|default_camera_view| {
                         camera_views
@@ -436,23 +371,22 @@ pub fn queue_ui_slices(
                                     })
                             })
                     });
-            current_camera_entity = *extracted_camera_entity;
+            current_camera_entity = extracted_camera_entity;
         }
 
         let Some((pipeline, transparent_phase)) = current_phase.as_mut() else {
             continue;
         };
-        for (render_entity, extracted_slicer) in subslices.iter() {
-            transparent_phase.add_transient(TransparentUi {
-                draw_function,
-                pipeline: *pipeline,
-                entity: (*render_entity, *main_entity),
-                sort_key: FloatOrd(extracted_slicer.stack_index as f32 + stack_z_offsets::IMAGE),
-                batch_range: 0..0,
-                extra_index: PhaseItemExtraIndex::None,
-                indexed: true,
-            });
-        }
+        transparent_phase.add_transient(TransparentUi {
+            draw_function,
+            pipeline: *pipeline,
+            entity: (*render_entity, *main_entity),
+            sort_key: FloatOrd(layout.stack_index as f32 + stack_z_offsets::IMAGE),
+            batch_range: 0..0,
+            extra_index: PhaseItemExtraIndex::None,
+            indexed: true,
+            batch_index: None,
+        });
     }
 }
 
@@ -463,6 +397,7 @@ pub fn prepare_ui_slices(
     pipeline_cache: Res<PipelineCache>,
     mut ui_meta: ResMut<UiTextureSliceMeta>,
     extracted_slices: Res<ExtractedUiTextureSlices>,
+    extracted_geometry: Res<ExtractedUiLayout>,
     view_uniforms: Res<ViewUniforms>,
     texture_slicer_pipeline: Res<UiTextureSlicePipeline>,
     mut image_bind_groups: ResMut<UiTextureSliceImageBindGroups>,
@@ -482,6 +417,10 @@ pub fn prepare_ui_slices(
                 image_bind_groups.values.remove(id);
             }
         };
+    }
+
+    if extracted_slices.slices.is_empty() || extracted_geometry.layout.is_empty() {
+        return;
     }
 
     if let Some(view_binding) = view_uniforms.uniforms.binding() {
@@ -506,11 +445,21 @@ pub fn prepare_ui_slices(
 
             for item_index in 0..ui_phase.items.len() {
                 let item = &mut ui_phase.items[item_index];
-                if let Some(texture_slices) = extracted_slices
-                    .slices
-                    .get(&item.main_entity())
-                    .and_then(|(_, subslices)| subslices.get(&item.entity()))
+                if let Some((render_entity, texture_slices)) =
+                    extracted_slices.slices.get(&item.main_entity())
+                    && *render_entity == item.entity()
+                    && let Some(geometry) = extracted_geometry.layout.get(&item.main_entity())
                 {
+                    let visual_box = match texture_slices.visual_box {
+                        VisualBox::ContentBox => geometry.uinode.content_box(),
+                        VisualBox::PaddingBox => geometry.uinode.padding_box(),
+                        VisualBox::BorderBox => geometry.uinode.border_box(),
+                    };
+                    if visual_box.size().cmple(Vec2::ZERO).any() {
+                        batch_image_handle = None;
+                        continue;
+                    }
+
                     // Initialize the batch range to be zero-length initially.
                     // We'll extend it as we accumulate items into this batch.
                     item.batch_range = (item_index as u32)..(item_index as u32);
@@ -584,94 +533,20 @@ pub fn prepare_ui_slices(
                         }
                     }
 
-                    let uinode_rect = texture_slices.rect;
+                    let uinode_rect = Rect {
+                        min: Vec2::ZERO,
+                        max: visual_box.size(),
+                    };
 
                     let rect_size = uinode_rect.size();
+                    let transform =
+                        geometry.transform * Affine2::from_translation(visual_box.center());
 
                     // Specify the corners of the node
-                    let positions = QUAD_VERTEX_POSITIONS.map(|pos| {
-                        (texture_slices.transform.transform_point2(pos * rect_size)).extend(0.)
-                    });
+                    let positions = QUAD_VERTEX_POSITIONS
+                        .map(|pos| transform.transform_point2(pos * rect_size));
 
-                    // Calculate the effect of clipping
-                    // Note: this won't work with rotation/scaling, but that's much more complex (may need more that 2 quads)
-                    let positions_diff = if let Some(clip) = texture_slices.clip {
-                        [
-                            Vec2::new(
-                                f32::max(clip.min.x - positions[0].x, 0.),
-                                f32::max(clip.min.y - positions[0].y, 0.),
-                            ),
-                            Vec2::new(
-                                f32::min(clip.max.x - positions[1].x, 0.),
-                                f32::max(clip.min.y - positions[1].y, 0.),
-                            ),
-                            Vec2::new(
-                                f32::min(clip.max.x - positions[2].x, 0.),
-                                f32::min(clip.max.y - positions[2].y, 0.),
-                            ),
-                            Vec2::new(
-                                f32::max(clip.min.x - positions[3].x, 0.),
-                                f32::min(clip.max.y - positions[3].y, 0.),
-                            ),
-                        ]
-                    } else {
-                        [Vec2::ZERO; 4]
-                    };
-
-                    let positions_clipped = [
-                        positions[0] + positions_diff[0].extend(0.),
-                        positions[1] + positions_diff[1].extend(0.),
-                        positions[2] + positions_diff[2].extend(0.),
-                        positions[3] + positions_diff[3].extend(0.),
-                    ];
-
-                    let transformed_rect_size =
-                        texture_slices.transform.transform_vector2(rect_size).abs();
-
-                    // Don't try to cull nodes that have a rotation
-                    // In a rotation around the Z-axis, this value is 0.0 for an angle of 0.0 or π
-                    // In those two cases, the culling check can proceed normally as corners will be on
-                    // horizontal / vertical lines
-                    // For all other angles, bypass the culling check
-                    // This does not properly handles all rotations on all axis
-                    if texture_slices.transform.x_axis[1] == 0.0 {
-                        // Cull nodes that are completely clipped
-                        if positions_diff[0].x - positions_diff[1].x >= transformed_rect_size.x
-                            || positions_diff[1].y - positions_diff[2].y >= transformed_rect_size.y
-                        {
-                            continue;
-                        }
-                    }
-                    let flags = if texture_slices.image != AssetId::default() {
-                        shader_flags::TEXTURED
-                    } else {
-                        shader_flags::UNTEXTURED
-                    };
-
-                    let uvs = if flags == shader_flags::UNTEXTURED {
-                        [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y]
-                    } else {
-                        let atlas_extent = uinode_rect.max;
-                        [
-                            Vec2::new(
-                                uinode_rect.min.x + positions_diff[0].x,
-                                uinode_rect.min.y + positions_diff[0].y,
-                            ),
-                            Vec2::new(
-                                uinode_rect.max.x + positions_diff[1].x,
-                                uinode_rect.min.y + positions_diff[1].y,
-                            ),
-                            Vec2::new(
-                                uinode_rect.max.x + positions_diff[2].x,
-                                uinode_rect.max.y + positions_diff[2].y,
-                            ),
-                            Vec2::new(
-                                uinode_rect.min.x + positions_diff[3].x,
-                                uinode_rect.max.y + positions_diff[3].y,
-                            ),
-                        ]
-                        .map(|pos| pos / atlas_extent)
-                    };
+                    let uvs = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
 
                     let color = texture_slices.color.to_f32_array();
 
@@ -699,14 +574,28 @@ pub fn prepare_ui_slices(
 
                     let [slices, border, repeat] = compute_texture_slices(
                         image_size,
-                        uinode_rect.size() * texture_slices.inverse_scale_factor,
+                        uinode_rect.size() * geometry.uinode.inverse_scale_factor,
                         &texture_slices.image_scale_mode,
                     );
 
-                    for i in 0..4 {
+                    let vertices = clip_polygon(
+                        geometry.clip.as_ref(),
+                        &[
+                            (positions[0], uvs[0]),
+                            (positions[1], uvs[1]),
+                            (positions[2], uvs[2]),
+                            (positions[3], uvs[3]),
+                        ],
+                        Vec2::lerp,
+                    );
+                    if vertices.is_empty() {
+                        continue;
+                    }
+
+                    for vertex in &vertices {
                         ui_meta.vertices.push(UiTextureSliceVertex {
-                            position: positions_clipped[i].into(),
-                            uv: uvs[i].into(),
+                            position: vertex.0.extend(0.).into(),
+                            uv: vertex.1.into(),
                             color,
                             slices,
                             border,
@@ -715,12 +604,14 @@ pub fn prepare_ui_slices(
                         });
                     }
 
-                    for &i in &QUAD_INDICES {
-                        ui_meta.indices.push(indices_index + i as u32);
+                    for i in 1..vertices.len() as u32 - 1 {
+                        ui_meta.indices.push(indices_index);
+                        ui_meta.indices.push(indices_index + i);
+                        ui_meta.indices.push(indices_index + i + 1);
                     }
 
-                    vertices_index += 6;
-                    indices_index += 4;
+                    vertices_index += 3 * (vertices.len() as u32 - 2);
+                    indices_index += vertices.len() as u32;
 
                     existing_batch.unwrap().1.range.end = vertices_index;
                     ui_phase.items[batch_item_index].batch_range_mut().end += 1;

@@ -7,6 +7,7 @@ use bevy::input_focus::tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin}
 use bevy::input_focus::{AutoFocus, FocusCause, FocusedInput, InputFocus};
 use bevy::prelude::*;
 use bevy::text::{EditableText, EditableTextFilter, TextCursorStyle, TextLayoutInfo};
+use bevy::ui_widgets::TextInput;
 use bevy::ui_widgets::{
     popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide},
     Activate, Button, MenuAction, MenuButton, MenuEvent, MenuFocusState, MenuItem, MenuPopup,
@@ -93,6 +94,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                                         padding: px(8.).all(),
                                         ..default()
                                     },
+                                    TextInput,
                                     EditableText {
                                         visible_lines: Some(8.),
                                         allow_newlines: true,
@@ -133,11 +135,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                                         };
 
                                         let mut output = String::new();
-                                        output
-                                            .reserve(input.value().into_iter().map(str::len).sum());
-                                        for sub_str in input.value() {
-                                            output.push_str(sub_str);
-                                        }
+                                        output.push_str(&input.value());
 
                                         info!("{output}");
                                     },
@@ -208,6 +206,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                                     },
                                     BackgroundColor(DARK_SLATE_GRAY.into()),
                                     BorderColor::all(SLATE_300),
+                                    TextInput,
                                     EditableText::new("8"),
                                     EditableTextFilter::new(|c| c.is_ascii_digit() || c == '.'),
                                     TextCursorStyle {
@@ -241,10 +240,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                                 };
 
                                 let mut output = String::new();
-                                output.reserve(input.value().into_iter().map(str::len).sum());
-                                for sub_str in input.value() {
-                                    output.push_str(sub_str);
-                                }
+                                output.push_str(&input.value());
 
                                 let Ok(lines) = output.parse::<f32>() else {
                                     return;
@@ -292,6 +288,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                                     },
                                     BackgroundColor(DARK_SLATE_GRAY.into()),
                                     BorderColor::all(SLATE_300),
+                                    TextInput,
                                     EditableText::new("30"),
                                     EditableTextFilter::new(|c| c.is_ascii_digit()),
                                     TextCursorStyle {
@@ -326,10 +323,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                                 };
 
                                 let mut output = String::new();
-                                output.reserve(input.value().into_iter().map(str::len).sum());
-                                for sub_str in input.value() {
-                                    output.push_str(sub_str);
-                                }
+                                output.push_str(&input.value());
 
                                 let Ok(font_size) = output.parse::<f32>() else {
                                     return;
@@ -373,6 +367,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                                     },
                                     BackgroundColor(DARK_SLATE_GRAY.into()),
                                     BorderColor::all(SLATE_300),
+                                    TextInput,
                                     EditableText::new("0"),
                                     EditableTextFilter::new(|c| c.is_ascii_digit() || c == '.'),
                                     TextCursorStyle {
@@ -407,10 +402,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                                 };
 
                                 let mut output = String::new();
-                                output.reserve(input.value().into_iter().map(str::len).sum());
-                                for sub_str in input.value() {
-                                    output.push_str(sub_str);
-                                }
+                                output.push_str(&input.value());
 
                                 let Ok(radius) = output.parse::<f32>() else {
                                     return;
@@ -445,7 +437,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
                                             popup.0.display = Display::None;
                                         }
                                     }
-                                    MenuAction::CloseAll => {
+                                    MenuAction::CloseAll | MenuAction::CloseSubmenu => {
                                         popup.0.display = Display::None;
                                     }
                                     MenuAction::FocusRoot => {
@@ -579,7 +571,7 @@ fn update_input_scrollbar(
 }
 
 fn on_thumb_drag_start(
-    mut on: On<Pointer<DragStart>>,
+    mut on: On<PointerDragStart>,
     mut thumb_query: Query<&mut InputScrollDragState, With<InputScrollThumb>>,
     input: Single<&EditableText, With<MultilineInput>>,
 ) {
@@ -592,7 +584,7 @@ fn on_thumb_drag_start(
 }
 
 fn on_thumb_drag(
-    mut on: On<Pointer<Drag>>,
+    mut on: On<PointerDrag>,
     thumb_query: Query<(&InputScrollDragState, &ChildOf), With<InputScrollThumb>>,
     track_query: Query<&ComputedNode>,
     mut input: Single<(&mut EditableText, &TextLayoutInfo), With<MultilineInput>>,
@@ -619,7 +611,7 @@ fn on_thumb_drag(
 }
 
 fn on_thumb_drag_end(
-    mut on: On<Pointer<DragEnd>>,
+    mut on: On<PointerDragEnd>,
     mut thumb_query: Query<&mut InputScrollDragState, With<InputScrollThumb>>,
 ) {
     on.propagate(false);

@@ -6,7 +6,7 @@ use crate::{
     query::Access,
     world::{
         unsafe_world_cell::UnsafeEntityCell, DynamicComponentFetch, FilteredEntityMut,
-        FilteredEntityRef, Mut, Ref,
+        FilteredEntityRef, Mut, Ref, WorldId,
     },
 };
 
@@ -58,6 +58,12 @@ where
     #[must_use = "Omit the .id() call if you do not need to store the `Entity` identifier."]
     pub fn id(&self) -> Entity {
         self.entity.id()
+    }
+
+    /// Returns the [ID](WorldId) of the world that the current entity belongs to.
+    #[inline]
+    pub fn world_id(&self) -> WorldId {
+        self.entity.world_id()
     }
 
     /// Gets access to the component of type `C` for the current entity. Returns
@@ -124,6 +130,46 @@ where
             .then(|| {
                 // SAFETY: We have read access for this component
                 unsafe { self.entity.get_by_id(component_id) }
+            })
+            .flatten()
+    }
+
+    /// Returns the target entity of the [`Relationship`](crate::relationship::Relationship)
+    /// component with the given [`ComponentId`].
+    ///
+    /// See [`EntityRef::related_by_id`](crate::world::EntityRef::related_by_id) for the
+    /// cases that return `None` and for examples.
+    ///
+    /// Also returns `None` if the component is in the excluded bundle `B`.
+    #[inline]
+    pub fn related_by_id(&self, component_id: ComponentId) -> Option<Entity> {
+        let components = self.entity.world().components();
+        (!bundle_contains_component::<B>(components, component_id))
+            .then(|| {
+                // SAFETY: We have read access for this component
+                unsafe { self.entity.related_by_id(component_id) }
+            })
+            .flatten()
+    }
+
+    /// Returns an iterator over the source entities of the
+    /// [`RelationshipTarget`](crate::relationship::RelationshipTarget) component with the given
+    /// [`ComponentId`].
+    ///
+    /// See [`EntityRef::relationship_sources_by_id`](crate::world::EntityRef::relationship_sources_by_id)
+    /// for the cases that return `None`, the iterator and examples.
+    ///
+    /// Also returns `None` if the component is in the excluded bundle `B`.
+    #[inline]
+    pub fn relationship_sources_by_id(
+        &self,
+        component_id: ComponentId,
+    ) -> Option<impl Iterator<Item = Entity> + use<'w, B>> {
+        let components = self.entity.world().components();
+        (!bundle_contains_component::<B>(components, component_id))
+            .then(|| {
+                // SAFETY: We have read access for this component
+                unsafe { self.entity.relationship_sources_by_id(component_id) }
             })
             .flatten()
     }
@@ -296,6 +342,12 @@ where
         self.entity.id()
     }
 
+    /// Returns the [ID](WorldId) of the world that the current entity belongs to.
+    #[inline]
+    pub fn world_id(&self) -> WorldId {
+        self.entity.world_id()
+    }
+
     /// Returns a new instance with a shorter lifetime.
     ///
     /// This is useful if you have `&mut EntityMutExcept`, but you need
@@ -445,6 +497,34 @@ where
     #[inline]
     pub fn get_by_id(&'w self, component_id: ComponentId) -> Option<Ptr<'w>> {
         self.as_readonly().get_by_id(component_id)
+    }
+
+    /// Returns the target entity of the [`Relationship`](crate::relationship::Relationship)
+    /// component with the given [`ComponentId`].
+    ///
+    /// See [`EntityRef::related_by_id`](crate::world::EntityRef::related_by_id) for the
+    /// cases that return `None` and for examples.
+    ///
+    /// Also returns `None` if the component is in the excluded bundle `B`.
+    #[inline]
+    pub fn related_by_id(&self, component_id: ComponentId) -> Option<Entity> {
+        self.as_readonly().related_by_id(component_id)
+    }
+
+    /// Returns an iterator over the source entities of the
+    /// [`RelationshipTarget`](crate::relationship::RelationshipTarget) component with the given
+    /// [`ComponentId`].
+    ///
+    /// See [`EntityRef::relationship_sources_by_id`](crate::world::EntityRef::relationship_sources_by_id)
+    /// for the cases that return `None`, the iterator and examples.
+    ///
+    /// Also returns `None` if the component is in the excluded bundle `B`.
+    #[inline]
+    pub fn relationship_sources_by_id(
+        &self,
+        component_id: ComponentId,
+    ) -> Option<impl Iterator<Item = Entity> + use<'_, B>> {
+        self.as_readonly().relationship_sources_by_id(component_id)
     }
 
     /// Gets a [`MutUntyped`] of the component of the given [`ComponentId`] from the entity.

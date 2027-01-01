@@ -1,14 +1,19 @@
+use core::{cell::Cell, mem};
+
 use bevy_app::Plugin;
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetId, AssetServer, Handle};
 use bevy_camera::{visibility::ViewVisibility, Camera2d, CompositingSpace};
 use bevy_platform::collections::HashMap;
 use bevy_render::{
-    camera::{DirtySpecializations, ExtractedCamera},
+    camera::{DirtySortKeys, DirtySpecializations, DirtyWireframeSpecializations, ExtractedCamera},
+    erased_render_asset::ErasedRenderAssets,
     material_bind_groups::{
         MaterialBindGroupIndex, MaterialBindGroupSlot, MaterialBindingId, RenderMaterialBindings,
     },
     mesh::{allocator::MeshSlabId, MeshMetadata, MeshMetadataFallbackBuffer},
+    render_phase::ViewSortedRenderPhases,
     render_resource::binding_types::{storage_buffer_read_only, uniform_buffer_sized},
+    sync_world::MainEntityHashSet,
     RenderStartup,
 };
 use bevy_shader::{load_shader_library, Shader, ShaderDefVal, ShaderSettings};
@@ -26,17 +31,17 @@ use bevy_core_pipeline::{
 };
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{
+    change_detection::Tick,
     prelude::*,
     query::ROQueryItem,
-    system::{lifetimeless::*, SystemParamItem},
+    system::{lifetimeless::*, SystemChangeTick, SystemParamItem},
 };
-use bevy_math::{Affine3, Affine3Ext, Vec4};
+use bevy_math::{Affine3, Affine3Ext, FloatOrd, Vec4};
 use bevy_mesh::{
     BaseMeshPipelineKey, Mesh, Mesh2d, MeshAttributeCompressionFlags, MeshTag,
     MeshVertexBufferLayoutRef,
 };
 use bevy_render::prelude::Msaa;
-use bevy_render::RenderSystems::PrepareAssets;
 use bevy_render::{
     batching::{
         gpu_preprocessing::IndirectParametersMetadata,
@@ -50,15 +55,16 @@ use bevy_render::{
     mesh::{allocator::MeshAllocator, RenderMesh, RenderMeshBufferInfo},
     render_asset::RenderAssets,
     render_phase::{
-        PhaseItem, PhaseItemExtraIndex, RenderCommand, RenderCommandResult, TrackedRenderPass,
+        sort_phase_system, PhaseItem, PhaseItemExtraIndex, RenderCommand, RenderCommandResult,
+        TrackedRenderPass,
     },
     render_resource::{binding_types::uniform_buffer, *},
     renderer::RenderDevice,
     sync_world::{MainEntity, MainEntityHashMap},
     texture::{FallbackImage, GpuImage},
     view::{
-        texture_format_from_code, texture_format_to_code, ExtractedView, ViewUniform,
-        ViewUniformOffset, ViewUniforms,
+        texture_format_from_code, texture_format_to_code, ExtractedView, ResolveCompositingSpaces,
+        ResolvedCompositingSpace, ViewUniform, ViewUniformOffset, ViewUniforms,
     },
     Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderSystems,
 };
@@ -68,23 +74,24 @@ use nonmax::NonMaxU32;
 use static_assertions::const_assert_eq;
 use tracing::error;
 
+use super::PreparedMaterial2d;
+
 #[derive(Default)]
 pub struct Mesh2dRenderPlugin;
 
 impl Plugin for Mesh2dRenderPlugin {
     fn build(&self, app: &mut bevy_app::App) {
-        load_shader_library!(app, "mesh2d_vertex_output.wgsl");
-        load_shader_library!(app, "mesh2d_vertex_input.wgsl");
-        load_shader_library!(app, "mesh2d_view_types.wgsl");
-        load_shader_library!(app, "mesh2d_view_bindings.wgsl");
-        load_shader_library!(app, "mesh2d_types.wgsl");
-        load_shader_library!(app, "mesh2d_functions.wgsl");
+        load_shader_library!(app, "vertex_output.wesl");
+        load_shader_library!(app, "vertex_input.wesl");
+        load_shader_library!(app, "view_bindings.wesl");
+        load_shader_library!(app, "types.wesl");
+        load_shader_library!(app, "functions.wesl");
 
-        embedded_asset!(app, "mesh2d.wgsl");
+        embedded_asset!(app, "mesh2d.wesl");
 
         // These bindings should be loaded as a shader library, but it depends on runtime
         // information, so we will load it in a system.
-        embedded_asset!(app, "mesh2d_bindings.wgsl");
+        embedded_asset!(app, "bindings.wesl");
 
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
@@ -102,13 +109,18 @@ impl Plugin for Mesh2dRenderPlugin {
                     ),
                 )
                 .allow_ambiguous_resource::<BatchedInstanceBuffer<Mesh2dUniform>>()
-                .add_systems(ExtractSchedule, extract_mesh2d)
+                .add_systems(ExtractSchedule, extract_2d_meshes)
                 .init_resource::<PendingMeshMaterial2dQueues>()
                 .add_systems(
                     Render,
                     (
                         prepare_pending_mesh_material2d_queues.in_set(RenderSystems::Specialize),
-                        check_views_need_specialization.in_set(PrepareAssets),
+                        refresh_mesh2d_sort_keys
+                            .in_set(RenderSystems::PhaseSort)
+                            .before(sort_phase_system::<Transparent2d>),
+                        check_views_need_specialization
+                            .in_set(RenderSystems::CreateViews)
+                            .after(ResolveCompositingSpaces),
                         batch_and_prepare_binned_render_phase::<Opaque2d, Mesh2dPipeline>
                             .in_set(RenderSystems::PrepareResources),
                         batch_and_prepare_binned_render_phase::<AlphaMask2d, Mesh2dPipeline>
@@ -134,6 +146,7 @@ pub struct ViewKeyCache(MainEntityHashMap<Mesh2dPipelineKey>);
 pub fn check_views_need_specialization(
     mut view_key_cache: ResMut<ViewKeyCache>,
     mut dirty_specializations: ResMut<DirtySpecializations>,
+    mut dirty_wireframe_specializations: ResMut<DirtyWireframeSpecializations>,
     cameras: Query<(
         &MainEntity,
         &ExtractedView,
@@ -141,30 +154,21 @@ pub fn check_views_need_specialization(
         &Msaa,
         Option<&Tonemapping>,
         Option<&DebandDither>,
+        Option<&ResolvedCompositingSpace>,
     )>,
 ) {
-    for (view_entity, view, camera, msaa, tonemapping, dither) in &cameras {
+    for (view_entity, view, camera, msaa, tonemapping, dither, resolved_space) in &cameras {
         let mut view_key = Mesh2dPipelineKey::from_msaa_samples(msaa.samples())
-            | Mesh2dPipelineKey::from_target_format(view.target_format);
+            | Mesh2dPipelineKey::from_target_format(view.target_format)
+            | Mesh2dPipelineKey::from_compositing_space(ResolvedCompositingSpace::space(
+                resolved_space,
+            ));
 
-        if camera
-            .compositing_space
-            .is_some_and(|s| s == CompositingSpace::Srgb)
+        if camera.tonemap_in_shader
+            && let Some(tonemapping) = tonemapping
         {
-            view_key |= Mesh2dPipelineKey::SRGB_COMPOSITING;
-        }
-        if camera
-            .compositing_space
-            .is_some_and(|s| s == CompositingSpace::Oklab)
-        {
-            view_key |= Mesh2dPipelineKey::OKLAB_COMPOSITING;
-        }
-
-        if !camera.hdr {
-            if let Some(tonemapping) = tonemapping {
-                view_key |= Mesh2dPipelineKey::TONEMAP_IN_SHADER;
-                view_key |= tonemapping_pipeline_key(*tonemapping);
-            }
+            view_key |= Mesh2dPipelineKey::TONEMAP_IN_SHADER;
+            view_key |= tonemapping_pipeline_key(*tonemapping);
             if let Some(DebandDither::Enabled) = dither {
                 view_key |= Mesh2dPipelineKey::DEBAND_DITHER;
             }
@@ -178,6 +182,9 @@ pub fn check_views_need_specialization(
             dirty_specializations
                 .views
                 .insert(view.retained_view_entity);
+            dirty_wireframe_specializations
+                .views
+                .insert(view.retained_view_entity);
         }
     }
 }
@@ -188,7 +195,10 @@ pub fn init_batched_instance_buffer(mut commands: Commands, render_device: Res<R
     ));
 }
 
-fn load_mesh2d_bindings(render_device: Res<RenderDevice>, asset_server: Res<AssetServer>) {
+pub(crate) fn load_mesh2d_bindings(
+    render_device: Res<RenderDevice>,
+    asset_server: Res<AssetServer>,
+) {
     let mut mesh_bindings_shader_defs = Vec::with_capacity(1);
 
     if let Some(per_object_buffer_batch_size) =
@@ -206,18 +216,15 @@ fn load_mesh2d_bindings(render_device: Res<RenderDevice>, asset_server: Res<Asse
 
     // Load the mesh_bindings shader module here as it depends on runtime information about
     // whether storage buffers are supported, or the maximum uniform buffer binding size.
-    let handle: Handle<Shader> = load_embedded_asset!(
-        asset_server.as_ref(),
-        "mesh2d_bindings.wgsl",
-        move |settings| {
+    let handle: Handle<Shader> =
+        load_embedded_asset!(asset_server.as_ref(), "bindings.wesl", move |settings| {
             *settings = ShaderSettings {
                 shader_defs: mesh_bindings_shader_defs.clone(),
-            }
-        }
-    );
+            };
+        });
     // Forget the handle so we don't have to store it anywhere, and we keep the embedded asset
     // loaded. Note: This is what happens in `load_shader_library` internally.
-    core::mem::forget(handle);
+    mem::forget(handle);
 }
 
 #[derive(Component)]
@@ -265,7 +272,7 @@ impl Mesh2dUniform {
     }
 }
 
-// NOTE: These must match the bit flags in bevy_sprite_render/src/mesh2d/mesh2d.wgsl!
+// NOTE: These must match the bit flags in bevy_sprite_render/src/mesh2d/mesh2d.wesl!
 bitflags::bitflags! {
     #[repr(transparent)]
     pub struct MeshFlags: u32 {
@@ -288,53 +295,173 @@ pub struct RenderMesh2dInstances(MainEntityHashMap<RenderMesh2dInstance>);
 #[derive(Component, Default)]
 pub struct Mesh2dMarker;
 
-pub fn extract_mesh2d(
+type Mesh2dExtractionQuery = (
+    Entity,
+    Read<ViewVisibility>,
+    Read<GlobalTransform>,
+    Read<Mesh2d>,
+    Option<Read<MeshTag>>,
+    Has<NoAutomaticBatching>,
+);
+
+/// A render-world system that finds all 2D meshes in the main world that have
+/// been added, changed, or removed since the last frame and updates
+/// [`RenderMesh2dInstances`] accordingly.
+pub fn extract_2d_meshes(
     mut render_mesh_instances: ResMut<RenderMesh2dInstances>,
     render_material_instances: Res<RenderMaterial2dInstances>,
     render_material_bindings: Res<RenderMaterialBindings>,
-    query: Extract<
-        Query<(
-            Entity,
-            &ViewVisibility,
-            &GlobalTransform,
-            &Mesh2d,
-            Option<&MeshTag>,
-            Has<NoAutomaticBatching>,
-        )>,
+    changed_meshes_query: Extract<
+        Query<
+            Mesh2dExtractionQuery,
+            Or<(
+                Changed<ViewVisibility>,
+                Changed<GlobalTransform>,
+                Changed<Mesh2d>,
+                Changed<MeshTag>,
+                Changed<NoAutomaticBatching>,
+            )>,
+        >,
     >,
+    all_meshes_query: Extract<Query<Mesh2dExtractionQuery>>,
+    (
+        mut removed_mesh2d_components,
+        mut removed_no_automatic_batching_components,
+        mut removed_mesh_tag_components,
+    ): (
+        Extract<RemovedComponents<Mesh2d>>,
+        Extract<RemovedComponents<NoAutomaticBatching>>,
+        Extract<RemovedComponents<MeshTag>>,
+    ),
+    mut reextract_entities: Local<MainEntityHashSet>,
+    mut reextract_entities_temp: Local<MainEntityHashSet>,
+    mut dirty_sort_keys: ResMut<DirtySortKeys>,
 ) {
-    render_mesh_instances.clear();
+    mem::swap(&mut *reextract_entities, &mut *reextract_entities_temp);
 
-    for (entity, view_visibility, transform, handle, tag, no_automatic_batching) in &query {
-        if !view_visibility.get() {
-            continue;
-        }
-        let main_entity = entity.into();
+    // First, process meshes that we recorded as potentially needing to be
+    // reextracted on the previous frame.
 
-        // Look up the material index. If we couldn't fetch the material index,
-        // then the material hasn't been prepared yet, perhaps because it hasn't
-        // yet loaded.
-        let Some(mesh_material) = render_material_instances.get(&main_entity) else {
-            continue;
-        };
-        let Some(mesh_material_binding_id) = render_material_bindings.get(mesh_material).copied()
+    for reextract_entity in reextract_entities_temp.drain().chain(
+        removed_no_automatic_batching_components
+            .read()
+            .chain(removed_mesh_tag_components.read())
+            .map(MainEntity::from),
+    ) {
+        let Ok((_, view_visibility, transform, handle, tag, no_automatic_batching)) =
+            all_meshes_query.get(reextract_entity.entity())
         else {
             continue;
         };
 
-        render_mesh_instances.insert(
-            main_entity,
-            RenderMesh2dInstance {
-                transforms: Mesh2dTransforms {
-                    world_from_local: transform.affine().into(),
-                    flags: MeshFlags::empty().bits(),
-                },
-                material_bindings_index: mesh_material_binding_id,
-                mesh_asset_id: handle.0.id(),
-                automatic_batching: !no_automatic_batching,
-                tag: tag.map_or(0, |i| **i),
-            },
+        extract_2d_mesh(
+            reextract_entity,
+            view_visibility,
+            transform,
+            handle,
+            tag,
+            no_automatic_batching,
+            &mut render_mesh_instances,
+            &render_material_instances,
+            &render_material_bindings,
+            &mut reextract_entities,
+            &mut dirty_sort_keys,
         );
+    }
+
+    // Next, process meshes that changed.
+    for (entity, view_visibility, transform, handle, tag, no_automatic_batching) in
+        &changed_meshes_query
+    {
+        extract_2d_mesh(
+            entity.into(),
+            view_visibility,
+            transform,
+            handle,
+            tag,
+            no_automatic_batching,
+            &mut render_mesh_instances,
+            &render_material_instances,
+            &render_material_bindings,
+            &mut reextract_entities,
+            &mut dirty_sort_keys,
+        );
+    }
+
+    // Now remove meshes corresponding to entities that lost their `Mesh2d`
+    // components.
+    // Only queue a mesh for removal if we didn't pick it up above.
+    // It's possible that the `Mesh2d` component was removed and re-added in the
+    // same frame.
+    for entity in removed_mesh2d_components.read() {
+        let main_entity = MainEntity::from(entity);
+        if !changed_meshes_query.contains(*main_entity)
+            && !reextract_entities.contains(&main_entity)
+        {
+            render_mesh_instances.remove(&main_entity);
+        }
+    }
+}
+
+/// Extracts a single 2D mesh instance from the main world to
+/// `RenderMesh2dInstances` in the render world if it's ready.
+///
+/// If the mesh isn't ready, this method instead adds the instance to
+/// `reextract_entities` and returns.
+fn extract_2d_mesh(
+    main_entity: MainEntity,
+    view_visibility: &ViewVisibility,
+    transform: &GlobalTransform,
+    handle: &Mesh2d,
+    tag: Option<&MeshTag>,
+    no_automatic_batching: bool,
+    render_mesh_instances: &mut RenderMesh2dInstances,
+    render_material_instances: &RenderMaterial2dInstances,
+    render_material_bindings: &RenderMaterialBindings,
+    reextract_entities: &mut MainEntityHashSet,
+    dirty_sort_keys: &mut DirtySortKeys,
+) {
+    // If the mesh is invisible, we don't extract it. Remove it from the render
+    // world too, if it's there.
+    if !view_visibility.get() {
+        render_mesh_instances.remove(&main_entity);
+        return;
+    }
+
+    // Look up the material index. If we couldn't fetch the material index,
+    // then the material hasn't been prepared yet, perhaps because it hasn't
+    // yet loaded.
+    let Some(mesh_material) = render_material_instances.get(&main_entity) else {
+        reextract_entities.insert(main_entity);
+        return;
+    };
+    // The material may not be prepared yet (it was created this frame). Extract
+    // the instance anyway with a placeholder binding; `specialize_material2d_meshes`
+    // writes the real binding once the material is prepared, which happens
+    // before batching reads it.
+    let mesh_material_binding_id = render_material_bindings
+        .get(mesh_material)
+        .copied()
+        .unwrap_or_default();
+
+    // Go ahead and extract the mesh instance.
+    let z = transform.translation().z;
+    let old = render_mesh_instances.insert(
+        main_entity,
+        RenderMesh2dInstance {
+            transforms: Mesh2dTransforms {
+                world_from_local: transform.affine().into(),
+                flags: MeshFlags::empty().bits(),
+            },
+            material_bindings_index: mesh_material_binding_id,
+            mesh_asset_id: handle.0.id(),
+            automatic_batching: !no_automatic_batching,
+            tag: tag.map_or(0, |i| **i),
+        },
+    );
+    // A 2D sort key depends only on z, so moves in x/y don't need a refresh.
+    if old.is_some_and(|old| old.transforms.world_from_local.translation.z != z) {
+        dirty_sort_keys.insert(main_entity);
     }
 }
 
@@ -387,27 +514,66 @@ pub fn init_mesh_2d_pipeline(
         per_object_buffer_batch_size: GpuArrayBuffer::<Mesh2dUniform>::batch_size(
             &render_device.limits(),
         ),
-        shader: load_embedded_asset!(asset_server.as_ref(), "mesh2d.wgsl"),
+        shader: load_embedded_asset!(asset_server.as_ref(), "mesh2d.wesl"),
     });
 }
 
+/// Caches the last mesh's metadata index while batching, since consecutive items usually share a mesh.
+#[derive(Default)]
+pub struct LastMeshMetadata(Cell<Option<((Tick, u64), u32)>>);
+
+impl LastMeshMetadata {
+    fn metadata_index(
+        &self,
+        allocator: &MeshAllocator,
+        run: Tick,
+        mesh: &AssetId<Mesh>,
+    ) -> Option<u32> {
+        let lookup = || {
+            allocator
+                .mesh_metadata_slice(mesh)
+                .map(|slice| slice.range.start)
+        };
+        // `Uuid` ids are rare for 2D meshes and have no cheap key.
+        let AssetId::Index { index, .. } = mesh else {
+            return lookup();
+        };
+        let key = (run, index.to_bits());
+        if let Some((cached, metadata_index)) = self.0.get()
+            && cached == key
+        {
+            return Some(metadata_index);
+        }
+        let metadata_index = lookup()?;
+        self.0.set(Some((key, metadata_index)));
+        Some(metadata_index)
+    }
+}
+
 impl GetBatchData for Mesh2dPipeline {
-    type Param = (SRes<RenderMesh2dInstances>, SRes<MeshAllocator>);
+    type Param = (
+        SRes<RenderMesh2dInstances>,
+        SRes<MeshAllocator>,
+        SystemChangeTick,
+        Local<'static, LastMeshMetadata>,
+    );
     type BatchSetCompareData = AssetId<Mesh>;
     type BatchCompareData = MaterialBindGroupIndex;
     type BufferData = Mesh2dUniform;
 
     fn get_batch_data(
-        (mesh_instances, mesh_allocator): &SystemParamItem<Self::Param>,
+        (mesh_instances, mesh_allocator, tick, last): &SystemParamItem<Self::Param>,
         (_entity, main_entity): (Entity, MainEntity),
     ) -> Option<(
         Self::BufferData,
         Option<(Self::BatchSetCompareData, Self::BatchCompareData)>,
     )> {
         let mesh_instance = mesh_instances.get(&main_entity)?;
-        let metadata_index = mesh_allocator
-            .mesh_metadata_slice(&mesh_instance.mesh_asset_id)
-            .map(|mesh_metadata_slice| mesh_metadata_slice.range.start);
+        let metadata_index = last.metadata_index(
+            mesh_allocator,
+            tick.this_run(),
+            &mesh_instance.mesh_asset_id,
+        );
         let material_bind_group_index = mesh_instance.material_bindings_index;
 
         Some((
@@ -428,13 +594,15 @@ impl GetFullBatchData for Mesh2dPipeline {
     type BufferInputData = ();
 
     fn get_binned_batch_data(
-        (mesh_instances, mesh_allocator): &SystemParamItem<Self::Param>,
+        (mesh_instances, mesh_allocator, tick, last): &SystemParamItem<Self::Param>,
         main_entity: MainEntity,
     ) -> Option<Self::BufferData> {
         let mesh_instance = mesh_instances.get(&main_entity)?;
-        let metadata_index = mesh_allocator
-            .mesh_metadata_slice(&mesh_instance.mesh_asset_id)
-            .map(|mesh_metadata_slice| mesh_metadata_slice.range.start);
+        let metadata_index = last.metadata_index(
+            mesh_allocator,
+            tick.this_run(),
+            &mesh_instance.mesh_asset_id,
+        );
         let material_bind_group_index = mesh_instance.material_bindings_index;
 
         Some(Mesh2dUniform::from_components(
@@ -520,7 +688,7 @@ bitflags::bitflags! {
         const SRGB_COMPOSITING                  = 1 << 4;
         const OKLAB_COMPOSITING                 = 1 << 5;
         const TONEMAP_METHOD_RESERVED_BITS      = Self::TONEMAP_METHOD_MASK_BITS << Self::TONEMAP_METHOD_SHIFT_BITS;
-        const TONEMAP_METHOD_NONE               = 0 << Self::TONEMAP_METHOD_SHIFT_BITS;
+        const TONEMAP_METHOD_LINEAR             = 0 << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_REINHARD           = 1 << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_REINHARD_LUMINANCE = 2 << Self::TONEMAP_METHOD_SHIFT_BITS;
         const TONEMAP_METHOD_ACES_FITTED        = 3 << Self::TONEMAP_METHOD_SHIFT_BITS;
@@ -576,6 +744,16 @@ impl Mesh2dPipelineKey {
             & Self::COLOR_TARGET_FORMAT_MASK_BITS) as u8;
         texture_format_from_code(code)
             .expect("Unknown bits in `COLOR_TARGET_FORMAT_MASK_BITS` of the pipeline key")
+    }
+
+    /// Key bits for a view's resolved [`CompositingSpace`].
+    #[inline]
+    pub fn from_compositing_space(space: Option<CompositingSpace>) -> Self {
+        match space {
+            Some(CompositingSpace::Srgb) => Self::SRGB_COMPOSITING,
+            Some(CompositingSpace::Oklab) => Self::OKLAB_COMPOSITING,
+            Some(CompositingSpace::Linear) | None => Self::NONE,
+        }
     }
 
     pub fn msaa_samples(&self) -> u32 {
@@ -677,8 +855,8 @@ impl SpecializedMeshPipeline for Mesh2dPipeline {
             let method = key.intersection(Mesh2dPipelineKey::TONEMAP_METHOD_RESERVED_BITS);
 
             match method {
-                Mesh2dPipelineKey::TONEMAP_METHOD_NONE => {
-                    shader_defs.push("TONEMAP_METHOD_NONE".into());
+                Mesh2dPipelineKey::TONEMAP_METHOD_LINEAR => {
+                    shader_defs.push("TONEMAP_METHOD_LINEAR".into());
                 }
                 Mesh2dPipelineKey::TONEMAP_METHOD_REINHARD => {
                     shader_defs.push("TONEMAP_METHOD_REINHARD".into());
@@ -1017,5 +1195,39 @@ impl<P: PhaseItem> RenderCommand<P> for DrawMesh2d {
             }
         }
         RenderCommandResult::Success
+    }
+}
+
+/// Sets the sort key of the retained `Transparent2d` item of every mesh in
+/// [`DirtySortKeys`] from the mesh's current `z`.
+pub fn refresh_mesh2d_sort_keys(
+    dirty_sort_keys: Res<DirtySortKeys>,
+    render_mesh_instances: Res<RenderMesh2dInstances>,
+    render_material_instances: Res<RenderMaterial2dInstances>,
+    render_materials: Res<ErasedRenderAssets<PreparedMaterial2d>>,
+    mut transparent_phases: ResMut<ViewSortedRenderPhases<Transparent2d>>,
+) {
+    for main_entity in dirty_sort_keys.iter() {
+        let mut items = transparent_phases
+            .values_mut()
+            .filter_map(|phase| phase.get_main_mut(*main_entity))
+            .peekable();
+        if items.peek().is_none() {
+            continue;
+        }
+
+        let Some(mesh_instance) = render_mesh_instances.get(main_entity) else {
+            continue;
+        };
+        let Some(material) = render_material_instances
+            .get(main_entity)
+            .and_then(|asset_id| render_materials.get(*asset_id))
+        else {
+            continue;
+        };
+        let mesh_z = mesh_instance.transforms.world_from_local.translation.z;
+        for item in items {
+            item.sort_key = FloatOrd(mesh_z + material.properties.depth_bias);
+        }
     }
 }

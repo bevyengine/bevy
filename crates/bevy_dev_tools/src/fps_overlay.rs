@@ -22,12 +22,12 @@ use bevy_ui::{
     widget::{Text, TextUiWriter},
     ComputedUiRenderTargetInfo, FlexDirection, GlobalZIndex, Node, PositionType, Val,
 };
-#[cfg(not(all(target_arch = "wasm32", not(feature = "webgpu"))))]
+#[cfg(not(all(target_family = "wasm", not(feature = "webgpu"))))]
 use bevy_ui_render::prelude::MaterialNode;
 use core::time::Duration;
 use tracing::warn;
 
-#[cfg(not(all(target_arch = "wasm32", not(feature = "webgpu"))))]
+#[cfg(not(all(target_family = "wasm", not(feature = "webgpu"))))]
 use crate::frame_time_graph::FrameTimeGraphConfigUniform;
 use crate::frame_time_graph::{FrameTimeGraphPlugin, FrametimeGraphMaterial};
 
@@ -180,8 +180,8 @@ fn setup(
     mut commands: Commands,
     overlay_config: Res<FpsOverlayConfig>,
     #[cfg_attr(
-        all(target_arch = "wasm32", not(feature = "webgpu")),
-        expect(unused, reason = "Unused variables in wasm32 without webgpu feature")
+        all(target_family = "wasm", not(feature = "webgpu")),
+        expect(unused, reason = "Unused variables in wasm without webgpu feature")
     )]
     (mut frame_time_graph_materials, mut buffers): (
         ResMut<Assets<FrametimeGraphMaterial>>,
@@ -210,7 +210,7 @@ fn setup(
             ))
             .with_child((TextSpan::default(), overlay_config.text_config.clone()));
 
-            #[cfg(all(target_arch = "wasm32", not(feature = "webgpu")))]
+            #[cfg(all(target_family = "wasm", not(feature = "webgpu")))]
             {
                 if overlay_config.frame_time_graph_config.enabled {
                     use tracing::warn;
@@ -218,7 +218,7 @@ fn setup(
                     warn!("Frame time graph is not supported with WebGL. Consider if WebGPU is viable for your usecase.");
                 }
             }
-            #[cfg(not(all(target_arch = "wasm32", not(feature = "webgpu"))))]
+            #[cfg(not(all(target_family = "wasm", not(feature = "webgpu"))))]
             {
                 // Todo: Needs a better design that works with responsive sizing.
                 let font_size = 20.;
@@ -300,7 +300,7 @@ fn toggle_display(
         let font_size = overlay_config
             .text_config
             .font_size
-            .eval(text_node.1.logical_size(), rem_size.0);
+            .eval(text_node.1.logical_size(), *rem_size);
         graph_node.width = Val::Px(font_size * FRAME_TIME_GRAPH_WIDTH_SCALE);
         graph_node.height = Val::Px(font_size * FRAME_TIME_GRAPH_HEIGHT_SCALE);
 

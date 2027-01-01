@@ -2,7 +2,7 @@ use accesskit::Role;
 use bevy_a11y::AccessibilityNode;
 use bevy_app::{Plugin, PostUpdate, PreUpdate};
 use bevy_ecs::{
-    change_detection::DetectChanges,
+    change_detection::{DetectChanges, Ref},
     component::Component,
     entity::Entity,
     hierarchy::{ChildOf, Children},
@@ -12,24 +12,25 @@ use bevy_ecs::{
     schedule::IntoScheduleConfigs as _,
     system::{Commands, Query, Res},
 };
-use bevy_input_focus::{tab_navigation::TabIndex, InputFocus, InputFocusVisible};
-use bevy_picking::{hover::Hovered, PickingSystems};
+use bevy_input_focus::{InputFocus, InputFocusSystems, InputFocusVisible};
+use bevy_picking::{cursor::EntityCursor, hover::Hovered, Pickable, PickingSystems};
 use bevy_reflect::{prelude::ReflectDefault, Reflect};
 use bevy_scene::{bsn, bsn_list, Scene, SceneComponent, SceneList};
-use bevy_text::{FontSize, FontWeight};
+use bevy_text::{FontSize, FontSourceTemplate, FontWeight};
 use bevy_ui::{
     px, AlignItems, BorderRadius, Display, FlexDirection, InteractionDisabled, JustifyContent,
-    Node, Overflow, PositionType, Selected, UiRect,
+    Node, Overflow, OverflowAxis, PositionType, Selected, UiRect,
 };
-use bevy_ui_widgets::{ActiveDescendant, ControlOrientation, ListBox, ListItem, ScrollArea};
+use bevy_ui_widgets::{
+    ActiveDescendant, ControlOrientation, ListBox, ListItem, MenuFocusSystem, ScrollArea,
+};
 
 use crate::{
     constants::{fonts, size},
     controls::{FeathersScrollbar, ScrollbarGutter},
-    cursor::EntityCursor,
     font_styles::InheritableFont,
     theme::{InheritableThemeTextColor, ThemeBackgroundColor, ThemeBorderColor},
-    tokens,
+    tokens, FeathersSystems,
 };
 
 /// A container that displays a scrolling list of items.
@@ -50,7 +51,7 @@ pub struct FeathersListViewProps {
 impl Default for FeathersListViewProps {
     fn default() -> Self {
         Self {
-            rows: Box::new(bsn_list!()),
+            rows: Box::new(bsn_list! {}),
         }
     }
 }
@@ -72,31 +73,28 @@ impl FeathersListView {
             ScrollbarGutter(px(14))
             ListBox
             AccessibilityNode(accesskit::Node::new(Role::ListBox))
-            TabIndex(0)
             Children [
                 // Inner part that scrolls
-                (
-                    #inner
-                    Node {
-                        display: Display::Flex,
-                        flex_direction: FlexDirection::Column,
-                        align_items: AlignItems::Stretch,
-                        justify_content: JustifyContent::Start,
-                        overflow: Overflow::scroll_y(),
-                    }
-                    ScrollArea
-                    Children [
-                        {props.rows}
-                    ]
-                ),
-
+                #inner
+                Node {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Stretch,
+                    justify_content: JustifyContent::Start,
+                    overflow: Overflow{x: OverflowAxis::Clip, y: OverflowAxis::Scroll},
+                }
+                ScrollArea
+                Children [
+                    {props.rows}
+                ]
+                --
                 @FeathersScrollbar {
                     @target: #inner,
                     @orientation: {ControlOrientation::Vertical}
                 }
                 Node {
                     position_type: PositionType::Absolute,
-                    right: px(4),
+                    right: px(0),
                     top: px(0),
                     bottom: px(0),
                     width: px(6),
@@ -128,7 +126,7 @@ impl FeathersListRow {
             InheritableThemeTextColor(tokens::LISTROW_TEXT)
             ThemeBackgroundColor(tokens::LISTROW_BG)
             InheritableFont {
-                font: fonts::REGULAR,
+                font: FontSourceTemplate::Families(fonts::SANS),
                 font_size: FontSize::Px(14.0),
                 weight: FontWeight::NORMAL,
             }
@@ -261,25 +259,19 @@ fn set_listrow_styles(
 fn on_change_focus(
     focus: Res<InputFocus>,
     focus_visible: Res<InputFocusVisible>,
-    q_listbox: Query<&ActiveDescendant, With<ListBox>>,
+    q_listbox: Query<Ref<ActiveDescendant>, With<ListBox>>,
     q_row_outline: Query<(Entity, &ChildOf), With<ActiveRowOutline>>,
     mut commands: Commands,
 ) {
-    if focus.is_changed() || focus_visible.is_changed() {
-        if let Some(focus_entity) = focus.get()
-            && let Ok(active_descendant) = q_listbox.get(focus_entity)
-        {
-            // Highlight the active descendant of the current focused listbox, clear all others.
-            highlight_active(
-                &q_row_outline,
-                &mut commands,
-                active_descendant.0,
-                focus_visible.0,
-            );
-        } else {
-            // Clear all highlights
-            highlight_active(&q_row_outline, &mut commands, None, focus_visible.0);
-        }
+    let focused_listbox = focus.get().and_then(|entity| q_listbox.get(entity).ok());
+    let active_changed = focused_listbox
+        .as_ref()
+        .is_some_and(DetectChanges::is_changed);
+
+    if focus.is_changed() || focus_visible.is_changed() || active_changed {
+        let active_row = focused_listbox.and_then(|active| active.0);
+        // Highlight the active descendant of the current focused listbox, clear all others.
+        highlight_active(&q_row_outline, &mut commands, active_row, focus_visible.0);
     }
 }
 
@@ -296,7 +288,7 @@ fn highlight_active(
         if is_active && show_highlight {
             // If we already have a highlight for the active element, then do nothing.
             needs_spawn = false;
-        } else if !is_active || !show_highlight {
+        } else {
             // If this isn't the active highlight, or we are not showing highlights, then
             // despawn any highlight entities.
             commands.entity(outline_id).despawn();
@@ -305,8 +297,9 @@ fn highlight_active(
 
     if let Some(active_item) = active_row
         && needs_spawn
+        && let Ok(mut entity_commands) = commands.get_entity(active_item)
     {
-        commands.entity(active_item).with_child((
+        entity_commands.with_child((
             Node {
                 position_type: PositionType::Absolute,
                 left: px(0),
@@ -319,6 +312,7 @@ fn highlight_active(
             },
             ThemeBorderColor(tokens::FOCUS_RING),
             ActiveRowOutline,
+            Pickable::IGNORE,
         ));
     }
 }
@@ -332,6 +326,151 @@ impl Plugin for ListViewPlugin {
             PreUpdate,
             (update_listrow_styles, update_listrow_styles_remove).in_set(PickingSystems::Last),
         );
-        app.add_systems(PostUpdate, on_change_focus);
+        app.add_systems(
+            PostUpdate,
+            on_change_focus
+                .after(MenuFocusSystem)
+                .before(InputFocusSystems::FocusChangeEvents)
+                .in_set(FeathersSystems),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_app::App;
+    use bevy_input_focus::{AutoFocus, InputFocusPlugin};
+    use bevy_ui::UiSystems;
+    use bevy_ui_widgets::ListBoxPlugin;
+
+    fn setup_app() -> App {
+        let mut app = App::new();
+        app.add_plugins((InputFocusPlugin, ListBoxPlugin, ListViewPlugin));
+        app.configure_sets(PostUpdate, FeathersSystems.in_set(UiSystems::Content));
+        app
+    }
+
+    fn outline_parents(app: &mut App) -> Vec<Entity> {
+        let world = app.world_mut();
+        let mut query = world.query_filtered::<&ChildOf, With<ActiveRowOutline>>();
+        query.iter(world).map(ChildOf::parent).collect()
+    }
+
+    #[test]
+    fn autofocus_spawns_active_row_outline_on_first_frame() {
+        let mut app = setup_app();
+        app.world_mut().resource_mut::<InputFocusVisible>().0 = true;
+
+        let listbox = app.world_mut().spawn((ListBox, AutoFocus)).id();
+        let row_0 = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+        let _row_1 = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+
+        app.update();
+
+        assert_eq!(outline_parents(&mut app), vec![row_0]);
+    }
+
+    #[test]
+    fn active_descendant_change_updates_outline_without_focus_change() {
+        let mut app = setup_app();
+        app.world_mut().resource_mut::<InputFocusVisible>().0 = true;
+
+        let listbox = app.world_mut().spawn((ListBox, AutoFocus)).id();
+        let row_0 = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+        let row_1 = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+
+        app.update();
+        assert_eq!(outline_parents(&mut app), vec![row_0]);
+
+        // Mutate only ActiveDescendant without touching InputFocus or InputFocusVisible.
+        app.world_mut()
+            .entity_mut(listbox)
+            .insert(ActiveDescendant(Some(row_1)));
+        app.update();
+        assert_eq!(outline_parents(&mut app), vec![row_1]);
+
+        // Clearing ActiveDescendant removes the outline.
+        app.world_mut()
+            .entity_mut(listbox)
+            .insert(ActiveDescendant(None));
+        app.update();
+        assert!(outline_parents(&mut app).is_empty());
+    }
+
+    #[test]
+    fn focus_visibility_and_blur_toggle_outline() {
+        let mut app = setup_app();
+        app.world_mut().resource_mut::<InputFocusVisible>().0 = true;
+
+        let listbox = app.world_mut().spawn((ListBox, AutoFocus)).id();
+        let row_0 = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+
+        app.update();
+        assert_eq!(outline_parents(&mut app), vec![row_0]);
+
+        // Hiding focus visibility removes the outline.
+        app.world_mut().resource_mut::<InputFocusVisible>().0 = false;
+        app.update();
+        assert!(outline_parents(&mut app).is_empty());
+
+        // Showing focus visibility restores the outline on the active row.
+        app.world_mut().resource_mut::<InputFocusVisible>().0 = true;
+        app.update();
+        assert_eq!(outline_parents(&mut app), vec![row_0]);
+
+        // Losing focus removes the outline.
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        app.update();
+        assert!(outline_parents(&mut app).is_empty());
+    }
+
+    #[test]
+    fn stale_active_descendant_does_not_panic() {
+        let mut app = setup_app();
+        app.world_mut().resource_mut::<InputFocusVisible>().0 = true;
+
+        let listbox = app.world_mut().spawn((ListBox, AutoFocus)).id();
+        let row_0 = app.world_mut().spawn((ListItem, ChildOf(listbox))).id();
+
+        app.update();
+        assert_eq!(outline_parents(&mut app), vec![row_0]);
+
+        app.world_mut().entity_mut(row_0).despawn();
+        app.world_mut().resource_mut::<InputFocusVisible>().0 = true;
+        app.update();
+        assert!(outline_parents(&mut app).is_empty());
+    }
+
+    #[test]
+    fn no_post_update_ambiguities_with_focus_and_menu_plugins() {
+        use bevy_ecs::schedule::{LogLevel, ScheduleBuildSettings};
+        use bevy_ui_widgets::{MenuPlugin, TabPlugin, TreePlugin};
+
+        let mut app = App::new();
+        app.add_plugins((
+            InputFocusPlugin,
+            MenuPlugin,
+            TabPlugin,
+            TreePlugin,
+            ListBoxPlugin,
+            ListViewPlugin,
+        ));
+        app.configure_sets(PostUpdate, FeathersSystems.in_set(UiSystems::Content));
+        app.configure_schedules(ScheduleBuildSettings {
+            ambiguity_detection: LogLevel::Warn,
+            auto_insert_apply_deferred: false,
+            ..Default::default()
+        });
+
+        app.world_mut()
+            .schedule_scope(PostUpdate, |world, schedule| {
+                schedule.initialize(world).unwrap().unwrap();
+                assert!(
+                    schedule.graph().conflicting_systems().is_empty(),
+                    "unexpected PostUpdate ambiguities: {:?}",
+                    schedule.graph().conflicting_systems()
+                );
+            });
     }
 }

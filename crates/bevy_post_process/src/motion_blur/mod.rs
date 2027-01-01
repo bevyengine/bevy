@@ -8,7 +8,7 @@ use crate::{
 };
 use bevy_app::{App, Plugin};
 use bevy_asset::embedded_asset;
-use bevy_camera::{Camera, Camera3d};
+use bevy_camera::{Camera, Camera3d, TonemappingPass};
 use bevy_core_pipeline::{
     prepass::{MotionVectorPrepass, ViewPrepassTextures},
     schedule::{Core3d, Core3dSystems},
@@ -72,7 +72,7 @@ pub mod pipeline;
 /// ````
 #[derive(Reflect, Component, Clone)]
 #[reflect(Component, Default, Clone)]
-#[require(MotionVectorPrepass)]
+#[require(MotionVectorPrepass, TonemappingPass)]
 pub struct MotionBlur {
     /// The strength of motion blur from `0.0` to `1.0`.
     ///
@@ -128,7 +128,7 @@ impl ExtractComponent<RenderApp> for MotionBlur {
         Some(MotionBlurUniform {
             shutter_angle: item.shutter_angle,
             samples: item.samples,
-            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+            #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
             _webgl2_padding: Default::default(),
         })
     }
@@ -139,7 +139,7 @@ impl ExtractComponent<RenderApp> for MotionBlur {
 pub struct MotionBlurUniform {
     shutter_angle: f32,
     samples: u32,
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     // WebGL2 structs must be 16 byte aligned.
     _webgl2_padding: bevy_math::Vec2,
 }
@@ -149,7 +149,7 @@ pub struct MotionBlurUniform {
 pub struct MotionBlurPlugin;
 impl Plugin for MotionBlurPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "motion_blur.wgsl");
+        embedded_asset!(app, "motion_blur.wesl");
 
         app.add_plugins((
             ExtractComponentPlugin::<MotionBlur>::default(),

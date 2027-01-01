@@ -162,6 +162,7 @@ fn cause_error(error: If<Res<RenderError>>, device: Res<RenderDevice>, queue: Re
                     format: TextureFormat::Rgba16Float,
                     usage: TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 }));
             }
         }

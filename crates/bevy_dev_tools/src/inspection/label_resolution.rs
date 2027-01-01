@@ -2,8 +2,10 @@
 
 use bevy_animation::AnimationPlayer;
 use bevy_app::{App, Plugin};
+#[cfg(feature = "bevy_audio")]
 use bevy_audio::{AudioPlayer, AudioSink};
-use bevy_camera::{Camera, Camera2d};
+use bevy_camera::{Camera, Camera2d, Camera3d};
+#[cfg(feature = "render")]
 use bevy_core_pipeline::Skybox;
 use bevy_ecs::{
     component::ComponentId, entity::Entity, name::Name, observer::Observer, resource::Resource,
@@ -15,6 +17,7 @@ use bevy_light::{
     PointLight, SpotLight, SunDisk,
 };
 use bevy_mesh::{Mesh2d, Mesh3d};
+#[cfg(feature = "render")]
 use bevy_pbr::{wireframe::Wireframe, DistanceFog, Lightmap};
 use bevy_picking::pointer::PointerId;
 use bevy_platform::collections::HashMap;
@@ -309,7 +312,7 @@ impl Plugin for LabelResolutionPlugin {
         label_resolution_registry
             .register_label_defining_type::<Camera2d>(LabelDefinitionPriority::LIBRARY);
         label_resolution_registry
-            .register_label_defining_type::<Camera2d>(LabelDefinitionPriority::LIBRARY);
+            .register_label_defining_type::<Camera3d>(LabelDefinitionPriority::LIBRARY);
 
         // Lights
         label_resolution_registry
@@ -326,6 +329,7 @@ impl Plugin for LabelResolutionPlugin {
             .register_label_defining_type::<IrradianceVolume>(LabelDefinitionPriority::LIBRARY);
         label_resolution_registry
             .register_label_defining_type::<SunDisk>(LabelDefinitionPriority::LIBRARY);
+        #[cfg(feature = "render")]
         label_resolution_registry
             .register_label_defining_type::<Lightmap>(LabelDefinitionPriority::LIBRARY);
 
@@ -336,16 +340,19 @@ impl Plugin for LabelResolutionPlugin {
             .register_label_defining_type::<Mesh2d>(LabelDefinitionPriority::LIBRARY);
         label_resolution_registry
             .register_label_defining_type::<Mesh3d>(LabelDefinitionPriority::LIBRARY);
+        #[cfg(feature = "render")]
         label_resolution_registry
             .register_label_defining_type::<Wireframe>(LabelDefinitionPriority::LIBRARY);
 
         // Atmospherics
+        #[cfg(feature = "render")]
         label_resolution_registry
             .register_label_defining_type::<Skybox>(LabelDefinitionPriority::LIBRARY);
         label_resolution_registry
             .register_label_defining_type::<FogVolume>(LabelDefinitionPriority::LIBRARY);
         label_resolution_registry
             .register_label_defining_type::<Atmosphere>(LabelDefinitionPriority::LIBRARY);
+        #[cfg(feature = "render")]
         label_resolution_registry
             .register_label_defining_type::<DistanceFog>(LabelDefinitionPriority::LIBRARY);
 
@@ -354,10 +361,13 @@ impl Plugin for LabelResolutionPlugin {
             .register_label_defining_type::<AnimationPlayer>(LabelDefinitionPriority::LIBRARY);
 
         // Audio
-        label_resolution_registry
-            .register_label_defining_type::<AudioPlayer>(LabelDefinitionPriority::LIBRARY);
-        label_resolution_registry
-            .register_label_defining_type::<AudioSink>(LabelDefinitionPriority::LIBRARY);
+        #[cfg(feature = "bevy_audio")]
+        {
+            label_resolution_registry
+                .register_label_defining_type::<AudioPlayer>(LabelDefinitionPriority::LIBRARY);
+            label_resolution_registry
+                .register_label_defining_type::<AudioSink>(LabelDefinitionPriority::LIBRARY);
+        }
 
         // System-likes
         label_resolution_registry

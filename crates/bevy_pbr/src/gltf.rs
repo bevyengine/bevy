@@ -1,11 +1,10 @@
 use bevy_gltf::{
     extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers},
-    gltf, GltfAssetLabel, GltfMaterial,
+    gltf, GltfMaterial, GltfMaterialKey,
 };
 
 use crate::{MeshMaterial3d, StandardMaterial};
 use bevy_app::App;
-use bevy_asset::Handle;
 use bevy_ecs::prelude::*;
 
 use bevy_asset::LoadContext;
@@ -55,10 +54,12 @@ pub fn standard_material_from_gltf_material(material: &GltfMaterial) -> Standard
         #[cfg(feature = "pbr_transmission_textures")]
         thickness_texture: material.thickness_texture.clone(),
         ior: material.ior,
+        dispersion: material.dispersion,
         attenuation_distance: material.attenuation_distance,
         attenuation_color: material.attenuation_color,
         normal_map_channel: material.normal_map_channel.clone(),
         normal_map_texture: material.normal_map_texture.clone(),
+        normal_map_scale: material.normal_map_scale,
         occlusion_channel: material.occlusion_channel.clone(),
         occlusion_texture: material.occlusion_texture.clone(),
         #[cfg(feature = "pbr_specular_textures")]
@@ -105,34 +106,16 @@ impl GltfExtensionHandler for GltfExtensionHandlerPbr {
     fn dyn_clone(&self) -> Box<dyn ErasedGltfExtensionHandler> {
         Box::new((*self).clone())
     }
-    fn on_root(
-        &mut self,
-        load_context: &mut LoadContext<'_>,
-        _gltf: &gltf::Gltf,
-        _settings: &bevy_gltf::GltfLoaderSettings,
-    ) {
-        // create the `StandardMaterial` for the glTF `DefaultMaterial` so
-        // it can be accessed when meshes don't have materials.
-        let std_label = format!("{}/std", GltfAssetLabel::DefaultMaterial);
-
-        load_context.add_labeled_asset(
-            std_label,
-            standard_material_from_gltf_material(&GltfMaterial::default()),
-        );
-    }
 
     fn on_material(
         &mut self,
         load_context: &mut LoadContext<'_>,
         _gltf_material: &gltf::Material,
-        _material: Handle<GltfMaterial>,
+        material_key: GltfMaterialKey,
         material_asset: &GltfMaterial,
-        material_label: &str,
     ) {
-        let std_label = format!("{}/std", material_label);
-
         load_context.add_labeled_asset(
-            std_label,
+            make_material_label(material_key),
             standard_material_from_gltf_material(material_asset),
         );
     }
@@ -143,12 +126,25 @@ impl GltfExtensionHandler for GltfExtensionHandlerPbr {
         _primitive: &gltf::Primitive,
         _mesh: &gltf::Mesh,
         _material: &gltf::Material,
+        material_key: GltfMaterialKey,
         entity: &mut EntityWorldMut,
-        material_label: &str,
     ) {
-        let std_label = format!("{}/std", material_label);
-        let handle = load_context.get_label_handle::<StandardMaterial>(std_label);
+        let handle =
+            load_context.get_label_handle::<StandardMaterial>(make_material_label(material_key));
 
         entity.insert(MeshMaterial3d(handle));
+    }
+}
+
+fn make_material_label(material_key: GltfMaterialKey) -> String {
+    let inverted_suffix = if material_key.scale_inverted {
+        " (inverted)"
+    } else {
+        ""
+    };
+    if let Some(index) = material_key.index {
+        format!("Material{index}{inverted_suffix}/std")
+    } else {
+        format!("DefaultMaterial{inverted_suffix}/std")
     }
 }

@@ -65,6 +65,8 @@
 //
 // --------- END OF W3C SHORT NOTICE ---------------------------------------------------------------
 
+use core::time::Duration;
+
 use crate::{ButtonInput, ButtonState};
 #[cfg(feature = "bevy_reflect")]
 use bevy_ecs::prelude::ReflectMessage;
@@ -138,6 +140,9 @@ pub struct KeyboardInput {
     pub repeat: bool,
     /// Window that received the input.
     pub window: Entity,
+    // Timestamps should be obtained directly from winit instead of being taken from within Bevy, however such functionality does not currently exist within winit.
+    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
+    pub timestamp: Duration,
 }
 
 /// Gets generated from `bevy_winit::winit_runner`
@@ -532,8 +537,8 @@ pub enum KeyCode {
     NumpadMemoryStore,
     /// <kbd>M</kbd> Subtract current entry from the value stored in memory.
     NumpadMemorySubtract,
-    /// <kbd>*</kbd> on a keyboard. For use with numpads that provide mathematical
-    /// operations (<kbd>+</kbd>, <kbd>-</kbd> <kbd>*</kbd> and <kbd>/</kbd>).
+    /// <kbd>\*</kbd> on a keyboard. For use with numpads that provide mathematical
+    /// operations (<kbd>+</kbd>, <kbd>-</kbd> <kbd>\*</kbd> and <kbd>/</kbd>).
     ///
     /// Use `NumpadStar` for the <kbd>*</kbd> key on phones and remote controls.
     NumpadMultiply,

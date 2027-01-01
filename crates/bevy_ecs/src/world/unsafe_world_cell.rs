@@ -16,14 +16,15 @@ use crate::{
     lifecycle::RemovedComponentMessages,
     observer::Observers,
     prelude::Component,
-    query::{DebugCheckedUnwrap, QueryAccessError, ReleaseStateQueryData, SingleEntityQueryData},
+    query::{QueryAccessError, ReleaseStateQueryData, SingleEntityQueryData},
     resource::{Resource, ResourceEntities},
     storage::{ComponentSparseSet, Storages, Table},
-    world::RawCommandQueue,
+    system::Commands,
 };
+use alloc::boxed::Box;
 use bevy_platform::sync::atomic::Ordering;
-use bevy_ptr::{Ptr, UnsafeCellDeref};
-use core::{any::TypeId, cell::UnsafeCell, fmt::Debug, marker::PhantomData, ptr};
+use bevy_ptr::Ptr;
+use core::{any::TypeId, cell::UnsafeCell, fmt::Debug, marker::PhantomData, ptr::NonNull};
 use thiserror::Error;
 
 /// Variant of the [`World`] where resource and component accesses take `&self`, and the responsibility to avoid
@@ -83,7 +84,7 @@ use thiserror::Error;
 /// ```
 #[derive(Copy, Clone)]
 pub struct UnsafeWorldCell<'w> {
-    ptr: *mut World,
+    ptr: NonNull<World>,
     #[cfg(debug_assertions)]
     allows_mutable_access: bool,
     _marker: PhantomData<(&'w World, &'w UnsafeCell<World>)>,
@@ -111,7 +112,7 @@ impl<'w> UnsafeWorldCell<'w> {
     #[inline]
     pub(crate) fn new_readonly(world: &'w World) -> Self {
         Self {
-            ptr: ptr::from_ref(world).cast_mut(),
+            ptr: NonNull::from_ref(world),
             #[cfg(debug_assertions)]
             allows_mutable_access: false,
             _marker: PhantomData,
@@ -122,9 +123,59 @@ impl<'w> UnsafeWorldCell<'w> {
     #[inline]
     pub(crate) fn new_mutable(world: &'w mut World) -> Self {
         Self {
-            ptr: ptr::from_mut(world),
+            ptr: NonNull::from_mut(world),
             #[cfg(debug_assertions)]
             allows_mutable_access: true,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Creates a pointer from [`UnsafeWorldCell`] that allows mutable access.
+    ///
+    /// This function is safe because to use a raw pointer once must dereference it in an unsafe
+    /// block
+    pub fn as_ptr_mut(self) -> *mut World {
+        #[cfg(debug_assertions)]
+        self.assert_allows_mutable_access();
+        self.ptr.as_ptr()
+    }
+
+    /// Creates a pointer from [`UnsafeWorldCell`] that does not allow mutable access.
+    ///
+    /// This function is safe because to use a raw pointer once must dereference it in an unsafe
+    /// block
+    pub fn as_ptr_ref(self) -> *const World {
+        self.ptr.as_ptr().cast_const()
+    }
+
+    /// Creates [`UnsafeWorldCell`] directly from a raw pointer that can be used to access
+    /// everything mutably
+    /// # Safety
+    /// - `world` must be a pointer obtained from [`UnsafeWorldCell::as_ptr_mut`]
+    ///   within the lifetime of the original [`UnsafeWorldCell`] it was obtained from
+    #[inline]
+    pub unsafe fn new_mutable_from_ptr(world: *mut World) -> Self {
+        Self {
+            // SAFETY: caller ensures that the pointer came from a already valid `UnsafeWorldCell`
+            ptr: unsafe { NonNull::new(world).unwrap_unchecked() },
+            #[cfg(debug_assertions)]
+            allows_mutable_access: true,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Creates a [`UnsafeWorldCell`] directly from a raw pointer that can be used to access
+    /// everything immutably
+    /// # Safety
+    /// - `world` must be a pointer obtained from [`UnsafeWorldCell::as_ptr_ref`]
+    ///   within the lifetime of the original [`UnsafeWorldCell`] it was obtained from
+    #[inline]
+    pub unsafe fn new_readonly_from_ptr(world: *const World) -> Self {
+        Self {
+            // SAFETY: caller ensures that the pointer came from a already valid `UnsafeWorldCell`
+            ptr: unsafe { NonNull::new(world.cast_mut()).unwrap_unchecked() },
+            #[cfg(debug_assertions)]
+            allows_mutable_access: false,
             _marker: PhantomData,
         }
     }
@@ -196,11 +247,11 @@ impl<'w> UnsafeWorldCell<'w> {
     /// let archetypes = world_cell.archetypes();
     /// ```
     #[inline]
-    pub unsafe fn world_mut(self) -> &'w mut World {
+    pub unsafe fn world_mut(mut self) -> &'w mut World {
         self.assert_allows_mutable_access();
         // SAFETY:
         // - caller ensures the created `&mut World` is the only borrow of world
-        unsafe { &mut *self.ptr }
+        unsafe { self.ptr.as_mut() }
     }
 
     /// Gets a reference to the [`&World`](World) this [`UnsafeWorldCell`] belongs to.
@@ -249,7 +300,7 @@ impl<'w> UnsafeWorldCell<'w> {
         // SAFETY:
         // - caller ensures that the returned `&World` is not used in a way that would conflict
         //   with any existing mutable borrows of world data
-        unsafe { &*self.ptr }
+        unsafe { self.ptr.as_ref() }
     }
 
     /// Retrieves this world's unique [ID](WorldId).
@@ -632,7 +683,9 @@ impl<'w> UnsafeWorldCell<'w> {
             // SAFETY: This function has exclusive access to the world so nothing aliases `ticks`.
             // - index is in-bounds because the column is initialized and non-empty
             // - no other reference to the ticks of the same row can exist at the same time
-            unsafe { ComponentTicksMut::from_tick_cells(ticks, self.last_change_tick(), change_tick) };
+            unsafe {
+                ComponentTicksMut::from_tick_cells(ticks, self.last_change_tick(), change_tick)
+            };
 
         Some(MutUntyped {
             // SAFETY: This function has exclusive access to the world so nothing aliases `ptr`.
@@ -663,6 +716,58 @@ impl<'w> UnsafeWorldCell<'w> {
         unsafe { get_component_and_ticks(self, component_id, storage_type, entity, location) }
     }
 
+    /// Gets the data and change ticks of the resource `R`.
+    ///
+    /// Unlike [`Self::get_resource_with_ticks`], this takes the storage type from `R` and so
+    /// does not read the resource's [`ComponentInfo`](crate::component::ComponentInfo).
+    ///
+    /// # Safety
+    /// It is the caller's responsibility to ensure that
+    /// - `component_id` is the [`ComponentId`] of `R`
+    /// - the [`UnsafeWorldCell`] has permission to access the resource
+    /// - no mutable reference to the resource exists at the same time, and no reference at all
+    ///   if the result is used for mutable access
+    #[inline]
+    pub(crate) unsafe fn get_typed_resource_with_ticks<R: Resource>(
+        self,
+        component_id: ComponentId,
+    ) -> Option<(Ptr<'w>, ComponentTickCells<'w>)> {
+        // SAFETY:
+        // - `component_id` is `R`'s, which was registered with `R::STORAGE_TYPE`
+        // - caller ensures that we have permission to access this resource and that the
+        //   aliasing rules are upheld
+        unsafe { self.get_resource_with_ticks_stored_as(component_id, R::STORAGE_TYPE) }
+    }
+
+    /// Gets the data and change ticks of the resource `component_id`, which is stored as
+    /// `storage_type`.
+    ///
+    /// This is neither generic nor inlined: the `Res` and `ResMut` parameters of every system
+    /// go through it, and they share one copy of it.
+    ///
+    /// # Safety
+    /// It is the caller's responsibility to ensure that
+    /// - `storage_type` is the storage type `component_id` was registered with
+    /// - the [`UnsafeWorldCell`] has permission to access the resource
+    /// - no mutable reference to the resource exists at the same time, and no reference at all
+    ///   if the result is used for mutable access
+    #[inline(never)]
+    unsafe fn get_resource_with_ticks_stored_as(
+        self,
+        component_id: ComponentId,
+        storage_type: StorageType,
+    ) -> Option<(Ptr<'w>, ComponentTickCells<'w>)> {
+        // SAFETY: We have permission to access the resource of `component_id`.
+        let entity = unsafe { self.resource_entities() }.get(component_id)?;
+        let location = self.get_entity(entity).ok()?.location();
+        // SAFETY:
+        // - caller ensures that we have permission to access this resource and that the
+        //   aliasing rules are upheld
+        // - caller ensures that `storage_type` is correct
+        // - location is valid
+        unsafe { get_component_and_ticks(self, component_id, storage_type, entity, location) }
+    }
+
     // Shorthand helper function for getting the data and change ticks for a resource.
     /// # Panics
     /// This function will panic if it isn't called from the same thread that the resource was inserted from.
@@ -686,17 +791,19 @@ impl<'w> UnsafeWorldCell<'w> {
             .get_with_ticks()
     }
 
-    // Returns a mutable reference to the underlying world's [`CommandQueue`].
+    /// Creates a [`Commands`] instance that pushes to the world's command queue
     /// # Safety
     /// It is the caller's responsibility to ensure that
     /// - the [`UnsafeWorldCell`] has permission to access the queue mutably
-    /// - no mutable references to the queue exist at the same time
-    pub(crate) unsafe fn get_raw_command_queue(self) -> RawCommandQueue {
+    /// - no references to the queue exist at the same time
+    pub(crate) unsafe fn commands(self) -> Commands<'w, 'w> {
         self.assert_allows_mutable_access();
         // SAFETY:
-        // - caller ensures there are no existing mutable references
+        // - caller ensures there are no existing references
         // - caller ensures that we have permission to access the queue
-        unsafe { (*self.ptr).command_queue.clone() }
+        let command_queue = unsafe { &mut *(*self.ptr.as_ptr()).command_queue.get() };
+
+        Commands::new_from_entities(command_queue, self.entity_allocator(), self.entities())
     }
 
     /// # Safety
@@ -706,7 +813,8 @@ impl<'w> UnsafeWorldCell<'w> {
         self.assert_allows_mutable_access();
         // SAFETY: Caller ensure there are no outstanding references
         unsafe {
-            (*self.ptr).last_trigger_id = (*self.ptr).last_trigger_id.wrapping_add(1);
+            (*self.ptr.as_ptr()).last_trigger_id =
+                (*self.ptr.as_ptr()).last_trigger_id.wrapping_add(1);
         }
     }
 
@@ -764,6 +872,12 @@ impl<'w> UnsafeEntityCell<'w> {
     #[must_use = "Omit the .id() call if you do not need to store the `Entity` identifier."]
     pub fn id(self) -> Entity {
         self.entity
+    }
+
+    /// Returns the [ID](WorldId) of the world that the current entity belongs to.
+    #[inline]
+    pub fn world_id(self) -> WorldId {
+        self.world.id()
     }
 
     /// Gets metadata indicating the location where the current entity is stored.
@@ -1011,10 +1125,12 @@ impl<'w> UnsafeEntityCell<'w> {
                 self.entity,
                 self.location,
             )
-            .map(|(value, cells)| Mut {
-                // SAFETY: returned component is of type T
-                value: value.assert_unique().deref_mut::<T>(),
-                ticks: ComponentTicksMut::from_tick_cells(cells, last_change_tick, change_tick),
+            .map(|(value, cells)| {
+                Mut {
+                    // SAFETY: returned component is of type T
+                    value: value.assert_unique().deref_mut::<T>(),
+                    ticks: ComponentTicksMut::from_tick_cells(cells, last_change_tick, change_tick),
+                }
             })
         }
     }
@@ -1041,7 +1157,7 @@ impl<'w> UnsafeEntityCell<'w> {
             self.world
                 .archetypes()
                 .get(location.archetype_id)
-                .debug_checked_unwrap()
+                .unwrap_unchecked()
         };
         if Q::matches_component_set(&state, &|id| archetype.contains(id)) {
             // SAFETY: state was initialized above using the world passed into this function
@@ -1053,11 +1169,20 @@ impl<'w> UnsafeEntityCell<'w> {
                     .storages()
                     .tables
                     .get(location.table_id)
-                    .debug_checked_unwrap()
+                    .unwrap_unchecked()
             };
             // SAFETY: Archetype and table are from the same world used to initialize state and fetch.
             // Table corresponds to archetype. State is the same state used to init fetch above.
-            unsafe { Q::set_archetype(&mut fetch, &state, archetype, table) }
+            unsafe {
+                Q::set_archetype(
+                    &mut fetch,
+                    &state,
+                    location.archetype_id,
+                    archetype,
+                    location.table_id,
+                    table,
+                );
+            }
             // SAFETY: Called after set_archetype above. Entity and location are guaranteed to exist.
             let item = unsafe { Q::fetch(&state, &mut fetch, self.id(), location.table_row) };
             item.map(Q::release_state)
@@ -1093,6 +1218,84 @@ impl<'w> UnsafeEntityCell<'w> {
                 self.location,
             )
         }
+    }
+
+    /// Returns the target entity of the [`Relationship`](crate::relationship::Relationship)
+    /// component with the given [`ComponentId`].
+    ///
+    /// Returns `None` if the entity does not have the component, or the component has no
+    /// relationship accessor of the `Relationship` kind.
+    ///
+    /// # Safety
+    /// It is the caller's responsibility to ensure that
+    /// - the [`UnsafeEntityCell`] has permission to access the component
+    /// - no other mutable references to the component exist at the same time
+    #[inline]
+    pub unsafe fn related_by_id(self, component_id: ComponentId) -> Option<Entity> {
+        let info = self.world.components().get_info(component_id)?;
+        let entity_field_offset = info.maybe_relationship_accessor().entity_field_offset()?;
+        // SAFETY:
+        // - entity_location is valid, component_id is valid as checked above
+        // - the caller ensures aliasing rules
+        let ptr = unsafe {
+            get_component(
+                self.world,
+                component_id,
+                info.storage_type(),
+                self.entity,
+                self.location,
+            )
+        }?;
+        // SAFETY: `ptr` points to a value of the component described by `info`, and the offset was
+        // read from the same `info`. The `# Safety` contracts of
+        // `ComponentRelationshipAccessor::relationship` and `ComponentDescriptor::new_with_layout`
+        // require the offset to name a field within the component's layout, aligned for `Entity`,
+        // that holds a valid `Entity` in every value of the component.
+        Some(unsafe {
+            ptr.as_ptr()
+                .add(entity_field_offset)
+                .cast::<Entity>()
+                .read()
+        })
+    }
+
+    /// Returns an iterator over the source entities of the
+    /// [`RelationshipTarget`](crate::relationship::RelationshipTarget) component with the given
+    /// [`ComponentId`].
+    ///
+    /// Returns `None` if the entity does not have the component, or the component has no
+    /// relationship accessor of the `RelationshipTarget` kind.
+    ///
+    /// # Safety
+    /// It is the caller's responsibility to ensure that
+    /// - the [`UnsafeEntityCell`] has permission to access the component
+    /// - no other mutable references to the component exist while the returned iterator is alive
+    #[inline]
+    pub unsafe fn relationship_sources_by_id(
+        self,
+        component_id: ComponentId,
+    ) -> Option<Box<dyn Iterator<Item = Entity> + 'w>> {
+        let info = self.world.components().get_info(component_id)?;
+        let iter = info.maybe_relationship_accessor().sources_iter()?;
+        // SAFETY:
+        // - entity_location is valid, component_id is valid as checked above
+        // - the caller ensures aliasing rules
+        let ptr = unsafe {
+            get_component(
+                self.world,
+                component_id,
+                info.storage_type(),
+                self.entity,
+                self.location,
+            )
+        }?;
+        // SAFETY: `iter` requires a pointer to a value of the component its accessor was registered
+        // to. `ptr` points to a value of the component described by `info`, and `iter` was read from
+        // the same `info`. `ComponentRelationshipAccessor::relationship_target` builds `iter` for
+        // the component type itself, and the `# Safety` contract of
+        // `ComponentDescriptor::new_with_layout` requires any other `iter` to accept a pointer to any
+        // value of the component.
+        Some(unsafe { iter(ptr) })
     }
 
     /// Retrieves a mutable untyped reference to the given `entity`'s [`Component`] of the given [`ComponentId`].
@@ -1133,10 +1336,12 @@ impl<'w> UnsafeEntityCell<'w> {
                 self.entity,
                 self.location,
             )
-            .map(|(value, cells)| MutUntyped {
-                // SAFETY: world access validated by caller and ties world lifetime to `MutUntyped` lifetime
-                value: value.assert_unique(),
-                ticks: ComponentTicksMut::from_tick_cells(cells, self.last_run, self.this_run),
+            .map(|(value, cells)| {
+                MutUntyped {
+                    // SAFETY: world access validated by caller and ties world lifetime to `MutUntyped` lifetime
+                    value: value.assert_unique(),
+                    ticks: ComponentTicksMut::from_tick_cells(cells, self.last_run, self.this_run),
+                }
             })
             .ok_or(GetEntityMutByIdError::ComponentNotFound)
         }
@@ -1176,10 +1381,12 @@ impl<'w> UnsafeEntityCell<'w> {
                 self.entity,
                 self.location,
             )
-            .map(|(value, cells)| MutUntyped {
-                // SAFETY: world access validated by caller and ties world lifetime to `MutUntyped` lifetime
-                value: value.assert_unique(),
-                ticks: ComponentTicksMut::from_tick_cells(cells, self.last_run, self.this_run),
+            .map(|(value, cells)| {
+                MutUntyped {
+                    // SAFETY: world access validated by caller and ties world lifetime to `MutUntyped` lifetime
+                    value: value.assert_unique(),
+                    ticks: ComponentTicksMut::from_tick_cells(cells, self.last_run, self.this_run),
+                }
             })
             .ok_or(GetEntityMutByIdError::ComponentNotFound)
         }
@@ -1300,13 +1507,14 @@ unsafe fn get_component_and_ticks(
                     ComponentTickCells {
                         added: table
                             .get_added_tick(component_id, location.table_row)
-                            .debug_checked_unwrap(),
+                            .unwrap_unchecked(),
                         changed: table
                             .get_changed_tick(component_id, location.table_row)
-                            .debug_checked_unwrap(),
+                            .unwrap_unchecked(),
                         changed_by: table
                             .get_changed_by(component_id, location.table_row)
-                            .map(|changed_by| changed_by.debug_checked_unwrap()),
+                            .map(|changed_by| changed_by.unwrap_unchecked()),
+                        summary_tick: table.get_summary_tick(component_id),
                     },
                 )
             })
@@ -1380,7 +1588,7 @@ unsafe fn get_changed_by(
         caller
             .transpose()?
             // SAFETY: Caller ensures there are no mutable aliases
-            .map(|changed_by| unsafe { *changed_by.deref() }),
+            .map(|changed_by| unsafe { *changed_by.as_ref_unchecked() }),
     )
 }
 

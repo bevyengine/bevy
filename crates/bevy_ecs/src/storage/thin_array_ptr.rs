@@ -1,4 +1,3 @@
-use crate::query::DebugCheckedUnwrap;
 use alloc::alloc::{alloc, handle_alloc_error, realloc};
 use core::{
     alloc::Layout,
@@ -102,13 +101,37 @@ impl<T> ThinArrayPtr<T> {
                 realloc(
                     self.data.cast().as_ptr(),
                     // We can use `unwrap_unchecked` because this is the Layout of the current allocation, it must be valid
-                    Layout::array::<T>(current_capacity.get()).debug_checked_unwrap(),
+                    Layout::array::<T>(current_capacity.get()).unwrap_unchecked(),
                     new_layout.size(),
                 )
             })
             .unwrap_or_else(|| handle_alloc_error(new_layout))
             .cast();
         }
+    }
+
+    /// Frees the memory of the array, leaving it unallocated, as if it had been created with a
+    /// capacity of 0. [`Self::alloc`] may then allocate it again.
+    ///
+    /// # Safety
+    /// - `current_capacity` is indeed the capacity of the array
+    /// - The array holds no initialized elements: any it held were dropped or moved out
+    /// - The caller should update their saved `capacity` value to 0
+    pub unsafe fn dealloc(&mut self, current_capacity: NonZeroUsize) {
+        #[cfg(debug_assertions)]
+        assert_eq!(self.capacity, current_capacity.get());
+
+        if size_of::<T>() != 0 {
+            // SAFETY: We can use `unwrap_unchecked` because this is the Layout of the current allocation, it must be valid
+            let layout = unsafe { Layout::array::<T>(current_capacity.get()).unwrap_unchecked() };
+            // SAFETY:
+            // - `data` was allocated by this allocator, with `layout`: `current_capacity` is the
+            //   capacity of the array, as the caller guarantees
+            // - The array holds no initialized elements that would need dropping
+            unsafe { alloc::alloc::dealloc(self.data.as_ptr().cast(), layout) };
+        }
+
+        *self = Self::empty();
     }
 
     /// Initializes the value at `index` to `value`. This function does not do any bounds checking.
@@ -124,6 +147,51 @@ impl<T> ThinArrayPtr<T> {
         let ptr = unsafe { self.data.as_ptr().add(index) };
         // SAFETY: `index` is in bounds, therefore the pointer to that location in the array is valid, and aligned.
         unsafe { ptr::write(ptr, value) };
+    }
+
+    /// Initializes the value at `dst_index` by swap-removing an element from `src`.
+    /// Thus the previous last element of `src` is now at `src_index` (if still in bounds).
+    ///
+    /// # Safety
+    /// - `src_index` & `dst_index` must be in bounds of their [`ThinArrayPtr`]
+    /// - `src_last_element_index` must be the last element in `src`
+    /// - The value [`Layout`] and drop function of `src` and `self` must match
+    #[inline]
+    pub unsafe fn initialize_from_swap_remove_unchecked(
+        &mut self,
+        src: &mut Self,
+        src_last_element_index: usize,
+        src_index: usize,
+        dst_index: usize,
+    ) {
+        #[cfg(debug_assertions)]
+        {
+            debug_assert!(src.capacity > src_last_element_index);
+            debug_assert!(src.capacity > src_index);
+            debug_assert!(self.capacity > dst_index);
+        }
+        // SAFETY:
+        // - exclusive references guarantee disjointness
+        // - in bounds per precondition
+        unsafe {
+            ptr::copy_nonoverlapping(
+                src.data.as_ptr().add(src_index),
+                self.data.as_ptr().add(dst_index),
+                1,
+            );
+        }
+        if src_index != src_last_element_index {
+            // SAFETY:
+            // - indices disjoint
+            // - in bounds per precondition
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    src.data.as_ptr().add(src_last_element_index),
+                    src.data.as_ptr().add(src_index),
+                    1,
+                );
+            }
+        }
     }
 
     /// Get a reference to the element at `index`. This method doesn't do any bounds checking.
@@ -144,7 +212,7 @@ impl<T> ThinArrayPtr<T> {
         unsafe {
             ptr.as_ref()
                 // SAFETY: We can use `unwrap_unchecked` because the pointer isn't null)
-                .debug_checked_unwrap()
+                .unwrap_unchecked()
         }
     }
 

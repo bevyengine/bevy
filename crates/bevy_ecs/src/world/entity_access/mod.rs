@@ -24,6 +24,7 @@ mod tests {
     use crate::change_detection::Tick;
     use crate::lifecycle::HookContext;
     use crate::query::QueryAccessError;
+    use crate::world::error::ModifyComponentError;
     use crate::{
         change_detection::{MaybeLocation, MutUntyped},
         component::ComponentId,
@@ -99,22 +100,20 @@ mod tests {
 
     #[test]
     fn entity_ref_get_by_id_invalid_component_id() {
-        let invalid_component_id = ComponentId::new(usize::MAX);
-
         let mut world = World::new();
+        let component_id = world.register_component::<TestComponent>();
         let entity = world.spawn_empty().id();
         let entity = world.entity(entity);
-        assert!(entity.get_by_id(invalid_component_id).is_err());
+        assert!(entity.get_by_id(component_id).is_err());
     }
 
     #[test]
     fn entity_mut_get_by_id_invalid_component_id() {
-        let invalid_component_id = ComponentId::new(usize::MAX);
-
         let mut world = World::new();
+        let component_id = world.register_component::<TestComponent>();
         let mut entity = world.spawn_empty();
-        assert!(entity.get_by_id(invalid_component_id).is_err());
-        assert!(entity.get_mut_by_id(invalid_component_id).is_err());
+        assert!(entity.get_by_id(component_id).is_err());
+        assert!(entity.get_mut_by_id(component_id).is_err());
     }
 
     #[derive(Resource)]
@@ -1168,7 +1167,7 @@ mod tests {
     #[should_panic]
     fn location_on_despawned_entity_panics() {
         let mut world = World::new();
-        world.add_observer(|add: On<Add, TestComponent>, mut commands: Commands| {
+        world.add_observer(|add: On<Add<TestComponent>>, mut commands: Commands| {
             commands.entity(add.entity).despawn();
         });
         let entity = world.spawn_empty().id();
@@ -1188,10 +1187,10 @@ mod tests {
     fn archetype_modifications_trigger_flush() {
         let mut world = World::new();
         world.insert_resource(TestFlush(0));
-        world.add_observer(|_: On<Add, TestComponent>, mut commands: Commands| {
+        world.add_observer(|_: On<Add<TestComponent>>, mut commands: Commands| {
             commands.queue(count_flush);
         });
-        world.add_observer(|_: On<Remove, TestComponent>, mut commands: Commands| {
+        world.add_observer(|_: On<Remove<TestComponent>>, mut commands: Commands| {
             commands.queue(count_flush);
         });
 
@@ -1262,19 +1261,19 @@ mod tests {
             .push("OrdA hook on_remove");
     }
 
-    fn ord_a_observer_on_add(_event: On<Add, OrdA>, mut res: ResMut<TestVec>) {
+    fn ord_a_observer_on_add(_event: On<Add<OrdA>>, mut res: ResMut<TestVec>) {
         res.0.push("OrdA observer on_add");
     }
 
-    fn ord_a_observer_on_insert(_event: On<Insert, OrdA>, mut res: ResMut<TestVec>) {
+    fn ord_a_observer_on_insert(_event: On<Insert<OrdA>>, mut res: ResMut<TestVec>) {
         res.0.push("OrdA observer on_insert");
     }
 
-    fn ord_a_observer_on_discard(_event: On<Discard, OrdA>, mut res: ResMut<TestVec>) {
+    fn ord_a_observer_on_discard(_event: On<Discard<OrdA>>, mut res: ResMut<TestVec>) {
         res.0.push("OrdA observer on_discard");
     }
 
-    fn ord_a_observer_on_remove(_event: On<Remove, OrdA>, mut res: ResMut<TestVec>) {
+    fn ord_a_observer_on_remove(_event: On<Remove<OrdA>>, mut res: ResMut<TestVec>) {
         res.0.push("OrdA observer on_remove");
     }
 
@@ -1313,19 +1312,19 @@ mod tests {
             .push("OrdB hook on_remove");
     }
 
-    fn ord_b_observer_on_add(_event: On<Add, OrdB>, mut res: ResMut<TestVec>) {
+    fn ord_b_observer_on_add(_event: On<Add<OrdB>>, mut res: ResMut<TestVec>) {
         res.0.push("OrdB observer on_add");
     }
 
-    fn ord_b_observer_on_insert(_event: On<Insert, OrdB>, mut res: ResMut<TestVec>) {
+    fn ord_b_observer_on_insert(_event: On<Insert<OrdB>>, mut res: ResMut<TestVec>) {
         res.0.push("OrdB observer on_insert");
     }
 
-    fn ord_b_observer_on_discard(_event: On<Discard, OrdB>, mut res: ResMut<TestVec>) {
+    fn ord_b_observer_on_discard(_event: On<Discard<OrdB>>, mut res: ResMut<TestVec>) {
         res.0.push("OrdB observer on_discard");
     }
 
-    fn ord_b_observer_on_remove(_event: On<Remove, OrdB>, mut res: ResMut<TestVec>) {
+    fn ord_b_observer_on_remove(_event: On<Remove<OrdB>>, mut res: ResMut<TestVec>) {
         res.0.push("OrdB observer on_remove");
     }
 
@@ -1520,6 +1519,26 @@ mod tests {
     }
 
     #[test]
+    fn modify_component_errors() {
+        #[derive(Component)]
+        #[component(immutable)]
+        struct Foo;
+
+        let mut world = World::new();
+        let entity = world.spawn_empty().id();
+        let foo = world.register_component::<Foo>();
+        assert_eq!(
+            world.modify_component(entity, |_: &mut Foo| {}),
+            Err(ModifyComponentError::MissingComponent(foo))
+        );
+        world.despawn(entity);
+        assert!(matches!(
+            world.modify_component(entity, |_: &mut Foo| {}),
+            Err(ModifyComponentError::EntityFetch(_))
+        ));
+    }
+
+    #[test]
     fn with_component_activates_hooks() {
         use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -1585,10 +1604,12 @@ mod tests {
 
         assert_eq!(entity.get::<Foo>(), Some(&Foo(false)));
 
-        entity.modify_component(|foo: &mut Foo| {
-            foo.0 = true;
-            EXPECTED_VALUE.store(foo.0, Ordering::Relaxed);
-        });
+        entity
+            .modify_component(|foo: &mut Foo| {
+                foo.0 = true;
+                EXPECTED_VALUE.store(foo.0, Ordering::Relaxed);
+            })
+            .unwrap();
 
         let archetype_pointer_after = &raw const *entity.archetype();
 
@@ -1621,10 +1642,10 @@ mod tests {
         world.insert_resource(Tracker { a: false, b: false });
         let entity = world.spawn(A).id();
 
-        world.add_observer(|_: On<Remove, A>, mut tracker: ResMut<Tracker>| {
+        world.add_observer(|_: On<Remove<A>>, mut tracker: ResMut<Tracker>| {
             tracker.a = true;
         });
-        world.add_observer(|_: On<Remove, B>, mut tracker: ResMut<Tracker>| {
+        world.add_observer(|_: On<Remove<B>>, mut tracker: ResMut<Tracker>| {
             tracker.b = true;
         });
 

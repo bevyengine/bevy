@@ -1,6 +1,5 @@
 use crate::App;
 use core::any::Any;
-use downcast_rs::{impl_downcast, Downcast};
 
 /// A collection of Bevy app logic and configuration.
 ///
@@ -54,7 +53,7 @@ use downcast_rs::{impl_downcast, Downcast};
 /// }
 /// # fn damp_flickering() {}
 /// ```
-pub trait Plugin: Downcast + Any + Send + Sync {
+pub trait Plugin: Any + Send + Sync {
     /// Configures the [`App`] to which this plugin is added.
     fn build(&self, app: &mut App);
 
@@ -90,8 +89,6 @@ pub trait Plugin: Downcast + Any + Send + Sync {
         true
     }
 }
-
-impl_downcast!(Plugin);
 
 impl<T: Fn(&mut App) + Send + Sync + 'static> Plugin for T {
     fn build(&self, app: &mut App) {
@@ -168,10 +165,6 @@ mod sealed {
             where
                 $($plugins: Plugins<$param>),*
             {
-                #[expect(
-                    clippy::allow_attributes,
-                    reason = "This is inside a macro, and as such, may not trigger in all cases."
-                )]
                 #[allow(non_snake_case, reason = "`all_tuples!()` generates non-snake-case variable names.")]
                 #[allow(unused_variables, reason = "`app` is unused when implemented for the unit type `()`.")]
                 #[track_caller]

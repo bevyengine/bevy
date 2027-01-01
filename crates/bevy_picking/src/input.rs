@@ -23,7 +23,8 @@ use bevy_input::{
 use bevy_math::Vec2;
 use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::prelude::*;
-use bevy_window::{PrimaryWindow, WindowEvent, WindowRef};
+use bevy_time::{Real, Time};
+use bevy_window::{PrimaryWindow, Window, WindowEvent, WindowRef};
 use tracing::debug;
 
 use crate::pointer::{
@@ -122,15 +123,22 @@ pub fn mouse_pick_events(
     // Input
     mut window_events: MessageReader<WindowEvent>,
     primary_window: Query<Entity, With<PrimaryWindow>>,
+    windows: Query<&Window>,
     // Locals
     mut cursor_last: Local<Vec2>,
     // Output
     mut pointer_inputs: MessageWriter<PointerInput>,
+    // Event Timestamp
+    time: Res<Time<Real>>,
 ) {
     for window_event in window_events.read() {
         match window_event {
             // Handle cursor movement events
             WindowEvent::CursorMoved(event) => {
+                let Ok(window) = windows.get(event.window) else {
+                    continue;
+                };
+                let position = (event.physical_position / window.scale_factor() as f64).as_vec2();
                 let location = Location {
                     target: match RenderTarget::Window(WindowRef::Entity(event.window))
                         .normalize(primary_window.single().ok())
@@ -138,16 +146,17 @@ pub fn mouse_pick_events(
                         Some(target) => target,
                         None => continue,
                     },
-                    position: event.position,
+                    position,
                 };
                 pointer_inputs.write(PointerInput::new(
                     PointerId::Mouse,
                     location,
                     PointerAction::Move {
-                        delta: event.position - *cursor_last,
+                        delta: position - *cursor_last,
                     },
+                    time.elapsed(),
                 ));
-                *cursor_last = event.position;
+                *cursor_last = position;
             }
             // Handle mouse button press events
             WindowEvent::MouseButtonInput(input) => {
@@ -170,7 +179,12 @@ pub fn mouse_pick_events(
                     ButtonState::Pressed => PointerAction::Press(button),
                     ButtonState::Released => PointerAction::Release(button),
                 };
-                pointer_inputs.write(PointerInput::new(PointerId::Mouse, location, action));
+                pointer_inputs.write(PointerInput::new(
+                    PointerId::Mouse,
+                    location,
+                    action,
+                    input.timestamp,
+                ));
             }
             WindowEvent::MouseWheel(event) => {
                 let MouseWheel {
@@ -179,6 +193,7 @@ pub fn mouse_pick_events(
                     y,
                     window,
                     phase,
+                    timestamp,
                 } = *event;
 
                 let location = Location {
@@ -193,7 +208,12 @@ pub fn mouse_pick_events(
 
                 let action = PointerAction::Scroll { x, y, unit, phase };
 
-                pointer_inputs.write(PointerInput::new(PointerId::Mouse, location, action));
+                pointer_inputs.write(PointerInput::new(
+                    PointerId::Mouse,
+                    location,
+                    action,
+                    timestamp,
+                ));
             }
             _ => {}
         }
@@ -210,6 +230,8 @@ pub fn touch_pick_events(
     // Output
     mut commands: Commands,
     mut pointer_inputs: MessageWriter<PointerInput>,
+    // Event Timestamp
+    time: Res<Time<Real>>,
 ) {
     for window_event in window_events.read() {
         if let WindowEvent::TouchInput(touch) = window_event {
@@ -232,6 +254,7 @@ pub fn touch_pick_events(
                         pointer,
                         location,
                         PointerAction::Press(PointerButton::Primary),
+                        time.elapsed(),
                     ));
 
                     touch_cache.insert(touch.id, *touch);
@@ -248,6 +271,7 @@ pub fn touch_pick_events(
                             PointerAction::Move {
                                 delta: touch.position - last_touch.position,
                             },
+                            time.elapsed(),
                         ));
                     }
                     touch_cache.insert(touch.id, *touch);
@@ -257,6 +281,7 @@ pub fn touch_pick_events(
                         pointer,
                         location,
                         PointerAction::Release(PointerButton::Primary),
+                        time.elapsed(),
                     ));
                     touch_cache.remove(&touch.id);
                 }
@@ -265,6 +290,7 @@ pub fn touch_pick_events(
                         pointer,
                         location,
                         PointerAction::Cancel,
+                        time.elapsed(),
                     ));
                     touch_cache.remove(&touch.id);
                 }

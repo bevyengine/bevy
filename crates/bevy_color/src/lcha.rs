@@ -1,6 +1,6 @@
 use crate::{
-    Alpha, ColorToComponents, Gray, Hue, Laba, LinearRgba, Luminance, Mix, Srgba, StandardColor,
-    Xyza,
+    impl_const_color_ops, ColorToComponents, Gray, Laba, LinearRgba, Luminance, Srgba,
+    StandardColor, Xyza,
 };
 use bevy_math::{ops, Vec3, Vec4};
 #[cfg(feature = "bevy_reflect")]
@@ -25,7 +25,7 @@ use bevy_reflect::prelude::*;
 pub struct Lcha {
     /// The lightness channel. [0.0, 1.5]
     pub lightness: f32,
-    /// The chroma channel. [0.0, 1.5]
+    /// The chroma channel. Typically [0.0, 1.5]
     pub chroma: f32,
     /// The hue channel. [0.0, 360.0]
     pub hue: f32,
@@ -35,13 +35,15 @@ pub struct Lcha {
 
 impl StandardColor for Lcha {}
 
+impl_const_color_ops!(Lcha, [lightness, chroma], hue);
+
 impl Lcha {
     /// Construct a new [`Lcha`] color from components.
     ///
     /// # Arguments
     ///
     /// * `lightness` - Lightness channel. [0.0, 1.5]
-    /// * `chroma` - Chroma channel. [0.0, 1.5]
+    /// * `chroma` - Chroma channel. Typically [0.0, 1.5]
     /// * `hue` - Hue channel. [0.0, 360.0]
     /// * `alpha` - Alpha channel. [0.0, 1.0]
     pub const fn new(lightness: f32, chroma: f32, hue: f32, alpha: f32) -> Self {
@@ -58,7 +60,7 @@ impl Lcha {
     /// # Arguments
     ///
     /// * `lightness` - Lightness channel. [0.0, 1.5]
-    /// * `chroma` - Chroma channel. [0.0, 1.5]
+    /// * `chroma` - Chroma channel. Typically [0.0, 1.5]
     /// * `hue` - Hue channel. [0.0, 360.0]
     pub const fn lch(lightness: f32, chroma: f32, hue: f32) -> Self {
         Self {
@@ -115,56 +117,9 @@ impl Default for Lcha {
     }
 }
 
-impl Mix for Lcha {
-    #[inline]
-    fn mix(&self, other: &Self, factor: f32) -> Self {
-        let n_factor = 1.0 - factor;
-        Self {
-            lightness: self.lightness * n_factor + other.lightness * factor,
-            chroma: self.chroma * n_factor + other.chroma * factor,
-            hue: crate::color_ops::lerp_hue(self.hue, other.hue, factor),
-            alpha: self.alpha * n_factor + other.alpha * factor,
-        }
-    }
-}
-
 impl Gray for Lcha {
     const BLACK: Self = Self::new(0.0, 0.0, 0.0000136603785, 1.0);
     const WHITE: Self = Self::new(1.0, 0.0, 0.0000136603785, 1.0);
-}
-
-impl Alpha for Lcha {
-    #[inline]
-    fn with_alpha(&self, alpha: f32) -> Self {
-        Self { alpha, ..*self }
-    }
-
-    #[inline]
-    fn alpha(&self) -> f32 {
-        self.alpha
-    }
-
-    #[inline]
-    fn set_alpha(&mut self, alpha: f32) {
-        self.alpha = alpha;
-    }
-}
-
-impl Hue for Lcha {
-    #[inline]
-    fn with_hue(&self, hue: f32) -> Self {
-        Self { hue, ..*self }
-    }
-
-    #[inline]
-    fn hue(&self) -> f32 {
-        self.hue
-    }
-
-    #[inline]
-    fn set_hue(&mut self, hue: f32) {
-        self.hue = hue;
-    }
 }
 
 impl Luminance for Lcha {
@@ -279,19 +234,9 @@ impl From<Laba> for Lcha {
         }: Laba,
     ) -> Self {
         // Based on http://www.brucelindbloom.com/index.html?Eqn_Lab_to_LCH.html
-        let c = ops::hypot(a, b);
-        let h = {
-            let h = ops::atan2(b.to_radians(), a.to_radians()).to_degrees();
-
-            if h < 0.0 {
-                h + 360.0
-            } else {
-                h
-            }
-        };
-
-        let chroma = c.clamp(0.0, 1.5);
-        let hue = h;
+        let chroma = ops::hypot(a, b);
+        let hue = ops::atan2(b, a).to_degrees();
+        let hue = if hue < 0.0 { hue + 360.0 } else { hue };
 
         Lcha::new(lightness, chroma, hue, alpha)
     }
@@ -368,6 +313,18 @@ mod tests {
             }
             assert_approx_eq!(color.lch.alpha, lcha.alpha, 0.001);
         }
+    }
+
+    #[test]
+    fn wide_gamut_chroma_preserved() {
+        let laba = Laba::new(0.8, 1.5, -1.2, 1.0);
+        let lcha: Lcha = laba.into();
+        assert!(lcha.chroma > 1.9, "chroma was clamped: {:?}", lcha);
+
+        let back: Laba = lcha.into();
+        assert_approx_eq!(laba.lightness, back.lightness, 1e-4);
+        assert_approx_eq!(laba.a, back.a, 1e-4);
+        assert_approx_eq!(laba.b, back.b, 1e-4);
     }
 
     #[test]

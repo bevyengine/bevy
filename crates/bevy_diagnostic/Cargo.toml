@@ -38,6 +38,7 @@ std = [
   "bevy_app/std",
   "bevy_platform/std",
   "bevy_time/std",
+  "dep:smol_str",
 ]
 
 ## `critical-section` provides the building blocks for synchronization primitives
@@ -65,19 +66,20 @@ const-fnv1a-hash = "1.1.0"
 serde = { version = "1.0", default-features = false, features = [
   "alloc",
 ], optional = true }
+smol_str = { version = "0.2", default-features = false, optional = true }
 log = { version = "0.4", default-features = false }
 
 # macOS
 [target.'cfg(all(target_os="macos"))'.dependencies]
 # Some features of sysinfo are not supported by apple. This will disable those features on apple devices
-sysinfo = { version = "0.39.5", optional = true, default-features = false, features = [
+sysinfo = { version = "0.40.1", optional = true, default-features = false, features = [
   "apple-app-store",
   "system",
 ] }
 
 # Only include when on linux/windows/android/freebsd/netbsd
 [target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd", target_os = "netbsd"))'.dependencies]
-sysinfo = { version = "0.39.5", optional = true, default-features = false, features = [
+sysinfo = { version = "0.40.1", optional = true, default-features = false, features = [
   "system",
 ] }
 

@@ -1,5 +1,7 @@
 //! The touch input functionality.
 
+use core::time::Duration;
+
 #[cfg(feature = "bevy_reflect")]
 use bevy_ecs::prelude::ReflectMessage;
 use bevy_ecs::{
@@ -64,6 +66,8 @@ pub struct TouchInput {
     pub force: Option<ForceTouch>,
     /// The unique identifier of the finger.
     pub id: u64,
+    /// The time that this message was generated at, measured from [`Time<Real>`](bevy_time::prelude::Real).
+    pub timestamp: Duration,
 }
 
 /// A force description of a [`Touch`] input.
@@ -460,7 +464,14 @@ pub fn touch_screen_input_system(
 
 #[cfg(test)]
 mod test {
+    use core::time::Duration;
+
     use super::Touches;
+    use bevy_ecs::{entity::Entity, world::World};
+
+    fn dummy_window_entity() -> Entity {
+        World::default().spawn_empty().id()
+    }
 
     #[test]
     fn touch_update() {
@@ -496,7 +507,6 @@ mod test {
     #[test]
     fn touch_process() {
         use crate::{touch::TouchPhase, TouchInput, Touches};
-        use bevy_ecs::entity::Entity;
         use bevy_math::Vec2;
 
         let mut touches = Touches::default();
@@ -506,9 +516,10 @@ mod test {
         let touch_event = TouchInput {
             phase: TouchPhase::Started,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 4,
+            timestamp: Duration::default(),
         };
 
         clear_all(&mut touches);
@@ -522,9 +533,10 @@ mod test {
         let moved_touch_event = TouchInput {
             phase: TouchPhase::Moved,
             position: Vec2::splat(5.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: touch_event.id,
+            timestamp: Duration::default(),
         };
 
         clear_all(&mut touches);
@@ -544,9 +556,10 @@ mod test {
         let cancel_touch_event = TouchInput {
             phase: TouchPhase::Canceled,
             position: Vec2::ONE,
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: touch_event.id,
+            timestamp: Duration::default(),
         };
 
         clear_all(&mut touches);
@@ -560,9 +573,10 @@ mod test {
         let end_touch_event = TouchInput {
             phase: TouchPhase::Ended,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: touch_event.id,
+            timestamp: Duration::default(),
         };
 
         clear_all(&mut touches);
@@ -581,7 +595,6 @@ mod test {
     #[test]
     fn touch_process_multi_event() {
         use crate::{touch::TouchPhase, TouchInput, Touches};
-        use bevy_ecs::entity::Entity;
         use bevy_math::Vec2;
 
         let mut touches = Touches::default();
@@ -589,25 +602,28 @@ mod test {
         let started_touch_event = TouchInput {
             phase: TouchPhase::Started,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 4,
+            timestamp: Duration::default(),
         };
 
         let moved_touch_event1 = TouchInput {
             phase: TouchPhase::Moved,
             position: Vec2::splat(5.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: started_touch_event.id,
+            timestamp: Duration::default(),
         };
 
         let moved_touch_event2 = TouchInput {
             phase: TouchPhase::Moved,
             position: Vec2::splat(6.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: started_touch_event.id,
+            timestamp: Duration::default(),
         };
 
         // tick 1: touch is started during frame
@@ -643,7 +659,6 @@ mod test {
     #[test]
     fn touch_pressed() {
         use crate::{touch::TouchPhase, TouchInput, Touches};
-        use bevy_ecs::entity::Entity;
         use bevy_math::Vec2;
 
         let mut touches = Touches::default();
@@ -651,9 +666,10 @@ mod test {
         let touch_event = TouchInput {
             phase: TouchPhase::Started,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 4,
+            timestamp: Duration::default(),
         };
 
         // Register the touch and test that it was registered correctly
@@ -670,7 +686,6 @@ mod test {
     #[test]
     fn touch_released() {
         use crate::{touch::TouchPhase, TouchInput, Touches};
-        use bevy_ecs::entity::Entity;
         use bevy_math::Vec2;
 
         let mut touches = Touches::default();
@@ -678,9 +693,10 @@ mod test {
         let touch_event = TouchInput {
             phase: TouchPhase::Ended,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 4,
+            timestamp: Duration::default(),
         };
 
         // Register the touch and test that it was registered correctly
@@ -697,7 +713,6 @@ mod test {
     #[test]
     fn touch_canceled() {
         use crate::{touch::TouchPhase, TouchInput, Touches};
-        use bevy_ecs::entity::Entity;
         use bevy_math::Vec2;
 
         let mut touches = Touches::default();
@@ -705,9 +720,10 @@ mod test {
         let touch_event = TouchInput {
             phase: TouchPhase::Canceled,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 4,
+            timestamp: Duration::default(),
         };
 
         // Register the touch and test that it was registered correctly
@@ -723,7 +739,6 @@ mod test {
     #[test]
     fn release_touch() {
         use crate::{touch::TouchPhase, TouchInput, Touches};
-        use bevy_ecs::entity::Entity;
         use bevy_math::Vec2;
 
         let mut touches = Touches::default();
@@ -731,9 +746,10 @@ mod test {
         let touch_event = TouchInput {
             phase: TouchPhase::Started,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 4,
+            timestamp: Duration::default(),
         };
 
         // Register the touch and test that it was registered correctly
@@ -749,7 +765,6 @@ mod test {
     #[test]
     fn release_all_touches() {
         use crate::{touch::TouchPhase, TouchInput, Touches};
-        use bevy_ecs::entity::Entity;
         use bevy_math::Vec2;
 
         let mut touches = Touches::default();
@@ -757,17 +772,19 @@ mod test {
         let touch_pressed_event = TouchInput {
             phase: TouchPhase::Started,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 4,
+            timestamp: Duration::default(),
         };
 
         let touch_moved_event = TouchInput {
             phase: TouchPhase::Moved,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 4,
+            timestamp: Duration::default(),
         };
 
         touches.process_touch_event(&touch_pressed_event);
@@ -787,7 +804,6 @@ mod test {
     #[test]
     fn clear_touches() {
         use crate::{touch::TouchPhase, TouchInput, Touches};
-        use bevy_ecs::entity::Entity;
         use bevy_math::Vec2;
 
         let mut touches = Touches::default();
@@ -795,25 +811,28 @@ mod test {
         let touch_press_event = TouchInput {
             phase: TouchPhase::Started,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 4,
+            timestamp: Duration::default(),
         };
 
         let touch_canceled_event = TouchInput {
             phase: TouchPhase::Canceled,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 5,
+            timestamp: Duration::default(),
         };
 
         let touch_released_event = TouchInput {
             phase: TouchPhase::Ended,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 6,
+            timestamp: Duration::default(),
         };
 
         // Register the touches and test that it was registered correctly
@@ -837,7 +856,6 @@ mod test {
     #[test]
     fn reset_all_touches() {
         use crate::{touch::TouchPhase, TouchInput, Touches};
-        use bevy_ecs::entity::Entity;
         use bevy_math::Vec2;
 
         let mut touches = Touches::default();
@@ -845,25 +863,28 @@ mod test {
         let touch_press_event = TouchInput {
             phase: TouchPhase::Started,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 4,
+            timestamp: Duration::default(),
         };
 
         let touch_canceled_event = TouchInput {
             phase: TouchPhase::Canceled,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 5,
+            timestamp: Duration::default(),
         };
 
         let touch_released_event = TouchInput {
             phase: TouchPhase::Ended,
             position: Vec2::splat(4.0),
-            window: Entity::PLACEHOLDER,
+            window: dummy_window_entity(),
             force: None,
             id: 6,
+            timestamp: Duration::default(),
         };
 
         // Register the touches and test that it was registered correctly

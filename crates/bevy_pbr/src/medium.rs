@@ -105,8 +105,8 @@ impl RenderAsset for GpuScatteringMedium {
 
         scattering.extend(
             (0..source_asset.falloff_resolution * source_asset.phase_resolution).map(|raw_i| {
-                let i = raw_i % source_asset.phase_resolution;
-                let j = raw_i / source_asset.phase_resolution;
+                let i = raw_i % source_asset.falloff_resolution;
+                let j = raw_i / source_asset.falloff_resolution;
                 let falloff = (i as f32 + 0.5) / source_asset.falloff_resolution as f32;
                 let phase = (j as f32 + 0.5) / source_asset.phase_resolution as f32;
 
@@ -150,6 +150,7 @@ impl RenderAsset for GpuScatteringMedium {
                 format: TextureFormat::Rgba32Float,
                 usage: TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             TextureDataOrder::LayerMajor,
             bytemuck::cast_slice(density.as_slice()),
@@ -185,6 +186,7 @@ impl RenderAsset for GpuScatteringMedium {
                 format: TextureFormat::Rgba32Float,
                 usage: TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             TextureDataOrder::LayerMajor,
             bytemuck::cast_slice(scattering.as_slice()),

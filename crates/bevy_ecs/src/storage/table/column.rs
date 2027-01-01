@@ -1,9 +1,10 @@
-use super::*;
 use crate::{
-    change_detection::MaybeLocation,
-    storage::{blob_array::BlobArray, thin_array_ptr::ThinArrayPtr},
+    change_detection::{AtomicSummaryTick, CheckChangeTicks, ComponentTicks, MaybeLocation, Tick},
+    component::ComponentInfo,
+    storage::{blob_array::BlobArray, thin_array_ptr::ThinArrayPtr, TableRow},
 };
-use core::{mem::needs_drop, panic::Location};
+use bevy_ptr::{OwningPtr, Ptr};
+use core::{cell::UnsafeCell, mem::needs_drop, num::NonZeroUsize, panic::Location};
 
 /// A type-erased contiguous container for data of a homogeneous type.
 ///
@@ -16,22 +17,30 @@ use core::{mem::needs_drop, panic::Location};
 /// interface. It's highly advised to use higher level types and their safe abstractions
 /// instead of working directly with `Column`.
 ///
-/// For performance reasons, `Column` does not does not store it's capacity and length.
+/// For performance reasons, `Column` does not store its capacity and length.
 /// This type is used by [`Table`] and [`ComponentSparseSet`], where the corresponding capacity
 /// and length can be found.
 ///
+/// [`Table`]: crate::storage::Table
 /// [`ComponentSparseSet`]: crate::storage::ComponentSparseSet
 #[derive(Debug)]
 pub struct Column {
-    pub(super) data: BlobArray,
-    pub(super) added_ticks: ThinArrayPtr<UnsafeCell<Tick>>,
-    pub(super) changed_ticks: ThinArrayPtr<UnsafeCell<Tick>>,
-    pub(super) changed_by: MaybeLocation<ThinArrayPtr<UnsafeCell<&'static Location<'static>>>>,
+    data: BlobArray,
+    added_ticks: ThinArrayPtr<UnsafeCell<Tick>>,
+    changed_ticks: ThinArrayPtr<UnsafeCell<Tick>>,
+    changed_by: MaybeLocation<ThinArrayPtr<UnsafeCell<&'static Location<'static>>>>,
+    summary_tick: Option<AtomicSummaryTick>,
 }
 
 impl Column {
     /// Create a new [`Column`] with the given `capacity`.
-    pub fn with_capacity(component_info: &ComponentInfo, capacity: usize) -> Self {
+    ///
+    /// `change_tick` must be the current world change tick.
+    pub fn with_capacity(
+        component_info: &ComponentInfo,
+        capacity: usize,
+        change_tick: Tick,
+    ) -> Self {
         Self {
             // SAFETY:
             // * The components stored in this columns will match the information in `component_info`
@@ -42,6 +51,11 @@ impl Column {
             added_ticks: ThinArrayPtr::with_capacity(capacity),
             changed_ticks: ThinArrayPtr::with_capacity(capacity),
             changed_by: MaybeLocation::new_with(|| ThinArrayPtr::with_capacity(capacity)),
+            summary_tick: if component_info.summary_tick() {
+                Some(AtomicSummaryTick::new(change_tick))
+            } else {
+                None
+            },
         }
     }
 
@@ -83,14 +97,8 @@ impl Column {
         last_element_index: usize,
         row: TableRow,
     ) {
-        if DROP {
-            self.data
-                .swap_remove_and_drop_unchecked(row.index(), last_element_index);
-        } else {
-            _ = self
-                .data
-                .swap_remove_unchecked(row.index(), last_element_index);
-        }
+        self.data
+            .swap_remove_unchecked::<DROP>(row.index(), last_element_index);
         self.added_ticks
             .swap_remove_unchecked(row.index(), last_element_index);
         self.changed_ticks
@@ -107,14 +115,14 @@ impl Column {
     /// - `last_element_index` = `len - 1`
     /// - `last_element_index` != `row.as_usize()`
     /// -   The caller should update the `len` to `len - 1`, or immediately initialize another element in the `last_element_index`
-    pub(crate) unsafe fn swap_remove_and_forget_unchecked_nonoverlapping(
+    pub(crate) unsafe fn swap_remove_take_unchecked_nonoverlapping(
         &mut self,
         last_element_index: usize,
         row: TableRow,
     ) -> OwningPtr<'_> {
         let data = self
             .data
-            .swap_remove_unchecked_nonoverlapping(row.index(), last_element_index);
+            .swap_remove_take_unchecked_nonoverlapping(row.index(), last_element_index);
         self.added_ticks
             .swap_remove_unchecked_nonoverlapping(row.index(), last_element_index);
         self.changed_ticks
@@ -145,6 +153,27 @@ impl Column {
         self.changed_by
             .as_mut()
             .map(|changed_by| changed_by.realloc(current_capacity, new_capacity));
+    }
+
+    /// Frees the memory of this [`Column`], leaving it unallocated. [`Self::alloc`] may then
+    /// allocate it again.
+    ///
+    /// # Safety
+    /// - `current_capacity` must be the current capacity of this column (the capacity of
+    ///   `self.data`, `self.added_ticks`, `self.changed_tick`)
+    /// - The caller should make sure their saved `capacity` value is updated to 0 after this
+    ///   operation.
+    pub(crate) unsafe fn dealloc(&mut self, current_capacity: NonZeroUsize) {
+        // SAFETY: the caller guarantees `current_capacity` is the capacity of every array of the
+        // column, and that none of them holds values.
+        unsafe {
+            self.data.dealloc(current_capacity);
+            self.added_ticks.dealloc(current_capacity);
+            self.changed_ticks.dealloc(current_capacity);
+            self.changed_by
+                .as_mut()
+                .map(|changed_by| changed_by.dealloc(current_capacity));
+        }
     }
 
     /// Call [`alloc`](std::alloc::alloc) to allocate memory for this [`Column`]
@@ -178,12 +207,27 @@ impl Column {
         caller: MaybeLocation,
     ) {
         self.data.initialize_unchecked(row.index(), data);
-        *self.added_ticks.get_unchecked_mut(row.index()).get_mut() = tick;
-        *self.changed_ticks.get_unchecked_mut(row.index()).get_mut() = tick;
+        self.added_ticks
+            .initialize_unchecked(row.index(), UnsafeCell::new(tick));
+        self.changed_ticks
+            .initialize_unchecked(row.index(), UnsafeCell::new(tick));
         self.changed_by
             .as_mut()
-            .map(|changed_by| changed_by.get_unchecked_mut(row.index()).get_mut())
-            .assign(caller);
+            .zip(caller)
+            .map(|(changed_by, caller)| {
+                changed_by.initialize_unchecked(row.index(), UnsafeCell::new(caller));
+            });
+
+        if let Some(summary_tick) = &mut self.summary_tick {
+            /// Separate method for the sake of using `#[cold]`,
+            /// since most components won't have summary ticks.
+            #[cold]
+            fn update_summary_tick(summary_tick: &mut AtomicSummaryTick, tick: Tick) {
+                summary_tick.update_max(tick);
+            }
+
+            update_summary_tick(summary_tick, tick);
+        }
     }
 
     /// Overwrites component data to the column at given row. The previous value is dropped.
@@ -206,54 +250,102 @@ impl Column {
             .as_mut()
             .map(|changed_by| changed_by.get_unchecked_mut(row.index()).get_mut())
             .assign(caller);
+        if let Some(summary_tick) = &self.summary_tick {
+            /// Separate method for the sake of using `#[cold]`,
+            /// since most components won't have summary ticks.
+            #[cold]
+            fn update_summary_tick(summary_tick: &AtomicSummaryTick, tick: Tick) {
+                summary_tick.update(tick);
+            }
+
+            update_summary_tick(summary_tick, change_tick);
+        }
     }
 
-    /// Removes the element from `other` at `src_row` and inserts it
-    /// into the current column to initialize the values at `dst_row`.
+    /// Removes the element from `src` at `src_row` and inserts it
+    /// into this column to initialize the values at `dst_row`.
     /// Does not do any bounds checking.
     ///
+    /// `change_tick` must be the change tick of the current system.
+    ///
     /// # Safety
-    ///  - `other` must have the same data layout as `self`
-    ///  - `src_row` must be in bounds for `other`
+    ///  - `src` must have the same data layout as `self`
+    ///  - `src_row` must be in bounds for `src`
     ///  - `dst_row` must be in bounds for `self`
-    ///  - `other[src_row]` must be initialized to a valid value.
+    ///  - `src[src_row]` must be initialized to a valid value.
     ///  - `self[dst_row]` must not be initialized yet.
+    ///  - `src_last_element_index` must be the last element in `src`
     #[inline]
     pub(crate) unsafe fn initialize_from_unchecked(
         &mut self,
-        other: &mut Column,
-        other_last_element_index: usize,
+        src: &mut Column,
+        src_last_element_index: usize,
         src_row: TableRow,
         dst_row: TableRow,
+        this_run: Tick,
     ) {
-        debug_assert!(self.data.layout() == other.data.layout());
-        // Init the data
-        let src_val = other
-            .data
-            .swap_remove_unchecked(src_row.index(), other_last_element_index);
-        self.data.initialize_unchecked(dst_row.index(), src_val);
-        // Init added_ticks
-        let added_tick = other
-            .added_ticks
-            .swap_remove_unchecked(src_row.index(), other_last_element_index);
-        self.added_ticks
-            .initialize_unchecked(dst_row.index(), added_tick);
-        // Init changed_ticks
-        let changed_tick = other
-            .changed_ticks
-            .swap_remove_unchecked(src_row.index(), other_last_element_index);
-        self.changed_ticks
-            .initialize_unchecked(dst_row.index(), changed_tick);
-        self.changed_by.as_mut().zip(other.changed_by.as_mut()).map(
-            |(self_changed_by, other_changed_by)| {
-                let changed_by = other_changed_by
-                    .swap_remove_unchecked(src_row.index(), other_last_element_index);
-                self_changed_by.initialize_unchecked(dst_row.index(), changed_by);
-            },
-        );
+        debug_assert!(self.data.layout() == src.data.layout());
+
+        // Making this a cold path avoids most of the performance cost.
+        #[cold]
+        fn update_summary_tick_from_row(
+            changed_ticks: &ThinArrayPtr<UnsafeCell<Tick>>,
+            summary_tick: &mut AtomicSummaryTick,
+            dst_row: TableRow,
+            this_run: Tick,
+        ) {
+            // SAFETY:
+            // - Changed tick just got initialized at dst_row
+            // - There are no mutable references to the changed tick
+            let row_change_tick = unsafe {
+                *changed_ticks
+                    .get_unchecked(dst_row.index())
+                    .as_ref_unchecked()
+            };
+
+            summary_tick.update_clamped(row_change_tick, this_run);
+        }
+
+        // SAFETY:
+        // In bounds, same layout & correct last element index as per preconditions
+        unsafe {
+            self.data.initialize_from_swap_remove_unchecked(
+                &mut src.data,
+                src_last_element_index,
+                src_row.index(),
+                dst_row.index(),
+            );
+            self.added_ticks.initialize_from_swap_remove_unchecked(
+                &mut src.added_ticks,
+                src_last_element_index,
+                src_row.index(),
+                dst_row.index(),
+            );
+            self.changed_ticks.initialize_from_swap_remove_unchecked(
+                &mut src.changed_ticks,
+                src_last_element_index,
+                src_row.index(),
+                dst_row.index(),
+            );
+            self.changed_by.as_mut().zip(src.changed_by.as_mut()).map(
+                |(self_changed_by, src_changed_by)| {
+                    self_changed_by.initialize_from_swap_remove_unchecked(
+                        src_changed_by,
+                        src_last_element_index,
+                        src_row.index(),
+                        dst_row.index(),
+                    );
+                },
+            );
+        }
+
+        if let Some(summary_tick) = &mut self.summary_tick {
+            update_summary_tick_from_row(&self.changed_ticks, summary_tick, dst_row, this_run);
+        }
     }
 
-    /// Call [`Tick::check_tick`] on all of the ticks stored in this column.
+    /// Calls [`Tick::check_tick`] on all of the ticks stored in this column, as
+    /// well as the summary tick, if one is present.
     ///
     /// # Safety
     /// `len` is the actual length of this column
@@ -272,6 +364,10 @@ impl Column {
             unsafe { self.changed_ticks.get_unchecked_mut(i) }
                 .get_mut()
                 .check_tick(check);
+        }
+
+        if let Some(summary_tick) = &mut self.summary_tick {
+            summary_tick.check_tick(check);
         }
     }
 
@@ -412,12 +508,22 @@ impl Column {
     /// This function does not do any bounds checking.
     ///
     /// # Safety
-    /// `row` must be within the range `[0, self.len())`.
+    /// - `row` must be within the range `[0, self.len())`.
+    /// - no other mutable reference to the ticks of the same row can exist at the same time
     #[inline]
     pub unsafe fn get_ticks_unchecked(&self, row: TableRow) -> ComponentTicks {
-        ComponentTicks {
-            added: self.added_ticks.get_unchecked(row.index()).read(),
-            changed: self.changed_ticks.get_unchecked(row.index()).read(),
+        // SAFETY: Caller ensures row is in range and there are no mutable references to the ticks
+        unsafe {
+            ComponentTicks {
+                added: *self
+                    .added_ticks
+                    .get_unchecked(row.index())
+                    .as_ref_unchecked(),
+                changed: *self
+                    .changed_ticks
+                    .get_unchecked(row.index())
+                    .as_ref_unchecked(),
+            }
         }
     }
 
@@ -426,5 +532,14 @@ impl Column {
     #[inline]
     pub fn get_drop(&self) -> Option<unsafe fn(OwningPtr<'_>)> {
         self.data.get_drop()
+    }
+
+    /// Returns a reference to the atomic summary tick for this column, if present.
+    ///
+    /// The summary tick summarizes the change ticks of all components stored
+    /// in this column to accelerate change detection.
+    #[inline]
+    pub fn get_summary_tick(&self) -> Option<&AtomicSummaryTick> {
+        self.summary_tick.as_ref()
     }
 }

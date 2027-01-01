@@ -46,12 +46,32 @@ use bevy_pbr::{
 };
 
 /// Adds a rendering debug overlay to visualize various renderer buffers.
+///
+/// The plugin is part of `DefaultPlugins` when the `dev` feature is enabled.
+/// The overlay is hidden by default. To control it from the keyboard, insert a
+/// [`RenderDebugOverlayKeybindings`] resource with
+/// [`enable_keybindings`](RenderDebugOverlayKeybindings::enable_keybindings) set to `true`:
+///
+/// ```
+/// # use bevy_dev_tools::render_debug::RenderDebugOverlayKeybindings;
+/// # use bevy_ecs::prelude::World;
+/// # use bevy_utils::default;
+/// let mut world = World::new();
+/// world.insert_resource(RenderDebugOverlayKeybindings {
+///     enable_keybindings: true,
+///     ..default()
+/// });
+/// ```
+///
+/// With the default keybindings, `F1` enables the overlay and cycles through the
+/// supported modes, `F2` cycles the overlay opacity. The overlay is drawn on every
+/// camera.
 #[derive(Default)]
 pub struct RenderDebugOverlayPlugin;
 
 impl Plugin for RenderDebugOverlayPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "debug_overlay.wgsl");
+        embedded_asset!(app, "debug_overlay.wesl");
 
         app.register_type::<RenderDebugOverlay>()
             .register_type::<GlobalRenderDebugOverlay>()
@@ -99,7 +119,14 @@ impl Plugin for RenderDebugOverlayPlugin {
     }
 }
 
-/// keybinding resource for configurable keybindings for the overlay
+/// Resource for configuring the [`RenderDebugOverlayPlugin`] keyboard shortcuts.
+///
+/// Keybindings are disabled by default. Set
+/// [`enable_keybindings`](RenderDebugOverlayKeybindings::enable_keybindings)
+/// to `true` to enable them.
+///
+/// Defaults to `F1` for cycling through the debug modes and `F2` for cycling
+/// the overlay opacity.
 #[derive(Resource, Clone, Copy)]
 pub struct RenderDebugOverlayKeybindings {
     /// Whether to enable the automatic keybindings
@@ -280,7 +307,7 @@ pub fn update_overlay(
 
     for (entity, existing_config, ..) in &cameras {
         if existing_config.is_none() || (changed && Some(&config_comp) != existing_config) {
-            commands.entity(entity).insert(config_comp.clone());
+            commands.entity(entity).try_insert(config_comp.clone());
         }
     }
 }
@@ -417,7 +444,7 @@ fn init_render_debug_overlay_pipeline(
     );
 
     let res = RenderDebugOverlayPipeline {
-        shader: asset_server.load("embedded://bevy_dev_tools/debug_overlay.wgsl"),
+        shader: asset_server.load("embedded://bevy_dev_tools/debug_overlay.wesl"),
         mesh_view_layouts: mesh_view_layouts.clone(),
         bind_group_layout,
         bind_group_layout_descriptor,

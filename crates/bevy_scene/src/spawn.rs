@@ -121,7 +121,7 @@ pub trait WorldSceneExt {
     /// #     ScenePlugin::default(),
     /// # ));
     /// # let world = app.world_mut();
-    /// #[derive(Component, FromTemplate)]
+    /// #[derive(Component, Default, Clone)]
     /// enum Team {
     ///     #[default]
     ///     Red,
@@ -129,14 +129,11 @@ pub trait WorldSceneExt {
     /// }
     ///
     /// world.spawn_scene_list(bsn_list! {
-    ///     (
-    ///         #Player1
-    ///         Team::Red
-    ///     ),
-    ///     (
-    ///         #Player2
-    ///         Team::Blue
-    ///     )
+    ///     #Player1
+    ///     Team::Red
+    ///     --
+    ///     #Player2
+    ///     Team::Blue
     /// }).unwrap();
     /// ```
     // PERF: ideally this is an iterator
@@ -160,7 +157,7 @@ pub trait WorldSceneExt {
     /// #     ScenePlugin::default(),
     /// # ));
     /// # let world = app.world_mut();
-    /// #[derive(Component, FromTemplate)]
+    /// #[derive(Component, Default, Clone)]
     /// enum Team {
     ///     #[default]
     ///     Red,
@@ -168,18 +165,15 @@ pub trait WorldSceneExt {
     /// }
     /// // This scene list includes the "player.bsn" asset (note that the `.bsn` file format is not yet released). It will be spawned on the frame that "player.bsn"
     /// // is loaded.
-    /// world.queue_spawn_scene_list(bsn_list! [
-    ///     (
-    ///         :"player.bsn"
-    ///         #Player1
-    ///         Team::Red
-    ///     ),
-    ///     (
-    ///         :"player.bsn"
-    ///         #Player2
-    ///         Team::Blue
-    ///     )
-    /// ]);
+    /// world.queue_spawn_scene_list(bsn_list! {
+    ///     :"player.bsn"
+    ///     #Player1
+    ///     Team::Red
+    ///     --
+    ///     :"player.bsn"
+    ///     #Player2
+    ///     Team::Blue
+    /// });
     /// ```
     fn queue_spawn_scene_list<L: SceneList>(&mut self, scenes: L);
 }
@@ -311,7 +305,7 @@ pub trait CommandsSceneExt {
     /// # use bevy_ecs::prelude::*;
     /// # let mut world = World::new();
     /// # let mut commands = world.commands();
-    /// #[derive(Component, FromTemplate)]
+    /// #[derive(Component, Default, Clone)]
     /// enum Team {
     ///     #[default]
     ///     Red,
@@ -320,16 +314,13 @@ pub trait CommandsSceneExt {
     ///
     /// // Note that the .bsn file format is not yet released.
     /// commands.spawn_scene_list(bsn_list! {
-    ///     (
-    ///         :"player.bsn"
-    ///         #Player1
-    ///         Team::Red
-    ///     ),
-    ///     (
-    ///         :"player.bsn"
-    ///         #Player2
-    ///         Team::Blue
-    ///     )
+    ///     :"player.bsn"
+    ///     #Player1
+    ///     Team::Red
+    ///     --
+    ///     :"player.bsn"
+    ///     #Player2
+    ///     Team::Blue
     /// });
     /// ```
     fn spawn_scene_list<L: SceneList>(&mut self, scenes: L);
@@ -344,7 +335,7 @@ pub trait CommandsSceneExt {
     /// # use bevy_ecs::prelude::*;
     /// # let mut world = World::new();
     /// # let mut commands = world.commands();
-    /// #[derive(Component, FromTemplate)]
+    /// #[derive(Component, Default, Clone)]
     /// enum Team {
     ///     #[default]
     ///     Red,
@@ -353,18 +344,15 @@ pub trait CommandsSceneExt {
     ///
     /// // This scene list includes the "player.bsn" asset (note that the `.bsn` file format is not yet released). It will be spawned on the frame that "player.bsn"
     /// // is loaded.
-    /// commands.queue_spawn_scene_list(bsn_list! [
-    ///     (
-    ///         :"player.bsn"
-    ///         #Player1
-    ///         Team::Red
-    ///     ),
-    ///     (
-    ///         :"player.bsn"
-    ///         #Player2
-    ///         Team::Blue
-    ///     )
-    /// ]);
+    /// commands.queue_spawn_scene_list(bsn_list! {
+    ///     :"player.bsn"
+    ///     #Player1
+    ///     Team::Red
+    ///     --
+    ///     :"player.bsn"
+    ///     #Player2
+    ///     Team::Blue
+    /// });
     /// ```
     fn queue_spawn_scene_list<L: SceneList>(&mut self, scenes: L);
 }
@@ -431,7 +419,7 @@ pub trait EntityWorldMutSceneExt {
     /// #     ScenePlugin::default(),
     /// # ));
     /// # let world = app.world_mut();
-    /// #[derive(Component, FromTemplate)]
+    /// #[derive(Component, Default, Clone)]
     /// enum Team {
     ///     #[default]
     ///     Red,
@@ -439,17 +427,26 @@ pub trait EntityWorldMutSceneExt {
     /// }
     ///
     /// world.spawn_empty().queue_spawn_related_scenes::<Children>(bsn_list! {
-    ///     (
-    ///         #Player1
-    ///         Team::Red
-    ///     ),
-    ///     (
-    ///         #Player2
-    ///         Team::Blue
-    ///     )
+    ///     #Player1
+    ///     Team::Red
+    ///     --
+    ///     #Player2
+    ///     Team::Blue
     /// });
     /// ```
     fn queue_spawn_related_scenes<T: RelationshipTarget>(self, scenes: impl SceneList) -> Self;
+
+    /// Spawns a [`SceneList`], where each entity is related to the current entity using [`RelationshipTarget::Relationship`]. This will resolve the scene list (using [`SceneList::resolve_list`]). If that fails (for example, if there are dependencies that have not been
+    /// loaded yet), it will log a [`SpawnSceneError`] as an error. If resolving the [`SceneList`] is successful, the scene list will be spawned.
+    ///
+    /// See [`Scene`] for the features of the scene system (and how to use it).
+    ///
+    /// If your scene list has a dependency that might not be loaded yet (for example, it includes a `.bsn` asset file), consider using [`EntityWorldMutSceneExt::queue_spawn_related_scenes`].
+    /// Note that the `.bsn` file format is not yet released.
+    fn spawn_related_scenes<T: RelationshipTarget>(
+        &mut self,
+        scenes: impl SceneList,
+    ) -> Result<(), SpawnSceneError>;
 
     /// Applies the given [`Scene`] to the current entity immediately. This will resolve the Scene (using [`Scene::resolve`]). If that fails (for example, if there are dependencies that have not been
     /// loaded yet), it will return a [`SpawnSceneError`]. If resolving the [`Scene`] is successful, the scene will be spawned.
@@ -462,7 +459,7 @@ pub trait EntityWorldMutSceneExt {
     ///
     /// See [`Scene`] for the features of the scene system (and how to use it).
     ///
-    /// If your scene has a dependency that might not be loaded yet (for example, it includes a `.bsn` asset file), consider using [`World::queue_spawn_scene`].
+    /// If your scene has a dependency that might not be loaded yet (for example, it includes a `.bsn` asset file), consider using [`EntityWorldMutSceneExt::queue_apply_scene`].
     /// Note that the .bsn file format is not yet released.
     fn apply_scene<S: Scene>(&mut self, scene: S) -> Result<(), SpawnSceneError>;
 
@@ -500,6 +497,25 @@ impl EntityWorldMutSceneExt for EntityWorldMut<'_> {
         self
     }
 
+    fn spawn_related_scenes<T: RelationshipTarget>(
+        &mut self,
+        scenes: impl SceneList,
+    ) -> Result<(), SpawnSceneError> {
+        let assets = self.resource::<AssetServer>();
+        let mut patch = SceneListPatch::load(assets, scenes);
+        patch.resolve(assets, self.resource::<Assets<ScenePatch>>())?;
+        let target_entity = self.id();
+        self.world_scope(|world| -> Result<(), SpawnSceneError> {
+            let entities = patch.spawn(world)?;
+            for entity in entities.iter() {
+                world.entity_mut(*entity).insert(
+                    <<T as RelationshipTarget>::Relationship as Relationship>::from(target_entity),
+                );
+            }
+            Ok(())
+        })
+    }
+
     fn apply_scene<S: Scene>(&mut self, scene: S) -> Result<(), SpawnSceneError> {
         let assets = self.resource::<AssetServer>();
         let mut patch = ScenePatch::load(assets, scene);
@@ -535,7 +551,7 @@ pub trait EntityCommandsSceneExt {
     /// # use bevy_app::TaskPoolPlugin;
     /// # let mut app = App::new();
     /// # let mut commands = app.world_mut().commands();
-    /// #[derive(Component, FromTemplate)]
+    /// #[derive(Component, Default, Clone)]
     /// enum Team {
     ///     #[default]
     ///     Red,
@@ -543,20 +559,26 @@ pub trait EntityCommandsSceneExt {
     /// }
     ///
     /// commands.spawn_empty().queue_spawn_related_scenes::<Children>(bsn_list! {
-    ///     (
-    ///         #Player1
-    ///         Team::Red
-    ///     ),
-    ///     (
-    ///         #Player2
-    ///         Team::Blue
-    ///     )
+    ///     #Player1
+    ///     Team::Red
+    ///     --
+    ///     #Player2
+    ///     Team::Blue
     /// });
     /// ```
     fn queue_spawn_related_scenes<T: RelationshipTarget>(
         &mut self,
         scenes: impl SceneList,
     ) -> &mut Self;
+
+    /// Spawns a [`SceneList`], where each entity is related to the current entity using [`RelationshipTarget::Relationship`]. This will resolve the scene list (using [`SceneList::resolve_list`]). If that fails (for example, if there are dependencies that have not been
+    /// loaded yet), it will log a [`SpawnSceneError`] as an error. If resolving the [`SceneList`] is successful, the scene list will be spawned.
+    ///
+    /// See [`Scene`] for the features of the scene system (and how to use it).
+    ///
+    /// If your scene list has a dependency that might not be loaded yet (for example, it includes a `.bsn` asset file), consider using [`EntityCommandsSceneExt::queue_spawn_related_scenes`].
+    /// Note that the `.bsn` file format is not yet released.
+    fn spawn_related_scenes<T: RelationshipTarget>(&mut self, scenes: impl SceneList) -> &mut Self;
 
     /// Applies the given [`Scene`] to the current entity as soon as [`Commands`] are applied. This will resolve the Scene (using [`Scene::resolve`]). If that fails (for example, if there are dependencies that have not been
     /// loaded yet), it will log a [`SpawnSceneError`] as an error. If resolving the [`Scene`] is successful, the scene will be spawned.
@@ -592,6 +614,11 @@ impl EntityCommandsSceneExt for EntityCommands<'_> {
         self
     }
 
+    fn spawn_related_scenes<T: RelationshipTarget>(&mut self, scenes: impl SceneList) -> &mut Self {
+        self.queue(move |mut entity: EntityWorldMut| entity.spawn_related_scenes::<T>(scenes));
+        self
+    }
+
     fn apply_scene<S: Scene>(&mut self, scene: S) -> &mut Self {
         self.queue(move |mut entity: EntityWorldMut| entity.apply_scene(scene));
         self
@@ -621,7 +648,9 @@ pub fn resolve_scene_patches(
                             let mut patch = patches.get_mut(id).unwrap();
                             patch.resolved = Some(Arc::new(resolved));
                         }
-                        Err(err) => error!("Failed to resolve scene {id}: {err}"),
+                        Err(err) => {
+                            error!("Failed to resolve scene {id}: {err}");
+                        }
                     }
                 }
             }
@@ -693,7 +722,7 @@ pub(crate) struct RelatedSceneListSpawn {
 
 /// An [`Observer`] system that queues newly added [`ScenePatchInstance`] entities.
 pub fn on_add_scene_patch_instance(
-    add: On<Add, ScenePatchInstance>,
+    add: On<Add<ScenePatchInstance>>,
     mut queued_scenes: ResMut<QueuedScenes>,
     instances: Query<&ScenePatchInstance>,
 ) {
@@ -751,7 +780,7 @@ pub fn spawn_queued(
                                     });
 
                                     if let Err(err) = result {
-                                        error!("Failed to spawn scene list (id: {}): {}", id, err);
+                                        error!("Failed to spawn scene list (id: {id}): {err}");
                                     }
                                 }
                             }
@@ -761,7 +790,7 @@ pub fn spawn_queued(
                                 for _ in 0..waiting_list_spawns {
                                     let result = list_patch.spawn(world);
                                     if let Err(err) = result {
-                                        error!("Failed to spawn scene list (id: {}): {}", id, err);
+                                        error!("Failed to spawn scene list (id: {id}): {err}");
                                     }
                                 }
                             }
@@ -833,10 +862,9 @@ impl QueuedScenes {
 
                 if let Err(err) = result {
                     error!(
-                        "Failed to spawn scene list (id: {}, path: {:?}): {}",
+                        "Failed to spawn scene list (id: {}, path: {:?}): {err}",
                         handle.id(),
-                        handle.path(),
-                        err
+                        handle.path()
                     );
                 }
             } else {
@@ -853,10 +881,9 @@ impl QueuedScenes {
                 let result = list_patch.spawn(world);
                 if let Err(err) = result {
                     error!(
-                        "Failed to spawn scene list (id: {}, path: {:?}): {}",
+                        "Failed to spawn scene list (id: {}, path: {:?}): {err}",
                         handle.id(),
-                        handle.path(),
-                        err
+                        handle.path()
                     );
                 }
             } else {

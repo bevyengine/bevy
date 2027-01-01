@@ -473,9 +473,8 @@ use core::{fmt::Debug, marker::PhantomData, ops::Deref};
 ///
 /// # `!Sync` Components
 /// A `!Sync` type cannot implement `Component`. However, it is possible to wrap a `Send` but not `Sync`
-/// type in [`SyncCell`] or the currently unstable [`Exclusive`] to make it `Sync`. This forces only
-/// having mutable access (`&mut T` only, never `&T`), but makes it safe to reference across multiple
-/// threads.
+/// type in [`SyncView`] to make it `Sync`. This forces only having mutable access (`&mut T` only, never `&T`),
+/// but makes it safe to reference across multiple threads.
 ///
 /// This will fail to compile since `RefCell` is `!Sync`.
 /// ```compile_fail
@@ -487,22 +486,40 @@ use core::{fmt::Debug, marker::PhantomData, ops::Deref};
 /// }
 /// ```
 ///
-/// This will compile since the `RefCell` is wrapped with `SyncCell`.
+/// This will compile since the `RefCell` is wrapped with `SyncView`.
 /// ```
 /// # use std::cell::RefCell;
 /// # use bevy_ecs::component::Component;
-/// use bevy_platform::cell::SyncCell;
+/// use core::sync::SyncView;
 ///
 /// // This will compile.
 /// #[derive(Component)]
 /// struct ActuallySync {
-///    counter: SyncCell<RefCell<usize>>,
+///    counter: SyncView<RefCell<usize>>,
 /// }
 /// ```
 ///
-/// [`SyncCell`]: bevy_platform::cell::SyncCell
-/// [`Exclusive`]: https://doc.rust-lang.org/nightly/std/sync/struct.Exclusive.html
+/// # Summary ticks
+/// You can request that Bevy track a *summary tick* for a component like so:
+/// ```
+/// # use bevy_ecs::prelude::*;
+///
+/// #[derive(Component)]
+/// #[component(summary_tick)]
+/// struct MyComponent;
+/// ```
+///
+/// A summary tick allows queries to skip entire tables if none of the components
+/// that those queries care about have changed.
+///
+/// The downside is that performance of updating those components decreases, as
+/// the summary tick must be updated. Summary ticks are only valid for
+/// components with table storage; components that have sparse set storage may
+/// not use summary ticks.
+///
+/// [`SyncView`]: core::sync::SyncView
 /// [`ComponentHooks`]: crate::lifecycle::ComponentHooks
+/// [contiguous iteration]: crate::system::Query::contiguous_iter
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a `Component`",
     label = "invalid `Component`",
@@ -654,6 +671,22 @@ pub trait Component: Send + Sync + 'static {
     fn relationship_accessor() -> Option<ComponentRelationshipAccessor<Self>> {
         None
     }
+
+    /// Set this constant to true if the component should track a summary
+    /// tick.
+    ///
+    /// Summary ticks allow users of contiguous iteration queries to skip
+    /// entire tables if the components that those users are interested in
+    /// haven't changed since the last time they ran the query. Tracking a
+    /// summary tick enables this functionality but adds a small amount of
+    /// overhead to mutations of the component, because the summary tick must be
+    /// updated on each such mutation.
+    ///
+    /// Summary ticks are only valid for table components. If the component is a
+    /// sparse set component, this method must return false.
+    ///
+    /// By default, this constant is set to false.
+    const HAS_SUMMARY_TICK: bool = false;
 }
 
 mod private {

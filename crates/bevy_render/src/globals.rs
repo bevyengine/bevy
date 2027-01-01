@@ -15,7 +15,7 @@ pub struct GlobalsPlugin;
 
 impl Plugin for GlobalsPlugin {
     fn build(&self, app: &mut App) {
-        load_shader_library!(app, "globals.wgsl");
+        load_shader_library!(app, "globals.wesl");
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
                 .init_gpu_resource::<GlobalsBuffer>()
@@ -52,7 +52,7 @@ pub struct GlobalsUniform {
     /// It wraps to zero when it reaches `u32::MAX`.
     frame_count: u32,
     /// WebGL2 structs must be 16 byte aligned.
-    #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+    #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
     _webgl2_padding: f32,
 }
 

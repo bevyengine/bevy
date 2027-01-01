@@ -401,7 +401,7 @@ impl<A: Asset> Assets<A> {
     pub fn add(&mut self, asset: impl Into<A>) -> Handle<A> {
         let index = self.dense_storage.allocator.reserve();
         self.insert_with_index(index, asset.into()).unwrap();
-        Handle::Strong(self.handle_provider.get_handle(index, false, None, None))
+        Handle::Strong(self.handle_provider.get_handle(index, false, None))
     }
 
     /// Upgrade an `AssetId` into a strong `Handle` that will prevent asset drop.
@@ -420,7 +420,7 @@ impl<A: Asset> Assets<A> {
         };
         *self.duplicate_handles.entry(index).or_insert(0) += 1;
         Some(Handle::Strong(
-            self.handle_provider.get_handle(index, false, None, None),
+            self.handle_provider.get_handle(index, false, None),
         ))
     }
 
@@ -576,7 +576,7 @@ impl<A: Asset> Assets<A> {
         while let Ok(drop_event) = assets.handle_provider.drop_receiver.try_recv() {
             if drop_event.asset_server_managed {
                 // the process_handle_drop call checks whether new handles have been created since the drop event was fired, before removing the asset
-                if !infos.process_handle_drop(drop_event.index) {
+                if !infos.process_handle_drop(drop_event.index, asset_server.asset_event_sender()) {
                     // a new handle has been created, or the asset doesn't exist
                     continue;
                 }

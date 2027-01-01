@@ -1,6 +1,6 @@
-//! Demonstrates a simple, unstyled [`EditableText`] widget.
+//! Demonstrates a simple, unstyled [`TextInput`] widget.
 //!
-//! [`EditableText`] is a basic primitive for text input in Bevy UI.
+//! [`TextInput`] is a basic primitive for text input in Bevy UI.
 //! In most cases, this should be combined with other entities to create a compound widget
 //! that includes e.g. a background, border, and text label.
 //!
@@ -21,8 +21,11 @@
 //! To test this example using the system feature, run `cargo run --example text_input --features="system_clipboard"`.
 //! To enable this feature in your own project, add the `system_clipboard` feature to your list of enabled features for `bevy` in your `Cargo.toml`.
 //!
+//! The right input demonstrates password-style character masking via [`EditableText::mask`].
+//! Both inputs show optional placeholder hint text via the [`Placeholder`] component, the left one in a custom color via [`PlaceholderColor`].
+//!
 //! See the module documentation for [`editable_text`](bevy::ui_widgets::editable_text) for more details.
-use bevy::color::palettes::css::DARK_GREY;
+use bevy::color::palettes::css::{DARK_GREY, GOLD};
 use bevy::color::palettes::tailwind::SLATE_300;
 use bevy::input_focus::AutoFocus;
 use bevy::input_focus::{
@@ -30,7 +33,8 @@ use bevy::input_focus::{
     InputFocus,
 };
 use bevy::prelude::*;
-use bevy::text::{EditableText, TextCursorStyle};
+use bevy::text::{EditableText, Placeholder, PlaceholderColor, TextCursorStyle};
+use bevy::ui_widgets::TextInput;
 
 fn main() {
     App::new()
@@ -70,7 +74,14 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
         .id();
 
     let text_input_left = build_input_text(&mut commands, true, 24.0);
+    commands.entity(text_input_left).insert((
+        Placeholder::new("Type something..."),
+        PlaceholderColor(GOLD.into()),
+    ));
     let text_input_right = build_input_text(&mut commands, false, 24.0);
+    commands
+        .entity(text_input_right)
+        .insert(Placeholder::new("Password"));
 
     let input_container = commands
         .spawn((
@@ -124,9 +135,11 @@ fn build_input_text(commands: &mut Commands, is_left: bool, font_size: f32) -> E
             },
             BorderColor::from(Color::from(SLATE_300)),
             Name::new(if is_left { "Left" } else { "Right" }),
+            TextInput,
             EditableText {
                 visible_width: Some(10.),
                 allow_newlines: false,
+                mask: (!is_left).then_some('*'),
                 ..Default::default()
             },
             TextLayout::no_wrap(),
@@ -152,6 +165,8 @@ fn text_submission(
         && let Some(focused_entity) = input_focus.get()
         && let Ok((mut text_input, name)) = text_input.get_mut(focused_entity)
     {
+        // `EditableText::value()` always returns the entered text; the mask
+        // affects display only.
         text_output.0 = format!("{:}: {:}", name, text_input.value());
 
         text_input.clear();

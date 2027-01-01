@@ -1,14 +1,16 @@
+mod column;
+
+pub use column::Column;
+
 use crate::{
-    change_detection::{CheckChangeTicks, ComponentTicks, MaybeLocation, Tick},
+    change_detection::{AtomicSummaryTick, CheckChangeTicks, ComponentTicks, MaybeLocation, Tick},
     component::{ComponentId, ComponentInfo, Components},
     entity::Entity,
-    query::DebugCheckedUnwrap,
     storage::{AbortOnPanic, ImmutableSparseSet, SparseSet},
 };
 use alloc::{boxed::Box, vec, vec::Vec};
 use bevy_platform::collections::HashMap;
-use bevy_ptr::{OwningPtr, Ptr, UnsafeCellDeref};
-pub use column::*;
+use bevy_ptr::{OwningPtr, Ptr};
 use core::{
     cell::UnsafeCell,
     num::NonZeroUsize,
@@ -16,7 +18,6 @@ use core::{
     panic::Location,
 };
 use nonmax::NonMaxU32;
-mod column;
 
 /// An opaque unique ID for a [`Table`] within a [`World`].
 ///
@@ -155,13 +156,20 @@ impl TableBuilder {
     ///
     /// Specify the component which will be stored in the [`column`](Column) using its [`ComponentId`]
     ///
+    /// `change_tick` must be the current world change tick.
+    ///
     /// Columns must be added in order of increasing [`ComponentId`],
     /// or else [`TableBuilder::build`] will panic.
     #[must_use]
-    pub fn add_column(mut self, component_info: &ComponentInfo) -> Self {
+    pub fn add_column(
+        mut self,
+        id: ComponentId,
+        component_info: &ComponentInfo,
+        change_tick: Tick,
+    ) -> Self {
         self.columns.insert(
-            component_info.id(),
-            Column::with_capacity(component_info, self.entities.capacity()),
+            id,
+            Column::with_capacity(component_info, self.entities.capacity(), change_tick),
         );
         self
     }
@@ -316,7 +324,7 @@ impl Table {
 
         // SAFETY: `row.index()` < `len`
         self.get_column(component_id)
-            .map(|col| unsafe { col.changed_ticks.get_unchecked(row.index()) })
+            .map(|col| unsafe { col.get_changed_tick_unchecked(row) })
     }
 
     /// Get the specific [`added tick`](Tick) of the component matching `component_id` in `row`.
@@ -331,7 +339,7 @@ impl Table {
 
         // SAFETY: `row.index()` < `len`
         self.get_column(component_id)
-            .map(|col| unsafe { col.added_ticks.get_unchecked(row.index()) })
+            .map(|col| unsafe { col.get_added_tick_unchecked(row) })
     }
 
     /// Get the specific calling location that changed the component matching `component_id` in `row`
@@ -345,12 +353,9 @@ impl Table {
                 return None;
             }
 
-            self.get_column(component_id).map(|col| {
-                // SAFETY: `row.index()` < `len`
-                col.changed_by
-                    .as_ref()
-                    .map(|changed_by| unsafe { changed_by.get_unchecked(row.index()) })
-            })
+            // SAFETY: `row.index()` < `len`
+            self.get_column(component_id)
+                .map(|col| unsafe { col.get_changed_by_unchecked(row) })
         })
     }
 
@@ -363,10 +368,8 @@ impl Table {
         component_id: ComponentId,
         row: TableRow,
     ) -> Option<ComponentTicks> {
-        self.get_column(component_id).map(|col| ComponentTicks {
-            added: col.added_ticks.get_unchecked(row.index()).read(),
-            changed: col.changed_ticks.get_unchecked(row.index()).read(),
-        })
+        self.get_column(component_id)
+            .map(|col| col.get_ticks_unchecked(row))
     }
 
     /// Fetches a read-only reference to the [`Column`] for a given [`Component`] within the table.
@@ -421,6 +424,43 @@ impl Table {
                         NonZeroUsize::new_unchecked(new_capacity),
                     );
                 };
+            }
+        }
+    }
+
+    /// Shrinks the capacity of the table with a lower bound.
+    ///
+    /// The capacity will remain at least as large as both the length
+    /// and the supplied value.
+    ///
+    /// If the current capacity is less than the lower limit, this is a no-op.
+    pub(crate) fn shrink_to(&mut self, min_capacity: usize) {
+        let cur_capacity = self.capacity();
+
+        // Never below the number of entities. If this fails, `entities` keeps its capacity, so the
+        // columns still match it.
+        self.entities.shrink_to(min_capacity);
+
+        let new_capacity = self.capacity();
+
+        if new_capacity == cur_capacity {
+            return;
+        }
+
+        // SAFETY: `shrink_to` never grows the capacity and it changed, so the current capacity is
+        // greater than the new one and therefore not 0.
+        let cur_capacity = unsafe { NonZeroUsize::new_unchecked(cur_capacity) };
+
+        match NonZeroUsize::new(new_capacity) {
+            Some(new_capacity) => {
+                // SAFETY: `cur_capacity` is indeed the columns' capacity
+                unsafe { self.realloc_columns(cur_capacity, new_capacity) };
+            }
+            None => {
+                // SAFETY:
+                // - `cur_capacity` is indeed the columns' capacity
+                // - The new capacity is 0, so the table holds no entities, and the columns no values
+                unsafe { self.dealloc_columns(cur_capacity) };
             }
         }
     }
@@ -480,6 +520,29 @@ impl Table {
         core::mem::forget(_guard); // The allocation was successful, so we don't drop the guard.
     }
 
+    /// Frees the memory of the columns in the [`Table`].
+    ///
+    /// # Safety
+    /// - `current_column_capacity` is indeed the capacity of the columns
+    /// - The table holds no entities
+    ///
+    /// The capacity of all columns is determined by that of the `entities` Vec, which must
+    /// therefore be 0 once this returns.
+    unsafe fn dealloc_columns(&mut self, current_column_capacity: NonZeroUsize) {
+        // A panic part way would leave some columns allocated while the table's capacity is 0.
+        // To avoid this, we use `AbortOnPanic`, as for `alloc_columns` and `realloc_columns`.
+        let _guard = AbortOnPanic;
+
+        for col in self.columns.values_mut() {
+            // SAFETY:
+            // - `current_column_capacity` is indeed the capacity, as the caller guarantees
+            // - The table holds no entities, so the column holds no values
+            unsafe { col.dealloc(current_column_capacity) };
+        }
+
+        core::mem::forget(_guard);
+    }
+
     /// Allocates space for a new entity
     ///
     /// # Aborts
@@ -491,25 +554,10 @@ impl Table {
     /// The allocated row must be written to immediately with valid values in each column
     pub(crate) unsafe fn allocate(&mut self, entity: Entity) -> TableRow {
         self.reserve(1);
-        let len = self.entity_count();
         // SAFETY: No entity index may be in more than one table row at once, so there are no duplicates,
         // and there can not be an entity index of u32::MAX. Therefore, this can not be max either.
-        let row = unsafe { TableRow::new(NonMaxU32::new_unchecked(len)) };
-        let len = len as usize;
+        let row = unsafe { TableRow::new(NonMaxU32::new_unchecked(self.entity_count())) };
         self.entities.push(entity);
-        for col in self.columns.values_mut() {
-            col.added_ticks
-                .initialize_unchecked(len, UnsafeCell::new(Tick::new(0)));
-            col.changed_ticks
-                .initialize_unchecked(len, UnsafeCell::new(Tick::new(0)));
-            col.changed_by
-                .as_mut()
-                .zip(MaybeLocation::caller())
-                .map(|(changed_by, caller)| {
-                    changed_by.initialize_unchecked(len, UnsafeCell::new(caller));
-                });
-        }
-
         row
     }
 
@@ -524,7 +572,7 @@ impl Table {
     /// Get the drop function for some component that is stored in this table.
     #[inline]
     pub fn get_drop_for(&self, component_id: ComponentId) -> Option<unsafe fn(OwningPtr<'_>)> {
-        self.get_column(component_id)?.data.drop
+        self.get_column(component_id)?.get_drop()
     }
 
     /// Gets the number of components being stored in the table.
@@ -593,9 +641,9 @@ impl Table {
         row: TableRow,
     ) -> OwningPtr<'_> {
         self.get_column_mut(component_id)
-            .debug_checked_unwrap()
-            .data
-            .get_unchecked_mut(row.index())
+            .unwrap_unchecked()
+            .get_data_unchecked(row)
+            .assert_unique()
             .promote()
     }
 
@@ -609,7 +657,15 @@ impl Table {
         row: TableRow,
     ) -> Option<Ptr<'_>> {
         self.get_column(component_id)
-            .map(|col| col.data.get_unchecked(row.index()))
+            .map(|col| col.get_data_unchecked(row))
+    }
+
+    /// Returns a reference to this table's summary tick for the given
+    /// component, if the component is dense and the component tracks summary
+    /// ticks.
+    pub fn get_summary_tick(&self, component_id: ComponentId) -> Option<&AtomicSummaryTick> {
+        self.get_column(component_id)
+            .and_then(Column::get_summary_tick)
     }
 }
 
@@ -681,6 +737,7 @@ impl Tables {
         &mut self,
         component_ids: &[ComponentId],
         components: &Components,
+        change_tick: Tick,
     ) -> TableId {
         if component_ids.is_empty() {
             return TableId::empty();
@@ -694,7 +751,11 @@ impl Tables {
             .or_insert_with(|| {
                 let mut table = TableBuilder::with_capacity(0, component_ids.len());
                 for component_id in component_ids {
-                    table = table.add_column(components.get_info_unchecked(*component_id));
+                    table = table.add_column(
+                        *component_id,
+                        components.get_info_unchecked(*component_id),
+                        change_tick,
+                    );
                 }
                 tables.push(table.build());
                 (component_ids.into(), TableId::from_usize(tables.len() - 1))
@@ -724,8 +785,8 @@ impl Tables {
     /// Moves the `row` column values from `old_table_id` to a new row in `new_table_id`,
     /// for the columns shared between both tables.
     ///
-    /// Returns the new row in `new_table_id`
-    /// and the entity swapped in to the old row in `old_table_id` (if a swap occurred).
+    /// Returns a mutable reference to the new table, the new row in the new table,
+    /// and the entity swapped in to the old row in the old table (if a swap occurred).
     ///
     /// # Note
     /// The `DROP` constant determines what happens to removed components
@@ -735,6 +796,8 @@ impl Tables {
     ///
     /// If `DROP` is `false`, removed components will be forgotten,
     /// allowing ownership to be relinquished to the caller.
+    ///
+    /// `change_tick` must be the change tick of the current system.
     ///
     /// # Safety
     /// - `old_table_id` and `new_table_id` must not be equal.
@@ -752,8 +815,8 @@ impl Tables {
         old_table_id: TableId,
         new_table_id: TableId,
         row: TableRow,
+        change_tick: Tick,
     ) -> TableMoveResult<'_> {
-        #[cfg(debug_assertions)]
         debug_assert!(old_table_id != new_table_id);
         // SAFETY:
         // - The caller ensures `old_table_id` and `new_table_id` do not overlap.
@@ -762,63 +825,71 @@ impl Tables {
             self.tables
                 .get_disjoint_unchecked_mut([old_table_id.as_usize(), new_table_id.as_usize()])
         };
-        let last_index = (src_table.entity_count() - 1) as usize;
-        #[cfg(debug_assertions)]
-        debug_assert!(row.index() <= last_index);
         // SAFETY:
         // - All pre-existing columns will be written to immediately.
         // - The caller ensures that all new columns will be written to immediately.
         let dst_row = unsafe { dst_table.allocate(src_table.entities.swap_remove(row.index())) };
+        let last_index = src_table.entities.len();
+        let swapped_entity = src_table.entities.get(row.index()).copied();
 
-        let mut dst_iter = dst_table.columns.iter_mut().peekable();
+        let mut dst_ids = dst_table.columns.indices.iter().copied().peekable();
+        let mut dst_columns = dst_table.columns.dense.iter_mut();
 
-        for (src_component_id, src_column) in src_table.columns.iter_mut() {
-            // Skip past any destination columns that don't exist in the source table.
-            // The caller is responsible for initializing those columns.
-            while dst_iter
-                .next_if(|(dst_component_id, _)| *dst_component_id < src_component_id)
-                .is_some()
-            {}
+        let src_ids = src_table.columns.indices.iter().copied();
+        let src_columns = src_table.columns.dense.iter_mut();
 
-            // Then move the value in the source column if it exists in the destination table,
-            // or remove it if it does not.
-            if let Some((_, dst_column)) =
-                dst_iter.next_if(|(dst_component_id, _)| *dst_component_id == src_component_id)
-            {
-                // SAFETY:
-                // - `src_column` and `dst_column` correspond to the same `ComponentId`.
-                // - The caller ensures `row` is in-bounds for `src_column`.
-                // - `dst_row` was just allocated for the table containing `dst_column`.
-                // - `src_column` was initialized by a previous call to this function
-                //   or by a previous caller.
-                // - `dst_row` was just allocated and has not been written to.
-                unsafe {
-                    dst_column.initialize_from_unchecked(src_column, last_index, row, dst_row);
-                }
-            } else {
-                // SAFETY:
-                // - `last_index` is the index of the last element.
-                // - The caller ensures `row` <= `last_index`.
-                // - The length of `src_column` is given by the length of `src_table.entities`,
-                //   which has been updated.
-                unsafe {
-                    src_column.swap_remove_unchecked::<DROP>(last_index, row);
+        for (src_component_id, src_column) in core::iter::zip(src_ids, src_columns) {
+            // `dst_component_id` < `src_component_id` means `dst_component_id` was inserted.
+            // The caller is responsible for initializing those components, so we just skip them.
+            //
+            // `dst_component_id` == `src_component_id` means the component needs to be moved.
+            //
+            // `dst_component_id` > `src_component_id` means `src_component_id` was removed.
+            loop {
+                if let Some(dst_component_id) =
+                    dst_ids.next_if(|&dst_component_id| dst_component_id <= src_component_id)
+                    && let Some(dst_column) = dst_columns.next()
+                {
+                    if dst_component_id < src_component_id {
+                        continue;
+                    } else if dst_component_id == src_component_id {
+                        // SAFETY:
+                        // - `src_column` and `dst_column` correspond to the same `ComponentId`.
+                        // - The caller ensures `row` is in-bounds for `src_column`.
+                        // - `dst_row` was just allocated for the table containing `dst_column`.
+                        // - `src_column` was initialized by a previous call to this function
+                        //   or by a previous caller.
+                        // - `dst_row` was just allocated and has not been written to.
+                        // - `last_index` is the index of the last element in `src_column`.
+                        unsafe {
+                            dst_column.initialize_from_unchecked(
+                                src_column,
+                                last_index,
+                                row,
+                                dst_row,
+                                change_tick,
+                            );
+                        }
+                        break;
+                    }
+                } else {
+                    // SAFETY:
+                    // - `last_index` is the index of the last element.
+                    // - The caller ensures `row` <= `last_index`.
+                    // - The length of `src_column` is given by the length of `src_table.entities`,
+                    //   which has been updated.
+                    unsafe {
+                        src_column.swap_remove_unchecked::<DROP>(last_index, row);
+                    }
+                    break;
                 }
             }
         }
 
-        // Need to end the mutable borrow so we can return `dst_table`.
-        drop(dst_iter);
-
         TableMoveResult {
             new_table: dst_table,
             new_row: dst_row,
-            swapped_entity: if row.index() == last_index {
-                None
-            } else {
-                // SAFETY: This was swap-removed and was not last, so it must be in-bounds.
-                unsafe { Some(*src_table.entities.get_unchecked(row.index())) }
-            },
+            swapped_entity,
         }
     }
 }
@@ -874,7 +945,7 @@ mod tests {
 
         let component_ids = &[];
         // SAFETY: component_ids is empty, so we know it cannot reference invalid component IDs
-        let table_id = unsafe { tables.get_id_or_insert(component_ids, &components) };
+        let table_id = unsafe { tables.get_id_or_insert(component_ids, &components, Tick::new(0)) };
 
         assert_eq!(table_id, TableId::empty());
     }
@@ -889,7 +960,11 @@ mod tests {
         let component_id = registrator.register_component::<W<TableRow>>();
         let columns = &[component_id];
         let mut table = TableBuilder::with_capacity(0, columns.len())
-            .add_column(components.get_info(component_id).unwrap())
+            .add_column(
+                component_id,
+                components.get_info(component_id).unwrap(),
+                Tick::new(0),
+            )
             .build();
         let entities = (0..200)
             .map(|index| Entity::from_index(EntityIndex::from_raw_u32(index).unwrap()))
@@ -912,5 +987,208 @@ mod tests {
 
         assert_eq!(table.entity_capacity(), 256);
         assert_eq!(table.entity_count(), 200);
+    }
+
+    mod shrink {
+        use crate::{
+            change_detection::{MaybeLocation, Tick},
+            component::{Component, ComponentId, ComponentIds, Components, ComponentsRegistrator},
+            entity::{Entity, EntityIndex},
+            ptr::OwningPtr,
+            storage::{Table, TableBuilder, TableRow},
+        };
+        use alloc::string::{String, ToString};
+        use core::ops::Range;
+        use nonmax::NonMaxU32;
+
+        /// Needs dropping, so that freeing a column without dropping its values would leak.
+        #[derive(Component, Debug, PartialEq, Eq)]
+        struct Name(String);
+
+        /// Zero-sized: its column allocates no memory.
+        #[derive(Component)]
+        struct Marker;
+
+        /// The ids of the [`Name`] and [`Marker`] columns of a table built by [`TableFixture::new`].
+        struct TableFixture {
+            name: ComponentId,
+            marker: ComponentId,
+        }
+
+        fn entity(i: u32) -> Entity {
+            Entity::from_index(EntityIndex::from_raw_u32(i).unwrap())
+        }
+
+        fn row(i: u32) -> TableRow {
+            TableRow::new(NonMaxU32::new(i).unwrap())
+        }
+
+        impl TableFixture {
+            /// Builds an empty table with a [`Name`] and a [`Marker`] column.
+            fn new() -> (Table, Self) {
+                let mut components = Components::default();
+                let mut component_ids = ComponentIds::default();
+                // SAFETY: They are both new.
+                let mut registrator =
+                    unsafe { ComponentsRegistrator::new(&mut components, &mut component_ids) };
+                let name = registrator.register_component::<Name>();
+                let marker = registrator.register_component::<Marker>();
+                let table = TableBuilder::with_capacity(0, 2)
+                    .add_column(name, components.get_info(name).unwrap(), Tick::new(0))
+                    .add_column(marker, components.get_info(marker).unwrap(), Tick::new(0))
+                    .build();
+
+                (table, Self { name, marker })
+            }
+
+            /// Appends entities for the given range, initializing their components
+            /// and change ticks using each entity's index.
+            fn initialize_rows(&self, table: &mut Table, rows: Range<u32>) {
+                for i in rows {
+                    // SAFETY: the new row is initialized right away, in every column.
+                    unsafe {
+                        let row = table.allocate(entity(i));
+                        let tick = Tick::new(i);
+                        OwningPtr::make(Name(i.to_string()), |value| {
+                            table.get_column_mut(self.name).unwrap().initialize(
+                                row,
+                                value,
+                                tick,
+                                MaybeLocation::caller(),
+                            );
+                        });
+                        OwningPtr::make(Marker, |value| {
+                            table.get_column_mut(self.marker).unwrap().initialize(
+                                row,
+                                value,
+                                tick,
+                                MaybeLocation::caller(),
+                            );
+                        });
+                    }
+                }
+            }
+
+            /// Asserts that `table` holds rows `0..len`, as [`Self::initialize_rows`] wrote them.
+            fn assert_rows(&self, table: &Table, len: u32) {
+                assert_eq!(table.entity_count(), len);
+
+                for i in 0..len {
+                    assert_eq!(table.entities()[i as usize], entity(i));
+                    // SAFETY: the row is in bounds, and the column stores `Name`.
+                    let name = unsafe {
+                        table
+                            .get_component(self.name, row(i))
+                            .unwrap()
+                            .deref::<Name>()
+                    };
+                    assert_eq!(name, &Name(i.to_string()));
+
+                    for column in [self.name, self.marker] {
+                        // SAFETY: nothing else accesses the ticks.
+                        let (added, changed) = unsafe {
+                            (
+                                *table.get_added_tick(column, row(i)).unwrap().get(),
+                                *table.get_changed_tick(column, row(i)).unwrap().get(),
+                            )
+                        };
+                        assert_eq!((added, changed), (Tick::new(i), Tick::new(i)));
+                    }
+                }
+            }
+        }
+
+        /// Truncates the table to `len` rows, preserving the order of remaining rows.
+        fn truncate(table: &mut Table, len: u32) {
+            while table.entity_count() > len {
+                let last = table.entity_count() - 1;
+                // SAFETY: `last` is in bounds.
+                unsafe { table.swap_remove_unchecked(row(last)) };
+            }
+        }
+
+        #[test]
+        fn shrinking_keeps_values_ticks_and_order() {
+            let (mut table, fixture) = TableFixture::new();
+
+            fixture.initialize_rows(&mut table, 0..1000);
+            truncate(&mut table, 100);
+
+            assert!(table.capacity() >= 1000);
+
+            table.shrink_to(0);
+
+            assert_eq!(table.capacity(), 100);
+
+            fixture.assert_rows(&table, 100);
+        }
+
+        #[test]
+        fn shrinking_keeps_at_least_min_capacity() {
+            let (mut table, fixture) = TableFixture::new();
+
+            fixture.initialize_rows(&mut table, 0..1000);
+            truncate(&mut table, 10);
+            table.shrink_to(256);
+
+            assert_eq!(table.capacity(), 256);
+
+            // A minimum above the current capacity leaves the table as it is
+            table.shrink_to(512);
+
+            assert_eq!(table.capacity(), 256);
+
+            fixture.assert_rows(&table, 10);
+        }
+
+        #[test]
+        fn a_full_table_keeps_its_capacity() {
+            let (mut table, fixture) = TableFixture::new();
+
+            fixture.initialize_rows(&mut table, 0..1024);
+            table.shrink_to(0);
+
+            assert_eq!(table.capacity(), 1024);
+
+            fixture.assert_rows(&table, 1024);
+        }
+
+        #[test]
+        fn a_shrunk_table_grows_again() {
+            let (mut table, fixture) = TableFixture::new();
+
+            fixture.initialize_rows(&mut table, 0..1000);
+            truncate(&mut table, 100);
+            table.shrink_to(0);
+
+            fixture.initialize_rows(&mut table, 100..300);
+
+            assert!(table.capacity() >= 400);
+
+            fixture.assert_rows(&table, 300);
+        }
+
+        #[test]
+        fn an_emptied_table_frees_its_storage_and_grows_again() {
+            let (mut table, fixture) = TableFixture::new();
+
+            fixture.initialize_rows(&mut table, 0..300);
+            truncate(&mut table, 0);
+            table.shrink_to(0);
+
+            assert_eq!(table.capacity(), 0);
+
+            fixture.initialize_rows(&mut table, 0..50);
+
+            assert!(table.capacity() >= 50);
+
+            fixture.assert_rows(&table, 50);
+
+            // And empties and frees again
+            truncate(&mut table, 0);
+            table.shrink_to(0);
+
+            assert_eq!(table.capacity(), 0);
+        }
     }
 }

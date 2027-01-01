@@ -25,8 +25,15 @@ pub const CHECK_TICK_THRESHOLD: u32 = 518_400_000;
 /// Changes stop being detected once they become this old.
 pub const MAX_CHANGE_AGE: u32 = u32::MAX - (2 * CHECK_TICK_THRESHOLD - 1);
 
+/// The maximum summary tick age that preserves unambiguous tick ordering until the next `check_tick` scan.
+///
+/// Unlike regular change ticks, summary ticks must remain within half of the `u32` range to distinguish
+/// older ticks from newer ones across wraparound.
+pub(crate) const MAX_SUMMARY_AGE: u32 = u32::MAX / 2 - (2 * CHECK_TICK_THRESHOLD - 1);
+
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
     use bevy_ecs_macros::Resource;
     use bevy_ptr::PtrMut;
     use bevy_reflect::{CreateTypeData, ReflectFromPtr};
@@ -34,15 +41,26 @@ mod tests {
 
     use crate::{
         change_detection::{
-            ComponentTicks, ComponentTicksMut, MaybeLocation, Mut, NonSendMut, Ref, ResMut, Tick,
-            CHECK_TICK_THRESHOLD, MAX_CHANGE_AGE,
+            AtomicSummaryTick, ComponentTicks, ComponentTicksMut, MaybeLocation, Mut, NonSendMut,
+            Ref, ResMut, Tick, CHECK_TICK_THRESHOLD, MAX_CHANGE_AGE,
         },
         component::Component,
-        system::{IntoSystem, Single, System},
+        query::Added,
+        schedule::{IntoScheduleConfigs, Schedule, ScheduleLabel},
+        system::{IntoSystem, Query, Res, Single, System},
         world::World,
     };
 
     use super::{DetectChanges, DetectChangesMut, MutUntyped};
+
+    /// Creates a summary tick initialized to `this_run`.
+    fn atomic_summary_tick(this_run: Tick) -> AtomicSummaryTick {
+        let mut summary_tick = AtomicSummaryTick::new(this_run);
+
+        // `AtomicSummaryTick::new` starts at the oldest valid tick, so advance the summary to `this_run`.
+        summary_tick.update_max(this_run);
+        summary_tick
+    }
 
     #[derive(Component, PartialEq)]
     struct C;
@@ -149,18 +167,102 @@ mod tests {
     }
 
     #[test]
+    fn change_tick_scan_checks_running_schedules() {
+        #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+        struct Outer;
+
+        #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+        struct Inner;
+
+        /// Makes `Outer` spend [`CHECK_TICK_THRESHOLD`] ticks before it runs `Inner`.
+        #[derive(Resource, Default)]
+        struct SpendTicks(bool);
+
+        #[derive(Resource, Default)]
+        struct Enabled(bool);
+
+        #[derive(Resource, Default)]
+        struct Seen {
+            dormant_outer: Vec<usize>,
+            dormant_inner: Vec<usize>,
+            every_run: Vec<usize>,
+        }
+
+        fn run_inner(world: &mut World) {
+            if core::mem::take(&mut world.resource_mut::<SpendTicks>().0) {
+                *world.change_tick.get_mut() += CHECK_TICK_THRESHOLD;
+            }
+            // The scan is made from here, with both schedules taken out of `Schedules`.
+            world.run_schedule(Inner);
+        }
+
+        fn enabled(enabled: Res<Enabled>) -> bool {
+            enabled.0
+        }
+
+        fn dormant_outer(added: Query<(), Added<C>>, mut seen: ResMut<Seen>) {
+            seen.dormant_outer.push(added.iter().count());
+        }
+
+        fn dormant_inner(added: Query<(), Added<C>>, mut seen: ResMut<Seen>) {
+            seen.dormant_inner.push(added.iter().count());
+        }
+
+        fn every_run(added: Query<(), Added<C>>, mut seen: ResMut<Seen>) {
+            seen.every_run.push(added.iter().count());
+        }
+
+        let mut world = World::new();
+        world.init_resource::<SpendTicks>();
+        world.init_resource::<Enabled>();
+        world.init_resource::<Seen>();
+        world.spawn(C);
+
+        let mut outer = Schedule::new(Outer);
+        outer.add_systems((run_inner, every_run, dormant_outer.run_if(enabled)).chain());
+        world.add_schedule(outer);
+        let mut inner = Schedule::new(Inner);
+        inner.add_systems(dormant_inner.run_if(enabled));
+        world.add_schedule(inner);
+
+        // Initializes every system. The dormant ones start `MAX_CHANGE_AGE` ticks old.
+        world.run_schedule(Outer);
+
+        // Two scans in a row are made while both schedules are running.
+        for scan in 1..=2 {
+            world.resource_mut::<SpendTicks>().0 = true;
+            world.run_schedule(Outer);
+            let last_check_age = world.change_tick().relative_to(world.last_check_tick);
+            assert!(last_check_age.get() < CHECK_TICK_THRESHOLD, "scan {scan}");
+        }
+
+        world.resource_mut::<Enabled>().0 = true;
+        world.run_schedule(Outer);
+
+        let seen = world.resource::<Seen>();
+        // A system that has never run sees the component that was added before it.
+        assert_eq!(seen.dormant_outer, [1]);
+        assert_eq!(seen.dormant_inner, [1]);
+        // A system that ran after a scan is not taken for one that has not run since before it.
+        assert_eq!(seen.every_run, [1, 0, 0, 0]);
+    }
+
+    #[test]
     fn mut_from_res_mut() {
         let mut component_ticks = ComponentTicks {
             added: Tick::new(1),
             changed: Tick::new(2),
         };
         let mut caller = MaybeLocation::caller();
+        let this_run = Tick::new(4);
+        let summary_tick = atomic_summary_tick(this_run);
         let ticks = ComponentTicksMut {
             added: &mut component_ticks.added,
             changed: &mut component_ticks.changed,
             changed_by: caller.as_mut(),
             last_run: Tick::new(3),
-            this_run: Tick::new(4),
+            this_run,
+            summary_tick: Some(&summary_tick),
         };
         let mut res = R {};
 
@@ -184,13 +286,16 @@ mod tests {
         };
         let mut res = R {};
         let mut caller = MaybeLocation::caller();
+        let this_run = Tick::new(4);
+        let summary_tick = atomic_summary_tick(this_run);
 
         let val = Mut::new(
             &mut res,
             &mut component_ticks.added,
             &mut component_ticks.changed,
+            Some(&summary_tick),
             Tick::new(2), // last_run
-            Tick::new(4), // this_run
+            this_run,
             caller.as_mut(),
         );
 
@@ -205,12 +310,15 @@ mod tests {
             changed: Tick::new(2),
         };
         let mut caller = MaybeLocation::caller();
+        let this_run = Tick::new(4);
+        let summary_tick = atomic_summary_tick(this_run);
         let ticks = ComponentTicksMut {
             added: &mut component_ticks.added,
             changed: &mut component_ticks.changed,
             changed_by: caller.as_mut(),
             last_run: Tick::new(3),
-            this_run: Tick::new(4),
+            this_run,
+            summary_tick: Some(&summary_tick),
         };
         let mut res = R {};
 
@@ -238,12 +346,14 @@ mod tests {
             changed: Tick::new(2),
         };
         let mut caller = MaybeLocation::caller();
+        let summary_tick = atomic_summary_tick(this_run);
         let ticks = ComponentTicksMut {
             added: &mut component_ticks.added,
             changed: &mut component_ticks.changed,
             changed_by: caller.as_mut(),
             last_run,
             this_run,
+            summary_tick: Some(&summary_tick),
         };
 
         let mut outer = Outer(0);
@@ -326,12 +436,14 @@ mod tests {
             changed: Tick::new(2),
         };
         let mut caller = MaybeLocation::caller();
+        let summary_tick = atomic_summary_tick(this_run);
         let ticks = ComponentTicksMut {
             added: &mut component_ticks.added,
             changed: &mut component_ticks.changed,
             changed_by: caller.as_mut(),
             last_run,
             this_run,
+            summary_tick: Some(&summary_tick),
         };
 
         let mut value: i32 = 5;
@@ -345,7 +457,7 @@ mod tests {
 
         let mut new = value.map_unchanged(|ptr| {
             // SAFETY: The underlying type of `ptr` matches `reflect_from_ptr`.
-            unsafe { reflect_from_ptr.as_reflect_mut(ptr) }
+            unsafe { reflect_from_ptr.ptr_as_reflect_mut(ptr) }
         });
 
         assert!(!new.is_changed());
@@ -362,12 +474,15 @@ mod tests {
             changed: Tick::new(2),
         };
         let mut caller = MaybeLocation::caller();
+        let this_run = Tick::new(4);
+        let summary_tick = atomic_summary_tick(this_run);
         let ticks = ComponentTicksMut {
             added: &mut component_ticks.added,
             changed: &mut component_ticks.changed,
             changed_by: caller.as_mut(),
             last_run: Tick::new(3),
-            this_run: Tick::new(4),
+            this_run,
+            summary_tick: Some(&summary_tick),
         };
         let mut c = C {};
 

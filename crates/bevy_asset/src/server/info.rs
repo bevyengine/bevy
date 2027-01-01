@@ -22,10 +22,10 @@ use crossbeam_channel::Sender;
 use thiserror::Error;
 use tracing::warn;
 
-#[derive(Debug)]
 pub(crate) struct AssetInfo {
     weak_handle: Weak<StrongHandle>,
     pub(crate) path: Option<AssetPath<'static>>,
+    pub(crate) meta_transform: Option<MetaTransform>,
     pub(crate) load_state: LoadState,
     pub(crate) dep_load_state: DependencyLoadState,
     pub(crate) rec_dep_load_state: RecursiveDependencyLoadState,
@@ -49,11 +49,52 @@ pub(crate) struct AssetInfo {
     pub(crate) waiting_tasks: Vec<Waker>,
 }
 
+// Manual Debug impl since MetaTransform is not Debug.
+impl core::fmt::Debug for AssetInfo {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AssetInfo")
+            .field("weak_handle", &self.weak_handle)
+            .field("path", &self.path)
+            .field(
+                "meta_transform",
+                if self.meta_transform.is_some() {
+                    &"yes"
+                } else {
+                    &"no"
+                },
+            )
+            .field("load_state", &self.load_state)
+            .field("dep_load_state", &self.dep_load_state)
+            .field("rec_dep_load_state", &self.rec_dep_load_state)
+            .field("loading_dependencies", &self.loading_dependencies)
+            .field("failed_dependencies", &self.failed_dependencies)
+            .field("loading_rec_dependencies", &self.loading_rec_dependencies)
+            .field("failed_rec_dependencies", &self.failed_rec_dependencies)
+            .field(
+                "dependents_waiting_on_load",
+                &self.dependents_waiting_on_load,
+            )
+            .field(
+                "dependents_waiting_on_recursive_dep_load",
+                &self.dependents_waiting_on_recursive_dep_load,
+            )
+            .field("loader_dependencies", &self.loader_dependencies)
+            .field("handle_drops_to_skip", &self.handle_drops_to_skip)
+            .field("waiting_tasks", &self.waiting_tasks)
+            .finish()
+    }
+}
+
 impl AssetInfo {
-    fn new(weak_handle: Weak<StrongHandle>, path: Option<AssetPath<'static>>) -> Self {
+    fn new(
+        weak_handle: Weak<StrongHandle>,
+        path: Option<AssetPath<'static>>,
+        meta_transform: Option<MetaTransform>,
+    ) -> Self {
         Self {
             weak_handle,
             path,
+            meta_transform,
             load_state: LoadState::NotLoaded,
             dep_load_state: DependencyLoadState::NotLoaded,
             rec_dep_load_state: RecursiveDependencyLoadState::NotLoaded,
@@ -153,8 +194,8 @@ impl AssetInfos {
             }
         }
 
-        let handle = provider.reserve_handle_internal(true, path.clone(), meta_transform);
-        let mut info = AssetInfo::new(Arc::downgrade(&handle), path);
+        let handle = provider.reserve_handle_internal(true, path.clone());
+        let mut info = AssetInfo::new(Arc::downgrade(&handle), path, meta_transform);
         if loading {
             info.load_state = LoadState::Loading;
             info.dep_load_state = DependencyLoadState::Loading;
@@ -223,6 +264,13 @@ impl AssetInfos {
 
         match handles.entry(type_id) {
             TypeIdHashMapEntry::Occupied(entry) => {
+                // If we already have an entry for this path + type_id combo, we will ignore the
+                // meta_transform. This means that loading with_settings after the first load are
+                // **ignored**. It would be nice to fix this in the future
+                // (https://github.com/bevyengine/bevy/issues/11111). For now, drop the
+                // meta_transform to make sure we don't use it.
+                drop(meta_transform);
+
                 let index = *entry.get();
                 // if there is a path_to_id entry, info always exists
                 let info = self
@@ -258,7 +306,7 @@ impl AssetInfos {
                         .handle_providers
                         .get(&type_id)
                         .ok_or(MissingHandleProviderError(type_id))?;
-                    let handle = provider.get_handle(index, true, Some(path), meta_transform);
+                    let handle = provider.get_handle(index, true, Some(path));
                     info.weak_handle = Arc::downgrade(&handle);
                     Ok((UntypedHandle::Strong(handle), should_load))
                 }
@@ -381,8 +429,12 @@ impl AssetInfos {
     }
 
     /// Returns `true` if the asset should be removed from the collection.
-    pub(crate) fn process_handle_drop(&mut self, index: ErasedAssetIndex) -> bool {
-        Self::process_handle_drop_internal(
+    pub(crate) fn process_handle_drop(
+        &mut self,
+        index: ErasedAssetIndex,
+        sender: &Sender<InternalAssetEvent>,
+    ) -> bool {
+        let Some(info) = Self::process_handle_drop_internal(
             &mut self.infos,
             &mut self.path_to_index,
             &mut self.loader_dependents,
@@ -390,7 +442,26 @@ impl AssetInfos {
             &mut self.pending_tasks,
             self.watching_for_changes,
             index,
-        )
+        ) else {
+            return false;
+        };
+
+        // The dropped asset will never finish loading, so release its waiting dependents.
+        for waiting_id in info.dependents_waiting_on_load {
+            if let Some(waiting_info) = self.infos.get_mut(&waiting_id) {
+                waiting_info.loading_dependencies.remove(&index);
+                if waiting_info.loading_dependencies.is_empty()
+                    && !waiting_info.dep_load_state.is_failed()
+                {
+                    waiting_info.dep_load_state = DependencyLoadState::Loaded;
+                }
+            }
+        }
+        for waiting_id in info.dependents_waiting_on_recursive_dep_load {
+            Self::propagate_loaded_state(self, index, waiting_id, sender);
+        }
+
+        true
     }
 
     /// Updates [`AssetInfo`] / load state for an asset that has finished loading (and relevant dependencies / dependents).
@@ -455,7 +526,9 @@ impl AssetInfos {
                 match dep_info.load_state {
                     LoadState::NotLoaded | LoadState::Loading => {
                         // If dependency is loading, wait for it.
-                        dep_info.dependents_waiting_on_load.insert(loaded_asset_index);
+                        dep_info
+                            .dependents_waiting_on_load
+                            .insert(loaded_asset_index);
                         true
                     }
                     LoadState::Loaded => {
@@ -471,12 +544,13 @@ impl AssetInfos {
                     }
                 }
             } else {
-                // the dependency id does not exist, which implies it was manually removed or never existed in the first place
+                // The dependency was dropped or never existed, so it will never finish loading.
                 warn!(
-                    "Dependency {} from asset {} is unknown. This asset's dependency load status will not switch to 'Loaded' until the unknown dependency is loaded.",
+                    "Dependency {} from asset {} is unknown. Treating it as loaded.",
                     dep_id, loaded_asset_index
                 );
-                true
+                loading_rec_deps.remove(dep_id);
+                false
             }
         });
 
@@ -715,16 +789,16 @@ impl AssetInfos {
         pending_tasks: &mut HashMap<ErasedAssetIndex, Task<()>>,
         watching_for_changes: bool,
         index: ErasedAssetIndex,
-    ) -> bool {
+    ) -> Option<AssetInfo> {
         let Entry::Occupied(mut entry) = infos.entry(index) else {
             // Either the asset was already dropped, it doesn't exist, or it isn't managed by the asset server
             // None of these cases should result in a removal from the Assets collection
-            return false;
+            return None;
         };
 
         if entry.get_mut().handle_drops_to_skip > 0 {
             entry.get_mut().handle_drops_to_skip -= 1;
-            return false;
+            return None;
         }
 
         pending_tasks.remove(&index);
@@ -733,7 +807,7 @@ impl AssetInfos {
 
         let info = entry.remove();
         let Some(path) = &info.path else {
-            return true;
+            return Some(info);
         };
 
         if watching_for_changes {
@@ -753,7 +827,7 @@ impl AssetInfos {
             }
         };
 
-        true
+        Some(info)
     }
 
     /// Consumes all current handle drop events. This will update information in [`AssetInfos`], but it
@@ -761,22 +835,17 @@ impl AssetInfos {
     /// This should only be called if `Assets` storage isn't being used (such as in [`AssetProcessor`](crate::processor::AssetProcessor))
     ///
     /// [`Assets`]: crate::Assets
-    pub(crate) fn consume_handle_drop_events(&mut self) {
+    pub(crate) fn consume_handle_drop_events(&mut self, sender: &Sender<InternalAssetEvent>) {
+        let mut drop_events = Vec::new();
         for provider in self.handle_providers.values() {
             while let Ok(drop_event) = provider.drop_receiver.try_recv() {
-                let id = drop_event.index;
                 if drop_event.asset_server_managed {
-                    Self::process_handle_drop_internal(
-                        &mut self.infos,
-                        &mut self.path_to_index,
-                        &mut self.loader_dependents,
-                        &mut self.living_labeled_assets,
-                        &mut self.pending_tasks,
-                        self.watching_for_changes,
-                        id,
-                    );
+                    drop_events.push(drop_event.index);
                 }
             }
+        }
+        for id in drop_events {
+            self.process_handle_drop(id, sender);
         }
     }
 }

@@ -7,7 +7,7 @@ use bevy_app::{App, Plugin, PostUpdate, Startup};
 use bevy_asset::{Assets, Handle};
 use bevy_camera::{
     visibility::{RenderLayers, Visibility},
-    Camera, Camera3d,
+    Camera, Camera3d, ClearColorConfig,
 };
 use bevy_color::Color;
 use bevy_ecs::{
@@ -18,12 +18,10 @@ use bevy_ecs::{
     schedule::IntoScheduleConfigs,
     system::{Commands, Query, Res, ResMut},
 };
-use bevy_math::{
-    primitives::{Cone, Cuboid, Cylinder, Torus},
-    Quat, Vec3,
-};
+use bevy_math::{Quat, Vec3};
 use bevy_mesh::{Mesh, Mesh3d, MeshBuilder, Meshable};
 use bevy_pbr::{MeshMaterial3d, StandardMaterial};
+use bevy_shape::{Cone, Cuboid, Cylinder, Torus};
 use bevy_transform::{
     components::{GlobalTransform, Transform},
     systems::propagate_transforms_for,
@@ -201,6 +199,15 @@ fn spawn_gizmo_meshes(
         .mesh()
         .build(),
     );
+    let view_scale_mesh = meshes.add(
+        Cuboid::new(
+            SCALE_CUBE_SIZE * 1.5,
+            SCALE_CUBE_SIZE * 1.5,
+            SCALE_CUBE_SIZE * 1.5,
+        )
+        .mesh()
+        .build(),
+    );
 
     // Axis rotations: cylinder default is Y-up
     let axis_rotation = |axis: TransformGizmoAxis| -> Quat {
@@ -335,6 +342,16 @@ fn spawn_gizmo_meshes(
         );
     }
 
+    // View-axis cube (scale)
+    spawn_child(
+        &mut commands,
+        view_scale_mesh,
+        make_mat(TransformGizmoAxis::View),
+        Transform::IDENTITY,
+        TransformGizmoAxis::View,
+        TransformGizmoMode::Scale,
+    );
+
     // --- Overlay camera ---
     // This camera renders only the gizmo layer, after the main camera (order: 1),
     // without clearing the color buffer — so gizmo meshes appear on top of everything.
@@ -342,6 +359,7 @@ fn spawn_gizmo_meshes(
         Camera3d::default(),
         Camera {
             order: 1,
+            clear_color: ClearColorConfig::None,
             ..Default::default()
         },
         GizmoOverlayCamera,

@@ -101,7 +101,7 @@ pub fn init_motion_blur_pipeline(
     asset_server: Res<AssetServer>,
 ) {
     let fullscreen_shader = fullscreen_shader.clone();
-    let fragment_shader = load_embedded_asset!(asset_server.as_ref(), "motion_blur.wgsl");
+    let fragment_shader = load_embedded_asset!(asset_server.as_ref(), "motion_blur.wesl");
     commands.insert_resource(MotionBlurPipeline::new(
         &render_device,
         fullscreen_shader,
@@ -130,7 +130,7 @@ impl SpecializedRenderPipeline for MotionBlurPipeline {
             shader_defs.push(ShaderDefVal::from("MULTISAMPLED"));
         }
 
-        #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+        #[cfg(all(feature = "webgl", target_family = "wasm", not(feature = "webgpu")))]
         {
             shader_defs.push("SIXTEEN_BYTE_ALIGNMENT".into());
         }

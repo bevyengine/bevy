@@ -1,10 +1,9 @@
 use crate::{
     change_detection::Tick,
     prelude::World,
-    query::FilteredAccessSet,
     system::{
-        ExclusiveSystemParam, ReadOnlySystemParam, SystemMeta, SystemParam,
-        SystemParamValidationError,
+        ReadOnlySystemParam, SystemAccess, SystemMeta, SystemParam, SystemParamAccessConflict,
+        SystemParamExclusivity, SystemParamValidationError,
     },
     world::unsafe_world_cell::UnsafeWorldCell,
 };
@@ -56,15 +55,16 @@ impl SystemName {
 unsafe impl SystemParam for SystemName {
     type State = ();
     type Item<'w, 's> = SystemName;
+    const EXCLUSIVITY: SystemParamExclusivity = SystemParamExclusivity::Never;
 
     fn init_state(_world: &mut World) -> Self::State {}
 
     fn init_access(
         _state: &Self::State,
         _system_meta: &mut SystemMeta,
-        _component_access_set: &mut FilteredAccessSet,
-        _world: &mut World,
-    ) {
+        _system_access: &mut SystemAccess,
+    ) -> Result<(), SystemParamAccessConflict> {
+        Ok(())
     }
 
     #[inline]
@@ -80,20 +80,6 @@ unsafe impl SystemParam for SystemName {
 
 // SAFETY: Only reads internal system state
 unsafe impl ReadOnlySystemParam for SystemName {}
-
-impl ExclusiveSystemParam for SystemName {
-    type State = ();
-    type Item<'s> = SystemName;
-
-    fn init(_world: &mut World, _system_meta: &mut SystemMeta) -> Self::State {}
-
-    fn get_param<'s>(
-        _state: &'s mut Self::State,
-        system_meta: &SystemMeta,
-    ) -> Result<Self::Item<'s>, SystemParamValidationError> {
-        Ok(SystemName(system_meta.name.clone()))
-    }
-}
 
 #[cfg(test)]
 #[cfg(all(feature = "trace", feature = "debug"))]

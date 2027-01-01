@@ -2,13 +2,10 @@ use core::borrow::Borrow;
 
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::{component::Component, entity::EntityHashMap, reflect::ReflectComponent};
-use bevy_math::{
-    bounding::{Aabb3d, BoundingVolume},
-    primitives::{HalfSpace, ViewFrustum},
-    Affine3A, Mat3A, Vec3, Vec3A,
-};
+use bevy_math::{Affine3A, Mat3A, Vec3, Vec3A};
 use bevy_mesh::{Mesh, VertexAttributeValues};
 use bevy_reflect::prelude::*;
+use bevy_shape::{Aabb3d, BoundingVolume, HalfSpace, ViewFrustum};
 
 pub trait MeshAabb {
     /// Compute the Axis-Aligned Bounding Box of the mesh vertices in model space,
@@ -441,9 +438,17 @@ pub enum CubemapLayout {
     SequenceHorizontal = 3,
 }
 
+/// A directional light's per-view list of cascade frusta.
+///
+/// Only views whose [`RenderLayers`](crate::visibility::RenderLayers) intersect the light's
+/// [`RenderLayers`](crate::visibility::RenderLayers) are included.
 #[derive(Component, Debug, Default, Reflect, Clone)]
 #[reflect(Component, Default, Debug, Clone)]
 pub struct CascadesFrusta {
+    /// Map from a view to its cascade frusta.
+    ///
+    /// Views that do not share any [`RenderLayers`](crate::visibility::RenderLayers) with the
+    /// light are absent, so indexing this map by an arbitrary camera entity may panic.
     pub frusta: EntityHashMap<Vec<Frustum>>,
 }
 

@@ -41,10 +41,11 @@ use bevy_render::erased_render_asset::{
     ErasedRenderAsset, ErasedRenderAssetPlugin, ErasedRenderAssets, PrepareAssetError,
 };
 use bevy_render::material_bind_groups::{
-    material_uses_bindless_resources, MaterialBindGroupAllocators, MaterialBindingId,
-    RenderMaterialBindings,
+    material_uses_bindless_resources, FallbackBuffer, MaterialBindGroupAllocators,
+    MaterialBindingId, RenderMaterialBindings,
 };
 use bevy_render::render_asset::{prepare_assets, RenderAssets};
+use bevy_render::storage::GpuShaderBuffer;
 use bevy_render::sync_world::MainEntityHashSet;
 use bevy_render::view::RenderVisibleEntities;
 use bevy_render::GpuResourceAppExt;
@@ -53,7 +54,6 @@ use bevy_render::{
     batching::gpu_preprocessing::GpuPreprocessingSupport,
     extract_resource::ExtractResource,
     mesh::RenderMesh,
-    prelude::*,
     render_phase::*,
     render_resource::*,
     renderer::RenderDevice,
@@ -63,7 +63,6 @@ use bevy_render::{
 };
 use bevy_render::{mesh::allocator::MeshAllocator, sync_world::MainEntityHashMap};
 use bevy_shader::{Shader, ShaderDefVal};
-use bevy_utils::Parallel;
 use core::{
     any::{Any, TypeId},
     hash::Hash,
@@ -97,7 +96,7 @@ pub const MATERIAL_BIND_GROUP_INDEX: usize = 3;
 /// # use bevy_color::LinearRgba;
 /// # use bevy_color::palettes::basic::RED;
 /// # use bevy_asset::{Handle, AssetServer, Assets, Asset};
-/// # use bevy_math::primitives::Capsule3d;
+/// # use bevy_shape::Capsule3d;
 /// #
 /// #[derive(AsBindGroup, Debug, Clone, Asset, TypePath)]
 /// pub struct CustomMaterial {
@@ -116,7 +115,7 @@ pub const MATERIAL_BIND_GROUP_INDEX: usize = 3;
 /// // functions that are relevant for your material.
 /// impl Material for CustomMaterial {
 ///     fn fragment_shader() -> ShaderRef {
-///         "shaders/custom_material.wgsl".into()
+///         "shaders/custom_material.wesl".into()
 ///     }
 /// }
 ///
@@ -137,12 +136,12 @@ pub const MATERIAL_BIND_GROUP_INDEX: usize = 3;
 /// }
 /// ```
 ///
-/// In WGSL shaders, the material's binding would look like this:
+/// In WESL shaders, the material's binding would look like this:
 ///
 /// ```wgsl
-/// @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> color: vec4<f32>;
-/// @group(#{MATERIAL_BIND_GROUP}) @binding(1) var color_texture: texture_2d<f32>;
-/// @group(#{MATERIAL_BIND_GROUP}) @binding(2) var color_sampler: sampler;
+/// @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> color: vec4<f32>;
+/// @group(constants::MATERIAL_BIND_GROUP) @binding(1) var color_texture: texture_2d<f32>;
+/// @group(constants::MATERIAL_BIND_GROUP) @binding(2) var color_sampler: sampler;
 /// ```
 pub trait Material: Asset + AsBindGroup + Clone + Sized {
     /// Returns this material's vertex shader. If [`ShaderRef::Default`] is returned, the default mesh vertex shader
@@ -171,19 +170,19 @@ pub trait Material: Asset + AsBindGroup + Clone + Sized {
         OpaqueRendererMethod::Forward
     }
 
-    #[inline]
     /// Add a bias to the view depth of the mesh which can be used to force a specific render order.
     /// for meshes with similar depth, to avoid z-fighting.
     /// The bias is in depth-texture units so large values may be needed to overcome small depth differences.
+    #[inline]
     fn depth_bias(&self) -> f32 {
         0.0
     }
 
-    #[inline]
     /// Returns whether the material would like to read from [`ViewTransmissionTexture`].
     ///
     /// This allows taking color output from the [`Opaque3d`] pass as an input, (for screen-space transmission) but requires
     /// rendering to take place in a separate [`Transmissive3d`] pass.
+    #[inline]
     fn reads_view_transmission_texture(&self) -> bool {
         false
     }
@@ -575,6 +574,17 @@ impl SpecializedMeshPipeline for MaterialPipelineSpecializer {
             specialize(&self.pipeline as &dyn Any, &mut descriptor, layout, key)?;
         }
 
+        if let Some(ref depth_stencil) = descriptor.depth_stencil
+            && depth_stencil.stencil.is_enabled()
+            && !depth_stencil.format.has_stencil_aspect()
+        {
+            return Err(
+                SpecializedMeshPipelineError::IncompatibleDepthStencilFormat {
+                    format: depth_stencil.format,
+                },
+            );
+        }
+
         Ok(descriptor)
     }
 }
@@ -662,7 +672,7 @@ impl RenderMaterialInstances {
     ///
     /// Meshes almost always have materials, but in very specific circumstances
     /// involving custom pipelines they won't. (See the
-    /// `specialized_mesh_pipelines` example.)
+    /// [`specialized_mesh_pipeline` example](https://github.com/bevyengine/bevy/blob/latest/examples/shader_advanced/specialized_mesh_pipeline.rs).)
     pub(crate) fn mesh_material(&self, entity: MainEntity) -> Option<UntypedAssetId> {
         self.instances
             .get(&entity)
@@ -704,7 +714,7 @@ pub const fn alpha_mode_pipeline_key(alpha_mode: AlphaMode, msaa: &Msaa) -> Mesh
 
 pub const fn tonemapping_pipeline_key(tonemapping: Tonemapping) -> MeshPipelineKey {
     match tonemapping {
-        Tonemapping::None => MeshPipelineKey::TONEMAP_METHOD_NONE,
+        Tonemapping::None | Tonemapping::Linear => MeshPipelineKey::TONEMAP_METHOD_LINEAR,
         Tonemapping::Reinhard => MeshPipelineKey::TONEMAP_METHOD_REINHARD,
         Tonemapping::ReinhardLuminance => MeshPipelineKey::TONEMAP_METHOD_REINHARD_LUMINANCE,
         Tonemapping::AcesFitted => MeshPipelineKey::TONEMAP_METHOD_ACES_FITTED,
@@ -740,9 +750,9 @@ fn mark_meshes_as_changed_if_their_materials_changed<M>(
 ) where
     M: Material,
 {
-    changed_meshes_query.par_iter_mut().for_each(|mut mesh| {
+    for mut mesh in &mut changed_meshes_query {
         mesh.set_changed();
-    });
+    }
 }
 
 /// Fills the [`RenderMaterialInstances`] resources from the meshes in the
@@ -807,29 +817,19 @@ fn early_sweep_material_instances<M>(
     }
 }
 
-/// Removes mesh materials from [`RenderMaterialInstances`] when their
-/// [`ViewVisibility`] components are removed.
+/// Bumps [`RenderMaterialInstances::current_change_tick`] in preparation for a
+/// new frame.
 ///
-/// This runs after all invocations of `early_sweep_material_instances` and is
-/// responsible for bumping [`RenderMaterialInstances::current_change_tick`] in
-/// preparation for a new frame.
-pub fn late_sweep_material_instances(
-    mut material_instances: ResMut<RenderMaterialInstances>,
-    mut removed_meshes_query: Extract<RemovedComponents<Mesh3d>>,
-) {
+/// This runs after all invocations of `early_sweep_material_instances`, which
+/// remove the entries of entities that lost their material, including despawned
+/// ones.
+///
+/// Removing [`Mesh3d`] deliberately leaves the entry in place: the entity is
+/// not drawn without a mesh, and `extract_mesh_materials` would not restore the
+/// entry if the [`Mesh3d`] were added again, because neither the material nor
+/// the [`ViewVisibility`] has to change for that.
+pub fn late_sweep_material_instances(mut material_instances: ResMut<RenderMaterialInstances>) {
     let last_change_tick = material_instances.current_change_tick;
-
-    for entity in removed_meshes_query.read() {
-        if let Entry::Occupied(occupied_entry) = material_instances.instances.entry(entity.into()) {
-            // Only sweep the entry if it wasn't updated this frame. It's
-            // possible that a `ViewVisibility` component was removed and
-            // re-added in the same frame.
-            if occupied_entry.get().last_change_tick != last_change_tick {
-                occupied_entry.remove();
-            }
-        }
-    }
-
     material_instances
         .current_change_tick
         .set(last_change_tick.get() + 1);
@@ -922,7 +922,6 @@ pub fn check_entities_needing_specialization<M>(
             With<MeshMaterial3d<M>>,
         ),
     >,
-    mut par_local: Local<Parallel<Vec<Entity>>>,
     mut entities_needing_specialization: ResMut<EntitiesNeedingSpecialization<M>>,
     mut removed_mesh_3d_components: RemovedComponents<Mesh3d>,
     mut removed_mesh_material_3d_components: RemovedComponents<MeshMaterial3d<M>>,
@@ -933,10 +932,9 @@ pub fn check_entities_needing_specialization<M>(
     entities_needing_specialization.removed.clear();
 
     // Gather all entities that need their specializations regenerated.
-    needs_specialization
-        .par_iter()
-        .for_each(|entity| par_local.borrow_local_mut().push(entity));
-    par_local.drain_into(&mut entities_needing_specialization.changed);
+    entities_needing_specialization
+        .changed
+        .extend(needs_specialization.iter());
 
     // All entities that removed their `Mesh3d` or `MeshMaterial3d` components
     // need to have their specializations removed as well.
@@ -1095,6 +1093,10 @@ pub(crate) fn specialize_material_meshes(
                     continue;
                 };
                 let Some(mesh) = render_meshes.get(mesh_instance.mesh_asset_id()) else {
+                    // Retry specialization once the mesh is ready.
+                    view_pending_mesh_material_queues
+                        .current_frame
+                        .insert((*render_entity, *visible_entity));
                     continue;
                 };
                 let Some(material) = render_materials.get(material_instance.asset_id) else {
@@ -1201,12 +1203,16 @@ pub fn queue_material_meshes(
     mut transmissive_render_phases: ResMut<ViewSortedRenderPhases<Transmissive3d>>,
     mut transparent_render_phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
     mut pending_mesh_material_queues: ResMut<PendingMeshMaterialQueues>,
-    views: Query<(&ExtractedView, &RenderVisibleEntities)>,
+    views: Query<(
+        &ExtractedView,
+        &RenderVisibleEntities,
+        Has<ScreenSpaceTransmission>,
+    )>,
     specialized_material_pipeline_cache: ResMut<SpecializedMaterialPipelineCache>,
     dirty_specializations: Res<DirtySpecializations>,
     mut mesh_instances_queued_this_iteration_scratch_space: Local<MainEntityHashSet>,
 ) {
-    for (view, visible_entities) in &views {
+    for (view, visible_entities, has_transmission) in &views {
         let (
             Some(opaque_phase),
             Some(alpha_mask_phase),
@@ -1294,7 +1300,21 @@ pub fn queue_material_meshes(
                 continue;
             };
 
-            match material.properties.render_phase_type {
+            let render_phase_type = if !has_transmission {
+                // Fall back to rendering based on alpha mode when `ScreenSpaceTransmission` is disabled
+                match material.properties.alpha_mode {
+                    AlphaMode::Blend
+                    | AlphaMode::Premultiplied
+                    | AlphaMode::Add
+                    | AlphaMode::Multiply => RenderPhaseType::Transparent,
+                    AlphaMode::Opaque | AlphaMode::AlphaToCoverage => RenderPhaseType::Opaque,
+                    AlphaMode::Mask(_) => RenderPhaseType::AlphaMask,
+                }
+            } else {
+                material.properties.render_phase_type
+            };
+
+            match render_phase_type {
                 RenderPhaseType::Transmissive => {
                     let Some(draw_function) = material
                         .properties
@@ -1369,6 +1389,14 @@ pub fn queue_material_meshes(
                 }
                 // Alpha mask
                 RenderPhaseType::AlphaMask => {
+                    if material.properties.render_method == OpaqueRendererMethod::Deferred {
+                        // Even though we aren't going to insert the entity into
+                        // a bin, we still want to update its cache entry. That
+                        // way, we know we don't need to re-examine it in future
+                        // frames.
+                        alpha_mask_phase.update_cache(*visible_entity, None);
+                        continue;
+                    }
                     let Some(draw_function) = material
                         .properties
                         .get_draw_function(MainPassAlphaMaskDrawFunction)
@@ -1599,17 +1627,21 @@ where
         SRes<RenderDevice>,
         SRes<PipelineCache>,
         SRes<DefaultOpaqueRendererMethod>,
+        SRes<FallbackBuffer>,
+        SRes<RenderAssets<GpuShaderBuffer>>,
         SResMut<MaterialBindGroupAllocators>,
         SResMut<RenderMaterialBindings>,
-        SRes<DrawFunctions<Opaque3d>>,
-        SRes<DrawFunctions<AlphaMask3d>>,
-        SRes<DrawFunctions<Transmissive3d>>,
-        SRes<DrawFunctions<Transparent3d>>,
-        SRes<DrawFunctions<Opaque3dPrepass>>,
-        SRes<DrawFunctions<AlphaMask3dPrepass>>,
-        SRes<DrawFunctions<Opaque3dDeferred>>,
-        SRes<DrawFunctions<AlphaMask3dDeferred>>,
-        SRes<DrawFunctions<Shadow>>,
+        (
+            SRes<DrawFunctions<Opaque3d>>,
+            SRes<DrawFunctions<AlphaMask3d>>,
+            SRes<DrawFunctions<Transmissive3d>>,
+            SRes<DrawFunctions<Transparent3d>>,
+            SRes<DrawFunctions<Opaque3dPrepass>>,
+            SRes<DrawFunctions<AlphaMask3dPrepass>>,
+            SRes<DrawFunctions<Opaque3dDeferred>>,
+            SRes<DrawFunctions<AlphaMask3dDeferred>>,
+            SRes<DrawFunctions<Shadow>>,
+        ),
         SRes<MaterialShaders<M>>,
         M::Param,
     );
@@ -1621,17 +1653,21 @@ where
             render_device,
             pipeline_cache,
             default_opaque_render_method,
+            fallback_buffer,
+            shader_buffer_assets,
             bind_group_allocators,
             render_material_bindings,
-            opaque_draw_functions,
-            alpha_mask_draw_functions,
-            transmissive_draw_functions,
-            transparent_draw_functions,
-            opaque_prepass_draw_functions,
-            alpha_mask_prepass_draw_functions,
-            opaque_deferred_draw_functions,
-            alpha_mask_deferred_draw_functions,
-            shadow_draw_functions,
+            (
+                opaque_draw_functions,
+                alpha_mask_draw_functions,
+                transmissive_draw_functions,
+                transparent_draw_functions,
+                opaque_prepass_draw_functions,
+                alpha_mask_prepass_draw_functions,
+                opaque_deferred_draw_functions,
+                alpha_mask_deferred_draw_functions,
+                shadow_draw_functions,
+            ),
             material_shaders,
             material_param,
         ): &mut SystemParamItem<Self::Param>,
@@ -1646,6 +1682,8 @@ where
             bind_group_allocators,
             render_device,
             pipeline_cache,
+            fallback_buffer,
+            shader_buffer_assets,
         )?;
 
         let shadows_enabled = M::enable_shadows();
@@ -1704,23 +1742,17 @@ where
             OpaqueRendererMethod::Deferred => OpaqueRendererMethod::Deferred,
             OpaqueRendererMethod::Auto => default_opaque_render_method.0,
         };
+        let alpha_mode = material.alpha_mode();
+        let reads_view_transmission_texture = material.reads_view_transmission_texture();
 
-        let mut mesh_pipeline_key_bits = MeshPipelineKey::empty();
-        mesh_pipeline_key_bits.set(
-            MeshPipelineKey::READS_VIEW_TRANSMISSION_TEXTURE,
-            material.reads_view_transmission_texture(),
-        );
-
-        let reads_view_transmission_texture =
-            mesh_pipeline_key_bits.contains(MeshPipelineKey::READS_VIEW_TRANSMISSION_TEXTURE);
-
+        let mesh_pipeline_key_bits = MeshPipelineKey::empty();
         let mesh_pipeline_key_bits = ErasedMeshPipelineKey::new(mesh_pipeline_key_bits);
 
-        let render_phase_type = match material.alpha_mode() {
+        let render_phase_type = match alpha_mode {
+            _ if reads_view_transmission_texture => RenderPhaseType::Transmissive,
             AlphaMode::Blend | AlphaMode::Premultiplied | AlphaMode::Add | AlphaMode::Multiply => {
                 RenderPhaseType::Transparent
             }
-            _ if reads_view_transmission_texture => RenderPhaseType::Transmissive,
             AlphaMode::Opaque | AlphaMode::AlphaToCoverage => RenderPhaseType::Opaque,
             AlphaMode::Mask(_) => RenderPhaseType::AlphaMask,
         };
@@ -1734,7 +1766,7 @@ where
         Ok(PreparedMaterial {
             binding,
             properties: Arc::new(MaterialProperties {
-                alpha_mode: material.alpha_mode(),
+                alpha_mode,
                 depth_bias: material.depth_bias(),
                 reads_view_transmission_texture,
                 render_phase_type,
@@ -1757,7 +1789,7 @@ where
 
     fn unload_asset(
         source_asset: AssetId<Self::SourceAsset>,
-        (_, _, _, bind_group_allocators, render_material_bindings, ..): &mut SystemParamItem<
+        (_, _, _, _, _, bind_group_allocators, render_material_bindings, ..): &mut SystemParamItem<
             Self::Param,
         >,
     ) {
@@ -1805,12 +1837,145 @@ pub(crate) trait MaterialPropertiesExt {
 
 impl MaterialPropertiesExt for MaterialProperties {
     fn prepass_reads_material(&self) -> bool {
-        // The default prepass shaders doesn't need material's bind group,
-        // but for user provided prepass shaders currently we don't have a way to known this
-        // because material's bind group is used for both prepass and the other passes.
+        // The default prepass shaders don't need the material's bind group,
+        // but for user provided prepass shaders currently we don't have a way to know this
+        // because the material's bind group is used for both prepass and the other passes.
         //
         // So we have to disable the optimization for depth only prepass and always bind the material's bind group.
         self.get_shader(PrepassVertexShader).is_some()
             || self.get_shader(PrepassFragmentShader).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Extraction of [`RenderMaterialInstances`] into a test sub-app, without a
+    /// GPU.
+    mod material_instances {
+        use bevy_app::{App, AppLabel, TaskPoolPlugin};
+        use bevy_camera::visibility::ViewVisibility;
+        use bevy_ecs::{
+            entity::Entity,
+            schedule::{IntoScheduleConfigs, Schedule, ScheduleLabel, SystemSet},
+        };
+        use bevy_extract::{ExtractPlugin, ExtractSchedule};
+        use bevy_mesh::Mesh3d;
+        use bevy_render::sync_world::MainEntity;
+
+        use crate::material::{
+            early_sweep_material_instances, extract_mesh_materials, late_sweep_material_instances,
+            MaterialExtractionSystems, RenderMaterialInstances,
+        };
+        use crate::{MeshMaterial3d, StandardMaterial};
+
+        #[derive(AppLabel, Debug, Hash, PartialEq, Eq, Clone, Default, Copy)]
+        struct TestRenderApp;
+
+        #[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
+        struct TestRender;
+
+        #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+        enum TestRenderSystems {
+            ExtractCommands,
+            Cleanup,
+        }
+
+        fn app() -> App {
+            let mut app = App::new();
+            app.add_plugins((
+                TaskPoolPlugin::default(),
+                ExtractPlugin::<TestRenderApp>::new(
+                    |_, _| {},
+                    || Schedule::new(TestRender),
+                    TestRender.intern(),
+                    TestRenderSystems::ExtractCommands.intern(),
+                    TestRenderSystems::Cleanup.intern(),
+                ),
+            ));
+            let sub_app = app.get_sub_app_mut(TestRenderApp).unwrap();
+            sub_app.update_schedule = Some(TestRender.intern());
+            sub_app
+                .init_resource::<RenderMaterialInstances>()
+                .add_systems(
+                    ExtractSchedule,
+                    (
+                        extract_mesh_materials::<StandardMaterial>
+                            .in_set(MaterialExtractionSystems),
+                        early_sweep_material_instances::<StandardMaterial>
+                            .after(MaterialExtractionSystems)
+                            .before(late_sweep_material_instances),
+                        late_sweep_material_instances,
+                    ),
+                );
+            app
+        }
+
+        fn has_material(app: &App, entity: Entity) -> bool {
+            app.get_sub_app(TestRenderApp)
+                .unwrap()
+                .world()
+                .resource::<RenderMaterialInstances>()
+                .instances
+                .contains_key(&MainEntity::from(entity))
+        }
+
+        /// Spawns a visible mesh and extracts it once.
+        fn spawn_mesh(app: &mut App) -> Entity {
+            let entity = app
+                .world_mut()
+                .spawn((
+                    Mesh3d::default(),
+                    MeshMaterial3d::<StandardMaterial>::default(),
+                    ViewVisibility::VISIBLE,
+                ))
+                .id();
+            app.update();
+            assert!(has_material(app, entity));
+            entity
+        }
+
+        #[test]
+        fn mesh_added_again_on_a_later_frame_keeps_its_material() {
+            let mut app = app();
+            let entity = spawn_mesh(&mut app);
+
+            // Neither `ViewVisibility` nor the material changes here, so
+            // nothing would bring the entry back if it were removed.
+            app.world_mut().entity_mut(entity).remove::<Mesh3d>();
+            app.update();
+            assert!(has_material(&app, entity));
+
+            app.world_mut().entity_mut(entity).insert(Mesh3d::default());
+            app.update();
+            assert!(has_material(&app, entity));
+        }
+
+        #[test]
+        fn removed_material_and_despawned_mesh_lose_their_material() {
+            let mut app = app();
+            let stripped = spawn_mesh(&mut app);
+            let despawned = spawn_mesh(&mut app);
+
+            app.world_mut()
+                .entity_mut(stripped)
+                .remove::<MeshMaterial3d<StandardMaterial>>();
+            app.world_mut().despawn(despawned);
+            app.update();
+            assert!(!has_material(&app, stripped));
+            assert!(!has_material(&app, despawned));
+        }
+
+        #[test]
+        fn mesh_removed_and_added_in_one_frame_keeps_its_material() {
+            let mut app = app();
+            let entity = spawn_mesh(&mut app);
+
+            app.world_mut()
+                .entity_mut(entity)
+                .remove::<Mesh3d>()
+                .insert(Mesh3d::default());
+            app.update();
+            assert!(has_material(&app, entity));
+        }
     }
 }
