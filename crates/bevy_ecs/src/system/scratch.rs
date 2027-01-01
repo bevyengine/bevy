@@ -24,7 +24,7 @@ use crate::{
     world::{FromWorld, World},
 };
 
-/// A [`SystemParam`] the provides a system-private value of `S` as "scratch space" for the system.
+/// A [`SystemParam`] that provides a system-private value of `S` as "scratch space" for the system.
 ///
 /// This is similar to [`Local`] (in that the value is private to the system), but is automatically
 /// cleared after a system runs. Importantly, its allocations are **not removed** automatically.
