@@ -561,7 +561,9 @@ impl PrepassPipeline {
         if mesh_key.contains(MeshPipelineKey::DEFERRED_PREPASS) {
             shader_defs.push("DEFERRED_PREPASS".into());
         }
-        if mesh_key.contains(MeshPipelineKey::LIGHTMAPPED) {
+        if mesh_key.contains(MeshPipelineKey::LIGHTMAPPED)
+            && layout.0.contains(Mesh::ATTRIBUTE_UV_1)
+        {
             shader_defs.push("LIGHTMAP".into());
         }
         if mesh_key.contains(MeshPipelineKey::LIGHTMAP_BICUBIC_SAMPLING) {
