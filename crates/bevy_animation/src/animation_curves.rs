@@ -305,6 +305,18 @@ pub struct BlendableCurveEvaluator<B: Blendable> {
     property: Box<dyn BlendableProperty<Property = B>>,
 }
 
+impl<B: Blendable> BlendableCurveEvaluator<B> {
+    pub(super) fn push_value(&mut self, value: B, weight: f32, graph_node: BlendNodeIndex) {
+        self.evaluator
+            .stack
+            .push(BasicAnimationCurveEvaluatorStackElement {
+                value,
+                weight,
+                graph_node,
+            });
+    }
+}
+
 impl<P, C> BlendableCurve<P, C>
 where
     P: BlendableProperty,
@@ -412,8 +424,8 @@ impl<B: Blendable> AnimationCurveEvaluator for BlendableCurveEvaluator<B> {
         self.evaluator.push_blend_register(weight, graph_node)
     }
 
-    fn commit(&mut self, mut entity: AnimationEntityMut) -> Result<(), AnimationEvaluationError> {
-        let property = self.property.get_mut(&mut entity)?;
+    fn commit(&mut self, entity: &mut AnimationEntityMut) -> Result<(), AnimationEvaluationError> {
+        let property = self.property.get_mut(entity)?;
         *property = self
             .evaluator
             .stack
@@ -710,7 +722,7 @@ pub trait AnimationCurveEvaluator: Any + Send + Sync {
     ///
     /// The property on the component must be overwritten with the value from
     /// the stack, not blended with it.
-    fn commit(&mut self, entity: AnimationEntityMut) -> Result<(), AnimationEvaluationError>;
+    fn commit(&mut self, entity: &mut AnimationEntityMut) -> Result<(), AnimationEvaluationError>;
 }
 
 /// A [curve] defined by keyframes with values in a [blendable] type.
