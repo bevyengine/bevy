@@ -51,19 +51,19 @@ impl Dir {
     }
 
     /// Inserts textual data as an asset, at the `path` relative to this `Dir`.
-    pub fn insert_asset_text(&self, path: &Path, asset: &str) {
+    pub fn insert_asset_text(&self, path: impl AsRef<Path>, asset: &str) {
         self.insert_asset(path, asset.as_bytes().to_vec());
     }
 
     /// Inserts textual data as asset metadata, at the `path` relative to this `Dir`.
-    pub fn insert_meta_text(&self, path: &Path, asset: &str) {
+    pub fn insert_meta_text(&self, path: impl AsRef<Path>, asset: &str) {
         self.insert_meta(path, asset.as_bytes().to_vec());
     }
 
     /// Inserts a [`Vec`] of bytes or a `'static` array of bytes as an asset,
     /// at the `path` relative to this `Dir`.
-    pub fn insert_asset(&self, path: &Path, value: impl Into<Value>) {
-        self.insert_asset_internal(path, value.into());
+    pub fn insert_asset(&self, path: impl AsRef<Path>, value: impl Into<Value>) {
+        self.insert_asset_internal(path.as_ref(), value.into());
     }
 
     // Implements `insert_asset`, but with a non-generic `value` parameter. This
@@ -89,7 +89,8 @@ impl Dir {
     /// Removes the stored asset at `path`.
     ///
     /// Returns the [`Data`] stored if found, [`None`] otherwise.
-    pub fn remove_asset(&self, path: &Path) -> Option<Data> {
+    pub fn remove_asset(&self, path: impl AsRef<Path>) -> Option<Data> {
+        let path = path.as_ref();
         let mut dir = self.clone();
         if let Some(parent) = path.parent() {
             dir = self.get_or_insert_dir(parent);
@@ -104,8 +105,8 @@ impl Dir {
 
     /// Inserts a [`Vec`] of bytes or a `'static` array of bytes as asset metadata,
     /// at the `path` relative to this `Dir`.
-    pub fn insert_meta(&self, path: &Path, value: impl Into<Value>) {
-        self.insert_meta_internal(path, value.into());
+    pub fn insert_meta(&self, path: impl AsRef<Path>, value: impl Into<Value>) {
+        self.insert_meta_internal(path.as_ref(), value.into());
     }
 
     // Implements `insert_meta` - see `insert_asset_internal` for rationale.
@@ -130,7 +131,8 @@ impl Dir {
     /// Removes the stored metadata at `path`.
     ///
     /// Returns the [`Data`] stored if found, [`None`] otherwise.
-    pub fn remove_metadata(&self, path: &Path) -> Option<Data> {
+    pub fn remove_metadata(&self, path: impl AsRef<Path>) -> Option<Data> {
+        let path = path.as_ref();
         let mut dir = self.clone();
         if let Some(parent) = path.parent() {
             dir = self.get_or_insert_dir(parent);
@@ -145,7 +147,8 @@ impl Dir {
 
     /// Returns the `Dir` representing `path` relative to this `Dir`,
     /// creating a new one for it if necessary.
-    pub fn get_or_insert_dir(&self, path: &Path) -> Dir {
+    pub fn get_or_insert_dir(&self, path: impl AsRef<Path>) -> Dir {
+        let path = path.as_ref();
         let mut dir = self.clone();
         let mut full_path = PathBuf::new();
         for c in path.components() {
@@ -165,7 +168,8 @@ impl Dir {
     /// Removes the dir at `path`.
     ///
     /// Returns the [`Dir`] stored if found, [`None`] otherwise.
-    pub fn remove_dir(&self, path: &Path) -> Option<Dir> {
+    pub fn remove_dir(&self, path: impl AsRef<Path>) -> Option<Dir> {
+        let path = path.as_ref();
         let mut dir = self.clone();
         if let Some(parent) = path.parent() {
             dir = self.get_or_insert_dir(parent);
@@ -179,7 +183,8 @@ impl Dir {
     }
 
     /// Returns the `Dir` representing `path` relative to this `Dir`, if it exists.
-    pub fn get_dir(&self, path: &Path) -> Option<Dir> {
+    pub fn get_dir(&self, path: impl AsRef<Path>) -> Option<Dir> {
+        let path = path.as_ref();
         let mut dir = self.clone();
         for p in path.components() {
             let component = p.as_os_str().to_str().unwrap();
@@ -196,7 +201,8 @@ impl Dir {
     }
 
     /// Returns the asset stored at `path` relative to this `Dir`, if it exists.
-    pub fn get_asset(&self, path: &Path) -> Option<Data> {
+    pub fn get_asset(&self, path: impl AsRef<Path>) -> Option<Data> {
+        let path = path.as_ref();
         let mut dir = self.clone();
         if let Some(parent) = path.parent() {
             dir = dir.get_dir(parent)?;
@@ -213,7 +219,8 @@ impl Dir {
     }
 
     /// Returns the asset metadata stored at `path` relative to this `Dir`, if it exists.
-    pub fn get_metadata(&self, path: &Path) -> Option<Data> {
+    pub fn get_metadata(&self, path: impl AsRef<Path>) -> Option<Data> {
+        let path = path.as_ref();
         let mut dir = self.clone();
         if let Some(parent) = path.parent() {
             dir = dir.get_dir(parent)?;

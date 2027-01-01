@@ -14,7 +14,10 @@ use core::{fmt::Display, hash::Hash, time::Duration};
 use thiserror::Error;
 use tracing::warn;
 
-use super::{ErasedAssetReader, ErasedAssetWriter};
+use super::{
+    memory::{Dir, MemoryAssetReader, MemoryAssetWriter},
+    ErasedAssetReader, ErasedAssetWriter,
+};
 
 /// A reference to an "asset source", which maps to an [`AssetReader`](crate::io::AssetReader) and/or [`AssetWriter`](crate::io::AssetWriter).
 ///
@@ -163,6 +166,20 @@ impl AssetSourceBuilder {
             watch_warning: None,
             processed_watch_warning: None,
         }
+    }
+
+    /// Creates a new builder that reads from the in-memory `dir`.
+    ///
+    /// The source has no [`AssetWriter`](crate::io::AssetWriter), but `dir` can still be modified directly.
+    pub fn memory_read_only(dir: Dir) -> AssetSourceBuilder {
+        let reader = MemoryAssetReader { root: dir };
+        Self::new(move || Box::new(reader.clone()))
+    }
+
+    /// Creates a new builder that reads from and writes to the in-memory `dir`.
+    pub fn memory_read_write(dir: Dir) -> AssetSourceBuilder {
+        let writer = MemoryAssetWriter { root: dir.clone() };
+        Self::memory_read_only(dir).with_writer(move |_| Some(Box::new(writer.clone())))
     }
 
     /// Builds a new [`AssetSource`] with the given `id`. If `watch` is true, the unprocessed source will watch for changes.

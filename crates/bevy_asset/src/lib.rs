@@ -734,7 +734,7 @@ mod tests {
         handle::Handle,
         io::{
             gated::{GateOpener, GatedReader},
-            memory::{Dir, MemoryAssetReader, MemoryAssetWriter},
+            memory::{Dir, MemoryAssetReader},
             AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceEvent, AssetSourceId,
             AssetWatcher, Reader,
         },
@@ -972,20 +972,9 @@ mod tests {
     pub(crate) fn create_app() -> (App, Dir) {
         let mut app = App::new();
         let dir = Dir::default();
-        let dir_clone = dir.clone();
-        let dir_clone2 = dir.clone();
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::new(move || {
-                Box::new(MemoryAssetReader {
-                    root: dir_clone.clone(),
-                })
-            })
-            .with_writer(move |_| {
-                Some(Box::new(MemoryAssetWriter {
-                    root: dir_clone2.clone(),
-                }))
-            }),
+            AssetSourceBuilder::memory_read_write(dir.clone()),
         )
         .add_plugins((
             TaskPoolPlugin::default(),
@@ -1091,7 +1080,7 @@ mod tests {
             .init_asset::<SubText>()
             .preregister_asset_loader::<CoolTextLoader>(&["cool.ron"]);
         dir.insert_asset_text(
-            Path::new("parent.cool.ron"),
+            "parent.cool.ron",
             r#"(
                 text: "parent",
                 dependencies: ["child.cool.ron"],
@@ -1100,7 +1089,7 @@ mod tests {
             )"#,
         );
         dir.insert_asset_text(
-            Path::new("child.cool.ron"),
+            "child.cool.ron",
             r#"(
                 text: "child",
                 dependencies: [],
@@ -1192,10 +1181,10 @@ mod tests {
     sub_texts: [],
 )"#;
 
-        dir.insert_asset_text(Path::new(a_path), a_ron);
-        dir.insert_asset_text(Path::new(b_path), b_ron);
-        dir.insert_asset_text(Path::new(c_path), c_ron);
-        dir.insert_asset_text(Path::new(d_path), d_ron);
+        dir.insert_asset_text(a_path, a_ron);
+        dir.insert_asset_text(b_path, b_ron);
+        dir.insert_asset_text(c_path, c_ron);
+        dir.insert_asset_text(d_path, d_ron);
 
         #[derive(Resource)]
         struct IdResults {
@@ -1504,10 +1493,10 @@ mod tests {
     sub_texts: []
 )"#;
 
-        dir.insert_asset_text(Path::new(a_path), a_ron);
-        dir.insert_asset_text(Path::new(b_path), b_ron);
-        dir.insert_asset_text(Path::new(c_path), c_ron);
-        dir.insert_asset_text(Path::new(d_path), d_ron);
+        dir.insert_asset_text(a_path, a_ron);
+        dir.insert_asset_text(b_path, b_ron);
+        dir.insert_asset_text(c_path, c_ron);
+        dir.insert_asset_text(d_path, d_ron);
 
         let (mut app, gate_opener) = create_app_with_gate(dir);
         app.init_asset::<CoolText>()
@@ -1630,9 +1619,9 @@ mod tests {
 )"#;
 
         let dir = Dir::default();
-        dir.insert_asset_text(Path::new(a_path), a_ron);
-        dir.insert_asset_text(Path::new(b_path), b_ron);
-        dir.insert_asset_text(Path::new(c_path), c_ron);
+        dir.insert_asset_text(a_path, a_ron);
+        dir.insert_asset_text(b_path, b_ron);
+        dir.insert_asset_text(c_path, c_ron);
 
         let (mut app, gate_opener) = create_app_with_gate(dir);
         app.init_asset::<CoolText>()
@@ -1709,7 +1698,7 @@ mod tests {
     #[test]
     fn keep_gotten_strong_handles() {
         let dir = Dir::default();
-        dir.insert_asset_text(Path::new("dep.cool.ron"), SIMPLE_TEXT);
+        dir.insert_asset_text("dep.cool.ron", SIMPLE_TEXT);
 
         let (mut app, _) = create_app_with_gate(dir);
         app.init_asset::<CoolText>()
@@ -1746,7 +1735,7 @@ mod tests {
         let dir = Dir::default();
         let dep_path = "dep.cool.ron";
 
-        dir.insert_asset_text(Path::new(dep_path), SIMPLE_TEXT);
+        dir.insert_asset_text(dep_path, SIMPLE_TEXT);
 
         let (mut app, gate_opener) = create_app_with_gate(dir);
         app.init_asset::<CoolText>()
@@ -2058,9 +2047,9 @@ mod tests {
     embedded_dependencies: [],
     sub_texts: [],
 )"#;
-        dir.insert_asset_text(Path::new(a_path), a_ron);
-        dir.insert_asset_text(Path::new(b_path), b_ron);
-        dir.insert_asset_text(Path::new(c_path), c_ron);
+        dir.insert_asset_text(a_path, a_ron);
+        dir.insert_asset_text(b_path, b_ron);
+        dir.insert_asset_text(c_path, c_ron);
 
         let (mut app, gate_opener) = create_app_with_gate(dir);
         app.init_asset::<CoolText>()
@@ -2209,19 +2198,15 @@ mod tests {
 )"#;
 
         let dir = Dir::default();
-        dir.insert_asset_text(Path::new(a_path), a_ron);
+        dir.insert_asset_text(a_path, a_ron);
         let unstable_reader = UnstableMemoryAssetReader::new(dir, 2);
 
         let mut app = App::new();
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::new(move || {
-                // This reader is unused, but we set it here so we don't accidentally use the
-                // filesystem.
-                Box::new(MemoryAssetReader {
-                    root: Dir::default(),
-                })
-            }),
+            // This source is unused, but we set it here so we don't accidentally use the
+            // filesystem.
+            AssetSourceBuilder::memory_read_only(Dir::default()),
         )
         .register_asset_source(
             "unstable",
@@ -2287,7 +2272,7 @@ mod tests {
     fn error_on_nested_immediate_load_of_subasset() {
         let (mut app, dir) = create_app();
         dir.insert_asset_text(
-            Path::new("a.cool.ron"),
+            "a.cool.ron",
             r#"(
     text: "b",
     dependencies: [],
@@ -2295,7 +2280,7 @@ mod tests {
     sub_texts: ["A"],
 )"#,
         );
-        dir.insert_asset_text(Path::new("empty.txt"), "");
+        dir.insert_asset_text("empty.txt", "");
 
         app.init_asset::<CoolText>()
             .init_asset::<SubText>()
@@ -2428,7 +2413,7 @@ mod tests {
     sub_texts: [],
 )"#;
 
-        dir.insert_asset_text(Path::new(a_path), a_ron);
+        dir.insert_asset_text(a_path, a_ron);
 
         // An approved asset that declares the unapproved asset above as a dependency, so that the
         // unapproved path is reached through a nested load from inside an `AssetLoader`.
@@ -2441,16 +2426,15 @@ mod tests {
     sub_texts: [],
 )"#;
 
-        dir.insert_asset_text(Path::new(dependent_path), dependent_ron);
+        dir.insert_asset_text(dependent_path, dependent_ron);
 
         // Reached through a nested *untyped* load; the contents are unused.
-        dir.insert_asset_text(Path::new("dependent.untyped_dependent"), "");
+        dir.insert_asset_text("dependent.untyped_dependent", "");
 
         let mut app = App::new();
-        let memory_reader = MemoryAssetReader { root: dir };
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::new(move || Box::new(memory_reader.clone())),
+            AssetSourceBuilder::memory_read_only(dir),
         )
         .add_plugins((
             TaskPoolPlugin::default(),
@@ -2606,7 +2590,7 @@ mod tests {
 
         app.init_asset::<U8Asset>().register_asset_loader(U8Loader);
 
-        dir.insert_asset_text(Path::new("abc.u8"), "");
+        dir.insert_asset_text("abc.u8", "");
 
         let asset_server = app.world().resource::<AssetServer>().clone();
         let mut task = AsyncComputeTaskPool::get().spawn(async move {
@@ -2846,8 +2830,6 @@ mod tests {
     fn create_app_with_source_event_sender() -> (App, Dir, Sender<AssetSourceEvent>) {
         let mut app = App::new();
         let dir = Dir::default();
-        let memory_reader = MemoryAssetReader { root: dir.clone() };
-
         // Create a channel to pass the source event sender back to us.
         let (sender_sender, sender_receiver) = crossbeam_channel::bounded(1);
 
@@ -2856,12 +2838,10 @@ mod tests {
 
         app.register_asset_source(
             AssetSourceId::Default,
-            AssetSourceBuilder::new(move || Box::new(memory_reader.clone())).with_watcher(
-                move |sender| {
-                    sender_sender.send(sender).unwrap();
-                    Some(Box::new(FakeWatcher))
-                },
-            ),
+            AssetSourceBuilder::memory_read_only(dir.clone()).with_watcher(move |sender| {
+                sender_sender.send(sender).unwrap();
+                Some(Box::new(FakeWatcher))
+            }),
         )
         .add_plugins((
             TaskPoolPlugin::default(),
@@ -2899,7 +2879,7 @@ mod tests {
         let asset_server = app.world().resource::<AssetServer>().clone();
 
         dir.insert_asset_text(
-            Path::new("abc.cool.ron"),
+            "abc.cool.ron",
             r#"(
     text: "a",
     dependencies: [],
@@ -2977,7 +2957,7 @@ mod tests {
         // The asset has already been considered as failed to load. Now we add the asset data, and
         // send an AddedAsset event.
         dir.insert_asset_text(
-            Path::new("abc.cool.ron"),
+            "abc.cool.ron",
             r#"(
     text: "a",
     dependencies: [],
@@ -3045,7 +3025,7 @@ mod tests {
         // Create a test asset and setup the app.
 
         let (mut app, dir) = create_app();
-        dir.insert_asset(Path::new("test.u8"), &[]);
+        dir.insert_asset("test.u8", &[]);
 
         app.init_asset::<U8Asset>().register_asset_loader(U8Loader);
 
@@ -3097,7 +3077,7 @@ mod tests {
     #[test]
     fn loading_two_subassets_does_not_start_two_loads() {
         let (mut app, dir) = create_app();
-        dir.insert_asset(Path::new("test.txt"), &[]);
+        dir.insert_asset("test.txt", &[]);
 
         #[derive(TypePath)]
         struct TwoSubassetLoader;
@@ -3165,7 +3145,7 @@ mod tests {
     #[test]
     fn get_strong_handle_prevents_reload_when_asset_still_alive() {
         let (mut app, dir) = create_app();
-        dir.insert_asset(Path::new("test.txt"), &[]);
+        dir.insert_asset("test.txt", &[]);
 
         app.init_asset::<TestAsset>()
             .register_asset_loader(TrivialLoader);
@@ -3283,9 +3263,9 @@ mod tests {
             .register_asset_loader(DeferredNestedLoader)
             .register_asset_loader(ImmediateNestedLoader);
 
-        dir.insert_asset_text(Path::new("a.immediate"), "b.defer");
-        dir.insert_asset_text(Path::new("b.defer"), "c.txt");
-        dir.insert_asset_text(Path::new("c.txt"), "hiya");
+        dir.insert_asset_text("a.immediate", "b.defer");
+        dir.insert_asset_text("b.defer", "c.txt");
+        dir.insert_asset_text("c.txt", "hiya");
 
         let server = app.world().resource::<AssetServer>().clone();
         let immediate_handle: Handle<ImmediateNested> = server.load("a.immediate");
@@ -3322,7 +3302,7 @@ mod tests {
         app.register_asset_loader(CoolTextLoader);
 
         const ASSET_PATH: &str = "abc.cool.ron";
-        source.insert_asset_text(Path::new(ASSET_PATH), "blah");
+        source.insert_asset_text(ASSET_PATH, "blah");
 
         let asset_server = app.world().resource::<AssetServer>().clone();
         block_on(asset_server.write_default_loader_meta_file_for_path(ASSET_PATH)).unwrap();
@@ -3346,9 +3326,9 @@ mod tests {
         app.register_asset_loader(CoolTextLoader);
 
         const ASSET_PATH: &str = "abc.cool.ron";
-        source.insert_asset_text(Path::new(ASSET_PATH), "blah");
+        source.insert_asset_text(ASSET_PATH, "blah");
         const META_TEXT: &str = "hey i'm walkin here!";
-        source.insert_meta_text(Path::new(ASSET_PATH), META_TEXT);
+        source.insert_meta_text(ASSET_PATH, META_TEXT);
 
         let asset_server = app.world().resource::<AssetServer>().clone();
         assert!(matches!(
@@ -3400,8 +3380,8 @@ mod tests {
 
         // Write some data so the loaders have something to load (even though they don't use the
         // data).
-        dir.insert_asset_text(Path::new("abc.ron"), "");
-        dir.insert_asset_text(Path::new("blah.with_deps"), "");
+        dir.insert_asset_text("abc.ron", "");
+        dir.insert_asset_text("blah.with_deps", "");
 
         let (in_loader_sender, in_loader_receiver) = async_channel::bounded(1);
         let (gate_sender, gate_receiver) = async_channel::bounded(1);
@@ -3513,7 +3493,7 @@ mod tests {
             .register_asset_loader(CoolTextLoader);
 
         dir.insert_asset_text(
-            Path::new("test.cool.ron"),
+            "test.cool.ron",
             r#"
 (
     text: "test",
@@ -3523,7 +3503,7 @@ mod tests {
 )"#,
         );
 
-        dir.insert_asset_text(Path::new("malformed.cool.ron"), "MALFORMED");
+        dir.insert_asset_text("malformed.cool.ron", "MALFORMED");
 
         let asset_server = app.world().resource::<AssetServer>().clone();
         let handle = asset_server.load::<A>(path);
@@ -3669,9 +3649,9 @@ mod tests {
     #[test]
     fn resource_are_dependencies_loaded() {
         let (mut app, dir) = create_app();
-        dir.insert_asset_text(Path::new("abc.txt"), "");
-        dir.insert_asset_text(Path::new("def.txt"), "");
-        dir.insert_asset_text(Path::new("ghi.txt"), "");
+        dir.insert_asset_text("abc.txt", "");
+        dir.insert_asset_text("def.txt", "");
+        dir.insert_asset_text("ghi.txt", "");
 
         app.init_asset::<TestAsset>()
             .register_asset_loader(TrivialLoader);
@@ -3875,8 +3855,8 @@ mod tests {
 
         // Insert some dummy text so there's something for the loader to load even though we don't
         // read the bytes.
-        dir.insert_asset_text(Path::new("hi.root"), "");
-        dir.insert_asset_text(Path::new("blah.txt"), "");
+        dir.insert_asset_text("hi.root", "");
+        dir.insert_asset_text("blah.txt", "");
 
         app.init_asset::<TestAsset>()
             .init_asset::<U8Asset>()
@@ -3961,8 +3941,8 @@ mod tests {
 
         // Insert some dummy text so there's something for the loader to load even though we don't
         // read the bytes.
-        dir.insert_asset_text(Path::new("hi.root"), "");
-        dir.insert_asset_text(Path::new("blah.txt"), "");
+        dir.insert_asset_text("hi.root", "");
+        dir.insert_asset_text("blah.txt", "");
 
         app.init_asset::<TestAsset>()
             .init_asset::<U8Asset>()
@@ -4026,7 +4006,7 @@ mod tests {
         let (mut app, dir) = create_app();
 
         dir.insert_asset_text(
-            Path::new("parent.cool.ron"),
+            "parent.cool.ron",
             r#"(
                 text: "parent",
                 dependencies: [],
@@ -4035,7 +4015,7 @@ mod tests {
             )"#,
         );
         dir.insert_asset_text(
-            Path::new("../child.cool.ron"),
+            "../child.cool.ron",
             r#"(
                 text: "child",
                 dependencies: [],
@@ -4095,8 +4075,8 @@ mod tests {
 
         let (mut app, dir) = create_app();
 
-        dir.insert_asset_text(Path::new("parent.txt.ref"), "");
-        dir.insert_asset_text(Path::new("../child.txt"), "hi mom");
+        dir.insert_asset_text("parent.txt.ref", "");
+        dir.insert_asset_text("../child.txt", "hi mom");
 
         app.init_asset::<SubText>()
             .register_asset_loader(ReadAssetLoader);
