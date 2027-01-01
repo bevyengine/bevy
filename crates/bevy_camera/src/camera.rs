@@ -742,8 +742,9 @@ impl Camera {
         camera_transform: &GlobalTransform,
         world_point: V,
     ) -> Option<V> {
-        let view_from_world = camera_transform.affine().inverse();
-        let view_point = view_from_world.transform_point3a(world_point.into());
+        let world_from_view = camera_transform.affine();
+        let relative = world_point.into() - world_from_view.translation;
+        let view_point = world_from_view.matrix3.inverse() * relative;
         let ndc_point = self.computed.clip_from_view.project_point3a(view_point);
 
         (!ndc_point.is_nan()).then_some(ndc_point.into())
@@ -1105,6 +1106,31 @@ mod test {
         );
         camera.computed.clip_from_view = projection.get_clip_from_view();
         camera
+    }
+
+    #[test]
+    fn world_to_ndc_is_stable_under_large_translations() {
+        use bevy_math::Quat;
+        use bevy_transform::components::Transform;
+
+        let offset = Vec3::new(1_048_576.0, -524_288.0, 262_144.0);
+        let point = Vec3::new(2.0, -1.0, -8.0);
+        let pose = Transform::from_rotation(Quat::from_rotation_y(0.25))
+            .with_scale(Vec3::new(1.5, 0.75, 2.0));
+        let near = GlobalTransform::from(pose);
+        let far = GlobalTransform::from(pose.with_translation(offset));
+        for projection in [
+            Projection::Perspective(PerspectiveProjection::default()),
+            Projection::Orthographic(OrthographicProjection::default_3d()),
+        ] {
+            let camera = make_camera(projection, Vec2::new(1600.0, 900.0));
+            let expected = camera.world_to_ndc(&near, point).unwrap();
+            let actual = camera.world_to_ndc(&far, offset + point).unwrap();
+            assert!(
+                actual.abs_diff_eq(expected, 1e-6),
+                "{actual:?} != {expected:?}"
+            );
+        }
     }
 
     #[test]
