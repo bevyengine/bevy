@@ -395,6 +395,37 @@ impl SpecializedMeshPipeline for PrepassPipelineSpecializer {
     }
 }
 
+fn prepass_alpha_mode_pipeline_key(alpha_mode: AlphaMode, msaa: &Msaa) -> MeshPipelineKey {
+    if alpha_mode == AlphaMode::AlphaToCoverage {
+        // A depth-only pass has no color output to drive hardware coverage.
+        // Keep the coverage bit even without MSAA to distinguish a camera
+        // prepass from a shadow pass, which only sets MAY_DISCARD.
+        MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE | MeshPipelineKey::MAY_DISCARD
+    } else {
+        alpha_mode_pipeline_key(alpha_mode, msaa)
+    }
+}
+
+fn add_prepass_alpha_defs(mesh_key: MeshPipelineKey, shader_defs: &mut Vec<ShaderDefVal>) {
+    if mesh_key.contains(MeshPipelineKey::MAY_DISCARD) {
+        shader_defs.push("MAY_DISCARD".into());
+    }
+    let blend_key = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
+    if blend_key == MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA {
+        shader_defs.push("BLEND_PREMULTIPLIED_ALPHA".into());
+    }
+    if blend_key == MeshPipelineKey::BLEND_ALPHA {
+        shader_defs.push("BLEND_ALPHA".into());
+    }
+    if blend_key == MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE {
+        if mesh_key.msaa_samples() == 1 {
+            shader_defs.push("ALPHA_TO_COVERAGE_AS_MASK".into());
+        } else {
+            shader_defs.push("ALPHA_TO_COVERAGE_PREPASS".into());
+        }
+    }
+}
+
 fn is_depth_only_opaque_prepass(mesh_key: MeshPipelineKey) -> bool {
     !mesh_key.intersects(MeshPipelineKey::MAY_DISCARD | MeshPipelineKey::PREPASS_READS_MATERIAL)
         && mesh_key.intersection(MeshPipelineKey::ALL_PREPASS_BITS)
@@ -463,16 +494,7 @@ impl PrepassPipeline {
         if mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS) {
             shader_defs.push("DEPTH_PREPASS".into());
         }
-        if mesh_key.contains(MeshPipelineKey::MAY_DISCARD) {
-            shader_defs.push("MAY_DISCARD".into());
-        }
-        let blend_key = mesh_key.intersection(MeshPipelineKey::BLEND_RESERVED_BITS);
-        if blend_key == MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA {
-            shader_defs.push("BLEND_PREMULTIPLIED_ALPHA".into());
-        }
-        if blend_key == MeshPipelineKey::BLEND_ALPHA {
-            shader_defs.push("BLEND_ALPHA".into());
-        }
+        add_prepass_alpha_defs(mesh_key, &mut shader_defs);
         if layout.0.contains(Mesh::ATTRIBUTE_POSITION) {
             shader_defs.push("VERTEX_POSITIONS".into());
             if layout
@@ -1155,7 +1177,7 @@ pub(crate) fn specialize_prepass_material_meshes(
                 let alpha_mode = material.properties.alpha_mode;
                 match alpha_mode {
                     AlphaMode::Opaque | AlphaMode::AlphaToCoverage | AlphaMode::Mask(_) => {
-                        mesh_key |= alpha_mode_pipeline_key(alpha_mode, msaa);
+                        mesh_key |= prepass_alpha_mode_pipeline_key(alpha_mode, msaa);
                     }
                     AlphaMode::Blend
                     | AlphaMode::Premultiplied
@@ -1634,3 +1656,57 @@ pub type DrawDepthOnlyPrepass = (
     SetPrepassEmptyMaterialBindGroup<3>,
     DrawMesh,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alpha_to_coverage_prepass_keeps_the_fragment_stage() {
+        for (msaa, main, coverage_def) in [
+            (
+                Msaa::Off,
+                MeshPipelineKey::MAY_DISCARD,
+                "ALPHA_TO_COVERAGE_AS_MASK",
+            ),
+            (
+                Msaa::Sample4,
+                MeshPipelineKey::BLEND_ALPHA_TO_COVERAGE,
+                "ALPHA_TO_COVERAGE_PREPASS",
+            ),
+        ] {
+            let mode = AlphaMode::AlphaToCoverage;
+            assert_eq!(alpha_mode_pipeline_key(mode, &msaa), main);
+            let key = MeshPipelineKey::DEPTH_PREPASS
+                | MeshPipelineKey::from_msaa_samples(msaa.samples())
+                | prepass_alpha_mode_pipeline_key(mode, &msaa);
+            assert!(key.contains(MeshPipelineKey::MAY_DISCARD));
+            assert!(!is_depth_only_opaque_prepass(key));
+            let mut defs = Vec::new();
+            add_prepass_alpha_defs(key, &mut defs);
+            assert_eq!(
+                defs,
+                [ShaderDefVal::from("MAY_DISCARD"), coverage_def.into()]
+            );
+        }
+    }
+
+    #[test]
+    fn other_alpha_modes_and_shadow_keys_keep_their_specializations() {
+        for mode in [AlphaMode::Opaque, AlphaMode::Mask(0.25), AlphaMode::Blend] {
+            for msaa in [Msaa::Off, Msaa::Sample4] {
+                assert_eq!(
+                    prepass_alpha_mode_pipeline_key(mode, &msaa),
+                    alpha_mode_pipeline_key(mode, &msaa)
+                );
+            }
+        }
+        let mut defs = Vec::new();
+        // Shadow views use MAY_DISCARD without camera coverage flags.
+        add_prepass_alpha_defs(
+            MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::MAY_DISCARD,
+            &mut defs,
+        );
+        assert_eq!(defs, [ShaderDefVal::from("MAY_DISCARD")]);
+    }
+}
