@@ -43,6 +43,12 @@ pub trait Scratchable {
     fn clear(&mut self);
 }
 
+impl<S: Scratchable + FromWorld + Send + 'static> Drop for Scratch<'_, S> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
 impl<S: Scratchable + FromWorld + Send + 'static> Deref for Scratch<'_, S> {
     type Target = S;
 
@@ -111,25 +117,7 @@ unsafe impl<S: Scratchable + FromWorld + Send + 'static> SystemParam for Scratch
         _world: crate::world::unsafe_world_cell::UnsafeWorldCell<'world>,
         _change_tick: crate::change_detection::Tick,
     ) -> Result<Self::Item<'world, 'state>, super::SystemParamValidationError> {
-        state.as_mut().clear();
         Ok(Scratch(state.as_mut()))
-    }
-
-    fn apply(state: &mut Self::State, _system_meta: &super::SystemMeta, _world: &mut World) {
-        // This is redundant with the `clear` in `get_param`, but allows any drop implementations to
-        // happen "early". This allows any locks put into the scratch to drop after they're done
-        // being used. The `clear` in `get_param` just ensures that whenever we run a system, we for
-        // sure have cleared the state.
-        state.as_mut().clear();
-    }
-
-    fn queue(
-        state: &mut Self::State,
-        _system_meta: &super::SystemMeta,
-        _world: crate::world::DeferredWorld,
-    ) {
-        // This clear is redundant for the same reason as `apply`.
-        state.as_mut().clear();
     }
 }
 
