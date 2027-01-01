@@ -349,6 +349,12 @@ pub async fn initialize_renderer(
         limits = adapter.limits();
     }
 
+    // naga 31 does not yet accept the `enable subgroups;` directive, so we can't write shaders
+    // that use subgroups builtins that work on both native and WebGPU for now.
+    // See https://github.com/gfx-rs/wgpu/issues/8202.
+    #[cfg(all(target_family = "wasm", feature = "webgpu"))]
+    features.remove(wgpu::Features::SUBGROUP);
+
     // Enforce the disabled features
     if let Some(disabled_features) = options.disabled_features {
         features.remove(disabled_features);
