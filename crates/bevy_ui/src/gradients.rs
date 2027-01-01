@@ -358,7 +358,7 @@ impl LinearGradient {
 /// A radial gradient
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/gradient/radial-gradient>
-#[derive(Clone, PartialEq, Debug, Reflect)]
+#[derive(Default, Clone, PartialEq, Debug, Reflect)]
 #[reflect(PartialEq)]
 #[cfg_attr(
     feature = "serialize",
@@ -370,6 +370,14 @@ pub struct RadialGradient {
     pub color_space: InterpolationColorSpace,
     /// The center of the radial gradient
     pub position: UiPosition,
+    /// Offset of the color origin from [the gradient center](Self::position).
+    /// Defaults to [`UiPosition::CENTER`] (no offset).
+    ///
+    /// Percentages use the full node size. Right and bottom anchors offset inward.
+    /// A focus on or beyond the rim renders just inside it without changing this value.
+    #[reflect(default)]
+    #[cfg_attr(feature = "serialize", serde(default))]
+    pub focal_offset: UiPosition,
     /// Defines the end shape of the radial gradient
     pub shape: RadialGradientShape,
     /// The list of color stops
@@ -380,27 +388,16 @@ impl RadialGradient {
     /// Create a new radial gradient
     pub fn new(position: UiPosition, shape: RadialGradientShape, stops: Vec<ColorStop>) -> Self {
         Self {
-            color_space: default(),
             position,
             shape,
             stops,
+            ..default()
         }
     }
 
     pub const fn in_color_space(mut self, color_space: InterpolationColorSpace) -> Self {
         self.color_space = color_space;
         self
-    }
-}
-
-impl Default for RadialGradient {
-    fn default() -> Self {
-        Self {
-            position: UiPosition::CENTER,
-            shape: RadialGradientShape::ClosestCorner,
-            stops: Vec::new(),
-            color_space: default(),
-        }
     }
 }
 
@@ -724,5 +721,89 @@ impl InColorSpace for ConicGradient {
     fn in_color_space(mut self, color_space: InterpolationColorSpace) -> Self {
         self.color_space = color_space;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_reflect::structs::DynamicStruct;
+
+    #[test]
+    fn radial_gradient_authoring() {
+        let mut g = RadialGradient::new(
+            UiPosition::LEFT,
+            RadialGradientShape::ClosestSide,
+            Vec::new(),
+        );
+        assert_eq!(g.focal_offset, UiPosition::CENTER);
+        let centered = RadialGradient::default();
+        assert_eq!(centered.position, UiPosition::CENTER);
+        assert_eq!(centered.focal_offset, UiPosition::CENTER);
+        assert_eq!(centered.shape, RadialGradientShape::ClosestCorner);
+        let offset = UiPosition::CENTER.at_px(-20., -10.);
+        g.focal_offset = offset;
+        let g = g.in_color_space(InterpolationColorSpace::LinearRgba);
+        assert_eq!(g.focal_offset, offset);
+        assert_eq!(g.position, UiPosition::LEFT);
+        assert_eq!(g.color_space, InterpolationColorSpace::LinearRgba);
+    }
+
+    #[test]
+    fn old_reflected_gradient() {
+        let gradient = RadialGradient {
+            position: UiPosition::LEFT,
+            stops: vec![Color::WHITE.into(), Color::BLACK.into()],
+            ..default()
+        };
+        let mut old = DynamicStruct::default();
+        old.insert("position", gradient.position);
+        old.insert("color_space", gradient.color_space);
+        old.insert("shape", gradient.shape);
+        old.insert("stops", gradient.stops.clone());
+        assert_eq!(RadialGradient::from_reflect(&old), Some(gradient));
+    }
+
+    #[cfg(feature = "serialize")]
+    #[test]
+    fn pre_focal_offset_ron_defaults_to_center() {
+        // A named gradient serialized before focal_offset was added.
+        let old = r"(
+            color_space: LinearRgba,
+            position: (anchor: (0.5, 0.0), x: Px(0.0), y: Px(0.0)),
+            shape: Circle(Px(60.0)),
+            stops: [(
+                color: LinearRgba((red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)),
+                point: Auto,
+                hint: 0.5
+            )]
+        )";
+        let gradient: RadialGradient = ron::from_str(old).unwrap();
+        assert_eq!(
+            gradient,
+            RadialGradient {
+                color_space: InterpolationColorSpace::LinearRgba,
+                position: UiPosition::RIGHT,
+                shape: RadialGradientShape::Circle(Val::Px(60.)),
+                stops: vec![ColorStop::default()],
+                focal_offset: UiPosition::CENTER,
+            }
+        );
+    }
+
+    #[cfg(feature = "serialize")]
+    #[test]
+    fn named_ron_and_round_trip() {
+        let mut gradient = RadialGradient {
+            position: UiPosition::RIGHT,
+            ..default()
+        };
+        let named = ron::to_string(&gradient).unwrap();
+        assert_eq!(ron::from_str::<RadialGradient>(&named).unwrap(), gradient);
+        gradient.focal_offset = UiPosition::CENTER.at_percent(25., -10.);
+        assert_eq!(
+            ron::from_str::<RadialGradient>(&ron::to_string(&gradient).unwrap()).unwrap(),
+            gradient
+        );
     }
 }
