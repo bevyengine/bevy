@@ -171,7 +171,7 @@ impl<T: Reader + AsyncSeek> SeekableReader for T {}
 )]
 pub struct ReaderNotSeekableError;
 
-impl Reader for Box<dyn Reader + '_> {
+impl Reader for Box<dyn Reader> {
     fn read_to_end<'a>(
         &'a mut self,
         buf: &'a mut Vec<u8>,

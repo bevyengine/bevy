@@ -16,7 +16,7 @@ use tracing::error;
 // Utility type for handling the sources of reader references
 enum ReaderRef<'a> {
     Borrowed(&'a mut dyn Reader),
-    Boxed(Box<dyn Reader + 'a>),
+    Boxed(Box<dyn Reader>),
 }
 
 impl ReaderRef<'_> {

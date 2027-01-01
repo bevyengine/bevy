@@ -1390,14 +1390,14 @@ impl AssetServer {
             .0
     }
 
-    pub(crate) async fn get_meta_loader_and_reader<'a>(
-        &'a self,
-        asset_path: &'a AssetPath<'_>,
+    pub(crate) async fn get_meta_loader_and_reader(
+        &self,
+        asset_path: &AssetPath<'_>,
     ) -> Result<
         (
             Box<dyn AssetMetaDyn>,
             Arc<dyn ErasedAssetLoader>,
-            Box<dyn Reader + 'a>,
+            Box<dyn Reader>,
         ),
         AssetLoadError,
     > {
