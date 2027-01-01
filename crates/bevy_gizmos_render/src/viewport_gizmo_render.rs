@@ -131,14 +131,29 @@ impl Plugin for ViewportGizmoRenderPlugin {
                 (
                     sync_viewport_gizmos,
                     propagate_transforms_for::<With<ViewportGizmoPart>>.ambiguous_with_all(),
-                    update_viewport_gizmo_hover,
                 )
                     .chain()
                     .after(TransformSystems::Propagate)
                     .after(bevy_render::camera::camera_system)
                     .before(TransformGizmoRenderStep),
-            );
+            )
+            .add_systems(PostUpdate, viewport_gizmo_hover_system());
     }
+}
+
+fn viewport_gizmo_hover_system() -> impl IntoScheduleConfigs<bevy_ecs::system::ScheduleSystem, ()> {
+    let system = update_viewport_gizmo_hover
+        .after(propagate_transforms_for::<With<ViewportGizmoPart>>)
+        .after(TransformSystems::Propagate)
+        .after(bevy_render::camera::camera_system)
+        .before(TransformGizmoRenderStep);
+
+    // Hover reads `Window` and, with UI picking, `ViewportNode`.
+    // Those are written in `UiSystems::PostLayout` by IME placement and viewport sizing.
+    #[cfg(feature = "bevy_ui")]
+    let system = system.after(bevy_ui::UiSystems::PostLayout);
+
+    system
 }
 
 /// Shared meshes and unlit materials for the camera-facing axis buttons.
