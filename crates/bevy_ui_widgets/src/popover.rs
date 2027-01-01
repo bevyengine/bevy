@@ -461,14 +461,8 @@ fn anchor_rect(
     if anchor_camera.and_then(ComputedUiTargetCamera::get) != target_camera {
         return None;
     }
-    // Computed node size includes the border, but since absolute positioning doesn't
-    // include border we need to remove it from the calculations.
-    let anchor_size =
-        anchor_node.size() - anchor_node.border.min_inset - anchor_node.border.max_inset;
-    Some(scale_rect(
-        Rect::from_center_size(anchor_transform.translation, anchor_size),
-        anchor_node.inverse_scale_factor,
-    ))
+    // Absolute positioning starts inside the border.
+    Some(anchor_node.logical_rect(anchor_transform, anchor_node.padding_box()))
 }
 
 fn position_arrow(
@@ -594,14 +588,6 @@ impl Plugin for PopoverPlugin {
                 .before(UiSystems::Clipping)
                 .before(update_scrollbar_thumb),
         );
-    }
-}
-
-#[inline]
-fn scale_rect(rect: Rect, factor: f32) -> Rect {
-    Rect {
-        min: rect.min * factor,
-        max: rect.max * factor,
     }
 }
 
@@ -801,6 +787,29 @@ mod tests {
     }
 
     #[test]
+    fn popover_clears_a_scaled_or_rotated_anchor() {
+        for (scale, angle, half_height) in [
+            (2.0, 0.0, ANCHOR_SIZE.y),
+            (1.0, core::f32::consts::FRAC_PI_2, ANCHOR_SIZE.x * 0.5),
+        ] {
+            let mut app = App::new();
+            app.add_systems(Update, position_popover);
+            let anchor_center = Vec2::new(200.0, 100.0);
+            let anchor = spawn_anchor(&mut app, anchor_center);
+            app.world_mut()
+                .entity_mut(anchor)
+                .insert(UiGlobalTransform::from(
+                    Affine2::from_scale_angle_translation(Vec2::splat(scale), angle, anchor_center),
+                ));
+            let popover =
+                spawn_popover(&mut app, PopoverSide::Bottom, PopoverAnchor::Entity(anchor));
+            app.update();
+            let expected = anchor_center + Vec2::new(0.0, half_height + GAP + POPOVER_SIZE.y * 0.5);
+            assert!(center(&app, popover).abs_diff_eq(expected, 1e-3));
+        }
+    }
+
+    #[test]
     fn popover_anchored_to_another_entity() {
         let mut app = App::new();
         app.add_systems(Update, position_popover);
@@ -984,7 +993,7 @@ mod tests {
         );
         app.update();
 
-        let expected = Vec2::new(100.0 + 25.0 + GAP + POPOVER_SIZE.x * 0.5, 400.0);
+        let expected = Vec2::new(100.0 + 50.0 + GAP + POPOVER_SIZE.x * 0.5, 400.0);
         assert_placed_in_frame(&app, popover, expected, start, 1.0);
     }
 
