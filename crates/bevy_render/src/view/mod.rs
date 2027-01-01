@@ -1086,6 +1086,7 @@ pub trait CreatePostProcessBindGroup:
 impl<T: Fn(&TextureView) -> (TextureViewId, BindGroup) + Copy> CreatePostProcessBindGroup for T {}
 
 /// Used to create a [`PostProcessBindGroupCache`]
+#[derive(Clone, Copy)]
 pub struct PostProcessBindGroupCacheBuilder<F>
 where
     F: CreatePostProcessBindGroup,
@@ -1106,52 +1107,61 @@ where
     }
 
     /// Generates the bind group cache based on the `Self::create_bind_group` closure
-    pub fn generate_bind_groups(&self, view_target: &ViewTarget) -> PostProcessBindGroupCache {
-        PostProcessBindGroupCache::new(view_target, self.create_bind_group)
+    pub fn generate_bind_groups<K: PartialEq>(
+        &self,
+        view_target: &ViewTarget,
+        key: K,
+    ) -> PostProcessBindGroupCache<K> {
+        PostProcessBindGroupCache::new(view_target, key, self.create_bind_group)
     }
 }
 
 /// Caches the bind groups for each main textures used when making a post processing effect
-pub struct PostProcessBindGroupCache {
+///
+/// `K` identifies everything the bind groups hold besides the main textures, such as the
+/// [`BufferId`](crate::render_resource::BufferId) of a uniform buffer.
+/// Use `()` if there is nothing else.
+pub struct PostProcessBindGroupCache<K> {
+    key: K,
     a: (TextureViewId, BindGroup),
     b: (TextureViewId, BindGroup),
 }
 
-impl PostProcessBindGroupCache {
+impl<K: PartialEq> PostProcessBindGroupCache<K> {
     /// Creates the bind group for both main textures used in post processing effects
     pub fn new<F: CreatePostProcessBindGroup>(
         view_target: &ViewTarget,
+        key: K,
         create_bind_group: F,
     ) -> Self {
+        let (a, b) = Self::main_texture_views(view_target);
         Self {
-            a: create_bind_group(view_target.main_texture_view()),
-            b: create_bind_group(view_target.main_texture_other_view()),
+            key,
+            a: create_bind_group(a),
+            b: create_bind_group(b),
         }
     }
 
-    /// Determines if the bind groups need to be updated based on the main textures id
-    ///
-    /// If you have anything else that determines if the bind groups need to be
-    /// updated you need to do it manually
-    pub fn should_update(&self, view_target: &ViewTarget) -> bool {
-        let (texture_a, _) = &self.a;
-        if *texture_a != view_target.main_texture_view().id() {
-            return true;
-        }
-        let (texture_b, _) = &self.b;
-        *texture_b != view_target.main_texture_other_view().id()
+    /// The main textures in a fixed order.
+    /// The current one alternates between frames when a view has an odd number of post process writes.
+    fn main_texture_views(view_target: &ViewTarget) -> (&TextureView, &TextureView) {
+        let MainTargetTextures { a, b, .. } = &view_target.main_textures;
+        (&a.texture.default_view, &b.texture.default_view)
     }
 
-    /// Updates the bind group associated with each main textures
+    /// Recreates the bind groups if `key` or the main textures changed
     ///
     /// Use the builder to get the callback used when creating the bind group
     pub fn update<F: CreatePostProcessBindGroup>(
         &mut self,
         view_target: &ViewTarget,
+        key: K,
         builder: PostProcessBindGroupCacheBuilder<F>,
     ) {
-        self.a = (builder.create_bind_group)(view_target.main_texture_view());
-        self.b = (builder.create_bind_group)(view_target.main_texture_other_view());
+        let (a, b) = Self::main_texture_views(view_target);
+        if self.key != key || self.a.0 != a.id() || self.b.0 != b.id() {
+            *self = Self::new(view_target, key, builder.create_bind_group);
+        }
     }
 
     /// Gets the bind group associated with the current main texture

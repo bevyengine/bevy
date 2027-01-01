@@ -29,7 +29,7 @@ use bevy_render::{
     render_resource::{
         binding_types::{sampler, texture_2d, uniform_buffer},
         encase::internal::WriteInto,
-        BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+        BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferId,
         CachedRenderPipelineId, Canonical, ColorTargetState, ColorWrites, FragmentState,
         Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
         RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
@@ -68,7 +68,8 @@ impl<T: FullscreenMaterial> Plugin for FullscreenMaterialPlugin<T> {
                 (
                     prepare_fullscreen_material_pipelines::<T>.in_set(RenderSystems::Prepare),
                     prepare_bind_groups::<T>.in_set(RenderSystems::PrepareBindGroups),
-                ),
+                )
+                    .chain(),
             );
 
         let system = T::schedule_configs(fullscreen_material_system::<T>.into_configs());
@@ -228,7 +229,8 @@ fn prepare_fullscreen_material_pipelines<T: FullscreenMaterial>(
 /// for both
 #[derive(Component)]
 pub struct FullscreenMaterialBindGroup<T: FullscreenMaterial> {
-    cache: PostProcessBindGroupCache,
+    /// Keyed by the settings buffer, which is replaced when it grows.
+    cache: PostProcessBindGroupCache<BufferId>,
     // This is in case someone wants multiple `FullscreenMaterial` per camera
     _marker: PhantomData<T>,
 }
@@ -250,7 +252,10 @@ fn prepare_bind_groups<T: FullscreenMaterial>(
     let Some(fullscreen_pipeline) = fullscreen_pipeline else {
         return;
     };
-    let Some(settings_binding) = data_uniforms.uniforms().binding() else {
+    let (Some(settings_binding), Some(settings_buffer)) = (
+        data_uniforms.uniforms().binding(),
+        data_uniforms.uniforms().buffer().map(Buffer::id),
+    ) else {
         return;
     };
 
@@ -278,12 +283,12 @@ fn prepare_bind_groups<T: FullscreenMaterial>(
         });
 
         if let Some(bind_groups) = &mut maybe_bind_groups {
-            if bind_groups.cache.should_update(view_target) {
-                bind_groups.cache.update(view_target, builder);
-            }
+            bind_groups
+                .cache
+                .update(view_target, settings_buffer, builder);
         } else {
             commands.entity(entity).insert(FullscreenMaterialBindGroup {
-                cache: builder.generate_bind_groups(view_target),
+                cache: builder.generate_bind_groups(view_target, settings_buffer),
                 _marker: PhantomData::<T>,
             });
         }

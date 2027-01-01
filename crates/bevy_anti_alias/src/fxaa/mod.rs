@@ -16,7 +16,9 @@ use bevy_render::{
         *,
     },
     renderer::RenderDevice,
-    view::ExtractedView,
+    view::{
+        ExtractedView, PostProcessBindGroupCache, PostProcessBindGroupCacheBuilder, ViewTarget,
+    },
     GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
 };
 use bevy_shader::Shader;
@@ -53,6 +55,7 @@ impl Sensitivity {
 #[derive(Reflect, Component, Clone, ExtractComponent)]
 #[reflect(Component, Default, Clone)]
 #[extract_component_filter(With<Camera>)]
+#[extract_component_sync_target((Self, FxaaBindGroups))]
 #[doc(alias = "FastApproximateAntiAliasing")]
 #[extract_app(RenderApp)]
 pub struct Fxaa {
@@ -98,7 +101,11 @@ impl Plugin for FxaaPlugin {
             .add_systems(RenderStartup, init_fxaa_pipeline)
             .add_systems(
                 Render,
-                prepare_fxaa_pipelines.in_set(RenderSystems::Prepare),
+                (
+                    prepare_fxaa_pipelines.in_set(RenderSystems::Prepare),
+                    prepare_fxaa_bind_groups.in_set(RenderSystems::PrepareBindGroups),
+                )
+                    .chain(),
             )
             .add_systems(
                 Core3d,
@@ -213,5 +220,41 @@ pub fn prepare_fxaa_pipelines(
         commands
             .entity(entity)
             .insert(CameraFxaaPipeline { pipeline_id });
+    }
+}
+
+#[derive(Component)]
+pub struct FxaaBindGroups(PostProcessBindGroupCache<()>);
+
+fn prepare_fxaa_bind_groups(
+    mut commands: Commands,
+    mut views: Query<(Entity, &ViewTarget, &Fxaa, Option<&mut FxaaBindGroups>)>,
+    fxaa_pipeline: Res<FxaaPipeline>,
+    pipeline_cache: Res<PipelineCache>,
+    render_device: Res<RenderDevice>,
+) {
+    let builder = PostProcessBindGroupCacheBuilder::new(|texture: &TextureView| {
+        (
+            texture.id(),
+            render_device.create_bind_group(
+                "fxaa_bind_group",
+                &pipeline_cache.get_bind_group_layout(&fxaa_pipeline.texture_bind_group),
+                &BindGroupEntries::sequential((texture, &fxaa_pipeline.sampler)),
+            ),
+        )
+    });
+
+    for (entity, view_target, fxaa, bind_groups) in &mut views {
+        if !fxaa.enabled {
+            commands.entity(entity).remove::<FxaaBindGroups>();
+            continue;
+        }
+        if let Some(mut bind_groups) = bind_groups {
+            bind_groups.0.update(view_target, (), builder);
+        } else {
+            commands.entity(entity).insert(FxaaBindGroups(
+                builder.generate_bind_groups(view_target, ()),
+            ));
+        }
     }
 }
