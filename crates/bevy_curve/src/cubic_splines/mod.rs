@@ -1454,6 +1454,17 @@ impl<P: VectorSpace<Scalar = f32>> CubicCurve<P> {
         &self.segments
     }
 
+    /// Returns a mutable slice of the curve's segments.
+    ///
+    /// Individual segments can be edited or replaced in place through this slice.
+    /// Its length is fixed, so segments cannot be added or removed, preserving the
+    /// invariant that the curve remains nonempty. Editing neighboring segments can
+    /// affect the continuity and smoothness of their joins.
+    #[inline]
+    pub fn segments_mut(&mut self) -> &mut [CubicSegment<P>] {
+        &mut self.segments
+    }
+
     /// Iterate over the curve split into `subdivisions`, sampling the position at each step.
     pub fn iter_positions(&self, subdivisions: usize) -> impl Iterator<Item = P> + '_ {
         self.iter_samples(subdivisions, Self::position)
@@ -1755,6 +1766,22 @@ impl<P: VectorSpace<Scalar = f32>> RationalCurve<P> {
         &self.segments
     }
 
+    /// Returns a mutable slice of the curve's segments.
+    ///
+    /// Individual segments can be edited or replaced in place through this slice.
+    /// Its length is fixed, so segments cannot be added or removed, preserving the
+    /// invariant that the curve remains nonempty. Editing neighboring segments can
+    /// affect the continuity and smoothness of their joins.
+    ///
+    /// Each segment's `knot_span` determines how much of the curve's parameter range
+    /// it occupies. Changing a knot span affects `length()` and shifts the parameter
+    /// boundaries of later segments. Each `knot_span` should be positive and finite.
+    /// The curve's parameter length is the sum of its knot spans.
+    #[inline]
+    pub fn segments_mut(&mut self) -> &mut [RationalSegment<P>] {
+        &mut self.segments
+    }
+
     /// Iterate over the curve split into `subdivisions`, sampling the position at each step.
     pub fn iter_positions(&self, subdivisions: usize) -> impl Iterator<Item = P> + '_ {
         self.iter_samples(subdivisions, Self::position)
@@ -1862,6 +1889,26 @@ mod tests {
 
     /// How close two floats can be and still be considered equal
     const FLOAT_EQ: f32 = 1e-5;
+
+    #[test]
+    fn cubic_segments_mut() {
+        let mut curve = CubicBezier::new([[0.0_f32; 4]]).to_curve().unwrap();
+        assert_eq!(curve.position(0.0), 0.0);
+        curve.segments_mut()[0].coeff[0] = 2.0;
+        assert_eq!(curve.position(0.0), 2.0);
+    }
+
+    #[test]
+    fn rational_segments_mut() {
+        let cubic = CubicBezier::new([[0.0_f32, 0.0, 0.0, 1.0]])
+            .to_curve()
+            .unwrap();
+        let mut curve = RationalCurve::from(cubic);
+        assert_eq!(curve.position(1.0), 1.0);
+        curve.segments_mut()[0].knot_span = 2.0;
+        assert_eq!(curve.length(), 2.0);
+        assert_eq!(curve.position(1.0), 0.125);
+    }
 
     /// Sweep along the full length of a 3D cubic Bezier, and manually check the position.
     #[test]
