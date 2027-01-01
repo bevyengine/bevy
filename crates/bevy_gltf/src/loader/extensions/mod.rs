@@ -116,7 +116,7 @@ pub trait GltfExtensionHandler: Send + Sync + 'static {
     ) {
     }
 
-    /// Called when an individual texture is processed
+    /// Called for each texture when material loading is enabled.
     #[expect(
         unused,
         reason = "default trait implementations do not use the arguments because they are no-ops"
@@ -310,7 +310,7 @@ pub trait ErasedGltfExtensionHandler: Send + Sync + 'static {
         animation_roots: &HashSet<usize>,
     );
 
-    /// Called when an individual texture is processed
+    /// Called for each texture when material loading is enabled.
     fn on_texture(&mut self, gltf_texture: &gltf::Texture, texture: Handle<bevy_image::Image>);
 
     /// Called when an individual material is processed
