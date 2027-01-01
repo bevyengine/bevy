@@ -1161,14 +1161,29 @@ fn asset_processor_processes_all_sources() {
 
     // Update the custom source assets and notify the watchers.
     custom_1_source_dir.insert_asset_text(path, &serialize_as_cool_text("custom 1 asset changed"));
-    custom_2_source_dir.insert_asset_text(path, &serialize_as_cool_text("custom 2 asset changed"));
     custom_1_source_events
         .send_blocking(AssetSourceEvent::ModifiedAsset(path.to_path_buf()))
         .unwrap();
+    run_app_until_finished_processing(&mut app, guard);
+
+    assert_eq!(
+        read_asset_as_string(&default_processed_dir, path),
+        serialize_as_cool_text("default asset changed processed")
+    );
+    assert_eq!(
+        read_asset_as_string(&custom_1_processed_dir, path),
+        serialize_as_cool_text("custom 1 asset changed processed")
+    );
+    assert_eq!(
+        read_asset_as_string(&custom_2_processed_dir, path),
+        serialize_as_cool_text("custom 2 asset processed")
+    );
+
+    let guard = source_gate.write_blocking();
+    custom_2_source_dir.insert_asset_text(path, &serialize_as_cool_text("custom 2 asset changed"));
     custom_2_source_events
         .send_blocking(AssetSourceEvent::ModifiedAsset(path.to_path_buf()))
         .unwrap();
-
     run_app_until_finished_processing(&mut app, guard);
 
     // Check that all the assets are processed again.
