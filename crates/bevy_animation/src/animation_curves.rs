@@ -100,7 +100,10 @@ use bevy_curve::{
     cores::{UnevenCore, UnevenCoreError},
     Curve, Interval,
 };
-use bevy_ecs::component::{Component, Mutable};
+use bevy_ecs::{
+    change_detection::{DetectChangesMut, Mut},
+    component::{Component, Mutable},
+};
 use bevy_platform::hash::Hashed;
 use bevy_reflect::{FromReflect, Reflect, Reflectable, TypeInfo, Typed};
 
@@ -116,7 +119,7 @@ use bevy_reflect::{FromReflect, Reflect, Reflectable, TypeInfo, Typed};
 /// returning an error if the option is `None`.
 ///
 ///     # use bevy_animation::{prelude::BlendableProperty, AnimationEntityMut, AnimationEvaluationError, animation_curves::EvaluatorId};
-///     # use bevy_ecs::component::Component;
+///     # use bevy_ecs::{component::Component, change_detection::Mut};
 ///     # use std::any::TypeId;
 ///     #[derive(Component)]
 ///     struct ExampleComponent {
@@ -131,16 +134,16 @@ use bevy_reflect::{FromReflect, Reflect, Reflectable, TypeInfo, Typed};
 ///         fn get_mut<'a>(
 ///             &self,
 ///             entity: &'a mut AnimationEntityMut
-///         ) -> Result<&'a mut Self::Property, AnimationEvaluationError> {
+///         ) -> Result<Mut<'a, Self::Property>, AnimationEvaluationError> {
 ///             let component = entity
 ///                 .get_mut::<ExampleComponent>()
 ///                 .ok_or(AnimationEvaluationError::ComponentNotPresent(
 ///                   TypeId::of::<ExampleComponent>()
-///                 ))?
-///                 .into_inner();
-///             component.power_level.as_mut().ok_or(AnimationEvaluationError::PropertyNotPresent(
-///                 TypeId::of::<Option<f32>>()
-///             ))
+///                 ))?;
+///             component.filter_map_unchanged(|c| c.power_level.as_mut())
+///                 .ok_or(AnimationEvaluationError::PropertyNotPresent(
+///                     TypeId::of::<Option<f32>>()
+///                 ))
 ///         }
 ///
 ///         fn evaluator_id(&self) -> EvaluatorId {
@@ -153,7 +156,7 @@ use bevy_reflect::{FromReflect, Reflect, Reflectable, TypeInfo, Typed};
 ///
 ///     # use bevy_animation::{VariableCurve, AnimationEntityMut, AnimationEvaluationError, animation_curves::EvaluatorId};
 ///     # use bevy_animation::prelude::{BlendableProperty, BlendableKeyframeCurve, BlendableCurve};
-///     # use bevy_ecs::{name::Name, component::Component};
+///     # use bevy_ecs::{name::Name, component::Component, change_detection::Mut};
 ///     # use std::any::TypeId;
 ///     # #[derive(Component)]
 ///     # struct ExampleComponent { power_level: Option<f32> }
@@ -164,16 +167,16 @@ use bevy_reflect::{FromReflect, Reflect, Reflectable, TypeInfo, Typed};
 ///     #     fn get_mut<'a>(
 ///     #         &self,
 ///     #         entity: &'a mut AnimationEntityMut
-///     #     ) -> Result<&'a mut Self::Property, AnimationEvaluationError> {
+///     #     ) -> Result<Mut<'a, Self::Property>, AnimationEvaluationError> {
 ///     #         let component = entity
 ///     #             .get_mut::<ExampleComponent>()
 ///     #             .ok_or(AnimationEvaluationError::ComponentNotPresent(
 ///     #               TypeId::of::<ExampleComponent>()
-///     #             ))?
-///     #             .into_inner();
-///     #         component.power_level.as_mut().ok_or(AnimationEvaluationError::PropertyNotPresent(
-///     #             TypeId::of::<Option<f32>>()
-///     #         ))
+///     #             ))?;
+///     #         component.filter_map_unchanged(|c| c.power_level.as_mut())
+///     #             .ok_or(AnimationEvaluationError::PropertyNotPresent(
+///     #                 TypeId::of::<Option<f32>>()
+///     #             ))
 ///     #     }
 ///     #     fn evaluator_id(&self) -> EvaluatorId {
 ///     #         EvaluatorId::Type(TypeId::of::<Self>())
@@ -188,13 +191,13 @@ use bevy_reflect::{FromReflect, Reflect, Reflectable, TypeInfo, Typed};
 ///     );
 pub trait BlendableProperty: Send + Sync + 'static {
     /// The animated property type.
-    type Property: Blendable;
+    type Property: Blendable + PartialEq;
 
     /// Retrieves the property from the given `entity`.
     fn get_mut<'a>(
         &self,
         entity: &'a mut AnimationEntityMut,
-    ) -> Result<&'a mut Self::Property, AnimationEvaluationError>;
+    ) -> Result<Mut<'a, Self::Property>, AnimationEvaluationError>;
 
     /// The [`EvaluatorId`] used to look up the [`AnimationCurveEvaluator`] for this [`BlendableProperty`].
     /// For a given animated property, this ID should always be the same to allow things like animation blending to occur.
@@ -221,18 +224,18 @@ pub struct AnimatedField<C, B, F: Fn(&mut C) -> &mut B> {
 impl<C, B, F> BlendableProperty for AnimatedField<C, B, F>
 where
     C: Component<Mutability = Mutable>,
-    B: Blendable + Clone + Sync + Debug,
+    B: Blendable + Clone + Sync + Debug + PartialEq,
     F: Fn(&mut C) -> &mut B + Send + Sync + 'static,
 {
     type Property = B;
     fn get_mut<'a>(
         &self,
         entity: &'a mut AnimationEntityMut,
-    ) -> Result<&'a mut B, AnimationEvaluationError> {
+    ) -> Result<Mut<'a, B>, AnimationEvaluationError> {
         let c = entity
             .get_mut::<C>()
             .ok_or_else(|| AnimationEvaluationError::ComponentNotPresent(TypeId::of::<C>()))?;
-        Ok((self.func)(c.into_inner()))
+        Ok(c.map_unchanged(&self.func))
     }
 
     fn evaluator_id(&self) -> EvaluatorId<'_> {
@@ -395,7 +398,7 @@ where
     }
 }
 
-impl<B: Blendable> AnimationCurveEvaluator for BlendableCurveEvaluator<B> {
+impl<B: Blendable + PartialEq> AnimationCurveEvaluator for BlendableCurveEvaluator<B> {
     fn blend(&mut self, graph_node: BlendNodeIndex) -> Result<(), AnimationEvaluationError> {
         self.evaluator.combine(graph_node, /*additive=*/ false)
     }
@@ -413,13 +416,14 @@ impl<B: Blendable> AnimationCurveEvaluator for BlendableCurveEvaluator<B> {
     }
 
     fn commit(&mut self, mut entity: AnimationEntityMut) -> Result<(), AnimationEvaluationError> {
-        let property = self.property.get_mut(&mut entity)?;
-        *property = self
+        let mut property = self.property.get_mut(&mut entity)?;
+        let value = self
             .evaluator
             .stack
             .pop()
             .ok_or_else(inconsistent::<BlendableCurveEvaluator<B>>)?
             .value;
+        property.set_if_neq(value);
         self.evaluator.stack.clear();
         Ok(())
     }
@@ -806,6 +810,171 @@ mod tests {
     use crate::VariableCurve;
     use bevy_math::Vec3;
     use bevy_transform::components::Transform;
+
+    #[test]
+    fn paused_and_constant_animation_only_marks_changed_transforms() {
+        use crate::prelude::{
+            AnimatedBy, AnimationClip, AnimationPlayer, AnimationPlugin, AnimationTargetId,
+            BlendGraph, BlendGraphHandle,
+        };
+        use bevy_app::{App, Last, TaskPoolPlugin};
+        use bevy_asset::{AssetPlugin, Assets};
+        use bevy_ecs::prelude::{Changed, Name, Query, ResMut, Resource};
+        use bevy_time::{TimePlugin, TimeUpdateStrategy};
+        use bevy_transform::{components::GlobalTransform, TransformPlugin};
+        use core::time::Duration;
+
+        #[derive(Resource, Default)]
+        struct Changes(usize, usize);
+
+        let mut app = App::new();
+        let step = Duration::from_millis(10);
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            TimePlugin,
+            AssetPlugin::default(),
+            TransformPlugin,
+            AnimationPlugin,
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(step))
+        .init_resource::<Changes>()
+        .add_systems(
+            Last,
+            |local: Query<(), Changed<Transform>>,
+             global: Query<(), Changed<GlobalTransform>>,
+             mut changes: ResMut<Changes>| {
+                changes.0 += local.iter().count();
+                changes.1 += global.iter().count();
+            },
+        );
+
+        let id = AnimationTargetId::from_name(&Name::new("target"));
+        let mut clip = AnimationClip::default();
+        clip.add_curve_to_target(
+            id,
+            BlendableCurve::new(
+                animated_field!(Transform::translation),
+                BlendableKeyframeCurve::new([(0.0, Vec3::ZERO), (2.0, Vec3::ZERO), (3.0, Vec3::X)])
+                    .unwrap(),
+            ),
+        );
+        let (graph, index) = BlendGraph::from_clip(
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(clip),
+        );
+        let graph = app
+            .world_mut()
+            .resource_mut::<Assets<BlendGraph>>()
+            .add(graph);
+        let mut player = AnimationPlayer::default();
+        player.play(index).repeat().pause();
+        let entity = app
+            .world_mut()
+            .spawn((BlendGraphHandle(graph), player, Transform::default(), id))
+            .id();
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(AnimatedBy(entity));
+
+        app.update();
+        app.update();
+        *app.world_mut().resource_mut::<Changes>() = Changes::default();
+        let check = |app: &App, expected| {
+            let changes = app.world().resource::<Changes>();
+            assert_eq!((changes.0, changes.1), (expected, expected));
+        };
+        for _ in 0..100 {
+            app.update();
+        }
+        check(&app, 0);
+        app.world_mut()
+            .get_mut::<AnimationPlayer>(entity)
+            .unwrap()
+            .resume_all();
+        for _ in 0..100 {
+            app.update();
+        }
+        check(&app, 0);
+        let mut player = app.world_mut().get_mut::<AnimationPlayer>(entity).unwrap();
+        let animation = player.animation_mut(index).unwrap();
+        assert!(animation.seek_time() > 0.9);
+        animation.set_seek_time(2.0);
+        app.update();
+        check(&app, 1);
+        assert!(app.world().get::<Transform>(entity).unwrap().translation.x > 0.0);
+        app.world_mut()
+            .get_mut::<AnimationPlayer>(entity)
+            .unwrap()
+            .pause_all();
+        app.update();
+        check(&app, 1);
+        app.world_mut()
+            .get_mut::<AnimationPlayer>(entity)
+            .unwrap()
+            .animation_mut(index)
+            .unwrap()
+            .set_seek_time(2.5);
+        app.update();
+        check(&app, 2);
+        assert_eq!(
+            app.world()
+                .get::<GlobalTransform>(entity)
+                .unwrap()
+                .translation(),
+            Vec3::X * 0.5
+        );
+        app.update();
+        check(&app, 2);
+    }
+
+    #[test]
+    fn animated_fields_use_exact_property_equality() {
+        use bevy_curve::ConstantCurve;
+        use bevy_ecs::prelude::{DetectChanges, World};
+        use bevy_math::Quat;
+
+        #[derive(Clone, Component, Reflect)]
+        struct Values(f32, Quat);
+
+        let rotation = Quat::from_rotation_x(0.5).normalize();
+        let mut world = World::new();
+        let entity = world.spawn(Values(0.0, rotation)).id();
+        let mut query = world.query::<AnimationEntityMut>();
+        let mut commit = |curve: &dyn AnimationCurve| {
+            world.clear_trackers();
+            let mut evaluator = curve.create_evaluator();
+            curve
+                .apply(&mut *evaluator, 0., 1., BlendNodeIndex::new(0))
+                .unwrap();
+            evaluator
+                .commit(query.get_mut(&mut world, entity).unwrap())
+                .unwrap();
+            world
+                .entity(entity)
+                .get_ref::<Values>()
+                .unwrap()
+                .is_changed()
+        };
+        let scalar = |x| {
+            BlendableCurve::new(
+                animated_field!(Values::0),
+                ConstantCurve::new(Interval::EVERYWHERE, x),
+            )
+        };
+        let quaternion = |q| {
+            BlendableCurve::new(
+                animated_field!(Values::1),
+                ConstantCurve::new(Interval::EVERYWHERE, q),
+            )
+        };
+        assert!(!commit(&scalar(-0.0)));
+        assert!(commit(&scalar(f32::NAN)));
+        assert!(commit(&scalar(f32::NAN)));
+        assert!(!commit(&quaternion(rotation)));
+        assert!(commit(&quaternion(-rotation)));
+        assert!(!commit(&quaternion(-rotation)));
+    }
 
     #[test]
     fn test_animated_field_tuple_struct_simple_uses() {

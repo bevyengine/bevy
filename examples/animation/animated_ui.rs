@@ -189,20 +189,16 @@ impl BlendableProperty for TextColorProperty {
     fn get_mut<'a>(
         &self,
         entity: &'a mut AnimationEntityMut,
-    ) -> Result<&'a mut Self::Property, AnimationEvaluationError> {
-        let text_color = entity
+    ) -> Result<Mut<'a, Self::Property>, AnimationEvaluationError> {
+        entity
             .get_mut::<TextColor>()
-            .ok_or(AnimationEvaluationError::ComponentNotPresent(TypeId::of::<
-                TextColor,
-            >(
-            )))?
-            .into_inner();
-        match text_color.0 {
-            Color::Srgba(ref mut color) => Ok(color),
-            _ => Err(AnimationEvaluationError::PropertyNotPresent(TypeId::of::<
-                Srgba,
-            >(
-            ))),
-        }
+            .ok_or_else(
+                || AnimationEvaluationError::ComponentNotPresent(TypeId::of::<TextColor>()),
+            )?
+            .filter_map_unchanged(|text_color| match &mut text_color.0 {
+                Color::Srgba(color) => Some(color),
+                _ => None,
+            })
+            .ok_or_else(|| AnimationEvaluationError::PropertyNotPresent(TypeId::of::<Srgba>()))
     }
 }
