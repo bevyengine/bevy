@@ -311,6 +311,16 @@ mod internal {
 
         use super::DiagnosticTask;
 
+        #[cfg(all(target_os = "macos", not(feature = "apple-app-store")))]
+        #[test]
+        fn current_process_is_visible() {
+            let (tx, _rx) = mpsc::channel();
+            let mut task = DiagnosticTask::new(tx).unwrap();
+            super::SysinfoRefreshData::new(&mut task.system);
+            let pid = sysinfo::get_current_pid().unwrap();
+            assert!(task.system.process(pid).is_some());
+        }
+
         #[test]
         fn poll_after_receiver_dropped() {
             let (tx, rx) = mpsc::channel();
