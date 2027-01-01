@@ -139,6 +139,7 @@ pub fn prepare_material_meshlet_meshes_main_opaque_pass(
         {
             view_key |= MeshPipelineKey::TONEMAP_IN_SHADER;
             view_key |= tonemapping_pipeline_key(*tonemapping);
+            view_key |= MeshPipelineKey::from_color_grading(&view.color_grading);
             if let Some(DebandDither::Enabled) = dither {
                 view_key |= MeshPipelineKey::DEBAND_DITHER;
             }
