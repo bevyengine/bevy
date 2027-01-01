@@ -117,16 +117,11 @@ impl AnimationTransitions {
     }
 }
 
-/// A system that alters the weight of currently-playing transitions based on
-/// the current time and decline amount.
-pub fn advance_transitions(time: Res<Time>, mut query: Query<&mut AnimationTransitions>) {
-    // We use a "greedy layer" system here. The top layer (most recent
-    // transition) gets as much as weight as it wants, and the remaining amount
-    // is divided between all the other layers, eventually culminating in the
-    // currently-playing animation receiving whatever's left. This results in a
-    // nicely normalized weight.
-    for mut animation_transitions in query.iter_mut() {
-        for transition in animation_transitions.transitions.iter_mut().rev() {
+/// A system that alters the weight of currently-playing transitions based on the current time and
+/// decline amount.
+pub fn advance_transitions(time: Res<Time>, query: Query<&mut AnimationTransitions>) {
+    for mut animation_transitions in query {
+        for transition in &mut animation_transitions.transitions {
             // Decrease weight.
             transition.current_weight = (transition.current_weight
                 - transition.weight_decline_per_sec * time.delta_secs())
@@ -136,8 +131,12 @@ pub fn advance_transitions(time: Res<Time>, mut query: Query<&mut AnimationTrans
 }
 
 /// A system that applies the weight of currently-playing transitions.
-pub fn apply_transitions(mut query: Query<(&mut AnimationPlayer, &AnimationTransitions)>) {
-    for (mut player, animation_transitions) in query.iter_mut() {
+pub fn apply_transitions(query: Query<(&mut AnimationPlayer, &AnimationTransitions)>) {
+    // We use a "greedy layer" system here. The top layer (most recent transition) gets as much
+    // weight as it wants, and the remaining amount is divided between all the other layers,
+    // eventually culminating in the currently-playing animation receiving whatever's left. This
+    // results in a nicely normalized weight.
+    for (mut player, animation_transitions) in query {
         let mut remaining_weight = 1.0;
 
         for transition in animation_transitions.transitions.iter().rev() {
