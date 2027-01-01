@@ -290,6 +290,9 @@ dynamic_linking = ["dep:bevy_dylib", "bevy_internal/dynamic_linking"]
 # Enables system information diagnostic plugin
 sysinfo_plugin = ["bevy_internal/sysinfo_plugin"]
 
+# Enables sysinfo's Mac App Store process-access restrictions for macOS builds intended for the Mac App Store; does not enable the diagnostics plugin by itself.
+apple-app-store = ["bevy_internal/apple-app-store"]
+
 # Provides animation functionality
 bevy_animation = ["bevy_internal/bevy_animation"]
 

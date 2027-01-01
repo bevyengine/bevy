@@ -30,6 +30,7 @@ trace_tracy_memory = ["bevy_log/trace_tracy_memory", "trace", "trace_tracy"]
 detailed_trace = ["bevy_ecs/detailed_trace", "bevy_render?/detailed_trace"]
 
 sysinfo_plugin = ["bevy_diagnostic/sysinfo_plugin"]
+apple-app-store = ["bevy_diagnostic/apple-app-store"]
 
 # Texture compression asset processor (cross-platform, transcodes to any GPU format at load time)
 compressed_image_saver_universal = [
