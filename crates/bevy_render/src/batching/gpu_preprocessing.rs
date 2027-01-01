@@ -16,7 +16,7 @@ use bevy_ecs::{
     query::{Has, With},
     resource::Resource,
     schedule::IntoScheduleConfigs as _,
-    system::{Query, Res, ResMut, Scratch, Scratchable, StaticSystemParam},
+    system::{Local, Query, Res, ResMut, StaticSystemParam},
     world::{FromWorld, World},
 };
 use bevy_encase_derive::ShaderType;
@@ -2910,7 +2910,7 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
     bin_unpacking_buffers: ResMut<SceneUnpackingBuffers>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
-    mut work_list: Scratch<SceneUnpackingWorkList>,
+    mut work_list: Local<SceneUnpackingWorkList>,
 ) where
     BPI: BinnedPhaseItem,
     GFBD: GetFullBatchData,
@@ -2993,6 +2993,7 @@ pub fn write_binned_instance_buffers<BPI, GFBD>(
         };
 
         // Size each upload before writing any data into staging.
+        work_list.batch_sets.clear();
         let mut sizes = [0; 3];
         for (batch_set_index, batch_set) in view_binned_render_phase
             .multidrawable_meshes
@@ -3178,12 +3179,6 @@ pub fn clear_scene_unpacking_buffers(mut scene_unpacking_buffers: ResMut<SceneUn
 #[derive(Default)]
 pub struct SceneUnpackingWorkList {
     batch_sets: Vec<(usize, BatchSetSceneUnpackingMetadata)>,
-}
-
-impl Scratchable for SceneUnpackingWorkList {
-    fn clear(&mut self) {
-        self.batch_sets.clear();
-    }
 }
 
 /// CPU-side metadata needed to drive the uniform allocation and bin unpacking
