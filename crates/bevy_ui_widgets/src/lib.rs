@@ -53,6 +53,7 @@ mod button;
 mod checkbox;
 mod context_menu;
 mod dialog;
+pub mod diff;
 mod dock;
 mod drag_proxy;
 mod list;
