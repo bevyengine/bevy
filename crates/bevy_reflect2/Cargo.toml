@@ -111,7 +111,7 @@ petgraph = { version = "0.8", optional = true }
 smallvec = { version = "1", default-features = false, optional = true }
 smol_str = { version = "0.2.0", default-features = false, optional = true }
 uuid = { version = "1.21.0", default-features = false, optional = true }
-wgpu-types = { version = "30", optional = true, default-features = false }
+wgpu-types = { version = "31", optional = true, default-features = false }
 
 [dev-dependencies]
 # Enable the serde feature when testing, so the serde tests run without it being a default feature.
