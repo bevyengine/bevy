@@ -136,10 +136,7 @@ impl AssetReader for HttpWasmAssetReader {
         self.fetch_bytes(meta_path).await
     }
 
-    async fn read_directory<'a>(
-        &'a self,
-        _path: &'a Path,
-    ) -> Result<Box<PathStream>, AssetReaderError> {
+    async fn read_directory(&self, _path: &Path) -> Result<Box<PathStream>, AssetReaderError> {
         let stream: Box<PathStream> = Box::new(EmptyPathStream);
         error!("Reading directories is not supported with the HttpWasmAssetReader");
         Ok(stream)

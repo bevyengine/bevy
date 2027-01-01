@@ -48,7 +48,7 @@ impl ProcessorGatedReader {
 
 impl AssetReader for ProcessorGatedReader {
     async fn read<'a>(
-        &'a self,
+        &self,
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
         let asset_path = AssetPath::from(path.to_path_buf()).with_source(self.source.clone());
@@ -74,7 +74,7 @@ impl AssetReader for ProcessorGatedReader {
     }
 
     async fn read_meta<'a>(
-        &'a self,
+        &self,
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
         let asset_path = AssetPath::from(path.to_path_buf()).with_source(self.source.clone());
@@ -99,10 +99,7 @@ impl AssetReader for ProcessorGatedReader {
         Ok(reader)
     }
 
-    async fn read_directory<'a>(
-        &'a self,
-        path: &'a Path,
-    ) -> Result<Box<PathStream>, AssetReaderError> {
+    async fn read_directory(&self, path: &Path) -> Result<Box<PathStream>, AssetReaderError> {
         trace!(
             "Waiting for processing to finish before reading directory {:?}",
             path
@@ -113,7 +110,7 @@ impl AssetReader for ProcessorGatedReader {
         Ok(result)
     }
 
-    async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
+    async fn is_directory(&self, path: &Path) -> Result<bool, AssetReaderError> {
         trace!(
             "Waiting for processing to finish before reading directory {:?}",
             path

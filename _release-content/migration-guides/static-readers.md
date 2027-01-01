@@ -31,7 +31,8 @@ impl AssetReader for MyReader {
 
 impl AssetReader for MyReader {
     async fn read<'a>(
-        &'a self,
+        // Note: the self parameter is no longer `a.
+        &self,
         // Note: we've changed to passing CowArc here, see the other migration guide.
         path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
@@ -39,7 +40,7 @@ impl AssetReader for MyReader {
     }
 
     async fn read_meta<'a>(
-      &'a self,
+      &self,
       path: CowArc<'a, Path>,
     ) -> Result<impl Reader + 'static, AssetReaderError> {
         unimplemented!()

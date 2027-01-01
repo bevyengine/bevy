@@ -918,23 +918,23 @@ mod tests {
     }
 
     impl AssetReader for UnstableMemoryAssetReader {
-        async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> {
+        async fn is_directory(&self, path: &Path) -> Result<bool, AssetReaderError> {
             self.memory_reader.is_directory(path).await
         }
-        async fn read_directory<'a>(
-            &'a self,
-            path: &'a Path,
+        async fn read_directory(
+            &self,
+            path: &Path,
         ) -> Result<Box<bevy_asset::io::PathStream>, AssetReaderError> {
             self.memory_reader.read_directory(path).await
         }
         async fn read_meta<'a>(
-            &'a self,
+            &self,
             path: CowArc<'a, Path>,
         ) -> Result<impl Reader + 'static, AssetReaderError> {
             self.memory_reader.read_meta(path).await
         }
         async fn read<'a>(
-            &'a self,
+            &self,
             path: CowArc<'a, Path>,
         ) -> Result<impl Reader + 'static, AssetReaderError> {
             let attempt_number = {

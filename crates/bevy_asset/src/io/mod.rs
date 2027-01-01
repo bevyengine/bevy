@@ -217,41 +217,41 @@ pub trait AssetReader: Send + Sync + 'static {
     /// # use bevy_asset::{prelude::*, CowArc, io::{AssetReader, PathStream, Reader, AssetReaderError}};
     /// # struct MyReader;
     /// impl AssetReader for MyReader {
-    ///     async fn read<'a>(&'a self, path: CowArc<'a, Path>) -> Result<impl Reader + 'static, AssetReaderError> {
+    ///     async fn read<'a>(&self, path: CowArc<'a, Path>) -> Result<impl Reader + 'static, AssetReaderError> {
     ///         // ...
     ///         # let val: Box<dyn Reader> = unimplemented!(); Ok(val)
     ///     }
-    ///     # async fn read_meta<'a>(&'a self, path: CowArc<'a, Path>) -> Result<impl Reader + 'static, AssetReaderError> {
+    ///     # async fn read_meta<'a>(&self, path: CowArc<'a, Path>) -> Result<impl Reader + 'static, AssetReaderError> {
     ///     #     let val: Box<dyn Reader> = unimplemented!(); Ok(val) }
-    ///     # async fn read_directory<'a>(&'a self, path: &'a Path) -> Result<Box<PathStream>, AssetReaderError> { unimplemented!() }
-    ///     # async fn is_directory<'a>(&'a self, path: &'a Path) -> Result<bool, AssetReaderError> { unimplemented!() }
-    ///     # async fn read_meta_bytes<'a>(&'a self, path: &'a Path) -> Result<Vec<u8>, AssetReaderError> { unimplemented!() }
+    ///     # async fn read_directory(&self, path: &Path) -> Result<Box<PathStream>, AssetReaderError> { unimplemented!() }
+    ///     # async fn is_directory(&self, path: &Path) -> Result<bool, AssetReaderError> { unimplemented!() }
+    ///     # async fn read_meta_bytes(&self, path: &Path) -> Result<Vec<u8>, AssetReaderError> { unimplemented!() }
     /// }
     /// ```
     fn read<'a>(
-        &'a self,
+        &self,
         path: CowArc<'a, Path>,
     ) -> impl AssetReaderFuture<Value = impl Reader + 'static>;
     /// Returns a future to load the full file data at the provided path.
     fn read_meta<'a>(
-        &'a self,
+        &self,
         path: CowArc<'a, Path>,
     ) -> impl AssetReaderFuture<Value = impl Reader + 'static>;
     /// Returns an iterator of directory entry names at the provided path.
-    fn read_directory<'a>(
-        &'a self,
-        path: &'a Path,
+    fn read_directory(
+        &self,
+        path: &Path,
     ) -> impl ConditionalSendFuture<Output = Result<Box<PathStream>, AssetReaderError>>;
     /// Returns true if the provided path points to a directory.
-    fn is_directory<'a>(
-        &'a self,
-        path: &'a Path,
+    fn is_directory(
+        &self,
+        path: &Path,
     ) -> impl ConditionalSendFuture<Output = Result<bool, AssetReaderError>>;
     /// Reads asset metadata bytes at the given `path` into a [`Vec<u8>`]. This is a convenience
     /// function that wraps [`AssetReader::read_meta`] by default.
-    fn read_meta_bytes<'a>(
-        &'a self,
-        path: &'a Path,
+    fn read_meta_bytes(
+        &self,
+        path: &Path,
     ) -> impl ConditionalSendFuture<Output = Result<Vec<u8>, AssetReaderError>> {
         async {
             let mut meta_reader = self.read_meta(CowArc::Borrowed(path)).await?;
