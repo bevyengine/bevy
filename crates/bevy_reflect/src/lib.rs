@@ -515,7 +515,7 @@
 //!
 //! | Default | Dependencies                      |
 //! | :-----: | :-------------------------------: |
-//! | ✅      | `bevy_reflect_derive/auto_register_inventory` |
+//! | ❌      | `bevy_reflect_derive/auto_register_inventory` |
 //! | ❌      | `bevy_reflect_derive/auto_register_static` |
 //!
 //! These features enable automatic registration of types that derive [`Reflect`].
@@ -4135,6 +4135,36 @@ bevy_reflect::tests::Test {
             .is_some());
     }
 
+    #[test]
+    fn type_data_dependency() {
+        #[derive(Reflect)]
+        #[reflect(A)]
+        struct X;
+
+        #[derive(Clone)]
+        struct ReflectA;
+
+        impl<T> CreateTypeData<T> for ReflectA {
+            fn create_type_data(_input: ()) -> Self {
+                ReflectA
+            }
+
+            fn insert_dependencies(type_registration: &mut TypeRegistration) {
+                type_registration.insert(ReflectB);
+            }
+        }
+
+        #[derive(Clone)]
+        struct ReflectB;
+
+        let mut registry = TypeRegistry::new();
+        registry.register::<X>();
+
+        let registration = registry.get(TypeId::of::<X>()).unwrap();
+        assert!(registration.data::<ReflectA>().is_some());
+        assert!(registration.data::<ReflectB>().is_some());
+    }
+
     #[cfg(feature = "auto_register")]
     mod auto_register_reflect {
         use super::*;
@@ -4202,36 +4232,6 @@ bevy_reflect::tests::Test {
             assert!(registry.contains(TypeId::of::<ZSTEnumReflect>()));
             assert!(registry.contains(TypeId::of::<OpaqueStructReflect>()));
             assert!(registry.contains(TypeId::of::<ZSTOpaqueStructReflect>()));
-        }
-
-        #[test]
-        fn type_data_dependency() {
-            #[derive(Reflect)]
-            #[reflect(A)]
-            struct X;
-
-            #[derive(Clone)]
-            struct ReflectA;
-
-            impl<T> CreateTypeData<T> for ReflectA {
-                fn create_type_data(_input: ()) -> Self {
-                    ReflectA
-                }
-
-                fn insert_dependencies(type_registration: &mut TypeRegistration) {
-                    type_registration.insert(ReflectB);
-                }
-            }
-
-            #[derive(Clone)]
-            struct ReflectB;
-
-            let mut registry = TypeRegistry::new();
-            registry.register::<X>();
-
-            let registration = registry.get(TypeId::of::<X>()).unwrap();
-            assert!(registration.data::<ReflectA>().is_some());
-            assert!(registration.data::<ReflectB>().is_some());
         }
     }
 
