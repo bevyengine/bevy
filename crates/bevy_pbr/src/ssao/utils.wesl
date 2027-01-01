@@ -9,3 +9,8 @@ fn ssao_multibounce(visibility: f32, base_color: vec3<f32>) -> vec3<f32> {
     let x = vec3<f32>(visibility);
     return max(x, ((x * a + b) * x + c) * x);
 }
+
+/// Lagarde and Rousiers 2014, "Moving Frostbite to Physically Based Rendering"
+fn ssao_specular_occlusion(ssao: f32, NdotV: f32, roughness: f32) -> f32 {
+    return saturate(pow(NdotV + ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ssao);
+}

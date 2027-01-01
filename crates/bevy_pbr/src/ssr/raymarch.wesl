@@ -1,6 +1,7 @@
 //! This is a port of the original [`raymarch.hlsl`] to WGSL. It's deliberately
 //! kept as close as possible so that patches to the original `raymarch.hlsl`
-//! have the greatest chances of applying to this version.
+//! have the greatest chances of applying to this version. The Hi-Z traversal at
+//! the end of this file, and support for orthographic views, are additions.
 //!
 //! [`raymarch.hlsl`]:
 //! https://gist.github.com/h3r2tic/9c8356bdaefbe80b1a22ae0aaee192db
@@ -22,7 +23,28 @@ import package::render::view_transformations::{
     position_world_to_ndc,
 };
 
-// The depth texture can be larger than the main pass viewport.
+fn is_orthographic() -> bool {
+    return view.clip_from_view[3].w == 1.0;
+}
+
+fn ndc_to_scaled_linear_z(ndc_depth: f32) -> f32 {
+    if (is_orthographic()) {
+        // Starts at 1, not 0, so that the march's relative bias also works at the near plane.
+        return 2.0 - ndc_depth;
+    }
+    // Keep the background's depth finite: Metal's fast math assumes that there
+    // are no infinities.
+    return 1.0 / max(ndc_depth, 1e-20);
+}
+
+fn scaled_linear_z_per_unit() -> f32 {
+    if (is_orthographic()) {
+        return view.clip_from_view[2][2];
+    }
+    return 1.0 / perspective_camera_near();
+}
+
+/// The depth texture can be larger than the main pass viewport.
 fn ndc_to_depth_uv(ndc: vec2<f32>) -> vec2<f32> {
     let pixel = ndc_to_uv(ndc) * view.main_pass_viewport.zw + view.main_pass_viewport.xy;
     return pixel / vec2<f32>(textureDimensions(depth_prepass_texture));
@@ -276,7 +298,7 @@ fn depth_raymarch_distance_fn_evaluate(
 ) -> DistanceWithPenetration {
     let interp_uv = ndc_to_depth_uv(ray_point_cs.xy);
 
-    let ray_depth = 1.0 / ray_point_cs.z;
+    let ray_depth = ndc_to_scaled_linear_z(ray_point_cs.z);
 
     // We're using both point-sampled and bilinear-filtered values from the depth buffer.
     //
@@ -300,8 +322,8 @@ fn depth_raymarch_distance_fn_evaluate(
     // * The false occlusions due to duplo land are rejected because the ray stays above the smooth surface.
     // * The shrink-wrap surface is no longer continuous, so it's possible for rays to miss it.
 
-    let linear_depth = 1.0 / depth_sample_linear(interp_uv, (*distance_fn).depth_tex_size);
-    let unfiltered_depth = 1.0 / depth_sample_nearest(interp_uv, (*distance_fn).depth_tex_size);
+    let linear_depth = ndc_to_scaled_linear_z(depth_sample_linear(interp_uv, (*distance_fn).depth_tex_size));
+    let unfiltered_depth = ndc_to_scaled_linear_z(depth_sample_nearest(interp_uv, (*distance_fn).depth_tex_size));
 
     var max_depth: f32;
     var min_depth: f32;
@@ -420,6 +442,9 @@ struct DepthRayMarch {
 
     /// Size of the depth buffer we're marching in, in pixels.
     depth_tex_size: vec2<f32>,
+
+    /// Zero disables the pyramid.
+    depth_pyramid_max_steps: u32,
 }
 
 fn depth_ray_march_new_from_depth(depth_tex_size: vec2<f32>) -> DepthRayMarch {
@@ -432,6 +457,7 @@ fn depth_ray_march_new_from_depth(depth_tex_size: vec2<f32>) -> DepthRayMarch {
     res.depth_thickness_linear_z = 1.0;
     res.march_behind_surfaces = false;
     res.use_sloppy_march = false;
+    res.depth_pyramid_max_steps = 0u;
     return res;
 }
 
@@ -509,6 +535,23 @@ fn depth_ray_march_to_ws_dir(raymarch: ptr<function, DepthRayMarch>, dir: vec3<f
 
 /// Perform the ray march.
 fn depth_ray_march_march(raymarch: ptr<function, DepthRayMarch>) -> DepthRayMarchResult {
+    @if(DEPTH_PYRAMID_RAYMARCH) {
+        if ((*raymarch).depth_pyramid_max_steps > 0u) {
+            return depth_ray_march_march_with_skip(raymarch);
+        }
+    }
+    return depth_ray_march_march_linear(raymarch);
+}
+
+fn depth_ray_march_march_linear(raymarch: ptr<function, DepthRayMarch>) -> DepthRayMarchResult {
+    var went_behind_surface = false;
+    return depth_ray_march_march_linear_impl(raymarch, &went_behind_surface);
+}
+
+fn depth_ray_march_march_linear_impl(
+    raymarch: ptr<function, DepthRayMarch>,
+    went_behind_surface: ptr<function, bool>,
+) -> DepthRayMarchResult {
     var res = DepthRayMarchResult(false, 0.0, vec2(0.0), 0.0, 0.0);
 
     let ray_start_uv = ndc_to_depth_uv((*raymarch).ray_start_cs.xy);
@@ -523,7 +566,7 @@ fn depth_ray_march_march(raymarch: ptr<function, DepthRayMarch>) -> DepthRayMarc
         min(i32((*raymarch).linear_steps), i32(floor(length(ray_len_px) / f32(min_px_per_step))))
     );
 
-    let linear_z_to_scaled_linear_z = 1.0 / perspective_camera_near();
+    let linear_z_to_scaled_linear_z = scaled_linear_z_per_unit();
     let depth_thickness = (*raymarch).depth_thickness_linear_z * linear_z_to_scaled_linear_z;
 
     var distance_fn: DepthRaymarchDistanceFn;
@@ -552,6 +595,7 @@ fn depth_ray_march_march(raymarch: ptr<function, DepthRayMarch>) -> DepthRayMarc
     );
 
     res.hit_t = hit_t;
+    *went_behind_surface = intersected;
 
     if (intersected && hit.penetration < depth_thickness && hit.distance < depth_thickness) {
         res.hit = true;
@@ -565,4 +609,145 @@ fn depth_ray_march_march(raymarch: ptr<function, DepthRayMarch>) -> DepthRayMarc
     res.hit_uv = mix(ray_start_uv, ray_end_uv, res.hit_t);
 
     return res;
+}
+
+@if(DEPTH_PYRAMID_RAYMARCH)
+@group(2) @binding(5) var depth_pyramid: texture_2d<f32>;
+
+@if(DEPTH_PYRAMID_RAYMARCH)
+fn hiz_cell_depth(cell: vec2<i32>, level: u32) -> f32 {
+    if (level == 0u) {
+        return textureLoad(depth_prepass_texture, cell, 0);
+    }
+    return textureLoad(depth_pyramid, cell, i32(level) - 1).r;
+}
+
+/// Pushes a ray on a cell's boundary into the next cell.
+const HIZ_NUDGE_PX: f32 = 0.01;
+
+/// Levels 1 and 2 start at twice their cell size, because larger cells near the start would
+/// contain the surface that the ray leaves, so they could never be skipped. Finer levels
+/// further along would make rays that graze a surface crawl along it one pixel at a time.
+@if(DEPTH_PYRAMID_RAYMARCH)
+fn hiz_finest_level(traveled_px: f32) -> u32 {
+    return select(select(0u, 1u, traveled_px >= 4.0), 2u, traveled_px >= 8.0);
+}
+
+/// NDC depth is linear in screen space along a ray, so `t` interpolates both.
+@if(DEPTH_PYRAMID_RAYMARCH)
+fn hiz_find_candidate(
+    start_px: vec2<f32>,
+    delta_px: vec2<f32>,
+    screen_px: vec2<f32>,
+    start_z: f32,
+    delta_z: f32,
+    t: ptr<function, f32>,
+    steps_left: ptr<function, u32>,
+) -> bool {
+    let max_level = textureNumLevels(depth_pyramid);
+    let min_step_t = HIZ_NUDGE_PX / max(abs(delta_px.x), abs(delta_px.y));
+    let ray_len_px = length(delta_px);
+
+    let is_moving = delta_px != vec2(0.0);
+    let t_per_px = select(vec2(0.0), 1.0 / delta_px, is_moving);
+    let never = select(vec2(3.4e38), vec2(0.0), is_moving);
+    let far_side = vec2<i32>(step(vec2(0.0), delta_px));
+    let nudge_px = sign(delta_px) * HIZ_NUDGE_PX;
+    let last_px = screen_px - 1.0;
+
+    var level = min(hiz_finest_level(ray_len_px * *t), max_level);
+    while (*steps_left > 0u && *t < 1.0) {
+        *steps_left -= 1u;
+
+        let p_px = start_px + delta_px * *t;
+        let enter_z = start_z + delta_z * *t;
+
+        let cell = vec2<i32>(clamp(p_px + nudge_px, vec2(0.0), last_px)) >> vec2(level);
+        let cell_depth = hiz_cell_depth(cell, level);
+
+        let boundary = vec2<f32>((cell + far_side) << vec2(level));
+        let exit_ts = (boundary - start_px) * t_per_px + never;
+        let exit_t = clamp(min(exit_ts.x, exit_ts.y), *t, 1.0);
+        let exit_z = start_z + delta_z * exit_t;
+
+        if (min(enter_z, exit_z) >= cell_depth) {
+            *t = exit_t + min_step_t;
+            level = min(level + 1u, max_level);
+            continue;
+        }
+
+        if (enter_z >= cell_depth) {
+            *t = mix(*t, exit_t, (enter_z - cell_depth) / (enter_z - exit_z));
+        }
+
+        if (level <= hiz_finest_level(ray_len_px * *t)) {
+            return true;
+        }
+        level -= 1u;
+    }
+
+    *t = min(*t, 1.0);
+    return false;
+}
+
+/// Fewer flickered slightly more in motion, and 16 didn't find more hits.
+const HIZ_MAX_CANDIDATES: u32 = 4u;
+
+@if(DEPTH_PYRAMID_RAYMARCH)
+fn depth_ray_march_march_with_skip(raymarch: ptr<function, DepthRayMarch>) -> DepthRayMarchResult {
+    let ray_start_cs = (*raymarch).ray_start_cs;
+    let ray_end_cs = (*raymarch).ray_end_cs;
+    let ray_start_uv = ndc_to_depth_uv(ray_start_cs.xy);
+    let ray_end_uv = ndc_to_depth_uv(ray_end_cs.xy);
+
+    let screen_px = (*raymarch).depth_tex_size;
+    let start_px = ray_start_uv * screen_px;
+    let delta_px = (ray_end_uv - ray_start_uv) * screen_px;
+    let one_texel_t = 1.0 / max(max(abs(delta_px.x), abs(delta_px.y)), 1.0);
+
+    var t = one_texel_t;
+    var steps_left = (*raymarch).depth_pyramid_max_steps;
+    let delta_z = ray_end_cs.z - ray_start_cs.z;
+
+    for (var candidate = 0u; candidate <= HIZ_MAX_CANDIDATES; candidate += 1u) {
+        let found = hiz_find_candidate(start_px, delta_px, screen_px, ray_start_cs.z, delta_z, &t, &steps_left);
+        if (!found && t >= 1.0) {
+            return DepthRayMarchResult(false, 1.0, ray_end_uv, 0.0, 0.0);
+        }
+
+        // Start a texel early, because the linear march samples filtered depth.
+        let segment_start_t = clamp(t - one_texel_t, 0.0, 1.0);
+        var segment_end_t = 1.0;
+        if (found && candidate < HIZ_MAX_CANDIDATES) {
+            let level = hiz_finest_level(length(delta_px) * t);
+            segment_end_t = min(t + f32(2u << level) * one_texel_t, 1.0);
+        }
+
+        var segment = *raymarch;
+        segment.ray_start_cs = mix(ray_start_cs, ray_end_cs, segment_start_t);
+        segment.ray_end_cs = mix(ray_start_cs, ray_end_cs, segment_end_t);
+        if (segment_end_t < 1.0) {
+            // This segment is at most 9 texels long.
+            segment.linear_steps = 2u;
+            // 2 bisection steps leave about a texel, where the secant method is
+            // accurate.
+            if (segment.use_secant) {
+                segment.bisection_steps = min(segment.bisection_steps, 2u);
+            }
+            // With less, the end of the segment would never be checked.
+            segment.jitter = 1.0;
+        }
+        var went_behind_surface = false;
+        var res = depth_ray_march_march_linear_impl(&segment, &went_behind_surface);
+        res.hit_t = mix(segment_start_t, segment_end_t, res.hit_t);
+        // Continuing behind objects leaks light through thin ones, like a wheel's spokes.
+        let stopped = went_behind_surface && !(*raymarch).march_behind_surfaces;
+        if (res.hit || stopped || segment_end_t >= 1.0) {
+            return res;
+        }
+
+        t = segment_end_t;
+    }
+
+    return DepthRayMarchResult(false, 1.0, ray_end_uv, 0.0, 0.0);
 }
